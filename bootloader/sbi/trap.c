@@ -46,6 +46,7 @@ sbi_pending_change(
 {
 	uint64_t pending;
 
+	/* Keeps of mip only the two bits the firmware sets, changes them and writes the whole value back. */
 	SBI_CSR_READ(SBI_CSR_MIP, pending);
 	pending &= SBI_MIP_SSIP | SBI_MIP_STIP;
 	pending |= set & (SBI_MIP_SSIP | SBI_MIP_STIP);
@@ -68,18 +69,27 @@ sbi_trap(
 	uint64_t value;
 	uint64_t hart;
 
+	/* Reads why the trap was taken and where. */
 	SBI_CSR_READ(SBI_CSR_MCAUSE, cause);
 	SBI_CSR_READ(SBI_CSR_MEPC, pc);
 
 	/* The interrupts are a request from another hart or this one's timer. */
 	if ((cause & SBI_CAUSE_INTERRUPT) != 0) {
 		hart = sbi_hart_current();
+
+		/* Answers the machine interrupt that came. */
 		switch (cause & ~SBI_CAUSE_INTERRUPT) {
 		case SBI_CAUSE_MACHINE_SOFTWARE:
+			/* Carries out what other harts asked. */
 			sbi_hart_serve();
+
+			/* The interrupted code goes on. */
 			return;
 		case SBI_CAUSE_MACHINE_TIMER:
+			/* Passes the timer on to the supervisor. */
 			sbi_timer_take(hart);
+
+			/* The interrupted code goes on. */
 			return;
 		default:
 			break;
@@ -88,9 +98,14 @@ sbi_trap(
 		/* The call returns past the ecall; a stop or reset never comes back. */
 		SBI_CSR_WRITE(SBI_CSR_MEPC, pc + TRAP_INSTRUCTION_BYTES);
 		sbi_call(frame);
+
+		/* The supervisor goes on with the answer. */
 		return;
 	} else if (cause == SBI_CAUSE_ILLEGAL_INSTRUCTION) {
+		/* Emulates the instruction or hands the trap on. */
 		handle_illegal(frame);
+
+		/* The trap is dealt with. */
 		return;
 	}
 
@@ -116,6 +131,8 @@ sbi_fault(
 	sbi_uart_puts(" value ");
 	sbi_uart_puthex(value);
 	sbi_uart_puts("\n");
+
+	/* Stops this hart for good. */
 	sbi_panic("unexpected trap");
 }
 
@@ -140,10 +157,12 @@ handle_illegal(
 	uint64_t scounteren;
 	uint32_t word;
 	unsigned mode;
+	uint64_t hart;
 	enum sbi_fetch_result fetched;
 	int direct;
 	int emulated;
 
+	/* Reads what the trap reports and where it was taken. */
 	SBI_CSR_READ(SBI_CSR_MTVAL, value);
 	SBI_CSR_READ(SBI_CSR_MEPC, pc);
 
@@ -151,23 +170,32 @@ handle_illegal(
 	direct = 0;
 	if ((value & 3U) == 3U && (value >> 32) == 0)
 		direct = 1;
+
 #ifdef SBI_TEST_FORCE_WALK
+	/* A test build walks the tables even where mtval holds the word. */
 	direct = 0;
 #endif
 
 	/* Otherwise the word is read through the page tables. */
 	word = (uint32_t)value;
 	if (!direct) {
+		/* Reads the instruction through the translation the hart ran it under. */
 		SBI_CSR_READ(SBI_CSR_SATP, satp);
 		fetched = sbi_fetch_word(satp, pc, read_ram, &sbi_machine, &word);
 		if (fetched == SBI_FETCH_RETRY) {
 			/* The page went away: this hart drops its translations and serves the sender before it runs on. */
 			__asm__ volatile("sfence.vma" : : : "memory");
 			sbi_hart_serve();
+
+			/* The instruction runs again. */
 			return;
 		}
+
+		/* A word that cannot be read leaves the trap to the supervisor. */
 		if (fetched == SBI_FETCH_REDIRECT) {
 			redirect_to_supervisor(0);
+
+			/* The trap is the supervisor's now. */
 			return;
 		}
 	}
@@ -175,10 +203,13 @@ handle_illegal(
 	/* The mode the instruction ran in, and the registers the emulation reads. */
 	SBI_CSR_READ(SBI_CSR_MSTATUS, status);
 	mode = (unsigned)((status & SBI_STATUS_MPP_MASK) >> SBI_STATUS_MPP_SHIFT);
-	record = sbi_hart_record(sbi_hart_current());
+	hart = sbi_hart_current();
+	record = sbi_hart_record(hart);
 	state.time = sbi_timer_now();
 	state.shadowed = 1;
 	state.scounteren = record->scounteren;
+
+	/* A hart with the register gives its real value, and no shadow is written. */
 	if (record->has_scounteren) {
 		SBI_CSR_READ(SBI_CSR_SCOUNTEREN, scounteren);
 		state.shadowed = 0;
@@ -188,9 +219,14 @@ handle_illegal(
 	/* A CSR instruction the firmware stands in for is done and stepped over. */
 	emulated = sbi_emulate_csr(frame, word, mode, &state);
 	if (emulated) {
+		/* Keeps what the instruction wrote to the shadow. */
 		if (state.shadowed)
 			record->scounteren = state.scounteren;
+
+		/* Steps past the instruction. */
 		SBI_CSR_WRITE(SBI_CSR_MEPC, pc + TRAP_INSTRUCTION_BYTES);
+
+		/* The interrupted code goes on. */
 		return;
 	}
 
@@ -217,6 +253,7 @@ redirect_to_supervisor(
 	uint64_t set;
 	unsigned mode;
 
+	/* Reads the state the trap was taken in. */
 	SBI_CSR_READ(SBI_CSR_MEPC, pc);
 	SBI_CSR_READ(SBI_CSR_MSTATUS, status);
 	SBI_CSR_READ(SBI_CSR_SSTATUS, supervisor);
@@ -226,8 +263,12 @@ redirect_to_supervisor(
 	set = 0;
 	if (mode == SBI_MODE_SUPERVISOR)
 		set |= SBI_STATUS_SPP;
+
+	/* An interrupt enable the supervisor had is remembered. */
 	if ((supervisor & SBI_STATUS_SIE) != 0)
 		set |= SBI_STATUS_SPIE;
+
+	/* Writes the three bits, leaving the rest of sstatus. */
 	SBI_CSR_CLEAR(SBI_CSR_SSTATUS, SBI_STATUS_SPP | SBI_STATUS_SPIE | SBI_STATUS_SIE);
 	SBI_CSR_SET(SBI_CSR_SSTATUS, set);
 
@@ -254,11 +295,12 @@ read_ram(
 	const struct sbi_machine *machine;
 	uint64_t offset;
 
+	/* The access must be aligned and not start below the memory. */
 	machine = context;
-
-	/* The access must be aligned and lie inside the memory. */
 	if ((address & (width - 1U)) != 0 || address < machine->memory_base)
 		return 0;
+
+	/* Nor may it end beyond the memory. */
 	offset = address - machine->memory_base;
 	if (offset >= machine->memory_size || width > machine->memory_size - offset)
 		return 0;

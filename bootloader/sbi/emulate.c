@@ -75,6 +75,8 @@ sbi_emulate_csr(
 	/* Only the six CSR instructions, of the SYSTEM opcode, are considered. */
 	if ((word & EMULATE_OPCODE_MASK) != EMULATE_OPCODE_SYSTEM)
 		return 0;
+
+	/* The environment calls and returns of that opcode name no register operation. */
 	funct3 = (word >> EMULATE_FUNCT3_SHIFT) & EMULATE_FUNCT3_MASK;
 	operation = funct3 & ~EMULATE_FUNCT3_IMMEDIATE;
 	if (operation == 0)
@@ -100,16 +102,22 @@ sbi_emulate_csr(
 
 	/* Finds the register's value, refusing what the mode may not do with it. */
 	if (number == SBI_CSR_TIME) {
-		/* The counter is read-only, and user code needs scounteren.TM. */
+		/* The counter is read-only. */
 		if (writes)
 			return 0;
+
+		/* User code needs scounteren.TM. */
 		if (mode == SBI_MODE_USER && (state->scounteren & SBI_COUNTEREN_TM) == 0)
 			return 0;
+
+		/* The value read is the counter's. */
 		old = state->time;
 	} else if (number == SBI_CSR_SCOUNTEREN) {
 		/* Only a hart without the register has a shadow, which the supervisor alone reaches. */
 		if (!state->shadowed || mode != SBI_MODE_SUPERVISOR)
 			return 0;
+
+		/* The value read is the shadow's. */
 		old = state->scounteren;
 	} else {
 		return 0;
@@ -123,6 +131,8 @@ sbi_emulate_csr(
 			next = old | operand;
 		else
 			next = old & ~operand;
+
+		/* Keeps the three enable bits. */
 		state->scounteren = (uint32_t)(next & SBI_COUNTEREN_ALL);
 	}
 
@@ -163,6 +173,7 @@ sbi_fetch_word(
 	mode = satp >> SBI_SATP_MODE_SHIFT;
 	physical = pc;
 	if (mode == SBI_SATP_MODE_SV39) {
+		/* Translates pc through the tables. */
 		result = walk_sv39(satp, pc, read, context, &physical);
 		if (result != SBI_FETCH_OK)
 			return result;
@@ -174,6 +185,8 @@ sbi_fetch_word(
 	readable = read(context, physical, EMULATE_INSTRUCTION_BYTES, &number);
 	if (!readable)
 		return SBI_FETCH_REDIRECT;
+
+	/* Hands the instruction to the caller. */
 	*word = (uint32_t)number;
 
 	/* Succeeded: the instruction is the caller's. */
@@ -223,26 +236,33 @@ walk_sv39(
 		/* A cleared entry means the page went away; writable without readable is reserved. */
 		if ((entry & SBI_PTE_V) == 0)
 			return SBI_FETCH_RETRY;
+
+		/* The reserved form is no translation. */
 		if ((entry & SBI_PTE_R) == 0 && (entry & SBI_PTE_W) != 0)
 			return SBI_FETCH_REDIRECT;
 
-		/* An entry with read or execute is the leaf, whose low page number bits are zero above level 0. */
+		/* An entry with read or execute is the leaf, and ends the walk. */
 		ppn = (entry >> SBI_PTE_PPN_SHIFT) & SBI_PTE_PPN_MASK;
-		if ((entry & (SBI_PTE_R | SBI_PTE_X)) != 0) {
-			page = ppn << EMULATE_PAGE_SHIFT;
-			offset_mask = (1ULL << shift) - 1U;
-			if ((page & offset_mask) != 0)
-				return SBI_FETCH_REDIRECT;
-			*physical = page | (pc & offset_mask);
-
-			/* Succeeded: the address is translated. */
-			return SBI_FETCH_OK;
-		}
+		if ((entry & (SBI_PTE_R | SBI_PTE_X)) != 0)
+			break;
 
 		/* Otherwise the entry points at the next level's table. */
 		table = ppn << EMULATE_PAGE_SHIFT;
 	}
 
 	/* The last level held a pointer, which is no translation. */
-	return SBI_FETCH_REDIRECT;
+	if (level < 0)
+		return SBI_FETCH_REDIRECT;
+
+	/* A superpage's low page number bits are zero. */
+	page = ppn << EMULATE_PAGE_SHIFT;
+	offset_mask = (1ULL << shift) - 1U;
+	if ((page & offset_mask) != 0)
+		return SBI_FETCH_REDIRECT;
+
+	/* Joins the page with pc's offset in it. */
+	*physical = page | (pc & offset_mask);
+
+	/* Succeeded: the address is translated. */
+	return SBI_FETCH_OK;
 }

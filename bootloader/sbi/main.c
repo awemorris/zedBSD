@@ -51,16 +51,25 @@ sbi_boot(
 	int read;
 	int status;
 
+	/* Clears .bss, which everything after this writes to. */
 	zero_bss();
+
+	/* Finds the tree the loader gave, or the one it placed at the agreed address. */
 	source = (const void *)(uintptr_t)dtb;
 	if (dtb == 0)
 		source = (const void *)(uintptr_t)SBI_DTB_ADDRESS;
 
-	/* Reads the machine, so that a failure can be said on its UART. */
+	/* Reads what the tree says of the machine; a failure is said once the UART is up. */
 	read = sbi_dtb_scan(source, &sbi_machine);
+
+	/* Starts the clock, which times the UART's waits, where the tree gave one. */
 	if (sbi_machine.clint_base != 0 && sbi_machine.timebase != 0)
 		sbi_timer_init(sbi_machine.clint_base, sbi_machine.timebase);
+
+	/* Starts the console, if the tree named one. */
 	sbi_uart_init(sbi_machine.uart_base, sbi_machine.uart_shift, sbi_machine.uart_width);
+
+	/* Refuses a tree that does not describe the machine. */
 	if (read != SBI_DTB_OK)
 		sbi_panic("the device tree does not describe the machine");
 
@@ -68,15 +77,20 @@ sbi_boot(
 	status = sbi_dtb_move((void *)(uintptr_t)SBI_DTB_ADDRESS, SBI_DTB_CAPACITY, source);
 	if (status != SBI_DTB_OK)
 		sbi_panic("the device tree is larger than its place");
+
+	/* Reserves the firmware's memory in the copy, so that the kernel allocates none of it. */
 	status = sbi_dtb_reserve((void *)(uintptr_t)SBI_DTB_ADDRESS, SBI_DTB_CAPACITY, SBI_FIRMWARE_BASE, SBI_RESERVED_SIZE);
 	if (status != SBI_DTB_OK)
 		sbi_panic("the device tree has no room for the reservation");
 
 	/* Every hart but this one is awaited if the tree names it, and left out if not. */
 	for (index = 0; index < SBI_HART_MAX; index++) {
+		/* Starts each record as a hart that is not to be used. */
 		record = sbi_hart_record(index);
 		record->id = index;
 		record->state = SBI_HART_CLOSED;
+
+		/* Expects a hart the tree names. */
 		if ((sbi_machine.hart_present & (1U << index)) != 0 && index != hart)
 			record->state = SBI_HART_ABSENT;
 	}
@@ -86,6 +100,8 @@ sbi_boot(
 	record = sbi_hart_record(hart);
 	record->state = SBI_HSM_STOPPED;
 	record->flags = SBI_HART_ARRIVED;
+
+	/* Says which hart boots. */
 	sbi_uart_puts("SBI: zedBSD firmware, boot hart ");
 	sbi_uart_puthex(hart);
 	sbi_uart_puts("\n");
@@ -109,6 +125,7 @@ sbi_secondary(
 	uint32_t expected;
 	int arrived;
 
+	/* Readies this hart and tells the boot hart it has arrived. */
 	prepare_hart(hart);
 	record = sbi_hart_record(hart);
 	__atomic_fetch_or(&record->flags, SBI_HART_ARRIVED, __ATOMIC_ACQ_REL);
@@ -118,6 +135,8 @@ sbi_secondary(
 	arrived = __atomic_compare_exchange_n(&record->state, &expected, SBI_HSM_STOPPED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 	if (arrived)
 		sbi_hart_wait_forever();
+
+	/* A hart the boot hart gave up on only waits for a reset. */
 	sbi_hart_wait_closed();
 }
 
@@ -131,6 +150,7 @@ sbi_panic(
 	struct sbi_hart *record;
 	uint64_t hart;
 
+	/* Says which hart stops, and why. */
 	hart = sbi_hart_current();
 	sbi_uart_puts("SBI panic on hart ");
 	sbi_uart_puthex(hart);
@@ -146,6 +166,8 @@ sbi_panic(
 
 	/* No interrupt wakes it again. */
 	SBI_CSR_WRITE(SBI_CSR_MIE, 0);
+
+	/* Sleeps for good. */
 	for (;;)
 		__asm__ volatile("wfi" : : : "memory");
 }
@@ -157,7 +179,7 @@ zero_bss(
 {
 	uint64_t *word;
 
-	/* The linker script aligns both ends to 8 bytes. */
+	/* Zeroes .bss a word at a time, both ends aligned to 8 bytes by the linker script. */
 	for (word = (uint64_t *)(uintptr_t)__bss_start; word < (uint64_t *)(uintptr_t)__bss_end; word++)
 		*word = 0;
 }
@@ -177,6 +199,7 @@ prepare_hart(
 	uint64_t number;
 	int present;
 
+	/* A trap from here on is the firmware's own: mscratch zero and the firmware's vector. */
 	record = sbi_hart_record(hart);
 	SBI_CSR_WRITE(SBI_CSR_MSCRATCH, 0);
 	SBI_CSR_WRITE(SBI_CSR_MTVEC, (uintptr_t)sbi_trap_entry);
@@ -194,17 +217,23 @@ prepare_hart(
 	record->has_scounteren = 0;
 	if (present)
 		record->has_scounteren = 1;
+
+	/* The shadow starts with every counter closed to user code. */
 	record->scounteren = 0;
 
-	/* The identity registers, zero where missing. */
+	/* Keeps the vendor's identity, zero where the register is missing. */
 	present = sbi_csr_try_read_mvendorid(&number);
 	record->mvendorid = 0;
 	if (present)
 		record->mvendorid = number;
+
+	/* Keeps the architecture's identity likewise. */
 	present = sbi_csr_try_read_marchid(&number);
 	record->marchid = 0;
 	if (present)
 		record->marchid = number;
+
+	/* Keeps the implementation's identity likewise. */
 	present = sbi_csr_try_read_mimpid(&number);
 	record->mimpid = 0;
 	if (present)
@@ -242,15 +271,22 @@ collect_harts(
 
 	/* Calls each mailbox hart: its argument, then the entry, then an interrupt to wake it. */
 	for (hart = 0; hart < SBI_HART_MAX; hart++) {
+		/* The boot hart is here, and a hart the tree does not name is left alone. */
 		if (hart == boot || (sbi_machine.hart_present & (1U << hart)) == 0)
 			continue;
+
+		/* A hart with no mailbox comes by itself. */
 		if (sbi_machine.release_address[hart] == 0)
 			continue;
+
+		/* The entry is written after the argument, as the entry is what the hart waits for. */
 		mailbox = (volatile uint64_t *)(uintptr_t)sbi_machine.release_address[hart];
 		mailbox[1] = 0;
 		__asm__ volatile("fence rw, w" : : : "memory");
 		mailbox[0] = (uintptr_t)sbi_release_entry;
 		__asm__ volatile("fence rw, o" : : : "memory");
+
+		/* Wakes it, with no request to carry out. */
 		sbi_hart_send(1U << hart, 0U);
 	}
 
@@ -258,14 +294,19 @@ collect_harts(
 	now = sbi_timer_now();
 	deadline = now + sbi_machine.timebase / MAIN_ARRIVAL_DIVISOR;
 	for (;;) {
+		/* Looks for a hart still to come. */
 		waiting = 0;
 		for (hart = 0; hart < SBI_HART_MAX; hart++) {
 			state = __atomic_load_n(&sbi_hart_record(hart)->state, __ATOMIC_SEQ_CST);
 			if (state == SBI_HART_ABSENT)
 				waiting = 1;
 		}
+
+		/* Every expected hart is here. */
 		if (!waiting)
 			break;
+
+		/* Gives up when the time is up. */
 		now = sbi_timer_now();
 		if (now >= deadline)
 			break;
@@ -282,11 +323,16 @@ collect_harts(
 	 * must not jump into memory that is being reloaded.
 	 */
 	for (hart = 0; hart < SBI_HART_MAX; hart++) {
+		/* Only another hart's mailbox was written. */
 		if (hart == boot || sbi_machine.release_address[hart] == 0)
 			continue;
+
+		/* Empties the entry first, then the argument. */
 		mailbox = (volatile uint64_t *)(uintptr_t)sbi_machine.release_address[hart];
 		mailbox[0] = 0;
 		mailbox[1] = 0;
 	}
+
+	/* The mailboxes are empty in memory before anything can reboot the machine. */
 	__asm__ volatile("fence rw, rw" : : : "memory");
 }

@@ -81,6 +81,7 @@ sbi_hart_current(
 {
 	uint64_t hart;
 
+	/* Each hart's number is in mhartid. */
 	SBI_CSR_READ(SBI_CSR_MHARTID, hart);
 
 	/* Succeeded: the hart's number. */
@@ -98,9 +99,8 @@ sbi_hart_init(
 {
 	struct sbi_hart *record;
 
+	/* Records what trap.S reads, and the number. */
 	record = &hart_records[hart];
-
-	/* What trap.S reads, and the number. */
 	record->stack_top = stack_top;
 	record->id = (uint32_t)hart;
 
@@ -127,6 +127,7 @@ sbi_hart_enter(
 	struct sbi_hart *record;
 	uint64_t hart;
 
+	/* Finds the calling hart's record. */
 	hart = sbi_hart_current();
 	record = &hart_records[hart];
 
@@ -156,6 +157,8 @@ sbi_hart_enter(
 
 	/* The trap vector finds the hart's record in mscratch from here on. */
 	SBI_CSR_WRITE(SBI_CSR_MSCRATCH, (uintptr_t)record);
+
+	/* Leaves machine mode for the supervisor. */
 	sbi_enter_supervisor(pc, hart, a1);
 }
 
@@ -212,6 +215,7 @@ sbi_hart_stop(
 	struct sbi_hart *record;
 	uint64_t hart;
 
+	/* Declares the calling hart on its way to a stop. */
 	hart = sbi_hart_current();
 	record = &hart_records[hart];
 	__atomic_store_n(&record->state, SBI_HSM_STOP_PENDING, __ATOMIC_SEQ_CST);
@@ -222,6 +226,8 @@ sbi_hart_stop(
 
 	/* The state says stopped only after all the cleaning, so a start cannot run into it. */
 	__atomic_store_n(&record->state, SBI_HSM_STOPPED, __ATOMIC_SEQ_CST);
+
+	/* Waits for a start, serving what the others ask. */
 	sbi_hart_wait_forever();
 }
 
@@ -239,6 +245,8 @@ sbi_hart_status(
 	available = sbi_hart_available(hart);
 	if (!available)
 		return SBI_ERR_INVALID_PARAM;
+
+	/* Reads the state as it is now. */
 	*state = __atomic_load_n(&hart_records[hart].state, __ATOMIC_SEQ_CST);
 
 	/* Succeeded: the state is the caller's. */
@@ -310,8 +318,11 @@ sbi_hart_running_set(
 	/* Keeps the started and stopping harts. */
 	running = 0;
 	for (hart = 0; hart < SBI_HART_MAX; hart++) {
+		/* A hart outside the set is not asked about. */
 		if ((set & (1U << hart)) == 0)
 			continue;
+
+		/* A stopping hart may still be running supervisor code. */
 		state = __atomic_load_n(&hart_records[hart].state, __ATOMIC_SEQ_CST);
 		if (state == SBI_HSM_STARTED || state == SBI_HSM_STOP_PENDING)
 			running |= 1U << hart;
@@ -333,12 +344,16 @@ sbi_hart_send(
 	uint64_t self;
 	uint32_t hart;
 
+	/* Finds which hart is asking. */
 	self = sbi_hart_current();
 
 	/* Records the request before raising the interrupt that announces it. */
 	for (hart = 0; hart < SBI_HART_MAX; hart++) {
+		/* The caller is served below. */
 		if ((set & (1U << hart)) == 0 || hart == self)
 			continue;
+
+		/* Leaves the bit, then interrupts. */
 		__atomic_fetch_or(&hart_records[hart].requests, request, __ATOMIC_ACQ_REL);
 		__asm__ volatile("fence rw, o" : : : "memory");
 		raise_software(hart);
@@ -366,6 +381,7 @@ sbi_hart_serve(
 	uint64_t self;
 	uint32_t bits;
 
+	/* Takes what was asked of the calling hart. */
 	self = sbi_hart_current();
 	record = &hart_records[self];
 	bits = take_requests(record);
@@ -410,6 +426,7 @@ sbi_hart_fence(
 	uint32_t pending;
 	uint32_t failed;
 
+	/* Finds which hart is asking. */
 	self = sbi_hart_current();
 
 	/* Takes the fence record, serving requests while another holds it. */
@@ -417,6 +434,8 @@ sbi_hart_fence(
 		held = __atomic_exchange_n(&hart_fence_lock, 1U, __ATOMIC_ACQ_REL);
 		if (held == 0)
 			break;
+
+		/* The holder may be waiting for this hart. */
 		sbi_hart_serve();
 	}
 
@@ -436,6 +455,8 @@ sbi_hart_fence(
 		failed = failed_harts();
 		if ((pending & ~failed) == 0)
 			break;
+
+		/* A target may be waiting for this hart. */
 		sbi_hart_serve();
 	}
 
@@ -454,6 +475,7 @@ sbi_hart_wait_forever(
 	uint64_t self;
 	uint32_t bits;
 
+	/* Finds the calling hart's record. */
 	self = sbi_hart_current();
 	record = &hart_records[self];
 
@@ -462,6 +484,8 @@ sbi_hart_wait_forever(
 		bits = sbi_hart_serve();
 		if ((bits & SBI_REQUEST_START) != 0)
 			sbi_hart_enter(record->start_address, record->start_opaque);
+
+		/* Sleeps until the next request. */
 		__asm__ volatile("wfi" : : : "memory");
 	}
 }
@@ -475,15 +499,20 @@ sbi_hart_wait_closed(
 	void)
 {
 	struct sbi_hart *record;
+	uint64_t self;
 	uint32_t bits;
 
-	record = &hart_records[sbi_hart_current()];
+	/* Finds the calling hart's record. */
+	self = sbi_hart_current();
+	record = &hart_records[self];
 
 	/* Sleeps until asked, and leaves only for a reset. */
 	for (;;) {
 		bits = take_requests(record);
 		if ((bits & SBI_REQUEST_RESET) != 0)
 			sbi_reset_depart();
+
+		/* Sleeps until the next request. */
 		__asm__ volatile("wfi" : : : "memory");
 	}
 }
@@ -499,6 +528,7 @@ describe_fence(
 	uint64_t end;
 	uint64_t pages;
 
+	/* The kind and the address space are taken as given. */
 	hart_fence_request.kind = kind;
 	hart_fence_request.asid = asid;
 
@@ -510,10 +540,14 @@ describe_fence(
 	end = start + size;
 	pages = 0;
 	hart_fence_request.whole = 0;
-	if (size == 0 || size == ~(uint64_t)0 || end < start)
+	if (size == 0 ||
+	    size == ~(uint64_t)0 ||
+	    end < start)
 		hart_fence_request.whole = 1;
 	else
 		pages = ((end - 1U) >> HART_PAGE_SHIFT) - (start >> HART_PAGE_SHIFT) + 1U;
+
+	/* A long range costs more page by page than all at once. */
 	if (pages > HART_FENCE_MAX_PAGES)
 		hart_fence_request.whole = 1;
 
@@ -533,25 +567,33 @@ apply_fence(
 	/* An instruction fence covers the whole hart. */
 	if (hart_fence_request.kind == SBI_FENCE_I) {
 		__asm__ volatile("fence.i" : : : "memory");
+
+		/* Nothing more is flushed for it. */
 		return;
 	}
 
 	/* The whole space, of every address space or of one. */
 	if (hart_fence_request.whole) {
+		/* Only the ASID form names the address space. */
 		if (hart_fence_request.kind == SBI_FENCE_VMA)
 			__asm__ volatile("sfence.vma" : : : "memory");
 		else
 			__asm__ volatile("sfence.vma x0, %0" : : "r"(hart_fence_request.asid) : "memory");
+
+		/* The range is inside what was flushed. */
 		return;
 	}
 
 	/* The range, a page at a time. */
 	address = hart_fence_request.address;
 	for (index = 0; index < hart_fence_request.pages; index++) {
+		/* Flushes the page, in every address space or the one named. */
 		if (hart_fence_request.kind == SBI_FENCE_VMA)
 			__asm__ volatile("sfence.vma %0, x0" : : "r"(address) : "memory");
 		else
 			__asm__ volatile("sfence.vma %0, %1" : : "r"(address), "r"(hart_fence_request.asid) : "memory");
+
+		/* Steps to the next page. */
 		address += 1U << HART_PAGE_SHIFT;
 	}
 }
@@ -605,6 +647,7 @@ take_requests(
 {
 	uint32_t bits;
 
+	/* Drops the interrupt, then takes the bits, in that order. */
 	clear_software(record->id);
 	__asm__ volatile("fence o, rw" : : : "memory");
 	bits = __atomic_exchange_n(&record->requests, 0U, __ATOMIC_ACQ_REL);

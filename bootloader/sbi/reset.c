@@ -64,7 +64,9 @@ sbi_reset_supported(
 		return 1;
 
 	/* The boot ROM path only reboots. */
-	if (sbi_machine.sysregs_base != 0 && sbi_machine.reset_vector != 0 && type != SBI_RESET_SHUTDOWN)
+	if (sbi_machine.sysregs_base != 0 &&
+	    sbi_machine.reset_vector != 0 &&
+	    type != SBI_RESET_SHUTDOWN)
 		return 1;
 
 	/* The machine has no way. */
@@ -89,8 +91,12 @@ sbi_reset(
 		code = RESET_TEST_REBOOT;
 		if (type == SBI_RESET_SHUTDOWN)
 			code = RESET_TEST_POWEROFF;
+
+		/* Writes the code to the finisher. */
 		finisher = (volatile uint32_t *)(uintptr_t)sbi_machine.test_base;
 		*finisher = code;
+
+		/* Waits for the machine to go. */
 		for (;;)
 			__asm__ volatile("wfi" : : : "memory");
 	}
@@ -107,6 +113,8 @@ sbi_reset(
 	/* The reset request takes each hart out of here. */
 	for (;;) {
 		sbi_hart_serve();
+
+		/* Sleeps until the request comes. */
 		__asm__ volatile("wfi" : : : "memory");
 	}
 }
@@ -127,6 +135,7 @@ sbi_reset_depart(
 	uint64_t hart;
 	uint32_t held;
 
+	/* Finds which hart is leaving. */
 	hart = sbi_hart_current();
 
 	/* No translation and no interrupt from here on. */
@@ -199,20 +208,26 @@ wait_for_departures(
 	uint32_t hart;
 	uint32_t flags;
 
+	/* Takes every hart but hart 0, and the time to give up at. */
 	others = arrived_harts() & ~1U;
 	now = sbi_timer_now();
 	deadline = now + sbi_machine.timebase / RESET_WAIT_DIVISOR;
 
 	/* Polls the departed flags of the others. */
 	for (;;) {
+		/* Looks for a hart still here. */
 		remaining = 0;
 		for (hart = 0; hart < SBI_HART_MAX; hart++) {
 			flags = __atomic_load_n(&sbi_hart_record(hart)->flags, __ATOMIC_ACQUIRE);
 			if ((others & (1U << hart)) != 0 && (flags & SBI_HART_DEPARTED) == 0)
 				remaining |= 1U << hart;
 		}
+
+		/* Every other hart has left. */
 		if (remaining == 0)
 			return;
+
+		/* Gives up when the time is up. */
 		now = sbi_timer_now();
 		if (now >= deadline)
 			break;

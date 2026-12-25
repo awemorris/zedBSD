@@ -100,8 +100,11 @@ sbi_uart_puts(
 {
 	/* Sends the bytes in order, adding the return before each feed. */
 	for (; *text != '\0'; text++) {
+		/* A terminal needs the return as well as the feed. */
 		if (*text == '\n')
 			sbi_uart_putc('\r');
+
+		/* Sends the byte itself. */
 		sbi_uart_putc(*text);
 	}
 }
@@ -134,6 +137,7 @@ uart_read(
 	uint64_t address;
 	uint32_t word;
 
+	/* Finds the register by the tree's stride. */
 	address = uart_base + ((uint64_t)number << uart_shift);
 
 	/* Makes the access the width the tree asks. */
@@ -154,6 +158,7 @@ uart_write(
 {
 	uint64_t address;
 
+	/* Finds the register by the tree's stride. */
 	address = uart_base + ((uint64_t)number << uart_shift);
 
 	/* Makes the access the width the tree asks. */
@@ -175,11 +180,14 @@ uart_wait_empty(
 
 	/* Without a clock the wait is a count of reads. */
 	if (uart_wait_ticks == 0) {
+		/* Reads the status a bounded number of times. */
 		for (spins = 0; spins < UART_WAIT_SPINS; spins++) {
 			status = uart_read(UART_REGISTER_LSR);
 			if ((status & UART_LSR_THRE) != 0)
 				return 1;
 		}
+
+		/* The transmitter stayed busy. */
 		return 0;
 	}
 
@@ -190,6 +198,8 @@ uart_wait_empty(
 		status = uart_read(UART_REGISTER_LSR);
 		if ((status & UART_LSR_THRE) != 0)
 			break;
+
+		/* Gives up when the time is up. */
 		now = sbi_timer_now();
 		if (now >= deadline)
 			return 0;

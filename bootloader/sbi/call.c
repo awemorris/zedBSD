@@ -52,12 +52,15 @@ sbi_call(
 	uint64_t extension;
 	uint64_t function;
 
+	/* Takes the extension and function the caller names. */
 	extension = frame->x[SBI_REG_A7];
 	function = frame->x[SBI_REG_A6];
 
 	/* The legacy calls of the earlier specification are not offered. */
 	if (extension <= SBI_EXT_LEGACY_LAST) {
 		frame->x[SBI_REG_A0] = (uint64_t)(long)SBI_ERR_NOT_SUPPORTED;
+
+		/* a1 is the caller's still. */
 		return;
 	}
 
@@ -113,6 +116,8 @@ sbi_supervisor_range(
 	/* The range must lie inside the memory, without wrapping. */
 	if (address < sbi_machine.memory_base)
 		return 0;
+
+	/* Its end is compared as a length, which cannot overflow. */
 	offset = address - sbi_machine.memory_base;
 	if (offset >= sbi_machine.memory_size || size > sbi_machine.memory_size - offset)
 		return 0;
@@ -135,8 +140,11 @@ call_base(
 	struct call_result result;
 	const struct sbi_hart *record;
 	uint64_t wanted;
+	uint64_t hart;
 
-	record = sbi_hart_record(sbi_hart_current());
+	/* Finds the calling hart's record, and starts from a successful answer. */
+	hart = sbi_hart_current();
+	record = sbi_hart_record(hart);
 	result.error = SBI_SUCCESS;
 	result.value = 0;
 
@@ -162,6 +170,7 @@ call_base(
 		    wanted == SBI_EXT_SRST ||
 		    wanted == SBI_EXT_DBCN)
 			result.value = 1;
+
 		break;
 	case SBI_BASE_MVENDORID:
 		result.value = (long)record->mvendorid;
@@ -188,16 +197,23 @@ call_time(
 	const struct sbi_frame *frame)
 {
 	struct call_result result;
+	uint64_t hart;
 
+	/* The answer of a call that succeeds. */
 	result.error = SBI_SUCCESS;
 	result.value = 0;
 
 	/* The extension has set_timer alone. */
 	if (function != SBI_TIME_SET_TIMER) {
 		result.error = SBI_ERR_NOT_SUPPORTED;
+
+		/* Nothing is armed. */
 		return result;
 	}
-	sbi_timer_set(sbi_hart_current(), frame->x[SBI_REG_A0]);
+
+	/* Arms the calling hart's timer. */
+	hart = sbi_hart_current();
+	sbi_timer_set(hart, frame->x[SBI_REG_A0]);
 
 	/* Succeeded: the timer is armed. */
 	return result;
@@ -213,6 +229,7 @@ call_ipi(
 	uint32_t set;
 	uint32_t running;
 
+	/* The answer of a function the extension lacks. */
 	result.error = SBI_ERR_NOT_SUPPORTED;
 	result.value = 0;
 
@@ -242,6 +259,7 @@ call_fence(
 	struct call_result result;
 	uint32_t set;
 
+	/* The answer of a function the extension lacks. */
 	result.error = SBI_ERR_NOT_SUPPORTED;
 	result.value = 0;
 
@@ -269,6 +287,7 @@ call_hart(
 {
 	struct call_result result;
 
+	/* The answer of a function the extension lacks. */
 	result.error = SBI_ERR_NOT_SUPPORTED;
 	result.value = 0;
 
@@ -302,6 +321,7 @@ call_reset(
 	uint32_t reason;
 	int supported;
 
+	/* The answer of a function the extension lacks. */
 	result.error = SBI_ERR_NOT_SUPPORTED;
 	result.value = 0;
 
@@ -315,6 +335,8 @@ call_reset(
 	result.error = SBI_ERR_INVALID_PARAM;
 	if (type > SBI_RESET_WARM_REBOOT)
 		return result;
+
+	/* So is such a reason. */
 	if (reason > SBI_RESET_REASON_FAILURE)
 		return result;
 
@@ -322,6 +344,8 @@ call_reset(
 	supported = sbi_reset_supported(type);
 	if (!supported) {
 		result.error = SBI_ERR_NOT_SUPPORTED;
+
+		/* The machine stays up. */
 		return result;
 	}
 
@@ -342,6 +366,7 @@ call_console(
 	uint64_t index;
 	int usable;
 
+	/* The answer of a function the extension lacks. */
 	result.error = SBI_ERR_NOT_SUPPORTED;
 	result.value = 0;
 
@@ -349,8 +374,12 @@ call_console(
 	if (function == SBI_DBCN_WRITE_BYTE) {
 		sbi_uart_putc((char)(uint8_t)frame->x[SBI_REG_A0]);
 		result.error = SBI_SUCCESS;
+
+		/* The byte is written. */
 		return result;
 	}
+
+	/* Only write and read take a buffer. */
 	if (function != SBI_DBCN_WRITE && function != SBI_DBCN_READ)
 		return result;
 
@@ -361,6 +390,8 @@ call_console(
 	result.error = SBI_ERR_INVALID_PARAM;
 	if (high != 0)
 		return result;
+
+	/* A buffer with bytes in it must be memory the supervisor may use. */
 	if (bytes != 0) {
 		usable = sbi_supervisor_range(address, bytes);
 		if (!usable)
@@ -375,8 +406,12 @@ call_console(
 	/* Writes at most one share of the buffer and reports how much. */
 	if (bytes > CALL_CONSOLE_BYTES)
 		bytes = CALL_CONSOLE_BYTES;
+
+	/* Sends the share a byte at a time. */
 	for (index = 0; index < bytes; index++)
 		sbi_uart_putc(*(const volatile char *)(uintptr_t)(address + index));
+
+	/* Reports the share's size. */
 	result.value = (long)bytes;
 
 	/* Succeeded: the caller writes the rest if there is one. */
@@ -401,11 +436,14 @@ resolve_harts(
 	uint64_t hart;
 	int bit;
 
+	/* Takes the harts there are. */
 	available = sbi_hart_available_set();
 
 	/* A base of all ones means every hart, whatever the mask. */
 	if (base == ~(uint64_t)0) {
 		*set = available;
+
+		/* Every hart is named. */
 		return SBI_SUCCESS;
 	}
 
@@ -416,13 +454,20 @@ resolve_harts(
 	/* Every bit set must name a hart there is. */
 	named = 0;
 	for (bit = 0; bit < 64; bit++) {
+		/* A clear bit names nothing. */
 		if ((mask & (1ULL << bit)) == 0)
 			continue;
+
+		/* A set bit must name a hart that is there. */
 		hart = base + (uint64_t)bit;
 		if (hart >= SBI_HART_MAX || (available & (1U << hart)) == 0)
 			return SBI_ERR_INVALID_PARAM;
+
+		/* Adds it to the set. */
 		named |= 1U << hart;
 	}
+
+	/* Hands the set to the caller. */
 	*set = named;
 
 	/* Succeeded: the harts named. */

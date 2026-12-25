@@ -58,6 +58,7 @@ sbi_timer_init(
 {
 	uint64_t pending;
 
+	/* Keeps the CLINT and the rate for every later call. */
 	timer_clint = clint_base;
 	timer_timebase = timebase;
 
@@ -72,6 +73,7 @@ sbi_timer_init(
 		timer_notify_bit = SBI_MIP_STIP;
 
 #ifdef SBI_TEST_FORCE_SSIP
+	/* A test build never uses STIP. */
 	timer_notify_bit = SBI_MIP_SSIP;
 #endif
 }
@@ -87,6 +89,7 @@ sbi_timer_now(
 {
 	uint64_t now;
 
+	/* Reads mtime in one access. */
 	now = *(volatile uint64_t *)(uintptr_t)(timer_clint + CLINT_MTIME_OFFSET);
 
 	/* Succeeded: the counter's value. */
@@ -170,6 +173,7 @@ sbi_timer_quiet(
 {
 	volatile uint64_t *compare;
 
+	/* Masks first, then moves the deadline out of reach. */
 	SBI_CSR_CLEAR(SBI_CSR_MIE, SBI_MIP_MTIP);
 	compare = (volatile uint64_t *)(uintptr_t)(timer_clint + CLINT_MTIMECMP_OFFSET + CLINT_MTIMECMP_STRIDE * hart);
 	*compare = ~(uint64_t)0;
