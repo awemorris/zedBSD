@@ -653,6 +653,12 @@ space_place(
 		cell = (struct vm_cell *)(void *)space->head.nursery_next;
 		space->head.nursery_next += bytes;
 		space_nursery_open(space);
+
+		/* The copy that emptied the nursery has poisoned it. */
+		if (space->modes.poison != 0U)
+			heap_unpoison(cell, bytes);
+
+		/* The header, as the other places come with it. */
 		cell->size = (uint32_t)(bytes / 8U);
 		cell->gc = 0;
 		return cell;
@@ -678,7 +684,7 @@ space_unwritten(
 	size_t left;
 	size_t part;
 
-	/* A collection has poisoned the place, which may be written again. */
+	/* What follows the header may be written, wherever the place was before. */
 	contents = (unsigned char *)cell + sizeof(*cell);
 	left = (size_t)cell->size * 8U - sizeof(*cell);
 	heap_unpoison(contents, left);
