@@ -280,6 +280,7 @@ enum computed_property {
 	COMPUTED_ASPECT_RATIO,
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
+	COMPUTED_CLIP_RULE,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
 	COMPUTED_CONTAINER_NAME,
@@ -864,6 +865,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
+	{ "clip-rule", COMPUTED_CLIP_RULE },
 	{ "contain", COMPUTED_CONTAIN },
 	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
@@ -5594,6 +5596,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_FILL_RULE:
 		error = computed_name(computed_fill_rules, 2, style->fill_rule, out);
+		break;
+	case COMPUTED_CLIP_RULE:
+		error = computed_name(computed_fill_rules, 2, style->clip_rule, out);
 		break;
 	case COMPUTED_OBJECT_FIT:
 		error = computed_name(computed_object_fits, 5, style->object_fit, out);

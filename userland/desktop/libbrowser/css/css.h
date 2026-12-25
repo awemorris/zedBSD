@@ -1956,6 +1956,7 @@ struct css_style {
 	int stroke_linecap;
 	int stroke_linejoin;
 	int fill_rule;
+	int clip_rule;
 	int text_anchor;
 	int dominant_baseline;
 	struct vm_string *fill_url;

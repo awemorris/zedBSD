@@ -465,6 +465,7 @@ static const struct values_name values_names[] = {
 	{ "stroke-dashoffset", CSS_PROP_STROKE_DASHOFFSET },
 	{ "stroke-dasharray", CSS_PROP_STROKE_DASHARRAY },
 	{ "fill-rule", CSS_PROP_FILL_RULE },
+	{ "clip-rule", CSS_PROP_CLIP_RULE },
 	{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
 	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
 	{ "stop-color", CSS_PROP_STOP_COLOR },
@@ -10073,6 +10074,7 @@ values_single(
 		table = values_stroke_linejoin;
 		break;
 	case CSS_PROP_FILL_RULE:
+	case CSS_PROP_CLIP_RULE:
 		table = values_fill_rule;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:

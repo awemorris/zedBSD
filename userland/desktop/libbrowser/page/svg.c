@@ -6752,6 +6752,7 @@ svg_css_apply(
 	style->stroke_cap = computed->stroke_linecap;
 	style->stroke_join = computed->stroke_linejoin;
 	style->rule = computed->fill_rule != 0 ? SVG_EVENODD : SVG_NONZERO;
+	style->clip_rule = computed->clip_rule != 0 ? SVG_EVENODD : SVG_NONZERO;
 	style->anchor = computed->text_anchor;
 	if (computed->dominant_baseline >= 0 && computed->dominant_baseline <= (int)SVG_BASELINE_BOTTOM)
 		style->baseline = (enum svg_baseline)computed->dominant_baseline;
@@ -6831,6 +6832,7 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_linecap, sizeof(computed->stroke_linecap));
 	hash = svg_hash_bytes(hash, &computed->stroke_linejoin, sizeof(computed->stroke_linejoin));
 	hash = svg_hash_bytes(hash, &computed->fill_rule, sizeof(computed->fill_rule));
+	hash = svg_hash_bytes(hash, &computed->clip_rule, sizeof(computed->clip_rule));
 	hash = svg_hash_bytes(hash, &computed->text_anchor, sizeof(computed->text_anchor));
 	hash = svg_hash_bytes(hash, &computed->dominant_baseline, sizeof(computed->dominant_baseline));
 	hash = svg_hash_bytes(hash, &computed->opacity, sizeof(computed->opacity));
