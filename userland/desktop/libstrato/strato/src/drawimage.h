@@ -972,8 +972,8 @@ DRAW_IMAGE_3D_ALPHA(
                         continue;
                 if (max_x == INT_MIN)
                         continue;
-                if (max_x < 0 || min_x >= dw)
-                        continue;	/* Wholly off the screen. */
+                if (max_x < 0)
+                        continue;	/* Wholly left of the screen. */
 
                 tx = scbuf1[y].sc_min_tx;
                 ty = scbuf1[y].sc_min_ty;
@@ -1131,8 +1131,8 @@ DRAW_IMAGE_3D_ADD(
                         continue;
                 if (max_x == INT_MIN)
                         continue;
-                if (max_x < 0 || min_x >= dw)
-                        continue;	/* Wholly off the screen. */
+                if (max_x < 0)
+                        continue;	/* Wholly left of the screen. */
                 if (max_x >= dw)
                         max_x = dw - 1;
 
@@ -1302,8 +1302,8 @@ DRAW_IMAGE_3D_SUB(
                         continue;
                 if (max_x == INT_MIN)
                         continue;
-                if (max_x < 0 || min_x >= dw)
-                        continue;	/* Wholly off the screen. */
+                if (max_x < 0)
+                        continue;	/* Wholly left of the screen. */
                 if (max_x >= dw)
                         max_x = dw - 1;
 
@@ -1471,8 +1471,8 @@ DRAW_IMAGE_3D_DIM(
                         continue;
                 if (max_x == INT_MIN)
                         continue;
-                if (max_x < 0 || min_x >= dw)
-                        continue;	/* Wholly off the screen. */
+                if (max_x < 0)
+                        continue;	/* Wholly left of the screen. */
                 if (max_x >= dw)
                         max_x = dw - 1;
 
