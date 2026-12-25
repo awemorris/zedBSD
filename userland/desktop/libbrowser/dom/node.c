@@ -140,18 +140,18 @@ dom_element_create(
 	element->created = document->generation;
 	element->url_epoch = document->url_epoch;
 
-	/* Finds the tag number from the name folded to lower case (SVG names keep their case). */
+	/* Finds the tag number (HTML tags require exact lowercase; SVG names like foreignObject fold). */
 	wb_units_init(&lower);
 	error = wb_units_reserve(&lower, local_name->length);
 	if (error == 0) {
 		for (index = 0; index < local_name->length; index++) {
 			unit = vm_string_at(local_name, index);
-			if (unit >= 'A' && unit <= 'Z')
+			if (ns != DOM_NS_HTML && unit >= 'A' && unit <= 'Z')
 				unit = (uint16_t)(unit + 0x20U);
 			lower.data[index] = unit;
 		}
 
-		/* The folded name is complete; its tag number is looked up. */
+		/* The name is complete; its tag number is looked up. */
 		lower.length = local_name->length;
 		element->tag = (uint16_t)dom_tag_lookup(lower.data, lower.length);
 	}
