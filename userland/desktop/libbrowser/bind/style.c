@@ -274,6 +274,7 @@ static int style_line_break(const uint16_t *units, size_t start, size_t end);
 static int style_value_suspect(const uint16_t *units, size_t start, size_t end);
 static int style_name_decode(const uint16_t *units, size_t start, size_t end, struct wb_units *out, int *ok);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
+static void style_trim_comments(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
 static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, const struct style_previous *previous, struct style_starts *starts, struct vm_string **written, int *readback);
 static int style_serialize(struct vm_realm *realm, const struct style_list *list, int canonical, struct wb_units *units, int *lossy, const struct style_previous *previous, struct style_starts *starts);
@@ -296,6 +297,8 @@ static int style_take_covered(struct vm_realm *realm, struct style_list *list, s
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -310,7 +313,7 @@ static int style_canonical_grid_placement(struct vm_realm *realm, const struct v
 static int style_canonical_flex(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_wide_keyword(const struct vm_string *value);
 static int style_canonical_overflow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
-static int style_canonical_comments(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
+static int style_canonical_comments(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_space(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_substitutes(const struct wb_units *source);
 static int style_space_plain(const struct vm_string *value);
@@ -1520,8 +1523,10 @@ style_parse_one(
 	custom = 0;
 	if (lower.length >= 2U &&
 	    lower.data[0] == '-' &&
-	    lower.data[1] == '-')
+	    lower.data[1] == '-') {
 		custom = 1;
+		style_trim_comments(units, &value_start, &end);
+	}
 	if (end == value_start && !custom) {
 		wb_units_release(&lower);
 		return 0;
@@ -1774,6 +1779,44 @@ style_trim(
 			break;
 		(*end)--;
 	}
+}
+
+/* Moves *start past leading and *end before trailing whitespace and CSS comments. */
+static void
+style_trim_comments(
+	const uint16_t *units,
+	size_t *start,
+	size_t *end)
+{
+	struct style_scan scan;
+	size_t at;
+	size_t step;
+	size_t first;
+	size_t last;
+	int was_comment;
+	int plain;
+
+	/* Scans forward so strings, escapes and unquoted URLs are never mistaken for comments. */
+	memset(&scan, 0, sizeof(scan));
+	first = *end;
+	last = *start;
+	for (at = *start; at < *end; at += step) {
+		was_comment = scan.comment;
+		step = style_scan_step(&scan, units[at], at + 1U < *end ? (int32_t)units[at + 1U] : -1, &plain);
+		if (was_comment || scan.comment)
+			continue;
+		if (plain && style_is_space(units[at]))
+			continue;
+		if (first == *end)
+			first = at;
+		last = at + step;
+	}
+	if (first == *end) {
+		*end = *start;
+		return;
+	}
+	*start = first;
+	*end = last;
 }
 
 /*
@@ -2276,7 +2319,7 @@ style_set(
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
-	status = style_canonical_comments(realm, value, &value);
+	status = style_canonical_comments(realm, name, value, &value);
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
@@ -3334,6 +3377,84 @@ cleanup:
  * property's, as it is); the setters and the declarations read from text
  * both keep this form.
  */
+/* Converts a percentage value on an opacity property to its canonical number form. */
+static int
+style_canonical_opacity(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	char text[64];
+	char formatted[64];
+	char *end;
+	double number;
+	size_t index;
+	uint16_t unit;
+
+	/* Only the five alpha-value opacity properties with a trailing '%'. */
+	*out = value;
+	if (!vm_string_equal_ascii(name, "opacity") &&
+	    !vm_string_equal_ascii(name, "fill-opacity") &&
+	    !vm_string_equal_ascii(name, "stroke-opacity") &&
+	    !vm_string_equal_ascii(name, "stop-opacity") &&
+	    !vm_string_equal_ascii(name, "flood-opacity"))
+		return 0;
+	if (value->length < 2U || value->length >= sizeof(text) || vm_string_at(value, value->length - 1U) != '%')
+		return 0;
+
+	/* Copies the numeric prefix before '%' and parses it as a finite number. */
+	for (index = 0; index + 1U < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 0x80U)
+			return 0;
+		text[index] = (char)unit;
+	}
+	text[index] = '\0';
+	end = NULL;
+	number = strtod(text, &end);
+	if (end == NULL || *end != '\0' || number != number || number - number != 0.0)
+		return 0;
+
+	/* Converts percentage to number without clamping; avoids -0. */
+	number /= 100.0;
+	if (number == 0.0)
+		number = 0.0;
+	snprintf(formatted, sizeof(formatted), "%g", number);
+	*out = vm_atom_from_ascii(realm->heap, formatted);
+	if (*out == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/* Reorders "<side> legacy" on justify-items into canonical "legacy <side>". */
+static int
+style_canonical_legacy(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	const char *canonical;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "justify-items"))
+		return 0;
+	canonical = NULL;
+	if (vm_string_equal_ascii(value, "center legacy"))
+		canonical = "legacy center";
+	else if (vm_string_equal_ascii(value, "left legacy"))
+		canonical = "legacy left";
+	else if (vm_string_equal_ascii(value, "right legacy"))
+		canonical = "legacy right";
+	if (canonical == NULL)
+		return 0;
+	*out = vm_atom_from_ascii(realm->heap, canonical);
+	if (*out == NULL)
+		return ENOMEM;
+	return 0;
+}
+
 static int
 style_canonical_value(
 	struct vm_realm *realm,
@@ -3359,6 +3480,8 @@ style_canonical_value(
 		style_canonical_size,
 		style_canonical_whole,
 		style_canonical_list_style,
+		style_canonical_opacity,
+		style_canonical_legacy,
 	};
 	struct vm_cell *root;
 	size_t index;
@@ -4187,15 +4310,17 @@ style_canonical_display(
 	return 0;
 }
 
-/* Takes the comments out of a value (and the space around it), unless it holds a string. */
+/* Takes the comments out of a value (for a custom property, only leading and trailing comments and whitespace). */
 static int
 style_canonical_comments(
 	struct vm_realm *realm,
+	const struct vm_string *name,
 	struct vm_string *value,
 	struct vm_string **out)
 {
 	struct wb_units source;
 	struct wb_units canonical;
+	size_t start;
 	size_t index;
 	size_t end;
 	int changed;
@@ -4206,6 +4331,20 @@ style_canonical_comments(
 	wb_units_init(&source);
 	status = vm_string_append_units(value, &source);
 	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+
+	/* A custom property strips only leading and trailing whitespace and comments, preserving interior ones. */
+	if (style_name_starts(name, "--")) {
+		start = 0;
+		end = source.length;
+		style_trim_comments(source.data, &start, &end);
+		if (start != 0 || end != source.length) {
+			*out = vm_string_from_units(realm->heap, source.data + start, end - start);
+			if (*out == NULL)
+				status = ENOMEM;
+		}
 		wb_units_release(&source);
 		return status;
 	}
@@ -5370,7 +5509,8 @@ style_place_words(
 	const struct style_piece *part)
 {
 	if (style_units_is(part->units, part->length, "safe") || style_units_is(part->units, part->length, "unsafe") ||
-	    style_units_is(part->units, part->length, "first") || style_units_is(part->units, part->length, "last"))
+	    style_units_is(part->units, part->length, "first") || style_units_is(part->units, part->length, "last") ||
+	    style_units_is(part->units, part->length, "legacy"))
 		return 2;
 	return 1;
 }

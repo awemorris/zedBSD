@@ -627,6 +627,7 @@ static const struct values_name values_names[] = {
 	{ "contain-intrinsic-inline-size", CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE },
 	{ "contain-intrinsic-block-size", CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE },
 	{ "overflow-clip-margin", CSS_PROP_OVERFLOW_CLIP_MARGIN },
+	{ "overlay", CSS_PROP_OVERLAY },
 	{ "x", CSS_PROP_SVG_X },
 	{ "y", CSS_PROP_SVG_Y },
 	{ "cx", CSS_PROP_SVG_CX },
@@ -1056,7 +1057,14 @@ static const struct values_keyword values_content_visibility[] = {
 static const struct values_keyword values_visibility[] = {
 	{ "visible", 0 },
 	{ "hidden", 1 },
-	{ "collapse", 1 },
+	{ "collapse", 2 },
+	{ NULL, 0 }
+};
+
+/* The keywords of overlay. */
+static const struct values_keyword values_overlay[] = {
+	{ "none", 0 },
+	{ "auto", 1 },
 	{ NULL, 0 }
 };
 
@@ -4587,6 +4595,7 @@ enum {
 	SHAPE_AT,
 	SHAPE_ROUND,
 	SHAPE_SLASH,
+	SHAPE_AUTO,
 	SHAPE_WORD
 };
 
@@ -4709,6 +4718,8 @@ shape_read_item(
 			item->kind = SHAPE_AT;
 		else if (strcmp(item->text, "round") == 0)
 			item->kind = SHAPE_ROUND;
+		else if (strcmp(item->text, "auto") == 0)
+			item->kind = SHAPE_AUTO;
 		else
 			return 0;
 		return 1;
@@ -4976,6 +4987,7 @@ shape_write_radial(
 static int
 shape_write_inset(
 	struct wb_units *out,
+	int mode,
 	const struct shape_item *items,
 	size_t count,
 	int *known)
@@ -4999,20 +5011,30 @@ shape_write_inset(
 			break;
 		}
 	}
-	if (round < 1U || round > 4U) {
+	if (mode == 0 ? (round < 1U || round > 4U) : (round != 4U)) {
 		*known = 0;
 		return 0;
 	}
 	for (index = 0; index < round; index++) {
-		if (items[index].kind != SHAPE_VALUE) {
+		if (items[index].kind != SHAPE_VALUE && (mode != 2 || items[index].kind != SHAPE_AUTO)) {
 			*known = 0;
 			return 0;
 		}
 	}
-	shape_expand(items, round, offsets);
-	error = shape_put(out, "inset(");
-	if (error == 0)
-		error = shape_write_sides(out, offsets);
+	error = shape_put(out, mode == 1 ? "xywh(" : mode == 2 ? "rect(" : "inset(");
+	if (error == 0) {
+		if (mode == 0) {
+			shape_expand(items, round, offsets);
+			error = shape_write_sides(out, offsets);
+		} else {
+			for (index = 0; error == 0 && index < 4U; index++) {
+				if (index > 0U)
+					error = shape_put(out, " ");
+				if (error == 0)
+					error = shape_put(out, items[index].text);
+			}
+		}
+	}
 	if (error != 0 || round == count) {
 		if (error == 0)
 			error = shape_put(out, ")");
@@ -5569,6 +5591,78 @@ css_offset_shape_canonical(
 }
 
 /* The canonical form of a shape: the value's characters are those of value, or source when value is NULL. */
+/* Writes path(): optional evenodd fill rule and normalized SVG path data string. */
+static int
+shape_write_path(
+	struct wb_units *out,
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	int *known)
+{
+	char *text;
+	size_t index;
+	size_t at;
+	int evenodd;
+	int error;
+
+	index = begin;
+	evenodd = 0;
+	while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index < end && tokens[index].type == CSS_TOKEN_IDENT) {
+		evenodd = css_ident_equal(&tokens[index], "evenodd");
+		if (!evenodd && !css_ident_equal(&tokens[index], "nonzero")) {
+			*known = 0;
+			return 0;
+		}
+		index++;
+		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA) {
+			*known = 0;
+			return 0;
+		}
+		index++;
+		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+	}
+	if (index >= end || tokens[index].type != CSS_TOKEN_STRING) {
+		*known = 0;
+		return 0;
+	}
+	at = index + 1U;
+	while (at < end && tokens[at].type == CSS_TOKEN_WHITESPACE)
+		at++;
+	if (at != end) {
+		*known = 0;
+		return 0;
+	}
+	text = wb_arena_alloc(arena, tokens[index].length + 1U);
+	if (text == NULL)
+		return ENOMEM;
+	for (at = 0; at < tokens[index].length; at++) {
+		if (tokens[index].text[at] == 0 || tokens[index].text[at] >= 0x80U) {
+			*known = 0;
+			return 0;
+		}
+		text[at] = (char)tokens[index].text[at];
+	}
+	text[at] = '\0';
+	error = shape_put(out, evenodd ? "path(evenodd, \"" : "path(\"");
+	if (error == 0) {
+		error = css_offset_path_data_write(text, 0, out);
+		if (error == EINVAL) {
+			*known = 0;
+			return 0;
+		}
+	}
+	if (error == 0)
+		error = shape_put(out, "\")");
+	return error;
+}
+
 static int
 shape_canonical(
 	const char *fallback,
@@ -5656,17 +5750,27 @@ shape_canonical(
 		inner = index + 1U;
 		if (css_ident_equal(&tokens[index], "polygon")) {
 			error = shape_write_polygon(&shape, units.data, tokens, inner, index + used - 1U, &known);
+		} else if (css_ident_equal(&tokens[index], "path")) {
+			error = shape_write_path(&shape, &arena, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "shape")) {
 			error = shape_write_function(&shape, units.data, tokens, inner, index + used - 1U, &known);
 		} else if (css_ident_equal(&tokens[index], "circle") || css_ident_equal(&tokens[index], "ellipse") ||
-		    css_ident_equal(&tokens[index], "inset")) {
-			if (!shape_collect(units.data, tokens, inner, index + used - 1U,
-			    css_ident_equal(&tokens[index], "inset"), items, &number)) {
+		    css_ident_equal(&tokens[index], "inset") || css_ident_equal(&tokens[index], "xywh") ||
+		    css_ident_equal(&tokens[index], "rect")) {
+			int is_box_fn;
+
+			is_box_fn = css_ident_equal(&tokens[index], "inset") || css_ident_equal(&tokens[index], "xywh") ||
+			    css_ident_equal(&tokens[index], "rect");
+			if (!shape_collect(units.data, tokens, inner, index + used - 1U, is_box_fn, items, &number)) {
 				known = 0;
 				break;
 			}
 			if (css_ident_equal(&tokens[index], "inset"))
-				error = shape_write_inset(&shape, items, number, &known);
+				error = shape_write_inset(&shape, 0, items, number, &known);
+			else if (css_ident_equal(&tokens[index], "xywh"))
+				error = shape_write_inset(&shape, 1, items, number, &known);
+			else if (css_ident_equal(&tokens[index], "rect"))
+				error = shape_write_inset(&shape, 2, items, number, &known);
 			else
 				error = shape_write_radial(&shape, css_ident_equal(&tokens[index], "ellipse"), items, number,
 				    &known);
@@ -8395,13 +8499,13 @@ values_single(
 		return 0;
 	}
 
-	/* Its style is a border's except hidden, and auto a solid one. */
+	/* Its style is a border's except hidden, and auto carries its own keyword code (10). */
 	if (property == CSS_PROP_OUTLINE_STYLE) {
 		is_auto = css_ident_equal(&tokens[0], "auto");
 		if (count == 1 &&
 		    is_auto) {
 			value->kind = CSS_VALUE_KEYWORD;
-			value->keyword = CSS_BORDER_SOLID;
+			value->keyword = 10;
 			return 0;
 		}
 
@@ -8675,6 +8779,24 @@ values_single(
 			return 0;
 		}
 
+		/* justify-items accepts legacy paired with left, right, or center in either order. */
+		if (property == CSS_PROP_JUSTIFY_ITEMS &&
+		    (css_ident_equal(parts[0], "legacy") || css_ident_equal(parts[1], "legacy"))) {
+			const struct css_token *other;
+
+			other = css_ident_equal(parts[0], "legacy") ? parts[1] : parts[0];
+			value->kind = CSS_VALUE_KEYWORD;
+			if (css_ident_equal(other, "left"))
+				value->keyword = CSS_ALIGN_LEFT | 0x8000;
+			else if (css_ident_equal(other, "right"))
+				value->keyword = CSS_ALIGN_RIGHT | 0x8000;
+			else if (css_ident_equal(other, "center"))
+				value->keyword = CSS_ALIGN_CENTER | 0x8000;
+			else
+				return EINVAL;
+			return 0;
+		}
+
 		/* Only safe or unsafe can prefix the remaining single-position parser. */
 		is_safe = css_ident_equal(parts[0], "safe");
 		if (!is_safe) {
@@ -8687,11 +8809,21 @@ values_single(
 		error = values_single(parse, property, parts[1], 1U, value);
 		if (error != 0)
 			return error;
+
+		/* safe and unsafe apply only to positional alignment keywords. */
+		if (value->keyword != CSS_ALIGN_START && value->keyword != CSS_ALIGN_END &&
+		    value->keyword != CSS_ALIGN_CENTER && value->keyword != CSS_ALIGN_FLEX_START &&
+		    value->keyword != CSS_ALIGN_FLEX_END && value->keyword != CSS_ALIGN_SELF_START &&
+		    value->keyword != CSS_ALIGN_SELF_END && value->keyword != CSS_ALIGN_LEFT &&
+		    value->keyword != CSS_ALIGN_RIGHT)
+			return EINVAL;
 		is_safe = css_ident_equal(parts[0], "safe");
 		if (is_safe)
 			value->keyword |= 0x1000;
+		else
+			value->keyword |= 0x4000;
 
-		/* Succeeded: the original safe-position flag is retained. */
+		/* Succeeded: the overflow-position flag is retained. */
 		return 0;
 	}
 
@@ -8734,12 +8866,6 @@ values_single(
 			return EINVAL;
 		value->kind = CSS_VALUE_NUMBER;
 		value->number = fixed.type == VALUES_FIXED_PERCENT ? fixed.value / 100.0f : fixed.value;
-
-		/* The number, held in range as the one-token form is. */
-		if (value->number < 0)
-			value->number = 0;
-		if (value->number > 1)
-			value->number = 1;
 		return 0;
 	}
 
@@ -8787,6 +8913,9 @@ values_single(
 		break;
 	case CSS_PROP_VISIBILITY:
 		table = values_visibility;
+		break;
+	case CSS_PROP_OVERLAY:
+		table = values_overlay;
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
@@ -8931,8 +9060,15 @@ values_single(
 	case CSS_PROP_FLEX_WRAP:
 		table = values_flex_wrap;
 		break;
-	case CSS_PROP_JUSTIFY_CONTENT:
 	case CSS_PROP_JUSTIFY_ITEMS:
+		if (css_ident_equal(&tokens[0], "legacy")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_ALIGN_NORMAL | 0x8000;
+			return 0;
+		}
+		table = values_align;
+		break;
+	case CSS_PROP_JUSTIFY_CONTENT:
 	case CSS_PROP_ALIGN_ITEMS:
 	case CSS_PROP_ALIGN_CONTENT:
 	case CSS_PROP_ALIGN_SELF:
@@ -9029,7 +9165,7 @@ values_single(
 		return error;
 	}
 
-	/* opacity (and the SVG fill, stroke, stop and flood opacities): a number or a percentage, held between 0 and 1. */
+	/* opacity (and the SVG fill, stroke, stop and flood opacities): a number or a percentage, clamped at computed time. */
 	if (property == CSS_PROP_OPACITY || property == CSS_PROP_FILL_OPACITY || property == CSS_PROP_STROKE_OPACITY ||
 	    property == CSS_PROP_STOP_OPACITY || property == CSS_PROP_FLOOD_OPACITY) {
 		value->kind = CSS_VALUE_NUMBER;
@@ -9040,12 +9176,6 @@ values_single(
 		} else {
 			return EINVAL;
 		}
-
-		/* The number, held in range. */
-		if (value->number < 0)
-			value->number = 0;
-		if (value->number > 1)
-			value->number = 1;
 		return 0;
 	}
 
@@ -16494,11 +16624,17 @@ values_place_value(
 {
 	const struct css_token *token;
 
-	/* A prefix word takes the word after it. */
+	/* A prefix word takes the word after it; legacy pairs with a side only in the justify (second) slot. */
 	token = &tokens[starts[first]];
 	if (first + 1U < components && token->type == CSS_TOKEN_IDENT &&
 	    (css_ident_equal(token, "first") || css_ident_equal(token, "last") ||
-	    css_ident_equal(token, "safe") || css_ident_equal(token, "unsafe")))
+	    css_ident_equal(token, "safe") || css_ident_equal(token, "unsafe") ||
+	    (first > 0U && css_ident_equal(token, "legacy"))))
+		return first + 2U;
+	if (first > 0U && first + 1U < components && tokens[starts[first + 1U]].type == CSS_TOKEN_IDENT &&
+	    css_ident_equal(&tokens[starts[first + 1U]], "legacy") &&
+	    token->type == CSS_TOKEN_IDENT &&
+	    (css_ident_equal(token, "left") || css_ident_equal(token, "right") || css_ident_equal(token, "center")))
 		return first + 2U;
 
 	/* One word. */
@@ -17443,6 +17579,8 @@ values_clip_path_data(
 	if (shape->points == NULL)
 		return ENOMEM;
 	shape->kind = CSS_SHAPE_POLYGON;
+	shape->evenodd = found == 3U && css_ident_equal(items[0], "evenodd");
+	shape->path_data = text;
 	shape->point_count = 4;
 	for (index = 0; index < 4U; index++) {
 		shape->points[index][0].kind = CSS_VALUE_LENGTH;
@@ -17815,6 +17953,7 @@ values_shape_basic(
 			index++;
 		if (index < arg_count && args[index].type == CSS_TOKEN_IDENT &&
 		    (css_ident_equal(&args[index], "nonzero") || css_ident_equal(&args[index], "evenodd"))) {
+			shape->evenodd = css_ident_equal(&args[index], "evenodd");
 			index++;
 			while (index < arg_count && args[index].type == CSS_TOKEN_WHITESPACE)
 				index++;

@@ -191,6 +191,8 @@ enum computed_property {
 	COMPUTED_TRANSFORM_BOX,
 	COMPUTED_ISOLATION,
 	COMPUTED_OVERLAY,
+	COMPUTED_OUTLINE,
+	COMPUTED_PLACE_ITEMS,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -469,7 +471,7 @@ static void computed_names_add(struct css_line_names *out, const struct css_line
 static int computed_track_minimum(const struct css_track *track, struct wb_units *out);
 static int computed_track_breadth(const struct css_track *track, struct wb_units *out);
 static int computed_name(const char *const *names, size_t count, int value, struct wb_units *out);
-static int computed_align(int value, int flex, struct wb_units *out);
+static int computed_align(int value, unsigned flags, unsigned bit, struct wb_units *out);
 static void computed_pseudo_display(struct css_style *style, int pseudo);
 static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style, int pseudo);
 static int computed_cascaded_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
@@ -775,6 +777,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "flex-basis", COMPUTED_FLEX_BASIS },
 	{ "justify-content", COMPUTED_JUSTIFY_CONTENT },
 	{ "justify-items", COMPUTED_JUSTIFY_ITEMS },
+	{ "place-items", COMPUTED_PLACE_ITEMS },
 	{ "align-items", COMPUTED_ALIGN_ITEMS },
 	{ "align-self", COMPUTED_ALIGN_SELF },
 	{ "justify-self", COMPUTED_JUSTIFY_SELF },
@@ -782,6 +785,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "order", COMPUTED_ORDER },
 	{ "row-gap", COMPUTED_ROW_GAP },
 	{ "column-gap", COMPUTED_COLUMN_GAP },
+	{ "outline", COMPUTED_OUTLINE },
 	{ "outline-width", COMPUTED_OUTLINE_WIDTH },
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
 	{ "outline-color", COMPUTED_OUTLINE_COLOR },
@@ -914,7 +918,7 @@ static const char *const computed_positions[] = { "static", "relative", "absolut
 static const char *const computed_floats[] = { "none", "left", "right", "both" };
 
 /* The names of visibility. */
-static const char *const computed_visibilities[] = { "visible", "hidden" };
+static const char *const computed_visibilities[] = { "visible", "hidden", "collapse" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
 static const char *const computed_pointer_events[] = { "auto", "none" };
@@ -1049,12 +1053,7 @@ static const char *const computed_flex_directions[] = { "row", "row-reverse", "c
 /* The names of flex-wrap, by enum css_flex_wrap. */
 static const char *const computed_flex_wraps[] = { "nowrap", "wrap", "wrap-reverse" };
 
-/* The names of the alignments, by enum css_align (stretch is normal's). */
-static const char *const computed_aligns[] = {
-	"auto", "normal", "stretch", "flex-start", "flex-end", "center", "baseline", "space-between", "space-around", "space-evenly"
-};
-
-/* Grid self-alignment uses start and end rather than Flexbox's flex-start and flex-end. */
+/* Alignment keywords, by enum css_align (start/end flex spelling handled in computed_align). */
 static const char *const computed_justifies[] = {
 	"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between", "space-around", "space-evenly", "left", "right", "self-start", "self-end"
 };
@@ -4088,6 +4087,7 @@ computed_hash_fields(
 			break;
 		case COMPUTED_VISIBILITY:
 			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
+			value = computed_hash_bytes(value, &style->visibility_collapse, sizeof(style->visibility_collapse));
 			break;
 		case COMPUTED_BOX_SHADOW:
 			value = computed_hash_shadows(value, style->shadows, style->shadow_count, style->current_shadows);
@@ -4482,7 +4482,7 @@ computed_write_keyword(
 		error = computed_name(computed_floats, 4, style->clear, out);
 		break;
 	case COMPUTED_VISIBILITY:
-		error = computed_name(computed_visibilities, 2, style->visibility, out);
+		error = computed_name(computed_visibilities, 3, style->visibility_collapse != 0 ? 2 : style->visibility, out);
 		break;
 	case COMPUTED_OVERFLOW:
 		error = computed_write_overflow(style, out);
@@ -5253,37 +5253,61 @@ computed_write_keyword(
 			error = computed_name(computed_flex_wraps, 3, style->flex_wrap, out);
 		break;
 	case COMPUTED_JUSTIFY_CONTENT:
-		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, (style->flex_keywords & 1u) != 0, out);
+		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, style->flex_keywords, 1u, out);
 		break;
 	case COMPUTED_JUSTIFY_ITEMS:
-		error = computed_name(computed_justifies, 14, style->justify_items, out);
+		error = 0;
+		if ((style->flex_keywords & 0x4000000u) != 0U)
+			error = computed_ascii("legacy ", out);
+		if (error == 0)
+			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, out);
 		break;
+	case COMPUTED_PLACE_ITEMS: {
+		struct wb_units align_part;
+		struct wb_units justify_part;
+
+		wb_units_init(&align_part);
+		wb_units_init(&justify_part);
+		if (style->last_baselines & 4u)
+			error = computed_ascii("last baseline", &align_part);
+		else
+			error = computed_align(style->align_items, style->flex_keywords, 4u, &align_part);
+		if (error == 0 && (style->flex_keywords & 0x4000000u) != 0U)
+			error = computed_ascii("legacy ", &justify_part);
+		if (error == 0)
+			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, &justify_part);
+		if (error == 0)
+			error = wb_units_append(out, align_part.data, align_part.length);
+		if (error == 0 && (align_part.length != justify_part.length ||
+		    (align_part.length != 0U && memcmp(align_part.data, justify_part.data, align_part.length * sizeof(uint16_t)) != 0))) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = wb_units_append(out, justify_part.data, justify_part.length);
+		}
+		wb_units_release(&justify_part);
+		wb_units_release(&align_part);
+		break;
+	}
 	case COMPUTED_ALIGN_ITEMS:
 		if (style->last_baselines & 4u)
 			error = computed_ascii("last baseline", out);
 		else
-			error = computed_align(style->align_items, (style->flex_keywords & 4u) != 0, out);
+			error = computed_align(style->align_items, style->flex_keywords, 4u, out);
 		break;
 	case COMPUTED_ALIGN_SELF:
 		if (style->last_baselines & 8u)
 			error = computed_ascii("last baseline", out);
-		else if (style->align_self == CSS_ALIGN_SELF_START)
-			error = computed_ascii("self-start", out);
-		else if (style->align_self == CSS_ALIGN_SELF_END)
-			error = computed_ascii("self-end", out);
 		else
-			error = computed_align(style->align_self, (style->flex_keywords & 8u) != 0, out);
+			error = computed_align(style->align_self, style->flex_keywords, 8u, out);
 		break;
 	case COMPUTED_JUSTIFY_SELF:
 		if (style->last_baselines & 0x100u)
 			error = computed_ascii("last baseline", out);
-		else if (style->justify_self == CSS_ALIGN_ANCHOR_CENTER)
-			error = computed_ascii("anchor-center", out);
 		else
-			error = computed_name(computed_justifies, 14, style->justify_self, out);
+			error = computed_align(style->justify_self, style->flex_keywords, 0x100u, out);
 		break;
 	case COMPUTED_ALIGN_CONTENT:
-		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, (style->flex_keywords & 2u) != 0, out);
+		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, style->flex_keywords, 2u, out);
 		break;
 	case COMPUTED_ORDER:
 		error = computed_number(style->order, out);
@@ -5294,12 +5318,30 @@ computed_write_keyword(
 	case COMPUTED_COLUMN_GAP:
 		error = computed_length(&style->column_gap, out);
 		break;
+	case COMPUTED_OUTLINE:
+		error = computed_color(style->outline_color, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0) {
+			if (style->outline_style_auto)
+				error = computed_ascii("auto", out);
+			else
+				error = computed_name(computed_border_styles, 10, style->outline_style, out);
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(style->outline_width_cascaded, out);
+		break;
 	case COMPUTED_OUTLINE_WIDTH:
 		/* An outline of no style draws nothing, but its width is still the one the cascade gave (a border's is not, above). */
 		error = computed_pixels(style->outline_width_cascaded, out);
 		break;
 	case COMPUTED_OUTLINE_STYLE:
-		error = computed_name(computed_border_styles, 10, style->outline_style, out);
+		if (style->outline_style_auto)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_name(computed_border_styles, 10, style->outline_style, out);
 		break;
 	case COMPUTED_OUTLINE_COLOR:
 		error = computed_color(style->outline_color, out);
@@ -6332,8 +6374,18 @@ computed_shape_polygon(
 	unsigned index;
 	int error;
 
+	/* path() keeps its SVG path string for serialization while using polygon bounds for layout/paint. */
+	if (shape->path_data != NULL) {
+		error = computed_ascii(shape->evenodd ? "path(evenodd, \"" : "path(\"", out);
+		if (error == 0)
+			error = css_offset_path_data_write(shape->path_data, 1, out);
+		if (error == 0)
+			error = computed_ascii("\")", out);
+		return error;
+	}
+
 	/* Each vertex. */
-	error = computed_ascii("polygon(", out);
+	error = computed_ascii(shape->evenodd ? "polygon(evenodd, " : "polygon(", out);
 	if (error != 0)
 		return error;
 	for (index = 0; index < shape->point_count; index++) {
@@ -7623,26 +7675,34 @@ computed_calc_term(
 	return computed_ascii(" + ", out);
 }
 
-/* Writes a flex alignment keyword; start and end keep the spelling they were written in. */
+/* Writes an alignment keyword with any safe/unsafe overflow-position prefix. */
 static int
 computed_align(
 	int value,
-	int flex,
+	unsigned flags,
+	unsigned bit,
 	struct wb_units *out)
 {
 	int error;
 
+	error = 0;
+	if ((flags & (bit << 4)) != 0U)
+		error = computed_ascii("safe ", out);
+	else if ((flags & (bit << 16)) != 0U)
+		error = computed_ascii("unsafe ", out);
+	if (error != 0)
+		return error;
 	if (value == CSS_ALIGN_START) {
-		error = computed_ascii(flex ? "flex-start" : "start", out);
+		error = computed_ascii((flags & bit) != 0U ? "flex-start" : "start", out);
 		return error;
 	}
 	if (value == CSS_ALIGN_END) {
-		error = computed_ascii(flex ? "flex-end" : "end", out);
+		error = computed_ascii((flags & bit) != 0U ? "flex-end" : "end", out);
 		return error;
 	}
 	if (value == CSS_ALIGN_ANCHOR_CENTER)
 		return computed_ascii("anchor-center", out);
-	error = computed_name(computed_aligns, 10, value, out);
+	error = computed_name(computed_justifies, 14, value, out);
 	return error;
 }
 

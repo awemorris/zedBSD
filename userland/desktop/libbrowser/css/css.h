@@ -1234,6 +1234,8 @@ struct css_shape {
 	const struct css_gradient *gradient;
 	/* shape(): the fill rule, the starting point (x then y) and the commands (command_count of them), kept as the engine keeps the shape. */
 	int evenodd;
+	/* path(): raw ASCII SVG path data string kept in the engine arena (NULL for non-path shapes). */
+	const char *path_data;
 	struct css_length from[2];
 	const struct css_shape_command *commands;
 	unsigned command_count;
@@ -1815,6 +1817,8 @@ struct css_style {
 	int overflow_x;
 	int overflow_y;
 	int visibility;
+	/* Nonzero when visibility was specified as collapse (visibility stays 1 for hidden-equivalent layout/paint). */
+	int visibility_collapse;
 	/* overlay: 1 (auto) while the element is in the top layer (an open popover, a modal dialog) or a transition keeps it there, else 0 (none). */
 	int overlay;
 	struct css_length width;
@@ -1974,6 +1978,8 @@ struct css_style {
 	uint32_t accent_color;
 	int accent_set;
 	int outline_style;
+	/* Nonzero when outline-style was specified as auto (outline_style stays CSS_BORDER_SOLID for paint). */
+	int outline_style_auto;
 	uint32_t outline_color;
 	float outline_offset;
 

@@ -623,6 +623,8 @@ enum css_property {
 	CSS_PROP_SCROLL_SNAP_TYPE,
 	CSS_PROP_SCROLL_SNAP_ALIGN,
 	CSS_PROP_SCROLL_SNAP_STOP,
+	/* overlay: UA-controlled top-layer participation (none or auto). */
+	CSS_PROP_OVERLAY,
 	CSS_PROP_COUNT
 };
 
@@ -897,6 +899,8 @@ struct css_declared_shape {
 	const struct css_gradient *gradient;
 	/* shape(): the fill rule, the starting point and the commands (in the parse's arena). */
 	int evenodd;
+	/* path(): raw ASCII SVG path data string (NULL for non-path shapes). */
+	const char *path_data;
 	struct css_value from[2];
 	struct css_declared_shape_command *commands;
 	unsigned command_count;
