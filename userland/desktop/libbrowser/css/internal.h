@@ -1573,6 +1573,8 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/* Looks up a CSS named color (ASCII case-insensitive); returns 0 and its 24-bit RGB, or ENOENT. */
+int css_named_color_rgb(const uint16_t *text, size_t length, uint32_t *rgb);
 /*
  * Reads one length or percentage, a single token or a calc(), min(), max() or clamp(), into a declared value (the
  * calculation in the parse's arena); EINVAL for another value, or ENOMEM.

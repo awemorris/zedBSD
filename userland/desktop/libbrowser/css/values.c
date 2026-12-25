@@ -4014,6 +4014,54 @@ css_parse_color(
 }
 
 /*
+ * Looks up a CSS named color in UTF-16 text without ASCII case.
+ *
+ * Returns 0 and writes the 24-bit sRGB value on match, or ENOENT otherwise.
+ */
+int
+css_named_color_rgb(
+	const uint16_t *text,
+	size_t length,
+	uint32_t *rgb)
+{
+	size_t index;
+	size_t at;
+	const char *name;
+	uint16_t unit;
+	int matched;
+
+	/* Rejects an empty name immediately. */
+	if (length == 0)
+		return ENOENT;
+
+	/* Compares the candidate against each named color in the CSS table. */
+	for (index = 0; values_colors[index].name != NULL; index++) {
+		name = values_colors[index].name;
+		matched = 1;
+		for (at = 0; at < length; at++) {
+			if (name[at] == '\0') {
+				matched = 0;
+				break;
+			}
+			unit = text[at];
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit - 'A' + 'a');
+			if (unit != (uint16_t)(unsigned char)name[at]) {
+				matched = 0;
+				break;
+			}
+		}
+		if (matched && name[length] == '\0') {
+			*rgb = values_colors[index].rgb;
+			return 0;
+		}
+	}
+
+	/* Reports that no CSS named color matched. */
+	return ENOENT;
+}
+
+/*
  * Parses the value of the filter property into the parse's arena: none, or
  * a list of filter functions (values_filters()).  Returns 0, EINVAL for
  * another value, or ENOMEM.

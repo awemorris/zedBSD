@@ -1270,6 +1270,7 @@ static int cascade_resolve_url(struct css_engine *engine, struct dom_element *el
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
 static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static const struct css_style *cascade_quirks_color(struct css_engine *engine, const struct dom_element *element);
+static const struct dom_element *cascade_document_body(struct css_engine *engine, const struct dom_element *element);
 static int cascade_quirks_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
@@ -1279,14 +1280,16 @@ static int cascade_hint_font_size(struct wb_units *units, const struct vm_string
 static const struct dom_element *cascade_cell_table(const struct dom_element *element);
 static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
 static int cascade_svg_transform_has_units(const char *text);
+static int cascade_hint_hex_digit(uint16_t unit);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_url(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_white(uint16_t unit);
 static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
 static int cascade_svg_hint_of(const struct vm_string *name);
-static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
+static int cascade_hint_add(struct css_engine *engine, struct dom_element *element, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
 static int cascade_names_urls(const struct css_declaration *declarations, size_t count);
 static void cascade_hints_init(struct cascade_hints *hints);
@@ -8865,6 +8868,46 @@ cascade_quirks_color(
 	return cached->style;
 }
 
+/* Finds the document's HTML body element for document-level presentational hints, or NULL if none. */
+static const struct dom_element *
+cascade_document_body(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_document *document;
+	const struct dom_node *root;
+	const struct dom_node *child;
+
+	/* Document-level body hints apply only inside the light tree of a document. */
+	document = element->node.document;
+	if (document == NULL)
+		return NULL;
+	if (engine->shadow_scopes && cascade_tree_scope(element) != NULL)
+		return NULL;
+
+	/* Finds the document element, which must be an HTML html element. */
+	root = NULL;
+	for (child = document->node.first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT) {
+			root = child;
+			break;
+		}
+	}
+	if (root == NULL || !dom_element_is(root, DOM_NS_HTML, DOM_TAG_HTML))
+		return NULL;
+
+	/* Returns the first body child of html unless a frameset comes first. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_BODY))
+			return (const struct dom_element *)child;
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_FRAMESET))
+			return NULL;
+	}
+
+	/* Reports that the document has no HTML body element. */
+	return NULL;
+}
+
 /*
  * Adds the user agent's quirks-mode declarations of an HTML table, resetting
  * the inherited text and font properties to their initial values (its color
@@ -8971,12 +9014,15 @@ cascade_presentational(
 {
 	const struct vm_string *value;
 	const struct dom_element *owner_table;
+	const struct dom_element *doc_body;
 	struct wb_units units;
+	int body;
 	int table;
 	int cell;
 	int row;
 	int row_group;
 	int font;
+	int visited;
 	const struct vm_string *svg_values[CASCADE_SVG_HINT_COUNT];
 	size_t index;
 	int dimension;
@@ -8984,6 +9030,7 @@ cascade_presentational(
 	int error;
 
 	/* Classifies the elements that accept each old HTML attribute. */
+	body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 	table = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE);
 	cell = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TH);
@@ -9055,10 +9102,76 @@ cascade_presentational(
 	if (error == 0 && (cell || row || row_group) && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_vertical_align);
 
-	/* Legacy table colors and font colors are still used by simple pages. */
+	/* Legacy table colors, body colors/margins/background, and font colors are still used by simple pages. */
 	value = cascade_html_attribute(element, "bgcolor");
-	if (error == 0 && (table || cell || row || row_group) && value != NULL)
+	if (error == 0 && (body || table || cell || row || row_group) && value != NULL)
 		error = cascade_hint_color(&units, "background-color", value);
+	if (error == 0 && body) {
+		value = dom_attribute_ascii(element, "text");
+		if (value != NULL)
+			error = cascade_hint_color(&units, "color", value);
+		value = dom_attribute_ascii(element, "background");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_url(&units, "background-image", value);
+		value = dom_attribute_ascii(element, "marginheight");
+		if (error == 0 && value != NULL) {
+			error = cascade_hint_length(&units, "margin-top", value);
+			if (error == 0)
+				error = cascade_hint_length(&units, "margin-bottom", value);
+		}
+		value = dom_attribute_ascii(element, "topmargin");
+		if (error == 0 && value != NULL) {
+			error = cascade_hint_length(&units, "margin-top", value);
+			if (error == 0)
+				error = cascade_hint_length(&units, "margin-bottom", value);
+		}
+		value = dom_attribute_ascii(element, "marginwidth");
+		if (error == 0 && value != NULL) {
+			error = cascade_hint_length(&units, "margin-left", value);
+			if (error == 0)
+				error = cascade_hint_length(&units, "margin-right", value);
+		}
+		value = dom_attribute_ascii(element, "leftmargin");
+		if (error == 0 && value != NULL) {
+			error = cascade_hint_length(&units, "margin-left", value);
+			if (error == 0)
+				error = cascade_hint_length(&units, "margin-right", value);
+		}
+	}
+
+	/* Document body link, vlink, and alink attributes color hyperlinks while keeping :visited out of the script-visible pass. */
+	if (error == 0 && cascade_is_link(engine, element)) {
+		doc_body = cascade_document_body(engine, element);
+		if (doc_body != NULL) {
+			if (!engine->work.visited_pass) {
+				if (dom_attribute_ascii(doc_body, "vlink") != NULL)
+					engine->work.visited_looked = 1;
+				value = dom_attribute_ascii(doc_body, "link");
+				if (value != NULL)
+					error = cascade_hint_color(&units, "color", value);
+			} else {
+				visited = 0;
+				if (engine->work.ahead) {
+					if (engine->work.visited_read == NULL ||
+					    engine->work.visited_read(engine->work.visited_read_context, element, &visited) != 0) {
+						cascade_stop(engine, CSS_STOP_VISITED);
+						visited = 0;
+					}
+				} else {
+					visited = engine->visited_lookup(engine->visited_context, element);
+				}
+				value = dom_attribute_ascii(doc_body, visited ? "vlink" : "link");
+				if (value != NULL)
+					error = cascade_hint_color(&units, "color", value);
+			}
+			if (error == 0 && (element->user_state & css_index_user_state(CSS_PSEUDO_ACTIVE)) != 0U) {
+				value = dom_attribute_ascii(doc_body, "alink");
+				if (value != NULL)
+					error = cascade_hint_color(&units, "color", value);
+			}
+		}
+	}
+
 	value = cascade_html_attribute(element, "color");
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
@@ -9186,7 +9299,7 @@ cascade_presentational(
 	}
 
 	/* The sanitized declarations, each parsed once for the engine. */
-	error = cascade_hint_add(engine, scratch, &units, matches);
+	error = cascade_hint_add(engine, element, scratch, &units, matches);
 	wb_units_release(&units);
 	return error;
 }
@@ -9199,11 +9312,13 @@ cascade_presentational(
 static int
 cascade_hint_add(
 	struct css_engine *engine,
+	struct dom_element *element,
 	struct wb_arena *scratch,
 	const struct wb_units *units,
 	struct wb_vector *matches)
 {
 	const struct css_declaration *declarations;
+	struct css_declaration *resolved;
 	size_t count;
 	size_t start;
 	size_t end;
@@ -9223,6 +9338,19 @@ cascade_hint_add(
 			return error;
 		if (error != 0)
 			continue;
+
+		/* Resolves hint URLs against the element's base URL in a scratch copy so the cached hint table stays immutable. */
+		if ((engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(declarations, count)) {
+			error = css_parse_declarations(engine->heap, scratch, units->data + start, end - start, &resolved, &count);
+			if (error == ENOMEM)
+				return error;
+			if (error != 0)
+				continue;
+			error = cascade_resolve_urls(engine, element, resolved, count);
+			if (error == ENOMEM)
+				return error;
+			declarations = resolved;
+		}
 		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL, 0U);
 		if (error != 0)
 			return error;
@@ -9745,9 +9873,220 @@ cascade_hint_font_size(
 	return error;
 }
 
-/* Appends a legacy named or hexadecimal color, excluding CSS punctuation. */
+/* Returns the numeric value of an ASCII hex digit, or -1 otherwise. */
+static int
+cascade_hint_hex_digit(
+	uint16_t unit)
+{
+	if (unit >= '0' && unit <= '9')
+		return (int)(unit - '0');
+	if (unit >= 'a' && unit <= 'f')
+		return (int)(unit - 'a' + 10);
+	if (unit >= 'A' && unit <= 'F')
+		return (int)(unit - 'A' + 10);
+	return -1;
+}
+
+/* Appends a legacy HTML color parsed according to the legacy colour value rules. */
 static int
 cascade_hint_color(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	static const char hex_digits[] = "0123456789abcdef";
+	static const char transparent_word[] = "transparent";
+	uint16_t trimmed[128];
+	char digits[132];
+	char formatted[8];
+	uint32_t rgb;
+	size_t first;
+	size_t last;
+	size_t len;
+	size_t index;
+	size_t comp_len;
+	size_t r_off;
+	size_t g_off;
+	size_t b_off;
+	uint16_t unit;
+	int is_transparent;
+	int r0;
+	int r1;
+	int g0;
+	int g1;
+	int b0;
+	int b1;
+	int error;
+
+	/* Rejects an empty attribute value. */
+	if (value->length == 0)
+		return 0;
+
+	/* Strips leading and trailing ASCII whitespace. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (!cascade_hint_white(unit))
+			break;
+		first++;
+	}
+	last = value->length;
+	while (last > first) {
+		unit = vm_string_at(value, last - 1U);
+		if (!cascade_hint_white(unit))
+			break;
+		last--;
+	}
+	if (first == last)
+		return 0;
+
+	/* Rejects the transparent keyword. */
+	len = last - first;
+	if (len == 11U) {
+		is_transparent = 1;
+		for (index = 0; index < 11U; index++) {
+			unit = vm_string_at(value, first + index);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit - 'A' + 'a');
+			if (unit != (uint16_t)(unsigned char)transparent_word[index]) {
+				is_transparent = 0;
+				break;
+			}
+		}
+		if (is_transparent)
+			return 0;
+	}
+
+	/* Matches a CSS named color before applying legacy hex recovery. */
+	if (len <= 128U) {
+		for (index = 0; index < len; index++)
+			trimmed[index] = vm_string_at(value, first + index);
+		if (css_named_color_rgb(trimmed, len, &rgb) == 0) {
+			formatted[0] = '#';
+			formatted[1] = hex_digits[(rgb >> 20) & 0xfU];
+			formatted[2] = hex_digits[(rgb >> 16) & 0xfU];
+			formatted[3] = hex_digits[(rgb >> 12) & 0xfU];
+			formatted[4] = hex_digits[(rgb >> 8) & 0xfU];
+			formatted[5] = hex_digits[(rgb >> 4) & 0xfU];
+			formatted[6] = hex_digits[rgb & 0xfU];
+			formatted[7] = '\0';
+			error = cascade_hint_ascii(units, property);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ":");
+			if (error == 0)
+				error = cascade_hint_ascii(units, formatted);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ";");
+			return error;
+		}
+	}
+
+	/* Expands a 4-character #RGB shorthand directly. */
+	if (len == 4U && vm_string_at(value, first) == '#') {
+		r0 = cascade_hint_hex_digit(vm_string_at(value, first + 1U));
+		g0 = cascade_hint_hex_digit(vm_string_at(value, first + 2U));
+		b0 = cascade_hint_hex_digit(vm_string_at(value, first + 3U));
+		if (r0 >= 0 && g0 >= 0 && b0 >= 0) {
+			formatted[0] = '#';
+			formatted[1] = hex_digits[r0];
+			formatted[2] = hex_digits[r0];
+			formatted[3] = hex_digits[g0];
+			formatted[4] = hex_digits[g0];
+			formatted[5] = hex_digits[b0];
+			formatted[6] = hex_digits[b0];
+			formatted[7] = '\0';
+			error = cascade_hint_ascii(units, property);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ":");
+			if (error == 0)
+				error = cascade_hint_ascii(units, formatted);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ";");
+			return error;
+		}
+	}
+
+	/* Truncates to 128 code units, drops a leading #, and replaces non-hex units with 0. */
+	if (len > 128U)
+		len = 128U;
+	index = 0;
+	if (vm_string_at(value, first) == '#') {
+		first++;
+		len--;
+	}
+	for (index = 0; index < len; index++) {
+		unit = vm_string_at(value, first + index);
+		if (cascade_hint_hex_digit(unit) >= 0)
+			digits[index] = (char)unit;
+		else
+			digits[index] = '0';
+	}
+
+	/* Pads with trailing zeros to a nonzero multiple of three. */
+	while (len == 0 || (len % 3U) != 0U) {
+		digits[len] = '0';
+		len++;
+	}
+
+	/* Splits into three equal components and trims leading characters as specified. */
+	comp_len = len / 3U;
+	r_off = 0;
+	g_off = comp_len;
+	b_off = comp_len * 2U;
+	if (comp_len > 8U) {
+		r_off += comp_len - 8U;
+		g_off += comp_len - 8U;
+		b_off += comp_len - 8U;
+		comp_len = 8U;
+	}
+	while (comp_len > 2U && digits[r_off] == '0' && digits[g_off] == '0' && digits[b_off] == '0') {
+		r_off++;
+		g_off++;
+		b_off++;
+		comp_len--;
+	}
+
+	/* Extracts the two hex digits for each channel (a 1-digit component has a leading zero). */
+	if (comp_len == 1U) {
+		r0 = 0;
+		r1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[r_off]);
+		g0 = 0;
+		g1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[g_off]);
+		b0 = 0;
+		b1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[b_off]);
+	} else {
+		r0 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[r_off]);
+		r1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[r_off + 1U]);
+		g0 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[g_off]);
+		g1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[g_off + 1U]);
+		b0 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[b_off]);
+		b1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[b_off + 1U]);
+	}
+
+	/* Writes the normalized hex color declaration. */
+	formatted[0] = '#';
+	formatted[1] = hex_digits[r0];
+	formatted[2] = hex_digits[r1];
+	formatted[3] = hex_digits[g0];
+	formatted[4] = hex_digits[g1];
+	formatted[5] = hex_digits[b0];
+	formatted[6] = hex_digits[b1];
+	formatted[7] = '\0';
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	if (error == 0)
+		error = cascade_hint_ascii(units, formatted);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Appends a quoted CSS url() declaration for a legacy URL attribute such as body background. */
+static int
+cascade_hint_url(
 	struct wb_units *units,
 	const char *property,
 	const struct vm_string *value)
@@ -9756,48 +10095,42 @@ cascade_hint_color(
 	size_t last;
 	size_t index;
 	uint16_t unit;
-	int allowed;
 	int error;
 
-	/* Trims spaces around the color. */
+	/* Strips leading and trailing ASCII whitespace; an empty value makes no hint. */
 	first = 0;
-	while (first < value->length) {
-		unit = vm_string_at(value, first);
-		if (unit != ' ')
-			break;
+	while (first < value->length && cascade_hint_white(vm_string_at(value, first)))
 		first++;
-	}
-
-	/* Trims the trailing spaces. */
 	last = value->length;
-	while (last > first) {
-		unit = vm_string_at(value, last - 1U);
-		if (unit != ' ')
-			break;
+	while (last > first && cascade_hint_white(vm_string_at(value, last - 1U)))
 		last--;
-	}
-
-	/* An empty value is not a color hint. */
 	if (first == last)
 		return 0;
 
-	/* Rejects punctuation which could add another declaration. */
-	for (index = first; index < last; index++) {
-		unit = vm_string_at(value, index);
-		allowed = unit == '#' || (unit >= '0' && unit <= '9') ||
-		    (unit >= 'A' && unit <= 'Z') || (unit >= 'a' && unit <= 'z');
-		if (!allowed)
-			return 0;
-	}
-
-	/* Writes the safe color declaration. */
+	/* Writes property:url("...") with CSS string escaping so semicolons and quotes stay inside the URL. */
 	error = cascade_hint_ascii(units, property);
 	if (error == 0)
-		error = cascade_hint_ascii(units, ":");
-	for (index = first; index < last && error == 0; index++)
-		error = wb_units_append_code_point(units, vm_string_at(value, index));
+		error = cascade_hint_ascii(units, ":url(\"");
+	for (index = first; index < last && error == 0; index++) {
+		unit = vm_string_at(value, index);
+		if (unit == '"' || unit == '\\') {
+			error = wb_units_append_code_point(units, '\\');
+			if (error == 0)
+				error = wb_units_append_code_point(units, unit);
+		} else if (unit == ';') {
+			error = cascade_hint_ascii(units, "\\3b ");
+		} else if (unit == '\n') {
+			error = cascade_hint_ascii(units, "\\a ");
+		} else if (unit == '\r') {
+			error = cascade_hint_ascii(units, "\\d ");
+		} else if (unit == '\f') {
+			error = cascade_hint_ascii(units, "\\c ");
+		} else {
+			error = wb_units_append_code_point(units, unit);
+		}
+	}
 	if (error == 0)
-		error = cascade_hint_ascii(units, ";");
+		error = cascade_hint_ascii(units, "\");");
 
 	/* Reports whether the declaration was written. */
 	return error;
@@ -17012,6 +17345,7 @@ cascade_user_change(
 	struct dom_element *element,
 	unsigned features)
 {
+	const struct dom_element *doc_body;
 	unsigned changing;
 	unsigned scope;
 	int marked;
@@ -17040,6 +17374,13 @@ cascade_user_change(
 
 	/* What the selectors that name them reach. */
 	scope |= cascade_user_scope(engine, element, features);
+
+	/* A hyperlink whose document body sets alink changes color on :active even without an author :active rule. */
+	if ((changing & css_index_user_state(CSS_PSEUDO_ACTIVE)) != 0U && cascade_is_link(engine, element)) {
+		doc_body = cascade_document_body(engine, element);
+		if (doc_body != NULL && dom_attribute_ascii(doc_body, "alink") != NULL)
+			scope |= CSS_RESTYLE_SELF;
+	}
 	return scope;
 }
 
@@ -19376,7 +19717,12 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "border", "cellspacing", "cellpadding", "align", "valign", "bgcolor", "color", "clear", "nowrap", "size", "face", "type" };
+	static const char *const names[] = {
+		"width", "height", "border", "cellspacing", "cellpadding", "align", "valign",
+		"bgcolor", "color", "clear", "nowrap", "size", "face", "type",
+		"text", "background", "link", "vlink", "alink",
+		"topmargin", "leftmargin", "marginwidth", "marginheight"
+	};
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
@@ -19471,6 +19817,7 @@ cascade_share_begin(
 	struct cascade_share *share)
 {
 	const struct css_style *body;
+	const struct dom_element *doc_body;
 	const struct cascade_cached *slot;
 	struct dom_element *above;
 	struct dom_attribute *attribute;
@@ -19528,6 +19875,17 @@ cascade_share_begin(
 	/* Its direction follows its text, which no key holds. */
 	if (!share->refused && cascade_dir_state(element) == CASCADE_DIR_AUTO)
 		share->refused = 1;
+
+	/* A body background URL resolves against the element's base URL, and a link with body alink reads :active state. */
+	if (!share->refused && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BODY &&
+	    (engine->url_resolve != NULL || engine->element_url_resolve != NULL) &&
+	    dom_attribute_ascii(element, "background") != NULL)
+		share->refused = 1;
+	if (!share->refused && cascade_is_link(engine, element)) {
+		doc_body = cascade_document_body(engine, element);
+		if (doc_body != NULL && dom_attribute_ascii(doc_body, "alink") != NULL)
+			share->refused = 1;
+	}
 
 	/*
 	 * A parent that shows another font size than the one it goes to: the element's size is measured from both (css_engine_commit
@@ -19970,6 +20328,10 @@ cascade_share_change_reaches(
 
 	/* The class and the id are in a key; so are the attributes the selectors read (the string's hash is a cache, which asking changes). */
 	if (vm_string_equal(attribute, engine->atom_class) || vm_string_equal(attribute, engine->atom_id))
+		return 1;
+	if (element->tag == DOM_TAG_BODY &&
+	    (vm_string_equal_ascii(attribute, "link") || vm_string_equal_ascii(attribute, "vlink") ||
+	     vm_string_equal_ascii(attribute, "alink") || vm_string_equal_ascii(attribute, "text")))
 		return 1;
 	return cascade_share_read(engine, (struct vm_string *)attribute);
 }
@@ -31274,6 +31636,13 @@ cascade_attribute_reaches(
 	if (element->tag == DOM_TAG_TABLE && vm_string_equal_ascii(attribute, "cellpadding"))
 		return 1;
 	if (element->tag == DOM_TAG_SELECT && (vm_string_equal_ascii(attribute, "size") || vm_string_equal_ascii(attribute, "multiple")))
+		return 1;
+	if (element->tag == DOM_TAG_BODY &&
+	    (vm_string_equal_ascii(attribute, "link") || vm_string_equal_ascii(attribute, "vlink") ||
+	     vm_string_equal_ascii(attribute, "alink")))
+		return 1;
+	if (element->tag == DOM_TAG_BODY && element->node.document != NULL &&
+	    element->node.document->quirks == DOM_QUIRKS && vm_string_equal_ascii(attribute, "text"))
 		return 1;
 	return 0;
 }
