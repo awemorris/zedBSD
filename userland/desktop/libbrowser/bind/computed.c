@@ -191,6 +191,7 @@ enum computed_property {
 	COMPUTED_TRANSFORM_BOX,
 	COMPUTED_ISOLATION,
 	COMPUTED_OVERLAY,
+	COMPUTED_OUTLINE,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -782,6 +783,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "order", COMPUTED_ORDER },
 	{ "row-gap", COMPUTED_ROW_GAP },
 	{ "column-gap", COMPUTED_COLUMN_GAP },
+	{ "outline", COMPUTED_OUTLINE },
 	{ "outline-width", COMPUTED_OUTLINE_WIDTH },
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
 	{ "outline-color", COMPUTED_OUTLINE_COLOR },
@@ -5295,12 +5297,30 @@ computed_write_keyword(
 	case COMPUTED_COLUMN_GAP:
 		error = computed_length(&style->column_gap, out);
 		break;
+	case COMPUTED_OUTLINE:
+		error = computed_color(style->outline_color, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0) {
+			if (style->outline_style_auto)
+				error = computed_ascii("auto", out);
+			else
+				error = computed_name(computed_border_styles, 10, style->outline_style, out);
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(style->outline_width_cascaded, out);
+		break;
 	case COMPUTED_OUTLINE_WIDTH:
 		/* An outline of no style draws nothing, but its width is still the one the cascade gave (a border's is not, above). */
 		error = computed_pixels(style->outline_width_cascaded, out);
 		break;
 	case COMPUTED_OUTLINE_STYLE:
-		error = computed_name(computed_border_styles, 10, style->outline_style, out);
+		if (style->outline_style_auto)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_name(computed_border_styles, 10, style->outline_style, out);
 		break;
 	case COMPUTED_OUTLINE_COLOR:
 		error = computed_color(style->outline_color, out);

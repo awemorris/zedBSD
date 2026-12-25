@@ -8403,13 +8403,13 @@ values_single(
 		return 0;
 	}
 
-	/* Its style is a border's except hidden, and auto a solid one. */
+	/* Its style is a border's except hidden, and auto carries its own keyword code (10). */
 	if (property == CSS_PROP_OUTLINE_STYLE) {
 		is_auto = css_ident_equal(&tokens[0], "auto");
 		if (count == 1 &&
 		    is_auto) {
 			value->kind = CSS_VALUE_KEYWORD;
-			value->keyword = CSS_BORDER_SOLID;
+			value->keyword = 10;
 			return 0;
 		}
 

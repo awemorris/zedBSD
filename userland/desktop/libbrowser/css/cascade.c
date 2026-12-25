@@ -5080,6 +5080,7 @@ css_style_paint_only(
 	mixed.outline_width = kept->outline_width;
 	mixed.outline_width_cascaded = kept->outline_width_cascaded;
 	mixed.outline_style = kept->outline_style;
+	mixed.outline_style_auto = kept->outline_style_auto;
 	mixed.outline_style_declared = kept->outline_style_declared;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
@@ -22638,7 +22639,8 @@ cascade_apply(
 		}
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
-		style->outline_style = value->keyword;
+		style->outline_style = value->keyword == 10 ? CSS_BORDER_SOLID : value->keyword;
+		style->outline_style_auto = value->keyword == 10;
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = value->color;
@@ -23039,6 +23041,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = parent->outline_style;
+		style->outline_style_auto = parent->outline_style_auto;
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = (parent->current_colors & (1U << 5)) != 0U ? CSS_CURRENT_COLOR : parent->outline_color;
@@ -31219,6 +31222,7 @@ cascade_style_passes_same(
 	mixed.outline_width = kept->outline_width;
 	mixed.outline_width_cascaded = kept->outline_width_cascaded;
 	mixed.outline_style = kept->outline_style;
+	mixed.outline_style_auto = kept->outline_style_auto;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
 	mixed.outline_style_declared = kept->outline_style_declared;

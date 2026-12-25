@@ -1976,6 +1976,8 @@ struct css_style {
 	uint32_t accent_color;
 	int accent_set;
 	int outline_style;
+	/* Nonzero when outline-style was specified as auto (outline_style stays CSS_BORDER_SOLID for paint). */
+	int outline_style_auto;
 	uint32_t outline_color;
 	float outline_offset;
 
