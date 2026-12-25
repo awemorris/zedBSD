@@ -16808,8 +16808,16 @@ cascade_attribute_matches(
 
 	/* Compares at the place the kind of match asks for. */
 	length = wanted->length;
+
+	/* Substring attribute selectors with an empty value never match anything. */
+	if (length == 0 &&
+	    (simple->match == CSS_MATCH_PREFIX ||
+	     simple->match == CSS_MATCH_SUFFIX ||
+	     simple->match == CSS_MATCH_SUBSTRING))
+		return 0;
+
+	/* A word-list match rejects an empty value or one containing CSS whitespace. */
 	if (simple->match == CSS_MATCH_INCLUDES) {
-		/* An empty value or one containing CSS whitespace never matches a word list. */
 		if (length == 0)
 			return 0;
 		for (index = 0; index < length; index++) {
