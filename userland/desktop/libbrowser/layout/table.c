@@ -1345,7 +1345,8 @@ table_wanted(
  * their widest and what is left to the columns without a width of their
  * own (to all when every column has one) in proportion to their widest
  * (equally when they want nothing) when it is enough; between their
- * narrowest and widest in proportion to the difference when it is not;
+ * narrowest and widest when it is not, the columns with a width of their
+ * own first and then the rest, in proportion to the difference;
  * their narrowest when even that does not fit.  What no other column
  * takes goes to the percentage columns.
  */
@@ -1358,7 +1359,10 @@ table_columns(
 	layout_unit sum_most;
 	layout_unit sum_free;
 	layout_unit sum_shares;
+	layout_unit sum_from;
+	layout_unit sum_to;
 	layout_unit extra;
+	int fixed_grow;
 	int free_count;
 	int others;
 	int any_free;
@@ -1437,18 +1441,37 @@ table_columns(
 		return;
 	}
 
-	/* Room between the least and the most: each column in proportion to its difference. */
+	/* Room between the least and the most: the columns with a width of their own grow to it first, the rest then. */
 	if (room > sum_least && sum_most > sum_least) {
+		sum_from = sum_least;
+		for (column = 0; column < state->columns; column++) {
+			if (state->percent[column] <= 0.0f && state->fixed[column])
+				sum_from += state->most[column] - state->least[column];
+		}
+
+		/* Which of the two groups grows, and the sums it grows between. */
+		fixed_grow = room < sum_from;
+		if (fixed_grow) {
+			sum_to = sum_from;
+			sum_from = sum_least;
+		} else {
+			sum_to = sum_most;
+		}
+
+		/* The growing group in proportion to the differences; the other at its least before its turn and at its most after it. */
 		for (column = 0; column < state->columns; column++) {
 			if (state->percent[column] > 0.0f)
 				continue;
-			state->widths[column] = state->least[column] +
-			    (layout_unit)((float)(room - sum_least) * (float)(state->most[column] - state->least[column]) / (float)(sum_most - sum_least));
+			state->widths[column] = state->fixed[column] && !fixed_grow ? state->most[column] : state->least[column];
+			if ((state->fixed[column] != 0) != fixed_grow || sum_to <= sum_from)
+				continue;
+			state->widths[column] += (layout_unit)((float)(room - sum_from) * (float)(state->most[column] - state->least[column]) / (float)(sum_to - sum_from));
 		}
 
 		/* The room is shared. */
 		return;
 	}
+
 
 	/* Not even that: each at its least. */
 	for (column = 0; column < state->columns; column++) {

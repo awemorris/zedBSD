@@ -130,6 +130,19 @@ check('explicit-width-100-td-min-width-120',
 	measure('<div style="width:600px"><table style="width:100px"><tr><td style="min-width:120px">' + I(20) + ' ' + I(20) + '<td>' + I(30) + '</table></div>'),
 	'TABLE0,0,176,42 TD10,10,122,22 TD134,10,32,22');
 
+/* Between the least and the preferred: the columns with a width of their own are served before the others. */
+check('fixed-column-before-auto',
+	measure('<div style="width:600px"><table style="width:200px"><tr><td style="width:100px">' + I(20) + '<td>' + I(60) + ' ' + I(60) + ' ' + I(60) + '</table></div>'),
+	'TABLE0,0,216,82 TD10,10,102,62 TD114,10,92,62');
+
+check('fixed-column-short-of-width',
+	measure('<div style="width:600px"><table style="width:200px"><tr><td style="width:180px">' + I(20) + '<td>' + I(60) + ' ' + I(60) + '</table></div>'),
+	'TABLE0,0,216,62 TD10,10,132,42 TD144,10,62,42');
+
+check('fixed-columns-and-percentage',
+	measure('<div style="width:600px"><table style="width:300px"><tr><td style="width:90px">' + I(20) + '<td style="width:25%">' + I(20) + '<td>' + I(60) + ' ' + I(60) + ' ' + I(60) + '</table></div>'),
+	'TABLE0,0,316,82 TD10,10,92,62 TD104,10,73,62 TD179,10,127,62');
+
 /* Nested table and flex/grid containers. */
 check('nested-inner-min-width',
 	measure('<div style="width:600px"><table><tr><td><table style="min-width:220px"><tr><td>' + I(40) + '<td>' + I(40) + '</table></td><td>' + I(30) + '</td></tr></table></div>'),
