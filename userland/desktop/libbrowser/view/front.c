@@ -2821,12 +2821,10 @@ front_publish(
 	 */
 	held = 0;
 	hidden = view_hidden(front->view);
-	if (front->latest != NULL) {
-		if (hidden)
-			held = 1;
-		else if (waiting && !front_commit_allowed(front, &next, started))
-			held = 1;
-	}
+	if (hidden)
+		held = 1;
+	else if (front->latest != NULL && waiting && !front_commit_allowed(front, &next, started))
+		held = 1;
 	if (held) {
 		next.document_height = front->published.document_height;
 		next.largest_x = front->published.largest_x;

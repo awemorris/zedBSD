@@ -1596,7 +1596,7 @@
       if (state.iterations >= 0 && next >= state.iterations)
         return;
       at = state.delay + state.duration * next - at;
-      state.iteration = SET_TIMEOUT(function () {
+      state.iteration = SET_PAGE_TIMEOUT(function () {
         state.iter = next;
         fire(element, 'animationiteration', state.name, state.duration * next / 1000);
         iterate(element, state);
@@ -1614,7 +1614,7 @@
       if (!state.started) {
         wait = state.delay - at;
         if (!state.paused || wait <= 0)
-          state.start = SET_TIMEOUT(function () {
+          state.start = SET_PAGE_TIMEOUT(function () {
             var seconds = state.delay < 0 ? (-state.delay < span(state) ? -state.delay : span(state)) / 1000 : 0;
             if (state.again) seconds = span(state) / 1000;
             state.started = true;
@@ -1626,7 +1626,7 @@
       }
       if (!state.paused && !state.ended && span(state) < Infinity) {
         wait = state.delay + span(state) - at;
-        state.end = SET_TIMEOUT(function () {
+        state.end = SET_PAGE_TIMEOUT(function () {
           state.ended = true;
           CLEAR_TIMEOUT(state.iteration);
           // Asked for before the event, so that it comes before any task its listeners ask for.
@@ -1842,14 +1842,14 @@
     function arm(element, name, number, state, delay, duration, past) {
       if (state.start === 0 || (state.start !== -1 && delay > 0)) {
         CLEAR_TIMEOUT(state.start);
-        state.start = SET_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);
+        state.start = SET_PAGE_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);
       }
       if (state.end === -1)
         return;
       CLEAR_TIMEOUT(state.end);
       // When it ends, by the script's clock.
       state.due = (PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0) + delay + duration - past;
-      state.end = SET_TIMEOUT(function () {
+      state.end = SET_PAGE_TIMEOUT(function () {
         state.end = -1;
         remove(element, number);
         fire(element, 'transitionend', name, duration / 1000);

@@ -6711,8 +6711,9 @@ page_page_transition(
  * Tells the page whether its view is seen.  Hidden, its document and its
  * frames' are not visible (visibilitychange, then the microtasks it queued),
  * its scripts' timers run less often and no animation frame runs until it is
- * seen again.  The same value again does nothing.  Returns 0, or what firing
- * the events returns (the page has the new state then, too).
+ * seen again.  The same value again does nothing.  Returns 0, or the first
+ * error of firing the events (every window of the page has the new state
+ * then, too; the listeners left when a script was stopped do not run).
  */
 int
 page_set_visible(
@@ -6720,6 +6721,7 @@ page_set_visible(
 	int visible)
 {
 	int background;
+	int first;
 	int error;
 
 	/* Nothing changes. */
@@ -6732,14 +6734,18 @@ page_set_visible(
 	if (page->window == NULL)
 		return 0;
 
-	/* The document, then the microtasks it queued, then the frames' documents. */
-	error = bind_window_set_background(page->window, background);
-	if (error != 0)
-		return error;
+	/* Every window of the page and its frames has the state before any listener runs. */
+	bind_window_mark_background(page->window, background);
+
+	/* The document, then the microtasks it queued, then the frames' documents: an error at one does not stop the others. */
+	first = bind_window_set_background(page->window, background);
 	error = bind_checkpoint(page->window);
-	if (error != 0)
-		return error;
-	return bind_window_frames_set_background(page->window, background);
+	if (first == 0)
+		first = error;
+	error = bind_window_frames_set_background(page->window, background);
+	if (first == 0)
+		first = error;
+	return first;
 }
 
 /*

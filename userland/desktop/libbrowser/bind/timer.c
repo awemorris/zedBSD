@@ -47,7 +47,10 @@
 /* The times at which a page that is not seen runs its scripts' timers: multiples of this, in milliseconds. */
 #define TIMER_HIDDEN_PERIOD 1000.0
 
-/* A timer of setTimeout or setInterval (timer_queue's flags, apart from BIND_TIMER_OWN and BIND_TIMER_REPEAT). */
+/*
+ * A timer of a page's work: of setTimeout or setInterval, or one of the browser's own that runs the page's code after a
+ * time the page chose (timer_queue's flags, apart from BIND_TIMER_OWN and BIND_TIMER_REPEAT).
+ */
 #define TIMER_SCRIPT 0x4U
 
 static uint32_t *timer_bucket(const struct bind_window *window, uint32_t id, int own, int animation);
@@ -799,6 +802,26 @@ bind_set_own_timer(
 	if (!vm_value_is_callable(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "setOwnTimer: the callback is not a function.");
 	return timer_add(realm, args, count, BIND_TIMER_OWN, result);
+}
+
+/*
+ * Like setOwnTimer, for what is a page's work (an idle callback, the events
+ * of an animation or a transition, a signal's time limit): its number is one
+ * of the browser's own, and while the window is not seen it is put off as
+ * the page's timers are (setOwnPageTimer(f, delay)).
+ */
+int
+bind_set_own_page_timer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	if (!vm_value_is_callable(js_argument(args, count, 0)))
+		return vm_throw_type_error(realm, "setOwnPageTimer: the callback is not a function.");
+	return timer_add(realm, args, count, BIND_TIMER_OWN | TIMER_SCRIPT, result);
 }
 
 /* Cancels a timer of the browser's own scripts by its number (clearOwnTimer(id)); an unknown number is ignored. */

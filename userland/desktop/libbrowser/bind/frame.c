@@ -84,6 +84,7 @@ static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root, int connected);
 static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
+static void frame_mark_background(struct bind_window *window, int background, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
 static int frame_remote_relative(struct bind_window *asker, struct bind_window *root, int top, vm_value *result);
 
@@ -2002,7 +2003,8 @@ bind_window_frames_set_hidden(
  * Records at the documents of the frames below a window's document, each
  * before its own frames', that their view is not seen (background nonzero)
  * or is seen again, firing visibilitychange at those whose state changes,
- * each followed by its microtasks.  Stops at the first error.
+ * each followed by its microtasks.  An error at one does not stop the
+ * others; the first is reported.
  */
 int
 bind_window_frames_set_background(
@@ -2010,6 +2012,20 @@ bind_window_frames_set_background(
 	int background)
 {
 	return frame_windows_apply(window, background ? FRAME_APPLY_BACKGROUND : FRAME_APPLY_FOREGROUND, 0);
+}
+
+/*
+ * Writes at a window and at the windows of the frames below its document
+ * that their view is not seen (background nonzero) or is seen again,
+ * without an event: what runs, and when, goes by this from now on, whatever
+ * becomes of the listeners told afterwards.  It cannot fail.
+ */
+void
+bind_window_mark_background(
+	struct bind_window *window,
+	int background)
+{
+	frame_mark_background(window, background != 0, 0U);
 }
 
 /* Does what is asked (FRAME_APPLY_*) at the windows of the frames below a window's document, parents before children. */
@@ -2027,6 +2043,9 @@ frame_windows_apply(
 	size_t capacity;
 	size_t index;
 	size_t registered;
+	int visibility;
+	int first;
+	int error;
 	int status;
 
 	/* A window already retired has no frames. */
@@ -2058,7 +2077,9 @@ frame_windows_apply(
 			registered++;
 	}
 
-	/* Each window that is still there. */
+	/* Each window that is still there: whether its view is seen is told to all of them, whatever one's listeners did. */
+	visibility = what == FRAME_APPLY_BACKGROUND || what == FRAME_APPLY_FOREGROUND;
+	first = 0;
 	for (index = 0; index < count && status == 0; index++) {
 		each = list[index];
 		if (each->detached || each->unloading)
@@ -2073,14 +2094,28 @@ frame_windows_apply(
 				continue;
 			each->showing = 1;
 			status = bind_fire_page_transition(each, "pageshow", persisted);
-		} else if (what == FRAME_APPLY_BACKGROUND || what == FRAME_APPLY_FOREGROUND) {
+		} else if (visibility) {
 			status = bind_window_set_background(each, what == FRAME_APPLY_BACKGROUND);
 		} else {
 			status = bind_window_set_hidden(each, what == FRAME_APPLY_HIDDEN);
 		}
-		if (status == 0)
-			status = bind_checkpoint(each);
+
+		/* The microtasks follow, after a failed event too where every window is told. */
+		if (status == 0 || visibility) {
+			error = bind_checkpoint(each);
+			if (status == 0)
+				status = error;
+		}
+
+		/* Kept, and the next window is told all the same. */
+		if (visibility && status != 0) {
+			if (first == 0)
+				first = status;
+			status = 0;
+		}
 	}
+	if (status == 0)
+		status = first;
 
 	/* The root slots go in the reverse order. */
 	while (registered != 0) {
@@ -2160,6 +2195,37 @@ bind_frames_ask(
 	free(slots);
 	free(list);
 	return answer;
+}
+
+/* Writes the background flag at a window and at the windows of the frames below its document, as deep as they go. */
+static void
+frame_mark_background(
+	struct bind_window *window,
+	int background,
+	unsigned depth)
+{
+	struct bind_window *child;
+	struct dom_node *root;
+	struct dom_node *walk;
+
+	/* A window that is gone shows nothing. */
+	if (window == NULL || window->detached)
+		return;
+	window->background = background;
+
+	/* Nested documents go only so deep. */
+	if (depth > FRAME_MAX_DEPTH)
+		return;
+
+	/* The frames, in the order the events reach them. */
+	root = &window->document->node;
+	walk = root->first_child;
+	while (walk != NULL) {
+		child = bind_frame_child(walk);
+		if (child != NULL)
+			frame_mark_background(child, background, depth + 1U);
+		walk = dom_shadow_following(walk, root);
+	}
 }
 
 /* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */
