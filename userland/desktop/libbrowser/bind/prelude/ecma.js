@@ -48,6 +48,8 @@
   var ECMA_NUMBER_IS_FINITE = Number.isFinite;
   var ECMA_NUMBER_IS_INTEGER = Number.isInteger;
   var ECMA_PROMISE = Promise;
+  var ECMA_PROMISE_RESOLVE = UNCURRY(Promise.resolve);
+  var ECMA_PROMISE_REJECT = UNCURRY(Promise.reject);
   var ECMA_REGEXP = RegExp;
   var ECMA_MATH = Math;
 
@@ -236,33 +238,16 @@
       try(callback) {
         var C = this;
         if (!ecmaIsObject(C)) throw new ECMA_TYPE_ERROR('Promise.try called on non-object');
-        var resolve;
-        var reject;
-        var promise = new C(function (res, rej) {
-          if (resolve !== undefined || reject !== undefined) throw new ECMA_TYPE_ERROR('Promise capability already set');
-          resolve = res;
-          reject = rej;
-        });
-        if (typeof resolve !== 'function' || typeof reject !== 'function')
-          throw new ECMA_TYPE_ERROR('Promise resolve or reject function is not callable');
         var args = [];
         var i;
         for (i = 1; i < arguments.length; i++) ecmaCreateDataProperty(args, i - 1, arguments[i]);
         var result;
-        var threw = false;
-        var thrown;
         try {
           result = ECMA_FUNCTION_APPLY(callback, undefined, args);
         } catch (err) {
-          threw = true;
-          thrown = err;
+          return ECMA_PROMISE_REJECT(C, err);
         }
-        if (threw) {
-          ECMA_FUNCTION_CALL(reject, undefined, thrown);
-        } else {
-          ECMA_FUNCTION_CALL(resolve, undefined, result);
-        }
-        return promise;
+        return ECMA_PROMISE_RESOLVE(C, result);
       }
     }.try);
   }
