@@ -228,6 +228,9 @@ int hal_main(int argc, char *argv[])
 		}
 	}
 
+	/* Create the alpha blending LUT, before anything can draw. */
+	init_alphatable();
+
 	/* Initialize the asset package file. */
 	if (!init_file()) {
 		printf("Failed to initialize the file system.\n");
