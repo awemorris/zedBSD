@@ -1249,6 +1249,8 @@ int bind_origin_of_url(const struct net_url *url, struct bind_origin *origin);
 int bind_origin_same(const struct bind_origin *a, const struct bind_origin *b);
 /* Tells whether a URL (an absolute path, or any URL) is of an origin's own: a data: or blob: URL, a local file of the file profile, or a web URL of the tuple. */
 int bind_origin_owns_url(const struct bind_origin *origin, const char *url);
+/* Tells whether a response is of an origin's own: its URL is, and no redirect on the way changed origin (origin_changes, net_response's count). */
+int bind_origin_owns_response(const struct bind_origin *origin, const char *url, int origin_changes);
 /* The origin of a window's document. */
 const struct bind_origin *bind_window_origin(const struct bind_window *window);
 /* Gives a window's document its origin (before its first script runs). */
@@ -1537,10 +1539,18 @@ uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
-/* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
-int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted);
+/*
+ * What the page may be told of the errors of a script fetched from a URL: what its URL says (told when the URL is of
+ * the document's origin), all of them (its CORS judgement let the document's origin read it), or nothing (its fetch
+ * went by way of another origin).
+ */
+#define BIND_SCRIPT_BY_URL 0
+#define BIND_SCRIPT_READABLE 1
+#define BIND_SCRIPT_MUTED 2
+/* Runs a classic script fetched from url (resolved, absolute); disclosure (a BIND_SCRIPT_*) says whether its errors are muted for the page. */
+int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted, int disclosure);
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
-int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted);
+int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_checkpoint(struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);

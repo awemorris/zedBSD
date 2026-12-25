@@ -2394,10 +2394,10 @@ int page_url_own_origin(const struct page *page, const char *url);
 /* Records a fetch the page's own document made in its window's resource timeline (network.c). */
 struct net_timing;
 struct net_request;
-void page_resource_timing(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, int blocking);
-void page_resource_timing_request(struct page *page, const char *initiator, const char *location, struct net_request *request, int blocking);
+void page_resource_timing(struct page *page, const char *initiator, const char *location, const char *final_url, int origin_changes, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, int blocking);
+void page_resource_timing_request(struct page *page, const char *initiator, const char *location, int crossed, struct net_request *request, int blocking);
 void page_navigation_timing(struct bind_window *window, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, const char *type);
-void page_resource_timing_sync(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, int64_t begun_us, int blocking);
+void page_resource_timing_sync(struct page *page, const char *initiator, const char *location, const char *final_url, int origin_changes, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, int64_t begun_us, int blocking);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);
 int page_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
@@ -2432,7 +2432,8 @@ int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, s
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
 int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
-int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
+int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status,
+    int *origin_changes);
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);
@@ -2440,6 +2441,8 @@ int page_send_response_now(struct page *page, const char *location, int kind, co
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+/* What the page may be told of a classic script's errors (a BIND_SCRIPT_*): cors its CORS mode, location where it was fetched from, origin_changes net_response's count. */
+int page_script_disclosure(int cors, const char *location, int origin_changes);
 /* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
 int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
