@@ -30,7 +30,8 @@
 #include <strato/strato.h>
 
 #if defined(HAL_TARGET_PC98)
-void hal_poll_sound(void);
+/* The PC-98 port's function to call between the steps of a long job. */
+extern void (*pc98_long_job_hook)(void);
 #endif
 
 #include <stdio.h>
@@ -289,9 +290,9 @@ hal_clear_image_rect(
 	pixels = img->pixels;
 	for (i = y; i < y + h; i++) {
 #if defined(HAL_TARGET_PC98)
-		/* Let the sound buffer be refilled while we clear the screen. */
-		if ((i & 31) == 0)
-			hal_poll_sound();
+		/* Clearing a large image can outlast the sound buffer. */
+		if (pc98_long_job_hook != NULL)
+			pc98_long_job_hook();
 #endif
 		for (j = x; j < x + w; j++)
 			pixels[img->width * i + j] = color;

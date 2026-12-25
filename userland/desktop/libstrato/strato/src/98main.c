@@ -74,6 +74,12 @@ char **hal_argv;
 /* Alpha blend table. */
 uint8_t alphatable[256][256];
 
+/*
+ * What long loops in the shared files call between their steps, or NULL while
+ * there is nothing to do.  Set while the sound is running.
+ */
+void (*pc98_long_job_hook)(void);
+
 /* Forward Declaration */
 static void init_alphatable(void);
 static bool init_disp(void);
@@ -81,7 +87,7 @@ static void cleanup_disp(void);
 static bool init_sound(void);
 static void cleanup_sound(void);
 static void sound_poll(void);
-void hal_poll_sound(void);
+static void feed_sound_during_job(void);
 static void process_input(void);
 static void flip(void);
 static bool open_log_file(void);
@@ -141,6 +147,9 @@ int hal_main(int argc, char *argv[])
 		/* Ignore if no sound card. */
 	}
 
+	/* Lets long loads and redraws keep the sound buffer filled. */
+	pc98_long_job_hook = feed_sound_during_job;
+
 	/* Initialize the display. */
 	if (!init_disp()) {
 		/* Error: screen is not available. */
@@ -179,6 +188,7 @@ int hal_main(int argc, char *argv[])
 	}
 
 	/* Cleanup. */
+	pc98_long_job_hook = NULL;
 	cleanup_sound();
 	cleanup_disp();
 
@@ -1008,30 +1018,26 @@ cleanup_sound(void)
 }
 
 /*
- * Sound buffer refill is driven from the main loop only (sound_poll()).
- * On a slow machine one iteration of the main loop can take several seconds,
- * while one half of the WSS/SB16 DMA buffer is only 1.024 s of audio.  The
- * ISR then flips the half before the app ever gets a chance to refill it, and
- * the stale half is played again.  Giving the long scanning loops a chance to
- * poll fixes it: hal_poll_sound() returns immediately unless fill_pending is
- * set, so the per-row cost is negligible.
+ * Refill the sound buffer in the middle of a long job.
+ *
+ * The card plays one half of its buffer while the other half is refilled, and
+ * the game loop does that only once a frame.  A large load or a full redraw
+ * can last longer than a half, so those loops call in here through
+ * pc98_long_job_hook.  A refill reads the sound file, which is itself one of
+ * those loops, so a call that arrives during a refill returns at once.
  */
-void
-hal_poll_sound(void)
+static void
+feed_sound_during_job(void)
 {
-	/*
-	 * Reentrancy guard: hal_poll_sound() is also called from
-	 * hal_read_rfile(), and sound_poll() itself reads the ogg stream
-	 * through hal_read_rfile().  Without the guard we would recurse.
-	 */
-	static bool inside = false;
+	static int feeding;
 
-	if (inside)
+	/* Refuses to start a refill inside a refill. */
+	if (feeding)
 		return;
 
-	inside = true;
+	feeding = 1;
 	sound_poll();
-	inside = false;
+	feeding = 0;
 }
 
 static void
