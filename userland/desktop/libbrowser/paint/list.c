@@ -569,10 +569,10 @@ static void list_select(struct list_walk *walk, const struct layout_box *box, st
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
 static int list_composing(const struct layout_box *box, const struct dom_control *control);
 static int list_insert_preedit(const struct dom_control *control, struct wb_units *value);
-static void list_preedit_underline(struct list_walk *walk, const struct text_font *font, const struct dom_control *control, const struct layout_shown *shown, size_t line, layout_unit text_x, layout_unit baseline, uint32_t color);
-static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t source, layout_unit *x);
+static void list_preedit_underline(struct list_walk *walk, const struct text_font *font, const struct dom_control *control, const struct layout_shown *shown, size_t line, size_t line_end, layout_unit text_x, layout_unit baseline, uint32_t color);
+static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t line_end, size_t source, layout_unit *x);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
-static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
+static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline);
 static float list_magnify(const struct layout_box *box);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
@@ -8329,7 +8329,7 @@ list_control_text(
 			left = content.x + indent + (content.width - indent - width) / 2;
 		if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
 			left = content.x + content.width - width;
-		list_text_run(walk, &font, color, shown.text.data, shown.text.length, left, top + ascent);
+		list_text_run(walk, &font, color, shown.text.data, shown.text.length, 0, shown.text.length, left, top + ascent);
 		layout_shown_release(&shown);
 		return;
 	}
@@ -8357,10 +8357,10 @@ list_control_text(
 
 	/* The text, scrolled and clipped to the content box, with what an input method composes underlined. */
 	list_clip_rect(walk, &content);
-	list_text_run(walk, &font, color, shown.text.data, shown.text.length, content.x + indent - control->scroll_x, top + ascent);
+	list_text_run(walk, &font, color, shown.text.data, shown.text.length, 0, shown.text.length, content.x + indent - control->scroll_x, top + ascent);
 	composing = list_composing(box, control);
 	if (composing)
-		list_preedit_underline(walk, &font, control, &shown, 0, content.x + indent - control->scroll_x, top + ascent, color);
+		list_preedit_underline(walk, &font, control, &shown, 0, shown.text.length, content.x + indent - control->scroll_x, top + ascent, color);
 	list_unclip(walk);
 	layout_shown_release(&shown);
 
@@ -8471,7 +8471,7 @@ list_caret_offset(
 	source = control->caret;
 	if (composing)
 		source += control->preedit_cursor;
-	return list_shown_x(walk, font, shown, 0, source, offset);
+	return list_shown_x(walk, font, shown, 0, shown->text.length, source, offset);
 }
 
 /*
@@ -8572,7 +8572,7 @@ list_textarea(
 		/* The caret is on this line when it falls within it (at a wrap, on the line after). */
 		on = caret >= row.start && (caret < row.end || (caret == row.end && !row.soft));
 		if (on) {
-			error = layout_units_width(walk->text, font, shown.text.data + row.start, caret - row.start, &caret_x);
+			error = layout_units_place(walk->text, font, shown.text.data, shown.text.length, row.start, row.end, caret, &caret_x);
 			if (error != 0)
 				walk->error = error;
 			caret_x += content->x - shift_x;
@@ -8580,9 +8580,9 @@ list_textarea(
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_text_run(walk, font, box->style->color, shown.text.data + row.start, row.end - row.start, content->x - shift_x, y + ascent);
+		list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, row.start, row.end, content->x - shift_x, y + ascent);
 		if (composing && on)
-			list_preedit_underline(walk, font, control, &shown, row.start, content->x - shift_x, y + ascent, box->style->color);
+			list_preedit_underline(walk, font, control, &shown, row.start, row.end, content->x - shift_x, y + ascent, box->style->color);
 
 		/* The next line below it. */
 		y += line;
@@ -8664,7 +8664,7 @@ list_select(
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, inner.x, top + ascent);
+	list_text_run(walk, font, box->style->color, shown.text.data, shown.text.length, 0, shown.text.length, inner.x, top + ascent);
 	list_unclip(walk);
 	layout_shown_release(&shown);
 
@@ -8768,7 +8768,7 @@ list_list_box(
 		if (error == 0)
 			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
 		if (error == 0)
-			list_text_run(walk, &used, color, shown.text.data, shown.text.length, inner.x + entry->x + entry->text_x,
+			list_text_run(walk, &used, color, shown.text.data, shown.text.length, 0, shown.text.length, inner.x + entry->x + entry->text_x,
 			    top + entry->text_y + layout_leading_above(entry->line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
 			    (layout_unit)metrics.ascent * LAYOUT_UNIT);
 	}
@@ -8869,7 +8869,7 @@ list_insert_preedit(
 
 /*
  * Underlines a control's composed text, which stands in the text shown at the caret, a pixel below the
- * baseline in the text's color; line is where in the text the line it is on starts, drawn from text_x.
+ * baseline in the text's color; the line it is on runs from line to line_end in the text, drawn from text_x.
  */
 static void
 list_preedit_underline(
@@ -8878,6 +8878,7 @@ list_preedit_underline(
 	const struct dom_control *control,
 	const struct layout_shown *shown,
 	size_t line,
+	size_t line_end,
 	layout_unit text_x,
 	layout_unit baseline,
 	uint32_t color)
@@ -8889,11 +8890,11 @@ list_preedit_underline(
 	int error;
 
 	/* Where the composed text starts and ends, and its cursor. */
-	error = list_shown_x(walk, font, shown, line, control->caret, &start);
+	error = list_shown_x(walk, font, shown, line, line_end, control->caret, &start);
 	if (error == 0)
-		error = list_shown_x(walk, font, shown, line, control->caret + control->preedit.length, &end);
+		error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit.length, &end);
 	if (error == 0)
-		error = list_shown_x(walk, font, shown, line, control->caret + control->preedit_cursor, &cursor);
+		error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit_cursor, &cursor);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -8905,7 +8906,7 @@ list_preedit_underline(
 	/* The chosen part (an input method's clause), under a line three times as thick. */
 	if (control->preedit_begin >= control->preedit_cursor)
 		return;
-	error = list_shown_x(walk, font, shown, line, control->caret + control->preedit_begin, &begin);
+	error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit_begin, &begin);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -8915,22 +8916,32 @@ list_preedit_underline(
 	list_rect(walk, text_x + begin, baseline + LAYOUT_UNIT, cursor - begin, 3 * LAYOUT_UNIT, color);
 }
 
-/* Measures how far from the start of a line of the text a control shows a place in its run is drawn. */
+/* Measures how far from the start of a line (line to line_end) of the text a control shows a place in its run is drawn. */
 static int
 list_shown_x(
 	struct list_walk *walk,
 	const struct text_font *font,
 	const struct layout_shown *shown,
 	size_t line,
+	size_t line_end,
 	size_t source,
 	layout_unit *x)
 {
 	size_t unit;
+	int error;
 
+	/* The place in the text shown, which a place before the line brings to its start. */
 	unit = layout_shown_unit(shown, source);
 	if (unit < line)
 		unit = line;
-	return layout_units_width(walk->text, font, shown->text.data + line, unit - line, x);
+
+	/* Measured in the whole text, so that the letters around it join as they are drawn. */
+	error = layout_units_place(walk->text, font, shown->text.data, shown->text.length, line, line_end, unit, x);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is measured. */
+	return 0;
 }
 
 /* Picks the font a style draws text with (as the layout picks it). */
@@ -8950,7 +8961,10 @@ list_style_font(
 	layout_font_language(style, font);
 }
 
-/* Adds a run of UTF-16 text as a text item from a pen position on a baseline. */
+/*
+ * Adds the units from start to end of a UTF-16 text (length of them) as a text item from a pen position on a
+ * baseline; the units outside the range are looked at for the joining of the letters at its ends.
+ */
 static void
 list_text_run(
 	struct list_walk *walk,
@@ -8958,6 +8972,8 @@ list_text_run(
 	uint32_t color,
 	const uint16_t *units,
 	size_t length,
+	size_t start,
+	size_t end,
 	layout_unit x,
 	layout_unit baseline)
 {
@@ -8975,11 +8991,11 @@ list_text_run(
 	int error;
 
 	/* Nothing to add after an error, or for no text. */
-	if (walk->error != 0 || length == 0)
+	if (walk->error != 0 || end <= start)
 		return;
 
 	/* The glyphs the walk can give. */
-	glyphs = wb_arena_alloc(&walk->list->arena, text_shape_room(units, length) * sizeof(struct paint_glyph));
+	glyphs = wb_arena_alloc(&walk->list->arena, text_shape_room(units + start, end - start) * sizeof(struct paint_glyph));
 	if (glyphs == NULL) {
 		walk->error = ENOMEM;
 		return;
@@ -8990,7 +9006,7 @@ list_text_run(
 	pen = 0;
 	reach = 0.0f;
 	colored = 0;
-	text_shape_begin(&shape, walk->text, font, units, length, 0, length, 0);
+	text_shape_begin(&shape, walk->text, font, units, length, start, end, 0);
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {

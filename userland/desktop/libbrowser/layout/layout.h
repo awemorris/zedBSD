@@ -2046,6 +2046,24 @@ void layout_control_select_inset(const struct css_style *style, layout_unit *sta
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
 
 /*
+ * A walk over a line of the text a control shows, which gives how far from the line's start its places are drawn
+ * (layout_units_begin): it is the caller's, on its stack.  The last glyph read is held until a place passes it.
+ */
+struct layout_units_walk {
+	struct text_shape_walk shape;
+	/* Where the glyphs passed end. */
+	layout_unit pen;
+	/* The glyph held, with those drawn for the same characters: its first unit, its units and its advance. */
+	int held;
+	size_t offset;
+	size_t units;
+	layout_unit advance;
+};
+void layout_units_begin(struct layout_units_walk *walk, struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end);
+int layout_units_to(struct layout_units_walk *walk, size_t place, layout_unit *x);
+int layout_units_place(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, size_t start, size_t end, size_t place, layout_unit *x);
+
+/*
  * A walk over the lines a textarea sets its text in: a line ends at a line
  * feed (which is on no line) or, when white-space lets lines wrap, where
  * the next word would pass the room; the spaces before a wrap stay on its

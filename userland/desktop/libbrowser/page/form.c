@@ -614,12 +614,14 @@ page_place_caret(
 	struct text_font font;
 	struct wb_units value;
 	struct layout_shown shown;
+	struct layout_units_walk walk;
 	layout_unit left;
 	layout_unit top;
 	layout_unit point_x;
 	layout_unit point_y;
 	layout_unit target;
 	layout_unit pen;
+	layout_unit reached;
 	layout_unit advance;
 	layout_unit one;
 	layout_unit line;
@@ -714,6 +716,11 @@ page_place_caret(
 	 */
 	pen = 0;
 	best = first;
+
+	/* Walks the line the characters are on, which gives where each of them ends, its letters joined as drawn. */
+	from = layout_shown_unit(&shown, first);
+	to = layout_shown_unit(&shown, last);
+	layout_units_begin(&walk, tree->text, &font, shown.text.data, shown.text.length, from, to);
 	for (index = first; index < last; index = next) {
 		/* A password's units are bullets, a character at a time; other text is passed a cluster at a time. */
 		if (kind == DOM_CONTROL_PASSWORD)
@@ -722,12 +729,14 @@ page_place_caret(
 			next = text_cluster_end(value.data, last, index);
 		from = layout_shown_unit(&shown, index);
 		to = layout_shown_unit(&shown, next);
-		if (kind == DOM_CONTROL_PASSWORD)
+		if (kind == DOM_CONTROL_PASSWORD) {
 			advance = one * (layout_unit)(to - from);
-		else
-			error = layout_units_width(tree->text, &font, shown.text.data + from, to - from, &advance);
-		if (error != 0)
-			break;
+		} else {
+			error = layout_units_to(&walk, to, &reached);
+			if (error != 0)
+				break;
+			advance = reached - pen;
+		}
 		if (target < pen + advance / 2)
 			break;
 		pen += advance;
