@@ -3685,6 +3685,10 @@ loader_retire(
 	if (request->retired)
 		return;
 
+	/* What came of a response that did not end is of no use (a connection of HTTP/2 counts it as long as the request is on it). */
+	if (request->link == NULL)
+		wb_buffer_release(&request->raw);
+
 	/* At the end of the list, in the order the requests ended. */
 	loader = request->loader;
 	request->retired = 1;
