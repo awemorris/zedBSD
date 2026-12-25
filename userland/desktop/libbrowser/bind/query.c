@@ -153,6 +153,7 @@ static int token_list_element(struct vm_realm *realm, vm_value this_value, struc
 static int token_list_read(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object **tokens);
 static int token_list_write(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object *tokens);
 static int token_list_make(struct vm_realm *realm, vm_value this_value, unsigned kind, vm_value *result);
+static int token_list_element_this(struct vm_realm *realm, vm_value this_value, unsigned kind, struct dom_element **element);
 static int token_list_assign(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, const vm_value *args, unsigned count);
 static int token_list_supported(const struct vm_string *token, const char *name);
 static int token_list_index(const struct vm_object *tokens, const struct vm_string *token, uint32_t *index);
@@ -373,6 +374,69 @@ bind_closest(
 	return 0;
 }
 
+/* Checks that the receiver is an element implementing the interface of the requested DOMTokenList kind. */
+static int
+token_list_element_this(
+	struct vm_realm *realm,
+	vm_value this_value,
+	unsigned kind,
+	struct dom_element **element)
+{
+	struct dom_element *candidate;
+	int status;
+	int allowed;
+
+	/* Must first be a DOM element. */
+	status = query_element_this(realm, this_value, &candidate);
+	if (status != 0)
+		return status;
+
+	/* Checks the element interface for kinds narrower than Element.classList. */
+	allowed = 0;
+	switch (kind) {
+	case TOKEN_LIST_CLASS:
+		allowed = 1;
+		break;
+	case TOKEN_LIST_SANDBOX:
+		if (candidate->ns == DOM_NS_HTML && candidate->tag == DOM_TAG_IFRAME)
+			allowed = 1;
+		break;
+	case TOKEN_LIST_REL_LINK:
+		if (candidate->ns == DOM_NS_HTML && candidate->tag == DOM_TAG_LINK)
+			allowed = 1;
+		break;
+	case TOKEN_LIST_REL_ANCHOR:
+		if (candidate->ns == DOM_NS_HTML &&
+		    (candidate->tag == DOM_TAG_A || candidate->tag == DOM_TAG_AREA || candidate->tag == DOM_TAG_FORM)) {
+			allowed = 1;
+		} else if (candidate->ns == DOM_NS_SVG && candidate->tag == DOM_TAG_A) {
+			allowed = 1;
+		}
+		break;
+	case TOKEN_LIST_HTML_FOR:
+		if (candidate->ns == DOM_NS_HTML && candidate->tag == DOM_TAG_OUTPUT)
+			allowed = 1;
+		break;
+	case TOKEN_LIST_BLOCKING:
+		if (candidate->ns == DOM_NS_HTML &&
+		    (candidate->tag == DOM_TAG_SCRIPT || candidate->tag == DOM_TAG_LINK || candidate->tag == DOM_TAG_STYLE))
+			allowed = 1;
+		break;
+	default:
+		break;
+	}
+
+	/* Rejects elements that do not implement the property's interface. */
+	if (!allowed) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the element implements the interface for this token list kind. */
+	*element = candidate;
+	return 0;
+}
+
 /*
  * Makes the DOMTokenList of a kind over an element: it keeps the element's
  * object and the number of the kind.
@@ -389,9 +453,9 @@ token_list_make(
 	struct vm_object *list;
 	int status;
 
-	/* The element. */
+	/* The element implementing the property's interface. */
 	window = bind_window_of(realm);
-	status = query_element_this(realm, this_value, &element);
+	status = token_list_element_this(realm, this_value, kind, &element);
 	if (status != 0)
 		return status;
 
@@ -470,7 +534,7 @@ bind_class_list_set(
 		struct dom_element *element; \
 		int status; \
 		*result = VM_VALUE_UNDEFINED; \
-		status = query_element_this(realm, this_value, &element); \
+		status = token_list_element_this(realm, this_value, kind, &element); \
 		if (status != 0) \
 			return status; \
 		return token_list_assign(realm, element, &token_list_kinds[kind], args, count); \
