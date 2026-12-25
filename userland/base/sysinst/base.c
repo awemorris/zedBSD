@@ -144,6 +144,8 @@ static void base_clear_stage_tree(int root_fd);
 static int base_write_all(int fd, const uint8_t *buffer, size_t length);
 static int base_push_op(struct base_stage *stage, enum su_op_kind kind, const char *source, const char *destination, uint32_t mode);
 static int base_unpacked_entry(void *context, const char *path, enum unpack_kind kind, uint64_t bytes);
+static int base_flush_staged(const struct base_stage *stage);
+static int base_flush_file(int root_fd, const char *path);
 static int base_stage_units(int root_fd, const char *tarball, const struct base_tarball *loaded, struct base_stage *stage);
 static const struct index_boot *base_find_boot(const struct installer_index *index, const char *place, int prefix);
 static int base_stage_boot_file(int root_fd, const char *tarball, const struct base_tarball *loaded, const struct index_boot *record, const char *stage_rel, const char *what);
@@ -157,6 +159,8 @@ static int base_plan(const struct base_job *jobs, int packages);
 static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
 static int base_prepare(int root_fd, const struct release_config *config, struct base_job *jobs, struct base_stage *stage, int *downloaded);
 static void base_release(int root_fd, struct base_job *jobs, struct base_stage *stage, int downloaded);
+static int base_root_sync(int root_fd);
+static int base_write_out(int root_fd);
 static int base_place_rootfs(int root_fd, const struct base_job *job, const struct base_stage *stage);
 static int base_place_kernel(int root_fd, const struct base_job *job);
 static int base_replace_file(int directory_fd, const char *name, const char *temporary, int root_fd, const char *stage_rel, const uint8_t digest[32]);
@@ -624,6 +628,23 @@ su_base_upgrade(
 		fprintf(stderr, "sysinst: %s: %s\n", su_root(), strerror(error));
 		return 1;
 	}
+
+	/*
+	 * A failure from before the upgrade is told to this descriptor once and
+	 * is taken here, where nothing has been changed; a root file system
+	 * that fails again takes no upgrade.
+	 */
+	if (!request->dry_run) {
+		error = base_root_sync(root_fd);
+		if (error != 0)
+			error = base_root_sync(root_fd);
+		if (error != 0) {
+			fprintf(stderr, "sysinst: the root file system cannot be written: %s\n", strerror(error));
+			syslog(LOG_ERR, "sysinst: the root file system cannot be written: %s", strerror(error));
+			close(root_fd);
+			return 1;
+		}
+	}
 	error = base_ensure_dirs(root_fd);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: cannot create work dirs: %s\n", strerror(error));
@@ -684,19 +705,32 @@ su_base_upgrade(
 		}
 	}
 
-	/* Puts the root file system in place, then the kernel. */
+	/*
+	 * Puts the root file system in place, then the kernel.  A part that is
+	 * in place and could not be written out counts as placed, and ends the
+	 * upgrade in part.
+	 */
 	if (jobs[BASE_JOB_ROOTFS].wanted) {
 		status = base_place_rootfs(root_fd, &jobs[BASE_JOB_ROOTFS], &stage);
-		if (status != 0) {
+		if (status == SU_EXIT_PARTIAL) {
+			failed = 1;
+		} else if (status != 0) {
 			base_release(root_fd, jobs, &stage, downloaded);
 			close(root_fd);
 			return 1;
 		}
 		placed_rootfs = 1;
 	}
-	if (jobs[BASE_JOB_KERNEL].wanted) {
+	if (jobs[BASE_JOB_KERNEL].wanted && failed) {
+		/* A disk that has just failed is not given a new kernel. */
+		printf("WARN the kernel was not upgraded\n");
+	} else if (jobs[BASE_JOB_KERNEL].wanted) {
 		status = base_place_kernel(root_fd, &jobs[BASE_JOB_KERNEL]);
-		if (status != 0) {
+		if (status == SU_EXIT_PARTIAL) {
+			printf("WARN the loader and the logo were not updated\n");
+			placed_kernel = 1;
+			failed = 1;
+		} else if (status != 0) {
 			failed = 1;
 		} else {
 			placed_kernel = 1;
@@ -803,9 +837,9 @@ su_base_after(
 	if (placed) {
 		printf("Upgrade complete. Please reboot to run the new kernel.\n");
 		printf("DONE reboot-required\n");
-	} else if (!packages_failed && changed > 0U) {
+	} else if (!failed && !packages_failed && changed > 0U) {
 		printf("DONE upgraded\n");
-	} else if (!packages_failed) {
+	} else if (!failed && !packages_failed) {
 		printf("DONE up-to-date\n");
 	}
 	fflush(stdout);
@@ -1317,8 +1351,9 @@ base_unpacked_entry(
 
 	/* Anything else is moved from the stage's tree. */
 	snprintf(source, sizeof(source), BASE_STAGE_TREE_REL "/%s", path);
+
+	/* An existing configuration file stays as the administrator left it; the new one is put beside it. */
 	if (path_class == SU_CLASS_CONFIG_ETC) {
-		/* An existing configuration file stays as the administrator left it; the new one is put beside it. */
 		error = fstatat(stage->root_fd, path, &status, AT_SYMLINK_NOFOLLOW);
 		if (error == 0) {
 			error = base_push_op(stage, SU_OP_RENAME_ETC_NEW, source, path, 0U);
@@ -1328,6 +1363,76 @@ base_unpacked_entry(
 	error = base_push_op(stage, SU_OP_RENAME, source, path, 0U);
 
 	/* Reports whether the operation is planned. */
+	return error;
+}
+
+/*
+ * Writes the content of the stage's files to the disk, before they are renamed
+ * over the ones the system runs with.  One sync() writes them together, which
+ * takes less time than one after the other.  It speaks of every file system,
+ * though, and tells a failure to one caller only, so each file is then asked
+ * for its own answer.  On a volume with a journal the answer is certain, as a
+ * write that is lost stops the volume; without one, a file whose inode has left
+ * the cache in between answers 0.  Returns 0 or an errno value.
+ */
+static int
+base_flush_staged(
+	const struct base_stage *stage)
+{
+	const struct su_op *op;
+	struct stat status;
+	size_t index;
+	int error;
+
+	/* Everything together. */
+	sync();
+
+	/* Each file that is to be moved into the system; a link has no content. */
+	for (index = 0; index < stage->count; index++) {
+		op = &stage->ops[index];
+		if (op->kind != SU_OP_RENAME && op->kind != SU_OP_RENAME_ETC_NEW)
+			continue;
+		error = fstatat(stage->root_fd, op->src, &status, AT_SYMLINK_NOFOLLOW);
+		if (error != 0)
+			return errno;
+		if (!S_ISREG(status.st_mode))
+			continue;
+		error = base_flush_file(stage->root_fd, op->src);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the stage is on the disk. */
+	return 0;
+}
+
+/*
+ * Asks a file whether its content is on the disk, and writes what is not.  A
+ * file system that has no such request answers that nothing failed.  Returns 0
+ * or an errno value.
+ */
+static int
+base_flush_file(
+	int root_fd,
+	const char *path)
+{
+	int fd;
+	int status;
+	int error;
+
+	/* Opens the file; a new descriptor is told of a failure from before it. */
+	fd = openat(root_fd, path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+
+	/* Its own answer. */
+	error = 0;
+	status = fsync(fd);
+	if (status != 0 && errno != EINVAL && errno != EOPNOTSUPP)
+		error = errno;
+	close(fd);
+
+	/* Reports whether the content is on the disk. */
 	return error;
 }
 
@@ -1394,9 +1499,16 @@ base_stage_units(
 			break;
 	}
 	close(stage_fd);
+	if (error != 0)
+		return error;
 
-	/* Reports whether every unit is staged. */
-	return error;
+	/* The files are on the disk before any of them replaces one of the system. */
+	error = base_flush_staged(stage);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every unit is staged. */
+	return 0;
 }
 
 /*
@@ -1951,9 +2063,65 @@ base_release(
 }
 
 /*
+ * Asks the root file system for what it could not write.  One that has no such
+ * request answers that nothing failed.  Returns 0 or an errno value.
+ */
+static int
+base_root_sync(
+	int root_fd)
+{
+	int status;
+
+	/* Its own answer. */
+	status = fsync(root_fd);
+	if (status != 0 && errno != EINVAL && errno != EOPNOTSUPP)
+		return errno;
+
+	/* Succeeded: the root file system is on the disk. */
+	return 0;
+}
+
+/*
+ * Writes out what a step changed.  The root file system answers for itself,
+ * and a failure of it fails the step: its names may be the old ones after the
+ * next start.  A failure of another file system, which may have nothing to do
+ * with the upgrade, is only told.  The root's own answer is about its names
+ * and not about the content of other files, each of which was written out by
+ * itself before it was put in place.  Returns 0 or an errno value.
+ */
+static int
+base_write_out(
+	int root_fd)
+{
+	int error;
+
+	/* Every file system; this sync() leaves its error in errno. */
+	errno = 0;
+	sync();
+	error = errno;
+	if (error != 0) {
+		fprintf(stderr, "sysinst: a file system could not be written out: %s\n", strerror(error));
+		syslog(LOG_WARNING, "sysinst: a file system could not be written out: %s", strerror(error));
+	}
+
+	/* The root file system, for its own answer. */
+	error = base_root_sync(root_fd);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: the root file system could not be written out: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: the root file system could not be written out: %s", strerror(error));
+		return error;
+	}
+
+	/* Succeeded: the step is on the disk. */
+	return 0;
+}
+
+/*
  * Puts the staged units in their places and records the release the root file
  * system is of.  The kernel keeps its own record before that, so that it stays
- * known as the release it came from.  Reports its step.  Returns 0 or 1.
+ * known as the release it came from.  Reports its step.  Returns 0, 1 when it
+ * failed, or SU_EXIT_PARTIAL when the units are in their places and could not
+ * be written out.
  */
 static int
 base_place_rootfs(
@@ -1985,7 +2153,11 @@ base_place_rootfs(
 	/* The switch is done: its journal and the stage are not needed. */
 	(void)unlinkat(root_fd, BASE_JOURNAL_REL, 0);
 	base_clear_stage_tree(root_fd);
-	sync();
+
+	/* Everything is written out before the upgrade is told to have worked. */
+	error = base_write_out(root_fd);
+	if (error != 0)
+		return SU_EXIT_PARTIAL;
 
 	/* Succeeded: the root file system is upgraded. */
 	return 0;
@@ -1998,7 +2170,8 @@ base_place_rootfs(
  * kernel.old, unless it has never been started (the mark of an unstarted
  * kernel is there): then the backup, which is the last kernel known to start,
  * stays.  A kernel that is replaced is marked as not started.  Reports its
- * step.  Returns 0 or 1.
+ * step.  Returns 0, 1 when it failed, or SU_EXIT_PARTIAL when the kernel is in
+ * place and could not be written out.
  */
 static int
 base_place_kernel(
@@ -2058,7 +2231,11 @@ base_place_kernel(
 		if (error != 0)
 			syslog(LOG_WARNING, "sysinst: the unstarted kernel cannot be marked: %s", strerror(error));
 	}
-	sync();
+
+	/* The kernel and its records are written out. */
+	error = base_write_out(root_fd);
+	if (error != 0)
+		return SU_EXIT_PARTIAL;
 
 	/* Succeeded: the kernel is upgraded. */
 	return 0;
@@ -2137,8 +2314,9 @@ base_replace_file(
 		return error;
 	}
 
-	/* The rename is flushed when the file system can; the caller's sync() is what the result rests on. */
-	(void)fsync(directory_fd);
+	/* The rename is written out; a file system that has no flush of a directory leaves it to the caller's. */
+	if (fsync(directory_fd) != 0 && errno != EINVAL && errno != EOPNOTSUPP)
+		return errno;
 
 	/* Succeeded: the file is replaced. */
 	return 0;
@@ -2404,6 +2582,7 @@ base_place_loader(
 	int staged_loader;
 	int staged_logo;
 	int failed;
+	int error;
 
 	/* What the stage holds. */
 	staged_loader = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
@@ -2421,7 +2600,11 @@ base_place_loader(
 		failed = 1;
 	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
 	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
-	sync();
+
+	/* What was put in place is written out. */
+	error = base_write_out(root_fd);
+	if (error != 0)
+		failed = 1;
 
 	/* A failure is told where the packages' failures are. */
 	if (failed) {
