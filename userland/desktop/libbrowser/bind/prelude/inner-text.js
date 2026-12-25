@@ -6,6 +6,34 @@
   (function () {
     if (typeof g.HTMLElement !== 'function' || 'innerText' in g.HTMLElement.prototype) return;
     var replaceChildren = g.Element.prototype.replaceChildren;
+    var ELEMENT_HAS_ATTRIBUTE = UNCURRY(g.Element.prototype.hasAttribute);
+    var HTML_NS = 'http://www.w3.org/1999/xhtml';
+    var isClosedDetails = function (element) {
+      return element.localName === 'details' && element.namespaceURI === HTML_NS && !ELEMENT_HAS_ATTRIBUTE(element, 'open');
+    };
+    var firstSummary = function (details) {
+      for (var c = details.firstChild; c; c = c.nextSibling) {
+        if (NODE_KIND(c) === 1 && c.localName === 'summary' && c.namespaceURI === HTML_NS) return c;
+      }
+      return null;
+    };
+    var isInertElement = function (element) {
+      return element.namespaceURI === HTML_NS && ELEMENT_HAS_ATTRIBUTE(element, 'inert');
+    };
+    var inClosedDetails = function (element) {
+      for (var n = element, p; n; n = p) {
+        p = NODE_PARENT(n);
+        if (p && NODE_KIND(p) === 1 && isClosedDetails(p) && n !== firstSummary(p)) return true;
+        if (!p && NODE_KIND(n) === 11) p = n.host;
+      }
+      return false;
+    };
+    var hasInertAncestor = function (element) {
+      for (var n = element; n; n = NODE_PARENT(n) || (NODE_KIND(n) === 11 ? n.host : null)) {
+        if (NODE_KIND(n) === 1 && isInertElement(n)) return true;
+      }
+      return false;
+    };
     // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).
     var textFragment = function (element, value) {
       var doc = element.ownerDocument, fragment = doc.createDocumentFragment(), parts = String(value).split(/\r\n|\r|\n/);
@@ -73,6 +101,14 @@
     };
     // Collects the items of the node's children: with the limits of a selection, from the child its start is in and up to its end.
     var collectChildren = function (node, items, cache, limits) {
+      if (NODE_KIND(node) === 1 && isClosedDetails(node)) {
+        var sum = firstSummary(node);
+        if (sum && !(limits && limits.done)) {
+          var start = limits && limits.path.get(node);
+          if (!start || start === sum) collect(sum, items, cache, limits);
+        }
+        return;
+      }
       var c = limits && limits.path.get(node) || node.firstChild;
       for (; c && !(limits && limits.done); c = c.nextSibling) collect(c, items, cache, limits);
     };
@@ -107,6 +143,10 @@
       if (d === 'none' || (limits && name === 'select' /* a selection takes nothing of it */)) return;
       count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
       if (count) items.push(count);
+      if (limits && isInertElement(node)) {
+        if (count) items.push(count);
+        return;
+      }
       // A line break the page keeps from being selected is no character of a selection either.
       if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && style.userSelect === 'none' && !isEditable(node))) items.push({ text: '\n', collapsible: false });
       if (!childrenHidden(node)) collectChildren(node, items, cache, limits);
@@ -256,6 +296,8 @@
     var renderedText = function (element, limits) {
       var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item, keepLead;
       if (!isRendered(element, cache)) return limits ? '' : element.textContent;
+      if (inClosedDetails(element)) return '';
+      if (limits && hasInertAncestor(element)) return '';
       if (!childrenHidden(element)) collectChildren(element, items, cache, limits);
       for (i = 0; i < items.length; i++) {
         item = items[i];
