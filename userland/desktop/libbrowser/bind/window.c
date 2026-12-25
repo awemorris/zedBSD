@@ -4381,6 +4381,9 @@ window_trace(
 		VM_HEAP_VISIT_FIELD(heap, window->prototypes[index]);
 	}
 
+	/* The accessor the window's thrown exceptions share. */
+	VM_HEAP_VISIT_FIELD(heap, window->stack_accessor);
+
 	/* The console, the location, the hyperlink follower, the listeners and the timers. */
 	VM_HEAP_VISIT_FIELD(heap, window->console);
 	VM_HEAP_VISIT_FIELD(heap, window->location);

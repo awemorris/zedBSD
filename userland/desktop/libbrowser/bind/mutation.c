@@ -1399,12 +1399,14 @@ mutation_notify(
 				break;
 		}
 
-		/* An observer of a window that is gone or retired delivers nothing. */
+		/* An observer of a gone window discards its records; a detached window keeps them for takeRecords without invoking callbacks. */
 		owner = mutation_owner_window(observer);
 		if (owner == NULL) {
 			wb_vector_clear(&observer->records);
 			continue;
 		}
+		if (owner->detached)
+			continue;
 		if (observer->records.count == 0)
 			continue;
 
@@ -1579,6 +1581,8 @@ mutation_notify_queue(
 	/* A frame retired later does not drop a notification queued in the home window. */
 	if (agent->home != NULL && !agent->home->detached)
 		window = agent->home;
+	if (window->detached)
+		return 0;
 
 	/* The function is made once for the window. */
 	if (window->mutation_notify == NULL) {
@@ -1610,7 +1614,7 @@ mutation_agent_requeue(
 	items = agent->pending.items;
 	for (index = 0; index < agent->pending.count; index++) {
 		window = mutation_owner_window((struct mutation_observer *)items[index]);
-		if (window != NULL)
+		if (window != NULL && !window->detached)
 			return mutation_notify_queue(window);
 	}
 	items = agent->slot_signals.items;
@@ -2073,9 +2077,9 @@ mutation_owner_window(
 		return NULL;
 	realm = (struct vm_realm *)vm_value_as_cell(observer->owner_global->internal);
 
-	/* A window that released its host or was retired takes no more records. */
+	/* A window that released its host takes no more records; a detached one still delivers while alive. */
 	window = bind_window_of(realm);
-	if (window == NULL || window->detached)
+	if (window == NULL)
 		return NULL;
 
 	/* Succeeded: the window that delivers this observer's records. */
