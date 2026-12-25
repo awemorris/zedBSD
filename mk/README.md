@@ -424,8 +424,8 @@ on `toolchain-llvm`, which builds LLVM when `build/llvm` does not hold it (`make
 
 `KERNEL_TOOLCHAIN` (`llvm` by default, set in the top-level `Makefile`) chooses the compiler of the kernel, apart from
 `USERLAND_TOOLCHAIN` and in the same build directory: changing it compiles every kernel object again. The kernel is
-linked by `ld.lld` in either case, because zcc's linker reads no linker script, so `vmunix` needs LLVM also when both
-variables are `zcc`. A newer zcc alone does not compile the kernel again. So far zcc's kernel has been brought up on
+linked by `ld.lld` in either case: zcc's linker reads linker scripts too, but the make files do not link the kernel with
+it yet. So `vmunix` needs LLVM also when both variables are `zcc`. A newer zcc alone does not compile the kernel again. So far zcc's kernel has been brought up on
 x86_64 only.
 
 Only

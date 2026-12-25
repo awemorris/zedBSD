@@ -454,6 +454,7 @@ int disk_media_status(const struct disk *disk);
 /* Counting of failed writes and flushes; kernel only. */
 int disk_failure_counts(const struct disk *disk, int error);
 int disk_failure_next(unsigned *failures, uint64_t *failed_at, uint64_t started);
+void disk_failures_forget(struct disk *disk);
 int disk_sync_counted(struct disk *disk, struct disk_tries *tries);
 #endif
 #ifndef KERN_HEADER_DRIVER_ONLY

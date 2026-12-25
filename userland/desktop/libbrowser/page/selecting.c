@@ -141,6 +141,14 @@ page_selecting_drag(
 	int y;
 	int error;
 
+	/* A drag in a text control is the control's own (form.c). */
+	if (page->text_drag.element != NULL) {
+		error = page_text_drag(page, pointer);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* Only while a press drags. */
 	if (page->selecting.node == NULL)
 		return 0;
@@ -201,6 +209,14 @@ page_selecting_release(
 	int y;
 	int error;
 
+	/* A drag in a text control ends itself. */
+	if (page->text_drag.element != NULL) {
+		error = page_text_release(page, pointer);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* Only a press that drags has something to end. */
 	if (page->selecting.node == NULL)
 		return 0;
@@ -232,8 +248,9 @@ void
 page_selecting_forget(
 	struct page *page)
 {
-	/* Nothing is pressed. */
+	/* Nothing is pressed, in the page or in a text control. */
 	memset(&page->selecting, 0, sizeof(page->selecting));
+	page_text_forget(page);
 }
 
 /* Tells what a press on a node may do with the selection. */

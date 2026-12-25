@@ -122,6 +122,7 @@ static MOUNT_HIGH int valid_private_path(const char *path);
 static void mount_info_private_source(struct kern_mount_info *info, const struct mount *source);
 static struct mount *mount_sync_target(struct mount *mountp);
 static int mount_sync_every(int final);
+static int error_passes(int error);
 static void mount_leave_behind(struct mount *mountp, int medium_gone);
 static int mount_adopt_private(const char *type_name, int flags, void *data, const struct path *parent, const char *name);
 static void unlink_child(struct mount *mountp);
@@ -929,6 +930,7 @@ mount_sync_backend(
 	struct mount *mountp)
 {
 	int error;
+	int passes;
 
 	/* Rejects a missing backend before dispatching a filesystem-only barrier. */
 	if (mountp == NULL || mountp->m_type == NULL)
@@ -940,8 +942,9 @@ mount_sync_backend(
 	/* Retains failures without certifying VM data or consuming an observer cursor. */
 	if (error != 0) {
 		io_epoch_mark(&mountp->m_write_epoch);
+		passes = error_passes(error);
 		if (error != EINVAL && error != EBADF && error != EOPNOTSUPP &&
-		    io_error_record != NULL)
+		    !passes && io_error_record != NULL)
 			io_error_record(&mountp->m_write_error, error);
 	}
 
@@ -984,6 +987,7 @@ mount_sync_buffer(
 {
 	int error;
 	int observed;
+	int passes;
 	struct io_error_snapshot snapshot;
 	struct io_error_snapshot before;
 	uint64_t target;
@@ -1034,8 +1038,9 @@ mount_sync_buffer(
 		io_epoch_complete(&mountp->m_write_epoch, target);
 	else {
 		io_epoch_mark(&mountp->m_write_epoch);
+		passes = error_passes(error);
 		if (error != EINVAL && error != EBADF && error != EOPNOTSUPP &&
-		    io_error_record != NULL)
+		    !passes && io_error_record != NULL)
 			io_error_record(&mountp->m_write_error, error);
 	}
 
@@ -2662,6 +2667,28 @@ mount_sync_every(
 		return first_error;
 
 	/* Succeeded: every volume that counts is written out. */
+	return 0;
+}
+
+/*
+ * Tells whether an error passes by itself: it says that the sync could not be
+ * made now, not that anything was lost.
+ */
+static int
+error_passes(
+	int error)
+{
+	/* Want of memory, an interrupted call and a busy one are all over later. */
+	if (error == ENOMEM)
+		return 1;
+	if (error == EINTR)
+		return 1;
+	if (error == EBUSY)
+		return 1;
+	if (error == EAGAIN)
+		return 1;
+
+	/* Any other error stays. */
 	return 0;
 }
 

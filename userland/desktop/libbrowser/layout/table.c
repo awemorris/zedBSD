@@ -1464,8 +1464,8 @@ table_lay_rows(
 		if (row->width < 0)
 			row->width = 0;
 		row->height = height;
-		row->collapsed_top = 0;
-		row->collapsed_bottom = 0;
+		row->collapsed_top = layout_margin_zero();
+		row->collapsed_bottom = layout_margin_zero();
 		*cursor += height;
 		if (number + 1U < state->rows.count) {
 			*cursor += state->down;
@@ -1569,8 +1569,8 @@ table_place_groups(
 		if (group->width < 0)
 			group->width = 0;
 		group->height = bottom - top;
-		group->collapsed_top = 0;
-		group->collapsed_bottom = 0;
+		group->collapsed_top = layout_margin_zero();
+		group->collapsed_bottom = layout_margin_zero();
 
 		/* Its rows, relative to it. */
 		for (row = group->first_child; row != NULL; row = row->next) {

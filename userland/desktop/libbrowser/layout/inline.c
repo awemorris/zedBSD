@@ -3389,6 +3389,21 @@ inline_build_lines(
 		index++;
 	}
 
+	/* An empty block with an inside list marker still makes a line for the marker. */
+	if (lines.count == 0 && box->marker_length != 0 && box->style->list_style_inside) {
+		error = inline_place_floats(tree, box, floats, &walk, floats->count, cursor);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+		inline_room(tree, box, cursor, 0, 1, &line_left, &line_width, &line_room);
+		error = inline_finish_line(tree, box, pieces, 0, 0, 0, 0, lone, bidi, &cursor, &lines, 1, line_left, line_width, clones, 0);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+	}
+
 	/* The floats left (those that waited, and those after the last piece) go below the last line. */
 	error = inline_place_floats(tree, box, floats, &walk, floats->count, cursor);
 	if (error != 0) {
@@ -3522,7 +3537,7 @@ inline_finish_line(
 		end--;
 		unseen.hang_count++;
 	}
-	unseen.hang = pieces + end;
+	unseen.hang = pieces != NULL ? pieces + end : NULL;
 	if (!clones || end == start)
 		return inline_finish_pieces(tree, box, pieces, start, end, &unseen, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
 	opening = (size_t)inline_clone_edges(pieces, start, 1, NULL, 0);
@@ -3656,6 +3671,8 @@ inline_finish_pieces(
 	struct text_glyph glyph;
 	struct css_length saved_line_height;
 	struct css_style *written;
+	const struct layout_box *marker_owner;
+	const struct css_style *marker_style;
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
@@ -3840,16 +3857,22 @@ inline_finish_pieces(
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
 
-	/* A list item's marker hangs to the left of its first line. */
+	/* A list item's marker hangs to the left of its first line, using the list item's (or ::marker's) style. */
 	if (first_line && box->marker_length != 0) {
+		marker_owner = box;
+		while (marker_owner != NULL && marker_owner->style->display != CSS_DISPLAY_LIST_ITEM)
+			marker_owner = marker_owner->parent;
+		if (marker_owner == NULL)
+			marker_owner = box;
+		marker_style = marker_owner->marker_style != NULL ? marker_owner->marker_style : marker_owner->style;
 		fragment = &line.fragments[line.fragment_count];
 		line.fragment_count++;
-		layout_font_of(tree, box->style, &font);
+		layout_font_of(tree, marker_style, &font);
 		fragment->box = box;
 		fragment->text = box->marker;
 		fragment->length = box->marker_length;
 		fragment->font = font;
-		fragment->color = box->style->paint_color;
+		fragment->color = marker_style->text_fill_set ? marker_style->text_fill_color : marker_style->paint_color;
 		fragment->width = 0;
 
 		/* The marker is as wide as its characters. */
@@ -4615,6 +4638,7 @@ inline_mark_ellipsis(
 	layout_unit line_width)
 {
 	const struct layout_box *owner;
+	unsigned clip_axes;
 	int error;
 
 	/* The block whose text-overflow and overflow say whether the line ends with an ellipsis. */
@@ -4624,8 +4648,11 @@ inline_mark_ellipsis(
 	    box->parent->style->display != CSS_DISPLAY_GRID && box->parent->style->display != CSS_DISPLAY_INLINE_GRID)
 		owner = box->parent;
 
+	/* Finds which axes the owning block clips, including paint containment. */
+	clip_axes = layout_clip_axes(owner);
+
 	/* Nothing to mark unless the line overflows a clipping block that asks for it, in a left-to-right horizontal line. */
-	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS || !layout_clips(owner))
+	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS || (clip_axes & LAYOUT_CLIP_X) == 0U)
 		return 0;
 	if (box->vertical_inline || box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;

@@ -177,6 +177,16 @@ mutate objects-no-count "$OBJECTS" 's/\t\t\tcount\+\+;\n/\t\t\tcount += 0;\n/' \
 mutate flush-skipped "$SHUTDOWN" 's/flush_error = bio_flush\(disk\);/flush_error = 0;\n\t\t\tif (error == 0)\n\t\t\t\tflush_error = bio_flush(disk);/' \
     pass:unflushed-lines
 
+# The shutdown waits for whoever holds the writeback's policy.
+mutate begin-waits "$WRITEBACK" 's/\tacquired = mutex_trylock\(&policy_control\);/\tacquired = 1;\n\tmutex_lock(\&policy_control);/' \
+    pass:unmount-in-sync objects:unmount-in-sync
+# So does the end of a shutdown that never closed the writeback.
+mutate finish-waits "$WRITEBACK" 's/\tif \(atomic_load_acquire\(&policy_shutdown\) != 1\)\n\t\treturn;\n\tmutex_lock\(&policy_control\);/\tmutex_lock(\&policy_control);\n\tif (atomic_load_acquire(\&policy_shutdown) != 1) {\n\t\tmutex_unlock(\&policy_control);\n\t\treturn;\n\t}/' \
+    pass:unmount-in-sync objects:unmount-in-sync
+# A shutdown refused because of an unmount keeps the policy.
+mutate begin-keeps-policy "$WRITEBACK" 's/(if \(workers\[index\]\.unmount != NULL\) \{\n)\t\t\tmutex_unlock\(&policy_control\);\n(\t\t\treturn EBUSY;\n\t\t\}\n\t\}\n\n\tatomic_store_release\(&policy_shutdown, 1\))/$1$2/' \
+    pass:unmount-in-sync objects:unmount-in-sync
+
 # A volume is judged between two files although nothing failed since the last look.
 mutate judged-without-failure "$LIMIT" 's/if \(!limit->gave_up && pending == 0\)/if (!limit->gave_up \&\& pending == 0 \&\& limit == NULL)/' \
     pass:recovered-kept objects:recovered-kept
@@ -196,6 +206,14 @@ mutate counted-after-give-up "$LIMIT" 's/(\tif \(limit->gave_up\) \{\n)\t\tpendi
 mutate_disk bio-not-reported 's/shutdown_limit_request\(bio->b_submitted, error\);\n/;\n/'
 # The disk layer reports only the failed ones.
 mutate_disk bio-success-not-reported 's/if \(shutdown_limit_request != NULL\)/if (error != 0 \&\& shutdown_limit_request != NULL)/'
+
+# A sync of the mount out of memory takes the place of a failure nobody was
+# told of.
+mutate nomem-recorded "$MOUNT" 's/(.*)!passes && /$1passes >= 0 && /s' \
+    pass:nomem-keeps-eio objects:nomem-keeps-eio
+# So does a barrier of the file system's alone.
+mutate nomem-recorded-backend "$MOUNT" 's/!passes && /passes >= 0 && /' \
+    pass:nomem-keeps-eio-backend objects:nomem-keeps-eio-backend
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

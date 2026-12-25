@@ -25,7 +25,7 @@
  * A display without an EDID is known by its connector's key.
  *
  * A change is a trial: the output is opened again at the new mode
- * (SWITCHING, at most KWL_RESOLUTION_SWITCH_MS until its first frame),
+ * (SWITCHING, at most KWL_RESOLUTION_SWITCH_MS until the opening is proven),
  * then the user has KWL_RESOLUTION_TRIAL_MS to keep it (TRIAL); otherwise
  * the output goes back to the mode it showed when the trial began
  * (REVERTING), or, when that cannot be shown either, to the display's
@@ -53,8 +53,8 @@
 /* The longest identity of a monitor, with its terminator (it fits a displays.conf key). */
 #define KWL_RESOLUTION_IDENTITY		64U
 
-/* How long a switch may take to its first frame, and how long the user has to keep a new mode (ms). */
-#define KWL_RESOLUTION_SWITCH_MS	3000U
+/* How long a switch may take until its opening is proven, and how long the user has to keep a new mode (ms). */
+#define KWL_RESOLUTION_SWITCH_MS	5000U
 #define KWL_RESOLUTION_TRIAL_MS		15000U
 
 /* The trial's states (the same numbers as libkeiland's KL_DISPLAY_RESOLUTION_*). */

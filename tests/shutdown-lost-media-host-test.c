@@ -917,6 +917,7 @@ void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (voi
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 int mutex_owned(struct mutex *mutex) { (void)mutex; return 0; }
 void mutex_lock(struct mutex *mutex) { (void)mutex; }
+int mutex_trylock(struct mutex *mutex) { (void)mutex; return 1; }
 void mutex_unlock(struct mutex *mutex) { (void)mutex; }
 void waitq_init(struct wait_queue *queue, const char *name) { (void)queue; (void)name; }
 uint64_t waitq_sequence(const struct wait_queue *queue) { (void)queue; return 0; }

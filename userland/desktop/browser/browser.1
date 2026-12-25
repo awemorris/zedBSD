@@ -16,6 +16,8 @@ browser \- Web browser of the desktop
 .SH DESCRIPTION
 The first form opens a window of the desktop on \fIurl\fR, or on the home page \fBhttps://www.google.com/\fR if none is given. The engine (HTML, CSS, JavaScript and the network) is the library \fBlibbrowser\fR, which the program uses through its API; the window is a shell with a title bar and location. The page's scripts run and its animation frames are drawn with the GPU, or on the CPU with \fB\-\-no\-gpu\fR (also when Vulkan cannot show the window). The window keeps its own shortcuts, which the page never sees: \fBCtrl+L\fR edits the location, and \fBCtrl+W\fR and \fBCtrl+Q\fR close the window. What is typed into the location is taken for a path of a file (when it is absolute), a URL (when it has a scheme), a host name or address (\fByoutube.com\fR opens \fBhttps://youtube.com/\fR; \fBlocalhost:8080\fR and addresses use \fBhttp://\fR) or else words to search for; a file name such as \fBindex.html\fR is taken for a host name, so a relative file is typed with its path. The page's data (such as \fBlocalStorage\fR) is kept in \fB$XDG_DATA_HOME/keiland/browser\fR (\fB~/.local/share/keiland/browser\fR).
 .PP
+Where the desktop shows a window's menu (the System Menu of the compositor; on Windows the button at the left of the title bar), the window has one: \fBFile\fR (Close, \fBCtrl+W\fR; Quit, \fBCtrl+Q\fR), \fBEdit\fR (Copy, Paste), \fBView\fR (Reload; Full Screen, \fBF11\fR), \fBGo\fR (Back, Forward) and \fBHelp\fR (About). The menu takes its shortcuts before the page, and the compositor takes \fBF10\fR in a window with a menu to open it. About shows a card with the program's name, its version, the commit it was built from and, where the system says, the system; OK, \fBEnter\fR or \fBEsc\fR closes it. While this card, or the question about a page that does not respond, shows, the pointer and the fingers go to it and not to the page.
+.PP
 The other forms do not open a window; they are for the development and the tests of the engine. They load \fIfile\fR (or a URL) through a view as the window does, run its scripts, run its timers on a virtual clock for 5000 milliseconds, and then dump or draw the result: \fB\-\-dump=\fR writes the DOM, the style, the layout or the paint tree; \fB\-\-run\fR runs the page and writes its console to standard output (the other modes write it to standard error); \fB\-\-render\fR draws the page with the CPU, and \fB\-\-render\-gpu\fR with the GPU, into the PPM file of \fB\-\-output=\fR; \fB\-\-dump=ast\fR, \fB\-\-dump=code\fR and \fB\-\-js\fR take a JavaScript file and write its syntax tree, its bytecode, or run it. Each reports failure with a nonzero exit status and one line on standard error.
 .SH OPTIONS
 .TP
@@ -56,7 +58,7 @@ In the headless modes, write the counters of the view to standard error after th
 For the script modes: read the file as a module, or in strict mode.
 .TP
 \fB\-\-version\fR
-Write the version (\fB0.1 (ws074)\fR).
+Write the version.
 .TP
 \fB\-\-help\fR
 Write the usage.

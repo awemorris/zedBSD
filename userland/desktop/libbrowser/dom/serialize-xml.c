@@ -1451,10 +1451,12 @@ xml_escaped(
 		start = index + 1U;
 	}
 
-	/* Appends the final unchanged run. */
-	error = wb_units_append(writer->out, units + start, length - start);
-	if (error != 0)
-		return error;
+	/* Appends the final unchanged run, if any (no characters may come without an address). */
+	if (start < length) {
+		error = wb_units_append(writer->out, units + start, length - start);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the units are written. */
 	return 0;

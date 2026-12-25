@@ -219,6 +219,10 @@
  * transfer to stop sets the latter at the CMD12 of a recovery; neither
  * fails a transfer.  A locked card and the erase and CSD bits are not of a
  * transfer either.
+ *
+ * Unlike the source, which never looks at the out-of-range bit of a run
+ * without a length told in advance, a run is failed for it unless the run
+ * ends at the end of the card: there it only tells of the block after.
  */
 #define SD_CARD_OUT_OF_RANGE		0x80000000U
 #define SD_CARD_ERRORS			(SD_CARD_OUT_OF_RANGE | 0x40000000U | 0x20000000U | \
@@ -1996,15 +2000,15 @@ transfer_run(
 		return error;
 
 	/* Ends a multiple-block command; the card may hold the line busy while it does. */
+	ignored = 0;
 	if (count > 1U) {
 		prepare_command(&stop, SD_STOP_TRANSMISSION, 0, MESON_MMC_RESPONSE_BUSY);
 		error = send_command(unit, &stop);
 		if (error != 0)
 			return error;
 
-		/* A read that ends at the end of the card may report the block after it. */
-		ignored = 0;
-		if (!write && block + count == unit->card.block_count)
+		/* A run that ends at the end of the card may report the block after it. */
+		if (block + count == unit->card.block_count)
 			ignored = SD_CARD_OUT_OF_RANGE;
 		error = check_card_status(unit, stop.response[0], ignored);
 		if (error != 0)
@@ -2016,7 +2020,7 @@ transfer_run(
 		error = wait_card_ready(unit, &errors);
 		if (error != 0)
 			return error;
-		error = check_card_status(unit, errors, 0);
+		error = check_card_status(unit, errors, ignored);
 		if (error != 0)
 			return error;
 	}

@@ -261,6 +261,7 @@ static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, 
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned first, struct bind_post **post, int *refused);
 static int prelude_form_type(const char *type);
+static int prelude_header_line(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
@@ -9703,14 +9704,26 @@ prelude_names_forbidden_method(
 	return 0;
 }
 
-/* Tells whether a method is one a script's request may not use (CONNECT, TRACE or TRACK, any case). */
+/*
+ * Tells whether a method is one a script's request may not use: one that is no token, CONNECT, TRACE or TRACK in any
+ * case, or, for a request with a body, GET or HEAD in any case.
+ */
 static int
 prelude_method_forbidden(
-	const char *method)
+	const char *method,
+	int has_body)
 {
 	size_t length;
 
-	length = strlen(method);
+	/* A byte of no token (a space, a line's end) would end the request line, or a line of the preflight that names the method. */
+	for (length = 0; prelude_token_byte((unsigned char)method[length]); length++)
+		;
+	if (length == 0 || method[length] != '\0')
+		return 1;
+
+	/* A server that expects no body of these would read it as the next request. */
+	if (has_body && (prelude_ascii_is(method, length, "get", 0) || prelude_ascii_is(method, length, "head", 0)))
+		return 1;
 	return prelude_ascii_is(method, length, "connect", 0) || prelude_ascii_is(method, length, "trace", 0) ||
 	    prelude_ascii_is(method, length, "track", 0);
 }
@@ -9996,7 +10009,7 @@ prelude_send(
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
 		status = EACCES;
-		if (!prelude_method_forbidden(request.method))
+		if (!prelude_method_forbidden(request.method, has_body))
 			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
 			    has_headers ? wb_buffer_string(&headers) : NULL, has_referrer ? wb_buffer_string(&referrer) : NULL,
 			    has_policy ? net_referrer_policy_parse(wb_buffer_string(&policy), policy.length, NET_REFERRER_PARSE_TOKEN) : 0, &lines);
@@ -10246,7 +10259,7 @@ prelude_sync_send(
 		request.method = has_method ? wb_buffer_string(&method) : "GET";
 		request.href = wb_buffer_string(&href);
 		status = EACCES;
-		if (!prelude_method_forbidden(request.method))
+		if (!prelude_method_forbidden(request.method, has_body))
 			status = prelude_request_headers(window, request.href, has_origin ? wb_buffer_string(&origin) : NULL,
 			    has_headers ? wb_buffer_string(&headers) : NULL, NULL, 0, &lines);
 		request.headers = lines.length != 0 ? wb_buffer_string(&lines) : NULL;
@@ -10294,6 +10307,90 @@ prelude_sync_send(
 	wb_buffer_release(&origin);
 	wb_buffer_release(&lines);
 	return status;
+}
+
+/*
+ * headerLine(name, value): one line, "name: value" and its end, of the headers
+ * of a script's request.  A TypeError when either is no string, the name is no
+ * token or the value has a CR, LF or NUL: once the lines are one string, a line
+ * a value added could not be told from another.
+ */
+static int
+prelude_header_line(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer name;
+	struct wb_buffer value;
+	struct wb_buffer line;
+	struct vm_string *string;
+	size_t at;
+	int has_name;
+	int has_value;
+	int good;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The buffers, with neither string read yet. */
+	wb_buffer_init(&name);
+	wb_buffer_init(&value);
+	wb_buffer_init(&line);
+	has_name = 0;
+	has_value = 0;
+
+	/* The two strings as UTF-8. */
+	status = prelude_utf8_argument(args, count, 0, &name, &has_name);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 1, &value, &has_value);
+
+	/* The name is a token; every byte of its length is looked at, so that a NUL does not end the look. */
+	if (status == 0) {
+		good = has_name && name.length != 0;
+		for (at = 0; good && at < name.length; at++)
+			good = prelude_token_byte(name.data[at]);
+		if (!good)
+			status = vm_throw_type_error(realm, "Invalid header name.");
+	}
+
+	/* The value has nothing that ends a line, or the string. */
+	if (status == 0) {
+		good = has_value;
+		for (at = 0; good && at < value.length; at++)
+			good = value.data[at] != '\r' && value.data[at] != '\n' && value.data[at] != '\0';
+		if (!good)
+			status = vm_throw_type_error(realm, "Invalid header value.");
+	}
+
+	/* The line, as the string the prelude joins with the others. */
+	if (status == 0)
+		status = wb_buffer_append(&line, name.data, name.length);
+	if (status == 0)
+		status = wb_buffer_append_string(&line, ": ");
+	if (status == 0 && value.length != 0)
+		status = wb_buffer_append(&line, value.data, value.length);
+	if (status == 0)
+		status = wb_buffer_append_string(&line, "\r\n");
+	if (status == 0) {
+		string = vm_string_from_utf8(realm->heap, wb_buffer_string(&line), line.length);
+		if (string == NULL)
+			status = ENOMEM;
+		else
+			*result = vm_value_cell(string);
+	}
+	wb_buffer_release(&name);
+	wb_buffer_release(&value);
+	wb_buffer_release(&line);
+
+	/* Reports why there is no line. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the line. */
+	return 0;
 }
 
 /*
@@ -11430,6 +11527,10 @@ bind_install_prelude(
 	status = js_builtin_function(realm, "syncSend", 4, prelude_sync_send, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "syncSend", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "headerLine", 2, prelude_header_line, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "headerLine", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "decode", 1, prelude_decode, NULL, &function);
 	if (status == 0)

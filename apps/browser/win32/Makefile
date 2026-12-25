@@ -193,6 +193,14 @@ WIN32_SOURCES_browser-ui := $(BROWSER_UI_SOURCES)
 $(BROWSER_UI_OBJECTS): WIN32_CFLAGS += -I$(KEILAND_BROWSER_DIR) -DSHELL_APPLICATION_ID=\"Mikuscape\"
 
 include apps/browser/win32/version.mk
+
+# --version and the About card say Mikuscape's version, and the About card the commit it was built from; only these
+# objects take them, and they are compiled again when a value changes.
+MIKUSCAPE_COMMIT := $(or $(ZEDBSD_GIT_COMMIT),$(shell git rev-parse --short=10 HEAD 2>/dev/null),unknown)
+MIKUSCAPE_ABOUT_OBJECT := $(MIKUSCAPE_WIN32_OBJ)/$(KEILAND_BROWSER_DIR)/shell/about.o
+MIKUSCAPE_VERSION_OBJECTS := $(MIKUSCAPE_WIN32_OBJ)/$(KEILAND_BROWSER_DIR)/main.o $(MIKUSCAPE_ABOUT_OBJECT)
+$(MIKUSCAPE_VERSION_OBJECTS): WIN32_CFLAGS += -DSHELL_VERSION=\"$(MIKUSCAPE_VERSION)\"
+$(MIKUSCAPE_ABOUT_OBJECT): WIN32_CFLAGS += -DSHELL_BUILD_COMMIT=\"$(MIKUSCAPE_COMMIT)\"
 MIKUSCAPE_SOURCES := apps/browser/win32/main.c apps/browser/win32/single.c
 MIKUSCAPE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(MIKUSCAPE_SOURCES)) \
 	$(MIKUSCAPE_WIN32_OBJ)/apps/browser/win32/resources/Mikuscape.res.o
@@ -562,6 +570,16 @@ clean:
 
 .PHONY: FORCE
 FORCE:
+
+# What says the version and the commit is compiled again when they change (here, after the default goal).
+$(MIKUSCAPE_VERSION_OBJECTS): apps/browser/win32/version.mk
+$(MIKUSCAPE_ABOUT_OBJECT): $(MIKUSCAPE_WIN32_OBJ)/build-commit
+
+# The commit last built, replaced only when it changes.
+$(MIKUSCAPE_WIN32_OBJ)/build-commit: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(MIKUSCAPE_COMMIT)' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
 -include $(MIKUSCAPE_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \
 	$(LIBKEILAND_WIN32_OBJECTS:.o=.d) $(BROWSER_UI_OBJECTS:.o=.d) $(MIKUSCAPE_OBJECTS:.o=.d) \

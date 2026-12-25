@@ -10,16 +10,25 @@
  * activation of buttons, checkboxes and radio buttons, and a form's
  * submission.
  *
- * A text control takes the characters a key types, and Backspace, Delete,
- * the arrows, Home and End move and edit at its caret.  The page hears of
- * each edit first (beforeinput, then textInput with a text that goes in),
- * can cancel it, and can change anything meanwhile, so the element, its
- * value and its caret are read again after each event; a change then fires
- * input.  The activation of a submit button, or the implicit
- * submission of a text field, hands the form to the script side of the
- * form's window, which fires the events, gathers the entries and
- * navigates (a form's submission is done there, in one place, for the
- * click, for submit() and for requestSubmit()).
+ * A text control takes the characters a key types, and Backspace and
+ * Delete edit at its caret; the arrows, Home and End move the caret, and
+ * with Shift held select.  The page hears of each edit first (beforeinput,
+ * then textInput with a text that goes in), can cancel it, and can change
+ * anything meanwhile, so the element, its value and its caret are read
+ * again after each event; a change then fires input.  The activation of a
+ * submit button, or the implicit submission of a text field, hands the form
+ * to the script side of the form's window, which fires the events, gathers
+ * the entries and navigates (a form's submission is done there, in one
+ * place, for the click, for submit() and for requestSubmit()).
+ *
+ * A press of the main button or a tap in a text control places its caret,
+ * and the drag after it selects: by characters, by words after a double
+ * click, by the field or the textarea's paragraph after a triple one; with
+ * Shift the press extends the selection.  A read-only control is selected in
+ * too.  A drag held outside the control goes on by itself, which scrolls it.
+ * The page hears of the changes (selectionchange, and select at the
+ * release of what the drag selected).  A selection a script makes, or an
+ * input method that starts composing, ends the drag.
  *
  * A slider (input type=range) takes the value under a press of the main
  * button and follows its drag, and the arrows, Page Up, Page Down, Home
@@ -70,10 +79,17 @@ enum form_edit {
 	FORM_EDIT_WORD_BACKSPACE,
 	FORM_EDIT_WORD_DELETE,
 	FORM_EDIT_LINE_BACKSPACE,
+	/* The moves of the caret, from FORM_EDIT_LEFT to FORM_EDIT_DOWN. */
 	FORM_EDIT_LEFT,
 	FORM_EDIT_RIGHT,
+	FORM_EDIT_WORD_LEFT,
+	FORM_EDIT_WORD_RIGHT,
 	FORM_EDIT_HOME,
 	FORM_EDIT_END,
+	FORM_EDIT_START,
+	FORM_EDIT_FINISH,
+	FORM_EDIT_UP,
+	FORM_EDIT_DOWN,
 	FORM_EDIT_NEWLINE
 };
 
@@ -94,6 +110,46 @@ struct form_key {
 	int edit;
 };
 
+/* A line of a textarea: its place in the text shown, and the part of the value it shows (there: the text has the line). */
+struct form_row {
+	int there;
+	struct layout_text_line line;
+	size_t first;
+	size_t last;
+};
+
+/*
+ * The lines of a textarea around its caret, set as the display list sets
+ * them, for the keys that move the caret by line.  found is 0 for a textarea
+ * that is not drawn; whoever asked for them releases the text shown.
+ */
+struct form_rows {
+	int found;
+	int wraps;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct text_font font;
+	struct layout_shown shown;
+	struct form_row previous;
+	struct form_row current;
+	struct form_row next;
+};
+
+/*
+ * Where a point of the document lands in a text control: offset is the
+ * boundary of the value nearest it, under the start of the character it is
+ * on (the line's last when it is past the line, offset on a line without
+ * one), soft_end whether offset is the end of a line that wraps, and outside
+ * whether it is out of the content box, to a side of a field or above or
+ * below a textarea.
+ */
+struct form_place {
+	size_t offset;
+	size_t under;
+	int soft_end;
+	int outside;
+};
+
 /*
  * The keys a text control acts on.  The table is constant for the life of
  * the program and ends with a NULL name.
@@ -103,6 +159,8 @@ static const struct form_key form_keys[] = {
 	{ "Delete", FORM_EDIT_DELETE },
 	{ "ArrowLeft", FORM_EDIT_LEFT },
 	{ "ArrowRight", FORM_EDIT_RIGHT },
+	{ "ArrowUp", FORM_EDIT_UP },
+	{ "ArrowDown", FORM_EDIT_DOWN },
 	{ "Home", FORM_EDIT_HOME },
 	{ "End", FORM_EDIT_END },
 	{ "Enter", FORM_EDIT_NEWLINE },
@@ -130,7 +188,17 @@ static int form_type(struct page *page, struct dom_element *element, const struc
 static int form_new_line(struct page *page, struct dom_element *element);
 static int form_offer(struct page *page, struct dom_element *element, const struct wb_units *text, int *refused);
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
-static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, int edit, int *handled);
+static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, unsigned modifiers, int edit, int *handled);
+static int form_move(struct page *page, struct dom_element *element, int edit, int extend);
+static int form_turned(struct page *page, struct dom_element *element, const struct wb_units *value, int edit);
+static size_t form_move_in_value(const struct dom_control *control, const struct wb_units *value, int kind, int edit, int extend);
+static int form_move_in_lines(struct page *page, struct dom_element *element, int edit, const struct wb_units *value, size_t *target, int *line_end, int32_t *goal, int *vertical);
+static int form_rows_of(struct page *page, struct dom_element *element, const struct wb_units *value, struct form_rows *rows);
+static int form_row_set(struct dom_element *element, const struct form_rows *rows, const struct form_row *row, struct layout_units_line *ordered, layout_unit *lead);
+static int form_caret_column(struct dom_element *element, const struct form_rows *rows, size_t caret, layout_unit *column);
+static int form_row_near(struct dom_element *element, const struct form_rows *rows, const struct form_row *row, const struct wb_units *value, layout_unit column, size_t *offset);
+static int form_caret_tell(struct page *page, struct dom_element *element, unsigned what);
+static int form_select_all(struct page *page, struct dom_element *element);
 static int form_compose(struct page *page, struct dom_element *element, const char *text, int begin, int cursor);
 static int form_compose_start(struct page *page, struct dom_element *element);
 static int form_compose_told(struct page *page, struct dom_element *element, const struct wb_units *text);
@@ -162,7 +230,12 @@ static int form_delete_around(struct dom_element *element, uint32_t before, uint
 static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
 static int form_line_at(const struct layout_tree *tree, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, struct layout_text_line *found_row, int *wraps, size_t *first, size_t *last);
-static int form_offset_near(const struct layout_units_line *line, const struct layout_shown *shown, const struct wb_units *value, int kind, size_t first, size_t last, layout_unit target, size_t *best);
+static int form_offset_near(const struct layout_units_line *line, const struct layout_shown *shown, const struct wb_units *value, int kind, size_t first, size_t last, layout_unit target, size_t *best, size_t *under);
+static int form_place_of(struct page *page, struct dom_element *element, int x, int y, struct form_place *place, int *found);
+static int form_text_follow(struct page *page);
+static int form_text_extend(struct page *page, const struct wb_units *value, const struct form_place *place);
+static int form_text_taken(const struct page *page, const struct dom_control *control);
+static void form_text_range(const struct dom_element *element, enum page_text_unit unit, const struct wb_units *value, const struct form_place *place, size_t *start, size_t *end);
 static int form_paint_selection(struct paint_list *list, const struct layout_tree *tree, struct dom_element *element);
 static int form_paint_selected_line(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, const struct layout_text_lines *lines, const struct layout_text_line *row, int rtl, size_t start, size_t end, layout_unit top, layout_unit space);
 static int form_paint_highlight(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, layout_unit left, layout_unit right, layout_unit top);
@@ -232,30 +305,67 @@ page_control_select_all(
 	struct page *page,
 	struct dom_element *element)
 {
-	struct dom_control *control;
-	struct wb_units value;
-	int canceled;
+	int holds;
 	int error;
 
-	/* The value's length. */
-	control = dom_control_of(element);
-	if (control == NULL)
-		return ENOMEM;
-	wb_units_init(&value);
-	error = dom_control_value(element, &value);
-	if (error == 0)
-		dom_control_select(control, 0, value.length, 0);
-	wb_units_release(&value);
+	/* The element is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
 
-	/* The page is painted again, and hears of the selection. */
-	page->focus_generation++;
-	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "select", BIND_EVENT_BUBBLES, &canceled);
+	/* What an input method was composing goes into the value first, and is selected with it. */
+	error = page_compose_commit(page, element);
+	holds = form_holds_text(element);
+	if (error == 0 && holds)
+		error = form_select_all(page, element);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: all is selected. */
+	return 0;
+}
+
+/*
+ * Selects what the keyboard's focus selects when Tab reaches a text
+ * control: all of a field's value (a read-only one's too), while a textarea
+ * keeps the selection it had when the focus left it, at first its start.
+ * A disabled control is left alone.
+ */
+int
+page_text_enter(
+	struct page *page)
+{
+	struct dom_element *element;
+	int holds;
+	int disabled;
+	int kind;
+	int error;
+
+	/* Only a text control with the focus has a selection. */
+	element = page_focused_element(page);
+	if (element == NULL)
+		return 0;
+	holds = form_holds_text(element);
+	if (!holds)
+		return 0;
+	disabled = form_disabled(element);
+	if (disabled)
+		return 0;
+
+	/* A textarea's selection stays where it was, which the page paints again. */
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_TEXTAREA) {
+		page->focus_generation++;
+		return 0;
+	}
+
+	/* A field's value is all selected. */
+	error = page_control_select_all(page, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the field's value is selected. */
 	return 0;
 }
 
@@ -423,8 +533,9 @@ page_is_editing(
 
 /*
  * Does what a key does in the focused text control: types its text, or
- * moves the caret or deletes (Backspace, Delete, the arrows, Home, End;
- * with Control, Backspace and Delete take a word; Enter in a textarea
+ * moves the caret (the arrows, Home, End; with Shift they select, with
+ * Control the arrows go by words and Home and End to the value's ends) or
+ * deletes (Backspace and Delete, a word with Control; Enter in a textarea
  * starts a new line).  Without a control, the focused editing host takes it
  * (editing.c).  *handled says whether the key was one of theirs; the others
  * keep their default action.
@@ -470,7 +581,7 @@ page_edit_key(
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
-	error = form_edit_key(page, element, key, typing ? text : NULL, edit, handled);
+	error = form_edit_key(page, element, key, typing ? text : NULL, modifiers, edit, handled);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
@@ -601,156 +712,235 @@ page_activate_control(
 }
 
 /*
- * Moves the focused text control's caret to the character boundary
- * nearest a point of the document (a press in it), using the geometry the
- * display list recorded: in a textarea, on the line the point is on.
+ * Takes the main button's press or a tap in a text control that has the
+ * focus, a read-only one too: the caret goes to the character boundary
+ * nearest the point, or with Shift the selection grows to it, or a double
+ * click takes the word there and a triple click the field or the textarea's
+ * paragraph.  The drag after it starts from what was taken.
  */
 int
-page_place_caret(
+page_text_press(
 	struct page *page,
-	int x,
-	int y)
+	struct dom_element *element,
+	const struct page_pointer *pointer)
 {
-	struct layout_tree *tree;
-	struct dom_element *element;
+	struct dom_element *focused;
 	struct dom_control *control;
-	const struct layout_box *box;
-	struct text_font font;
+	struct form_place place;
 	struct wb_units value;
-	struct layout_shown shown;
-	struct layout_text_line row;
-	struct layout_units_line ordered;
-	layout_unit left;
-	layout_unit top;
-	layout_unit point_x;
-	layout_unit point_y;
-	layout_unit target;
-	layout_unit lead;
-	layout_unit line;
-	layout_unit ascent;
-	size_t index;
-	size_t first;
-	size_t last;
-	size_t best;
-	int wraps;
-	int rtl;
-	int kind;
+	enum page_text_unit unit;
+	size_t start;
+	size_t end;
+	int holds;
+	int disabled;
+	int found;
+	int changed;
 	int error;
-	int placed;
 
-	/* Only a text control drawn on the page has a caret to place from a point. */
-	element = form_editable(page);
-	if (element == NULL)
+	/* Only a text control takes it. */
+	holds = form_holds_text(element);
+	if (!holds)
 		return 0;
 
-	/* What an input method was composing goes into the value before the caret moves (ws177-p019). */
+	/* What an input method was composing goes into the value before the caret moves. */
 	error = page_compose_commit(page, element);
 	if (error != 0)
 		return error;
-	kind = dom_control_kind(element);
-	if (kind != DOM_CONTROL_TEXT && kind != DOM_CONTROL_PASSWORD && kind != DOM_CONTROL_TEXTAREA)
+
+	/* The listeners of that may have moved the focus on or changed the control. */
+	focused = page_focused_element(page);
+	if (focused != element)
+		return 0;
+	holds = form_holds_text(element);
+	if (!holds)
+		return 0;
+	disabled = form_disabled(element);
+	if (disabled)
 		return 0;
 	control = dom_control_of(element);
 	if (control == NULL)
 		return ENOMEM;
-	if (!control->drawn || !page->laid_out)
+
+	/* The control shows its caret or its selection anew, whatever comes of the press. */
+	page->focus_generation++;
+
+	/* Where the press landed. */
+	error = form_place_of(page, element, pointer->x, pointer->y, &place, &found);
+	if (error != 0)
+		return error;
+	if (!found)
 		return 0;
 
-	/* The layout of its document (an iframe's is placed on the page apart), and its box there. */
-	point_x = (layout_unit)x * LAYOUT_UNIT;
-	point_y = (layout_unit)y * LAYOUT_UNIT;
-	placed = page_frame_tree_at(page, element->node.document, point_x, point_y, &tree, &left, &top);
-	if (!placed)
-		return 0;
-	box = layout_box_of(tree, &element->node);
-	if (box == NULL)
-		return 0;
-
-	/* The point in its document, any transform of the boxes undone (none is under a box scaled to nothing). */
-	point_x -= left;
-	point_y -= top;
-	placed = layout_point_into(box, &point_x, &point_y);
-	if (!placed)
-		return 0;
-
-	/* The point from the text's start, as the text was scrolled. */
-	target = point_x - control->content_x + control->scroll_x;
-	layout_font_of(tree, box->style, &font);
-
-	/* The value, and the text its text-transform makes of it (a password's units as bullets). */
+	/* The value, and the selection within it. */
 	wb_units_init(&value);
-	layout_shown_init(&shown);
 	error = dom_control_value(element, &value);
-	if (error == 0)
-		error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
-	if (error == 0 && kind == DOM_CONTROL_PASSWORD) {
-		for (index = 0; index < shown.text.length; index++)
-			shown.text.data[index] = 0x2022U;
-	}
 	if (error != 0) {
-		layout_shown_release(&shown);
 		wb_units_release(&value);
 		return error;
 	}
+	dom_control_clamp(control, value.length);
 
-	/* The characters the point can fall between: a field's all, a textarea's on the line the point is on. */
-	first = 0;
-	last = value.length;
-	row.start = 0;
-	row.end = shown.text.length;
-	row.soft = 0;
-	wraps = 0;
-	if (kind == DOM_CONTROL_TEXTAREA) {
-		error = layout_control_line(tree, box->style, &line, &ascent);
-		if (error == 0)
-			error = form_line_at(tree, box->style, control->content_width, &shown,
-			    point_y - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
-			    line, &row, &wraps, &first, &last);
-		if (error != 0) {
-			layout_shown_release(&shown);
-			wb_units_release(&value);
-			return error;
-		}
+	/* What the press takes: with Shift what is between the anchor and the point, else the caret, a word or a line. */
+	unit = PAGE_TEXT_CHARACTER;
+	start = place.offset;
+	end = place.offset;
+	if (pointer->contact == 0U && (pointer->modifiers & BIND_MOD_SHIFT) != 0U) {
+		start = control->anchor;
+		end = control->anchor;
+	} else if (pointer->contact == 0U && pointer->clicks >= 2) {
+		unit = PAGE_TEXT_LINE;
+		if (pointer->clicks == 2)
+			unit = PAGE_TEXT_WORD;
+		form_text_range(element, unit, &value, &place, &start, &end);
 	}
 
-	/* The line's direction (a field's is its value's, which a password's bullets do not tell) and its runs. */
-	if (kind == DOM_CONTROL_TEXTAREA)
-		rtl = layout_control_rtl(element, box->style, shown.text.data, shown.text.length, row.start);
-	else
-		rtl = layout_control_rtl(element, box->style, value.data, value.length, 0);
-	error = layout_units_line_begin(&ordered, tree->text, &font, shown.text.data, shown.text.length, row.start, row.end, rtl);
-	if (error != 0) {
-		layout_shown_release(&shown);
-		wb_units_release(&value);
-		return error;
-	}
-
-	/* Where the display list placed it: a field's place is in its content's, a textarea's row has its own. */
-	lead = 0;
-	if (kind == DOM_CONTROL_TEXTAREA)
-		lead = layout_control_row_lead(box->style, &ordered, control->content_width, row.soft, wraps);
-
-	/* The boundary nearest the point. */
-	error = form_offset_near(&ordered, &shown, &value, kind, first, last, target - lead, &best);
-
-	/* The value is no longer needed. */
-	layout_units_line_end(&ordered);
-	layout_shown_release(&shown);
+	/* The drag that may follow, and the selection the press makes. */
+	page->text_drag.element = element;
+	page->text_drag.unit = unit;
+	page->text_drag.start = start;
+	page->text_drag.end = end;
+	page->text_drag.x = pointer->x;
+	page->text_drag.y = pointer->y;
+	page->text_drag.client_x = pointer->client_x;
+	page->text_drag.client_y = pointer->client_y;
+	page->text_drag.due = 0.0;
+	changed = form_text_extend(page, &value, &place);
 	wb_units_release(&value);
+	if (!changed)
+		return 0;
+
+	/* The page hears that the selection changed. */
+	error = bind_text_selection_tell(page_input_window(page, &element->node), element, BIND_TEXT_TELL_CHANGED);
 	if (error != 0)
 		return error;
 
-	/* The caret moves there, which the page paints again. */
-	dom_control_collapse(control, best);
-	page->focus_generation++;
-
-	/* Succeeded: the caret is placed. */
+	/* Succeeded: the press is in the control. */
 	return 0;
 }
 
 /*
- * Puts the focused text field's caret after its text (the keyboard moved
- * the focus there; the browser selects nothing, so typing goes at the end).
+ * Extends the selection of a text control to where the pointer moved with
+ * the main button held (a move with the button let go ends the drag).
+ */
+int
+page_text_drag(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	int error;
+
+	/* Only while a press drags, and the button is held. */
+	if (page->text_drag.element == NULL)
+		return 0;
+	if ((pointer->buttons & 1U) == 0U) {
+		page_text_forget(page);
+		return 0;
+	}
+
+	/* The selection goes to the pointer's place. */
+	page->text_drag.x = pointer->x;
+	page->text_drag.y = pointer->y;
+	page->text_drag.client_x = pointer->client_x;
+	page->text_drag.client_y = pointer->client_y;
+	error = form_text_follow(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection follows the pointer. */
+	return 0;
+}
+
+/* Goes on with a drag held outside its text control, at the pointer's last place, once the page's time has come (page_text_drag's due). */
+int
+page_text_scroll(
+	struct page *page)
+{
+	int error;
+
+	/* Only while a press drags. */
+	if (page->text_drag.element == NULL) {
+		page->text_drag.due = 0.0;
+		return 0;
+	}
+
+	/* The selection goes on from where the pointer is over the control as it has scrolled. */
+	error = form_text_follow(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drag went on. */
+	return 0;
+}
+
+/*
+ * Ends a text control's drag at the release of the main button, after the
+ * click: the selection reaches the place of the release when the pointer
+ * moved there, and the page hears of what the drag selected (select).
+ */
+int
+page_text_release(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_element *element;
+	struct dom_control *control;
+	int taken;
+	int error;
+
+	/* Only a press that drags has something to end. */
+	if (page->text_drag.element == NULL)
+		return 0;
+
+	/* What a script selected or an input method composes is left as it is, and no select is told of it. */
+	element = page->text_drag.element;
+	control = element->control;
+	taken = form_text_taken(page, control);
+	if (taken) {
+		page_text_forget(page);
+		return 0;
+	}
+
+	/* The last step, unless the pointer stayed where it was in the viewport: a scroll alone does not move the selection. */
+	if (pointer->client_x != page->text_drag.client_x || pointer->client_y != page->text_drag.client_y) {
+		page->text_drag.x = pointer->x;
+		page->text_drag.y = pointer->y;
+		page->text_drag.client_x = pointer->client_x;
+		page->text_drag.client_y = pointer->client_y;
+		error = form_text_follow(page);
+		if (error != 0) {
+			page_text_forget(page);
+			return error;
+		}
+	}
+
+	/* The page hears of a selection the drag made, once. */
+	element = page->text_drag.element;
+	error = 0;
+	if (element != NULL && page->text_drag.selected) {
+		control = element->control;
+		if (control->caret != control->anchor)
+			error = bind_text_selection_tell(page_input_window(page, &element->node), element, BIND_TEXT_TELL_SELECT);
+	}
+	page_text_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drag is over. */
+	return 0;
+}
+
+/* Ends a text control's drag, keeping the selection as it is. */
+void
+page_text_forget(
+	struct page *page)
+{
+	/* Nothing is pressed. */
+	memset(&page->text_drag, 0, sizeof(page->text_drag));
+}
+
+/*
+ * Puts the focused text field's caret after its text (the program moved the
+ * focus there to fill it in, so what goes in goes at the end).
  * A textarea keeps the selection it had when the focus left it, at first
  * its start.
  */
@@ -1361,14 +1551,24 @@ form_edit_key(
 	struct dom_element *element,
 	const char *key,
 	const char *text,
+	unsigned modifiers,
 	int edit,
 	int *handled)
 {
 	struct wb_units typed;
 	struct dom_element *editable;
 	int canceled;
+	int number;
+	int extend;
 	int kind;
 	int error;
+
+	/* A number's arrows up and down keep their default action. */
+	number = form_number(element);
+	if (number && (edit == FORM_EDIT_UP || edit == FORM_EDIT_DOWN)) {
+		*handled = 0;
+		return 0;
+	}
 
 	/* What an input method was composing goes into the value before the key's own edit. */
 	error = form_compose_finish(page, element);
@@ -1409,8 +1609,17 @@ form_edit_key(
 		return 0;
 	}
 
-	/* The other edits. */
+	/* A move of the caret, which selects with Shift. */
 	*handled = 1;
+	if (edit >= FORM_EDIT_LEFT && edit <= FORM_EDIT_DOWN) {
+		extend = 0;
+		if ((modifiers & BIND_MOD_SHIFT) != 0U)
+			extend = 1;
+		error = form_move(page, element, edit, extend);
+		return error;
+	}
+
+	/* The other edits. */
 	error = form_edit(page, element, edit);
 	if (error != 0)
 		return error;
@@ -2113,7 +2322,7 @@ form_edit_of(
 	if (key == NULL || (modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		return FORM_EDIT_NONE;
 
-	/* With Control, Backspace and Delete take a word, and Backspace with Shift too the line up to the caret. */
+	/* With Control, Backspace and Delete take a word (with Shift, Backspace takes the line up to the caret), the arrows go by words, Home and End to the value's ends. */
 	if ((modifiers & BIND_MOD_CTRL) != 0U) {
 		if (strcmp(key, "Backspace") == 0) {
 			if ((modifiers & BIND_MOD_SHIFT) != 0U)
@@ -2122,6 +2331,14 @@ form_edit_of(
 		}
 		if (strcmp(key, "Delete") == 0 && (modifiers & BIND_MOD_SHIFT) == 0U)
 			return FORM_EDIT_WORD_DELETE;
+		if (strcmp(key, "ArrowLeft") == 0)
+			return FORM_EDIT_WORD_LEFT;
+		if (strcmp(key, "ArrowRight") == 0)
+			return FORM_EDIT_WORD_RIGHT;
+		if (strcmp(key, "Home") == 0)
+			return FORM_EDIT_START;
+		if (strcmp(key, "End") == 0)
+			return FORM_EDIT_FINISH;
 		return FORM_EDIT_NONE;
 	}
 
@@ -2439,8 +2656,8 @@ form_insert(
 }
 
 /*
- * Carries out an editing key at a control's caret.  The page hears of a
- * removal first and can cancel it, even one that finds nothing to remove; the
+ * Carries out a key that removes text at a control's caret.  The page hears
+ * of the removal first and can cancel it, even one that finds nothing to remove; the
  * value and the caret are read after that.
  */
 static int
@@ -2491,24 +2708,16 @@ form_edit(
 	if (caret > value.length)
 		caret = value.length;
 
-	/* The range an edit removes (none for a move), and where the caret goes. */
+	/* The range the key removes, and where the caret goes. */
 	start = caret;
 	end = caret;
 	dom_control_selection(control, value.length, &selected_start, &selected_end, &backward);
 	kind = dom_control_kind(element);
 	if (selected_end > selected_start) {
-		/* With a selection, a deletion takes it, the arrows go to its ends, Home and End as ever. */
+		/* With a selection, a deletion takes it. */
 		caret = selected_start;
-		if (removal != NULL) {
-			start = selected_start;
-			end = selected_end;
-		} else if (edit == FORM_EDIT_RIGHT) {
-			caret = selected_end;
-		} else if (edit == FORM_EDIT_HOME) {
-			caret = 0;
-		} else if (edit == FORM_EDIT_END) {
-			caret = value.length;
-		}
+		start = selected_start;
+		end = selected_end;
 		edit = FORM_EDIT_NONE;
 	}
 	switch (edit) {
@@ -2547,26 +2756,6 @@ form_edit(
 		else if (start == caret)
 			start = form_erase_back(&value, start);
 		break;
-	case FORM_EDIT_LEFT:
-		/* One cluster back; a password's characters one at a time. */
-		if (kind == DOM_CONTROL_PASSWORD)
-			caret = form_step_back(&value, caret);
-		else
-			caret = text_cluster_start(value.data, value.length, caret);
-		break;
-	case FORM_EDIT_RIGHT:
-		/* One cluster on; a password's characters one at a time. */
-		if (kind == DOM_CONTROL_PASSWORD)
-			caret = form_step_on(&value, caret);
-		else if (caret < value.length)
-			caret = text_cluster_end(value.data, value.length, caret);
-		break;
-	case FORM_EDIT_HOME:
-		caret = 0;
-		break;
-	case FORM_EDIT_END:
-		caret = value.length;
-		break;
 	default:
 		break;
 	}
@@ -2599,6 +2788,504 @@ form_edit(
 	}
 
 	/* Succeeded: the edit is done. */
+	return 0;
+}
+
+/*
+ * Moves a text control's caret as a key does (with extend, Shift, the other
+ * end of the selection stays): along the line by characters or words, to the
+ * ends of the line or of the value, or to the line above or below in a
+ * textarea.  A key that moves nothing is neither painted nor told.
+ */
+static int
+form_move(
+	struct page *page,
+	struct dom_element *element,
+	int edit,
+	int extend)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	size_t target;
+	size_t stays;
+	int32_t goal;
+	int vertical;
+	int line_end;
+	int changed;
+	int kind;
+	int error;
+
+	/* The value, and the caret within it. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+	dom_control_clamp(control, value.length);
+
+	/* In a line set from the right, the arrows along it go the other way. */
+	edit = form_turned(page, element, &value, edit);
+
+	/* Where the key puts the caret; a textarea's lines are walked for Home, End and the arrows up and down. */
+	kind = dom_control_kind(element);
+	target = control->caret;
+	line_end = 0;
+	goal = 0;
+	vertical = 0;
+	if (kind == DOM_CONTROL_TEXTAREA && (edit == FORM_EDIT_HOME || edit == FORM_EDIT_END || edit == FORM_EDIT_UP || edit == FORM_EDIT_DOWN))
+		error = form_move_in_lines(page, element, edit, &value, &target, &line_end, &goal, &vertical);
+	else
+		target = form_move_in_value(control, &value, kind, edit, extend);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* The anchor stays while Shift extends. */
+	stays = target;
+	if (extend)
+		stays = control->anchor;
+	changed = 0;
+	if (target != control->caret || stays != control->anchor || line_end != control->line_end)
+		changed = 1;
+
+	/* The selection from the anchor to the caret, backward when the caret is before it. */
+	if (changed) {
+		if (target < stays)
+			dom_control_select(control, target, stays, 1);
+		else
+			dom_control_select(control, stays, target, 0);
+		control->line_end = line_end;
+	}
+
+	/* Only the arrows up and down keep the column for the next of them. */
+	control->goal_set = vertical;
+	if (vertical)
+		control->goal_x = goal;
+	if (!changed)
+		return 0;
+
+	/* The page paints the caret's new place, and hears of the selection. */
+	error = form_caret_tell(page, element, BIND_TEXT_TELL_SELECT | BIND_TEXT_TELL_CHANGED);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caret has moved. */
+	return 0;
+}
+
+/* Gives the arrow along a line that does in a control what a key asks: the other one in a line set from the right. */
+static int
+form_turned(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *value,
+	int edit)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct dom_control *control;
+	layout_unit left;
+	layout_unit top;
+	size_t start;
+	int placed;
+	int rtl;
+
+	/* Only the arrows along a line, in a control drawn on the page. */
+	if (edit != FORM_EDIT_LEFT && edit != FORM_EDIT_RIGHT && edit != FORM_EDIT_WORD_LEFT && edit != FORM_EDIT_WORD_RIGHT)
+		return edit;
+	if (!page->laid_out)
+		return edit;
+	placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!placed)
+		return edit;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return edit;
+
+	/* The direction of the field, or of the caret's paragraph in a textarea. */
+	control = element->control;
+	start = 0;
+	if (dom_control_kind(element) == DOM_CONTROL_TEXTAREA)
+		start = control->caret;
+	rtl = layout_control_rtl(element, box->style, value->data, value->length, start);
+	if (!rtl)
+		return edit;
+
+	/* The other way. */
+	if (edit == FORM_EDIT_LEFT)
+		return FORM_EDIT_RIGHT;
+	if (edit == FORM_EDIT_RIGHT)
+		return FORM_EDIT_LEFT;
+	if (edit == FORM_EDIT_WORD_LEFT)
+		return FORM_EDIT_WORD_RIGHT;
+	return FORM_EDIT_WORD_LEFT;
+}
+
+/*
+ * Finds where a move that does not go by the lines of a textarea puts the
+ * caret: a field's Home and End and arrows up and down, the value's ends,
+ * a character or a word on either side.  A password's words are not told.
+ */
+static size_t
+form_move_in_value(
+	const struct dom_control *control,
+	const struct wb_units *value,
+	int kind,
+	int edit,
+	int extend)
+{
+	size_t caret;
+	size_t anchor;
+	int selected;
+
+	/* Without Shift, a selection goes to its end on the side of an arrow along the line. */
+	caret = control->caret;
+	anchor = control->anchor;
+	selected = 0;
+	if (!extend && caret != anchor)
+		selected = 1;
+
+	/* By the key. */
+	switch (edit) {
+	case FORM_EDIT_LEFT:
+		/* One cluster back; a password's characters one at a time. */
+		if (selected)
+			return caret < anchor ? caret : anchor;
+		if (kind == DOM_CONTROL_PASSWORD)
+			return form_step_back(value, caret);
+		return text_cluster_start(value->data, value->length, caret);
+	case FORM_EDIT_RIGHT:
+		/* One cluster on; a password's characters one at a time. */
+		if (selected)
+			return caret < anchor ? anchor : caret;
+		if (kind == DOM_CONTROL_PASSWORD)
+			return form_step_on(value, caret);
+		if (caret < value->length)
+			return text_cluster_end(value->data, value->length, caret);
+		return caret;
+	case FORM_EDIT_WORD_LEFT:
+		if (kind == DOM_CONTROL_PASSWORD)
+			return 0;
+		return page_word_before(value, caret);
+	case FORM_EDIT_WORD_RIGHT:
+		if (kind == DOM_CONTROL_PASSWORD)
+			return value->length;
+		return page_word_after(value, caret);
+	case FORM_EDIT_END:
+	case FORM_EDIT_FINISH:
+	case FORM_EDIT_DOWN:
+		return value->length;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Finds where Home, End or an arrow up or down puts a textarea's caret: the
+ * ends of the line it shows on, or the place on the line above or below
+ * nearest the column the arrows keep (*goal, told when *vertical), or the
+ * value's ends past the first and the last line.  *line_end says that the
+ * caret shows at the end of a line that wraps.  A textarea that is not drawn
+ * has only the lines its line feeds make.
+ */
+static int
+form_move_in_lines(
+	struct page *page,
+	struct dom_element *element,
+	int edit,
+	const struct wb_units *value,
+	size_t *target,
+	int *line_end,
+	int32_t *goal,
+	int *vertical)
+{
+	struct dom_control *control;
+	const struct form_row *row;
+	struct form_rows rows;
+	layout_unit column;
+	size_t offset;
+	size_t caret;
+	int error;
+
+	/* The lines around the caret. */
+	control = element->control;
+	caret = control->caret;
+	error = form_rows_of(page, element, value, &rows);
+	if (error != 0) {
+		layout_shown_release(&rows.shown);
+		return error;
+	}
+
+	/* The ends of the line, by its line feeds when it is not drawn. */
+	offset = caret;
+	if (edit == FORM_EDIT_HOME) {
+		if (rows.found) {
+			offset = rows.current.first;
+		} else {
+			while (offset > 0 && value->data[offset - 1U] != 0x0aU)
+				offset--;
+		}
+	} else if (edit == FORM_EDIT_END) {
+		if (rows.found) {
+			offset = rows.current.last;
+			*line_end = rows.current.line.soft;
+		} else {
+			while (offset < value->length && value->data[offset] != 0x0aU)
+				offset++;
+		}
+	} else if (!rows.found) {
+		/* The arrows up and down stay where they are without lines. */
+		*line_end = control->line_end;
+	} else {
+		/* The column the arrows keep, or the caret's. */
+		*vertical = 1;
+		column = control->goal_x;
+		if (!control->goal_set)
+			error = form_caret_column(element, &rows, caret, &column);
+		*goal = column;
+
+		/* The line above or below, past the first and the last the value's ends. */
+		row = &rows.next;
+		offset = value->length;
+		if (edit == FORM_EDIT_UP) {
+			row = &rows.previous;
+			offset = 0;
+		}
+		if (error == 0 && row->there) {
+			error = form_row_near(element, &rows, row, value, column, &offset);
+			if (error == 0 && row->line.soft && offset == row->last)
+				*line_end = 1;
+		}
+	}
+	layout_shown_release(&rows.shown);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caret's place is found. */
+	*target = offset;
+	return 0;
+}
+
+/*
+ * Walks a textarea's lines as the display list sets them up to the one after
+ * the line the caret shows on, keeping that one and those on either side.
+ * The caller releases rows->shown on either outcome.
+ */
+static int
+form_rows_of(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *value,
+	struct form_rows *rows)
+{
+	struct dom_control *control;
+	struct layout_text_lines lines;
+	struct form_row row;
+	layout_unit left;
+	layout_unit top;
+	size_t caret;
+	int placed;
+	int found;
+	int error;
+
+	/* Only a textarea drawn on the page has lines. */
+	memset(rows, 0, sizeof(*rows));
+	layout_shown_init(&rows->shown);
+	control = element->control;
+	if (!control->drawn || !page->laid_out)
+		return 0;
+	placed = page_frame_tree(page, element->node.document, &rows->tree, &left, &top);
+	if (!placed)
+		return 0;
+	rows->box = layout_box_of(rows->tree, &element->node);
+	if (rows->box == NULL || rows->box->style == NULL)
+		return 0;
+
+	/* The text as it is shown, and the caret's place in it. */
+	error = layout_shown_transform(rows->box->style->text_transform, value->data, value->length, &rows->shown);
+	if (error != 0)
+		return error;
+	caret = layout_shown_unit(&rows->shown, control->caret);
+
+	/* Each line until the one after the caret's. */
+	layout_text_lines_begin(&lines, rows->tree, rows->box->style, control->content_width, rows->shown.text.data, rows->shown.text.length);
+	rows->wraps = lines.wrap;
+	rows->font = lines.font;
+	for (;;) {
+		error = layout_text_lines_next(&lines, &row.line, &found);
+		if (error != 0)
+			return error;
+		if (!found)
+			break;
+		row.there = 1;
+		row.first = layout_shown_source(&rows->shown, row.line.start);
+		row.last = layout_shown_source(&rows->shown, row.line.end);
+		if (rows->found) {
+			rows->next = row;
+			break;
+		}
+		if (caret >= row.line.start && (caret < row.line.end || (caret == row.line.end && (!row.line.soft || control->line_end)))) {
+			rows->current = row;
+			rows->found = 1;
+			continue;
+		}
+		rows->previous = row;
+	}
+
+	/* Succeeded: the lines are told. */
+	return 0;
+}
+
+/* Orders the runs of a textarea's line as the display list does, and tells how far from the box's left it starts. */
+static int
+form_row_set(
+	struct dom_element *element,
+	const struct form_rows *rows,
+	const struct form_row *row,
+	struct layout_units_line *ordered,
+	layout_unit *lead)
+{
+	const struct css_style *style;
+	int rtl;
+	int error;
+
+	/* The line in its paragraph's direction. */
+	style = rows->box->style;
+	rtl = layout_control_rtl(element, style, rows->shown.text.data, rows->shown.text.length, row->line.start);
+	error = layout_units_line_begin(ordered, rows->tree->text, &rows->font, rows->shown.text.data, rows->shown.text.length, row->line.start, row->line.end, rtl);
+	if (error != 0)
+		return error;
+
+	/* Where text-align puts it. */
+	*lead = layout_control_row_lead(style, ordered, element->control->content_width, row->line.soft, rows->wraps);
+	return 0;
+}
+
+/* Tells how far from the box's left the caret stands on its line. */
+static int
+form_caret_column(
+	struct dom_element *element,
+	const struct form_rows *rows,
+	size_t caret,
+	layout_unit *column)
+{
+	struct layout_units_line ordered;
+	layout_unit lead;
+	layout_unit place;
+	int error;
+
+	/* The caret's line, and the caret's place on it. */
+	error = form_row_set(element, rows, &rows->current, &ordered, &lead);
+	if (error != 0)
+		return error;
+	error = layout_units_line_x(&ordered, layout_shown_unit(&rows->shown, caret), &place);
+	layout_units_line_end(&ordered);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the column is measured. */
+	*column = lead + place;
+	return 0;
+}
+
+/* Finds the place of the value on a textarea's line nearest a column, from the box's left. */
+static int
+form_row_near(
+	struct dom_element *element,
+	const struct form_rows *rows,
+	const struct form_row *row,
+	const struct wb_units *value,
+	layout_unit column,
+	size_t *offset)
+{
+	struct layout_units_line ordered;
+	layout_unit lead;
+	size_t under;
+	int error;
+
+	/* The line, and the boundary on it nearest the column. */
+	error = form_row_set(element, rows, row, &ordered, &lead);
+	if (error != 0)
+		return error;
+	error = form_offset_near(&ordered, &rows->shown, value, DOM_CONTROL_TEXTAREA, row->first, row->last, column - lead, offset, &under);
+	layout_units_line_end(&ordered);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is found. */
+	return 0;
+}
+
+/* Paints a control's caret or selection after the user moved it, its line in view, and tells the control of it (BIND_TEXT_TELL_*; select only for a selection). */
+static int
+form_caret_tell(
+	struct page *page,
+	struct dom_element *element,
+	unsigned what)
+{
+	int error;
+
+	/* Nothing selected has no select. */
+	if (element->control->caret == element->control->anchor)
+		what &= ~BIND_TEXT_TELL_SELECT;
+
+	/* The control is painted again, and a textarea shows the caret's line. */
+	page->focus_generation++;
+	form_textarea_reveal(page, element);
+
+	/* The events, after the task. */
+	error = bind_text_selection_tell(page_input_window(page, &element->node), element, what);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the control is told. */
+	return 0;
+}
+
+/* Selects all of a control's value, its caret at the end, and tells it when that changes the selection. */
+static int
+form_select_all(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	unsigned what;
+	size_t length;
+	size_t start;
+	size_t end;
+	int backward;
+	int error;
+
+	/* The value's length, and what is selected now. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	length = value.length;
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+	dom_control_selection(control, length, &start, &end, &backward);
+	if (start == 0 && end == length && !backward)
+		return 0;
+
+	/* All of it, painted again without scrolling, and told. */
+	dom_control_select(control, 0, length, 0);
+	page->focus_generation++;
+	what = BIND_TEXT_TELL_CHANGED;
+	if (length > 0)
+		what |= BIND_TEXT_TELL_SELECT;
+	error = bind_text_selection_tell(page_input_window(page, &element->node), element, what);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: all is selected. */
 	return 0;
 }
 
@@ -3278,7 +3965,8 @@ form_line_at(
 /*
  * Finds the boundary of the value (from first to last, those the line shows) nearest a point target from the line's
  * left: in the run the point is on, character by character in the run's order, past one when the point is beyond the
- * middle of what it became.  One at a run's edge is told as the place whose caret is drawn there.
+ * middle of what it became.  One at a run's edge is told as the place whose caret is drawn there.  *under is the
+ * start of the character the point is on (the run's last when it is past the run, the place itself in an empty one).
  */
 static int
 form_offset_near(
@@ -3289,7 +3977,8 @@ form_offset_near(
 	size_t first,
 	size_t last,
 	layout_unit target,
-	size_t *best)
+	size_t *best,
+	size_t *under)
 {
 	const struct layout_units_run *run;
 	struct layout_units_walk walk;
@@ -3329,6 +4018,7 @@ form_offset_near(
 	/* Walks the run's characters, which gives where each of them ends, its letters joined as drawn. */
 	pen = 0;
 	*best = low;
+	*under = low;
 	layout_units_begin(&walk, line->text, line->font, line->units, line->length, run->start, run->end);
 	for (index = low; index < high; index = next) {
 		/* A password's units are bullets, a character at a time; other text is passed a cluster at a time. */
@@ -3340,6 +4030,8 @@ form_offset_near(
 		if (error != 0)
 			return error;
 		advance = reached - pen;
+		if (distance >= pen)
+			*under = index;
 		if (distance < pen + advance / 2)
 			break;
 		pen += advance;
@@ -3361,6 +4053,389 @@ form_offset_near(
 
 	/* Succeeded: the boundary is found. */
 	return 0;
+}
+
+/*
+ * Finds where a point of the document lands in a text control, using the
+ * geometry the display list recorded: the nearest boundary of the line the
+ * point is on (a textarea's line by its height) and the character under it.
+ * A point out of the content box is taken no further than a line's height
+ * past it, so that a drag held out there goes on a line (or a few
+ * characters) at a time.  *found is 0 for a control that is not drawn.
+ */
+static int
+form_place_of(
+	struct page *page,
+	struct dom_element *element,
+	int x,
+	int y,
+	struct form_place *place,
+	int *found)
+{
+	struct layout_tree *tree;
+	struct dom_control *control;
+	const struct layout_box *box;
+	struct text_font font;
+	struct wb_units value;
+	struct layout_shown shown;
+	struct layout_text_line row;
+	struct layout_units_line ordered;
+	layout_unit left;
+	layout_unit top;
+	layout_unit point_x;
+	layout_unit point_y;
+	layout_unit low;
+	layout_unit high;
+	layout_unit target;
+	layout_unit lead;
+	layout_unit line;
+	layout_unit ascent;
+	size_t index;
+	size_t first;
+	size_t last;
+	size_t best;
+	size_t under;
+	int wraps;
+	int rtl;
+	int kind;
+	int error;
+	int placed;
+
+	/* Only a text control drawn on the page has places. */
+	*found = 0;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXT && kind != DOM_CONTROL_PASSWORD && kind != DOM_CONTROL_TEXTAREA)
+		return 0;
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (!control->drawn || !page->laid_out)
+		return 0;
+
+	/* The layout of its document (an iframe's is placed on the page apart), and its box there. */
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, element->node.document, point_x, point_y, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return 0;
+
+	/* The point in its document, any transform of the boxes undone (none is under a box scaled to nothing). */
+	point_x -= left;
+	point_y -= top;
+	placed = layout_point_into(box, &point_x, &point_y);
+	if (!placed)
+		return 0;
+
+	/* The height of a line of its text. */
+	error = layout_control_line(tree, box->style, &line, &ascent);
+	if (error != 0)
+		return error;
+
+	/* Whether the point is out of the content box along the way the control scrolls, taken at most a line past it. */
+	place->outside = 0;
+	if (kind == DOM_CONTROL_TEXTAREA) {
+		low = control->content_y;
+		high = low + control->content_height;
+		if (point_y < low || point_y >= high)
+			place->outside = 1;
+		if (point_y < low - line)
+			point_y = low - line;
+		if (point_y > high + line)
+			point_y = high + line;
+	} else {
+		low = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+		high = low + control->content_width;
+		if (point_x < low || point_x >= high)
+			place->outside = 1;
+		if (point_x < low - line)
+			point_x = low - line;
+		if (point_x > high + line)
+			point_x = high + line;
+	}
+
+	/* The point from the text's start, as the text was scrolled. */
+	target = point_x - control->content_x + control->scroll_x;
+	layout_font_of(tree, box->style, &font);
+
+	/* The value, and the text its text-transform makes of it (a password's units as bullets). */
+	wb_units_init(&value);
+	layout_shown_init(&shown);
+	error = dom_control_value(element, &value);
+	if (error == 0)
+		error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
+	if (error == 0 && kind == DOM_CONTROL_PASSWORD) {
+		for (index = 0; index < shown.text.length; index++)
+			shown.text.data[index] = 0x2022U;
+	}
+	if (error != 0) {
+		layout_shown_release(&shown);
+		wb_units_release(&value);
+		return error;
+	}
+
+	/* The characters the point can fall between: a field's all, a textarea's on the line the point is on. */
+	first = 0;
+	last = value.length;
+	row.start = 0;
+	row.end = shown.text.length;
+	row.soft = 0;
+	wraps = 0;
+	if (kind == DOM_CONTROL_TEXTAREA) {
+		error = form_line_at(tree, box->style, control->content_width, &shown,
+		    point_y - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
+		    line, &row, &wraps, &first, &last);
+		if (error != 0) {
+			layout_shown_release(&shown);
+			wb_units_release(&value);
+			return error;
+		}
+	}
+
+	/* The line's direction (a field's is its value's, which a password's bullets do not tell) and its runs. */
+	if (kind == DOM_CONTROL_TEXTAREA)
+		rtl = layout_control_rtl(element, box->style, shown.text.data, shown.text.length, row.start);
+	else
+		rtl = layout_control_rtl(element, box->style, value.data, value.length, 0);
+	error = layout_units_line_begin(&ordered, tree->text, &font, shown.text.data, shown.text.length, row.start, row.end, rtl);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		wb_units_release(&value);
+		return error;
+	}
+
+	/* Where the display list placed it: a field's place is in its content's, a textarea's row has its own. */
+	lead = 0;
+	if (kind == DOM_CONTROL_TEXTAREA)
+		lead = layout_control_row_lead(box->style, &ordered, control->content_width, row.soft, wraps);
+
+	/* The boundary nearest the point, and the character under it. */
+	error = form_offset_near(&ordered, &shown, &value, kind, first, last, target - lead, &best, &under);
+
+	/* The value is no longer needed. */
+	layout_units_line_end(&ordered);
+	layout_shown_release(&shown);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is told. */
+	place->offset = best;
+	place->under = under;
+	place->soft_end = 0;
+	if (kind == DOM_CONTROL_TEXTAREA && row.soft && best == last)
+		place->soft_end = 1;
+	*found = 1;
+	return 0;
+}
+
+/*
+ * Extends a text control's drag to the pointer's last place, and sets the
+ * time it goes on by itself while that place is outside the control and not
+ * at an end of the value.  A control that lost the focus or stopped taking
+ * a selection ends the drag.
+ */
+static int
+form_text_follow(
+	struct page *page)
+{
+	struct dom_element *element;
+	struct dom_element *focused;
+	struct dom_control *control;
+	struct form_place place;
+	struct wb_units value;
+	int holds;
+	int disabled;
+	int taken;
+	int found;
+	int changed;
+	int error;
+
+	/* The control dragged in must still be the focused text control. */
+	element = page->text_drag.element;
+	page->text_drag.due = 0.0;
+	focused = page_focused_element(page);
+	holds = form_holds_text(element);
+	disabled = form_disabled(element);
+	if (focused != element || !holds || disabled) {
+		page_text_forget(page);
+		return 0;
+	}
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+
+	/* A script's selection or an input method's composing ends the drag. */
+	taken = form_text_taken(page, control);
+	if (taken) {
+		page_text_forget(page);
+		return 0;
+	}
+
+	/* Where the pointer is in the control, as the page is laid out now. */
+	(void)page_layout_current(page);
+	error = form_place_of(page, element, page->text_drag.x, page->text_drag.y, &place, &found);
+	if (error != 0)
+		return error;
+	if (!found)
+		return 0;
+
+	/* The selection from what the press took to there, within the value as it is now. */
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+	dom_control_clamp(control, value.length);
+	changed = form_text_extend(page, &value, &place);
+	if (place.outside && place.offset != 0 && place.offset != value.length)
+		page->text_drag.due = page->now + PAGE_TEXT_SCROLL_MS;
+	wb_units_release(&value);
+	if (!changed)
+		return 0;
+
+	/* The page paints it, a textarea scrolls to the caret's line, and hears of it. */
+	error = form_caret_tell(page, element, BIND_TEXT_TELL_CHANGED);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is extended. */
+	return 0;
+}
+
+/*
+ * Selects from what a press took (text_drag's start and end) to what a place
+ * takes: the whole of both, the caret at the place's side; tells whether the
+ * selection changed.
+ */
+static int
+form_text_extend(
+	struct page *page,
+	const struct wb_units *value,
+	const struct form_place *place)
+{
+	struct dom_control *control;
+	size_t start;
+	size_t end;
+	size_t low;
+	size_t high;
+	size_t caret;
+	size_t anchor;
+	int line_end;
+
+	/* What the place takes, and what the press took within the value as it is now. */
+	control = page->text_drag.element->control;
+	form_text_range(page->text_drag.element, page->text_drag.unit, value, place, &low, &high);
+	start = page->text_drag.start;
+	if (start > value->length)
+		start = value->length;
+	end = page->text_drag.end;
+	if (end > value->length)
+		end = value->length;
+
+	/* The two together: backward, with the caret at the front, when the place is before what the press took. */
+	caret = control->caret;
+	anchor = control->anchor;
+	line_end = control->line_end;
+	if (low < start) {
+		dom_control_select(control, low, end, 1);
+	} else {
+		if (high < end)
+			high = end;
+		dom_control_select(control, start, high, 0);
+	}
+
+	/* A caret at the end of a line that wraps shows on that line. */
+	if (page->text_drag.unit == PAGE_TEXT_CHARACTER && place->soft_end && control->caret == place->offset)
+		control->line_end = 1;
+
+	/* The selection as the drag leaves it, and what the release tells of. */
+	page->text_drag.caret = control->caret;
+	page->text_drag.anchor = control->anchor;
+	page->text_drag.selected = 0;
+	if (control->caret != control->anchor)
+		page->text_drag.selected = 1;
+
+	/* Whether anything moved. */
+	if (control->caret != caret || control->anchor != anchor || control->line_end != line_end)
+		return 1;
+	return 0;
+}
+
+/* Tells whether a drag's control was taken from it: an input method composes in it, or its selection is not the one the drag last left. */
+static int
+form_text_taken(
+	const struct page *page,
+	const struct dom_control *control)
+{
+	/* A composition goes on from the caret, not from the drag. */
+	if (control->composing || control->preedit.length != 0)
+		return 1;
+
+	/* A selection made meanwhile (by a script, or by a key). */
+	if (control->caret != page->text_drag.caret || control->anchor != page->text_drag.anchor)
+		return 1;
+
+	/* The drag's own. */
+	return 0;
+}
+
+/*
+ * Gives what a place takes of a value: the place itself by characters; by
+ * words the word under it; by lines a field's whole value and a textarea's
+ * paragraph (with its line feed).  A password's words are not told, so a
+ * double click takes all of it.
+ */
+static void
+form_text_range(
+	const struct dom_element *element,
+	enum page_text_unit unit,
+	const struct wb_units *value,
+	const struct form_place *place,
+	size_t *start,
+	size_t *end)
+{
+	size_t low;
+	size_t high;
+	int kind;
+
+	/* By characters. */
+	*start = place->offset;
+	*end = place->offset;
+	if (unit == PAGE_TEXT_CHARACTER)
+		return;
+
+	/* A word. */
+	kind = dom_control_kind(element);
+	if (unit == PAGE_TEXT_WORD && kind != DOM_CONTROL_PASSWORD) {
+		page_word_around(value, place->under, start, end);
+		return;
+	}
+
+	/* The whole value of a field or a password. */
+	*start = 0;
+	*end = value->length;
+	if (unit == PAGE_TEXT_WORD || kind != DOM_CONTROL_TEXTAREA)
+		return;
+
+	/* Back to the start of the textarea's paragraph. */
+	low = place->under;
+	while (low > 0 && value->data[low - 1U] != '\n')
+		low--;
+
+	/* On past its line feed. */
+	high = place->under;
+	while (high < value->length && value->data[high] != '\n')
+		high++;
+	if (high < value->length)
+		high++;
+
+	/* The paragraph. */
+	*start = low;
+	*end = high;
 }
 
 /*
@@ -3707,7 +4782,7 @@ form_textarea_reveal(
 		error = layout_text_lines_next(&lines, &row, &found);
 		if (error != 0 || !found)
 			break;
-		if (start < 0 && caret >= row.start && (caret < row.end || (caret == row.end && !row.soft)))
+		if (start < 0 && caret >= row.start && (caret < row.end || (caret == row.end && (!row.soft || control->line_end))))
 			start = height;
 		height += line;
 	}

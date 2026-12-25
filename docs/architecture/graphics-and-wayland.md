@@ -287,7 +287,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - Which way the video is shown is one state machine
      (`wayland/overlay-state.c`, free of Vulkan and Wayland types):
      `unavailable` (the output or the session cannot use the overlay),
-     `composed`, `settling`, `entering`, `plane` and `backoff`. Only
+     `composed`, `settling`, `entering`, `plane` and `backoff`. The output
+     also cannot use it while a move of the output or a resolution's trial is
+     not proven yet: those are proven by composed frames. Only
      `entering` and `plane` cut the hole. `overlay.c` gathers each pass's
      facts and does what a transition asks; every transition and change of
      reason is a `KWL OVERLAY ... state=<from>-><to> why=<why>` log line

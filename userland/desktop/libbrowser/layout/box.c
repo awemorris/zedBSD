@@ -103,6 +103,7 @@ static int box_details_summary(struct layout_tree *tree, struct dom_element *ele
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_marker_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
@@ -1311,21 +1312,18 @@ layout_fixed_to_viewport(
 }
 
 /*
- * Tells whether a box out of the flow placed in the initial containing block is wholly before the side a horizontal
- * document scrolls from: nothing scrolls to it, so it makes the document no taller.
+ * Tells whether a box out of the flow is wholly before the side a horizontal
+ * document scrolls from: nothing scrolls to it, so it makes the document no
+ * taller unless a descendant or transform brings it back into view.
  */
 int
 layout_before_scroll_start(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
-	const struct layout_box *containing;
 	layout_unit reach;
 
-	/* One in another box counts with what else that box holds, and a vertical document's sides are left as they are. */
-	containing = layout_containing_box(box);
-	if (containing != NULL)
-		return 0;
+	/* A vertical document's sides are left as they are. */
 	if (tree->root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
@@ -3094,6 +3092,8 @@ box_build_element(
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
 		error = box_first_line(tree, css, element, box);
+	if (error == 0)
+		error = box_marker_pseudo(tree, css, element, box);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
@@ -3213,6 +3213,58 @@ box_first_line(
 			kept->mask_more = NULL;
 			box->first_line_style = kept;
 			box_mark_first_line(box);
+		}
+	}
+	free(style);
+	return error;
+}
+
+/* Keeps the ::marker style of a list item that a ::marker rule applies to; without one the marker takes the item's own style. */
+static int
+box_marker_pseudo(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *box)
+{
+	struct css_style *style;
+	struct css_style *kept;
+	int error;
+
+	if (element == NULL || box->style->display != CSS_DISPLAY_LIST_ITEM ||
+	    (box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_MARKER)) == 0)
+		return 0;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_MARKER, box->style, style);
+	if (error == 0) {
+		kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
+		if (kept == NULL) {
+			error = ENOMEM;
+		} else {
+			memcpy(kept, style, sizeof(*kept));
+
+			/* The marker reads its font and color alone, and the tree must not point at the engine's shared values. */
+			kept->columns = NULL;
+			kept->column_count = 0;
+			kept->rows = NULL;
+			kept->row_count = 0;
+			kept->auto_columns = NULL;
+			kept->auto_column_count = 0;
+			kept->auto_rows = NULL;
+			kept->auto_row_count = 0;
+			kept->filters = NULL;
+			kept->filter_count = 0;
+			kept->transform_ops = NULL;
+			kept->transform_op_count = 0;
+			kept->backdrop_filters = NULL;
+			kept->backdrop_filter_count = 0;
+			kept->shadows = NULL;
+			kept->shadow_count = 0;
+			kept->background_more = NULL;
+			kept->mask_more = NULL;
+			box->marker_style = kept;
 		}
 	}
 	free(style);
@@ -6507,6 +6559,16 @@ box_fix_children(
 	box->first_child = NULL;
 	box->last_child = NULL;
 	anonymous = NULL;
+
+	/* An inside list marker is an inline box before the list item's first child. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style_inside &&
+	    box->style->list_style != CSS_LIST_NONE) {
+		anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
+		if (anonymous == NULL)
+			return ENOMEM;
+		anonymous->children_inline = 1;
+		box_append(box, anonymous);
+	}
 	seen_block = 0;
 	lead_text = 0;
 
@@ -6807,10 +6869,14 @@ box_table_fix(
 	int display;
 	int error;
 
+	/* An inline parent wraps its runs of table parts in anonymous inline-tables. */
+	if (box->kind == LAYOUT_INLINE) {
+		error = box_wrap_tables(tree, box);
+		return error;
+	}
+
 	/* What the box is. */
 	display = box->style->display;
-	if (box->kind == LAYOUT_INLINE)
-		return 0;
 
 	/* A table's, a row group's or a row's children. */
 	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_TABLE_ROW_GROUP ||
@@ -6954,8 +7020,11 @@ box_wrap_tables(
 {
 	struct layout_box *child;
 	struct layout_box *next;
+	struct layout_box *scan;
 	struct layout_box *table;
+	int table_display;
 	int part;
+	int more_part;
 	int any;
 	int whitespace;
 	int error;
@@ -6972,6 +7041,11 @@ box_wrap_tables(
 	if (!any)
 		return 0;
 
+	/* An inline parent wraps runs in an anonymous inline-table; a block parent wraps them in a block table. */
+	table_display = CSS_DISPLAY_TABLE;
+	if (box->kind == LAYOUT_INLINE)
+		table_display = CSS_DISPLAY_INLINE_TABLE;
+
 	/* Takes the children off, and puts the runs of parts into tables. */
 	child = box->first_child;
 	box->first_child = NULL;
@@ -6983,12 +7057,27 @@ box_wrap_tables(
 		part = box_is_table_part(child);
 		whitespace = box_is_whitespace(child);
 
-		/* A part starts or continues a table; whitespace inside a run stays with it. */
-		if (part || (whitespace && table != NULL)) {
+		/* Whitespace between two table parts stays in the run; what follows the last one does too in an inline parent, and stays outside in a block. */
+		more_part = 0;
+		if (!part && whitespace && table != NULL && box->kind == LAYOUT_INLINE) {
+			more_part = 1;
+		} else if (!part && whitespace && table != NULL) {
+			for (scan = next; scan != NULL; scan = scan->next) {
+				if (!box_is_whitespace(scan)) {
+					more_part = box_is_table_part(scan);
+					break;
+				}
+			}
+		}
+
+		/* A part starts or continues a table, and so does the whitespace that stays in the run. */
+		if (part || more_part) {
 			if (table == NULL) {
-				table = box_anonymous_of(tree, box, CSS_DISPLAY_TABLE);
+				table = box_anonymous_of(tree, box, table_display);
 				if (table == NULL)
 					return ENOMEM;
+				if (table_display == CSS_DISPLAY_INLINE_TABLE)
+					table->atomic = 1;
 				box_append(box, table);
 			}
 
@@ -7006,7 +7095,7 @@ box_wrap_tables(
 
 	/* The anonymous tables need their own fix-ups. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->node != NULL || child->style->display != CSS_DISPLAY_TABLE)
+		if (child->node != NULL || child->style->display != table_display)
 			continue;
 		error = box_fix_children(tree, child);
 		if (error != 0)

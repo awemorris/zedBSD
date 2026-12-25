@@ -56,6 +56,8 @@ A card whose CSD does not agree with its operating conditions about whether it
 is addressed by block or by byte is refused with
 .BR EIO ,
 since every block would go to a wrong place.
+A card that is being brought up and fails this way, or with another input/output
+error, is tried up to three times.
 The kernel holds the card clock of this slot to 25 MHz at most.
 The source gives the reason that the processor did not empty the FIFO fast
 enough for a 4-bit bus at a higher rate in measurements on the board.

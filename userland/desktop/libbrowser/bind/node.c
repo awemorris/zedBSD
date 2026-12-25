@@ -182,21 +182,22 @@ bind_interface_prototype(
 	if (owner != NULL)
 		window = owner;
 
-	/* An interface of the surface table is numbered past the binding's: its window makes it, and a factory's snapshot, which holds only the binding's, gives the nearest of those. */
+	/* An interface of the surface table is numbered past the binding's: the document's owning window shares its surface table; only a detached factory snapshot falls back to the nearest binding ancestor. */
 	if (index >= BIND_INTERFACES) {
-		if (document->binding_prototypes != NULL) {
-			status = bind_surface_bind_ancestor((uint32_t)(index - BIND_INTERFACES), &index);
-			if (status != 0)
-				return status;
-		} else {
-			if (window == NULL)
-				return EINVAL;
-			status = bind_surface_prototype(window, (uint32_t)(index - BIND_INTERFACES), prototype);
+		if (owner != NULL || (document->binding_prototypes == NULL && window != NULL)) {
+			status = bind_surface_prototype(owner != NULL ? owner : window, (uint32_t)(index - BIND_INTERFACES), prototype);
 			if (status != 0)
 				return status;
 
 			/* Succeeded: the surface interface's prototype is found. */
 			return 0;
+		}
+		if (document->binding_prototypes != NULL) {
+			status = bind_surface_bind_ancestor((uint32_t)(index - BIND_INTERFACES), &index);
+			if (status != 0)
+				return status;
+		} else {
+			return EINVAL;
 		}
 	}
 

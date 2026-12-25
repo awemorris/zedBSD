@@ -678,6 +678,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_POPOVER	5
 /* Or a window's focus(): its document has the focus, of which the element is only the root. */
 #define BIND_FOCUS_WINDOW	6
+/* Or the focus() a label's click of the mouse gives its control, which counts as a press of the mouse and shows no ring. */
+#define BIND_FOCUS_MOUSE	7
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -805,6 +807,12 @@ struct bind_host {
 	int (*cookie_get)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 	int (*cookie_set)(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 	struct css_engine *(*selector_engine)(void *context);
+	/*
+	 * Brings the states of the user's doings on the elements (hover and the focus's) up to what the page shows now, before a
+	 * script's selector list that asks them is matched; nothing of the tree changes and no event runs (NULL: the host keeps
+	 * no such states).
+	 */
+	void (*user_states_settle)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
 	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */
@@ -1038,11 +1046,11 @@ struct bind_host {
 	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow
 	 * tree is given as it is, and the binding retargets it against the document or shadow root asked about.
 	 * focus does what an element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring
-	 * shows) or its blur() (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a
-	 * dialog or a popover that was just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it,
-	 * which settles the document's autofocus), or into the element's document as its window's focus() does
-	 * (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be focused; the events run before focus
-	 * returns.
+	 * shows), what a label's click of the mouse does (BIND_FOCUS_MOUSE) or its blur() (BIND_FOCUS_BLUR: the focus
+	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
+	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
+	 * document as its window's focus() does (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be
+	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
@@ -1712,6 +1720,10 @@ int bind_click_pre_activate(struct bind_click_state *state, struct dom_element *
 int bind_click_post_activate(struct bind_window *window, struct bind_click_state *state, int canceled);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
 int bind_input_sanitize(const struct dom_element *element, struct wb_units *units);
+/* What bind_text_selection_tell tells a text control of: select, when something is selected, and selectionchange (html-input.c). */
+#define BIND_TEXT_TELL_SELECT	0x1U
+#define BIND_TEXT_TELL_CHANGED	0x2U
+int bind_text_selection_tell(struct bind_window *window, struct dom_element *element, unsigned what);
 /* Judges the pattern and the URL of a control for the style engine's :valid and :invalid (control-check.c; css_engine_set_control_check). */
 int bind_control_check(void *context, struct dom_element *element, unsigned *flags);
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);

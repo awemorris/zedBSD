@@ -789,12 +789,17 @@ writeback_mount_set(
  *
  * A failure leaves the boundary closed, so that the caller can still write the
  * volumes itself; the caller then opens it with writeback_shutdown_finish(0).
+ *
+ * Reports EBUSY without waiting while the policy is held.  An unmount holds it
+ * while it writes its volume, which takes minutes on a failing disk, and the
+ * caller writes the other volumes meanwhile.
  */
 int
 writeback_shutdown_begin(
 	void)
 {
 	unsigned index;
+	int acquired;
 	int error;
 	int media_error;
 
@@ -802,7 +807,9 @@ writeback_shutdown_begin(
 	error = policy_initialize();
 	if (error != 0)
 		return error;
-	mutex_lock(&policy_control);
+	acquired = mutex_trylock(&policy_control);
+	if (!acquired)
+		return EBUSY;
 
 	if (atomic_load_acquire(&policy_shutdown) != 0) {
 		mutex_unlock(&policy_control);
@@ -912,15 +919,16 @@ writeback_shutdown_finish(
 	int stranded;
 	int error;
 
-	/* Only a successful begin owns the in-progress shutdown boundary. */
+	/*
+	 * Only a successful begin owns the in-progress shutdown boundary.  It
+	 * is looked at before the lock, which an unmount may hold for minutes
+	 * when the begin found it held; only the caller's own begin sets it.
+	 */
 	if (atomic_load_acquire(&policy_initialized) != 2)
 		return;
-	mutex_lock(&policy_control);
-
-	if (atomic_load_acquire(&policy_shutdown) != 1) {
-		mutex_unlock(&policy_control);
+	if (atomic_load_acquire(&policy_shutdown) != 1)
 		return;
-	}
+	mutex_lock(&policy_control);
 
 	if (!committed) {
 		for (index = 0; index < WRITEBACK_DEVICE_MAX; index++) {

@@ -1958,6 +1958,7 @@ page_start_scripts(
 	host.cookie_get = script_cookie_get;
 	host.cookie_set = script_cookie_set;
 	host.selector_engine = page_selector_engine;
+	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
 	host.node_scroll_box = page_node_scroll_box;
 	host.node_local_point = page_node_local_point;
@@ -6643,8 +6644,12 @@ page_page_transition(
 		page->showing = 1;
 	}
 
-	/* What an input method was composing in a page put in the kept ones goes into the value: no input method goes on with it when the page comes back. */
+	/*
+	 * A page put in the kept ones hears no release, so its drags end.  What an input method was composing goes into the value:
+	 * no input method goes on with it when the page comes back.
+	 */
 	if (not_hide == 0 && persisted) {
+		page_selecting_forget(page);
 		element = page_focused_element(page);
 		error = page_compose_commit(page, element);
 		if (error != 0)
@@ -6861,10 +6866,12 @@ page_set_time(
 	/* The scripts prepared on a parse thread by now, as if they had come now. */
 	page_scripts_prepared(page);
 
-	/* The timers due by then, and the step of a list box's scroll under a drag. */
+	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
 		error = page_list_box_scroll(page);
+	if (error == 0 && page->text_drag.due != 0.0 && page->text_drag.due <= page->now)
+		error = page_text_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
 	if (error != 0)
@@ -6954,6 +6961,12 @@ page_next_timer(
 	/* The next step of a list box's scroll under a drag. */
 	if (page->list_scroll_due != 0.0 && (!found || page->list_scroll_due < *due)) {
 		*due = page->list_scroll_due;
+		found = 1;
+	}
+
+	/* The next step of a text control's selection under a drag held outside it. */
+	if (page->text_drag.due != 0.0 && (!found || page->text_drag.due < *due)) {
+		*due = page->text_drag.due;
 		found = 1;
 	}
 
@@ -8803,6 +8816,29 @@ struct page_deferred {
 	/* The window's modules queued when the parser reached it: they run before it, as both wait in one list. */
 	size_t modules_before;
 };
+
+/*
+ * Queues an external classic script on the page's script queue so its fetch or
+ * error event runs asynchronously in a later task.
+ */
+int
+page_script_prepare_external(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_element *script,
+	const struct vm_string *src,
+	int parser_async)
+{
+	int error;
+
+	/* Prepares the external script entry on the shared page queue. */
+	error = script_prepare_external(page, window, script, src, parser_async);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the external script is queued. */
+	return 0;
+}
 
 /*
  * Keeps a parser-inserted deferred script of a window, with its src, until

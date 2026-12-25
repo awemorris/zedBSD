@@ -2629,6 +2629,27 @@ disk_failure_next(
 }
 
 /*
+ * Forgets the cache flushes that failed on a disk, so that the volume that
+ * comes after the one they were counted for starts from none.
+ */
+void
+disk_failures_forget(
+	struct disk *disk)
+{
+	struct disk *leaf;
+	unsigned long irq;
+
+	/* The count is kept on the disk synced, under its leaf's lock. */
+	leaf = disk_leaf(disk);
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	disk->d_flush_failures = 0;
+	disk->d_flush_seen = leaf->d_flush_good;
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+}
+
+/*
  * Writes a disk's dirty lines and flushes it, as one step of a sync that
  * counts what keeps failing.
  *

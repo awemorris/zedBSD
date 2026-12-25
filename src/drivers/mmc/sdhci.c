@@ -160,8 +160,13 @@
  * transfer to stop sets the latter at the CMD12 of a recovery; neither
  * fails a transfer.  A locked card and the erase and CSD bits are not of a
  * transfer either.
+ *
+ * Unlike the source, which never looks at the out-of-range bit of a run
+ * without a length told in advance, a run is failed for it unless the run
+ * ends at the end of the card: there it only tells of the block after.
  */
-#define CARD_ERRORS (0x80000000U | 0x40000000U | 0x20000000U | 0x04000000U | \
+#define CARD_OUT_OF_RANGE 0x80000000U
+#define CARD_ERRORS (CARD_OUT_OF_RANGE | 0x40000000U | 0x20000000U | 0x04000000U | \
 		     0x00200000U | 0x00100000U | 0x00080000U)
 
 /* The bits of the operating conditions ACMD41 answers with: powered up, and high capacity. */
@@ -449,9 +454,9 @@ static int command(struct sdhci_unit *unit, uint32_t index, uint32_t argument, u
 static int app_command(struct sdhci_unit *unit, uint32_t command_index, uint32_t argument, uint16_t flags, uint32_t *response);
 static int wait_bits(struct sdhci_unit *unit, unsigned reg, uint32_t mask, uint32_t expected);
 static int wait_interrupt(struct sdhci_unit *unit, uint32_t wanted, unsigned seconds);
-static int check_card_status(struct sdhci_unit *unit, uint32_t status);
+static int check_card_status(struct sdhci_unit *unit, uint32_t status, uint32_t ignored);
 static int transfer_blocks(struct sdhci_unit *unit, int write, uint64_t block, uint32_t count, void *buffer);
-static int wait_programmed(struct sdhci_unit *unit);
+static int wait_programmed(struct sdhci_unit *unit, uint32_t ignored);
 static int transfer_block_recovering(struct sdhci_unit *unit, int write, uint64_t block, void *buffer);
 static int transfer_run_recovering(struct sdhci_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int restore_card(struct sdhci_unit *unit);
@@ -941,6 +946,7 @@ bring_up_card(
 	uint32_t present;
 	uint32_t status;
 	uint16_t version;
+	unsigned attempt;
 	int quiet;
 	int error;
 
@@ -970,8 +976,14 @@ bring_up_card(
 			  (unsigned)version);
 	}
 
-	/* Resets the controller and brings the card to the transfer state. */
-	error = controller_init(unit);
+	/* Resets the controller and brings the card to the transfer state, again after an answer that one bad bit can spoil. */
+	for (attempt = 1;; attempt++) {
+		error = controller_init(unit);
+		if (error != EIO || attempt == SD_INIT_ATTEMPTS)
+			break;
+	}
+
+	/* A card that never came up is reported. */
 	if (error != 0) {
 		if (!quiet) {
 			status = read_register32(unit, REG_INT_STATUS);
@@ -1351,8 +1363,14 @@ controller_init(
 	by_block = 0;
 	if (structure != CSD_STRUCTURE_VERSION_1)
 		by_block = 1;
-	if (unit->card.high_capacity != by_block)
+	if (unit->card.high_capacity != by_block) {
+		if (!unit->quiet) {
+			kern_logf("sdhci: the card's capacity bit (%d) does not match its CSD structure (%u)\n",
+				  (int)unit->card.high_capacity,
+				  (unsigned)structure);
+		}
 		return EIO;
+	}
 
 	/* Selects the card, which moves it to the transfer state. */
 	error = command(unit, 7, unit->card.rca << 16, CMD_RESP_BUSY | CMD_CRC | CMD_INDEX, NULL);
@@ -1741,15 +1759,17 @@ wait_interrupt(
  *
  * The card clears a bit once it has reported it, so an answer that is not
  * looked at loses the error.  last_error_status, the interrupt status of
- * the last failure, is cleared: nothing was wrong on the bus.
+ * the last failure, is cleared: nothing was wrong on the bus.  The ignored
+ * bits do not count.
  */
 static int
 check_card_status(
 	struct sdhci_unit *unit,
-	uint32_t status)
+	uint32_t status,
+	uint32_t ignored)
 {
 	/* An answer without an error bit passes. */
-	if ((status & CARD_ERRORS) == 0)
+	if ((status & CARD_ERRORS & ~ignored) == 0)
 		return 0;
 
 	/* Says what the card reported. */
@@ -1795,6 +1815,7 @@ transfer_blocks(
 	uint32_t command_index;
 	uint32_t moved;
 	uint32_t card_status;
+	uint32_t ignored;
 	uint32_t stop_status;
 	uint32_t card_state;
 	uint16_t mode;
@@ -1870,7 +1891,7 @@ transfer_blocks(
 		return error;
 
 	/* The card's answer says when it refused the command; the recovery ends the data phase. */
-	error = check_card_status(unit, card_status);
+	error = check_card_status(unit, card_status, 0);
 	if (error != 0)
 		return error;
 
@@ -1913,6 +1934,13 @@ transfer_blocks(
 	if (!write)
 		return 0;
 
+	/* A run that ends at the end of the card may report the block after it. */
+	ignored = 0;
+	if (count != 1U &&
+	    unit->card.block_count != SD_UNKNOWN_BLOCK_COUNT &&
+	    block + count == unit->card.block_count)
+		ignored = CARD_OUT_OF_RANGE;
+
 	/*
 	 * The answer to the automatic CMD12 is kept in the last response
 	 * register.  Only a card that was receiving gives the receive state;
@@ -1923,14 +1951,14 @@ transfer_blocks(
 		stop_status = read_register32(unit, REG_RESPONSE3);
 		card_state = (stop_status >> CARD_STATE_SHIFT) & CARD_STATE_MASK;
 		if (card_state == CARD_STATE_RECEIVE) {
-			error = check_card_status(unit, stop_status);
+			error = check_card_status(unit, stop_status, ignored);
 			if (error != 0)
 				return error;
 		}
 	}
 
 	/* Waits until the card has programmed the blocks without reporting an error. */
-	error = wait_programmed(unit);
+	error = wait_programmed(unit, ignored);
 	if (error != 0)
 		return error;
 
@@ -1945,10 +1973,12 @@ transfer_blocks(
  * The transfer-complete interrupt says the data line was released, not that
  * the card could write what it took; a failure of the programming is told
  * only by the error bits of the status, which every answer reports once.
+ * The ignored bits do not count.
  */
 static int
 wait_programmed(
-	struct sdhci_unit *unit)
+	struct sdhci_unit *unit,
+	uint32_t ignored)
 {
 	uint64_t deadline;
 	uint32_t card_status;
@@ -1974,7 +2004,7 @@ wait_programmed(
 			return error;
 
 		/* An error any answer reports fails the write. */
-		error = check_card_status(unit, card_status);
+		error = check_card_status(unit, card_status, ignored);
 		if (error != 0)
 			return error;
 

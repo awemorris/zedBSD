@@ -407,6 +407,11 @@ struct dom_control {
 	size_t caret;
 	size_t anchor;
 	int backward;
+	/* Whether the caret, which is where a line wraps, shows at the end of the line before the wrap (else at the start of the one after). */
+	int line_end;
+	/* Where the arrows up and down keep the caret on lines of other lengths, from the lines' start (goal_set: whether they do). */
+	int32_t goal_x;
+	int goal_set;
 	int checked;
 	int checked_dirty;
 	/* Group unchecking can establish current state without changing the dirty flag. */
