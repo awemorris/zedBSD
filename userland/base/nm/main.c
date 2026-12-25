@@ -459,8 +459,8 @@ object_machine(
  * does not list, as GNU nm does not: 1 or 0.
  *
  * Values referenced: the ELF psABI for the Arm 64-bit architecture and the
- * RISC-V ELF psABI, "Mapping Symbol": a local $x or $d, alone or followed by
- * "." and more; riscv64 also has $x followed by an ISA string.
+ * RISC-V ELF psABI, "Mapping Symbol": a local $x or $d without a type, alone
+ * or followed by "." and more; riscv64 also has $x followed by an ISA string.
  */
 static int
 is_mapping_symbol(
@@ -473,12 +473,14 @@ is_mapping_symbol(
 	/* Only the local symbols of these two CPUs. */
 	if (machine != NM_EM_AARCH64 && machine != NM_EM_RISCV)
 		return 0;
-	if (symbol->binding != 0)
+	if (symbol->binding != 0 || symbol->type != 0)
 		return 0;
 
 	/* The name starts with $x or $d. */
 	name = symbol->name;
-	if (name[0] != '$' || (name[1] != 'x' && name[1] != 'd'))
+	if (name[0] != '$' ||
+	    (name[1] != 'x' &&
+	     name[1] != 'd'))
 		return 0;
 
 	/* Alone, or with a suffix after a dot. */

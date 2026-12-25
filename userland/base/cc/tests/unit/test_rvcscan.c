@@ -16,6 +16,10 @@
  * lines were worked out by hand from the instruction encodings: c.nop is
  * 0x0001, nop is 0x00000013, ret is 0x00008067, a zero half word is not a
  * four-byte instruction.
+ *
+ * Each case is a rule of the scanner: the counts, the padding of a linked
+ * file, an instruction off a multiple of four, data that is only listed,
+ * files without ELF contents, archives and damage.
  */
 
 #include <stdio.h>
@@ -136,6 +140,28 @@ test_scan_half_word(void)
 	status = assemble("half", "\tnop\n\t.half 0x0001\n\tnop\n", object);
 	CHECK_I64(status, 0);
 	check_scan("a half word in code", "", object, 1, "rvcscan: FAIL (1 files, 0 compressed, 0 fp, 2 misplaced)", lines);
+}
+
+/*
+ * Checks that bytes written as data are not looked into, and that --list-data says where they are.
+ */
+static void
+test_scan_list_data(void)
+{
+	static const char *const lines[] = { ".text+0x4: 4 bytes of data", NULL };
+	static const char *const none[] = { NULL };
+	char object[PATH_CAPACITY];
+	char output[OUTPUT_CAPACITY];
+	int status;
+
+	/* Two compressed nops written as data: four bytes of $d, which pass. */
+	status = assemble("listed", "\tnop\n\t.half 0x0001, 0x0001\n\tret\n", object);
+	CHECK_I64(status, 0);
+	check_scan("data listed", "--list-data", object, 0, "rvcscan: PASS (1 files, 2 instructions, 4 data bytes, 0 padding bytes)", lines);
+	check_scan("data not listed", "", object, 0, "rvcscan: PASS (1 files, 2 instructions, 4 data bytes, 0 padding bytes)", none);
+	status = scan("", object, output);
+	CHECK_I64(status, 0);
+	CHECK(strstr(output, "bytes of data") == NULL);
 }
 
 /*
@@ -327,6 +353,67 @@ test_scan_linked(void)
 	work_path(path, "tail.elf");
 	write_file(path, image_bytes, length);
 	check_scan("padding at the end", "--linked", path, 0, "rvcscan: PASS (1 files, 1 instructions, 0 data bytes, 2 padding bytes)", none);
+}
+
+/*
+ * Checks instructions of a linked file that two paddings of two bytes leave
+ * off a multiple of four, although the length of the whole section is one.
+ */
+static void
+test_scan_shifted(void)
+{
+	static const unsigned char text[] = {
+		0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x13, 0x00,
+		0x00, 0x00, 0x00, 0x00
+	};
+	static const struct test_symbol symbols[] = { { 0x10000, "f" }, { 0x10006, "g" } };
+	static const char *const linked_lines[] = { ".text+0x6: instruction does not begin on a multiple of four", NULL };
+	static const char *const object_lines[] = { ".text+0x4: compressed instruction", ".text+0x12: compressed instruction", NULL };
+	struct test_image image;
+	char path[PATH_CAPACITY];
+	size_t length;
+
+	/* A nop, two zero bytes before g at 6, three nops from there and two zero bytes: no mapping symbol. */
+	memset(&image, 0, sizeof(image));
+	image.text = text;
+	image.text_length = sizeof(text);
+	image.type = TYPE_EXEC;
+	image.flags = FLAGS_LP64D;
+	image.address = 0x10000;
+	image.symbols = symbols;
+	image.symbol_count = 2;
+	length = build_image(&image);
+	work_path(path, "shifted.elf");
+	write_file(path, image_bytes, length);
+
+	/* With --linked the zeros are padding and g is off; without it they are compressed instructions, and the shift is theirs. */
+	check_scan("shifted by padding", "--linked", path, 1, "rvcscan: FAIL (1 files, 0 compressed, 0 fp, 1 misplaced)", linked_lines);
+	check_scan("shifted without --linked", "", path, 1, "rvcscan: FAIL (1 files, 2 compressed, 0 fp, 0 misplaced)", object_lines);
+}
+
+/*
+ * Checks that a run that read no ELF file does not pass: an empty archive and one of text alone.
+ */
+static void
+test_scan_no_elf(void)
+{
+	static const unsigned char notes[] = "not an object\n";
+	static const char *const none[] = { NULL };
+	static unsigned char archive[IMAGE_CAPACITY];
+	char path[PATH_CAPACITY];
+	size_t total;
+
+	/* The magic alone. */
+	memcpy(archive, "!<arch>\n", 8);
+	work_path(path, "empty.a");
+	write_file(path, archive, 8);
+	check_scan("an empty archive", "", path, 2, "rvcscan: UNKNOWN (no ELF files)", none);
+
+	/* A member that is not ELF. */
+	total = add_member(archive, 8, "notes/", notes, sizeof(notes) - 1);
+	work_path(path, "text.a");
+	write_file(path, archive, total);
+	check_scan("an archive of text", "", path, 2, "rvcscan: UNKNOWN (no ELF files)", none);
 }
 
 /*
@@ -808,11 +895,14 @@ main(void)
 	/* The tests, in the order of the scanner's rules. */
 	test_scan_passing_object();
 	test_scan_half_word();
+	test_scan_list_data();
 	test_scan_compressed();
 	test_scan_fp();
 	test_scan_no_symtab();
 	test_scan_linked();
+	test_scan_shifted();
 	test_scan_archive();
+	test_scan_no_elf();
 	test_scan_damage();
 
 	/* Prints the summary line the test runner reads. */

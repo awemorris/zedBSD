@@ -45,6 +45,7 @@ static int as_label_char(int c);
 static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
 static uint64_t as_instruction_alignment(const struct as_ctx *ctx);
 static void as_align_for_instructions(struct as_ctx *ctx);
+static void as_check_instruction_place(struct as_ctx *ctx);
 static int as_marks_code(const struct as_ctx *ctx);
 static void as_note_code_map(struct as_ctx *ctx, const struct zc_obj_section *section);
 static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
@@ -1412,6 +1413,7 @@ as_statement(
 	} else {
 		/* Any other name is the mnemonic of an instruction, which the target encodes. */
 		name = zc_xstrndup(token.text, token.length);
+		as_check_instruction_place(ctx);
 		ctx->writing_code = 1;
 		status = ctx->ops->instruction(ctx, name, &lex);
 		ctx->writing_code = 0;
@@ -1544,6 +1546,40 @@ as_align_for_instructions(
 	alignment = as_instruction_alignment(ctx);
 	if (section->align < alignment)
 		section->align = alignment;
+}
+
+/*
+ * Refuses an instruction about to be written off a multiple of four in an
+ * assembly without the compressed instructions: the CPU it is for takes an
+ * exception at a jump there.  Only data leaves such a place, so the error is
+ * reported at the first instruction after it and not at those that follow.
+ */
+static void
+as_check_instruction_place(
+	struct as_ctx *ctx)
+{
+	const int *state;
+	uint64_t offset;
+
+	/* Only riscv64 without the compressed instructions. */
+	if (ctx->target->arch != ZC_ARCH_RISCV64)
+		return;
+	if ((ctx->text_flags & AS_TEXT_NO_COMPRESSED) == 0)
+		return;
+
+	/* A multiple of four is where an instruction belongs. */
+	offset = as_offset(ctx);
+	if (offset % 4 == 0)
+		return;
+
+	/* After another instruction of the section (state 1) the error has been reported. */
+	if (ctx->code_map_state.count > (size_t)ctx->current) {
+		state = zc_vec_at(&ctx->code_map_state, ctx->current);
+		if (*state == 1)
+			return;
+	}
+
+	zc_error(ctx->diag, &ctx->loc, "an instruction must begin on a multiple of four bytes, since the CPU does not run compressed instructions");
 }
 
 /* Defines the labels at the start of a statement. */

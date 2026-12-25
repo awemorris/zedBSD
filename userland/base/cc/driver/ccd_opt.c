@@ -3741,7 +3741,11 @@ riscv64_march_has_c(
 	text = skip_isa_version(text);
 
 	/* The single-letter extensions, which end where a multi-letter name begins. */
-	while (text[0] >= 'a' && text[0] <= 'z' && text[0] != 'z' && text[0] != 's' && text[0] != 'x') {
+	while (text[0] >= 'a' &&
+	       text[0] <= 'z' &&
+	       text[0] != 'z' &&
+	       text[0] != 's' &&
+	       text[0] != 'x') {
 		if (text[0] == 'c')
 			return 1;
 		text++;

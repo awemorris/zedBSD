@@ -4419,6 +4419,14 @@ test_rv_no_compressed(void)
 		"\t.option arch, rv64i2p0_m2p0_c2p0\n\tnop\n", "\t.option arch, rv64g_zcb\n\tnop\n"
 	};
 	static const char *const sources = "\tnop\n\t.section .text.c,\"ax\"\n\tnop\n";
+	static const char *const shifted[] = {
+		"\t.byte 1, 2\n\tnop\n",
+		"\tnop\n\t.half 1\n\taddi a0, a0, 1\n\taddi a0, a0, 2\n",
+		"\tbeq a0, a1, 1f\n\t.byte 1, 2\n\tnop\n1:\n\tret\n"
+	};
+	static const char *const placed[] = {
+		"\tnop\n\t.half 1, 2\n\tnop\n", "\t.byte 1, 2\n\t.balign 4, 0\n\tnop\n", "\t.word 5\n\tnop\n"
+	};
 	struct zc_obj obj;
 	struct zc_diag diag;
 	const struct zc_obj_section *section;
@@ -4454,6 +4462,35 @@ test_rv_no_compressed(void)
 		zc_obj_free(&obj);
 		status = assemble_flagged(refused[index], &zc_target_riscv64, 0U, &obj, &diag);
 		CHECK_I64(status, 0);
+		zc_obj_free(&obj);
+	}
+
+	/* An instruction that data leaves off a multiple of four is refused, once, and only without compressed instructions. */
+	for (index = 0;
+	     index < sizeof(shifted) / sizeof(shifted[0]);
+	     index++) {
+		status = assemble_flagged(shifted[index], &zc_target_riscv64, AS_TEXT_NO_COMPRESSED, &obj, &diag);
+		check_count++;
+		if (status == 0 || diag.error_count != 1) {
+			sprintf(check_message, "[%.100s] gave %u errors, not 1", shifted[index], (unsigned)diag.error_count);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&obj);
+		status = assemble_flagged(shifted[index], &zc_target_riscv64, 0U, &obj, &diag);
+		CHECK_I64(status, 0);
+		zc_obj_free(&obj);
+	}
+
+	/* Data that leaves the place a multiple of four is taken. */
+	for (index = 0;
+	     index < sizeof(placed) / sizeof(placed[0]);
+	     index++) {
+		status = assemble_flagged(placed[index], &zc_target_riscv64, AS_TEXT_NO_COMPRESSED, &obj, &diag);
+		check_count++;
+		if (status != 0 || diag.error_count != 0) {
+			sprintf(check_message, "[%.100s] was refused", placed[index]);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
 		zc_obj_free(&obj);
 	}
 

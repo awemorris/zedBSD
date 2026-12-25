@@ -3829,7 +3829,9 @@ rv_arch_item_adds_c(
 	}
 
 	/* A full ISA string: rv, the width, the base letter, the single letters, then the multi-letter names. */
-	if (length < 3 || text[0] != 'r' || text[1] != 'v')
+	if (length < 3 ||
+	    text[0] != 'r' ||
+	    text[1] != 'v')
 		return 0;
 	position = 2;
 	while (position < length && text[position] >= '0' && text[position] <= '9')
@@ -3837,7 +3839,11 @@ rv_arch_item_adds_c(
 	position++;
 
 	/* The single letters, with their versions, up to the first multi-letter name. */
-	while (position < length && text[position] != 'z' && text[position] != 's' && text[position] != 'x' && text[position] != '_') {
+	while (position < length &&
+	       text[position] != 'z' &&
+	       text[position] != 's' &&
+	       text[position] != 'x' &&
+	       text[position] != '_') {
 		if (text[position] == 'c')
 			return 1;
 		position++;
@@ -3875,7 +3881,9 @@ rv_extension_at(
 	}
 
 	/* The multi-letter extensions of compressed instructions. */
-	if (position + 1 < length && text[position] == 'z' && text[position + 1] == 'c')
+	if (position + 1 < length &&
+	    text[position] == 'z' &&
+	    text[position + 1] == 'c')
 		return 1;
 
 	/* Another extension. */

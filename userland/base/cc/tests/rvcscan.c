@@ -11,7 +11,7 @@
  * written apart from the tools' own ELF reader and includes none of their
  * headers, so that it checks their output against a second reading.
  *
- * Usage: rvcscan [--linked] [--allow-fp] FILE...
+ * Usage: rvcscan [--linked] [--allow-fp] [--list-data] FILE...
  *
  * Each FILE is a riscv64 ELF file or an archive (every ELF member is read, any
  * other member is skipped).  In each file, the PROGBITS sections that are
@@ -19,15 +19,22 @@
  * with $x) starts instructions, $d starts data, and a section without a
  * mapping symbol is all instructions.  A file fails when the e_flags have the
  * RVC bit, when instructions hold two bytes whose low two bits are not 11 (a
- * compressed instruction), when a region of instructions or of data does not
- * start or end on a multiple of four, or when it holds a fused multiply-add or
- * a square root (--allow-fp only counts those).  A file without a .symtab
- * cannot be judged.  --linked is for a linked file, where the linker fills the
- * gaps between input sections with zero bytes: a run of zeros that reaches the
- * next symbol or the end of the section is padding, not a failure.
+ * compressed instruction), when an instruction or a region of instructions or
+ * of data does not begin on a multiple of four, when a region does not end on
+ * one, or when it holds a fused multiply-add or a square root (--allow-fp only
+ * counts those).  A file without a .symtab cannot be judged.  --linked is for
+ * a linked file, where the linker fills the gaps between input sections with
+ * zero bytes: a run of zeros that reaches the next symbol or the end of the
+ * section is padding, not a failure.
+ *
+ * The bytes of a data region are not looked into: compressed instructions
+ * written as data (for example two .half directives) are not found.
+ * --list-data writes the place and size of each data region, for a person to
+ * check.
  *
  * The exit status is 0 when every file passes, 1 when one fails, and 2 when a
- * file cannot be judged or read, or the command line is wrong (1 wins over 2).
+ * file cannot be judged or read, no ELF file was read, or the command line is
+ * wrong (1 wins over 2).
  * The files are untrusted: every offset and size is checked.
  */
 
@@ -110,6 +117,7 @@
 struct rs_options {
 	int linked;		/* --linked: zero padding of the linker is not a failure */
 	int allow_fp;		/* --allow-fp: fused multiply-add and square root are only counted */
+	int list_data;		/* --list-data: each data region of the code is written out */
 };
 
 /*
@@ -123,7 +131,7 @@ struct rs_totals {
 	unsigned long padding_bytes;	/* the bytes of linker padding (--linked) */
 	unsigned long compressed;	/* compressed instructions, and e_flags with the RVC bit */
 	unsigned long fp;		/* fused multiply-add and square root instructions */
-	unsigned long misplaced;	/* regions that do not start or end on a multiple of four */
+	unsigned long misplaced;	/* regions that hold an instruction or data off a multiple of four */
 	unsigned long no_symtab;	/* files without a .symtab */
 	unsigned long unreadable;	/* files that could not be read */
 };
@@ -180,10 +188,10 @@ static int rs_read_section(const struct rs_file *file, uint64_t index, struct rs
 static int rs_load_symbols(const struct rs_file *file, uint64_t table_index, struct rs_symbol **symbols, uint64_t *count);
 static int rs_compare_symbols(const void *left, const void *right);
 static void rs_scan_section(const struct rs_options *options, struct rs_totals *totals, struct rs_file *file, const struct rs_section *section, const char *section_name, const struct rs_symbol *symbols, uint64_t count);
-static void rs_scan_code(const struct rs_options *options, struct rs_totals *totals, struct rs_file *file, const struct rs_section *section, const char *section_name, const struct rs_symbol *symbols, uint64_t count, uint64_t start, uint64_t end);
-static void rs_scan_data(struct rs_totals *totals, struct rs_file *file, const struct rs_section *section, const char *section_name, uint64_t start, uint64_t end);
+static void rs_scan_code(const struct rs_options *options, struct rs_totals *totals, struct rs_file *file, const struct rs_section *section, const char *section_name, const struct rs_symbol *symbols, uint64_t count, uint64_t from, uint64_t start, uint64_t end);
+static void rs_scan_data(const struct rs_options *options, struct rs_totals *totals, struct rs_file *file, const struct rs_section *section, const char *section_name, uint64_t start, uint64_t end);
 static void rs_report(struct rs_file *file, const char *section_name, uint64_t offset, const char *reason);
-static void rs_print_name(const struct rs_file *file);
+static void rs_print_name(FILE *stream, const struct rs_file *file);
 static const char *rs_section_name(const struct rs_file *file, const struct rs_section *section);
 static int rs_fits(uint64_t offset, uint64_t length, uint64_t size);
 static unsigned rs_get16(const unsigned char *bytes);
@@ -220,12 +228,17 @@ main(
 			options.allow_fp = 1;
 			continue;
 		}
+		different = strcmp(argv[first], "--list-data");
+		if (different == 0) {
+			options.list_data = 1;
+			continue;
+		}
 		break;
 	}
 
 	/* A command line without a file, or with another option, is wrong. */
 	if (first >= argc || argv[first][0] == '-') {
-		fprintf(stderr, "usage: rvcscan [--linked] [--allow-fp] FILE...\n");
+		fprintf(stderr, "usage: rvcscan [--linked] [--allow-fp] [--list-data] FILE...\n");
 		return RS_EXIT_UNKNOWN;
 	}
 
@@ -257,6 +270,12 @@ main(
 	/* A file that could not be read is not passed. */
 	if (totals.unreadable != 0) {
 		printf("rvcscan: UNKNOWN (%lu files could not be read)\n", totals.unreadable);
+		return RS_EXIT_UNKNOWN;
+	}
+
+	/* A run that read no ELF file has checked nothing, as with an empty archive. */
+	if (totals.files == 0) {
+		printf("rvcscan: UNKNOWN (no ELF files)\n");
 		return RS_EXIT_UNKNOWN;
 	}
 
@@ -518,7 +537,11 @@ rs_member_name(
 		status = rs_decimal(header + 3, 13, &length);
 		if (status != 0 || length > *data_size)
 			return -1;
-		for (used = 0; used + 1 < capacity && used < length && (*data)[used] != '\0'; used++)
+		for (used = 0;
+		     used + 1 < capacity &&
+		     used < length &&
+		     (*data)[used] != '\0';
+		     used++)
 			name[used] = (char)(*data)[used];
 		name[used] = '\0';
 		*data += length;
@@ -527,7 +550,11 @@ rs_member_name(
 	}
 
 	/* A short name ends at "/" or at the trailing spaces. */
-	for (used = 0; used < 16 && used + 1 < capacity && header[used] != '/'; used++)
+	for (used = 0;
+	     used < 16 &&
+	     used + 1 < capacity &&
+	     header[used] != '/';
+	     used++)
 		name[used] = (char)header[used];
 	while (used > 0 && name[used - 1] == ' ')
 		used--;
@@ -549,7 +576,11 @@ rs_decimal(
 
 	/* The digits come first. */
 	result = 0;
-	for (index = 0; index < length && field[index] >= '0' && field[index] <= '9'; index++)
+	for (index = 0;
+	     index < length &&
+	     field[index] >= '0' &&
+	     field[index] <= '9';
+	     index++)
 		result = result * 10 + (uint64_t)(field[index] - '0');
 	if (index == 0)
 		return -1;
@@ -586,7 +617,7 @@ rs_scan_elf(
 	/* The header of a riscv64 file. */
 	status = rs_read_header(file);
 	if (status != 0) {
-		rs_print_name(file);
+		rs_print_name(stderr, file);
 		fprintf(stderr, ": not a riscv64 ELF file\n");
 		return -1;
 	}
@@ -597,7 +628,7 @@ rs_scan_elf(
 	if ((flags & RS_EF_RISCV_RVC) != 0) {
 		totals->compressed++;
 		file->reported++;
-		rs_print_name(file);
+		rs_print_name(stdout, file);
 		printf(": the e_flags have the RVC bit\n");
 	}
 
@@ -616,7 +647,7 @@ rs_scan_elf(
 	/* Without one there are no mapping symbols to judge by. */
 	if (table_index == 0) {
 		totals->no_symtab++;
-		rs_print_name(file);
+		rs_print_name(stdout, file);
 		printf(": cannot be judged: no .symtab\n");
 		return 0;
 	}
@@ -624,7 +655,7 @@ rs_scan_elf(
 	/* Reads the symbols that lie in sections, in the order of the sections and offsets. */
 	status = rs_load_symbols(file, table_index, &symbols, &count);
 	if (status != 0) {
-		rs_print_name(file);
+		rs_print_name(stderr, file);
 		fprintf(stderr, ": bad symbol table\n");
 		return -1;
 	}
@@ -648,7 +679,7 @@ rs_scan_elf(
 			continue;
 		status = rs_fits(section.offset, section.size, file->size);
 		if (status == 0) {
-			rs_print_name(file);
+			rs_print_name(stderr, file);
 			fprintf(stderr, ": a section runs past the end of the file\n");
 			free(symbols);
 			return -1;
@@ -660,7 +691,7 @@ rs_scan_elf(
 
 	/* The failures past the first ones are only counted. */
 	if (file->reported > RS_LINES_PER_FILE) {
-		rs_print_name(file);
+		rs_print_name(stdout, file);
 		printf(": %lu more failures\n", file->reported - RS_LINES_PER_FILE);
 	}
 
@@ -693,7 +724,9 @@ rs_read_header(
 	machine = rs_get16(bytes + 18);
 	if (machine != RS_EM_RISCV)
 		return -1;
-	if (file->type != RS_ET_REL && file->type != RS_ET_EXEC && file->type != RS_ET_DYN)
+	if (file->type != RS_ET_REL &&
+	    file->type != RS_ET_EXEC &&
+	    file->type != RS_ET_DYN)
 		return -1;
 
 	/* The section table. */
@@ -878,10 +911,16 @@ rs_load_symbols(
 		list[used].offset = value;
 		list[used].index = index;
 		list[used].kind = RS_KIND_OTHER;
-		if (name[0] == '$' && name[1] == 'x')
-			list[used].kind = RS_KIND_CODE;
-		if (name[0] == '$' && name[1] == 'd' && (name[2] == '\0' || name[2] == '.'))
-			list[used].kind = RS_KIND_DATA;
+
+		/* A mapping symbol is local and has no type (st_info 0, STB_LOCAL and STT_NOTYPE); a function of the same name is none. */
+		if (entry[4] == 0) {
+			if (name[0] == '$' && name[1] == 'x')
+				list[used].kind = RS_KIND_CODE;
+			if (name[0] == '$' &&
+			    name[1] == 'd' &&
+			    (name[2] == '\0' || name[2] == '.'))
+				list[used].kind = RS_KIND_DATA;
+		}
 		used++;
 	}
 
@@ -940,11 +979,13 @@ rs_scan_section(
 	uint64_t count)
 {
 	uint64_t index;
+	uint64_t from;
 	uint64_t start;
 	uint64_t end;
 	int kind;
 
 	/* A section begins with instructions until a mapping symbol says otherwise. */
+	from = 0;
 	start = 0;
 	kind = RS_KIND_CODE;
 	for (index = 0; index <= count; index++) {
@@ -956,20 +997,21 @@ rs_scan_section(
 			end = symbols[index].offset;
 		if (end > start) {
 			if (kind == RS_KIND_CODE)
-				rs_scan_code(options, totals, file, section, section_name, symbols, count, start, end);
+				rs_scan_code(options, totals, file, section, section_name, symbols, count, from, start, end);
 			else
-				rs_scan_data(totals, file, section, section_name, start, end);
+				rs_scan_data(options, totals, file, section, section_name, start, end);
 		}
 
-		/* The next region starts with the symbol's kind. */
+		/* The next region starts with the symbol's kind, and its symbols from that one on. */
 		if (index < count) {
+			from = index;
 			start = end;
 			kind = symbols[index].kind;
 		}
 	}
 }
 
-/* Reads a region of instructions from start to end of the section. */
+/* Reads a region of instructions from start to end of the section; no symbol before number from lies past start. */
 static void
 rs_scan_code(
 	const struct rs_options *options,
@@ -979,6 +1021,7 @@ rs_scan_code(
 	const char *section_name,
 	const struct rs_symbol *symbols,
 	uint64_t count,
+	uint64_t from,
 	uint64_t start,
 	uint64_t end)
 {
@@ -992,18 +1035,31 @@ rs_scan_code(
 	uint32_t opcode;
 	int boundary;
 	int floating;
+	int seen_compressed;
+	int counted;
 
 	bytes = file->bytes + section->offset;
 
+	/* A region starts on a multiple of four; counted says that the region is in the misplaced count already. */
+	seen_compressed = 0;
+	counted = 0;
+	if ((section->address + start) % 4 != 0) {
+		counted = 1;
+		totals->misplaced++;
+		rs_report(file, section_name, start, "instructions do not start on a multiple of four");
+	}
+
 	/* Walks the instructions; boundary says that position follows an instruction or starts the region. */
 	position = start;
-	next = 0;
+	next = from;
 	nonzero = start;
 	padding = 0;
 	boundary = 1;
 	while (position < end) {
 		/* In a linked file, zeros up to the next symbol or the end of the section are padding. */
-		if (options->linked != 0 && (boundary != 0 || (section->address + position) % 4 == 0) && bytes[position] == 0) {
+		if (options->linked != 0 &&
+		    (boundary != 0 || (section->address + position) % 4 == 0) &&
+		    bytes[position] == 0) {
 			while (next < count && symbols[next].offset <= position)
 				next++;
 			limit = section->size;
@@ -1029,6 +1085,7 @@ rs_scan_code(
 		if ((bytes[position] & 3) != 3) {
 			totals->compressed++;
 			rs_report(file, section_name, position, "compressed instruction");
+			seen_compressed = 1;
 			position += 2;
 			boundary = 0;
 			continue;
@@ -1037,6 +1094,19 @@ rs_scan_code(
 			break;
 		word = rs_get32(bytes + position);
 		totals->instructions++;
+
+		/*
+		 * Every instruction begins on a multiple of four, also after
+		 * padding of the linker.  The shift a compressed instruction
+		 * leaves behind it is that failure, not another one.
+		 */
+		if (counted == 0 &&
+		    seen_compressed == 0 &&
+		    (section->address + position) % 4 != 0) {
+			counted = 1;
+			totals->misplaced++;
+			rs_report(file, section_name, position, "instruction does not begin on a multiple of four");
+		}
 
 		/*
 		 * The fused multiply-add instructions and the square root.
@@ -1048,7 +1118,10 @@ rs_scan_code(
 		 */
 		opcode = word & 0x7fU;
 		floating = 0;
-		if (opcode == 0x43U || opcode == 0x47U || opcode == 0x4bU || opcode == 0x4fU)
+		if (opcode == 0x43U ||
+		    opcode == 0x47U ||
+		    opcode == 0x4bU ||
+		    opcode == 0x4fU)
 			floating = 1;
 		if (opcode == 0x53U && (word >> 27) == 0x0bU)
 			floating = 1;
@@ -1062,19 +1135,17 @@ rs_scan_code(
 	}
 	totals->padding_bytes += (unsigned long)padding;
 
-	/* A region starts on a multiple of four and holds whole instructions. */
-	if ((section->address + start) % 4 != 0) {
-		totals->misplaced++;
-		rs_report(file, section_name, start, "instructions do not start on a multiple of four");
-	} else if ((end - start - padding) % 4 != 0) {
+	/* A region holds whole instructions. */
+	if (counted == 0 && (end - start - padding) % 4 != 0) {
 		totals->misplaced++;
 		rs_report(file, section_name, start, "the length of the instructions is not a multiple of four");
 	}
 }
 
-/* Counts a region of data and checks that it starts and ends on a multiple of four. */
+/* Counts a region of data, lists it when asked, and checks that it starts and ends on a multiple of four. */
 static void
 rs_scan_data(
+	const struct rs_options *options,
 	struct rs_totals *totals,
 	struct rs_file *file,
 	const struct rs_section *section,
@@ -1085,6 +1156,10 @@ rs_scan_data(
 	/* Data in code is reported, and its place is judged: a half word could hide a compressed instruction. */
 	totals->data_regions++;
 	totals->data_bytes += (unsigned long)(end - start);
+	if (options->list_data != 0) {
+		rs_print_name(stdout, file);
+		printf(": %s+0x%lx: %lu bytes of data\n", section_name, (unsigned long)start, (unsigned long)(end - start));
+	}
 	if ((section->address + start) % 4 != 0) {
 		totals->misplaced++;
 		rs_report(file, section_name, start, "data does not start on a multiple of four");
@@ -1105,18 +1180,19 @@ rs_report(
 	file->reported++;
 	if (file->reported > RS_LINES_PER_FILE)
 		return;
-	rs_print_name(file);
+	rs_print_name(stdout, file);
 	printf(": %s+0x%lx: %s\n", section_name, (unsigned long)offset, reason);
 }
 
-/* Writes the name of a file, with the archive member when it is one. */
+/* Writes the name of a file to the stream its message goes to, with the archive member when it is one. */
 static void
 rs_print_name(
+	FILE *stream,
 	const struct rs_file *file)
 {
-	printf("%s", file->name);
+	fprintf(stream, "%s", file->name);
 	if (file->member != NULL)
-		printf("(%s)", file->member);
+		fprintf(stream, "(%s)", file->member);
 }
 
 /* Returns the name of a section, "?" when it cannot be read. */
