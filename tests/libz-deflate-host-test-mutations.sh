@@ -41,7 +41,7 @@ PY
 mutate "slide: no correction of the chains" 'state->latest_of_hash[at] -= (uint32_t)shift;' 'state->latest_of_hash[at] = state->latest_of_hash[at];'
 
 # Symbols are made with less than the lookahead ahead of the position.
-mutate "no lookahead condition" 'if (!drain && length - position < DEFLATE_LOOKAHEAD)
+mutate "no lookahead condition" 'if (!drain && length - position < DEFLATE_AHEAD_NEEDED)
 			break;' ''
 
 # A block is written while output of the one before still waits.
@@ -50,7 +50,7 @@ mutate "block over waiting output" 'if (state->bits.length > 0U)
 
 # A full flush leaves the chains as they are.
 mutate "full flush keeps the chains" 'if (flush == Z_FULL_FLUSH)
-		memset(state->latest_of_hash, 0xff, DEFLATE_HASH_SIZE * sizeof(*state->latest_of_hash));' ''
+		memset(state->latest_of_hash, 0xff, DEFLATE_BUCKETS * sizeof(*state->latest_of_hash));' ''
 
 # The Adler-32 is not updated.
 mutate "no Adler-32 update" 'state->input_adler = adler32(state->input_adler, state->window + state->fill, (uInt)count);' ''
