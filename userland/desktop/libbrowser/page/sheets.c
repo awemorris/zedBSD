@@ -214,8 +214,129 @@ static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
 static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
+static int sheets_link_location(const struct dom_element *element, const char *base, struct wb_buffer *location);
+static int sheets_collect_frame_links(struct page *page, struct dom_node *node, int depth);
+static int sheets_frame_links_scan(struct page *page, struct dom_document *document, int depth);
+
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 
+/* Scans a frame's document for stylesheet links whose sheets have not yet fired load/error, starting fetches and queuing settled ones. */
+static int
+sheets_frame_links_scan(
+	struct page *page,
+	struct dom_document *document,
+	int depth)
+{
+	struct net_url url;
+	struct wb_buffer base;
+	struct wb_buffer location;
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct page_sheet *entry;
+	const struct bind_origin *origin;
+	struct page_link_event event;
+	int cors;
+	int error;
+
+	if (depth > SHEETS_DEPTH || document == NULL)
+		return 0;
+	wb_buffer_init(&base);
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 1, &base);
+		net_url_release(&url);
+	}
+	if (error != 0) {
+		wb_buffer_release(&base);
+		return error == ENOMEM ? error : 0;
+	}
+	walk = bind_following(&document->node, &document->node);
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_LINK) &&
+			    (element->node.flags & DOM_NODE_LINK_LOADED) == 0U) {
+				wb_buffer_init(&location);
+				entry = NULL;
+				error = sheets_link_location(element, wb_buffer_string(&base), &location);
+				if (error == 0) {
+					cors = sheets_link_mode(page, element, &origin);
+					error = sheets_external(page, wb_buffer_string(&location), cors, origin,
+					    bind_element_referrer_policy(element), sheets_element_window(page, element),
+					    "link", 0, &entry);
+					if (error == 0 && entry != NULL) {
+						entry->frame = 1;
+						if (entry->sheet != NULL || entry->failed) {
+							event.element = element;
+							event.failed = entry->failed;
+							element->node.flags |= DOM_NODE_LINK_LOADED;
+							error = wb_vector_push(&page->link_events, &event);
+						}
+					}
+				}
+				wb_buffer_release(&location);
+				if (error == ENOMEM) {
+					wb_buffer_release(&base);
+					return error;
+				}
+			} else if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME) &&
+			    element->child_context != NULL) {
+				struct bind_window *child_window;
+
+				child_window = ((const struct vm_realm *)element->child_context)->host;
+				if (child_window != NULL && !child_window->detached && child_window->document != NULL) {
+					error = sheets_frame_links_scan(page, child_window->document, depth + 1);
+					if (error == ENOMEM) {
+						wb_buffer_release(&base);
+						return error;
+					}
+				}
+			}
+		}
+		walk = bind_following(walk, &document->node);
+	}
+	wb_buffer_release(&base);
+	return 0;
+}
+
+/* Walks a document's tree (and shadow trees) to scan live same-agent iframes for pending stylesheet links. */
+static int
+sheets_collect_frame_links(
+	struct page *page,
+	struct dom_node *node,
+	int depth)
+{
+	struct dom_element *element;
+	struct dom_node *child;
+	int error;
+
+	if (depth > SHEETS_DEPTH || node == NULL)
+		return 0;
+	if (node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)node;
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME) && element->child_context != NULL) {
+			struct bind_window *child_window;
+
+			child_window = ((const struct vm_realm *)element->child_context)->host;
+			if (child_window != NULL && !child_window->detached && child_window->document != NULL) {
+				error = sheets_frame_links_scan(page, child_window->document, depth + 1);
+				if (error != 0)
+					return error;
+			}
+		}
+		if (element->shadow_root != NULL) {
+			error = sheets_collect_frame_links(page, element->shadow_root, depth + 1);
+			if (error != 0)
+				return error;
+		}
+	}
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = sheets_collect_frame_links(page, child, depth + 1);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
 /*
  * Starts a page's table of sheets empty.
  */
@@ -378,7 +499,7 @@ page_sheets_pending(
 	/* Any entry with a request under way. */
 	for (index = 0; index < page->sheets.count; index++) {
 		entry = *(struct page_sheet *const *)wb_vector_at(&page->sheets, index);
-		if ((entry->request != NULL || entry->deferred || entry->waiting_on != NULL) && entry->top)
+		if ((entry->request != NULL || entry->deferred || entry->waiting_on != NULL) && (entry->top || entry->frame))
 			return 1;
 	}
 
@@ -1935,8 +2056,11 @@ sheets_arrived(
 		sheets_fetch_imports(entry->page, entry);
 
 	/* The page is styled and laid out again with it; a sheet a frame uses lays out the frames again. */
-	if (entry->frame)
+	if (entry->frame) {
 		entry->page->frame_sheets_generation++;
+		if (entry->page->document != NULL)
+			(void)sheets_collect_frame_links(entry->page, &entry->page->document->node, 0);
+	}
 	if (entry->top || entry->preload)
 		entry->page->sheets_generation++;
 }
@@ -1979,8 +2103,11 @@ page_sheets_preload_end(
 		entry->failed = 1;
 
 	/* The page is styled again with it. */
-	if (entry->frame)
+	if (entry->frame) {
 		page->frame_sheets_generation++;
+		if (page->document != NULL)
+			(void)sheets_collect_frame_links(page, &page->document->node, 0);
+	}
 	if (entry->top || entry->preload)
 		page->sheets_generation++;
 }
@@ -2487,11 +2614,20 @@ page_sheets_fire_links(
 	int canceled;
 	int error;
 
-	/* None waits, or this is not the time for a handler. */
+	/* This is not the time for a handler. */
+	if (page->laying_out || vm_script_depth(page->heap) != 0)
+		return 0;
+
+	/* Picks up stylesheet links inserted into live same-agent iframes. */
+	if (page->document != NULL) {
+		error = sheets_collect_frame_links(page, &page->document->node, 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* None waits. */
 	count = page->link_events.count;
 	if (count == 0)
-		return 0;
-	if (page->laying_out || vm_script_depth(page->heap) != 0)
 		return 0;
 
 	/*
@@ -2501,13 +2637,27 @@ page_sheets_fire_links(
 	 */
 	error = 0;
 	while (count > 0 && page->link_events.count > 0 && error == 0) {
+		struct bind_window *target_window;
+
 		events = page->link_events.items;
 		event = events[0];
 		page->link_events.count--;
 		memmove(events, events + 1, page->link_events.count * sizeof(*events));
 		count--;
-		error = bind_fire_event(page->window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
+		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
+		    ? event.element->node.document->view : page->window;
+		if (target_window == NULL || target_window->detached)
+			continue;
+		error = bind_fire_event(target_window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
+		if (error == 0)
+			error = bind_checkpoint(target_window);
+		if (error == 0 && target_window != page->window && page->window != NULL)
+			error = bind_checkpoint(page->window);
 	}
+
+	/* A handler (or its microtasks) may have inserted new stylesheet links into an iframe. */
+	if (error == 0 && page->document != NULL)
+		error = sheets_collect_frame_links(page, &page->document->node, 0);
 	return error;
 }
 
@@ -2593,6 +2743,18 @@ page_sheets_link(
 	if (error != 0)
 		return error;
 	css_engine_set_owner_from(engine, first, element);
+
+	/* A link whose sheet is in (or failed) has its load or error event queued, once. */
+	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && (entry->sheet != NULL || entry->failed)) {
+		struct page_link_event event;
+
+		event.element = element;
+		event.failed = entry->failed;
+		element->node.flags |= DOM_NODE_LINK_LOADED;
+		error = wb_vector_push(&page->link_events, &event);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the link's sheet is in the engine, or on its way. */
 	return 0;
