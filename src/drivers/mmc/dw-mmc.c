@@ -1361,9 +1361,15 @@ setup_controller(
 		return ENOTSUP;
 	}
 
-	/* Takes the FIFO's depth from the glue, or from the receive threshold's reset value. */
-	unit->fifo_depth = config->fifo_depth;
-	if (unit->fifo_depth == 0) {
+	/*
+	 * Takes the FIFO's depth from the glue, or from the receive
+	 * threshold's reset value.  The threshold is read once in the unit's
+	 * life: this function writes its own value there below, and a reset
+	 * of the controller need not bring the first one back.
+	 */
+	if (config->fifo_depth != 0) {
+		unit->fifo_depth = config->fifo_depth;
+	} else if (unit->fifo_depth == 0) {
 		threshold = read_register(unit, DW_MMC_FIFO_THRESHOLD);
 		unit->fifo_depth = ((threshold >> DW_MMC_THRESHOLD_RX_SHIFT) & DW_MMC_THRESHOLD_RX_MASK) + 1U;
 	}
