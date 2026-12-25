@@ -40,7 +40,10 @@ struct zed_rx_inst {
 	/* The next instruction, an index into the pool (not for MATCH). */
 	uint32_t next;
 
-	/* SPLIT: the other next instruction. */
+	/*
+	 * SPLIT: the other next instruction.  A character instruction of the
+	 * forward program: its place number, which the table of rx-scan.h gives.
+	 */
 	uint32_t other;
 };
 
