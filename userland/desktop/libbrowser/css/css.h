@@ -2184,9 +2184,11 @@ struct css_style {
 	const struct css_border_image *border_image;
 
 	/*
-	 * The font.  font_size_keyword is 1 while the size still follows the
-	 * keyword scale (medium by default, or an em or a percentage of such a
-	 * size), which a change to or from the monospace family rescales.
+	 * The font.  font_size_keyword tracks whether the size follows the
+	 * keyword scale: 0 for an absolute size, 1 through 8 for the absolute
+	 * size keywords xx-small through xxx-large (4 is initial medium), and
+	 * 9 for a relative size (em, percentage, smaller, larger) derived from
+	 * a keyword scale, which rescales on a change to or from monospace.
 	 */
 	float font_size;
 	/*

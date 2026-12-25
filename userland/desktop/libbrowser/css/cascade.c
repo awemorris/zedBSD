@@ -7663,7 +7663,7 @@ css_initial_style(
 	style->mask_size[1].unit = CSS_UNIT_AUTO;
 	style->font_size = CASCADE_DEFAULT_FONT_SIZE;
 	style->font_size_target = CASCADE_DEFAULT_FONT_SIZE;
-	style->font_size_keyword = 1;
+	style->font_size_keyword = 4;
 	style->font_weight = 400;
 	style->generic_family = CSS_FAMILY_SERIF;
 	style->line_height.unit = CSS_UNIT_NORMAL;
@@ -22066,9 +22066,9 @@ cascade_apply(
 		cascade_border_image(engine, style, property, value);
 		break;
 	case CSS_PROP_FONT_SIZE:
-		/* The root measures against the default size, on the keyword scale. */
+		/* The root measures against the default size, on the keyword scale (medium). */
 		parent_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
-		parent_keyword = 1;
+		parent_keyword = 4;
 		if (parent != NULL) {
 			parent_size = cascade_parent_font(engine, parent);
 			parent_keyword = parent->font_size_keyword;
@@ -30929,21 +30929,42 @@ cascade_families(
 		style->families[index] = value->families[index];
 }
 
-/* Tells whether a declared font size keeps a size on the keyword scale. */
+/*
+ * Reports how a declared font size tracks the keyword scale: 1..8 for the
+ * absolute-size keywords xx-small..xxx-large, 9 for an em or percentage
+ * derived from a keyword scale, and 0 for an absolute size.
+ */
 static int
 cascade_font_size_keyword(
 	const struct css_value *value,
 	int parent_keyword)
 {
-	/* A keyword is on the scale by definition. */
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_KEYWORD)
-		return 1;
+	/* An absolute-size keyword maps directly to its table slot (1..8). */
+	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_KEYWORD) {
+		if (value->number <= 9.5f)
+			return 1;
+		if (value->number <= 10.5f)
+			return 2;
+		if (value->number <= 13.5f)
+			return 3;
+		if (value->number <= 16.5f)
+			return 4;
+		if (value->number <= 18.5f)
+			return 5;
+		if (value->number <= 24.5f)
+			return 6;
+		if (value->number <= 32.5f)
+			return 7;
+		return 8;
+	}
 
-	/* An em or a percentage keeps the parent's scale. */
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_EM)
-		return parent_keyword;
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PERCENT)
-		return parent_keyword;
+	/* An em or percentage (including smaller/larger) scales a keyword-based parent. */
+	if (value->kind == CSS_VALUE_LENGTH &&
+	    (value->unit == CSS_DUNIT_EM || value->unit == CSS_DUNIT_PERCENT)) {
+		if (parent_keyword != 0)
+			return 9;
+		return 0;
+	}
 
 	/* Any other length is absolute. */
 	return 0;
@@ -31129,11 +31150,18 @@ cascade_monospace_size(
 	const struct css_style *parent,
 	const struct css_declaration *font_size)
 {
+	static const float default_sizes[8] = {
+		9.0f, 10.0f, 13.0f, 16.0f, 18.0f, 24.0f, 32.0f, 48.0f
+	};
+	static const float mono_sizes[8] = {
+		9.0f, 10.0f, 12.0f, 13.0f, 16.0f, 20.0f, 26.0f, 39.0f
+	};
 	int reference_monospace;
 	int monospace;
+	float mapped;
 
 	/* An absolute size is not rescaled. */
-	if (!style->font_size_keyword)
+	if (style->font_size_keyword == 0)
 		return;
 
 	/* The family the size was measured for: the parent's, or the others' for a keyword (or initial, which is medium) declared here. */
@@ -31152,8 +31180,14 @@ cascade_monospace_size(
 	if (monospace == reference_monospace)
 		return;
 
-	/* Scales the size by the ratio of the two defaults. */
-	if (monospace) {
+	/* Direct keyword slots look up the target family's absolute-size table; relative sizes scale by the medium ratio. */
+	if (style->font_size_keyword >= 1 && style->font_size_keyword <= 8) {
+		if (monospace)
+			mapped = mono_sizes[style->font_size_keyword - 1];
+		else
+			mapped = default_sizes[style->font_size_keyword - 1];
+		style->font_size = mapped * style->zoom_eff;
+	} else if (monospace) {
 		style->font_size = style->font_size * CASCADE_MONOSPACE_FONT_SIZE / CASCADE_DEFAULT_FONT_SIZE;
 	} else {
 		style->font_size = style->font_size * CASCADE_DEFAULT_FONT_SIZE / CASCADE_MONOSPACE_FONT_SIZE;
