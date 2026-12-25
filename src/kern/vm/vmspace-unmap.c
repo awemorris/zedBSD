@@ -1322,6 +1322,7 @@ vmspace_brk_locked(
 	size_t difference;
 	int error;
 	int allowed;
+	int wait;
 	struct vm_lock_range *lock_spare;
 
 	/* Requires a user space that has a program break. */
@@ -1338,9 +1339,13 @@ vmspace_brk_locked(
 	}
 
 	/*
-	 * Samples the break state and waits only when shrinking a break region
-	 * that has a fault in flight.  Waiting drops both VM locks, so every
-	 * bound, endpoint, and region pointer is re-read at the top of the loop.
+	 * Samples the break state.  A shrink waits for the faults in flight in
+	 * the break region.  A shrink or a growth also waits for a fork that is
+	 * copying the space: a change of the layout between two of its batches
+	 * makes the fork start over, and an allocator that keeps moving the
+	 * break would keep it from ever ending.  Waiting drops both VM locks, so
+	 * every bound, endpoint, and region pointer is re-read at the top of the
+	 * loop.
 	 */
 	for (;;) {
 		if (vm->brk_start == 0)
@@ -1359,7 +1364,13 @@ vmspace_brk_locked(
 		    ((*link)->flags & VM_REGION_BRK) != 0)
 			region = *link;
 
-		if (new_end < old_end && region != NULL && region->hold_count != 0) {
+		wait = 0;
+		if (new_end != old_end && vm->forking)
+			wait = 1;
+		if (new_end < old_end && region != NULL && region->hold_count != 0)
+			wait = 1;
+
+		if (wait) {
 			sequence = waitq_sequence(&vm->fault_waitq);
 			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();

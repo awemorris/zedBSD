@@ -49,6 +49,7 @@ static void hook_release_hold_only(void);
 static void case_batched_unmap_and_order(void);
 static void case_holes_empty_and_remainder(void);
 static void case_fault_wait_scoping(void);
+static void hook_end_fork(void);
 static void case_wait_reread_grow(void);
 static void case_wait_reread_shrink_below(void);
 static void case_wait_reread_shrink_all(void);
@@ -541,7 +542,30 @@ case_fault_wait_scoping(
 	CHECK(out == BRK_BASE + 3U * PAGE_SIZE);
 	CHECK(committed_bytes == (4U + 3U) * PAGE_SIZE);
 
+	/* A fork copying the space holds growth and shrinking off, and neither a query nor a move within a page. */
+	vm->forking = 1;
+	sleep_calls = 0;
+	CHECK(vmspace_brk(vm, 0, &out) == 0);
+	CHECK(vmspace_brk(vm, BRK_BASE + 3U * PAGE_SIZE - 8U, &out) == 0);
+	CHECK(sleep_calls == 0);
+	sleep_hook = hook_end_fork;
+	CHECK(vmspace_brk(vm, BRK_BASE + 5U * PAGE_SIZE, &out) == 0);
+	CHECK(sleep_calls == 1U);
+	vm->forking = 1;
+	sleep_hook = hook_end_fork;
+	CHECK(vmspace_brk(vm, BRK_BASE + 3U * PAGE_SIZE, &out) == 0);
+	CHECK(sleep_calls == 2U);
+	CHECK(committed_bytes == (4U + 3U) * PAGE_SIZE);
+
 	vmspace_put(vm);
+}
+
+/* Ends the fork the space is copied by. */
+static void
+hook_end_fork(
+	void)
+{
+	hook_vm->forking = 0;
 }
 
 /* Verifies shrink re-reads state when another thread grows brk during wait. */

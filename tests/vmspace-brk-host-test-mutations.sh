@@ -65,6 +65,10 @@ run_mutant "M3" "unbounded single unmap instead of 512-page batches" \
 run_mutant "M4" "wait on brk fault during grow" \
 	's/if \(new_end < old_end && region != NULL && region->hold_count != 0\)/if (new_end != old_end \&\& region != NULL \&\& region->hold_count != 0)/'
 
+# M5: Do not wait for a fork that is copying the space.
+run_mutant "M5" "change the break under a running fork" \
+	's/if \(new_end != old_end && vm->forking\)/if (0)/'
+
 if [ "$failed" -ne 0 ]; then
 	echo "vmspace-brk-host-test-mutations: FAIL ($failed)"
 	exit 1
