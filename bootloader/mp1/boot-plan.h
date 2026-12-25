@@ -138,8 +138,9 @@ struct mp1_boot_state {
 /*
  * Loads the SBI firmware, the device tree, the kernel and the ramdisk from the
  * boot FAT32 partition of the card into the places of the memory map, and
- * fills the tree's command line, ramdisk range and clock rates.  The partition is the first
- * FAT32 one of an MBR, or of a GPT the first that holds the configuration.
+ * fills the tree's command line, ramdisk range and clock rates.  The partition
+ * is the first FAT32 one of an MBR, or of a GPT the first that holds the
+ * configuration.
  * On MP1_BOOT_FAILED, failure says why.
  */
 int mp1_boot_load(struct mp1_boot_state *state, const struct mp1_boot_target *target, struct mp1_boot_failure *failure);

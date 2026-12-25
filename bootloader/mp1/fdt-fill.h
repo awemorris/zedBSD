@@ -16,22 +16,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mp1.h"
+
 /* The results of mp1_fdt_fill(). */
 #define MP1_FDT_OK			0
 #define MP1_FDT_FAILED			(-1)
 
 /*
- * The clock rates that are believed and written into a tree.  One outside
- * this range is no rate of a Moonphaser SoC, and the tree's own stays.
- */
-#define MP1_FDT_RATE_MIN		10000000U
-#define MP1_FDT_RATE_MAX		1000000000U
-
-/*
  * What goes into the tree: the command line, without its end mark counted in
  * command_line_bytes, the ramdisk's first address and the address after its
  * last byte, which are written as zero when there is no ramdisk, and the CPU
- * and peripheral clock rates in hertz as the SoC reports them.
+ * and peripheral clock rates in hertz as the SoC reports them.  A rate
+ * outside MP1_CLOCK_HZ_MIN to MP1_CLOCK_HZ_MAX is not believed, and the
+ * tree's own stays.
  */
 struct mp1_fdt_values {
 	const char *command_line;
@@ -77,9 +74,11 @@ struct mp1_fdt_error {
  * peripheral one into the clock-frequency of /clock-periph and, if it has
  * one, of the serial port.  Only the values of those properties change.
  *
- * The written tree is checked to its end: a tree refused there has been
- * written to, and one refused earlier is unchanged.  rates says, on success,
- * what became of each clock rate.
+ * A tree refused before the first write is unchanged.  One refused later has
+ * been written to: the written tree is checked to its end, and where a damaged
+ * tree's strings block lies over a written value, the walk that writes the cpu
+ * nodes can fail before that.  rates says, on success, what became of each
+ * clock rate.
  */
 int mp1_fdt_fill(uint8_t *tree, size_t bytes, const struct mp1_fdt_values *values, struct mp1_fdt_rates *rates, struct mp1_fdt_error *error);
 

@@ -15,7 +15,9 @@
  * The tree comes from the card, so it is checked before it is read, and all
  * the places are checked before the first byte is written.  The walk that
  * finds one of them stops where it finds it, so the written tree is then
- * checked to its end: what the firmware is given, it can read.
+ * checked to its end: what the firmware is given, it can read.  A damaged
+ * tree whose strings block lies over a written value loses names by the
+ * writes, and is then refused after it has been written to.
  *
  * The rates are the ones the SoC reports, so that one tree serves builds of
  * the SoC with different clocks: the machine-mode firmware and the kernel
@@ -250,7 +252,7 @@ fdt_rate_believed(
 	uint32_t hz)
 {
 	/* A register that reads as nothing or as no clock of the SoC is not. */
-	if (hz < MP1_FDT_RATE_MIN || hz > MP1_FDT_RATE_MAX)
+	if (hz < MP1_CLOCK_HZ_MIN || hz > MP1_CLOCK_HZ_MAX)
 		return 0;
 
 	/* Succeeded: it is a rate. */
@@ -268,8 +270,8 @@ fdt_check_rates(
 	struct fdt_rate_places *places,
 	struct mp1_fdt_error *error)
 {
-	uint32_t cpu;
-	uint32_t peripheral;
+	uint32_t cpu_hz;
+	int believed;
 	int status;
 	int sound;
 
@@ -291,23 +293,22 @@ fdt_check_rates(
 	}
 
 	/* The CPU rate goes into the time base. */
-	cpu = 0U;
-	if (fdt_rate_believed(values->cpu_hz))
-		cpu = values->cpu_hz;
-	status = fdt_check_value(&places->timebase, cpu != 0U, FDT_RATE_BYTES, "no /cpus/timebase-frequency", "/cpus/timebase-frequency is not 4 bytes", error);
+	believed = fdt_rate_believed(values->cpu_hz);
+	cpu_hz = 0U;
+	if (believed)
+		cpu_hz = values->cpu_hz;
+	status = fdt_check_value(&places->timebase, cpu_hz != 0U, FDT_RATE_BYTES, "no /cpus/timebase-frequency", "/cpus/timebase-frequency is not 4 bytes", error);
 	if (status != MP1_FDT_OK)
 		return MP1_FDT_FAILED;
 
 	/* And into every cpu node. */
-	status = fdt_walk_cpus(tree, NULL, cpu, NULL, error);
+	status = fdt_walk_cpus(tree, NULL, cpu_hz, NULL, error);
 	if (status != MP1_FDT_OK)
 		return MP1_FDT_FAILED;
 
 	/* The peripheral rate goes into the fixed clock. */
-	peripheral = 0U;
-	if (fdt_rate_believed(values->peripheral_hz))
-		peripheral = 1U;
-	status = fdt_check_value(&places->peripheral, peripheral, FDT_RATE_BYTES, "no /clock-periph/clock-frequency", "/clock-periph/clock-frequency is not 4 bytes", error);
+	believed = fdt_rate_believed(values->peripheral_hz);
+	status = fdt_check_value(&places->peripheral, believed != 0, FDT_RATE_BYTES, "no /clock-periph/clock-frequency", "/clock-periph/clock-frequency is not 4 bytes", error);
 	if (status != MP1_FDT_OK)
 		return MP1_FDT_FAILED;
 
@@ -333,11 +334,13 @@ fdt_write_rates(
 	struct mp1_fdt_error *error)
 {
 	uint32_t differs;
+	int believed;
 	int status;
 
 	/* The CPU clock: the time base and each hart. */
 	rates->cpu = MP1_FDT_RATE_IGNORED;
-	if (fdt_rate_believed(values->cpu_hz)) {
+	believed = fdt_rate_believed(values->cpu_hz);
+	if (believed) {
 		differs = 0U;
 		fdt_write_rate(tree, &places->timebase, values->cpu_hz, &differs);
 		status = fdt_walk_cpus(tree, tree, values->cpu_hz, &differs, error);
@@ -352,7 +355,8 @@ fdt_write_rates(
 
 	/* The peripheral clock: the fixed clock and the serial port. */
 	rates->peripheral = MP1_FDT_RATE_IGNORED;
-	if (fdt_rate_believed(values->peripheral_hz)) {
+	believed = fdt_rate_believed(values->peripheral_hz);
+	if (believed) {
 		differs = 0U;
 		fdt_write_rate(tree, &places->peripheral, values->peripheral_hz, &differs);
 		fdt_write_rate(tree, &places->serial, values->peripheral_hz, &differs);
@@ -388,6 +392,7 @@ fdt_walk_cpus(
 	uint32_t in_cpus;
 	uint32_t in_cpu;
 	uint32_t has_rate;
+	int same;
 	int status;
 
 	/* Walks the whole tree, counting the nodes that are open. */
@@ -414,7 +419,8 @@ fdt_walk_cpus(
 			open++;
 			if (open == FDT_CPUS_OPEN) {
 				in_cpus = 0U;
-				if (zbl_fdt_name_is(token.name, FDT_CPUS_NODE))
+				same = zbl_fdt_name_is(token.name, FDT_CPUS_NODE);
+				if (same)
 					in_cpus = 1U;
 			}
 
@@ -422,7 +428,8 @@ fdt_walk_cpus(
 			if (open == FDT_CPU_OPEN && in_cpus != 0U) {
 				in_cpu = 0U;
 				has_rate = 0U;
-				if (zbl_fdt_node_name_is(token.name, FDT_CPU_NODE)) {
+				same = zbl_fdt_node_name_is(token.name, FDT_CPU_NODE);
+				if (same) {
 					in_cpu = 1U;
 					cpus++;
 				}
@@ -458,7 +465,8 @@ fdt_walk_cpus(
 		/* Only a cpu node's own clock-frequency is wanted. */
 		if (open != FDT_CPU_OPEN || in_cpu == 0U)
 			continue;
-		if (!zbl_fdt_name_is(token.name, FDT_CLOCK))
+		same = zbl_fdt_name_is(token.name, FDT_CLOCK);
+		if (!same)
 			continue;
 
 		/* It must be a 32-bit number. */

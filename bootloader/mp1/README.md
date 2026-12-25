@@ -104,6 +104,9 @@ above 1 GHz is not written, and the tree's own values stay.  Stage 2 says on the
 console when it wrote a rate the tree did not have (`timebase 300000000 Hz`,
 `peripheral clock 150000000 Hz`) and when a register is out of range.
 
+Only the CPU clock may differ from build to build: the peripheral clock has to
+stay 100 MHz, which the boot ROM assumes for the serial port and the card.
+
 Nothing else of the tree changes.  The written tree is checked to its end, so
 that a damaged one stops the loader here and not the firmware.  When `boot0=` is
 omitted the line names the UUID of the FAT32 volume.  Stage 2 then enters the
