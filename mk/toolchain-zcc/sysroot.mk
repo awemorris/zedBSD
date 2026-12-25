@@ -27,7 +27,7 @@ $(ZCC_SYSROOT_TARGETS): READELF := $(ZCC_READELF)
 # zcc is brought up to date before libc and the sysroot are made with it; a newer zcc alone does not make them again.
 $(ZCC_SYSROOT_TARGETS): | $(ZCC_DIR)/.cc-stamp
 
-# The linker of zcc has one fixed layout and reads no linker script.
+# The program that checks the sysroot is linked with the layout zcc gives by itself, as the programs of the userland are.
 SYSROOT_SMOKE_LDFLAGS :=
 
 endif
