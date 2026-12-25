@@ -386,13 +386,26 @@ struct vm_heap {
 	/* The cells traced whole by every collection of the young cells, whose writes need no barrier (vm_heap_scan_always). */
 	struct wb_vector always;
 
-	/* The cells marked and not yet traced: the stack's items, how many there are and how many it has room for. */
+	/*
+	 * The cells marked and not yet traced: the stack's items, how many there
+	 * are and how many it has room for; whether the running collection was
+	 * refused memory for more, and whether cells were marked without room
+	 * since the last walk over the marked cells (heap_drain).
+	 */
 	struct vm_cell **mark_items;
 	size_t mark_count;
 	size_t mark_capacity;
+	int mark_full;
+	int mark_lost;
 
-	/* The cells with weak references the running collection reached (struct vm_weak_entry). */
+	/*
+	 * The cells with weak references the running collection reached (struct
+	 * vm_weak_entry), whether it was refused memory for them, and what a walk
+	 * over the marked cells has them do then (HEAP_WEAK_*, vm/heap.c).
+	 */
 	struct wb_vector weak;
+	int weak_lost;
+	int weak_walk;
 
 	/*
 	 * The index of the ephemerons whose keys are not marked yet, built only
