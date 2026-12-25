@@ -10,8 +10,9 @@
  * mouse: the drag, Shift with a press, the double and the triple click, the
  * drag that goes on by words, the scroll of a field or a textarea under a
  * drag held outside it, a password, a read-only and a disabled control, the
- * page's listeners that take the control or the focus away, a composition,
- * a frame of another origin, and what select and selectionchange tell.
+ * page's listeners that take the control or the focus away, scroll the page
+ * or select during the press, a composition, a frame of another origin, a
+ * page kept for the history, and what select and selectionchange tell.
  *
  *   browser-control-drag-host-test BUILD_DIR
  *
@@ -69,6 +70,8 @@ static const char page_text[] =
 	"<input id=m3 style=\"top:480px\" value=\"moved away\">"
 	"<input id=m4 style=\"top:510px\" value=\"disabled\">"
 	"<input id=k style=\"top:540px\" value=\"all on click\" onclick=\"this.select()\">"
+	"<input id=a style=\"top:570px\" value=\"don't pay 3.14 foo\">"
+	"<div style=\"position:absolute;top:1200px;width:10px;height:10px\"></div>"
 	"<p id=h>static words here</p>"
 	"<input id=g type=range min=0 max=100 value=50 style=\"width:200px\">"
 	"<select id=o multiple size=5><option>a</option><option>b</option><option>c</option><option>d</option><option>e</option></select>"
@@ -373,6 +376,7 @@ main(
 	struct browser_fonts fonts;
 	struct browser_view *view;
 	char path[1024];
+	char left[512];
 	const char *got;
 	FILE *page;
 	int error;
@@ -571,7 +575,7 @@ main(
 	(void)value_of(view, "w.value='ab'");
 	move(view, 120, 220, 0);
 	got = state(view);
-	check(strncmp(got, "w 0-2 f", 7) == 0, "a drag after the value was shortened stays within it", got, "w 0-2 f");
+	check(strncmp(got, "w 2-2 ", 6) == 0, "a drag after a script set a shorter value ends, the caret after it", got, "w 2-2 ");
 	up(view, 120, 220, 0);
 	(void)value_of(view, "w.value='foo-bar baz_qux'");
 	fresh(view, "w");
@@ -632,6 +636,56 @@ main(
 	got = state(view);
 	check(strncmp(got, "n 0-16 f", 8) == 0, "a drag in another origin's field", got, "n 0-16 f");
 
+	/* A page that scrolls during the press does not turn a click into a drag (a click on blank space first takes the focus out of the frame). */
+	click(view, COLUMN_RIGHT + 300, 10, 1);
+	fresh(view, NULL);
+	(void)value_of(view, "i.onclick=function(){i.select();scrollTo(0,5)};1");
+	click(view, 48, 10, 1);
+	expect_value(view, "a click listener that selects all and scrolls keeps the selection", "[i.selectionStart,i.selectionEnd,scrollY].join()", "0,16,5");
+	(void)value_of(view, "i.onclick=null;scrollTo(0,0);1");
+	fresh(view, NULL);
+	(void)value_of(view, "s.scrollTop=0;s.onfocus=function(){scrollTo(0,30)};1");
+	click(view, COLUMN_RIGHT + 3, 390, 1);
+	expect_value(view, "a textarea whose focus listener scrolls the page takes a caret", "[s.selectionStart,s.selectionEnd,scrollY].join()", "3,3,30");
+	(void)value_of(view, "s.onfocus=null;scrollTo(0,0);1");
+
+	/* What a script selects after the press is not undone by a one pixel move. */
+	click(view, COLUMN_RIGHT + 300, 10, 1);
+	fresh(view, "i");
+	(void)value_of(view, "i.onfocus=function(){i.onfocus=null;setTimeout(function(){i.select()},0)};1");
+	down(view, 48, 10, 0);
+	move(view, 49, 10, 0);
+	up(view, 49, 10, 0);
+	expect_value(view, "a script selects all after a press that moved the caret", "[i.selectionStart,i.selectionEnd].join()", "0,16");
+	fresh(view, "i");
+	(void)value_of(view, "i.setSelectionRange(5,5);i.onfocus=function(){i.onfocus=null;setTimeout(function(){i.select()},0)};1");
+	down(view, 48, 10, 0);
+	move(view, 49, 10, 0);
+	up(view, 49, 10, 0);
+	expect_value(view, "a script selects all after a press that left the caret", "[i.selectionStart,i.selectionEnd].join()", "0,16");
+
+	/* An input method that starts composing ends the drag: its text replaces only what the drag had. */
+	fresh(view, "i");
+	down(view, 3, 10, 0);
+	move(view, 48, 10, 0);
+	(void)browser_view_compose(view, "\xe6\xbc\xa2", -1, 3);
+	turn(view);
+	move(view, 96, 10, 0);
+	up(view, 96, 10, 0);
+	key(view, "ArrowRight", 0);
+	expect_value(view, "a composition during a drag ends it", "i.value", "\xe6\xbc\xa2 big, world");
+	(void)value_of(view, "i.value='hello big, world';1");
+
+	/* A double click on an apostrophe or a point inside a word takes the whole word. */
+	fresh(view, "a");
+	click(view, 33, 580, 2);
+	got = state(view);
+	check(strncmp(got, "a 0-5 f", 7) == 0, "a double click on an apostrophe takes the word", got, "a 0-5 f");
+	fresh(view, "a");
+	click(view, 110, 580, 2);
+	got = state(view);
+	check(strncmp(got, "a 10-14 f", 9) == 0, "a double click on a number's point takes the number", got, "a 10-14 f");
+
 	/* The page's own text, a slider and a list box are dragged as before. */
 	fresh(view, NULL);
 	drag(view, COLUMN_RIGHT + 1, 10, COLUMN_RIGHT + 58, 10);
@@ -640,6 +694,30 @@ main(
 	expect_value(view, "a drag of a slider", "g.value>=90", "true");
 	drag(view, COLUMN_RIGHT + 20, 78, COLUMN_RIGHT + 20, 118);
 	expect_value(view, "a drag in a list box", "o.selectedOptions.length>=2", "true");
+
+	/* A page put in the history's kept pages while a drag goes on is not dragged when it comes back. */
+	fresh(view, "s");
+	(void)value_of(view, "s.value='line\\n'.repeat(200);s.scrollTop=0;1");
+	down(view, COLUMN_RIGHT + 3, 370, 0);
+	move(view, COLUMN_RIGHT + 100, 430, 0);
+	wait_ms(view, 300);
+	snprintf(path, sizeof(path), "%s/two.html", argv[1]);
+	page = fopen(path, "w");
+	if (page == NULL || fputs("<!DOCTYPE html><p>two</p>", page) < 0 || fclose(page) != 0) {
+		printf("FAIL (the second page)\n");
+		return 1;
+	}
+	error = browser_view_load(view, path);
+	check(error == 0, "the second page loads", "an error", "0");
+	wait_ms(view, 500);
+	up(view, COLUMN_RIGHT + 100, 430, 0);
+	error = browser_view_go(view, -1);
+	check(error == 0, "the first page comes back", "an error", "0");
+	wait_ms(view, 500);
+	snprintf(left, sizeof(left), "%s", value_of(view, "s.selectionEnd"));
+	wait_ms(view, 1500);
+	got = value_of(view, "s.selectionEnd");
+	check(left[0] != '\0' && strcmp(got, left) == 0, "the drag does not go on in the page that came back", got, left);
 
 	/* The end. */
 	browser_view_destroy(view);

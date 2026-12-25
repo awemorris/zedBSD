@@ -6644,8 +6644,12 @@ page_page_transition(
 		page->showing = 1;
 	}
 
-	/* What an input method was composing in a page put in the kept ones goes into the value: no input method goes on with it when the page comes back. */
+	/*
+	 * A page put in the kept ones hears no release, so its drags end.  What an input method was composing goes into the value:
+	 * no input method goes on with it when the page comes back.
+	 */
 	if (not_hide == 0 && persisted) {
+		page_selecting_forget(page);
 		element = page_focused_element(page);
 		error = page_compose_commit(page, element);
 		if (error != 0)

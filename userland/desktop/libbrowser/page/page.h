@@ -742,8 +742,11 @@ enum page_text_unit {
  * unit is what the drag takes at a time, start and end what the press took
  * (it stays selected while the drag turns around it), selected whether what
  * the drag last selected was not empty (which its release tells), x and y
- * the pointer's last place in the document, and due when a drag held
- * outside the control goes on (the page's time; 0: it does not).
+ * the pointer's last place in the document and client_x and client_y in the
+ * viewport (a release there did not move, whatever the page scrolled),
+ * caret and anchor the selection the drag last left (another one is a
+ * script's, which ends the drag), and due when a drag held outside the
+ * control goes on (the page's time; 0: it does not).
  */
 struct page_text_drag {
 	struct dom_element *element;
@@ -753,6 +756,10 @@ struct page_text_drag {
 	int selected;
 	int x;
 	int y;
+	int client_x;
+	int client_y;
+	size_t caret;
+	size_t anchor;
 	double due;
 };
 

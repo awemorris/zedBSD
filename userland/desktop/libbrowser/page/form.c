@@ -27,7 +27,8 @@
  * Shift the press extends the selection.  A read-only control is selected in
  * too.  A drag held outside the control goes on by itself, which scrolls it.
  * The page hears of the changes (selectionchange, and select at the
- * release of what the drag selected).
+ * release of what the drag selected).  A selection a script makes, or an
+ * input method that starts composing, ends the drag.
  *
  * A slider (input type=range) takes the value under a press of the main
  * button and follows its drag, and the arrows, Page Up, Page Down, Home
@@ -233,6 +234,7 @@ static int form_offset_near(const struct layout_units_line *line, const struct l
 static int form_place_of(struct page *page, struct dom_element *element, int x, int y, struct form_place *place, int *found);
 static int form_text_follow(struct page *page);
 static int form_text_extend(struct page *page, const struct wb_units *value, const struct form_place *place);
+static int form_text_taken(const struct page *page, const struct dom_control *control);
 static void form_text_range(const struct dom_element *element, enum page_text_unit unit, const struct wb_units *value, const struct form_place *place, size_t *start, size_t *end);
 static int form_paint_selection(struct paint_list *list, const struct layout_tree *tree, struct dom_element *element);
 static int form_paint_selected_line(struct paint_list *list, const struct dom_control *control, const struct layout_box *box, const struct layout_text_lines *lines, const struct layout_text_line *row, int rtl, size_t start, size_t end, layout_unit top, layout_unit space);
@@ -799,6 +801,8 @@ page_text_press(
 	page->text_drag.end = end;
 	page->text_drag.x = pointer->x;
 	page->text_drag.y = pointer->y;
+	page->text_drag.client_x = pointer->client_x;
+	page->text_drag.client_y = pointer->client_y;
 	page->text_drag.due = 0.0;
 	changed = form_text_extend(page, &value, &place);
 	wb_units_release(&value);
@@ -836,6 +840,8 @@ page_text_drag(
 	/* The selection goes to the pointer's place. */
 	page->text_drag.x = pointer->x;
 	page->text_drag.y = pointer->y;
+	page->text_drag.client_x = pointer->client_x;
+	page->text_drag.client_y = pointer->client_y;
 	error = form_text_follow(page);
 	if (error != 0)
 		return error;
@@ -878,16 +884,28 @@ page_text_release(
 {
 	struct dom_element *element;
 	struct dom_control *control;
+	int taken;
 	int error;
 
 	/* Only a press that drags has something to end. */
 	if (page->text_drag.element == NULL)
 		return 0;
 
-	/* The last step, unless the pointer stayed, so that what the click's listeners selected is kept. */
-	if (pointer->x != page->text_drag.x || pointer->y != page->text_drag.y) {
+	/* What a script selected or an input method composes is left as it is, and no select is told of it. */
+	element = page->text_drag.element;
+	control = element->control;
+	taken = form_text_taken(page, control);
+	if (taken) {
+		page_text_forget(page);
+		return 0;
+	}
+
+	/* The last step, unless the pointer stayed where it was in the viewport: a scroll alone does not move the selection. */
+	if (pointer->client_x != page->text_drag.client_x || pointer->client_y != page->text_drag.client_y) {
 		page->text_drag.x = pointer->x;
 		page->text_drag.y = pointer->y;
+		page->text_drag.client_x = pointer->client_x;
+		page->text_drag.client_y = pointer->client_y;
 		error = form_text_follow(page);
 		if (error != 0) {
 			page_text_forget(page);
@@ -4230,6 +4248,7 @@ form_text_follow(
 	struct wb_units value;
 	int holds;
 	int disabled;
+	int taken;
 	int found;
 	int changed;
 	int error;
@@ -4247,6 +4266,13 @@ form_text_follow(
 	control = dom_control_of(element);
 	if (control == NULL)
 		return ENOMEM;
+
+	/* A script's selection or an input method's composing ends the drag. */
+	taken = form_text_taken(page, control);
+	if (taken) {
+		page_text_forget(page);
+		return 0;
+	}
 
 	/* Where the pointer is in the control, as the page is laid out now. */
 	(void)page_layout_current(page);
@@ -4326,7 +4352,9 @@ form_text_extend(
 	if (page->text_drag.unit == PAGE_TEXT_CHARACTER && place->soft_end && control->caret == place->offset)
 		control->line_end = 1;
 
-	/* What the release tells of. */
+	/* The selection as the drag leaves it, and what the release tells of. */
+	page->text_drag.caret = control->caret;
+	page->text_drag.anchor = control->anchor;
 	page->text_drag.selected = 0;
 	if (control->caret != control->anchor)
 		page->text_drag.selected = 1;
@@ -4334,6 +4362,24 @@ form_text_extend(
 	/* Whether anything moved. */
 	if (control->caret != caret || control->anchor != anchor || control->line_end != line_end)
 		return 1;
+	return 0;
+}
+
+/* Tells whether a drag's control was taken from it: an input method composes in it, or its selection is not the one the drag last left. */
+static int
+form_text_taken(
+	const struct page *page,
+	const struct dom_control *control)
+{
+	/* A composition goes on from the caret, not from the drag. */
+	if (control->composing || control->preedit.length != 0)
+		return 1;
+
+	/* A selection made meanwhile (by a script, or by a key). */
+	if (control->caret != page->text_drag.caret || control->anchor != page->text_drag.anchor)
+		return 1;
+
+	/* The drag's own. */
 	return 0;
 }
 

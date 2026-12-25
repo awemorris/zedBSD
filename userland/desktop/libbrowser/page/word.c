@@ -145,7 +145,8 @@ page_word_before(
 /*
  * Gives the word around the character at an offset of a text: a run of
  * white space around it there, nothing (start and end at the offset) on a
- * line break, and nothing at the end of the text for an offset past it.
+ * line break, and nothing at the end of the text for an offset past it.  An
+ * apostrophe or a point inside a word gives the whole word.
  */
 void
 page_word_around(
@@ -202,8 +203,17 @@ page_word_around(
 		return;
 	}
 
-	/* The word's end from here, and its start from that end. */
-	to = page_word_after(units, offset);
+	/* The word's end from the character before, when that word goes on past here (the character joins it), else from here. */
+	to = offset;
+	if (offset > 0) {
+		beside = word_class_before(units, offset, &previous);
+		if (beside != WORD_SPACE && beside != WORD_BREAK)
+			to = page_word_after(units, previous);
+	}
+	if (to <= offset)
+		to = page_word_after(units, offset);
+
+	/* The word's start from that end. */
 	from = page_word_before(units, to);
 	*start = from;
 	*end = to;
