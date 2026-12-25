@@ -44,6 +44,12 @@
 /* How long a round of timers runs before it ends for a waiting input or frame, in microseconds. */
 #define TIMER_ROUND_BUDGET_US 16000
 
+/* The times at which a page that is not seen runs its scripts' timers: multiples of this, in milliseconds. */
+#define TIMER_HIDDEN_PERIOD 1000.0
+
+/* A timer of setTimeout or setInterval (timer_queue's flags, apart from BIND_TIMER_OWN and BIND_TIMER_REPEAT). */
+#define TIMER_SCRIPT 0x4U
+
 static uint32_t *timer_bucket(const struct bind_window *window, uint32_t id, int own, int animation);
 static uint32_t *timer_link(struct bind_window *window, size_t index);
 static void timer_index(struct bind_window *window);
@@ -51,6 +57,7 @@ static int timer_before(const struct bind_timer *first, const struct bind_timer 
 static void timer_move(struct bind_window *window, size_t to, size_t from);
 static void timer_place(struct bind_window *window, size_t index, const struct bind_timer *timer);
 static void timer_replace(struct bind_window *window, size_t index);
+static double timer_effective_due(const struct bind_window *window, const struct bind_timer *timer);
 static void timer_first(const struct bind_window *window, size_t index, double until, uint64_t limit, size_t *first);
 static void timer_remove(struct bind_window *window, size_t index);
 static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
@@ -82,6 +89,10 @@ bind_frames_waiting(
 	size_t index;
 	int waits;
 
+	/* A window that is not seen draws no frame, so no present is waited for. */
+	if (window->background)
+		return 0;
+
 	/* Each timer, until one that waits. */
 	for (index = 0; index < window->timers.count; index++) {
 		timer = wb_vector_at(&window->timers, index);
@@ -110,8 +121,10 @@ bind_next_timer(
 	double child_due;
 	void *child_runner;
 	void *own_runner;
+	double effective;
 	size_t index;
 	int found;
+	int waits;
 
 	/* The steps that follow a change of the viewport are due at once. */
 	found = 0;
@@ -127,14 +140,35 @@ bind_next_timer(
 		found = 1;
 	}
 
-	/* The earliest due time among the timers (an animation frame that waits for a present has none). */
-	index = window->timers.count;
-	timer_first(window, 0, HUGE_VAL, UINT64_MAX, &index);
-	if (index < window->timers.count) {
-		timer = wb_vector_at(&window->timers, index);
-		if (!found || timer->due < *due) {
-			*due = timer->due;
-			found = 1;
+	/*
+	 * The earliest due time among the timers (an animation frame that waits for a present has none).  Where the window is
+	 * not seen, the times the timers run at are not in the order of the queue, so each timer is looked at.
+	 */
+	if (!window->background) {
+		index = window->timers.count;
+		timer_first(window, 0, HUGE_VAL, UINT64_MAX, &index);
+		if (index < window->timers.count) {
+			timer = wb_vector_at(&window->timers, index);
+			if (!found || timer->due < *due) {
+				*due = timer->due;
+				found = 1;
+			}
+		}
+	} else {
+		for (index = 0; index < window->timers.count; index++) {
+			timer = wb_vector_at(&window->timers, index);
+			waits = timer_waits_frame(window, timer);
+			if (waits)
+				continue;
+
+			/* One that does not run while the window is not seen has no time. */
+			effective = timer_effective_due(window, timer);
+			if (effective == HUGE_VAL)
+				continue;
+			if (!found || effective < *due) {
+				*due = effective;
+				found = 1;
+			}
 		}
 	}
 
@@ -514,9 +548,48 @@ timer_replace(
 }
 
 /*
+ * Reports the time a timer runs at.  It is the time it is due, except in a window that is not seen: there an animation
+ * frame does not run (no time: HUGE_VAL), and a timer of a page's script runs at the next multiple of TIMER_HIDDEN_PERIOD
+ * unless the page's media plays sound.  The next due time (bind_next_timer) and the running of timers use this same time.
+ * It is never before the timer's due time.
+ */
+static double
+timer_effective_due(
+	const struct bind_window *window,
+	const struct bind_timer *timer)
+{
+	double periods;
+	int sounding;
+
+	/* A window that is seen runs every timer on time. */
+	if (!window->background)
+		return timer->due;
+
+	/* No frame is drawn: an animation frame waits until the window is seen. */
+	if (timer->animation)
+		return HUGE_VAL;
+
+	/* The browser's own timers and the engine's own tasks are not slowed. */
+	if (!timer->script)
+		return timer->due;
+
+	/* Nor are the timers of a page whose media is heard (its player keeps time with them). */
+	sounding = 0;
+	if (window->host.sounding != NULL)
+		sounding = window->host.sounding(window->host.context);
+	if (sounding)
+		return timer->due;
+
+	/* The next multiple of the period. */
+	periods = ceil(timer->due / TIMER_HIDDEN_PERIOD);
+	return periods * TIMER_HIDDEN_PERIOD;
+}
+
+/*
  * Finds the first timer, in the order they run, of those at a place of the queue and after it (index) that are due by a
- * time, made before a limit and wait for no present, when it comes before the one found so far (first; the count of the
- * timers for none).  Only the timers before it, which wait or are too new, are looked at with it.
+ * time (timer_effective_due), made before a limit and wait for no present, when it comes before the one found so far
+ * (first; the count of the timers for none).  Only the timers before it, which wait, are too new or are put off, are
+ * looked at with it.
  */
 static void
 timer_first(
@@ -527,6 +600,7 @@ timer_first(
 	size_t *first)
 {
 	const struct bind_timer *timer;
+	double effective;
 
 	if (index >= window->timers.count)
 		return;
@@ -535,7 +609,10 @@ timer_first(
 		return;
 	if (*first < window->timers.count && !timer_before(timer, wb_vector_at(&window->timers, *first)))
 		return;
-	if (timer->sequence < limit && !timer_waits_frame(window, timer)) {
+
+	/* A timer put off past the time is passed over, not the ones after it (which may run). */
+	effective = timer_effective_due(window, timer);
+	if (timer->sequence < limit && effective <= until && !timer_waits_frame(window, timer)) {
 		*first = index;
 		return;
 	}
@@ -1144,7 +1221,9 @@ timer_add(
 			return status;
 	}
 
-	/* The timer. */
+	/* The timer: a page's (not the browser's own) may be put off while the page is not seen. */
+	if ((flags & BIND_TIMER_OWN) == 0U)
+		flags |= TIMER_SCRIPT;
 	status = timer_queue(realm, callback, arguments, delay, flags, &id);
 	if (status != 0)
 		return status;
@@ -1216,6 +1295,7 @@ timer_queue(
 	memset(&timer, 0, sizeof(timer));
 	timer.own = (flags & BIND_TIMER_OWN) != 0U;
 	timer.repeat = (flags & BIND_TIMER_REPEAT) != 0U;
+	timer.script = (flags & TIMER_SCRIPT) != 0U;
 	timer.id = timer.own ? window->next_own_timer_id : window->next_timer_id;
 	timer.due = bind_window_current_time(window) + delay;
 	timer.interval = delay;
@@ -1333,6 +1413,7 @@ bind_run_presented_frame(
 	struct bind_timer *queued;
 	struct bind_timer timer;
 	const struct bind_timer *best;
+	double effective;
 	size_t index;
 	size_t found;
 	int status;
@@ -1347,7 +1428,8 @@ bind_run_presented_frame(
 	found = 0;
 	for (index = 0; index < window->timers.count; index++) {
 		queued = wb_vector_at(&window->timers, index);
-		if (!queued->animation || queued->frame == 0U || queued->due > window->now)
+		effective = timer_effective_due(window, queued);
+		if (!queued->animation || queued->frame == 0U || effective > window->now)
 			continue;
 		if (timer_waits_frame(window, queued))
 			continue;
@@ -1412,6 +1494,7 @@ timer_run_frame(
 	uint64_t presented;
 	size_t index;
 	void *unit;
+	double effective;
 	int internal;
 	int eligible;
 	int stopped;
@@ -1481,7 +1564,8 @@ timer_run_frame(
 	internal = 0;
 	for (index = 0; status == 0 && index < window->timers.count; index++) {
 		queued = wb_vector_at(&window->timers, index);
-		eligible = queued->animation && ((queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||
+		effective = timer_effective_due(window, queued);
+		eligible = queued->animation && ((effective <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||
 		    (queued->id != 0U && queued->sequence >= steps_from && queued->sequence < steps_to));
 		if (!eligible)
 			continue;
@@ -1510,7 +1594,8 @@ timer_run_frame(
 			continue;
 		}
 		queued = wb_vector_at(&window->timers, index - 1U);
-		eligible = queued->animation && ((queued->due <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||
+		effective = timer_effective_due(window, queued);
+		eligible = queued->animation && ((effective <= window->now && queued->sequence < limit && !timer_waits_frame(window, queued)) ||
 		    (queued->id != 0U && queued->sequence >= steps_from && queued->sequence < steps_to));
 		if (eligible)
 			timer_remove(window, index - 1U);

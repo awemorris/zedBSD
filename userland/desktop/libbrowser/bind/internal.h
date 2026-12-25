@@ -271,6 +271,8 @@ struct bind_timer {
 	struct vm_realm *incumbent;
 	/* A timer of the browser's own scripts: its numbers are its own, and the page's clear functions do not see it. */
 	int own;
+	/* A timer a page's script made (setTimeout or setInterval), which a page that is not seen runs less often. */
+	int script;
 };
 
 /* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
@@ -553,8 +555,12 @@ struct bind_window {
 	int load_ended;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
-	/* Set while the window's document is hidden (visibilityState "hidden"): from its page's pagehide until it is shown again. */
+	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
 	int hidden;
+	/* Set from the page's pagehide until it is shown again (the document is left or kept for the history). */
+	int page_hidden;
+	/* Set while the view that shows the page is not seen (browser_view_set_visible): no animation frame runs and script timers are slowed. */
+	int background;
 	/* Set while a frame's document's page is showing: from its pageshow, or its completion in place, to its pagehide. */
 	int showing;
 	struct dom_node *current_script;

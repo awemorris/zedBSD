@@ -1964,6 +1964,8 @@ bind_window_unload_frames(
 #define FRAME_APPLY_SHOW	1
 #define FRAME_APPLY_HIDDEN	2
 #define FRAME_APPLY_VISIBLE	3
+#define FRAME_APPLY_BACKGROUND	4
+#define FRAME_APPLY_FOREGROUND	5
 
 /*
  * Fires pageshow (show) or pagehide, persisted as asked, at the windows of
@@ -1994,6 +1996,20 @@ bind_window_frames_set_hidden(
 	int hidden)
 {
 	return frame_windows_apply(window, hidden ? FRAME_APPLY_HIDDEN : FRAME_APPLY_VISIBLE, 0);
+}
+
+/*
+ * Records at the documents of the frames below a window's document, each
+ * before its own frames', that their view is not seen (background nonzero)
+ * or is seen again, firing visibilitychange at those whose state changes,
+ * each followed by its microtasks.  Stops at the first error.
+ */
+int
+bind_window_frames_set_background(
+	struct bind_window *window,
+	int background)
+{
+	return frame_windows_apply(window, background ? FRAME_APPLY_BACKGROUND : FRAME_APPLY_FOREGROUND, 0);
 }
 
 /* Does what is asked (FRAME_APPLY_*) at the windows of the frames below a window's document, parents before children. */
@@ -2057,6 +2073,8 @@ frame_windows_apply(
 				continue;
 			each->showing = 1;
 			status = bind_fire_page_transition(each, "pageshow", persisted);
+		} else if (what == FRAME_APPLY_BACKGROUND || what == FRAME_APPLY_FOREGROUND) {
+			status = bind_window_set_background(each, what == FRAME_APPLY_BACKGROUND);
 		} else {
 			status = bind_window_set_hidden(each, what == FRAME_APPLY_HIDDEN);
 		}

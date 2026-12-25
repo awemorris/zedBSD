@@ -907,6 +907,8 @@ struct bind_host {
 	int (*yield)(void *context);
 	/* How many frames were presented, when the animation frames wait for them: 1 and the count, or 0 when they come by the clock (may be NULL: by the clock). */
 	int (*frame_count)(void *context, uint64_t *count);
+	/* Whether a media of the page plays sound now (NULL: none does): while one does, a hidden page's timers are not slowed. */
+	int (*sounding)(void *context);
 	int (*node_inserted)(void *context, struct dom_node *node);
 	int (*checkpoint)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
@@ -1405,14 +1407,20 @@ void bind_window_drop_refresh(struct bind_window *window);
 /* Scrolls to the fragment of the document's URL after its parse (environment.c). */
 int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
-/* Sets the visibility state of the window's document ("hidden" or "visible"), firing visibilitychange at it when it changes. */
+/* Records that the window's page was left or is shown again, firing visibilitychange at its document when the visibility state ("hidden" or "visible") changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
+/* Records that the view showing the window's page is seen or not, firing visibilitychange at its document when the visibility state changes. */
+int bind_window_set_background(struct bind_window *window, int background);
+/* The same for a window made while its view is not seen: its document is born hidden, and no event fires. */
+void bind_window_start_background(struct bind_window *window);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
 /* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */
 int bind_window_frames_page_transition(struct bind_window *window, int show, int persisted);
 /* Sets the visibility state of the documents of the frames below the window's document (each before its own frames'). */
 int bind_window_frames_set_hidden(struct bind_window *window, int hidden);
+/* Records that the view is seen or not at the documents of the frames below the window's document (each before its own frames'). */
+int bind_window_frames_set_background(struct bind_window *window, int background);
 /* What a running script replaced as document.currentScript (bind_window_enter_script); both are kept alive until bind_window_leave_script. */
 struct bind_script_scope {
 	struct vm_cell *saved;

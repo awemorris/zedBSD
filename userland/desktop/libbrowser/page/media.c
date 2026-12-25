@@ -193,6 +193,7 @@ static void media_source_sync(struct page_media *media);
 static int media_present_events(struct page_media *media, unsigned events);
 static int media_present(struct page_media *media);
 static int media_follow_take(struct page_media *media);
+static void media_picture_let_go(struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
@@ -1128,7 +1129,7 @@ page_media_timeout(
 			timeout = (timeout < 0 || timeout > MEDIA_SEEK_POLL_MS) ? MEDIA_SEEK_POLL_MS : timeout;
 		if (media->engine == NULL || media->status.state != MEDIA_PLAYING)
 			continue;
-		if (media->status.has_video && !media->presenting)
+		if (media->status.has_video && !media->presenting && !page->background)
 			timeout = 10;
 		else if (timeout < 0)
 			timeout = 250;
@@ -1136,6 +1137,36 @@ page_media_timeout(
 
 	/* The wait. */
 	return timeout;
+}
+
+/*
+ * Tells whether a media of the page plays a sound that is heard now: it
+ * plays, has a sound track with a sound source, and is neither muted nor at
+ * volume 0.  A page that is not seen keeps its timers on time then.
+ */
+int
+page_media_sounding(
+	void *context)
+{
+	const struct page_media *media;
+	const struct page *page;
+	size_t index;
+
+	/* Each media, until one that is heard. */
+	page = context;
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media *const *)wb_vector_at(&page->media, index);
+		if (media->element == NULL || media->engine == NULL || media->sound == NULL)
+			continue;
+		if (media->status.state != MEDIA_PLAYING || !media->status.has_audio)
+			continue;
+		if (media->muted || !(media->volume > 0.0))
+			continue;
+		return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -3175,6 +3206,16 @@ media_follow(
 	if (media->status.state != MEDIA_PLAYING)
 		media_spares_release(media);
 
+	/*
+	 * A page that is not seen draws no picture: the one whose time has come is taken and let go, so that the engine reads
+	 * and decodes on (a picture left untaken would fill its ring, and the sound behind it would wait).  A seek's picture
+	 * is followed as before, as the page's seeked waits for it.
+	 */
+	if (media->page->background && !media->seeking && media->status.state == MEDIA_PLAYING) {
+		media_picture_let_go(media);
+		return resized;
+	}
+
 	/* The pictures taken as they are. */
 	if (media->route != PAGE_MEDIA_BITMAP)
 		return media_follow_take(media) | resized;
@@ -3392,6 +3433,23 @@ media_spares_release(
 	/* Each spare. */
 	for (index = 0; index < MEDIA_SPARES; index++)
 		img_bitmap_release(&media->spare[index]);
+}
+
+/* Takes the picture whose time has come and lets it go undrawn. */
+static void
+media_picture_let_go(
+	struct page_media *media)
+{
+	struct media_frame *frame;
+	double next;
+	int taken;
+
+	/* The latest due, if any. */
+	frame = NULL;
+	taken = media_engine_take(media->engine, &frame, &next);
+	if (taken <= 0 || frame == NULL)
+		return;
+	media_frame_free(&frame);
 }
 
 /*

@@ -420,6 +420,8 @@ struct view_remote {
 	int dark;
 	int screen_width;
 	int screen_height;
+	/* The view is not seen (view_remotes_set_visible; the frames' lock). */
+	int hidden;
 	struct page *own;
 	int told;
 	uint64_t epoch_ns;
@@ -512,6 +514,8 @@ struct view_remotes {
 	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
 	int screen_width;
 	int screen_height;
+	/* The view is not seen (view_remotes_set_visible; under lock). */
+	int hidden;
 	/* The requests for an authenticator the frames made and the program has not answered (under lock). */
 	struct remote_authentication *authentications;
 	/* The program's scroll gesture that is a frame's (under lock): the frame (0: none is), its number, and the scroller as the program is given it. */
@@ -1075,6 +1079,7 @@ view_remotes_load(
 	wb_mutex_lock(&remotes->lock);
 
 	remote->number = remotes->next_number++;
+	remote->hidden = remotes->hidden;
 	remote->screen_width = remotes->screen_width;
 	remote->screen_height = remotes->screen_height;
 	if (remote->screen_width <= 0 || remote->screen_height <= 0) {
@@ -1483,6 +1488,32 @@ view_remotes_set_screen(
 		remote->screen_height = height;
 		cluster_wake(remote->cluster, 0);
 	}
+	wb_mutex_unlock(&remotes->lock);
+}
+
+/*
+ * Tells the frames whether the view is seen: the ones there are, and the
+ * pages they show, take it on their threads, and those made later too.
+ */
+void
+view_remotes_set_visible(
+	struct view_remotes *remotes,
+	int visible)
+{
+	struct view_remote *remote;
+	size_t index;
+
+	if (remotes == NULL)
+		return;
+	wb_mutex_lock(&remotes->lock);
+
+	remotes->hidden = !visible;
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		remote->hidden = !visible;
+		cluster_wake(remote->cluster, 0);
+	}
+
 	wb_mutex_unlock(&remotes->lock);
 }
 
@@ -5221,7 +5252,7 @@ static int
 cluster_unsettled(
 	const struct view_remote *remote)
 {
-	if (remote->own == NULL)
+	if (remote->own == NULL || remote->own->background)
 		return 0;
 	return page_needs_layout(remote->own) || page_needs_paint(remote->own);
 }
@@ -5688,11 +5719,19 @@ remote_round_page(
 	uint64_t now;
 	int error;
 	int ran;
+	int hidden;
 
 	/* Nothing for a frame that shows no document. */
 	if (remote->own == NULL)
 		return;
 	cluster = remote->home;
+
+	/* Whether the view is seen, as the program last told it. */
+	wb_mutex_lock(&remote->remotes->lock);
+
+	hidden = remote->hidden;
+
+	wb_mutex_unlock(&remote->remotes->lock);
 
 	/* A present since the last round, or the time of an animation frame of a page that had nothing new to draw: the animation frames asked for before it are due. */
 	presents = remote_presents(remote);
@@ -5707,6 +5746,9 @@ remote_round_page(
 	agent = vm_heap_agent(remote->own->heap);
 	vm_agent_task_begin(agent);
 	cluster_advance_time(cluster);
+
+	/* The document hears that it is no longer seen, or is seen again (an error of its listeners is not the round's). */
+	(void)page_set_visible(remote->own, !hidden);
 
 	/* What of the frame is shown moved. */
 	remote_seen_give(remote, remote->own, 1);
@@ -5762,6 +5804,7 @@ remote_show(
 	int screen_width;
 	int screen_height;
 	int parent_is_top;
+	int hidden;
 	int error;
 
 	/* The page shown is left for good. */
@@ -5785,6 +5828,7 @@ remote_show(
 	parent_is_top = remote->parent_is_top;
 	screen_width = remote->screen_width;
 	screen_height = remote->screen_height;
+	hidden = remote->hidden;
 	remote->sized = 0;
 
 	wb_mutex_unlock(&remotes->lock);
@@ -5793,6 +5837,10 @@ remote_show(
 	error = cluster_make_page(cluster, remote, width, height, zoom, screen_width, screen_height, &made);
 	if (error != 0)
 		return;
+
+	/* A view that is not seen makes its pages hidden from their first script. */
+	if (hidden)
+		page_start_hidden(made);
 
 	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message), or for its animation frames and its changes. */
 	page_set_yield(made, remote_yield, remote);
@@ -6824,9 +6872,9 @@ remote_commit(
 	int judged;
 	int error;
 
-	/* The size its parent gives. */
+	/* The size its parent gives.  A view that is not seen commits no new scene. */
 	page = remote->own;
-	if (page == NULL)
+	if (page == NULL || page->background)
 		return;
 	remotes = remote->remotes;
 	wb_mutex_lock(&remotes->lock);

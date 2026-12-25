@@ -2017,6 +2017,7 @@ page_start_scripts(
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
 	host.mse = &page_mse_calls;
+	host.sounding = page_media_sounding;
 	host.authenticator = &page_authenticator_calls;
 	host.clipboard = &page_clipboard_calls;
 	host.window_opener = script_window_opener;
@@ -2064,6 +2065,10 @@ page_start_scripts(
 	vm_heap_pretenure_end(page->heap);
 	if (error != 0)
 		return error;
+
+	/* A page whose view is not seen is hidden from its first script. */
+	if (page->background)
+		bind_window_start_background(page->window);
 
 	/* Succeeded: the page can run scripts. */
 	return 0;
@@ -6696,6 +6701,54 @@ page_page_transition(
 
 	/* Succeeded: the event has run. */
 	return 0;
+}
+
+/*
+ * Tells the page whether its view is seen.  Hidden, its document and its
+ * frames' are not visible (visibilitychange, then the microtasks it queued),
+ * its scripts' timers run less often and no animation frame runs until it is
+ * seen again.  The same value again does nothing.  Returns 0, or what firing
+ * the events returns (the page has the new state then, too).
+ */
+int
+page_set_visible(
+	struct page *page,
+	int visible)
+{
+	int background;
+	int error;
+
+	/* Nothing changes. */
+	background = !visible;
+	if (page->background == background)
+		return 0;
+	page->background = background;
+
+	/* A page without a window has no listeners; its window is made with the state. */
+	if (page->window == NULL)
+		return 0;
+
+	/* The document, then the microtasks it queued, then the frames' documents. */
+	error = bind_window_set_background(page->window, background);
+	if (error != 0)
+		return error;
+	error = bind_checkpoint(page->window);
+	if (error != 0)
+		return error;
+	return bind_window_frames_set_background(page->window, background);
+}
+
+/*
+ * Makes a page whose view is not seen start hidden, without an event: its
+ * scripts find it hidden from the first.
+ */
+void
+page_start_hidden(
+	struct page *page)
+{
+	page->background = 1;
+	if (page->window != NULL)
+		bind_window_start_background(page->window);
 }
 
 /*

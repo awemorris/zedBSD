@@ -1060,6 +1060,8 @@ struct page {
 	int closing;
 	/* The document's page is showing: set by its pageshow, cleared by its pagehide (HTML's page showing). */
 	int showing;
+	/* The page's view is not seen (page_set_visible): its documents are hidden, its timers run less often and no frame is drawn. */
+	int background;
 	/*
 	 * The page is put away for Back and Forward: what its scripts' requests bring is held, held_bytes of it, for when
 	 * it is shown again; held_over, when that grew too large, makes it one not to be shown again as it was left.
@@ -1753,6 +1755,8 @@ struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
+int page_set_visible(struct page *page, int visible);
+void page_start_hidden(struct page *page);
 int page_unload(struct page *page);
 int page_close(struct page *page);
 int page_activate_focused(struct page *page, int space, struct wb_buffer *href, int *found);
@@ -2444,6 +2448,8 @@ int page_media_timeout(const struct page *page);
 int page_media_opening(const struct page *page);
 int page_media_in_frames(const struct page *page);
 void page_media_process(struct page *page);
+/* The window's call for whether a media of the page plays sound (bind_host.sounding; context: the page). */
+int page_media_sounding(void *context);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
