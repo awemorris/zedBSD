@@ -591,22 +591,6 @@ struct svg_crossing {
 	const struct svg_edge *edge;
 };
 
-/* A named color. */
-struct svg_color {
-	const char *name;
-	uint32_t value;
-};
-
-static const struct svg_color svg_colors[] = {
-	{ "black", 0xff000000U }, { "white", 0xffffffffU }, { "red", 0xffff0000U },
-	{ "green", 0xff008000U }, { "blue", 0xff0000ffU }, { "yellow", 0xffffff00U },
-	{ "gray", 0xff808080U }, { "grey", 0xff808080U }, { "orange", 0xffffa500U },
-	{ "purple", 0xff800080U }, { "silver", 0xffc0c0c0U }, { "lime", 0xff00ff00U },
-	{ "navy", 0xff000080U }, { "teal", 0xff008080U }, { "maroon", 0xff800000U },
-	{ "aqua", 0xff00ffffU }, { "cyan", 0xff00ffffU }, { "fuchsia", 0xffff00ffU },
-	{ "magenta", 0xffff00ffU }, { "transparent", 0x00000000U }
-};
-
 static const char *svg_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
@@ -4623,7 +4607,7 @@ svg_unit_size(
 	return 0;
 }
 
-/* Parses a color: #rgb, #rrggbb, rgb(), rgba(), a name, none or currentColor (current is set, the color left alone). */
+/* Parses an SVG paint color through the CSS color parser, handling none and currentColor. */
 static int
 svg_parse_color(
 	const char *text,
@@ -4631,112 +4615,68 @@ svg_parse_color(
 	int *none,
 	int *current)
 {
+	struct wb_units units;
 	const char *cursor;
-	float parts[4];
-	unsigned long digits;
 	size_t length;
-	size_t index;
-	int count;
-	char *end;
-	char buffer[16];
+	uint32_t parsed;
+	int is_current;
+	int error;
 
 	*none = 0;
 	*current = 0;
 	cursor = text;
-	while (*cursor == ' ')
+
+	/* Skips leading ASCII whitespace. */
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == '\f')
 		cursor++;
 
-	/* None. */
-	if (strncmp(cursor, "none", 4) == 0) {
+	/* Stops at a semicolon so inline style slices pass a single declaration value. */
+	length = 0;
+	while (cursor[length] != '\0' && cursor[length] != ';')
+		length++;
+
+	/* Trims trailing ASCII whitespace. */
+	while (length > 0 && (cursor[length - 1U] == ' ' || cursor[length - 1U] == '\t' ||
+	       cursor[length - 1U] == '\n' || cursor[length - 1U] == '\r' || cursor[length - 1U] == '\f'))
+		length--;
+	if (length == 0)
+		return 0;
+
+	/* Recognizes the SVG paint keyword none (case-insensitive). */
+	if (length == 4U &&
+	    (cursor[0] == 'n' || cursor[0] == 'N') &&
+	    (cursor[1] == 'o' || cursor[1] == 'O') &&
+	    (cursor[2] == 'n' || cursor[2] == 'N') &&
+	    (cursor[3] == 'e' || cursor[3] == 'E')) {
 		*none = 1;
 		return 1;
 	}
 
-	/* currentColor is the element's color, which the user of the paint knows. */
-	if (strncmp(cursor, "currentColor", 12) == 0 || strncmp(cursor, "currentcolor", 12) == 0) {
+	/* Converts the UTF-8 color slice to UTF-16 units for the CSS color parser. */
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)cursor, length, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return 0;
+	}
+
+	/* Parses any CSS color value (named, hex, rgb, hsl, hwb, lab, color(), currentcolor). */
+	parsed = 0;
+	is_current = 0;
+	error = css_canvas_color(units.data, units.length, &parsed, &is_current);
+	wb_units_release(&units);
+	if (error != 0)
+		return 0;
+
+	/* Propagates currentcolor without overwriting the caller's color value. */
+	if (is_current) {
 		*current = 1;
 		return 1;
 	}
 
-	/* Hexadecimal. */
-	if (*cursor == '#') {
-		cursor++;
-		length = 0;
-		while ((cursor[length] >= '0' && cursor[length] <= '9') ||
-		       (cursor[length] >= 'a' && cursor[length] <= 'f') ||
-		       (cursor[length] >= 'A' && cursor[length] <= 'F'))
-			length++;
-		if (length == 3U || length == 4U) {
-			digits = 0;
-			for (index = 0; index < length; index++) {
-				buffer[0] = cursor[index];
-				buffer[1] = cursor[index];
-				buffer[2] = '\0';
-				digits = (digits << 8) | strtoul(buffer, &end, 16);
-			}
-			if (length == 3U)
-				*color = 0xff000000U | (uint32_t)digits;
-			else
-				*color = (((uint32_t)digits & 0xffU) << 24) | (((uint32_t)digits >> 8) & 0xffffffU);
-			return 1;
-		}
-		if (length == 6U || length == 8U) {
-			memcpy(buffer, cursor, length);
-			buffer[length] = '\0';
-			digits = strtoul(buffer, &end, 16);
-			if (length == 6U)
-				*color = 0xff000000U | (uint32_t)digits;
-			else
-				*color = (((uint32_t)digits & 0xffU) << 24) | (((uint32_t)digits >> 8) & 0xffffffU);
-			return 1;
-		}
-		return 0;
-	}
-
-	/* rgb() and rgba(). */
-	if (strncmp(cursor, "rgb", 3) == 0) {
-		cursor = strchr(cursor, '(');
-		if (cursor == NULL)
-			return 0;
-		cursor++;
-		parts[3] = 1.0f;
-		for (count = 0; count < 4; count++) {
-			if (!svg_number(&cursor, &parts[count]))
-				break;
-			if (*cursor == '%') {
-				parts[count] = parts[count] * (count < 3 ? 2.55f : 0.01f);
-				cursor++;
-			}
-			if (*cursor == '/')
-				cursor++;
-		}
-		if (count < 3)
-			return 0;
-		for (index = 0; index < 3U; index++) {
-			if (parts[index] < 0.0f)
-				parts[index] = 0.0f;
-			if (parts[index] > 255.0f)
-				parts[index] = 255.0f;
-		}
-		if (parts[3] < 0.0f)
-			parts[3] = 0.0f;
-		if (parts[3] > 1.0f)
-			parts[3] = 1.0f;
-		*color = ((uint32_t)(parts[3] * 255.0f + 0.5f) << 24) | ((uint32_t)(parts[0] + 0.5f) << 16) |
-			 ((uint32_t)(parts[1] + 0.5f) << 8) | (uint32_t)(parts[2] + 0.5f);
-		return 1;
-	}
-
-	/* A name. */
-	for (index = 0; index < sizeof(svg_colors) / sizeof(svg_colors[0]); index++) {
-		length = strlen(svg_colors[index].name);
-		if (strncmp(cursor, svg_colors[index].name, length) == 0 &&
-		    (cursor[length] == '\0' || cursor[length] == ';' || cursor[length] == ' ')) {
-			*color = svg_colors[index].value;
-			return 1;
-		}
-	}
-	return 0;
+	/* Succeeded: parsed a concrete CSS color. */
+	*color = parsed;
+	return 1;
 }
 
 /*
