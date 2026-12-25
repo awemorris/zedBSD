@@ -78,8 +78,9 @@ struct list_state {
 
 static int control_dir_auto(const struct dom_element *element);
 static int control_run_order(const void *left, const void *right);
+static int control_run_x(const struct layout_units_line *line, const struct layout_units_run *run, size_t place, layout_unit *x);
 static long control_number(const struct dom_element *element, const char *name, long fallback);
-static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
+static int control_line(const struct layout_tree *tree, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
 static void range_measure(const struct layout_box *box, layout_unit length, layout_unit breadth, double ratio, struct layout_range *range);
 static void range_translation(const struct layout_box *part, layout_unit *x, layout_unit *y);
@@ -168,7 +169,7 @@ layout_control_measure(
 
 	/* The text's font, its line and where its baseline is in the line. */
 	layout_font_of(tree, box->style, &font);
-	error = layout_control_text_line(tree->text, box, &line, &ascent);
+	error = layout_control_text_line(tree, box, &line, &ascent);
 	if (error != 0)
 		return error;
 
@@ -261,12 +262,12 @@ layout_control_measure(
  */
 int
 layout_control_line(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit *line,
 	layout_unit *ascent)
 {
-	return control_line(text, style, CONTROL_LINE_STYLE, line, ascent);
+	return control_line(tree, style, CONTROL_LINE_STYLE, line, ascent);
 }
 
 /*
@@ -275,7 +276,7 @@ layout_control_line(
  */
 int
 layout_control_list_row(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit *row)
 {
@@ -284,7 +285,7 @@ layout_control_list_row(
 	layout_unit least;
 	int error;
 
-	error = control_line(text, style, CONTROL_LINE_NORMAL, &line, &ascent);
+	error = control_line(tree, style, CONTROL_LINE_NORMAL, &line, &ascent);
 	if (error != 0)
 		return error;
 	least = layout_from_px(1.2f * style->font_size);
@@ -302,7 +303,7 @@ layout_control_list_row(
  */
 int
 layout_control_text_line(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit *line,
 	layout_unit *ascent)
@@ -323,7 +324,7 @@ layout_control_text_line(
 	if (box->control == DOM_CONTROL_SELECT &&
 	    (box->style->appearance != CSS_APPEARANCE_NONE || box->style->line_height.unit == CSS_UNIT_NORMAL))
 		kind = CONTROL_LINE_FONT;
-	return control_line(text, box->style, kind, line, ascent);
+	return control_line(tree, box->style, kind, line, ascent);
 }
 
 /*
@@ -1034,7 +1035,7 @@ range_across(
 /* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */
 static int
 control_line(
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	int kind,
 	layout_unit *line,
@@ -1044,18 +1045,13 @@ control_line(
 	struct text_metrics metrics;
 	layout_unit height;
 	layout_unit content;
-	int monospace;
 	int error;
 
-	/* The style's font. */
-	monospace = 0;
-	if (style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(text, monospace, style->font_size, style->font_weight, &font);
-	layout_font_language(style, &font);
+	/* The style's font, as the page's other text picks it (web fonts first). */
+	layout_font_of(tree, style, &font);
 
 	/* Its measures. */
-	error = text_font_metrics(text, &font, &metrics);
+	error = text_font_metrics(tree->text, &font, &metrics);
 	if (error != 0)
 		return error;
 
@@ -1296,7 +1292,7 @@ layout_units_line_begin(
 	for (index = 0; index < count; index++) {
 		line->runs[index].start = runs[index].start;
 		line->runs[index].end = runs[index].end;
-		line->runs[index].turned = runs[index].level & 1;
+		line->runs[index].level = runs[index].level;
 	}
 	free(runs);
 
@@ -1363,6 +1359,193 @@ layout_units_line_end(
 		free(line->runs);
 	line->runs = &line->one;
 	line->count = 0;
+}
+
+/*
+ * Tells how far from a line's left a caret at a place of it stands: at the end of the character before it or the start
+ * of the one after it, whichever's run has the lower level (the one before at equal levels).  Before the line's start
+ * and past its end stands the control's own direction.
+ */
+int
+layout_units_line_x(
+	const struct layout_units_line *line,
+	size_t place,
+	layout_unit *x)
+{
+	const struct layout_units_run *before;
+	const struct layout_units_run *after;
+	const struct layout_units_run *run;
+	size_t index;
+	int before_level;
+	int after_level;
+	int error;
+
+	/* A place outside the line stands at its end. */
+	if (place < line->start)
+		place = line->start;
+	if (place > line->end)
+		place = line->end;
+
+	/* The runs of the characters before and after the place. */
+	before = NULL;
+	after = NULL;
+	for (index = 0; index < line->count; index++) {
+		run = &line->runs[index];
+		if (run->start < place && place <= run->end)
+			before = run;
+		if (run->start <= place && place < run->end)
+			after = run;
+	}
+
+	/* Outside the line, the level is that of the control's direction. */
+	before_level = line->rtl != 0;
+	if (before != NULL)
+		before_level = before->level;
+	after_level = line->rtl != 0;
+	if (after != NULL)
+		after_level = after->level;
+
+	/* The side of the lower level; outside, the side of the line where its direction starts or ends. */
+	if (before_level <= after_level) {
+		run = before;
+		*x = 0;
+		if (line->rtl)
+			*x = line->width;
+	} else {
+		run = after;
+		*x = line->width;
+		if (line->rtl)
+			*x = 0;
+	}
+	if (run == NULL)
+		return 0;
+
+	/* The place in that run. */
+	error = control_run_x(line, run, place, x);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caret's place is measured. */
+	return 0;
+}
+
+/*
+ * Tells the left and right, from a line's left, of what a run of it shows of the places from from to to; they are
+ * equal when the run has none of them.
+ */
+int
+layout_units_run_span(
+	const struct layout_units_line *line,
+	size_t run,
+	size_t from,
+	size_t to,
+	layout_unit *left,
+	layout_unit *right)
+{
+	const struct layout_units_run *span;
+	struct layout_units_walk walk;
+	layout_unit begin;
+	layout_unit finish;
+	int error;
+
+	/* The part of the run in the range. */
+	span = &line->runs[run];
+	*left = 0;
+	*right = 0;
+	if (from < span->start)
+		from = span->start;
+	if (to > span->end)
+		to = span->end;
+	if (from >= to)
+		return 0;
+
+	/* Where the part starts and ends from the run's start. */
+	layout_units_begin(&walk, line->text, line->font, line->units, line->length, span->start, span->end);
+	error = layout_units_to(&walk, from, &begin);
+	if (error != 0)
+		return error;
+	error = layout_units_to(&walk, to, &finish);
+	if (error != 0)
+		return error;
+
+	/* A run at an odd level runs from its right. */
+	if (span->level & 1) {
+		*left = span->x + span->width - finish;
+		*right = span->x + span->width - begin;
+	} else {
+		*left = span->x + begin;
+		*right = span->x + finish;
+	}
+
+	/* Succeeded: the part is measured. */
+	return 0;
+}
+
+/* Finds the run of a line that x, from the line's left, is on; the end run when it is past the line. */
+size_t
+layout_units_line_run(
+	const struct layout_units_line *line,
+	layout_unit x)
+{
+	size_t index;
+
+	/* The first run that reaches past x. */
+	for (index = 0; index + 1U < line->count; index++) {
+		if (x < line->runs[index].x + line->runs[index].width)
+			break;
+	}
+	return index;
+}
+
+/*
+ * Tells the place a run's left edge (or its right one) stands for: that of the side of the lower level, the run or what
+ * is beside it (outside the line, the control's direction), so that a caret drawn there is at that edge.
+ */
+size_t
+layout_units_line_edge(
+	const struct layout_units_line *line,
+	size_t run,
+	int right)
+{
+	const struct layout_units_run *own;
+	const struct layout_units_run *beside;
+	size_t place;
+	size_t other;
+	int turned;
+	int level;
+	int base;
+
+	/* The run's place at that edge: its end at the right of a run from the left, its start at the right of a turned one. */
+	own = &line->runs[run];
+	turned = own->level & 1;
+	place = own->start;
+	if (turned != (right != 0))
+		place = own->end;
+
+	/* What is beside it there, and its place at the edge they share. */
+	beside = NULL;
+	if (right && run + 1U < line->count)
+		beside = &line->runs[run + 1U];
+	if (!right && run > 0)
+		beside = &line->runs[run - 1U];
+	if (beside != NULL) {
+		level = beside->level;
+		turned = beside->level & 1;
+		other = beside->start;
+		if (turned != (right == 0))
+			other = beside->end;
+	} else {
+		base = line->rtl != 0;
+		level = base;
+		other = line->start;
+		if (base != (right != 0))
+			other = line->end;
+	}
+
+	/* The lower level's place; the run's at equal levels. */
+	if (level < own->level)
+		return other;
+	return place;
 }
 
 /*
@@ -1453,6 +1636,32 @@ layout_control_lead(
 	return indent;
 }
 
+/*
+ * Tells how far from the left of a textarea's content box (room wide) the line of one of its rows starts, by
+ * text-align and the row's direction; the white space that ends a wrapped row (soft) hangs past it.  A row too wide
+ * for a textarea that does not wrap starts at the left, from where it scrolls.
+ */
+layout_unit
+layout_control_row_lead(
+	const struct css_style *style,
+	const struct layout_units_line *line,
+	layout_unit room,
+	int soft,
+	int wraps)
+{
+	layout_unit hang;
+
+	/* Scrolling cannot reach left of the box. */
+	if (!wraps && line->width > room)
+		return 0;
+
+	/* Placed as a field's line is, with no indent. */
+	hang = 0;
+	if (soft)
+		hang = line->hang;
+	return layout_control_lead(style, line->rtl, room, 0, line->width, hang);
+}
+
 /* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */
 static layout_unit
 list_length(
@@ -1532,6 +1741,31 @@ control_run_order(
 		return -1;
 	if (first->start > second->start)
 		return 1;
+	return 0;
+}
+
+/* Tells how far from its line's left a place of a run stands. */
+static int
+control_run_x(
+	const struct layout_units_line *line,
+	const struct layout_units_run *run,
+	size_t place,
+	layout_unit *x)
+{
+	layout_unit reached;
+	int error;
+
+	/* How far the place is from the run's start. */
+	error = layout_units_place(line->text, line->font, line->units, line->length, run->start, run->end, place, &reached);
+	if (error != 0)
+		return error;
+
+	/* A run at an odd level runs from its right. */
+	*x = run->x + reached;
+	if (run->level & 1)
+		*x = run->x + run->width - reached;
+
+	/* Succeeded: the place is measured. */
 	return 0;
 }
 
@@ -1676,7 +1910,7 @@ layout_list_rows_build(
 				group_padding[side] = list_length(&group_style->padding[side]);
 				group_margin[side] = list_length(&group_style->margin[side]);
 			}
-			error = layout_control_list_row(tree->text, group_style, &height);
+			error = layout_control_list_row(tree, group_style, &height);
 			if (error != 0)
 				break;
 			row = &rows->row[rows->count++];
@@ -1726,7 +1960,7 @@ layout_list_rows_build(
 		}
 
 		/* Its content's height: a normal line (the line-height is not used), or the height given, held within the maximum and minimum. */
-		error = control_line(tree->text, own, CONTROL_LINE_NORMAL, &line, &ascent);
+		error = control_line(tree, own, CONTROL_LINE_NORMAL, &line, &ascent);
 		if (error != 0)
 			break;
 		height = line;
@@ -1799,7 +2033,7 @@ layout_list_rows_build(
 	rows->total = state.cursor + state.margin;
 	rows->item = item;
 	if (rows->count == 0) {
-		error = layout_control_list_row(tree->text, style, &height);
+		error = layout_control_list_row(tree, style, &height);
 		if (error != 0)
 			return error;
 		rows->item = height - unit;
@@ -2008,23 +2242,17 @@ control_number(
 void
 layout_text_lines_begin(
 	struct layout_text_lines *lines,
-	struct text_system *text,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit room,
 	const uint16_t *units,
 	size_t length)
 {
-	int monospace;
-
 	/* The face the text is drawn in. */
-	monospace = 0;
-	if (style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(text, monospace, style->font_size, style->font_weight, &lines->font);
-	layout_font_language(style, &lines->font);
+	layout_font_of(tree, style, &lines->font);
 
 	/* The text, the room, and how its lines may wrap. */
-	lines->text = text;
+	lines->text = tree->text;
 	lines->units = units;
 	lines->length = length;
 	lines->room = room;

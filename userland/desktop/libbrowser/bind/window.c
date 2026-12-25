@@ -327,12 +327,12 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_image_bitmap_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, uint32_t line, uint32_t column, vm_value *completion);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_document_base(struct bind_window *window, struct vm_string **base);
-static int window_script_muted(struct bind_window *window, const char *url);
+static int window_script_muted(struct bind_window *window, const char *url, int disclosure);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
 static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
@@ -1407,7 +1407,7 @@ bind_run_script_at(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, name, kind, trusted, line, column);
+	status = window_script_run(window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1494,9 +1494,10 @@ bind_inline_source_flagged(
  * Runs a classic script that was fetched from a URL (an absolute one; a file
  * of the local file system is a file: URL), as bind_run_script_source does.
  *
- * The URL says where the script's errors are from, and whether they are
- * muted for the page (those of a script of another origin are).  It must
- * stay valid for the whole call.  trusted is as for bind_run_script_source.
+ * The URL says where the script's errors are from.  It must stay valid for
+ * the whole call.  Whether the errors are muted for the page is disclosure
+ * (a BIND_SCRIPT_*; by the URL, those of a script of another origin are).
+ * trusted is as for bind_run_script_source.
  */
 int
 bind_run_script_external(
@@ -1504,7 +1505,8 @@ bind_run_script_external(
 	const uint16_t *source,
 	size_t length,
 	const char *url,
-	int trusted)
+	int trusted,
+	int disclosure)
 {
 	void *unit;
 	int status;
@@ -1515,7 +1517,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
+	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1538,7 +1540,8 @@ bind_run_script_prepared(
 	struct bind_window *window,
 	struct js_prepared *prepared,
 	const char *url,
-	int trusted)
+	int trusted,
+	int disclosure)
 {
 	void *unit;
 	int status;
@@ -1549,7 +1552,7 @@ bind_run_script_prepared(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
+	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1570,6 +1573,7 @@ window_script_run(
 	const char *name,
 	int kind,
 	int trusted,
+	int disclosure,
 	uint32_t line,
 	uint32_t column)
 {
@@ -1579,7 +1583,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, prepared, kind, name, trusted, line, column, &completion);
+	status = window_run_source(window, source, length, prepared, kind, name, trusted, disclosure, line, column, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -2335,6 +2339,7 @@ window_run_source(
 	int kind,
 	const char *url,
 	int trusted,
+	int disclosure,
 	uint32_t line,
 	uint32_t column,
 	vm_value *completion)
@@ -2389,7 +2394,7 @@ window_run_source(
 			if (status != 0)
 				goto cleanup;
 			text = wb_buffer_string(&document_url);
-		} else if (window_script_muted(window, url)) {
+		} else if (window_script_muted(window, url, disclosure)) {
 			flags = VM_SOURCE_MUTED;
 		}
 
@@ -2496,17 +2501,31 @@ window_throw_syntax(
 }
 
 /*
- * Tells whether the errors of a script fetched from a URL are muted for the page: they are unless the
- * URL is of the document's origin (a web URL of its tuple, or a local file of the file profile), or is
- * a data: or blob: URL the page made itself.  A URL that does not parse is muted.
+ * Tells whether the errors of a script fetched from a URL are muted for the page.  One whose fetch went by
+ * way of another origin is (BIND_SCRIPT_MUTED), and one its CORS judgement let the document read is not
+ * (BIND_SCRIPT_READABLE).  Any other is muted unless the URL is of the document's origin (a web URL of its
+ * tuple, or a local file of the file profile), or is a data: or blob: URL the page made itself.  A URL that
+ * does not parse is muted.
  */
 static int
 window_script_muted(
 	struct bind_window *window,
-	const char *url)
+	const char *url,
+	int disclosure)
 {
-	/* Its own: what the document's origin owns (a data: or blob: URL too); a URL that does not parse is muted. */
-	return !bind_origin_owns_url(&window->origin, url);
+	int own;
+
+	/* A script that went out to another origin is muted, wherever it ended. */
+	if (disclosure == BIND_SCRIPT_MUTED)
+		return 1;
+
+	/* One the response let the document's origin read is told of in full. */
+	if (disclosure == BIND_SCRIPT_READABLE)
+		return 0;
+
+	/* Its own: what the document's origin owns (a data: or blob: URL too). */
+	own = bind_origin_owns_url(&window->origin, url);
+	return !own;
 }
 
 /*
@@ -4453,6 +4472,29 @@ bind_origin_owns_url(
 		wb_buffer_release(&text);
 	}
 	net_url_release(&parsed);
+	return own;
+}
+
+/*
+ * Tells whether a response is of an origin's own: the URL it ended at after
+ * its redirects is the origin's, and no redirect on the way changed origin
+ * (origin_changes, net_response's count).  The response of a request that
+ * once left for another origin is another origin's, even when it came back.
+ */
+int
+bind_origin_owns_response(
+	const struct bind_origin *origin,
+	const char *url,
+	int origin_changes)
+{
+	int own;
+
+	/* A request that went by way of another origin stays another's. */
+	if (origin_changes != 0)
+		return 0;
+
+	/* Its own when the URL it ended at is. */
+	own = bind_origin_owns_url(origin, url);
 	return own;
 }
 

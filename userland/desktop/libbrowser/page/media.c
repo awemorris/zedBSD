@@ -212,7 +212,8 @@ static int media_origin_clean(const struct page_media *media);
 static const struct bind_origin *media_document_origin(const struct page_media *media);
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
 static const struct img_bitmap *media_still_board(struct page_media *media);
-static void media_note_origin_url(struct page_media *media, const char *url);
+static void media_note_origin(struct page_media *media, const struct net_response *response);
+static void media_note_origin_url(struct page_media *media, const char *url, int origin_changes);
 static int media_bar_height(int height);
 static size_t media_overlay_add(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color);
 static void media_state_fill(const struct page_media *media, struct bind_media *state);
@@ -1713,10 +1714,11 @@ media_fetch_start(
 	const char *location)
 {
 	struct net_send send;
-	struct wb_buffer value;
+	struct net_response response;
 	struct wb_buffer final;
 	struct page *page;
 	int remote;
+	int own;
 	int error;
 
 	/* The location kept. */
@@ -1725,8 +1727,13 @@ media_fetch_start(
 	if (media->location == NULL)
 		return ENOMEM;
 
-	/* A local file by its path. */
+	/* A local file by its path, which only a document of the file profile reads: any other's source fails, whether or not the file exists. */
 	if (wb_os_path_is_absolute(media->location)) {
+		own = bind_origin_owns_url(media_document_origin(media), media->location);
+		if (!own) {
+			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+			return 0;
+		}
 		media->local = 1;
 		media_start(media, NULL, 0U);
 		return 0;
@@ -1754,21 +1761,25 @@ media_fetch_start(
 		return 0;
 	}
 
-	/* Otherwise its bytes at once (a data: URL, or no loader). */
-	wb_buffer_init(&value);
-	wb_buffer_init(&final);
+	/*
+	 * Otherwise its bytes at once (a data: URL, or no loader).  A web one's response says where it came from and
+	 * by what way; any other is read as page_fetch reads it, which keeps a web page from a local file.
+	 */
+	net_response_init(&response);
 	net_http_set_kind(NET_FETCH_MEDIA);
-	error = page_fetch(page_cookies(page), page->base, media->location, &value, &final);
+	if (remote)
+		error = page_fetch_response(page_cookies(page), page->base, media->location, &response);
+	else
+		error = page_fetch(page_cookies(page), page->base, media->location, &response.body, NULL);
 	net_http_set_kind(NET_FETCH_DOCUMENT);
 	if (error == 0) {
-		media_note_origin_url(media, final.length != 0U ? wb_buffer_string(&final) : NULL);
-		media_start(media, value.data, value.length);
+		media_note_origin(media, &response);
+		media_start(media, response.body.data, response.body.length);
 		media_element_network(media, MEDIA_NET_DONE);
 	} else {
 		media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
 	}
-	wb_buffer_release(&final);
-	wb_buffer_release(&value);
+	net_response_release(&response);
 	return 0;
 }
 
@@ -2267,19 +2278,23 @@ media_note_origin(
 	struct page_media *media,
 	const struct net_response *response)
 {
-	media_note_origin_url(media, response->url.length != 0U ? wb_buffer_string(&response->url) : NULL);
+	media_note_origin_url(media, response->url.length != 0U ? wb_buffer_string(&response->url) : NULL, response->origin_changes);
 }
 
-/* Notes an answer's final URL (NULL: the location asked for): the media is of the page's origin only while every answer so far was. */
+/*
+ * Notes an answer's final URL (NULL: the location asked for) and the redirects that changed origin on the way:
+ * the media is of the page's origin only while every answer so far was.
+ */
 static void
 media_note_origin_url(
 	struct page_media *media,
-	const char *url)
+	const char *url,
+	int origin_changes)
 {
 	if (url == NULL || url[0] == '\0')
 		url = media->location;
 	media->answered = 1;
-	if (url == NULL || !bind_origin_owns_url(media_document_origin(media), url))
+	if (url == NULL || !bind_origin_owns_response(media_document_origin(media), url, origin_changes))
 		media->foreign = 1;
 }
 

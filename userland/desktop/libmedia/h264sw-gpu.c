@@ -24,6 +24,13 @@
 /* The images a set has beyond the pictures the program keeps and those the decoder holds back. */
 #define H264SW_GPU_SPARE 2U
 
+/*
+ * The memory of the pictures a program keeps beyond MEDIA_GPU_HOLD of them
+ * goes no further than this for all it keeps: 14 pictures of 1920x1080, and
+ * none beyond MEDIA_GPU_HOLD of 3840x2160.
+ */
+#define H264SW_GPU_HOLD_BYTES (44U * 1024U * 1024U)
+
 /* The copies one line of the trace averages. */
 #define H264SW_GPU_TRACE_COPIES 300U
 
@@ -115,6 +122,7 @@ h264sw_gpu_copy(
 {
 	struct media_picture *picture;
 	const struct h264sw_gpu_image *image;
+	uint64_t bytes;
 	uint64_t start_ns;
 	uint64_t luma_end_ns;
 	uint64_t chroma_end_ns;
@@ -127,9 +135,19 @@ h264sw_gpu_copy(
 	if (gpu->off)
 		return ENODEV;
 
-	/* The set of the frame's cropped size; one that cannot be made turns the GPU's pictures off. */
+	/*
+	 * The set of the frame's cropped size, for as many pictures kept as the memory allows; one that cannot be made is
+	 * tried for MEDIA_GPU_HOLD, and turns the GPU's pictures off when that fails too.
+	 */
 	if (gpu->slots == NULL || gpu->width != frame->crop_width || gpu->height != frame->crop_height) {
+		bytes = (uint64_t)frame->crop_width * frame->crop_height * 3U / 2U;
+		while (gpu->hold > MEDIA_GPU_HOLD && gpu->hold * bytes > H264SW_GPU_HOLD_BYTES)
+			gpu->hold--;
 		error = h264sw_gpu_set(gpu, frame->crop_width, frame->crop_height, reorder);
+		if (error != 0 && gpu->hold > MEDIA_GPU_HOLD) {
+			gpu->hold = MEDIA_GPU_HOLD;
+			error = h264sw_gpu_set(gpu, frame->crop_width, frame->crop_height, reorder);
+		}
 		if (error != 0) {
 			gpu->off = 1;
 			media_log("h264sw: no pictures the GPU holds (%d); pictures are in the CPU's memory", error);

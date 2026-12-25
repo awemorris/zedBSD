@@ -867,6 +867,7 @@ hit_box(
 	int depth)
 {
 	const struct layout_box *child;
+	const struct layout_box *child_hit;
 	const struct layout_box *found;
 
 	/* Stops at the depth the layout stops at. */
@@ -885,12 +886,12 @@ hit_box(
 	if (hit_clipped_out(box, x, y))
 		return NULL;
 
-	/* A block of lines: a float among its content, or the fragment under the point. */
+	/* A block of lines: the fragment under the point (in-flow inline), else a float among its content. */
 	if (box->children_inline) {
-		found = hit_inline_floats(tree, box, box, x, y, depth);
+		found = hit_lines(tree, box, x, y, NULL, NULL, NULL, 0, box->line_count);
 		if (found != NULL)
 			return found;
-		found = hit_lines(tree, box, x, y, NULL, NULL, NULL, 0, box->line_count);
+		found = hit_inline_floats(tree, box, box, x, y, depth);
 		return found;
 	}
 
@@ -898,17 +899,18 @@ hit_box(
 	if (hit_is_items(box))
 		return hit_items(tree, box, x, y, depth, 1);
 
-	/* A block of blocks: the first child with text under the point (a layered one is searched in its own turn). */
+	/* A block of blocks: the last child with text under the point (a layered one is searched in its own turn). */
+	found = NULL;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (layout_is_layered(child))
 			continue;
-		found = hit_box(tree, child, x, y, depth + 1);
-		if (found != NULL)
-			return found;
+		child_hit = hit_box(tree, child, x, y, depth + 1);
+		if (child_hit != NULL)
+			found = child_hit;
 	}
 
-	/* Nothing under the point in this block. */
-	return NULL;
+	/* Returns the last matching descendant text box, or NULL. */
+	return found;
 }
 
 /* Tells whether the band a line's fragments are painted in holds a point, and gives the point's place across the line. */
@@ -1611,10 +1613,10 @@ hit_any(
 	if (found != NULL)
 		return found;
 
-	/* No text: the phase painted last wins. */
+	/* In-flow inline content (text, inline-blocks, flex/grid items) paints above floats and block backgrounds. */
 	if (flow.atomic != NULL)
-		*block = flow.atomic;
-	else if (flow.floated != NULL)
+		return flow.atomic;
+	if (flow.floated != NULL)
 		*block = flow.floated;
 	else if (flow.block != NULL)
 		*block = flow.block;
@@ -1664,28 +1666,38 @@ hit_any_flow(
 	if (clipped)
 		return NULL;
 
-	/* A block of lines: a float or an inline block among its content, then the fragment under the point. */
+	/* A block of lines: floats and inline-blocks among its content, then the fragment under the point. */
 	if (box->children_inline) {
 		found = hit_any_inline(tree, box, box, x, y, depth, flow);
 		if (found != NULL)
-			return found;
-		return hit_lines(tree, box, x, y, NULL, NULL, NULL, 0, box->line_count);
+			flow->atomic = found;
+		found = hit_lines(tree, box, x, y, NULL, NULL, NULL, 0, box->line_count);
+		if (found != NULL)
+			flow->atomic = found;
+		return NULL;
 	}
 
 	/* The items of a flex or grid container, from the one painted last. */
-	if (hit_is_items(box))
-		return hit_any_items(tree, box, x, y, depth, flow);
+	if (hit_is_items(box)) {
+		found = hit_any_items(tree, box, x, y, depth, flow);
+		if (found != NULL)
+			flow->atomic = found;
+		return NULL;
+	}
 
-	/* The children in tree order: a float as a whole, a layered one in its own turn. */
+	/* The children in tree order: later siblings overwrite earlier hits in the same painting phase. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (layout_is_layered(child))
 			continue;
-		if (child->floating != CSS_FLOAT_NONE)
+		if (child->floating != CSS_FLOAT_NONE) {
 			found = hit_any(tree, child, x, y, depth + 1, &flow->floated);
-		else
+			if (found != NULL)
+				flow->floated = found;
+		} else {
 			found = hit_any_flow(tree, child, x, y, depth + 1, flow);
-		if (found != NULL)
-			return found;
+			if (found != NULL)
+				flow->atomic = found;
+		}
 	}
 	return NULL;
 }
@@ -1712,13 +1724,19 @@ hit_any_inline(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow || layout_is_layered(child))
 			continue;
-		found = NULL;
-		if (child->floating != CSS_FLOAT_NONE || child->atomic)
-			found = hit_any(tree, child, x, y, depth + 1, child->floating != CSS_FLOAT_NONE ? &flow->floated : &flow->atomic);
-		else if (!hit_inline_clip_out(tree, block, child, x, y, 0))
+		if (child->floating != CSS_FLOAT_NONE) {
+			found = hit_any(tree, child, x, y, depth + 1, &flow->floated);
+			if (found != NULL)
+				flow->floated = found;
+		} else if (child->atomic) {
+			found = hit_any(tree, child, x, y, depth + 1, &flow->atomic);
+			if (found != NULL)
+				flow->atomic = found;
+		} else if (!hit_inline_clip_out(tree, block, child, x, y, 0)) {
 			found = hit_any_inline(tree, block, child, x, y, depth + 1, flow);
-		if (found != NULL)
-			return found;
+			if (found != NULL)
+				flow->atomic = found;
+		}
 	}
 	return NULL;
 }

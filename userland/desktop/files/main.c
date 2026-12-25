@@ -2109,6 +2109,12 @@ main_devices_result(
 		return;
 	}
 
+	/* Something written to it was lost, now or since it was mounted; it stays mounted, and the next try takes it out. */
+	if (error == EIO || error == ENOSPC) {
+		fm_ui_message(&main_app, "Some data could not be written to the device. Check the files on it, then eject it again.");
+		return;
+	}
+
 	/* Refused, or failed. */
 	fm_ui_message(&main_app, "The device could not be ejected.");
 }

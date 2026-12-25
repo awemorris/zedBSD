@@ -230,6 +230,7 @@ $(BUILD)/packages/glescompute/.stamp:   $(BUILD)/packages/libegl/.stamp $(BUILD)
 $(BUILD)/packages/vkdemo/.stamp:        $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkcompute/.stamp:     $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkimage/.stamp:       $(BUILD)/packages/libvulkan/.stamp
+$(BUILD)/packages/nv12-cached-probe/.stamp: $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkstage/.stamp:       $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkmatrix/.stamp:      $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkreset/.stamp:       $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/vkcompute/.stamp

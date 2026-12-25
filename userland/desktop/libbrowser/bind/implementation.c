@@ -750,6 +750,7 @@ implementation_settle(
 {
 	struct dom_element *element;
 	struct dom_node *node;
+	struct bind_window *toggle_window;
 	int script;
 	int has;
 	int status;
@@ -776,6 +777,16 @@ implementation_settle(
 				node->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 		} else {
 			node->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		}
+
+		/* A details element parsed with open queues its initial toggle task once the document's hooks are live. */
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_DETAILS) && dom_attribute_ascii(element, "open") != NULL) {
+			toggle_window = bind_document_window(node->document);
+			if (toggle_window != NULL && !toggle_window->detached) {
+				status = bind_details_queue_toggle(toggle_window, element);
+				if (status != 0)
+					return status;
+			}
 		}
 
 		/* A template's contents are never connected; a shadow tree is as connected as its host. */

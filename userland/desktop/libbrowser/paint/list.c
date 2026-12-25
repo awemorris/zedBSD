@@ -145,12 +145,15 @@
  */
 #define LIST_PLACEHOLDER_COLOR	0xff757575U
 
-/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill and mark, and a list's rows. */
+/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill, mark, disabled variants, and a list's rows. */
 struct list_control_colors {
 	uint32_t frame;
 	uint32_t field;
 	uint32_t checked;
 	uint32_t mark;
+	uint32_t disabled_frame;
+	uint32_t disabled_field;
+	uint32_t disabled_checked;
 	uint32_t row_chosen;
 	uint32_t row_chosen_text;
 	uint32_t row_disabled_text;
@@ -160,10 +163,12 @@ struct list_control_colors {
 
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
-	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
+	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
+	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
-	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
+	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
+	0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
 
 /*
@@ -490,6 +495,7 @@ static void list_unclips(struct list_walk *walk, int count);
 struct list_clipset;
 static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set, const struct layout_box *block, const struct layout_box *from);
 static int list_inline_paints(const struct layout_box *box, int outline);
+static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
@@ -564,7 +570,7 @@ static int list_part_begin(struct list_walk *walk, struct layout_box *part, stru
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color);
-static int list_caret_offset(struct list_walk *walk, const struct text_font *font, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
+static int list_caret_offset(const struct layout_units_line *line, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static int list_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
@@ -572,8 +578,7 @@ static void list_select(struct list_walk *walk, const struct layout_box *box, st
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
 static int list_composing(const struct layout_box *box, const struct dom_control *control);
 static int list_insert_preedit(const struct dom_control *control, struct wb_units *value);
-static void list_preedit_underline(struct list_walk *walk, const struct text_font *font, const struct dom_control *control, const struct layout_shown *shown, size_t line, size_t line_end, layout_unit text_x, layout_unit baseline, uint32_t color);
-static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t line_end, size_t source, layout_unit *x);
+static void list_preedit_underline(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, uint32_t color);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline, int turned);
 static void list_units_line(struct list_walk *walk, const struct layout_units_line *line, uint32_t color, layout_unit x, layout_unit baseline);
@@ -4117,6 +4122,38 @@ list_collapsed_borders(
 	}
 }
 
+/*
+ * Finds the color a side of a box's border is painted from.  As Chromium
+ * does, a side with two shades whose color was left to currentcolor is
+ * shaded from a light gray, not from the text's color, but for a table's
+ * and a cell's (the default <hr>'s and <fieldset>'s lines are so).
+ */
+static uint32_t
+list_side_color(
+	const struct layout_box *box,
+	int side)
+{
+	const struct css_style *style;
+
+	/* A color of its own, and one of a table or a cell. */
+	style = box->style;
+	if ((style->current_colors & (1U << side)) == 0U)
+		return style->border_color[side];
+	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE || style->display == CSS_DISPLAY_TABLE_CELL)
+		return style->border_color[side];
+
+	/* The styles of two shades. */
+	switch (style->border_style[side]) {
+	case CSS_BORDER_INSET:
+	case CSS_BORDER_OUTSET:
+	case CSS_BORDER_GROOVE:
+	case CSS_BORDER_RIDGE:
+		return 0xffeeeeeeU;
+	default:
+		return style->border_color[side];
+	}
+}
+
 /* Adds a box's borders around its border box, each side in its style. */
 static void
 list_borders(
@@ -4146,7 +4183,7 @@ list_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_edges(walk, &edges);
 }
@@ -7592,15 +7629,20 @@ list_control(
 		height = bottom - top;
 	}
 
+	/* Outer box shadows go under the control box. */
+	list_shadows(walk, box, 0);
+
 	/* A checkbox or a radio button is drawn as the platform draws one. */
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
 		list_check(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
 	/* So is a slider, in place of its own background and borders. */
 	if (box->control == DOM_CONTROL_RANGE && box->style->appearance != CSS_APPEARANCE_NONE) {
 		list_range_clipped(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
@@ -7624,6 +7666,9 @@ list_control(
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	list_background_image(walk, box, &area, &painting, NULL);
+
+	/* Inset box shadows go over the background and under the borders and text. */
+	list_inset_shadows(walk, box, 0);
 
 	/* The platform's one pixel frame, or the style's borders. */
 	native = list_control_native(box);
@@ -7671,7 +7716,8 @@ list_control_native(
 /*
  * Draws a checkbox or a radio button in the middle of its border box, as
  * large as the shorter side: a white square with a gray frame, filled with
- * blue and marked in white when it is checked, as Chromium's look.
+ * blue and marked in white when checked or indeterminate (a horizontal bar
+ * that overrides checked on checkboxes), and muted gray when disabled.
  */
 static void
 list_check(
@@ -7684,33 +7730,51 @@ list_check(
 	const struct dom_element *element;
 	uint32_t accent;
 	uint32_t fill;
+	uint32_t frame;
+	uint32_t field;
 	layout_unit pixel;
 	layout_unit side;
 	layout_unit mark;
+	layout_unit bar_width;
+	layout_unit bar_height;
 	layout_unit x;
 	layout_unit y;
 	int checked;
+	int indeterminate;
+	int filled;
 	int disabled;
 	int dark;
 
-	/* Whether it is checked. */
+	/* Reads the control's checked, indeterminate and disabled states. */
 	checked = 0;
+	indeterminate = 0;
 	disabled = 0;
 	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)box->node;
 		checked = dom_control_checked(element);
+		if (box->control == DOM_CONTROL_CHECKBOX && element->control != NULL)
+			indeterminate = element->control->indeterminate;
 		disabled = dom_element_disabled(element);
 	}
+	filled = checked || indeterminate;
 
-	/* The colors of the control's color scheme; accent-color fills a checked one that is not disabled, in the scheme whose mark shows on it. */
+	/* Picks the palette for the color scheme, disabled state, and accent-color. */
 	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
-	fill = colors->checked;
-	if (checked && !disabled && box->style->accent_set) {
-		dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
-		colors = &list_control_light;
-		if (dark)
-			colors = &list_control_dark;
-		fill = accent;
+	if (disabled) {
+		fill = colors->disabled_checked;
+		frame = colors->disabled_frame;
+		field = colors->disabled_field;
+	} else {
+		fill = colors->checked;
+		frame = colors->frame;
+		field = colors->field;
+		if (filled && box->style->accent_set) {
+			dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
+			colors = &list_control_light;
+			if (dark)
+				colors = &list_control_dark;
+			fill = accent;
+		}
 	}
 
 	/* The square, however the box was stretched. */
@@ -7718,17 +7782,25 @@ list_check(
 	x = box->x + (width - side) / 2;
 	y = box->y + (height - side) / 2;
 
-	/* The frame and the inside: gray around white, or blue all over when checked. */
+	/* The frame and the inside: gray around field, or filled when checked or indeterminate. */
 	pixel = LAYOUT_UNIT;
-	if (checked) {
+	if (filled) {
 		list_rect(walk, x, y, side, side, fill);
 	} else {
-		list_rect(walk, x, y, side, side, colors->frame);
-		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, colors->field);
+		list_rect(walk, x, y, side, side, frame);
+		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, field);
 	}
 
-	/* A checked control's white mark in its middle, a third of its size. */
-	if (checked) {
+	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a centered square. */
+	if (indeterminate) {
+		bar_width = (side * 3) / 5;
+		bar_height = side / 6;
+		if (bar_height < 2 * pixel && side >= 6 * pixel)
+			bar_height = 2 * pixel;
+		if (bar_height < pixel)
+			bar_height = pixel;
+		list_rect(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, colors->mark);
+	} else if (checked) {
 		mark = side / 3;
 		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}
@@ -8413,7 +8485,7 @@ list_control_text(
 
 	/* The font and the line the text is set in. */
 	list_style_font(walk, box->style, &font);
-	error = layout_control_text_line(walk->text, box, &line, &ascent);
+	error = layout_control_text_line(walk->source != NULL ? walk->source : walk->tree, box, &line, &ascent);
 	if (error != 0) {
 		walk->error = error;
 		return;
@@ -8501,9 +8573,18 @@ list_control_text(
 	empty = value.length == 0;
 	wb_units_release(&value);
 
-	/* The caret's place in the text (at the start while the placeholder shows). */
-	error = list_caret_offset(walk, &font, box, element, control, &shown, &caret);
+	/* The line shown, its runs in the order they show from the left. */
+	error = layout_units_line_begin(&ordered, walk->text, &font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 	if (error != 0) {
+		layout_shown_release(&shown);
+		walk->error = error;
+		return;
+	}
+
+	/* The caret's place on the line (at the start while the placeholder shows). */
+	error = list_caret_offset(&ordered, box, element, control, &shown, &caret);
+	if (error != 0) {
+		layout_units_line_end(&ordered);
 		layout_shown_release(&shown);
 		walk->error = error;
 		return;
@@ -8544,20 +8625,11 @@ list_control_text(
 	/* The text, scrolled and clipped to the content box, with what an input method composes underlined. */
 	left = content.x + lead - control->scroll_x;
 	list_clip_rect(walk, &content);
-	if (empty) {
-		error = layout_units_line_begin(&ordered, walk->text, &font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
-		if (error != 0) {
-			walk->error = error;
-		} else {
-			list_units_line(walk, &ordered, color, left, top + ascent);
-			layout_units_line_end(&ordered);
-		}
-	} else {
-		list_text_run(walk, &font, color, shown.text.data, shown.text.length, 0, shown.text.length, left, top + ascent, 0);
-	}
+	list_units_line(walk, &ordered, color, left, top + ascent);
 	if (composing)
-		list_preedit_underline(walk, &font, control, &shown, 0, shown.text.length, left, top + ascent, color);
+		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
 	list_unclip(walk);
+	layout_units_line_end(&ordered);
 	layout_shown_release(&shown);
 
 	/* The caret is kept a pixel inside the box's right edge, so that it shows at the right. */
@@ -8633,13 +8705,12 @@ list_control_shown(
 }
 
 /*
- * Measures where a field's caret is from its text's start: the width of the
- * value (or its bullets) before the caret; 0 while the field is empty.
+ * Measures where a field's caret is from its line's left, by the order its
+ * runs show in; 0 while the field is empty.
  */
 static int
 list_caret_offset(
-	struct list_walk *walk,
-	const struct text_font *font,
+	const struct layout_units_line *line,
 	const struct layout_box *box,
 	struct dom_element *element,
 	struct dom_control *control,
@@ -8671,7 +8742,12 @@ list_caret_offset(
 	source = control->caret;
 	if (composing)
 		source += control->preedit_cursor;
-	return list_shown_x(walk, font, shown, 0, shown->text.length, source, offset);
+	error = layout_units_line_x(line, layout_shown_unit(shown, source), offset);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caret is measured. */
+	return 0;
 }
 
 /*
@@ -8695,16 +8771,26 @@ list_textarea(
 	struct layout_shown shown;
 	struct layout_text_lines lines;
 	struct layout_text_line row;
+	struct layout_units_line ordered;
 	layout_unit caret_x;
 	layout_unit caret_top;
 	layout_unit shift_x;
 	layout_unit shift_y;
 	layout_unit y;
+	layout_unit lead;
+	layout_unit left;
+	layout_unit place;
+	layout_unit edge;
 	size_t caret;
+	size_t directed;
+	size_t paragraph;
 	uint32_t color;
 	int composing;
+	int hinted;
 	int found;
+	int rtl;
 	int on;
+	int placed;
 	int error;
 
 	/* The state that the caret is kept in, and the value. */
@@ -8741,7 +8827,8 @@ list_textarea(
 
 	/* An empty textarea shows its placeholder in gray, the caret staying at the start. */
 	color = box->style->color;
-	if (value.length == 0) {
+	hinted = value.length == 0;
+	if (hinted) {
 		color = LIST_PLACEHOLDER_COLOR;
 		error = list_textarea_placeholder(element, &value);
 		if (error != 0) {
@@ -8772,7 +8859,8 @@ list_textarea(
 	caret_top = content->y - shift_y;
 	list_clip_rect(walk, content);
 	y = content->y - shift_y;
-	layout_text_lines_begin(&lines, walk->text, box->style, content->width, shown.text.data, shown.text.length);
+	placed = 0;
+	layout_text_lines_begin(&lines, walk->source != NULL ? walk->source : walk->tree, box->style, content->width, shown.text.data, shown.text.length);
 	while (walk->error == 0) {
 		error = layout_text_lines_next(&lines, &row, &found);
 		if (error != 0) {
@@ -8782,20 +8870,51 @@ list_textarea(
 		if (!found)
 			break;
 
-		/* The caret is on this line when it falls within it (at a wrap, on the line after). */
-		on = caret >= row.start && (caret < row.end || (caret == row.end && !row.soft));
+		/* The row's direction, by its paragraph (a placeholder gives none), and its line. */
+		directed = shown.text.length;
+		paragraph = row.start;
+		if (hinted) {
+			directed = 0;
+			paragraph = 0;
+		}
+		rtl = layout_control_rtl(element, box->style, shown.text.data, directed, paragraph);
+		error = layout_units_line_begin(&ordered, walk->text, font, shown.text.data, shown.text.length, row.start, row.end, rtl);
+		if (error != 0) {
+			walk->error = error;
+			break;
+		}
+		lead = layout_control_row_lead(box->style, &ordered, content->width, row.soft, lines.wrap);
+		left = content->x - shift_x + lead;
+
+		/* The caret is on one line, the first it falls within (at a wrap, the line after, or the line before when it shows at that one's end). */
+		on = 0;
+		if (!placed && caret >= row.start && (caret < row.end || (caret == row.end && (!row.soft || control->line_end))))
+			on = 1;
 		if (on) {
-			error = layout_units_place(walk->text, font, shown.text.data, shown.text.length, row.start, row.end, caret, &caret_x);
+			placed = 1;
+			error = layout_units_line_x(&ordered, caret, &place);
 			if (error != 0)
 				walk->error = error;
-			caret_x += content->x - shift_x;
+			caret_x = left + place;
 			caret_top = y;
+
+			/* An empty field's caret stands where a line of no width would, not by its placeholder. */
+			if (hinted) {
+				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0);
+				caret_x = content->x - shift_x + lead;
+			}
+
+			/* At the right of a placed line, the caret is kept a pixel inside the box, so that it shows. */
+			edge = content->x + content->width - LAYOUT_UNIT;
+			if ((rtl || lead > 0) && (lines.wrap || ordered.width <= content->width) && caret_x > edge)
+				caret_x = edge;
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_text_run(walk, font, color, shown.text.data, shown.text.length, row.start, row.end, content->x - shift_x, y + ascent, 0);
+		list_units_line(walk, &ordered, color, left, y + ascent);
 		if (composing && on)
-			list_preedit_underline(walk, font, control, &shown, row.start, row.end, content->x - shift_x, y + ascent, box->style->color);
+			list_preedit_underline(walk, &ordered, control, &shown, left, y + ascent, box->style->color);
+		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
 		y += line;
@@ -9135,80 +9254,56 @@ list_insert_preedit(
 }
 
 /*
- * Underlines a control's composed text, which stands in the text shown at the caret, a pixel below the
- * baseline in the text's color; the line it is on runs from line to line_end in the text, drawn from text_x.
+ * Underlines a control's composed text, which stands in the text shown at the caret, a pixel below the baseline in the
+ * text's color, run by run of the line it is on, drawn from text_x.
  */
 static void
 list_preedit_underline(
 	struct list_walk *walk,
-	const struct text_font *font,
+	const struct layout_units_line *line,
 	const struct dom_control *control,
 	const struct layout_shown *shown,
-	size_t line,
-	size_t line_end,
 	layout_unit text_x,
 	layout_unit baseline,
 	uint32_t color)
 {
-	layout_unit start;
-	layout_unit end;
-	layout_unit cursor;
-	layout_unit begin;
+	layout_unit left;
+	layout_unit right;
+	size_t start;
+	size_t end;
+	size_t cursor;
+	size_t begin;
+	size_t index;
 	int error;
 
-	/* Where the composed text starts and ends, and its cursor. */
-	error = list_shown_x(walk, font, shown, line, line_end, control->caret, &start);
-	if (error == 0)
-		error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit.length, &end);
-	if (error == 0)
-		error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit_cursor, &cursor);
-	if (error != 0) {
-		walk->error = error;
-		return;
+	/* Where the composed text starts and ends, its chosen part (an input method's clause) and its cursor. */
+	start = layout_shown_unit(shown, control->caret);
+	end = layout_shown_unit(shown, control->caret + control->preedit.length);
+	cursor = layout_shown_unit(shown, control->caret + control->preedit_cursor);
+	begin = layout_shown_unit(shown, control->caret + control->preedit_begin);
+
+	/* What each run shows of them: a composed text may span runs of both directions. */
+	for (index = 0; index < line->count && walk->error == 0; index++) {
+		/* The line under what the run shows of it. */
+		error = layout_units_run_span(line, index, start, end, &left, &right);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		if (right > left)
+			list_rect(walk, text_x + left, baseline + LAYOUT_UNIT, right - left, LAYOUT_UNIT, color);
+
+		/* The chosen part is under a line three times as thick. */
+		if (control->preedit_begin >= control->preedit_cursor)
+			continue;
+		error = layout_units_run_span(line, index, begin, cursor, &left, &right);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		if (right > left)
+			list_rect(walk, text_x + left, baseline + LAYOUT_UNIT, right - left, 3 * LAYOUT_UNIT, color);
 	}
-
-	/* The line under it. */
-	list_rect(walk, text_x + start, baseline + LAYOUT_UNIT, end - start, LAYOUT_UNIT, color);
-
-	/* The chosen part (an input method's clause), under a line three times as thick. */
-	if (control->preedit_begin >= control->preedit_cursor)
-		return;
-	error = list_shown_x(walk, font, shown, line, line_end, control->caret + control->preedit_begin, &begin);
-	if (error != 0) {
-		walk->error = error;
-		return;
-	}
-
-	/* Its line, from its start to the cursor. */
-	list_rect(walk, text_x + begin, baseline + LAYOUT_UNIT, cursor - begin, 3 * LAYOUT_UNIT, color);
-}
-
-/* Measures how far from the start of a line (line to line_end) of the text a control shows a place in its run is drawn. */
-static int
-list_shown_x(
-	struct list_walk *walk,
-	const struct text_font *font,
-	const struct layout_shown *shown,
-	size_t line,
-	size_t line_end,
-	size_t source,
-	layout_unit *x)
-{
-	size_t unit;
-	int error;
-
-	/* The place in the text shown, which a place before the line brings to its start. */
-	unit = layout_shown_unit(shown, source);
-	if (unit < line)
-		unit = line;
-
-	/* Measured in the whole text, so that the letters around it join as they are drawn. */
-	error = layout_units_place(walk->text, font, shown->text.data, shown->text.length, line, line_end, unit, x);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the place is measured. */
-	return 0;
 }
 
 /* Picks the font a style draws text with (as the layout picks it). */
@@ -9218,14 +9313,8 @@ list_style_font(
 	const struct css_style *style,
 	struct text_font *font)
 {
-	int monospace;
-
-	/* The monospace family uses the monospace face. */
-	monospace = 0;
-	if (style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(walk->text, monospace, style->font_size, style->font_weight, font);
-	layout_font_language(style, font);
+	/* The tree the walk paints (a view transition's snapshot has no source) picks it, web fonts first. */
+	layout_font_of(walk->source != NULL ? walk->source : walk->tree, style, font);
 }
 
 /*
@@ -9257,6 +9346,7 @@ list_text_run(
 	float reach;
 	size_t count;
 	int colored;
+	int hidden;
 	int more;
 	int error;
 
@@ -9286,6 +9376,7 @@ list_text_run(
 	pen = 0;
 	reach = 0.0f;
 	colored = 0;
+	hidden = 0;
 	text_shape_begin(&shape, walk->text, font, units, length, start, end, 0);
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
@@ -9310,7 +9401,13 @@ list_text_run(
 			ends[count - 1U] = pen;
 		if (glyph.colored)
 			colored = 1;
+		if (!hidden && glyph.waiting != 0)
+			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
+
+	/* A run in a web font still on its way is not shown for now. */
+	if (hidden)
+		return;
 
 	/* A turned run shows its characters from the right. */
 	if (ends != NULL)
@@ -9348,7 +9445,7 @@ list_units_line(
 	/* Each run, from the left. */
 	for (index = 0; index < line->count; index++) {
 		run = &line->runs[index];
-		list_text_run(walk, line->font, color, line->units, line->length, run->start, run->end, x + run->x, baseline, run->turned);
+		list_text_run(walk, line->font, color, line->units, line->length, run->start, run->end, x + run->x, baseline, run->level & 1);
 	}
 }
 
@@ -12311,7 +12408,7 @@ list_round_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_round_edges(walk, &edges, outer);
 }
