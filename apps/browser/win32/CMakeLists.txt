@@ -347,6 +347,15 @@ list(APPEND MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_DIR}/protect.c)
 add_library(mikuscape_ui STATIC ${MIKUSCAPE_UI_SOURCES})
 target_include_directories(mikuscape_ui PRIVATE ${MIKUSCAPE_ROOT}/userland/desktop/browser)
 target_compile_definitions(mikuscape_ui PRIVATE SHELL_APPLICATION_ID="Mikuscape")
+# --version and the About card say Mikuscape's version, and the About card the commit the build was configured at.
+target_compile_definitions(mikuscape_ui PRIVATE SHELL_VERSION="${MIKUSCAPE_VERSION}")
+execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY ${MIKUSCAPE_ROOT}
+	OUTPUT_VARIABLE MIKUSCAPE_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT MIKUSCAPE_COMMIT)
+	set(MIKUSCAPE_COMMIT unknown)
+endif()
+set_source_files_properties(${MIKUSCAPE_ROOT}/userland/desktop/browser/shell/about.c
+	PROPERTIES COMPILE_DEFINITIONS "SHELL_BUILD_COMMIT=\"${MIKUSCAPE_COMMIT}\"")
 
 # libkeiland on Windows: the files every system shares, the Windows ones, and the stubs of what Windows has not.
 set(MIKUSCAPE_KEILAND_SOURCES ${KEILAND_COMMON_SOURCES} ${KEILAND_WIN32_SOURCES})

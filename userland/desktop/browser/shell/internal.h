@@ -18,6 +18,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include "shell/about.h"
 #include "shell/shell.h"
 #include "shell/touch.h"
 #include "shell/unresponsive.h"
@@ -133,6 +134,7 @@ struct shell_key_names {
 };
 
 struct shell_titlebar;
+struct shell_menu;
 struct shell_render;
 struct shell_latency;
 struct shell_video;
@@ -158,7 +160,8 @@ struct shell_video_frame {
  * KL_PRESENT_NONE, the presenter drawing on its surface, or with
  * KL_PRESENT_SHM, the CPU presenter's memory shown), the size the
  * compositor gave it, and the input waiting for the main loop.  What is
- * done with the titlebar goes to the titlebar's queue (titlebar.c).
+ * done with the titlebar goes to the titlebar's queue (titlebar.c), and
+ * what is chosen in the menu to the menu's (menu.c).
  *
  * One lives as long as its window is open; the application is the
  * program's and outlives every window.
@@ -198,6 +201,9 @@ struct shell_window {
 
 	/* The titlebar that hears its controls' inputs (NULL until it opens). */
 	struct shell_titlebar *titlebar;
+
+	/* The menu that hears what is chosen in it (NULL without one). */
+	struct shell_menu *menu;
 
 	/* The drawing thread whose acknowledgements the window carries out (NULL until it starts). */
 	struct shell_render *render;
@@ -494,6 +500,14 @@ struct shell_render {
  * scale, 96ths) and in pixels, and its place in the window's pixels (whose
  * size it was laid out in), the lines of its explanation, its buttons in the
  * card (units), and whether they still move (drawn again soon).
+ *
+ * The same card is the About card (about set, while it shows): the lines
+ * about the program (about.c) with one button, OK.  The question about a
+ * page takes its place when it is needed.
+ *
+ * finger_down says a finger presses the card as the pointer's button does:
+ * finger is its wl_touch id, finger_x and finger_y (window pixels) where it
+ * is (where it last moved to), which is where it lifts.
  */
 struct shell_prompt {
 	struct shell_unresponsive rule;
@@ -524,6 +538,13 @@ struct shell_prompt {
 	struct kl_rect wait;
 	struct kl_rect stop;
 	int moving;
+	int about;
+	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];
+	unsigned about_count;
+	int finger_down;
+	int32_t finger;
+	float finger_x;
+	float finger_y;
 };
 
 /*
@@ -642,6 +663,39 @@ struct shell_autopilot;
 /* How many things done with the titlebar wait for the main loop at most, and the longest text kept. */
 #define SHELL_TITLEBAR_EVENTS	16U
 #define SHELL_TITLEBAR_TEXT	1024U
+
+/*
+ * The action numbers of the titlebar's controls (their control's number
+ * above SHELL_TITLEBAR_ACTION) and of the menu's own items (their SHELL_MENU_*
+ * above SHELL_MENU_ACTION).  The menu's Back, Forward and Reload are the
+ * titlebar's actions.
+ */
+#define SHELL_TITLEBAR_ACTION	0x100U
+#define SHELL_MENU_ACTION	0x200U
+
+/* The menu's own items. */
+#define SHELL_MENU_CLOSE	1U
+#define SHELL_MENU_QUIT		2U
+#define SHELL_MENU_COPY		3U
+#define SHELL_MENU_PASTE	4U
+#define SHELL_MENU_FULLSCREEN	5U
+#define SHELL_MENU_ABOUT	6U
+
+/* How many choices of the menu wait for the main loop at most. */
+#define SHELL_MENU_EVENTS	16U
+
+/*
+ * The window's menu (menu.c): the window it is declared on (NULL without
+ * one), the choices the main loop has not yet carried out, oldest first, and
+ * whether the check of Full Screen was told (sent) and as what.
+ */
+struct shell_menu {
+	struct kl_window *kui;
+	uint32_t events[SHELL_MENU_EVENTS];
+	unsigned event_count;
+	int sent;
+	int fullscreen;
+};
 
 /* The kinds of thing done with the titlebar. */
 enum shell_titlebar_kind {
@@ -774,6 +828,13 @@ int shell_titlebar_take(struct shell_titlebar *titlebar, struct shell_titlebar_e
 void shell_titlebar_post(struct shell_titlebar *titlebar, const struct kl_window_event *event);
 void shell_titlebar_close(struct shell_titlebar *titlebar);
 
+/* The menu (menu.c). */
+int shell_menu_open(struct shell_menu *menu, struct shell_window *window, int fullscreen);
+void shell_menu_refresh(struct shell_menu *menu, int fullscreen);
+void shell_menu_post(struct shell_menu *menu, const struct kl_window_event *event);
+int shell_menu_take(struct shell_menu *menu, uint32_t *item);
+void shell_menu_close(struct shell_menu *menu);
+
 /* The sign-in codes of mail (mail.c). */
 void shell_mail_open(struct shell_mail *mail, struct kl_app *app);
 int shell_mail_round(struct shell_mail *mail, struct browser_view *view, struct shell_titlebar *titlebar, uint64_t now_ms);
@@ -857,7 +918,11 @@ int shell_prompt_input(struct shell_prompt *prompt, struct browser_view *view, s
 void shell_prompt_resize(struct shell_prompt *prompt, struct shell_render *render, uint32_t width, uint32_t height, unsigned scale,
     uint64_t now_ms);
 void shell_prompt_redraw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
+void shell_prompt_about(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render);
+void shell_prompt_take_fingers(struct shell_prompt *prompt, struct shell_touch *touch);
+int shell_prompt_touch(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,
+    const struct shell_touch_event *event, uint64_t now_ms);
 void shell_prompt_close(struct shell_prompt *prompt);
 
 /* The diagnostic clock of the window's thread (latency.c). */
