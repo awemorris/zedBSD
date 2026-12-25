@@ -325,8 +325,10 @@ written, reach one minute, counted for each volume by itself: it then gives
 up what it still held for that volume, names the volume in its log and goes
 on. A volume that is written without failures, however slowly, is waited for,
 and so is one whose writes pass when they are tried again: in the same sync,
-whose time is not counted, or at the next try, as long as something more is
-written within each minute of failures.
+whose time is not counted, or at the next try, as long as the try in which
+its failures reach a minute wrote something more of it.  A minute reached in a
+try that wrote nothing more gives the volume up, with files of it that were not
+tried yet.
 A shutdown preparation that fails, or a power cut that the platform cannot
 make, also shows the text console again, even after a quiet boot
 (`kmsg=quiet`), so that init's warning and the kernel's line can be read once

@@ -34,9 +34,9 @@
  * wait for the next preparation: files that fail once each and pass at the
  * next try are all written, however many they are.
  *
- * Progress is fewer dirty pages of files, those given up included, or as few
- * with fewer dirty lines of the buffer cache; when the pages reach a new
- * least, the lines are counted from there.  A line written and dirtied over
+ * Progress is fewer dirty pages of files than ever, those given up included, or
+ * fewer dirty lines of the buffer cache than since the pages last reached a new
+ * least, even if more pages are dirty now.  A line written and dirtied over
  * again is no progress.
  *
  * A preparation that lasts is said on the screen by a thread made for it, so
