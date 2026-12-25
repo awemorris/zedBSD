@@ -6,6 +6,6 @@ files=LICENSE.amlogic amlogic-s7d-bootloader.notice
 
 name=U-Boot of Hardkernel (ODROID-C5)
 version=odroidc5-20260610
-license=GPL-2.0-or-later
+license=GPL-2.0-only
 www=https://github.com/hardkernel/u-boot
 files=GPL-2 amlogic-s7d-bootloader.notice

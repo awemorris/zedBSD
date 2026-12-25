@@ -407,7 +407,7 @@
    "id": "amlogic-s7d-bootloader",
    "name": "ODROID-C5 bootloader (Amlogic S905X5M boot stages BL2-BL32 and Hardkernel's U-Boot)",
    "when": "program:amlogic-s7d-bootloader",
-   "license": "LicenseRef-amlogic-boot-stages (only for use on the ODROID-C5) AND GPL-2.0-or-later (U-Boot)",
+   "license": "LicenseRef-amlogic-boot-stages (only for use on the ODROID-C5) AND GPL-2.0-only (U-Boot)",
    "upstream": "Hardkernel's official ODROID-C5 image ubuntu-22.04-gnome-desktop-odroidc5-20260610-bsp-boot.img.xz, kept in the zedBSD firmware repository",
    "version": "odroidc5-20260610",
    "notices": [
