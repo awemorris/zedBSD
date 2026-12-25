@@ -458,6 +458,8 @@ static const struct values_name values_names[] = {
 	{ "stroke-linecap", CSS_PROP_STROKE_LINECAP },
 	{ "stroke-linejoin", CSS_PROP_STROKE_LINEJOIN },
 	{ "stroke-miterlimit", CSS_PROP_STROKE_MITERLIMIT },
+	{ "stroke-dashoffset", CSS_PROP_STROKE_DASHOFFSET },
+	{ "stroke-dasharray", CSS_PROP_STROKE_DASHARRAY },
 	{ "fill-rule", CSS_PROP_FILL_RULE },
 	{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
 	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
@@ -1225,7 +1227,9 @@ static const struct values_keyword values_text_align[] = {
 	{ "center", CSS_TEXT_ALIGN_CENTER },
 	{ "justify", CSS_TEXT_ALIGN_JUSTIFY },
 	{ "end", CSS_TEXT_ALIGN_END },
-	{ "-webkit-center", CSS_TEXT_ALIGN_CENTER },
+	{ "-webkit-left", CSS_TEXT_ALIGN_WEBKIT_LEFT },
+	{ "-webkit-right", CSS_TEXT_ALIGN_WEBKIT_RIGHT },
+	{ "-webkit-center", CSS_TEXT_ALIGN_WEBKIT_CENTER },
 	{ NULL, 0 }
 };
 
@@ -1870,6 +1874,7 @@ static int values_filters(struct css_parse *parse, const struct css_token *token
 static int values_url(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_image_set(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_view_transition_class(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_stroke_dasharray(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_effect_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -7525,8 +7530,8 @@ values_single(
 			fixed.value = fixed.value < 1.0f ? 1.0f : fixed.value > 1000.0f ? 1000.0f : fixed.value;
 		if ((property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK) && fixed.value < 0.0f)
 			fixed.value = 0.0f;
-		if (property == CSS_PROP_STROKE_MITERLIMIT && fixed.value < 1.0f)
-			fixed.value = 1.0f;
+		if (property == CSS_PROP_STROKE_MITERLIMIT && fixed.value < 0.0f)
+			fixed.value = 0.0f;
 		number_token = tokens[0];
 		number_token.type = CSS_TOKEN_NUMBER;
 		number_token.number = fixed.value;
@@ -7688,6 +7693,14 @@ values_single(
 	/* The transition properties and animation-fill-mode and -composition: comma-separated lists kept as text. */
 	if (property >= CSS_PROP_TRANSITION_PROPERTY && property <= CSS_PROP_ANIMATION_COMPOSITION)
 		return values_effect_list(parse, property, tokens, count, value);
+
+	/* stroke-dasharray: none, or a list of non-negative lengths, percentages or numbers. */
+	if (property == CSS_PROP_STROKE_DASHARRAY) {
+		error = values_stroke_dasharray(parse, tokens, count, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* view-transition-class: none, or custom identifiers. */
 	if (property == CSS_PROP_VIEW_TRANSITION_CLASS) {
@@ -8931,9 +8944,9 @@ values_single(
 		return error;
 	}
 
-	/* stroke-miterlimit: a number of at least 1. */
+	/* stroke-miterlimit: a non-negative number. */
 	if (property == CSS_PROP_STROKE_MITERLIMIT) {
-		if (tokens[0].type != CSS_TOKEN_NUMBER || tokens[0].number < 1)
+		if (tokens[0].type != CSS_TOKEN_NUMBER || tokens[0].number < 0)
 			return EINVAL;
 		value->kind = CSS_VALUE_NUMBER;
 		value->number = (float)tokens[0].number;
@@ -8954,6 +8967,18 @@ values_single(
 		if (error != 0 || value->number < 0)
 			return EINVAL;
 		return 0;
+	}
+
+	/* stroke-dashoffset: a length, percentage or bare pixel number (negative allowed). */
+	if (property == CSS_PROP_STROKE_DASHOFFSET) {
+		if (tokens[0].type == CSS_TOKEN_NUMBER) {
+			value->kind = CSS_VALUE_LENGTH;
+			value->number = (float)tokens[0].number;
+			value->unit = CSS_DUNIT_PX;
+			return 0;
+		}
+		error = values_length(&tokens[0], 0, value);
+		return error;
 	}
 
 	/* opacity (and the SVG fill, stroke, stop and flood opacities): a number or a percentage, held between 0 and 1. */
@@ -12066,6 +12091,94 @@ values_transition(
 	return error;
 }
 
+/*
+ * Parses stroke-dasharray: none, or a list of non-negative lengths,
+ * percentages or bare pixel numbers separated by white space or single
+ * commas.  A leading, trailing or doubled comma, or any negative item,
+ * is rejected.
+ */
+static int
+values_stroke_dasharray(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_value items[64];
+	struct css_value entry;
+	struct css_value_layers *layers;
+	size_t item_count;
+	size_t index;
+	size_t used;
+	int error;
+
+	/* none clears the dash pattern. */
+	if (count == 1U && css_ident_equal(&tokens[0], "none")) {
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = 0;
+		return 0;
+	}
+
+	/* Reads the dash lengths, separated by spaces or at most one comma. */
+	item_count = 0;
+	index = 0;
+	while (index < count) {
+		/* A leading or doubled comma is invalid. */
+		if (tokens[index].type == CSS_TOKEN_COMMA)
+			return EINVAL;
+
+		memset(&entry, 0, sizeof(entry));
+		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
+			used = values_function_length(tokens + index, count - index);
+			error = values_calc(parse, CSS_PROP_STROKE_WIDTH, tokens + index, used, &entry);
+			if (error != 0)
+				return error;
+			if (entry.unit != CSS_DUNIT_CALC && entry.number < 0)
+				return EINVAL;
+			index += used;
+		} else if (tokens[index].type == CSS_TOKEN_NUMBER) {
+			if (tokens[index].number < 0)
+				return EINVAL;
+			entry.kind = CSS_VALUE_LENGTH;
+			entry.number = (float)tokens[index].number;
+			entry.unit = CSS_DUNIT_PX;
+			index++;
+		} else {
+			error = values_length(&tokens[index], 0, &entry);
+			if (error != 0 || entry.number < 0)
+				return EINVAL;
+			index++;
+		}
+		if (item_count < sizeof(items) / sizeof(items[0])) {
+			items[item_count] = entry;
+			item_count++;
+		}
+
+		/* Skips spaces, and at most one comma that must be followed by another item. */
+		index = values_skip_space(tokens, count, index);
+		if (index < count && tokens[index].type == CSS_TOKEN_COMMA) {
+			index = values_skip_space(tokens, count, index + 1U);
+			if (index >= count)
+				return EINVAL;
+		}
+	}
+	if (item_count == 0U)
+		return EINVAL;
+
+	/* Stores the parsed list in the parse's arena. */
+	layers = wb_arena_alloc(parse->arena, sizeof(*layers));
+	if (layers == NULL)
+		return ENOMEM;
+	layers->items = wb_arena_alloc(parse->arena, item_count * sizeof(*layers->items));
+	if (layers->items == NULL)
+		return ENOMEM;
+	memcpy(layers->items, items, item_count * sizeof(*layers->items));
+	layers->count = item_count;
+	value->kind = CSS_VALUE_LAYERS;
+	value->layers = layers;
+	return 0;
+}
+
 /* Parses view-transition-class: none, or one or more custom identifiers, kept as one atom of them joined by spaces. */
 static int
 values_view_transition_class(
@@ -13556,6 +13669,7 @@ values_takes_length(
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_COLUMN_WIDTH:
 	case CSS_PROP_STROKE_WIDTH:
+	case CSS_PROP_STROKE_DASHOFFSET:
 	case CSS_PROP_VERTICAL_ALIGN:
 		return 1;
 	default:
@@ -13644,7 +13758,7 @@ values_calc(
 		 * A number is no length, zero included; only stroke-width takes
 		 * one, in pixels (held at zero when it is used, as is a negative one).
 		 */
-		if (property != CSS_PROP_STROKE_WIDTH)
+		if (property != CSS_PROP_STROKE_WIDTH && property != CSS_PROP_STROKE_DASHOFFSET)
 			return EINVAL;
 		value->kind = CSS_VALUE_LENGTH;
 		value->number = calc.sums[0].px;
