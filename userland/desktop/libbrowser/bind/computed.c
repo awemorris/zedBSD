@@ -6142,8 +6142,26 @@ computed_background_entry(
 	int error;
 
 	/* The keywords. */
-	if (property == COMPUTED_BACKGROUND_REPEAT)
-		return computed_name(computed_repeats, 4, layer->repeat, out);
+	if (property == COMPUTED_BACKGROUND_REPEAT) {
+		static const char *const repeat_axes[4] = { "repeat", "space", "round", "no-repeat" };
+		int across;
+		int down;
+
+		if (layer->repeat < 4)
+			return computed_name(computed_repeats, 4, layer->repeat, out);
+		across = (layer->repeat - 4) / 4;
+		down = (layer->repeat - 4) % 4;
+		if (across < 0 || across >= 4 || down < 0 || down >= 4)
+			return computed_ascii("repeat", out);
+		if (across == down)
+			return computed_ascii(repeat_axes[across], out);
+		error = computed_ascii(repeat_axes[across], out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii(repeat_axes[down], out);
+		return error;
+	}
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
 		return computed_name(computed_attachments, 2, layer->attachment, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)

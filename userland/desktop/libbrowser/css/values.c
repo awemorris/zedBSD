@@ -1460,8 +1460,8 @@ static const struct values_keyword values_repeat[] = {
 	{ "repeat-x", CSS_REPEAT_X },
 	{ "repeat-y", CSS_REPEAT_Y },
 	{ "no-repeat", CSS_REPEAT_NONE },
-	{ "space", CSS_REPEAT_BOTH },
-	{ "round", CSS_REPEAT_BOTH },
+	{ "space", 9 },
+	{ "round", 14 },
 	{ NULL, 0 }
 };
 
@@ -5727,6 +5727,94 @@ css_value_canonical(
 						*handled = 1;
 				}
 			}
+		}
+		wb_arena_release(&arena);
+		wb_units_release(&units);
+		return error;
+	}
+	if (vm_string_equal_ascii(name, "background-repeat") || vm_string_equal_ascii(name, "mask-repeat") ||
+	    vm_string_equal_ascii(name, "-webkit-mask-repeat")) {
+		static const char *const repeat_axes[4] = { "repeat", "space", "round", "no-repeat" };
+		size_t seg_start;
+		size_t seg_end;
+		size_t p_starts[4];
+		size_t p_lengths[4];
+		size_t comps;
+		int layers;
+
+		wb_units_init(&units);
+		wb_arena_init(&arena, 0);
+		error = vm_string_append_units(value, &units);
+		if (error == 0)
+			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+		if (error == 0) {
+			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+				count--;
+			layers = 0;
+			seg_start = 0;
+			while (error == 0 && seg_start < count) {
+				int a;
+				int b;
+
+				seg_end = seg_start;
+				while (seg_end < count && tokens[seg_end].type != CSS_TOKEN_COMMA)
+					seg_end++;
+				comps = values_components(tokens + seg_start, seg_end - seg_start, p_starts, p_lengths, 4U);
+				if (comps < 1U || comps > 2U || p_lengths[0] != 1U || (comps == 2U && p_lengths[1] != 1U)) {
+					layers = 0;
+					break;
+				}
+				if (layers > 0)
+					error = shape_put(out, ", ");
+				if (error == 0 && comps == 1U) {
+					if (css_ident_equal(&tokens[seg_start + p_starts[0]], "repeat-x"))
+						error = shape_put(out, "repeat-x");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "repeat-y"))
+						error = shape_put(out, "repeat-y");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "repeat"))
+						error = shape_put(out, "repeat");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "no-repeat"))
+						error = shape_put(out, "no-repeat");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "space"))
+						error = shape_put(out, "space");
+					else if (css_ident_equal(&tokens[seg_start + p_starts[0]], "round"))
+						error = shape_put(out, "round");
+					else {
+						layers = 0;
+						break;
+					}
+				} else if (error == 0) {
+					a = -1;
+					b = -1;
+					for (at = 0; at < 4U; at++) {
+						if (css_ident_equal(&tokens[seg_start + p_starts[0]], repeat_axes[at]))
+							a = (int)at;
+						if (css_ident_equal(&tokens[seg_start + p_starts[1]], repeat_axes[at]))
+							b = (int)at;
+					}
+					if (a < 0 || b < 0) {
+						layers = 0;
+						break;
+					}
+					if (a == 0 && b == 3)
+						error = shape_put(out, "repeat-x");
+					else if (a == 3 && b == 0)
+						error = shape_put(out, "repeat-y");
+					else if (a == b)
+						error = shape_put(out, repeat_axes[a]);
+					else {
+						error = shape_put(out, repeat_axes[a]);
+						if (error == 0)
+							error = shape_put(out, " ");
+						if (error == 0)
+							error = shape_put(out, repeat_axes[b]);
+					}
+				}
+				layers++;
+				seg_start = seg_end < count ? seg_end + 1U : count;
+			}
+			if (error == 0 && layers > 0)
+				*handled = 1;
 		}
 		wb_arena_release(&arena);
 		wb_units_release(&units);
@@ -12997,24 +13085,21 @@ values_repeat_parts(
 	if (second == CSS_REPEAT_X || second == CSS_REPEAT_Y)
 		return EINVAL;
 
-	/* The axes that do not repeat. */
-	across = 0;
-	if (value->keyword == CSS_REPEAT_NONE)
-		across = 1;
-	down = 0;
-	if (second == CSS_REPEAT_NONE)
-		down = 1;
+	/* Map each single-axis keyword to 0=repeat, 1=space, 2=round, 3=no-repeat. */
+	across = value->keyword == CSS_REPEAT_BOTH ? 0 : value->keyword == 9 ? 1 : value->keyword == 14 ? 2 : 3;
+	down = second == CSS_REPEAT_BOTH ? 0 : second == 9 ? 1 : second == 14 ? 2 : 3;
 
-	/* Decide by the axes that do not repeat. */
-	if (!across && !down) {
+	/* Standard 4 repeat modes stay 0..3; any space/round pair is encoded as 4 + across*4 + down. */
+	if (across == 0 && down == 0)
 		value->keyword = CSS_REPEAT_BOTH;
-	} else if (!across) {
+	else if (across == 0 && down == 3)
 		value->keyword = CSS_REPEAT_X;
-	} else if (!down) {
+	else if (across == 3 && down == 0)
 		value->keyword = CSS_REPEAT_Y;
-	} else {
+	else if (across == 3 && down == 3)
 		value->keyword = CSS_REPEAT_NONE;
-	}
+	else
+		value->keyword = 4 + across * 4 + down;
 
 	/* Succeeded: the repeat. */
 	return 0;
