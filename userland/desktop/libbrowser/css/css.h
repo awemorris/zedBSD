@@ -1956,6 +1956,7 @@ struct css_style {
 	int stroke_linecap;
 	int stroke_linejoin;
 	int fill_rule;
+	int clip_rule;
 	int text_anchor;
 	int dominant_baseline;
 	struct vm_string *fill_url;
@@ -2555,6 +2556,7 @@ int css_try_order_serialize(int order, struct wb_units *out);
 const char *const *css_anchor_shorthand_longhands(const struct vm_string *name);
 int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_contain_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);

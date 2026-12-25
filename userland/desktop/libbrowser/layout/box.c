@@ -88,6 +88,7 @@ static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
 static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
+static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -310,6 +311,7 @@ box_build_tree(
 			tree->counters = NULL;
 			tree->counter_count = 0;
 			tree->counter_capacity = 0;
+			tree->counter_floor = 0;
 			return error;
 		}
 		break;
@@ -320,6 +322,7 @@ box_build_tree(
 	tree->counters = NULL;
 	tree->counter_count = 0;
 	tree->counter_capacity = 0;
+	tree->counter_floor = 0;
 	tree->quote_depth = 0;
 
 	/* The styles are all given: the computing ahead is done, and tells what it did. */
@@ -555,6 +558,7 @@ layout_build_unskipped_within(
 	tree->counters = NULL;
 	tree->counter_count = 0;
 	tree->counter_capacity = 0;
+	tree->counter_floor = 0;
 	tree->quote_depth = 0;
 	if (error != 0 || !*made) {
 		*made = 0;
@@ -1822,8 +1826,9 @@ layout_clips(
 		is_body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 	}
 
-	/* The body gives its overflow to the viewport when the root keeps visible. */
+	/* The body gives its overflow to the viewport when the root keeps visible and propagation is not stopped. */
 	if (is_body &&
+	    !layout_propagation_stopped(box->parent) &&
 	    box->parent->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
 	    box->parent->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
@@ -2410,18 +2415,16 @@ box_root_flow(
 	struct layout_tree *tree,
 	struct layout_box *root)
 {
-	const struct dom_element *element;
 	struct css_style *style;
 	struct layout_box *child;
-	int is_body;
 
-	/* The first child box of a body element. */
+	/* Containment on the root or body stops writing-mode and direction propagation. */
+	if (layout_propagation_stopped(root))
+		return 0;
+
+	/* The first child box of an HTML body element. */
 	for (child = root->first_child; child != NULL; child = child->next) {
-		if (child->node == NULL || child->node->type != DOM_ELEMENT)
-			continue;
-		element = (const struct dom_element *)child->node;
-		is_body = vm_string_equal_ascii(element->local_name, "body");
-		if (!is_body)
+		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
 			continue;
 
 		/* Its flow is the root's. */
@@ -2766,6 +2769,9 @@ box_build_element(
 	int is_iframe;
 	int is_loaded_object;
 	int list_value;
+	size_t saved_counter_floor;
+	int saved_quote_depth;
+	int scoped_style;
 	int atomic;
 	int kind;
 	int item;
@@ -2775,6 +2781,9 @@ box_build_element(
 	foreign = tree->foreign_next;
 	tree->foreign_next = NULL;
 	content = NULL;
+	saved_counter_floor = 0;
+	saved_quote_depth = 0;
+	scoped_style = 0;
 
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -3051,6 +3060,14 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_AHEAD, started);
 	}
 
+	/* Style containment scopes counter mutations and quote depth to the box's subtree. */
+	if ((layout_containment(box) & 8U) != 0U) {
+		saved_counter_floor = tree->counter_floor;
+		saved_quote_depth = tree->quote_depth;
+		tree->counter_floor = tree->counter_count;
+		scoped_style = 1;
+	}
+
 	/* The ::before box, the children, the ::after box, then the fix-ups a block needs. */
 	started = 0;
 	if (tree->construct_profile)
@@ -3123,6 +3140,10 @@ box_build_element(
 done:
 	/* The counters the element's descendants made go out of scope; a list's count is kept with its box; a list item's number is its own again. */
 	box_counters_leave(tree, depth);
+	if (scoped_style) {
+		tree->counter_floor = saved_counter_floor;
+		tree->quote_depth = saved_quote_depth;
+	}
 	if (error == 0 && box != NULL)
 		box_list_end_take(tree, element, box, depth);
 	if (style->display == CSS_DISPLAY_LIST_ITEM)
@@ -3791,6 +3812,21 @@ box_counter_innermost(
 	return NULL;
 }
 
+/* Finds the innermost counter of a name inside the current style containment scope; NULL for none. */
+static struct layout_counter *
+box_counter_scoped(
+	struct layout_tree *tree,
+	const struct vm_string *key)
+{
+	size_t index;
+
+	for (index = tree->counter_count; index > tree->counter_floor; index--) {
+		if (box_counter_named(&tree->counters[index - 1U], key))
+			return &tree->counters[index - 1U];
+	}
+	return NULL;
+}
+
 /* Makes a counter in the stack (none when the room runs out); returns it, or NULL. */
 static struct layout_counter *
 box_counter_push(
@@ -3852,7 +3888,7 @@ box_counter_add(
 	struct layout_counter *counter;
 	int64_t sum;
 
-	counter = box_counter_innermost(tree, key);
+	counter = box_counter_scoped(tree, key);
 	if (counter == NULL)
 		counter = box_counter_push(tree, key, 0, depth);
 	if (counter == NULL)
@@ -3875,7 +3911,7 @@ box_counter_set(
 {
 	struct layout_counter *counter;
 
-	counter = box_counter_innermost(tree, key);
+	counter = box_counter_scoped(tree, key);
 	if (counter == NULL)
 		counter = box_counter_push(tree, key, 0, depth);
 	if (counter != NULL)
@@ -4012,11 +4048,11 @@ box_counters_apply(
 	 * (the entries of this depth at the top of the stack) of a name the outer ones have are dropped.
 	 */
 	first = tree->counter_count;
-	while (first > 0 && tree->counters[first - 1U].depth == depth)
+	while (first > tree->counter_floor && tree->counters[first - 1U].depth == depth)
 		first--;
 	kept = first;
 	for (index = first; index < tree->counter_count; index++) {
-		for (outer = 0; outer < first; outer++) {
+		for (outer = tree->counter_floor; outer < first; outer++) {
 			if (box_counter_named(&tree->counters[outer], tree->counters[index].name))
 				break;
 		}
@@ -4059,7 +4095,7 @@ box_counters_apply(
 	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
 	 */
 	if (style->display == CSS_DISPLAY_LIST_ITEM) {
-		counter = box_counter_innermost(tree, NULL);
+		counter = box_counter_scoped(tree, NULL);
 		counts = !box_counter_listed(style->counter_increment, NULL) && (element == NULL || !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SUMMARY));
 		numbered = element != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI) && style->counter_set == NULL &&
 		    box_attribute_integer(element, "value", &start);
@@ -4067,6 +4103,8 @@ box_counters_apply(
 		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
 			tree->ordered_content = 1;
 		if ((counts || numbered) && style->list_style == CSS_LIST_DECIMAL && (counter == NULL || (counter->depth == depth && !counter->list)))
+			tree->ordered_content = 1;
+		if ((counts || numbered) && counter == NULL && tree->counter_floor > 0 && box_counter_innermost(tree, NULL) != NULL)
 			tree->ordered_content = 1;
 		if (counts)
 			box_counter_add(tree, NULL, counter != NULL && counter->reversed ? -1 : 1, depth);

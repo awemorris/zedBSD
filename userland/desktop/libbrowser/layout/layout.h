@@ -1209,6 +1209,7 @@ struct layout_tree {
 	struct layout_counter *counters;
 	size_t counter_count;
 	size_t counter_capacity;
+	size_t counter_floor;
 	int quote_depth;
 	/* The number the list item built last took (its list-item counter's value), for its marker. */
 	int list_value;
@@ -1529,6 +1530,41 @@ layout_containment(
 	    display == CSS_DISPLAY_TABLE_COLUMN)
 		bits &= 8U;
 	return bits;
+}
+
+/*
+ * Tells whether containment on the root element or its first HTML body child
+ * stops propagation of body properties to the viewport, canvas, and initial
+ * containing block (css-contain-2 section 2).
+ */
+static inline int
+layout_propagation_stopped(
+	const struct layout_box *root)
+{
+	const struct layout_box *child;
+
+	if (root == NULL)
+		return 0;
+
+	/* Containment on the root element stops propagation from the body. */
+	if (root->style != NULL &&
+	    (root->style->contain != 0 ||
+	     root->style->container_type != CSS_CONTAINER_NORMAL ||
+	     root->style->content_visibility != 0))
+		return 1;
+
+	/* Containment on the first HTML body child also stops propagation. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
+			continue;
+		if (child->style != NULL &&
+		    (child->style->contain != 0 ||
+		     child->style->container_type != CSS_CONTAINER_NORMAL ||
+		     child->style->content_visibility != 0))
+			return 1;
+		break;
+	}
+	return 0;
 }
 
 /*
