@@ -1877,7 +1877,7 @@ static int values_background_pair_entry(struct css_parse *parse, const struct cs
 static int values_layers_value(struct css_parse *parse, size_t capacity, struct css_value_layers **layers, struct css_value *value);
 static size_t values_list_layers(const struct css_token *tokens, size_t count);
 static size_t values_function_length(const struct css_token *tokens, size_t count);
-static int values_filter_argument(const struct css_token *token, int kind, struct css_value *amount);
+static int values_filter_argument(struct css_parse *parse, const struct css_token *tokens, size_t count, int kind, struct css_value *amount);
 static int values_filters(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_url(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_image_set(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -4242,6 +4242,37 @@ shadow_append_dimension(
 	return error;
 }
 
+/* Appends a filter argument, simplifying constant calc() expressions to calc(<value>). */
+static int
+filter_append_arg(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count)
+{
+	struct values_fixed fixed;
+	char buf[64];
+	const char *suffix;
+	double val;
+
+	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "calc") &&
+	    values_fixed_calc(tokens, count, &fixed) == 0) {
+		suffix = "";
+		if (fixed.type == VALUES_FIXED_LENGTH)
+			suffix = "px";
+		else if (fixed.type == VALUES_FIXED_PERCENT)
+			suffix = "%";
+		else if (fixed.type == VALUES_FIXED_ANGLE)
+			suffix = "deg";
+		else if (fixed.type != VALUES_FIXED_NUMBER)
+			return shadow_append_source(out, units, &tokens[0], &tokens[count - 1U]);
+		val = fixed.value == 0.0 ? 0.0 : fixed.value;
+		snprintf(buf, sizeof(buf), "calc(%g%s)", val, suffix);
+		return filter_append(out, buf, strlen(buf));
+	}
+	return shadow_append_source(out, units, &tokens[0], &tokens[count - 1U]);
+}
+
 /*
  * Writes a filter list in the canonical form the specified value serializes to: a bare zero gets its unit (blur's
  * length, hue-rotate's angle, a drop-shadow's lengths), a drop-shadow's color comes first (a hex color as rgb() or
@@ -4352,7 +4383,7 @@ css_filter_canonical(
 			    tokens[arg_start].number > 1.0)
 				error = filter_append(out, "1", 1U);
 			else if (arg_start < arg_end)
-				error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+				error = filter_append_arg(out, units.data, &tokens[arg_start], arg_end - arg_start);
 		} else if (css_ident_equal(token, "drop-shadow")) {
 			/* Reorders drop-shadow arguments with the color first and lengths after. */
 			lengths.length = 0;
@@ -4385,7 +4416,7 @@ css_filter_canonical(
 					else if (error == 0 && arg->type == CSS_TOKEN_DIMENSION)
 						error = shadow_append_dimension(&lengths, arg);
 					else if (error == 0)
-						error = shadow_append_source(&lengths, units.data, arg, arg + sub_used - 1U);
+						error = filter_append_arg(&lengths, units.data, arg, sub_used);
 				} else if (colors == 0) {
 					color_first = arg;
 					color_last = arg + sub_used - 1U;
@@ -4409,7 +4440,7 @@ css_filter_canonical(
 			if (error == 0 && lengths.length != 0U)
 				error = wb_units_append(out, lengths.data, lengths.length);
 		} else if (arg_start < arg_end) {
-			error = shadow_append_source(out, units.data, &tokens[arg_start], &tokens[arg_end - 1U]);
+			error = filter_append_arg(out, units.data, &tokens[arg_start], arg_end - arg_start);
 		}
 		if (error == 0)
 			error = filter_append(out, ")", 1U);
@@ -17345,12 +17376,12 @@ values_filters(
 		if (filter->kind == CSS_FILTER_DROP_SHADOW) {
 			if (used < 3U)
 				return EINVAL;
-			error = values_one_shadow(NULL, tokens + index + 1U, used - 2U, &filter->shadow);
+			error = values_one_shadow(parse, tokens + index + 1U, used - 2U, &filter->shadow);
 			if (error != 0)
 				return error;
 			if (filter->shadow.inset || filter->shadow.written > 3 || filter->shadow.lengths[0].unit == CSS_DUNIT_PERCENT ||
 			    filter->shadow.lengths[1].unit == CSS_DUNIT_PERCENT || filter->shadow.lengths[2].unit == CSS_DUNIT_PERCENT ||
-			    filter->shadow.lengths[2].number < 0)
+			    (filter->shadow.lengths[2].unit != CSS_DUNIT_CALC && filter->shadow.lengths[2].number < 0))
 				return EINVAL;
 			list->count++;
 			index += used;
@@ -17364,15 +17395,15 @@ values_filters(
 		if (filter->kind != CSS_FILTER_BLUR && filter->kind != CSS_FILTER_HUE_ROTATE)
 			filter->amount.number = 1.0f;
 
-		/* Otherwise one token, with whitespace around it allowed. */
+		/* Otherwise one component (a token or a math function), with whitespace around it allowed. */
 		parts = values_components(tokens + index + 1U, used - 2U, &part_start, &part_length, 1U);
 		if (parts > 0) {
 			part_end = index + 1U + part_start + part_length;
 			while (part_end < index + used - 1U && tokens[part_end].type == CSS_TOKEN_WHITESPACE)
 				part_end++;
-			if (part_length != 1U || part_end != index + used - 1U)
+			if (part_length < 1U || part_end != index + used - 1U)
 				return EINVAL;
-			error = values_filter_argument(&tokens[index + 1U + part_start], filter->kind, &filter->amount);
+			error = values_filter_argument(parse, &tokens[index + 1U + part_start], part_length, filter->kind, &filter->amount);
 			if (error != 0)
 				return error;
 		}
@@ -17387,10 +17418,14 @@ values_filters(
 /* Parses one filter function's argument: a length for blur, an angle in degrees for hue-rotate, else a non-negative number or percentage. */
 static int
 values_filter_argument(
-	const struct css_token *token,
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
 	int kind,
 	struct css_value *amount)
 {
+	struct values_fixed fixed;
+	const struct css_token *token;
 	size_t index;
 	double number;
 	static const struct {
@@ -17398,7 +17433,42 @@ values_filter_argument(
 		double scale;
 	} angles[] = { { "deg", 1.0 }, { "grad", 0.9 }, { "rad", 57.29577951308232 }, { "turn", 360.0 } };
 
+	token = &tokens[0];
 	amount->kind = CSS_VALUE_LENGTH;
+	if (count > 1U && token->type == CSS_TOKEN_FUNCTION) {
+		if (kind == CSS_FILTER_BLUR) {
+			if (parse == NULL || values_calc(parse, CSS_PROP_WIDTH, tokens, count, amount) != 0)
+				return EINVAL;
+			if (amount->unit == CSS_DUNIT_CALC && values_calc_has_percent(amount->calc))
+				return EINVAL;
+			return 0;
+		}
+		if (values_fixed_calc(tokens, count, &fixed) != 0)
+			return EINVAL;
+		amount->unit = CSS_DUNIT_PX;
+		if (kind == CSS_FILTER_HUE_ROTATE) {
+			if (fixed.type != VALUES_FIXED_ANGLE)
+				return EINVAL;
+			amount->number = (float)fixed.value;
+			return 0;
+		}
+		if (fixed.type == VALUES_FIXED_NUMBER) {
+			number = fixed.value;
+		} else if (fixed.type == VALUES_FIXED_PERCENT) {
+			number = fixed.value / 100.0;
+		} else {
+			return EINVAL;
+		}
+		if (number < 0.0)
+			number = 0.0;
+		if ((kind == CSS_FILTER_GRAYSCALE || kind == CSS_FILTER_INVERT ||
+		     kind == CSS_FILTER_OPACITY || kind == CSS_FILTER_SEPIA) && number > 1.0)
+			number = 1.0;
+		amount->number = (float)number;
+		return 0;
+	}
+	if (count != 1U)
+		return EINVAL;
 	if (kind == CSS_FILTER_BLUR) {
 		/* A non-negative length. */
 		if (values_length(token, 0, amount) != 0 || amount->unit == CSS_DUNIT_PERCENT || amount->number < 0)

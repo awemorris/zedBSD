@@ -30315,7 +30315,7 @@ cascade_filters(
 		}
 		if (declared->kind == CSS_FILTER_BLUR) {
 			length = cascade_length(engine, &declared->amount, style->font_size);
-			built[index].amount = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].amount = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 		}
 		made++;
 	}
