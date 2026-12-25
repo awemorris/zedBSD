@@ -309,6 +309,13 @@ DRAW_IMAGE_GLYPH(
 
                         /* Only a blended pixel reads what is there already. */
                         dst_pix = *dst_ptr;
+                        dst_a = hal_get_pixel_a(dst_pix);
+
+                        /* Over a clear pixel there is no colour to blend with. */
+                        if (dst_a == 0) {
+                                *dst_ptr++ = ((uint32_t)src_a << 24) | (src_pix & 0xffffff);
+                                continue;
+                        }
 
                         /* The destination keeps what the source leaves uncovered. */
                         rest = 255 - src_a;
@@ -324,7 +331,6 @@ DRAW_IMAGE_GLYPH(
                         dst_b = alphatable[rest][dst_pix & 0xff];
 
                         /* The result is as opaque as the more opaque of the two. */
-                        dst_a = hal_get_pixel_a(dst_pix);
                         alpha_i = src_a > dst_a ? src_a : dst_a;
 
                         /* Store to the destination. */
@@ -342,7 +348,7 @@ DRAW_IMAGE_GLYPH(
         hal_pixel_t * RESTRICT src_ptr;
         hal_pixel_t * RESTRICT dst_ptr;
         float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
-        uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
+        uint32_t src_pix, dst_pix, dst_a_i, alpha_i, cover, blended;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         if (alpha < 0)
@@ -379,15 +385,25 @@ DRAW_IMAGE_GLYPH(
                         dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
                         dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
                         dst_b = dst_a * (float)(dst_pix & 0xff);
+
+                        /* The result is as opaque as the more opaque of the two. */
+                        cover = (uint32_t)(src_a * 255.0f);
                         dst_a_i = hal_get_pixel_a(dst_pix);
+                        alpha_i = cover > dst_a_i ? cover : dst_a_i;
 
-                        alpha_i = src_a > dst_a ? (uint32_t)(src_a * 255.0f) : dst_a_i;
+                        blended = (alpha_i << 24) |
+                                  ((uint32_t)(src_r + dst_r) << 16) |
+                                  ((uint32_t)(src_g + dst_g) << 8) |
+                                  (uint32_t)(src_b + dst_b);
 
-                        /* Store to the destination. */
-                        *dst_ptr++ = (alpha_i << 24) |
-                                     ((uint32_t)(src_r + dst_r) << 16) |
-                                     ((uint32_t)(src_g + dst_g) << 8) |
-                                     (uint32_t)(src_b + dst_b);
+                        /*
+                         * Over a clear pixel there is no colour to blend with:
+                         * take the source's.  A source that covers nothing
+                         * leaves the destination alone.
+                         */
+                        if (dst_a_i == 0)
+                                blended = (cover << 24) | (src_pix & 0xffffff);
+                        *dst_ptr++ = cover == 0 ? dst_pix : blended;
                 }
                 src_ptr += src_line_inc;
                 dst_ptr += dst_line_inc;
@@ -412,7 +428,7 @@ DRAW_IMAGE_EMOJI(
         hal_pixel_t * RESTRICT src_ptr;
         hal_pixel_t * RESTRICT dst_ptr;
         float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
-        uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
+        uint32_t src_pix, dst_pix, dst_a_i, alpha_i, cover, blended;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
         if (alpha < 0)
@@ -445,14 +461,25 @@ DRAW_IMAGE_EMOJI(
                         dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
                         dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
                         dst_b = dst_a * (float)(dst_pix & 0xff);
+
+                        /* The result is as opaque as the more opaque of the two. */
+                        cover = (uint32_t)(src_a * 255.0f);
                         dst_a_i = hal_get_pixel_a(dst_pix);
+                        alpha_i = cover > dst_a_i ? cover : dst_a_i;
 
-                        alpha_i = src_a > dst_a ? (uint32_t)(src_a * 255.0f) : dst_a_i;
+                        blended = (alpha_i << 24) |
+                                  ((uint32_t)(src_r + dst_r) << 16) |
+                                  ((uint32_t)(src_g + dst_g) << 8) |
+                                  (uint32_t)(src_b + dst_b);
 
-                        *dst_ptr++ = (alpha_i << 24) |
-                                     ((uint32_t)(src_r + dst_r) << 16) |
-                                     ((uint32_t)(src_g + dst_g) << 8) |
-                                     (uint32_t)(src_b + dst_b);
+                        /*
+                         * Over a clear pixel there is no colour to blend with:
+                         * take the source's.  A source that covers nothing
+                         * leaves the destination alone.
+                         */
+                        if (dst_a_i == 0)
+                                blended = (cover << 24) | (src_pix & 0xffffff);
+                        *dst_ptr++ = cover == 0 ? dst_pix : blended;
                 }
                 src_ptr += src_line_inc;
                 dst_ptr += dst_line_inc;
