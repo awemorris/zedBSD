@@ -347,12 +347,16 @@ js_enter_function(
 		parser->context.in_async = 1;
 	parser->context.in_class_field = 0;
 	parser->context.in_static_block = 0;
+	parser->context.in_parameters = 0;
 	parser->context.no_arguments = 0;
 	parser->context.super_call = 0;
 	parser->context.super_property = method;
 	parser->context.new_target = 1;
 	parser->context.in_iteration = 0;
 	parser->context.in_switch = 0;
+	parser->context.last_yield = 0;
+	parser->context.last_await = 0;
+	parser->context.last_await_ident = 0;
 	parser->context.labels = NULL;
 }
 
@@ -367,9 +371,12 @@ js_parse_parameters(
 	struct js_node *last;
 	struct js_node *parameter;
 	struct js_node *element;
+	int in_parameters;
 
-	/* The list between the parentheses. */
+	/* The list between the parentheses (yield and await expressions are forbidden inside). */
 	js_expect(parser, JS_P_LPAREN);
+	in_parameters = parser->context.in_parameters;
+	parser->context.in_parameters = 1;
 	last = NULL;
 	while (parser->lexer.token.punctuator != JS_P_RPAREN) {
 		/* A rest parameter ends the list. */
@@ -402,7 +409,8 @@ js_parse_parameters(
 		js_next(parser);
 	}
 
-	/* The closing parenthesis. */
+	/* Restores the parameter flag and consumes the closing parenthesis. */
+	parser->context.in_parameters = in_parameters;
 	js_expect(parser, JS_P_RPAREN);
 }
 
@@ -439,6 +447,10 @@ js_parse_identifier_reference(
 	word = token->word == JS_W_ARGUMENTS;
 	if (word && parser->context.no_arguments)
 		js_fail(parser, "arguments cannot be used in a class field or a static block");
+
+	/* Remember await as an identifier in case this becomes an async arrow's parameters. */
+	if (token->word == JS_W_AWAIT)
+		parser->context.last_await_ident = token->start + 1U;
 
 	/* The node. */
 	node = js_node_new(parser, JS_NODE_IDENTIFIER);
@@ -823,8 +835,11 @@ expr_yield(
 	struct js_token *token;
 	int ends;
 
-	/* The yield. */
+	/* The yield (forbidden inside formal parameters). */
+	if (parser->context.in_parameters)
+		js_fail(parser, "yield expression is not allowed in parameters");
 	node = js_node_new(parser, JS_NODE_YIELD);
+	parser->context.last_yield = node->offset + 1U;
 	js_next(parser);
 	token = &parser->lexer.token;
 
@@ -1072,9 +1087,10 @@ expr_unary(
 
 	/* await in an async function or a module's top level. */
 	if (parser->lexer.token.keyword == JS_W_AWAIT && (parser->context.in_async || (parser->module && !parser->context.in_function))) {
-		if (parser->context.in_class_field || parser->context.in_static_block)
+		if (parser->context.in_class_field || parser->context.in_static_block || parser->context.in_parameters)
 			js_fail(parser, "await is not allowed here");
 		node = js_node_new(parser, JS_NODE_AWAIT);
+		parser->context.last_await = node->offset + 1U;
 		if (parser->module && !parser->context.in_function)
 			parser->top_await = 1;
 		js_next(parser);
@@ -1703,7 +1719,7 @@ expr_word(
 		if (parser->lexer.token.kind == JS_TOKEN_IDENTIFIER && !parser->lexer.token.newline_before && can_arrow) {
 			arrow = expr_peek_is_arrow(parser);
 			if (arrow) {
-				if (parser->lexer.token.keyword == JS_W_AWAIT)
+				if (parser->lexer.token.word == JS_W_AWAIT)
 					js_fail(parser, "await cannot be an async arrow's parameter");
 				parameter = js_parse_identifier_reference(parser);
 				js_check_binding_name(parser, parameter);
@@ -1716,6 +1732,12 @@ expr_word(
 		if (parser->lexer.token.punctuator == JS_P_LPAREN && !parser->lexer.token.newline_before && can_arrow) {
 			arguments = expr_arguments(parser);
 			if (parser->lexer.token.punctuator == JS_P_ARROW && !parser->lexer.token.newline_before) {
+				if (parser->context.last_yield > start)
+					js_fail_at(parser, line, column, "yield expression is not allowed in arrow parameters");
+				if (parser->context.last_await > start)
+					js_fail_at(parser, line, column, "await expression is not allowed in arrow parameters");
+				if (parser->context.last_await_ident > start)
+					js_fail_at(parser, line, column, "await cannot be used in async arrow parameters");
 				last = NULL;
 				parameter = NULL;
 				for (item = arguments; item != NULL; item = next) {
@@ -1897,6 +1919,10 @@ expr_parenthesized(
 
 	/* => makes the elements an arrow's parameters. */
 	if (parser->lexer.token.punctuator == JS_P_ARROW && can_arrow) {
+		if (parser->context.last_yield > start)
+			js_fail_at(parser, line, column, "yield expression is not allowed in arrow parameters");
+		if (parser->context.last_await > start)
+			js_fail_at(parser, line, column, "await expression is not allowed in arrow parameters");
 		parameters = NULL;
 		last = NULL;
 		for (element = first; element != NULL; element = next) {
@@ -2146,6 +2172,8 @@ js_parse_property_definition(
 		js_fail_at(parser, key->line, key->column, "yield cannot be a shorthand property here");
 	if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
 		js_fail_at(parser, key->line, key->column, "await cannot be a shorthand property here");
+	if (key->word == JS_W_AWAIT)
+		parser->context.last_await_ident = key->offset + 1U;
 	property->flags |= JS_FLAG_SHORTHAND;
 	value = js_node_new(parser, JS_NODE_IDENTIFIER);
 	*value = *key;

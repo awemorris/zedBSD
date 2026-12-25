@@ -210,6 +210,7 @@ struct js_context {
 	int in_async;
 	int in_class_field;
 	int in_static_block;
+	int in_parameters;
 	int no_arguments;
 	int strict;
 	int super_call;
@@ -217,6 +218,10 @@ struct js_context {
 	int new_target;
 	int in_iteration;
 	int in_switch;
+	/* Position + 1 of the last yield/await expression or await identifier in this context (0: none), for arrow parameter checks. */
+	uint32_t last_yield;
+	uint32_t last_await;
+	uint32_t last_await_ident;
 	struct js_label *labels;
 };
 

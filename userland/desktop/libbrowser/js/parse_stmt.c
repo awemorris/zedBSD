@@ -1880,6 +1880,8 @@ stmt_binding_object(
 				js_fail_at(parser, key->line, key->column, "yield cannot be bound here");
 			if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
 				js_fail_at(parser, key->line, key->column, "await cannot be bound here");
+			if (key->word == JS_W_AWAIT)
+				parser->context.last_await_ident = key->offset + 1U;
 			js_check_binding_name(parser, key);
 			target = js_node_new(parser, JS_NODE_IDENTIFIER);
 			*target = *key;
