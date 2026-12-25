@@ -171,6 +171,8 @@ struct js_token {
 	double number;
 };
 
+struct js_property;
+
 /*
  * The lexer: the source, where it is, the line it is on and where that
  * line starts, the token just read, and whether the source is a module
@@ -195,6 +197,9 @@ struct js_lexer {
 	uint32_t previous_end;
 	struct js_token token;
 	struct js_parser *parser;
+	/* Cached Unicode ID_Start and ID_Continue tables for non-ASCII identifier characters. */
+	const struct js_property *id_start;
+	const struct js_property *id_continue;
 	struct wb_units cooked;
 	struct wb_units raw;
 };
