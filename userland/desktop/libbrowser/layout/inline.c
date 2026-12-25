@@ -1898,12 +1898,12 @@ inline_last_baseline(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
-	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->applied != NULL &&
-	    (box->memo->applied->baselines & 4U) != 0U) {
-		if ((box->memo->applied->baselines & 2U) == 0U)
+	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
+	if ((box->sized || (box->replayed && box->reuse_skipped)) && box->memo != NULL && box->memo->applied != NULL &&
+	    (box->memo->applied->out.baselines & 4U) != 0U) {
+		if ((box->memo->applied->out.baselines & 2U) == 0U)
 			return 0;
-		*baseline = box->memo->applied->last_baseline;
+		*baseline = box->memo->applied->out.last_baseline;
 		return 1;
 	}
 
@@ -7249,12 +7249,12 @@ inline_first_baseline(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
-	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->applied != NULL &&
-	    (box->memo->applied->baselines & 4U) != 0U) {
-		if ((box->memo->applied->baselines & 1U) == 0U)
+	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
+	if ((box->sized || (box->replayed && box->reuse_skipped)) && box->memo != NULL && box->memo->applied != NULL &&
+	    (box->memo->applied->out.baselines & 4U) != 0U) {
+		if ((box->memo->applied->out.baselines & 1U) == 0U)
 			return 0;
-		*baseline = box->memo->applied->first_baseline;
+		*baseline = box->memo->applied->out.first_baseline;
 		return 1;
 	}
 
