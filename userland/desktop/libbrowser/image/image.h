@@ -150,6 +150,9 @@ int img_bitmap_create(struct img_bitmap *bitmap, int width, int height);
 int img_bitmap_shape(struct img_bitmap *bitmap, int width, int height);
 void img_bitmap_drop_pixels(struct img_bitmap *bitmap);
 void img_bitmap_renew(struct img_bitmap *bitmap);
+
+/* A serial no bitmap and no other call has, for a picture that is told apart as a bitmap is (a video's planes). */
+uint64_t img_serial_next(void);
 int img_bitmap_writable(struct img_bitmap *bitmap);
 int img_bitmap_shared(const struct img_bitmap *bitmap);
 struct img_hold *img_hold_retain(const struct img_bitmap *bitmap);

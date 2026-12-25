@@ -34,7 +34,11 @@
  * its own (struct video_cpu): the presenter's thread posts the newest, the
  * drawing thread takes it when it draws, scales it to the size the item is
  * drawn at (a bitmap it keeps with the picture and draws again only when
- * either changed) and hands that to the renderer.  The posting side's
+ * either changed) and hands that to the renderer, or hands the renderer the
+ * picture's planes to draw them itself; the bitmap of a picture that was not
+ * asked for in two drawings in a row is let go.  A layer takes the newest
+ * picture once in a drawing, so that one drawing shows one picture however
+ * often the renderer asks.  The posting side's
  * fields are guarded by the lock; the rest of a slot is the drawing
  * thread's alone, and only the drawing thread moves the slots (it drops
  * the ended ones when it opens a drawing), so that a slot it holds stays
@@ -115,8 +119,10 @@ struct video_layer {
  * and is not drawn any more (outdated; these are guarded by the
  * lock); and the drawing thread's own: the picture it took (written under
  * the lock, which the page's thread reads to borrow it), which posting that
- * was, the scaler and the bitmap it scaled the picture into, and which
- * posting the bitmap shows.
+ * was, the scaler and the bitmap it scaled the picture into, which
+ * posting the bitmap shows, the drawing that last looked for a newer
+ * picture (looked), the serial the taken picture has for the renderers
+ * (serial) and the drawing that last asked for its bitmap (pictured).
  */
 struct video_cpu {
 	uint32_t id;
@@ -132,6 +138,9 @@ struct video_cpu {
 	struct media_scaler *scaler;
 	struct img_bitmap bitmap;
 	uint64_t scaled;
+	uint64_t looked;
+	uint64_t serial;
+	uint64_t pictured;
 };
 
 /*
@@ -189,6 +198,8 @@ struct view_video {
 	void (*redraw)(void *context);
 	void *redraw_context;
 	uint64_t scene_serial;
+	/* The number of the drawing being made (view_video_state_open counts them from 1). */
+	uint64_t drawing;
 	uint32_t ready[VIDEO_LAYERS];
 	struct paint_video_layer holes[VIDEO_LAYERS];
 	size_t hole_count;
@@ -218,6 +229,7 @@ static void video_set_last(struct view_video *video, struct video_layer *layer, 
 static struct video_source *video_source_find(struct view_video *video, struct media_engine *engine);
 static struct video_cpu *video_cpu_find(struct view_video *video, uint32_t id);
 static void video_cpu_release(struct video_cpu *cpu);
+static void video_cpu_take(struct view_video *video, struct video_cpu *cpu, struct media_frame **old);
 
 /*
  * Makes the board of a view, with no layer and no caps.
@@ -808,12 +820,8 @@ view_video_cpu_picture(
 		wb_mutex_unlock(&video->lock);
 		return posted ? NULL : &video_nothing;
 	}
-	if (cpu->pending != NULL) {
-		old = cpu->frame;
-		cpu->frame = cpu->pending;
-		cpu->pending = NULL;
-		cpu->taken = cpu->posted;
-	}
+	video_cpu_take(video, cpu, &old);
+	cpu->pictured = video->drawing;
 
 	wb_mutex_unlock(&video->lock);
 
@@ -841,6 +849,87 @@ view_video_cpu_picture(
 		portable_atomic_fetch_add(&video->counts.cpu_scaled, 1, PORTABLE_RELAXED);
 	}
 	return &cpu->bitmap;
+}
+
+/*
+ * The drawing thread's planes of a layer's picture (the renderers ask for
+ * them through the drawing's state), from the same newest picture as
+ * view_video_cpu_picture takes.  A bitmap that neither this drawing nor the
+ * one before asked for is let go, so that a picture drawn from its planes
+ * does not keep one.  0 for a layer with no picture in the CPU's memory,
+ * one that ended or shows a later one the GPU holds, and a picture without
+ * planes: the renderer then asks view_video_cpu_picture.
+ */
+int
+view_video_cpu_planes(
+	void *context,
+	uint32_t layer,
+	struct paint_video_planes *planes)
+{
+	struct view_video *video;
+	struct video_cpu *cpu;
+	struct media_frame *old;
+	struct media_frame_planes found;
+	uint64_t drawing;
+	int error;
+
+	/* The slot, and the newest picture posted in place of the one taken before. */
+	video = context;
+	old = NULL;
+	wb_mutex_lock(&video->lock);
+
+	cpu = video_cpu_find(video, layer);
+	if (cpu == NULL || cpu->retired || cpu->outdated) {
+		wb_mutex_unlock(&video->lock);
+		return 0;
+	}
+	video_cpu_take(video, cpu, &old);
+	drawing = video->drawing;
+
+	wb_mutex_unlock(&video->lock);
+
+	/* The one before goes, with nothing held. */
+	media_frame_free(&old);
+
+	/* A slot with no picture taken has no planes. */
+	if (cpu->frame == NULL)
+		return 0;
+
+	/* A bitmap no one asked for in this drawing or the one before: the drawing that had it has ended. */
+	if (cpu->bitmap.pixels != NULL && cpu->pictured + 1U < drawing) {
+		img_bitmap_release(&cpu->bitmap);
+		cpu->scaled = 0U;
+	}
+
+	/* The planes of the picture; one without them is drawn from a bitmap. */
+	error = media_frame_planes(cpu->frame, &found);
+	if (error != 0)
+		return 0;
+
+	/* What the renderers are told of the picture. */
+	planes->luma = found.luma;
+	planes->chroma = found.chroma;
+	planes->pitch = found.pitch;
+	planes->width = found.width;
+	planes->height = found.height;
+	planes->full_range = found.full_range;
+	planes->serial = cpu->serial;
+
+	/* The colour matrix in the renderers' numbers. */
+	switch (found.colour) {
+	case MEDIA_COLOUR_709:
+		planes->colour = PAINT_VIDEO_709;
+		break;
+	case MEDIA_COLOUR_2020:
+		planes->colour = PAINT_VIDEO_2020;
+		break;
+	default:
+		planes->colour = PAINT_VIDEO_601;
+		break;
+	}
+
+	/* Succeeded: the planes of the picture this drawing shows. */
+	return 1;
 }
 
 /*
@@ -1253,6 +1342,9 @@ view_video_state_open(
 	ended_count = 0;
 	wb_mutex_lock(&video->lock);
 
+	/* A new drawing: each layer takes its newest picture again, once. */
+	video->drawing++;
+
 	/* The slots of the pictures in the CPU's memory whose layers ended go (the drawing thread alone moves them). */
 	index = 0;
 	while (index < video->cpu_count) {
@@ -1297,6 +1389,7 @@ view_video_state_open(
 	state->count = 0;
 	state->picture = view_video_cpu_picture;
 	state->picture_context = video;
+	state->planes = view_video_cpu_planes;
 }
 
 /*
@@ -1825,6 +1918,34 @@ video_cpu_find(
 
 	/* None. */
 	return NULL;
+}
+
+/*
+ * Takes the newest picture posted to a slot in place of the one taken before,
+ * once in a drawing (the board's lock is held).  The one before is given to
+ * the caller in old, to be freed once the lock is let go.
+ */
+static void
+video_cpu_take(
+	struct view_video *video,
+	struct video_cpu *cpu,
+	struct media_frame **old)
+{
+	/* This drawing has its picture already. */
+	if (cpu->looked == video->drawing)
+		return;
+	cpu->looked = video->drawing;
+
+	/* Nothing new was posted: the one taken before stays. */
+	if (cpu->pending == NULL)
+		return;
+
+	/* The newest is the drawing's, with a serial of its own. */
+	*old = cpu->frame;
+	cpu->frame = cpu->pending;
+	cpu->pending = NULL;
+	cpu->taken = cpu->posted;
+	cpu->serial = img_serial_next();
 }
 
 /* Lets go of what a slot holds: the picture posted and not taken, the one the drawing thread took, its scaler and its bitmap. */

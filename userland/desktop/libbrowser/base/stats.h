@@ -342,6 +342,8 @@ enum wb_stat {
 	WB_STAT_PAINT_REFRAME_WHOLE_COUNT,
 	/* The style engines made for the documents of frames (not the ones a verification makes). */
 	WB_STAT_STYLE_FRAME_ENGINES_COUNT,
+	/* The sheets parsed for the documents of frames; one kept from before is not parsed again. */
+	WB_STAT_STYLE_FRAME_SHEETS_COUNT,
 	/* The canvases' records of drawing: those started, those drawn into pixels again, the quads recorded and the bytes the records hold now. */
 	WB_STAT_CANVAS_RECORDS_COUNT,
 	WB_STAT_CANVAS_SETTLES_COUNT,

@@ -334,6 +334,21 @@ img_bitmap_drop_pixels(
 }
 
 /*
+ * Takes the next serial, which no bitmap has and no other call gives; any
+ * thread may call.
+ */
+uint64_t
+img_serial_next(
+	void)
+{
+	uint64_t serial;
+
+	/* The next one (it only grows). */
+	serial = portable_atomic_fetch_add(&img_next_serial, 1U, PORTABLE_RELAXED);
+	return serial;
+}
+
+/*
  * Gives a bitmap whose pixels were drawn again a new serial (a video's
  * picture), so that a GPU takes its pixels anew.
  */
@@ -342,7 +357,7 @@ img_bitmap_renew(
 	struct img_bitmap *bitmap)
 {
 	/* A serial no other bitmap has. */
-	bitmap->serial = portable_atomic_fetch_add(&img_next_serial, 1U, PORTABLE_RELAXED);
+	bitmap->serial = img_serial_next();
 }
 
 /*

@@ -52,6 +52,9 @@ struct page_paint_moved {
 /* The deepest chain of iframes the page goes through. */
 #define PAGE_FRAME_DEPTH	16
 
+/* The most bytes of live cells the heap of a worker may hold. */
+#define PAGE_WORKER_HEAP_LIMIT	((size_t)512U * 1024U * 1024U)
+
 /*
  * Where a page's console lines go: a function of the embedder's with its
  * context (NULL writes them to standard error).
@@ -1358,6 +1361,7 @@ int page_parallel_deep(void);
 void page_cache_report(struct page *page);
 void page_cache_fold(struct page *page);
 int page_heap_create(struct page_heap **shared, const void *stack_base);
+int page_heap_create_limited(struct page_heap **shared, const void *stack_base, size_t limit, int small);
 void page_heap_destroy(struct page_heap *shared);
 int page_create(struct page **page, const void *stack_base);
 int page_create_in(struct page **page, const void *stack_base, struct page_heap *shared);
@@ -1820,6 +1824,7 @@ struct browser_instance *page_instance(struct page *page);
 struct net_cookie_jar *page_cookies(struct page *page);
 int page_note_location(struct page *page, const char *location);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
+int page_load_worker(struct page *page, const char *url, const struct bind_origin *origin, int insecure);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);

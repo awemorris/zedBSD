@@ -1398,7 +1398,7 @@ expr_super(
 	/* A call, in a derived class's constructor. */
 	if (parser->lexer.token.punctuator == JS_P_LPAREN) {
 		if (!parser->context.super_call)
-			js_fail(parser, "'super' keyword unexpected here");
+			js_fail(parser, "'super' has no meaning here");
 		return node;
 	}
 

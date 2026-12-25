@@ -607,6 +607,12 @@ decode_jpeg(
 	jpeg_mem_src(&cinfo, data, (unsigned long)size);
 	jpeg_read_header(&cinfo, TRUE);
 
+	/* Refuses a size other than the image's, before anything is decoded. */
+	if ((size_t)cinfo.image_width != width || (size_t)cinfo.image_height != height) {
+		jpeg_destroy_decompress(&cinfo);
+		return PDF_EFORMAT;
+	}
+
 	/* Asks for gray, RGB or CMYK as the file has it. */
 	if (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK) {
 		cinfo.out_color_space = JCS_CMYK;
@@ -616,12 +622,8 @@ decode_jpeg(
 		cinfo.out_color_space = JCS_RGB;
 	}
 
-	/* Starts decoding and refuses a size other than the image's. */
+	/* Starts decoding, at the header's size. */
 	jpeg_start_decompress(&cinfo);
-	if ((size_t)cinfo.output_width != width || (size_t)cinfo.output_height != height) {
-		jpeg_destroy_decompress(&cinfo);
-		return PDF_EFORMAT;
-	}
 
 	/* Allocates one row of samples. */
 	row = malloc(width * (size_t)cinfo.output_components);

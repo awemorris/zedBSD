@@ -280,6 +280,19 @@ struct bind_timer {
 /* Window-owned C style storage and parser/request state use private definitions. */
 struct bind_style_context;
 
+/*
+ * The sheet of a <style> element (or an adopted one) of a child Document, parsed once and shared by the window's cascades: the
+ * text it was parsed from and its hash, and the base URL its url() values were resolved against (NULL without one).  The table
+ * of them holds one holder of each sheet and frees the text and the base.
+ */
+struct bind_shared_sheet {
+	uint32_t hash;
+	uint16_t *text;
+	size_t length;
+	char *base;
+	struct css_sheet *sheet;
+};
+
 struct html_parser;
 
 struct bind_request_pending;
@@ -396,6 +409,8 @@ struct bind_window {
 	struct css_engine *query_css;
 	/* The sheets made for the custom properties a script registered (struct css_sheet *, owned), in the order they were registered. */
 	struct wb_vector registered_sheets;
+	/* The sheets parsed for the child Document's cascades, by their text and base URL (struct bind_shared_sheet). */
+	struct wb_vector shared_sheets;
 	/* The answers the style engine gave for declarations of inline style (style.c owns it), or NULL until the first. */
 	struct style_memo *style_memo;
 	/* A script-created parser is traced and destroyed only through its Window owner. */
@@ -767,6 +782,13 @@ struct bind_window {
 	struct vm_cell *remote_lookup;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/*
+	 * Workers (worker.c): the prelude's object of the worker realm's hooks (NULL until it sets it), whether the window
+	 * is a worker's global, and whether its close() was called, after which no task of it runs.
+	 */
+	struct vm_cell *worker_hooks;
+	int worker;
+	int scope_closed;
 	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
 	struct wb_vector port_carried;
 	int remote_framed;
@@ -1335,6 +1357,7 @@ int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_t
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

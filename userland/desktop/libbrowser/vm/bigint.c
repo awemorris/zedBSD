@@ -1003,7 +1003,7 @@ vm_bigint_binary(
 	case VM_NUMERIC_SHR:
 		free(a.d);
 		free(b.d);
-		return vm_throw_type_error(realm, "BigInts have no unsigned right shift, use >> instead");
+		return vm_throw_type_error(realm, "'>>>' is not defined for a BigInt: '>>' shifts it to the right");
 	case VM_NUMERIC_AND:
 	case VM_NUMERIC_OR:
 	case VM_NUMERIC_XOR:
@@ -1138,7 +1138,7 @@ vm_bigint_as_n(
 	if (bits == 0)
 		return vm_bigint_from_int64(realm->heap, 0, result);
 	if (bits > BIGINT_BITS_MAX)
-		return vm_throw_range_error(realm, "Invalid value: not (convertible to) a safe integer");
+		return vm_throw_range_error(realm, "A BigInt cannot hold as many bits as were asked for");
 	error = bn_load(&a, big);
 	if (error != 0)
 		return error;

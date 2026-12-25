@@ -213,7 +213,7 @@ promise_call(
 
 	/* A TypeError, as a call of a class. */
 	*result = VM_VALUE_UNDEFINED;
-	status = vm_throw_type_error(realm, "Promise constructor cannot be invoked without 'new'");
+	status = vm_throw_type_error(realm, "Promise has to be called with 'new'");
 	return status;
 }
 
@@ -248,7 +248,7 @@ promise_construct(
 	executor = js_argument(args, count, 0);
 	callable = vm_value_is_callable(executor);
 	if (!callable) {
-		status = vm_throw_type_error(realm, "Promise resolver is not a function");
+		status = vm_throw_type_error(realm, "new Promise takes its executor as a function, and the value given is not a function");
 		return status;
 	}
 
@@ -859,7 +859,7 @@ promise_capability_executor(
 
 	/* A second call with functions it already has is a TypeError. */
 	if (resolve != VM_VALUE_UNDEFINED || reject != VM_VALUE_UNDEFINED) {
-		status = vm_throw_type_error(realm, "Promise executor has already been invoked with non-undefined arguments");
+		status = vm_throw_type_error(realm, "The executor was called again after it had been given its functions");
 		return status;
 	}
 
@@ -950,7 +950,7 @@ promise_new_capability(
 	if (callable)
 		callable = vm_value_is_callable(capability->reject);
 	if (!callable) {
-		status = vm_throw_type_error(realm, "Promise resolve or reject function is not callable");
+		status = vm_throw_type_error(realm, "The promise constructor gave a resolve or a reject that is not a function");
 		return status;
 	}
 
@@ -1029,7 +1029,7 @@ promise_species(
 	/* Anything else must be an object. */
 	is_object = vm_value_is_object(*constructor);
 	if (!is_object) {
-		status = vm_throw_type_error(realm, "The .constructor property is not an object");
+		status = vm_throw_type_error(realm, "The 'constructor' of the object is neither undefined nor an object");
 		return status;
 	}
 
@@ -1045,7 +1045,7 @@ promise_species(
 	/* A species must be a constructor. */
 	is_constructor = vm_value_is_constructor(species);
 	if (!is_constructor) {
-		status = vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+		status = vm_throw_type_error(realm, "What Symbol.species of the object's constructor names is not a constructor");
 		return status;
 	}
 

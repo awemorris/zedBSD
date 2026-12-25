@@ -186,7 +186,7 @@
         ';unicode-range:' + v.unicodeRange + ';font-display:' + display + ';ascent-override:' + v.ascentOverride +
         ';descent-override:' + v.descentOverride + ';line-gap-override:' + v.lineGapOverride + ';size-adjust:' + v.sizeAdjust + '}';
     }
-    function notFont(font) { return new SAFE_DOM_EXCEPTION("Could not resolve '" + font + "' as a font.", 'SyntaxError'); }
+    function notFont(font) { return new SAFE_DOM_EXCEPTION("'" + font + "' does not name a font.", 'SyntaxError'); }
     function netError() { return new SAFE_DOM_EXCEPTION('A network error occurred.', 'NetworkError'); }
     function syntaxError(message) { return new SAFE_DOM_EXCEPTION(message, 'SyntaxError'); }
     // The faces and set.load() calls on their way: one list of steps (a step says whether it is over) and one timer, whose

@@ -861,6 +861,46 @@ media_frame_gpu(
 }
 
 /*
+ * Describes the planes of a picture in the CPU's memory (media-decoder.h).
+ */
+int
+media_frame_planes(
+	const struct media_frame *frame,
+	struct media_frame_planes *planes)
+{
+	const struct media_picture *picture;
+
+	/* A missing frame has no planes. */
+	if (frame == NULL)
+		return ENOTSUP;
+
+	/* Only the back ends whose pictures are struct media_picture draw them with media_picture_scale, so their planes are known. */
+	if (frame->ops->picture_scale != media_picture_scale)
+		return ENOTSUP;
+
+	/* A picture the GPU holds without a mapping has no planes in the CPU's memory. */
+	picture = frame->picture;
+	if (picture->luma == NULL || picture->chroma == NULL)
+		return ENOTSUP;
+
+	/* A colour matrix this interface does not name has no name to give. */
+	if (picture->colour > MEDIA_COLOUR_2020)
+		return ENOTSUP;
+
+	/* The planes, their sizes and their colour. */
+	planes->luma = picture->luma;
+	planes->chroma = picture->chroma;
+	planes->pitch = picture->pitch;
+	planes->width = picture->width;
+	planes->height = picture->height;
+	planes->colour = picture->colour;
+	planes->full_range = picture->full_range;
+
+	/* Succeeded: planes describes the picture's samples. */
+	return 0;
+}
+
+/*
  * Opens the first back end of the table, from a place on, that opens the
  * track.  A back end that does not take the codec, or cannot open it now
  * (MEDIA_PROBLEM_DEVICE, _PROFILE or _BUSY), passes it on.  Returns 0 with

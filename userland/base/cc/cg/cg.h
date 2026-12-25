@@ -162,6 +162,7 @@ struct cg_slot {
 	unsigned align;
 	int64_t offset;		/* from the frame base register, set by the target's frame layout */
 	int is_spill;
+	uint32_t scope;		/* the scope of the function's scopes the slot's object lives in; 0, the root, for a slot the back end made */
 };
 
 /*
@@ -177,6 +178,7 @@ struct cg_func {
 	uint32_t vreg_count;	/* virtual registers CG_VREG_BASE .. CG_VREG_BASE + vreg_count - 1 */
 	struct zc_vec vreg_class;	/* unsigned char register class per virtual register */
 	struct zc_vec slots;	/* struct cg_slot */
+	const struct zc_vec *scopes;	/* the IR function's tree of scopes (uint32_t parents) when its slots share space, else NULL; borrowed from the IR */
 	uint64_t used_callee_saved;	/* bit per physical register, set by allocation */
 	int has_calls;
 	int needs_frame_pointer;

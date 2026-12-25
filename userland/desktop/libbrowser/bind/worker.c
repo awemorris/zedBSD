@@ -1,0 +1,485 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The dedicated workers, as a window sees them.
+ *
+ * The Worker of the prelude (prelude/worker.js) holds a hidden message port
+ * to its worker and asks the embedder (bind_worker_calls) to make, start and
+ * end the worker, which runs on a thread of its own in a window of its own.
+ * That window is given the worker's end of the pair (bind_worker_scope).
+ * The environment's BROWSER_WORKER=1 shows the Worker interface; the rest of
+ * a window has no Worker.
+ *
+ * The prelude's natives of this file:
+ *
+ * - workerShown(): whether the Worker interface is shown.
+ * - workerOpen(): [number, stay, move] of a new worker (its number and the
+ *   ends of its pair), or null when none can be made.
+ * - workerStart(number, url): gives the worker its script; true when it was
+ *   taken.
+ * - workerTerminate(number): ends a worker.
+ * - workerClosing(): the close() of the worker the window is in.
+ * - workerHooks(hooks): the prelude's functions scope(end) and open() of a
+ *   worker's window.
+ */
+
+#include "bind/internal.h"
+#include "js/builtin.h"
+#include "net/net.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int worker_shown(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_terminate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_closing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_number(struct vm_realm *realm, const vm_value *args, unsigned count, uint64_t *number);
+static int worker_start_url(struct bind_window *window, uint64_t number, const char *address, size_t length, int *started);
+static int worker_call(struct bind_window *window, const char *name, const vm_value *args, unsigned count);
+
+/* A native of the table below: its name, the arguments it takes and its function. */
+struct worker_native {
+	const char *name;
+	unsigned length;
+	vm_native function;
+};
+
+/* The natives this file adds to the prelude's (constant, as long as the program). */
+static const struct worker_native worker_natives[] = {
+	{ "workerShown", 0, worker_shown },
+	{ "workerOpen", 0, worker_open },
+	{ "workerStart", 2, worker_start },
+	{ "workerTerminate", 1, worker_terminate },
+	{ "workerClosing", 0, worker_closing },
+	{ "workerHooks", 1, worker_hooks }
+};
+
+/* Adds the natives of the workers to the prelude's. */
+int
+bind_worker_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	size_t index;
+	int status;
+
+	/* Each native, made and put on the prelude's object by its name. */
+	status = 0;
+	for (index = 0; status == 0 && index < sizeof(worker_natives) / sizeof(worker_natives[0]); index++) {
+		status = js_builtin_function(realm, worker_natives[index].name, worker_natives[index].length, worker_natives[index].function, NULL, &function);
+		if (status == 0)
+			status = js_builtin_value(realm, natives, worker_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+	}
+
+	/* Reports why a native could not be added. */
+	return status;
+}
+
+/* Gives a window the calls that make workers, or takes its Worker away. */
+int
+bind_window_set_worker(
+	struct bind_window *window,
+	const struct bind_worker_calls *calls,
+	void *context)
+{
+	vm_value key;
+	int deleted;
+	int error;
+
+	/* The calls. */
+	window->host.worker = calls;
+	window->host.worker_context = context;
+	if (calls != NULL)
+		return 0;
+
+	/* A window that can make none has no Worker: the name the prelude may have made goes (no name is left without it). */
+	key = vm_key_from_ascii(window->realm->heap, "Worker");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	error = vm_object_delete(window->realm->heap, window->realm->global, key, &deleted);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window has no Worker. */
+	return 0;
+}
+
+/* Ends the workers a window owns. */
+void
+bind_worker_forget(
+	struct bind_window *window)
+{
+	/* Only a window with the embedder's calls owns any. */
+	if (window->host.worker == NULL || window->host.worker->forget == NULL)
+		return;
+	window->host.worker->forget(window->host.worker_context, window);
+}
+
+/* Makes a window a worker's global, whose end of the pair is move. */
+int
+bind_worker_scope(
+	struct bind_window *window,
+	uint64_t move)
+{
+	vm_value argument;
+
+	/* The prelude's scope hook takes the end. */
+	window->worker = 1;
+	argument = vm_value_number((double)move);
+	return worker_call(window, "scope", &argument, 1);
+}
+
+/* Lets the messages of a worker's end be delivered. */
+int
+bind_worker_open(
+	struct bind_window *window)
+{
+	/* The prelude's open hook starts the port. */
+	return worker_call(window, "open", NULL, 0);
+}
+
+/*
+ * Calls one of the hooks a worker's prelude gave (nothing when the window
+ * has none: its prelude did not run).  An exception is reported.
+ */
+static int
+worker_call(
+	struct bind_window *window,
+	const char *name,
+	const vm_value *args,
+	unsigned count)
+{
+	struct vm_realm *realm;
+	vm_value function;
+	vm_value ignored;
+	int callable;
+	int status;
+
+	/* No hooks, nothing to call. */
+	if (window->worker_hooks == NULL)
+		return 0;
+
+	/* The hook, then its call with the hooks' object as this. */
+	realm = window->realm;
+	status = vm_get(realm, vm_value_cell(window->worker_hooks), vm_value_cell(vm_atom_from_ascii(realm->heap, name)), &function);
+	if (status != 0)
+		return status;
+	callable = vm_value_is_callable(function);
+	if (!callable)
+		return 0;
+	status = vm_call(realm, function, vm_value_cell(window->worker_hooks), args, count, &ignored);
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the hook ran. */
+	return 0;
+}
+
+/* workerShown(): whether the Worker interface is shown. */
+static int
+worker_shown(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const char *value;
+	int shown;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only when the environment asks for it. */
+	shown = 0;
+	value = getenv("BROWSER_WORKER");
+	if (value != NULL && strcmp(value, "1") == 0)
+		shown = 1;
+	*result = vm_value_boolean(shown);
+	return 0;
+}
+
+/* workerOpen(): a new worker of the window: [number, stay, move], or null when none can be made. */
+static int
+worker_open(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value numbers[3];
+	uint64_t number;
+	uint64_t stay;
+	uint64_t move;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/*
+	 * A window taken away makes none: its workers were ended already, so one made after would last as long as
+	 * the view.
+	 */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->detached || window->host.worker == NULL || window->host.worker->open == NULL)
+		return 0;
+
+	/* The embedder's number and ends; none when it has too many. */
+	status = window->host.worker->open(window->host.worker_context, window, &number, &stay, &move);
+	if (status == EAGAIN)
+		return 0;
+	if (status != 0)
+		return status;
+
+	/* The numbers. */
+	numbers[0] = vm_value_number((double)number);
+	numbers[1] = vm_value_number((double)stay);
+	numbers[2] = vm_value_number((double)move);
+	return js_builtin_array(realm, numbers, 3, result);
+}
+
+/* workerStart(number, url): gives a worker its script; true when it was taken. */
+static int
+worker_start(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer address;
+	uint64_t number;
+	int started;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The worker and its URL, copied out of the heap at once. */
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	status = worker_number(realm, args, count, &number);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 1), &string);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&address);
+	status = vm_string_to_utf8(string, &address);
+	if (status != 0) {
+		wb_buffer_release(&address);
+		return status;
+	}
+
+	/* Its script. */
+	status = worker_start_url(window, number, wb_buffer_string(&address), address.length, &started);
+	wb_buffer_release(&address);
+	if (status != 0)
+		return status;
+	if (started)
+		*result = VM_VALUE_TRUE;
+	return 0;
+}
+
+/*
+ * Gives a worker the script of a data: or blob: URL.  *started says whether
+ * it was taken; a URL that cannot be read, another scheme and a window
+ * whose policies are not looked at yet are not.  Reports 0, or ENOMEM.
+ */
+static int
+worker_start_url(
+	struct bind_window *window,
+	uint64_t number,
+	const char *address,
+	size_t length,
+	int *started)
+{
+	struct bind_worker_script script;
+	struct bind_origin opaque;
+	struct net_url url;
+	struct net_data data;
+	struct wb_buffer bytes;
+	int is_data;
+	int is_blob;
+	int error;
+
+	/* A window that can make none, or one with policies (worker-src is not looked at yet), starts none. */
+	*started = 0;
+	if (window->host.worker == NULL || window->host.worker->start == NULL || window->csp_count != 0)
+		return 0;
+
+	/* The URL. */
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(address, length, NULL, &url);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* Its scheme names where the bytes are. */
+	is_data = strcmp(url.scheme, "data") == 0;
+	is_blob = strcmp(url.scheme, "blob") == 0;
+	memset(&script, 0, sizeof(script));
+	script.url = address;
+	script.insecure = window->insecure;
+	wb_buffer_init(&bytes);
+	memset(&data, 0, sizeof(data));
+	if (is_data) {
+		/* A data: URL carries its bytes and has an origin of its own. */
+		error = net_data_parse(&url, &data);
+		if (error == 0) {
+			bind_origin_opaque(&opaque);
+			script.origin = &opaque;
+			script.bytes = (const unsigned char *)data.body.data;
+			script.length = data.body.length;
+		}
+	} else if (is_blob) {
+		/* A blob: URL names bytes of the window's own documents, of its origin. */
+		error = bind_object_url_bytes(window, address, &bytes);
+		if (error == 0) {
+			script.origin = bind_window_origin(window);
+			script.bytes = (const unsigned char *)bytes.data;
+			script.length = bytes.length;
+		}
+	} else {
+		error = ENOENT;
+	}
+
+	/* The embedder copies the script and takes it. */
+	if (error == 0) {
+		error = window->host.worker->start(window->host.worker_context, window, number, &script);
+		if (error == 0)
+			*started = 1;
+	}
+
+	/* What was made goes. */
+	if (is_data)
+		net_data_release(&data);
+	wb_buffer_release(&bytes);
+	net_url_release(&url);
+	if (error == ENOMEM)
+		return error;
+
+	/* Succeeded: taken or not, as *started says. */
+	return 0;
+}
+
+/* workerTerminate(number): ends a worker. */
+static int
+worker_terminate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint64_t number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The worker. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	status = worker_number(realm, args, count, &number);
+	if (status != 0)
+		return status;
+	if (window->host.worker == NULL || window->host.worker->terminate == NULL)
+		return 0;
+	window->host.worker->terminate(window->host.worker_context, number);
+	return 0;
+}
+
+/* workerClosing(): the worker's close(): no task of the window runs after this one. */
+static int
+worker_closing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The requests and timers go now; the thread ends once the task that called is done. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	window->scope_closed = 1;
+	bind_requests_cancel(window);
+	bind_timers_drop(window);
+	if (window->host.worker != NULL && window->host.worker->closing != NULL)
+		window->host.worker->closing(window->host.worker_context);
+	return 0;
+}
+
+/* workerHooks(hooks): the prelude's functions of a worker's window. */
+static int
+worker_hooks(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int object;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* An object with the functions. */
+	*result = VM_VALUE_UNDEFINED;
+	object = vm_value_is_object(js_argument(args, count, 0));
+	if (!object)
+		return vm_throw_type_error(realm, "workerHooks: a parameter is not an object.");
+	window = bind_window_of(realm);
+	window->worker_hooks = vm_value_as_cell(args[0]);
+	return 0;
+}
+
+/* Reads an argument as the number of a worker. */
+static int
+worker_number(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	uint64_t *number)
+{
+	double value;
+	int status;
+
+	/* The number the prelude was given. */
+	status = vm_to_number(realm, js_argument(args, count, 0), &value);
+	if (status != 0)
+		return status;
+	if (value < 1.0 || value > 9007199254740991.0)
+		return vm_throw_type_error(realm, "Not a worker.");
+	*number = (uint64_t)value;
+	return 0;
+}
