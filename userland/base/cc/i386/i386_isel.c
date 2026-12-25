@@ -4415,7 +4415,7 @@ i386_asm_byte_of(
 
 		/* An optional modifier and the operand number follow. */
 		modifier = '\0';
-		if (text[position] == 'k' || text[position] == 'w' || text[position] == 'b' || text[position] == 'c') {
+		if (text[position] == 'k' || text[position] == 'w' || text[position] == 'b' || text[position] == 'h' || text[position] == 'c') {
 			modifier = text[position];
 			position++;
 		}
@@ -4426,7 +4426,7 @@ i386_asm_byte_of(
 			position++;
 		}
 
-		if (modifier == 'b' && value == number)
+		if ((modifier == 'b' || modifier == 'h') && value == number)
 			return 1;
 	}
 
@@ -4434,17 +4434,33 @@ i386_asm_byte_of(
 	return 0;
 }
 
-/* Tells whether an operand is accessed as a byte: of one byte, or written with the modifier b: 1 or 0. */
+/* Tells whether an operand needs one of eax/ebx/ecx/edx (constraint Q, 1-byte operand, or %b/%h modifier): 1 or 0. */
 static int
 i386_asm_needs_byte(
 	const struct ir_asm *description,
 	unsigned number)
 {
+	unsigned other;
+
+	if (description->operands[number].letter == 'Q')
+		return 1;
+
 	if (description->operands[number].letter != 'm' && ir_type_size(description->operands[number].type) == 1)
 		return 1;
 
 	if ((description->flags & IR_ASM_BASIC) == 0 && i386_asm_byte_of(description->text, number))
 		return 1;
+
+	/* A matching input sharing this output's register may also use %b or %h. */
+	if (number < description->output_count && (description->flags & IR_ASM_BASIC) == 0) {
+		for (other = description->output_count;
+		     other < description->operand_count;
+		     other++) {
+			if (description->operands[other].letter == (char)('0' + number) &&
+			    i386_asm_byte_of(description->text, other))
+				return 1;
+		}
+	}
 
 	/* Succeeded: only the whole register or more is used. */
 	return 0;
@@ -4527,12 +4543,12 @@ i386_asm_choose_registers(
 			input_set |= (uint64_t)1 << place[number];
 	}
 
-	/* The outputs that may be in any register take one that nothing else is using. */
+	/* The outputs that may be in any register (or a/b/c/d for Q) take one that nothing else is using. */
 	for (number = 0;
 	     number < description->output_count;
 	     number++) {
 		operand = &description->operands[number];
-		if (operand->letter != 'r' || place[number] != CG_REG_NONE)
+		if ((operand->letter != 'r' && operand->letter != 'Q') || place[number] != CG_REG_NONE)
 			continue;
 
 		reg = i386_asm_first_free(table, clobber_set | output_set | input_set);
@@ -4569,7 +4585,7 @@ i386_asm_choose_registers(
 		if (place[number] != CG_REG_NONE)
 			continue;
 
-		if (operand->letter != 'r' && operand->letter != 'm')
+		if (operand->letter != 'r' && operand->letter != 'Q' && operand->letter != 'm')
 			continue;
 
 		reg = i386_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
