@@ -7165,6 +7165,14 @@ compose_opening_refused(
 		return 0;
 
 	/*
+	 * An OUT_OF_DATE once the output is lost is the same change of the
+	 * display told again, by another frame or acquire of this opening: it
+	 * is not counted, and the output opens again anyway.
+	 */
+	if (result == VK_ERROR_OUT_OF_DATE_KHR && compose->output_lost != 0U)
+		return 0;
+
+	/*
 	 * A move's first OUT_OF_DATE may only say that the cable or the monitor
 	 * changed: the same display is opened again and proven afresh.
 	 */
