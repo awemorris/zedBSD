@@ -631,7 +631,10 @@ size_t text_cluster_start(const uint16_t *text, size_t length, size_t offset);
  * One glyph of a walk over a text (text_shape_next): what text_glyph takes
  * for it (a character's code point or a ligature's glyph), the first
  * character it draws, where in the text it starts and how many units it
- * covers, and whether a grapheme cluster starts with it.
+ * covers, and whether a grapheme cluster starts with it.  Where a vowel sign
+ * is drawn before its consonant (truetype_indic_order), a glyph stands at the
+ * place of one of the characters but draws another; a glyph that draws what
+ * is left over covers no units.
  */
 struct text_shaped {
 	uint32_t code_point;
@@ -639,6 +642,8 @@ struct text_shaped {
 	size_t offset;
 	size_t units;
 	int starts;
+	/* Whether the next glyph is drawn for the same characters (it covers no units of its own). */
+	int tail;
 };
 
 /*
@@ -683,10 +688,16 @@ struct text_shape_walk {
 	int no_emoji;
 	/* Whether no ligature is formed (TEXT_SHAPE_NO_LIGATURES). */
 	int no_ligatures;
+	/* The glyphs of a reordered syllable still to give: their characters, how many, the next one, and how many characters they stand for. */
+	uint32_t order[TRUETYPE_INDIC_GLYPHS];
+	unsigned order_count;
+	unsigned order_at;
+	unsigned order_covered;
 };
 
 /* The glyphs of a text (shape.c). */
 void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t start, size_t end, unsigned joins);
 int text_shape_next(struct text_shape_walk *walk, struct text_shaped *shaped);
+size_t text_shape_room(const uint16_t *text, size_t length);
 
 #endif

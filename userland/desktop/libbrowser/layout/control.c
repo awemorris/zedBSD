@@ -1667,6 +1667,7 @@ layout_text_lines_next(
 	layout_unit pen;
 	layout_unit advance;
 	int more;
+	int tail;
 	size_t start;
 	size_t hard;
 	size_t index;
@@ -1720,14 +1721,20 @@ layout_text_lines_next(
 				wrap_at = index;
 			}
 
-			/* The glyph that starts here, when one does: a character the glyph before covers takes no room. */
+			/*
+			 * The glyph that starts here, when one does, with those drawn for the same characters: a character the
+			 * glyph before covers takes no room.
+			 */
 			advance = 0;
 			if (more > 0 && shaped.offset == index) {
-				error = text_glyph(lines->text, &lines->font, shaped.code_point, 0, &glyph);
-				if (error != 0)
-					return error;
-				advance = (layout_unit)glyph.advance_units;
-				more = text_shape_next(&walk, &shaped);
+				do {
+					error = text_glyph(lines->text, &lines->font, shaped.code_point, 0, &glyph);
+					if (error != 0)
+						return error;
+					advance += (layout_unit)glyph.advance_units;
+					tail = shaped.tail;
+					more = text_shape_next(&walk, &shaped);
+				} while (more > 0 && tail);
 			}
 
 			/* A character other than a space that passes the room wraps the line. */

@@ -27,6 +27,7 @@
 		truetype_script_of;
 		truetype_script_last;
 		truetype_script_font;
+		truetype_indic_order;
 		truetype_find_axis;
 		truetype_set_axis;
 	local:

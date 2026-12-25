@@ -46,14 +46,16 @@ static const char *const script_fonts[] = {
 	[TRUETYPE_SCRIPT_YI] = "keiland-yi.ttf",
 	[TRUETYPE_SCRIPT_KANNADA] = "keiland-kannada.ttf",
 	[TRUETYPE_SCRIPT_CANADIAN] = "keiland-canadian.ttf",
-	[TRUETYPE_SCRIPT_TIBETAN] = "keiland-tibetan.ttf"
+	[TRUETYPE_SCRIPT_TIBETAN] = "keiland-tibetan.ttf",
+	[TRUETYPE_SCRIPT_DEVANAGARI] = "keiland-devanagari.ttf",
+	[TRUETYPE_SCRIPT_BENGALI] = "keiland-bengali.ttf"
 };
 
 /*
  * The count of scripts is the last of enum truetype_script, and every script
  * has a file name: a script added to the enum adds both here.
  */
-_Static_assert((int)TRUETYPE_SCRIPT_TIBETAN == TRUETYPE_SCRIPTS, "the count of scripts is the last script");
+_Static_assert((int)TRUETYPE_SCRIPT_BENGALI == TRUETYPE_SCRIPTS, "the count of scripts is the last script");
 _Static_assert(sizeof(script_fonts) / sizeof(script_fonts[0]) == 1U + TRUETYPE_SCRIPTS, "each script names its font's file");
 
 /*

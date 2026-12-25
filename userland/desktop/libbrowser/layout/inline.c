@@ -1721,6 +1721,13 @@ inline_cut_text(
 				more = text_shape_next(&shape, &shaped);
 			cutter->word_width += inline_advance(cutter, shaped.code_point);
 			ligature_end = offset + shaped.units;
+
+			/* The glyphs drawn for the same characters (a sign after its consonant) widen the word too. */
+			while (more > 0 && shaped.tail) {
+				more = text_shape_next(&shape, &shaped);
+				if (more > 0)
+					cutter->word_width += inline_advance(cutter, shaped.code_point);
+			}
 		}
 
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
@@ -2718,6 +2725,7 @@ inline_split_point(
 	int letters;
 	int joined;
 	int covered;
+	int tail;
 	int more;
 	int error;
 
@@ -2754,10 +2762,12 @@ inline_split_point(
 		for (;;) {
 			/* The glyph that starts here, when one does: a character a ligature covers takes no room. */
 			covered = 1;
+			tail = 0;
 			if (more > 0 && shaped.offset == base + end) {
 				covered = 0;
 				code_point = shaped.code_point;
 				ligature_end = end + shaped.units;
+				tail = shaped.tail;
 				more = text_shape_next(&shape, &shaped);
 			}
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
@@ -2771,6 +2781,16 @@ inline_split_point(
 				if (error != 0)
 					return error;
 				advance = inline_tab_interval(piece->box->style, (layout_unit)glyph.advance_units);
+			}
+
+			/* The glyphs drawn for the same characters (a sign after its consonant) take their room with it. */
+			while (more > 0 && tail) {
+				error = text_glyph(tree->text, &piece->font, shaped.code_point, 0, &glyph);
+				if (error != 0)
+					return error;
+				advance += (layout_unit)glyph.advance_units;
+				tail = shaped.tail;
+				more = text_shape_next(&shape, &shaped);
 			}
 			cluster += advance;
 			if (layout_word_separator(code_point))
