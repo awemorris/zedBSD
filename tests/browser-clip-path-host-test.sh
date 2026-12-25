@@ -77,6 +77,21 @@ console.log('HIT', inside ? inside.id : 'null', outside ? (outside.id || outside
 </body>
 HTML
 
+cat > "$work/svg-shape.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200">
+  <clipPath id="obb" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath>
+  <path d="M10 10H90V90H10Z" fill="rgb(0,0,255)" style="clip-path: path('M0 0H60V60Z')"/>
+  <text x="100" y="90" font-size="100" fill="rgb(0,128,0)" style="clip-path: inset(0)">&#x2588;</text>
+  <foreignObject x="10" y="110" width="80" height="80" style="clip-path: inset(20px)"><div xmlns="http://www.w3.org/1999/xhtml" style="height:80px;background:rgb(255,0,0)"></div></foreignObject>
+  <g id="a"><rect x="110" y="110" width="80" height="80"/></g>
+SVG
+prev=a
+for id in b c d e f g h i j k l m n o p q r s t u v w x; do
+	echo "  <defs><g id=\"$id\"><use xlink:href=\"#$prev\"/><use xlink:href=\"#$prev\"/></g></defs>" >> "$work/svg-shape.svg"
+	prev=$id
+done
+echo "  <g clip-path=\"url(#obb)\"><use xlink:href=\"#x\"/></g></svg>" >> "$work/svg-shape.svg"
+
 timeout 30 "$browser" --run --settle-ms=300 "$work/clip-rule.html" > "$work/clip-rule.out" 2>&1 || {
 	echo "$name: FAIL (run clip-rule)"
 	exit 1
@@ -94,7 +109,12 @@ timeout 30 "$browser" --render --width=200 --height=200 --font="$font" --output=
 	exit 1
 }
 
-/usr/bin/python3 - "$work/clip-rule.out" "$work/inline-svg-size.out" "$work/svg-clip.ppm" "$work/svg-hit.out" <<'PY'
+timeout 20 "$browser" --render --width=200 --height=200 --font="$font" --output="$work/svg-shape.ppm" "$work/svg-shape.svg" >/dev/null 2>&1 || {
+	echo "$name: FAIL (render svg-shape)"
+	exit 1
+}
+
+/usr/bin/python3 - "$work/clip-rule.out" "$work/inline-svg-size.out" "$work/svg-clip.ppm" "$work/svg-hit.out" "$work/svg-shape.ppm" <<'PY'
 import sys
 
 def lines(path, prefix):
@@ -164,6 +184,18 @@ hit = lines(sys.argv[4], 'HIT ')
 if len(hit) != 1 or not hit[0].startswith('HIT r ') or hit[0] == 'HIT r r':
 	print('SVG HIT MISMATCH:', hit)
 	sys.exit(1)
+
+# 7. path() is placed at the box and clips to the path itself; a text, whose box is not known, is not lost; the box of a
+#    foreignObject is its rectangle.  (Uses that double 23 times under a clip path end in time: the render's limit.)
+shapes = [
+	((60, 20), (0, 0, 255)), ((20, 60), (255, 255, 255)), ((80, 20), (255, 255, 255)),
+	((130, 50), (0, 128, 0)),
+	((50, 150), (255, 0, 0)), ((20, 120), (255, 255, 255)),
+]
+for (x, y), color in shapes:
+	if ppm_pixel(sys.argv[5], x, y) != color:
+		print('SVG SHAPE MISMATCH:', x, y, ppm_pixel(sys.argv[5], x, y), color)
+		sys.exit(1)
 PY
 status=$?
 if [ "$status" -eq 0 ]; then

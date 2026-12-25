@@ -67,6 +67,9 @@ body { margin: 0; }
 #fix { position: fixed; left: 10px; top: 10px; width: 20px; height: 20px; }
 #nocb { width: 100px; height: 100px; offset-path: none; }
 #fix2 { position: fixed; left: 10px; top: 10px; width: 20px; height: 20px; }
+.r { position: absolute; left: 0; top: 0; width: 40px; height: 20px; }
+#round { offset-path: polygon(round 40px, 0 0, 200px 0, 200px 200px, 0 200px); }
+#seam { offset-path: circle(100px at 200px 200px); }
 </style>
 <body>
 <div class=c>
@@ -75,12 +78,16 @@ body { margin: 0; }
   <div id=t></div>
   <div id=cb><div id=fix></div></div>
   <div id=nocb><div id=fix2></div></div>
+  <div id=round class=r></div>
+  <div id=seam class=r></div>
 </div>
 <script>
 function rect(id) {
 	var r = document.getElementById(id).getBoundingClientRect();
 	return Math.round(r.left) + ',' + Math.round(r.top);
 }
+var w = document.getElementById('seam').getBoundingClientRect().width;
+console.log('CURVES', rect('round'), w.toFixed(1));
 console.log('RECTS', rect('p'), rect('none'), rect('t'), rect('fix'), rect('fix2'));
 </script>
 </body>
@@ -158,6 +165,13 @@ if parts[4] == '10,10':
 	sys.exit(1)
 if parts[5] != '10,10':
 	print('NO-CB GUARD MISMATCH (should be viewport-fixed):', parts)
+	sys.exit(1)
+
+# A rounded polygon starts halfway along its closing edge, going up (a 40x20 box turned by -90 degrees about (0,100));
+# a circle's tangent where it closes is exactly down (the box is 20 wide).
+curves = lines(sys.argv[2], 'CURVES ')
+if curves != ['CURVES -10,80 20.0']:
+	print('CURVES MISMATCH:', curves)
 	sys.exit(1)
 PY
 status=$?
