@@ -144,7 +144,11 @@ struct search {
 	/* 1 while a probe looks for the highest end. */
 	int longest;
 
-	/* 1 once a probe has dropped a way that depends on the text after the window; never cleared. */
+	/*
+	 * 1 once a probe has dropped a way that depends on the text after the
+	 * window.  It belongs to the states in visited and stays set as long as
+	 * they do; probe_alone puts both aside and back together.
+	 */
 	int edge;
 
 	/* The steps the probes have taken in a cut window, and the most they and the sweeps may take. */
@@ -2112,7 +2116,9 @@ next_repeat(
  * matter to it.  A goal for each end would multiply the states by the length
  * of the text for each level of nested repetitions.  Where the end of the
  * repetition is open in a cut window, the programs cannot say from where it can
- * go on, and a body that may end past the window can give one more time.
+ * go on, and a body that may end past the window can give one more time.  A body
+ * with a back reference may have far fewer ends than the programs say, so the
+ * walk begins at its highest true end.
  */
 static int
 next_time(
@@ -2167,6 +2173,20 @@ next_time(
 	}
 	if (status != REG_OK)
 		return status;
+
+	/* The highest true end of the body, where the walk has several ends to choose from; none higher can be taken. */
+	if (body_end == 0 &&
+	    reach_node != NULL &&
+	    cursor->end == ZED_RX_UNSET &&
+	    (body->flags & ZED_RX_NODE_HAS_BACKREF) != 0) {
+		status = probe_alone(search, body, position, &chosen);
+		if (status == REG_OK) {
+			cursor->end = chosen + 1;
+		} else if (status != ZED_RX_SEARCH_MORE) {
+			/* No end at all, or a failure; an end hidden by a cut window leaves the ends of the programs. */
+			return status;
+		}
+	}
 
 	/* The ends of the body from here, and whether it can be empty here. */
 	status = ends_of(search, body, position, &ends, &open);
