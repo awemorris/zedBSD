@@ -21,6 +21,12 @@ license=mplus AND BSD-3-Clause AND LicenseRef-Sazanami
 www=https://osdn.net/projects/vlgothic/releases/
 files=VL-Gothic-LICENSE.txt
 
+name=Noto Sans Arabic
+version=2.013
+license=OFL-1.1
+www=https://github.com/notofonts/arabic
+files=NotoSansArabic-OFL.txt
+
 name=Noto Sans Hebrew
 version=3.001
 license=OFL-1.1
