@@ -931,6 +931,7 @@ map_image_destroy(
 		vkDestroyImage(compose->device, map->image, NULL);
 	if (map->memory != VK_NULL_HANDLE)
 		vkFreeMemory(compose->device, map->memory, NULL);
+
 	/*
 	 * A set given back is written at once: one a frame in flight may still
 	 * read is not given back, and goes with the pool at the end.

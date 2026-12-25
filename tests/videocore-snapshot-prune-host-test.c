@@ -10,17 +10,19 @@
  * the last resource or Vulkan declaration that held the run lets it go.
  *
  * The test includes the real render-device.c, vk/vulkan-memory.c,
- * native-storage.c, v3d-memory.c and buffer.c over a fake physical allocator
- * of a few runs and a fake translation flush, and calls render_destroy() and
- * release_memory().
+ * render-worker.c, native-storage.c, v3d-memory.c and buffer.c over a fake
+ * physical allocator of a few runs and a fake translation flush, and calls
+ * render_destroy(), release_memory() and the executor's window.
  *
  * It checks:
  *   - destroying the resource that held a run drops the run's idle snapshot
  *     and returns the run, and so does releasing the Vulkan declaration;
  *   - a snapshot whose run something else holds stays;
  *   - a snapshot in use stays, and goes at the next release once unused;
- *   - a run whose view waits for a batch or for the executor's window to end
- *     keeps its snapshot until a release after that;
+ *   - a run whose view waits for a batch to end keeps its snapshot until a
+ *     release after that;
+ *   - runs released inside the executor's window keep their snapshots while it
+ *     is open, and closing it drops them and returns the runs;
  *   - the bytes told to hw.gpu.v3d.pool are the bytes the snapshots hold.
  *
  * Build and run:
@@ -33,12 +35,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Host process typedefs stay distinct from the kernel scheduler's names. */
+typedef int32_t tid_t;
+#define sigset_t prune_kernel_sigset_t
 #include "../src/drivers/gpu/videocore/buffer.c"
 #include "../src/drivers/gpu/videocore/v3d-memory.c"
 #include "../src/drivers/gpu/videocore/native-storage.c"
 #include "../src/drivers/gpu/videocore/native71-texture.c"
 #include "../src/drivers/gpu/videocore/render-device.c"
+#include "../src/drivers/gpu/videocore/render-worker.c"
 #include "../src/drivers/gpu/videocore/vk/vulkan-memory.c"
+#undef sigset_t
 
 #define CHECK(condition) do { \
 	check_count++; \
@@ -51,6 +58,9 @@
 /* The size of every run, and how many the machine has. */
 #define RUN_BYTES	(64U * 1024U)
 #define RUNS		8U
+
+/* The sources released inside one window: each and its copy take a run, which is every run. */
+#define WINDOWED	(RUNS / 2U)
 
 /* The side of the source images, whose pixels fill 16 KiB. */
 #define SIDE		64U
@@ -219,16 +229,6 @@ bcm2711_vulkan_object_release(
 
 /* No release here may fail the renderer. */
 void
-bcm2711_render_worker_fault(
-	struct bcm2711_render_device *device,
-	int error)
-{
-	(void)device;
-	(void)error;
-	CHECK(0);
-}
-
-void
 drv_gpu_report_error(
 	struct drv_gpu_device *gpu,
 	int error)
@@ -279,6 +279,67 @@ spin_init(
 	(void)lock;
 	(void)rank;
 	(void)name;
+}
+
+/* The one thread never sleeps: nothing waits on the worker or the window. */
+uint64_t
+waitq_sequence(
+	const struct wait_queue *queue)
+{
+	(void)queue;
+	return 0;
+}
+
+int
+waitq_sleep(
+	struct wait_queue *queue,
+	struct spinlock *condition_lock,
+	uint64_t observed,
+	uint64_t deadline,
+	unsigned flags)
+{
+	(void)queue;
+	(void)condition_lock;
+	(void)observed;
+	(void)deadline;
+	(void)flags;
+	CHECK(0);
+	return EINVAL;
+}
+
+void
+waitq_wake_one(
+	struct wait_queue *queue)
+{
+	(void)queue;
+}
+
+void
+waitq_wake_all(
+	struct wait_queue *queue)
+{
+	(void)queue;
+}
+
+/* Time stands still. */
+uint64_t
+clock_ticks(void)
+{
+	return 0;
+}
+
+uint64_t
+kern_ms_to_ticks(
+	uint64_t milliseconds)
+{
+	return milliseconds;
+}
+
+void
+drv_gpu_capacity_changed(
+	struct drv_gpu_device *gpu)
+{
+	(void)gpu;
 }
 
 /* The kernel's heap, log and cache. */
@@ -571,29 +632,40 @@ test_batch(void)
 	finish();
 }
 
-/* Inside the executor's window the view stays mapped: the snapshot waits likewise. */
+/*
+ * Inside the executor's window the views stay mapped, so the snapshots stay;
+ * closing the window drops them and returns their sources' runs.
+ */
 static void
 test_window(void)
 {
 	struct bcm2711_buffer *source;
-	struct bcm2711_render_resource *resource;
+	struct bcm2711_render_resource *resources[WINDOWED];
 	struct bcm2711_native_snapshot *snapshot;
+	unsigned index;
 	int error;
 
 	start();
-	source = source_create();
-	resource = resource_create(source);
-	bcm2711_buffer_release(source);
-	snapshot = snapshot_create(source);
-	bcm2711_native_snapshot_put(snapshot);
+	for (index = 0; index < WINDOWED; index++) {
+		source = source_create();
+		resources[index] = resource_create(source);
+		bcm2711_buffer_release(source);
+		snapshot = snapshot_create(source);
+		bcm2711_native_snapshot_put(snapshot);
+	}
+	CHECK(runs_taken() == RUNS);
 
-	engine.hardware.window = true;
-	resource_destroy(resource);
-	CHECK(controller.space.snapshots == snapshot);
-	engine.hardware.window = false;
-	error = bcm2711_v3d_memory_release_delayed(&controller.space);
+	bcm2711_render_window_open(&controller);
+	for (index = 0; index < WINDOWED; index++)
+		resource_destroy(resources[index]);
+	CHECK(controller.space.snapshots != NULL);
+	CHECK(runs_taken() == RUNS);
+
+	/* Only the pixels' runs stay, among the idle views; nothing else is released. */
+	error = bcm2711_render_window_close(&controller);
 	CHECK(error == 0);
-
-	trigger();
+	CHECK(controller.space.snapshots == NULL);
+	CHECK(reported == 0);
+	CHECK(runs_taken() == WINDOWED);
 	finish();
 }
