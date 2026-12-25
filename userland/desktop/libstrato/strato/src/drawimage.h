@@ -3,7 +3,7 @@
 /*
  * StratoHAL
  * Image drawing functions
- *  - Included by image.h and SSE source files
+ *  - Included by image.c and SSE source files
  */
 
 /*-
@@ -37,6 +37,20 @@
  * Which slot holds red depends on the pixel order of the backend, but every
  * slot is blended alike, so the loops never have to ask and stay free of
  * branches on it.
+ *
+ * The source and destination of a call must be different images (the pointers
+ * are RESTRICT, and only an assert looks).
+ *
+ * Alpha and threshold arguments are clamped into 0 to 255.  The 3D functions
+ * draw nothing for a coordinate that is not a number or lies beyond 100000.
+ *
+ * Kept as they are:
+ *  - Blends truncate, so blending a colour over itself may darken it by one.
+ *  - The integer ALPHA keeps the destination alpha where the source alpha is
+ *    zero (the float one writes 255 there).
+ *  - COPY and RULE copy the source pixel with its alpha.
+ *  - 3D spans include both ends, since callers pass corners as
+ *    left + width - 1.
  */
 
 extern bool is_avx2_available;
@@ -54,11 +68,43 @@ bool check_draw_image(struct hal_image *dst_image, int *dst_left, int *dst_top,
 void scanline_conversion(float x1, float y1, float tx1, float ty1,
                          float x2, float y2, float tx2, float ty2,
                          float x3, float y3, float tx3, float ty3,
-                         float x4, float y4, float tx4, float ty4);
+                         float x4, float y4, float tx4, float ty4,
+                         int lines);
 void scanline_conversion_2(float x1, float y1, float tx1, float ty1,
                            float x2, float y2, float tx2, float ty2,
                            float x3, float y3, float tx3, float ty3,
-                           float x4, float y4, float tx4, float ty4);
+                           float x4, float y4, float tx4, float ty4,
+                           int lines);
+
+/* Put an alpha or a threshold into a byte. */
+static INLINE int
+clamp_byte(
+        int value)
+{
+        if (value < 0)
+                return 0;
+        if (value > 255)
+                return 255;
+        return value;
+}
+
+/* The 3D functions draw nothing for coordinates they cannot rasterize. */
+static INLINE bool
+is_usable_quad(
+        float x1,
+        float y1,
+        float x2,
+        float y2,
+        float x3,
+        float y3,
+        float x4,
+        float y4)
+{
+        return is_usable_coordinate(x1) && is_usable_coordinate(y1) &&
+               is_usable_coordinate(x2) && is_usable_coordinate(y2) &&
+               is_usable_coordinate(x3) && is_usable_coordinate(y3) &&
+               is_usable_coordinate(x4) && is_usable_coordinate(y4);
+}
 
 void
 DRAW_IMAGE_COPY(
@@ -112,6 +158,7 @@ DRAW_IMAGE_ALPHA(
         uint32_t src_pix, dst_pix;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
+        alpha = clamp_byte(alpha);
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -178,6 +225,7 @@ DRAW_IMAGE_ALPHA(
         uint32_t src_pix, dst_pix;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
+        alpha = clamp_byte(alpha);
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -242,6 +290,7 @@ DRAW_IMAGE_GLYPH(
         uint32_t src_pix, dst_pix, alpha_i;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
+        alpha = clamp_byte(alpha);
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -312,6 +361,7 @@ DRAW_IMAGE_GLYPH(
         uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
+        alpha = clamp_byte(alpha);
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -378,6 +428,7 @@ DRAW_IMAGE_EMOJI(
         uint32_t src_pix, dst_pix, dst_a_i, alpha_i;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
+        alpha = clamp_byte(alpha);
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -440,6 +491,7 @@ DRAW_IMAGE_ADD(
         uint32_t add_r, add_g, add_b;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
+        alpha = clamp_byte(alpha);
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -461,9 +513,9 @@ DRAW_IMAGE_ADD(
                         src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
 
                         /* Multiply the alpha value and the source pixel value. */
-                        src_r = (uint32_t)(src_a * ((float)((src_pix >> 16) & 0xff) / 255.0f) * 255.0f);
-                        src_g = (uint32_t)(src_a * ((float)((src_pix >> 8) & 0xff) / 255.0f) * 255.0f);
-                        src_b = (uint32_t)(src_a * ((float)(src_pix & 0xff) / 255.0f) * 255.0f);
+                        src_r = (uint32_t)(src_a * (float)((src_pix >> 16) & 0xff));
+                        src_g = (uint32_t)(src_a * (float)((src_pix >> 8) & 0xff));
+                        src_b = (uint32_t)(src_a * (float)(src_pix & 0xff));
 
                         /* Multiply the alpha value and the destination pixel value. */
                         dst_r = (dst_pix >> 16) & 0xff;
@@ -514,6 +566,7 @@ DRAW_IMAGE_SUB(
         uint32_t add_r, add_g, add_b;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
+        alpha = clamp_byte(alpha);
         if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
@@ -535,9 +588,9 @@ DRAW_IMAGE_SUB(
                         src_a = a * ((float)hal_get_pixel_a(src_pix) / 255.0f);
 
                         /* Multiply the alpha value and the source pixel value. */
-                        src_r = (uint32_t)(src_a * ((float)((src_pix >> 16) & 0xff) / 255.0f) * 255.0f);
-                        src_g = (uint32_t)(src_a * ((float)((src_pix >> 8) & 0xff) / 255.0f) * 255.0f);
-                        src_b = (uint32_t)(src_a * ((float)(src_pix & 0xff) / 255.0f) * 255.0f);
+                        src_r = (uint32_t)(src_a * (float)((src_pix >> 16) & 0xff));
+                        src_g = (uint32_t)(src_a * (float)((src_pix >> 8) & 0xff));
+                        src_b = (uint32_t)(src_a * (float)(src_pix & 0xff));
 
                         /* Multiply the alpha value and the destination pixel value. */
                         dst_r = (dst_pix >> 16) & 0xff;
@@ -585,7 +638,8 @@ DRAW_IMAGE_DIM(
         uint32_t src_pix, dst_pix;
         int src_line_inc, dst_line_inc, x, y, sw, dw;
 
-        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, 255))
+        alpha = clamp_byte(alpha);
+        if (!check_draw_image(dst_image, &dst_left, &dst_top, src_image, &width, &height, &src_left, &src_top, alpha))
                 return;
 
         sw = src_image->width;
@@ -665,6 +719,8 @@ DRAW_IMAGE_RULE(
         if (rh < h)
                 h = rh;
 
+        threshold = clamp_byte(threshold);
+
         /* Draw. */
         dst_ptr = dst_image->pixels;
         src_ptr = src_image->pixels;
@@ -718,6 +774,8 @@ DRAW_IMAGE_MELT(
                 h = sh;
         if (rh < h)
                 h = rh;
+
+        threshold = clamp_byte(threshold);
 
         /* Draw. */
         dst_ptr = dst_image->pixels;
@@ -785,37 +843,42 @@ DRAW_IMAGE_3D_ALPHA(
 {
         int x, y;
         int sw, sh, dw, dst_y_max;
+        float left, top, right, bottom;
         uint32_t *dst_pixel, *src_pixel;
         uint32_t src_pix, dst_pix;
         float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
 
-        scanline_conversion((float)x1,
-                            (float)y1,
-                            (float)src_left,
-                            (float)src_top,
-                            (float)x2,
-                            (float)y2,
-                            (float)src_width,
-                            (float)src_top,
-                            (float)x3,
-                            (float)y3,
-                            (float)src_left,
-                            (float)src_height,
-                            (float)x4,
-                            (float)y4,
-                            (float)src_width,
-                            (float)src_height);                     
         dw = dst_image->width;
         sw = src_image->width;
         sh = src_image->height;
         dst_pixel = dst_image->pixels;
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
+
+        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+                return;
+        alpha = clamp_byte(alpha);
+        if (alpha == 0)
+                return;
         a = (float)alpha / 255.0f;
+
+        /* Sample only the part of the source rectangle inside the image. */
+        left = (float)(src_left > 0 ? src_left : 0);
+        top = (float)(src_top > 0 ? src_top : 0);
+        right = (float)((src_left + src_width < sw ? src_left + src_width : sw) - 1);
+        bottom = (float)((src_top + src_height < sh ? src_top + src_height : sh) - 1);
+        if (right < left || bottom < top)
+                return;
+
+        scanline_conversion(x1, y1, (float)src_left, (float)src_top,
+                            x2, y2, (float)(src_left + src_width), (float)src_top,
+                            x3, y3, (float)src_left, (float)(src_top + src_height),
+                            x4, y4, (float)(src_left + src_width), (float)(src_top + src_height),
+                            dst_y_max);
 
         for (y = 0; y < dst_y_max; y++) {
                 int min_x, max_x;
-                float div, tx, ty, tx_inc, ty_inc;
+                float div, tx, ty, tx_inc, ty_inc, cx, cy;
 
                 min_x = scbuf1[y].sc_min_x;
                 max_x = scbuf1[y].sc_max_x;
@@ -836,24 +899,29 @@ DRAW_IMAGE_3D_ALPHA(
                 }
 
                 for (x = min_x; x <= max_x; x++) {
-                        /* Clip by destination. */
-                        if (x < 0)
+                        /* Clip by destination, keeping the texture in step. */
+                        if (x < 0) {
+                                tx += tx_inc;
+                                ty += ty_inc;
                                 continue;
+                        }
                         if (x >= dw)
                                 break;
 
-                        /* Wrap texture sampling. */
-                        if (tx < 0)
-                                tx = 0;
-                        if (tx >= sw)
-                                tx = (float)sw - 1;
-                        if (ty < 0)
-                                ty = 0;
-                        if (ty >= sh)
-                                ty = (float)sh - 1;
+                        /* Clamp a copy, so that the stepping is not disturbed. */
+                        cx = tx;
+                        cy = ty;
+                        if (cx < left)
+                                cx = left;
+                        if (cx > right)
+                                cx = right;
+                        if (cy < top)
+                                cy = top;
+                        if (cy > bottom)
+                                cy = bottom;
 
                         /* Sample the texture. */
-                        src_pix = src_pixel[(int)ty * sw + (int)tx];
+                        src_pix = src_pixel[(int)cy * sw + (int)cx];
 
                         /* Get the destination pixel value for blending. */
                         dst_pix = dst_pixel[y * dw + x];
@@ -882,6 +950,8 @@ DRAW_IMAGE_3D_ALPHA(
                         ty += ty_inc;
                 }
         }
+
+        hal_notify_image_update(dst_image);
 }
 
 void
@@ -904,28 +974,12 @@ DRAW_IMAGE_3D_ADD(
 {
         int x, y;
         int sw, sh, dw, dst_y_max;
+        float left, top, right, bottom;
         uint32_t *dst_pixel, *src_pixel;
         uint32_t src_pix, dst_pix;
         uint32_t add_r, add_g, add_b;
         uint32_t src_r, src_g, src_b,  dst_r, dst_g, dst_b;
         float a, src_a;
-
-        scanline_conversion((float)x1,
-                            (float)y1,
-                            (float)src_left,
-                            (float)src_top,
-                            (float)x2,
-                            (float)y2,
-                            (float)src_width,
-                            (float)src_top,
-                            (float)x3,
-                            (float)y3,
-                            (float)src_left,
-                            (float)src_height,
-                            (float)x4,
-                            (float)y4,
-                            (float)src_width,
-                            (float)src_height);                     
 
         dw = dst_image->width;
         sw = src_image->width;
@@ -933,11 +987,31 @@ DRAW_IMAGE_3D_ADD(
         dst_pixel = dst_image->pixels;
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
+
+        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+                return;
+        alpha = clamp_byte(alpha);
+        if (alpha == 0)
+                return;
         a = (float)alpha / 255.0f;
+
+        /* Sample only the part of the source rectangle inside the image. */
+        left = (float)(src_left > 0 ? src_left : 0);
+        top = (float)(src_top > 0 ? src_top : 0);
+        right = (float)((src_left + src_width < sw ? src_left + src_width : sw) - 1);
+        bottom = (float)((src_top + src_height < sh ? src_top + src_height : sh) - 1);
+        if (right < left || bottom < top)
+                return;
+
+        scanline_conversion(x1, y1, (float)src_left, (float)src_top,
+                            x2, y2, (float)(src_left + src_width), (float)src_top,
+                            x3, y3, (float)src_left, (float)(src_top + src_height),
+                            x4, y4, (float)(src_left + src_width), (float)(src_top + src_height),
+                            dst_y_max);
 
         for (y = 0; y < dst_y_max; y++) {
                 int min_x, max_x;
-                float div, tx, ty, tx_inc, ty_inc;
+                float div, tx, ty, tx_inc, ty_inc, cx, cy;
 
                 min_x = scbuf1[y].sc_min_x;
                 max_x = scbuf1[y].sc_max_x;
@@ -945,14 +1019,9 @@ DRAW_IMAGE_3D_ADD(
                         continue;
                 if (max_x == INT_MIN)
                         continue;
-                if (min_x < 0)
-                        min_x = 0;
-                if (max_x >= dw)
-                        max_x = dw - 1;
-
                 tx = scbuf1[y].sc_min_tx;
                 ty = scbuf1[y].sc_min_ty;
-                div = (float)scbuf1[y].sc_max_x - (float)scbuf1[y].sc_min_x;
+                div = (float)max_x - (float)min_x;
                 if (div != 0) {
                         tx_inc = (scbuf1[y].sc_max_tx - scbuf1[y].sc_min_tx) / div;
                         ty_inc = (scbuf1[y].sc_max_ty - scbuf1[y].sc_min_ty) / div;
@@ -961,25 +1030,33 @@ DRAW_IMAGE_3D_ADD(
                         ty_inc = 0;
                 }
 
-                for (x = min_x; x < max_x; x++) {
-                        /* Clip by destination. */
-                        if (x < 0)
+                if (max_x >= dw)
+                        max_x = dw - 1;
+
+                for (x = min_x; x <= max_x; x++) {
+                        /* Clip by destination, keeping the texture in step. */
+                        if (x < 0) {
+                                tx += tx_inc;
+                                ty += ty_inc;
                                 continue;
+                        }
                         if (x >= dw)
                                 break;
 
-                        /* Wrap texture sampling. */
-                        if (tx < 0)
-                                tx = 0;
-                        if (tx >= sw)
-                                tx = (float)sw - 1;
-                        if (ty < 0)
-                                ty = 0;
-                        if (ty >= sh)
-                                ty = (float)sh - 1;
+                        /* Clamp a copy, so that the stepping is not disturbed. */
+                        cx = tx;
+                        cy = ty;
+                        if (cx < left)
+                                cx = left;
+                        if (cx > right)
+                                cx = right;
+                        if (cy < top)
+                                cy = top;
+                        if (cy > bottom)
+                                cy = bottom;
 
                         /* Sample the texture. */
-                        src_pix = src_pixel[(int)ty * sw + (int)tx];
+                        src_pix = src_pixel[(int)cy * sw + (int)cx];
 
                         /* Get the destination pixel value for blending. */
                         dst_pix = dst_pixel[y * dw + x];
@@ -1018,6 +1095,8 @@ DRAW_IMAGE_3D_ADD(
                         ty += ty_inc;
                 }
         }
+
+        hal_notify_image_update(dst_image);
 }
 
 void
@@ -1040,28 +1119,12 @@ DRAW_IMAGE_3D_SUB(
 {
         int x, y;
         int sw, sh, dw, dst_y_max;
+        float left, top, right, bottom;
         uint32_t *dst_pixel, *src_pixel;
         uint32_t src_pix, dst_pix;
         uint32_t add_r, add_g, add_b;
         uint32_t src_r, src_g, src_b,  dst_r, dst_g, dst_b;
         float a, src_a;
-
-        scanline_conversion((float)x1,
-                            (float)y1,
-                            (float)src_left,
-                            (float)src_top,
-                            (float)x2,
-                            (float)y2,
-                            (float)src_width,
-                            (float)src_top,
-                            (float)x3,
-                            (float)y3,
-                            (float)src_left,
-                            (float)src_height,
-                            (float)x4,
-                            (float)y4,
-                            (float)src_width,
-                            (float)src_height);                     
 
         dw = dst_image->width;
         sw = src_image->width;
@@ -1069,11 +1132,31 @@ DRAW_IMAGE_3D_SUB(
         dst_pixel = dst_image->pixels;
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
+
+        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+                return;
+        alpha = clamp_byte(alpha);
+        if (alpha == 0)
+                return;
         a = (float)alpha / 255.0f;
+
+        /* Sample only the part of the source rectangle inside the image. */
+        left = (float)(src_left > 0 ? src_left : 0);
+        top = (float)(src_top > 0 ? src_top : 0);
+        right = (float)((src_left + src_width < sw ? src_left + src_width : sw) - 1);
+        bottom = (float)((src_top + src_height < sh ? src_top + src_height : sh) - 1);
+        if (right < left || bottom < top)
+                return;
+
+        scanline_conversion(x1, y1, (float)src_left, (float)src_top,
+                            x2, y2, (float)(src_left + src_width), (float)src_top,
+                            x3, y3, (float)src_left, (float)(src_top + src_height),
+                            x4, y4, (float)(src_left + src_width), (float)(src_top + src_height),
+                            dst_y_max);
 
         for (y = 0; y < dst_y_max; y++) {
                 int min_x, max_x;
-                float div, tx, ty, tx_inc, ty_inc;
+                float div, tx, ty, tx_inc, ty_inc, cx, cy;
 
                 min_x = scbuf1[y].sc_min_x;
                 max_x = scbuf1[y].sc_max_x;
@@ -1081,14 +1164,9 @@ DRAW_IMAGE_3D_SUB(
                         continue;
                 if (max_x == INT_MIN)
                         continue;
-                if (min_x < 0)
-                        min_x = 0;
-                if (max_x >= dw)
-                        max_x = dw - 1;
-
                 tx = scbuf1[y].sc_min_tx;
                 ty = scbuf1[y].sc_min_ty;
-                div = (float)scbuf1[y].sc_max_x - (float)scbuf1[y].sc_min_x;
+                div = (float)max_x - (float)min_x;
                 if (div != 0) {
                         tx_inc = (scbuf1[y].sc_max_tx - scbuf1[y].sc_min_tx) / div;
                         ty_inc = (scbuf1[y].sc_max_ty - scbuf1[y].sc_min_ty) / div;
@@ -1097,25 +1175,33 @@ DRAW_IMAGE_3D_SUB(
                         ty_inc = 0;
                 }
 
-                for (x = min_x; x < max_x; x++) {
-                        /* Clip by destination. */
-                        if (x < 0)
+                if (max_x >= dw)
+                        max_x = dw - 1;
+
+                for (x = min_x; x <= max_x; x++) {
+                        /* Clip by destination, keeping the texture in step. */
+                        if (x < 0) {
+                                tx += tx_inc;
+                                ty += ty_inc;
                                 continue;
+                        }
                         if (x >= dw)
                                 break;
 
-                        /* Wrap texture sampling. */
-                        if (tx < 0)
-                                tx = 0;
-                        if (tx >= sw)
-                                tx = (float)sw - 1;
-                        if (ty < 0)
-                                ty = 0;
-                        if (ty >= sh)
-                                ty = (float)sh - 1;
+                        /* Clamp a copy, so that the stepping is not disturbed. */
+                        cx = tx;
+                        cy = ty;
+                        if (cx < left)
+                                cx = left;
+                        if (cx > right)
+                                cx = right;
+                        if (cy < top)
+                                cy = top;
+                        if (cy > bottom)
+                                cy = bottom;
 
                         /* Sample the texture. */
-                        src_pix = src_pixel[(int)ty * sw + (int)tx];
+                        src_pix = src_pixel[(int)cy * sw + (int)cx];
 
                         /* Get the destination pixel value for blending. */
                         dst_pix = dst_pixel[y * dw + x];
@@ -1154,6 +1240,8 @@ DRAW_IMAGE_3D_SUB(
                         ty += ty_inc;
                 }
         }
+
+        hal_notify_image_update(dst_image);
 }
 
 void
@@ -1176,26 +1264,10 @@ DRAW_IMAGE_3D_DIM(
 {
         int x, y;
         int sw, sh, dw, dst_y_max;
+        float left, top, right, bottom;
         uint32_t *dst_pixel, *src_pixel;
         uint32_t src_pix, dst_pix;
         float a, src_r, src_g, src_b, src_a, dst_r, dst_g, dst_b, dst_a;
-
-        scanline_conversion((float)x1,
-                            (float)y1,
-                            (float)src_left,
-                            (float)src_top,
-                            (float)x2,
-                            (float)y2,
-                            (float)src_width,
-                            (float)src_top,
-                            (float)x3,
-                            (float)y3,
-                            (float)src_left,
-                            (float)src_height,
-                            (float)x4,
-                            (float)y4,
-                            (float)src_width,
-                            (float)src_height);                     
 
         dw = dst_image->width;
         sw = src_image->width;
@@ -1203,11 +1275,31 @@ DRAW_IMAGE_3D_DIM(
         dst_pixel = dst_image->pixels;
         src_pixel = src_image->pixels;
         dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
+
+        if (!is_usable_quad(x1, y1, x2, y2, x3, y3, x4, y4))
+                return;
+        alpha = clamp_byte(alpha);
+        if (alpha == 0)
+                return;
         a = (float)alpha / 255.0f;
+
+        /* Sample only the part of the source rectangle inside the image. */
+        left = (float)(src_left > 0 ? src_left : 0);
+        top = (float)(src_top > 0 ? src_top : 0);
+        right = (float)((src_left + src_width < sw ? src_left + src_width : sw) - 1);
+        bottom = (float)((src_top + src_height < sh ? src_top + src_height : sh) - 1);
+        if (right < left || bottom < top)
+                return;
+
+        scanline_conversion(x1, y1, (float)src_left, (float)src_top,
+                            x2, y2, (float)(src_left + src_width), (float)src_top,
+                            x3, y3, (float)src_left, (float)(src_top + src_height),
+                            x4, y4, (float)(src_left + src_width), (float)(src_top + src_height),
+                            dst_y_max);
 
         for (y = 0; y < dst_y_max; y++) {
                 int min_x, max_x;
-                float div, tx, ty, tx_inc, ty_inc;
+                float div, tx, ty, tx_inc, ty_inc, cx, cy;
 
                 min_x = scbuf1[y].sc_min_x;
                 max_x = scbuf1[y].sc_max_x;
@@ -1215,14 +1307,9 @@ DRAW_IMAGE_3D_DIM(
                         continue;
                 if (max_x == INT_MIN)
                         continue;
-                if (min_x < 0)
-                        min_x = 0;
-                if (max_x >= dw)
-                        max_x = dw - 1;
-
                 tx = scbuf1[y].sc_min_tx;
                 ty = scbuf1[y].sc_min_ty;
-                div = (float)scbuf1[y].sc_max_x - (float)scbuf1[y].sc_min_x;
+                div = (float)max_x - (float)min_x;
                 if (div != 0) {
                         tx_inc = (scbuf1[y].sc_max_tx - scbuf1[y].sc_min_tx) / div;
                         ty_inc = (scbuf1[y].sc_max_ty - scbuf1[y].sc_min_ty) / div;
@@ -1231,25 +1318,33 @@ DRAW_IMAGE_3D_DIM(
                         ty_inc = 0;
                 }
 
-                for (x = min_x; x < max_x; x++) {
-                        /* Clip by destination. */
-                        if (x < 0)
+                if (max_x >= dw)
+                        max_x = dw - 1;
+
+                for (x = min_x; x <= max_x; x++) {
+                        /* Clip by destination, keeping the texture in step. */
+                        if (x < 0) {
+                                tx += tx_inc;
+                                ty += ty_inc;
                                 continue;
+                        }
                         if (x >= dw)
                                 break;
 
-                        /* Wrap texture sampling. */
-                        if (tx < 0)
-                                tx = 0;
-                        if (tx >= sw)
-                                tx = (float)sw - 1;
-                        if (ty < 0)
-                                ty = 0;
-                        if (ty >= sh)
-                                ty = (float)sh - 1;
+                        /* Clamp a copy, so that the stepping is not disturbed. */
+                        cx = tx;
+                        cy = ty;
+                        if (cx < left)
+                                cx = left;
+                        if (cx > right)
+                                cx = right;
+                        if (cy < top)
+                                cy = top;
+                        if (cy > bottom)
+                                cy = bottom;
 
                         /* Sample the texture. */
-                        src_pix = src_pixel[(int)ty * sw + (int)tx];
+                        src_pix = src_pixel[(int)cy * sw + (int)cx];
 
                         /* Get the destination pixel value for blending. */
                         dst_pix = dst_pixel[y * dw + x];
@@ -1278,6 +1373,8 @@ DRAW_IMAGE_3D_DIM(
                         ty += ty_inc;
                 }
         }
+
+        hal_notify_image_update(dst_image);
 }
 
 void
@@ -1294,7 +1391,7 @@ DRAW_IMAGE_CROSS(
         int x, y;
         float alpha_f;
 
-        alpha_f = (float)alpha / 255.0f;
+        alpha_f = (float)clamp_byte(alpha) / 255.0f;
 
         for(y = 0; y < dst_image->height; y++) {
                 int src1_y, src2_y;
@@ -1304,8 +1401,8 @@ DRAW_IMAGE_CROSS(
 
                 for(x = 0; x < dst_image->width; x++) {
                         hal_pixel_t src1_pix, src2_pix, dst_pix;
-                        hal_pixel_t src_r, src_g, src_b;
-                        hal_pixel_t dst_r, dst_g, dst_b;
+                        float src_r, src_g, src_b;
+                        float dst_r, dst_g, dst_b;
                         float src1_a, src2_a, dst_a;
                         int src1_x, src2_x;
 
@@ -1331,17 +1428,17 @@ DRAW_IMAGE_CROSS(
                         dst_a = 1.0f - (src1_a + src2_a);
 
                         /* Multiply the alpha value and the source pixel value. */
-                        src_r = (hal_pixel_t)(src1_a * (float)((src1_pix >> 16) & 0xff) +
-                                              src2_a * (float)((src2_pix >> 16) & 0xff));
-                        src_g = (hal_pixel_t)(src1_a * (float)((src1_pix >> 8) & 0xff) +
-                                              src2_a * (float)((src2_pix >> 8) & 0xff));
-                        src_b = (hal_pixel_t)(src1_a * (float)(src1_pix & 0xff) +
-                                              src2_a * (float)(src2_pix & 0xff));
+                        src_r = src1_a * (float)((src1_pix >> 16) & 0xff) +
+                                src2_a * (float)((src2_pix >> 16) & 0xff);
+                        src_g = src1_a * (float)((src1_pix >> 8) & 0xff) +
+                                src2_a * (float)((src2_pix >> 8) & 0xff);
+                        src_b = src1_a * (float)(src1_pix & 0xff) +
+                                src2_a * (float)(src2_pix & 0xff);
 
                         /* Multiply the alpha value and the destination pixel value. */
-                        dst_r = (hal_pixel_t)(dst_a * (float)((dst_pix >> 16) & 0xff));
-                        dst_g = (hal_pixel_t)(dst_a * (float)((dst_pix >> 8) & 0xff));
-                        dst_b = (hal_pixel_t)(dst_a * (float)(dst_pix & 0xff));
+                        dst_r = dst_a * (float)((dst_pix >> 16) & 0xff);
+                        dst_g = dst_a * (float)((dst_pix >> 8) & 0xff);
+                        dst_b = dst_a * (float)(dst_pix & 0xff);
 
                         /* Store to the destination. */
                         dst_image->pixels[y * dst_image->width + x] =
@@ -1383,6 +1480,11 @@ DRAW_IMAGE_3D_CROSS(
         uint32_t *dst_pixel, *src1_pixel, *src2_pixel;
         float alpha_f;
 
+        if (!is_usable_quad(src1_x1, src1_y1, src1_x2, src1_y2, src1_x3, src1_y3, src1_x4, src1_y4) ||
+            !is_usable_quad(src2_x1, src2_y1, src2_x2, src2_y2, src2_x3, src2_y3, src2_x4, src2_y4))
+                return;
+        dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
+
         scanline_conversion(src1_x1,
                             src1_y1,
                             0.0f,
@@ -1398,7 +1500,8 @@ DRAW_IMAGE_3D_CROSS(
                             src1_x4,
                             src1_y4,
                             (float)src1_image->width,
-                            (float)src1_image->height);
+                            (float)src1_image->height,
+                            dst_y_max);
 
         scanline_conversion_2(src2_x1,
                               src2_y1,
@@ -1415,7 +1518,8 @@ DRAW_IMAGE_3D_CROSS(
                               src2_x4,
                               src2_y4,
                               (float)src2_image->width,
-                              (float)src2_image->height);
+                              (float)src2_image->height,
+                              dst_y_max);
 
         dw = dst_image->width;
         sw1 = src1_image->width;  sh1 = src1_image->height;
@@ -1424,8 +1528,7 @@ DRAW_IMAGE_3D_CROSS(
         src1_pixel = src1_image->pixels;
         src2_pixel = src2_image->pixels;
         
-        dst_y_max = (dst_image->height > SC_LINES) ? SC_LINES : dst_image->height;
-        alpha_f = (float)alpha / 255.0f;
+        alpha_f = (float)clamp_byte(alpha) / 255.0f;
 
         for (y = 0; y < dst_y_max; y++) {
                 int min_x1 = scbuf1[y].sc_min_x,  max_x1 = scbuf1[y].sc_max_x;
