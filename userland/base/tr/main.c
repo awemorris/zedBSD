@@ -34,6 +34,7 @@
 
 #include "userland/base/common/command.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,6 +142,8 @@ main(
 	int last;
 	int argument;
 	int status;
+	int failed;
+	int saved_errno;
 
 	/* The options; the strings follow argv[0]. */
 	invert = 0;
@@ -242,10 +245,19 @@ main(
 		last = value;
 	}
 
-	/* Writes the bytes out, reporting output that could not be written. */
-	status = command_finish_output(0);
+	/* Reports a read failure on standard input. */
+	saved_errno = errno;
+	status = 0;
+	failed = ferror(stdin);
+	if (failed) {
+		fprintf(stderr, "tr: read error: %s\n", strerror(saved_errno));
+		status = 1;
+	}
 
-	/* Reports whether the output was written. */
+	/* Writes the bytes out, reporting output that could not be written. */
+	status = command_finish_output(status);
+
+	/* Reports whether the input was read and the output was written. */
 	return status;
 }
 

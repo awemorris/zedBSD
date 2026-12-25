@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "include/kern/os-name.h"
 
 #define ARCHIVE_MAGIC "!<arch>\n"
 #define ELF_MAGIC "\177ELF"
@@ -37,6 +38,9 @@
 
 /* The long option that has no short spelling: --no-base-relocations. */
 #define OPTION_NO_BASE_RELOCATIONS 258
+
+/* The long option that has no short spelling: --version. */
+#define OPTION_VERSION 259
 
 /*
  * The name that diagnostics start with.
@@ -58,6 +62,7 @@ static const struct option long_options[] = {
 	{ "strip-all", no_argument, NULL, 'S' },
 	{ "strip-debug", no_argument, NULL, 'g' },
 	{ "no-base-relocations", no_argument, NULL, OPTION_NO_BASE_RELOCATIONS },
+	{ "version", no_argument, NULL, OPTION_VERSION },
 	{ NULL, 0, NULL, 0 }
 };
 
@@ -196,6 +201,15 @@ run(
 			/* A UEFI application that relocates itself has no base relocation table. */
 			options->no_base_relocations = 1;
 			break;
+
+		case OPTION_VERSION:
+			/* Writes the version line and stops without reading a file. */
+			printf("objcopy (" ZEDBSD_OS_NAME ") 1.0\n");
+			if (fflush(stdout) != 0 || ferror(stdout) != 0)
+				return 1;
+
+			/* Succeeded: wrote the version line. */
+			return 0;
 
 		default:
 			/* An option the command does not know. */

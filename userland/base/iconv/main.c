@@ -29,10 +29,13 @@ main(
 	char **argv)
 {
 	FILE *f;
+	const char *name;
 	unsigned char b[4096];
 	size_t n;
 	const char *from, *to;
 	int i, status;
+	int failed;
+	int saved_errno;
 
 	/* Process each remaining command-line operand. */
 	from = "UTF-8";
@@ -57,9 +60,13 @@ main(
 		return 2;
 	}
 	do {
-				f = i == argc || !strcmp(argv[i], "-")
-			      ? stdin
-			      : fopen(argv[i], "r");
+		if (i == argc || !strcmp(argv[i], "-")) {
+			name = "standard input";
+			f = stdin;
+		} else {
+			name = argv[i];
+			f = fopen(argv[i], "r");
+		}
 
 		/* Checks the current file state. */
 		if (!f) {
@@ -82,6 +89,15 @@ main(
 				status = 1;
 				break;
 			}
+		}
+
+		/* Reports a read failure before closing the stream. */
+		saved_errno = errno;
+		failed = ferror(f);
+		if (failed) {
+			fprintf(stderr, "iconv: %s: %s\n", name,
+				strerror(saved_errno));
+			status = 1;
 		}
 
 		/* Checks the current file state. */

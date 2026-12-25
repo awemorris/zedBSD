@@ -65,6 +65,7 @@ struct dump {
 	int file_count;
 	int next_file;
 	FILE *stream;
+	const char *stream_name;
 	int status;
 };
 
@@ -484,6 +485,8 @@ read_bytes(
 	size_t length;
 	int value;
 	int more;
+	int failed;
+	int saved_errno;
 
 	/* No bytes yet. */
 	length = 0;
@@ -498,6 +501,14 @@ read_bytes(
 		/* A byte, or the end of this input. */
 		value = getc(dump->stream);
 		if (value == EOF) {
+			saved_errno = errno;
+			failed = ferror(dump->stream);
+			if (failed) {
+				fprintf(stderr, "od: %s: %s\n",
+					dump->stream_name,
+					strerror(saved_errno));
+				dump->status = 1;
+			}
 			if (dump->stream != stdin)
 				fclose(dump->stream);
 			dump->stream = NULL;
@@ -527,6 +538,7 @@ next_input(
 			return 0;
 		dump->next_file = 1;
 		dump->stream = stdin;
+		dump->stream_name = "standard input";
 		return 1;
 	}
 
@@ -538,13 +550,16 @@ next_input(
 		compare = strcmp(name, "-");
 		if (compare == 0) {
 			dump->stream = stdin;
+			dump->stream_name = "standard input";
 			return 1;
 		}
 
 		/* A file, or the next when it cannot be opened. */
 		dump->stream = fopen(name, "r");
-		if (dump->stream != NULL)
+		if (dump->stream != NULL) {
+			dump->stream_name = name;
 			return 1;
+		}
 		fprintf(stderr, "od: %s: %s\n", name, strerror(errno));
 		dump->status = 1;
 	}

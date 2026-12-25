@@ -36,6 +36,7 @@
 #include "userland/base/common/command.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +109,9 @@ main(
 	struct who_records records;
 	int first;
 	int status;
+
+	/* Uses the locale from the environment for login time formatting. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads the options and the operands: a file, or "am i". */
 	first = read_options(argc, argv, &options);

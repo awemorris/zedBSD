@@ -357,6 +357,8 @@ read_program_file(
 	FILE *stream;
 	size_t length;
 	int compare;
+	int failed;
+	int saved_errno;
 
 	/* The file. */
 	compare = strcmp(name, "-");
@@ -373,6 +375,13 @@ read_program_file(
 			break;
 		buffer_append(program, block, length);
 	}
+
+	/* Reports a read failure before closing the stream. */
+	saved_errno = errno;
+	failed = ferror(stream);
+	if (failed)
+		awk_fatal("error reading source file %s (%s)", name,
+			  strerror(saved_errno));
 
 	/* Succeeded. */
 	if (stream != stdin)

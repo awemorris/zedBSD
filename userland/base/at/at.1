@@ -21,6 +21,8 @@ Only root may write \fB/var/spool/at\fR, so \fBat\fR is set-user-ID root. It run
 When \fB/etc/at.allow\fR exists, only the users it names may use \fBat\fR; otherwise, when \fB/etc/at.deny\fR exists, everyone but the users it names may; when neither exists, only root may. Each file holds one user name a line. Root may whatever the files say, and sees and removes every job.
 .PP
 The \fItimespec\fR operands are read as if separated by spaces, in the time zone of \fBTZ\fR unless a time zone name follows the time. A \fItimespec\fR is a \fItime\fR, optionally followed by a \fIdate\fR and then an \fIincrement\fR, or \fBnow\fR with an optional \fIincrement\fR. A \fItime\fR is one or two digits (an hour), four digits (hour and minute) or \fIhour\fB:\fIminute\fR, optionally followed by \fBam\fR or \fBpm\fR (then the hour is 1 to 12) and by \fButc\fR, \fBgmt\fR or \fBz\fR; or \fBnoon\fR or \fBmidnight\fR. A \fIdate\fR is a month name and a day, optionally followed by a comma and a four-digit year; a day of the week; \fBtoday\fR; or \fBtomorrow\fR. An \fIincrement\fR is \fB+\fR \fIn\fR or \fBnext\fR (one), and then \fBminutes\fR, \fBhours\fR, \fBdays\fR, \fBweeks\fR, \fBmonths\fR or \fByears\fR (the singular forms are also accepted). Names are matched without regard to case, and a month or day name may be its first three letters. With no \fIdate\fR, the time is today if it is still ahead and tomorrow otherwise. A month and day with no year is this year's if it is still ahead, and next year's if it has passed (unless it is in the current month).
+.PP
+The month and day names that \fBat\fR writes follow \fBLC_TIME\fR; a \fItimespec\fR takes the English names only, in every locale.
 .SH OPTIONS
 .TP
 \fB\-f\fR \fIfile\fR
