@@ -699,11 +699,14 @@ user.
   target's groups are built from `/etc/group`; the groups only the caller's
   session holds are not passed on.
 - **The environment** is built from nothing: the terminal's and the locale's
-  variables whose values name no file, `-E`'s fixed list, the target's
-  `HOME`, `SHELL`, `USER` and `LOGNAME`, a fixed `PATH`, the variables given
-  on the command line (never `LD_*`, `IFS`, a shell's start-up variables or
-  `SUDO_*`) and `SUDO_*`. A variable that is not allowed, or an environment
-  that does not fit, refuses the run.
+  variables whose values name no file, the target's `HOME`, `SHELL`, `USER`
+  and `LOGNAME`, a fixed `PATH`, the variables given on the command line and
+  `SUDO_*`. A caller allowed any command may keep the rest too with `-E`
+  (which leaves out `LD_*`, `IFS`, a shell's start-up variables and exported
+  functions, and keeps the caller's `HOME` and `SHELL`) and may set any
+  variable by name; that caller can run `env` as root all the same. Another
+  caller's variable that is not allowed, or an environment that does not fit,
+  refuses the run.
 - **The command** is looked for only in the fixed `PATH`, and the path run is
   the one that was looked at, with its directory made canonical.
 - **The log** has one line per run and per refusal, written before the pause a

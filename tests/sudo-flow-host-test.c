@@ -651,15 +651,15 @@ test_commands(void)
 	(void)snprintf(expected, sizeof(expected), "SUDO_COMMAND=%s a b  x;y\n", truth);
 	CHECK(strstr(exec_environment, expected) != NULL);
 
-	/* Variables: their names in the log; one not allowed stops after the password. */
+	/* Variables: their names in the log; any may be set. */
 	reset();
 	CHECK(RUN("A=1", "B=x y", "true") == 1);
 	CHECK(strstr(exec_environment, "A=1\nB=x y\nSUDO_USER=kei\n") != NULL);
 	CHECK(strstr(logs[0], "USER=root ; ENV=A B ; METHOD=password ; COMMAND=") != NULL);
 	reset();
 	CHECK(RUN("LD_PRELOAD=x", "true") == 1);
-	CHECK_TEXT(errors, "sudo: may not set LD_PRELOAD\n");
-	CHECK(log_count == 0 && strstr(events, "exec") == NULL);
+	CHECK(strstr(exec_environment, "LD_PRELOAD=x\nSUDO_USER=kei\n") != NULL);
+	CHECK(strstr(logs[0], "ENV=LD_PRELOAD ;") != NULL);
 
 	/* -l tells and runs nothing: the rule, or the command as it would be run. */
 	reset();

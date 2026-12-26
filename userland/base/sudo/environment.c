@@ -9,17 +9,17 @@
  * The environment of a command sudo runs, made anew.
  *
  * In this order, a later one taking the place of an earlier one of the same
- * name: the caller's variables of the terminal and the locale (and with -E
- * those of the desktop, the editor, the agent and the proxies), the target's
- * HOME, SHELL, USER, LOGNAME and PATH, the command line's VAR=value words, and
- * SUDO_USER, SUDO_UID, SUDO_GID and SUDO_COMMAND.
+ * name: the caller's variables of the terminal and the locale (with -E all of
+ * the caller's), the target's HOME, SHELL, USER, LOGNAME and PATH, the command
+ * line's VAR=value words, and SUDO_USER, SUDO_UID, SUDO_GID and SUDO_COMMAND.
+ * With -E alone the caller's own HOME and SHELL stay.
  *
- * A value of the caller's that a program could be made to read a file or
- * misbehave by (a control character, a value too long, a path in a locale or
- * a time zone) is dropped.  The variables that change what a program runs
- * (LD_* and the shell's) are refused from the command line.  A caller whose
- * rule says ALL of the commands can set them with env all the same, so this is
- * a guard against a slip and not a boundary.
+ * A value of the terminal's or the locale's that a program could be made to
+ * read a file or misbehave by (a control character, a value too long, a path)
+ * is dropped.  -E leaves out the variables that change what a program runs
+ * (LD_* and the shell's).  A caller whose rule says ALL of the commands may
+ * still set those by name, as with env, so this is a guard against a slip and
+ * not a boundary.
  */
 
 #include "userland/base/sudo/sudo.h"
@@ -33,7 +33,7 @@ enum environment_policy {
 	ENVIRONMENT_NOT_KEPT,	/* it does not come along */
 	ENVIRONMENT_LOCALE,	/* the terminal's and the locale's: no path and no % */
 	ENVIRONMENT_ZONE,	/* TZ: no file named */
-	ENVIRONMENT_PRESERVED	/* -E's others */
+	ENVIRONMENT_PRESERVED	/* -E's others: anything but a function */
 };
 
 /*
@@ -58,35 +58,6 @@ static const char *const environment_kept[] = {
 	"LANGUAGE"
 };
 
-/* What -E keeps besides: the display and the desktop, the editor and the pager, the agent and the proxies. */
-static const char *const environment_preserved[] = {
-	"DISPLAY",
-	"XAUTHORITY",
-	"WAYLAND_DISPLAY",
-	"XDG_RUNTIME_DIR",
-	"XDG_SESSION_TYPE",
-	"XDG_CURRENT_DESKTOP",
-	"EDITOR",
-	"VISUAL",
-	"PAGER",
-	"LS_COLORS",
-	"NO_COLOR",
-	"COLUMNS",
-	"LINES",
-	"SSH_AUTH_SOCK",
-	"SSH_CONNECTION",
-	"SSH_CLIENT",
-	"SSH_TTY",
-	"http_proxy",
-	"https_proxy",
-	"ftp_proxy",
-	"no_proxy",
-	"HTTP_PROXY",
-	"HTTPS_PROXY",
-	"FTP_PROXY",
-	"NO_PROXY"
-};
-
 /* The target's variables, set after the caller's. */
 static const char *const environment_target[] = {
 	"HOME",
@@ -104,8 +75,8 @@ static const char *const environment_asked[] = {
 	"SUDO_COMMAND"
 };
 
-/* The names the command line may never set, besides those beginning LD_, BASH_FUNC and SUDO_. */
-static const char *const environment_forbidden[] = {
+/* The names -E leaves out, besides those beginning LD_. */
+static const char *const environment_left_out[] = {
 	"IFS",
 	"ENV",
 	"BASH_ENV",
@@ -116,7 +87,7 @@ static const char *const environment_forbidden[] = {
 	"GLOBIGNORE"
 };
 
-static int environment_inherit(const struct sudo_environment_input *input, struct environment_builder *builder);
+static int environment_inherit(const struct sudo_environment_input *input, int preserve, struct environment_builder *builder);
 static int environment_assign(const struct sudo_environment_input *input, struct environment_builder *builder, const char **refused);
 static int environment_report(const struct sudo_environment_input *input, struct environment_builder *builder);
 static int environment_assignable(int all_commands, const char *name, size_t name_length, const char *value);
@@ -126,6 +97,7 @@ static int environment_named(const char *name, size_t name_length, const char *e
 static int environment_value_good(enum environment_policy policy, const char *value);
 static int environment_function(const char *value);
 static int environment_name_plain(const char *name, size_t name_length);
+static const char *environment_value(const struct environment_builder *builder, const char *name);
 static int environment_repeated(char *const *caller, size_t index, size_t name_length);
 static int environment_set_all(struct environment_builder *builder, const char *const *names, const char *const *values, size_t count);
 static int environment_put(struct environment_builder *builder, const char *name, size_t name_length, const char *value);
@@ -145,6 +117,8 @@ sudo_environment_build(
 {
 	struct environment_builder builder;
 	const char *values[sizeof(environment_target) / sizeof(environment_target[0])];
+	const char *kept;
+	int preserve;
 	int error;
 
 	/* Nothing is refused yet. */
@@ -153,6 +127,9 @@ sudo_environment_build(
 	/* -E is only for a rule that lets the caller run any command. */
 	if (input->preserve && !input->all_commands)
 		return EPERM;
+
+	/* A login shell starts as at a login, whatever -E says. */
+	preserve = input->preserve && !input->login;
 
 	/* Room for the list's NULL. */
 	if (capacity == 0U)
@@ -165,7 +142,7 @@ sudo_environment_build(
 	builder.count = 0;
 
 	/* The caller's variables that come along. */
-	error = environment_inherit(input, &builder);
+	error = environment_inherit(input, preserve, &builder);
 	if (error != 0)
 		return error;
 
@@ -175,6 +152,18 @@ sudo_environment_build(
 	values[2] = input->user;
 	values[3] = input->user;
 	values[4] = input->path;
+
+	/* -E keeps the caller's own home, unless -H asks for the target's, and shell. */
+	if (preserve) {
+		kept = environment_value(&builder, "HOME");
+		if (kept != NULL && !input->set_home)
+			values[0] = kept;
+		kept = environment_value(&builder, "SHELL");
+		if (kept != NULL)
+			values[1] = kept;
+	}
+
+	/* The five variables. */
 	error = environment_set_all(&builder, environment_target, values, sizeof(values) / sizeof(values[0]));
 	if (error != 0)
 		return error;
@@ -198,6 +187,7 @@ sudo_environment_build(
 static int
 environment_inherit(
 	const struct sudo_environment_input *input,
+	int preserve,
 	struct environment_builder *builder)
 {
 	const char *entry;
@@ -220,13 +210,13 @@ environment_inherit(
 
 		/* A name that is not kept does not come along. */
 		name_length = (size_t)(equals - entry);
-		policy = environment_policy_of(entry, name_length, input->preserve);
+		policy = environment_policy_of(entry, name_length, preserve);
 		if (policy == ENVIRONMENT_NOT_KEPT)
 			continue;
 
-		/* A name that is not one a command line could set is not taken. */
+		/* An always kept name must be a plain one; -E's others may be any. */
 		plain = environment_name_plain(entry, name_length);
-		if (!plain)
+		if (!plain && policy != ENVIRONMENT_PRESERVED)
 			continue;
 
 		/* Only the first of a name is looked at. */
@@ -321,9 +311,8 @@ environment_report(
 
 /*
  * Tells whether the command line may set a variable.  A rule that says ALL of
- * the commands lets any value, however long, of any name not forbidden; any
- * other rule lets only the terminal's, the locale's and TZ, with a value the
- * caller's own could have come along with.
+ * the commands lets any; any other rule lets only the terminal's, the locale's
+ * and TZ, with a value the caller's own could have come along with.
  */
 static int
 environment_assignable(
@@ -333,21 +322,9 @@ environment_assignable(
 	const char *value)
 {
 	enum environment_policy policy;
-	int never;
-	int function;
 	int good;
 
-	/* The names that change what a program runs. */
-	never = environment_never(name, name_length);
-	if (never)
-		return 0;
-
-	/* A value that a shell could read as a function. */
-	function = environment_function(value);
-	if (function)
-		return 0;
-
-	/* With ALL of the commands, the rest is the caller's to choose. */
+	/* With ALL of the commands, the variables are the caller's to choose. */
 	if (all_commands)
 		return 1;
 
@@ -363,7 +340,7 @@ environment_assignable(
 	return 1;
 }
 
-/* Tells whether a name is one the command line may never set; name is followed by "=" or the end. */
+/* Tells whether a name is one -E leaves out; name is followed by "=" or the end. */
 static int
 environment_never(
 	const char *name,
@@ -378,24 +355,14 @@ environment_never(
 	if (differs == 0)
 		return 1;
 
-	/* A shell's exported function. */
-	differs = strncmp(name, "BASH_FUNC", 9U);
-	if (differs == 0)
-		return 1;
-
-	/* sudo's own. */
-	differs = strncmp(name, "SUDO_", 5U);
-	if (differs == 0)
-		return 1;
-
 	/* The shell's variables that change how it reads. */
-	for (index = 0; index < sizeof(environment_forbidden) / sizeof(environment_forbidden[0]); index++) {
-		named = environment_named(name, name_length, environment_forbidden[index]);
+	for (index = 0; index < sizeof(environment_left_out) / sizeof(environment_left_out[0]); index++) {
+		named = environment_named(name, name_length, environment_left_out[index]);
 		if (named)
 			return 1;
 	}
 
-	/* Not forbidden. */
+	/* Not left out. */
 	return 0;
 }
 
@@ -409,6 +376,7 @@ environment_policy_of(
 	size_t index;
 	int named;
 	int differs;
+	int never;
 
 	/* The terminal's and the locale's. */
 	for (index = 0; index < sizeof(environment_kept) / sizeof(environment_kept[0]); index++) {
@@ -431,15 +399,13 @@ environment_policy_of(
 	if (!preserve)
 		return ENVIRONMENT_NOT_KEPT;
 
-	/* -E's own list; there is no "keep everything". */
-	for (index = 0; index < sizeof(environment_preserved) / sizeof(environment_preserved[0]); index++) {
-		named = environment_named(name, name_length, environment_preserved[index]);
-		if (named)
-			return ENVIRONMENT_PRESERVED;
-	}
+	/* -E leaves out what changes the programs a command runs, and what has no name. */
+	never = environment_never(name, name_length);
+	if (never || name_length == 0)
+		return ENVIRONMENT_NOT_KEPT;
 
-	/* Not on any list. */
-	return ENVIRONMENT_NOT_KEPT;
+	/* -E keeps the rest. */
+	return ENVIRONMENT_PRESERVED;
 }
 
 /* Tells whether the name of name_length bytes is exactly the expected one. */
@@ -474,7 +440,6 @@ environment_value_good(
 {
 	const char *found;
 	size_t length;
-	size_t limit;
 	size_t index;
 	int function;
 
@@ -483,14 +448,13 @@ environment_value_good(
 	if (function)
 		return 0;
 
-	/* -E's values may be longer: the colours of ls are. */
-	limit = SUDO_ENVIRONMENT_VALUE_MAX;
+	/* -E's others come as they are. */
 	if (policy == ENVIRONMENT_PRESERVED)
-		limit = SUDO_ENVIRONMENT_PRESERVED_VALUE_MAX;
+		return 1;
 
 	/* A value too long is not taken. */
 	length = strlen(value);
-	if (length > limit)
+	if (length > SUDO_ENVIRONMENT_VALUE_MAX)
 		return 0;
 
 	/* No control character. */
@@ -566,6 +530,28 @@ environment_name_plain(
 
 	/* Succeeded: a plain name. */
 	return 1;
+}
+
+/* Returns the value a variable has so far, or NULL without one. */
+static const char *
+environment_value(
+	const struct environment_builder *builder,
+	const char *name)
+{
+	size_t length;
+	size_t slot;
+	int differs;
+
+	/* Each variable so far. */
+	length = strlen(name);
+	for (slot = 0; slot < builder->count; slot++) {
+		differs = strncmp(builder->variables[slot], name, length);
+		if (differs == 0 && builder->variables[slot][length] == '=')
+			return builder->variables[slot] + length + 1U;
+	}
+
+	/* There is none. */
+	return NULL;
 }
 
 /* Tells whether an entry before the one at index has the same name. */

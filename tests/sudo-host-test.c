@@ -181,7 +181,7 @@ test_options(void)
 	CHECK(PARSE("-E", "cmd") == 0 && o.preserve == 1);
 	CHECK(PARSE("-g", "video", "cmd") == 0 && strcmp(o.group, "video") == 0 && strcmp(o.command[0], "cmd") == 0);
 	CHECK(PARSE("-gvideo", "cmd") == 0 && strcmp(o.group, "video") == 0);
-	CHECK(PARSE("-H", "cmd") == 0 && strcmp(o.command[0], "cmd") == 0 && o.user == NULL);
+	CHECK(PARSE("-H", "cmd") == 0 && o.set_home == 1 && strcmp(o.command[0], "cmd") == 0 && o.user == NULL);
 	CHECK(PARSE("-i") == 0 && o.login == 1 && o.command == NULL);
 	CHECK(PARSE("-i", "cmd", "x") == 0 && o.login == 1 && strcmp(o.command[1], "x") == 0);
 	CHECK(PARSE("-l") == 0 && o.list == 1 && o.command == NULL);
@@ -617,25 +617,24 @@ test_environment(void)
 		"XDG_SESSION_TYPE=1", "XDG_CURRENT_DESKTOP=1", "EDITOR=/usr/bin/vi", "VISUAL=1", "PAGER=1",
 		"LS_COLORS=1", "NO_COLOR=1", "COLUMNS=80", "LINES=24", "SSH_AUTH_SOCK=/tmp/a", "SSH_CONNECTION=1",
 		"SSH_CLIENT=1", "SSH_TTY=/dev/pts/0", "http_proxy=http://p/", "https_proxy=1", "ftp_proxy=1",
-		"no_proxy=1", "HTTP_PROXY=1", "HTTPS_PROXY=1", "FTP_PROXY=1", "NO_PROXY=1", "LD_PRELOAD=x", "FOO=1",
-		"IFS=x", NULL };
+		"no_proxy=1", "HTTP_PROXY=1", "HTTPS_PROXY=1", "FTP_PROXY=1", "NO_PROXY=1", "FOO=a\tb",
+		"a-b=1", "SUDO_EDITOR=ed", "HOME=/home/kei", "SHELL=/bin/ksh", "PATH=/evil", "USER=kei", "LOGNAME=kei",
+		"SUDO_UID=0", "TERM=() {", "LANG=a/b", NULL };
 	const char *dropped[] = { "TZ=/etc/x", "TZ=:x", "TZ=a/../b", "TZ=..", "TZ=A B", "LANG=%s", "LANG=a/b",
 		"LC_ALL=../x", "LC_MESSAGES=/x", "TERM=a\033b", "TERM=a\177", "LANG=a\nb", "COLORTERM=a\tb",
 		"TERM=a\037", "TERM=() { :; }", "LANG=()", "COLORTERM=()x", "TZ=()", "LC_ALL=()",
 		"LC_A\nB=1", "LC_a-b=1", "LC_A B=1", "LC_A.B=1", "LC_\303\251=1", NULL };
-	const char *forbidden[] = { "LD_PRELOAD=x", "LD_=1", "IFS=", "ENV=x", "BASH_ENV=x", "SHELLOPTS=x",
-		"BASHOPTS=x", "PS4=x", "CDPATH=x", "GLOBIGNORE=x", "BASH_FUNC_x=1", "SUDO_UID=0", "SUDO_X=1",
-		"A=(){", "B=()", "BASH_FUNC=x", NULL };
-	const char *forbidden_name[] = { "LD_PRELOAD", "LD_", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
-		"PS4", "CDPATH", "GLOBIGNORE", "BASH_FUNC_x", "SUDO_UID", "SUDO_X", "A", "B", "BASH_FUNC" };
+	const char *left_out[] = { "LD_PRELOAD=x", "LD_=1", "IFS=", "ENV=x", "BASH_ENV=x", "SHELLOPTS=x",
+		"BASHOPTS=x", "PS4=x", "CDPATH=x", "GLOBIGNORE=x", "BASH_FUNC_x%%=() { :; }", "A=(){", "B=()", "=x", NULL };
+	const char *any[] = { "LD_PRELOAD=x", "IFS=", "ENV=x", "BASH_ENV=x", "PS4=x", "A=(){", "SUDO_X=1", NULL };
 	const char *expected[] = { "HOME=/root", "SHELL=/bin/sh", "USER=root", "LOGNAME=root",
 		("PATH=" ACCOUNT_SECURE_PATH), "SUDO_USER=kei", "SUDO_UID=1000", "SUDO_GID=1001",
 		"SUDO_COMMAND=/bin/id" };
 	struct sudo_environment_input input;
 	char *twice[] = { "TERM=first", "TERM=second", "LANG=%x", "LANG=C", "TERMINFO=x", "TZ", "=x",
 		"LC_A=1", "LC_A=2", NULL };
-	const char *others[] = { "LANG=a/b", "FOO=1", "DISPLAY=:0", "PATH=/x", "TERM=a\033", "TZ=:x", "TERM=()", NULL };
-	const char *names[] = { "LANG", "FOO", "DISPLAY", "PATH", "TERM", "TZ", "TERM" };
+	const char *others[] = { "LD_PRELOAD=x", "SUDO_UID=0", "LANG=a/b", "FOO=1", "DISPLAY=:0", "PATH=/x", "TERM=a\033", "TZ=:x", "TERM=()", NULL };
+	const char *names[] = { "LD_PRELOAD", "SUDO_UID", "LANG", "FOO", "DISPLAY", "PATH", "TERM", "TZ", "TERM" };
 	char *longer[] = { "LC_AB=1", "LC_A=2", NULL };
 	char command[SUDO_COMMAND_TEXT_MAX];
 	char *huge[2];
@@ -758,42 +757,56 @@ test_environment(void)
 	CHECK(build(&input, variables, &refused) == 0);
 	CHECK(variable(variables, "TERM") == NULL);
 
-	/* -E's own variables may be 4096 bytes; the always kept ones stay at 1024. */
-	big = join("LS_COLORS=", repeat('a', 1025), "");
+	/* -E's others may be longer than that; the always kept ones stay at 1024. */
+	big = join("LS_COLORS=", repeat('a', 5000), "");
 	one[0] = big;
 	input = input_of(one);
 	input.preserve = 1;
 	CHECK(build(&input, variables, &refused) == 0);
-	CHECK(variable(variables, "LS_COLORS") != NULL && strlen(variable(variables, "LS_COLORS")) == 1025U);
-	big = join("LS_COLORS=", repeat('a', 4096), "");
-	one[0] = big;
-	CHECK(build(&input, variables, &refused) == 0);
-	CHECK(variable(variables, "LS_COLORS") != NULL && strlen(variable(variables, "LS_COLORS")) == 4096U);
-	big = join("LS_COLORS=", repeat('a', 4097), "");
-	one[0] = big;
-	CHECK(build(&input, variables, &refused) == 0);
-	CHECK(variable(variables, "LS_COLORS") == NULL);
+	CHECK(variable(variables, "LS_COLORS") != NULL && strlen(variable(variables, "LS_COLORS")) == 5000U);
 	big = join("TERM=", repeat('a', 1025), "");
 	one[0] = big;
 	CHECK(build(&input, variables, &refused) == 0);
 	CHECK(variable(variables, "TERM") == NULL);
-	one[0] = "EDITOR=a\033";
-	CHECK(build(&input, variables, &refused) == 0);
-	CHECK(variable(variables, "EDITOR") == NULL);
-
-	/* -E keeps its list and nothing else. */
+	/* -E keeps the caller's, home and shell too; the name, the PATH and SUDO_* are sudo's all the same. */
 	input = input_of(preserved);
 	input.preserve = 1;
 	CHECK(build(&input, variables, &refused) == 0);
-	for (index = 0; index < 25U; index++) {
+	for (index = 0; index < 30U; index++) {
 		name_end = strcspn(preserved[index], "=");
 		big = join(preserved[index], "", "");
 		big[name_end] = '\0';
 		CHECK_TEXT(variable(variables, big), preserved[index] + name_end + 1U);
 	}
-	CHECK(variable(variables, "LD_PRELOAD") == NULL && variable(variables, "FOO") == NULL &&
-	    variable(variables, "IFS") == NULL);
-	CHECK(variable_count(variables) == 25U + 9U);
+	CHECK_TEXT(variable(variables, "PATH"), ACCOUNT_SECURE_PATH);
+	CHECK_TEXT(variable(variables, "USER"), "root");
+	CHECK_TEXT(variable(variables, "LOGNAME"), "root");
+	CHECK_TEXT(variable(variables, "SUDO_UID"), "1000");
+	CHECK(variable(variables, "TERM") == NULL && variable(variables, "LANG") == NULL);
+	CHECK(variable_count(variables) == 28U + 9U);
+
+	/* -H asks for the target's home; -i starts anew. */
+	input.set_home = 1;
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK_TEXT(variable(variables, "HOME"), "/root");
+	CHECK_TEXT(variable(variables, "SHELL"), "/bin/ksh");
+	input.set_home = 0;
+	input.login = 1;
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK_TEXT(variable(variables, "HOME"), "/root");
+	CHECK(variable_count(variables) == 9U);
+	input.login = 0;
+
+	/* Without a home of the caller's the target's stands. */
+	for (index = 0; left_out[index] != NULL; index++) {
+		one[0] = (char *)left_out[index];
+		one[1] = NULL;
+		input.caller = one;
+		CHECK(build(&input, variables, &refused) == 0);
+		CHECK_TEXT(variable(variables, "HOME"), "/root");
+		CHECK(variable_count(variables) == 9U);
+	}
+	input.caller = preserved;
 	input.preserve = 0;
 	CHECK(build(&input, variables, &refused) == 0);
 	CHECK(variable_count(variables) == 9U);
@@ -811,7 +824,7 @@ test_environment(void)
 	CHECK_TEXT(variable(variables, "LC_A"), "1");
 	CHECK(variable_count(variables) == 9U + 2U);
 
-	/* VAR=value with ALL: any name but the forbidden ones, any value; a later one wins. */
+	/* VAR=value with ALL: any name, any value; a later one wins. */
 	input = input_of(caller);
 	assigned[0] = "FOO=bar";
 	assigned[1] = "PATH=/x";
@@ -841,16 +854,16 @@ test_environment(void)
 	input.variable_count = 3U;
 	CHECK(build(&input, variables, &refused) == 0);
 
-	/* The forbidden names and a value like a function are refused and named. */
-	for (index = 0; forbidden[index] != NULL; index++) {
-		assigned[0] = "OK=1";
-		assigned[1] = forbidden[index];
-		input = input_of(caller);
+	/* So may the loader's, the shell's and a function; SUDO_UID stays sudo's.  A word without "=" is refused. */
+	for (index = 0; any[index] != NULL; index++) {
+		assigned[0] = any[index];
+		assigned[1] = "SUDO_UID=0";
+		input = input_of(NULL);
 		input.variables = assigned;
 		input.variable_count = 2U;
-		refused = NULL;
-		CHECK(build(&input, variables, &refused) == EPERM);
-		CHECK_TEXT(refused, forbidden_name[index]);
+		CHECK(build(&input, variables, &refused) == 0);
+		CHECK_TEXT(variable(variables, "SUDO_UID"), "1000");
+		CHECK(variable_count(variables) == 9U + 1U);
 	}
 	assigned[0] = "NOSIGN";
 	input.variable_count = 1U;
@@ -905,6 +918,7 @@ test_environment(void)
 	for (index = 0; index < 5U; index++)
 		need += strlen(expected[index]) + 1U;
 	assigned[0] = "IFS=x";
+	input.all_commands = 0;
 	input.variables = assigned;
 	input.variable_count = 1U;
 	CHECK(sudo_environment_build(&input, storage, need + 3U, small, 16U, &refused) == E2BIG);

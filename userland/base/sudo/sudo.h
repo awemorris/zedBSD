@@ -43,7 +43,6 @@
 
 /* The longest value taken from the caller: of the variables always kept, and of the others -E keeps. */
 #define SUDO_ENVIRONMENT_VALUE_MAX		1024U
-#define SUDO_ENVIRONMENT_PRESERVED_VALUE_MAX	4096U
 
 /*
  * The room of a line of the log: 767 bytes and the end.  This system's
@@ -76,6 +75,7 @@
 struct sudo_options {
 	int background;		/* -b */
 	int preserve;		/* -E */
+	int set_home;		/* -H */
 	int remove_all;		/* -K */
 	int forget;		/* -k */
 	int list;		/* -l */
@@ -117,6 +117,8 @@ struct sudo_environment_input {
 	const char *const *variables;	/* the command line's "NAME=value" words */
 	size_t variable_count;
 	int preserve;		/* -E */
+	int login;		/* -i: -E then keeps nothing more */
+	int set_home;		/* -H: the target's HOME with -E too */
 	int all_commands;	/* the rule that permits the command says ALL of the commands */
 	const char *sudo_user;	/* the caller's name */
 	const char *sudo_command;	/* the command and its arguments, as one text */

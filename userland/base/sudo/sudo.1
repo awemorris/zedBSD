@@ -31,13 +31,13 @@ The program runs with the set\-user\-ID bit. It starts from a safe state: the ca
 Run the command in the background, after the password; \fBsudo\fR ends at once.
 .TP
 \fB\-E\fR
-Keep also the display, desktop, editor, pager, terminal size, SSH and proxy variables of the caller. Not every variable is kept; name another one as \fIVAR\fR=\fIvalue\fR.
+Keep the caller's other variables too, \fBHOME\fR and \fBSHELL\fR among them. Left out are \fBLD_*\fR, \fBIFS\fR, \fBCDPATH\fR, \fBPS4\fR, \fBGLOBIGNORE\fR, the variables a shell starts by (\fBENV\fR, \fBBASH_ENV\fR, \fBSHELLOPTS\fR, \fBBASHOPTS\fR) and values starting with \fB()\fR; \fBPATH\fR, \fBUSER\fR and \fBLOGNAME\fR are set as always. With \fB\-i\fR nothing more is kept.
 .TP
 \fB\-g\fR \fIgroup\fR
 Run with \fIgroup\fR as the primary group, given by name or as \fB#\fIgid\fR. Without \fB\-u\fR the command runs as the caller.
 .TP
 \fB\-H\fR
-Accepted; \fBHOME\fR is always the target's.
+Set \fBHOME\fR to the target's home with \fB\-E\fR too; without \fB\-E\fR it always is.
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Show the usage.
@@ -80,9 +80,9 @@ End the options.
 .PP
 With \fB\-s\fR or \fB\-i\fR, the words of the command are given to \fBshell \-c\fR as one line, each byte other than a letter, a digit, \fB_\fR, \fB\-\fR or \fB$\fR quoted; the shell therefore expands variables such as \fB$HOME\fR.
 .SH ENVIRONMENT
-The command gets a new environment: the caller's \fBTERM\fR, \fBCOLORTERM\fR, \fBLANG\fR, \fBLANGUAGE\fR, \fBLC_*\fR and \fBTZ\fR; what \fB\-E\fR keeps; the target's \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR; a safe \fBPATH\fR; the given \fIVAR\fR=\fIvalue\fR; and the variables below. Inherited values with control characters, values too long, values starting with \fB()\fR, and terminal or locale values with \fB/\fR or \fB%\fR are dropped, as is a \fBTZ\fR that could name a file.
+The command gets a new environment: the caller's \fBTERM\fR, \fBCOLORTERM\fR, \fBLANG\fR, \fBLANGUAGE\fR, \fBLC_*\fR and \fBTZ\fR; what \fB\-E\fR keeps; unless \fB\-E\fR keeps the caller's, the target's \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR; a safe \fBPATH\fR; the given \fIVAR\fR=\fIvalue\fR; and the variables below. A terminal or locale value with \fB/\fR, \fB%\fR or a control character, one too long and one starting with \fB()\fR are dropped, as is a \fBTZ\fR that could name a file.
 .PP
-\fIVAR\fR=\fIvalue\fR may not set \fBLD_*\fR, \fBIFS\fR, the variables a shell runs commands from (such as \fBENV\fR and \fBBASH_ENV\fR), \fBSUDO_*\fR, or a value starting with \fB()\fR.
+\fIVAR\fR=\fIvalue\fR may set any variable, \fBLD_*\fR and \fBHOME\fR included; only the \fBSUDO_*\fR variables below are \fBsudo\fR's own.
 .TP
 SUDO_USER, SUDO_UID, SUDO_GID, SUDO_COMMAND
 Set for the command: who asked, and what.
