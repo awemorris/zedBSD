@@ -3,11 +3,15 @@
 ghci \- generic driver for GPUs with a GHCI register interface
 .SH SYNOPSIS
 .B CONFIG_DRIVER_PCI_GHCI=y
+.br
+.B CONFIG_DRIVER_FDT_GHCI=y
 .PP
-Depends on
-.B CONFIG_DRIVER_GPU
-and
-.BR CONFIG_DRIVER_PCI .
+Both depend on
+.BR CONFIG_DRIVER_GPU ;
+.B CONFIG_DRIVER_PCI_GHCI
+depends on
+.B CONFIG_DRIVER_PCI
+too.
 .PP
 .nf
 /dev/gpu\fIN\fP
@@ -60,6 +64,30 @@ The GPU raises its interrupts as a message (MSI-X or MSI) or on the INTx pin.
 A board that offers no interrupt is polled.
 On a bus whose DMA does not snoop the processor's caches the driver reaches
 host memory through uncached views.
+.PP
+With
+.B CONFIG_DRIVER_FDT_GHCI
+the driver binds a device tree node compatible with
+.BR lumiere,mp1-gpu ,
+whose first
+.B reg
+range holds the register window and whose one
+.B interrupts
+cell names a level, active-high line.
+The node is driven only when its
+.B status
+is
+.B okay
+or absent: an SoC without the GPU answers an access to the registers with a
+bus error, so the driver does not probe them.
+The node's
+.B dma-coherent
+or
+.B dma-noncoherent
+property, or that of a node above it, says whether the processor reaches host
+memory through uncached views.
+The name of the driver is then
+.BR ghci:5441:4748 .
 .PP
 There is no ioctl of the driver's own.
 .SH FILES
