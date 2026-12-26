@@ -46,7 +46,8 @@ static int is_consumed(const struct lk_input_section *input, uint32_t index);
 static int check_discarded_target(struct lk_ctx *ctx, const struct lk_reloc_site *site);
 static int walk_relocations(struct lk_ctx *ctx, int apply_pass);
 static int walk_section(struct lk_ctx *ctx, struct lk_input_section *input, int apply_pass);
-static uint32_t got_entry_add(struct lk_ctx *ctx, enum lk_got_kind kind, struct lk_symbol *symbol);
+static uint32_t got_entry_add(struct lk_ctx *ctx, enum lk_got_kind kind, struct lk_symbol *symbol, int64_t addend);
+static uint32_t got_entry_find(const struct lk_ctx *ctx, enum lk_got_kind kind, const struct lk_symbol *symbol, int64_t addend);
 
 /*
  * Returns the relocation part of arch, or NULL when the tools have none.
@@ -216,7 +217,7 @@ lk_got_slot(
 
 	/* The first request makes the slot; later ones share it. */
 	if (symbol->got_index == LK_NONE) {
-		symbol->got_index = got_entry_add(ctx, LK_GOT_ADDRESS, symbol);
+		symbol->got_index = got_entry_add(ctx, LK_GOT_ADDRESS, symbol, 0);
 		symbol->needs |= LK_NEED_GOT;
 	}
 
@@ -245,7 +246,7 @@ lk_plt_entry(
 
 	/* The first request makes the entry and the slot it jumps through. */
 	if (symbol->plt_index == LK_NONE) {
-		got_index = got_entry_add(ctx, LK_GOT_PLT, symbol);
+		got_index = got_entry_add(ctx, LK_GOT_PLT, symbol, 0);
 		entry = zc_vec_push(&ctx->plt);
 		entry->symbol = symbol;
 		entry->got_index = got_index;
@@ -269,8 +270,8 @@ lk_tls_gd_slots(
 
 	/* The first request makes the pair: the module's number, then the offset in its block. */
 	if (symbol->tls_gd_index == LK_NONE) {
-		symbol->tls_gd_index = got_entry_add(ctx, LK_GOT_TLS_MODULE, symbol);
-		got_entry_add(ctx, LK_GOT_TLS_DTPOFF, symbol);
+		symbol->tls_gd_index = got_entry_add(ctx, LK_GOT_TLS_MODULE, symbol, 0);
+		got_entry_add(ctx, LK_GOT_TLS_DTPOFF, symbol, 0);
 		symbol->needs |= LK_NEED_TLS_GD;
 	}
 
@@ -295,8 +296,8 @@ lk_tls_desc_slots(
 
 	/* The first request makes the descriptor: its first word, then the zero word. */
 	if (symbol->tls_desc_index == LK_NONE) {
-		symbol->tls_desc_index = got_entry_add(ctx, LK_GOT_TLS_DESC, symbol);
-		got_entry_add(ctx, LK_GOT_ZERO, symbol);
+		symbol->tls_desc_index = got_entry_add(ctx, LK_GOT_TLS_DESC, symbol, 0);
+		got_entry_add(ctx, LK_GOT_ZERO, symbol, 0);
 		symbol->needs |= LK_NEED_TLS_DESC;
 	}
 
@@ -307,6 +308,41 @@ lk_tls_desc_slots(
 
 	/* The first slot's number. */
 	return symbol->tls_desc_index;
+}
+
+/*
+ * Two-word descriptor for symbol + addend; first index.
+ */
+uint32_t
+lk_tls_desc_slots_addend(
+	struct lk_ctx *ctx,
+	struct lk_symbol *symbol,
+	int64_t addend)
+{
+	uint32_t slot;
+	int dynamic;
+
+	/* A zero addend shares the symbol's direct descriptor slot. */
+	if (addend == 0) {
+		slot = lk_tls_desc_slots(ctx, symbol);
+		return slot;
+	}
+
+	/* Reuses an existing descriptor for the same symbol and addend, or reserves a new pair. */
+	slot = got_entry_find(ctx, LK_GOT_TLS_DESC, symbol, addend);
+	if (slot == LK_NONE) {
+		slot = got_entry_add(ctx, LK_GOT_TLS_DESC, symbol, addend);
+		got_entry_add(ctx, LK_GOT_ZERO, symbol, 0);
+		symbol->needs |= LK_NEED_TLS_DESC;
+	}
+
+	/* A name found at run time must be in the dynamic symbol table. */
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	if (dynamic != 0)
+		symbol->needs |= LK_NEED_DYNSYM;
+
+	/* The first slot's number. */
+	return slot;
 }
 
 /*
@@ -321,7 +357,7 @@ lk_tls_ie_slot(
 
 	/* The first request makes the slot. */
 	if (symbol->tls_ie_index == LK_NONE) {
-		symbol->tls_ie_index = got_entry_add(ctx, LK_GOT_TLS_TPOFF, symbol);
+		symbol->tls_ie_index = got_entry_add(ctx, LK_GOT_TLS_TPOFF, symbol, 0);
 		symbol->needs |= LK_NEED_TLS_IE;
 	}
 
@@ -335,6 +371,40 @@ lk_tls_ie_slot(
 }
 
 /*
+ * Thread-pointer offset slot for symbol + addend.
+ */
+uint32_t
+lk_tls_ie_slot_addend(
+	struct lk_ctx *ctx,
+	struct lk_symbol *symbol,
+	int64_t addend)
+{
+	uint32_t slot;
+	int dynamic;
+
+	/* A zero addend shares the symbol's direct initial-exec slot. */
+	if (addend == 0) {
+		slot = lk_tls_ie_slot(ctx, symbol);
+		return slot;
+	}
+
+	/* Reuses an existing slot for the same symbol and addend, or reserves a new one. */
+	slot = got_entry_find(ctx, LK_GOT_TLS_TPOFF, symbol, addend);
+	if (slot == LK_NONE) {
+		slot = got_entry_add(ctx, LK_GOT_TLS_TPOFF, symbol, addend);
+		symbol->needs |= LK_NEED_TLS_IE;
+	}
+
+	/* A name found at run time must be in the dynamic symbol table. */
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	if (dynamic != 0)
+		symbol->needs |= LK_NEED_DYNSYM;
+
+	/* The slot's number. */
+	return slot;
+}
+
+/*
  * The module's own pair (module, 0); first index.
  */
 uint32_t
@@ -343,8 +413,8 @@ lk_tls_ld_slots(
 {
 	/* The first request makes the pair; the module's own number, then a zero. */
 	if (ctx->tls_ld_index == LK_NONE) {
-		ctx->tls_ld_index = got_entry_add(ctx, LK_GOT_TLS_LD_MODULE, NULL);
-		got_entry_add(ctx, LK_GOT_ZERO, NULL);
+		ctx->tls_ld_index = got_entry_add(ctx, LK_GOT_TLS_LD_MODULE, NULL, 0);
+		got_entry_add(ctx, LK_GOT_ZERO, NULL, 0);
 	}
 
 	/* The first slot's number. */
@@ -484,6 +554,26 @@ lk_symbol_tls_desc_index(
 }
 
 /*
+ * Returns the first of the two descriptor GOT slots for symbol + addend, or LK_NONE.
+ */
+uint32_t
+lk_symbol_tls_desc_index_addend(
+	const struct lk_ctx *ctx,
+	const struct lk_symbol *symbol,
+	int64_t addend)
+{
+	uint32_t slot;
+
+	/* A zero addend uses the symbol's direct slot index. */
+	if (addend == 0)
+		return symbol->tls_desc_index;
+
+	/* Looks up the descriptor slot reserved for this symbol and addend. */
+	slot = got_entry_find(ctx, LK_GOT_TLS_DESC, symbol, addend);
+	return slot;
+}
+
+/*
  * Returns a symbol's initial-exec GOT slot, or LK_NONE.
  */
 uint32_t
@@ -492,6 +582,26 @@ lk_symbol_tls_ie_index(
 {
 	/* The symbol keeps its own slot number. */
 	return symbol->tls_ie_index;
+}
+
+/*
+ * Returns the initial-exec GOT slot for symbol + addend, or LK_NONE.
+ */
+uint32_t
+lk_symbol_tls_ie_index_addend(
+	const struct lk_ctx *ctx,
+	const struct lk_symbol *symbol,
+	int64_t addend)
+{
+	uint32_t slot;
+
+	/* A zero addend uses the symbol's direct slot index. */
+	if (addend == 0)
+		return symbol->tls_ie_index;
+
+	/* Looks up the initial-exec slot reserved for this symbol and addend. */
+	slot = got_entry_find(ctx, LK_GOT_TLS_TPOFF, symbol, addend);
+	return slot;
 }
 
 /*
@@ -950,7 +1060,8 @@ static uint32_t
 got_entry_add(
 	struct lk_ctx *ctx,
 	enum lk_got_kind kind,
-	struct lk_symbol *symbol)
+	struct lk_symbol *symbol,
+	int64_t addend)
 {
 	struct lk_got_entry *entry;
 
@@ -958,7 +1069,30 @@ got_entry_add(
 	entry = zc_vec_push(&ctx->got);
 	entry->kind = kind;
 	entry->symbol = symbol;
+	entry->addend = addend;
 
 	/* The new slot's number. */
 	return (uint32_t)(ctx->got.count - 1);
+}
+
+/* Finds an existing GOT slot for a kind, symbol, and addend, or LK_NONE. */
+static uint32_t
+got_entry_find(
+	const struct lk_ctx *ctx,
+	enum lk_got_kind kind,
+	const struct lk_symbol *symbol,
+	int64_t addend)
+{
+	const struct lk_got_entry *entry;
+	size_t index;
+
+	/* Searches the recorded GOT slots in allocation order. */
+	for (index = 0; index < ctx->got.count; index++) {
+		entry = zc_vec_at(&ctx->got, index);
+		if (entry->kind == kind && entry->symbol == symbol && entry->addend == addend)
+			return (uint32_t)index;
+	}
+
+	/* No matching slot was reserved yet. */
+	return LK_NONE;
 }

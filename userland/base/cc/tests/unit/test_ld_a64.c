@@ -2590,13 +2590,54 @@ test_ld_a64_tlsdesc_relax_le(void)
 		free_object(object);
 	}
 
-	/* The descriptor has no room for an addend. */
+	/* An addend shifts the local-exec offset by that amount (positive and negative). */
 	object = new_object();
 	text = make_desc_program(object, 16, 8, &v);
-	relocation_of(object, text, 0)->addend = 8;
+	relocation_of(object, text, 0)->addend = 4;
+	relocation_of(object, text, 1)->addend = 4;
+	relocation_of(object, text, 2)->addend = 4;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		start = need_symbol(&result, "_start");
+		CHECK_U64(field32(&result, start), 0xD2A00000UL);
+		CHECK_U64(field32(&result, start + 4U), 0xF2800380UL);
+		CHECK_U64(field32(&result, start + 8U), NOP);
+		CHECK_U64(field32(&result, start + 12U), NOP);
+		CHECK(find_section(&result, ".got", &section) == 0);
+	} else {
+		fprintf(stderr, "link failed: %s\n", result.message);
+	}
+	release(&result);
+	free_object(object);
+
+	object = new_object();
+	text = make_desc_program(object, 16, 8, &v);
+	relocation_of(object, text, 0)->addend = -4;
+	relocation_of(object, text, 1)->addend = -4;
+	relocation_of(object, text, 2)->addend = -4;
+	link_one(&result, LK_OUTPUT_EXEC, object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		start = need_symbol(&result, "_start");
+		CHECK_U64(field32(&result, start), 0xD2A00000UL);
+		CHECK_U64(field32(&result, start + 4U), 0xF2800280UL);
+		CHECK_U64(field32(&result, start + 8U), NOP);
+		CHECK_U64(field32(&result, start + 12U), NOP);
+	} else {
+		fprintf(stderr, "link failed: %s\n", result.message);
+	}
+	release(&result);
+	free_object(object);
+
+	/* An addend that pushes the offset below zero is refused. */
+	object = new_object();
+	text = make_desc_program(object, 16, 8, &v);
+	relocation_of(object, text, 0)->addend = -1000;
+	relocation_of(object, text, 1)->addend = -1000;
 	link_one(&result, LK_OUTPUT_EXEC, object);
 	CHECK_I64(result.status, -1);
-	CHECK(contains(result.message, "with an addend"));
+	CHECK(contains(result.message, "does not fit in 32 bits"));
 	release(&result);
 	free_object(object);
 }
@@ -2678,6 +2719,45 @@ test_ld_a64_tlsdesc_relax_ie(void)
 			CHECK_U64(entry.type, R_TPREL64);
 			CHECK(entry.symbol != 0);
 			CHECK_U64(entry.addend, 0);
+		} else {
+			fprintf(stderr, "link failed: %s\n", result.message);
+		}
+		release(&result);
+		free_object(object);
+	}
+	/* PIE accessing v and v+4 from a shared library gets two distinct IE slots with addends 0 and 4. */
+	{
+		static const uint32_t pair_words[8] = {
+			GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR,
+			GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR
+		};
+
+		object = new_object();
+		text = make_text(object, pair_words, 8);
+		v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, ZC_OBJ_UNDEF, 0);
+		add_reloc(object, text, 0, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 0);
+		add_reloc(object, text, 4, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 0);
+		add_reloc(object, text, 8, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 0);
+		add_reloc(object, text, 12, ZC_R_AARCH64_TLSDESC_CALL, v, 0);
+		add_reloc(object, text, 16, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 4);
+		add_reloc(object, text, 20, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 4);
+		add_reloc(object, text, 24, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 4);
+		add_reloc(object, text, 28, ZC_R_AARCH64_TLSDESC_CALL, v, 0);
+		link_pie_with_library(&result, object, library);
+		CHECK_I64(result.status, 0);
+		if (result.status == 0) {
+			got = need_section(&result, ".got");
+			CHECK_U64(got.size, 16);
+			start = need_symbol(&result, "_start");
+			CHECK_U64(field32(&result, start + 4U), 0xF9400000UL | ((uint32_t)((got.address & 0xfffU) >> 3) << 10));
+			CHECK_U64(field32(&result, start + 20U), 0xF9400000UL | ((uint32_t)(((got.address + 8U) & 0xfffU) >> 3) << 10));
+			CHECK_U64(need_section(&result, ".rela.dyn").size, 48);
+			entry = rela_at(&result, ".rela.dyn", 0);
+			CHECK_U64(entry.type, R_TPREL64);
+			CHECK_U64(entry.addend, entry.offset == got.address ? 0 : 4);
+			entry = rela_at(&result, ".rela.dyn", 1);
+			CHECK_U64(entry.type, R_TPREL64);
+			CHECK_U64(entry.addend, entry.offset == got.address ? 0 : 4);
 		} else {
 			fprintf(stderr, "link failed: %s\n", result.message);
 		}
@@ -2766,15 +2846,79 @@ test_ld_a64_tlsdesc_shared_uses(void)
 	release(&result);
 	free_object(object);
 
-	/* The descriptor has no room for an addend in a shared object either, on whichever word it is. */
-	object = new_object();
-	text = make_desc_program(object, 16, 8, &v);
-	relocation_of(object, text, 1)->addend = 8;
-	link_one(&result, LK_OUTPUT_SHARED, object);
-	CHECK_I64(result.status, -1);
-	CHECK(contains(result.message, "with an addend"));
-	release(&result);
-	free_object(object);
+	/* In a shared object, distinct addends get distinct 16-byte descriptors and duplicate addends share one. */
+	{
+		static const uint32_t addend_words[16] = {
+			GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR,
+			GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR,
+			GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR,
+			GD_ADRP, DESC_LDR, DESC_ADD, DESC_BLR
+		};
+		uint32_t w;
+		uint64_t slot0;
+		uint64_t slot1;
+		uint64_t slot2;
+
+		object = new_object();
+		text = make_text(object, addend_words, 16);
+		tdata = make_tdata(object, 32, 16);
+		v = add_symbol(object, "v", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 0);
+		w = add_symbol(object, "w", ZC_STB_LOCAL, ZC_STT_TLS, tdata, 12);
+		/* Sequence 0: v + 0 */
+		add_reloc(object, text, 0, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 0);
+		add_reloc(object, text, 4, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 0);
+		add_reloc(object, text, 8, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 0);
+		add_reloc(object, text, 12, ZC_R_AARCH64_TLSDESC_CALL, v, 0);
+		/* Sequence 1: v + 4 */
+		add_reloc(object, text, 16, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 4);
+		add_reloc(object, text, 20, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 4);
+		add_reloc(object, text, 24, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 4);
+		add_reloc(object, text, 28, ZC_R_AARCH64_TLSDESC_CALL, v, 0);
+		/* Sequence 2: v + 4 again (must share sequence 1's descriptor) */
+		add_reloc(object, text, 32, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, v, 4);
+		add_reloc(object, text, 36, ZC_R_AARCH64_TLSDESC_LD64_LO12, v, 4);
+		add_reloc(object, text, 40, ZC_R_AARCH64_TLSDESC_ADD_LO12, v, 4);
+		add_reloc(object, text, 44, ZC_R_AARCH64_TLSDESC_CALL, v, 4);
+		/* Sequence 3: local w + 4 */
+		add_reloc(object, text, 48, ZC_R_AARCH64_TLSDESC_ADR_PAGE21, w, 4);
+		add_reloc(object, text, 52, ZC_R_AARCH64_TLSDESC_LD64_LO12, w, 4);
+		add_reloc(object, text, 56, ZC_R_AARCH64_TLSDESC_ADD_LO12, w, 4);
+		add_reloc(object, text, 60, ZC_R_AARCH64_TLSDESC_CALL, w, 0);
+		link_one(&result, LK_OUTPUT_SHARED, object);
+		CHECK_I64(result.status, 0);
+		if (result.status == 0) {
+			got = need_section(&result, ".got");
+			CHECK_U64(got.size, 48);
+			start = need_symbol(&result, "_start");
+			slot0 = got.address;
+			slot1 = got.address + 16U;
+			slot2 = got.address + 32U;
+			CHECK_U64(field32(&result, start + 4U), 0xF9400001UL | ((uint32_t)((slot0 & 0xfffU) >> 3) << 10));
+			CHECK_U64(field32(&result, start + 20U), 0xF9400001UL | ((uint32_t)((slot1 & 0xfffU) >> 3) << 10));
+			CHECK_U64(field32(&result, start + 36U), 0xF9400001UL | ((uint32_t)((slot1 & 0xfffU) >> 3) << 10));
+			CHECK_U64(field32(&result, start + 52U), 0xF9400001UL | ((uint32_t)((slot2 & 0xfffU) >> 3) << 10));
+			CHECK_U64(need_section(&result, ".rela.dyn").size / 24U, 3);
+			for (index = 0; index < 3; index++) {
+				entry = rela_at(&result, ".rela.dyn", index);
+				CHECK_U64(entry.type, 1031);
+				if (entry.offset == slot0) {
+					CHECK(entry.symbol != 0);
+					CHECK_U64(entry.addend, 0);
+				} else if (entry.offset == slot1) {
+					CHECK(entry.symbol != 0);
+					CHECK_U64(entry.addend, 4);
+				} else {
+					CHECK_U64(entry.offset, slot2);
+					CHECK_U64(entry.symbol, 0);
+					CHECK_U64(entry.addend, 16);
+				}
+			}
+		} else {
+			fprintf(stderr, "link failed: %s\n", result.message);
+		}
+		release(&result);
+		free_object(object);
+	}
 }
 
 /*

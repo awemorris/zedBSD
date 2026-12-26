@@ -1363,17 +1363,11 @@ a64_scan_tls_desc(
 	int relaxable;
 	int dynamic;
 
-	/* The descriptor, the offset and the slot are per symbol, so an addend has nowhere to go. */
-	if (site->reloc->addend != 0) {
-		lk_reloc_error(ctx, site, "%s against `%s' with an addend", a64_reloc_name(site->reloc->type), lk_symbol_name(site->symbol));
-		return -1;
-	}
-
-	/* A shared object keeps the sequence: the call needs nothing, the other three read the descriptor. */
+	/* A shared object keeps the sequence: the call needs nothing, the other three read the descriptor for S + A. */
 	shared = lk_output_is_shared(ctx);
 	if (shared != 0) {
 		if (site->reloc->type != ZC_R_AARCH64_TLSDESC_CALL)
-			lk_tls_desc_slots(ctx, site->symbol);
+			lk_tls_desc_slots_addend(ctx, site->symbol, site->reloc->addend);
 		return 0;
 	}
 
@@ -1382,10 +1376,12 @@ a64_scan_tls_desc(
 	if (relaxable != 0)
 		return 0;
 
-	/* A symbol of a shared object, in a position-independent executable: its offset is read from a slot. */
+	/* A symbol of a shared object, in a position-independent executable: ADRP and LD64 read the slot for S + A. */
 	dynamic = lk_symbol_is_dynamic(ctx, site->symbol);
 	if (ctx->options->kind == LK_OUTPUT_PIE && dynamic != 0) {
-		lk_tls_ie_slot(ctx, site->symbol);
+		if (site->reloc->type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21 ||
+		    site->reloc->type == ZC_R_AARCH64_TLSDESC_LD64_LO12)
+			lk_tls_ie_slot_addend(ctx, site->symbol, site->reloc->addend);
 		return 0;
 	}
 
@@ -1425,13 +1421,13 @@ a64_apply_tls_desc(
 
 	type = site->reloc->type;
 
-	/* A shared object: Page(G(GDESC(S))) - Page(P), and the low 12 bits of the descriptor's address. */
+	/* A shared object: Page(G(GDESC(S+A))) - Page(P), and the low 12 bits of the descriptor's address. */
 	shared = lk_output_is_shared(ctx);
 	if (shared != 0) {
 		if (type == ZC_R_AARCH64_TLSDESC_CALL)
 			return 0;
 
-		slot = lk_got_slot_address(ctx, lk_symbol_tls_desc_index(site->symbol));
+		slot = lk_got_slot_address(ctx, lk_symbol_tls_desc_index_addend(ctx, site->symbol, site->reloc->addend));
 		if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21) {
 			pages = (int64_t)(a64_page(slot) - a64_page(site->place));
 			status = a64_patch_word(ctx, site, pages);
@@ -1448,19 +1444,25 @@ a64_apply_tls_desc(
 	relaxable = lk_tls_relaxable(ctx, site->symbol);
 	if (relaxable != 0) {
 		/* movz x0, #(tprel >> 16), lsl #16; movk x0, #(tprel & 0xFFFF); nop; nop. */
-		tprel = lk_tls_tp_offset(ctx, site->value);
-		if (tprel < 0 || tprel >= ((int64_t)1 << 32)) {
-			lk_reloc_error(ctx, site, "thread-local offset 0x%lx of `%s' does not fit in 32 bits", (unsigned long)tprel, lk_symbol_name(site->symbol));
-			return -1;
-		}
+		if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21 ||
+		    type == ZC_R_AARCH64_TLSDESC_LD64_LO12) {
+			tprel = lk_tls_tp_offset(ctx, site->value);
+			if (site->reloc->addend < -tprel ||
+			    site->reloc->addend >= ((int64_t)1 << 32) - tprel) {
+				lk_reloc_error(ctx, site, "thread-local offset of `%s' with addend %ld does not fit in 32 bits", lk_symbol_name(site->symbol), (long)site->reloc->addend);
+				return -1;
+			}
+			tprel += site->reloc->addend;
 
-		if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21)
-			word = a64_word_movz(0, (unsigned)((uint64_t)tprel >> 16), 16);
-		else if (type == ZC_R_AARCH64_TLSDESC_LD64_LO12)
-			word = a64_word_movk(0, (unsigned)((uint64_t)tprel & 0xFFFFU), 0);
-	} else {
+			if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21)
+				word = a64_word_movz(0, (unsigned)((uint64_t)tprel >> 16), 16);
+			else
+				word = a64_word_movk(0, (unsigned)((uint64_t)tprel & 0xFFFFU), 0);
+		}
+	} else if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21 ||
+		   type == ZC_R_AARCH64_TLSDESC_LD64_LO12) {
 		/* adrp x0, Page(slot); ldr x0, [x0, #(slot & 0xFFF)]; nop; nop. */
-		slot = lk_got_slot_address(ctx, lk_symbol_tls_ie_index(site->symbol));
+		slot = lk_got_slot_address(ctx, lk_symbol_tls_ie_index_addend(ctx, site->symbol, site->reloc->addend));
 		if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21) {
 			pages = (int64_t)(a64_page(slot) - a64_page(site->place));
 			status = lk_check_signed(ctx, site, pages >> 12, 21);
@@ -1468,7 +1470,7 @@ a64_apply_tls_desc(
 				return -1;
 
 			word = a64_word_adrp(0, pages);
-		} else if (type == ZC_R_AARCH64_TLSDESC_LD64_LO12) {
+		} else {
 			word = a64_word_ldr_x_imm(0, 0, (unsigned)(slot & 0xFFFU));
 		}
 	}
