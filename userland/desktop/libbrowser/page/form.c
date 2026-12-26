@@ -5681,6 +5681,22 @@ form_textarea_reveal(
 }
 
 /*
+ * Brings a textarea's caret line into view within its content box, laying out
+ * the page first when needed (e.g. when focus() runs before the first paint).
+ */
+void
+page_textarea_reveal(
+	struct page *page,
+	struct dom_element *element)
+{
+	if (element == NULL || dom_control_kind(element) != DOM_CONTROL_TEXTAREA)
+		return;
+	if (!page->laid_out)
+		(void)page_layout_current(page);
+	form_textarea_reveal(page, element);
+}
+
+/*
  * Finds the row of a list box under a point in document coordinates: the
  * option or optgroup drawn there, or the node itself when it is not a
  * select drawn as a list box or the point is on no row (below the last, or

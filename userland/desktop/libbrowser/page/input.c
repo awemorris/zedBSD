@@ -5195,4 +5195,5 @@ input_reveal(
 	if (node->type != DOM_ELEMENT)
 		return;
 	bind_scroll_focus_into_view(window, (struct dom_element *)node);
+	page_textarea_reveal(page, element);
 }

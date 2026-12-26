@@ -1879,6 +1879,7 @@ int page_text_release(struct page *page, const struct page_pointer *pointer);
 void page_text_forget(struct page *page);
 int page_caret_to_end(struct page *page);
 int page_text_enter(struct page *page);
+void page_textarea_reveal(struct page *page, struct dom_element *element);
 int page_paint_caret(struct page *page);
 int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
