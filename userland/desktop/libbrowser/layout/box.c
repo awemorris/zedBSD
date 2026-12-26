@@ -4485,6 +4485,7 @@ box_build_pseudo(
 	int floating;
 	int atomic;
 	int kind;
+	int list_value;
 	int error;
 
 	/* Only a pseudo-element some rule names is styled (one with none has nothing running). */
@@ -4511,6 +4512,14 @@ box_build_pseudo(
 
 	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
 	box_counters_apply(tree, NULL, style, depth + 1);
+
+	/* Captures the pseudo-element's own list-item count without disturbing the host element's count. */
+	list_value = 0;
+	if (style->display == CSS_DISPLAY_LIST_ITEM) {
+		counter = box_counter_innermost(tree, NULL);
+		if (counter != NULL)
+			list_value = counter->value;
+	}
 
 	/* The box's style: the pseudo-element's, or for display: contents a plain inline box's, but for the animations (which reuse asks for). */
 	own = style;
@@ -4664,6 +4673,10 @@ box_build_pseudo(
 	error = box_fix_children(tree, generated);
 	if (error != 0)
 		return error;
+
+	/* Gives a list-item pseudo-element its bullet or number marker. */
+	if (generated->style->display == CSS_DISPLAY_LIST_ITEM)
+		box_marker(generated, list_value);
 
 	/* Succeeded: the pseudo-element's box is built. */
 	return 0;
@@ -7412,7 +7425,16 @@ box_marker_target(
 	/* The marker goes on the first line of the item: its own when its children are inline, otherwise that of its first block. */
 	box = item;
 	while (!box->children_inline && box->first_child != NULL) {
+		/* Skips leading list-item pseudo-elements so they do not hide the host item's own marker. */
 		child = box->first_child;
+		while (child != NULL &&
+		       child->pseudo != CSS_PSEUDO_ELEMENT_NONE &&
+		       child->style->display == CSS_DISPLAY_LIST_ITEM)
+			child = child->next;
+
+		/* Stops when no non-pseudo child remains to carry the marker. */
+		if (child == NULL)
+			break;
 
 		/* A nested list item keeps its own marker. */
 		if (child->style->display == CSS_DISPLAY_LIST_ITEM)
