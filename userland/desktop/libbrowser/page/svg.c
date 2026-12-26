@@ -747,6 +747,7 @@ static int svg_crossing_order(const void *a, const void *b);
 static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, int bounded, const struct page_svg_paint *paint, struct svg_frame *frame);
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
+static int svg_group_only_uses(const struct dom_element *element);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
 static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
@@ -1671,6 +1672,8 @@ svg_walk(
 		/* What is not drawn: definitions and the elements that only describe (but the foreignObject a cover is of). */
 		covered = element == canvas->run->cover && canvas->run->use_count == 0;
 		if (!covered && svg_never_drawn(element))
+			continue;
+		if (canvas->run->use_count >= SVG_USE_DEPTH && svg_name_is(element, "use"))
 			continue;
 
 		/* A clipPath accepts only basic shapes, text, and use elements directly referencing them. */
@@ -6055,6 +6058,16 @@ svg_reference_box_walk(
 				continue;
 			if (svg_never_drawn(sub) && !svg_name_is(sub, "foreignObject"))
 				continue;
+			if (run != NULL) {
+				if (run->box_unknown)
+					break;
+				if (run->box_visits >= SVG_VISITS_MAX) {
+					run->box_unknown = 1;
+					break;
+				}
+				if (run->use_count >= SVG_USE_DEPTH && svg_name_is(sub, "use"))
+					continue;
+			}
 			child_style = *style;
 			child_style.opacity = 1.0f;
 			child_style.image_zoom = 0.0f;
@@ -6104,6 +6117,9 @@ svg_reference_box_walk(
 		if (target == NULL || svg_use_circular(run, element, target))
 			return 0;
 		if (run->use_count >= SVG_USE_DEPTH)
+			return 0;
+		/* At the deepest <use> level, a target group whose children are all <use> or non-rendered elements produces no box. */
+		if (run->use_count + 1 >= SVG_USE_DEPTH && svg_group_only_uses(target))
 			return 0;
 		child_style = *style;
 		child_style.opacity = 1.0f;
@@ -11328,6 +11344,31 @@ svg_use_target(
 	return target;
 }
 
+/* Tells whether element is a <g> whose SVG element children are all <use> or non-rendered definitions. */
+static int
+svg_group_only_uses(
+	const struct dom_element *element)
+{
+	const struct dom_node *child;
+	const struct dom_element *sub;
+
+	if (!svg_name_is(element, "g"))
+		return 0;
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		sub = (const struct dom_element *)child;
+		if (sub->ns != DOM_NS_SVG)
+			continue;
+		if (svg_name_is(sub, "use"))
+			continue;
+		if (svg_never_drawn(sub) && !svg_name_is(sub, "foreignObject"))
+			continue;
+		return 0;
+	}
+	return 1;
+}
+
 /* Draws a <use>: the element its href names (a #id of this svg, or of an SVG document the page has), under the use's style. */
 static int
 svg_draw_use(
@@ -11363,6 +11404,8 @@ svg_draw_use(
 	if (canvas->run->use_count >= SVG_USE_DEPTH || !svg_visit(canvas->run))
 		return 0;
 	if (svg_use_circular(canvas->run, element, target))
+		return 0;
+	if (canvas->run->use_count + 1 >= SVG_USE_DEPTH && canvas->run->cover == NULL && svg_group_only_uses(target))
 		return 0;
 
 	/* The target's own style and transform, over the use's (matrix already carries the use's x and y). */
