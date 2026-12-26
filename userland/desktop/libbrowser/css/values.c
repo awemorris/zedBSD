@@ -1581,11 +1581,11 @@ static const struct values_keyword values_repeat[] = {
 	{ NULL, 0 }
 };
 
-/* The values of background-attachment (local currently scrolls with its box). */
+/* The values of background-attachment. */
 static const struct values_keyword values_attachment[] = {
 	{ "scroll", CSS_BACKGROUND_SCROLL },
 	{ "fixed", CSS_BACKGROUND_FIXED },
-	{ "local", CSS_BACKGROUND_SCROLL },
+	{ "local", CSS_BACKGROUND_LOCAL },
 	{ NULL, 0 }
 };
 
