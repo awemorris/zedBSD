@@ -54,6 +54,7 @@ extern int readahead_trim(void) __attribute__((weak));
 
 extern void buf_write_left(struct disk *, uint64_t, struct buf_left *) __attribute__((weak));
 extern uint64_t buf_dirty_lines(struct disk *) __attribute__((weak));
+extern uint64_t buf_take_lost_lines(struct disk *) __attribute__((weak));
 
 static atomic_uint_t shutdown_preparation_state;
 static struct readahead_boundary shutdown_readahead;
@@ -260,6 +261,7 @@ shutdown_disks_flush(
 	unsigned index;
 	int flushable;
 	int flush_error;
+	int media;
 	int error;
 
 	/* Visits the live disks in registration order. */
@@ -268,7 +270,8 @@ shutdown_disks_flush(
 	while (disk != NULL) {
 		/*
 		 * Flushes a whole writable disk, and logs one that did not flush
-		 * unless its medium is gone; a partition shares its disk's cache.
+		 * unless it answered ENXIO; what the cache of a disk whose medium
+		 * is gone lost is said once.  A partition shares its disk's cache.
 		 */
 		flushable = shutdown_disk_flushable(disk);
 		if (flushable) {
@@ -298,6 +301,24 @@ shutdown_disks_flush(
 				kern_logf("shutdown: %s: the disk could not be flushed (error %d)\n",
 					  disk->d_name,
 					  error);
+			}
+
+			/*
+			 * A medium that is gone takes what its cache held with it.
+			 * A write under way as it went is answered ESTALE, so the
+			 * disk is asked too where the flush failed.
+			 */
+			media = 0;
+			if (error != 0)
+				media = disk_media_status(disk);
+			if ((error == ENXIO || media != 0) && buf_take_lost_lines != NULL) {
+				lines = buf_take_lost_lines(disk);
+				if (lines != 0) {
+					kern_text_reveal();
+					kern_logf("shutdown: %s: the medium is gone; blocks of its cache lost: %llu\n",
+						  disk->d_name,
+						  (unsigned long long)lines);
+				}
 			}
 		}
 
