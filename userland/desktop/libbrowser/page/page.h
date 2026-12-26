@@ -510,6 +510,8 @@ struct page_pointer_state {
 	struct dom_node *pressed;
 	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */
 	struct dom_node *down;
+	/* The root element (documentElement) of the document the first button's press landed in, which holds moves and releases in that document until every button is let go (NULL for none). */
+	struct dom_node *down_root;
 	struct dom_node *click;
 	/* Whether that click is a captured mouse's, which comes however far from its press the release was. */
 	int click_captured;
@@ -1770,6 +1772,11 @@ struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep
  * makes that context first.  Returns 0, or ENOMEM.
  */
 int page_input_target_at(struct page *page, int x, int y, int make, struct dom_node **target, int *blank);
+/*
+ * The element under a point within one shown document, without entering its iframes; outside the document's box, or
+ * where no box is under the point, the document's root element (NULL when it has none).
+ */
+struct dom_node *page_input_target_in_document(struct page *page, struct dom_document *document, int x, int y);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 /* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
