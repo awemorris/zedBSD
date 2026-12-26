@@ -398,6 +398,7 @@ enum lk_got_kind {
 struct lk_got_entry {
 	enum lk_got_kind kind;
 	struct lk_symbol *symbol;	/* NULL for the LD pair */
+	int64_t addend;			/* non-zero for a TLS slot with an addend */
 };
 
 /*
@@ -538,9 +539,19 @@ uint32_t lk_tls_gd_slots(struct lk_ctx *ctx, struct lk_symbol *symbol);
 uint32_t lk_tls_desc_slots(struct lk_ctx *ctx, struct lk_symbol *symbol);
 
 /*
+ * Two-word descriptor for symbol + addend; first index.
+ */
+uint32_t lk_tls_desc_slots_addend(struct lk_ctx *ctx, struct lk_symbol *symbol, int64_t addend);
+
+/*
  * Thread-pointer offset slot.
  */
 uint32_t lk_tls_ie_slot(struct lk_ctx *ctx, struct lk_symbol *symbol);
+
+/*
+ * Thread-pointer offset slot for symbol + addend.
+ */
+uint32_t lk_tls_ie_slot_addend(struct lk_ctx *ctx, struct lk_symbol *symbol, int64_t addend);
 
 /*
  * The module's own pair (module, 0); first index.
@@ -598,9 +609,19 @@ uint32_t lk_symbol_tls_gd_index(const struct lk_symbol *symbol);
 uint32_t lk_symbol_tls_desc_index(const struct lk_symbol *symbol);
 
 /*
+ * Returns the first of the two descriptor GOT slots for symbol + addend, or LK_NONE.
+ */
+uint32_t lk_symbol_tls_desc_index_addend(const struct lk_ctx *ctx, const struct lk_symbol *symbol, int64_t addend);
+
+/*
  * Returns a symbol's initial-exec GOT slot, or LK_NONE.
  */
 uint32_t lk_symbol_tls_ie_index(const struct lk_symbol *symbol);
+
+/*
+ * Returns the initial-exec GOT slot for symbol + addend, or LK_NONE.
+ */
+uint32_t lk_symbol_tls_ie_index_addend(const struct lk_ctx *ctx, const struct lk_symbol *symbol, int64_t addend);
 
 /*
  * _GLOBAL_OFFSET_TABLE_: start of .got; reserves .got in scan.

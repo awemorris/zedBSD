@@ -382,7 +382,7 @@ got_static_value(
 
 	case LK_GOT_TLS_TPOFF:
 		/* The symbol's offset from the thread pointer, a constant once the layout is fixed. */
-		offset = lk_tls_tp_offset(ctx, lk_symbol_address(ctx, entry->symbol));
+		offset = lk_tls_tp_offset(ctx, lk_symbol_address(ctx, entry->symbol)) + entry->addend;
 		return (uint64_t)offset;
 
 	case LK_GOT_ZERO:
@@ -835,15 +835,16 @@ plan_got_entry(
 			plan->has_relocation = 1;
 			plan->type = ctx->ops->dyn_tpoff64;
 			plan->symbol = symbol;
+			plan->addend = entry->addend;
 			return;
 		}
 		if (shared != 0) {
 			plan->has_relocation = 1;
 			plan->type = ctx->ops->dyn_tpoff64;
-			plan->addend = (int64_t)lk_tls_dtp_offset(ctx, address);
+			plan->addend = (int64_t)lk_tls_dtp_offset(ctx, address) + entry->addend;
 			return;
 		}
-		plan->value = (uint64_t)lk_tls_tp_offset(ctx, address);
+		plan->value = (uint64_t)(lk_tls_tp_offset(ctx, address) + entry->addend);
 		return;
 
 	case LK_GOT_TLS_LD_MODULE:
@@ -860,9 +861,10 @@ plan_got_entry(
 		plan->type = ctx->ops->dyn_tlsdesc;
 		if (dynamic != 0) {
 			plan->symbol = symbol;
+			plan->addend = entry->addend;
 			return;
 		}
-		plan->addend = (int64_t)lk_tls_dtp_offset(ctx, address);
+		plan->addend = (int64_t)lk_tls_dtp_offset(ctx, address) + entry->addend;
 		return;
 
 	case LK_GOT_ZERO:
