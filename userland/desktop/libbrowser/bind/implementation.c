@@ -33,7 +33,7 @@ static int implementation_html_document(struct vm_realm *realm, vm_value this_va
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_xml_error(struct vm_heap *heap, struct xml_document *partial, const struct xml_error *failure, enum dom_document_content content, struct dom_document **document);
-static int implementation_settle(struct dom_node *root, int connected, int depth);
+static int implementation_settle(struct dom_node *root, int connected, int xml, int depth);
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
 static const struct vm_cell_type implementation_type = {
@@ -747,12 +747,14 @@ implementation_script_has_source(
  * script in the tree that has a source is already started, so it stays inert
  * when it moves; every other element stops being parser-created, so a later
  * insertion treats it as an ordinary one.  A template's contents and a shadow
- * tree are walked too.
+ * tree are walked too.  xml tells that the XML parser made the tree: it started
+ * the scripts of the templates' contents as well.
  */
 static int
 implementation_settle(
 	struct dom_node *root,
 	int connected,
+	int xml,
 	int depth)
 {
 	struct dom_element *element;
@@ -796,14 +798,14 @@ implementation_settle(
 			}
 		}
 
-		/* A template's contents are never connected; a shadow tree is as connected as its host. */
+		/* A template's contents are never connected, but an XML parse started their scripts; a shadow tree is as connected as its host. */
 		if (element->content != NULL) {
-			status = implementation_settle(element->content, 0, depth + 1);
+			status = implementation_settle(element->content, xml, xml, depth + 1);
 			if (status != 0)
 				return status;
 		}
 		if (element->shadow_root != NULL) {
-			status = implementation_settle(element->shadow_root, connected, depth + 1);
+			status = implementation_settle(element->shadow_root, connected, xml, depth + 1);
 			if (status != 0)
 				return status;
 		}
@@ -1011,7 +1013,7 @@ implementation_parse(
 	}
 
 	/* Scripts and elements are marked, and the document is published. */
-	status = implementation_settle(&document->node, 1, 0);
+	status = implementation_settle(&document->node, 1, xml, 0);
 	if (status != 0)
 		goto cleanup;
 	status = bind_wrap(window, &document->node, result);
