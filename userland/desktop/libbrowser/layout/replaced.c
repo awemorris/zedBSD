@@ -25,6 +25,7 @@
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
+static int replaced_svg_has_var(const struct vm_string *text, size_t index);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
@@ -225,8 +226,8 @@ layout_replaced_size(
 			}
 		}
 
-		/* An svg with a viewBox but no width or height has a ratio only: it fills its containing block's width, less its frame.  Its content's width is nothing while it is measured. */
-		if (layout_replaced_fills(box)) {
+		/* An svg with only a viewBox or an explicit aspect-ratio and no explicit size has a ratio only: it fills its containing block's width, and measures as zero. */
+		if (layout_replaced_fills(box) || (replaced_is_svg(box) && ratio_override)) {
 			width = 0;
 			if (containing_width >= LAYOUT_MEASURE_ROOM && css_length_relative(&box->style->width))
 				width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
@@ -532,8 +533,14 @@ replaced_svg_length(
 			scale *= 0.1;
 		}
 	}
-	if (digits == 0)
+	if (digits == 0) {
+		/* An unresolved CSS var() reference in an SVG length attribute resolves to zero rather than the 300x150 fallback. */
+		if (replaced_svg_has_var(text, index)) {
+			*value = 0;
+			return 1;
+		}
 		return 0;
+	}
 
 	/* An exponent only when a digit follows the e and its sign (4em is ems). */
 	at = index + 1U;
@@ -589,6 +596,32 @@ replaced_svg_length(
 	/* Succeeded: the attribute's pixels. */
 	*value = layout_from_px((float)number * size);
 	return 1;
+}
+
+/* Reports whether an SVG length attribute contains an ASCII case-insensitive var( token. */
+static int
+replaced_svg_has_var(
+	const struct vm_string *text,
+	size_t index)
+{
+	size_t pos;
+	uint16_t c0;
+	uint16_t c1;
+	uint16_t c2;
+	uint16_t c3;
+
+	/* Scans the remaining attribute text for var( at any offset. */
+	for (pos = index; pos + 4U <= text->length; pos++) {
+		c0 = vm_string_at(text, pos);
+		c1 = vm_string_at(text, pos + 1U);
+		c2 = vm_string_at(text, pos + 2U);
+		c3 = vm_string_at(text, pos + 3U);
+		if ((c0 | 0x20U) == 'v' && (c1 | 0x20U) == 'a' && (c2 | 0x20U) == 'r' && c3 == '(')
+			return 1;
+	}
+
+	/* Succeeded: no var( reference appears in the attribute text. */
+	return 0;
 }
 
 /* Resolves pixels or a percentage with a known containing size, leaving other units unresolved. */

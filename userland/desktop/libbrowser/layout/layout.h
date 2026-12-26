@@ -569,6 +569,8 @@ struct layout_box {
 	int static_y_safe;
 	/* The box is out of the flow and stands right before inline content that follows a block: at the start of its lines. */
 	int static_before_lines;
+	/* Height of the horizontal line box supplying an inline static-position rectangle. */
+	layout_unit static_line_height;
 	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
 	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */

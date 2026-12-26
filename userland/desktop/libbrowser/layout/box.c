@@ -7876,6 +7876,7 @@ box_static_inline(
 			child->static_y_align = CSS_ALIGN_AUTO;
 			child->static_y_area_height = 0;
 			child->static_y_safe = 0;
+			child->static_line_height = 0;
 			if (block->style->direction == CSS_DIRECTION_RTL && block->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 				/* In a right to left block it would have started at the right edge. */
 				child->static_x = x + block->width;
@@ -7896,6 +7897,8 @@ box_static_inline(
 				child->static_y = y + line->y;
 				if (walk->breaks >= block->line_count)
 					child->static_y += line->height;
+				if (block->vertical_inline == 0)
+					child->static_line_height = line->height;
 			}
 
 			/* On its line: after the content before it. */
@@ -8192,6 +8195,7 @@ box_static_line(
 		child->static_x = x + pos;
 		child->static_x_from_right = end;
 		child->static_y = y + line->y + (after ? line->height : 0);
+		child->static_line_height = line->height;
 	} else {
 		child->static_x_from_right = 0;
 		child->static_x = x + line->y;
