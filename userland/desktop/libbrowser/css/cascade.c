@@ -16016,6 +16016,7 @@ cascade_language_kind(
 	uint16_t first;
 	uint16_t second;
 	uint16_t third;
+	uint16_t boundary;
 	size_t end;
 
 	/* Only these two- and three-letter primary subtags name a language that matters here. */
@@ -16036,14 +16037,20 @@ cascade_language_kind(
 			if (third == 'o' || third == 'O')
 				end = 3;
 		}
-		if (language->length == end || vm_string_at(language, end) == '-' || vm_string_at(language, end) == '_')
-			return CSS_LANGUAGE_CHINESE;
-		return CSS_LANGUAGE_DEFAULT;
+		if (language->length > end) {
+			boundary = vm_string_at(language, end);
+			if (boundary != '-' && boundary != '_')
+				return CSS_LANGUAGE_DEFAULT;
+		}
+		return CSS_LANGUAGE_CHINESE;
 	}
 
 	/* Japanese and Korean: the two letters, up to the end or a hyphen. */
-	if (language->length > 2 && vm_string_at(language, 2) != '-')
-		return CSS_LANGUAGE_DEFAULT;
+	if (language->length > 2) {
+		boundary = vm_string_at(language, 2);
+		if (boundary != '-')
+			return CSS_LANGUAGE_DEFAULT;
+	}
 	if (first == 'j' && second == 'a')
 		return CSS_LANGUAGE_JAPANESE;
 	if (first == 'k' && second == 'o')

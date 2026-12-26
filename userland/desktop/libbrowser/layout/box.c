@@ -7985,6 +7985,7 @@ box_static_line(
 	int inline_level;
 	int hit;
 	int rtl;
+	int opened;
 	int end;
 	int bottom;
 
@@ -8201,7 +8202,8 @@ box_static_line(
 		 * break with an inline box opened on it; outside one such a line has no height.
 		 */
 		if (empty) {
-			child->static_line_height = box_static_opened(child, block, walk->solid) ? -1 : 0;
+			opened = box_static_opened(child, block, walk->solid);
+			child->static_line_height = opened ? -1 : 0;
 		} else {
 			child->static_line_height = line->height;
 		}
@@ -8302,11 +8304,17 @@ box_static_opened(
 {
 	const struct layout_box *owner;
 	int depth;
+	int within;
 
 	/* The inline boxes around the box, from the innermost. */
 	owner = child->parent;
 	for (depth = 0; owner != NULL && owner != block && depth < 64; depth++, owner = owner->parent) {
-		if (owner->kind == LAYOUT_INLINE && (before == NULL || !box_static_within(before, owner, block)))
+		if (owner->kind != LAYOUT_INLINE)
+			continue;
+		within = 0;
+		if (before != NULL)
+			within = box_static_within(before, owner, block);
+		if (!within)
 			return 1;
 	}
 

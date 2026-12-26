@@ -416,13 +416,21 @@ linebreak_joins_ideograph(
 	uint32_t before,
 	uint32_t after)
 {
+	int sign_before;
+	int sign_after;
+	int letter_before;
+	int letter_after;
+
 	/* The marks that stay whatever is on the other side. */
 	if (linebreak_is_quote(before) || linebreak_is_quote(after) || after == '|' || after == 0x200bU)
 		return 1;
 
 	/* A fullwidth sign beside a letter or digit of another script. */
-	if ((linebreak_is_fullwidth_sign(before) && linebreak_is_other_letter(after)) ||
-	    (linebreak_is_other_letter(before) && linebreak_is_fullwidth_sign(after)))
+	sign_before = linebreak_is_fullwidth_sign(before);
+	sign_after = linebreak_is_fullwidth_sign(after);
+	letter_before = linebreak_is_other_letter(before);
+	letter_after = linebreak_is_other_letter(after);
+	if ((sign_before && letter_after) || (letter_before && sign_after))
 		return 1;
 
 	/* The signs before a number, and those after one. */
