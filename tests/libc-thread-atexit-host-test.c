@@ -88,6 +88,7 @@ static void test_end(int status) __attribute__((__noreturn__));
 void __libc_run_exit_handlers(void);
 void __libc_run_quick_exit_handlers(void);
 void __pthread_run_thread_objects(void) __attribute__((weak));
+void __account_thread_exit(void) __attribute__((weak));
 static int leave_program(void);
 
 /* The host's C library has names of its own for these. */
