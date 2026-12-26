@@ -113,7 +113,7 @@
   // RegExp.prototype.test looks up the expression's exec, which a page may replace; the built-in exec is called directly.
   function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
   var STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
-  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);
+  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase), STRING_TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
   // What the loader of import() uses (a page may replace these globals while a script of it is running).
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
   // What the prelude's own interfaces construct their objects and round their numbers with (a page may replace these globals).

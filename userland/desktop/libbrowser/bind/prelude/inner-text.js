@@ -45,6 +45,33 @@
       return count;
     };
     var bare = function (array) { return OBJECT_SET_PROTOTYPE_OF(array, null); };
+    // The text is read without the string functions of the page: a character is taken at an index within the string.
+    // The collapsible white space (a space, a tab, a form feed or a carriage return), and with it a line feed.
+    var isGap = function (c) { return c === ' ' || c === '\t' || c === '\f' || c === '\r'; };
+    var isSpace = function (c) { return c === '\n' || isGap(c); };
+    // Whether a string has a character that is not white space.
+    var hasInk = function (s) {
+      for (var i = 0; i < s.length; i++) if (!isSpace(s[i])) return true;
+      return false;
+    };
+    // Each match of a global expression replaced with what by gives for it.  The expression runs by the built-in exec.
+    var substitute = function (re, s, by) {
+      var out = '', from = 0, m;
+      while ((m = REGEXP_EXEC(re, s)) !== null) {
+        out += STRING_SLICE(s, from, m.index) + by(m[0]);
+        from = re.lastIndex;
+      }
+      return out + STRING_SLICE(s, from);
+    };
+    var blank = function () { return ' '; }, feed = function () { return '\n'; };
+    // Each run of white space as one space (a single space stays as it is); with lines, the line feeds stay and the spaces
+    // next to one go.
+    var collapsed = function (s, lines) {
+      if (!lines) return substitute(/[\t\n\r\f][ \t\n\r\f]*| [ \t\n\r\f]+/g, s, blank);
+      return substitute(/ \n ?|\n /g, substitute(/[\t\f\r][ \t\f\r]*| [ \t\f\r]+/g, s, blank), feed);
+    };
+    // The first letter of each word in upper case: a letter after no letter, digit or apostrophe.
+    var capitalized = function (text) { return substitute(/(?<![\p{L}\p{N}'’])\p{L}/gu, text, STRING_TO_UPPER_CASE); };
     var shadowRootOf = function (element) {
       var sr = WEAK_MAP_GET(SHADOW_ROOTS, element);
       if (sr !== undefined) return sr;
@@ -154,9 +181,9 @@
       return false;
     };
     var transformed = function (text, transform) {
-      if (transform === 'uppercase') return text.toUpperCase();
-      if (transform === 'lowercase') return text.toLowerCase();
-      if (transform === 'capitalize') return text.replace(/(^|[^\p{L}\p{N}'’])(\p{L})/gu, function (m, a, b) { return a + b.toUpperCase(); });
+      if (transform === 'uppercase') return STRING_TO_UPPER_CASE(text);
+      if (transform === 'lowercase') return STRING_TO_LOWER_CASE(text);
+      if (transform === 'capitalize') return capitalized(text);
       return text;
     };
     // The first node a range covers from its boundary on within root: the Text or the child at the offset, else what follows the container inside root (or null).
@@ -174,7 +201,7 @@
         cur = stack[stack.length - 1];
         stack.length--;
         if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
-          if (/[^ \t\n\r\f]/.test(CHARACTER_DATA(cur))) return true;
+          if (hasInk(CHARACTER_DATA(cur))) return true;
         } else if (NODE_KIND(cur) === 1) {
           for (c = FIRST_CHILD(cur); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
         }
@@ -192,7 +219,7 @@
           if (styleOf(cur, cache).display === 'none') continue;
           for (c = FIRST_CHILD(cur); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
         } else if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
-          if (/[^ \t\n\r\f]/.test(CHARACTER_DATA(cur))) return false;
+          if (hasInk(CHARACTER_DATA(cur))) return false;
         }
       }
       return sawUnselectable;
@@ -427,7 +454,7 @@
           style = styleOf(parent, cache);
           if (style.visibility !== 'visible') continue;
           if (limits && styleOf(TEXT_SLOT(node) || parent, cache).userSelect === 'none' && !isEditable(parent)) {
-            if (/[^ \t\n\r\f]/.test(CHARACTER_DATA(node))) items[items.length] = { __proto__: null, visualOnly: true };
+            if (hasInk(CHARACTER_DATA(node))) items[items.length] = { __proto__: null, visualOnly: true };
             continue;
           }
           from = 0;
@@ -437,8 +464,8 @@
           var data = transformed(STRING_SLICE(CHARACTER_DATA(node), from, to), style.textTransform), ws = style.whiteSpace;
           var chunk;
           if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') chunk = { __proto__: null, text: data, collapsible: false };
-          else if (ws === 'pre-line') chunk = { __proto__: null, text: data.replace(/[ \t\f\r]+/g, ' ').replace(/ ?\n ?/g, '\n'), collapsible: true };
-          else chunk = { __proto__: null, text: data.replace(/[ \t\n\r\f]+/g, ' '), collapsible: true };
+          else if (ws === 'pre-line') chunk = { __proto__: null, text: collapsed(data, true), collapsible: true };
+          else chunk = { __proto__: null, text: collapsed(data, false), collapsible: true };
           if (!limits || chunk.text !== '') items[items.length] = chunk;
           if (limits && chunk.text !== '' && (chunk.text !== ' ' || !chunk.collapsible)) markContent(f, false, limits);
           continue;
@@ -536,13 +563,12 @@
       if (!parent || NODE_KIND(parent) !== 1) { parent = parent && hostOfRoot(parent); if (!parent) return 0; }
       style = styleOf(parent, cache);
       if (style.visibility !== 'visible') return 0;
-      slice = CHARACTER_DATA(node).slice(0, endOffset);
+      slice = STRING_SLICE(CHARACTER_DATA(node), 0, endOffset);
       if (slice.length === 0) return 0;
-      ch = slice.charAt(slice.length - 1);
+      ch = slice[slice.length - 1];
       ws = style.whiteSpace;
       if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') return ch === '\n' ? -1 : 1;
-      if (ws === 'pre-line') return (ch === '\n' || /[ \t\f\r]/.test(ch)) ? -1 : 1;
-      return /[ \t\n\r\f]/.test(ch) ? -1 : 1;
+      return isSpace(ch) ? -1 : 1;
     };
     // Classifies a text slice after a selection end for trailing-space collapsing:
     // 1 = non-space rendered char follows on the same line (keep trailing space), -1 = line break follows (drop), 0 = only collapsible spaces/invisible.
@@ -552,19 +578,19 @@
       if (!parent || NODE_KIND(parent) !== 1) { parent = parent && hostOfRoot(parent); if (!parent) return 0; }
       style = styleOf(parent, cache);
       if (style.visibility !== 'visible') return 0;
-      slice = CHARACTER_DATA(node).slice(startOffset);
+      slice = STRING_SLICE(CHARACTER_DATA(node), startOffset);
       if (slice.length === 0) return 0;
       ws = style.whiteSpace;
-      if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') return slice.charAt(0) === '\n' ? -1 : 1;
+      if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') return slice[0] === '\n' ? -1 : 1;
       if (ws === 'pre-line') {
         for (i = 0; i < slice.length; i++) {
-          ch = slice.charAt(i);
+          ch = slice[i];
           if (ch === '\n') return -1;
-          if (!/[ \t\f\r]/.test(ch)) return 1;
+          if (!isGap(ch)) return 1;
         }
         return 0;
       }
-      return /[^ \t\n\r\f]/.test(slice) ? 1 : 0;
+      return hasInk(slice) ? 1 : 0;
     };
     // Whether rendered non-space content immediately precedes (sn, so) on the same line (so a leading space in the selection is rendered).
     var hasRenderedBefore = function (sn, so, cache, forSelection) {
@@ -590,7 +616,7 @@
         p = NODE_PARENT(sn);
         if (!forSelection || !p || NODE_KIND(p) !== 1 || styleOf(TEXT_SLOT(sn) || p, cache).userSelect !== 'none' || isEditable(p)) {
           if (forSelection) {
-            if (so > 0 && p && NODE_KIND(p) === 1 && styleOf(p, cache).visibility === 'visible' && /[^ \t\n\r\f]/.test(CHARACTER_DATA(sn).slice(0, so))) return true;
+            if (so > 0 && p && NODE_KIND(p) === 1 && styleOf(p, cache).visibility === 'visible' && hasInk(STRING_SLICE(CHARACTER_DATA(sn), 0, so))) return true;
           } else {
             st = textBeforeState(sn, so, cache);
             if (st !== 0) return st > 0;
@@ -621,7 +647,7 @@
         if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
           if (!forSelection || !NODE_PARENT(cur) || NODE_KIND(NODE_PARENT(cur)) !== 1 || styleOf(TEXT_SLOT(cur) || NODE_PARENT(cur), cache).userSelect !== 'none' || isEditable(NODE_PARENT(cur))) {
             if (forSelection) {
-              if (NODE_PARENT(cur) && NODE_KIND(NODE_PARENT(cur)) === 1 && styleOf(NODE_PARENT(cur), cache).visibility === 'visible' && /[^ \t\n\r\f]/.test(CHARACTER_DATA(cur))) return true;
+              if (NODE_PARENT(cur) && NODE_KIND(NODE_PARENT(cur)) === 1 && styleOf(NODE_PARENT(cur), cache).visibility === 'visible' && hasInk(CHARACTER_DATA(cur))) return true;
             } else {
               st = textBeforeState(cur, CHARACTER_DATA(cur).length, cache);
               if (st !== 0) return st > 0;
@@ -763,7 +789,7 @@
     };
     // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.
     var renderedText = function (element, limits) {
-      var cache = new SAFE_MAP(), items = [], out = '', pending = 0, trailing = false, afterCellTab = false, absorbNewline = false, i, item, keepLead;
+      var cache = new SAFE_MAP(), items = bare([]), out = '', pending = 0, trailing = false, afterCellTab = false, absorbNewline = false, i, item, keepLead;
       if (!isRendered(element, cache)) return limits ? '' : TEXT_CONTENT(element);
       if (inClosedDetails(element)) return '';
       if (limits && hasInertAncestor(element)) return '';
@@ -819,7 +845,7 @@
         if (item.crossedBlock) {
           crossedBlock = true;
           sawVisualInline = false;
-          if (trailing) { out = out.slice(0, -1); trailing = false; }
+          if (trailing) { out = STRING_SLICE(out, 0, -1); trailing = false; }
           continue;
         }
         if (item.placeholder) {
@@ -827,7 +853,7 @@
           continue;
         }
         if (item.atomic) {
-          if (pending > 0 && trailing) out = out.slice(0, -1);
+          if (pending > 0 && trailing) out = STRING_SLICE(out, 0, -1);
           trailing = false;
           afterCellTab = false;
           continue;
@@ -835,8 +861,8 @@
         if (item.openBoundary) {
           crossedBlock = true;
           sawVisualInline = false;
-          if (trailing) { out = out.slice(0, -1); trailing = false; }
-          if ((out !== '' && out.charAt(out.length - 1) !== '\n') ||
+          if (trailing) { out = STRING_SLICE(out, 0, -1); trailing = false; }
+          if ((out !== '' && STRING_SLICE(out, -1) !== '\n') ||
               (out === '' && limits && limits.startHadRendered)) {
             out += '\n';
             afterCellTab = false;
@@ -846,9 +872,9 @@
         if (item.boundary) {
           crossedBlock = true;
           sawVisualInline = false;
-          if (trailing) { out = out.slice(0, -1); trailing = false; }
+          if (trailing) { out = STRING_SLICE(out, 0, -1); trailing = false; }
           var bCount = item.boundary;
-          if (limits && absorbNewline && out.charAt(out.length - 1) === '\n') bCount--;
+          if (limits && absorbNewline && STRING_SLICE(out, -1) === '\n') bCount--;
           if (bCount > 0) out += '\n'.repeat(bCount);
           absorbNewline = false;
           afterCellTab = false;
@@ -859,26 +885,26 @@
           continue;
         }
         var text = item.text;
-        if (item.collapsible && text.charAt(0) === ' ') {
+        if (item.collapsible && STRING_SLICE(text, 0, 1) === ' ') {
           keepLead = limits && out === '' && pending === 0 && (sawVisualInline || (!crossedBlock && limits.startHadVisual));
-          if (!keepLead && (out === '' || trailing || pending > 0 || afterCellTab || out.charAt(out.length - 1) === '\n')) text = text.slice(1);
+          if (!keepLead && (out === '' || trailing || pending > 0 || afterCellTab || STRING_SLICE(out, -1) === '\n')) text = STRING_SLICE(text, 1);
         }
         if (text === '') continue;
         if (pending > 0 && out !== '') {
-          if (trailing) out = out.slice(0, -1);
+          if (trailing) out = STRING_SLICE(out, 0, -1);
           var breaks = pending;
-          if (limits && absorbNewline && out.charAt(out.length - 1) === '\n') breaks--;
+          if (limits && absorbNewline && STRING_SLICE(out, -1) === '\n') breaks--;
           if (breaks > 0) out += '\n'.repeat(breaks);
           trailing = false;
         }
         pending = 0;
-        if (!item.collapsible && (text === '\n' || item.cellTab) && trailing) { out = out.slice(0, -1); trailing = false; }
+        if (!item.collapsible && (text === '\n' || item.cellTab) && trailing) { out = STRING_SLICE(out, 0, -1); trailing = false; }
         out += text;
-        trailing = item.collapsible && text.charAt(text.length - 1) === ' ';
+        trailing = item.collapsible && STRING_SLICE(text, -1) === ' ';
         afterCellTab = !!item.cellTab;
-        absorbNewline = (!item.br || !!item.emptyLineBr) && text.charAt(text.length - 1) === '\n';
+        absorbNewline = (!item.br || !!item.emptyLineBr) && STRING_SLICE(text, -1) === '\n';
       }
-      if (trailing && !(limits && pending === 0 && hasRenderedAfter(limits.endNode, limits.endOffset, cache))) out = out.slice(0, -1);
+      if (trailing && !(limits && pending === 0 && hasRenderedAfter(limits.endNode, limits.endOffset, cache))) out = STRING_SLICE(out, 0, -1);
       if (limits && out === '' && sawBrPlaceholder) out = '\n';
       return out;
     };
