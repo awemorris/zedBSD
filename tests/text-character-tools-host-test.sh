@@ -26,6 +26,8 @@ CUT_MAIN=${CUT_MAIN:-$ROOT/userland/base/cut/main.c}
 FOLD_MAIN=${FOLD_MAIN:-$ROOT/userland/base/fold/main.c}
 EXPAND_MAIN=${EXPAND_MAIN:-$ROOT/userland/base/expand/main.c}
 UNEXPAND_MAIN=${UNEXPAND_MAIN:-$ROOT/userland/base/unexpand/main.c}
+PR_MAIN=${PR_MAIN:-$ROOT/userland/base/pr/main.c}
+FMT_MAIN=${FMT_MAIN:-$ROOT/userland/base/fmt/main.c}
 MULTIBYTE_SRC=${MULTIBYTE_SRC:-$ROOT/userland/base/common/multibyte.c}
 mkdir -p "$WORK/bin" "$WORK/files" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
@@ -45,6 +47,8 @@ $CC $SAN $FLAGS $RENAME "$CUT_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/
 $CC $SAN $FLAGS $RENAME "$FOLD_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/fold" || exit 2
 $CC $SAN $FLAGS $RENAME "$EXPAND_MAIN" "$ROOT/userland/base/expand/tabs.c" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/expand" || exit 2
 $CC $SAN $FLAGS $RENAME "$UNEXPAND_MAIN" "$ROOT/userland/base/expand/tabs.c" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/unexpand" || exit 2
+$CC $SAN $FLAGS $RENAME "$PR_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/pr" || exit 2
+$CC $SAN $FLAGS $RENAME "$FMT_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/fmt" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -316,6 +320,40 @@ check unexpand-nul 0009780a "$(run_tool unexpand '\0       x\n' -a | hx)"
 check unexpand-slow-pipe e6bca209780a "$(slow_pipe e6bca2202020202020780a unexpand -a | hx)"
 check unexpand-again 0 "$(tool_again unexpand 'a\346\274' -a)"
 
+# pr: column truncation, cell padding by display columns, -i tabify, -m merge, invalid bytes, and rejecting multibyte option args.
+check pr-col-pad e6bca2e5ad972020e5ad970a "$(run_tool pr '漢字\n字\n' -t -2 -w 11 | hx)"
+check pr-col-cut-wide e6bca2e5ad972020e5ad970a "$(run_tool pr '漢字漢\n字\n' -t -2 -w 11 | hx)"
+check pr-col-exact e6bca2e5ad9720e5ad970a "$(run_tool pr '漢字\n字\n' -t -2 -w 9 | hx)"
+check pr-col-accent c3a9c3a9c3a9c3a920780a "$(run_tool pr '\303\251\303\251\303\251\303\251\nx\n' -t -2 -w 9 | hx)"
+check pr-col-combining 65cc8161202020780a "$(run_tool pr 'e\314\201a\nx\n' -t -2 -w 9 | hx)"
+check pr-col-emoji f09f9880202020780a "$(run_tool pr '\360\237\230\200\nx\n' -t -2 -w 9 | hx)"
+check pr-tabify e6bca209780a "$(run_tool pr '漢      x\n' -t -i | hx)"
+check pr-bad 61ff202020780a "$(run_tool pr 'a\377\nx\n' -t -2 -w 9 | hx)"
+check pr-short 61e6bc2020780a "$(run_tool pr 'a\346\274\nx\n' -t -2 -w 9 | hx)"
+printf '漢字\n' >pr_m1
+printf '字\n' >pr_m2
+check pr-merge e6bca2e5ad972020e5ad970a "$(timeout 20 "$BIN/pr" -t -m -w 11 pr_m1 pr_m2 | hx)"
+check pr-mb-opt-s 1 "$(run_tool pr 'a\n' -t -s漢 >/dev/null 2>&1; echo $?)"
+check pr-mb-opt-e 1 "$(run_tool pr 'a\n' -t -e漢 >/dev/null 2>&1; echo $?)"
+check pr-mb-opt-i 1 "$(run_tool pr 'a\n' -t -i漢 >/dev/null 2>&1; echo $?)"
+check pr-mb-opt-n 1 "$(run_tool pr 'a\n' -t -n漢 >/dev/null 2>&1; echo $?)"
+
+# fmt: column width, combining marks, wide characters, 1-unit lookahead across newline, invalid bytes and NUL.
+check fmt-wide e6bca2e5ad97200ae6bca2e5ad97200ae6bca2e5ad97200a "$(run_tool fmt '漢字 漢字 漢字\n' -w 5 | hx)"
+check fmt-wide-fit e6bca2e5ad972061200a "$(run_tool fmt '漢字 a\n' -w 6 | hx)"
+check fmt-accent c3a9c3a9200ac3a9c3a9200a "$(run_tool fmt '\303\251\303\251 \303\251\303\251\n' -w 3 | hx)"
+check fmt-accent-fit c3a9c3a92061200a "$(run_tool fmt '\303\251\303\251 a\n' -w 4 | hx)"
+check fmt-combining 65cc812065cc81200a "$(run_tool fmt 'e\314\201 e\314\201\n' -w 3 | hx)"
+check fmt-emoji f09f9880200af09f9880200a "$(run_tool fmt '\360\237\230\200 \360\237\230\200\n' -w 3 | hx)"
+check fmt-para e6bca20a0ae5ad97200a "$(run_tool fmt '漢\n\n字\n' -w 5 | hx)"
+check fmt-lookahead-mb e6bca220e5ad97200a "$(run_tool fmt '漢\n字\n' -w 10 | hx)"
+check fmt-bad 61ff200a62200a "$(run_tool fmt 'a\377 b\n' -w 3 | hx)"
+check fmt-short-eof 61e6bc0a "$(run_tool fmt 'a\346\274' -w 10 | hx)"
+check fmt-short-then-valid e6bce6bca2200a78200a "$(run_tool fmt '\346\274\346\274\242 x\n' -w 5 | hx)"
+check fmt-nul 6100200a62200a "$(run_tool fmt 'a\0 b\n' -w 3 | hx)"
+check fmt-slow-pipe e6bca2e5ad97200ae5ad97200a "$(slow_pipe e6bca2e5ad970ae5ad970a fmt -w 5 | hx)"
+check fmt-again 0 "$(tool_again fmt 'a\346\274' -w 10)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-wc-m 10 "$(w 'あいう\n' -m)"
@@ -328,6 +366,8 @@ check c-cut-f 'b,c' "$(c 'a,b,c\n' -d, -f2-)"
 check c-fold-wide e6bca20ae5ad97 "$(run_tool fold '漢字' -w 3 | hx)"
 check c-expand-wide '漢     x' "$(run_tool expand '漢\tx')"
 check c-unexpand-wide e6bca209780a "$(run_tool unexpand '漢     x\n' -a | hx)"
+check c-pr-wide e6bca2e5ad20e5ad970a "$(run_tool pr '漢字\n字\n' -t -2 -w 11 | hx)"
+check c-fmt-wide c3a9c3a9200ac3a9c3a9200a "$(run_tool fmt '\303\251\303\251 \303\251\303\251\n' -w 4 | hx)"
 
 # A sanitizer report on the program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
