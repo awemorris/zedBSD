@@ -782,16 +782,13 @@ bind_window_set_time(
 	if (now > window->now)
 		window->now = now;
 
-	/* The first time told: each window gets its own timeOrigin (HR-Time 3 section 4.2). */
+	/* The first time told: the origin is what the system's clock read at the window's time 0. */
 	if (!window->origin_fixed) {
 		parent = bind_window_frame_parent(window);
-		if (parent != NULL && parent->origin_fixed) {
-			window->time_origin = (double)(wb_os_wall_ns() / (int64_t)WINDOW_CLOCK_GRAIN_NS) / 10.0;
-			if (window->time_origin <= parent->time_origin)
-				window->time_origin = parent->time_origin + (window->now > 0.0 ? window->now : 0.1);
-		} else {
+		if (parent != NULL && parent->origin_fixed)
+			window->time_origin = parent->time_origin;
+		else
 			window->time_origin = (double)(wb_os_wall_ns() / (int64_t)WINDOW_CLOCK_GRAIN_NS - (int64_t)(window->now * 10.0 + 0.5)) / 10.0;
-		}
 		window->origin_fixed = 1;
 	}
 
