@@ -359,13 +359,10 @@ old_find_between(
 {
 	struct vm_cell *cell;
 
-	/* Each says where the next one begins. */
+	/* Each says where the next one begins, which no visit changes. */
 	while (place < end) {
 		cell = (struct vm_cell *)(void *)place;
-		if (cell->type != NULL)
-			old_find_one(visitor, cell);
-
-		/* A visit changes no size. */
+		old_find_one(visitor, cell);
 		place += (size_t)cell->size * 8U;
 	}
 }
@@ -378,9 +375,9 @@ old_find_one(
 {
 	struct heap_space *space;
 
-	/* One of the two bits is the heap's and the other is not; of a cell that is never freed they say nothing. */
+	/* One of the two bits is the heap's and the other is not; a free place has neither bit, and in every other cell they agree. */
 	space = heap_space_of(visitor->heap);
-	if (((cell->gc ^ space->head.color) & (VM_GC_COLOR | VM_GC_SCANNED)) != VM_GC_SCANNED || (cell->gc & VM_GC_PERMANENT) != 0U)
+	if (((cell->gc ^ space->head.color) & (VM_GC_COLOR | VM_GC_SCANNED)) != VM_GC_SCANNED)
 		return;
 
 	/* The stack is empty again before the walk goes on, and has all its places for the next. */
