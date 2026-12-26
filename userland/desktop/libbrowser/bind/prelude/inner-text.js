@@ -29,6 +29,10 @@
         FIRST_ELEMENT = getter(g.Element.prototype, 'firstElementChild'), NEXT_ELEMENT = getter(g.Element.prototype, 'nextElementSibling'),
         SHADOW_HOST = g.ShadowRoot ? getter(g.ShadowRoot.prototype, 'host') : null,
         OWNER = getter(g.Node.prototype, 'ownerDocument');
+    // What the setters make and change nodes with, taken the same way, so that neither a node nor the text set is handed over.
+    var CREATE_FRAGMENT = UNCURRY(g.Document.prototype.createDocumentFragment), CREATE_TEXT = UNCURRY(g.Document.prototype.createTextNode),
+        APPEND_CHILD = UNCURRY(g.Node.prototype.appendChild), REPLACE_CHILD = UNCURRY(g.Node.prototype.replaceChild),
+        REMOVE_CHILD = UNCURRY(g.Node.prototype.removeChild), APPEND_DATA = UNCURRY(g.CharacterData.prototype.appendData);
     // The host of a shadow root, or null for what is none.
     var hostOfRoot = function (node) {
       if (!SHADOW_HOST || NODE_KIND(node) !== 11) return null;
@@ -114,13 +118,13 @@
     };
     // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).
     var textFragment = function (element, value) {
-      var doc = OWNER(element), fragment = doc.createDocumentFragment(), text = SAFE_STRING(value);
+      var doc = OWNER(element), fragment = CREATE_FRAGMENT(doc), text = SAFE_STRING(value);
       var breaks = /\r\n|\r|\n/g, from = 0, m, part;
       do {
         m = REGEXP_EXEC(breaks, text);
         part = STRING_SLICE(text, from, m ? m.index : text.length);
-        if (part !== '') fragment.appendChild(doc.createTextNode(part));
-        if (m) { fragment.appendChild(doc.createElement('br')); from = breaks.lastIndex; }
+        if (part !== '') APPEND_CHILD(fragment, CREATE_TEXT(doc, part));
+        if (m) { APPEND_CHILD(fragment, NATIVE_CREATE_ELEMENT(doc, 'br')); from = breaks.lastIndex; }
       } while (m);
       return fragment;
     };
@@ -939,15 +943,15 @@
         if (!parent) throw new g.DOMException('The element has no parent.', 'NoModificationAllowedError');
         var fragment = textFragment(this, value === null ? '' : value), prev = PREVIOUS_SIBLING(this), next = NEXT_SIBLING(this);
         // As the standard: the text joins a Text node next to it, and a replacement of nothing leaves one empty Text node.
-        if (!FIRST_CHILD(fragment)) fragment.appendChild(OWNER(this).createTextNode(''));
-        parent.replaceChild(fragment, this);
+        if (!FIRST_CHILD(fragment)) APPEND_CHILD(fragment, CREATE_TEXT(OWNER(this), ''));
+        REPLACE_CHILD(parent, fragment, this);
         if (next && NODE_KIND(next) === 3 && (beside = PREVIOUS_SIBLING(next)) && NODE_KIND(beside) === 3) {
-          beside.appendData(CHARACTER_DATA(next));
-          parent.removeChild(next);
+          APPEND_DATA(beside, CHARACTER_DATA(next));
+          REMOVE_CHILD(parent, next);
         }
         if (prev && NODE_KIND(prev) === 3 && (beside = NEXT_SIBLING(prev)) && NODE_KIND(beside) === 3) {
-          prev.appendData(CHARACTER_DATA(beside));
-          parent.removeChild(beside);
+          APPEND_DATA(prev, CHARACTER_DATA(beside));
+          REMOVE_CHILD(parent, beside);
         }
       },
       configurable: true, enumerable: true

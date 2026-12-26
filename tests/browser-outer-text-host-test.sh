@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks the setters of HTMLElement.outerText and innerText: a <br> for each line break, the text joined to the Text
-# nodes next to what was replaced, one empty Text node joined for a replacement of nothing, and the error for an element
-# without a parent.  Last line: browser-outer-text-host-test: PASS or FAIL.
+# nodes next to what was replaced, one empty Text node joined for a replacement of nothing, the error for an element
+# without a parent, and what a MutationObserver, custom elements and live ranges see of the change.  Last line: browser-outer-text-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-outer-text-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -52,6 +52,55 @@ if (error !== 'NoModificationAllowedError') {
 	console.log('FAIL no-parent: ' + JSON.stringify(error));
 	failed = 1;
 }
+// What watches the tree sees the standard's steps: records, a custom element's callbacks, and live ranges.
+function equal(label, got, expected) {
+	if (got === expected) {
+		console.log('PASS ' + label);
+	} else {
+		console.log('FAIL ' + label + ': ' + JSON.stringify(got));
+		failed = 1;
+	}
+}
+function records(property, value) {
+	root.innerHTML = 'one<b>two</b>three';
+	var observer = new MutationObserver(function () {});
+	observer.observe(root, { childList: true, characterData: true, subtree: true });
+	var target = root.querySelector('b');
+	target[property] = value;
+	var list = observer.takeRecords().map(function (r) {
+		return r.type === 'childList' ? '+' + r.addedNodes.length + '-' + r.removedNodes.length : 'data';
+	});
+	observer.disconnect();
+	return list.join(' ');
+}
+equal('records-lines', records('outerText', 'new\nline'), '+3-1 data +0-1 data +0-1');
+equal('records-nothing', records('outerText', ''), '+1-1 data +0-1 data +0-1');
+equal('records-inner', records('innerText', 'a\nb'), '+3-1');
+var calls = [];
+customElements.define('x-part', class extends HTMLElement {
+	connectedCallback() { calls.push('in ' + this.id); }
+	disconnectedCallback() { calls.push('out ' + this.id); }
+});
+root.innerHTML = 'one<b><x-part id="p"></x-part></b><x-part id="q"></x-part>';
+calls.length = 0;
+root.querySelector('b').outerText = 'x\ny';
+equal('callbacks-outer', calls.join(), 'out p');
+root.innerHTML = '<b><x-part id="r"></x-part></b>';
+calls.length = 0;
+root.querySelector('b').innerText = 'x';
+equal('callbacks-inner', calls.join(), 'out r');
+function ranged(pick, offset) {
+	root.innerHTML = 'one<b>two</b>three';
+	var node = pick(), range = document.createRange();
+	range.setStart(node, offset);
+	range.setEnd(node, offset);
+	root.querySelector('b').outerText = 'new\nline';
+	var where = range.startContainer === root ? 'root' : range.startContainer.nodeType === 3 ? range.startContainer.data : range.startContainer.nodeName;
+	return where + ' ' + range.startOffset;
+}
+equal('range-before', ranged(function () { return root.firstChild; }, 2), 'onenew 2');
+equal('range-replaced', ranged(function () { return root.childNodes[1].firstChild; }, 1), 'root 1');
+equal('range-after', ranged(function () { return root.lastChild; }, 2), 'root 3');
 console.log(failed ? 'DONE FAIL' : 'DONE PASS');
 </script>
 HTML
