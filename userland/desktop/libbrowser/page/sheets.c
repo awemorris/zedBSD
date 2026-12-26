@@ -219,8 +219,9 @@ static int sheets_take_ahead(struct page *page, struct page_sheet *entry, const 
 static int sheets_resolve_sheet(struct page *page, struct page_sheet *entry);
 static int sheets_parse_prepared(struct page *page, struct page_sheet *entry, struct page_sheet_job *job);
 static int sheets_css_mime(const struct wb_buffer *content_type);
+static int sheets_type_taken(const struct page *page, const struct wb_buffer *headers, const struct wb_buffer *content_type);
 static int sheets_css_mime_headers(const char *headers, size_t headers_length, const struct wb_buffer *content_type);
-static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
+static void sheets_fetch_imports(struct page *page, struct page_sheet *entry, struct bind_window *window);
 static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
 static const char *sheets_base_url(const struct page_sheet *entry);
@@ -248,6 +249,7 @@ page_sheets_init(
 	page->frame_links_stamp = 0;
 	page->frame_links_scanned = 0;
 	page->sheet_numbers = 0;
+	page->sheets_reading = 0;
 	page->styled_sheets = 0;
 	page->styling = 0;
 }
@@ -1598,6 +1600,8 @@ sheets_external(
 			if (refused)
 				error = EINVAL;
 		}
+		if (error == 0 && !sheets_type_taken(page, &response.headers, &response.content_type))
+			error = EINVAL;
 		if (error == 0)
 			error = sheets_parse(page, entry, response.body.data, response.body.length);
 		net_response_release(&response);
@@ -2004,8 +2008,7 @@ sheets_read_blob(
 	wb_buffer_init(&mime);
 	error = page_script_fetch_blob(page, window, entry->location, &bytes, &final_url, &mime, &status);
 	sheets_origin(entry, entry->location, 0, NULL, 0);
-	if (error == 0 && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
-	    mime.length != 0 && !sheets_css_mime(&mime))
+	if (error == 0 && !sheets_type_taken(page, NULL, &mime))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_parse(page, entry, bytes.data, bytes.length);
@@ -2030,7 +2033,6 @@ sheets_arrived(
 	const struct net_response *response;
 	struct page_sheet *entry;
 	int refused;
-	int nosniff;
 	int error;
 
 	/* The sheet, which waits no longer. */
@@ -2062,11 +2064,7 @@ sheets_arrived(
 	}
 
 	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
-	nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
-	if (error == 0 && !nosniff && entry->page->document->content == DOM_CONTENT_HTML &&
-	    entry->page->document->quirks != DOM_QUIRKS &&
-	    response->content_type.length != 0 &&
-	    !sheets_css_mime_headers((const char *)response->headers.data, response->headers.length, &response->content_type))
+	if (error == 0 && !sheets_type_taken(entry->page, &response->headers, &response->content_type))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_parse(entry->page, entry, response->body.data, response->body.length);
@@ -2075,7 +2073,7 @@ sheets_arrived(
 
 	/* The sheets it imports start on their way now, not at the next styling. */
 	if (error == 0)
-		sheets_fetch_imports(entry->page, entry);
+		sheets_fetch_imports(entry->page, entry, NULL);
 
 	/* The page is styled and laid out again with it; a sheet a frame uses lays out the frames again. */
 	if (entry->frame) {
@@ -2118,7 +2116,7 @@ page_sheets_preload_end(
 		error = sheets_take_ahead(page, entry, ahead);
 		wb_buffer_release(&ahead->bytes);
 		if (error == 0)
-			sheets_fetch_imports(page, entry);
+			sheets_fetch_imports(page, entry, NULL);
 	}
 	if (error != 0)
 		entry->failed = 1;
@@ -2147,7 +2145,6 @@ sheets_take_ahead(
 	const struct page_prefetched *ahead)
 {
 	int refused;
-	int nosniff;
 	int error;
 
 	/* Where it came from, and its response's headers. */
@@ -2170,10 +2167,7 @@ sheets_take_ahead(
 	}
 
 	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
-	nosniff = page_policy_nosniff((const char *)ahead->headers.data, ahead->headers.length);
-	if (error == 0 && !nosniff && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
-	    ahead->mime.length != 0 &&
-	    !sheets_css_mime_headers((const char *)ahead->headers.data, ahead->headers.length, &ahead->mime))
+	if (error == 0 && !sheets_type_taken(page, &ahead->headers, &ahead->mime))
 		error = EINVAL;
 	if (error != 0)
 		return error;
@@ -2474,6 +2468,33 @@ sheets_mime_scan_value(
 	}
 }
 
+/*
+ * Tells whether the type of a response (its headers, NULL for none, and its
+ * Content-Type) lets it be a style sheet of the page: in a standards-mode
+ * HTML document a type it has is CSS.  A response that forbids sniffing is
+ * judged by page_nosniff_judge instead.
+ */
+static int
+sheets_type_taken(
+	const struct page *page,
+	const struct wb_buffer *headers,
+	const struct wb_buffer *content_type)
+{
+	int nosniff;
+
+	/* Any type will do elsewhere, and so does none. */
+	if (page->document->content != DOM_CONTENT_HTML || page->document->quirks == DOM_QUIRKS || content_type->length == 0)
+		return 1;
+
+	/* No headers: the type alone. */
+	if (headers == NULL)
+		return sheets_css_mime(content_type);
+	nosniff = page_policy_nosniff((const char *)headers->data, headers->length);
+	if (nosniff)
+		return 1;
+	return sheets_css_mime_headers((const char *)headers->data, headers->length, content_type);
+}
+
 /* Checks the extracted MIME essence of an HTTP stylesheet Content-Type value. */
 static int
 sheets_css_mime(
@@ -2537,7 +2558,8 @@ sheets_css_mime_headers(
 static void
 sheets_fetch_imports(
 	struct page *page,
-	struct page_sheet *entry)
+	struct page_sheet *entry,
+	struct bind_window *window)
 {
 	struct page_sheet *imported;
 	struct wb_buffer location;
@@ -2555,7 +2577,7 @@ sheets_fetch_imports(
 			continue;
 		}
 		if (error == 0)
-			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, NULL, "css", entry->blocking, &imported);
+			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, window, "css", entry->blocking, &imported);
 		wb_buffer_release(&location);
 		if (error != 0)
 			break;
@@ -2956,9 +2978,15 @@ page_sheets_fetch_deferred(
 	struct page *page)
 {
 	struct page_sheet *entry;
+	struct bind_window *window;
 	size_t index;
 	int blob;
 	int error;
+
+	/* A Blob's sheet that imports others comes here again: the walk under way meets those at the table's end, however long the chain is. */
+	if (page->sheets_reading)
+		return;
+	page->sheets_reading = 1;
 
 	/* Each entry waiting to be sent. */
 	for (index = 0; index < page->sheets.count; index++) {
@@ -2970,9 +2998,10 @@ page_sheets_fetch_deferred(
 		entry->deferred = 0;
 		blob = strncmp(entry->location, "blob:", 5U) == 0;
 		if (blob) {
+			window = entry->window;
 			error = sheets_read_blob(page, entry);
 			if (error == 0)
-				sheets_fetch_imports(page, entry);
+				sheets_fetch_imports(page, entry, window);
 		} else {
 			entry->client = page_client(page);
 			error = sheets_request(page, entry);
@@ -2990,6 +3019,9 @@ page_sheets_fetch_deferred(
 				page->sheets_generation++;
 		}
 	}
+
+	/* The walk is over. */
+	page->sheets_reading = 0;
 }
 
 /*

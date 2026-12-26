@@ -1029,6 +1029,8 @@ struct page {
 	int frame_links_scanned;
 	/* The number the last external sheet of the table was given (a frame's cascade names the sheets it waits for by theirs). */
 	uint32_t sheet_numbers;
+	/* page_sheets_fetch_deferred is walking the table (it does not walk it inside itself). */
+	int sheets_reading;
 	uint32_t styled_sheets;
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;

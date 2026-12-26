@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks the style sheets object URLs (blob:...) name: in a link, an @import, a
 # frame and with a crossorigin attribute; revoked after the load event; of other
-# types; unknown URLs; and the CSSOM of the link's sheet.
+# types; unknown URLs; the CSSOM of the link's sheet; and a long chain of them,
+# each importing the next, which must not need a deep stack.
 # Last line: browser-blob-sheet-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-blob-sheet-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -63,6 +64,12 @@ onload = async function () {
   await new Promise(function (go) { s.onload = go; setTimeout(go, 500); });
   chk('style import', color('e'), 'rgb(5, 0, 0)');
 
+  // A frame's Blob that imports another of its own.
+  s = document.getElementById('f').contentWindow;
+  inner = s.eval("URL.createObjectURL(new Blob(['.m{color:rgb(12,0,0)}'], {type: 'text/css'}))");
+  r = await link(s.eval("URL.createObjectURL(new Blob(['@import \"" + inner + "\";'], {type: 'text/css'}))"), s.document);
+  chk('frame import', r[0] + color('m', s.document), 'loadrgb(12, 0, 0)');
+
   // The types: none is taken, another is refused.
   r = await link(url('.g{color:rgb(6,0,0)}', null));
   chk('no type', r[0] + color('g'), 'loadrgb(6, 0, 0)');
@@ -94,6 +101,17 @@ onload = async function () {
 };
 </script>
 EOT
+cat > "$work/chain.html" <<'EOT'
+<!doctype html><meta charset=utf-8><body><script>
+var u = null, i, l;
+for (i = 0; i < 6000; i++) u = URL.createObjectURL(new Blob([(u ? '@import "' + u + '";' : '') + '.n{top:1px}'], { type: 'text/css' }));
+l = document.createElement('link');
+l.rel = 'stylesheet';
+l.href = u;
+l.onload = l.onerror = function (e) { console.log('CHAIN ' + e.type); };
+document.head.appendChild(l);
+</script>
+EOT
 printf '<!doctype html><body>frame' > "$work/frame.html"
 
 cat > "$work/run.py" <<'PY'
@@ -118,7 +136,12 @@ bad = [line for line in checks if not line.endswith(' OK')]
 for line in bad:
     print(line)
 print('checks', len(checks))
-sys.exit(0 if result.returncode == 0 and 'DONE' in lines and not bad and len(checks) == 16 else 1)
+small = subprocess.run(['sh', '-c', 'ulimit -s 256; exec "$@"', 'sh', browser, '--run', '--settle-ms=6000', 'http://127.0.0.1:%d/chain.html' % server.server_address[1]],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+chain = small.returncode == 0 and 'CHAIN load' in small.stdout.decode('utf-8', 'replace').splitlines()
+if not chain:
+    print('FAIL chain', small.returncode, small.stdout.decode('utf-8', 'replace')[-300:])
+sys.exit(0 if chain and result.returncode == 0 and 'DONE' in lines and not bad and len(checks) == 17 else 1)
 PY
 
 if /usr/bin/python3 -I "$work/run.py" "$browser" "$work"; then
