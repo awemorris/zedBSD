@@ -4,7 +4,8 @@
 # unitless numbers and px lengths var() gives width and height attributes (the
 # natural size), except where the attribute's presentational hint still holds a
 # length, which is a CSS size like any other attribute's.  A side the viewBox's
-# ratio gives is not rounded first.
+# ratio gives is not rounded first.  An auto height follows the ratio of an <svg>
+# or an <img> up to its min-width.
 # Last line: browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-ratio-intrinsic-and-var-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -60,6 +61,8 @@ cat > "$work/page.html" <<'PAGE'
 <div id="f1" style="width:200px;display:flex;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:auto"></svg></div>
 <div id="f2" style="width:200px;height:90px;display:flex;flex-direction:column;align-items:start;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:auto"></svg></div>
 <div id="f3" style="width:200px;display:flex;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:60px"></svg></div>
+<div id="m1" style="width:200px"><svg width="33" style="aspect-ratio:2;min-width:240px"></svg></div>
+<div id="m2" style="width:200px"><img width="33" style="aspect-ratio:2;min-width:240px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACEAAAAUCAIAAACMMcMmAAAAIElEQVR42mNocFCgNWIYtWPUjlE7Ru0YtWPUjlE7aIoAX49Bn/Xj/VsAAAAASUVORK5CYII="></div>
 <script>
 for (const d of document.querySelectorAll('div')) {
 	const r = d.firstElementChild.getBoundingClientRect();
@@ -111,6 +114,8 @@ SVG u2 100.0x50.0
 SVG f1 40.0x30.0
 SVG f2 40.0x30.0
 SVG f3 80.0x60.0
+SVG m1 240.0x120.0
+SVG m2 240.0x120.0
 SVG v12-changed 45.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then

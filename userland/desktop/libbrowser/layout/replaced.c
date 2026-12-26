@@ -471,7 +471,7 @@ layout_replaced_size(
 
 		/* The minimums hold each side, and carry the side that was not given along through the ratio. */
 		if (width < min_width) {
-			if (!height_given && width > 0 && has_ratio && !ratio_override)
+			if (!height_given && width > 0 && (has_ratio || ratio_override))
 				height = (layout_unit)replaced_follow(height, min_width, width, view_inverse);
 			width = min_width;
 		}
