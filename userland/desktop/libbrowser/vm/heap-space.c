@@ -91,6 +91,7 @@ static PORTABLE_ALWAYS_INLINE struct vm_cell *space_new_next(struct heap_space *
 static struct vm_cell *space_new_slow(struct heap_space *space, const struct vm_cell_type *type, size_t bytes);
 static int space_may_collect(const struct heap_space *space);
 static int space_collect(struct heap_space *space, int old, int release);
+static void space_verify(struct heap_space *space, const char *when, int marked);
 static int space_collect_counted(struct heap_space *space, int old, int release);
 static void space_short_collect(struct heap_space *space, size_t bytes, int small);
 static void space_short_settle(struct heap_space *space, uint64_t before);
@@ -177,6 +178,9 @@ heap_space_destroy(
 {
 	/* A finalize that made a cell would leave it to be freed without its own. */
 	assert(!space->collecting);
+
+	/* Nor does a thread read it any more. */
+	assert(space->closed == 0U);
 	space->collecting = 1;
 
 	/* What the bodies own outside the heap. */
@@ -397,8 +401,9 @@ vm_cell_forbid(
 }
 
 /*
- * Closes the nursery, for the thread that has the heap: every allocation goes
- * the long way until vm_nursery_open was called as often as this.
+ * Closes the nursery, for the thread that has the heap, until vm_nursery_open
+ * was called as often as this: every allocation goes the long way, where an
+ * assertion stops it, whoever makes it.
  */
 void
 vm_nursery_close(
@@ -406,7 +411,10 @@ vm_nursery_close(
 {
 	struct heap_space *space;
 
-	/* No allocation finds room, whoever makes it. */
+	/* The others only read. */
+	assert(!space_forbidden);
+
+	/* No allocation finds room. */
 	space = heap_space_of(heap);
 	space->closed++;
 	space_nursery_open(space);
@@ -421,6 +429,9 @@ vm_nursery_open(
 	struct vm_heap *heap)
 {
 	struct heap_space *space;
+
+	/* The others only read. */
+	assert(!space_forbidden);
 
 	/* An end without its beginning would end a caller's. */
 	space = heap_space_of(heap);
@@ -655,6 +666,9 @@ space_new_slow(
 	assert(!space_forbidden);
 	assert(type->weak == NULL || (type->flags & (VM_CELL_LEAF | VM_CELL_NATIVE)) == 0U);
 
+	/* Nor does the one that has the heap while others read it, for a copy would move what they look at. */
+	assert(space->closed == 0U);
+
 	/* Refuses a size that would wrap when it is rounded up. */
 	if (bytes > SIZE_MAX - 7U)
 		return NULL;
@@ -773,6 +787,7 @@ space_collect(
 
 	assert(space->no_gc == 0U);
 	assert(space->lent == 0U);
+	assert(space->closed == 0U);
 	assert(!space->collecting);
 
 	/* From here on an allocation is an error: a visit or a finalize has made it. */
@@ -782,15 +797,30 @@ space_collect(
 	if (space->modes.verify == 0U) {
 		error = space_collect_counted(space, old, release);
 	} else {
-		heap_verify(space, "before a collection", 0);
+		space_verify(space, "before a collection", 0);
 		error = space_collect_counted(space, old, release);
-		heap_verify(space, "after a collection", old);
+		space_verify(space, "after a collection", old);
 	}
 
 	/* The cells are made where the collection left the nursery. */
 	space->collecting = 0;
 	space_nursery_open(space);
 	return error;
+}
+
+/* Checks the heap, as heap_verify does, and leaves the time that takes out of what has gone by since the last collection of the old cells. */
+static void
+space_verify(
+	struct heap_space *space,
+	const char *when,
+	int marked)
+{
+	uint64_t began;
+
+	/* When to collect again is not to depend on the check. */
+	began = wb_os_monotonic_ns();
+	heap_verify(space, when, marked);
+	space->old_ended += wb_os_monotonic_ns() - began;
 }
 
 /* Runs a collection, and counts it and the time it took: 0, or ENOMEM for a copy that did not begin. */

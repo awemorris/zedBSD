@@ -19,6 +19,12 @@
  * report and not in the midst of what is no cell.  It writes nothing in the
  * heap.
  *
+ * Three things it cannot tell are taken as they are: that a record the heap
+ * itself links (of a chunk, a large cell or a block) is there at all, what such
+ * a record says of its size, and that a type is there when its address may be
+ * one: outside the heap, a multiple of an address's size, and not too low or too
+ * high.
+ *
  * It looks at the slots of all the cells that are not young, reached or not:
  * the dead ones among them are whole until a collection of the old cells
  * frees all of them together, and what was stored in one is told of like any
@@ -68,20 +74,26 @@
 /* A power of two whose lists are the first with more than one size each: that of HEAP_PIECE_EXACT * 8. */
 #define VERIFY_POWER_FIRST	9U
 
+/* No type is at an address below this, nor at one with more bits than those of a value that is a cell. */
+#define VERIFY_TYPE_LEAST	((uintptr_t)4096U)
+#define VERIFY_ADDRESS_BITS	48U
+
 /* What kind of cells a place has. */
 enum verify_kind {
 	VERIFY_YOUNG,
 	VERIFY_CHUNK,
 	VERIFY_LARGE,
 	VERIFY_BLOCK,
-	VERIFY_FIXED_LARGE
+	VERIFY_FIXED_LARGE,
+	/* A chunk that is kept for a copy, which has none. */
+	VERIFY_SPARE
 };
 
 /* The notes of a check: a bit in each for every place where a cell may begin. */
 enum verify_map {
 	/* A cell begins there. */
 	VERIFY_CELL,
-	/* A young cell there was reached, or a free piece is there that no list has shown yet. */
+	/* A young cell there was reached, or a free piece or a freed cell that waits is there that no list has shown yet. */
 	VERIFY_NOTED,
 	/* The remember set has the cell. */
 	VERIFY_REMEMBERED,
@@ -143,17 +155,29 @@ struct verify {
 	size_t faults;
 };
 
+/* Every record of a place begins with the links of its list, which verify_chain reads without asking whose they are. */
+_Static_assert(offsetof(struct heap_chunk, next) == 0U && offsetof(struct heap_chunk, previous) == sizeof(void *), "the links begin a chunk");
+_Static_assert(offsetof(struct heap_large, next) == 0U && offsetof(struct heap_large, previous) == sizeof(void *), "the links begin the record of a large cell");
+_Static_assert(offsetof(struct heap_block, next) == 0U && offsetof(struct heap_block, previous) == sizeof(void *), "the links begin a block");
+_Static_assert(offsetof(struct heap_fixed_large, next) == 0U && offsetof(struct heap_fixed_large, previous) == sizeof(void *), "the links begin the record of a big fixed cell");
+
 /* Forward declarations. */
 static int verify_begin(struct verify *check);
 static int verify_region(struct verify *check);
+static int verify_chain(struct verify *check, const void *first, size_t *count);
 static void verify_place_add(struct verify *check, const void *first, size_t bytes, size_t step, enum verify_kind kind);
 static int verify_place_order(const void *left, const void *right);
 static int verify_headers(struct verify *check);
 static int verify_stretch(struct verify *check, const struct verify_place *place, size_t *used);
-static void verify_block(struct verify *check, struct heap_block *block, size_t *used);
-static void verify_large(struct verify *check, struct heap_large *large);
-static void verify_header(struct verify *check, enum verify_kind kind, struct vm_cell *cell);
+static int verify_block(struct verify *check, struct heap_block *block, size_t *used);
+static int verify_large(struct verify *check, struct heap_large *large);
+static int verify_header(struct verify *check, enum verify_kind kind, struct vm_cell *cell);
+static int verify_is_type(const struct verify *check, uintptr_t address);
 static void verify_type(struct verify *check, enum verify_kind kind, struct vm_cell *cell);
+static int verify_apart(struct verify *check);
+static void verify_waiting(struct verify *check);
+static void verify_blocks(struct verify *check);
+static int verify_is_block(const struct verify *check, const struct heap_block *block, size_t bytes);
 static void verify_pieces(struct verify *check);
 static size_t verify_piece_least(unsigned list);
 static void verify_counts(struct verify *check);
@@ -166,7 +190,9 @@ static void verify_listed(struct verify *check, struct vm_cell *cell, size_t uni
 static void verify_visit(struct verify *check, struct vm_cell *cell);
 static void verify_visit_parts(struct verify *check, struct vm_cell *cell);
 static void verify_visit_native(struct verify *check, struct vm_native *native);
+static void verify_shared_object(struct verify *check, struct vm_native *native);
 static void verify_ephemerons(struct verify *check, struct vm_cell *cell);
+static int verify_span(const struct vm_cell *cell, const struct vm_weak_span *span);
 static void verify_stale(struct verify *check, struct vm_cell *cell);
 static void verify_body_of(struct verify *check, struct vm_cell *cell);
 static struct vm_cell *verify_object_of(struct verify *check, struct vm_native *native);
@@ -179,6 +205,7 @@ static int verify_noted_at(const struct verify *check, enum verify_map map, uint
 static const struct verify_place *verify_find(const struct verify *check, uintptr_t address);
 static int verify_has(const struct verify *check, enum verify_map map, size_t unit);
 static void verify_set(struct verify *check, enum verify_map map, size_t unit);
+static void verify_clear(struct verify *check, enum verify_map map, size_t unit);
 static void verify_fault(struct verify *check, const char *rule, const struct vm_cell *cell, const void *slot, uint64_t value);
 static void verify_end(struct verify *check);
 
@@ -255,8 +282,14 @@ heap_verify(
 	if (error == 0)
 		error = verify_headers(&check);
 
+	/* An address that is in two of the places could be looked up in one of them alone. */
+	if (error == 0)
+		error = verify_apart(&check);
+
 	/* The lists and the counts, and then the slots. */
 	if (error == 0) {
+		verify_waiting(&check);
+		verify_blocks(&check);
 		verify_pieces(&check);
 		verify_counts(&check);
 		verify_remembered(&check);
@@ -311,11 +344,15 @@ verify_region(
 	if (space->head.nursery_end < space->young || space->head.nursery_end > space->nursery_limit)
 		verify_fault(check, "the nursery is open past its end", NULL, NULL, (uint64_t)(uintptr_t)space->head.nursery_end);
 
+	/* Nor where it was closed for the threads that must not make a cell. */
+	if (space->closed != 0U && space->head.nursery_end > space->head.nursery_next)
+		verify_fault(check, "the nursery is open though it was closed", NULL, NULL, space->closed);
+
 	/* Succeeded: the young cells can be walked. */
 	return 0;
 }
 
-/* Lists the stretches of the cells and makes the notes, all empty: 0, or ENOMEM. */
+/* Lists the stretches of the cells and makes the notes, all empty: 0, EINVAL when the places cannot be told, or ENOMEM. */
 static int
 verify_begin(
 	struct verify *check)
@@ -325,30 +362,42 @@ verify_begin(
 	const struct heap_fixed_large *fixed_large;
 	struct heap_large *large;
 	const struct heap_block *block;
-	const struct vm_cell *cell;
 	const unsigned char *half;
 	uint64_t *memory;
+	size_t bytes;
 	size_t count;
 	size_t words;
 	size_t index;
+	int error;
 
 	/* The two for the young cells, and one for each chunk. */
 	space = check->space;
 	count = 2U;
-	for (chunk = space->chunks; chunk != NULL; chunk = chunk->next)
-		count++;
+	error = verify_chain(check, space->chunks, &count);
+	if (error != 0)
+		return error;
 
 	/* One for each large cell. */
-	for (large = space->larges; large != NULL; large = large->next)
-		count++;
+	error = verify_chain(check, space->larges, &count);
+	if (error != 0)
+		return error;
 
 	/* One for each block of fixed cells. */
-	for (block = space->blocks; block != NULL; block = block->next)
-		count++;
+	error = verify_chain(check, space->blocks, &count);
+	if (error != 0)
+		return error;
 
-	/* And one for each fixed cell by itself. */
-	for (fixed_large = space->fixed_larges; fixed_large != NULL; fixed_large = fixed_large->next)
+	/* One for each fixed cell by itself. */
+	error = verify_chain(check, space->fixed_larges, &count);
+	if (error != 0)
+		return error;
+
+	/* And one for each chunk that is kept for a copy: those have no link back, and are no more than their count. */
+	chunk = space->spare;
+	for (index = 0; index < space->spare_count && chunk != NULL; index++) {
 		count++;
+		chunk = chunk->next;
+	}
 
 	/* Their list. */
 	check->places = calloc(count, sizeof(*check->places));
@@ -364,10 +413,10 @@ verify_begin(
 	for (chunk = space->chunks; chunk != NULL; chunk = chunk->next)
 		verify_place_add(check, chunk + 1, chunk->bytes - sizeof(*chunk), VERIFY_STEP, VERIFY_CHUNK);
 
-	/* The large cells, each a stretch with one place. */
+	/* The large cells, each a stretch with one place, up to the end its record says: that of the header is still to be looked at. */
 	for (large = space->larges; large != NULL; large = large->next) {
-		cell = heap_large_cell(large);
-		verify_place_add(check, cell, (size_t)cell->size * 8U, (size_t)cell->size * 8U, VERIFY_LARGE);
+		bytes = large->bytes - HEAP_LARGE_BEGIN;
+		verify_place_add(check, heap_large_cell(large), bytes, bytes, VERIFY_LARGE);
 	}
 
 	/* The blocks of the fixed cells, after their records too. */
@@ -376,8 +425,15 @@ verify_begin(
 
 	/* Those that are by themselves. */
 	for (fixed_large = space->fixed_larges; fixed_large != NULL; fixed_large = fixed_large->next) {
-		cell = (const struct vm_cell *)(const void *)((const unsigned char *)fixed_large + HEAP_FIXED_LARGE_BEGIN);
-		verify_place_add(check, cell, (size_t)cell->size * 8U, (size_t)cell->size * 8U, VERIFY_FIXED_LARGE);
+		bytes = fixed_large->bytes - HEAP_FIXED_LARGE_BEGIN;
+		verify_place_add(check, (const unsigned char *)fixed_large + HEAP_FIXED_LARGE_BEGIN, bytes, bytes, VERIFY_FIXED_LARGE);
+	}
+
+	/* The chunks a copy may take, as many as are counted: whether that is all of them is asked with the counts. */
+	chunk = space->spare;
+	for (index = 0; index < space->spare_count && chunk != NULL; index++) {
+		verify_place_add(check, chunk + 1, chunk->bytes - sizeof(*chunk), VERIFY_STEP, VERIFY_SPARE);
+		chunk = chunk->next;
 	}
 
 	/* An address is looked for among them by halves. */
@@ -404,6 +460,43 @@ verify_begin(
 	return 0;
 }
 
+/*
+ * Adds to count the records of a list of places, each of which begins with its
+ * links: 0, or EINVAL when one does not lead back to the one before it.
+ *
+ * A list that comes to a record again ends here too, for that one leads back to
+ * where it was first come to from.
+ */
+static int
+verify_chain(
+	struct verify *check,
+	const void *first,
+	size_t *count)
+{
+	const void *links[2];
+	const void *record;
+	const void *before;
+
+	/* The first has none before it. */
+	before = NULL;
+	record = first;
+	while (record != NULL) {
+		memcpy(links, record, sizeof(links));
+		if (links[1] != before) {
+			verify_fault(check, "a list of places does not lead back", NULL, record, (uint64_t)(uintptr_t)links[1]);
+			return EINVAL;
+		}
+
+		/* The next one. */
+		(*count)++;
+		before = record;
+		record = links[0];
+	}
+
+	/* Succeeded: the list ends, and has as many. */
+	return 0;
+}
+
 /* Adds a stretch of bytes bytes to the list, for which there is room. */
 static void
 verify_place_add(
@@ -414,12 +507,6 @@ verify_place_add(
 	enum verify_kind kind)
 {
 	struct verify_place *place;
-
-	/* A large cell whose header has no size has a place all the same, which its header is reported for. */
-	if (bytes == 0U && kind != VERIFY_YOUNG) {
-		bytes = HEAP_CELL_MIN;
-		step = HEAP_CELL_MIN;
-	}
 
 	/* The next one of the list. */
 	place = &check->places[check->place_count];
@@ -501,7 +588,11 @@ verify_headers(
 	/* The large cells, with their records and marks. */
 	bytes = 0;
 	for (large = space->larges; large != NULL; large = large->next) {
-		verify_large(check, large);
+		error = verify_large(check, large);
+		if (error != 0)
+			return error;
+
+		/* The record says how much it takes. */
 		bytes += large->bytes;
 	}
 
@@ -511,21 +602,29 @@ verify_headers(
 
 	/* The fixed cells in blocks. */
 	fixed = 0;
-	for (block = space->blocks; block != NULL; block = block->next)
-		verify_block(check, block, &fixed);
+	for (block = space->blocks; block != NULL; block = block->next) {
+		error = verify_block(check, block, &fixed);
+		if (error != 0)
+			return error;
+	}
 
 	/* Those that are by themselves, but for the ones that were freed and wait. */
 	for (fixed_large = space->fixed_larges; fixed_large != NULL; fixed_large = fixed_large->next) {
 		cell = (struct vm_cell *)(void *)((unsigned char *)fixed_large + HEAP_FIXED_LARGE_BEGIN);
+		place = verify_find(check, (uintptr_t)cell);
 		if (cell->type == NULL) {
 			check->waiting++;
+			verify_set(check, VERIFY_NOTED, place->unit);
 			continue;
 		}
 
 		/* The cell is where its record says. */
-		place = verify_find(check, (uintptr_t)cell);
 		verify_set(check, VERIFY_CELL, place->unit);
-		verify_header(check, VERIFY_FIXED_LARGE, cell);
+		error = verify_header(check, VERIFY_FIXED_LARGE, cell);
+		if (error != 0)
+			return error;
+
+		/* So is its size. */
 		if (fixed_large->bytes != HEAP_FIXED_LARGE_BEGIN + (size_t)cell->size * 8U)
 			verify_fault(check, "a fixed cell has not the size of its place", cell, NULL, cell->size);
 
@@ -537,7 +636,7 @@ verify_headers(
 	if (fixed != space->fixed_used)
 		verify_fault(check, "the bytes of the fixed cells are counted wrong", NULL, NULL, space->fixed_used);
 
-	/* Every freed cell that waits is one of the list. */
+	/* Every freed cell that waits is one of the list, which is looked at later. */
 	if (check->waiting != space->quarantine.count)
 		verify_fault(check, "a freed cell waits and is not listed", NULL, NULL, space->quarantine.count);
 
@@ -550,7 +649,7 @@ verify_headers(
 	return 0;
 }
 
-/* Walks a stretch of cells and free places, and adds the bytes of the cells to used: 0, or EINVAL when a header does not lead to the next. */
+/* Walks a stretch of cells and free places, and adds the bytes of the cells to used: 0, or EINVAL when a header does not lead to the next or has no type. */
 static int
 verify_stretch(
 	struct verify *check,
@@ -561,6 +660,7 @@ verify_stretch(
 	uintptr_t at;
 	size_t bytes;
 	size_t unit;
+	int error;
 
 	/* Each says where the next one begins. */
 	at = place->first;
@@ -592,15 +692,17 @@ verify_stretch(
 		/* A cell. */
 		*used += bytes;
 		verify_set(check, VERIFY_CELL, unit);
-		verify_header(check, place->kind, cell);
+		error = verify_header(check, place->kind, cell);
+		if (error != 0)
+			return error;
 	}
 
 	/* Succeeded: the last one ends where the stretch does. */
 	return 0;
 }
 
-/* Looks at the places of a block of fixed cells, and adds the bytes of the cells to used. */
-static void
+/* Looks at the places of a block of fixed cells, and adds the bytes of the cells to used: 0, or EINVAL when a cell has no type. */
+static int
 verify_block(
 	struct verify *check,
 	struct heap_block *block,
@@ -612,6 +714,7 @@ verify_block(
 	uint32_t taken;
 	uint32_t open;
 	uint32_t next;
+	int error;
 
 	/* A place has a cell, or one that was freed and waits, or is free. */
 	place = verify_find(check, (uintptr_t)block + block->first);
@@ -625,13 +728,18 @@ verify_block(
 		taken++;
 		if (cell->type == NULL) {
 			check->waiting++;
+			verify_set(check, VERIFY_NOTED, place->unit + index);
 			continue;
 		}
 
-		/* A cell, whose size is that of its place. */
+		/* A cell. */
 		*used += place->step;
 		verify_set(check, VERIFY_CELL, place->unit + index);
-		verify_header(check, VERIFY_BLOCK, cell);
+		error = verify_header(check, VERIFY_BLOCK, cell);
+		if (error != 0)
+			return error;
+
+		/* Its size is that of its place. */
 		if ((size_t)cell->size * 8U != place->step)
 			verify_fault(check, "a fixed cell has not the size of its place", cell, NULL, cell->size);
 	}
@@ -656,10 +764,13 @@ verify_block(
 	/* The last one leads to none, and all of them were seen. */
 	if (next != 0U || open != block->count - taken)
 		verify_fault(check, "the free places of a block are not all linked", NULL, block, open);
+
+	/* Succeeded: every cell of it can be looked at. */
+	return 0;
 }
 
-/* Looks at a large cell and its record. */
-static void
+/* Looks at a large cell and its record: 0, or EINVAL when it has no type. */
+static int
 verify_large(
 	struct verify *check,
 	struct heap_large *large)
@@ -667,13 +778,21 @@ verify_large(
 	const struct verify_place *place;
 	struct vm_cell *cell;
 	size_t bytes;
+	int error;
 
 	/* It is one after its maker wrote the type. */
 	cell = heap_large_cell(large);
 	if (cell->type == NULL) {
 		verify_fault(check, "a cell has no type", NULL, cell, cell->gc);
-		return;
+		return 0;
 	}
+
+	/* The stretch has this one alone. */
+	place = verify_find(check, (uintptr_t)cell);
+	verify_set(check, VERIFY_CELL, place->unit);
+	error = verify_header(check, VERIFY_LARGE, cell);
+	if (error != 0)
+		return error;
 
 	/* The marks follow the cell, one for each part. */
 	bytes = (size_t)cell->size * 8U;
@@ -682,20 +801,26 @@ verify_large(
 	    large->bytes != HEAP_LARGE_BEGIN + bytes + large->mark_count)
 		verify_fault(check, "the record of a large cell does not go with its size", cell, NULL, bytes);
 
-	/* The stretch has this one alone. */
-	place = verify_find(check, (uintptr_t)cell);
-	verify_set(check, VERIFY_CELL, place->unit);
-	verify_header(check, VERIFY_LARGE, cell);
+	/* Succeeded: the cell can be looked at. */
+	return 0;
 }
 
-/* Checks the gc word of a cell, and its type. */
-static void
+/* Checks the gc word of a cell, and its type: 0, or EINVAL when that is none, without which nothing can be said of the cell. */
+static int
 verify_header(
 	struct verify *check,
 	enum verify_kind kind,
 	struct vm_cell *cell)
 {
 	uint32_t bits;
+	int there;
+
+	/* A store past the end of a cell comes to the type of the next one; the report cannot have a name for it. */
+	there = verify_is_type(check, (uintptr_t)cell->type);
+	if (!there) {
+		verify_fault(check, "a cell has a type that is none", NULL, cell, (uint64_t)(uintptr_t)cell->type);
+		return EINVAL;
+	}
 
 	/* A cell with an allocation of its own has the bit by which its record is found. */
 	check->cells++;
@@ -725,6 +850,42 @@ verify_header(
 
 	/* What the type says of it. */
 	verify_type(check, kind, cell);
+	return 0;
+}
+
+/*
+ * Tells whether a type may be at an address, without a look there: no value
+ * that is a number or a constant is one, nor any address in the heap, and least
+ * of all what a copy or modes.poison leaves in the place of a type.
+ */
+static int
+verify_is_type(
+	const struct verify *check,
+	uintptr_t address)
+{
+	const struct verify_place *place;
+	int young;
+
+	/* It begins with addresses, and the system has nothing in the first page. */
+	if (address % sizeof(void *) != 0U || address < VERIFY_TYPE_LEAST)
+		return 0;
+
+	/* The higher bits are those of a number, where an address has 64 of them. */
+	if (((uint64_t)address >> VERIFY_ADDRESS_BITS) != 0U)
+		return 0;
+
+	/* A cell, or a place without one. */
+	place = verify_find(check, address);
+	if (place != NULL)
+		return 0;
+
+	/* What the young region has besides. */
+	young = vm_value_is_young(check->visitor.heap, (vm_value)address);
+	if (young)
+		return 0;
+
+	/* It may be. */
+	return 1;
 }
 
 /* Checks that a cell is where one of its type may be, and that the type says nothing that does not go together. */
@@ -759,6 +920,137 @@ verify_type(
 	owned = vm_cell_is_owned(cell);
 	if (owned && (cell->gc & VM_GC_REMEMBERED) != 0U)
 		verify_fault(check, "an owned body is remembered", cell, NULL, cell->gc);
+}
+
+/* Checks that no two places have the same memory, those of the chunks for a copy included: 0, or EINVAL. */
+static int
+verify_apart(
+	struct verify *check)
+{
+	const struct verify_place *place;
+	size_t index;
+
+	/* They are in the order of their addresses. */
+	for (index = 1U; index < check->place_count; index++) {
+		place = &check->places[index];
+		if (place->first < place[-1].end) {
+			verify_fault(check, "two places have the same memory", NULL, (const void *)place->first, (uint64_t)place[-1].first);
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: an address is in one of them at most. */
+	return 0;
+}
+
+/* Checks the list of the freed cells that wait: each is one, and is there once. */
+static void
+verify_waiting(
+	struct verify *check)
+{
+	const struct heap_list *list;
+	size_t index;
+	size_t unit;
+	int there;
+
+	/* The next collection of the old cells lets their places be used again. */
+	list = &check->space->quarantine;
+	for (index = 0; index < list->count; index++) {
+		there = verify_noted_at(check, VERIFY_NOTED, (uintptr_t)list->items[index], &unit);
+		if (!there) {
+			verify_fault(check, "the list of the freed cells has something else", NULL, list->items[index], index);
+			continue;
+		}
+
+		/* The list has it, and is not to have it again. */
+		verify_clear(check, VERIFY_NOTED, unit);
+	}
+}
+
+/* Checks the lists of the blocks in which cells can be made: each has those of its size, and together they have all of them. */
+static void
+verify_blocks(
+	struct verify *check)
+{
+	const struct heap_space *space;
+	const struct heap_block *block;
+	const struct heap_block *before;
+	size_t bytes;
+	size_t open;
+	size_t empty;
+	unsigned class;
+	int there;
+
+	/* How many blocks have a cell and a free place, and how many have no cell. */
+	space = check->space;
+	open = 0;
+	empty = 0;
+	for (block = space->blocks; block != NULL; block = block->next) {
+		if (block->used == 0U) {
+			empty++;
+		} else if (block->used < block->count) {
+			open++;
+		}
+	}
+
+	/* Each block is looked up before it is read. */
+	for (class = 0; class < HEAP_FIXED_CLASSES; class++) {
+		bytes = heap_fixed_size(class);
+		before = NULL;
+		for (block = space->block_free[class]; block != NULL; block = block->free_next) {
+			/* The next cell of the size is made in it; the link back ends a list that comes to a block again. */
+			there = verify_is_block(check, block, bytes);
+			if (!there || block->used == 0U || block->used >= block->count || block->free_previous != before) {
+				verify_fault(check, "a list of blocks with free places has something else", NULL, block, class);
+				break;
+			}
+
+			/* One of them, seen once. */
+			open--;
+			before = block;
+		}
+
+		/* The one that is kept for the next cell, if any. */
+		block = space->block_empty[class];
+		if (block == NULL)
+			continue;
+
+		/* It is given back to the C library as it is. */
+		there = verify_is_block(check, block, bytes);
+		if (!there || block->used != 0U) {
+			verify_fault(check, "a block that is kept as an empty one is none", NULL, block, class);
+			continue;
+		}
+
+		/* One of the others. */
+		empty--;
+	}
+
+	/* The places of one that is on none are lost. */
+	if (open != 0U || empty != 0U)
+		verify_fault(check, "a block is on no list of its size", NULL, NULL, open + empty);
+}
+
+/* Tells whether there is a block of cells of bytes bytes at an address, at which nothing is read. */
+static int
+verify_is_block(
+	const struct verify *check,
+	const struct heap_block *block,
+	size_t bytes)
+{
+	const struct verify_place *place;
+
+	/* The middle of any block is among its cells. */
+	place = verify_find(check, (uintptr_t)block + HEAP_FIXED_BLOCK / 2U);
+	if (place == NULL || place->kind != VERIFY_BLOCK || place->step != bytes)
+		return 0;
+
+	/* It begins at a multiple of its size. */
+	if ((place->first & ~(uintptr_t)(HEAP_FIXED_BLOCK - 1U)) != (uintptr_t)block)
+		return 0;
+
+	/* It is one of them. */
+	return 1;
 }
 
 /* Checks the lists of free pieces: each has pieces of its sizes, and together they have every one there is. */
@@ -799,7 +1091,7 @@ verify_pieces(
 			}
 
 			/* What is taken from a list is as large as all of its pieces are said to be. */
-			check->maps[VERIFY_NOTED][unit / 64U] &= ~((uint64_t)1U << (unit % 64U));
+			verify_clear(check, VERIFY_NOTED, unit);
 			seen++;
 			bytes = (size_t)piece->cell.size * 8U;
 			least = verify_piece_least(list);
@@ -857,9 +1149,9 @@ verify_counts(
 	if (space->counts.copied_bytes + space->counts.promoted_bytes > space->copy_most)
 		verify_fault(check, "a copy moved more than was reckoned", NULL, NULL, space->copy_most);
 
-	/* The next one relies on those there are. */
+	/* The next one relies on those there are; a list that comes to one again has more than are counted. */
 	spare = 0;
-	for (chunk = space->spare; chunk != NULL; chunk = chunk->next)
+	for (chunk = space->spare; chunk != NULL && spare <= space->spare_count; chunk = chunk->next)
 		spare++;
 
 	/* A copy takes the first of them without a look. */
@@ -1234,6 +1526,7 @@ verify_visit_native(
 	/* The object of a shared one, and the slots of its class. */
 	if ((class->flags & VM_NATIVE_OWNED) == 0U) {
 		heap_native_visit(&check->visitor, native);
+		verify_shared_object(check, native);
 		return;
 	}
 
@@ -1258,6 +1551,39 @@ verify_visit_native(
 	check->alone = 0;
 }
 
+/* Checks that the object of a shared body has it, whose slot was visited. */
+static void
+verify_shared_object(
+	struct verify *check,
+	struct vm_native *native)
+{
+	const struct vm_object_head *object;
+	const struct vm_cell *cell;
+	size_t unit;
+	int is_cell;
+
+	/* There is none yet. */
+	if (native->object == VM_VALUE_EMPTY)
+		return;
+
+	/* A slot that leads to no cell was reported; one with a number was passed over. */
+	cell = NULL;
+	is_cell = vm_value_is_cell(native->object);
+	if (is_cell) {
+		cell = verify_cell_at(check, native->object, &unit);
+		if (cell == NULL)
+			return;
+	}
+
+	/* Who asks the object for its body gets this one: a tie sets both, and only a larger object takes the place of the first. */
+	object = (const struct vm_object_head *)(const void *)cell;
+	if (cell == NULL ||
+	    (cell->type->flags & VM_CELL_OBJECT) == 0U ||
+	    (cell->gc & VM_GC_NATIVE) == 0U ||
+	    object->body.native != native)
+		verify_fault(check, "the object of a shared body has not this body", &native->cell, &native->object, native->object);
+}
+
 /* Checks the keys and the values of a table's ephemerons. */
 static void
 verify_ephemerons(
@@ -1268,11 +1594,19 @@ verify_ephemerons(
 	const vm_value *entry;
 	size_t index;
 	size_t part;
+	int inside;
 	int is_cell;
 	int is_lazy;
 
-	/* What a place without a key has for a value is not looked at by anybody. */
+	/* The collector reads as many as the table says. */
 	cell->type->weak->span(cell, &span);
+	inside = verify_span(cell, &span);
+	if (!inside) {
+		verify_fault(check, "the ephemerons of a table are not all in its cell", cell, span.first, span.count);
+		return;
+	}
+
+	/* What a place without a key has for a value is not looked at by anybody. */
 	for (index = 0; index < span.count; index++) {
 		entry = &span.first[index * span.stride];
 		if (entry[0] == VM_VALUE_EMPTY)
@@ -1290,6 +1624,35 @@ verify_ephemerons(
 				verify_value(check, &entry[part]);
 		}
 	}
+}
+
+/* Tells whether the ephemerons a table says it has are in its cell, all of them. */
+static int
+verify_span(
+	const struct vm_cell *cell,
+	const struct vm_weak_span *span)
+{
+	size_t bytes;
+	size_t offset;
+	size_t room;
+
+	/* A table without any may say anything of where they are. */
+	if (span->count == 0U)
+		return 1;
+
+	/* The first is past the header; one before the cell has an offset larger than any cell. */
+	bytes = (size_t)cell->size * 8U;
+	offset = (size_t)((uintptr_t)span->first - (uintptr_t)cell);
+	if (offset < sizeof(*cell) || offset > bytes || span->stride < 2U)
+		return 0;
+
+	/* It has a key and a value, and so has the last. */
+	room = (bytes - offset) / sizeof(vm_value);
+	if (room < 2U || span->count - 1U > (room - 2U) / span->stride)
+		return 0;
+
+	/* Those between them are too. */
+	return 1;
 }
 
 /* Checks that a stale object leads to one that is in use. */
@@ -1406,9 +1769,12 @@ verify_given(
 {
 	struct verify *check;
 
-	/* The whole of a large cell is visited for the count alone, for its parts were looked at. */
+	/* The parts of a cell need not give what never moves (struct vm_cell_type), so that the slots alone are counted. */
 	check = visitor->context;
-	check->slots++;
+	if (slot != NULL)
+		check->slots++;
+
+	/* The whole of a large cell is visited for the count alone, for its parts were looked at. */
 	if (check->counting)
 		return;
 
@@ -1628,6 +1994,17 @@ verify_set(
 {
 	/* The others of the word stay. */
 	check->maps[map][unit / 64U] |= (uint64_t)1U << (unit % 64U);
+}
+
+/* Takes back what was noted. */
+static void
+verify_clear(
+	struct verify *check,
+	enum verify_map map,
+	size_t unit)
+{
+	/* The others of the word stay. */
+	check->maps[map][unit / 64U] &= ~((uint64_t)1U << (unit % 64U));
 }
 
 /*

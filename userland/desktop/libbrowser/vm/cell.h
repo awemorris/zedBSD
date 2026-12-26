@@ -73,6 +73,10 @@ struct vm_weak_table_type;
 /*
  * The cell is never freed, and refers only to cells that are not either.  No
  * marking looks at it, so that COLOR and SCANNED say nothing of it.
+ *
+ * Nor does any give its slots the object in use for a stale one: who makes a
+ * cell permanent has the newest of each object in it (vm_cell_newest), and does
+ * not replace that object later.
  */
 #define VM_GC_PERMANENT		0x10U
 
@@ -114,7 +118,11 @@ struct vm_weak_table_type;
 /* Every copy of the young cells visits the body, reached or not, for no store in it is told of; whether it lives is decided by the marking. */
 #define VM_NATIVE_ALWAYS	0x2U
 
-/* vm_root_add: the visitor has only fixed cells (vm_visit_fixed), which a collection of the young cells need not see. */
+/*
+ * vm_root_add: the visitor has only fixed cells (vm_visit_fixed), which a
+ * collection of the young cells need not see.  A variable of vm_keep is none of
+ * these: it may have the value of a young object.
+ */
 #define VM_ROOT_FIXED_ONLY	0x1U
 
 /*
@@ -143,7 +151,10 @@ struct vm_cell {
  * ephemerons, all but their keys and values.  It works on a cell that is all
  * zero after the header.  visit_range visits the slots that begin in the
  * bytes [from, to) of a cell; where it is NULL a large cell is always visited
- * whole.
+ * whole.  The parts of a cell have together each slot that visit has, once.  A
+ * slot outside the cell, in memory it owns, belongs to one of the parts, always
+ * the same, or the type has no visit_range.  The addresses of fixed cells may be
+ * left out of all of them, for it is called only to look for young cells.
  * visit_stale visits what a stale object still answers for besides its newer
  * (a function's environment), or is NULL.  weak is NULL for a type without
  * ephemerons.  None of the visits allocates in the heap, and none writes.
@@ -272,6 +283,10 @@ struct vm_native_class {
 /*
  * What a body begins with: the object that shows it to the scripts, which is
  * VM_VALUE_EMPTY while there is none.  The type of cell is the class's.
+ *
+ * That object has the body in turn, from the tie (vm_native_tie) for as long as
+ * the body has it; what other objects have the use of the body say it in a slot
+ * of their own, and not with VM_GC_NATIVE.
  */
 struct vm_native {
 	struct vm_cell cell;
@@ -371,11 +386,11 @@ void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, s
  * on what only one of them may change.
  *
  * An assertion stops one that, all the same, makes a fixed cell or a body, adds
- * or takes off a weak reference, asks for the place of an owned body or
- * collects.  One that makes another cell is stopped only while the nursery is
- * closed: the allocations it has room for look at nothing else.  And nothing
- * stops one that ties a body, or stores a young cell in one that is not young,
- * which lists the owner.
+ * or takes off a weak reference, asks for the place of an owned body, closes or
+ * opens the nursery, or collects.  One that makes another cell is stopped only
+ * while the nursery is closed: the allocations it has room for look at nothing
+ * else.  And nothing stops one that ties a body, or stores a young cell in one
+ * that is not young, which lists the owner.
  */
 int vm_cell_forbid(int forbid);
 
@@ -387,6 +402,8 @@ int vm_cell_forbid(int forbid);
  * The thread that has the heap calls both: the first before it hands any work
  * to threads that are forbidden to make cells, and the second after the last
  * of them is done, for they may read the heap until then.  The pairs nest.
+ * Between the two it makes no cell of any kind either, and collects nothing,
+ * which would move and free what they read: an assertion stops it too.
  */
 void vm_nursery_close(struct vm_heap *heap);
 void vm_nursery_open(struct vm_heap *heap);
@@ -601,6 +618,8 @@ vm_cell_is_owned(
  * An owned body lives as long as its object, so that the variable has the
  * value of that for one, which was tied before.  The variable is therefore not
  * read as the cell that was given: who needs that keeps its address besides.
+ * And as the object may be young, no function for fixed cells alone
+ * (VM_ROOT_FIXED_ONLY) visits the variable.
  */
 static __inline void
 vm_keep(

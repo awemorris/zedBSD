@@ -407,7 +407,7 @@ struct heap_space {
 	 */
 	unsigned short_of;
 	uint64_t short_since;
-	/* When the last collection of the old cells ended, and how long it took, in nanoseconds: large cells may ask for another by them. */
+	/* When the last collection of the old cells ended, later by what the checks have taken since, and how long it took, in nanoseconds: large cells may ask for another by them. */
 	uint64_t old_ended;
 	uint64_t old_took;
 	/* The requests for memory so far, of which modes.fail names one. */
@@ -465,6 +465,7 @@ struct heap_large *heap_large_of(struct vm_cell *cell);
 void *heap_fixed_take(struct heap_space *space, size_t bytes);
 void heap_fixed_give(struct heap_space *space, struct vm_cell *cell);
 void heap_fixed_each(struct heap_space *space, void (*each)(struct heap_space *space, struct vm_cell *cell, void *context), void *context);
+size_t heap_fixed_size(unsigned class);
 void heap_quarantine_turn(struct heap_space *space);
 void heap_fixed_destroy(struct heap_space *space);
 size_t heap_kept_bytes(const struct heap_space *space);
@@ -586,8 +587,10 @@ void heap_index_reached(struct heap_space *space, const struct vm_cell *key);
 /*
  * vm/heap-verify.c.  heap_verify is called where a collection begins or has
  * ended; marked says that it was one of the old cells, after which no slot has
- * a stale object.  It changes nothing in the heap but counts.faults and
- * counts.unchecked.
+ * a stale object.  It changes nothing in the heap but counts.faults,
+ * counts.unchecked and pin_peak.  The time it takes is no time of the program's:
+ * its caller moves old_ended on by it, so that the next collection comes at the
+ * same allocation as without a check.
  */
 void heap_verify(struct heap_space *space, const char *when, int marked);
 void heap_poison(void *memory, size_t bytes);

@@ -97,13 +97,14 @@ vm_cell_new_fixed(
 	int fail;
 	int unlisted;
 
-	/* A visit or a finalize makes no cell, nor does a thread that only reads. */
+	/* A visit or a finalize makes no cell, nor does a thread that only reads, or the one that has the heap while others do. */
 	space = heap_space_of(heap);
 	forbidden = heap_is_forbidden();
 	assert(!space->collecting);
 	assert(!space->young_counted);
 	assert(!forbidden);
 	(void)forbidden;
+	assert(space->closed == 0U);
 	assert(bytes >= HEAP_CELL_MIN);
 	assert(type->weak == NULL || (type->flags & (VM_CELL_LEAF | VM_CELL_NATIVE)) == 0U);
 
@@ -247,6 +248,15 @@ heap_fixed_each(
 		if (cell->type != NULL)
 			each(space, cell, context);
 	}
+}
+
+/* Reports the bytes of the cells of a size, by its number (0 to HEAP_FIXED_CLASSES - 1). */
+size_t
+heap_fixed_size(
+	unsigned class)
+{
+	/* Every size has a list of its own under the same number. */
+	return fixed_sizes[class];
 }
 
 /*
