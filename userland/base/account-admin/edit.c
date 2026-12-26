@@ -149,6 +149,7 @@ static int edit_members_rebuilt(const char *members, size_t length, const char *
 static int edit_shell_logs_in(const char *shell, size_t length);
 static int edit_contains(const char *text, size_t length, const char *word);
 static int edit_login_usable(const char *shadow, size_t shadow_length, const char *name, long day);
+static int edit_expired(const char *text, size_t length, long day);
 static void edit_wipe(char *buffer, size_t size);
 
 /*
@@ -1932,8 +1933,7 @@ edit_contains(
  * Reports whether a user's shadow line lets it log in on a day (days since
  * 1970), as passkey judges it: a line with a hash that is not empty and not
  * locked ('!' or '*' in front), and an account that has not expired (its
- * eighth field empty, 0, or a later day).  An expiry that is not a number
- * is taken as expired, so that the count of administrators errs low.
+ * eighth field empty, 0, negative, or a later day).
  */
 static int
 edit_login_usable(
@@ -1946,7 +1946,7 @@ edit_login_usable(
 	const char *expiry;
 	size_t hash_length;
 	size_t expiry_length;
-	long expires;
+	int expired;
 	int error;
 
 	/* The user's hash. */
@@ -1964,19 +1964,67 @@ edit_login_usable(
 	error = admin_field(shadow, shadow_length, name, 7U, &expiry, &expiry_length);
 	if (error != 0)
 		return 1;
-	if (expiry_length == 0U)
-		return 1;
-
-	/* An expiry that is not a number. */
-	expires = edit_number(expiry, expiry_length);
-	if (expires < 0)
-		return 0;
 
 	/* An expiry reached. */
-	if (expires > 0 && day >= expires)
+	expired = edit_expired(expiry, expiry_length, day);
+	if (expired != 0)
 		return 0;
 
 	/* Succeeded: the user can log in. */
+	return 1;
+}
+
+/*
+ * Reports whether an expiry field has been reached on a day.  The rule is
+ * the C library's for shadow(5): empty, 0 and a negative number are no
+ * expiry, a number of more digits than any day has never comes, and a field
+ * that is not a decimal number has been reached.
+ */
+static int
+edit_expired(
+	const char *text,
+	size_t length,
+	long day)
+{
+	size_t start;
+	size_t at;
+	long expires;
+
+	/* No expiry. */
+	if (length == 0U)
+		return 0;
+
+	/* Digits to the end, after at most one minus sign. */
+	start = 0U;
+	if (text[0] == '-')
+		start = 1U;
+	if (start == length)
+		return 1;
+	for (at = start; at < length; at++) {
+		if (text[at] < '0' || text[at] > '9')
+			return 1;
+	}
+
+	/* A negative number. */
+	if (start != 0U)
+		return 0;
+
+	/* The leading zeros do not count as digits of the day. */
+	while (start < length && text[start] == '0')
+		start++;
+	if (start == length)
+		return 0;
+
+	/* A day that never comes: edit_number() reads nine digits at most. */
+	if (length - start > 9U)
+		return 0;
+
+	/* The day itself. */
+	expires = edit_number(text + start, length - start);
+	if (day < expires)
+		return 0;
+
+	/* It has been reached. */
 	return 1;
 }
 

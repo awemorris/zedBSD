@@ -44,7 +44,6 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 /* The security key style's program (a build without it names a path that is not installed, ws172-p011), and the first user ID of a person's account. */
@@ -344,7 +343,7 @@ passkey_usable(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
-	long today;
+	int expired;
 	int usable;
 	int error;
 
@@ -360,8 +359,8 @@ passkey_usable(
 	usable = 1;
 	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
 		usable = 0;
-	today = (long)(time(NULL) / 86400);
-	if (shadow.sp_expire > 0 && today >= shadow.sp_expire)
+	expired = login_expired(&shadow);
+	if (expired != 0)
 		usable = 0;
 	passkey_wipe(buffer, sizeof(buffer));
 	return usable;

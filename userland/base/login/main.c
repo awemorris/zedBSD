@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -66,6 +67,9 @@ main(
 		/* Reports operation failure. */
 		return 1;
 	}
+
+	/* The refusals of the password check are logged under login's name. */
+	openlog("login", LOG_PID, LOG_AUTH);
 
 	/* Handles a failed ttyname r operation. */
 	if (ttyname_r(STDIN_FILENO, tty, sizeof(tty)) != 0)
