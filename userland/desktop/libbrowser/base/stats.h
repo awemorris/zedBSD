@@ -370,6 +370,8 @@ enum wb_stat {
 	WB_STAT_PAINT_REFRAME_WHOLE_COUNT,
 	/* The style engines made for the documents of frames (not the ones a verification makes). */
 	WB_STAT_STYLE_FRAME_ENGINES_COUNT,
+	/* Those of them released: neither their window nor a layout holds them any more. */
+	WB_STAT_STYLE_FRAME_ENGINES_RELEASED_COUNT,
 	/* The sheets parsed for the documents of frames; one kept from before is not parsed again. */
 	WB_STAT_STYLE_FRAME_SHEETS_COUNT,
 	/* The style engines made for the pages' own documents (not the ones a verification makes). */

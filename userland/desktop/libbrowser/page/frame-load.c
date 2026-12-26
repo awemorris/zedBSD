@@ -4723,7 +4723,8 @@ frame_cache_current(
  * Gives the layout of the document an <iframe> element shows in a viewport of a size in the frame's own pixels device
  * pixels (zoom is the factor the frame's document is under): a reference the caller lets go (page_child_tree_unref), NULL
  * when the frame has no document or cascade yet.  A transition given is the one the tree is built with; apart makes a tree
- * of the caller's own (for a transition to be measured), out of the page's table.
+ * of the caller's own (for a transition to be measured), out of the page's table.  The engine is held for the whole
+ * call, as the tree given holds it.
  */
 static int
 frame_tree(
@@ -4739,6 +4740,7 @@ frame_tree(
 	struct bind_window *window;
 	struct dom_document *document;
 	struct css_engine *engine;
+	struct bind_style_context *styles;
 	struct page_child_tree *record;
 	double scroll_x;
 	double scroll_y;
@@ -4750,6 +4752,8 @@ frame_tree(
 	double exact_height;
 	int viewport_width;
 	int viewport_height;
+	int current_width;
+	int current_height;
 	int built;
 	int status;
 
@@ -4759,6 +4763,11 @@ frame_tree(
 		return 0;
 	status = bind_window_child_styles(window, &engine, &viewport_width, &viewport_height);
 	if (status != 0 || engine == NULL || window->detached)
+		return 0;
+
+	/* The engine is held for the whole call, as a layout made with it holds it. */
+	styles = bind_window_child_styles_hold(window, engine);
+	if (styles == NULL)
 		return 0;
 
 	/* No size given: the frame's own, in its unzoomed pixels (the real ones, its box's divided by the zoom), under the zoom it has. */
@@ -4795,12 +4804,24 @@ frame_tree(
 			frame_scroll_note(page, &document->node);
 			page_child_tree_unref(record);
 			page->frame_why = PAGE_FRAME_WHY_SCROLL;
+
+			/* The second layout is made with the cascade the window has now, held as the first was. */
+			bind_window_child_styles_discard(styles);
+			status = bind_window_child_styles(window, &engine, &current_width, &current_height);
+			if (status != 0 || engine == NULL || window->detached || window->document != document)
+				return 0;
+			styles = bind_window_child_styles_hold(window, engine);
+			if (styles == NULL)
+				return 0;
+			css_engine_set_base_zoom(engine, zoom);
 			status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)),
 			    layout_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
 		}
 	}
-	if (status != 0)
+	if (status != 0) {
+		bind_window_child_styles_discard(styles);
 		return 0;
+	}
 
 	/* Verifying: a tree made before is compared with a whole one, painted as it is (the focus is set for each painting). */
 	if (!built && transition == NULL && !apart && document->heap == page->heap && page_cache_mode() == PAGE_CACHE_VERIFY) {
@@ -4814,6 +4835,9 @@ frame_tree(
 	if (transition == NULL)
 		frame_scroll_settle(page, &record->tree);
 	page_frame_scrolls_note(page);
+
+	/* The tree holds its engine itself. */
+	bind_window_child_styles_discard(styles);
 	return 0;
 }
 

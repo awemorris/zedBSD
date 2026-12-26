@@ -5305,7 +5305,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background and mask lists and generated content in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background and mask lists and generated content in the tree's arena (the engine may sweep these shared values while it lives; what else the style points at stays in the engine, which the tree's owner keeps as long as the tree).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -5392,7 +5392,7 @@ box_own_effects(
 		style->content = content;
 	}
 
-	/* Succeeded: the box points at nothing of the engine's. */
+	/* Succeeded: the box points at none of the values the engine may sweep. */
 	return 0;
 }
 

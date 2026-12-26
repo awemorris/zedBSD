@@ -27,6 +27,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -148,7 +149,8 @@ static int geometry_child_same(const struct frame_laid *left, const struct frame
 static int geometry_child_keeps(const struct frame_laid *left, const struct frame_laid *right);
 static int geometry_child_current(const struct page_child_tree *record, const struct css_engine *engine, const struct dom_document *document, const struct frame_laid *laid);
 static void geometry_child_stand(struct page *page, struct page_child_tree *record, struct css_engine *engine, struct dom_document *document, const struct frame_laid *laid);
-static int geometry_child_build(struct page *page, struct page_child_tree *record, struct css_engine *engine, struct dom_document *document, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int reuse, int cached, uint64_t *serial);
+static int geometry_child_make(struct page *page, struct dom_document *document, struct css_engine *engine, struct bind_style_context *styles, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int apart, struct page_child_tree **made, int *built);
+static int geometry_child_build(struct page *page, struct page_child_tree *record, struct css_engine *engine, struct bind_style_context *styles, struct dom_document *document, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int reuse, int cached, uint64_t *serial);
 static int geometry_child_enter(struct page *page, struct page_child_tree *record);
 static void geometry_child_trim(struct page *page);
 static void geometry_child_remove(struct page *page, size_t index);
@@ -2561,6 +2563,7 @@ page_child_containers_sync(
 	struct page *page;
 	struct dom_document *document;
 	struct css_engine *engine;
+	struct bind_style_context *styles;
 	struct geometry_child_lease lease;
 	struct vm_cell *root;
 	uint32_t lookups;
@@ -2591,14 +2594,24 @@ page_child_containers_sync(
 	status = vm_heap_add_root(page->heap, &root);
 	if (status != 0)
 		return;
+
+	/* The engine is held for the whole call, as a layout made with it holds it. */
+	styles = bind_window_child_styles_hold(window, engine);
+	if (styles == NULL) {
+		vm_heap_remove_root(page->heap, &root);
+		return;
+	}
 	status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
 	vm_heap_remove_root(page->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		bind_window_child_styles_discard(styles);
 		return;
+	}
 
 	/* The sizes of its query containers go to the cascade; without memory it has none, and answers as before them. */
 	(void)page_child_containers_note(engine, lease.tree);
 	geometry_child_return(page, &lease);
+	bind_window_child_styles_discard(styles);
 }
 
 /*
@@ -3755,7 +3768,8 @@ geometry_child_settle(
 		reuse = record->restyled && record->laid.serial == css_engine_serial(engine) && document->change_full_layout == 0U &&
 		    !css_engine_container_unkept(engine);
 		page->frame_why = PAGE_FRAME_WHY_SCROLL;
-		status = geometry_child_build(page, record, engine, document, width, height, scroll_x, scroll_y, NULL, reuse, record->restyled, &record->laid.serial);
+		status = geometry_child_build(page, record, engine, record->styles, document, width, height, scroll_x, scroll_y, NULL, reuse, record->restyled,
+		    &record->laid.serial);
 		if (status != 0)
 			return status;
 		record->laid.scroll_x = scroll_x;
@@ -3787,14 +3801,51 @@ geometry_child_settle(
  * and the table's one stands when nothing that reaches a box changed; else one is made now, in the table's record when no
  * reader holds it and the frame's painting is not held, taking the boxes of the unchanged blocks from the tree it
  * replaces, and else in a new record that takes its place.  One made with a view transition, or apart (for a transition
- * to be measured), or of a document of another heap, stays out of the table.  *built says it was made now.  Reports 0 or
- * the layout's error.
+ * to be measured), or of a document of another heap, stays out of the table.  *built says it was made now.  A tree made
+ * holds the cascade of its engine as long as it is kept.  Reports 0, EAGAIN when the engine is not the one of the
+ * document's window now, or the layout's error.
  */
 int
 page_child_tree_make(
 	struct page *page,
 	struct dom_document *document,
 	struct css_engine *engine,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	const struct layout_transition *transition,
+	int apart,
+	struct page_child_tree **made,
+	int *built)
+{
+	struct bind_style_context *styles;
+	int status;
+
+	/* A layout holds its engine, from before it is made. */
+	*made = NULL;
+	*built = 0;
+	styles = bind_window_child_styles_hold(document->view, engine);
+	if (styles == NULL)
+		return EAGAIN;
+
+	/* The layout, taken from the table or made. */
+	status = geometry_child_make(page, document, engine, styles, width, height, scroll_x, scroll_y, transition, apart, made, built);
+	bind_window_child_styles_discard(styles);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the reference. */
+	return 0;
+}
+
+/* Gives page_child_tree_make its record, with the cascade of the engine held (styles). */
+static int
+geometry_child_make(
+	struct page *page,
+	struct dom_document *document,
+	struct css_engine *engine,
+	struct bind_style_context *styles,
 	int width,
 	int height,
 	layout_unit scroll_x,
@@ -3818,8 +3869,6 @@ page_child_tree_make(
 	int status;
 
 	/* What the layout is made from, taken before it is made (what changes while it is made makes the next one again). */
-	*made = NULL;
-	*built = 0;
 	geometry_child_laid(page, document, engine, width, height, scroll_x, scroll_y, &laid);
 
 	/* The table's one, made from all the same. */
@@ -3892,7 +3941,7 @@ page_child_tree_make(
 
 	/* The layout (a reader of the record while it is made: nothing makes it again in place meanwhile). */
 	record->readers++;
-	status = geometry_child_build(page, record, engine, document, width, height, scroll_x, scroll_y, transition, reuse, cached, &laid.serial);
+	status = geometry_child_build(page, record, engine, styles, document, width, height, scroll_x, scroll_y, transition, reuse, cached, &laid.serial);
 	record->readers--;
 	if (status != 0) {
 		/* A tree that stayed is as it was. */
@@ -4074,7 +4123,8 @@ geometry_child_stand(
 
 /*
  * Lays a frame's document out into a record's tree, which then asks what a painting asks (the same tree is painted and
- * hit).  With reuse the new tree takes what it can from the one the record has.  Reports 0 or the layout's error: the
+ * hit).  With reuse the new tree takes what it can from the one the record has.  The tree takes a hold of its own of
+ * styles, the cascade of engine; a tree goes before its cascade's hold does.  Reports 0 or the layout's error: the
  * record then keeps the tree it had when none of its boxes were taken, and else has none.
  */
 static int
@@ -4082,6 +4132,7 @@ geometry_child_build(
 	struct page *page,
 	struct page_child_tree *record,
 	struct css_engine *engine,
+	struct bind_style_context *styles,
 	struct dom_document *document,
 	int width,
 	int height,
@@ -4093,15 +4144,22 @@ geometry_child_build(
 	uint64_t *serial)
 {
 	struct layout_tree previous;
+	struct bind_style_context *previous_styles;
 	int took;
 	int status;
 
-	/* The tree the record has is moved aside to be taken from, or goes. */
+	/* The new tree's hold of its cascade is taken first: it may be the one the record holds now. */
+	bind_window_child_styles_keep(styles);
+
+	/* The tree the record has is moved aside to be taken from, with its cascade, or goes. */
 	memset(&previous, 0, sizeof(previous));
+	previous_styles = NULL;
 	if (reuse && record->on) {
 		previous = record->tree;
+		previous_styles = record->styles;
 		memset(&record->tree, 0, sizeof(record->tree));
 		record->on = 0;
+		record->styles = NULL;
 	} else {
 		reuse = 0;
 	}
@@ -4117,16 +4175,25 @@ geometry_child_build(
 		/* The one before stays when the new one took none of its boxes. */
 		if (reuse && !took) {
 			record->tree = previous;
+			record->styles = previous_styles;
 			record->on = 1;
 		} else if (reuse) {
 			layout_release(&previous);
+			bind_window_child_styles_discard(previous_styles);
 		}
+
+		/* The new tree's hold goes, its tree gone already. */
+		bind_window_child_styles_discard(styles);
 		return status;
 	}
 	if (reuse) {
+		/* The boxes taken are of the cascade the new tree holds. */
+		assert(previous_styles == styles);
 		page->cache.frame_grafts += record->tree.reuse_grafts;
 		layout_release(&previous);
+		bind_window_child_styles_discard(previous_styles);
 	}
+	record->styles = styles;
 	record->on = 1;
 	record->tree.image_variant = page_image_variant;
 	record->tree.image_pending = page_image_url_pending;
@@ -4267,7 +4334,7 @@ page_child_tree_mark_images(
 	}
 }
 
-/* Lets go of a record's tree, and of the index of its boxes. */
+/* Lets go of a record's tree, of the index of its boxes, and then of the cascade it was made with. */
 static void
 geometry_child_clear(
 	struct page_child_tree *record)
@@ -4279,6 +4346,10 @@ geometry_child_clear(
 	free(record->index);
 	record->index = NULL;
 	record->index_capacity = 0;
+
+	/* The cascade the tree held goes after it. */
+	bind_window_child_styles_discard(record->styles);
+	record->styles = NULL;
 }
 
 /* Gives back a layout geometry_child_lend lent. */
@@ -4490,6 +4561,10 @@ page_unskipped_release(
 	free(page->unskipped_index);
 	page->unskipped_index = NULL;
 	page->unskipped_index_capacity = 0;
+
+	/* The engine the tree was made with goes after it. */
+	css_engine_destroy(page->unskipped_css);
+	page->unskipped_css = NULL;
 }
 
 /* Marks an element with content-visibility auto whose content is to be shown or skipped otherwise than the layout has it. */
@@ -4639,6 +4714,7 @@ geometry_unskipped_tree(
 	int same;
 	int whole;
 	const struct layout_box *apart;
+	struct css_engine *engine;
 
 	if (page->gate_verifying || page->painting != 0 || page->laying_out || !page->laid_out)
 		return NULL;
@@ -4668,11 +4744,13 @@ geometry_unskipped_tree(
 		apart = NULL;
 	page_unskipped_release(page);
 	whole = 1;
-	if (page_lend_layout_unskipped(page, &page->unskipped_tree, apart, &whole) != 0) {
+	engine = NULL;
+	if (page_lend_layout_unskipped(page, &page->unskipped_tree, apart, &whole, &engine) != 0) {
 		page->unskipped_failed = 1;
 		page->unskipped_holder = holder;
 	} else {
 		page->unskipped_on = 1;
+		page->unskipped_css = engine;
 		page->unskipped_holder = whole ? NULL : holder;
 	}
 	page->unskipped_document = page->document;
