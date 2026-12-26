@@ -351,7 +351,7 @@ struct heap_space {
 
 	/* The tables with ephemerons this collection has reached. */
 	struct vm_cell *weak_tables;
-	/* The weak slots (struct vm_weak): the first weak_young of them may refer to young cells. */
+	/* The weak slots (struct vm_weak): the first weak_young of them refer to young cells, and no other does. */
 	struct heap_list weaks;
 	size_t weak_young;
 	/* The owned bodies whose object is young, and the places promised for more (vm_native_room). */
@@ -424,6 +424,7 @@ void heap_collect(struct heap_space *space, int old, int release);
 void heap_turn_end(struct heap_space *space, int release, int64_t wait_us);
 void heap_soft_set(struct heap_space *space);
 void heap_short_raise(struct heap_space *space);
+int heap_is_forbidden(void);
 
 /*
  * vm/heap-region.c, where nothing collects.
@@ -470,6 +471,7 @@ void heap_remember_cell(struct heap_space *space, struct vm_cell *cell);
 void heap_pins_ready(struct heap_space *space);
 int heap_list_push(struct heap_space *space, struct heap_list *list, void *item);
 int heap_list_room(struct heap_space *space, struct heap_list *list, size_t more);
+int heap_list_need(struct heap_space *space, struct heap_list *list, size_t more);
 void heap_list_release(struct heap_list *list);
 void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_cell *made);
 
@@ -537,15 +539,30 @@ void heap_mark_fixed(struct vm_visitor *visitor, struct vm_cell *cell);
 void heap_mark_drain(struct vm_visitor *visitor);
 
 /*
- * vm/heap-weak.c.  A copy tells of each table it visits once (heap_weak_reached),
- * and asks for the ephemerons of all of them after the last other cell was
- * visited (heap_weak_copied): a table that is not young and refers to a young
- * cell after that has to be in the remember set again.
+ * vm/heap-weak.c.  A collection tells of each table it visits once
+ * (heap_weak_reached), and asks for the ephemerons of all of them after the
+ * last other cell was visited: a copy by heap_weak_copied, which also puts a
+ * table that is not young and refers to a young cell in the remember set
+ * again, and a marking by heap_weak_marked, once or twice, and then by
+ * heap_weak_settle.
  *
  * The tables that were reached are linked from weak_tables, which is empty
- * whenever no collection runs: heap_weak_copied leaves it so, as
- * heap_weak_settle does after a marking.  While heap_weak_copied works through
- * them, heap_copy_drain tells of further tables, which join the others.
+ * whenever no collection runs: heap_weak_copied leaves it so, and so does
+ * heap_weak_settle.  While the first and heap_weak_marked work through them,
+ * heap_copy_drain and heap_mark_drain tell of further tables, which are linked
+ * before the others.
+ *
+ * Both of these drains set the visitor's owner to what they visit: it is set to
+ * the table anew for each of its slots.
+ *
+ * index is there from a time within heap_weak_marked up to heap_weak_settle,
+ * at most.  While it is, heap_index_fire is given every cell that is visited,
+ * one without slots included, at the start of its visit: after SCANNED has
+ * changed, and before the visitor has the cell for its owner.
+ *
+ * A finalize takes weak slots off the list (vm_weak_remove) at the end of a
+ * copy, after a marking and when the heap is destroyed: always after
+ * heap_weak_copied or heap_weak_settle, and before the list is freed.
  */
 void heap_weak_reached(struct heap_space *space, struct vm_cell *table);
 void heap_weak_copied(struct vm_visitor *visitor);

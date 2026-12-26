@@ -68,6 +68,13 @@
 /* The largest number VM_GC_YOUNG takes, in KiB: 1 GiB. */
 #define SPACE_KIB_MOST		((uint64_t)1024U * 1024U)
 
+/*
+ * Whether the calling thread is one that must not make a cell: a thread that
+ * works beside others on data that is the heap's for all of them.  Each thread
+ * has its own.
+ */
+static PORTABLE_THREAD_LOCAL int space_forbidden;
+
 /* Forward declarations. */
 static void space_config_default(struct heap_config *config);
 static int space_mode_read(const char *name, uint64_t most, uint64_t *number);
@@ -360,6 +367,35 @@ vm_cell_new_keeping(
 	return cell;
 }
 
+/*
+ * Forbids (1) or allows (0) the calling thread to make a cell of any kind, in
+ * whatever heap: an assertion stops one that does.  Reports what it was, to be
+ * put back.
+ */
+int
+vm_cell_forbid(
+	int forbid)
+{
+	int before;
+
+	/* What it was, for a stretch within another one. */
+	before = space_forbidden;
+	space_forbidden = 0;
+	if (forbid)
+		space_forbidden = 1;
+
+	/* The caller puts it back. */
+	return before;
+}
+
+/* Tells whether the calling thread must not make a cell (vm_cell_forbid). */
+int
+heap_is_forbidden(void)
+{
+	/* The mark is the thread's own. */
+	return space_forbidden;
+}
+
 /* Puts the default in place of each size that is 0. */
 static void
 space_config_default(
@@ -526,9 +562,10 @@ space_new_next(
 	struct vm_cell *cell;
 	size_t room;
 
-	/* A visit or a finalize makes no cell. */
+	/* A visit or a finalize makes no cell, nor does a thread that only reads. */
 	assert(!space->collecting);
 	assert(!space->young_counted);
+	assert(!space_forbidden);
 	assert(bytes >= HEAP_CELL_MIN);
 
 	/* The room and the least large size are multiples of 8, so that the size does as it is given. */

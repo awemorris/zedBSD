@@ -499,6 +499,49 @@ heap_list_room(
 }
 
 /*
+ * Makes room for more items in a list like heap_list_room, for a caller that
+ * could not go on without: what the heap has and does not use is given up for
+ * it, like for any memory (vm/heap-fixed.c).
+ *
+ * Returns 0, or ENOMEM: the list is as it was.
+ */
+int
+heap_list_need(
+	struct heap_space *space,
+	struct heap_list *list,
+	size_t more)
+{
+	size_t bytes;
+	size_t kept;
+	int error;
+	int given;
+
+	/* The list has room, or grows, as a rule. */
+	error = heap_list_room(space, list, more);
+	if (error == 0)
+		return 0;
+
+	/* All that is kept would not make room for a list of twice the size. */
+	bytes = 2U * list->capacity * sizeof(*list->items);
+	kept = heap_kept_bytes(space);
+	if (bytes > kept)
+		return ENOMEM;
+
+	/* Asks again after each piece, until nothing is left to give up. */
+	do {
+		given = heap_kept_give(space, bytes);
+		if (!given)
+			return ENOMEM;
+
+		/* What is still kept stays when there is room. */
+		error = heap_list_room(space, list, more);
+	} while (error != 0);
+
+	/* Succeeded: the list has the places. */
+	return 0;
+}
+
+/*
  * Frees the memory of a list, which is empty afterwards and may be used again.
  */
 void

@@ -195,9 +195,12 @@ struct vm_weak_span {
 /*
  * What a type with ephemerons gives the collector besides its visit.
  *
- * span reports where the ephemerons are; one with an empty key is none.
+ * span reports where the ephemerons are, all of them in the table's own cell;
+ * one with an empty key is none, and its value is not looked at.  A key is a
+ * cell, as a rule; one that is not never dies.
  * weed is called once in a collection that found keys dead, when their
- * places, died of them, have VM_VALUE_EMPTY for the key and the value.
+ * places, died of them, have VM_VALUE_EMPTY for the key and the value.  It may
+ * move the others within the table.  Neither calls anything of the heap.
  */
 struct vm_weak_table_type {
 	void (*span)(struct vm_cell *table, struct vm_weak_span *span);
@@ -206,7 +209,8 @@ struct vm_weak_table_type {
 
 /*
  * A weak reference of C code (vm_weak_add): value follows its cell as it
- * moves, and is VM_VALUE_EMPTY once the cell died.  place is the heap's.
+ * moves, and is VM_VALUE_EMPTY once the cell died.  It may be the value of a
+ * stale object, like any slot (vm_cell_newest).  place is the heap's.
  *
  * One that was never added is all zero, which vm_weak_remove passes over.
  * While it is added the heap has its address: it is neither moved nor freed
@@ -338,6 +342,14 @@ void *vm_cell_new_keeping(struct vm_heap *heap, const struct vm_cell_type *type,
 void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
 
 /*
+ * Forbids (1) or allows (0) the calling thread to make a cell or to add a weak
+ * reference, and reports what it was, to be put back: for a thread that works
+ * beside others on what only one of them may change.  An assertion stops one
+ * that does so all the same.
+ */
+int vm_cell_forbid(int forbid);
+
+/*
  * Visits one slot, count slots that follow one another, or a fixed cell by
  * its address.  A slot without a cell and NULL are passed over.  They are
  * called only by the visit of a type and by a vm_root_visit.
@@ -356,7 +368,14 @@ void vm_visit_fixed(struct vm_visitor *visitor, void *cell);
  */
 void vm_heap_remember(struct vm_heap *heap, struct vm_cell *owner, const vm_value *slot);
 
-/* Follows a value weakly: fills weak and returns 0, or ENOMEM.  Taking off one that was never added does nothing. */
+/*
+ * Follows a value weakly: fills weak, which is not added yet, and returns 0,
+ * or ENOMEM.  Neither collects.
+ *
+ * Taking one off leaves it all zero; one that was never added is passed over.
+ * It is taken off once its cell died too, and before the heap is destroyed.
+ * The finalize of a body takes off those that are in what it frees.
+ */
 int vm_weak_add(struct vm_heap *heap, struct vm_weak *weak, vm_value value);
 void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
 
