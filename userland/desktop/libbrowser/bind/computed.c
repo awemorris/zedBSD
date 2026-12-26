@@ -2189,7 +2189,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	26U
+#define COMPUTED_SPECIAL_COUNT	29U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
