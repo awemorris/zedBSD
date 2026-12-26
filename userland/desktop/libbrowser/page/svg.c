@@ -634,6 +634,7 @@ static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_image_rect(const struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], const struct img_bitmap **bitmap_out, float natural_out[4]);
 static int svg_draw_image(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_image_reduce(const struct img_bitmap *bitmap, float wide, float tall, struct img_bitmap *reduced);
 static int svg_outline_of(const struct dom_element *element, const struct svg_matrix *matrix, float font_size, struct svg_shape *shape);
@@ -1823,48 +1824,24 @@ svg_outline_of(
 	return error;
 }
 
-/*
- * Draws an <image>: the picture its href names, as the page fetched it, in
- * the rectangle of x, y, width and height (auto: the picture's size, or its
- * ratio with the other side), placed there by preserveAspectRatio.  A picture
- * of an <img> draws none: it has no page to fetch with.
- */
+/* Resolves an <image> element's rectangle (x, y, width, height) from CSS or attributes and the fetched picture's natural size. */
 static int
-svg_draw_image(
-	struct svg_canvas *canvas,
+svg_image_rect(
+	const struct svg_run *run,
 	const struct dom_element *element,
-	const struct svg_matrix *matrix,
-	const struct svg_style *style)
+	const struct svg_style *style,
+	float box[4],
+	const struct img_bitmap **bitmap_out,
+	float natural_out[4])
 {
 	static const char *const names[4] = { "x", "y", "width", "height" };
 	const struct img_bitmap *bitmap;
 	const struct css_length *length;
-	struct img_bitmap reduced;
-	struct svg_aspect aspect;
-	struct svg_source source;
-	struct svg_shape shape;
-	struct svg_matrix fit;
-	float box[4];
 	float natural[4];
-	float left;
-	float top;
-	float right;
-	float bottom;
 	float basis;
-	float wide;
-	float tall;
-	int covered;
 	int styled;
 	int relative;
-	int invertible;
-	int error;
 	int side;
-
-	/* Hidden, part of a clip path's geometry or of a picture that fetches nothing: not drawn. */
-	if (style->invisible ||
-	    canvas->run->page == NULL ||
-	    canvas->run->clip_count > canvas->run->mask_count)
-		return 0;
 
 	/* The rectangle: its style's lengths, else its attributes' (a negative size stands for auto). */
 	for (side = 0; side < 4; side++) {
@@ -1883,7 +1860,9 @@ svg_draw_image(
 	}
 
 	/* The picture's own size (as a view box from its corner), and the sides that are auto taken from it. */
-	bitmap = page_svg_image(canvas->run->page, element);
+	bitmap = NULL;
+	if (run != NULL && run->page != NULL)
+		bitmap = page_svg_image(run->page, element);
 	natural[0] = 0.0f;
 	natural[1] = 0.0f;
 	natural[2] = 0.0f;
@@ -1900,7 +1879,62 @@ svg_draw_image(
 	} else if (box[3] < 0.0f) {
 		box[3] = natural[2] > 0.0f ? box[2] * natural[3] / natural[2] : 0.0f;
 	}
+	if (bitmap_out != NULL)
+		*bitmap_out = bitmap;
+	if (natural_out != NULL) {
+		natural_out[0] = natural[0];
+		natural_out[1] = natural[1];
+		natural_out[2] = natural[2];
+		natural_out[3] = natural[3];
+	}
 	if (!(box[2] > 0.0f) || !(box[3] > 0.0f))
+		return 0;
+
+	/* Succeeded: the rectangle has positive width and height. */
+	return 1;
+}
+
+/*
+ * Draws an <image>: the picture its href names, as the page fetched it, in
+ * the rectangle of x, y, width and height (auto: the picture's size, or its
+ * ratio with the other side), placed there by preserveAspectRatio.  A picture
+ * of an <img> draws none: it has no page to fetch with.
+ */
+static int
+svg_draw_image(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	const struct img_bitmap *bitmap;
+	struct img_bitmap reduced;
+	struct svg_aspect aspect;
+	struct svg_source source;
+	struct svg_shape shape;
+	struct svg_matrix fit;
+	float box[4];
+	float natural[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float wide;
+	float tall;
+	int has_rect;
+	int covered;
+	int invertible;
+	int error;
+
+	/* Hidden, part of a clip path's geometry or of a picture that fetches nothing: not drawn. */
+	if (style->invisible ||
+	    canvas->run->page == NULL ||
+	    canvas->run->clip_count > canvas->run->mask_count)
+		return 0;
+
+	/* Resolves the image's rectangle and its fetched bitmap. */
+	has_rect = svg_image_rect(canvas->run, element, style, box, &bitmap, natural);
+	if (!has_rect)
 		return 0;
 
 	/* A hit test finds the rectangle, whatever has come to be drawn there. */
@@ -6275,8 +6309,19 @@ svg_reference_box_walk(
 		return error;
 	}
 
-	/* Leaf element: <image> or <foreignObject> uses its explicit rectangle (auto size is unknown). */
-	if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
+	/* Leaf element: <image> resolves its rectangle from CSS, attributes, and the fetched picture's natural size. */
+	if (svg_name_is(element, "image")) {
+		child_has = svg_image_rect(run, element, style, box, NULL, NULL);
+		if (child_has) {
+			*has = 1;
+		} else if (run != NULL) {
+			run->box_unknown = 1;
+		}
+		return 0;
+	}
+
+	/* Leaf element: <foreignObject> uses its explicit rectangle (auto size is unknown). */
+	if (svg_name_is(element, "foreignObject")) {
 		x = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
 		y = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
 		if (x > 0.0f && y > 0.0f) {
