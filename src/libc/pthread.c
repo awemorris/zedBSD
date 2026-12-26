@@ -1012,6 +1012,29 @@ pthread_atfork(
 	return 0;
 }
 
+unsigned __libc_threads_created(void);
+
+/*
+ * Reports whether the process has ever created a second thread.
+ *
+ * Fork hooks consult this once during fork prepare, after user atfork
+ * prepare handlers have run, so a single-threaded process that forks from
+ * a signal handler does not deadlock on a lock its own interrupted frame
+ * already holds.
+ */
+unsigned
+__libc_threads_created(
+	void)
+{
+	unsigned created;
+
+	/* Reads the monotonic flag set before any secondary thread is started. */
+	created = __atomic_load_n(&threads_created, __ATOMIC_ACQUIRE);
+
+	/* Reports 0 if no secondary thread was ever created, non-zero otherwise. */
+	return created;
+}
+
 /*
  * Implements the pthread fork prepare operation.
  */
@@ -1046,7 +1069,8 @@ __pthread_fork_prepare(
 	 * Holds the environment and heap locks across fork() so the child
 	 * inherits consistent tables and allocator state.  Environment precedes
 	 * heap because setenv/putenv allocate under environment_lock.  Only
-	 * __libc_atomic_fork_prepare() runs after heap_lock is taken.
+	 * leaf libc spin-lock hooks (__stdlib_fork_prepare() and
+	 * __libc_atomic_fork_prepare()) run after heap_lock is taken.
 	 *
 	 * A process that never created a thread takes neither: nothing changes
 	 * the tables meanwhile, and a signal handler that forks may have

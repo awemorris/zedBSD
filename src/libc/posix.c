@@ -111,6 +111,9 @@ extern void __pthread_fork_parent(void) __attribute__((weak));
 extern void __pthread_fork_child(void) __attribute__((weak));
 extern void __pthread_run_thread_objects(void) __attribute__((weak));
 extern void __libc_sigev_fork_child(void) __attribute__((weak));
+extern void __stdlib_fork_prepare(void) __attribute__((weak));
+extern void __stdlib_fork_parent(void) __attribute__((weak));
+extern void __stdlib_fork_child(void) __attribute__((weak));
 
 /*
  * The atomic runtime's fork hooks (atomic-runtime.c).  They hold and give
@@ -3945,6 +3948,10 @@ fork(
 	if (__pthread_fork_prepare != NULL)
 		__pthread_fork_prepare();
 
+	/* Holds the stdlib spin locks after user atfork prepare handlers and before atomic-runtime locks. */
+	if (__stdlib_fork_prepare != NULL)
+		__stdlib_fork_prepare();
+
 	/* Holds the atomic runtime's lock words last, after the handlers that may still use them. */
 	__libc_atomic_fork_prepare();
 
@@ -3954,10 +3961,14 @@ fork(
 	/* Gives the lock words back first, before the handlers that may use them (a failed fork is the parent's). */
 	if (result == 0) {
 		__libc_atomic_fork_child();
+		if (__stdlib_fork_child != NULL)
+			__stdlib_fork_child();
 		alarm_fork_child();
 		__atomic_store_n(&__libc_program_threads, 1U, __ATOMIC_RELEASE);
 	} else {
 		__libc_atomic_fork_parent();
+		if (__stdlib_fork_parent != NULL)
+			__stdlib_fork_parent();
 	}
 
 	/* Checks the operation result. */
