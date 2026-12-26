@@ -226,6 +226,7 @@ shell_video_gpu_layers(
 {
 	struct browser_video_layer layers[SHELL_VIDEO_LAYERS];
 	size_t count;
+	size_t index;
 	int changed;
 
 	/* A window without a video. */
@@ -236,6 +237,12 @@ shell_video_gpu_layers(
 	count = 0;
 	if (browser_view_video_layers(video->view, layers, SHELL_VIDEO_LAYERS, &count) != 0)
 		count = 0;
+
+	/* The page's places, in the window below the rows above the page. */
+	for (index = 0; index < count; index++)
+		layers[index].y += video->top;
+
+	/* Placed; whether any place moved. */
 	changed = video_place(video, layers, count);
 
 	/* A new place is shown by the commit the fence reports, not by one that was reported before it. */
@@ -372,6 +379,7 @@ shell_video_cpu_layers(
 	struct shell_video_frame *frame)
 {
 	size_t count;
+	size_t index;
 
 	/* The frame has none until the view tells. */
 	frame->count = 0;
@@ -383,6 +391,10 @@ shell_video_cpu_layers(
 	count = 0;
 	if (browser_view_video_layers(video->view, frame->layers, SHELL_VIDEO_LAYERS, &count) == 0)
 		frame->count = count;
+
+	/* The page's places, in the window below the rows above the page. */
+	for (index = 0; index < frame->count; index++)
+		frame->layers[index].y += video->top;
 }
 
 /*

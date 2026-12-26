@@ -274,6 +274,8 @@ static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_v
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -282,6 +284,8 @@ static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const
 static int prelude_fonts_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_import_sheet(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_import_rewrite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3869,7 +3873,11 @@ prelude_form_units(
 	return status;
 }
 
-/* setFormSubmitter(function): the function bind_submit_form calls with a form, its submitter and whether the user started it after the submit event. */
+/*
+ * setFormSubmitter(function): the function bind_submit_form calls with a form,
+ * its submitter and whether the user started it after the submit event.  A
+ * click on a button calls it with a null form to show or hide its popover.
+ */
 static int
 prelude_set_submitter(
 	struct vm_realm *realm,
@@ -8063,6 +8071,274 @@ prelude_animation_elapsed(
 	return 0;
 }
 
+/* Converts a pseudo-element enum value to its CSS selector string, or NULL for the element itself. */
+static const char *
+prelude_pseudo_name(
+	int pseudo)
+{
+	if (pseudo == CSS_PSEUDO_ELEMENT_BEFORE)
+		return "::before";
+	if (pseudo == CSS_PSEUDO_ELEMENT_AFTER)
+		return "::after";
+	if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP)
+		return "::backdrop";
+	return NULL;
+}
+
+/*
+ * cssAnimations(root, subtree): brings style and layout up to date and returns a flat array of
+ * [element, pseudo, kind, name, serial, currentTimeMs, startTimeMs, playState, pending, index, delayMs, durationMs, timing]
+ * for each relevant CSS transition (kind 1) or CSS animation (kind 0) under root in composite order.
+ */
+static int
+prelude_css_animations(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *root;
+	struct wb_vector listed;
+	struct css_motion_listed *items;
+	struct vm_object *array;
+	struct vm_cell *roots[2];
+	struct vm_string *string;
+	vm_value value;
+	const char *pseudo_text;
+	int subtree;
+	size_t index;
+	int32_t out_index;
+	int play_state;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	root = bind_node_of(js_argument(args, count, 0));
+	subtree = count >= 2U ? vm_to_boolean(args[1]) : 1;
+	window = bind_window_of(realm);
+	if (root != NULL && root->document != NULL && root->document->view != NULL)
+		window = root->document->view;
+
+	/* Prepares the output array and GC root slots. */
+	wb_vector_init(&listed, sizeof(struct css_motion_listed));
+	roots[0] = NULL;
+	roots[1] = NULL;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+
+	array = vm_array_create(realm->heap, realm->array_prototype);
+	if (array == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[0] = &array->cell;
+	if (window == NULL || window->host.css_animations == NULL || window->detached) {
+		*result = vm_value_cell(&array->cell);
+		goto cleanup;
+	}
+
+	/* Collects listed CSS transitions and animations from the page. */
+	status = window->host.css_animations(window->host.context, root, &listed);
+	if (status != 0)
+		goto cleanup;
+	items = listed.items;
+	out_index = 0;
+	for (index = 0; index < listed.count; index++) {
+		if (!subtree && root != NULL && root->type == DOM_ELEMENT) {
+			if (items[index].element != (const struct dom_element *)root || items[index].pseudo != CSS_PSEUDO_ELEMENT_NONE)
+				continue;
+		}
+
+		/* 0: element */
+		status = bind_wrap(window, (struct dom_node *)&items[index].element->node, &value);
+		if (status != 0)
+			goto cleanup;
+		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		roots[1] = NULL;
+		if (status != 0)
+			goto cleanup;
+
+		/* 1: pseudo */
+		pseudo_text = prelude_pseudo_name(items[index].pseudo);
+		if (pseudo_text != NULL) {
+			string = vm_string_from_utf8(realm->heap, pseudo_text, strlen(pseudo_text));
+			if (string == NULL) {
+				status = ENOMEM;
+				goto cleanup;
+			}
+			value = vm_value_cell(&string->cell);
+		} else {
+			value = VM_VALUE_NULL;
+		}
+		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		roots[1] = NULL;
+		if (status != 0)
+			goto cleanup;
+
+		/* 2: kind (1 transition, 0 animation) */
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_int32(items[index].transition ? 1 : 0), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 3: name (property name or animation-name) */
+		if (items[index].transition && items[index].property != NULL) {
+			string = vm_string_from_utf8(realm->heap, items[index].property, strlen(items[index].property));
+			if (string == NULL) {
+				status = ENOMEM;
+				goto cleanup;
+			}
+			value = vm_value_cell(&string->cell);
+		} else if (items[index].name != NULL) {
+			string = vm_string_from_units(realm->heap, items[index].name, items[index].name_length);
+			if (string == NULL) {
+				status = ENOMEM;
+				goto cleanup;
+			}
+			value = vm_value_cell(&string->cell);
+		} else {
+			value = VM_VALUE_NULL;
+		}
+		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		roots[1] = NULL;
+		if (status != 0)
+			goto cleanup;
+
+		/* 4: serial */
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number((double)items[index].serial), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 5: currentTimeMs */
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number(items[index].elapsed * 1000.0), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 6: startTimeMs (null while paused or pending) */
+		value = items[index].paused || items[index].pending ? VM_VALUE_NULL : vm_value_number(items[index].start * 1000.0);
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 7: playState (0 running, 1 paused, 2 finished) */
+		play_state = items[index].paused ? 1 : (items[index].finished ? 2 : 0);
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_int32(play_state), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 8: pending */
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), items[index].pending ? VM_VALUE_TRUE : VM_VALUE_FALSE, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 9: index */
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_int32(items[index].index), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 10: delayMs */
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number(items[index].delay * 1000.0), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 11: durationMs */
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number(items[index].duration * 1000.0), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* 12: timing (for transitions, else null) */
+		if (items[index].timing != NULL && items[index].timing[0] != '\0') {
+			string = vm_string_from_utf8(realm->heap, items[index].timing, strlen(items[index].timing));
+			if (string == NULL) {
+				status = ENOMEM;
+				goto cleanup;
+			}
+			value = vm_value_cell(&string->cell);
+		} else {
+			value = VM_VALUE_NULL;
+		}
+		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
+		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		roots[1] = NULL;
+		if (status != 0)
+			goto cleanup;
+	}
+	*result = vm_value_cell(&array->cell);
+
+cleanup:
+	wb_vector_release(&listed);
+	vm_heap_remove_root(realm->heap, &roots[1]);
+	vm_heap_remove_root(realm->heap, &roots[0]);
+	return status;
+}
+
+/*
+ * cssAnimationControl(serial, operation, timeMs): controls a CSS animation or transition by serial.
+ * operation 0 returns current elapsed time in ms (or null if gone);
+ * operations 1..5 (pause, play, set currentTime, finish, cancel) return 0 on success, -1 if not found, -2 if invalid state.
+ */
+static int
+prelude_css_animation_control(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint32_t serial;
+	int32_t operation;
+	double time_ms;
+	double elapsed;
+	int status;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(-1);
+	if (count < 2U)
+		return 0;
+	status = vm_to_uint32(realm, args[0], &serial);
+	if (status != 0)
+		return status;
+	status = vm_to_int32(realm, args[1], &operation);
+	if (status != 0)
+		return status;
+	time_ms = 0.0;
+	if (count >= 3U) {
+		status = vm_to_number(realm, args[2], &time_ms);
+		if (status != 0)
+			return status;
+	}
+	window = bind_window_of(realm);
+	if (window == NULL || window->host.css_animation_control == NULL || window->detached) {
+		if (operation == 0)
+			*result = VM_VALUE_NULL;
+		return 0;
+	}
+	elapsed = 0.0;
+	error = window->host.css_animation_control(window->host.context, window->document, serial, (int)operation, time_ms / 1000.0, &elapsed);
+	if (operation == 0) {
+		*result = error == 0 ? vm_value_number(elapsed * 1000.0) : VM_VALUE_NULL;
+		return 0;
+	}
+	if (error == 0)
+		*result = vm_value_int32(0);
+	else if (error == EINVAL)
+		*result = vm_value_int32(-2);
+	else
+		*result = vm_value_int32(-1);
+	return 0;
+}
+
 /*
  * transitionChange(declaration, name, out): the last change the page's styles saw of a property the prelude moves (by its CSS name) of
  * a computed declaration's element: its value before the change, with its number and the seconds its transition has run in out[0]
@@ -8791,6 +9067,38 @@ prelude_rule_replace(
 	if (count < 3U)
 		return 0;
 	return vm_native_run(realm, bind_cssom_rule_replace, args[0], args + 1, count - 1U, result);
+}
+
+/* importSheet(sheet, id): the sheet of an @import rule of a sheet, or null. */
+static int
+prelude_import_sheet(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 2U)
+		return 0;
+	return vm_native_run(realm, bind_cssom_import_sheet, args[0], args + 1, count - 1U, result);
+}
+
+/* importRewrite(sheet, id, text): writes a changed @import rule back and tells whether it was taken. */
+static int
+prelude_import_rewrite(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 3U)
+		return 0;
+	return vm_native_run(realm, bind_cssom_import_rewrite, args[0], args + 1, count - 1U, result);
 }
 
 /* setPopover(element, open, modal): whether the element is in the top layer, as a popover or as a modal dialog (the page is styled again). */
@@ -11292,6 +11600,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "cssAnimations", 2, prelude_css_animations, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "cssAnimations", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssAnimationControl", 3, prelude_css_animation_control, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "transitionChange", 3, prelude_transition_change, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "transitionChange", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -11351,6 +11667,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "importSheet", 2, prelude_import_sheet, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "importSheet", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "importRewrite", 3, prelude_import_rewrite, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "importRewrite", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaQueries", 1, prelude_media_queries, NULL, &function);
 	if (status == 0)

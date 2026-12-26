@@ -44,8 +44,8 @@ struct line {
 static int read_options(int argc, char **argv, int *serial, struct delimiters *delimiters);
 static void parse_delimiters(const char *list, struct delimiters *delimiters);
 static void write_delimiter(const struct delimiters *delimiters, size_t index);
-static int paste_parallel(FILE **streams, int count, const struct delimiters *delimiters);
-static void paste_serial(FILE *stream, const struct delimiters *delimiters);
+static int paste_parallel(FILE **streams, char **names, int count, const struct delimiters *delimiters);
+static int paste_serial(FILE *stream, const char *name, const struct delimiters *delimiters);
 static int read_line(FILE *stream, struct line *line);
 static void usage(void);
 
@@ -94,15 +94,24 @@ main(
 
 	/* Side by side. */
 	if (!serial) {
-		status = paste_parallel(streams, count, &delimiters);
+		status = paste_parallel(streams, argv + first, count, &delimiters);
 		status = command_finish_output(status);
 		return status;
 	}
 
-	/* Succeeded: one file after another. */
-	for (index = 0; index < count; index++)
-		paste_serial(streams[index], &delimiters);
-	status = command_finish_output(0);
+	/* One file after another. */
+	status = 0;
+	for (index = 0; index < count; index++) {
+		compare = paste_serial(streams[index], argv[first + index],
+				       &delimiters);
+		if (compare != 0)
+			status = 1;
+	}
+
+	/* Writes the lines out, reporting output that could not be written. */
+	status = command_finish_output(status);
+
+	/* Reports whether every file was read and written. */
 	return status;
 }
 
@@ -222,14 +231,20 @@ write_delimiter(
 static int
 paste_parallel(
 	FILE **streams,
+	char **names,
 	int count,
 	const struct delimiters *delimiters)
 {
 	struct line *lines;
 	unsigned char *have;
+	const char *name;
 	int remaining;
 	int index;
 	int read;
+	int status;
+	int failed;
+	int saved_errno;
+	int compare;
 
 	/* A line buffer and a flag for each file. */
 	lines = calloc((size_t)count, sizeof(*lines));
@@ -240,15 +255,30 @@ paste_parallel(
 	}
 
 	/* Until every file has ended. */
+	status = 0;
 	for (;;) {
 		/* A line from each file that has not ended. */
 		remaining = 0;
 		for (index = 0; index < count; index++) {
 			read = 0;
-			if (streams[index] != NULL)
+			if (streams[index] != NULL) {
 				read = read_line(streams[index], &lines[index]);
-			if (!read)
-				streams[index] = NULL;
+				if (!read) {
+					saved_errno = errno;
+					failed = ferror(streams[index]);
+					if (failed) {
+						name = names[index];
+						compare = strcmp(name, "-");
+						if (compare == 0)
+							name = "standard input";
+						fprintf(stderr, "paste: %s: %s\n",
+							name,
+							strerror(saved_errno));
+						status = 1;
+					}
+					streams[index] = NULL;
+				}
+			}
 			have[index] = (unsigned char)read;
 			if (read)
 				remaining = 1;
@@ -277,18 +307,28 @@ paste_parallel(
 		free(lines[index].data);
 	free(lines);
 	free(have);
+
+	/* Reports whether any file failed to read. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded. */
 	return 0;
 }
 
 /* Joins every line of one file into one line (-s). */
-static void
+static int
 paste_serial(
 	FILE *stream,
+	const char *name,
 	const struct delimiters *delimiters)
 {
 	struct line line;
 	size_t index;
 	int read;
+	int failed;
+	int saved_errno;
+	int compare;
 
 	/* Each line of the file. */
 	memset(&line, 0, sizeof(line));
@@ -303,9 +343,26 @@ paste_serial(
 			fwrite(line.data, 1, line.length, stdout);
 	}
 
-	/* Succeeded: the line ends. */
+	/* Reports a read failure on the stream. */
+	saved_errno = errno;
+	failed = ferror(stream);
+	if (failed) {
+		compare = strcmp(name, "-");
+		if (compare == 0)
+			name = "standard input";
+		fprintf(stderr, "paste: %s: %s\n", name, strerror(saved_errno));
+	}
+
+	/* The line ends, whether the file was read whole or not. */
 	putchar('\n');
 	free(line.data);
+
+	/* Reports a file that could not be read whole. */
+	if (failed)
+		return 1;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Reads one line, without its newline.  Returns 0 at the end. */

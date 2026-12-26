@@ -18,6 +18,8 @@
  * It checks:
  *   - the size for each amount of RAM and of free RAM, the steps down when the first GiB has
  *     no run that long, running without a pool, and the log lines;
+ *   - the kernel's reserve is asked for once at a start, before the pool, and a
+ *     refusal is logged and leaves the pool as it is;
  *   - hw.gpu.v3d.pool's text;
  *   - random takes and gives against the model: first fit, alignment, no
  *     overlap, and the used, peak and longest figures;
@@ -93,6 +95,11 @@ static int pool_error;
 /* Set while bcm2711_buffer_pool_start() runs, so the fake knows which allocation it serves. */
 static int starting;
 
+/* The kernel's reserve: the bytes asked for, how often, and the refusal to give or 0. */
+static size_t reserve_bytes;
+static unsigned reserve_calls;
+static int reserve_error;
+
 /* The sizes tried for the pool, in MiB. */
 static uint64_t tried[32];
 static unsigned tried_count;
@@ -133,6 +140,7 @@ static void reset(uint64_t ram);
 static void start_pool(uint64_t ram);
 static void expect_state(uint64_t bytes, uint64_t used, uint64_t peak, uint64_t longest);
 static void test_sizes(void);
+static void test_reserve(void);
 static void test_without_pool(void);
 static void test_random(void);
 static void test_limit_and_bad_gives(void);
@@ -149,6 +157,19 @@ kern_memstat(
 	memset(statistics, 0, sizeof(*statistics));
 	statistics->physical_total = (size_t)machine_bytes;
 	statistics->physical_free = (size_t)machine_free;
+}
+
+/* The kernel's reserve for large allocations, asked for before the pool's run. */
+int
+kern_memory_reserve(
+	size_t size)
+{
+	CHECK(starting);
+	CHECK(tried_count == 0);
+	CHECK(lock_depth == 0);
+	reserve_bytes = size;
+	reserve_calls++;
+	return reserve_error;
 }
 
 /* Keeps the reader for hw.gpu.v3d.pool. */
@@ -332,6 +353,7 @@ int
 main(void)
 {
 	test_sizes();
+	test_reserve();
 	test_without_pool();
 	test_random();
 	test_limit_and_bad_gives();
@@ -369,6 +391,9 @@ reset(
 	machine_free = ram;
 	pool_room = UINT64_MAX;
 	pool_error = 0;
+	reserve_bytes = 0;
+	reserve_calls = 0;
+	reserve_error = 0;
 	tried_count = 0;
 	direct_error = 0;
 	direct_count = 0;
@@ -494,6 +519,25 @@ test_sizes(void)
 	CHECK(tried_count == 1);
 	CHECK(strncmp(last_line, "v3d: no buffer pool (", 21) == 0);
 	expect_state(0, 0, 0, 0);
+}
+
+/* The kernel's reserve, and a machine that cannot have it. */
+static void
+test_reserve(void)
+{
+	/* One request of 8 MiB. */
+	reset(2ULL * GIB);
+	start_pool(2ULL * GIB);
+	CHECK(reserve_calls == 1);
+	CHECK(reserve_bytes == 8U * MIB);
+
+	/* A refusal is not the pool's. */
+	reset(2ULL * GIB);
+	reserve_error = ENOMEM;
+	start_pool(2ULL * GIB);
+	CHECK(reserve_calls == 1);
+	CHECK(strcmp(last_line, "v3d: buffer pool 256 MiB at 0x10000000\n") == 0);
+	expect_state(256ULL * MIB, 0, 0, 256ULL * MIB);
 }
 
 /* Without a pool nothing is taken or given. */

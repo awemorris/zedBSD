@@ -72,6 +72,7 @@ static int64_t convert_out(float sample);
 static void fetch(const struct audiod_stream *stream, uint64_t position, int64_t sample[2]);
 static void store(struct audiod_stream *stream, uint64_t position, const int64_t sample[2]);
 static int32_t clamp32(int64_t value);
+static int32_t sample_from_float(float value);
 static void audiod_played_store(struct audiod_stream *stream, uint64_t position, int64_t time_ns);
 static void device_to_stereo(const struct audiod_device *device, const uint8_t *in, uint32_t frames, int32_t *out);
 static void feedback_mix(struct audiod_device *device, int64_t *mix, uint32_t frames);
@@ -80,7 +81,7 @@ static uint32_t soft_gain(uint32_t percent);
 static double series_cos(double x);
 static double series_sin(double x);
 
-/* Reports the bytes of one frame. */
+/* Reports the bytes of one frame in a device's format (KERN_AUDIO_FORMAT_*). */
 uint32_t
 audiod_frame_bytes(
 	uint32_t format,
@@ -95,6 +96,18 @@ audiod_frame_bytes(
 	return 4U * channels;
 }
 
+/* Reports the bytes of one frame in a stream's format (AUDIOD_FORMAT_*, numbers apart from the devices'). */
+uint32_t
+audiod_stream_frame_bytes(
+	uint32_t format,
+	uint32_t channels)
+{
+	/* 16 bits a sample, or 32 (an integer or a float). */
+	if (format == AUDIOD_FORMAT_S16_LE)
+		return 2U * channels;
+	return 4U * channels;
+}
+
 /* Sets how far a stream moves through its source per frame it produces. */
 void
 audiod_stream_rates(
@@ -105,11 +118,11 @@ audiod_stream_rates(
 	uint64_t to;
 
 	/* Playback reads the stream at its rate for the device; capture the reverse, from the capture's rate. */
-	from = stream->shm->rate;
+	from = stream->rate;
 	to = device->rate;
 	if (stream->direction == AUDIOD_CAPTURE) {
 		from = device->capture_rate;
-		to = stream->shm->rate;
+		to = stream->rate;
 	}
 	stream->step = (from << 32) / to;
 
@@ -275,7 +288,7 @@ audiod_mix_period(
 			shm = stream->shm;
 
 			/*
-			 * A fault in memory the client shrank ends this stream only.
+			 * A fault in the stream's memory ends this stream only.
 			 * sigsetjmp stays in the condition: the C standard allows it
 			 * only there or as a statement of its own, not in an
 			 * assignment (an exception to the call-in-condition rule).
@@ -292,10 +305,10 @@ audiod_mix_period(
 			/* The client's position is checked, not trusted. */
 			write_position = audiod_position_load(&shm->write_position,
 			    &shm->write_sequence);
-			read_position = shm->read_position;
+			read_position = audiod_position_load(&shm->read_position, &shm->read_sequence);
 			available = write_position - read_position;
 			if (write_position < read_position ||
-			    available > shm->capacity_frames) {
+			    available > stream->capacity_frames) {
 				audiod_bus_armed = 0;
 				stream->broken = 1;
 				continue;
@@ -385,9 +398,9 @@ audiod_mix_period(
 
 			/* Asks for more once a period's room has opened since the last ask. */
 			if (!stream->draining &&
-			    shm->capacity_frames - (write_position - read_position) >=
-			    shm->period_frames &&
-			    read_position - stream->last_request >= shm->period_frames) {
+			    stream->capacity_frames - (write_position - read_position) >=
+			    stream->period_frames &&
+			    read_position - stream->last_request >= stream->period_frames) {
 				stream->last_request = read_position;
 				audiod_send_event(stream, AUDIOD_REQUEST, 0);
 			}
@@ -497,11 +510,11 @@ audiod_capture_period(
 			}
 			audiod_bus_armed = 1;
 
-			write_position = shm->write_position;
+			write_position = audiod_position_load(&shm->write_position, &shm->write_sequence);
 			read_position = audiod_position_load(&shm->read_position,
 			    &shm->read_sequence);
 			if (read_position > write_position ||
-			    write_position - read_position > shm->capacity_frames) {
+			    write_position - read_position > stream->capacity_frames) {
 				audiod_bus_armed = 0;
 				stream->broken = 1;
 				continue;
@@ -526,7 +539,7 @@ audiod_capture_period(
 							    (int64_t)(fraction >> 16)) >> 16;
 						}
 					}
-					if (write_position - read_position < shm->capacity_frames) {
+					if (write_position - read_position < stream->capacity_frames) {
 						store(stream, write_position, a);
 						write_position++;
 					} else {
@@ -551,7 +564,7 @@ audiod_capture_period(
 			}
 
 			/* Tells the reader once a period has arrived since the last word. */
-			if (write_position - stream->last_request >= shm->period_frames) {
+			if (write_position - stream->last_request >= stream->period_frames) {
 				stream->last_request = write_position;
 				audiod_send_event(stream, AUDIOD_REQUEST, 0);
 			}
@@ -701,7 +714,7 @@ capture_converted(
 		while (taken < chunk) {
 			made = asrc_process(stream->converter, input + taken * 2U, chunk - taken, output, CONVERT_CHUNK_FRAMES, &used);
 			for (index = 0U; index < made; index++) {
-				if (*write_position - read_position >= stream->shm->capacity_frames) {
+				if (*write_position - read_position >= stream->capacity_frames) {
 					overran = 1;
 					continue;
 				}
@@ -752,30 +765,28 @@ fetch(
 	uint64_t position,
 	int64_t sample[2])
 {
-	const struct audiod_shm_header *shm;
 	const uint8_t *frame;
 	uint32_t channel;
 	int16_t s16;
 	int32_t s32;
 	float f32;
 
-	shm = stream->shm;
-	frame = stream->ring + (size_t)(position % shm->capacity_frames) * shm->frame_bytes;
-	for (channel = 0; channel < shm->channels && channel < 2U; channel++) {
-		if (shm->format == AUDIOD_FORMAT_S16_LE) {
+	frame = stream->ring + (size_t)(position % stream->capacity_frames) * stream->frame_bytes;
+	for (channel = 0; channel < stream->channels && channel < 2U; channel++) {
+		if (stream->format == AUDIOD_FORMAT_S16_LE) {
 			memcpy(&s16, frame + channel * 2U, 2);
 			sample[channel] = (int64_t)s16 * 65536;
-		} else if (shm->format == AUDIOD_FORMAT_S32_LE) {
+		} else if (stream->format == AUDIOD_FORMAT_S32_LE) {
 			memcpy(&s32, frame + channel * 4U, 4);
 			sample[channel] = s32;
 		} else {
 			memcpy(&f32, frame + channel * 4U, 4);
-			sample[channel] = clamp32((int64_t)(f32 * 2147483648.0f));
+			sample[channel] = sample_from_float(f32);
 		}
 	}
 
 	/* A mono stream plays on both channels. */
-	if (shm->channels == 1U)
+	if (stream->channels == 1U)
 		sample[1] = sample[0];
 }
 
@@ -786,7 +797,6 @@ store(
 	uint64_t position,
 	const int64_t sample[2])
 {
-	struct audiod_shm_header *shm;
 	uint8_t *frame;
 	int64_t value[2];
 	uint32_t channel;
@@ -794,19 +804,18 @@ store(
 	int32_t s32;
 	float f32;
 
-	shm = stream->shm;
-	frame = stream->ring + (size_t)(position % shm->capacity_frames) * shm->frame_bytes;
+	frame = stream->ring + (size_t)(position % stream->capacity_frames) * stream->frame_bytes;
 	value[0] = sample[0];
 	value[1] = sample[1];
 
 	/* A mono stream records the average of the two channels. */
-	if (shm->channels == 1U)
+	if (stream->channels == 1U)
 		value[0] = (sample[0] + sample[1]) / 2;
-	for (channel = 0; channel < shm->channels && channel < 2U; channel++) {
-		if (shm->format == AUDIOD_FORMAT_S16_LE) {
+	for (channel = 0; channel < stream->channels && channel < 2U; channel++) {
+		if (stream->format == AUDIOD_FORMAT_S16_LE) {
 			s16 = (int16_t)(clamp32(value[channel]) >> 16);
 			memcpy(frame + channel * 2U, &s16, 2);
-		} else if (shm->format == AUDIOD_FORMAT_S32_LE) {
+		} else if (stream->format == AUDIOD_FORMAT_S32_LE) {
 			s32 = clamp32(value[channel]);
 			memcpy(frame + channel * 4U, &s32, 4);
 		} else {
@@ -826,6 +835,25 @@ clamp32(
 	if (value < INT32_MIN)
 		return INT32_MIN;
 	return (int32_t)value;
+}
+
+/* Gives a float sample (full scale 1) as 32 bits: saturated at full scale, silence for what is not a number. */
+static int32_t
+sample_from_float(
+	float value)
+{
+	/* Full scale and past it. */
+	if (value >= 1.0f)
+		return INT32_MAX;
+	if (value <= -1.0f)
+		return INT32_MIN;
+
+	/* Not a number. */
+	if (value != value)
+		return 0;
+
+	/* Succeeded: scaled. */
+	return (int32_t)(value * 2147483648.0f);
 }
 
 /*

@@ -765,6 +765,7 @@ static void view_scroll_frame_forget(struct browser_view *view);
 static struct view_remotes *view_scroll_remotes(const struct browser_view *view);
 static void view_route_leave(struct browser_view *view, float x, float y);
 static void view_route_over(struct browser_view *view, float x, float y, uint32_t modifiers);
+static void view_route_cancel(struct browser_view *view);
 static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
@@ -1284,14 +1285,15 @@ browser_view_can_go(
 	size_t history_count;
 	int windowed;
 
-	/* The history: the view's, or the state a view of its own threads published. */
-	history_index = view->history_index;
-	history_count = view->history_count;
+	/* The history: the state a view of its own threads published (its own fields are its script thread's), or the view's. */
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
 		history_index = shown->history_index;
 		history_count = shown->history_count;
+	} else {
+		history_index = view->history_index;
+		history_count = view->history_count;
 	}
 
 	/* Widens before negation so INT_MIN remains a defined history query. */
@@ -2906,6 +2908,74 @@ browser_view_pointer_leave(
 	}
 
 	/* Succeeded: the pointer is gone. */
+	return 0;
+}
+
+/*
+ * Gives up the press under way of the mouse, or of Space, without a click:
+ * the page hears no mouseup and no keyup, a capture and a drag in the page
+ * (a slider, a list box, a selection) end, and no button is held.
+ */
+int
+browser_view_cancel_press(
+	struct browser_view *view)
+{
+	struct view_held input;
+	struct page_pointer pointer;
+	int canceled;
+	int held;
+	int error;
+	int windowed;
+
+	/* A view of its own threads: the program's thread only queues the cancel. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_cancel_press(view);
+		return error;
+	}
+
+	/* A paste or a cut that waits for the program holds what comes after it: the press it holds is cancelled after it. */
+	memset(&input, 0, sizeof(input));
+	input.kind = VIEW_HELD_CANCEL;
+	error = view_clipboard_hold(&view->clipboard, view, view->page, &input, &held);
+	if (error != 0 || held)
+		return error;
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* A press that went into a frame of another agent is the frame's to give up. */
+	view_route_cancel(view);
+
+	/* No button is held, and no release is a click. */
+	view->press_button = -1;
+	view->buttons_down = 0U;
+	view->press_frame = 0;
+
+	/* The page lets go of the press: its capture, its drags and Space's arming. */
+	if (view->page != NULL) {
+		view->page->space_armed = 0;
+		view_pointer_at(view, view->pointer_x, view->pointer_y, 0, 0U, &pointer);
+		error = page_pointer_mouse(view->page, PAGE_POINTER_CANCEL, &pointer, &canceled);
+		if (error != 0)
+			return error;
+
+		/* A drag in a list box ends. */
+		error = page_list_box_release(view->page, 1);
+		if (error != 0)
+			return error;
+
+		/* And one on a slider. */
+		error = page_range_release(view->page);
+		if (error != 0)
+			return error;
+
+		/* And a selection being made. */
+		page_selecting_forget(view->page);
+		view_changed(view);
+	}
+
+	/* Succeeded: nothing is pressed. */
 	return 0;
 }
 
@@ -5922,6 +5992,33 @@ view_route_pointer(
 	return 1;
 }
 
+/* Tells the frames of other agents that have the held mouse or the keys that the press is given up. */
+static void
+view_route_cancel(
+	struct browser_view *view)
+{
+	struct page_pointer pointer;
+	struct view_frames *frames;
+	uint64_t keys;
+	uint64_t mouse;
+
+	/* Only a view of its own threads has frames of other agents. */
+	if (view->front == NULL)
+		return;
+
+	/* The frame the press went into, and the one that has the keys (Space). */
+	mouse = view->press_frame;
+	keys = view_focus_settle(view);
+	memset(&pointer, 0, sizeof(pointer));
+	frames = view_front_frames(view->front);
+	if (mouse != 0)
+		(void)view_remotes_pointer(view_frames_remotes(frames), mouse, "cancel", &pointer);
+
+	/* The keys' frame too, when another (Space's arming is its). */
+	if (keys != 0 && keys != mouse)
+		(void)view_remotes_pointer(view_frames_remotes(frames), keys, "cancel", &pointer);
+}
+
 /* Tells the frame of another agent the mouse was over (if any) that the mouse left it, at a place of the view. */
 static void
 view_route_leave(
@@ -7347,14 +7444,19 @@ view_show_page(
 
 	/*
 	 * The atlas's glyphs are the old page's (its text system goes with it,
-	 * and the memory of their bitmaps may be used again by the new one's).
+	 * and the memory of their bitmaps may be used again by the new one's),
+	 * and the pictures of groups are the old page's too.  The renderer is
+	 * the drawing's, which may be opening or closing it on another thread:
+	 * it is read and used under the drawing lock.
 	 */
-	if (view->gpu_open)
-		paint_gpu_forget_glyphs(&view->gpu);
+	wb_mutex_lock(&view->render_lock);
 
-	/* The pictures of groups are the old page's too. */
-	if (view->gpu_open)
+	if (view->gpu_open) {
+		paint_gpu_forget_glyphs(&view->gpu);
 		paint_gpu_forget_layers(&view->gpu);
+	}
+
+	wb_mutex_unlock(&view->render_lock);
 
 	/* The new page has the focus of the view's program as the view has it now (its scripts hear of a change since it was made). */
 	(void)page_window_focus(page, view->has_focus);
@@ -8410,11 +8512,15 @@ view_restore(
 	}
 	page_pdf_resume(kept.page);
 
-	/* The atlas's glyphs are the page shown's; that page is kept in its turn. */
-	if (view->gpu_open)
+	/* The atlas's glyphs are the page shown's (under the drawing lock); that page is kept in its turn. */
+	wb_mutex_lock(&view->render_lock);
+
+	if (view->gpu_open) {
 		paint_gpu_forget_glyphs(&view->gpu);
-	if (view->gpu_open)
 		paint_gpu_forget_layers(&view->gpu);
+	}
+
+	wb_mutex_unlock(&view->render_lock);
 	view_fullscreen_left(view);
 	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
 	view_keep(view, view->page, view->history_index);

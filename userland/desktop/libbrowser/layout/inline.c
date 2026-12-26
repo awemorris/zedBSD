@@ -350,9 +350,10 @@ static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *b
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
 static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
+static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
-static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
+static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed, int atomic);
 static layout_unit inline_child_top(const struct layout_box *child, int placed);
 static int inline_border_baseline(const struct layout_box *box, layout_unit *baseline, int last, int placed);
 static void inline_reorder(struct layout_line *line, size_t count, const struct inline_bidi_context *bidi, size_t piece_start, size_t piece_end);
@@ -1969,11 +1970,12 @@ inline_add_atomic(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		/* An inline flex or grid container stands on its first baseline instead. */
-		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID)
+		/* An inline flex, grid, or table container stands on its first baseline instead. */
+		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
+		    box->style->display == CSS_DISPLAY_INLINE_TABLE)
 			found = inline_first_baseline(box, &baseline, 0, 0);
 		else
-			found = inline_last_baseline(box, &baseline, 0, 0);
+			found = inline_last_baseline(box, &baseline, 0, 0, 1);
 		if (found) {
 			box->has_baseline = 1;
 			box->control_baseline = baseline;
@@ -2027,14 +2029,17 @@ inline_is_legend(
  * Finds the baseline of a laid out block's last line in the normal flow,
  * searching its last blocks that have one, as a distance below the top of
  * its content box.  placed is 1 for a block inside one that kept the layout of
- * an earlier tree (inline_child_top).  Reports whether there is one.
+ * an earlier tree (inline_child_top).  atomic is 1 for the baseline an inline
+ * block stands on its line with, which a table in it has no part in.  Reports
+ * whether there is one.
  */
 static int
 inline_last_baseline(
 	const struct layout_box *box,
 	layout_unit *baseline,
 	int depth,
-	int placed)
+	int placed,
+	int atomic)
 {
 	const struct layout_box *child;
 	const struct layout_line *line;
@@ -2074,10 +2079,12 @@ inline_last_baseline(
 			return found;
 	}
 
-	/* A table row's baseline is the one its cells are aligned on: their first lines'. */
+	/* A table row's baseline is the one its baseline-aligned cells are aligned on: their first lines'. */
 	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
+			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
+				continue;
+			if (inline_cell_unaligned(child))
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
@@ -2115,9 +2122,11 @@ inline_last_baseline(
 			continue;
 		if (inline_is_legend(box, child))
 			continue;
+		if (atomic && child->style->display == CSS_DISPLAY_TABLE)
+			continue;
 
 		/* The child's own last baseline, moved into this box's content box. */
-		found = inline_last_baseline(child, &inner, depth + 1, placed);
+		found = inline_last_baseline(child, &inner, depth + 1, placed, atomic);
 		if (found) {
 			inner += inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP];
 			if (!any || !layout_multicol_wanted(box) || inner > *baseline)
@@ -3162,14 +3171,18 @@ inline_build_lines(
 			continue;
 		}
 
-		/* A line that starts inside boxes that repeat their borders and padding starts with their start sides. */
+		/*
+		 * A line that starts inside boxes that repeat their borders and padding starts with their start sides; their end
+		 * sides count against the room only where a word is cut between any two letters.
+		 */
 		close = 0;
 		if (clones) {
 			if (!opened) {
 				x += inline_clone_width(pieces, start, 1);
 				opened = 1;
 			}
-			close = inline_clone_width(pieces, index, 2);
+			if (inline_breaks_all(tree, &pieces[index]))
+				close = inline_clone_width(pieces, index, 2);
 		}
 
 		/* A preserved tab reaches the next tab stop. */
@@ -3340,7 +3353,7 @@ inline_build_lines(
 		wraps = 0;
 		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
 			wraps = pieces[index].wrap_before;
-		if (wraps && !pieces[index].space && clones)
+		if (wraps && clones && inline_breaks_all(tree, &pieces[index]))
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
 		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
@@ -7692,7 +7705,20 @@ inline_child_top(
 	return placed ? layout_placed_top(child) : child->y;
 }
 
-/* A row of cells without lines: the baseline is the bottom of its first cell's padding box. */
+/*
+ * Tells whether a table cell stays out of its row's baseline: one aligned to
+ * the top, the middle or the bottom (any other vertical alignment is the
+ * baseline's in a cell, CSS 2.2 section 17.5.3).
+ */
+static int
+inline_cell_unaligned(
+	const struct layout_box *cell)
+{
+	return cell->style->vertical_align == CSS_VALIGN_TOP || cell->style->vertical_align == CSS_VALIGN_MIDDLE ||
+	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
+}
+
+/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box. */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -7702,9 +7728,9 @@ inline_row_synthesized(
 	const struct layout_box *cell;
 
 	for (cell = row->first_child; cell != NULL; cell = cell->next) {
-		if (cell->out_of_flow || cell->kind != LAYOUT_BLOCK)
+		if (cell->out_of_flow || (cell->kind != LAYOUT_BLOCK && cell->kind != LAYOUT_ANONYMOUS_BLOCK))
 			continue;
-		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height + cell->padding[CSS_BOTTOM];
+		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
 		return 1;
 	}
 	return 0;
@@ -7724,7 +7750,7 @@ layout_inner_baselines(
 	*last = 0;
 	if (inline_first_baseline(box, first, 0, 0))
 		found |= 1U;
-	if (inline_last_baseline(box, last, 0, 0))
+	if (inline_last_baseline(box, last, 0, 0, 0))
 		found |= 2U;
 	return found;
 }
@@ -7773,10 +7799,12 @@ inline_first_baseline(
 			return found;
 	}
 
-	/* A table row's baseline is its cells' first lines' (a row of cells without lines stands on its first cell's padding box's bottom). */
+	/* A table row's baseline is its baseline-aligned cells' first lines' (otherwise its first cell's bottom content edge). */
 	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
+			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
+				continue;
+			if (inline_cell_unaligned(child))
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
@@ -7812,19 +7840,111 @@ inline_first_baseline(
 	return 0;
 }
 
+/* Counts the lines of a textarea's current value and reports the height of one line. */
+static size_t
+inline_textarea_lines(
+	const struct layout_box *box,
+	layout_unit *line_height)
+{
+	struct dom_element *element;
+	const struct vm_string *attr;
+	struct wb_units units;
+	size_t lines;
+	size_t index;
+	int rows;
+	uint16_t ch;
+
+	/* Reads the rows attribute (default 2) to recover one line's height from natural_height. */
+	rows = 2;
+	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)box->node;
+		attr = dom_attribute_ascii(element, "rows");
+		if (attr != NULL) {
+			int parsed;
+
+			parsed = 0;
+			for (index = 0; index < attr->length; index++) {
+				ch = vm_string_at(attr, index);
+				if (ch < '0' || ch > '9')
+					break;
+				if (parsed < 10000)
+					parsed = parsed * 10 + (int)(ch - '0');
+			}
+			if (parsed > 0)
+				rows = parsed;
+		}
+	}
+	*line_height = rows > 0 ? box->natural_height / (layout_unit)rows : 0;
+
+	/* Counts hard line breaks in the textarea's value (at least one line). */
+	lines = 1U;
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return lines;
+	wb_units_init(&units);
+	if (dom_control_value((struct dom_element *)box->node, &units) == 0) {
+		for (index = 0; index < units.length; index++) {
+			ch = units.data[index];
+			if (ch == '\n') {
+				lines++;
+			} else if (ch == '\r') {
+				lines++;
+				if (index + 1U < units.length && units.data[index + 1U] == '\n')
+					index++;
+			}
+		}
+	}
+	wb_units_release(&units);
+
+	/* Succeeded: reports the line count. */
+	return lines;
+}
+
 /*
  * Finds a replaced box's baseline as a distance below the top of its border
- * box: a control's text's (its first line's in a textarea).  Reports whether
- * it has one (an image or a control without text has none).
+ * box: a control's text's (its first or last line's in a textarea or list-box
+ * select).  Reports whether it has one (an image or a control without text has
+ * none).
  */
 static int
 inline_replaced_baseline(
 	const struct layout_box *box,
-	layout_unit *baseline)
+	layout_unit *baseline,
+	int last)
 {
+	const struct layout_list_row *row;
+	layout_unit extent;
+	layout_unit line_height;
+	layout_unit y;
+	size_t lines;
+
+	/* A list-box select exports its first or last option's baseline, clamped to its border box. */
+	if (box->control == DOM_CONTROL_SELECT && box->list_rows != NULL && box->list_rows->count > 0U) {
+		row = &box->list_rows->row[last ? box->list_rows->count - 1U : 0U];
+		y = box->border[CSS_TOP] + box->padding[CSS_TOP] + row->y + row->text_y + (row->line * 79) / 100;
+		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (y < 0)
+			y = 0;
+		if (y > extent)
+			y = extent;
+		*baseline = y;
+		return 1;
+	}
 	if (box->control == DOM_CONTROL_NONE || !box->has_baseline)
 		return 0;
-	*baseline = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+
+	/* A textarea's last baseline is its last line's, clamped to its border box when scrolling. */
+	y = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+	if (last && box->control == DOM_CONTROL_TEXTAREA) {
+		lines = inline_textarea_lines(box, &line_height);
+		if (lines > 1U && line_height > 0)
+			y += (layout_unit)(lines - 1U) * line_height;
+		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (y < 0)
+			y = 0;
+		if (y > extent)
+			y = extent;
+	}
+	*baseline = y;
 	return 1;
 }
 
@@ -7855,9 +7975,9 @@ inline_border_baseline(
 
 	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
-		return inline_replaced_baseline(box, baseline);
+		return inline_replaced_baseline(box, baseline, last);
 	if (last)
-		found = inline_last_baseline(box, &inner, 0, placed);
+		found = inline_last_baseline(box, &inner, 0, placed, 0);
 	else
 		found = inline_first_baseline(box, &inner, 0, placed);
 	if (!found)

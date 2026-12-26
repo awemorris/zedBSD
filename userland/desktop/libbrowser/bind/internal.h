@@ -427,6 +427,8 @@ struct bind_window {
 	/* How many of a frame's scripts that run after its parse are running: a write of theirs has no insertion point and is ignored. */
 	int ignore_writes;
 	struct vm_object *prototypes[BIND_INTERFACES];
+	/* The accessor behind the "stack" property of every exception the engine throws in the window, or NULL until the first (exception.c makes it). */
+	struct vm_accessor *stack_accessor;
 	struct vm_object *console;
 	struct vm_cell *listeners;
 	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */
@@ -821,10 +823,24 @@ struct bind_window {
 /* A Content-Security-Policy a window is under (csp.c). */
 struct bind_csp_policy;
 
-/* One traced inline source owns its C model and original DOM Text until its final GC release. */
+/*
+ * One traced inline source owns its C model and original DOM Text until its
+ * final GC release.  The sheet of an @import rule is one too: it has no owner
+ * element, but the sheet that holds the rule (parent) and that rule's identity
+ * in it; the parent keeps it and it keeps the parent.
+ */
 struct bind_style_sheet {
 	struct vm_cell cell;
+	/* The element of a <style>'s or <link>'s sheet; NULL for the sheet of an @import rule. */
 	struct dom_element *owner;
+	/* The sheet of an @import: the sheet that holds its rule, and the rule's identity there.  NULL and 0 for an element's sheet. */
+	struct bind_style_sheet *parent;
+	uint32_t parent_rule;
+	/*
+	 * The sheets made for this sheet's @import rules (struct bind_style_sheet *, one a rule).  The trace marks each by value,
+	 * which pins the cell where it is, so the array of pointers needs no rewriting; a push is followed by the write barrier.
+	 */
+	struct wb_vector imports;
 	struct css_rule_model *model;
 	struct wb_units original;
 	/* A genuine model edit selects current rule sources instead of untouched original DOM Text. */
@@ -1511,6 +1527,14 @@ int bind_cssom_disabled_get(struct vm_realm *realm, vm_value receiver, const vm_
 int bind_cssom_disabled_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_cssom_rule_info(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_cssom_rule_replace(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_parent(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_import_sheet(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_import_rewrite(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The sheet of one @import rule of parent (by the rule's identity), made when first asked and the same object after.
+ * *sheet is NULL while there is none to show (not there yet, no URL, a sheet that imports itself).
+ */
+int bind_import_sheet_get(struct dom_document *document, struct bind_style_sheet *parent, uint32_t rule, struct bind_style_sheet **sheet);
 
 /* Inline source association stays native before public CSSOM wrapper construction. */
 int bind_style_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);

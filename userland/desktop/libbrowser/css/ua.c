@@ -170,6 +170,7 @@ const char css_user_agent_sheet[] =
 	" min-block-size: 1.2em; }\n"
 	"textarea { font-family: monospace; padding: 2px; border: 1px solid light-dark(#767676, #858585); background-color: Field;"
 	" white-space: pre-wrap; overflow-wrap: break-word; overflow: auto; cursor: text; }\n"
+	"input:disabled, textarea:disabled { cursor: default; }\n"
 	"textarea[wrap=\"off\" i] { white-space: pre; overflow-wrap: normal; }\n"
 	":root::view-transition { display: block; position: absolute; top: 0; right: 0; bottom: 0; left: 0; }\n"
 	":root::view-transition-group(*) { display: block; position: absolute; top: 0; left: 0;"

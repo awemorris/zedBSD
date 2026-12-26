@@ -133,6 +133,9 @@ int hal_main(int argc, char *argv[])
 		return 1;
 	}
 
+	/* Create the alpha blending LUT, before anything can draw. */
+	init_alphatable();
+
 	/* Call setup() in the script. */
 	if (!hal_bootstrap_ptr(
 		    &game_title,
@@ -166,9 +169,6 @@ int hal_main(int argc, char *argv[])
 		printf("Error on start.\n");
 		return 1;
 	}
-
-	/* Create the alpha blending LUT. */
-	init_alphatable();
 
 	/* Game loop. */
 	while (1) {

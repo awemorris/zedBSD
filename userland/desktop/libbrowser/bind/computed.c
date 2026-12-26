@@ -122,6 +122,9 @@ enum computed_property {
 	COMPUTED_BREAK_BEFORE,
 	COMPUTED_BREAK_AFTER,
 	COMPUTED_BREAK_INSIDE,
+	COMPUTED_PAGE_BREAK_BEFORE,
+	COMPUTED_PAGE_BREAK_AFTER,
+	COMPUTED_PAGE_BREAK_INSIDE,
 	COMPUTED_FLEX_DIRECTION,
 	COMPUTED_FLEX_WRAP,
 	COMPUTED_FLEX_GROW,
@@ -192,6 +195,12 @@ enum computed_property {
 	COMPUTED_ISOLATION,
 	COMPUTED_OVERLAY,
 	COMPUTED_OUTLINE,
+	COMPUTED_PLACE_ITEMS,
+	COMPUTED_FONT,
+	COMPUTED_PERSPECTIVE_ORIGIN,
+	COMPUTED_GAP,
+	COMPUTED_MASK,
+	COMPUTED_GRID,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -274,6 +283,7 @@ enum computed_property {
 	COMPUTED_ASPECT_RATIO,
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
+	COMPUTED_CLIP_RULE,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
 	COMPUTED_CONTAINER_NAME,
@@ -287,6 +297,10 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_THICKNESS,
 	COMPUTED_TEXT_UNDERLINE_OFFSET,
 	COMPUTED_WILL_CHANGE,
+	COMPUTED_FONT_STRETCH,
+	COMPUTED_FONT_FEATURE_SETTINGS,
+	COMPUTED_FONT_VARIATION_SETTINGS,
+	COMPUTED_FONT_SIZE_ADJUST,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
 	COMPUTED_LINE_CLAMP,
@@ -442,9 +456,7 @@ static int computed_gradient(const struct css_gradient *gradient, struct wb_unit
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
 static int computed_gradient_middle(const struct css_gradient *gradient);
-static int computed_gradient_legacy_corner(const struct css_gradient *gradient);
 static int computed_gradient_center(const struct css_gradient *gradient, struct wb_units *out);
-static int computed_gradient_edge(const struct css_gradient_length *length, const char *near_edge, const char *far_edge, struct wb_units *out);
 static int computed_gradient_stop(const struct css_gradient *gradient, unsigned index, struct wb_units *out);
 static int computed_needs_quotes(const struct vm_string *family);
 static int computed_write_percent(const struct css_length *length, struct wb_units *out);
@@ -470,7 +482,7 @@ static void computed_names_add(struct css_line_names *out, const struct css_line
 static int computed_track_minimum(const struct css_track *track, struct wb_units *out);
 static int computed_track_breadth(const struct css_track *track, struct wb_units *out);
 static int computed_name(const char *const *names, size_t count, int value, struct wb_units *out);
-static int computed_align(int value, int flex, struct wb_units *out);
+static int computed_align(int value, unsigned flags, unsigned bit, struct wb_units *out);
 static void computed_pseudo_display(struct css_style *style, int pseudo);
 static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style, int pseudo);
 static int computed_cascaded_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
@@ -520,10 +532,10 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-size-adjust", "auto" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
-	{ "font-stretch", "100%" },
+	{ "font-variant-ligatures", "normal" },
+	{ "font-variant-numeric", "normal" },
+	{ "font-variant-east-asian", "normal" },
 	{ "font-kerning", "auto" },
-	{ "font-feature-settings", "normal" },
-	{ "font-variation-settings", "normal" },
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
@@ -711,6 +723,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-clip", COMPUTED_BACKGROUND_CLIP },
 	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
+	{ "mask", COMPUTED_MASK },
 	{ "mask-image", COMPUTED_MASK_IMAGE },
 	{ "mask-repeat", COMPUTED_MASK_REPEAT },
 	{ "mask-position", COMPUTED_MASK_POSITION },
@@ -727,6 +740,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "backdrop-filter", COMPUTED_BACKDROP_FILTER },
 	{ "filter", COMPUTED_FILTER },
 	{ "z-index", COMPUTED_Z_INDEX },
+	{ "font", COMPUTED_FONT },
 	{ "font-size", COMPUTED_FONT_SIZE },
 	{ "font-weight", COMPUTED_FONT_WEIGHT },
 	{ "font-style", COMPUTED_FONT_STYLE },
@@ -776,6 +790,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "flex-basis", COMPUTED_FLEX_BASIS },
 	{ "justify-content", COMPUTED_JUSTIFY_CONTENT },
 	{ "justify-items", COMPUTED_JUSTIFY_ITEMS },
+	{ "place-items", COMPUTED_PLACE_ITEMS },
 	{ "align-items", COMPUTED_ALIGN_ITEMS },
 	{ "align-self", COMPUTED_ALIGN_SELF },
 	{ "justify-self", COMPUTED_JUSTIFY_SELF },
@@ -783,6 +798,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "order", COMPUTED_ORDER },
 	{ "row-gap", COMPUTED_ROW_GAP },
 	{ "column-gap", COMPUTED_COLUMN_GAP },
+	{ "gap", COMPUTED_GAP },
 	{ "outline", COMPUTED_OUTLINE },
 	{ "outline-width", COMPUTED_OUTLINE_WIDTH },
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
@@ -792,6 +808,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
 	{ "transform-box", COMPUTED_TRANSFORM_BOX },
 	{ "perspective", COMPUTED_PERSPECTIVE },
+	{ "perspective-origin", COMPUTED_PERSPECTIVE_ORIGIN },
 	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
 	{ "offset-path", COMPUTED_OFFSET_PATH },
 	{ "offset-distance", COMPUTED_OFFSET_DISTANCE },
@@ -853,6 +870,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
+	{ "clip-rule", COMPUTED_CLIP_RULE },
 	{ "contain", COMPUTED_CONTAIN },
 	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
@@ -865,11 +883,12 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-decoration-thickness", COMPUTED_TEXT_DECORATION_THICKNESS },
 	{ "text-underline-offset", COMPUTED_TEXT_UNDERLINE_OFFSET },
 	{ "will-change", COMPUTED_WILL_CHANGE },
+	{ "font-stretch", COMPUTED_FONT_STRETCH },
+	{ "font-feature-settings", COMPUTED_FONT_FEATURE_SETTINGS },
+	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
+	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
 	{ NULL, 0 }
 };
-
-/* The names of background-repeat, by enum css_background_repeat. */
-static const char *const computed_repeats[] = { "repeat", "repeat-x", "repeat-y", "no-repeat" };
 
 /* The names of background-attachment, by enum css_background_attachment. */
 static const char *const computed_attachments[] = { "scroll", "fixed" };
@@ -1045,18 +1064,17 @@ static const char *const computed_breaks[] = {
 	"auto", "avoid", "always", "all", "avoid-page", "page", "left", "right", "recto", "verso", "column", "avoid-column", "region", "avoid-region"
 };
 
+/* The words of page-break-before and page-break-after, and of page-break-inside, by the same numbers: empty for a break they have no word for. */
+static const char *const computed_page_breaks[] = { "auto", "avoid", "always", "", "", "always", "left", "right" };
+static const char *const computed_page_breaks_inside[] = { "auto", "avoid", "", "", "avoid" };
+
 /* The names of flex-direction, by enum css_flex_direction. */
 static const char *const computed_flex_directions[] = { "row", "row-reverse", "column", "column-reverse" };
 
 /* The names of flex-wrap, by enum css_flex_wrap. */
 static const char *const computed_flex_wraps[] = { "nowrap", "wrap", "wrap-reverse" };
 
-/* The names of the alignments, by enum css_align (stretch is normal's). */
-static const char *const computed_aligns[] = {
-	"auto", "normal", "stretch", "flex-start", "flex-end", "center", "baseline", "space-between", "space-around", "space-evenly"
-};
-
-/* Grid self-alignment uses start and end rather than Flexbox's flex-start and flex-end. */
+/* Alignment keywords, by enum css_align (start/end flex spelling handled in computed_align). */
 static const char *const computed_justifies[] = {
 	"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between", "space-around", "space-evenly", "left", "right", "self-start", "self-end"
 };
@@ -2179,7 +2197,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	25U
+#define COMPUTED_SPECIAL_COUNT	29U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2204,12 +2222,16 @@ static const struct computed_entry computed_specials[] = {
 	{ "grid-column", COMPUTED_GRID_COLUMN },
 	{ "grid-area", COMPUTED_GRID_AREA },
 	{ "grid-template", COMPUTED_GRID_TEMPLATE },
+	{ "grid", COMPUTED_GRID },
 	{ "flex", COMPUTED_FLEX },
 	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "position-try", COMPUTED_POSITION_TRY },
 	{ "offset", COMPUTED_OFFSET },
 	{ "column-rule", COMPUTED_COLUMN_RULE },
 	{ "container", COMPUTED_CONTAINER },
+	{ "page-break-before", COMPUTED_PAGE_BREAK_BEFORE },
+	{ "page-break-after", COMPUTED_PAGE_BREAK_AFTER },
+	{ "page-break-inside", COMPUTED_PAGE_BREAK_INSIDE },
 	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
 	{ "-webkit-mask-clip", COMPUTED_MASK_CLIP },
 	{ "-webkit-mask-origin", COMPUTED_MASK_ORIGIN },
@@ -2716,13 +2738,17 @@ computed_grid_template(
 		return error;
 	}
 
-	/* Without areas: the two lists. */
+	/* Without areas: none when both track lists are none, else rows / columns. */
 	if (areas.length == 4U && areas.data[0] == 'n') {
-		error = wb_units_append(out, rows.data, rows.length);
-		if (error == 0)
-			error = computed_ascii(" / ", out);
-		if (error == 0)
-			error = wb_units_append(out, columns.data, columns.length);
+		if (rows.length == 4U && rows.data[0] == 'n' && columns.length == 4U && columns.data[0] == 'n') {
+			error = computed_ascii("none", out);
+		} else {
+			error = wb_units_append(out, rows.data, rows.length);
+			if (error == 0)
+				error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = wb_units_append(out, columns.data, columns.length);
+		}
 		wb_units_release(&rows);
 		wb_units_release(&columns);
 		wb_units_release(&areas);
@@ -2982,6 +3008,25 @@ computed_write(
 		return error;
 	}
 
+	/* The grid shorthand joins its six longhands with " / ". */
+	if (property == COMPUTED_GRID) {
+		static const int grid_parts[6] = {
+			COMPUTED_GRID_TEMPLATE_ROWS, COMPUTED_GRID_TEMPLATE_COLUMNS, COMPUTED_GRID_TEMPLATE_AREAS,
+			COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AUTO_ROWS, COMPUTED_GRID_AUTO_COLUMNS
+		};
+		size_t gi;
+
+		error = 0;
+		for (gi = 0; error == 0 && gi < 6U; gi++) {
+			if (gi > 0U)
+				error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_write(window, element, grid_parts[gi], out);
+		}
+		free(style);
+		return error;
+	}
+
 	/* Grid template axes resolve from actual track sizing when the host can copy them. */
 	error = computed_write_grid(window, element, style, property, out, &handled);
 	if (error != 0) {
@@ -3069,9 +3114,11 @@ computed_layout_bound(
 	case COMPUTED_LEFT:
 	case COMPUTED_TRANSFORM:
 	case COMPUTED_TRANSFORM_ORIGIN:
+	case COMPUTED_PERSPECTIVE_ORIGIN:
 	case COMPUTED_GRID_TEMPLATE_COLUMNS:
 	case COMPUTED_GRID_TEMPLATE_ROWS:
 	case COMPUTED_GRID_TEMPLATE:
+	case COMPUTED_GRID:
 		return 1;
 	default:
 		break;
@@ -3665,6 +3712,28 @@ computed_write_used(
 		return computed_write_transform(style, box, found, out);
 	if (property == COMPUTED_TRANSFORM_ORIGIN)
 		return computed_write_origin(style, box, found, out);
+	if (property == COMPUTED_PERSPECTIVE_ORIGIN) {
+		const struct css_length *origin;
+		double size;
+		double val;
+		int axis;
+
+		if (!found || style->display == CSS_DISPLAY_NONE)
+			return computed_write_pair(style->perspective_origin, out);
+		error = 0;
+		for (axis = 0; error == 0 && axis < 2; axis++) {
+			origin = &style->perspective_origin[axis];
+			size = box->block ? (axis == 0 ? box->width : box->height) * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f) : 0.0;
+			val = origin->value;
+			if (origin->unit == CSS_UNIT_PERCENT)
+				val = origin->value * size / 100.0 + origin->offset;
+			if (axis != 0)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_pixels(val, out);
+		}
+		return error;
+	}
 
 	/* Every other property's computed value. */
 	error = computed_write_keyword(style, property, out);
@@ -4246,6 +4315,7 @@ bind_computed_smooth(
 	case COMPUTED_BORDER_IMAGE_WIDTH:
 	case COMPUTED_BORDER_IMAGE_OUTSET:
 	case COMPUTED_BORDER_IMAGE_REPEAT:
+	case COMPUTED_MASK:
 	case COMPUTED_MASK_IMAGE:
 		/* A border image and a mask's image change at once. */
 		return 0;
@@ -4837,6 +4907,7 @@ computed_write_keyword(
 	case COMPUTED_SHAPE_OUTSIDE:
 		error = computed_shape_outside(style->shape_outside, CSS_SHAPE_MARGIN_BOX, out);
 		break;
+	case COMPUTED_MASK:
 	case COMPUTED_MASK_IMAGE:
 	case COMPUTED_MASK_REPEAT:
 	case COMPUTED_MASK_POSITION_X:
@@ -4880,11 +4951,122 @@ computed_write_keyword(
 		}
 
 		break;
+	case COMPUTED_FONT: {
+		const char *stretch_name;
+
+		error = 0;
+		if (style->font_non_shorthand != 0 || style->font_variant_caps > 1)
+			break;
+		stretch_name = NULL;
+		if (style->font_stretch == 50.0f)
+			stretch_name = "ultra-condensed ";
+		else if (style->font_stretch == 62.5f)
+			stretch_name = "extra-condensed ";
+		else if (style->font_stretch == 75.0f)
+			stretch_name = "condensed ";
+		else if (style->font_stretch == 87.5f)
+			stretch_name = "semi-condensed ";
+		else if (style->font_stretch == 100.0f)
+			stretch_name = "";
+		else if (style->font_stretch == 112.5f)
+			stretch_name = "semi-expanded ";
+		else if (style->font_stretch == 125.0f)
+			stretch_name = "expanded ";
+		else if (style->font_stretch == 150.0f)
+			stretch_name = "extra-expanded ";
+		else if (style->font_stretch == 200.0f)
+			stretch_name = "ultra-expanded ";
+		else
+			break;
+		if (style->font_style == CSS_FONT_STYLE_ITALIC)
+			error = computed_ascii("italic ", out);
+		else if (style->font_style == CSS_FONT_STYLE_OBLIQUE)
+			error = computed_ascii("oblique ", out);
+		else if (style->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE) {
+			error = computed_ascii("oblique ", out);
+			if (error == 0)
+				error = computed_number(style->font_oblique, out);
+			if (error == 0)
+				error = computed_ascii("deg ", out);
+		}
+		if (error == 0 && style->font_variant_caps == 1)
+			error = computed_ascii("small-caps ", out);
+		if (error == 0 && style->font_weight != 400) {
+			error = computed_number(style->font_weight, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+		}
+		if (error == 0 && stretch_name[0] != '\0')
+			error = computed_ascii(stretch_name, out);
+		if (error == 0)
+			error = computed_pixels(style->font_size, out);
+		if (error == 0 && style->line_height.unit != CSS_UNIT_NORMAL && style->line_height.unit != CSS_UNIT_AUTO) {
+			error = computed_ascii(" / ", out);
+			if (error == 0) {
+				if (style->line_height.unit == CSS_UNIT_NUMBER)
+					error = computed_pixels((double)style->line_height.value * (double)style->font_size, out);
+				else
+					error = computed_length(&style->line_height, out);
+			}
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_write_font_family(style, out);
+		break;
+	}
 	case COMPUTED_FONT_SIZE:
 		error = computed_pixels(style->font_size, out);
 		break;
 	case COMPUTED_FONT_WEIGHT:
 		error = computed_number(style->font_weight, out);
+		break;
+	case COMPUTED_FONT_STRETCH:
+		error = computed_number(style->font_stretch, out);
+		if (error == 0)
+			error = computed_ascii("%", out);
+		break;
+	case COMPUTED_FONT_FEATURE_SETTINGS:
+		if (style->font_feature_settings != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_feature_settings->length && error == 0; si++) {
+				su = vm_string_at(style->font_feature_settings, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("normal", out);
+		}
+		break;
+	case COMPUTED_FONT_VARIATION_SETTINGS:
+		if (style->font_variation_settings != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_variation_settings->length && error == 0; si++) {
+				su = vm_string_at(style->font_variation_settings, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("normal", out);
+		}
+		break;
+	case COMPUTED_FONT_SIZE_ADJUST:
+		if (style->font_size_adjust != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_size_adjust->length && error == 0; si++) {
+				su = vm_string_at(style->font_size_adjust, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("none", out);
+		}
 		break;
 	case COMPUTED_FONT_STYLE:
 		/* The keyword, and for oblique the angle when one was given. */
@@ -5093,6 +5275,15 @@ computed_write_keyword(
 	case COMPUTED_BREAK_INSIDE:
 		error = computed_name(computed_breaks, 14, style->break_inside, out);
 		break;
+	case COMPUTED_PAGE_BREAK_BEFORE:
+		error = computed_name(computed_page_breaks, 8, style->break_before, out);
+		break;
+	case COMPUTED_PAGE_BREAK_AFTER:
+		error = computed_name(computed_page_breaks, 8, style->break_after, out);
+		break;
+	case COMPUTED_PAGE_BREAK_INSIDE:
+		error = computed_name(computed_page_breaks_inside, 5, style->break_inside, out);
+		break;
 	case COMPUTED_CAPTION_SIDE:
 		error = computed_name(computed_caption_sides, 2, style->caption_side, out);
 		break;
@@ -5256,37 +5447,61 @@ computed_write_keyword(
 			error = computed_name(computed_flex_wraps, 3, style->flex_wrap, out);
 		break;
 	case COMPUTED_JUSTIFY_CONTENT:
-		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, (style->flex_keywords & 1u) != 0, out);
+		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, style->flex_keywords, 1u, out);
 		break;
 	case COMPUTED_JUSTIFY_ITEMS:
-		error = computed_name(computed_justifies, 14, style->justify_items, out);
+		error = 0;
+		if ((style->flex_keywords & 0x4000000u) != 0U)
+			error = computed_ascii("legacy ", out);
+		if (error == 0)
+			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, out);
 		break;
+	case COMPUTED_PLACE_ITEMS: {
+		struct wb_units align_part;
+		struct wb_units justify_part;
+
+		wb_units_init(&align_part);
+		wb_units_init(&justify_part);
+		if (style->last_baselines & 4u)
+			error = computed_ascii("last baseline", &align_part);
+		else
+			error = computed_align(style->align_items, style->flex_keywords, 4u, &align_part);
+		if (error == 0 && (style->flex_keywords & 0x4000000u) != 0U)
+			error = computed_ascii("legacy ", &justify_part);
+		if (error == 0)
+			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, &justify_part);
+		if (error == 0)
+			error = wb_units_append(out, align_part.data, align_part.length);
+		if (error == 0 && (align_part.length != justify_part.length ||
+		    (align_part.length != 0U && memcmp(align_part.data, justify_part.data, align_part.length * sizeof(uint16_t)) != 0))) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = wb_units_append(out, justify_part.data, justify_part.length);
+		}
+		wb_units_release(&justify_part);
+		wb_units_release(&align_part);
+		break;
+	}
 	case COMPUTED_ALIGN_ITEMS:
 		if (style->last_baselines & 4u)
 			error = computed_ascii("last baseline", out);
 		else
-			error = computed_align(style->align_items, (style->flex_keywords & 4u) != 0, out);
+			error = computed_align(style->align_items, style->flex_keywords, 4u, out);
 		break;
 	case COMPUTED_ALIGN_SELF:
 		if (style->last_baselines & 8u)
 			error = computed_ascii("last baseline", out);
-		else if (style->align_self == CSS_ALIGN_SELF_START)
-			error = computed_ascii("self-start", out);
-		else if (style->align_self == CSS_ALIGN_SELF_END)
-			error = computed_ascii("self-end", out);
 		else
-			error = computed_align(style->align_self, (style->flex_keywords & 8u) != 0, out);
+			error = computed_align(style->align_self, style->flex_keywords, 8u, out);
 		break;
 	case COMPUTED_JUSTIFY_SELF:
 		if (style->last_baselines & 0x100u)
 			error = computed_ascii("last baseline", out);
-		else if (style->justify_self == CSS_ALIGN_ANCHOR_CENTER)
-			error = computed_ascii("anchor-center", out);
 		else
-			error = computed_name(computed_justifies, 14, style->justify_self, out);
+			error = computed_align(style->justify_self, style->flex_keywords, 0x100u, out);
 		break;
 	case COMPUTED_ALIGN_CONTENT:
-		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, (style->flex_keywords & 2u) != 0, out);
+		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, style->flex_keywords, 2u, out);
 		break;
 	case COMPUTED_ORDER:
 		error = computed_number(style->order, out);
@@ -5297,6 +5512,27 @@ computed_write_keyword(
 	case COMPUTED_COLUMN_GAP:
 		error = computed_length(&style->column_gap, out);
 		break;
+	case COMPUTED_GAP: {
+		struct wb_units row_part;
+		struct wb_units col_part;
+
+		wb_units_init(&row_part);
+		wb_units_init(&col_part);
+		error = computed_length(&style->row_gap, &row_part);
+		if (error == 0)
+			error = computed_length(&style->column_gap, &col_part);
+		if (error == 0)
+			error = wb_units_append(out, row_part.data, row_part.length);
+		if (error == 0 && (row_part.length != col_part.length ||
+		    (row_part.length != 0U && memcmp(row_part.data, col_part.data, row_part.length * sizeof(uint16_t)) != 0))) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = wb_units_append(out, col_part.data, col_part.length);
+		}
+		wb_units_release(&col_part);
+		wb_units_release(&row_part);
+		break;
+	}
 	case COMPUTED_OUTLINE:
 		error = computed_color(style->outline_color, out);
 		if (error == 0)
@@ -5432,6 +5668,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_FILL_RULE:
 		error = computed_name(computed_fill_rules, 2, style->fill_rule, out);
+		break;
+	case COMPUTED_CLIP_RULE:
+		error = computed_name(computed_fill_rules, 2, style->clip_rule, out);
 		break;
 	case COMPUTED_OBJECT_FIT:
 		error = computed_name(computed_object_fits, 5, style->object_fit, out);
@@ -6037,8 +6276,26 @@ computed_background_entry(
 	int error;
 
 	/* The keywords. */
-	if (property == COMPUTED_BACKGROUND_REPEAT)
-		return computed_name(computed_repeats, 4, layer->repeat, out);
+	if (property == COMPUTED_BACKGROUND_REPEAT) {
+		static const char *const repeat_axes[4] = { "repeat", "space", "round", "no-repeat" };
+		int across;
+		int down;
+
+		across = CSS_REPEAT_AXES_X(layer->repeat_axes);
+		down = CSS_REPEAT_AXES_Y(layer->repeat_axes);
+		if (across == CSS_REPEAT_AXIS_REPEAT && down == CSS_REPEAT_AXIS_NO_REPEAT)
+			return computed_ascii("repeat-x", out);
+		if (across == CSS_REPEAT_AXIS_NO_REPEAT && down == CSS_REPEAT_AXIS_REPEAT)
+			return computed_ascii("repeat-y", out);
+		if (across == down)
+			return computed_ascii(repeat_axes[across], out);
+		error = computed_ascii(repeat_axes[across], out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii(repeat_axes[down], out);
+		return error;
+	}
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
 		return computed_name(computed_attachments, 2, layer->attachment, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)
@@ -6096,7 +6353,55 @@ computed_mask_list(
 			if (error != 0)
 				return error;
 		}
-		error = computed_mask_entry(&layer, property, out);
+		if (property == COMPUTED_MASK) {
+			int pos_def;
+			int size_def;
+
+			error = computed_mask_entry(&layer, COMPUTED_MASK_IMAGE, out);
+			pos_def = layer.base.position[0].unit == CSS_UNIT_PERCENT && layer.base.position[0].value == 0.0f &&
+			    layer.base.position[0].offset == 0.0f &&
+			    layer.base.position[1].unit == CSS_UNIT_PERCENT && layer.base.position[1].value == 0.0f &&
+			    layer.base.position[1].offset == 0.0f;
+			size_def = layer.base.size_keyword == CSS_BACKGROUND_SIZE_LENGTHS &&
+			    layer.base.size[0].unit == CSS_UNIT_AUTO && layer.base.size[1].unit == CSS_UNIT_AUTO;
+			if (error == 0 && (!pos_def || !size_def)) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_POSITION, out);
+				if (error == 0 && !size_def) {
+					error = computed_ascii(" / ", out);
+					if (error == 0)
+						error = computed_mask_entry(&layer, COMPUTED_MASK_SIZE, out);
+				}
+			}
+			if (error == 0 && layer.base.repeat_axes != CSS_REPEAT_AXES(CSS_REPEAT_AXIS_REPEAT, CSS_REPEAT_AXIS_REPEAT)) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_REPEAT, out);
+			}
+			if (error == 0 && (layer.origin != 0 || layer.clip != 0)) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_ORIGIN, out);
+				if (error == 0 && layer.origin != layer.clip) {
+					error = computed_ascii(" ", out);
+					if (error == 0)
+						error = computed_mask_entry(&layer, COMPUTED_MASK_CLIP, out);
+				}
+			}
+			if (error == 0 && layer.composite != 0) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_COMPOSITE, out);
+			}
+			if (error == 0 && layer.mode != 0) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_mask_entry(&layer, COMPUTED_MASK_MODE, out);
+			}
+		} else {
+			error = computed_mask_entry(&layer, property, out);
+		}
 		if (error != 0)
 			return error;
 	}
@@ -6353,10 +6658,42 @@ computed_shape_polygon(
 	unsigned index;
 	int error;
 
-	/* Each vertex. */
+	/* path() keeps its SVG path string for serialization while using polygon bounds for layout/paint. */
+	if (shape->path_data != NULL) {
+		error = computed_ascii(shape->evenodd ? "path(evenodd, \"" : "path(\"", out);
+		if (error == 0)
+			error = css_offset_path_data_write(shape->path_data, 1, out);
+		if (error == 0)
+			error = computed_ascii("\")", out);
+		return error;
+	}
+
+	/* Each vertex, preceded by fill-rule and/or non-zero round <length>. */
 	error = computed_ascii("polygon(", out);
 	if (error != 0)
 		return error;
+	if (shape->evenodd) {
+		error = computed_ascii("evenodd", out);
+		if (error != 0)
+			return error;
+	}
+	if (shape->rounded) {
+		if (shape->evenodd) {
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_ascii("round ", out);
+		if (error == 0)
+			error = computed_length(&shape->round[0][0], out);
+		if (error != 0)
+			return error;
+	}
+	if (shape->evenodd || shape->rounded) {
+		error = computed_ascii(", ", out);
+		if (error != 0)
+			return error;
+	}
 	for (index = 0; index < shape->point_count; index++) {
 		if (index > 0) {
 			error = computed_ascii(", ", out);
@@ -6810,30 +7147,28 @@ computed_gradient(
 	const struct css_gradient *gradient,
 	struct wb_units *out)
 {
-	static const char *const names[4][2] = {
+	static const char *const names[5][2] = {
 		{ "linear-gradient(", "repeating-linear-gradient(" },
 		{ "radial-gradient(", "repeating-radial-gradient(" },
 		{ "conic-gradient(", "repeating-conic-gradient(" },
-		{ "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(" }
+		{ "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(" },
+		{ "-webkit-radial-gradient(", "-webkit-repeating-radial-gradient(" }
 	};
 	char method[48];
 	unsigned index;
 	int repeating;
-	int legacy;
 	int name;
 	int written;
 	int error;
 
-	/*
-	 * The function's name, which tells the kind and whether it repeats; a -webkit- linear gradient from a corner keeps
-	 * its prefix, as the standard form to that corner runs at another angle.
-	 */
+	/* The function's name, preserving the -webkit- prefix on legacy gradients. */
 	if (gradient->kind < 0 || gradient->kind > 2)
 		return EINVAL;
 	name = gradient->kind;
-	legacy = computed_gradient_legacy_corner(gradient);
-	if (legacy)
+	if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_LINEAR)
 		name = 3;
+	else if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_RADIAL)
+		name = 4;
 	repeating = 0;
 	if (gradient->repeating != 0)
 		repeating = 1;
@@ -6882,26 +7217,115 @@ computed_gradient_geometry(
 	struct wb_units *out,
 	int *written)
 {
-	int legacy;
+	float legacy_angle;
 	int words;
 	int error;
 
-	/* A -webkit- linear gradient from a corner: the two sides it starts from, the horizontal one first. */
+	/* A -webkit- linear gradient writes its authored angle in degrees or starting side/corner (default top). */
 	words = 0;
-	legacy = computed_gradient_legacy_corner(gradient);
-	if (legacy) {
-		if ((gradient->corner & CSS_GRADIENT_RIGHT) != 0)
-			error = computed_ascii("left ", out);
-		else
-			error = computed_ascii("right ", out);
-		if (error != 0)
-			return error;
-		if ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0)
+	if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_LINEAR) {
+		if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_ANGLE) != 0U) {
+			legacy_angle = 90.0f - gradient->angle;
+			if (legacy_angle == 0.0f)
+				legacy_angle = 0.0f;
+			error = computed_number(legacy_angle, out);
+			if (error != 0)
+				return error;
+			error = computed_ascii("deg", out);
+			if (error != 0)
+				return error;
+			*written = 1;
+			return 0;
+		}
+		if (gradient->corner == 0) {
 			error = computed_ascii("top", out);
-		else
-			error = computed_ascii("bottom", out);
-		if (error != 0)
-			return error;
+			if (error != 0)
+				return error;
+			*written = 1;
+			return 0;
+		}
+		if ((gradient->corner & CSS_GRADIENT_RIGHT) != 0) {
+			error = computed_ascii("left", out);
+			if (error != 0)
+				return error;
+			words = 1;
+		} else if ((gradient->corner & CSS_GRADIENT_LEFT) != 0) {
+			error = computed_ascii("right", out);
+			if (error != 0)
+				return error;
+			words = 1;
+		}
+		if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) != 0) {
+			if (words != 0) {
+				error = computed_ascii(" ", out);
+				if (error != 0)
+					return error;
+			}
+			if ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0)
+				error = computed_ascii("top", out);
+			else
+				error = computed_ascii("bottom", out);
+			if (error != 0)
+				return error;
+		}
+		*written = 1;
+		return 0;
+	}
+
+	/* A -webkit- radial gradient writes its position (or center) and optional shape/size argument. */
+	if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_RADIAL) {
+		if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_POS) == 0U) {
+			error = computed_ascii("center", out);
+			if (error != 0)
+				return error;
+		} else {
+			if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_POS_X_PCT) != 0U &&
+			    gradient->at[0].kept == 0 && gradient->at[0].percent == 0.0f && gradient->at[0].pixels == 0.0f)
+				error = computed_ascii("0%", out);
+			else
+				error = computed_gradient_length(&gradient->at[0], out);
+			if (error != 0)
+				return error;
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+			if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_POS_Y_PCT) != 0U &&
+			    gradient->at[1].kept == 0 && gradient->at[1].percent == 0.0f && gradient->at[1].pixels == 0.0f)
+				error = computed_ascii("0%", out);
+			else
+				error = computed_gradient_length(&gradient->at[1], out);
+			if (error != 0)
+				return error;
+		}
+		if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_SHAPE) != 0U) {
+			error = computed_ascii(", ", out);
+			if (error != 0)
+				return error;
+			if (gradient->extent[0] == CSS_GRADIENT_EXTENT_NONE) {
+				error = computed_gradient_length(&gradient->radius[0], out);
+				if (error != 0)
+					return error;
+				error = computed_ascii(" ", out);
+				if (error != 0)
+					return error;
+				error = computed_gradient_length(&gradient->radius[1], out);
+				if (error != 0)
+					return error;
+			} else {
+				error = computed_ascii(gradient->circle != 0 ? "circle " : "ellipse ", out);
+				if (error != 0)
+					return error;
+				if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_CONTAIN) != 0U)
+					error = computed_ascii("contain", out);
+				else if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_COVER) != 0U ||
+					 (gradient->legacy_flags & CSS_GRADIENT_LEGACY_EXPLICIT_SIZE) == 0U)
+					error = computed_ascii("cover", out);
+				else
+					error = computed_name(computed_extents, 5, (int)gradient->extent[0], out);
+				if (error != 0)
+					return error;
+			}
+		}
 		*written = 1;
 		return 0;
 	}
@@ -7037,21 +7461,6 @@ computed_gradient_geometry(
 	return 0;
 }
 
-/* Tells whether a gradient is a -webkit- linear one from a corner (it runs from the corner to the corner across). */
-static int
-computed_gradient_legacy_corner(
-	const struct css_gradient *gradient)
-{
-	/* A side of each axis. */
-	if (gradient->kind != CSS_GRADIENT_LINEAR || gradient->legacy == 0)
-		return 0;
-	if ((gradient->corner & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == 0)
-		return 0;
-	if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) == 0)
-		return 0;
-	return 1;
-}
-
 /* Tells whether a gradient's center is the middle of its box, the default. */
 static int
 computed_gradient_middle(
@@ -7073,11 +7482,9 @@ computed_gradient_center(
 	const struct css_gradient *gradient,
 	struct wb_units *out)
 {
-	int offset_form;
 	int error;
 
 	/* The middle is the default. */
-	offset_form = 0;
 	if (computed_gradient_middle(gradient))
 		return 0;
 
@@ -7088,28 +7495,10 @@ computed_gradient_center(
 			return error;
 	}
 
-	/* A coordinate that is an offset from the far edge needs the four-value form: the edges and their offsets. */
+	/* The horizontal and vertical coordinates (edge offsets serialize as calc(100% - ...)). */
 	error = computed_ascii("at ", out);
 	if (error != 0)
 		return error;
-	if (gradient->at[0].percent == 100.0f && gradient->at[0].pixels != 0.0f)
-		offset_form = 1;
-	if (gradient->at[1].percent == 100.0f && gradient->at[1].pixels != 0.0f)
-		offset_form = 1;
-	if (gradient->at[0].kept != 0 || gradient->at[1].kept != 0)
-		offset_form = 0;
-	if (offset_form) {
-		error = computed_gradient_edge(&gradient->at[0], "left ", "right ", out);
-		if (error != 0)
-			return error;
-		error = computed_ascii(" ", out);
-		if (error != 0)
-			return error;
-		error = computed_gradient_edge(&gradient->at[1], "top ", "bottom ", out);
-		return error;
-	}
-
-	/* The horizontal and the vertical coordinate. */
 	error = computed_gradient_length(&gradient->at[0], out);
 	if (error != 0)
 		return error;
@@ -7117,37 +7506,6 @@ computed_gradient_center(
 	if (error != 0)
 		return error;
 	error = computed_gradient_length(&gradient->at[1], out);
-	return error;
-}
-
-/*
- * Writes one coordinate of a center as an edge and its offset: an offset back
- * from the far edge is written from that edge, any other length from the near
- * one.
- */
-static int
-computed_gradient_edge(
-	const struct css_gradient_length *length,
-	const char *near_edge,
-	const char *far_edge,
-	struct wb_units *out)
-{
-	int error;
-
-	/* From the far edge. */
-	if (length->percent == 100.0f && length->pixels != 0.0f) {
-		error = computed_ascii(far_edge, out);
-		if (error != 0)
-			return error;
-		error = computed_pixels(-(double)length->pixels, out);
-		return error;
-	}
-
-	/* From the near edge. */
-	error = computed_ascii(near_edge, out);
-	if (error != 0)
-		return error;
-	error = computed_gradient_length(length, out);
 	return error;
 }
 
@@ -7238,32 +7596,61 @@ computed_gradient_stop(
 	return error;
 }
 
-/* Writes a string in double quotes. */
+/* Writes a string in double quotes with CSSOM escaping for quotes, backslashes, and control characters. */
 static int
 computed_write_url_quoted(
 	const struct vm_string *text,
 	struct wb_units *out)
 {
+	char esc[16];
+	size_t index;
+	uint16_t unit;
 	int error;
 
 	/* The quotes around the string. */
 	error = computed_ascii("\"", out);
-	if (error != 0)
-		return error;
-	error = vm_string_append_units(text, out);
-	if (error != 0)
-		return error;
-	error = computed_ascii("\"", out);
+	for (index = 0; error == 0 && index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit == 0U) {
+			uint16_t rep = 0xfffdU;
+			error = wb_units_append(out, &rep, 1U);
+		} else if (unit <= 0x1fU || unit == 0x7fU) {
+			snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
+			error = computed_ascii(esc, out);
+		} else if (unit == '"' || unit == '\\') {
+			error = computed_ascii("\\", out);
+			if (error == 0)
+				error = wb_units_append(out, &unit, 1U);
+		} else {
+			error = wb_units_append(out, &unit, 1U);
+		}
+	}
+	if (error == 0)
+		error = computed_ascii("\"", out);
 	return error;
 }
 
-/* Tells whether a font family's name is written in quotes: it has a character other than a letter, a digit or a hyphen. */
+/* Tells whether a font family's name cannot be written as an unquoted CSS identifier. */
 static int
 computed_needs_quotes(
 	const struct vm_string *family)
 {
 	size_t index;
 	uint16_t unit;
+	uint16_t first;
+
+	if (family->length == 0U)
+		return 1;
+	first = vm_string_at(family, 0);
+	if (first >= '0' && first <= '9')
+		return 1;
+	if (first == '-') {
+		if (family->length == 1U)
+			return 1;
+		unit = vm_string_at(family, 1);
+		if (unit == '-' || (unit >= '0' && unit <= '9'))
+			return 1;
+	}
 
 	/* Each character. */
 	for (index = 0; index < family->length; index++) {
@@ -7274,12 +7661,12 @@ computed_needs_quotes(
 			continue;
 		if (unit >= '0' && unit <= '9')
 			continue;
-		if (unit == '-')
+		if (unit == '-' || unit == '_' || unit >= 0x80U)
 			continue;
 		return 1;
 	}
 
-	/* Every character is plain. */
+	/* Every character is plain and forms a valid CSS identifier. */
 	return 0;
 }
 
@@ -7644,26 +8031,34 @@ computed_calc_term(
 	return computed_ascii(" + ", out);
 }
 
-/* Writes a flex alignment keyword; start and end keep the spelling they were written in. */
+/* Writes an alignment keyword with any safe/unsafe overflow-position prefix. */
 static int
 computed_align(
 	int value,
-	int flex,
+	unsigned flags,
+	unsigned bit,
 	struct wb_units *out)
 {
 	int error;
 
+	error = 0;
+	if (value == CSS_ALIGN_ANCHOR_CENTER)
+		return computed_ascii("anchor-center", out);
+	if ((flags & (bit << 4)) != 0U)
+		error = computed_ascii("safe ", out);
+	else if ((flags & (bit << 16)) != 0U)
+		error = computed_ascii("unsafe ", out);
+	if (error != 0)
+		return error;
 	if (value == CSS_ALIGN_START) {
-		error = computed_ascii(flex ? "flex-start" : "start", out);
+		error = computed_ascii((flags & bit) != 0U ? "flex-start" : "start", out);
 		return error;
 	}
 	if (value == CSS_ALIGN_END) {
-		error = computed_ascii(flex ? "flex-end" : "end", out);
+		error = computed_ascii((flags & bit) != 0U ? "flex-end" : "end", out);
 		return error;
 	}
-	if (value == CSS_ALIGN_ANCHOR_CENTER)
-		return computed_ascii("anchor-center", out);
-	error = computed_name(computed_aligns, 10, value, out);
+	error = computed_name(computed_justifies, 14, value, out);
 	return error;
 }
 

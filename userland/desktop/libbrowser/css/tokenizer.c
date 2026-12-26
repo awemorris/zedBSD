@@ -38,6 +38,9 @@ struct css_lexer {
 	size_t position;
 	/* The current token begins after skipped comments and before any token consumption. */
 	size_t token_start;
+	/* Half-open extent of comments skipped directly before the current token. */
+	size_t comment_start;
+	size_t comment_end;
 	struct wb_arena *arena;
 	struct css_token *tokens;
 	size_t token_count;
@@ -434,8 +437,10 @@ lex_token(
 	int digit;
 	int start;
 
-	/* Comments go without a token. */
+	/* Comments go without a token, but their text is recorded for custom property serialization. */
+	lexer->comment_start = lexer->position;
 	lex_comments(lexer);
+	lexer->comment_end = lexer->position;
 	lexer->token_start = lexer->position;
 
 	/* The end of the input. */
@@ -726,6 +731,8 @@ lex_emit(
 {
 	struct css_token *token;
 	uint16_t *copy;
+	uint16_t *comments;
+	size_t comment_length;
 	int error;
 
 	/* Makes room for it, doubling the array when it is full. */
@@ -748,12 +755,28 @@ lex_emit(
 		memcpy(copy, text->data, text->length * sizeof(uint16_t));
 	}
 
+	/* Copies any leading comments skipped before this token into the arena. */
+	comments = NULL;
+	comment_length = 0;
+	if (lexer->comment_end > lexer->comment_start) {
+		comment_length = lexer->comment_end - lexer->comment_start;
+		comments = wb_arena_alloc(lexer->arena, comment_length * sizeof(uint16_t));
+		if (comments == NULL) {
+			lexer->failed = 1;
+			return;
+		}
+		memcpy(comments, lexer->units + lexer->comment_start, comment_length * sizeof(uint16_t));
+	}
+	lexer->comment_start = lexer->comment_end;
+
 	/* Fills the token in place at the end of the array. */
 	token = &lexer->tokens[lexer->token_count];
 	memset(token, 0, sizeof(*token));
 	token->type = type;
 	token->source_start = lexer->token_start;
 	token->source_end = lexer->position;
+	token->leading_comments = comments;
+	token->leading_comments_length = comment_length;
 	token->number = number;
 	token->integer = integer;
 	token->delim = delim;

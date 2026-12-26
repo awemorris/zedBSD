@@ -12,10 +12,11 @@
 WORKDIR is made if it is missing and nothing is removed from it: each run
 makes a directory of its own in it.  The test makes every input itself and
 checks the images against block numbers and values written here by hand.  It
-also loads the card with the loader's own plan (tests/mp1-place.c) and reads
-its partitions with the kernel's MBR reader.  The last line is PASS or FAIL;
-the status is 77 when a tool is missing.  It needs gcc, dtc, mtools, sfdisk
-and /usr/bin/python3.
+also loads the card with the loader's own plan (tests/mp1-place.c), reads its
+partitions with the kernel's GPT readers, and lets sgdisk and sfdisk change a
+card that has grown; those parts are skipped when sgdisk is not there.  The
+last line is PASS or FAIL; the status is 77 when a tool is missing.  It needs
+gcc, dtc, mtools, sfdisk and /usr/bin/python3.
 """
 
 import hashlib
@@ -33,7 +34,23 @@ TOOL = ROOT / "mk/platform-mp1/tools/make-mp1-image.py"
 STAGE_TOOL = ROOT / "bootloader/mp1/tools/mp1-stage.py"
 PYTHON = "/usr/bin/python3"
 SFDISK = "/usr/sbin/sfdisk"
+SGDISK = "/usr/sbin/sgdisk"
 MIB = 1048576
+
+# GUIDs as their 16 bytes lie in a GPT: the first three fields little-endian.
+TYPE_BASIC_DATA = "a2a0d0ebe5b9334487c068b6b72699c7"
+TYPE_UFS = "b67c6e51cf6ed6118ff800022d09712b"
+TYPE_SWAP = "b57c6e51cf6ed6118ff800022d09712b"
+CARD_DISK = "4264657a4452764ba1726d7031646973"
+CARD_BOOT = "4264657a4452764ba1726d7031707431"
+CARD_ROOT = "4264657a4452764ba1726d7031707432"
+CARD_SWAP = "4264657a4452764ba1726d7031707433"
+RAMDISK_DISK = "4264657a4452764ba1726d703172616d"
+RAMDISK_ROOT = "4264657a4452764ba1726d7031727431"
+
+# The ROM's header of the card: magic, start block 64, 32 blocks, the load
+# address and the entry, each 64 bits wide.
+MPBT_HEADER = struct.pack("<4sIIIIII", b"MPBT", 64, 32, 0xBF000000, 0, 0xBF000200, 0)
 
 FAILURES = []
 CHECKS = [0]
@@ -88,6 +105,67 @@ def read_at(path, offset, count):
     with path.open("rb") as stream:
         stream.seek(offset)
         return stream.read(count)
+
+
+def crc32(data):
+    """The CRC-32 of a GPT, bit by bit."""
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xEDB88320 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
+
+
+def expected_gpt(total, disk, first_usable, partitions):
+    """Returns blocks 0 to 33 and the last 33 blocks of a disk of total blocks,
+    as the UEFI specification lays them out.  partitions are (type, GUID,
+    first block, last block, name)."""
+    mbr = bytearray(512)
+    mbr[446:462] = b"\x00\x00\x02\x00\xee\xff\xff\xff" + struct.pack("<II", 1, total - 1)
+    mbr[510:512] = b"\x55\xaa"
+
+    entries = bytearray(128 * 128)
+    for index, (kind, guid, first, last, name) in enumerate(partitions):
+        entries[128 * index:128 * index + 128] = (
+            bytes.fromhex(kind) + bytes.fromhex(guid) + struct.pack("<QQQ", first, last, 0)
+            + name.encode("utf-16-le").ljust(72, b"\0"))
+
+    def header(current, alternate, table):
+        block = bytearray(b"EFI PART" + b"\x00\x00\x01\x00" + struct.pack("<IIIQQQQ", 92, 0, 0, current,
+                                                                           alternate, first_usable, total - 34)
+                          + bytes.fromhex(disk) + struct.pack("<QIII", table, 128, 128, crc32(entries)))
+        block[16:20] = struct.pack("<I", crc32(block))
+        return bytes(block).ljust(512, b"\0")
+
+    primary = bytes(mbr) + header(1, total - 1, 2) + bytes(entries)
+    backup = bytes(entries) + header(total - 1, 1, total - 33)
+    return primary, backup
+
+
+def check_card_gpt(image, total, partitions, name):
+    """Checks the card's two ends and the copy of the ROM's header."""
+    primary, backup = expected_gpt(total, CARD_DISK, 2048, partitions)
+    check(image.stat().st_size == total * 512, "%s: %d blocks, not %d" % (name, image.stat().st_size // 512, total))
+    block = read_at(image, 0, 512)
+    check(block[:28] == MPBT_HEADER, "%s: the ROM's header %r" % (name, block[:28]))
+    check(block[28:] == primary[28:512], "%s: the protective MBR" % name)
+    check(read_at(image, 512, 33 * 512) == primary[512:], "%s: the primary GPT" % name)
+    check(read_at(image, (total - 33) * 512, 33 * 512) == backup, "%s: the backup GPT" % name)
+    check(read_at(image, 64 * 512, 512) == MPBT_HEADER + bytes(512 - 28), "%s: the header's copy" % name)
+
+
+def verify_with_tools(image, name):
+    """Checks that sfdisk and, when it is there, sgdisk find no fault."""
+    result = run([SFDISK, "--verify", image], 60)
+    check(result.returncode == 0 and b"No errors detected" in result.stdout,
+          "%s: sfdisk --verify: %r" % (name, result.stdout))
+    if shutil.which(SGDISK) is None:
+        print("skipped: %s: no sgdisk" % name)
+        return
+    result = run([SGDISK, "-v", image], 60)
+    check(result.returncode == 0 and b"No problems found" in result.stdout,
+          "%s: sgdisk -v: %r" % (name, result.stdout))
 
 
 def find_in(path, needle, start, end):
@@ -146,7 +224,7 @@ def make_inputs(work):
     inputs["config"] = write(files / "zedbsd.cfg",
                              b"kernel=vmunix\nrootpart=PARTLABEL=zedBSD-root\ncpus=1\n")
     inputs["config-card"] = write(files / "zedbsd-card.cfg",
-                                  b"kernel=vmunix\nrootpart=PARTUUID=4d503153-02\ncpus=1\n")
+                                  b"kernel=vmunix\nrootpart=PARTLABEL=zedBSD-root-sd\ncpus=1\n")
     inputs["root"] = write(files / "root.img", generator.randbytes(3 * MIB))
     inputs["ramdisk-root"] = write(files / "ramdisk-root.img", generator.randbytes(2 * MIB))
     inputs["swap"] = write(files / "swap.img", generator.randbytes(3 * MIB // 2))
@@ -229,19 +307,18 @@ def test_tree(work):
 def test_ramdisk(work, inputs):
     output = work / "ramdisk.img"
     expect_status(tool("ramdisk", "--root", inputs["ramdisk-root"], "--size-mib", 4, output), 0, "ramdisk")
-    check(output.stat().st_size == 4 * MIB, "ramdisk: 4 MiB")
-    check(read_at(output, MIB, 2 * MIB) == inputs["ramdisk-root"].read_bytes(), "ramdisk: the root at block 2048")
 
-    # The GPT: a protective MBR, the header at block 1 and one entry, zedBSD-root.
-    check(read_at(output, 446 + 4, 1) == b"\xee", "ramdisk: a protective MBR")
-    check(read_at(output, 512, 8) == b"EFI PART", "ramdisk: the GPT header")
-    entry = read_at(output, 2 * 512, 128)
-    check(entry[:16] == bytes.fromhex("b67c6e51cf6ed6118ff800022d09712b"), "ramdisk: the type of a UFS root")
-    check(struct.unpack_from("<QQ", entry, 32) == (2048, 2048 + 4096 - 1), "ramdisk: blocks 2048 to 6143")
-    check(entry[56:128] == "zedBSD-root".encode("utf-16-le").ljust(72, b"\0"), "ramdisk: the name")
-    check(read_at(output, 2 * 512 + 128, 127 * 128) == bytes(127 * 128), "ramdisk: one partition")
-    result = run([SFDISK, "--verify", output], 60)
-    check(result.returncode == 0 and b"No errors detected" in result.stdout, "ramdisk: sfdisk --verify: %r" % result.stdout)
+    # The whole image: the GPT of one partition zedBSD-root at block 2048, the
+    # first usable block 34, the root and zeros.
+    primary, backup = expected_gpt(8192, RAMDISK_DISK, 34,
+                                   [(TYPE_UFS, RAMDISK_ROOT, 2048, 6143, "zedBSD-root")])
+    root = inputs["ramdisk-root"].read_bytes()
+    expected = bytearray(4 * MIB)
+    expected[:len(primary)] = primary
+    expected[MIB:MIB + len(root)] = root
+    expected[-len(backup):] = backup
+    check(output.read_bytes() == bytes(expected), "ramdisk: every byte")
+    verify_with_tools(output, "ramdisk")
 
     wrong = work / "ramdisk-wrong.img"
     expect_status(tool("ramdisk", "--root", inputs["ramdisk-root"], "--size-mib", 5, wrong), 1,
@@ -267,16 +344,6 @@ def card_arguments(inputs, ramdisk=None, swap=True, boot_mib=129, **replaced):
     return arguments
 
 
-def mbr_entries(path):
-    """Returns (status, type, first block, blocks) of the four MBR entries."""
-    block = read_at(path, 0, 512)
-    entries = []
-    for index in range(4):
-        status, _, kind, _, first, sectors = struct.unpack_from("<B3sB3sII", block, 446 + 16 * index)
-        entries.append((status, kind, first, sectors))
-    return entries
-
-
 def extract(image, name, target):
     result = run(["mcopy", "-n", "-i", "%s@@%d" % (image, MIB), "::/" + name, target], 600)
     return target.read_bytes() if result.returncode == 0 else None
@@ -284,18 +351,23 @@ def extract(image, name, target):
 
 def test_layout(work, inputs, image, ramdisk):
     """Checks the card with the ramdisk, the swap and a 129 MiB boot partition."""
-    # 129 MiB of boot partition from block 2048, the 3 MiB root and the swap.
-    empty = (0, 0, 0, 0)
-    expected = [(0, 0x0C, 2048, 264192), (0, 0xA5, 266240, 6144), (0, 0x82, 272384, 4096), empty]
-    check(mbr_entries(image) == expected, "disk: the MBR table %r" % mbr_entries(image))
-    check(image.stat().st_size == 276480 * 512, "disk: the image's size")
-    block = read_at(image, 0, 512)
-    check(block[:4] == b"MPBT", "disk: the ROM's header")
-    check(block[28:440] == bytes(412), "disk: block 0 is empty before the signature")
-    check(block[440:446] == b"\x53\x31\x50\x4d\x00\x00", "disk: the disk signature")
-    check(block[510:512] == b"\x55\xaa", "disk: the MBR signature")
-    result = run([SFDISK, "--verify", image], 60)
-    check(result.returncode == 0 and b"No errors detected" in result.stdout, "disk: sfdisk --verify: %r" % result.stdout)
+    # 129 MiB of boot partition from block 2048, the 3 MiB root, the 2 MiB for
+    # the 1.5 MiB swap, then 1 MiB that ends with the backup GPT.
+    partitions = [(TYPE_BASIC_DATA, CARD_BOOT, 2048, 266239, "mp1-boot"),
+                  (TYPE_UFS, CARD_ROOT, 266240, 272383, "zedBSD-root-sd"),
+                  (TYPE_SWAP, CARD_SWAP, 272384, 276479, "zedBSD-swap")]
+    check_card_gpt(image, 278528, partitions, "disk")
+    verify_with_tools(image, "disk")
+
+    # The stages between the table and block 2048, and nothing in the gaps.
+    for what, block, source, length in (("stage 1", 65, "stage1", 31 * 512), ("stage 2", 96, "stage2", None),
+                                        ("the stage 2 copy", 1056, "stage2", None)):
+        data = inputs[source].read_bytes()
+        length = length or len(data)
+        check(read_at(image, block * 512, length) == data.ljust(length, b"\0"), "disk: %s" % what)
+    for first, after in ((34, 64), (2016, 2048)):
+        check(read_at(image, first * 512, (after - first) * 512) == bytes((after - first) * 512),
+              "disk: blocks %d to %d are empty" % (first, after - 1))
 
     # The FAT32 volume: 2 KiB clusters, 65783 of them, and the serial.
     bpb = read_at(image, MIB, 512)
@@ -319,7 +391,7 @@ def test_layout(work, inputs, image, ramdisk):
 def build_place(work):
     """Builds tests/mp1-place.c with the loader's plan."""
     sources = ["tests/mp1-place.c", "bootloader/mp1/boot-plan.c", "bootloader/mp1/fdt-fill.c",
-               "bootloader/common/fat32-read.c", "bootloader/bios/fat-directory.c",
+               "bootloader/common/fat32-read.c", "bootloader/common/gpt-read.c", "bootloader/bios/fat-directory.c",
                "bootloader/common/fdt-walk.c", "bootloader/uefi/zedbsd-config.c", "bootloader/uefi/elf64.c"]
     program = work / "mp1-place"
     result = run(["gcc", "-std=gnu11", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
@@ -367,8 +439,8 @@ def test_variants(work, inputs, ramdisk):
             check(("ok swap" in text) == use_swap, "%s: swap reported %s" % (name, text))
             check(("ok ramdisk.img" in text) == use_ramdisk, "%s: ramdisk reported %s" % (name, text))
             if not use_swap:
-                check(mbr_entries(image)[2] == (0, 0, 0, 0), "%s: no swap entry" % name)
-                check(image.stat().st_size == 272384 * 512, "%s: the size without swap" % name)
+                check_card_gpt(image, 274432, [(TYPE_BASIC_DATA, CARD_BOOT, 2048, 266239, "mp1-boot"),
+                                               (TYPE_UFS, CARD_ROOT, 266240, 272383, "zedBSD-root-sd")], name)
             check(run([PYTHON, "-I", STAGE_TOOL, "check", image], 60).returncode == 0, "%s: mp1-stage.py check" % name)
             images[(use_ramdisk, use_swap)] = image
 
@@ -388,8 +460,9 @@ def test_default_size(work, inputs):
     image = work / "card-default.img"
     arguments = card_arguments(inputs, None, True, None, config=inputs["config-card"])
     expect_status(tool("disk", *arguments, image), 0, "disk with the default size")
-    check(mbr_entries(image)[0] == (0, 0x0C, 2048, 524288), "default: 256 MiB of boot partition")
-    check(mbr_entries(image)[1] == (0, 0xA5, 526336, 6144), "default: the root follows")
+    check_card_gpt(image, 538624, [(TYPE_BASIC_DATA, CARD_BOOT, 2048, 526335, "mp1-boot"),
+                                   (TYPE_UFS, CARD_ROOT, 526336, 532479, "zedBSD-root-sd"),
+                                   (TYPE_SWAP, CARD_SWAP, 532480, 536575, "zedBSD-swap")], "default")
 
 
 def test_limits(work, inputs, ramdisk):
@@ -491,7 +564,7 @@ def config_cases():
         ("65 lines", kernel + b"\n" * 64, "too-many-lines", False),
         ("a line of 511", kernel + long_line, "ok", True),
         ("a line of 512", kernel + b"a=" + b"b" * 510 + b"\n", "line-too-long", False),
-        ("raw swaps and boot0:", kernel + b"swap0=PARTUUID=4d503153-03\nswap1=/dev/sd0c\n"
+        ("raw swaps and boot0:", kernel + b"swap0=PARTUUID=7a656442-5244-4b76-a172-6d7031707433\nswap1=/dev/sd0c\n"
          b"overlay-root=boot0:../x\nswap2=swap.bin\n", "ok", True),
         # 20 bytes of boot0=UUID=4D50-3146, five times a space and 511, and a
         # space and 490: 3071.
@@ -565,7 +638,8 @@ def test_refusals(work, inputs, ramdisk):
     files.mkdir()
     cases = [
         ("a stage 1 of 15873 bytes", {"stage1": write(files / "stage1.big", bytes(15873))}, "at most 15872"),
-        ("a stage 2 of 507905 bytes", {"stage2": write(files / "stage2.big", bytes(507905))}, "at most 507904"),
+        ("a stage 2 of 491521 bytes", {"stage2": write(files / "stage2.big", bytes(491521))},
+         "stage 2 is 491521 bytes, at most 491520"),
         ("a stage 2 of 64 bytes", {"stage2": write(files / "stage2.head", bytes(64))}, "64 byte header"),
         ("a stage 2 without its header", {"stage2": write(files / "stage2.bad", bytes(100))}, "mp1-stage.py install failed"),
         ("a device tree without its mark", {"dtb": write(files / "zero.dtb", bytes(100))}, "not a device tree"),
@@ -600,11 +674,15 @@ def test_damage(inputs, image, ramdisk):
     """Damages one byte at a time and expects check to see each."""
     arguments = card_arguments(inputs, ramdisk)
     boot_end = 266240 * 512
+    total = 278528
     places = {
-        "the ROM's header": 0, "the ROM's sector count": 8, "block 0 before the MBR": 100,
-        "the disk signature": 440, "the MBR table": 446 + 12, "stage 1": 512 + 100,
-        "stage 2": 32 * 512 + 70, "the stage 2 copy": 1024 * 512 + 70,
+        "the ROM's header": 0, "the ROM's sector count": 8, "block 0 before the protective MBR": 100,
+        "the old disk signature's place": 440, "the protective MBR": 446 + 12,
+        "the GPT's first usable block": 512 + 40, "the GPT's entries": 2 * 512 + 56,
+        "the header's copy": 64 * 512 + 4, "the rest of the header's copy": 64 * 512 + 100,
+        "stage 1": 65 * 512 + 100, "stage 2": 96 * 512 + 70, "the stage 2 copy": 1056 * 512 + 70,
         "the root": 266240 * 512 + 100, "the swap": 272384 * 512 + 100,
+        "the backup entries": (total - 33) * 512 + 56, "the backup header": (total - 1) * 512 + 8,
     }
     for name, source in (("sbi.bin", inputs["sbi"]), ("mp1.dtb", inputs["dtb"]), ("vmunix", inputs["kernel"]),
                          ("zedbsd.cfg", inputs["config"]), ("ramdisk.img", ramdisk)):
@@ -654,6 +732,7 @@ def test_damage(inputs, image, ramdisk):
 
 
 PARTITION_PROGRAM = r"""
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -666,8 +745,6 @@ PARTITION_PROGRAM = r"""
 
 static FILE *image;
 
-const struct partition_scheme drv_partition_scheme_gpt = { .name = "gpt-stand-in", .scan = NULL };
-
 int disk_read(struct disk *disk, uint64_t lba, uint32_t blocks, void *buffer)
 {
 	(void)disk;
@@ -677,7 +754,17 @@ int disk_read(struct disk *disk, uint64_t lba, uint32_t blocks, void *buffer)
 }
 
 void *kern_malloc(size_t bytes) { return malloc(bytes); }
+void *kern_calloc(size_t count, size_t size) { return calloc(count, size); }
 void kern_free(void *memory) { free(memory); }
+
+void kern_logf(const char *format, ...)
+{
+	va_list arguments;
+
+	va_start(arguments, format);
+	vfprintf(stderr, format, arguments);
+	va_end(arguments);
+}
 
 int main(int argc, char **argv)
 {
@@ -692,7 +779,7 @@ int main(int argc, char **argv)
 	if (image == NULL || fseek(image, 0, SEEK_END) != 0)
 		return 1;
 	size = ftell(image);
-	disk = calloc(1, 4096);
+	disk = calloc(1, sizeof(*disk));
 	disk->d_block_size = 512U;
 	disk->d_block_count = (uint64_t)size / 512U;
 	memset(entries, 0, sizeof(entries));
@@ -700,8 +787,9 @@ int main(int argc, char **argv)
 	printf("count %d\n", count);
 	for (index = 0; index < count; index++)
 		if (entries[index].p_block_count != 0)
-			printf("%llu %llu %s\n", (unsigned long long)entries[index].p_start_block,
-			       (unsigned long long)entries[index].p_block_count, entries[index].p_uuid);
+			printf("%llu %llu %s %s\n", (unsigned long long)entries[index].p_start_block,
+			       (unsigned long long)entries[index].p_block_count, entries[index].p_uuid,
+			       entries[index].p_label);
 	free(disk);
 	fclose(image);
 	return 0;
@@ -709,22 +797,110 @@ int main(int argc, char **argv)
 """
 
 
-def test_partitions(work, image):
-    """Reads the card's partitions with the kernel's pcat and MBR readers."""
+def build_partitions(work):
+    """Builds the program that reads a card with the kernel's pcat, GPT and MBR
+    readers."""
     source = write(work / "partitions.c", PARTITION_PROGRAM.encode())
     program = work / "partitions"
     result = run(["gcc", "-std=gnu11", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                   "-fno-sanitize-recover=all", "-I", ROOT / "include", source,
-                  ROOT / "src/drivers/disklabel/pcat.c", ROOT / "src/drivers/disklabel/mbr.c",
-                  "-o", program], 600)
+                  ROOT / "src/drivers/disklabel/pcat.c", ROOT / "src/drivers/disklabel/gpt.c",
+                  ROOT / "src/drivers/disklabel/mbr.c", "-o", program], 600)
     check(result.returncode == 0, "partitions: builds: %s" % result.stderr.decode(errors="replace"))
+    return program if result.returncode == 0 else None
+
+
+# What the kernel finds on the card with the swap.
+CARD_PARTITIONS = ["count 3",
+                   "2048 264192 7a656442-5244-4b76-a172-6d7031707431 mp1-boot",
+                   "266240 6144 7a656442-5244-4b76-a172-6d7031707432 zedBSD-root-sd",
+                   "272384 4096 7a656442-5244-4b76-a172-6d7031707433 zedBSD-swap"]
+
+
+def check_partitions(program, image, name):
+    """Checks the partitions the kernel finds on a card."""
+    result = run([program, image], 60)
+    expect_status(result, 0, name)
+    found = result.stdout.decode().splitlines()
+    check(found == CARD_PARTITIONS, "%s: %r %s" % (name, found, result.stderr.decode(errors="replace")))
+
+
+def check_same_load(work, place, image, reference, name):
+    """Checks that the loader puts the same things in memory from image as it
+    put into the directory reference."""
+    out = work / name
+    out.mkdir()
+    result = run([place, image, out], 600)
+    expect_status(result, 0, name)
     if result.returncode != 0:
         return
-    result = run([program, image], 60)
-    expect_status(result, 0, "partitions")
-    expected = ["count 4", "2048 264192 4d503153-01", "266240 6144 4d503153-02", "272384 4096 4d503153-03"]
-    found = result.stdout.decode().splitlines()
-    check(found == expected, "partitions: %r" % found)
+    names = sorted(path.name for path in reference.iterdir() if path.suffix != ".dtb" and path.suffix != ".dts")
+    check(sorted(path.name for path in out.iterdir()) == names, "%s: the same files" % name)
+    for entry in names:
+        check((out / entry).read_bytes() == (reference / entry).read_bytes(), "%s: %s" % (name, entry))
+
+
+def copy_card(image, target, extra=0):
+    """Copies the card and grows it by extra bytes, as writing the image to a
+    larger card does.  The copy stays sparse."""
+    with image.open("rb") as source, target.open("wb") as stream:
+        offset = 0
+        while chunk := source.read(MIB):
+            if chunk.count(0) != len(chunk):
+                stream.seek(offset)
+                stream.write(chunk)
+            offset += len(chunk)
+        stream.truncate(offset + extra)
+    return target
+
+
+def damage(image, offset):
+    with image.open("r+b") as stream:
+        stream.seek(offset)
+        byte = stream.read(1)
+        stream.seek(offset)
+        stream.write(bytes([byte[0] ^ 0xff]))
+
+
+def test_partitions(work, place, image, reference):
+    """Reads the card, one with a broken primary GPT and one that has grown with
+    the kernel's readers and with the loader."""
+    files = work / "partitions-test"
+    files.mkdir()
+    program = build_partitions(files)
+    if program is None:
+        return
+    broken = copy_card(image, files / "broken.img")
+    damage(broken, 512 + 40)
+    grown = copy_card(image, files / "grown.img", 100 * MIB)
+    for name, card in (("made", image), ("broken-primary", broken), ("grown", grown)):
+        check_partitions(program, card, "partitions, %s" % name)
+        check_same_load(files, place, card, reference, "place-%s" % name)
+
+
+def test_tools(work, place, image, reference):
+    """Lets sgdisk and sfdisk change a card that has grown, with and without
+    moving the backup GPT first, and loads it."""
+    if shutil.which(SGDISK) is None:
+        print("skipped: the changes by sgdisk and sfdisk: no sgdisk")
+        return
+    files = work / "tools"
+    files.mkdir()
+    for moved in (True, False):
+        name = "moved" if moved else "unmoved"
+        card = copy_card(image, files / (name + ".img"), 100 * MIB)
+        if moved:
+            result = run([SGDISK, "-e", card], 60)
+            expect_status(result, 0, "tools, %s: sgdisk -e" % name)
+        result = run([SGDISK, "-c", "3:renamed", card], 60)
+        expect_status(result, 0, "tools, %s: sgdisk -c" % name)
+        result = subprocess.run([SFDISK, "--append", str(card)], input=b",,L\n", capture_output=True, timeout=60)
+        expect_status(result, 0, "tools, %s: sfdisk --append" % name)
+        result = run([PYTHON, "-I", STAGE_TOOL, "check", card], 60)
+        expect_status(result, 0, "tools, %s: mp1-stage.py check" % name)
+        print("tools, %s: %s" % (name, " / ".join(line for line in result.stdout.decode().splitlines()
+                                                  if line.startswith("partition table"))))
+        check_same_load(files, place, card, reference, "place-%s" % name)
 
 
 def main():
@@ -753,14 +929,15 @@ def main():
     test_place(work, program, inputs, images[(True, True)], ramdisk,
                b"boot0=UUID=4D50-3146 rootpart=PARTLABEL=zedBSD-root cpus=1", "place-ramdisk")
     test_place(work, program, inputs, images[(False, True)], None,
-               b"boot0=UUID=4D50-3146 rootpart=PARTUUID=4d503153-02 cpus=1", "place-noramdisk")
+               b"boot0=UUID=4D50-3146 rootpart=PARTLABEL=zedBSD-root-sd cpus=1", "place-noramdisk")
 
     test_config(work, inputs)
     test_refusals(work, inputs, ramdisk)
     test_limits(work, inputs, ramdisk)
     test_fit(work, inputs)
     test_damage(inputs, images[(True, True)], ramdisk)
-    test_partitions(work, images[(True, True)])
+    test_partitions(work, program, images[(True, True)], work / "place-ramdisk")
+    test_tools(work, program, images[(True, True)], work / "place-ramdisk")
 
     print("%d checks in %s" % (CHECKS[0], work))
     if FAILURES:

@@ -42,10 +42,13 @@
  * boxes the new tree builds are searched for the ones they hold.
  *
  * An element of a box in the previous tree may have been freed by the collector
- * since that tree was made: the index only compares its address and never reads
- * it.  An element made later at the same address that finds such a box does not
- * take it: an element that entered the document carries a change bit, and an
- * element with no style held has its layout bit set when its style is computed.
+ * since that tree was made (a page keeps the nodes of its layout and of a whole
+ * previous one, not those a previous tree some boxes were taken from still
+ * names, and not every tree is a page's): the index only compares its address
+ * and never reads it.  An element made later at the same address that finds
+ * such a box does not take it: an element that entered the document carries a
+ * change bit, and an element with no style held has its layout bit set when its
+ * style is computed.
  * This is an invariant to keep: no code may read the node of a box of the
  * previous tree.
  */
@@ -304,7 +307,7 @@ layout_reuse_replayable(
 
 /*
  * Enters a box of the previous tree in the index (the box of an element; a second one of the same element makes it ambiguous).
- * The box's element is not read: it may have been freed since the previous tree was made.
+ * The box's element is not read: not every previous tree has its nodes kept alive (see the head of this file).
  */
 static int
 reuse_note(

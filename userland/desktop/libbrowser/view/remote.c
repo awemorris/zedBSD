@@ -6093,6 +6093,18 @@ remote_input(
 		return;
 	}
 
+	/* A press given up: no mouseup and no click, its capture and drags end, and Space is not armed. */
+	order = strcmp(entry->type, "cancel");
+	if (order == 0) {
+		remote->press_button = -1;
+		page->space_armed = 0;
+		(void)page_pointer_mouse(page, PAGE_POINTER_CANCEL, &pointer, &canceled);
+		(void)page_list_box_release(page, 1);
+		(void)page_range_release(page);
+		page_selecting_forget(page);
+		return;
+	}
+
 	/* A move: the boundary events, pointermove and mousemove (to the element that captures the pointer, if one does). */
 	order = strcmp(entry->type, "mousemove");
 	if (order == 0) {

@@ -511,7 +511,7 @@ struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
 	unsigned char writable;
-	/* Whether the box's node was an element when the box was made (a tree keeps no node alive: the collector may free it later, and only the pointer is compared then). */
+	/* Whether the box's node was an element when the box was made (a tree keeps no node alive itself: a page does those of its layout, but once a new tree is being made of a previous one, only the pointer of a previous box's node is compared). */
 	unsigned char node_element;
 	/* Whether the box has content-visibility hidden and its content was made anyway (in a tree built to answer a script's question), laid out as a contained box. */
 	unsigned char unskipped;
@@ -567,6 +567,8 @@ struct layout_box {
 	/* The alignment written safe: an overflowing box starts at the area's start instead. */
 	int static_x_safe;
 	int static_y_safe;
+	/* The box is out of the flow and stands right before inline content that follows a block: at the start of its lines. */
+	int static_before_lines;
 	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
 	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */
@@ -936,6 +938,8 @@ struct layout_box {
 	/* How far the box's own transform moved its border box from where the layout placed it: the translation. */
 	layout_unit transform_dx;
 	layout_unit transform_dy;
+	/* Motion-path transform state (allocated in tree->arena when offset-path is active; NULL otherwise). */
+	struct layout_motion *motion;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
@@ -1207,6 +1211,7 @@ struct layout_tree {
 	struct layout_counter *counters;
 	size_t counter_count;
 	size_t counter_capacity;
+	size_t counter_floor;
 	int quote_depth;
 	/* The number the list item built last took (its list-item counter's value), for its marker. */
 	int list_value;
@@ -1472,6 +1477,20 @@ int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
 struct layout_box *layout_above(const struct layout_box *box);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
+/*
+ * Motion-path state held by a box with an active offset-path (layout/motion.c).
+ */
+struct layout_motion {
+	struct css_matrix matrix;
+	float view_width;
+	float view_height;
+	int set;
+};
+
+struct vec_path;
+int layout_motion_point(const struct vec_path *path, float distance, int percent, int *closed, float *x, float *y, float *angle);
+void layout_motion_place(struct layout_box *box, layout_unit x, layout_unit y);
+
 /* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
 struct layout_paint_map {
 	float a, b, c, d;
@@ -1527,6 +1546,41 @@ layout_containment(
 	    display == CSS_DISPLAY_TABLE_COLUMN)
 		bits &= 8U;
 	return bits;
+}
+
+/*
+ * Tells whether containment on the root element or its first HTML body child
+ * stops propagation of body properties to the viewport, canvas, and initial
+ * containing block (css-contain-2 section 2).
+ */
+static inline int
+layout_propagation_stopped(
+	const struct layout_box *root)
+{
+	const struct layout_box *child;
+
+	if (root == NULL)
+		return 0;
+
+	/* Containment on the root element stops propagation from the body. */
+	if (root->style != NULL &&
+	    (root->style->contain != 0 ||
+	     root->style->container_type != CSS_CONTAINER_NORMAL ||
+	     root->style->content_visibility != 0))
+		return 1;
+
+	/* Containment on the first HTML body child also stops propagation. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
+			continue;
+		if (child->style != NULL &&
+		    (child->style->contain != 0 ||
+		     child->style->container_type != CSS_CONTAINER_NORMAL ||
+		     child->style->content_visibility != 0))
+			return 1;
+		break;
+	}
+	return 0;
 }
 
 /*

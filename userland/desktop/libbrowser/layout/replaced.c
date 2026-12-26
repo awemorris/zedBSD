@@ -145,6 +145,12 @@ layout_replaced_size(
 	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
+	/* A standalone SVG document's root <svg> without an explicit width fills the viewport. */
+	if (!width_given && box->parent == NULL && replaced_is_svg(box) && containing_width < LAYOUT_MEASURE_ROOM) {
+		width = replaced_content_size(box, containing_width, CSS_LEFT, CSS_RIGHT);
+		width_given = 1;
+	}
+
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
 	height = 0;
 	height_given = 0;
@@ -158,6 +164,12 @@ layout_replaced_size(
 	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 
+	/* A standalone SVG document's root <svg> without an explicit height fills the viewport. */
+	if (!height_given && box->parent == NULL && replaced_is_svg(box) && height_definite) {
+		height = replaced_content_size(box, containing_height, CSS_TOP, CSS_BOTTOM);
+		height_given = 1;
+	}
+
 	/*
 	 * An aspect-ratio replaces the image's own ratio (auto keeps the image's
 	 * when it has one).  It relates the box-sizing boxes, so under border-box
@@ -168,7 +180,7 @@ layout_replaced_size(
 	frame_y = 0;
 	if (box->style->aspect_ratio > 0.0f && (!box->style->aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
 		ratio_override = 1;
-		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		}
@@ -183,6 +195,10 @@ layout_replaced_size(
 			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
+		} else if (layout_replaced_fills(box)) {
+			height = (layout_unit)(sideways ? (float)width * box->image->view_ratio : (float)width / box->image->view_ratio);
+		} else if (width == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
+			height = 0;
 		}
 	} else if (height_given && !width_given) {
 		width = natural_width;
@@ -190,6 +206,10 @@ layout_replaced_size(
 			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
+		} else if (layout_replaced_fills(box)) {
+			width = (layout_unit)(sideways ? (float)height / box->image->view_ratio : (float)height * box->image->view_ratio);
+		} else if (height == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
+			width = 0;
 		}
 	} else if (!width_given && !height_given) {
 		width = natural_width;
@@ -648,6 +668,8 @@ layout_replaced_ratio(
 		if (replaced_attribute(box, "width", &width) || box->image->no_ratio)
 			return 0;
 		*ratio = (float)box->image->width / (float)box->image->height;
+		if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			*ratio = 1.0f / *ratio;
 		return 1;
 	}
 
@@ -657,6 +679,8 @@ layout_replaced_ratio(
 		if (canvas_width <= 0 || canvas_height <= 0)
 			return 0;
 		*ratio = (float)canvas_width / (float)canvas_height;
+		if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			*ratio = 1.0f / *ratio;
 		return 1;
 	}
 	return 0;

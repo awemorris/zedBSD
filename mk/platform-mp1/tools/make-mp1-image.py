@@ -22,12 +22,16 @@
 
 The card, in 512-byte blocks:
 
-  blocks 0 to 2047  the boot ROM's header, the MBR and the two loader stages
-                    (bootloader/mp1/tools/mp1-stage.py writes them)
-  partition 1       FAT32 from block 2048: sbi.bin, mp1.dtb, vmunix,
-                    zedbsd.cfg and, if there is one, ramdisk.img
-  partition 2       the UFS root
-  partition 3       the swap, if there is one
+  block 0             the boot ROM's header and the protective MBR
+  blocks 1 to 33      the GPT's header and entries
+  block 64            a copy of the ROM's header
+  blocks 65 to 2015   the loader's stages (bootloader/mp1/tools/mp1-stage.py
+                      writes them and the two headers)
+  partition 1         mp1-boot, FAT32 from block 2048: sbi.bin, mp1.dtb,
+                      vmunix, zedbsd.cfg and, if there is one, ramdisk.img
+  partition 2         zedBSD-root-sd, the UFS root
+  partition 3         zedBSD-swap, the swap, if there is one
+  the last 33 blocks  the backup GPT, 1 MiB or more after the last partition
 
 Errors are one line on the standard error and exit status 1, the output is
 left as it was and no half-written file stays.
@@ -45,6 +49,7 @@ import sys
 import uuid
 import zlib
 from pathlib import Path
+from typing import NamedTuple
 
 SECTOR = 512
 MIB = 1024 * 1024
@@ -61,7 +66,7 @@ CONFIG_MAX = 4096
 
 # The stage 2 loader has a 64 byte header and at most this much in all.
 STAGE2_HEADER_BYTES = 64
-STAGE2_MAX = 507904
+STAGE2_MAX = 491520
 
 # What the loader takes in zedbsd.cfg (bootloader/uefi/zedbsd-config.h) and
 # the most text the kernel's command line holds (include/kern/boot.h).
@@ -76,18 +81,18 @@ ELF_RISCV = 243
 # A device tree starts with this mark.
 DTB_MAGIC = b"\xd0\x0d\xfe\xed"
 
-# The card's layout.  Partition 1 starts where the loader's part ends.
+# The card's layout.  The loader's part lies between the GPT's table and
+# partition 1; the sizes of the stages are those of bootloader/mp1/mp1.h.
 PARTITION_LBA = 2048
-STAGE1_LBA = 1
+HEADER_BYTES = 28
+HEADER_COPY_LBA = 64
+STAGE1_LBA = 65
 STAGE1_BYTES = 31 * SECTOR
-STAGE2_LBA = 32
-STAGE2_COPY_LBA = 1024
-DISK_SIGNATURE = 0x4D503153
-MBR_TABLE = 446
-MBR_FAT32 = 0x0C
-MBR_UFS = 0xA5
-MBR_SWAP = 0x82
-MBR_MAX_SECTORS = 0xFFFFFFFF
+STAGE2_LBA = 96
+STAGE2_COPY_LBA = 1056
+
+# The loader addresses the card with 32-bit block numbers.
+DISK_MAX_SECTORS = 0xFFFFFFFF
 
 # FAT32 of the boot partition: 2 KiB clusters, 32 reserved sectors, two FATs.
 # The loader takes a volume of 65525 clusters or more, which needs 129 MiB.
@@ -101,18 +106,40 @@ FAT_MINIMUM_MIB = 129
 # make the same image.
 MTOOLS_TIME = "315532800"
 
-# The GPT of the ramdisk's image.
+# The GPTs of the card and of the ramdisk's image.  The card's first usable
+# block is 2048, so that other tools put no partition over the loader.
 GPT_ENTRY_COUNT = 128
 GPT_ENTRY_SIZE = 128
 GPT_ENTRY_SECTORS = GPT_ENTRY_COUNT * GPT_ENTRY_SIZE // SECTOR
+GPT_PRIMARY_SECTORS = 2 + GPT_ENTRY_SECTORS
+GPT_BACKUP_SECTORS = GPT_ENTRY_SECTORS + 1
+BASIC_DATA_TYPE = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
 ROOT_TYPE = uuid.UUID("516e7cb6-6ecf-11d6-8ff8-00022d09712b")
+SWAP_TYPE = uuid.UUID("516e7cb5-6ecf-11d6-8ff8-00022d09712b")
+CARD_GUID = uuid.UUID("7a656442-5244-4b76-a172-6d7031646973")
+CARD_BOOT_GUID = uuid.UUID("7a656442-5244-4b76-a172-6d7031707431")
+CARD_ROOT_GUID = uuid.UUID("7a656442-5244-4b76-a172-6d7031707432")
+CARD_SWAP_GUID = uuid.UUID("7a656442-5244-4b76-a172-6d7031707433")
 RAMDISK_GUID = uuid.UUID("7a656442-5244-4b76-a172-6d703172616d")
 RAMDISK_ROOT_GUID = uuid.UUID("7a656442-5244-4b76-a172-6d7031727431")
-ROOT_LABEL = "zedBSD-root"
+BOOT_LABEL = "mp1-boot"
+CARD_ROOT_LABEL = "zedBSD-root-sd"
+SWAP_LABEL = "zedBSD-swap"
+RAMDISK_ROOT_LABEL = "zedBSD-root"
 
 
 class ToolError(Exception):
     """A failure that is reported as one line."""
+
+
+class Partition(NamedTuple):
+    """One partition of a GPT."""
+
+    type: uuid.UUID
+    guid: uuid.UUID
+    label: str
+    first: int
+    sectors: int
 
 
 def input_size(path: Path, what: str, limit: int | None = None) -> int:
@@ -280,20 +307,53 @@ def make_tree(args: argparse.Namespace) -> None:
     os.chmod(output, stat.S_IMODE(os.stat(source).st_mode))
 
 
-# ramdisk: a GPT disk that holds the small root.
+# The GPT of the card and of the ramdisk's image.
 
 
-def gpt_header(current: int, backup: int, first: int, last: int, entries_lba: int,
-               entries_crc: int) -> bytes:
+def gpt_header(disk_guid: uuid.UUID, current: int, backup: int, first: int, last: int,
+               entries_lba: int, entries_crc: int) -> bytes:
     """Returns a GPT header block."""
 
     def pack(crc: int) -> bytes:
         return struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x00010000, 92,
                            crc, 0, current, backup, first, last,
-                           RAMDISK_GUID.bytes_le, entries_lba, GPT_ENTRY_COUNT,
+                           disk_guid.bytes_le, entries_lba, GPT_ENTRY_COUNT,
                            GPT_ENTRY_SIZE, entries_crc)
 
     return pack(zlib.crc32(pack(0))).ljust(SECTOR, b"\0")
+
+
+def gpt_blocks(total: int, disk_guid: uuid.UUID, first_usable: int,
+               partitions: list[Partition]) -> tuple[bytes, bytes]:
+    """Returns the two ends of a disk of total blocks with these partitions:
+    blocks 0 to 33 (the protective MBR, the primary header and its entries) and
+    the last 33 blocks (the backup entries and header)."""
+    backup_header = total - 1
+    backup_entries = backup_header - GPT_ENTRY_SECTORS
+    last_usable = backup_entries - 1
+
+    entries = bytearray(GPT_ENTRY_COUNT * GPT_ENTRY_SIZE)
+    for index, partition in enumerate(partitions):
+        struct.pack_into("<16s16sQQQ72s", entries, index * GPT_ENTRY_SIZE,
+                         partition.type.bytes_le, partition.guid.bytes_le, partition.first,
+                         partition.first + partition.sectors - 1, 0,
+                         partition.label.encode("utf-16-le"))
+    entries_crc = zlib.crc32(bytes(entries))
+
+    # The protective MBR covers the disk after block 0, as far as 32 bits go.
+    mbr = bytearray(SECTOR)
+    mbr[0x1BE:0x1CE] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE, b"\xff\xff\xff",
+                                   1, min(total - 1, 0xFFFFFFFF))
+    mbr[510:512] = b"\x55\xaa"
+
+    primary = bytes(mbr) + gpt_header(disk_guid, 1, backup_header, first_usable, last_usable,
+                                      2, entries_crc) + bytes(entries)
+    backup = bytes(entries) + gpt_header(disk_guid, backup_header, 1, first_usable, last_usable,
+                                         backup_entries, entries_crc)
+    return primary, backup
+
+
+# ramdisk: a GPT disk that holds the small root.
 
 
 def make_ramdisk(args: argparse.Namespace) -> None:
@@ -308,38 +368,19 @@ def make_ramdisk(args: argparse.Namespace) -> None:
         raise ToolError("--size-mib is %d, but a %d MiB root needs %d" % (args.size_mib, size // MIB, needed))
 
     total = args.size_mib * SECTORS_PER_MIB
-    first = PARTITION_LBA
-    last = first + size // SECTOR - 1
-    backup_header = total - 1
-    backup_entries = backup_header - GPT_ENTRY_SECTORS
-    first_usable = 2 + GPT_ENTRY_SECTORS
-    last_usable = backup_entries - 1
-
-    entries = bytearray(GPT_ENTRY_COUNT * GPT_ENTRY_SIZE)
-    entries[:GPT_ENTRY_SIZE] = struct.pack(
-        "<16s16sQQQ72s", ROOT_TYPE.bytes_le, RAMDISK_ROOT_GUID.bytes_le, first, last, 0,
-        ROOT_LABEL.encode("utf-16-le"))
-    entries_crc = zlib.crc32(bytes(entries))
+    root = Partition(ROOT_TYPE, RAMDISK_ROOT_GUID, RAMDISK_ROOT_LABEL, PARTITION_LBA, size // SECTOR)
+    primary, backup = gpt_blocks(total, RAMDISK_GUID, GPT_PRIMARY_SECTORS, [root])
 
     partial = replace_output(args.output)
     try:
         with partial.open("wb") as image:
             image.truncate(total * SECTOR)
 
-            # The protective MBR.
-            mbr = bytearray(SECTOR)
-            mbr[0x1BE:0x1CE] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE,
-                                           b"\xff\xff\xff", 1, total - 1)
-            mbr[510:512] = b"\x55\xaa"
-            image.write(mbr)
-
             # The primary table, the root, and the backup table at the end.
-            image.write(gpt_header(1, backup_header, first_usable, last_usable, 2, entries_crc))
-            image.write(entries)
-            copy_into(image, args.root, first * SECTOR)
-            image.seek(backup_entries * SECTOR)
-            image.write(entries)
-            image.write(gpt_header(backup_header, 1, first_usable, last_usable, backup_entries, entries_crc))
+            image.write(primary)
+            copy_into(image, args.root, root.first * SECTOR)
+            image.seek((total - GPT_BACKUP_SECTORS) * SECTOR)
+            image.write(backup)
         os.replace(partial, args.output)
     finally:
         partial.unlink(missing_ok=True)
@@ -497,31 +538,25 @@ def plan(args: argparse.Namespace) -> dict:
                         % (FAT_MINIMUM_MIB, args.boot_mib))
     check_fit(args.boot_mib, sizes)
 
-    # The partitions follow one another, each from a MiB boundary.
-    partitions = [(MBR_FAT32, PARTITION_LBA, args.boot_mib * SECTORS_PER_MIB)]
-    next_lba = PARTITION_LBA + args.boot_mib * SECTORS_PER_MIB
-    partitions.append((MBR_UFS, next_lba, mib_up(root_size) // SECTOR))
-    next_lba += mib_up(root_size) // SECTOR
+    # The partitions follow one another, each from a MiB boundary, and the
+    # backup GPT ends the MiB after the last.
+    boot = Partition(BASIC_DATA_TYPE, CARD_BOOT_GUID, BOOT_LABEL, PARTITION_LBA,
+                     args.boot_mib * SECTORS_PER_MIB)
+    root = Partition(ROOT_TYPE, CARD_ROOT_GUID, CARD_ROOT_LABEL, boot.first + boot.sectors,
+                     mib_up(root_size) // SECTOR)
+    partitions = [boot, root]
     if args.swap is not None:
-        partitions.append((MBR_SWAP, next_lba, mib_up(swap_size) // SECTOR))
-        next_lba += mib_up(swap_size) // SECTOR
-    if next_lba > MBR_MAX_SECTORS:
-        raise ToolError("the image is larger than an MBR can describe")
-    return {"partitions": partitions, "sectors": next_lba}
+        partitions.append(Partition(SWAP_TYPE, CARD_SWAP_GUID, SWAP_LABEL, root.first + root.sectors,
+                                    mib_up(swap_size) // SECTOR))
+    total = partitions[-1].first + partitions[-1].sectors + SECTORS_PER_MIB
+    if total > DISK_MAX_SECTORS:
+        raise ToolError("the image is larger than the loader can read")
+    return {"partitions": partitions, "sectors": total}
 
 
-def mbr_block(layout: dict) -> bytes:
-    """Returns block 0 with the MBR: the disk signature and the partitions."""
-    block = bytearray(SECTOR)
-    block[440:444] = struct.pack("<I", DISK_SIGNATURE)
-    for index, (kind, first, sectors) in enumerate(layout["partitions"]):
-        entry = MBR_TABLE + 16 * index
-        # The partitions are found by their block numbers, so the old
-        # cylinder, head and sector fields hold the largest value.
-        block[entry:entry + 16] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", kind,
-                                              b"\xfe\xff\xff", first, sectors)
-    block[510:512] = b"\x55\xaa"
-    return bytes(block)
+def card_gpt(layout: dict) -> tuple[bytes, bytes]:
+    """Returns the two ends of the card's GPT."""
+    return gpt_blocks(layout["sectors"], CARD_GUID, PARTITION_LBA, layout["partitions"])
 
 
 def tools_environment() -> dict:
@@ -561,12 +596,15 @@ def make_disk(args: argparse.Namespace) -> None:
 
 def write_card(args: argparse.Namespace, layout: dict, environment: dict, partial: Path) -> None:
     """Writes the card into the new file partial."""
+    primary, backup = card_gpt(layout)
     with partial.open("wb") as image:
         image.truncate(layout["sectors"] * SECTOR)
-        image.write(mbr_block(layout))
+        image.write(primary)
+        image.seek((layout["sectors"] - GPT_BACKUP_SECTORS) * SECTOR)
+        image.write(backup)
 
     # The boot partition's file system and files.
-    boot_sectors = layout["partitions"][0][2]
+    boot_sectors = layout["partitions"][0].sectors
     run_command(["mformat", "-i", volume(partial), "-F", "-T", str(boot_sectors),
                  "-H", str(PARTITION_LBA), "-h", "64", "-s", "32",
                  "-c", str(FAT_SECTORS_PER_CLUSTER), "-N", FAT_SERIAL, "-v", "ZEDBSD", "::"],
@@ -575,9 +613,9 @@ def write_card(args: argparse.Namespace, layout: dict, environment: dict, partia
         run_command(["mcopy", "-i", volume(partial), str(source), "::/" + name], "mcopy", environment)
 
     with partial.open("r+b") as image:
-        copy_into(image, args.root, layout["partitions"][1][1] * SECTOR)
+        copy_into(image, args.root, layout["partitions"][1].first * SECTOR)
         if args.swap is not None:
-            copy_into(image, args.swap, layout["partitions"][2][1] * SECTOR)
+            copy_into(image, args.swap, layout["partitions"][2].first * SECTOR)
 
     # The boot ROM's header and the loader, and a look at them.
     stage = [sys.executable, str(STAGE_TOOL)]
@@ -709,6 +747,33 @@ def check_entries(image, sectors: int, files: dict) -> None:
     print("ok directory")
 
 
+def check_tables(image, layout: dict) -> None:
+    """Compares the GPT and the copy of the ROM's header with what the card
+    should hold.  Block 0's first bytes are the ROM's header, which
+    mp1-stage.py checks; the gaps around the loader are not looked at."""
+    primary, backup = card_gpt(layout)
+    image.seek(0)
+    block = image.read(SECTOR)
+    if block[HEADER_BYTES:] != primary[HEADER_BYTES:SECTOR]:
+        raise ToolError("block 0 does not hold the protective MBR")
+    print("ok block 0")
+
+    image.seek(SECTOR)
+    if image.read(len(primary) - SECTOR) != primary[SECTOR:]:
+        raise ToolError("the primary GPT is not the one expected")
+    print("ok GPT")
+
+    image.seek(HEADER_COPY_LBA * SECTOR)
+    if image.read(SECTOR) != block[:HEADER_BYTES].ljust(SECTOR, b"\0"):
+        raise ToolError("block %d does not hold a copy of the ROM's header" % HEADER_COPY_LBA)
+    print("ok header copy")
+
+    image.seek((layout["sectors"] - GPT_BACKUP_SECTORS) * SECTOR)
+    if image.read(len(backup)) != backup:
+        raise ToolError("the backup GPT is not the one expected")
+    print("ok backup GPT")
+
+
 def check_disk(args: argparse.Namespace) -> None:
     """Reads the image in the order the machine starts from it."""
     layout = plan(args)
@@ -725,21 +790,15 @@ def check_disk(args: argparse.Namespace) -> None:
     stage2_size = input_size(args.stage2, "stage 2")
     stage2_blocks = (stage2_size + SECTOR - 1) // SECTOR * SECTOR
     with args.output.open("rb") as image:
-        # Behind the header, block 0 holds the MBR and nothing else.
-        expected = mbr_block(layout)
-        image.seek(28)
-        found = image.read(SECTOR - 28)
-        if found != expected[28:]:
-            raise ToolError("block 0 does not hold the expected MBR")
-        print("ok block 0")
+        check_tables(image, layout)
 
         check_region(image, "stage 1", STAGE1_LBA * SECTOR, args.stage1, STAGE1_BYTES)
         check_region(image, "stage 2", STAGE2_LBA * SECTOR, args.stage2, stage2_blocks)
         check_region(image, "stage 2 copy", STAGE2_COPY_LBA * SECTOR, args.stage2, stage2_blocks)
 
         files = dict(boot_files(args))
-        check_boot_sector(image, layout["partitions"][0][2])
-        check_entries(image, layout["partitions"][0][2], files)
+        check_boot_sector(image, layout["partitions"][0].sectors)
+        check_entries(image, layout["partitions"][0].sectors, files)
 
     # The files the loader reads, in its order.
     sys.stdout.flush()
@@ -755,10 +814,10 @@ def check_disk(args: argparse.Namespace) -> None:
 
     with args.output.open("rb") as image:
         root = layout["partitions"][1]
-        check_region(image, "root", root[1] * SECTOR, args.root, root[2] * SECTOR)
+        check_region(image, "root", root.first * SECTOR, args.root, root.sectors * SECTOR)
         if args.swap is not None:
             swap = layout["partitions"][2]
-            check_region(image, "swap", swap[1] * SECTOR, args.swap, swap[2] * SECTOR)
+            check_region(image, "swap", swap.first * SECTOR, args.swap, swap.sectors * SECTOR)
 
 
 def main(arguments: list[str]) -> int:

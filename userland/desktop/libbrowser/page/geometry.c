@@ -2165,6 +2165,110 @@ page_computed_style(
 	return geometry_computed_style(page, element, style);
 }
 
+/* Cascades every element in a DOM subtree when layout is not yet available (no fonts or viewport size). */
+static void
+geometry_cascade_subtree(
+	struct page *page,
+	struct dom_node *root,
+	struct css_style *style)
+{
+	struct dom_node *node;
+	struct dom_node *next;
+
+	/* Pre-order walk of the subtree without recursion. */
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT)
+			(void)geometry_cascade(page, (struct dom_element *)node, style, NULL);
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != NULL && node != root && node->next == NULL)
+			node = node->parent;
+		if (node == NULL || node == root)
+			break;
+		next = node->next;
+		node = next;
+	}
+}
+
+/*
+ * Lists the CSS transitions and animations the page runs under root in composite order,
+ * after bringing style and layout (including container queries) up to date.
+ */
+int
+page_css_animations(
+	void *context,
+	const struct dom_node *root,
+	struct wb_vector *out)
+{
+	struct page *page;
+	struct css_style *style;
+	struct dom_node *walk_root;
+
+	/* Resolves the page that owns root's document. */
+	if (root != NULL && root->document != NULL)
+		page = page_of_document(context, root->document);
+	else
+		page = context;
+	if (page == NULL)
+		return 0;
+
+	/* Brings style and layout up to date before reading active motions (which also creates page->motions). */
+	if (!geometry_layout(page)) {
+		walk_root = root != NULL ? (struct dom_node *)root : (page->document != NULL ? &page->document->node : NULL);
+		if (walk_root != NULL) {
+			style = malloc(sizeof(*style));
+			if (style != NULL) {
+				geometry_cascade_subtree(page, walk_root, style);
+				free(style);
+			}
+		}
+	}
+	if (page->motions == NULL)
+		return 0;
+	return css_motions_list(page->motions, root, out);
+}
+
+/*
+ * Controls a CSS animation or transition by serial on the page owning document,
+ * asking for a rendering update when its clock or state changes.
+ */
+int
+page_css_animation_control(
+	void *context,
+	struct dom_document *document,
+	uint32_t serial,
+	int operation,
+	double time,
+	double *elapsed)
+{
+	struct page *page;
+	int error;
+
+	/* Resolves the page that owns document. */
+	if (document != NULL)
+		page = page_of_document(context, document);
+	else
+		page = context;
+	if (page == NULL || page->motions == NULL)
+		return ENOENT;
+
+	/* Applies the query or state transition in the motions table. */
+	error = css_motions_animation_control(page->motions, serial, operation, time, elapsed);
+	if (error != 0)
+		return error;
+
+	/* An operation that changed it marked its element for a new style and layout: a rendering update is asked for. */
+	if (operation != 0) {
+		page->motions_none = 0;
+		if (page->window != NULL)
+			(void)bind_rendering_request(page->window);
+	}
+	return 0;
+}
+
 /* Computes the style of an element of the page's document as page_computed_style does: its box's, or else the cascade's. */
 static int
 geometry_computed_style(
@@ -2595,7 +2699,9 @@ page_viewport_user_axes(
 	from = tree->root;
 	if (from == NULL || from->style == NULL)
 		return;
-	if (from->style->overflow_x == CSS_OVERFLOW_VISIBLE && from->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
+	if (!layout_propagation_stopped(from) &&
+	    from->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
+	    from->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
 		for (child = from->first_child; child != NULL; child = child->next) {
 			if (child->node != NULL && child->style != NULL && dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY)) {
 				from = child;
@@ -3168,7 +3274,7 @@ geometry_tree_box_layout(
 	if (first != NULL && block && first->kind == LAYOUT_BLOCK) {
 		if (scroll)
 			geometry_scroll_size(first, box);
-		box->scrolls = first->parent != NULL && (first->style->overflow_x == CSS_OVERFLOW_HIDDEN ||
+		box->scrolls = layout_clips(first) && (first->style->overflow_x == CSS_OVERFLOW_HIDDEN ||
 		    first->style->overflow_x == CSS_OVERFLOW_SCROLL || first->style->overflow_x == CSS_OVERFLOW_AUTO ||
 		    first->style->overflow_y == CSS_OVERFLOW_HIDDEN || first->style->overflow_y == CSS_OVERFLOW_SCROLL ||
 		    first->style->overflow_y == CSS_OVERFLOW_AUTO);

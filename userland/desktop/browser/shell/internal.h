@@ -236,6 +236,14 @@ struct shell_target {
 	VkSemaphore rendered;
 };
 
+/* Host memory a picture is copied from into a swapchain image: its buffer, mapped, and its size (NULL: none made). */
+struct shell_present_copy {
+	VkBuffer buffer;
+	VkDeviceMemory memory;
+	void *mapped;
+	VkDeviceSize size;
+};
+
 /*
  * The Vulkan objects that show the page in the window: the instance with
  * the window's surface, the device (lent to the view, which draws with
@@ -282,14 +290,13 @@ struct shell_present {
 	VkFence video_fence[2];
 	int video_busy[2];
 
-	/* Whether the swapchain's images take copies (the question's card, copied over the page), and the card's host memory. */
+	/* Whether the swapchain's images take copies (the question's card and the row of tabs, copied over the page). */
 	int copy;
 	/* Whether the swapchain's images can be copied out of (a backdrop-filter reads the page drawn so far). */
 	int copy_source;
-	VkBuffer overlay;
-	VkDeviceMemory overlay_memory;
-	void *overlay_mapped;
-	VkDeviceSize overlay_size;
+	/* The host memory the card and the row are copied from, each its own. */
+	struct shell_present_copy card;
+	struct shell_present_copy row;
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
@@ -328,10 +335,10 @@ struct shell_present {
 };
 
 /*
- * A picture copied over the page's frame in its middle (the question
- * about a page that does not respond, prompt.c): 0xAARRGGBB words, width
- * by height, packed rows (width 0: none), and how many words the memory
- * holds.
+ * A picture copied over the page's frame (the question about a page that
+ * does not respond, prompt.c, in its middle; the row of tabs, tabs.c, along
+ * its top): 0xAARRGGBB words, width by height, packed rows (width 0:
+ * none), and how many words the memory holds.
  */
 struct shell_overlay {
 	uint32_t *pixels;
@@ -405,6 +412,9 @@ struct shell_cpu_frame {
  *   whether it changed since the drawing thread took it; the drawing
  *   thread copies it into drawn_overlay, its own, before it draws.
  *
+ * - strip, strip_changed and drawn_strip: the row of tabs, the same way
+ *   (shell_render_strip; width 0: none).  The page is drawn below its rows.
+ *
  * told is set (atomically) when the drawing thread woke the window's
  * thread and cleared by the window's thread before it reads the state, so
  * that a run of frames wakes it once.
@@ -471,6 +481,9 @@ struct shell_render {
 	struct shell_overlay overlay;
 	int overlay_changed;
 	struct shell_overlay drawn_overlay;
+	struct shell_overlay strip;
+	int strip_changed;
+	struct shell_overlay drawn_strip;
 	int told;
 	struct shell_video *video;
 	int video_pending;
@@ -576,15 +589,23 @@ struct shell_latency {
 };
 
 /*
+ * The marks of a page's navigation written so far (stats.c), kept with the
+ * page's tab: nav is the navigation the marks written belong to, and written
+ * says for each of its marks whether its line was written.
+ */
+struct shell_marks {
+	int64_t nav;
+	int written[8];
+};
+
+/*
  * The window's counters for the diagnostic lines (stats.c, on when the
  * environment has BROWSER_STATS): the lines of the view's counters and of
  * the marks of its navigations, which the window's thread writes while it
  * runs.  started_us and last_line_us are the clock of libkeiland (when the
  * counting began, and when the last STATS line was written), period_us the
- * time between two of the lines.  marks_nav is
- * the navigation the marks written belong to, and marks_written says for
- * each of its marks whether its line was written.  read is the last reading
- * of the counters, kept here because it is large.
+ * time between two of the lines.  read is the last reading of the counters,
+ * kept here because it is large.
  *
  * It is the window's thread's, and lives for the whole run.
  */
@@ -593,8 +614,6 @@ struct shell_stats {
 	uint64_t started_us;
 	uint64_t last_line_us;
 	uint64_t period_us;
-	int64_t marks_nav;
-	int marks_written[8];
 	struct browser_stats read;
 };
 
@@ -643,6 +662,9 @@ struct shell_video {
 	uint64_t area;
 	uint64_t seen_us;
 	unsigned told;
+
+	/* The rows of the frame the page is drawn below (the row of tabs), added to each layer's place; the drawing thread's. */
+	int top;
 };
 
 /* The script of the window's input for the tests (autopilot.c): its state is private to it. */
@@ -656,6 +678,70 @@ struct shell_autopilot;
 
 /* The evdev code of Esc, which the shell's shortcuts read and the script of input queues. */
 #define SHELL_KEY_ESCAPE	1U
+
+/*
+ * The row of a window's tabs (tabs.c): the tabs it shows and their names,
+ * how it lays them out, where the pointer is and what it presses, and its
+ * picture, which the shell hands to the drawing thread or the CPU path.
+ */
+
+/* The row's height, in units (pixels at 100 %). */
+#define SHELL_TABS_HEIGHT	30
+
+/* The most tabs a window holds. */
+#define SHELL_TABS_MAX		32U
+
+/* The longest name the row keeps for a tab, in bytes. */
+#define SHELL_TABS_LABEL_MAX	256U
+
+/* What of the row a point is on: its ground, a tab, a tab's close mark, or the "+". */
+enum shell_tabs_part {
+	SHELL_TABS_NONE,
+	SHELL_TABS_TAB,
+	SHELL_TABS_CLOSE,
+	SHELL_TABS_NEW
+};
+
+/* What a button on the row asks of the shell. */
+enum shell_tabs_action {
+	SHELL_TABS_ACTION_NONE,
+	SHELL_TABS_ACTION_SWITCH,
+	SHELL_TABS_ACTION_CLOSE,
+	SHELL_TABS_ACTION_NEW
+};
+
+/* A point found on the row: the part (SHELL_TABS_*) and its tab. */
+struct shell_tabs_hit {
+	int part;
+	unsigned index;
+};
+
+/*
+ * The row: the text it writes the names with (the caller's), the window's
+ * width and scale it is laid out at with its height in pixels, the tabs and
+ * the front one, their names, the layout in units (the row's width, the
+ * "+"'s left, a tab's width, how far it is scrolled), what the pointer is
+ * over and what a button holds, the picture and whether it is stale.
+ */
+struct shell_tab_row {
+	struct kl_text *text;
+	uint32_t width;
+	uint32_t height;
+	unsigned scale;
+	unsigned count;
+	unsigned front;
+	char labels[SHELL_TABS_MAX][SHELL_TABS_LABEL_MAX];
+	int units;
+	int plus;
+	int each;
+	int offset;
+	struct shell_tabs_hit hover;
+	struct shell_tabs_hit pressed;
+	uint32_t pressed_button;
+	uint32_t *pixels;
+	size_t pixel_count;
+	int changed;
+};
 
 /* The titlebar's controls. */
 #define SHELL_CONTROL_BACK	1U
@@ -812,6 +898,7 @@ void shell_app_close(struct kl_app *app);
 int shell_window_open(struct shell_window *window, struct kl_app *app, uint32_t width, uint32_t height, const char *title, unsigned present);
 int shell_window_pending(const struct shell_window *window);
 void shell_window_drop(struct shell_window *window);
+void shell_window_drop_text(struct shell_window *window);
 int shell_window_take(struct shell_window *window, struct shell_event *event);
 void shell_window_title(struct shell_window *window, const char *title);
 void shell_window_wheel(struct shell_window *window, int x, int y, int dx, int dy);
@@ -853,12 +940,16 @@ void shell_keys_open(struct shell_keys *keys, struct kl_app *app);
 void shell_keys_start(struct shell_keys *keys, struct kl_window *window, struct browser_view *view, const struct browser_authenticator_request *request);
 void shell_keys_round(struct shell_keys *keys);
 void shell_keys_close(struct shell_keys *keys);
+void shell_keys_abort(struct shell_keys *keys, const struct browser_view *view);
+void shell_keys_drop(struct shell_keys *keys, const struct browser_view *view);
 enum browser_authenticator_status shell_keys_status(unsigned error);
 
 /* The view's clipboard requests (clipboard.c). */
 int shell_clipboard_ask(struct shell_clipboard *clipboard, struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);
 void shell_clipboard_paste(struct shell_clipboard *clipboard, struct kl_window *window, int32_t number, int code);
 void shell_clipboard_close(struct shell_clipboard *clipboard, struct kl_window *window);
+void shell_clipboard_fail(struct shell_clipboard *clipboard, struct kl_window *window);
+void shell_clipboard_drop(struct shell_clipboard *clipboard, struct kl_window *window, const struct browser_view *view);
 
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);
@@ -872,12 +963,14 @@ VkResult shell_present_resize(struct shell_present *present, struct browser_view
 void shell_present_drop(struct shell_present *present, struct browser_view *view);
 int shell_present_memory_error(VkResult result);
 VkResult shell_present_premultiply(struct shell_present *present, struct browser_view *view, int on);
-VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *overlay,
-    struct shell_video *video, uint64_t *serial);
+VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *strip,
+    const struct shell_overlay *overlay, struct shell_video *video, uint64_t *serial);
 int shell_present_fence_take(struct shell_present *present);
 int shell_present_fence_signaled(struct shell_present *present, int index);
 int shell_present_fence_wait(struct shell_present *present, int index, uint64_t nanoseconds);
 void shell_present_close(struct shell_present *present, struct browser_view *view);
+void shell_present_detach(struct shell_present *present, struct browser_view *view);
+VkResult shell_present_attach(struct shell_present *present, struct browser_view *view);
 
 /* The drawing thread (render.c). */
 int shell_render_init(struct shell_render *render);
@@ -891,6 +984,7 @@ struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int 
 int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height, double *drawn, uint64_t *shown_us);
 void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
+void shell_render_strip(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_stop(struct shell_render *render, void (*pump)(void *context), void *context);
 void shell_render_close(struct shell_render *render);
 void shell_render_presented(struct shell_render *render, uint64_t copied_bytes);
@@ -928,7 +1022,25 @@ void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *ren
 void shell_prompt_take_fingers(struct shell_prompt *prompt, struct shell_touch *touch);
 int shell_prompt_touch(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,
     const struct shell_touch_event *event, uint64_t now_ms);
+void shell_prompt_switch(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_close(struct shell_prompt *prompt);
+
+/* The row of a window's tabs (tabs.c). */
+void shell_tabs_init(struct shell_tab_row *row, struct kl_text *text);
+void shell_tabs_release(struct shell_tab_row *row);
+uint32_t shell_tabs_height(unsigned scale);
+void shell_tabs_resize(struct shell_tab_row *row, uint32_t width, unsigned scale);
+void shell_tabs_set(struct shell_tab_row *row, unsigned count, unsigned front);
+void shell_tabs_label(struct shell_tab_row *row, unsigned index, const char *label);
+void shell_tabs_redraw(struct shell_tab_row *row);
+void shell_tabs_hit(const struct shell_tab_row *row, int x, int y, int pointed, struct shell_tabs_hit *hit);
+void shell_tabs_motion(struct shell_tab_row *row, int x, int y);
+void shell_tabs_leave(struct shell_tab_row *row);
+int shell_tabs_button(struct shell_tab_row *row, int x, int y, uint32_t button, int pressed, int pointed, unsigned *index);
+unsigned shell_tabs_after_close(unsigned count, unsigned closed);
+void shell_tabs_cancel(struct shell_tab_row *row);
+const uint32_t *shell_tabs_draw(struct shell_tab_row *row);
+void shell_tabs_name(const char *title, const char *url, char *out, size_t size);
 
 /* The diagnostic clock of the window's thread (latency.c). */
 int shell_latency_start(struct shell_latency *latency, struct kl_app *app);
@@ -937,7 +1049,7 @@ void shell_latency_stop(struct shell_latency *latency);
 
 /* The counters of the diagnostic lines (stats.c). */
 int shell_stats_open(struct shell_stats *stats);
-int shell_stats_round(struct shell_stats *stats, struct browser_view *view, struct shell_render *render, uint64_t now_us);
+int shell_stats_round(struct shell_stats *stats, struct shell_marks *marks, struct browser_view *view, struct shell_render *render, uint64_t now_us);
 void shell_stats_line(struct shell_stats *stats, struct browser_view *view, struct shell_render *render, const char *word);
 
 /* The script of the window's input for the tests (autopilot.c). */

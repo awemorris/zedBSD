@@ -171,6 +171,8 @@ struct js_token {
 	double number;
 };
 
+struct js_property;
+
 /*
  * The lexer: the source, where it is, the line it is on and where that
  * line starts, the token just read, and whether the source is a module
@@ -195,6 +197,9 @@ struct js_lexer {
 	uint32_t previous_end;
 	struct js_token token;
 	struct js_parser *parser;
+	/* Cached Unicode ID_Start and ID_Continue tables for non-ASCII identifier characters. */
+	const struct js_property *id_start;
+	const struct js_property *id_continue;
 	struct wb_units cooked;
 	struct wb_units raw;
 };
@@ -210,6 +215,7 @@ struct js_context {
 	int in_async;
 	int in_class_field;
 	int in_static_block;
+	int in_parameters;
 	int no_arguments;
 	int strict;
 	int super_call;
@@ -217,6 +223,10 @@ struct js_context {
 	int new_target;
 	int in_iteration;
 	int in_switch;
+	/* Position + 1 of the last yield/await expression or await identifier in this context (0: none), for arrow parameter checks. */
+	uint32_t last_yield;
+	uint32_t last_await;
+	uint32_t last_await_ident;
 	struct js_label *labels;
 };
 

@@ -88,6 +88,7 @@ static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
 static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
+static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -136,7 +137,8 @@ static void box_marker_changed(struct layout_box *target, struct layout_box *top
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
-static void box_transform_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
+static void box_transform_reference(const struct layout_box *box, layout_unit *offset_x, layout_unit *offset_y, layout_unit *width, layout_unit *height);
+static void box_transform_offset(struct layout_box *box, layout_unit x, layout_unit y, layout_unit *dx, layout_unit *dy);
 static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
@@ -310,6 +312,7 @@ box_build_tree(
 			tree->counters = NULL;
 			tree->counter_count = 0;
 			tree->counter_capacity = 0;
+			tree->counter_floor = 0;
 			return error;
 		}
 		break;
@@ -320,6 +323,7 @@ box_build_tree(
 	tree->counters = NULL;
 	tree->counter_count = 0;
 	tree->counter_capacity = 0;
+	tree->counter_floor = 0;
 	tree->quote_depth = 0;
 
 	/* The styles are all given: the computing ahead is done, and tells what it did. */
@@ -555,6 +559,7 @@ layout_build_unskipped_within(
 	tree->counters = NULL;
 	tree->counter_count = 0;
 	tree->counter_capacity = 0;
+	tree->counter_floor = 0;
 	tree->quote_depth = 0;
 	if (error != 0 || !*made) {
 		*made = 0;
@@ -890,7 +895,7 @@ box_unskip_within(
 	/* Where holder is: its relative offset is in holder's place, and its transform's translation moves the root as it moved holder. */
 	dx = 0;
 	dy = 0;
-	box_transform_offset(root, &dx, &dy);
+	box_transform_offset(root, root->x, root->y, &dx, &dy);
 	root->x = 0;
 	root->y = 0;
 	layout_absolute(root, holder->x - dx, holder->y - dy);
@@ -1176,7 +1181,7 @@ layout_absolute(
 		box_relative_offset(box, &dx, &dy);
 		box->transform_dx = 0;
 		box->transform_dy = 0;
-		box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+		box_transform_offset(box, box->x + x + dx, box->y + y + dy, &box->transform_dx, &box->transform_dy);
 		layout_reuse_shift(box, x + dx + box->transform_dx, y + dy + box->transform_dy);
 		return;
 	}
@@ -1185,7 +1190,7 @@ layout_absolute(
 	box_relative_offset(box, &dx, &dy);
 	box->transform_dx = 0;
 	box->transform_dy = 0;
-	box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+	box_transform_offset(box, box->x + x + dx, box->y + y + dy, &box->transform_dx, &box->transform_dy);
 	box->x += x + dx + box->transform_dx;
 	box->y += y + dy + box->transform_dy;
 
@@ -1404,10 +1409,14 @@ layout_z_index_applies(
  */
 static int
 box_linear_part(
+	const struct layout_box *box,
 	const struct css_style *style,
 	struct css_matrix *matrix)
 {
-	css_transform_own_matrix(style, 0.0f, 0.0f, matrix);
+	const struct css_matrix *offset;
+
+	offset = box != NULL && box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+	css_transform_own_matrix_moved(style, 0.0f, 0.0f, offset, matrix);
 	return fabsf(matrix->a - 1.0f) >= 1e-5f || fabsf(matrix->d - 1.0f) >= 1e-5f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
 }
 
@@ -1424,22 +1433,23 @@ layout_paint_map(
 {
 	const struct css_length *origin;
 	struct css_matrix matrix;
+	layout_unit offset_x;
+	layout_unit offset_y;
 	layout_unit width;
 	layout_unit height;
 
 	/* A block, or a replaced piece of a line (which has its place too), whose transform has a linear part. */
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
 		return 0;
-	if (!box_linear_part(box->style, &matrix))
+	if (!box_linear_part(box, box->style, &matrix))
 		return 0;
 	out->a = matrix.a;
 	out->b = matrix.b;
 	out->c = matrix.c;
 	out->d = matrix.d;
 
-	/* The origin, from the border box's top left. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	/* The origin, from the reference box's top left. */
+	box_transform_reference(box, &offset_x, &offset_y, &width, &height);
 	origin = box->style->transform_origin;
 	out->origin_x = 0;
 	out->origin_y = 0;
@@ -1451,8 +1461,8 @@ layout_paint_map(
 		out->origin_y = layout_from_px(origin[1].value);
 	else if (css_length_relative(&origin[1]))
 		out->origin_y = layout_length_percent(height, &origin[1]);
-	out->origin_x += box->x;
-	out->origin_y += box->y;
+	out->origin_x += box->x + offset_x;
+	out->origin_y += box->y + offset_y;
 	return 1;
 }
 
@@ -1501,7 +1511,7 @@ layout_paints_effect(
 	int masked;
 
 	/* A transform with a linear part. */
-	if (box_linear_part(box->style, &matrix))
+	if (box_linear_part(box, box->style, &matrix))
 		return 1;
 
 	/* A filter (the root's is not applied), a clip-path, a clip: rect() of a positioned box. */
@@ -1555,7 +1565,8 @@ box_makes_context(
 	if (box->kind == LAYOUT_INLINE) {
 		if (box->split_part == 3)
 			return 0;
-		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0))
+		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0 ||
+		    (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL)))
 			return 1;
 		masked = css_style_masked(style);
 		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
@@ -1822,8 +1833,9 @@ layout_clips(
 		is_body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 	}
 
-	/* The body gives its overflow to the viewport when the root keeps visible. */
+	/* The body gives its overflow to the viewport when the root keeps visible and propagation is not stopped. */
 	if (is_body &&
+	    !layout_propagation_stopped(box->parent) &&
 	    box->parent->style->overflow_x == CSS_OVERFLOW_VISIBLE &&
 	    box->parent->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
@@ -2410,18 +2422,16 @@ box_root_flow(
 	struct layout_tree *tree,
 	struct layout_box *root)
 {
-	const struct dom_element *element;
 	struct css_style *style;
 	struct layout_box *child;
-	int is_body;
 
-	/* The first child box of a body element. */
+	/* Containment on the root or body stops writing-mode and direction propagation. */
+	if (layout_propagation_stopped(root))
+		return 0;
+
+	/* The first child box of an HTML body element. */
 	for (child = root->first_child; child != NULL; child = child->next) {
-		if (child->node == NULL || child->node->type != DOM_ELEMENT)
-			continue;
-		element = (const struct dom_element *)child->node;
-		is_body = vm_string_equal_ascii(element->local_name, "body");
-		if (!is_body)
+		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
 			continue;
 
 		/* Its flow is the root's. */
@@ -2766,6 +2776,9 @@ box_build_element(
 	int is_iframe;
 	int is_loaded_object;
 	int list_value;
+	size_t saved_counter_floor;
+	int saved_quote_depth;
+	int scoped_style;
 	int atomic;
 	int kind;
 	int item;
@@ -2775,6 +2788,9 @@ box_build_element(
 	foreign = tree->foreign_next;
 	tree->foreign_next = NULL;
 	content = NULL;
+	saved_counter_floor = 0;
+	saved_quote_depth = 0;
+	scoped_style = 0;
 
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -3051,6 +3067,14 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_AHEAD, started);
 	}
 
+	/* Style containment scopes counter mutations and quote depth to the box's subtree. */
+	if ((layout_containment(box) & 8U) != 0U) {
+		saved_counter_floor = tree->counter_floor;
+		saved_quote_depth = tree->quote_depth;
+		tree->counter_floor = tree->counter_count;
+		scoped_style = 1;
+	}
+
 	/* The ::before box, the children, the ::after box, then the fix-ups a block needs. */
 	started = 0;
 	if (tree->construct_profile)
@@ -3123,6 +3147,10 @@ box_build_element(
 done:
 	/* The counters the element's descendants made go out of scope; a list's count is kept with its box; a list item's number is its own again. */
 	box_counters_leave(tree, depth);
+	if (scoped_style) {
+		tree->counter_floor = saved_counter_floor;
+		tree->quote_depth = saved_quote_depth;
+	}
 	if (error == 0 && box != NULL)
 		box_list_end_take(tree, element, box, depth);
 	if (style->display == CSS_DISPLAY_LIST_ITEM)
@@ -3791,6 +3819,21 @@ box_counter_innermost(
 	return NULL;
 }
 
+/* Finds the innermost counter of a name inside the current style containment scope; NULL for none. */
+static struct layout_counter *
+box_counter_scoped(
+	struct layout_tree *tree,
+	const struct vm_string *key)
+{
+	size_t index;
+
+	for (index = tree->counter_count; index > tree->counter_floor; index--) {
+		if (box_counter_named(&tree->counters[index - 1U], key))
+			return &tree->counters[index - 1U];
+	}
+	return NULL;
+}
+
 /* Makes a counter in the stack (none when the room runs out); returns it, or NULL. */
 static struct layout_counter *
 box_counter_push(
@@ -3852,7 +3895,7 @@ box_counter_add(
 	struct layout_counter *counter;
 	int64_t sum;
 
-	counter = box_counter_innermost(tree, key);
+	counter = box_counter_scoped(tree, key);
 	if (counter == NULL)
 		counter = box_counter_push(tree, key, 0, depth);
 	if (counter == NULL)
@@ -3875,7 +3918,7 @@ box_counter_set(
 {
 	struct layout_counter *counter;
 
-	counter = box_counter_innermost(tree, key);
+	counter = box_counter_scoped(tree, key);
 	if (counter == NULL)
 		counter = box_counter_push(tree, key, 0, depth);
 	if (counter != NULL)
@@ -4012,11 +4055,11 @@ box_counters_apply(
 	 * (the entries of this depth at the top of the stack) of a name the outer ones have are dropped.
 	 */
 	first = tree->counter_count;
-	while (first > 0 && tree->counters[first - 1U].depth == depth)
+	while (first > tree->counter_floor && tree->counters[first - 1U].depth == depth)
 		first--;
 	kept = first;
 	for (index = first; index < tree->counter_count; index++) {
-		for (outer = 0; outer < first; outer++) {
+		for (outer = tree->counter_floor; outer < first; outer++) {
 			if (box_counter_named(&tree->counters[outer], tree->counters[index].name))
 				break;
 		}
@@ -4059,7 +4102,7 @@ box_counters_apply(
 	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
 	 */
 	if (style->display == CSS_DISPLAY_LIST_ITEM) {
-		counter = box_counter_innermost(tree, NULL);
+		counter = box_counter_scoped(tree, NULL);
 		counts = !box_counter_listed(style->counter_increment, NULL) && (element == NULL || !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SUMMARY));
 		numbered = element != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI) && style->counter_set == NULL &&
 		    box_attribute_integer(element, "value", &start);
@@ -4067,6 +4110,8 @@ box_counters_apply(
 		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
 			tree->ordered_content = 1;
 		if ((counts || numbered) && style->list_style == CSS_LIST_DECIMAL && (counter == NULL || (counter->depth == depth && !counter->list)))
+			tree->ordered_content = 1;
+		if ((counts || numbered) && counter == NULL && tree->counter_floor > 0 && box_counter_innermost(tree, NULL) != NULL)
 			tree->ordered_content = 1;
 		if (counts)
 			box_counter_add(tree, NULL, counter != NULL && counter->reversed ? -1 : 1, depth);
@@ -4928,6 +4973,7 @@ box_build_child(
 	struct layout_box *text_box;
 	struct layout_box *target;
 	uint16_t saved[8];
+	uint16_t *units;
 	size_t saved_length;
 	int64_t started;
 	int error;
@@ -4972,7 +5018,13 @@ box_build_child(
 	text_box = box_new(tree, LAYOUT_TEXT, child, style, LAYOUT_WRITABLE_NO);
 	if (text_box == NULL)
 		return ENOMEM;
-	text_box->text = text->data.data;
+
+	/* The characters are copied into the tree's arena: the tree is read after a script changed the node's, until the next layout. */
+	units = wb_arena_alloc(&tree->arena, text->data.length * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	memcpy(units, text->data.data, text->data.length * sizeof(uint16_t));
+	text_box->text = units;
 	text_box->text_length = text->data.length;
 	box_append(box, text_box);
 	if (tree->construct_profile)
@@ -5168,6 +5220,13 @@ box_new(
 	box->style = own;
 	box->writable = (unsigned char)writable;
 	box->born = tree->serial;
+	if (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL) {
+		box->motion = wb_arena_zalloc(&tree->arena, sizeof(*box->motion));
+		if (box->motion == NULL)
+			return NULL;
+		box->motion->view_width = layout_to_px(tree->viewport_width);
+		box->motion->view_height = layout_to_px(tree->viewport_height);
+	}
 	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		tree->vertical_seen = 1;
 	if (kind == LAYOUT_TEXT && style->text_transform != CSS_TEXT_TRANSFORM_NONE)
@@ -5443,6 +5502,10 @@ box_transform_patchable(
 	int before;
 	int moved_before;
 
+	/* A box with an offset-path before or after requires a full layout pass. */
+	if (box->style->offset_path != NULL || from->offset_path != NULL)
+		return 0;
+
 	/* A block with a transform before and after, not the root, nor a piece of a line; an element's, or a ::before's or ::after's. */
 	if (box->kind != LAYOUT_BLOCK || box->atomic || box->parent == NULL)
 		return 0;
@@ -5455,8 +5518,8 @@ box_transform_patchable(
 
 	/* A box with something inside keeps whether its transform has a linear part, which decides how that is painted. */
 	if (box->first_child != NULL || box->lines != NULL) {
-		turns = box_linear_part(box->style, &matrix);
-		turned = box_linear_part(from, &matrix);
+		turns = box_linear_part(box, box->style, &matrix);
+		turned = box_linear_part(NULL, from, &matrix);
 		if (turns != turned)
 			return 0;
 	}
@@ -5554,7 +5617,7 @@ box_transform_translation(
 	base.style = style;
 	*dx = 0;
 	*dy = 0;
-	box_transform_offset(&base, dx, dy);
+	box_transform_offset(&base, base.x, base.y, dx, dy);
 }
 
 /*
@@ -5604,7 +5667,7 @@ box_transform_place(
 
 	dx = 0;
 	dy = 0;
-	box_transform_offset(box, &dx, &dy);
+	box_transform_offset(box, box->x, box->y, &dx, &dy);
 	*moved_x = dx - box->transform_dx;
 	*moved_y = dy - box->transform_dy;
 	box->transform_dx = dx;
@@ -5687,7 +5750,8 @@ box_styles_paint_same(
 
 	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
 	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
-	    style->outline_style_declared != with->outline_style_declared)
+	    style->outline_style_declared != with->outline_style_declared ||
+	    style->outline_style_auto != with->outline_style_auto)
 		return 0;
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
@@ -5756,6 +5820,7 @@ box_patch_colors(
 	style->outline_width_cascaded = from->outline_width_cascaded;
 	style->outline_style = from->outline_style;
 	style->outline_style_declared = from->outline_style_declared;
+	style->outline_style_auto = from->outline_style_auto;
 	style->outline_offset = from->outline_offset;
 	style->current_colors = from->current_colors;
 	memcpy(style->radius, from->radius, sizeof(style->radius));
@@ -6487,11 +6552,13 @@ box_fix_children(
 	int seen_block;
 	int lead_text;
 	struct layout_box *scan;
+	struct layout_box *waiting;
 
 	/* Looks at the kinds of children (those out of the flow and floats count as neither). */
 	has_block = 0;
 	has_inline = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		child->static_before_lines = 0;
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
 		inline_level = box_is_inline_level(child);
@@ -6577,6 +6644,7 @@ box_fix_children(
 	}
 	seen_block = 0;
 	lead_text = 0;
+	waiting = NULL;
 
 	/* The text of a cut box before its first block continues its parent's line, so the whitespace in it is kept. */
 	if (split) {
@@ -6600,6 +6668,8 @@ box_fix_children(
 				box_append(anonymous, child);
 			} else {
 				box_append(box, child);
+				if (waiting == NULL)
+					waiting = child;
 			}
 
 			/* On to the next child. */
@@ -6610,6 +6680,7 @@ box_fix_children(
 		/* A block ends the anonymous block before it. */
 		if (!inline_level) {
 			anonymous = NULL;
+			waiting = NULL;
 			seen_block = 1;
 			box_append(box, child);
 			child = next;
@@ -6629,6 +6700,10 @@ box_fix_children(
 			if (anonymous == NULL)
 				return ENOMEM;
 			anonymous->children_inline = 1;
+
+			/* The boxes out of the flow since the last block stand where its lines start. */
+			for (; waiting != NULL; waiting = waiting->next)
+				waiting->static_before_lines = 1;
 			box_append(box, anonymous);
 		}
 
@@ -7441,31 +7516,70 @@ box_marker(
 }
 
 /*
+ * Computes the reference box for a CSS box's transform-origin and transform
+ * percentages according to transform-box: content-box and fill-box use the
+ * content box; border-box, stroke-box and view-box use the border box.
+ */
+static void
+box_transform_reference(
+	const struct layout_box *box,
+	layout_unit *offset_x,
+	layout_unit *offset_y,
+	layout_unit *width,
+	layout_unit *height)
+{
+	/* content-box and fill-box measure from the content box. */
+	if (box->style->transform_box == CSS_TRANSFORM_BOX_CONTENT ||
+	    box->style->transform_box == CSS_TRANSFORM_BOX_FILL) {
+		*offset_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+		*offset_y = box->border[CSS_TOP] + box->padding[CSS_TOP];
+		*width = box->width;
+		*height = box->height;
+		return;
+	}
+
+	/* border-box, stroke-box, and view-box measure from the border box. */
+	*offset_x = 0;
+	*offset_y = 0;
+	*width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	*height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+}
+
+/*
  * Resolves the translation of a box's translate property and transform:
- * pixels, or a percentage of the box's own border box.  It moves the box and
- * its descendants as a relative offset does (rotation and skew are not
+ * pixels, or a percentage of the box's transform reference box.  It moves the
+ * box and its descendants as a relative offset does (rotation and skew are not
  * applied).
  */
 static void
 box_transform_offset(
-	const struct layout_box *box,
+	struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
 	layout_unit *dx,
 	layout_unit *dy)
 {
 	struct css_matrix matrix;
-	layout_unit border_width;
-	layout_unit border_height;
+	const struct css_matrix *offset;
+	layout_unit offset_x;
+	layout_unit offset_y;
+	layout_unit ref_width;
+	layout_unit ref_height;
 
 	/* Only a block-level box or an atomic one is transformed. */
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
-	if (box->style->transform_op_count == 0 && box->style->transform_own == 0)
+	if (box->style->transform_op_count == 0 && box->style->transform_own == 0 && box->motion == NULL)
 		return;
-	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (box->motion != NULL)
+		layout_motion_place(box, x, y);
+
+	/* Resolves the reference box according to transform-box. */
+	box_transform_reference(box, &offset_x, &offset_y, &ref_width, &ref_height);
 
 	/* The matrix's translation moves the box; the linear part acts about transform-origin, once the box has moved. */
-	css_transform_own_matrix(box->style, layout_to_px(border_width), layout_to_px(border_height), &matrix);
+	offset = box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+	css_transform_own_matrix_moved(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, &matrix);
 	*dx += layout_from_px(matrix.e);
 	*dy += layout_from_px(matrix.f);
 }
@@ -7538,7 +7652,7 @@ box_inline_relative(
 			if (line->fragments[at].box->kind == LAYOUT_REPLACED) {
 				moved_x = 0;
 				moved_y = 0;
-				box_transform_offset(line->fragments[at].box, &moved_x, &moved_y);
+				box_transform_offset(line->fragments[at].box, line->fragments[at].box->x, line->fragments[at].box->y, &moved_x, &moved_y);
 				line->fragments[at].box->transform_dx = moved_x;
 				line->fragments[at].box->transform_dy = moved_y;
 

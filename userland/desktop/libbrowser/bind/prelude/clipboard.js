@@ -24,12 +24,14 @@
       if (type === 'text') return 'text/plain';
       return type === 'url' ? 'text/uri-list' : type;
     }
-    function find(s, type) { for (var i = 0; i < s.entries.length; i++) if (s.entries[i].type === type) return i; return -1; }
+    function isFile(v) { return typeof g.File === 'function' && v instanceof g.File; }
+    function find(s, type) { for (var i = 0; i < s.entries.length; i++) if (s.entries[i].kind === 'string' && s.entries[i].type === type) return i; return -1; }
     function writable(s) { return s.mode === OWN || s.mode === WRITE; }
-    // The entries changed: the types are made again, and the list's numbered items are the entries of now.
+    // The entries changed: the types and files are made again, and the list's numbered items are the entries of now.
     function changed(s) {
       var i, list = s.list;
       s.types = null;
+      s.files = null;
       if (!list) return;
       for (i = 0; i < s.entries.length; i++) REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: itemOf(s, s.entries[i]), writable: false, enumerable: true, configurable: true });
       for (; i < s.shown; i++) REFLECT_DELETE_PROPERTY(list, i);   // a list the page froze keeps its old items, which answer nothing
@@ -38,7 +40,7 @@
     function put(s, type, text) {
       var i = find(s, type);
       if (i >= 0) SPLICE(s.entries, i, 1);
-      push(s.entries, { type: type, text: text, item: null });
+      push(s.entries, { kind: 'string', type: type, text: text, file: null, item: null });
       changed(s);
     }
     function create(mode) {
@@ -67,16 +69,39 @@
       return s.list;
     }, undefined);
     accessor(DataTransfer, 'types', function () {
-      var s = of(TRANSFERS, this), i, a;
-      if (!s.types) { a = []; for (i = 0; i < s.entries.length; i++) push(a, s.entries[i].type); s.types = FREEZE(a); }
+      var s = of(TRANSFERS, this), i, a, hasFile = false;
+      if (!s.types) {
+        a = [];
+        for (i = 0; i < s.entries.length; i++) {
+          if (s.entries[i].kind === 'file') hasFile = true;
+          else push(a, s.entries[i].type);
+        }
+        if (hasFile) push(a, 'Files');
+        s.types = FREEZE(a);
+      }
       return s.types;
     }, undefined);
-    accessor(DataTransfer, 'files', function () { var s = of(TRANSFERS, this); if (!s.files) s.files = FREEZE([]); return s.files; }, undefined);
+    accessor(DataTransfer, 'files', function () {
+      var s = of(TRANSFERS, this), i, a;
+      if (!s.files) {
+        a = [];
+        for (i = 0; i < s.entries.length; i++) {
+          if (s.entries[i].kind === 'file') push(a, s.entries[i].file);
+        }
+        s.files = FREEZE(a);
+      }
+      return s.files;
+    }, undefined);
     def(DataTransfer.prototype, 'clearData', function clearData(format = undefined) {
-      var s = of(TRANSFERS, this), i;
+      var s = of(TRANSFERS, this), i, kept;
       if (!writable(s)) return;
-      if (format === undefined) s.entries = [];
-      else if ((i = find(s, kind(format))) >= 0) SPLICE(s.entries, i, 1);
+      if (format === undefined) {
+        kept = [];
+        for (i = 0; i < s.entries.length; i++) if (s.entries[i].kind === 'file') push(kept, s.entries[i]);
+        s.entries = kept;
+      } else if ((i = find(s, kind(format))) >= 0) {
+        SPLICE(s.entries, i, 1);
+      }
       changed(s);
     });
     def(DataTransfer.prototype, 'getData', function getData(format) {
@@ -103,13 +128,13 @@
     }
     // An item answers while its entry is in the list of an event that lasts.
     function live(self) { var it = of(ITEMS, self), i; for (i = 0; i < it.of.entries.length; i++) if (it.of.entries[i] === it.entry) return it.entry; return null; }
-    accessor(DataTransferItem, 'kind', function () { return live(this) ? 'string' : ''; }, undefined);
+    accessor(DataTransferItem, 'kind', function () { var e = live(this); return e ? e.kind : ''; }, undefined);
     accessor(DataTransferItem, 'type', function () { var e = live(this); return e ? e.type : ''; }, undefined);
-    def(DataTransferItem.prototype, 'getAsFile', function getAsFile() { of(ITEMS, this); return null; });
+    def(DataTransferItem.prototype, 'getAsFile', function getAsFile() { var e = live(this); return e && e.kind === 'file' ? e.file : null; });
     def(DataTransferItem.prototype, 'getAsString', function getAsString(callback) {
       var e = live(this), text;
       need(arguments, 1, 'getAsString', 'DataTransferItem');
-      if (typeof callback !== 'function' || !e) return;
+      if (typeof callback !== 'function' || !e || e.kind !== 'string') return;
       text = e.text;
       SET_TIMEOUT(function () { callback(text); }, 0);
     });
@@ -121,6 +146,13 @@
     accessor(DataTransferItemList, 'length', function () { return of(LISTS, this).entries.length; }, undefined);
     def(DataTransferItemList.prototype, 'add', function add(data, type) {
       var s = of(LISTS, this);
+      if (arguments.length === 1) {
+        if (!isFile(data)) throw new SAFE_TYPE_ERROR("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.");
+        if (!writable(s)) return null;
+        push(s.entries, { kind: 'file', type: STRING_TO_LOWER_CASE(`${data.type}`), text: '', file: data, item: null });
+        changed(s);
+        return itemOf(s, s.entries[s.entries.length - 1]);
+      }
       need(arguments, 2, 'add', 'DataTransferItemList');
       data = `${data}`;
       type = STRING_TO_LOWER_CASE(`${type}`);
@@ -171,7 +203,7 @@
       }
       if (step === TRANSFER) {
         dt = create(value === undefined ? WRITE : READ);
-        if (typeof value === 'string') push(WEAK_MAP_GET(TRANSFERS, dt).entries, { type: 'text/plain', text: value, item: null });
+        if (typeof value === 'string') push(WEAK_MAP_GET(TRANSFERS, dt).entries, { kind: 'string', type: 'text/plain', text: value, file: null, item: null });
         return dt;
       }
       if (step === EVENT) {

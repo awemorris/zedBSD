@@ -474,8 +474,11 @@ int
 input_next(
 	struct buffer *buffer)
 {
+	const char *name;
 	int opened;
 	int read;
+	int failed;
+	int saved_errno;
 
 	/* A record from the file being read, or from the next one. */
 	for (;;) {
@@ -493,6 +496,21 @@ input_next(
 		read = record_read(awk.input, buffer, &awk.input_reader);
 		if (read)
 			break;
+
+		/* Reports a read failure before closing the stream. */
+		saved_errno = errno;
+		failed = ferror(awk.input);
+		if (failed) {
+			name = "standard input";
+			if (!awk.input_is_stdin &&
+			    awk.specials[SPECIAL_FILENAME] != NULL &&
+			    awk.specials[SPECIAL_FILENAME]->cell.value.text != NULL)
+				name = awk.specials[SPECIAL_FILENAME]->cell.value.text;
+			fprintf(stderr, "awk: error reading %s: %s\n", name,
+				strerror(saved_errno));
+			if (awk.exit_status == 0)
+				awk.exit_status = 2;
+		}
 		input_skip_file();
 	}
 
