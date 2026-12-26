@@ -298,6 +298,8 @@ static int style_valid(struct vm_realm *realm, const struct vm_string *name, con
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_misc(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3370,12 +3372,6 @@ cleanup:
 	return 0;
 }
 
-/*
- * Puts a value in the canonical form the style engine gives the
- * properties it writes so (another property's value, and a custom
- * property's, as it is); the setters and the declarations read from text
- * both keep this form.
- */
 /* Converts a percentage value on an opacity property to its canonical number form. */
 static int
 style_canonical_opacity(
@@ -3426,6 +3422,65 @@ style_canonical_opacity(
 	return 0;
 }
 
+/* Reorders "<side> legacy" on justify-items into canonical "legacy <side>". */
+static int
+style_canonical_legacy(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	const char *canonical;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "justify-items"))
+		return 0;
+	canonical = NULL;
+	if (vm_string_equal_ascii(value, "center legacy"))
+		canonical = "legacy center";
+	else if (vm_string_equal_ascii(value, "left legacy"))
+		canonical = "legacy left";
+	else if (vm_string_equal_ascii(value, "right legacy"))
+		canonical = "legacy right";
+	if (canonical == NULL)
+		return 0;
+	*out = vm_atom_from_ascii(realm->heap, canonical);
+	if (*out == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/* Canonicalizes timing-function steps(), rotate axis shorthands, and font-family quoting. */
+static int
+style_canonical_misc(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	wb_units_init(&canonical);
+	handled = 0;
+	status = css_value_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
+/*
+ * Puts a value in the canonical form the style engine gives the
+ * properties it writes so (another property's value, and a custom
+ * property's, as it is); the setters and the declarations read from text
+ * both keep this form.
+ */
 static int
 style_canonical_value(
 	struct vm_realm *realm,
@@ -3452,6 +3507,8 @@ style_canonical_value(
 		style_canonical_whole,
 		style_canonical_list_style,
 		style_canonical_opacity,
+		style_canonical_legacy,
+		style_canonical_misc,
 	};
 	struct vm_cell *root;
 	size_t index;
@@ -5479,7 +5536,8 @@ style_place_words(
 	const struct style_piece *part)
 {
 	if (style_units_is(part->units, part->length, "safe") || style_units_is(part->units, part->length, "unsafe") ||
-	    style_units_is(part->units, part->length, "first") || style_units_is(part->units, part->length, "last"))
+	    style_units_is(part->units, part->length, "first") || style_units_is(part->units, part->length, "last") ||
+	    style_units_is(part->units, part->length, "legacy"))
 		return 2;
 	return 1;
 }

@@ -306,7 +306,6 @@ static int page_load_chosen(struct page *page, const unsigned char *bytes, size_
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
-static int page_json_type(const char *type);
 static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
@@ -1342,7 +1341,7 @@ page_parse_text(
 }
 
 /* Tells whether a type, lowercase and with no parameter, is one of JSON. */
-static int
+int
 page_json_type(
 	const char *type)
 {
@@ -10220,20 +10219,31 @@ page_dump_style_line(
 {
 	static const char *const displays[] = {
 		"inline", "block", "inline-block", "list-item", "none", "table", "table-row", "table-cell", "flex", "contents", "grid",
-		"table-row-group", "table-caption", "inline-table", "table-column"
+		"table-row-group", "table-caption", "inline-table", "table-column", "inline-grid", "inline-flex"
 	};
+	const char *display;
 	int side;
 	int error;
 
-	/* Appends the element name and main computed properties. */
+	/* A display added to enum css_display needs its name here. */
+	_Static_assert(sizeof(displays) / sizeof(displays[0]) == CSS_DISPLAYS, "each display has its name");
+
+	/* Appends the element name. */
 	error = page_indent(out, depth);
 	if (error != 0)
 		return error;
 	error = page_append_string(out, element->local_name);
 	if (error != 0)
 		return error;
+
+	/* The display's name; a number that is no display's is told as such. */
+	display = "?";
+	if (style->display >= 0 && style->display < CSS_DISPLAYS)
+		display = displays[style->display];
+
+	/* The name and the main computed properties. */
 	error = wb_buffer_printf(out, " display=%s font-size=%.2f weight=%g italic=%d color=#%08x background=#%08x",
-	    displays[style->display], (double)style->font_size, (double)style->font_weight, style->font_italic,
+	    display, (double)style->font_size, (double)style->font_weight, style->font_italic,
 	    (unsigned)style->color, (unsigned)style->background_color);
 	if (error != 0)
 		return error;

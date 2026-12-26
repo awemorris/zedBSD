@@ -491,7 +491,10 @@ enum css_display {
 	CSS_DISPLAY_INLINE_TABLE,
 	CSS_DISPLAY_TABLE_COLUMN,
 	CSS_DISPLAY_INLINE_GRID,
-	CSS_DISPLAY_INLINE_FLEX
+	CSS_DISPLAY_INLINE_FLEX,
+
+	/* How many displays there are. */
+	CSS_DISPLAYS
 };
 
 /*
@@ -901,6 +904,18 @@ enum css_background_repeat {
 	CSS_REPEAT_NONE
 };
 
+/* Single-axis written repeat keywords (packed into repeat_axes without altering paint's css_background_repeat). */
+enum css_repeat_axis {
+	CSS_REPEAT_AXIS_REPEAT = 0,
+	CSS_REPEAT_AXIS_SPACE = 1,
+	CSS_REPEAT_AXIS_ROUND = 2,
+	CSS_REPEAT_AXIS_NO_REPEAT = 3
+};
+
+#define CSS_REPEAT_AXES(across, down)	(((across) << 2) | (down))
+#define CSS_REPEAT_AXES_X(code)		(((code) >> 2) & 3)
+#define CSS_REPEAT_AXES_Y(code)		((code) & 3)
+
 /* The values of background-attachment that affect painting. */
 enum css_background_attachment {
 	CSS_BACKGROUND_SCROLL,
@@ -1234,6 +1249,8 @@ struct css_shape {
 	const struct css_gradient *gradient;
 	/* shape(): the fill rule, the starting point (x then y) and the commands (command_count of them), kept as the engine keeps the shape. */
 	int evenodd;
+	/* path(): raw ASCII SVG path data string kept in the engine arena (NULL for non-path shapes). */
+	const char *path_data;
 	struct css_length from[2];
 	const struct css_shape_command *commands;
 	unsigned command_count;
@@ -1561,6 +1578,7 @@ struct css_background_more {
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
+	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
 	int attachment[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
@@ -1577,6 +1595,7 @@ struct css_background_layer {
 	float density;
 	const struct css_gradient *gradient;
 	int repeat;
+	int repeat_axes;
 	int clip;
 	int attachment;
 	struct css_length position[2];
@@ -1642,6 +1661,7 @@ struct css_mask_more {
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
+	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
 	int size_keyword[CSS_BACKGROUND_LAYERS];
 	struct css_length size[2][CSS_BACKGROUND_LAYERS];
@@ -2044,6 +2064,7 @@ struct css_style {
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
 	int background_repeat;
+	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
 	int background_attachment;
@@ -2056,6 +2077,8 @@ struct css_style {
 	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
 	float transform_origin_z;
+	/* perspective-origin: x and y (default 50% 50%). */
+	struct css_length perspective_origin[2];
 
 	/* transform-box (enum css_transform_box); only an SVG element's transform reads it, as a box's reference box is its border box. */
 	int transform_box;
@@ -2153,6 +2176,7 @@ struct css_style {
 	float mask_density;
 	const struct css_gradient *mask_gradient;
 	int mask_repeat;
+	int mask_repeat_axes;
 	struct css_length mask_position[2];
 	int mask_size_keyword;
 	struct css_length mask_size[2];
@@ -2179,6 +2203,10 @@ struct css_style {
 	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
 	int font_style;
 	float font_oblique;
+	/* font-variant-caps (0 normal, 1 small-caps, 2 other non-normal), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
+	uint8_t font_variant_caps;
+	float font_stretch;
+	uint16_t font_non_shorthand;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
@@ -2532,6 +2560,7 @@ int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *valu
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);

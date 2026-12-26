@@ -55,6 +55,7 @@
 struct canvas_spacer {
 	struct text_cluster cluster;
 	int shown;
+	int cursive;
 	double letter;
 	double word;
 };
@@ -68,6 +69,7 @@ struct canvas_placed {
 
 static int canvas_spacing_of(struct text_system *system, const struct text_font *font, const struct canvas_spacing *spacing, double *pixels);
 static int canvas_spacer_start(struct canvas_spacer *spacer, const struct canvas_state *state, struct text_system *system, const struct text_font *font);
+static int canvas_cursive_script(uint32_t code_point);
 static double canvas_spacing_after(struct canvas_spacer *spacer, const uint32_t *points, size_t count, size_t index);
 static size_t canvas_text_room(const uint32_t *code_points, size_t count);
 static int canvas_invisible(uint32_t code_point);
@@ -171,10 +173,119 @@ canvas_spacer_start(
 }
 
 /*
+ * Tells whether a code point is an assigned non-combining character of one of
+ * the seven cursive scripts where letter-spacing is not applied (Arabic,
+ * Syriac, NKo, Mandaic, Mongolian, Phags-pa, Hanifi Rohingya).
+ */
+static int
+canvas_cursive_script(
+	uint32_t code_point)
+{
+	static const struct {
+		uint32_t first;
+		uint32_t last;
+	} ranges[] = {
+		/* Arabic, Syriac, Arabic Supplement, NKo, Mandaic, Syriac Supplement, Arabic Extended-B/A. */
+		{ 0x0606U, 0x060fU },
+		{ 0x061bU, 0x064aU },
+		{ 0x0660U, 0x066fU },
+		{ 0x0671U, 0x06d5U },
+		{ 0x06deU, 0x06deU },
+		{ 0x06e5U, 0x06e6U },
+		{ 0x06e9U, 0x06e9U },
+		{ 0x06eeU, 0x070dU },
+		{ 0x0710U, 0x0710U },
+		{ 0x0712U, 0x072fU },
+		{ 0x074dU, 0x077fU },
+		{ 0x07c0U, 0x07eaU },
+		{ 0x07f4U, 0x07faU },
+		{ 0x07feU, 0x07ffU },
+		{ 0x0840U, 0x0858U },
+		{ 0x085eU, 0x085eU },
+		{ 0x0860U, 0x086aU },
+		{ 0x0870U, 0x088fU },
+		{ 0x08a0U, 0x08c9U },
+		/* Mongolian and Phags-pa. */
+		{ 0x1800U, 0x180aU },
+		{ 0x180eU, 0x180eU },
+		{ 0x1810U, 0x1819U },
+		{ 0x1820U, 0x1878U },
+		{ 0x1880U, 0x1884U },
+		{ 0x1887U, 0x18a8U },
+		{ 0x18aaU, 0x18aaU },
+		{ 0xa840U, 0xa877U },
+		/* Arabic Presentation Forms-A and Forms-B. */
+		{ 0xfb50U, 0xfdcfU },
+		{ 0xfdf0U, 0xfdffU },
+		{ 0xfe70U, 0xfe74U },
+		{ 0xfe76U, 0xfefcU },
+		/* Hanifi Rohingya, Arabic Extended-C, Mongolian Supplement. */
+		{ 0x10d00U, 0x10d23U },
+		{ 0x10d30U, 0x10d39U },
+		{ 0x10ec2U, 0x10ec7U },
+		{ 0x10ed0U, 0x10ed8U },
+		{ 0x11660U, 0x1166cU },
+		/* Arabic Mathematical Alphabetic Symbols. */
+		{ 0x1ee00U, 0x1ee03U },
+		{ 0x1ee05U, 0x1ee1fU },
+		{ 0x1ee21U, 0x1ee22U },
+		{ 0x1ee24U, 0x1ee24U },
+		{ 0x1ee27U, 0x1ee27U },
+		{ 0x1ee29U, 0x1ee32U },
+		{ 0x1ee34U, 0x1ee37U },
+		{ 0x1ee39U, 0x1ee39U },
+		{ 0x1ee3bU, 0x1ee3bU },
+		{ 0x1ee42U, 0x1ee42U },
+		{ 0x1ee47U, 0x1ee47U },
+		{ 0x1ee49U, 0x1ee49U },
+		{ 0x1ee4bU, 0x1ee4bU },
+		{ 0x1ee4dU, 0x1ee4fU },
+		{ 0x1ee51U, 0x1ee52U },
+		{ 0x1ee54U, 0x1ee54U },
+		{ 0x1ee57U, 0x1ee57U },
+		{ 0x1ee59U, 0x1ee59U },
+		{ 0x1ee5bU, 0x1ee5bU },
+		{ 0x1ee5dU, 0x1ee5dU },
+		{ 0x1ee5fU, 0x1ee5fU },
+		{ 0x1ee61U, 0x1ee62U },
+		{ 0x1ee64U, 0x1ee64U },
+		{ 0x1ee67U, 0x1ee6aU },
+		{ 0x1ee6cU, 0x1ee72U },
+		{ 0x1ee74U, 0x1ee77U },
+		{ 0x1ee79U, 0x1ee7cU },
+		{ 0x1ee7eU, 0x1ee7eU },
+		{ 0x1ee80U, 0x1ee89U },
+		{ 0x1ee8bU, 0x1ee9bU },
+		{ 0x1eea1U, 0x1eea3U },
+		{ 0x1eea5U, 0x1eea9U },
+		{ 0x1eeabU, 0x1eebbU },
+		{ 0x1eef0U, 0x1eef1U },
+	};
+	size_t low;
+	size_t high;
+	size_t mid;
+
+	if (code_point < 0x0606U || code_point > 0x1eef1U)
+		return 0;
+	low = 0U;
+	high = sizeof(ranges) / sizeof(ranges[0]);
+	while (low < high) {
+		mid = low + (high - low) / 2U;
+		if (code_point < ranges[mid].first)
+			high = mid;
+		else if (code_point > ranges[mid].last)
+			low = mid + 1U;
+		else
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * The space put after the code point at index, for which it is called in
- * order from 0: the letter spacing when the code point ends a grapheme
- * cluster that shows something (the text's last one too), and the word
- * spacing when it is a space or a no-break space.
+ * order from 0: the letter spacing when the code point ends a non-cursive
+ * grapheme cluster that shows something (the text's last one too), and the
+ * word spacing when it is a space or a no-break space.
  */
 static double
 canvas_spacing_after(
@@ -193,8 +304,12 @@ canvas_spacing_after(
 	/* The walk is a code point ahead, to see where the cluster ends. */
 	if (index == 0U)
 		(void)text_cluster_add(&spacer->cluster, points[0]);
-	if (!canvas_invisible(points[index]))
-		spacer->shown = 1;
+	if (!canvas_invisible(points[index])) {
+		if (!spacer->shown) {
+			spacer->cursive = canvas_cursive_script(points[index]);
+			spacer->shown = 1;
+		}
+	}
 	joins = 0;
 	if (index + 1U < count)
 		joins = text_cluster_add(&spacer->cluster, points[index + 1U]);
@@ -204,9 +319,10 @@ canvas_spacing_after(
 	if (points[index] == ' ' || points[index] == 0xa0U)
 		space += spacer->word;
 	if (!joins) {
-		if (spacer->shown)
+		if (spacer->shown && !spacer->cursive)
 			space += spacer->letter;
 		spacer->shown = 0;
+		spacer->cursive = 0;
 	}
 	return space;
 }
@@ -834,6 +950,29 @@ canvas_text_split(
  * page must be told then); when not, nothing was changed.  Returns 0, or
  * ENOMEM.
  */
+/* Default oblique shear tan(14 deg) for synthetic italic (CSS Fonts 4). */
+#define CANVAS_OBLIQUE_SLANT	0.249328f
+
+/* Tells whether a face in the text system was declared as italic/oblique. */
+static int
+canvas_face_is_italic(
+	const struct text_system *system,
+	int face)
+{
+	int index;
+	int composite;
+
+	for (index = 0; index < system->family_count; index++) {
+		if (system->families[index].face != face)
+			continue;
+		composite = system->families[index].composite;
+		if (composite >= 0 && composite < system->composite_count &&
+		    system->composites[composite].italic)
+			return 1;
+	}
+	return 0;
+}
+
 static int
 canvas_text_glyphs(
 	struct canvas_surface *surface,
@@ -944,8 +1083,18 @@ canvas_text_glyphs(
 		phase_x = (unsigned)(quarter_x - (double)column * 4.0);
 		phase_y = (unsigned)(quarter_y - (double)row * 4.0);
 
-		/* The glyph's mask, kept or drawn now. */
-		error = canvas_glyph_take(surface->spares->glyphs, system, font, placed[index].code_point, &placed[index].glyph, linear, phase_x, phase_y, &image);
+		/* The glyph's mask, kept or drawn now (synthetically slanted when italic without an italic face). */
+		if (state->font.italic && !canvas_face_is_italic(system, placed[index].glyph.face)) {
+			float slanted[4];
+
+			slanted[0] = linear[0];
+			slanted[1] = linear[1];
+			slanted[2] = linear[2] - linear[0] * CANVAS_OBLIQUE_SLANT;
+			slanted[3] = linear[3] - linear[1] * CANVAS_OBLIQUE_SLANT;
+			error = canvas_glyph_take(surface->spares->glyphs, system, font, placed[index].code_point, &placed[index].glyph, slanted, phase_x, phase_y, &image);
+		} else {
+			error = canvas_glyph_take(surface->spares->glyphs, system, font, placed[index].code_point, &placed[index].glyph, linear, phase_x, phase_y, &image);
+		}
 		if (error != 0)
 			break;
 		if (image.large) {
@@ -969,11 +1118,13 @@ canvas_text_glyphs(
 		quad->mask = (uint32_t)quad_count + 1U;
 		quad_count++;
 
-		/* Glyphs over one another are one shape, which the path paints. */
-		overlaps = canvas_text_overlaps(quads, quad_count - 1U, quad, masks);
-		if (overlaps) {
-			usable = 0;
-			break;
+		/* Glyphs over one another are one shape, which the path paints (except opaque emboldened masks, which only the mask path widens). */
+		if ((color >> 24) != 255U || !placed[index].glyph.bold) {
+			overlaps = canvas_text_overlaps(quads, quad_count - 1U, quad, masks);
+			if (overlaps) {
+				usable = 0;
+				break;
+			}
 		}
 	}
 
@@ -1175,15 +1326,26 @@ canvas_text_outlines(
 		if (error == ENOMEM)
 			break;
 		if (error == 0 && units_per_em != 0U) {
+			struct vec_matrix glyph_matrix;
+
+			glyph_matrix = surface->state.matrix;
 			map.x = start + placed[index].pen;
 			map.y = baseline;
+			if (surface->state.font.italic && !canvas_face_is_italic(system, face)) {
+				glyph_matrix.e = surface->state.matrix.a * (float)map.x + surface->state.matrix.c * (float)map.y + surface->state.matrix.e;
+				glyph_matrix.f = surface->state.matrix.b * (float)map.x + surface->state.matrix.d * (float)map.y + surface->state.matrix.f;
+				glyph_matrix.c = surface->state.matrix.c - surface->state.matrix.a * CANVAS_OBLIQUE_SLANT;
+				glyph_matrix.d = surface->state.matrix.d - surface->state.matrix.b * CANVAS_OBLIQUE_SLANT;
+				map.x = 0.0;
+				map.y = 0.0;
+			}
 			map.scale_x = size / (double)units_per_em;
 			map.scale_y = size / (double)units_per_em;
 			from = 0U;
 			for (contour = 0; contour < outline.contour_count; contour++) {
 				if (outline.contour_ends[contour] >= outline.point_count)
 					break;
-				canvas_glyph_contour(&surface->path, &surface->state.matrix, &map, outline.points + from, outline.contour_ends[contour] + 1U - from);
+				canvas_glyph_contour(&surface->path, &glyph_matrix, &map, outline.points + from, outline.contour_ends[contour] + 1U - from);
 				from = outline.contour_ends[contour] + 1U;
 			}
 		}
