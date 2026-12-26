@@ -2257,6 +2257,27 @@ test_decl_auto_type(void)
 	CHECK_U64(warnings, 0);
 	CHECK_U64(errors, 0);
 
+	/* An __extension__ silences only its own member, parameter or old-style declaration, also inside an inner struct. */
+	diagnostics_of("struct s { __extension__ long long a; long long b; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct s { __extension__ long long a; long long b; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(errors, 1);
+	diagnostics_of("void f(__extension__ long long a, long long b);\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("void g(a, b)\n__extension__ long long a;\nlong long b;\n{\n}\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct t { __extension__ struct { long long c; } d; long long e; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 1);
+
+	/* A damaged member declaration does not leave the diagnostics off. */
+	diagnostics_of("struct s { __extension__ int 1; long long b; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK(errors > 0);
+
 	/* A lone file-scope semicolon is an error under -pedantic-errors. */
 	diagnostics_of(";\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C11, 1, &warnings, &errors);
 	CHECK_U64(errors, 1);

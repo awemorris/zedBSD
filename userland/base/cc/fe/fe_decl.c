@@ -1968,6 +1968,7 @@ parse_member_declarations(
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned count;
+	unsigned saved_extension;
 	unsigned long errors_before;
 	int is_semicolon;
 	int is_brace;
@@ -1987,8 +1988,10 @@ parse_member_declarations(
 	errors_before = ctx->diag->error_count;
 	failed = 0;
 
-	/* Reads declarations until the closing brace. */
+	/* Reads declarations until the closing brace; an __extension__ silences only the declaration it is in. */
+	saved_extension = ctx->extension_depth;
 	for (;;) {
+		ctx->extension_depth = saved_extension;
 		at_end = token_is_end(ctx);
 		if (at_end != 0) {
 			token = fe_peek(&ctx->lexer, 0);
@@ -2126,6 +2129,8 @@ parse_member_declarations(
 			break;
 		}
 	}
+
+	ctx->extension_depth = saved_extension;
 
 	/* Takes the closing brace. */
 	is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
@@ -3983,6 +3988,7 @@ parse_parameter_list(
 	struct zc_loc loc;
 	struct zc_loc star_loc;
 	unsigned count;
+	unsigned saved_extension;
 	int is_close;
 	int is_void;
 	int is_ellipsis;
@@ -4039,14 +4045,17 @@ parse_parameter_list(
 		}
 	}
 
-	/* Reads declarations of parameters separated by commas. */
+	/* Reads declarations of parameters separated by commas; an __extension__ silences only its own parameter. */
 	info->prototyped = 1;
 	zc_vec_init(&params, sizeof(struct fe_param));
 	zc_vec_init(&symbols, sizeof(struct fe_symbol *));
 	zc_vec_init(&typeofs, sizeof(struct fe_expr *));
 	zc_vec_init(&lengths, sizeof(struct fe_expr *));
 	failed = 0;
+	saved_extension = ctx->extension_depth;
 	for (;;) {
+		ctx->extension_depth = saved_extension;
+
 		/* A trailing ellipsis makes the function variadic. */
 		is_ellipsis = token_is_punct(ctx, 0, FE_P_ELLIPSIS);
 		if (is_ellipsis != 0) {
@@ -4210,6 +4219,8 @@ parse_parameter_list(
 
 		break;
 	}
+
+	ctx->extension_depth = saved_extension;
 
 	/* Keeps the parameters and their symbols in the arena. */
 	count = (unsigned)params.count;
@@ -6303,6 +6314,7 @@ parse_old_style_declarations(
 	unsigned index;
 	unsigned found;
 	unsigned placed;
+	unsigned saved_extension;
 	int same;
 	int is_brace;
 	int is_semicolon;
@@ -6323,8 +6335,11 @@ parse_old_style_declarations(
 	/* The declarations are read in a scope of their own, like the parameters of a prototype. */
 	fe_scope_push(ctx, FE_SCOPE_PROTOTYPE);
 
-	/* Reads declarations until the opening brace of the body. */
+	/* Reads declarations until the opening brace of the body; an __extension__ silences only its own declaration. */
+	saved_extension = ctx->extension_depth;
 	for (;;) {
+		ctx->extension_depth = saved_extension;
+
 		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 		if (is_brace != 0)
 			break;
@@ -6433,6 +6448,8 @@ parse_old_style_declarations(
 		if (failed != 0)
 			break;
 	}
+
+	ctx->extension_depth = saved_extension;
 
 	/* A name that no declaration mentions is an int. */
 	for (index = 0; index < count; index++) {
