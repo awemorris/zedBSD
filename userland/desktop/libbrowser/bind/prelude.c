@@ -193,6 +193,8 @@ static int prelude_custom_walk(struct dom_node *root, const struct vm_string *na
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_javascript_url_reaches(struct bind_window *source, struct bind_window *target);
+static int prelude_javascript_url_text(const struct vm_string *url);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_holds(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4267,11 +4269,13 @@ prelude_frame_attribute_navigate(
 	vm_value returned;
 	int status;
 
-	/* A frame of another origin, or one without the function, navigates unseen. */
+	/* A frame of another origin, or one without the function, navigates unseen, as does a javascript: URL. */
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_TRUE;
 	child = prelude_frame_window(realm, args, count);
 	url = js_argument(args, count, 1);
+	if (vm_value_is_string(url) && prelude_javascript_url_text((const struct vm_string *)vm_value_as_cell(url)))
+		return 0;
 	if (child == NULL || child->detached || child->attribute_navigator == NULL || !vm_value_is_string(url) ||
 	    !bind_window_reachable(bind_window_of(realm), child))
 		return 0;
@@ -9436,7 +9440,6 @@ prelude_javascript_url_allowed(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_csp_request request;
 	struct bind_window *window;
 	struct wb_units text;
 	int allowed;
@@ -9448,24 +9451,41 @@ prelude_javascript_url_allowed(
 	if (window->csp_count == 0)
 		return 0;
 
-	/* The URL's script is inline code, which a policy's nonce does not let in. */
+	/* The URL's text, asked of the document's policies. */
 	wb_units_init(&text);
 	status = prelude_form_units(realm, js_argument(args, count, 0), &text);
-	if (status != 0) {
-		wb_units_release(&text);
-		return status;
-	}
-	memset(&request, 0, sizeof(request));
-	request.kind = BIND_CSP_JAVASCRIPT_URL;
-	request.text = text.data;
-	request.text_length = text.length;
 	allowed = 1;
-	status = bind_csp_check(window, &request, &allowed, NULL);
+	if (status == 0)
+		status = bind_javascript_url_allowed(window, text.data, text.length, &allowed);
 	wb_units_release(&text);
 	if (status != 0)
 		return status;
 	*result = vm_value_boolean(allowed);
 	return 0;
+}
+
+/* Tells whether the window's policies let a javascript: URL's script (the whole decoded URL) run, reporting it when not. */
+int
+bind_javascript_url_allowed(
+	struct bind_window *window,
+	const uint16_t *text,
+	size_t length,
+	int *allowed)
+{
+	struct bind_csp_request request;
+	int status;
+
+	*allowed = 1;
+	if (window->csp_count == 0)
+		return 0;
+
+	/* The URL's script is inline code, which a policy's nonce does not let in. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_JAVASCRIPT_URL;
+	request.text = text;
+	request.text_length = length;
+	status = bind_csp_check(window, &request, allowed, NULL);
+	return status;
 }
 
 /*
@@ -9481,7 +9501,6 @@ prelude_javascript_url_run(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct wb_buffer location;
 	struct wb_units source;
 	int status;
 
@@ -9489,16 +9508,12 @@ prelude_javascript_url_run(
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 
-	/* The script's text, and the document's URL, which names it in its errors. */
-	wb_buffer_init(&location);
+	/* The script's text. */
 	wb_units_init(&source);
 	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
 	if (status == 0)
-		status = bind_document_url(window->document, 0, &location);
-	if (status == 0)
-		status = bind_run_script_source(window, source.data, source.length, wb_buffer_string(&location), 1, 0);
+		status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
 	wb_units_release(&source);
-	wb_buffer_release(&location);
 
 	/* The script was stopped, or memory ran out. */
 	if (status != 0)
@@ -9506,6 +9521,116 @@ prelude_javascript_url_run(
 
 	/* Succeeded: the script ran, or its error was reported. */
 	return 0;
+}
+
+/*
+ * Runs a javascript: URL's decoded script in the window.  When made is given
+ * and the script ends with a string, it is appended to made and *string is set.
+ */
+int
+bind_javascript_url_run(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	struct wb_units *made,
+	int *string)
+{
+	struct wb_buffer location;
+	int status;
+
+	/* The document's URL names the script in its errors. */
+	wb_buffer_init(&location);
+	status = bind_document_url(window->document, 0, &location);
+	if (status == 0)
+		status = bind_run_script_made(window, source, length, wb_buffer_string(&location), made, string);
+	wb_buffer_release(&location);
+	return status;
+}
+
+/*
+ * Runs the script of a javascript: URL one window has another navigate to.
+ * Both windows must be live and of one origin, and the policies of both must
+ * let the script in; *ran says whether the navigation went through, and made
+ * and *string are as bind_javascript_url_run's.
+ */
+int
+bind_window_javascript_url(
+	struct bind_window *source,
+	struct bind_window *target,
+	const char *url,
+	struct wb_units *made,
+	int *string,
+	int *ran)
+{
+	static const char prefix[] = "javascript:";
+	struct wb_buffer decoded;
+	struct wb_units text;
+	const char *colon;
+	uint32_t code_point;
+	size_t index;
+	int allowed;
+	int error;
+
+	*string = 0;
+	*ran = 0;
+	colon = strchr(url, ':');
+	if (colon == NULL || !prelude_javascript_url_reaches(source, target))
+		return 0;
+
+	/* One text, the URL decoded, is what the policies are asked about and what runs. */
+	wb_buffer_init(&decoded);
+	wb_units_init(&text);
+	error = net_percent_decode(colon + 1, strlen(colon + 1), &decoded);
+	for (index = 0; error == 0 && index < sizeof(prefix) - 1U; index++)
+		error = wb_units_append_code_point(&text, (uint32_t)prefix[index]);
+	for (index = 0; error == 0 && index < decoded.length; ) {
+		index += wb_utf8_decode(decoded.data + index, decoded.length - index, &code_point);
+		error = wb_units_append_code_point(&text, code_point);
+	}
+	wb_buffer_release(&decoded);
+
+	/* The policies of the window that asks, then those of the window it asks in. */
+	allowed = 1;
+	if (error == 0)
+		error = bind_javascript_url_allowed(source, text.data, text.length, &allowed);
+	if (error == 0 && allowed)
+		error = bind_javascript_url_allowed(target, text.data, text.length, &allowed);
+
+	/* The windows are asked again, as they were asked before the policies were. */
+	if (error == 0 && allowed && prelude_javascript_url_reaches(source, target)) {
+		*ran = 1;
+		error = bind_javascript_url_run(target, text.data + sizeof(prefix) - 1U, text.length - (sizeof(prefix) - 1U), made, string);
+	}
+	wb_units_release(&text);
+	return error;
+}
+
+/* Tells whether both windows are live and the first may reach the second's objects. */
+static int
+prelude_javascript_url_reaches(
+	struct bind_window *source,
+	struct bind_window *target)
+{
+	if (source->detached || source->document == NULL || target->detached || target->document == NULL)
+		return 0;
+	return bind_window_reachable(source, target);
+}
+
+/* Tells whether a URL, as it is serialized, is a javascript: one. */
+static int
+prelude_javascript_url_text(
+	const struct vm_string *url)
+{
+	static const char scheme[] = "javascript:";
+	size_t index;
+
+	if (url->length < sizeof(scheme) - 1U)
+		return 0;
+	for (index = 0; index < sizeof(scheme) - 1U; index++) {
+		if (vm_string_at(url, index) != (uint16_t)scheme[index])
+			return 0;
+	}
+	return 1;
 }
 
 /*
