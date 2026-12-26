@@ -7,14 +7,16 @@
 
 /*
  * Where a line may break: UAX #14 adjacent two-character line-breaking rules
- * (Unicode 15.1.0, LB7 through LB31) with CSS Text Level 3 section 5.3
- * adjustments.
+ * (Unicode 15.1.0) with CSS Text Level 3 section 5.3 adjustments.
  *
- * Both-ASCII pairs keep the dedicated ASCII fast path before the Unicode
- * class table.  Breaks after collapsible whitespace and zero width space are
- * preserved directly, and quotation marks handled by linebreak_is_quote keep
- * their existing non-breaking path.  Other pairs are classified from Unicode
- * 15.1.0 LineBreak.txt and EastAsianWidth.txt tables and decided by the
+ * Omitted UAX #14 rules: general LB9 combining marks, LB15a, LB15b, LB19a,
+ * LB20a, LB28a, and multi-character lookahead rules (including full LB25).
+ *
+ * Both-ASCII pairs use the dedicated ASCII path before the Unicode class
+ * table.  Breaks after collapsible whitespace and zero width space are
+ * allowed directly, and quotation marks matched by linebreak_is_quote stay
+ * with their neighbors.  Other pairs are classified from Unicode 15.1.0
+ * LineBreak.txt and EastAsianWidth.txt tables and decided by adjacent
  * two-character UAX #14 rules.
  */
 
@@ -289,6 +291,7 @@ static const struct linebreak_class_range linebreak_class_ranges[] = {
 static uint32_t linebreak_strip_flags(uint32_t c);
 static int linebreak_has_nu_flag(uint32_t c);
 static enum linebreak_class linebreak_class_of(uint32_t c);
+static int linebreak_ascii_no_break_before(uint32_t c);
 static int linebreak_ascii_break_between(uint32_t before, uint32_t after);
 static int linebreak_pair_breaks(uint32_t before, uint32_t after, int nu_ctx, int chinese);
 static int linebreak_is_hangul(enum linebreak_class cls);
@@ -504,6 +507,16 @@ text_break_letters(
 	/* Strips any internal context flag before inspecting the previous character. */
 	raw_before = linebreak_strip_flags(before);
 
+	/* Both-ASCII pairs use the ASCII no-break lists so break-all allows breaking before '|'. */
+	if ((raw_before < 0x80U || raw_before == LINEBREAK_MINUS) && after < 0x80U) {
+		forbidden = linebreak_ascii_no_break_before(after);
+		if (forbidden)
+			return 0;
+		if (raw_before == '(' || raw_before == '[' || raw_before == '{')
+			return 0;
+		return 1;
+	}
+
 	/* Forbids breaking before closing punctuation or after opening punctuation. */
 	forbidden = linebreak_no_break_before(after, chinese);
 	if (forbidden)
@@ -534,14 +547,18 @@ int
 text_justifies_beside(
 	uint32_t code_point)
 {
+	uint32_t raw_code_point;
 	int cjk;
 
+	/* Strips any internal context flag carried from text_break_previous. */
+	raw_code_point = linebreak_strip_flags(code_point);
+
 	/* Hangul is spaced by words rather than between syllables. */
-	if (code_point >= 0xac00U && code_point <= 0xd7afU)
+	if (raw_code_point >= 0xac00U && raw_code_point <= 0xd7afU)
 		return 0;
 
 	/* Reports whether the code point is in a CJK block. */
-	cjk = linebreak_is_cjk(code_point);
+	cjk = linebreak_is_cjk(raw_code_point);
 	return cjk;
 }
 
@@ -654,18 +671,13 @@ linebreak_class_of(
 	return LB_AL;
 }
 
-/* Evaluates the existing line-break rules for pairs where both characters are ASCII. */
+/* Tells whether an ASCII code point forbids a preceding line break. */
 static int
-linebreak_ascii_break_between(
-	uint32_t before,
-	uint32_t after)
+linebreak_ascii_no_break_before(
+	uint32_t c)
 {
-	int space;
-	int quote_before;
-	int quote_after;
-
-	/* Never break before ASCII closing punctuation, infix separators or slash. */
-	switch (after) {
+	/* Closing punctuation, infix separators and slash forbid a preceding break. */
+	switch (c) {
 	case '!':
 	case '?':
 	case ',':
@@ -676,10 +688,27 @@ linebreak_ascii_break_between(
 	case ')':
 	case ']':
 	case '}':
-		return 0;
+		return 1;
 	default:
-		break;
+		return 0;
 	}
+}
+
+/* Evaluates the line-break rules for pairs where both characters are ASCII. */
+static int
+linebreak_ascii_break_between(
+	uint32_t before,
+	uint32_t after)
+{
+	int forbidden;
+	int space;
+	int quote_before;
+	int quote_after;
+
+	/* Never break before ASCII closing punctuation, infix separators or slash. */
+	forbidden = linebreak_ascii_no_break_before(after);
+	if (forbidden)
+		return 0;
 
 	/* Never break after ASCII opening brackets. */
 	if (before == '(' || before == '[' || before == '{')
@@ -705,7 +734,7 @@ linebreak_ascii_break_between(
 	return 0;
 }
 
-/* Evaluates adjacent two-character UAX #14 rules (LB7 through LB31). */
+/* Evaluates adjacent two-character UAX #14 rules for non-ASCII pairs. */
 static int
 linebreak_pair_breaks(
 	uint32_t before,
@@ -718,6 +747,7 @@ linebreak_pair_breaks(
 	int b_al;
 	int a_al;
 	int forbid_cj;
+	int cjk_before;
 	int hangul_forbid;
 	int b_hangul;
 	int a_hangul;
@@ -754,10 +784,15 @@ linebreak_pair_breaks(
 	if (b == LB_WJ || a == LB_WJ)
 		return 0;
 
-	/* LB12 / LB12a: do not break after GL, or before GL except after SP, BA or HY. */
+	/* LB12 / LB12a: do not break after GL, before GL after soft hyphen, or before GL except after SP, BA or HY. */
 	if (b == LB_GL)
 		return 0;
-	if (a == LB_GL && b != LB_SP && b != LB_BA && b != LB_HY)
+	if (before == 0x00adU && a == LB_GL)
+		return 0;
+	if (a == LB_GL &&
+	    b != LB_SP &&
+	    b != LB_BA &&
+	    b != LB_HY)
 		return 0;
 
 	/* LB13: do not break before CL, CP, EX, IS or SY. */
@@ -787,6 +822,10 @@ linebreak_pair_breaks(
 		if (!chinese || (after != 0x301cU && after != 0x30a0U))
 			return 0;
 	}
+
+	/* LB21a: do not break after Hebrew maqaf unless followed by a Hebrew letter. */
+	if (before == 0x05beU && a != LB_HL)
+		return 0;
 
 	/* LB21b: do not break between solidus and Hebrew letters. */
 	if (b == LB_SY && a == LB_HL)
@@ -827,6 +866,13 @@ linebreak_pair_breaks(
 		if (b == LB_NU)
 			return 0;
 		if (nu_ctx && (b == LB_CL || b == LB_CP || b == LB_SY || b == LB_IS))
+			return 0;
+	}
+
+	/* Keep non-CJK PR/PO attached to non-East-Asian OP without lookahead (UAX #14 LB25). */
+	if ((b == LB_PR || b == LB_PO) && a == LB_OP) {
+		cjk_before = linebreak_is_cjk(before);
+		if (!cjk_before)
 			return 0;
 	}
 
@@ -1097,16 +1143,16 @@ linebreak_beside_dash(
 	return 0;
 }
 
-/* Tells whether a character is a quotation mark handled by the existing quote path. */
+/* Tells whether a character is a quotation mark that stays with its neighbors. */
 static int
 linebreak_is_quote(
 	uint32_t c)
 {
-	/* Straight, curly and angle quotation marks preserved for a later stage. */
+	/* Straight, curly and angle quotation marks. */
 	if (c == '"' || c == '\'' || c == 0xabU || c == 0xbbU ||
 	    (c >= 0x2018U && c <= 0x201fU) || c == 0x2039U || c == 0x203aU)
 		return 1;
 
-	/* Anything else is not in the preserved quote set. */
+	/* Anything else is not a quotation mark in this set. */
 	return 0;
 }
