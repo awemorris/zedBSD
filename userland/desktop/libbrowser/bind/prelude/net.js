@@ -27,9 +27,23 @@
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
   var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController,
+      SYMBOL_ITERATOR = Symbol.iterator,
       SAFE_ABORT_SIGNAL_ANY = g.AbortSignal && typeof g.AbortSignal.any === 'function' ? g.AbortSignal.any.bind(g.AbortSignal) : null;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
+  // A signal of its own that aborts when signal does (SAFE_ABORT_SIGNAL_ANY of it alone, which walks no Array iterator of the page).
+  function followSignal(signal) {
+    var list = { __proto__: null }, given = false;
+    if (signal === null || SAFE_ABORT_SIGNAL_ANY === null) return new SAFE_ABORT_CONTROLLER().signal;
+    list[SYMBOL_ITERATOR] = function () {
+      return { __proto__: null, next: function () {
+        var done = given;
+        given = true;
+        return { __proto__: null, done: done, value: done ? undefined : signal };
+      } };
+    };
+    return SAFE_ABORT_SIGNAL_ANY(list);
+  }
   function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
@@ -1016,7 +1030,7 @@
       if (givenSignal !== undefined && givenSignal !== null && !IS_SIGNAL(givenSignal))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
       baseSignal = givenSignal !== undefined ? givenSignal : (src ? src._signal : null);
-      hidden(this, '_signal', baseSignal !== null && SAFE_ABORT_SIGNAL_ANY ? SAFE_ABORT_SIGNAL_ANY([baseSignal]) : new SAFE_ABORT_CONTROLLER().signal);
+      hidden(this, '_signal', followSignal(baseSignal));
       hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
       if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
@@ -1045,6 +1059,7 @@
     get referrerPolicy() { return this._referrerPolicy; }
     get signal() { return this._signal; }
     get keepalive() { return this._keepalive; }
+    get duplex() { return 'half'; }
     get destination() { return ''; }
     get integrity() { return ''; }
     clone() {
@@ -1068,7 +1083,7 @@
       hidden(r, '_redirect', this._redirect);
       hidden(r, '_referrer', this._referrer);
       hidden(r, '_referrerPolicy', this._referrerPolicy);
-      hidden(r, '_signal', SAFE_ABORT_SIGNAL_ANY ? SAFE_ABORT_SIGNAL_ANY([this._signal]) : new SAFE_ABORT_CONTROLLER().signal);
+      hidden(r, '_signal', followSignal(this._signal));
       hidden(r, '_keepalive', this._keepalive);
       if (this._body !== null) this._cloned = true;
       if (this._body === STREAM_BODY) {

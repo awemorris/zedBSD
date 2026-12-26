@@ -78,7 +78,7 @@ function check(label, ok, detail) {
 			c.close();
 		}
 	});
-	var r6 = new Request('/f', { method: 'POST', body: rs });
+	var r6 = new Request('/f', { method: 'POST', body: rs, duplex: 'half' });
 	var q6 = new Request(r6);
 	var streamText = await q6.text();
 	check('stream-transfer', r6.bodyUsed === true && streamText === 'from-stream', r6.bodyUsed + ':' + streamText);

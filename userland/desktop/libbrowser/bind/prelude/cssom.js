@@ -557,7 +557,7 @@
           if (end < text.length && trim(withoutComments(STR_SLICE(text, end + 1))) !== '')
             throw new SAFE_DOM_EXCEPTION("Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '" + text + "' is invalid and cannot be parsed.", 'SyntaxError');
           r = parseRule(text);
-          if (!MARGIN_AT[r.at] || r.body === null)
+          if (!MARGIN_AT[r.at] || trim(withoutComments(r.prelude)) !== '' || r.body === null)
             throw new SAFE_DOM_EXCEPTION("Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '" + text + "' is invalid and cannot be parsed.", 'SyntaxError');
           rule = makeRule(text, this._sheet, this);
           ARR_SPLICE(this._children, index, 0, rule);
@@ -1367,7 +1367,8 @@
           for (i = 0; i < items.length; i++) {
             if (items[i].rule) {
               child = makeRule(items[i].rule, sheet, rule);
-              if (child.constructor === CSSMarginRule) ARR_PUSH(rule._children, child);
+              // A margin rule has a block and no prelude; another rule is dropped.
+              if (MARGIN_AT[child._kind] && trim(withoutComments(child._prelude)) === '' && !child._bare) ARR_PUSH(rule._children, child);
             } else if (items[i].decls !== undefined) {
               var pdecls = rawDecls(items[i].decls), pi;
               for (pi = 0; pi < pdecls.length; pi++) ARR_PUSH(rule._rawList, pdecls[pi]);
@@ -1382,7 +1383,7 @@
                 if (child._kind === 'layer' && child._children === undefined) continue;
                 if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;
               } else {
-                if (child.constructor === CSSRule || child._kind === 'import' || child._kind === 'namespace') continue;
+                if (child.constructor === CSSRule || MARGIN_AT[child._kind] || child._kind === 'import' || child._kind === 'namespace') continue;
               }
               if (droppedRule(child)) continue;
               seenRule = true;
@@ -1397,6 +1398,7 @@
           if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');
         }
       } else if (C === CSSMarginRule) {
+        if (r.body === null) hidden(rule, '_bare', true);
         scratchStyle(rule, r.body === null ? '' : r.body);
       } else if (C === CSSPositionTryRule) {
         var d = new CSSPositionTryDescriptors(RK, rule);

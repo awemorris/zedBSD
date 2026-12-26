@@ -81,6 +81,14 @@ check('neg3-null-signal-unaborted', String(detached.signal.aborted), 'false');
 
 /* Late clone after abort is already aborted with same reason and distinct signal. */
 var late = rq.clone();
+var asInit = 'ok';
+try { new Request('/y', new Request('/x', { method: 'POST', body: 'abc' })); } catch (e) { asInit = e.name; }
+check('request-as-init', asInit + ' ' + new Request('/x').duplex, 'ok half');
+var arrayIterator = Array.prototype[Symbol.iterator], walked = 0;
+Array.prototype[Symbol.iterator] = function () { walked++; return arrayIterator.call(this); };
+new Request('/x', { signal: new AbortController().signal }).clone();
+Array.prototype[Symbol.iterator] = arrayIterator;
+check('no-page-iterator', String(walked), '0');
 check('sig-late-clone', late.signal.aborted + ' ' + late.signal.reason + ' ' + (late.signal === rq.signal), 'true why false');
 
 /* Default signal when none passed is distinct across clone(). */

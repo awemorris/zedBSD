@@ -9375,7 +9375,7 @@ values_single(
 							wb_units_release(&text);
 							return EINVAL;
 						}
-						ival = (long)tokens[at].number;
+						ival = tokens[at].number > 2147483647 ? 2147483647L : (long)tokens[at].number;
 						at = values_skip_space(tokens, count, at + 1U);
 					} else if (tokens[at].type == CSS_TOKEN_FUNCTION) {
 						flen = values_function_length(tokens + at, count - at);
@@ -9383,8 +9383,9 @@ values_single(
 							wb_units_release(&text);
 							return EINVAL;
 						}
-						num = fixed.value < 0.0 ? 0.0 : fixed.value;
-						ival = (long)floor(num + 0.5);
+						/* Not a number is 0; the most a value holds is 2147483647. */
+						num = fixed.value > 0.0 ? fixed.value : 0.0;
+						ival = num > 2147483647.0 ? 2147483647L : (long)floor(num + 0.5);
 						at = values_skip_space(tokens, count, at + flen);
 					} else if (tokens[at].type == CSS_TOKEN_IDENT) {
 						if (css_ident_equal(&tokens[at], "on"))

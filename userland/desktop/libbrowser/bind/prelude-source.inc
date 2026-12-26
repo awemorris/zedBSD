@@ -7593,7 +7593,7 @@ static const char prelude_source_27[] =
 	"          if (end < text.length && trim(withoutComments(STR_SLICE(text, end + 1))) !== '')\n"
 	"            throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '\" + text + \"' is invalid and cannot be parsed.\", 'SyntaxError');\n"
 	"          r = parseRule(text);\n"
-	"          if (!MARGIN_AT[r.at] || r.body === null)\n"
+	"          if (!MARGIN_AT[r.at] || trim(withoutComments(r.prelude)) !== '' || r.body === null)\n"
 	"            throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '\" + text + \"' is invalid and cannot be parsed.\", 'SyntaxError');\n"
 	"          rule = makeRule(text, this._sheet, this);\n"
 	"          ARR_SPLICE(this._children, index, 0, rule);\n"
@@ -7728,9 +7728,9 @@ static const char prelude_source_27[] =
 	"    tag(CSSStartingStyleRule, 'CSSStartingStyleRule');\n"
 	"    class CSSFontFaceRule extends CSSRule {\n"
 	"      get style() { return descsOf(this); }\n"
-	"    }\n"
-	"    delete CSSFontFaceRule.prototype.constructor;\n";
+	"    }\n";
 static const char prelude_source_28[] =
+	"    delete CSSFontFaceRule.prototype.constructor;\n"
 	"    OBJECT_DEFINE_PROPERTY(CSSFontFaceRule.prototype, 'constructor', { __proto__: null, value: CSSFontFaceRule, writable: true, enumerable: false, configurable: true });\n"
 	"    tag(CSSFontFaceRule, 'CSSFontFaceRule');\n"
 	"    class CSSPropertyRule extends CSSRule {\n"
@@ -8059,11 +8059,11 @@ static const char prelude_source_28[] =
 	"        } else {\n"
 	"          st.setProperty(d[0], d[1], d[2] ? 'important' : '');\n"
 	"        }\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_29[] =
 	"      hidden(rule, '_pageSt', st);\n"
 	"      hidden(rule, '_pageExtra', extra);\n"
-	"    }\n";
-static const char prelude_source_29[] =
+	"    }\n"
 	"    function pageCssText(rule) {\n"
 	"      var a, b;\n"
 	"      pageInit(rule);\n"
@@ -8405,7 +8405,8 @@ static const char prelude_source_29[] =
 	"          for (i = 0; i < items.length; i++) {\n"
 	"            if (items[i].rule) {\n"
 	"              child = makeRule(items[i].rule, sheet, rule);\n"
-	"              if (child.constructor === CSSMarginRule) ARR_PUSH(rule._children, child);\n"
+	"              // A margin rule has a block and no prelude; another rule is dropped.\n"
+	"              if (MARGIN_AT[child._kind] && trim(withoutComments(child._prelude)) === '' && !child._bare) ARR_PUSH(rule._children, child);\n"
 	"            } else if (items[i].decls !== undefined) {\n"
 	"              var pdecls = rawDecls(items[i].decls), pi;\n"
 	"              for (pi = 0; pi < pdecls.length; pi++) ARR_PUSH(rule._rawList, pdecls[pi]);\n"
@@ -8420,7 +8421,7 @@ static const char prelude_source_29[] =
 	"                if (child._kind === 'layer' && child._children === undefined) continue;\n"
 	"                if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;\n"
 	"              } else {\n"
-	"                if (child.constructor === CSSRule || child._kind === 'import' || child._kind === 'namespace') continue;\n"
+	"                if (child.constructor === CSSRule || MARGIN_AT[child._kind] || child._kind === 'import' || child._kind === 'namespace') continue;\n"
 	"              }\n"
 	"              if (droppedRule(child)) continue;\n"
 	"              seenRule = true;\n"
@@ -8435,12 +8436,13 @@ static const char prelude_source_29[] =
 	"          if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');\n"
 	"        }\n"
 	"      } else if (C === CSSMarginRule) {\n"
-	"        scratchStyle(rule, r.body === null ? '' : r.body);\n"
+	"        if (r.body === null) hidden(rule, '_bare', true);\n"
+	"        scratchStyle(rule, r.body === null ? '' : r.body);\n";
+static const char prelude_source_30[] =
 	"      } else if (C === CSSPositionTryRule) {\n"
 	"        var d = new CSSPositionTryDescriptors(RK, rule);\n"
 	"        hidden(rule, '_tryDecls', d);\n"
-	"        if (r.body !== null) d._fill(parseItems(r.body).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));\n";
-static const char prelude_source_30[] =
+	"        if (r.body !== null) d._fill(parseItems(r.body).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));\n"
 	"      } else if (C === CSSKeyframesRule) {\n"
 	"        hidden(rule, '_children', []);\n"
 	"        items = r.body === null ? [] : parseItems(r.body);\n"
@@ -8720,13 +8722,13 @@ static const char prelude_source_30[] =
 	"\n"
 	"  // Constructed style sheets: new CSSStyleSheet() makes a detached style element's sheet, replaceSync() and replace() give it rules,\n"
 	"  // and a document's or shadow root's adoptedStyleSheets hands the sheets' holders to the engine (native.sheetAdopt).\n"
-	"  (function () {\n"
+	"  (function () {\n";
+static const char prelude_source_31[] =
 	"    var NativeSheet = g.CSSStyleSheet, proto, holders = new WeakMap(), C;\n"
 	"    if (typeof NativeSheet !== 'function' || !NativeSheet.prototype || !native.sheetMark) return;\n"
 	"    proto = NativeSheet.prototype;\n"
 	"    C = function CSSStyleSheet(options = undefined) {\n"
-	"      var el, sheet;\n";
-static const char prelude_source_31[] =
+	"      var el, sheet;\n"
 	"      if (!new.target) throw new TypeError(\"Failed to construct 'CSSStyleSheet': Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\n"
 	"      el = document.createElement('style');\n"
 	"      native.sheetMark(el);\n"
@@ -9021,15 +9023,15 @@ static const char prelude_source_31[] =
 	"        if (ELEMENT_NAMESPACE(el) !== ns) throw new TypeError('Illegal invocation');\n"
 	"      }\n"
 	"      accessor(P, 'contentEditable', function () {\n"
-	"        check(this);\n"
+	"        check(this);\n";
+static const char prelude_source_32[] =
 	"        return editableState(this);\n"
 	"      }, function (v) {\n"
 	"        var key;\n"
 	"        check(this);\n"
 	"        v = '' + v;\n"
 	"        key = asciiLower(v);\n"
-	"        if (key === 'inherit') this.removeAttribute('contenteditable');\n";
-static const char prelude_source_32[] =
+	"        if (key === 'inherit') this.removeAttribute('contenteditable');\n"
 	"        else if (key === 'true' || key === 'false' || key === 'plaintext-only') this.setAttribute('contenteditable', key);\n"
 	"        else throw new DOMException(\"Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('\" + v +\n"
 	"          \"') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.\", 'SyntaxError');\n"
@@ -9308,11 +9310,11 @@ static const char prelude_source_32[] =
 	"      if (o.delay !== undefined) t.delay = +o.delay || 0;\n"
 	"      if (o.endDelay !== undefined) t.endDelay = +o.endDelay || 0;\n"
 	"      if (o.iterationStart !== undefined) t.iterationStart = +o.iterationStart || 0;\n"
-	"      if (o.duration !== undefined) {\n"
+	"      if (o.duration !== undefined) {\n";
+static const char prelude_source_33[] =
 	"        if (o.duration !== 'auto' && !(+o.duration >= 0 && typeof o.duration !== 'string')) throw new TypeError('duration must be non-negative or auto');\n"
 	"        t.duration = o.duration === 'auto' ? 'auto' : +o.duration;\n"
-	"      }\n";
-static const char prelude_source_33[] =
+	"      }\n"
 	"      if (o.iterations !== undefined) {\n"
 	"        if (!(+o.iterations >= 0)) throw new TypeError('iterations must be non-negative');\n"
 	"        t.iterations = +o.iterations;\n"
@@ -9602,15 +9604,15 @@ static const char prelude_source_33[] =
 	"        keys = OBJECT_KEYS(animatedNames(a));\n"
 	"        covered = i < group.length - 1 && a._replace === 'active';\n"
 	"        for (j = 0; covered && j < keys.length; j++) if (later[keys[j]] !== 1) covered = false;\n"
-	"        if (covered) gone[gone.length] = a;\n"
+	"        if (covered) gone[gone.length] = a;\n";
+static const char prelude_source_34[] =
 	"        for (j = 0; j < keys.length; j++) later[keys[j]] = 1;\n"
 	"      }\n"
 	"      for (i = 0; i < gone.length; i++) {\n"
 	"        gone[i]._replace = 'removed';\n"
 	"        SET_DELETE(all, gone[i]);\n"
 	"        nativeSync(gone[i]);\n"
-	"      }\n";
-static const char prelude_source_34[] =
+	"      }\n"
 	"      PlaybackEvent = EVENT_INTERFACES.AnimationPlaybackEvent;\n"
 	"      for (i = gone.length - 1; i >= 0; i--) {\n"
 	"        a = gone[i];\n"
@@ -9888,12 +9890,12 @@ static const char prelude_source_34[] =
 	"    // A blend of two values of a property: numbers blend, equal values stay, others change at the halfway point.\n"
 	"    function blendValue(a, b, p) {\n"
 	"      var na = Number(a), nb = Number(b);\n"
-	"      if (a === b) return a;\n"
+	"      if (a === b) return a;\n";
+static const char prelude_source_35[] =
 	"      if (isFinite(na) && isFinite(nb) && a !== '' && b !== '') return fmt(na + (nb - na) * p);\n"
 	"      return p < 0.5 ? a : b;\n"
 	"    }\n"
-	"    function pseudoDeclarations(anim) {\n";
-static const char prelude_source_35[] =
+	"    function pseudoDeclarations(anim) {\n"
 	"      var p = effectProgress(anim), names, text = [], i, key, list, a, b;\n"
 	"      if (p === null) return '';\n"
 	"      names = animatedNames(anim);\n"
@@ -10192,9 +10194,9 @@ static const char prelude_source_35[] =
 	"      n = Math.round(n);\n"
 	"      if (n !== n) return 0;\n"
 	"      return n > 2147483647 ? 2147483647 : n < -2147483648 ? -2147483648 : n;\n"
-	"    }\n"
-	"    // A number kept whole between the steps of a blend (a sum or a mix reads it back); shownText writes it as getComputedStyle gives it.\n";
+	"    }\n";
 static const char prelude_source_36[] =
+	"    // A number kept whole between the steps of a blend (a sum or a mix reads it back); shownText writes it as getComputedStyle gives it.\n"
 	"    function numText(n) { return n === 0 || n !== n ? '0' : String(n); }\n"
 	"    // A number as the engine writes it: six significant digits without the trailing zeros, with an exponent of two digits or more below\n"
 	"    // 1e-4 and from 1e6 (\"8\", \"0.333333\", \"1.23e-05\", \"2.14748e+09\").  A whole number halfway between two goes to the even one, as the\n"
@@ -10504,10 +10506,10 @@ static const char prelude_source_36[] =
 	"      if (t === 'initial' || t === 'unset') return INITIAL_OF[prop] !== undefined ? INITIAL_OF[prop] : t;\n"
 	"      if (t === 'inherit') {\n"
 	"        parent = el.parentElement || el.parentNode;\n"
-	"        if (parent && parent.nodeType === 1) return REFLECT_APPLY(nativeGetComputedStyle, g, [parent]).getPropertyValue(prop);\n"
-	"        return INITIAL_OF[prop] !== undefined ? INITIAL_OF[prop] : t;\n"
-	"      }\n";
+	"        if (parent && parent.nodeType === 1) return REFLECT_APPLY(nativeGetComputedStyle, g, [parent]).getPropertyValue(prop);\n";
 static const char prelude_source_37[] =
+	"        return INITIAL_OF[prop] !== undefined ? INITIAL_OF[prop] : t;\n"
+	"      }\n"
 	"      if (TYPE_OF[prop] === 'filter' && /currentcolor/i.test(t)) t = t.replace(/currentcolor/gi, REFLECT_APPLY(nativeGetComputedStyle, g, [el]).getPropertyValue('color'));\n"
 	"      if (TYPE_OF[prop] !== undefined) {\n"
 	"        v = parseValue(TYPE_OF[prop], t);\n"
@@ -10769,10 +10771,10 @@ static const char prelude_source_37[] =
 	"        if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);\n"
 	"        if (ENGINE_TRANSITIONED[prop] === 1) moved = cs.getPropertyValue(prop);\n"
 	"        // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).\n"
-	"        unshown = cs.getPropertyValue('display') === 'none';\n"
-	"        native.animationOff(1);\n"
-	"        base = baseValue(cs, prop);\n";
+	"        unshown = cs.getPropertyValue('display') === 'none';\n";
 static const char prelude_source_38[] =
+	"        native.animationOff(1);\n"
+	"        base = baseValue(cs, prop);\n"
 	"        if (unshown) unshown = cs.getPropertyValue('display') === 'none';\n"
 	"        native.animationOff(0);\n"
 	"        if (unshown) st.anim = null;\n"
@@ -11036,10 +11038,10 @@ static const char prelude_source_38[] =
 	"    }\n"
 	"    // The state of a FontFace of any window of the tree, or null for another value.\n"
 	"    function faceState(v) {\n"
-	"      var record = WEAK_MAP_GET(REGISTRY, v);\n"
-	"      return (record && record.fontFace) || null;\n"
-	"    }\n";
+	"      var record = WEAK_MAP_GET(REGISTRY, v);\n";
 static const char prelude_source_39[] =
+	"      return (record && record.fontFace) || null;\n"
+	"    }\n"
 	"    // The @font-face rule of a face under a family and a font-display.\n"
 	"    function cssText(s, family, display) {\n"
 	"      var v = s.values;\n"
@@ -11385,11 +11387,11 @@ static const char prelude_source_39[] =
 	"      return SET_VALUES(st.members);\n"
 	"    });\n"
 	"    def(FontFaceSet.prototype, 'entries', function entries() {\n"
-	"      var st = fontSetState(this);\n"
+	"      var st = fontSetState(this);\n";
+static const char prelude_source_40[] =
 	"      if (st === null) throw illegal();\n"
 	"      return SET_ENTRIES(st.members);\n"
-	"    });\n";
-static const char prelude_source_40[] =
+	"    });\n"
 	"    OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, Symbol.iterator, { __proto__: null, value: fontSetValues, writable: true, configurable: true, enumerable: false });\n"
 	"    def(FontFaceSet.prototype, 'load', function load(font, text) {\n"
 	"      var st = fontSetState(this);\n"
@@ -11681,10 +11683,10 @@ static const char prelude_source_40[] =
 	"      r = range.getBoundingClientRect();\n"
 	"      return new g.DOMRect(r.x, r.y, 0, r.height);\n"
 	"    });\n"
-	"    def(g, 'CaretPosition', CaretPosition);\n"
-	"    function number(value, name) {\n"
-	"      var n = Number(value);\n";
+	"    def(g, 'CaretPosition', CaretPosition);\n";
 static const char prelude_source_41[] =
+	"    function number(value, name) {\n"
+	"      var n = Number(value);\n"
 	"      if (!isFinite(n)) throw new TypeError(\"Failed to execute '\" + name + \"' on 'Document': The provided double value is non-finite.\");\n"
 	"      return n;\n"
 	"    }\n"

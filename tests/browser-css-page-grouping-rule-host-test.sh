@@ -82,6 +82,9 @@ var st = document.createElement('style');
 st.textContent = rules[1].cssText;
 document.head.appendChild(st);
 check('roundtrip-reparse', st.sheet.cssRules[0].cssText, rules[1].cssText);
+st.textContent = '@media all { @top-left { color: red; } b { color: red; } } @page { @top-left x { color: red; } @top-center; @top-right/* c */{ color: red; } }';
+check('margin-only-in-page', String(st.sheet.cssRules[0].cssRules.length), '1');
+check('margin-malformed-dropped', st.sheet.cssRules[1].cssText, '@page { @top-right { color: red; } }');
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
