@@ -146,6 +146,7 @@ enum css_unit {
 	CSS_UNIT_MIN_CONTENT,
 	CSS_UNIT_FIT_CONTENT,
 	CSS_UNIT_CONTENT,
+	CSS_UNIT_STRETCH,
 	/* A sum with anchor functions, in the style's anchor slot of the property (css_style.anchor). */
 	CSS_UNIT_ANCHOR,
 	/*

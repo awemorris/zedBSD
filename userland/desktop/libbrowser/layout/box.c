@@ -6134,8 +6134,8 @@ box_writable(
 	if (box_intrinsic_unit(style->width.unit) || box_intrinsic_unit(style->min_width.unit))
 		return LAYOUT_WRITABLE_YES;
 
-	/* A percentage height is written as pixels or auto for the descendants. */
-	if (css_length_relative(&style->height))
+	/* A percentage or stretch height is written as pixels or auto for the descendants. */
+	if (css_length_relative(&style->height) || style->height.unit == CSS_UNIT_STRETCH)
 		return LAYOUT_WRITABLE_YES;
 
 	/* A block-level button fits its content. */
