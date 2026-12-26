@@ -8,7 +8,7 @@
   // the page ran.
   // What the parts that split and join blocks (editing-blocks) and this part give each other; this part is read first, so they
   // look up each name when they call it.  The separator is the element a new paragraph is made of where no block gives one.
-  var EDITING = { paragraph: null, lineBreak: null, separator: 'div' };
+  var EDITING = { paragraph: null, lineBreak: null, staticRange: null, separator: 'div' };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, R = g.Range.prototype, AR = g.AbstractRange.prototype, D = g.Document.prototype, CD = g.CharacterData.prototype;
@@ -25,7 +25,7 @@
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;
-    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;
+    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
     var TABLE = 1, UNIT = 2;
@@ -82,6 +82,8 @@
       WEAK_MAP_SET(ENDS, r, t);
       return r;
     }
+    // What getComposedRanges() (selection.js) makes its ranges with.
+    EDITING.staticRange = staticRange;
 
     // The only three functions of an edit that change the DOM, so that a record of the changes is kept here.  A node with a parent
     // given to put is first taken out through pull.
@@ -855,9 +857,11 @@
           kind === LEFT || kind === RIGHT ? 'character' : 'lineboundary');
       return true;
     }
-    // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around).
+    // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around),
+    // and the start node of a range it gave (_range_start).
     native.setEditingHook(function (what, host, kind, data, extra) {
       var t, a;
+      if (what === RANGE_START) { t = WEAK_MAP_GET(ENDS, data); return t ? t[0] : null; }
       // What is asked only outside a composition lets go of one the page ended, which is still kept here.
       if (what === TARGET || what === APPLY || what === MOVE || ((what === AROUND_TARGET || what === AROUND) && !extra)) composition = null;
       if (what === APPLY) return apply(host, kind, data);

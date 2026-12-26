@@ -22,15 +22,29 @@
         NODE_TYPE = getter(g.Node.prototype, 'nodeType'), PARENT_NODE = getter(g.Node.prototype, 'parentNode'),
         PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length'),
         FIRST_CHILD = getter(g.Node.prototype, 'firstChild'), OWNER = getter(g.Node.prototype, 'ownerDocument'),
-        SHADOW_ACTIVE = getter(g.ShadowRoot.prototype, 'activeElement'), COMPOSED = { __proto__: null, composed: true };
+        SHADOW_ACTIVE = getter(g.ShadowRoot.prototype, 'activeElement'), SHADOW_HOST = getter(g.ShadowRoot.prototype, 'host'),
+        COMPOSED = { __proto__: null, composed: true };
     // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, the
     // column the last move by lines or paragraphs kept (null, or its x and the selection it left), and the ends it was last
-    // set with (a script may move the range itself, which these keep apart).
-    var states = new SAFE_WEAK_MAP();
+    // set with (a script may move the range itself, which these keep apart).  The Selections of a document share its state:
+    // its own, and one of each shadow root a script asked for, which shows the selection as that tree sees it (scopes holds
+    // the tree of each, and the shadow roots a point may be in to be seen from it: the root itself, none for the document).
+    var states = new SAFE_WEAK_MAP(), scopes = new SAFE_WEAK_MAP();
     function state(sel) {
       var st = WEAK_MAP_GET(states, sel);
       if (!st) throw new TypeError('Illegal invocation');
       return st;
+    }
+    // The range a Selection shows: the boundary points of the anchor and of the focus (ends() of the range in the Selection's
+    // tree).  A range in a shadow tree inside it is shown as the place of its host, twice (a node of that tree is never
+    // given to a script that may not have it); null without a range, or for one that is not in the tree.
+    function shown(sel, st, r) {
+      var scope, p;
+      if (!r) return null;
+      scope = WEAK_MAP_GET(scopes, sel);
+      if (ROOT(START_NODE(r)) === scope.tree) return ends(r, st.backward);
+      p = RETARGET_POINT(START_NODE(r), START_OFFSET(r), scope.allowed, false);
+      return p && ROOT(p[0]) === scope.tree ? [p[0], p[1], p[0], p[1]] : null;
     }
     // Whether a node is in the document: in its own tree or in one of its shadow trees.
     function holdsNode(st, node) { return ROOT(node, COMPOSED) === st.doc; }
@@ -113,35 +127,41 @@
     function offset(v) { return v === undefined ? 0 : v >>> 0; }
     // A node of any window (the getter of Node refuses everything else).
     function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }
-    function Selection(token = undefined, doc) {
+    function Selection(token = undefined, tree, st) {
+      var allowed = new SAFE_SET();
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
-      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null, at: null });
+      if (tree !== st.doc) SET_ADD(allowed, tree);
+      WEAK_MAP_SET(states, this, st);
+      WEAK_MAP_SET(scopes, this, { tree: tree, allowed: allowed });
     }
     tag(Selection, 'Selection');
+    // An accessor of the range as the Selection shows it (a, of shown()), with its state and the range itself.
     function accessor(name, f) {
-      REFLECT_DEFINE_PROPERTY(Selection.prototype, name, { __proto__: null, get: function () { var st = state(this), r = live(st); return f(st, r); }, configurable: true, enumerable: true });
+      REFLECT_DEFINE_PROPERTY(Selection.prototype, name, { __proto__: null, get: function () { var st = state(this), r = live(st); return f(shown(this, st, r), st, r); }, configurable: true, enumerable: true });
     }
-    function anchorNode(st, r) { return r ? (st.backward ? END_NODE(r) : START_NODE(r)) : null; }
-    function anchorOffset(st, r) { return r ? (st.backward ? END_OFFSET(r) : START_OFFSET(r)) : 0; }
-    function focusNode(st, r) { return r ? (st.backward ? START_NODE(r) : END_NODE(r)) : null; }
-    function focusOffset(st, r) { return r ? (st.backward ? START_OFFSET(r) : END_OFFSET(r)) : 0; }
+    function anchorNode(a) { return a ? a[0] : null; }
+    function anchorOffset(a) { return a ? a[1] : 0; }
+    function focusNode(a) { return a ? a[2] : null; }
+    function focusOffset(a) { return a ? a[3] : 0; }
     accessor('anchorNode', anchorNode);
     accessor('anchorOffset', anchorOffset);
     accessor('focusNode', focusNode);
     accessor('focusOffset', focusOffset);
-    accessor('isCollapsed', function (st, r) { return !r || COLLAPSED(r); });
-    accessor('rangeCount', function (st, r) { return r ? 1 : 0; });
-    accessor('type', function (st, r) { return !r ? 'None' : COLLAPSED(r) ? 'Caret' : 'Range'; });
+    accessor('isCollapsed', function (a) { return !a || (a[0] === a[2] && a[1] === a[3]); });
+    accessor('rangeCount', function (a) { return a ? 1 : 0; });
+    // The type and the direction are those of the range itself, though it is shown collapsed at a host.
+    accessor('type', function (a, st, r) { return !a ? 'None' : COLLAPSED(r) ? 'Caret' : 'Range'; });
     // The names older pages use for the anchor and the focus.
     accessor('baseNode', anchorNode);
     accessor('baseOffset', anchorOffset);
     accessor('extentNode', focusNode);
     accessor('extentOffset', focusOffset);
-    accessor('direction', function (st, r) { return !r || COLLAPSED(r) ? 'none' : st.backward ? 'backward' : 'forward'; });
+    accessor('direction', function (a, st, r) { return !a || COLLAPSED(r) ? 'none' : st.backward ? 'backward' : 'forward'; });
+    // The range itself; one in a shadow tree inside the Selection's is not given away, but a new one, collapsed at its host.
     def(Selection.prototype, 'getRangeAt', function getRangeAt(index) {
-      var r = live(state(this));
-      if (!r || (index >>> 0) !== 0) throw new SAFE_DOM_EXCEPTION("Failed to execute 'getRangeAt' on 'Selection': " + (index >>> 0) + ' is not a valid index.', 'IndexSizeError');
-      return r;
+      var st = state(this), r = live(st), a = shown(this, st, r);
+      if (!a || (index >>> 0) !== 0) throw new SAFE_DOM_EXCEPTION("Failed to execute 'getRangeAt' on 'Selection': " + (index >>> 0) + ' is not a valid index.', 'IndexSizeError');
+      return ROOT(START_NODE(r)) === WEAK_MAP_GET(scopes, this).tree ? r : point(st, a[0], a[1]);
     });
     def(Selection.prototype, 'addRange', function addRange(range) {
       var st = state(this);
@@ -246,17 +266,38 @@
       if (!sameEnds(before, ends(r, false))) changed(st);
     });
     def(Selection.prototype, 'toString', function toString() { return rendered(live(state(this))); });
+    // getComposedRanges({shadowRoots}): the range as StaticRanges, its ends moved out of the shadow trees that are not among
+    // those given (nor around them): the start before the host, the end after it.
+    def(Selection.prototype, 'getComposedRanges', function getComposedRanges(options = undefined) {
+      var st = state(this), r = live(st), a, b, allowed = ALLOWED_ROOTS(options, "Failed to execute 'getComposedRanges' on 'Selection': ", 'GetComposedRangesOptions');
+      if (!r) return [];
+      a = RETARGET_POINT(START_NODE(r), START_OFFSET(r), allowed, false);
+      b = RETARGET_POINT(END_NODE(r), END_OFFSET(r), allowed, true);
+      return a && b ? [EDITING.staticRange([a[0], a[1], b[0], b[1]])] : [];
+    });
     def(g, 'Selection', Selection);
     var selections = new SAFE_WEAK_MAP();
     function selectionOf(doc) {
       var s;
       if (doc !== g.document) return null;
       s = WEAK_MAP_GET(selections, doc);
-      if (!s) { s = new Selection(TOKEN, doc); WEAK_MAP_SET(selections, doc, s); }
+      if (!s) { s = new Selection(TOKEN, doc, { doc: doc, range: null, backward: false, queued: false, column: null, at: null }); WEAK_MAP_SET(selections, doc, s); }
       return s;
     }
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
+    // A shadow root's own Selection, one object for each root, shares the state of its document's.
+    def(g.ShadowRoot.prototype, 'getSelection', function getSelection() {
+      var s;
+      SHADOW_HOST(this);
+      s = WEAK_MAP_GET(selections, this);
+      if (s) return s;
+      s = selectionOf(OWNER(this));
+      if (!s) return null;
+      s = new Selection(TOKEN, this, state(s));
+      WEAK_MAP_SET(selections, this, s);
+      return s;
+    });
     // What the engine asks of the window's selection: put the caret at a point (0, a null node empties it), give its text
     // (1), select with the pointer (2, selection-pointer.js), or hear that an element gets the focus (3).
     native.setSelectionHook(function (what, node, off, hit, how) {
@@ -282,8 +323,8 @@
       var s = selectionOf(doc);
       if (s) REFLECT_APPLY(MODIFY, s, [alter, direction, granularity]);
     };
-    SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return !r ? null : st.backward ? START_NODE(r) : END_NODE(r); };
-    SELECTION.anchor = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return r ? [anchorNode(st, r), anchorOffset(st, r)] : null; };
+    SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return r ? ends(r, st.backward)[2] : null; };
+    SELECTION.anchor = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st), a = r && ends(r, st.backward); return a ? [a[0], a[1]] : null; };
     SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return rendered(r); };
     SELECTION.all = function (doc) {
       var s = selectionOf(doc), st, r, host, body = doc.body || doc.documentElement;
