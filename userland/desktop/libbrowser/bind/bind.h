@@ -650,6 +650,7 @@ struct bind_authenticator_calls {
 #define BIND_CLIPBOARD_SELECT_ALL	3
 #define BIND_CLIPBOARD_DELETE		4
 #define BIND_CLIPBOARD_FORWARD_DELETE	5
+#define BIND_CLIPBOARD_INSERT_TEXT	6
 
 /* The longest text that goes to the clipboard or comes from it, in bytes (and so in UTF-16 units). */
 #define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
@@ -660,14 +661,14 @@ struct bind_authenticator_calls {
  * document, or one of a frame in it, has the focus of the program's window.  write puts a text on the clipboard: 0, with
  * the write's number in *id (put there before any answer of the write), or an errno value when it does not begin;
  * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut, a
- * select-all, or an editing command a script asked for (*done 0: the command did not run); selected tells whether the
- * command is enabled for the current focus or selection.
+ * select-all, or an editing command a script asked for (*done 0: the command did not run); value is non-NULL for commands
+ * that carry a string argument.  selected tells whether the command is enabled for the current focus or selection.
  */
 struct bind_clipboard_calls {
 	int (*focused)(void *context, struct bind_window *window);
 	int (*write)(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
 	void (*forget)(void *context, uint64_t id);
-	int (*command)(void *context, struct bind_window *window, int command, int *done);
+	int (*command)(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
 	int (*selected)(void *context, struct bind_window *window, int command);
 };
 

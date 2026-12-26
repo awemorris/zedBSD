@@ -1903,6 +1903,7 @@ int page_editing_selection(struct page *page, struct dom_element *host, struct w
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
 struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
 int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
+int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);
 
 /* Selecting with the pointer (selecting.c). */
 int page_selecting_press(struct page *page, const struct page_pointer *pointer, const struct dom_element *focus);
@@ -2233,6 +2234,7 @@ int page_control_selection(struct dom_element *element, struct wb_units *units, 
 int page_control_select_all(struct page *page, struct dom_element *element);
 int page_control_cut(struct page *page, struct dom_element *element, int script);
 int page_control_delete(struct page *page, struct dom_element *element, int forward, int *done);
+int page_control_insert_text(struct page *page, struct dom_element *element, const struct wb_units *text, int *done);
 int page_control_paste(struct page *page, const struct dom_document *document, const struct wb_units *text);
 struct dom_element *page_focused_text(struct page *page);
 int page_control_types(const struct dom_element *element);

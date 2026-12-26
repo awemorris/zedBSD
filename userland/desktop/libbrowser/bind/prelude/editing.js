@@ -671,7 +671,8 @@
         return at !== undefined;
       }
       if (collapsed && kind !== INSERT && !split) return false;
-      if (!collapsed) erase(host, t, kind !== INSERT);
+      if (collapsed && kind === INSERT && text === '') return false;
+      if (!collapsed) erase(host, t, kind !== INSERT || text === '');
       if (!collapsed && t[4] === UNIT) {
         // The caret stays where it was before the thing taken whole, which may have stood before it in its parent.
         at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
@@ -684,6 +685,8 @@
         // A line emptied by taking out the selection gets its line break before it is split.
         if (!collapsed) at = tidy(host, at[0], at[1]);
         if (at) at = kind === PARAGRAPH ? EDITING.paragraph(host, at[0], at[1]) : EDITING.lineBreak(host, at[0], at[1]);
+      } else if (kind === INSERT && text === '') {
+        at = tidy(host, at[0], at[1]);
       } else if (kind === INSERT) {
         at = exitLink(host, at[0], at[1], collapsed);
         placed = at = insert(host, at[0], at[1], text);

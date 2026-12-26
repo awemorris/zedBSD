@@ -661,7 +661,7 @@ clipboard_write(
 	return 0;
 }
 
-/* clipboardCommand(command): carries out a copy, cut, select-all, or editing command a script asks for; whether it did. */
+/* clipboardCommand(command, value): carries out a copy, cut, select-all, or editing command a script asks for; whether it did. */
 static int
 clipboard_command(
 	struct vm_realm *realm,
@@ -671,7 +671,10 @@ clipboard_command(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct wb_units value;
+	const struct wb_units *given;
 	vm_value argument;
+	vm_value text_argument;
 	int command;
 	int focused;
 	int framed;
@@ -692,7 +695,8 @@ clipboard_command(
 	    command != BIND_CLIPBOARD_CUT &&
 	    command != BIND_CLIPBOARD_SELECT_ALL &&
 	    command != BIND_CLIPBOARD_DELETE &&
-	    command != BIND_CLIPBOARD_FORWARD_DELETE)
+	    command != BIND_CLIPBOARD_FORWARD_DELETE &&
+	    command != BIND_CLIPBOARD_INSERT_TEXT)
 		return 0;
 
 	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
@@ -708,8 +712,24 @@ clipboard_command(
 			return 0;
 	}
 
+	/* Extracts the string value for commands that accept one. */
+	wb_units_init(&value);
+	given = NULL;
+	if (command == BIND_CLIPBOARD_INSERT_TEXT) {
+		text_argument = js_argument(args, count, 1);
+		if (vm_value_is_string(text_argument)) {
+			status = vm_string_append_units((struct vm_string *)vm_value_as_cell(text_argument), &value);
+			if (status != 0) {
+				wb_units_release(&value);
+				return status;
+			}
+		}
+		given = &value;
+	}
+
 	/* The command, as the host carries it out in the document. */
-	status = window->host.clipboard->command(window->host.context, window, command, &done);
+	status = window->host.clipboard->command(window->host.context, window, command, given, &done);
+	wb_units_release(&value);
 	if (status != 0)
 		return status;
 
@@ -754,7 +774,9 @@ clipboard_selected(
 		active = bind_window_activation_take(window, 0);
 		if (!active)
 			return 0;
-	} else if (command != BIND_CLIPBOARD_DELETE && command != BIND_CLIPBOARD_FORWARD_DELETE) {
+	} else if (command != BIND_CLIPBOARD_DELETE &&
+		   command != BIND_CLIPBOARD_FORWARD_DELETE &&
+		   command != BIND_CLIPBOARD_INSERT_TEXT) {
 		return 0;
 	}
 

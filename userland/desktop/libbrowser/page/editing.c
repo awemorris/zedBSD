@@ -953,6 +953,109 @@ page_editing_exec_delete(
 	return 0;
 }
 
+/*
+ * Executes a script-initiated insertText command in an editing host.
+ *
+ * Ends any active IME composition first, skips beforeinput, splits multi-line
+ * text on CR/LF/CRLF into text inserts and paragraph splits, and fires input
+ * for each step that mutates the DOM.  Re-verifies host connectivity before
+ * every step so a listener that removes the host stops further mutation.
+ */
+int
+page_editing_exec_insert_text(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *text,
+	int *done)
+{
+	struct bind_window *window;
+	struct dom_element *target;
+	size_t index;
+	size_t segment_start;
+	size_t segment_length;
+	int connected;
+	int changed;
+	int error;
+
+	/* Clears the completion flag up front. */
+	*done = 0;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Re-verifies that host is still connected and owns the editable selection. */
+	connected = dom_is_connected(&host->node);
+	if (!connected)
+		return 0;
+	target = page_editing_target_host(page, host->node.document);
+	if (target != host)
+		return 0;
+
+	/* Marks the command as handled for this editing host. */
+	*done = 1;
+	window = page_input_window(page, &host->node);
+
+	/* Handles an empty value: deletes any non-collapsed selection and fires input with empty string data. */
+	if (text == NULL || text->length == 0) {
+		error = bind_editing_apply(window, &host->node, BIND_EDIT_INSERT, editing_empty, 0, &changed);
+		if (error != 0)
+			return error;
+		if (changed) {
+			error = editing_input(page, host, BIND_EDIT_INSERT, editing_empty, 0, 0);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	/* Inserts each text segment and splits a paragraph for each CR, LF, or CRLF line break. */
+	index = 0;
+	while (index < text->length) {
+		connected = dom_is_connected(&host->node);
+		if (!connected)
+			return 0;
+		target = page_editing_target_host(page, host->node.document);
+		if (target != host)
+			return 0;
+
+		/* Scans a contiguous run of non-newline UTF-16 units. */
+		segment_start = index;
+		while (index < text->length && text->data[index] != 0x0aU && text->data[index] != 0x0dU)
+			index++;
+		segment_length = index - segment_start;
+		if (segment_length > 0) {
+			error = bind_editing_apply(window, &host->node, BIND_EDIT_INSERT, text->data + segment_start, segment_length, &changed);
+			if (error != 0)
+				return error;
+			if (changed) {
+				error = editing_input(page, host, BIND_EDIT_INSERT, text->data + segment_start, segment_length, 0);
+				if (error != 0)
+					return error;
+			}
+			continue;
+		}
+
+		/* Consumes one line break (CRLF counts as one) and splits the paragraph. */
+		if (text->data[index] == 0x0dU && index + 1U < text->length && text->data[index + 1U] == 0x0aU)
+			index += 2U;
+		else
+			index++;
+		error = bind_editing_apply(window, &host->node, BIND_EDIT_PARAGRAPH, NULL, 0, &changed);
+		if (error != 0)
+			return error;
+		if (changed) {
+			error = editing_input(page, host, BIND_EDIT_INSERT, NULL, 0, 0);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the script text insertion completed. */
+	return 0;
+}
+
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(
