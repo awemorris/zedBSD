@@ -13,8 +13,10 @@
  * put on a reader (tap.c of passkey-fido2).  passkey is the stand-in of
  * tests/sudo-passkey-fake.c; the child's change to root is noted by the
  * stand-ins below; the log is a file.  Each run has a session and a pseudo
- * terminal of its own, and the test types at it and signals it.  The expected
- * values are worked out from the rules.
+ * terminal of its own, sudo a process group of its own under the session's
+ * leader (as under a shell, so that a stop would stop it), and the test types
+ * at the terminal and signals sudo.  The expected values are worked out from
+ * the rules.
  *
  *   sudo-passkey-host-test FAKE_DIR
  *
@@ -690,6 +692,8 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 	file_clear("log");
 	file_clear("errors");
 	file_clear("result");
+	file_clear("sudo-pid");
+	file_clear("stopped");
 	file_write("script-enrolled", enrolled, "w");
 	file_write("script-auth-fido2", auth, "w");
 
@@ -731,20 +735,16 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 			if (since < 0)
 				since = run_now_ms();
 			if (run_now_ms() - since >= steps[step].delay_ms) {
-				if (steps[step].signal_number != 0)
-					(void)kill(child, steps[step].signal_number);
-				else
+				file_read("sudo-pid", text, sizeof(text));
+				if (steps[step].signal_number != 0 && atol(text) > 0)
+					(void)kill((pid_t)atol(text), steps[step].signal_number);
+				else if (steps[step].signal_number == 0)
 					(void)!write(master, steps[step].type, strlen(steps[step].type));
 				step++;
 				since = -1;
 			}
 		}
-		reaped = waitpid(child, &run->status, WNOHANG | WUNTRACED);
-		if (reaped == child && WIFSTOPPED(run->status)) {
-			run->stopped = 1;
-			(void)kill(child, SIGCONT);
-			continue;
-		}
+		reaped = waitpid(child, &run->status, WNOHANG);
 		if (reaped == child)
 			break;
 		if (run_now_ms() - start > RUN_MOST_MS) {
@@ -773,6 +773,8 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 	(void)close(slave);
 	(void)close(master);
 
+	file_read("stopped", text, sizeof(text));
+	run->stopped = text[0] != '\0';
 	file_read("result", text, sizeof(text));
 	if (text[0] != '\0')
 		run->result = atoi(text);
@@ -791,6 +793,7 @@ run_child(uid_t uid, int terminal, const char *slave)
 {
 	struct rlimit none;
 	char path[4096];
+	char text[32];
 	pid_t child;
 	int descriptor;
 	int status;
@@ -806,6 +809,7 @@ run_child(uid_t uid, int terminal, const char *slave)
 	(void)setrlimit(RLIMIT_CORE, &none);
 	if (setsid() < 0)
 		_exit(90);
+	descriptor = -1;
 	if (terminal != RUN_NO_TERMINAL) {
 		/* The first terminal a session leader opens is its controlling one. */
 		descriptor = open(slave, O_RDWR);
@@ -816,18 +820,36 @@ run_child(uid_t uid, int terminal, const char *slave)
 	if (freopen(path, "w", stderr) == NULL)
 		_exit(92);
 
-	/* A background job: another process group, the terminal's foreground left to this one. */
-	if (terminal == RUN_BACKGROUND) {
-		child = fork();
-		if (child == 0) {
-			if (setpgid(0, 0) != 0)
-				_exit(93);
-			run_authenticate(uid);
+	/* sudo in a process group of its own, under the session's leader as under a shell; in the background not given the terminal. */
+	child = fork();
+	if (child == 0) {
+		if (setpgid(0, 0) != 0)
+			_exit(93);
+		if (terminal == RUN_TERMINAL) {
+			(void)signal(SIGTTOU, SIG_IGN);
+			if (tcsetpgrp(descriptor, getpgrp()) != 0)
+				_exit(94);
+			(void)signal(SIGTTOU, SIG_DFL);
 		}
-		(void)waitpid(child, &status, 0);
-		_exit(0);
+		(void)snprintf(text, sizeof(text), "%ld\n", (long)getpid());
+		file_write("sudo-pid", text, "w");
+		run_authenticate(uid);
 	}
-	run_authenticate(uid);
+
+	/* A stop is noted and undone; the end is passed on as it was. */
+	for (;;) {
+		if (waitpid(child, &status, WUNTRACED) != child)
+			_exit(95);
+		if (!WIFSTOPPED(status))
+			break;
+		file_write("stopped", "stopped\n", "w");
+		(void)kill(child, SIGCONT);
+	}
+	if (WIFSIGNALED(status)) {
+		(void)signal(WTERMSIG(status), SIG_DFL);
+		(void)raise(WTERMSIG(status));
+	}
+	_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 96);
 }
 
 /* Asks passkey.c, and notes what it returned. */
