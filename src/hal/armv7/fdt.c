@@ -84,6 +84,16 @@
 #define FDT_DEFAULT_SIZE_CELLS		1U
 
 /*
+ * The most cells one address or one size may have.
+ *
+ * Trees in use have no more than four.  A larger count is taken for a
+ * damaged tree, and a length worked out from it might not fit in 32 bits.
+ *
+ * Value referenced: libfdt 1.7.2 libfdt.h (FDT_MAX_NCELLS).
+ */
+#define FDT_MAX_CELLS			4U
+
+/*
  * The properties of one open node that the reader may need when it ends.
  *
  * A property is kept as its value's place in the tree and its length; a
@@ -228,6 +238,7 @@ static const struct fdt_compatible_role compatible_roles[] = {
 static uint32_t read_be32(const uint8_t *bytes);
 static uint64_t read_be64(const uint8_t *bytes);
 static uint64_t read_cells(const uint8_t *bytes, uint32_t cells);
+static uint32_t cells_length(uint32_t address_cells, uint32_t size_cells);
 static void clear_info(struct armv7_fdt_info *info);
 static void clear_node(struct fdt_node *node);
 static int string_is(const char *string, const char *wanted);
@@ -312,6 +323,12 @@ armv7_fdt_parse(
 		return ARMV7_FDT_BAD_STRUCTURE;
 	if (walk.strings_offset > totalsize || strings_size > totalsize - walk.strings_offset)
 		return ARMV7_FDT_BAD_STRUCTURE;
+
+	/* Refuses strings whose last name does not end, since a name is read up to its zero. */
+	if (strings_size != 0 && bytes[walk.strings_offset + strings_size - 1U] != 0)
+		return ARMV7_FDT_BAD_STRUCTURE;
+
+	/* Notes where each block ends. */
 	walk.struct_end = walk.struct_offset + struct_size;
 	walk.strings_end = walk.strings_offset + strings_size;
 
@@ -414,6 +431,23 @@ read_cells(
 
 	/* Succeeded: the number the cells hold. */
 	return number;
+}
+
+/*
+ * Reports the bytes that an address and a size of these cells take
+ * together.  Zero means a count that no reg can be read with.
+ */
+static uint32_t
+cells_length(
+	uint32_t address_cells,
+	uint32_t size_cells)
+{
+	/* Refuses a count that only a damaged tree has. */
+	if (address_cells > FDT_MAX_CELLS || size_cells > FDT_MAX_CELLS)
+		return 0;
+
+	/* Succeeded: the length, which cannot overflow. */
+	return (address_cells + size_cells) * 4U;
 }
 
 /* Empties the record before a parse. */
@@ -940,7 +974,7 @@ read_reg(
 	uint32_t offset;
 
 	/* A node without that whole entry has no such address. */
-	entry_length = (node->reg_address_cells + node->reg_size_cells) * 4U;
+	entry_length = cells_length(node->reg_address_cells, node->reg_size_cells);
 	offset = entry_length * index;
 	if (node->reg == NULL ||
 	    entry_length == 0 ||
@@ -953,7 +987,12 @@ read_reg(
 	return 0;
 }
 
-/* Adds every address and size of a node's reg to a table of ranges. */
+/*
+ * Adds every address and size of a node's reg to a table of ranges.
+ *
+ * A reg whose cell counts only a damaged tree has adds nothing, so the
+ * reservations below such a node are lost.
+ */
 static int
 add_reg_ranges(
 	const struct fdt_node *node,
@@ -968,7 +1007,7 @@ add_reg_ranges(
 	int error;
 
 	/* A node without whole entries adds nothing. */
-	entry_length = (node->reg_address_cells + node->reg_size_cells) * 4U;
+	entry_length = cells_length(node->reg_address_cells, node->reg_size_cells);
 	if (node->reg == NULL || entry_length == 0)
 		return ARMV7_FDT_OK;
 
@@ -1059,7 +1098,7 @@ keep_cpu(
 
 	/* A processor without a whole reg has no affinity and is not recorded. */
 	info = walk->info;
-	entry_length = node->reg_address_cells * 4U;
+	entry_length = cells_length(node->reg_address_cells, 0U);
 	if (node->reg == NULL ||
 	    entry_length == 0 ||
 	    node->reg_length < entry_length)
