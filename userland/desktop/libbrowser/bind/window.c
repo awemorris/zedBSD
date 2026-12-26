@@ -3018,8 +3018,22 @@ window_named_get_own(
 	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
 		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 		window = bind_window_of(realm);
-		if (window == NULL || (unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window))
+		if (window == NULL || window->detached || window->document == NULL)
 			return 0;
+
+		/* An index past the frames may be the id or the name of an element: its property is as a name's is. */
+		if ((unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window)) {
+			found = bind_window_named_items(window, key, &property->temporary);
+			if (found <= 0)
+				return found;
+			hidden = window_named_hidden(object, key);
+			if (hidden)
+				return 0;
+			property->holder = object;
+			property->value = &property->temporary;
+			property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
+			return 1;
+		}
 
 		/* The stack the collector scans keeps the new cells until the caller's property does. */
 		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &getter);
@@ -3074,7 +3088,7 @@ window_named_get_own(
 	}
 
 	/* The elements that have the name, as an element or a list of several. */
-	found = bind_window_named_items(window, name, &property->temporary);
+	found = bind_window_named_items(window, key, &property->temporary);
 	if (found <= 0)
 		return found;
 	hidden = window_named_hidden(object, key);

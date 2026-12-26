@@ -40,6 +40,7 @@ cat > "$work/page.html" <<'HTML'
 <div id="hot"></div>
 <img name="im"><img name="im">
 <div id="kept"></div><div id="kept"></div><img name="keptdoc"><img name="keptdoc">
+<img name="5"><img name="5"><div id="7"></div><div id="8"></div><div id="8"></div>
 <script>
 var L = (...a) => console.log('CHK', ...a);
 function d(v) {
@@ -123,6 +124,12 @@ window.kept.mark = 1;
 document.keptdoc.mark = 2;
 for (var j = 0; j < 100000; j++) ({a: [j, 'x' + j]});
 L('kept', window.kept.mark, document.keptdoc.mark);
+
+// Names that are numbers: the frames keep the first indices.
+L('number document', d(document[5]), document[5] === document[5], document['5'] === document[5]);
+L('number window', d(window[7]), d(window['7']), d(window[8]), window[8] === window['8']);
+L('number list', d(window[5]), window[5] === window[5], d(window[9]), d(window[1000000]));
+L('number frame', d(window[0]), window.length);
 L('end');
 </script>
 HTML
@@ -165,6 +172,10 @@ hot back true
 hot gone ReferenceError
 document same true HTMLCollection 2 img,img
 kept 1 2
+number document HTMLCollection 2 img,img true true
+number window Element div Element div HTMLCollection 2 div,div true
+number list HTMLCollection 2 img,img true undefined undefined
+number frame Window 4
 end
 WANT
 

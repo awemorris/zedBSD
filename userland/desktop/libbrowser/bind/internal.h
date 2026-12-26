@@ -1928,7 +1928,7 @@ int bind_set_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_
 int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* What a name of a window stands for among its document's elements, frames aside (collection.c): 1 and *value, 0, or a negative errno. */
-int bind_window_named_items(struct bind_window *window, struct vm_string *name, vm_value *value);
+int bind_window_named_items(struct bind_window *window, vm_value key, vm_value *value);
 
 /* A legacy platform object's indices and names (collection.c). */
 int bind_legacy_index_key(vm_value key, uint32_t *index);

@@ -353,7 +353,7 @@ const struct bind_interface bind_html_map_element_interface = {
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
 static int collection_radio_cached(struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
-static int collection_named_cached(struct vm_object **lists, struct dom_document *document, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
+static int collection_named_cached(struct vm_object **lists, struct dom_document *document, enum collection_kind kind, vm_value key, struct vm_string *name, struct vm_object **out);
 static int collection_this_document(struct vm_realm *realm, vm_value receiver, struct dom_document **document);
 static int collection_document_list(struct vm_realm *realm, struct dom_document *document, struct vm_object **cache, enum collection_kind kind, vm_value *result);
 static int collection_labels(struct vm_realm *realm, vm_value receiver, int tag, vm_value *result);
@@ -1330,16 +1330,18 @@ cleanup:
  * Window object), frames aside: the elements whose id is the name, and the
  * embed, form, img and object elements whose name attribute is it.  One is
  * the element; several are a live HTMLCollection, the same object for as long
- * as the window shows the document.  Reports 1 and *value, 0 when nothing has
- * the name, or a negative errno.
+ * as the window shows the document.  The key is the property's, a string or an
+ * index.  Reports 1 and *value, 0 when nothing has the name, or a negative
+ * errno.
  */
 int
 bind_window_named_items(
 	struct bind_window *window,
-	struct vm_string *name,
+	vm_value key,
 	vm_value *value)
 {
 	struct collection_state state;
+	struct vm_string *name;
 	struct dom_element *by_id;
 	struct dom_element *by_name;
 	struct dom_node *only;
@@ -1350,31 +1352,49 @@ bind_window_named_items(
 	unsigned matched;
 	int id_status;
 	int name_status;
+	int found;
 	int matches;
 	int status;
+
+	/* The name the key stands for. */
+	found = document_named_name(window->document, key, &name);
+	if (found <= 0)
+		return found;
 
 	/* The two tables of the document: a name neither has costs these two lookups alone. */
 	id_status = dom_document_named_id(window->document, name, &by_id, &ids);
 	name_status = dom_document_named(window->document, name, &by_name, &names);
 	only = NULL;
+	matched = 0;
 	if (id_status == 0 && name_status == 0) {
 		if (ids == 0U && names == 0U)
 			return 0;
 
-		/* One element in one table and none in the other is the answer (a frame is not one by its name). */
-		if (names == 0U && ids == 1U)
+		/*
+		 * Two ids are several: the table of ids counts every element of the document's tree with the id, and each of
+		 * those is a member of the list.  One element is the answer when one table alone has it (a frame is not one by
+		 * its name), or when both have the same one.
+		 */
+		if (ids == 2U) {
+			matched = 2;
+		} else if (names == 0U) {
 			only = &by_id->node;
-		else if (ids == 0U && names == 1U && by_name->tag != DOM_TAG_IFRAME)
+			matched = 1;
+		} else if (ids == 0U && names == 1U && by_name->tag != DOM_TAG_IFRAME) {
 			only = &by_name->node;
+			matched = 1;
+		} else if (ids == 1U && names == 1U && by_id == by_name) {
+			only = &by_id->node;
+			matched = 1;
+		}
 	}
 
-	/* Otherwise (several, both tables, or no table) a walk finds the first two matches. */
-	if (only == NULL) {
+	/* Otherwise (the tables do not tell, or could not be made) a walk finds the first two matches. */
+	if (matched == 0U) {
 		memset(&state, 0, sizeof(state));
 		state.root = &window->document->node;
 		state.kind = COLLECTION_WINDOW_NAMED;
 		state.name = name;
-		matched = 0;
 		node = collection_next(&state, NULL);
 		while (node != NULL && matched < 2U) {
 			/* The first match is the answer unless a second one follows. */
@@ -1386,19 +1406,19 @@ bind_window_named_items(
 			}
 			node = collection_next(&state, node);
 		}
+	}
 
-		/* The walk may find nothing: the tables count names that do not stand for anything here (a frame's). */
-		if (matched == 0U)
-			return 0;
+	/* The walk may find nothing: the tables count names that do not stand for anything here (a frame's). */
+	if (matched == 0U)
+		return 0;
 
-		/* Several: the list the window keeps for the name. */
-		if (matched == 2U) {
-			status = collection_named_cached(&window->named_lists, window->document, COLLECTION_WINDOW_NAMED, name, &wrapper);
-			if (status != 0)
-				return -status;
-			*value = vm_value_cell(wrapper);
-			return 1;
-		}
+	/* Several: the list the window keeps for the name. */
+	if (matched == 2U) {
+		status = collection_named_cached(&window->named_lists, window->document, COLLECTION_WINDOW_NAMED, key, name, &wrapper);
+		if (status != 0)
+			return -status;
+		*value = vm_value_cell(wrapper);
+		return 1;
 	}
 
 	/* Succeeded: the one element's own object. */
@@ -3317,12 +3337,15 @@ cleanup:
  * Gives the live list of a kind and name under a document that a window keeps
  * in *lists, so that two reads of the name give the same object; makes it, and
  * the map, the first time, or again when the window showed another document.
+ * The map is kept by the property's key: the name of a number is a new string
+ * at every read, its key is not.
  */
 static int
 collection_named_cached(
 	struct vm_object **lists,
 	struct dom_document *document,
 	enum collection_kind kind,
+	vm_value key,
 	struct vm_string *name,
 	struct vm_object **out)
 {
@@ -3360,7 +3383,7 @@ collection_named_cached(
 
 	/* The list kept for the name, when it is of this document. */
 	found = VM_VALUE_UNDEFINED;
-	status = vm_object_get(*lists, vm_value_cell(roots[0]), &found);
+	status = vm_object_get(*lists, key, &found);
 	if (status != 0)
 		goto cleanup;
 	if (vm_value_is_object(found)) {
@@ -3377,7 +3400,7 @@ collection_named_cached(
 	if (status != 0)
 		goto cleanup;
 	roots[2] = &wrapper->cell;
-	status = vm_object_define(heap, *lists, vm_value_cell(roots[0]), vm_value_cell(wrapper), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(heap, *lists, key, vm_value_cell(wrapper), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 	*out = wrapper;
@@ -5194,7 +5217,7 @@ document_named_get_own(
 	/* Several: a live list of them, the one the document's window keeps for the name. */
 	if (count > 1U) {
 		window = document->view;
-		status = collection_named_cached(&window->document_lists, document, COLLECTION_DOCUMENT_NAMED, name, &wrapper);
+		status = collection_named_cached(&window->document_lists, document, COLLECTION_DOCUMENT_NAMED, key, name, &wrapper);
 		if (status != 0)
 			return -status;
 		property->temporary = vm_value_cell(wrapper);
