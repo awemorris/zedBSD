@@ -20,6 +20,9 @@
  * bounded (see struct mp1_mmc_hold).  A write pushes one block at a time into
  * the empty FIFO with preemption off and sleeps between the blocks.
  *
+ * The card clock the driver reports and counts its time-outs in comes from
+ * the divider read back from the controller.
+ *
  * The card itself is handled by the SD memory card layer (sd-card.c), which
  * calls the four operations of struct drv_sd_host_ops one at a time under its
  * own mutex; the watcher of the slots (mmc-slot.c) notices a card that is
@@ -142,8 +145,30 @@
 #define MP1_MMC_DEFAULT_SPEED_HZ	25000000ULL
 #define MP1_MMC_HIGH_SPEED_HZ		50000000ULL
 
-/* The largest divider the clock divider register holds. */
+/* The fastest card clock when the tree gives no usable max-frequency: below what any board allows. */
+#define MP1_MMC_SAFE_HZ			12500000ULL
+
+/*
+ * The largest divider the clock divider register holds.  A controller may
+ * take a smaller divider than it can run at and read back the one in effect
+ * (0 acting and reading as 1).
+ *
+ * Behavior referenced: Lumiere GPU 01dbca37 rtl/soc/mp1/sdio/mp_sdio.v
+ * (CLKDIV)
+ */
 #define MP1_MMC_DIVIDER_MAX		65535ULL
+
+/*
+ * The commands whose data error is written after CMD12 stopped the transfer.
+ *
+ * Values referenced: OpenBSD sys/dev/sdmmc/sdmmcreg.h, master
+ * 859883f17cb8e20088fece5398547e4264ad30b3 (MMC_*, SD_* commands)
+ */
+#define MP1_MMC_STOP_TRANSMISSION	12U
+#define MP1_MMC_READ_SINGLE		17U
+#define MP1_MMC_READ_MULTIPLE		18U
+#define MP1_MMC_WRITE_SINGLE		24U
+#define MP1_MMC_WRITE_MULTIPLE		25U
 
 /* The unit number of the slot's card, which names its disk mmcblk0. */
 #define MP1_MMC_UNIT			0U
@@ -199,6 +224,9 @@ struct mp1_mmc {
 	uint64_t source_hz;
 	uint64_t card_hz;
 
+	/* The card clock a new card is identified at: 400 kHz, or less when the board allows less. */
+	uint64_t identify_hz;
+
 	/* The frequency of the monotonic counter the waits are measured by. */
 	uint64_t counter_hz;
 
@@ -212,6 +240,11 @@ struct mp1_mmc {
 	uint64_t runs;
 	uint64_t full_seen;
 	uint64_t data_faults;
+
+	/* A data error still to be written to the log, its status and its direction. */
+	int report_due;
+	uint32_t report_status;
+	int report_write;
 };
 
 /*
@@ -251,7 +284,8 @@ static enum drv_sd_fault status_fault(uint32_t status);
 static enum drv_sd_fault read_data(struct mp1_mmc *mmc, struct drv_sd_command *command, struct mp1_mmc_hold *hold);
 static enum drv_sd_fault write_data(struct mp1_mmc *mmc, struct drv_sd_command *command);
 static enum drv_sd_fault finish_data(struct mp1_mmc *mmc, struct drv_sd_command *command, enum drv_sd_fault fault);
-static void report_data_fault(struct mp1_mmc *mmc, const struct drv_sd_command *command);
+static void note_data_fault(struct mp1_mmc *mmc, const struct drv_sd_command *command);
+static void report_data_fault(struct mp1_mmc *mmc);
 static int fault_errno(enum drv_sd_fault fault);
 static void hold_begin(struct mp1_mmc_hold *hold);
 static void hold_wait(struct mp1_mmc *mmc, struct mp1_mmc_hold *hold);
@@ -259,6 +293,7 @@ static void hold_breathe(struct mp1_mmc *mmc, struct mp1_mmc_hold *hold);
 static void hold_end(void);
 static uint64_t read_clock_rate(const struct drv_fdt *fdt, uint32_t node);
 static uint32_t read_number(const struct drv_fdt *fdt, uint32_t node, const char *name, uint32_t fallback);
+static uint32_t read_max_frequency(const struct drv_fdt *fdt, uint32_t node);
 static int has_property(const struct drv_fdt *fdt, uint32_t node, const char *name);
 
 /* What the card layer calls. */
@@ -336,7 +371,6 @@ drv_mp1_mmc_attach(
 	mmc = &mp1_mmc_state;
 	mmc->registers = mapped;
 	mmc->source_hz = source_hz;
-	mmc->card_hz = MP1_MMC_IDENTIFY_HZ;
 	mmc->counter_hz = counter_hz;
 	mmc->control = 0;
 
@@ -357,9 +391,19 @@ drv_mp1_mmc_attach(
 	limit = (uint32_t)MP1_MMC_DEFAULT_SPEED_HZ;
 	if (high_speed)
 		limit = (uint32_t)MP1_MMC_HIGH_SPEED_HZ;
-	maximum = read_number(fdt, node, "max-frequency", 0);
-	if (maximum == 0 || maximum > limit)
+	maximum = read_max_frequency(fdt, node);
+	if (maximum == 0) {
+		maximum = (uint32_t)MP1_MMC_SAFE_HZ;
+		kern_logf("mp1-mmc: no usable max-frequency in the tree; the card clock stays at %u Hz at most\n", maximum);
+	}
+	if (maximum > limit)
 		maximum = limit;
+
+	/* A new card is identified at no more than the board allows either. */
+	mmc->identify_hz = MP1_MMC_IDENTIFY_HZ;
+	if (maximum < mmc->identify_hz)
+		mmc->identify_hz = maximum;
+	mmc->card_hz = mmc->identify_hz;
 
 	/* Describes the slot to the card layer. */
 	kern_memset(&host, 0, sizeof(host));
@@ -404,8 +448,11 @@ mp1_reset(
 	uint64_t actual;
 	int error;
 
-	/* Resets the state machine and the FIFOs; the clock stops and the bus is one line. */
+	/* Writes a data error that no command stopping a transfer followed. */
 	mmc = context;
+	report_data_fault(mmc);
+
+	/* Resets the state machine and the FIFOs; the clock stops and the bus is one line. */
 	write_register(mmc, MP1_MMC_CONTROL, MP1_MMC_CONTROL_SOFT_RESET);
 	mmc->control = MP1_MMC_CONTROL_CLOCK_ENABLE;
 	error = wait_idle(mmc);
@@ -417,7 +464,7 @@ mp1_reset(
 	write_register(mmc, MP1_MMC_IRQ_STATUS, MP1_MMC_IRQ_ALL);
 
 	/* Sets the identification clock and switches the clock on. */
-	error = mp1_set_clock(mmc, MP1_MMC_IDENTIFY_HZ, &actual);
+	error = mp1_set_clock(mmc, mmc->identify_hz, &actual);
 	if (error != 0)
 		return error;
 	write_control(mmc, 0);
@@ -458,6 +505,9 @@ mp1_set_clock(
 	divider = clock_divider(mmc->source_hz, hz);
 	write_register(mmc, MP1_MMC_CLOCK_DIVIDER, divider);
 	kern_usleep_range(MP1_MMC_CLOCK_SETTLE_US, MP1_MMC_CLOCK_SETTLE_US);
+
+	/* Takes the divider in effect, which may be slower than the one written. */
+	divider = read_register(mmc, MP1_MMC_CLOCK_DIVIDER) & (uint32_t)MP1_MMC_DIVIDER_MAX;
 
 	/* Keeps the rate that results, which the time-outs are counted in. */
 	mmc->card_hz = mmc->source_hz / (2ULL * ((uint64_t)divider + 1ULL));
@@ -565,7 +615,11 @@ mp1_send_command(
 	command->fault = fault;
 	command->status = status;
 	if (command->data != NULL && (fault == DRV_SD_FAULT_DATA_CRC || fault == DRV_SD_FAULT_DATA_TIMEOUT))
-		report_data_fault(mmc, command);
+		note_data_fault(mmc, command);
+
+	/* A block command's data error is written once CMD12 has stopped the card's transfer. */
+	if (command->index == MP1_MMC_STOP_TRANSMISSION && command->data == NULL)
+		report_data_fault(mmc);
 
 	/* Reports the errno that goes with the fault. */
 	if (fault != DRV_SD_FAULT_NONE) {
@@ -704,6 +758,7 @@ wait_status(
 	uint64_t now;
 	uint64_t limit;
 	uint64_t spin;
+	int late;
 	int error;
 
 	/* Takes the time the wait starts at, and how long it spins and lasts. */
@@ -714,6 +769,7 @@ wait_status(
 	spin = counter_ticks(mmc, MP1_MMC_SPIN_US);
 
 	/* Looks at the status until it says what is wanted. */
+	late = 0;
 	for (;;) {
 		/* Takes the status. */
 		*status = read_status(mmc);
@@ -722,12 +778,21 @@ wait_status(
 		if (clear != 0 && (*status & clear) == 0)
 			break;
 
-		/* A wait that is over is given up on. */
+		/* A wait that was over before this look is given up on. */
+		if (late)
+			return ETIMEDOUT;
+
+		/*
+		 * A wait that is over looks once more: the CPU may have been
+		 * taken away past the deadline after the status was read.
+		 */
 		error = counter_now(&now);
 		if (error != 0)
 			return ETIMEDOUT;
-		if (now - start >= limit)
-			return ETIMEDOUT;
+		if (now - start >= limit) {
+			late = 1;
+			continue;
+		}
 
 		/* A wait that has spun long enough sleeps between the looks. */
 		if (now - start >= spin)
@@ -1027,6 +1092,7 @@ read_data(
 	uint32_t word;
 	uint32_t index;
 	int full;
+	int late;
 	int error;
 
 	/* The words of the whole run, when the last one arrived and how long none may arrive. */
@@ -1034,6 +1100,7 @@ read_data(
 	total = command->block_size * command->block_count / MP1_MMC_WORD_BYTES;
 	done = 0;
 	full = 0;
+	late = 0;
 	fault = DRV_SD_FAULT_NONE;
 	moved_at = hold->progress;
 
@@ -1068,13 +1135,22 @@ read_data(
 			break;
 		}
 		if (level == 0) {
-			/* A card that sends nothing for long enough is given up on. */
+			/*
+			 * A card that sends nothing for long enough is given up
+			 * on, after one more look: the CPU may have been taken
+			 * away past the deadline after the status was read.
+			 */
 			if (now - moved_at >= stall) {
-				fault = DRV_SD_FAULT_DATA_TIMEOUT;
-				break;
+				if (late) {
+					fault = DRV_SD_FAULT_DATA_TIMEOUT;
+					break;
+				}
+				late = 1;
+				continue;
 			}
 			hold_wait(mmc, hold);
 		} else {
+			late = 0;
 			moved_at = now;
 			hold->progress = now;
 			hold_breathe(mmc, hold);
@@ -1207,24 +1283,54 @@ finish_data(
 	return fault;
 }
 
-/* Counts a data error and writes how often reads have met a full FIFO. */
+/*
+ * Counts a data error and keeps it for the log.  A block read or write is
+ * followed by CMD12, which stops the card's transfer, so its error is written
+ * after that; any other data command's is written at once.
+ */
 static void
-report_data_fault(
+note_data_fault(
 	struct mp1_mmc *mmc,
 	const struct drv_sd_command *command)
 {
+	/* Writes an error still waiting before this one takes its place. */
+	report_data_fault(mmc);
+
+	/* Keeps this one. */
+	mmc->data_faults++;
+	mmc->report_due = 1;
+	mmc->report_status = command->status;
+	mmc->report_write = command->write;
+
+	/* An error no CMD12 follows is written now. */
+	if (command->index != MP1_MMC_READ_SINGLE &&
+	    command->index != MP1_MMC_READ_MULTIPLE &&
+	    command->index != MP1_MMC_WRITE_SINGLE &&
+	    command->index != MP1_MMC_WRITE_MULTIPLE)
+		report_data_fault(mmc);
+}
+
+/* Writes a data error that is due, with how often reads have met a full FIFO. */
+static void
+report_data_fault(
+	struct mp1_mmc *mmc)
+{
 	const char *direction;
+
+	/* Nothing is due. */
+	if (!mmc->report_due)
+		return;
+	mmc->report_due = 0;
 
 	/* Names the direction for the log. */
 	direction = "read";
-	if (command->write)
+	if (mmc->report_write)
 		direction = "write";
 
-	/* Counts the error and writes the status with what is known of the FIFO. */
-	mmc->data_faults++;
+	/* Writes the status with what is known of the FIFO. */
 	kern_logf("mp1-mmc: %s data error (status %08x); %llu of %llu reads found the FIFO full (%llu data errors)\n",
 		  direction,
-		  command->status,
+		  mmc->report_status,
 		  (unsigned long long)mmc->full_seen,
 		  (unsigned long long)mmc->runs,
 		  (unsigned long long)mmc->data_faults);
@@ -1378,6 +1484,31 @@ read_number(
 	number = drv_fdt_cells_value(value, 0, 1U);
 
 	/* Reports the number. */
+	return (uint32_t)number;
+}
+
+/* Reads the node's max-frequency: 0 when it is missing, or not one cell. */
+static uint32_t
+read_max_frequency(
+	const struct drv_fdt *fdt,
+	uint32_t node)
+{
+	const uint8_t *value;
+	uint32_t length;
+	uint64_t number;
+	int error;
+
+	/* Finds the property, which must be one cell to be taken at its word. */
+	error = drv_fdt_property(fdt, node, "max-frequency", &value, &length);
+	if (error != 0)
+		return 0;
+	if (length != 4U)
+		return 0;
+
+	/* Decodes the cell. */
+	number = drv_fdt_cells_value(value, 0, 1U);
+
+	/* Reports the rate. */
 	return (uint32_t)number;
 }
 

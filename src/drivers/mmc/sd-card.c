@@ -344,6 +344,7 @@ static int card_error(uint32_t status, int ignore_out_of_range);
 static int check_card_status(struct sd_card_unit *unit, const struct drv_sd_command *command);
 static int wait_card_ready(struct sd_card_unit *unit, int look_at_errors);
 static int transfer_run(struct sd_card_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
+static void log_failed_run(struct sd_card_unit *unit, const char *direction, uint32_t count, uint64_t block, int error, uint32_t status, unsigned attempt);
 static int transfer_run_tries(struct sd_card_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_recovering(struct sd_card_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_blocks(struct sd_card_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
@@ -1741,7 +1742,9 @@ transfer_run(
  * CRC errors move the clock down before the next try.  A write the card
  * refuses because it is protected is not tried again.  A run whose card
  * programmed past its time is sent once more after the card is reset, once in
- * a request; a second overrun ends it.
+ * a request; a second overrun ends it.  A failed try is written to the log
+ * after the recovery, so that CMD12, which stops the card's transfer, is the
+ * first thing to follow the failure.
  */
 static int
 transfer_run_tries(
@@ -1753,6 +1756,9 @@ transfer_run_tries(
 {
 	const char *direction;
 	enum drv_sd_fault fault;
+	uint64_t limit;
+	uint64_t slower;
+	uint32_t status;
 	unsigned attempt;
 	unsigned tries;
 	int recovered;
@@ -1773,38 +1779,46 @@ transfer_run_tries(
 		if (error == 0)
 			break;
 
-		/* Reports the failed try with the status that ended it, and the count so far. */
+		/* Keeps what ended the try, which the recovery's commands replace, and counts it. */
 		fault = unit->last_fault;
+		status = unit->last_status;
 		unit->errors++;
-		kern_logf("%s: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)\n",
-			  unit->host.name,
-			  direction,
-			  count,
-			  (unsigned long long)block,
-			  error,
-			  unit->last_status,
-			  attempt + 1U,
-			  (unsigned long long)unit->errors);
 
 		/* A protected card answers the same every time; it is only brought back. */
 		if (error == EROFS) {
 			recovered = recover_card_tries(unit, "after a refused write");
 			if (recovered != 0)
 				unit->failed = 1;
+			log_failed_run(unit, direction, count, block, error, status, attempt);
 			break;
 		}
 
 		/* CRC errors move the clock down before the card is brought back. */
+		slower = 0;
 		if (fault == DRV_SD_FAULT_DATA_CRC || fault == DRV_SD_FAULT_RESPONSE_CRC) {
+			limit = unit->clock_limit;
 			slowed = slow_clock(unit);
 			if (slowed != 0) {
+				log_failed_run(unit, direction, count, block, error, status, attempt);
 				unit->failed = 1;
 				break;
 			}
+
+			/* Keeps a lowered rate for the log. */
+			if (unit->clock_limit < limit)
+				slower = unit->card.card_clock;
 		}
 
 		/* Brings the card back to the transfer state; a card that never comes back is failed. */
 		recovered = recover_card_tries(unit, "after a failed run");
+
+		/* Reports the failed try and a slower clock, after the recovery's CMD12. */
+		log_failed_run(unit, direction, count, block, error, status, attempt);
+		if (slower != 0) {
+			kern_logf("%s: CRC errors, card clock down to %llu Hz\n",
+				  unit->host.name,
+				  (unsigned long long)slower);
+		}
 		if (recovered != 0) {
 			unit->failed = 1;
 			break;
@@ -1835,6 +1849,29 @@ transfer_run_tries(
 	/* Succeeded: the run has moved, which ends a streak of CRC errors. */
 	unit->crc_streak = 0;
 	return 0;
+}
+
+/* Reports a failed try of a run with the status that ended it, and the count so far. */
+static void
+log_failed_run(
+	struct sd_card_unit *unit,
+	const char *direction,
+	uint32_t count,
+	uint64_t block,
+	int error,
+	uint32_t status,
+	unsigned attempt)
+{
+	/* Writes the try. */
+	kern_logf("%s: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)\n",
+		  unit->host.name,
+		  direction,
+		  count,
+		  (unsigned long long)block,
+		  error,
+		  status,
+		  attempt + 1U,
+		  (unsigned long long)unit->errors);
 }
 
 /*
@@ -1971,11 +2008,8 @@ slow_clock(
 	if (error != 0)
 		return error;
 
-	/* Records and reports the slower clock. */
+	/* Records the slower clock, which the caller writes to the log. */
 	unit->card.slowed = 1;
-	kern_logf("%s: CRC errors, card clock down to %llu Hz\n",
-		  unit->host.name,
-		  (unsigned long long)unit->card.card_clock);
 
 	/* Succeeded: the next try runs at the lower rate. */
 	return 0;

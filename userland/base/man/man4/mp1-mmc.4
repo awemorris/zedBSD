@@ -35,7 +35,7 @@ is its rate (100 MHz without it),
 4 for a slot wired with four data lines, otherwise one line is used,
 .TP
 .B max-frequency
-the highest card clock the board allows, and
+the highest card clock the board allows, one 32-bit number of Hz, and
 .TP
 .B cap-sd-highspeed
 present when the board may run a card at high speed.
@@ -50,6 +50,11 @@ The card is identified at 400 kHz.
 It then runs at the default speed, 25 MHz, or at
 .B max-frequency
 when that is lower.
+A
+.B max-frequency
+below 400 kHz holds the identification too.
+When the property is missing, is 0 or is not one 32-bit number, the card
+clock never goes above 12.5 MHz and the boot log says so.
 With
 .BR cap-sd-highspeed ,
 a
@@ -65,7 +70,10 @@ and the driver takes the fastest rate that does not exceed the wanted one.
 With a 100 MHz clock and a
 .B max-frequency
 of 17 MHz, the card runs at 16.67 MHz.
-The boot log shows the rate in use.
+Some revisions of the controller cannot divide by 2 and run a divider of 0
+as 1; with a 100 MHz clock their fastest rate is 25 MHz.
+The driver reads the divider back, and the rate that the boot log shows is the
+one in use.
 .SS The disk
 The disk has 512-byte blocks and the size that the card gives.
 It is marked removable, and read-only when the card is write protected.
@@ -78,6 +86,11 @@ programmed it.
 Other requests than reads, writes and flushes are refused with
 .BR EOPNOTSUPP .
 When the boot has no ramdisk, the SD card is the boot device.
+.PP
+The boot waits for the card in the slot.
+A card that does not answer properly can delay the boot by up to about 30
+seconds, also when the boot device is the ramdisk; the lines of the boot log
+say what failed.
 .PP
 A run that fails is tried up to five times, with the card brought back to the
 transfer state between the tries, and then one block at a time.
@@ -120,6 +133,9 @@ The boot has no ramdisk, so the card is the boot device.
 .TP
 .B mp1-mmc: mmcblk0 bus %u-bit, %llu Hz, default speed|high speed
 The card, and how the bus runs.
+.TP
+.B mp1-mmc: no usable max-frequency in the tree; the card clock stays at %u Hz at most
+The device tree gives no limit for the card clock that can be used.
 .TP
 .B mp1-mmc: card in slot %u unusable (%d, status %x)
 .TP

@@ -16,14 +16,19 @@
  * command, response, busy, the parallel data read, the data write with its
  * CRC status and busy, and the trailing clocks.  The card clock stops while
  * a FIFO cannot take or give a word.  The clock of the model moves by 300 ns
- * at every register access and by the longest time of every sleep.
+ * at every register access and by the longest time of every sleep.  A
+ * scenario may model the controller that takes a divider of 0 as 1, the card
+ * that never answers or never finishes, and a CPU taken away between two
+ * accesses.
  *
  * Every rule a driver must keep with this controller is watched in every
  * scenario: no start, divider or width change while the engine is busy, no
  * data start with words left in a FIFO, no read of an empty RX FIFO, no write
  * to a full TX FIFO, RESP1-3 read only for a long response, no interrupt
- * enabled, no response type 3, no soft reset before a command is done unless
- * its 100 ms are over, nothing outside the registers, only 32-bit accesses,
+ * enabled, no response type 3, no command before a changed divider has had
+ * 10 us, no initialization clocks before the card clock has run 1 ms, no data
+ * at a bus width the card does not use, no soft reset before a command is
+ * done unless its 100 ms are over, nothing outside the registers, only 32-bit accesses,
  * no sleep with preemption off, and every lock, preemption hold and mapping
  * undone.
  *
@@ -153,7 +158,9 @@ struct engine {
 	uint8_t tx_block[512];
 	unsigned words_pushed;
 
-	/* When the command started and when a pending soft reset ends. */
+	/* When the command started, the divider and clock last changed, and when a soft reset ends. */
+	uint64_t divider_written_ns;
+	uint64_t clock_on_ns;
 	uint64_t started_ns;
 	uint64_t reset_until;
 	uint64_t next_tick;
@@ -184,9 +191,21 @@ struct card {
 	int data_crc_block;
 	int nak_block;
 
-	/* A read whose data never comes, and how late the next read's data is. */
+	/* A read whose data never comes (once, or always), and how late the next read's data is. */
 	int no_data;
+	int no_data_ever;
 	uint64_t data_delay_ns;
+
+	/* A written block that gets no CRC status, or whose busy time never ends; -1 for none. */
+	int no_token_block;
+	int stuck_block;
+	uint32_t write_busy;
+
+	/* A card that never powers up, and how long the next write keeps it programming. */
+	int never_ready;
+	uint64_t program_ns;
+	uint64_t busy_until;
+	int four_bit;
 
 	/* The commands the card received, by index. */
 	unsigned received[64];
@@ -207,6 +226,8 @@ struct tree_options {
 	uint32_t reg_size;
 	uint32_t bus_width;
 	uint32_t max_frequency;
+	int max_zero;
+	int max_two_cells;
 	int high_speed;
 	uint32_t source_hz;
 };
@@ -218,6 +239,13 @@ static struct card card;
 static uint8_t window[NODE_SIZE];
 static uint64_t now_ns;
 static uint64_t read_cost_ns = 300U;
+
+/* The smallest divider the modelled controller runs at: 0, or 1 with 0 read back as 1. */
+static uint32_t least_divider;
+
+/* How long the CPU is taken away between a read of the status and the next read of the counter. */
+static uint64_t stolen_ns;
+static int status_looked;
 
 /* The controller's injected faults. */
 static unsigned drop_starts;
@@ -247,7 +275,9 @@ static unsigned disks_published;
 static unsigned disks_destroyed;
 static struct disk *held_disk;
 
-/* The log. */
+/* The log, and how many CMD12s the card had received when a failure was last written. */
+static unsigned stops_at_data_log;
+static unsigned stops_at_run_log;
 static char log_text[65536];
 static unsigned log_lines;
 
@@ -328,6 +358,9 @@ insert_card(
 	card.stuck_index = -1;
 	card.data_crc_block = -1;
 	card.nak_block = -1;
+	card.no_token_block = -1;
+	card.stuck_block = -1;
+	card.write_busy = 20U;
 
 	/* Manufacturer 03, OEM "SD", product "SU08G", revision 8.0, serial 12345678. */
 	set_bits(card.cid, 120U, 8U, 0x03U);
@@ -400,6 +433,8 @@ card_command(
 	if (index == 0U) {
 		card.state = ST_IDLE;
 		card.powered_left = 2;
+		card.busy_until = 0;
+		card.four_bit = 0;
 		return;
 	}
 
@@ -410,7 +445,9 @@ card_command(
 	}
 
 	if (app && index == 41U) {
-		if (card.powered_left > 0) {
+		if (card.never_ready) {
+			respond(reply, 0x00ff8000U);
+		} else if (card.powered_left > 0) {
 			card.powered_left--;
 			respond(reply, 0x00ff8000U);
 		} else {
@@ -425,8 +462,10 @@ card_command(
 			respond(reply, card_status());
 		}
 	} else if (app && index == 6U) {
-		if (card.state == ST_TRAN)
+		if (card.state == ST_TRAN) {
 			respond(reply, card_status());
+			card.four_bit = argument == 2U;
+		}
 	} else if (index == 8U) {
 		if (card.state == ST_IDLE)
 			respond(reply, argument & 0xfffU);
@@ -493,7 +532,9 @@ card_command(
 	} else if (index == 13U) {
 		if (card.state >= ST_STBY && (argument >> 16) == card.rca) {
 			status = card_status();
-			if (card.programming_left > 0 && card.state == ST_TRAN) {
+			if (now_ns < card.busy_until && card.state == ST_TRAN) {
+				status = (ST_PRG << 9) | 0x100U;
+			} else if (card.programming_left > 0 && card.state == ST_TRAN) {
 				card.programming_left--;
 				status = (ST_PRG << 9) | 0x100U;
 			}
@@ -544,6 +585,10 @@ card_write(
 	memcpy(card.memory + (size_t)(card.data_block + n) * 512U, data, size);
 	if (card.data_index == 24U)
 		card.programming_left = 1;
+	if (card.program_ns != 0) {
+		card.busy_until = now_ns + card.program_ns;
+		card.program_ns = 0;
+	}
 }
 
 /* ---------------------------------------------------------------- engine */
@@ -555,7 +600,10 @@ static uint64_t
 period_ns(
 	void)
 {
-	return 2000000000ULL * ((uint64_t)sim.divider + 1ULL) / source_clock_hz;
+	uint32_t divider;
+
+	divider = sim.divider < least_divider ? least_divider : sim.divider;
+	return 2000000000ULL * ((uint64_t)divider + 1ULL) / source_clock_hz;
 }
 
 /* The card clocks one FIFO word takes. */
@@ -642,7 +690,7 @@ step_read(
 	switch (sim.read) {
 	case D_WAIT:
 		sim.read_count++;
-		if (sim.reply.sends_data && !card.no_data && sim.read_count >= sim.read_delay) {
+		if (sim.reply.sends_data && !card.no_data && !card.no_data_ever && sim.read_count >= sim.read_delay) {
 			card_read(sim.blocks_done, sim.read_block_data, sim.latched_size);
 			sim.read = D_DATA;
 			sim.read_sub = 0;
@@ -699,6 +747,17 @@ step_read(
 	}
 }
 
+/* A write whose card never gives its CRC status or never ends its busy time. */
+static void
+write_timed_out(
+	void)
+{
+	sim.data_timeout = 1;
+	sim.data_done = 1;
+	sim.irq_status |= 6U;
+	enter(E_IDLE);
+}
+
 /* One card clock of the command and write engine. */
 static void
 step_engine(
@@ -719,6 +778,8 @@ step_engine(
 		if (++sim.count < 48U)
 			break;
 		card_command(sim.index, sim.latched_argument, &sim.reply);
+		if (sim.data_enable && sim.reply.respond && (uint32_t)card.four_bit != sim.four_bit)
+			violation("data at a bus width the card does not use");
 		if (sim.data_enable && !sim.data_write) {
 			sim.read = D_WAIT;
 			sim.read_count = 0;
@@ -810,7 +871,15 @@ step_engine(
 			enter(E_WRITE_STATUS);
 		break;
 	case E_WRITE_STATUS:
-		if (++sim.count < 7U)
+		sim.count++;
+		if (card.no_token_block == (int)sim.blocks_done) {
+			if (sim.count >= sim.timeout) {
+				card.no_token_block = -1;
+				write_timed_out();
+			}
+			break;
+		}
+		if (sim.count < 7U)
 			break;
 		if (card.nak_block == (int)sim.blocks_done) {
 			card.nak_block = -1;
@@ -819,12 +888,18 @@ step_engine(
 		} else if (sim.reply.respond) {
 			card_write(sim.blocks_done, sim.tx_block, sim.latched_size);
 		}
-		sim.busy_left = 20U;
+		sim.busy_left = card.write_busy;
+		if (card.stuck_block == (int)sim.blocks_done) {
+			card.stuck_block = -1;
+			sim.busy_left = 0xffffffffU;
+		}
 		enter(E_WRITE_BUSY);
 		break;
 	case E_WRITE_BUSY:
 		if (sim.busy_left > 0) {
 			sim.busy_left--;
+			if (++sim.count >= sim.timeout)
+				write_timed_out();
 			break;
 		}
 		if (sim.write_nak || sim.blocks_left <= 1U) {
@@ -921,6 +996,8 @@ write_control_register(
 	} else if (width != sim.four_bit && !engine_idle()) {
 		violation("bus width changed while busy");
 	}
+	if ((value & 1U) != 0 && !sim.clock_enable)
+		sim.clock_on_ns = now_ns;
 	sim.clock_enable = value & 1U;
 	sim.four_bit = width;
 	if ((value & 0x08U) != 0) {
@@ -932,6 +1009,8 @@ write_control_register(
 		sim.rx_count = 0;
 	}
 	if ((value & 0x20U) != 0) {
+		if (now_ns - sim.clock_on_ns < 1000000ULL)
+			violation("initialization clocks before 1 ms of card clock");
 		if (!engine_idle()) {
 			violation("initialization clocks while busy");
 		} else {
@@ -965,6 +1044,8 @@ write_command_register(
 		sim.dropped = 1;
 		return;
 	}
+	if (sim.divider_written_ns != 0 && now_ns - sim.divider_written_ns < 10000ULL)
+		violation("a command before the divider settled");
 	if ((value & 0x0400U) != 0 && (sim.tx_count != 0 || sim.rx_count != 0))
 		violation("data start with words in a FIFO");
 
@@ -1062,11 +1143,12 @@ kern_mmio_read32(
 	case 0x00:
 		return sim.clock_enable | (sim.four_bit << 1);
 	case 0x04:
-		return sim.divider;
+		return sim.divider < least_divider ? least_divider : sim.divider;
 	case 0x0c:
 		return sim.argument;
 	case 0x18:
 		status_reads++;
+		status_looked = 1;
 		if (absent_status)
 			return 0xffffffffU;
 		return status_register();
@@ -1118,6 +1200,7 @@ kern_mmio_write32(
 		if (!engine_idle())
 			violation("divider changed while busy");
 		sim.divider = value & 0xffffU;
+		sim.divider_written_ns = now_ns;
 		break;
 	case 0x08:
 		write_command_register(value);
@@ -1229,6 +1312,9 @@ kern_rtc_read_counter(
 	uint64_t *counter,
 	uint64_t *frequency_hz)
 {
+	if (status_looked && stolen_ns != 0)
+		now_ns += stolen_ns;
+	status_looked = 0;
 	*counter = now_ns;
 	*frequency_hz = 1000000000ULL;
 	return true;
@@ -1410,6 +1496,10 @@ kern_logf(
 	vsnprintf(line, sizeof(line), format, arguments);
 	va_end(arguments);
 	printf("  log: %s", line);
+	if (strstr(line, "data error (status") != NULL)
+		stops_at_data_log = card.received[12];
+	if (strstr(line, " failed (") != NULL)
+		stops_at_run_log = card.received[12];
 	if (strlen(log_text) + strlen(line) < sizeof(log_text))
 		strcat(log_text, line);
 }
@@ -1538,8 +1628,15 @@ build_tree(
 		cell("clocks", 1U);
 		if (options->bus_width != 0)
 			cell("bus-width", options->bus_width);
-		if (options->max_frequency != 0)
+		if (options->max_zero) {
+			cell("max-frequency", 0);
+		} else if (options->max_two_cells) {
+			reg[0] = 0;
+			reg[1] = options->max_frequency;
+			cells("max-frequency", reg, 2U);
+		} else if (options->max_frequency != 0) {
 			cell("max-frequency", options->max_frequency);
+		}
 		if (options->high_speed)
 			property("cap-sd-highspeed", "", 0);
 		if (options->disabled)
@@ -1782,7 +1879,7 @@ scenario_divider(
 		       (unsigned long long)table[index].source,
 		       (unsigned long long)table[index].hz,
 		       divider);
-		check(divider == table[index].divider, "the divider of the design's formula");
+		check(divider == table[index].divider, "the divider of the controller's formula");
 	}
 
 	/* The actual rate source / (2 * (divider + 1)) never goes above the one asked for. */
@@ -2245,6 +2342,290 @@ scenario_write_nak(
 	check(write_reaches(disk, 30U, 8U, 0, 0x99U), "every block reaches the card after the retry");
 }
 
+/* A failed write of the last block, or of the only block, is never a success. */
+static void
+failed_last_block(
+	int *block_fault,
+	enum drv_sd_fault fault,
+	int expected,
+	const char *what)
+{
+	static uint8_t data[4U * 512U];
+	struct drv_sd_command command;
+	struct disk *disk;
+	int error;
+
+	disk = attach_board();
+	memset(data, 0x5aU, sizeof(data));
+
+	*block_fault = 3;
+	error = send(&command, 25U, 100U, DRV_SD_RESPONSE_SHORT, data, 512U, 4U, 1);
+	printf("  %s: %d, fault %d\n", what, error, (int)command.fault);
+	check(error == expected && command.fault == fault, "the last of four blocks fails the write");
+	error = plain(&command, 12U, 0, DRV_SD_RESPONSE_BUSY);
+	check(error == 0 && card_answers(), "CMD12 and CMD13 pass");
+
+	*block_fault = 0;
+	error = send(&command, 24U, 110U, DRV_SD_RESPONSE_SHORT, data, 512U, 1U, 1);
+	check(error == expected && command.fault == fault, "the only block fails the write");
+	check(card_answers() && engine_empty(), "and the engine is clean");
+
+	*block_fault = 3;
+	check(write_reaches(disk, 120U, 4U, 0, 0x21U), "a write of four blocks succeeds on a retry");
+	*block_fault = 0;
+	check(write_reaches(disk, 130U, 1U, 0, 0x22U), "a write of one block succeeds on a retry");
+}
+
+static void
+scenario_last_nak(
+	void)
+{
+	failed_last_block(&card.nak_block, DRV_SD_FAULT_DATA_CRC, EILSEQ, "refused");
+}
+
+static void
+scenario_no_token(
+	void)
+{
+	failed_last_block(&card.no_token_block, DRV_SD_FAULT_DATA_TIMEOUT, ETIMEDOUT, "no status");
+}
+
+static void
+scenario_stuck_block(
+	void)
+{
+	failed_last_block(&card.stuck_block, DRV_SD_FAULT_DATA_TIMEOUT, ETIMEDOUT, "busy for ever");
+}
+
+/* Preemption comes back within its 4 ms and one burst, however slow the CPU. */
+static void
+scenario_preempt_limit(
+	void)
+{
+	struct disk *disk;
+
+	disk = attach_board();
+	read_cost_ns = 3000U;
+	held_longest_ns = 0;
+	check(read_matches(disk, 600U, 32U, 0), "a CPU ten times slower than the model's usual reads right");
+	printf("  held %llu ns\n", (unsigned long long)held_longest_ns);
+
+	/* 4 ms, then one burst of at most 128 words of 3 us and a status read. */
+	check(held_longest_ns <= 4500000ULL, "preemption off within 4 ms and one burst");
+}
+
+/* A CPU taken away past a deadline after the status was read does not fail what is done. */
+static void
+scenario_cpu_taken_away(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct drv_sd_command command;
+	int error;
+
+	(void)attach_board();
+	stolen_ns = 3000000000ULL;
+	check(card_answers(), "CMD13");
+
+	memset(data, 0x3cU, sizeof(data));
+	error = send(&command, 25U, 200U, DRV_SD_RESPONSE_SHORT, data, 512U, 4U, 1);
+	check(error == 0 && memcmp(data, card.memory + 200U * 512U, sizeof(data)) == 0, "a write of four blocks");
+	error = plain(&command, 12U, 0, DRV_SD_RESPONSE_BUSY);
+	check(error == 0, "CMD12");
+
+	memset(data, 0, sizeof(data));
+	error = send(&command, 17U, 201U, DRV_SD_RESPONSE_SHORT, data, 512U, 1U, 0);
+	check(error == 0 && memcmp(data, card.memory + 201U * 512U, 512U) == 0, "a read");
+
+	error = mp1_mmc_ops.reset(&mp1_mmc_state);
+	check(error == 0, "a reset");
+	stolen_ns = 0;
+	check(strstr(log_text, "data error") == NULL, "no error is written");
+}
+
+/* The controller that takes a divider of 0 as 1 runs, and is recorded, at 25 MHz. */
+static void
+scenario_fifty_clamped(
+	void)
+{
+	struct tree_options options;
+	struct drv_sd_card_info info;
+	struct disk *disk;
+	unsigned index;
+	uint32_t timeout;
+	int error;
+
+	insert_card();
+	least_divider = 1U;
+	options = board_tree();
+	options.max_frequency = 50000000U;
+	options.high_speed = 1;
+	disk = NULL;
+	error = attach_tree(&options, &disk);
+	check(error == 0 && sim.divider == 0, "divider 0 is asked for");
+	error = drv_sd_card_info(0, &info);
+	check(error == 0 && info.card_clock == 25000000ULL, "the recorded rate is the one in effect");
+	check(strstr(log_text, "25000000 Hz, high speed") != NULL, "and the log says it");
+
+	event_count = 0;
+	check(read_matches(disk, 10U, 2U, 0), "a read");
+	timeout = 0;
+	for (index = 0; index < event_count; index++) {
+		if (events[index].kind == 'M' && (events[index].value & 0x3fU) == 18U)
+			timeout = events[index].timeout;
+	}
+	check(timeout == 25000000U, "the time-out is one second at the rate in effect");
+}
+
+/* A tree whose max-frequency cannot be used gets a clock below every board's. */
+static void
+unusable_max_frequency(
+	const struct tree_options *options)
+{
+	struct drv_sd_card_info info;
+	struct disk *disk;
+	int error;
+
+	insert_card();
+	disk = NULL;
+	error = attach_tree(options, &disk);
+	check(error == 0 && sim.divider == 3U, "the card runs at divider 3");
+	error = drv_sd_card_info(0, &info);
+	check(error == 0 && info.card_clock == 12500000ULL, "at 12.5 MHz");
+	check(strstr(log_text, "no usable max-frequency") != NULL, "and the log says why");
+}
+
+static void
+scenario_no_max_frequency(
+	void)
+{
+	struct tree_options options;
+
+	options = board_tree();
+	options.max_frequency = 0;
+	unusable_max_frequency(&options);
+}
+
+static void
+scenario_zero_max_frequency(
+	void)
+{
+	struct tree_options options;
+
+	options = board_tree();
+	options.max_zero = 1;
+	unusable_max_frequency(&options);
+}
+
+static void
+scenario_wide_max_frequency(
+	void)
+{
+	struct tree_options options;
+
+	options = board_tree();
+	options.max_two_cells = 1;
+	options.high_speed = 1;
+	unusable_max_frequency(&options);
+}
+
+/* A board limit below 400 kHz holds the identification too. */
+static void
+scenario_slow_board(
+	void)
+{
+	struct tree_options options;
+	struct disk *disk;
+	unsigned index;
+	int fast;
+	int error;
+
+	insert_card();
+	options = board_tree();
+	options.max_frequency = 100000U;
+	disk = NULL;
+	error = attach_tree(&options, &disk);
+	fast = 0;
+	for (index = 0; index < event_count; index++) {
+		/* 100 MHz / (2 * 500) = 100 kHz: no divider below 499. */
+		if (events[index].kind == 'D' && events[index].value < 499U)
+			fast = 1;
+	}
+	check(error == 0 && !fast && sim.divider == 499U, "every clock is at most 100 kHz");
+	check(error == 0 && read_matches(disk, 4U, 2U, 0), "and the card reads");
+}
+
+/* A card that programs for 11 s is reset and the write sent once more. */
+static void
+scenario_long_programming(
+	void)
+{
+	struct disk *disk;
+	unsigned resets;
+
+	disk = attach_board();
+	resets = init_writes;
+	card.program_ns = 11000000000ULL;
+	check(write_reaches(disk, 700U, 4U, 0, 0x45U), "the write is sent again and reaches the card");
+	check(init_writes == resets + 1U, "after one reset");
+	check(read_matches(disk, 700U, 4U, 0), "and reads back");
+}
+
+/* A card that never powers up holds the boot a few seconds and says why. */
+static void
+scenario_never_ready(
+	void)
+{
+	struct tree_options options;
+	struct disk *disk;
+	int error;
+
+	insert_card();
+	card.never_ready = 1;
+	options = board_tree();
+	disk = NULL;
+	error = attach_tree(&options, &disk);
+	printf("  attach %d after %llu ms\n", error, (unsigned long long)(now_ns / 1000000U));
+	check(error == ETIMEDOUT && disk == NULL, "a card that never powers up is ETIMEDOUT");
+	check(now_ns <= 4000000000ULL, "after three tries of one second");
+	check(strstr(log_text, "mp1-mmc: card in slot 0 unusable (") != NULL, "and the log says why");
+}
+
+/* A card that answers but never sends a block holds a read a few seconds and says why. */
+static void
+scenario_no_block_data(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+	uint64_t before;
+	int error;
+
+	disk = attach_board();
+	card.no_data_ever = 1;
+	before = now_ns;
+	error = submit(disk, BIO_READ, 0, 1U, data);
+	printf("  read %d after %llu ms\n", error, (unsigned long long)((now_ns - before) / 1000000U));
+	check(error != 0, "the read fails");
+	check(now_ns - before <= 12000000000ULL, "within its tries");
+	check(strstr(log_text, "mp1-mmc: read of 1 blocks at 0 failed") != NULL, "and the log says why");
+}
+
+/* A card pulled out while the disk is in use is taken as gone. */
+static void
+scenario_pulled(
+	void)
+{
+	static uint8_t data[512];
+	struct disk *disk;
+
+	disk = attach_board();
+	card.present = 0;
+	check(submit(disk, BIO_READ, 0, 1U, data) != 0, "the read fails");
+	check(strstr(log_text, "it is taken as gone") != NULL, "and the card is gone");
+	check(engine_empty(), "with a clean engine");
+}
+
 static void
 scenario_busy_timeout(
 	void)
@@ -2298,6 +2679,7 @@ scenario_early_data(
 	card.data_crc_block = 0;
 	error = send(&command, 51U, 0, DRV_SD_RESPONSE_SHORT, scr, 8U, 1U, 0);
 	check(error == EILSEQ && command.fault == DRV_SD_FAULT_DATA_CRC, "a data CRC before the response is in");
+	check(strstr(log_text, "mp1-mmc: read data error") != NULL, "an error no CMD12 follows is written at once");
 	check(command.response[0] == 0x900U, "the response is this command's, not the last one's");
 
 	error = plain(&command, 55U, card.rca << 16, DRV_SD_RESPONSE_SHORT);
@@ -2319,6 +2701,9 @@ scenario_data_crc_log(
 
 	/* The SCR was the first data read, this one the second; the CPU kept up with 16.7 MHz. */
 	check(strstr(log_text, "; 0 of 2 reads found the FIFO full (1 data errors)") != NULL, "with the FIFO count");
+
+	/* Both lines follow the CMD12 that stopped the card. */
+	check(stops_at_data_log == 1U && stops_at_run_log == 1U, "written after CMD12");
 }
 
 static void
@@ -2345,6 +2730,8 @@ scenario_write32(
 	disk = attach_board();
 	check(write_reaches(disk, 900U, 32U, 0, 0x55U), "a 32-block write");
 	check(write_reaches(disk, 3000U, 1U, 0, 0x66U), "a one-block write");
+	card.write_busy = 100000U;
+	check(write_reaches(disk, 1500U, 8U, 0, 0x67U), "a write whose blocks each keep the card busy");
 }
 
 static void
@@ -2431,6 +2818,20 @@ static const struct {
 	{ "response", scenario_response },
 	{ "response-crc", scenario_response_crc },
 	{ "write-nak", scenario_write_nak },
+	{ "last-nak", scenario_last_nak },
+	{ "no-token", scenario_no_token },
+	{ "stuck-block", scenario_stuck_block },
+	{ "preempt-limit", scenario_preempt_limit },
+	{ "cpu-taken-away", scenario_cpu_taken_away },
+	{ "fifty-clamped", scenario_fifty_clamped },
+	{ "no-max-frequency", scenario_no_max_frequency },
+	{ "zero-max-frequency", scenario_zero_max_frequency },
+	{ "wide-max-frequency", scenario_wide_max_frequency },
+	{ "slow-board", scenario_slow_board },
+	{ "long-programming", scenario_long_programming },
+	{ "never-ready", scenario_never_ready },
+	{ "no-block-data", scenario_no_block_data },
+	{ "pulled", scenario_pulled },
 	{ "busy-timeout", scenario_busy_timeout },
 	{ "data-timeout", scenario_data_timeout },
 	{ "early-data", scenario_early_data },
