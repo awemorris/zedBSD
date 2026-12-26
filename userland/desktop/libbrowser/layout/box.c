@@ -8197,13 +8197,11 @@ box_static_line(
 		child->static_y = y + line->y + (after ? line->height : 0);
 
 		/*
-		 * The height the static position is aligned in: the line's, or the struts' (-1) for a line with nothing on it
-		 * yet and an inline box opened on it.  An empty line after a forced break has no height outside one.
+		 * The height the static position is aligned in: the line's, or the struts' (-1) for an empty line after a forced
+		 * break with an inline box opened on it; outside one such a line has no height.
 		 */
 		if (empty) {
 			child->static_line_height = box_static_opened(child, block, walk->solid) ? -1 : 0;
-		} else if (line->fragment_count == 0 && line->height == 0 && child->parent != block) {
-			child->static_line_height = -1;
 		} else {
 			child->static_line_height = line->height;
 		}
