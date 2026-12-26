@@ -6108,13 +6108,18 @@ svg_reference_box_walk(
 		svg_view_width = saved_width;
 		svg_view_height = saved_height;
 
-		/* Converts the accumulated union to (x, y, width, height), mapping out of a nested viewport. */
+		/*
+		 * Converts the accumulated union to (x, y, width, height).
+		 * Nested viewports map out to their parent's space when walked
+		 * as descendants (and for effect boxes still resolved in outer
+		 * coordinates); a viewport's own transform-box stays inner.
+		 */
 		if (error == 0 && *has) {
 			inner_box[0] = bounds[0];
 			inner_box[1] = bounds[1];
 			inner_box[2] = bounds[2] - bounds[0];
 			inner_box[3] = bounds[3] - bounds[1];
-			if (is_viewport) {
+			if (is_viewport && (depth > 0 || run != NULL)) {
 				*has = 0;
 				svg_bounds_transform(bounds, has, inner_box, &viewport_matrix);
 				box[0] = bounds[0];
