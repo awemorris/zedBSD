@@ -1471,6 +1471,8 @@ void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 struct vm_shape *vm_shape_root(struct vm_heap *heap);
 struct vm_shape *vm_shape_add(struct vm_heap *heap, struct vm_shape *shape, vm_value key, uint32_t attributes);
 int vm_shape_find(struct vm_shape *shape, vm_value key, uint32_t *slot, uint32_t *attributes);
+/* The shape made before from a shape by adding a key with attributes, or NULL; it makes nothing. */
+struct vm_shape *vm_shape_next(const struct vm_shape *shape, vm_value key, uint32_t attributes);
 /* The properties of a shape, and the slots it lays out (more when the path has deleted keys). */
 uint32_t vm_shape_count(const struct vm_shape *shape);
 uint32_t vm_shape_slot_count(const struct vm_shape *shape);

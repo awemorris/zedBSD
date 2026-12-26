@@ -201,6 +201,10 @@ vm_shape_root(
  * Reports the shape of a shape plus a property, following the transition
  * made before or making it; NULL when out of memory.  The attributes
  * SHAPE_DELETED (only from vm_shape_delete) make a mark.
+ *
+ * A property's attributes add a key only to a shape that lacks it (a mark is
+ * of a key the shape has), so that a transition by a key and a property's
+ * attributes says as well that the shape it starts at lacks the key.
  */
 struct vm_shape *
 vm_shape_add(
@@ -361,6 +365,25 @@ vm_shape_find(
 
 	/* Not among the shape's properties. */
 	return 0;
+}
+
+/*
+ * Reports the shape made before from a shape by adding a key with attributes,
+ * or NULL when none was made.  It makes nothing and never collects.
+ */
+struct vm_shape *
+vm_shape_next(
+	const struct vm_shape *shape,
+	vm_value key,
+	uint32_t attributes)
+{
+	struct vm_shape *next;
+
+	/* Follows the transition, when there is one. */
+	next = shape_transition_find(shape, key, attributes);
+
+	/* Succeeded: the shape one property longer, or none. */
+	return next;
 }
 
 /*
