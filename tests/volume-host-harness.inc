@@ -149,8 +149,12 @@ static int pages_error;		/* what the page phase answers */
 static size_t fail_bytes;
 static char shutdown_said[512];
 
-/* The last line that says a disk could not be flushed. */
+/* The last line that says a disk could not be flushed, and whether the screen was shown for it. */
 static char flush_said[256];
+static unsigned flush_said_shown;
+
+/* How many times the screen was taken back from a quiet start. */
+static unsigned screen_reveals;
 
 /* Whether a sync is to run while the next line about a stop is logged. */
 static int sync_in_log;
@@ -819,6 +823,7 @@ kern_logf(
 
 	/* Keeps the last line of a disk that could not be flushed. */
 	if (strstr(format, "could not be flushed") != NULL) {
+		flush_said_shown = screen_reveals;
 		__builtin_va_start(arguments, format);
 		(void)vsnprintf(flush_said, sizeof(flush_said), format, arguments);
 		__builtin_va_end(arguments);
@@ -994,7 +999,7 @@ struct thread *thread_current(void) { return &test_thread; }
 void thread_start(struct thread *thread) { (void)thread; }
 void kern_thread_start_detached(struct thread *thread) { (void)thread; CHECK(!"a thread was started"); }
 void kern_thread_sleep_until(uint64_t deadline) { (void)deadline; CHECK(!"a thread slept"); }
-void kern_text_reveal(void) { CHECK(!"the screen was taken back"); }
+void kern_text_reveal(void) { screen_reveals++; }
 void spin_init(struct spinlock *lock, enum lock_rank rank, const char *name) { (void)lock; (void)rank; (void)name; }
 unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)lock; (void)enabled; }

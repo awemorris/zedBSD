@@ -261,6 +261,8 @@ mutate_bad rest-flush-dropped ufs "$SHUTDOWN" 's/return left\.flush_error;/retur
     line-rest-flush-last
 mutate_bad rest-count-unsaid ufs "$SHUTDOWN" 's/error != 0 && error != ENXIO && lines != 0/error != 0 \&\& error != ENXIO \&\& lines == 0/' \
     line-rest-lost
+mutate_bad rest-screen-hidden ufs "$SHUTDOWN" 's/kern_text_reveal\(\);/(void)0;/' \
+    line-rest-lost
 mutate_bad rest-not-written ufs "$SHUTDOWN" 's/buf_write_left\(disk, SHUTDOWN_LINES_MS, &left\);/left.flush_error = 0;/' \
     line-rest-written
 

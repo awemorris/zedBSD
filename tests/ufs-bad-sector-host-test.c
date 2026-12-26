@@ -3434,7 +3434,7 @@ scenario_line_rest_written(void)
 	one_bad_line(6);
 	for (n = 0; n < 5; n++)
 		CHECK(image_byte(spread_line(n)) == 7);
-	CHECK(flush_said[0] == '\0');
+	CHECK(flush_said[0] == '\0' && screen_reveals == 0);
 }
 
 static void
@@ -3447,6 +3447,7 @@ scenario_line_rest_lost(void)
 	for (n = 1; n < 5; n++)
 		CHECK(image_byte(spread_line(n)) == 7);
 	CHECK(strstr(flush_said, "could not be flushed (error 42); blocks of its cache not written: 1") != NULL);
+	CHECK(flush_said_shown != 0);
 }
 
 static void
@@ -3459,6 +3460,7 @@ scenario_line_rest_flush_dead(void)
 	(void)shutdown_until_done();
 	CHECK(strstr(flush_said, "could not be flushed (error 5)") != NULL);
 	CHECK(strstr(flush_said, "blocks of its cache") == NULL);
+	CHECK(flush_said_shown != 0);
 }
 
 /*

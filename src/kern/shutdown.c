@@ -28,6 +28,7 @@
 #include "kern/klog.h"
 #include "kern/platform.h"
 #include "kern/shutdown-limit.h"
+#include "kern/text-display.h"
 #include <uapi/errno.h>
 
 /* The most the last tries of a disk's lines take, in milliseconds. */
@@ -282,6 +283,10 @@ shutdown_disks_flush(
 			flush_error = bio_flush(disk);
 			if (error == 0)
 				error = flush_error;
+
+			/* A quiet start hides the log, and the power may go soon: shows it. */
+			if (error != 0 && error != ENXIO)
+				kern_text_reveal();
 
 			/* Says why, and what of its cache the disk does not have. */
 			if (error != 0 && error != ENXIO && lines != 0) {
