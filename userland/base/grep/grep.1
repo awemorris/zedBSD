@@ -36,8 +36,13 @@ Options may follow operands, unless the environment variable
 .B POSIXLY_CORRECT
 is set.
 .PP
-A file that contains a NUL byte is treated as binary:
-its matching lines are not written, and
+A file that contains a NUL byte is treated as binary (unless
+.B \-a
+or
+.B \-z
+is given):
+its lines are still matched across embedded NUL bytes,
+but its matching lines are not written, and
 .B grep
 reports that the file matches.
 .SH OPTIONS
