@@ -5434,9 +5434,24 @@ page_image_host(
 			state->state = BIND_IMAGE_BROKEN;
 		} else {
 			state->state = BIND_IMAGE_LOADED;
-			/* The size in CSS pixels (the small addition keeps a density that is a rounded ratio from dropping a pixel). */
-			state->width = (int)floorf((float)image->bitmap.width / density + 0.001f);
-			state->height = (int)floorf((float)image->bitmap.height / density + 0.001f);
+			/*
+			 * The size in CSS pixels (the small addition keeps a density that is a rounded ratio from dropping a pixel).
+			 * A vector image with only a viewBox ratio has no intrinsic dimensions, so default object sizing (300x150) applies.
+			 */
+			if (image->bitmap.vector && image->bitmap.view_ratio > 0.0f) {
+				float ratio = image->bitmap.view_ratio;
+
+				if (300.0f / ratio <= 150.0f) {
+					state->width = 300;
+					state->height = (int)floorf(300.0f / ratio + 0.5f);
+				} else {
+					state->width = (int)floorf(150.0f * ratio + 0.5f);
+					state->height = 150;
+				}
+			} else {
+				state->width = (int)floorf((float)img_natural_width(&image->bitmap) / density + 0.001f);
+				state->height = (int)floorf((float)img_natural_height(&image->bitmap) / density + 0.001f);
+			}
 		}
 	}
 	return 0;
