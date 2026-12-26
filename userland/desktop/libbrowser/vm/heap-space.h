@@ -23,6 +23,9 @@
  * A struct vm_heap of a program that has this heap begins with a struct
  * heap_space; the functions that C code calls are given the one and use the
  * other.  A heap is used by one thread at a time, so nothing here is locked.
+ * Threads that take turns in it by a lock of their own (those that share the
+ * atoms) hold that lock for every allocation, of a fixed cell or another: all
+ * of them use the spare chunks, the remember set and the counts.
  */
 
 #ifndef KEILAND_BROWSER_VM_HEAP_SPACE_H
@@ -199,7 +202,7 @@ struct heap_large {
 struct heap_block {
 	struct heap_block *next;
 	struct heap_block *previous;
-	/* The blocks of its size with a free cell. */
+	/* The other blocks of its size that have a cell and a free place, when it is one of them. */
 	struct heap_block *free_next;
 	struct heap_block *free_previous;
 	uint32_t cell_bytes;
@@ -293,6 +296,8 @@ struct heap_space {
 	unsigned char *to_next;
 	unsigned char *to_end;
 	unsigned char *to_scan;
+	/* While copying: a cell is tenured only when it does not fit the half, whatever its age. */
+	int to_stay;
 	/* While copying: the old places of the cells that were tenured and are not visited yet. */
 	struct vm_cell *promoted;
 
@@ -312,7 +317,9 @@ struct heap_space {
 
 	/* The fixed cells. */
 	struct heap_block *blocks;
+	/* By size: the blocks that have a cell and a free place, and one without a cell that is kept for the next. */
 	struct heap_block *block_free[HEAP_FIXED_CLASSES];
+	struct heap_block *block_empty[HEAP_FIXED_CLASSES];
 	struct heap_fixed_large *fixed_larges;
 	/* The freed cells that are kept poisoned (modes.bodies). */
 	struct heap_list quarantine;
@@ -378,10 +385,15 @@ struct heap_space {
 	 * help (HEAP_SHORT_), and the bytes made or asked for since: until
 	 * they are a fair part of the heap it is not done again for these.
 	 * Who learns that there is memory again (hooks.pressure) sets the
-	 * first to 0, as each other collection does that may have made some.
+	 * first to 0; a collection does so only when it made a fair part of
+	 * the heap free, and clears the bit of the small cells alone when it
+	 * emptied the nursery.
 	 */
 	unsigned short_of;
 	uint64_t short_since;
+	/* When the last collection of the old cells ended, and how long it took, in nanoseconds: large cells may ask for another by them. */
+	uint64_t old_ended;
+	uint64_t old_took;
 	/* The requests for memory so far, of which modes.fail names one. */
 	uint64_t allocations;
 };
@@ -406,8 +418,17 @@ void heap_due_clear(struct heap_space *space, unsigned reasons);
 void heap_collect(struct heap_space *space, int old, int release);
 void heap_turn_end(struct heap_space *space, int release, int64_t wait_us);
 void heap_soft_set(struct heap_space *space);
+void heap_short_raise(struct heap_space *space);
 
-/* vm/heap-region.c, where nothing collects. */
+/*
+ * vm/heap-region.c, where nothing collects.
+ *
+ * No free place among the tenured cells is poisoned yet.  Whoever does that
+ * (modes.poison) leaves its struct heap_piece alone, and has heap_piece_give
+ * unpoison the one it is about to write: heap_tenure_take gives the rest of a
+ * place back, which begins within the poisoned part.  Who takes a place
+ * unpoisons all of it.
+ */
 int heap_fail_now(struct heap_space *space);
 void *heap_memory_take(struct heap_space *space, size_t bytes);
 int heap_region_create(struct heap_space *space);
@@ -416,7 +437,7 @@ void *heap_tenure_take(struct heap_space *space, size_t bytes, unsigned flags);
 void heap_piece_give(struct heap_space *space, unsigned char *first, size_t bytes);
 void heap_pieces_reset(struct heap_space *space);
 int heap_spare_fill(struct heap_space *space, int *stay);
-void heap_spare_release(struct heap_space *space);
+int heap_spare_give(struct heap_space *space);
 void heap_chunks_trim(struct heap_space *space);
 void *heap_large_take(struct heap_space *space, size_t bytes);
 void heap_large_give(struct heap_space *space, struct heap_large *large);
@@ -428,10 +449,12 @@ void heap_fixed_give(struct heap_space *space, struct vm_cell *cell);
 void heap_fixed_each(struct heap_space *space, void (*each)(struct heap_space *space, struct vm_cell *cell, void *context), void *context);
 void heap_quarantine_turn(struct heap_space *space);
 void heap_fixed_destroy(struct heap_space *space);
+size_t heap_kept_bytes(const struct heap_space *space);
+int heap_kept_give(struct heap_space *space);
 
 /* vm/heap-native.c */
 void heap_native_finalize(struct heap_space *space, struct vm_native *native);
-void heap_owned_settle(struct heap_space *space, int copied);
+void heap_native_settle(struct heap_space *space, int copied);
 
 /* vm/heap-root.c */
 int heap_root_create(struct heap_space *space);
@@ -440,6 +463,7 @@ void heap_roots_visit(struct vm_visitor *visitor);
 void heap_remember_cell(struct heap_space *space, struct vm_cell *cell);
 void heap_pins_ready(struct heap_space *space);
 int heap_list_push(struct heap_space *space, struct heap_list *list, void *item);
+int heap_list_room(struct heap_space *space, struct heap_list *list, size_t more);
 void heap_list_release(struct heap_list *list);
 void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_cell *made);
 
@@ -449,8 +473,14 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * given a slot whose value is a young cell; a slot that may have any value
  * goes through vm_visit_value.
  *
- * It begins with heap_spare_fill, and with stay it puts every cell in the
- * other half, whatever its age; it takes no chunk of its own at the end.
+ * It begins with heap_spare_fill, and with stay, or in the mode of moving, it
+ * puts every cell in the other half, whatever its age, as long as the cell
+ * fits there, and tenures the others; it takes no chunk of its own at the end.
+ *
+ * Of a stale object that is not young it visits what replaced it and what it
+ * still answers for alone, a large one's too, whose marks tell of slots
+ * nothing reads any more.  Of another large cell with parts it visits those
+ * with a mark.
  *
  * Once it is sure to begin, and before it visits anything, it takes
  * remember_all into a variable of its own and clears it: a cell that is
@@ -459,6 +489,10 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * dropped, and the copy walks the cells that are not young and visits those
  * with the REMEMBERED bit, before the roots and heap_copy_drain: later the
  * walk would come to the cells this copy tenured and remembered.
+ *
+ * heap_copy_drain visits what was moved and not visited yet, and reports
+ * whether there was anything.  With it heap_weak_copied brings along what the
+ * ephemerons hold, and nothing is left to visit when it returns.
  */
 int heap_copy(struct heap_space *space);
 void heap_copy_value(struct vm_visitor *visitor, vm_value *slot);
@@ -477,7 +511,12 @@ void heap_mark_value(struct vm_visitor *visitor, vm_value *slot);
 void heap_mark_fixed(struct vm_visitor *visitor, struct vm_cell *cell);
 void heap_mark_drain(struct vm_visitor *visitor);
 
-/* vm/heap-weak.c */
+/*
+ * vm/heap-weak.c.  A copy tells of each table it visits once (heap_weak_reached),
+ * and asks for the ephemerons of all of them after the last other cell was
+ * visited (heap_weak_copied): a table that is not young and refers to a young
+ * cell after that has to be in the remember set again.
+ */
 void heap_weak_reached(struct heap_space *space, struct vm_cell *table);
 void heap_weak_copied(struct vm_visitor *visitor);
 void heap_weak_marked(struct vm_visitor *visitor);
