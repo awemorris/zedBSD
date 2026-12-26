@@ -803,6 +803,20 @@ block_legend_shift(
 	return shift;
 }
 
+/* Reports the vertical overhang of a fieldset's rendered legend below its top border. */
+layout_unit
+layout_legend_shift(
+	const struct layout_box *box)
+{
+	const struct layout_box *legend;
+
+	/* Only a fieldset with a rendered legend shifts its content below the top border. */
+	legend = layout_rendered_legend(box);
+	if (legend == NULL)
+		return 0;
+	return block_legend_shift(box, legend);
+}
+
 /*
  * Puts a fieldset's rendered legend on its top border: its border box is
  * centered on a border that is taller, and starts with one that is not.
@@ -833,10 +847,17 @@ block_place_legend(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child == legend)
 			continue;
-		if (child->out_of_flow)
+		if (child->out_of_flow) {
 			child->static_y += shift;
-		else
+			if (child->cb_set && !child->area_from_anchor) {
+				if (!child->cb_top_auto)
+					child->cb_top += shift;
+				if (!child->cb_bottom_auto)
+					child->cb_bottom += shift;
+			}
+		} else {
 			child->y += shift;
+		}
 	}
 	box->height += shift;
 }

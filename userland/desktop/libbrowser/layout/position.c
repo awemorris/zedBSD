@@ -4680,12 +4680,22 @@ position_padding_box(
 	struct position_block *block)
 {
 	const struct css_style *style;
+	layout_unit shift;
 
 	/* Inside the borders, around the paddings. */
 	block->x = box->x + box->border[CSS_LEFT];
 	block->y = box->y + box->border[CSS_TOP];
 	block->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	block->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+
+	/* A fieldset's rendered legend pushes the padding box's top edge below its overhang. */
+	shift = layout_legend_shift(box);
+	if (shift > 0) {
+		block->y += shift;
+		block->height -= shift;
+		if (block->height < 0)
+			block->height = 0;
+	}
 	style = box->physical_style != NULL ? box->physical_style : box->style;
 	block->mode = position_area_mode(style);
 	block->direction = style->direction;
