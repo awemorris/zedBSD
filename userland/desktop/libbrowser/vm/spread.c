@@ -57,7 +57,7 @@ struct spread_call_args {
 	uint32_t filled;
 };
 
-static void spread_iterator_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void spread_iterator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void spread_call_args_trace(struct vm_heap *heap, void *context);
 static int spread_length(struct vm_realm *realm, vm_value source, uint32_t *length);
 static int spread_iterable(vm_value value);
@@ -933,16 +933,16 @@ cleanup:
 /* Marks the value an iteration's state iterates. */
 static void
 spread_iterator_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct spread_iterator *state;
 
 	/* The value, and the iterator and its next method. */
 	state = (struct spread_iterator *)cell;
-	vm_heap_visit_value(heap, &state->source);
-	vm_heap_visit_value(heap, &state->iterator);
-	vm_heap_visit_value(heap, &state->next);
+	vm_visit_value(visitor, &state->source);
+	vm_visit_value(visitor, &state->iterator);
+	vm_visit_value(visitor, &state->next);
 }
 
 /* Marks argument values already returned by array indexed getters. */

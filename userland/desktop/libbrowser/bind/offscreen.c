@@ -30,7 +30,7 @@
 /* The largest whole number a script's number holds exactly, which an [EnforceRange] unsigned long long may not pass. */
 #define OFFSCREEN_SIZE_MAX	9007199254740991.0
 
-static void offscreen_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void offscreen_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int offscreen_this(struct vm_realm *realm, vm_value this_value, struct canvas_offscreen **offscreen);
 static int offscreen_size(struct vm_realm *realm, vm_value value, const char *method, uint64_t *size);
 static int offscreen_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -123,15 +123,15 @@ bind_canvas_offscreen_detach(
 /* Marks the object of an OffscreenCanvas and the context it has. */
 static void
 offscreen_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct canvas_offscreen *offscreen;
 
 	/* The canvas's own object, and its context's. */
 	offscreen = (struct canvas_offscreen *)cell;
-	VM_HEAP_TRACE_FIELD(heap, offscreen->object);
-	VM_HEAP_TRACE_FIELD(heap, offscreen->context);
+	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->object);
+	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->context);
 }
 
 /* Finds the OffscreenCanvas a method's this value stands for, throwing a TypeError otherwise. */

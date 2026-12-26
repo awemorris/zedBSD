@@ -43,7 +43,7 @@ struct traversal_constant {
 	uint32_t number;
 };
 
-static void walker_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void walker_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int walker_this(struct vm_realm *realm, vm_value this_value, struct walker_state **state);
 static int walker_filter(struct vm_realm *realm, struct walker_state *state, struct dom_node *node, uint32_t *accepted);
 static int walker_root(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -370,20 +370,20 @@ cleanup:
 /* Traces the root, current node, callback and candidate during user execution. */
 static void
 walker_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct walker_state *state;
 
 	/* DOM nodes retain their owner Documents and managed contexts. */
 	state = (struct walker_state *)cell;
-	vm_heap_mark(heap, &state->root->cell);
-	vm_heap_mark(heap, &state->current->cell);
-	VM_HEAP_TRACE_WORD(heap, state->filter);
+	vm_visit_fixed(visitor, &state->root->cell);
+	vm_visit_fixed(visitor, &state->current->cell);
+	VM_HEAP_TRACE_WORD(visitor->heap, state->filter);
 
 	/* A callback can unlink its candidate before triggering collection. */
 	if (state->pending != NULL)
-		vm_heap_mark(heap, &state->pending->cell);
+		vm_visit_fixed(visitor, &state->pending->cell);
 }
 
 /* Requires the private walker cell rather than an inherited prototype. */

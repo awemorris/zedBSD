@@ -94,7 +94,7 @@ struct typed_view {
  */
 static unsigned char typed_no_bytes[1];
 
-static void typed_view_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void typed_view_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A buffer is made old and never moved: a view keeps its address (view->buffer) besides the object that holds it. */
@@ -287,10 +287,10 @@ static double typed_load_float(const unsigned char *bytes, int type);
 /* Marks a view's buffer object. */
 static void
 typed_view_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
-	vm_heap_visit_value(heap, &((struct typed_view *)cell)->buffer_object);
+	vm_visit_value(visitor, &((struct typed_view *)cell)->buffer_object);
 }
 
 /* Frees a buffer's bytes, unless it gave them up when it was detached. */

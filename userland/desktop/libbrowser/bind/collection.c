@@ -81,8 +81,8 @@ struct collection_state {
 	unsigned cache_valid;
 };
 
-static void collection_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void collection_nodes_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void collection_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void collection_nodes_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int collection_index_key(struct vm_heap *heap, uint32_t index, struct wb_vector *keys);
 static int collection_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int collection_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
@@ -1431,7 +1431,7 @@ bind_window_named_items(
 /* Marks the members of a static NodeList. */
 static void
 collection_nodes_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct collection_nodes *list;
@@ -1440,34 +1440,34 @@ collection_nodes_trace(
 	/* Each member is kept alive by the list, whether or not it is still in a document. */
 	list = (struct collection_nodes *)cell;
 	for (index = 0; index < list->count; index++)
-		vm_heap_mark(heap, &list->nodes[index]->cell);
+		vm_visit_fixed(visitor, &list->nodes[index]->cell);
 }
 
 /* Marks the root even when no external variable retains a Node or Document wrapper. */
 static void
 collection_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct collection_state *state;
 
 	/* Its Document edge also retains managed owners and XML prototype snapshots. */
 	state = (struct collection_state *)cell;
-	vm_heap_mark(heap, &state->root->cell);
+	vm_visit_fixed(visitor, &state->root->cell);
 
 	/* Only duplicate lists retain a string filter in addition to their owning form. */
-	VM_HEAP_VISIT_FIELD(heap, state->name);
+	VM_HEAP_VISIT_FIELD(visitor->heap, state->name);
 
 	/* The name filter and the remembered position are traced so a stale cache never aliases a reused address. */
-	vm_heap_visit(heap, &state->filter);
+	vm_heap_visit(visitor->heap, &state->filter);
 	if (state->radio_cache != NULL)
-		vm_heap_mark(heap, &state->radio_cache->cell);
+		vm_visit_fixed(visitor, &state->radio_cache->cell);
 	if (state->radio_images_cache != NULL)
-		vm_heap_mark(heap, &state->radio_images_cache->cell);
+		vm_visit_fixed(visitor, &state->radio_images_cache->cell);
 	if (state->cache_document != NULL)
-		vm_heap_mark(heap, &state->cache_document->node.cell);
+		vm_visit_fixed(visitor, &state->cache_document->node.cell);
 	if (state->cache_node != NULL)
-		vm_heap_mark(heap, &state->cache_node->cell);
+		vm_visit_fixed(visitor, &state->cache_node->cell);
 
 	/* Succeeded: every collection-owned DOM edge is traced. */
 	return;

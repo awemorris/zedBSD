@@ -60,9 +60,9 @@
 #define OBJECT_DELETE_MARK_MIN	32U
 
 static int object_key_is_private(vm_value key);
-static void object_proxy_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void object_symbol_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void object_accessor_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void object_proxy_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void object_symbol_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void object_accessor_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
@@ -2062,33 +2062,32 @@ vm_object_prevent_extensions(
  */
 void
 vm_object_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_object *object;
 	uint32_t count;
-	uint32_t index;
 
 	/* The layout (a shape is never moved) and the prototype. */
 	object = (struct vm_object *)cell;
 	if (object->shape != NULL)
-		vm_heap_mark(heap, (struct vm_cell *)object->shape);
+		vm_visit_fixed(visitor, (struct vm_cell *)object->shape);
 	if (object->prototype != NULL)
-		VM_HEAP_VISIT_FIELD(heap, object->prototype);
+		VM_HEAP_VISIT_FIELD(visitor->heap, object->prototype);
 
 	/* The slots in use: every one the shape lays out, which dead ones can be among. */
 	count = 0;
 	if (object->shape != NULL)
 		count = vm_shape_slot_count(object->shape);
-	for (index = 0; index < count && index < object->slot_capacity; index++)
-		vm_heap_visit_value(heap, &object->slots[index]);
+	if (count > object->slot_capacity)
+		count = object->slot_capacity;
+	vm_visit_values(visitor, object->slots, count);
 
 	/* The elements. */
-	for (index = 0; index < object->element_capacity; index++)
-		vm_heap_visit_value(heap, &object->elements[index]);
+	vm_visit_values(visitor, object->elements, object->element_capacity);
 
 	/* The value a wrapper holds. */
-	vm_heap_visit_value(heap, &object->internal);
+	vm_visit_value(visitor, &object->internal);
 }
 
 /*
@@ -2143,25 +2142,25 @@ vm_object_finalize(
 /* Marks a symbol's description. */
 static void
 object_symbol_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	/* The description, a string or undefined. */
-	vm_heap_visit_value(heap, &((struct vm_symbol *)cell)->description);
+	vm_visit_value(visitor, &((struct vm_symbol *)cell)->description);
 }
 
 /* Marks an accessor pair's getter and setter. */
 static void
 object_accessor_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_accessor *accessor;
 
 	/* The two functions, where set. */
 	accessor = (struct vm_accessor *)cell;
-	vm_heap_visit_value(heap, &accessor->getter);
-	vm_heap_visit_value(heap, &accessor->setter);
+	vm_visit_value(visitor, &accessor->getter);
+	vm_visit_value(visitor, &accessor->setter);
 }
 
 /*
@@ -2965,16 +2964,16 @@ object_sync_length(
 /* Marks ordinary object storage and the two Proxy protocol ownership edges. */
 static void
 object_proxy_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_proxy *proxy;
 
 	/* Revocation clears both protocol fields, allowing their former graphs to be reclaimed. */
 	proxy = (struct vm_proxy *)cell;
-	vm_object_trace(heap, cell);
-	vm_heap_visit_value(heap, &proxy->target);
-	vm_heap_visit_value(heap, &proxy->handler);
+	vm_object_trace(visitor, cell);
+	vm_visit_value(visitor, &proxy->target);
+	vm_visit_value(visitor, &proxy->handler);
 }
 
 /* Orders actual array-index keys numerically without signed-int32 truncation or coercion. */

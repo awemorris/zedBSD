@@ -67,7 +67,7 @@ struct regexp_flag {
 	vm_native getter;
 };
 
-static void regexp_state_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void regexp_state_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void regexp_state_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int regexp_symbol_method(struct vm_realm *realm, struct vm_object *prototype, int which, const char *name, unsigned length, vm_native native);
 static int regexp_symbol_match_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1922,7 +1922,7 @@ js_regexp_substitution(
 /* Marks what a state cell refers to: its pattern and flags. */
 static void
 regexp_state_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct regexp_state *state;
@@ -1930,9 +1930,9 @@ regexp_state_trace(
 	/* The two strings. */
 	state = (struct regexp_state *)cell;
 	if (state->source != NULL)
-		VM_HEAP_VISIT_FIELD(heap, state->source);
+		VM_HEAP_VISIT_FIELD(visitor->heap, state->source);
 	if (state->flags != NULL)
-		VM_HEAP_VISIT_FIELD(heap, state->flags);
+		VM_HEAP_VISIT_FIELD(visitor->heap, state->flags);
 }
 
 /* Frees a dead state cell's program. */

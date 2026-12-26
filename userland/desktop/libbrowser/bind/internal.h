@@ -400,6 +400,8 @@ struct bind_window {
 	struct vm_string *base_url;
 	/* The window's name (window.name) when no frame element holds it: a top-level window's, or a window of another agent's frame. */
 	struct vm_string *target_name;
+	/* The name of the view transition pseudo-element whose computed declaration was read last of an element of the window's document (computed.c), or NULL. */
+	struct vm_string *computed_pseudo_name;
 	struct dom_document *document;
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
@@ -1916,7 +1918,15 @@ uint32_t bind_computed_smooth(const struct css_style *style, int property);
 /* Whether a transition moves such a property between values of two kinds bind_computed_smooth gave (computed.c). */
 int bind_computed_smooth_between(int property, uint32_t from, uint32_t to);
 int bind_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *value);
+/*
+ * A script's value as a string (WebIDL's DOMString), three ways.  bind_to_string gives one that is never moved, a copy when the value's own
+ * may be: for a C structure that keeps it for long, and for a DOM function that takes a string.  Code that only reads the characters
+ * has the other two: bind_value_to_units appends them to units, which the caller releases on a failure too, and bind_value_to_string gives the
+ * string itself, which may move, in a slot the caller has pinned.
+ */
 int bind_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
+int bind_value_to_string(struct vm_realm *realm, vm_value value, vm_value *string);
+int bind_value_to_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 int bind_to_atom(struct vm_realm *realm, vm_value value, int lower, struct vm_string **atom);
 int bind_get_option(struct vm_realm *realm, vm_value options, const char *name, int *present, vm_value *value);
 

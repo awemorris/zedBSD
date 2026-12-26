@@ -70,8 +70,8 @@ struct promise_element {
 	uint32_t reserved;
 };
 
-static void promise_combinator_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void promise_element_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void promise_combinator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void promise_element_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int promise_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int promise_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int promise_then(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -169,23 +169,23 @@ js_builtin_install_promise(
 /* Marks what a combinator's state holds: its values and its capability. */
 static void
 promise_combinator_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct promise_combinator *combinator;
 
 	/* The values and the capability. */
 	combinator = (struct promise_combinator *)cell;
-	vm_heap_visit_value(heap, &combinator->values);
-	vm_heap_visit_value(heap, &combinator->promise);
-	vm_heap_visit_value(heap, &combinator->resolve);
-	vm_heap_visit_value(heap, &combinator->reject);
+	vm_visit_value(visitor, &combinator->values);
+	vm_visit_value(visitor, &combinator->promise);
+	vm_visit_value(visitor, &combinator->resolve);
+	vm_visit_value(visitor, &combinator->reject);
 }
 
 /* Marks an element function's combinator. */
 static void
 promise_element_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct promise_element *element;
@@ -193,7 +193,7 @@ promise_element_trace(
 	/* The shared state. */
 	element = (struct promise_element *)cell;
 	if (element->combinator != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->combinator);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->combinator);
 }
 
 /* Promise(): only new may make a promise. */
