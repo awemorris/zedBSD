@@ -55,12 +55,14 @@
 #define DRAW_MARK		96U
 #define DRAW_MARK_MAX		128U
 
-static void draw_empty(struct iv_app *app, struct iv_canvas *canvas);
-static void draw_failed(struct iv_app *app, struct iv_canvas *canvas);
-static void draw_chip(struct iv_app *app, struct iv_canvas *canvas);
-static void draw_message(struct iv_app *app, struct iv_canvas *canvas);
+static void draw_empty(struct iv_app *app, struct iv_canvas *canvas, struct kl_canvas *kl);
+static void draw_failed(struct iv_app *app, struct iv_canvas *canvas, struct kl_canvas *kl);
+static void draw_chip(struct iv_app *app, struct iv_canvas *canvas, struct kl_canvas *kl);
+static void draw_message(struct iv_app *app, struct iv_canvas *canvas, struct kl_canvas *kl);
 static void draw_mark(struct iv_canvas *canvas, int x, int y, unsigned pixels);
-static void draw_centred(struct iv_app *app, struct iv_canvas *canvas, int baseline, const char *text, unsigned pixels, uint32_t color);
+static void draw_centred(struct iv_app *app, struct iv_canvas *canvas, struct kl_canvas *kl, int baseline, const char *text, unsigned pixels, uint32_t color);
+static int draw_text_width(struct iv_app *app, const char *text, unsigned pixels);
+static void draw_text(struct iv_app *app, struct kl_canvas *kl, int x, int baseline, const char *text, unsigned pixels, uint32_t color);
 static uint32_t draw_fade(uint32_t color, double opacity);
 
 /*
@@ -71,8 +73,11 @@ iv_draw(
 	struct iv_app *app,
 	struct iv_canvas *canvas)
 {
+	struct kl_canvas kl;
+	struct kl_canvas *kl_target;
 	struct iv_quad quad;
 	struct iv_level source;
+	int kl_error;
 
 	/* Clear, so that the image and the glass show. */
 	iv_canvas_fill(canvas, 0, 0, canvas->width, canvas->height, 0x00000000U);
@@ -94,19 +99,29 @@ iv_draw(
 		}
 	}
 
+	/* Wraps the canvas pixels for text drawing once per frame. */
+	kl_target = NULL;
+	kl_error = kl_canvas_init(&kl, canvas->pixels, canvas->stride, canvas->width, canvas->height);
+	if (kl_error == 0)
+		kl_target = &kl;
+
 	/* The empty window, or the card of an image that cannot be shown. */
 	if (!app->has_image)
-		draw_empty(app, canvas);
+		draw_empty(app, canvas, kl_target);
 	else if (app->current != NULL && app->current->error != 0)
-		draw_failed(app, canvas);
+		draw_failed(app, canvas, kl_target);
 
 	/* The chip while it is shown. */
 	if (app->has_image)
-		draw_chip(app, canvas);
+		draw_chip(app, canvas, kl_target);
 
 	/* The message, when there is one. */
 	if (app->message[0] != '\0')
-		draw_message(app, canvas);
+		draw_message(app, canvas, kl_target);
+
+	/* Releases the text canvas wrapper when initialized. */
+	if (kl_target != NULL)
+		kl_canvas_release(kl_target);
 
 	/* The canvas matches the viewer until its words or cards change again. */
 	app->ui_dirty = 0;
@@ -116,7 +131,8 @@ iv_draw(
 static void
 draw_empty(
 	struct iv_app *app,
-	struct iv_canvas *canvas)
+	struct iv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	int label_width;
 	int x;
@@ -128,21 +144,22 @@ draw_empty(
 	draw_mark(canvas, (canvas->width - (int)DRAW_MARK) / 2, canvas->height / 2 - (int)DRAW_MARK - 24, DRAW_MARK);
 
 	/* What the window is for, and what to do. */
-	draw_centred(app, canvas, canvas->height / 2 + 12, "Open an image", DRAW_TEXT_LARGE, DRAW_TITLE);
-	draw_centred(app, canvas, canvas->height / 2 + 40, "PNG, JPEG and GIF images", DRAW_TEXT, DRAW_HINT);
+	draw_centred(app, canvas, kl, canvas->height / 2 + 12, "Open an image", DRAW_TEXT_LARGE, DRAW_TITLE);
+	draw_centred(app, canvas, kl, canvas->height / 2 + 40, "PNG, JPEG and GIF images", DRAW_TEXT, DRAW_HINT);
 
 	/* The Open button. */
 	iv_app_open_button(app, &x, &y, &width, &height);
 	iv_canvas_round(canvas, x, y, width, height, height / 2, DRAW_BUTTON);
-	label_width = iv_text_width(app->text, "Open\xe2\x80\xa6", DRAW_TEXT);
-	iv_text_draw(app->text, canvas, x + (width - label_width) / 2, y + height / 2 + 5, "Open\xe2\x80\xa6", DRAW_TEXT, DRAW_BUTTON_TEXT);
+	label_width = draw_text_width(app, "Open\xe2\x80\xa6", DRAW_TEXT);
+	draw_text(app, kl, x + (width - label_width) / 2, y + height / 2 + 5, "Open\xe2\x80\xa6", DRAW_TEXT, DRAW_BUTTON_TEXT);
 }
 
 /* Draws the card of an image that cannot be shown: what went wrong, why, and which file. */
 static void
 draw_failed(
 	struct iv_app *app,
-	struct iv_canvas *canvas)
+	struct iv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	const char *name;
 	int width;
@@ -162,9 +179,9 @@ draw_failed(
 
 	/* A warning mark, what went wrong and why. */
 	iv_canvas_round(canvas, x + 24, y + 26, 22, 22, 11, DRAW_WARNING);
-	iv_text_draw(app->text, canvas, x + 34, y + 43, "!", DRAW_TEXT, 0xffffffffU);
-	iv_text_draw(app->text, canvas, x + 60, y + 43, "Can't show this image", DRAW_TEXT_LARGE - 4U, DRAW_TITLE);
-	iv_text_draw(app->text, canvas, x + 60, y + 72, app->current->reason, DRAW_TEXT, DRAW_HINT);
+	draw_text(app, kl, x + 34, y + 43, "!", DRAW_TEXT, 0xffffffffU);
+	draw_text(app, kl, x + 60, y + 43, "Can't show this image", DRAW_TEXT_LARGE - 4U, DRAW_TITLE);
+	draw_text(app, kl, x + 60, y + 72, app->current->reason, DRAW_TEXT, DRAW_HINT);
 
 	/* The file's name: the part of the path after its last slash. */
 	name = strrchr(app->current->path, '/');
@@ -174,14 +191,15 @@ draw_failed(
 		name++;
 
 	/* The name under the reason. */
-	iv_text_draw(app->text, canvas, x + 60, y + 100, name, DRAW_TEXT_SMALL, DRAW_HINT);
+	draw_text(app, kl, x + 60, y + 100, name, DRAW_TEXT_SMALL, DRAW_HINT);
 }
 
 /* Draws the chip at the bottom of the area: the image's name, its place, its size and the zoom, fading at its end. */
 static void
 draw_chip(
 	struct iv_app *app,
-	struct iv_canvas *canvas)
+	struct iv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	char line[IV_NAME_MAX + 96];
 	const char *name;
@@ -222,7 +240,7 @@ draw_chip(
 	}
 
 	/* A pill as wide as the line, within the area, at its bottom. */
-	width = iv_text_width(app->text, line, DRAW_TEXT_SMALL) + 36;
+	width = draw_text_width(app, line, DRAW_TEXT_SMALL) + 36;
 	if (width > app->area_width - 16)
 		width = app->area_width - 16;
 	x = app->area_x + (app->area_width - width) / 2;
@@ -240,7 +258,7 @@ draw_chip(
 	fill = draw_fade(fill, opacity);
 	ink = draw_fade(ink, opacity);
 	iv_canvas_round(canvas, x, y, width, DRAW_CHIP_HEIGHT, DRAW_CHIP_HEIGHT / 2, fill);
-	iv_text_draw(app->text, canvas, x + 18, y + 23, line, DRAW_TEXT_SMALL, ink);
+	draw_text(app, kl, x + 18, y + 23, line, DRAW_TEXT_SMALL, ink);
 
 	/* Where it is, for the glass under it. */
 	app->chip_x = x;
@@ -253,7 +271,8 @@ draw_chip(
 static void
 draw_message(
 	struct iv_app *app,
-	struct iv_canvas *canvas)
+	struct iv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	int width;
 	int height;
@@ -261,7 +280,7 @@ draw_message(
 	int y;
 
 	/* A card as wide as the text, within the window. */
-	width = iv_text_width(app->text, app->message, DRAW_TEXT) + 32;
+	width = draw_text_width(app, app->message, DRAW_TEXT) + 32;
 	if (width > canvas->width - 32)
 		width = canvas->width - 32;
 	height = 40;
@@ -269,7 +288,7 @@ draw_message(
 	y = app->area_y + 16;
 	iv_canvas_round(canvas, x + 1, y + 2, width, height, 12, DRAW_SHADOW);
 	iv_canvas_round(canvas, x, y, width, height, 12, DRAW_MESSAGE);
-	iv_text_draw(app->text, canvas, x + 16, y + 26, app->message, DRAW_TEXT, DRAW_MESSAGE_TEXT);
+	draw_text(app, kl, x + 16, y + 26, app->message, DRAW_TEXT, DRAW_MESSAGE_TEXT);
 }
 
 /*
@@ -321,6 +340,7 @@ static void
 draw_centred(
 	struct iv_app *app,
 	struct iv_canvas *canvas,
+	struct kl_canvas *kl,
 	int baseline,
 	const char *text,
 	unsigned pixels,
@@ -329,8 +349,47 @@ draw_centred(
 	int width;
 
 	/* Its width decides where it starts. */
-	width = iv_text_width(app->text, text, pixels);
-	iv_text_draw(app->text, canvas, (canvas->width - width) / 2, baseline, text, pixels, color);
+	width = draw_text_width(app, text, pixels);
+	draw_text(app, kl, (canvas->width - width) / 2, baseline, text, pixels, color);
+}
+
+/* Reports how wide a UTF-8 string is in the viewer's font at a pixel size. */
+static int
+draw_text_width(
+	struct iv_app *app,
+	const char *text,
+	unsigned pixels)
+{
+	int width;
+
+	/* Nothing to measure without a font. */
+	if (app->text == NULL)
+		return 0;
+
+	/* Measures the full UTF-8 string with the regular face. */
+	width = kl_text_width(app->text, text, strlen(text), pixels, 0);
+
+	/* Reports the measured width in pixels. */
+	return width;
+}
+
+/* Draws a UTF-8 string onto the frame's text canvas. */
+static void
+draw_text(
+	struct iv_app *app,
+	struct kl_canvas *kl,
+	int x,
+	int baseline,
+	const char *text,
+	unsigned pixels,
+	uint32_t color)
+{
+	/* Nothing to draw without a font or a canvas wrapper. */
+	if (app->text == NULL || kl == NULL)
+		return;
+
+	/* Draws the string in the regular face using the given ARGB colour. */
+	(void)kl_text_draw(app->text, kl, x, baseline, text, strlen(text), pixels, 0, color);
 }
 
 /* Makes a colour as much more transparent as an opacity (0 to 1) says. */

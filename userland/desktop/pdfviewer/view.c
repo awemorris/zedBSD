@@ -142,7 +142,7 @@ static char key_character(uint32_t key, uint32_t modifiers);
 void
 pv_app_init(
 	struct pv_app *app,
-	struct pv_text *text,
+	struct kl_text *text,
 	int width,
 	int height)
 {

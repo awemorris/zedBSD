@@ -28,7 +28,7 @@
 
 #include <pdf.h>
 
-struct truetype_face;
+struct kl_text;
 
 /* The window's size when it opens. */
 #define PV_WIDTH		1000U
@@ -169,19 +169,6 @@ struct pv_canvas {
 	size_t stride;
 	int width;
 	int height;
-};
-
-/*
- * One font file: its bytes (kept for the face), the face, and the size the
- * face is set to.
- */
-struct pv_text {
-	void *data;
-	size_t size;
-	struct truetype_face *face;
-	unsigned pixels;
-	unsigned char *scratch;
-	size_t scratch_size;
 };
 
 /*
@@ -349,7 +336,7 @@ struct pv_app {
 	char password[PV_PASSWORD_MAX + 1];
 	size_t password_length;
 	int password_wrong;
-	struct pv_text *text;
+	struct kl_text *text;
 	int touching;
 	int zooming;
 	int resizing;
@@ -429,7 +416,7 @@ int pv_document_thumbnail(struct pv_document *document, size_t index, const stru
 void pv_document_trim_thumbnails(struct pv_document *document, size_t keep_first, size_t keep_last);
 
 /* The view: layout, navigation and input (view.c). */
-void pv_app_init(struct pv_app *app, struct pv_text *text, int width, int height);
+void pv_app_init(struct pv_app *app, struct kl_text *text, int width, int height);
 void pv_app_release(struct pv_app *app);
 int pv_app_open(struct pv_app *app, const char *path);
 void pv_app_close_document(struct pv_app *app);
@@ -536,13 +523,6 @@ void pv_canvas_blend_quad(struct pv_canvas *canvas, const double xs[4], const do
 void pv_canvas_round(struct pv_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t color);
 void pv_canvas_copy(struct pv_canvas *canvas, int x, int y, const uint32_t *pixels, int width, int height);
 void pv_canvas_stretch(struct pv_canvas *canvas, int x, int y, int width, int height, const uint32_t *pixels, int source_width, int source_height);
-void pv_canvas_mask(struct pv_canvas *canvas, int x, int y, const unsigned char *mask, int width, int height, uint32_t color);
-
-/* The text (text.c). */
-int pv_text_open(struct pv_text *text, const char *path);
-void pv_text_close(struct pv_text *text);
-int pv_text_width(struct pv_text *text, const char *string, unsigned pixels);
-void pv_text_draw(struct pv_text *text, struct pv_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, uint32_t color);
 
 /* The log (view.c). */
 void pv_log(const char *format, ...);

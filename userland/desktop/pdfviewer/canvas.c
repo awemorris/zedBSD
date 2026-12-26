@@ -347,41 +347,6 @@ pv_canvas_stretch(
 	}
 }
 
-/*
- * Blends a colour through an 8-bit coverage mask (a glyph), width bytes a
- * row, with its top left at a place.
- */
-void
-pv_canvas_mask(
-	struct pv_canvas *canvas,
-	int x,
-	int y,
-	const unsigned char *mask,
-	int width,
-	int height,
-	uint32_t color)
-{
-	uint32_t *pixel;
-	unsigned coverage;
-	int line;
-	int column;
-
-	/* Each covered pixel within the canvas. */
-	for (line = 0; line < height; line++) {
-		if (y + line < 0 || y + line >= canvas->height)
-			continue;
-		for (column = 0; column < width; column++) {
-			if (x + column < 0 || x + column >= canvas->width)
-				continue;
-			coverage = mask[(size_t)line * (size_t)width + (size_t)column];
-			if (coverage == 0U)
-				continue;
-			pixel = canvas->pixels + (size_t)(y + line) * canvas->stride + (size_t)(x + column);
-			*pixel = over(*pixel, color, coverage);
-		}
-	}
-}
-
 /* Cuts a rectangle to the canvas; an empty result has no width or height. */
 static void
 clip_span(

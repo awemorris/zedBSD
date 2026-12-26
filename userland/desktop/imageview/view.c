@@ -110,7 +110,7 @@ static void view_slideshow_tick(struct iv_app *app, uint64_t now, int *due);
 void
 iv_app_init(
 	struct iv_app *app,
-	struct iv_text *text,
+	struct kl_text *text,
 	int width,
 	int height)
 {
