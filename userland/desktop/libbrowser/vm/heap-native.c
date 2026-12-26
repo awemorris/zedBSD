@@ -17,10 +17,10 @@
  * reached it.  The collector visits that reference itself (heap_native_visit),
  * so that no class can forget it.  An owned body dies with its object, which
  * alone refers to it.  Its own reference back is weak: whoever moves or
- * replaces the object corrects it.  So that the bodies of the many objects that die young need
- * not wait for a marking, the owned bodies whose object is young are in a
- * list, and after a copy those whose object was not copied are finalized and
- * freed (heap_native_settle).
+ * replaces the object corrects it.  So that the bodies of the many objects
+ * that die young need not wait for a marking, the owned bodies whose object is
+ * young are in a list, and after a copy those whose object was not copied are
+ * finalized and freed (heap_native_settle).
  *
  * A store in an owned body is told of under the name of its object, which a
  * collection visits together with the body.  An owned body itself is never in

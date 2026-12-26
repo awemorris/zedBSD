@@ -54,6 +54,9 @@
 /* The sizes the fixed cells in blocks have. */
 #define HEAP_FIXED_CLASSES	28U
 
+/* The places the stack of the markings has from the start, and keeps after one; what it grows by past them goes back to the C library. */
+#define HEAP_STACK_KEPT		((size_t)8192U)
+
 /*
  * The lists of free pieces: one for each size up to 504 bytes (size / 8 is
  * its number; the first three are never used), then four for each power of
@@ -255,6 +258,8 @@ struct heap_counts {
 	/* The copies that found too little memory to begin, and the allocations that failed for want of it. */
 	uint64_t copies_refused;
 	uint64_t cells_refused;
+	/* The chunks a copy asked the system for after the last spare one: any at all says that too few were reckoned for it, which is an error of the heap. */
+	uint64_t spare_late;
 	/* How long all of either took, in nanoseconds. */
 	uint64_t copy_time;
 	uint64_t old_time;
@@ -596,7 +601,13 @@ heap_has_marks(
 	return 0;
 }
 
-/* Tells whether the marking that runs, or ran last, reached a cell. */
+/*
+ * Tells whether the marking that runs, or ran last, reached a cell.
+ *
+ * After a marking of the young cells in their place it means nothing for a
+ * young one that a slot of a reached cell does not lead to: one that was dead
+ * at two markings has the color it was made with again.
+ */
 static __inline int
 heap_is_marked(
 	const struct heap_space *space,

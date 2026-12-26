@@ -341,6 +341,10 @@ void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, s
  * Visits one slot, count slots that follow one another, or a fixed cell by
  * its address.  A slot without a cell and NULL are passed over.  They are
  * called only by the visit of a type and by a vm_root_visit.
+ *
+ * vm_visit_fixed is given no owned body, but by the visit of its own object:
+ * a body dies with that whoever refers to it, so that everybody else refers to
+ * the object, in a slot.
  */
 void vm_visit_value(struct vm_visitor *visitor, vm_value *slot);
 void vm_visit_values(struct vm_visitor *visitor, vm_value *first, size_t count);
@@ -504,21 +508,52 @@ vm_pin_local_values(
 	vm_pin_push(heap, first, count);
 }
 
+/* Tells whether a fixed cell is an owned body. */
+static __inline int
+vm_cell_is_owned(
+	const struct vm_cell *cell)
+{
+	const struct vm_native_class *class;
+
+	/* Another cell has no class. */
+	if ((cell->type->flags & VM_CELL_NATIVE) == 0U)
+		return 0;
+
+	/* The type begins the class of a body. */
+	class = (const struct vm_native_class *)(const void *)cell->type;
+	if ((class->flags & VM_NATIVE_OWNED) != 0U)
+		return 1;
+
+	/* It is a shared one. */
+	return 0;
+}
+
 /*
  * Keeps a cell that is never moved alive in a pinned variable, until another
  * value is stored there.  fixed is the address the cell begins at, never one
  * inside it; NULL keeps nothing.
+ *
+ * It is no owned body: that one is freed with its object, by a collection of
+ * the young cells too, which does not look at who else refers to it.  Who uses
+ * one pins the value of its object.
  */
 static __inline void
 vm_keep(
 	vm_value *root,
 	const void *fixed)
 {
+	int owned;
+
 	/* No cell: the variable has the empty value, which the collector passes over. */
 	if (fixed == NULL) {
 		*root = VM_VALUE_EMPTY;
 		return;
 	}
+
+	/* The variable would not keep it. */
+	owned = vm_cell_is_owned((const struct vm_cell *)fixed);
+	assert(!owned);
+	(void)owned;
 
 	/* The cell as a value. */
 	*root = vm_value_cell(fixed);

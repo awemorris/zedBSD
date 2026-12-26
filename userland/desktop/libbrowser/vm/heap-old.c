@@ -41,9 +41,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The places the stack keeps after a marking; what it has grown by past them goes back to the C library. */
-#define OLD_STACK_KEPT		((size_t)8192U)
-
 /* Forward declarations. */
 static void old_mark(struct vm_visitor *visitor, struct vm_cell *cell);
 static void old_visit_all(struct vm_visitor *visitor);
@@ -193,7 +190,7 @@ heap_mark_drain(
 	space = heap_space_of(visitor->heap);
 	old_visit_all(visitor);
 	while (space->stack_overflowed) {
-		/* The walk visits one at least, so that this ends whatever memory there is. */
+		/* Each walk visits at least one cell if any still waits, and a cell is visited once, so that this ends whatever memory there is. */
 		space->stack_overflowed = 0;
 		old_find(visitor);
 	}
@@ -303,7 +300,13 @@ old_visit_native(
 	/* A shared body is an owner like any cell. */
 	visitor->owner = &native->cell;
 
-	/* The object of an owned one is told of its stores, and lives with it when something else than the object led here. */
+	/*
+	 * The object of an owned one is told of its stores.  It is what led
+	 * here; where it is not, somebody else has the address of the body,
+	 * which is an error, for a copy frees the body with a young object
+	 * all the same.  The object is marked then, too, so that the body
+	 * does not outlive it with the address of a freed cell.
+	 */
 	class = (const struct vm_native_class *)(const void *)native->cell.type;
 	if ((class->flags & VM_NATIVE_OWNED) != 0U) {
 		object = NULL;
@@ -621,15 +624,15 @@ old_stack_shrink(
 	void **items;
 
 	/* Most markings need no more than this. */
-	if (space->stack.capacity <= OLD_STACK_KEPT)
+	if (space->stack.capacity <= HEAP_STACK_KEPT)
 		return;
 
 	/* The library may keep it as it is. */
-	items = realloc(space->stack.items, OLD_STACK_KEPT * sizeof(*items));
+	items = realloc(space->stack.items, HEAP_STACK_KEPT * sizeof(*items));
 	if (items == NULL)
 		return;
 
 	/* The stack is empty, and has fewer places. */
 	space->stack.items = items;
-	space->stack.capacity = OLD_STACK_KEPT;
+	space->stack.capacity = HEAP_STACK_KEPT;
 }
