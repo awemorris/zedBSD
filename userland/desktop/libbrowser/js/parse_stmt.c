@@ -1723,7 +1723,7 @@ stmt_is_lexical(
 		lexical = JS_P_LET;
 	if (token->kind == JS_TOKEN_IDENTIFIER && (!token->newline_before || token->keyword != JS_W_IN))
 		lexical = JS_P_LET;
-	if (token->kind == JS_TOKEN_IDENTIFIER && (token->keyword == JS_W_IN || token->keyword == JS_W_INSTANCEOF || token->keyword == JS_W_OF))
+	if (token->kind == JS_TOKEN_IDENTIFIER && (token->keyword == JS_W_IN || token->keyword == JS_W_INSTANCEOF))
 		lexical = 0;
 	if (parser->context.strict && lexical == 0 && token->kind == JS_TOKEN_IDENTIFIER)
 		lexical = JS_P_LET;

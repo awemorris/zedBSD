@@ -880,8 +880,8 @@ expr_yield(
 		}
 	}
 
-	/* Nor before in and of (a for head's yield); a line break ends yield even before *. */
-	if (parser->lexer.token.keyword == JS_W_IN || parser->lexer.token.keyword == JS_W_OF)
+	/* Nor before in (a for-in head's yield); a line break ends yield even before *. */
+	if (parser->lexer.token.keyword == JS_W_IN)
 		ends = 1;
 	if (ends)
 		return node;
