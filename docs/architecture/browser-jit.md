@@ -425,7 +425,7 @@ The counters `js.ic.global.*` count what the instructions' own functions saw
 (the interpreter, and the cached read or write a short function falls back
 to); a hit that a short function answers is not counted.
 
-A template has a **fast path** in line and a **cold path** after the unit's
+Every other template has a **fast path** in line and a **cold path** after the unit's
 instructions. The rules (the comment at the top of `baseline.h`):
 
 - The fast path handles a subset of what the interpreter loop finishes
