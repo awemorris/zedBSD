@@ -548,6 +548,7 @@ struct cascade_keyframe_slot {
 enum cascade_hint_kind {
 	CASCADE_HINT_PRESENTATIONAL,
 	CASCADE_HINT_STYLE,
+	CASCADE_HINT_STYLE_QUIRKS,
 	CASCADE_HINT_KINDS
 };
 
@@ -1336,6 +1337,7 @@ static int cascade_hint_white(uint16_t unit);
 static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
 static int cascade_svg_hint_of(const struct vm_string *name);
 static int cascade_hint_add(struct css_engine *engine, struct dom_element *element, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
+static int cascade_inline_quirks(const struct dom_element *element);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
 static int cascade_names_urls(const struct css_declaration *declarations, size_t count);
 static void cascade_hints_init(struct cascade_hints *hints);
@@ -1787,6 +1789,7 @@ cascade_work_init(
 	wb_vector_init(&work->filter_chain, sizeof(struct dom_element *));
 	cascade_hints_init(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_init(&work->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_init(&work->hints[CASCADE_HINT_STYLE_QUIRKS]);
 }
 
 /* Frees what the state of a cascade holds: its buffers, the ancestor filter, the memo of @scope roots and the memo of custom property names. */
@@ -1816,6 +1819,7 @@ cascade_work_release(
 	work->custom_memo = NULL;
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE_QUIRKS]);
 }
 
 /* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
@@ -1939,6 +1943,7 @@ css_engine_create(
 	wb_arena_init(&created->arena, 0);
 	cascade_hints_init(&created->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_init(&created->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_init(&created->hints[CASCADE_HINT_STYLE_QUIRKS]);
 	wb_units_init(&created->hint_pending);
 	wb_vector_init(&created->hint_pending_texts, sizeof(struct cascade_hint_pending));
 	created->atom_id = css_atom_from_ascii(heap, "id");
@@ -2007,6 +2012,7 @@ css_engine_destroy(
 	free(engine->home->class_table);
 	cascade_hints_release(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&engine->home->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_release(&engine->home->hints[CASCADE_HINT_STYLE_QUIRKS]);
 	wb_units_release(&engine->home->hint_pending);
 	wb_vector_release(&engine->home->hint_pending_texts);
 	free(engine->has_entries);
@@ -3687,8 +3693,8 @@ css_engine_arena_bytes(
 	const struct css_engine *engine)
 {
 	return engine->home->stat_arena + engine->home->held_idle_bytes + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots) +
-	    wb_arena_bytes(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE].arena) +
-	    (engine->home->hints[CASCADE_HINT_PRESENTATIONAL].capacity + engine->home->hints[CASCADE_HINT_STYLE].capacity) * sizeof(struct cascade_hint);
+	    wb_arena_bytes(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE_QUIRKS].arena) +
+	    (engine->home->hints[CASCADE_HINT_PRESENTATIONAL].capacity + engine->home->hints[CASCADE_HINT_STYLE].capacity + engine->home->hints[CASCADE_HINT_STYLE_QUIRKS].capacity) * sizeof(struct cascade_hint);
 }
 
 /*
@@ -8540,14 +8546,14 @@ cascade_collect(
 
 	/* Parses the attribute's declarations, each text once for the engine. */
 	if (error == 0)
-		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_STYLE, units.data, units.length, &parsed, &declaration_count);
+		error = cascade_hint_parse(engine, scratch, cascade_inline_quirks(element) ? CASCADE_HINT_STYLE_QUIRKS : CASCADE_HINT_STYLE, units.data, units.length, &parsed, &declaration_count);
 
 	/*
 	 * The URLs it names are resolved against the base URL of the element's own (a frame's document has another than the
 	 * page's), and of the time its source was set: in declarations of the element's own, parsed again into the scratch arena.
 	 */
 	if (error == 0 && (engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(parsed, declaration_count)) {
-		error = css_parse_declarations(engine->heap, scratch, units.data, units.length, &declarations, &declaration_count);
+		error = css_parse_declarations_quirks(engine->heap, scratch, units.data, units.length, cascade_inline_quirks(element), &declarations, &declaration_count);
 		if (error == 0)
 			error = cascade_resolve_urls(engine, element, declarations, declaration_count);
 		if (error == 0)
@@ -9692,6 +9698,19 @@ cascade_hint_add(
 	return 0;
 }
 
+/* Tells whether an element's inline style attribute is parsed in quirks mode. */
+static int
+cascade_inline_quirks(
+	const struct dom_element *element)
+{
+	/* SVG and MathML inline style attributes accept unitless lengths and hashless colors. */
+	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
+		return 1;
+
+	/* HTML and unknown namespaces use standard mode. */
+	return 0;
+}
+
 /*
  * Gives the declarations a text of the kind parses to: the ones the engine keeps for the text, or else parsed and kept in
  * its table of the kind.  While lanes share the engine, a text its table lacks is kept in the lane's own table instead
@@ -9740,7 +9759,7 @@ cascade_hint_parse(
 	if (kept == NULL) {
 		if (scratch == NULL)
 			return ENOENT;
-		error = css_parse_declarations(engine->heap, scratch, text, length, &parsed, count);
+		error = css_parse_declarations_quirks(engine->heap, scratch, text, length, kind == CASCADE_HINT_STYLE_QUIRKS, &parsed, count);
 		*declarations = parsed;
 		return error;
 	}
@@ -9819,7 +9838,7 @@ cascade_hints_keep(
 	int error;
 
 	/* A table full for its kind takes no more. */
-	if (kind == CASCADE_HINT_STYLE ? hints->count >= CASCADE_STYLE_TEXT_MAX || hints->units + length > CASCADE_STYLE_TEXT_UNITS :
+	if (kind != CASCADE_HINT_PRESENTATIONAL ? hints->count >= CASCADE_STYLE_TEXT_MAX || hints->units + length > CASCADE_STYLE_TEXT_UNITS :
 	    hints->count >= CASCADE_HINT_MAX || hints->units + length > CASCADE_HINT_UNITS)
 		return ENOSPC;
 
@@ -9843,7 +9862,7 @@ cascade_hints_keep(
 	}
 
 	/* Parses the text into the table's arena, which keeps a copy of the text too. */
-	error = css_parse_declarations(heap, &hints->arena, text, length, &parsed, &count);
+	error = css_parse_declarations_quirks(heap, &hints->arena, text, length, kind == CASCADE_HINT_STYLE_QUIRKS, &parsed, &count);
 	if (error != 0)
 		return error;
 	copy = wb_arena_alloc(&hints->arena, length * sizeof(*copy));
@@ -9903,7 +9922,8 @@ cascade_hints_give(
 	unsigned kind;
 
 	/* A state that kept nothing has nothing to give. */
-	if (engine->work.hints[CASCADE_HINT_PRESENTATIONAL].count == 0 && engine->work.hints[CASCADE_HINT_STYLE].count == 0)
+	if (engine->work.hints[CASCADE_HINT_PRESENTATIONAL].count == 0 && engine->work.hints[CASCADE_HINT_STYLE].count == 0 &&
+	    engine->work.hints[CASCADE_HINT_STYLE_QUIRKS].count == 0)
 		return;
 
 	/* Each kept text after the ones before it, with its length and kind. */
@@ -14704,6 +14724,7 @@ cascade_color_scheme_early(
 			/* The value with the element's custom properties; one that is invalid then is unset (inherited). */
 			parse.heap = engine->heap;
 			parse.arena = scratch;
+			parse.quirks = 0;
 			wb_vector_init(&tokens, sizeof(struct css_token));
 			made = 0;
 			error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
@@ -14854,6 +14875,7 @@ cascade_svg_sides(
 	/* The value parser's context: the heap's names, calculations in the scratch arena. */
 	parse.heap = engine->heap;
 	parse.arena = scratch;
+	parse.quirks = 0;
 
 	/* Reads each width and height hint that waits for var(), in cascade order, so the later one of a side wins. */
 	wb_vector_init(&tokens, sizeof(struct css_token));
@@ -14980,6 +15002,7 @@ cascade_resolve_pending(
 	/* The value parser's context: the heap's names, calculations in the scratch arena. */
 	parse.heap = engine->heap;
 	parse.arena = scratch;
+	parse.quirks = 0;
 	memset(&unset, 0, sizeof(unset));
 	unset.type = CSS_TOKEN_IDENT;
 	unset.text = unset_text;
@@ -15001,16 +15024,21 @@ cascade_resolve_pending(
 		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &tokens);
 		if (error == 0)
 			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
-		if (error == 0)
+		if (error == 0) {
+			parse.quirks = 0;
 			error = cascade_dynamic_math(engine, style, &parse, &tokens);
-		if (error == 0)
+		}
+		if (error == 0) {
+			parse.quirks = matches[index].declaration->quirks;
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, tokens.items, tokens.count, expanded, &made);
+		}
 		if (error == ENOMEM)
 			break;
 
 		/* A value invalid at computed-value time is unset. */
 		if (error != 0 || made == 0) {
 			made = 0;
+			parse.quirks = 0;
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, &unset, 1, expanded, &made);
 			if (error != 0)
 				break;
@@ -21014,7 +21042,7 @@ cascade_share_inline(
 	wb_units_init(&units);
 	error = vm_string_append_units(source, &units);
 	if (error == 0 && units.length != 0)
-		error = cascade_hint_parse(engine, NULL, CASCADE_HINT_STYLE, units.data, units.length, declarations, count);
+		error = cascade_hint_parse(engine, NULL, cascade_inline_quirks(element) ? CASCADE_HINT_STYLE_QUIRKS : CASCADE_HINT_STYLE, units.data, units.length, declarations, count);
 	wb_units_release(&units);
 	if (error != 0) {
 		*declarations = NULL;
@@ -24937,6 +24965,7 @@ cascade_try_styles(
 				wb_vector_init(&tokens, sizeof(struct css_token));
 				parse.heap = engine->heap;
 				parse.arena = &scratch;
+				parse.quirks = 0;
 				made = 0;
 				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &scratch, &tokens) == 0 &&
 				    cascade_scheme_tokens(style, declaration, &scratch, &tokens) == 0 &&
@@ -26075,6 +26104,7 @@ css_engine_animated_properties(
 	wb_arena_init(&arena, 0);
 	parse.heap = engine->heap;
 	parse.arena = &arena;
+	parse.quirks = 0;
 	memset(&unset, 0, sizeof(unset));
 	unset.type = CSS_TOKEN_IDENT;
 	unset.text = unset_text;
