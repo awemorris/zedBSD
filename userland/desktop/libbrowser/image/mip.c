@@ -716,6 +716,8 @@ img_area_sample_span(
 	uint32_t alpha;
 	uint32_t and_a;
 	uint32_t rb;
+	uint32_t opaque_r;
+	uint32_t opaque_b;
 	uint32_t g;
 	uint32_t out_a;
 	uint32_t out_r;
@@ -743,23 +745,29 @@ img_area_sample_span(
 
 	/* Uniform integer weights with small area: fast 32-bit opaque-first path. */
 	if (xspan->uniform != 0 && yspan->uniform != 0 && (x1 - x0) <= 255 && (y1 - y0) <= 255) {
-		rb = 0U;
 		g = 0U;
+		opaque_r = 0U;
+		opaque_b = 0U;
 		and_a = 0xff000000U;
 		for (ry = y0; ry < y1; ry++) {
 			row = pixels + (size_t)ry * stride;
+
+			/* The paired sum is split after each row: 255 texels are the most its 16-bit halves hold. */
+			rb = 0U;
 			for (rx = x0; rx < x1; rx++) {
 				pixel = row[rx];
 				and_a &= pixel;
 				rb += pixel & 0x00ff00ffU;
 				g += (pixel >> 8) & 0xffU;
 			}
+			opaque_r += rb >> 16;
+			opaque_b += rb & 0xffffU;
 		}
 		if ((and_a >> 24) == 0xffU) {
 			total_weight = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
-			out_r = (uint32_t)(((uint64_t)(rb >> 16) + total_weight / 2U) / total_weight);
+			out_r = (uint32_t)(((uint64_t)opaque_r + total_weight / 2U) / total_weight);
 			out_g = (uint32_t)(((uint64_t)g + total_weight / 2U) / total_weight);
-			out_b = (uint32_t)(((uint64_t)(rb & 0xffffU) + total_weight / 2U) / total_weight);
+			out_b = (uint32_t)(((uint64_t)opaque_b + total_weight / 2U) / total_weight);
 			return 0xff000000U | (out_r << 16) | (out_g << 8) | out_b;
 		}
 		total_weight = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
@@ -948,14 +956,19 @@ img_area_row_uniform_colfirst(
 		row = base + x0;
 		if ((row[0] >> 24) == 0xffU) {
 			and_a = 0xff000000U;
-			rb = 0U;
+			sum_r = 0U;
 			sum_g = 0U;
+			sum_b = 0U;
+
+			/* The paired sum is split after each row: 255 texels are the most its 16-bit halves hold. */
 			if (x_count == 2) {
 				for (ry = 0; ry < y_count; ry++) {
 					p0 = row[0];
 					p1 = row[1];
 					and_a &= p0 & p1;
-					rb += (p0 & 0x00ff00ffU) + (p1 & 0x00ff00ffU);
+					rb = (p0 & 0x00ff00ffU) + (p1 & 0x00ff00ffU);
+					sum_r += rb >> 16;
+					sum_b += rb & 0xffffU;
 					sum_g += ((p0 >> 8) & 0xffU) + ((p1 >> 8) & 0xffU);
 					row += stride;
 				}
@@ -965,25 +978,30 @@ img_area_row_uniform_colfirst(
 					p1 = row[1];
 					p2 = row[2];
 					and_a &= p0 & p1 & p2;
-					rb += (p0 & 0x00ff00ffU) + (p1 & 0x00ff00ffU) + (p2 & 0x00ff00ffU);
+					rb = (p0 & 0x00ff00ffU) + (p1 & 0x00ff00ffU) + (p2 & 0x00ff00ffU);
+					sum_r += rb >> 16;
+					sum_b += rb & 0xffffU;
 					sum_g += ((p0 >> 8) & 0xffU) + ((p1 >> 8) & 0xffU) + ((p2 >> 8) & 0xffU);
 					row += stride;
 				}
 			} else {
 				for (ry = 0; ry < y_count; ry++) {
+					rb = 0U;
 					for (rx = 0; rx < x_count; rx++) {
 						pixel = row[rx];
 						and_a &= pixel;
 						rb += pixel & 0x00ff00ffU;
 						sum_g += (pixel >> 8) & 0xffU;
 					}
+					sum_r += rb >> 16;
+					sum_b += rb & 0xffffU;
 					row += stride;
 				}
 			}
 			if ((and_a >> 24) == 0xffU) {
-				out_r = (uint32_t)(((uint64_t)((rb >> 16) + half) * recip) >> 40);
+				out_r = (uint32_t)(((uint64_t)(sum_r + half) * recip) >> 40);
 				out_g = (uint32_t)(((uint64_t)(sum_g + half) * recip) >> 40);
-				out_b = (uint32_t)(((uint64_t)((rb & 0xffffU) + half) * recip) >> 40);
+				out_b = (uint32_t)(((uint64_t)(sum_b + half) * recip) >> 40);
 				out[col] = 0xff000000U | (out_r << 16) | (out_g << 8) | out_b;
 				continue;
 			}

@@ -38,6 +38,7 @@ static int test_premultiplied_and_odd(void);
 static int test_mutable_discard(void);
 static int test_global_cap(void);
 static int test_local_area_clamp(void);
+static int test_large_area_sums(void);
 static int test_concurrent_publish(void);
 static void *mip_race_worker(void *context);
 
@@ -152,6 +153,9 @@ main(
 	if (status != 0)
 		return 1;
 	status = test_local_area_clamp();
+	if (status != 0)
+		return 1;
+	status = test_large_area_sums();
 	if (status != 0)
 		return 1;
 	status = test_concurrent_publish();
@@ -451,6 +455,50 @@ test_local_area_clamp(
 		fprintf(stderr, "local area bled outside clamp: 0x%08x\n", sample);
 		return 1;
 	}
+	return 0;
+}
+
+/* Verifies that a flat color survives an average over many texels, whose channel sums pass 16 bits. */
+static int
+test_large_area_sums(
+	void)
+{
+	static const uint32_t colors[] = { 0xffffffffU, 0xff0000ffU, 0xffff00ffU, 0x80ffffffU };
+	static const int factors[] = { 2, 3, 16, 17, 64, 255, 256 };
+	struct img_area_span xspan;
+	struct img_area_span yspan;
+	uint32_t *pixels;
+	uint32_t sample;
+	uint32_t row;
+	size_t color;
+	size_t factor;
+	size_t index;
+	int size;
+
+	/* One sheet holds the largest block. */
+	pixels = malloc((size_t)256 * 256U * sizeof(*pixels));
+	if (pixels == NULL)
+		return 1;
+
+	/* Each color comes back as it is, by the single sample and by the row. */
+	for (color = 0; color < sizeof(colors) / sizeof(colors[0]); color++) {
+		for (index = 0; index < (size_t)256 * 256U; index++)
+			pixels[index] = colors[color];
+		for (factor = 0; factor < sizeof(factors) / sizeof(factors[0]); factor++) {
+			size = factors[factor];
+			sample = img_sample_area(pixels, 256U, 0, 0, 256, 256, 0.0, (double)size, 0.0, (double)size);
+			img_area_span_init(&xspan, 0, 256, 0.0, (double)size);
+			img_area_span_init(&yspan, 0, 256, 0.0, (double)size);
+			row = 0U;
+			img_area_row(pixels, 256U, &xspan, 1, &yspan, &row);
+			if (sample != colors[color] || row != colors[color]) {
+				fprintf(stderr, "average of %d x %d texels of 0x%08x: sample 0x%08x, row 0x%08x\n", size, size, colors[color], sample, row);
+				free(pixels);
+				return 1;
+			}
+		}
+	}
+	free(pixels);
 	return 0;
 }
 
