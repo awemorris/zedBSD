@@ -657,6 +657,7 @@ prs_main(
 	struct sccs_history history;
 	const struct sccs_delta *delta;
 	const char *sid, *format;
+	int status;
 	int ch;
 
 	/* Parse each command-line option. */
@@ -697,7 +698,12 @@ prs_main(
 	prs_format(format, delta);
 	sccs_free(&history);
 
-	/* Reports successful completion. */
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the formatted delta was written. */
 	return 0;
 }
 
