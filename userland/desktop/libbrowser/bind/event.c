@@ -5336,6 +5336,7 @@ event_build_path(
 	struct dom_node *origin;
 	struct dom_node *current;
 	struct dom_node *related;
+	struct dom_node *source;
 	struct dom_node *parent;
 	uint32_t length;
 	int is_load;
@@ -5360,13 +5361,16 @@ event_build_path(
 	}
 
 	/* The ancestors, nearest first. */
+	source = bind_surface_event_source(event);
 	node = origin;
 	current = origin;
 	length = 1;
 	for (parent = dom_event_parent(node, origin, event->composed); parent != NULL && length < EVENT_PATH_MAX; parent = dom_event_parent(node, origin, event->composed)) {
-		/* Out of the tree of the target, a node that is the relatedTarget ends the path. */
+		/* Out of the tree of the target, a node that is the relatedTarget (or retargeted source) ends the path. */
 		if (!dom_shadow_including_ancestor(dom_tree_root(current), parent)) {
 			if (related != NULL && dom_retarget(related, parent) == parent)
+				break;
+			if (source != NULL && dom_retarget(source, parent) == parent)
 				break;
 			current = parent;
 		}
