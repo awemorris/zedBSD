@@ -4,8 +4,9 @@
 # the content minimum width of an item with vertical text (a percentage padding
 # counting as nothing in it, the pixels a calc() adds staying), a percentage
 # maximum height on items with content, a stretched width that a maximum height
-# does not narrow, and that nested such grids are laid out in a time that does
-# not double with each level.
+# does not narrow, that nested such grids are laid out a number of times that
+# does not double with each level (counted in the layout profile), and that a
+# grid put into or taken out of such an item afterwards changes its size.
 # Last line: browser-grid-aspect-ratio-max-height-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-grid-aspect-ratio-max-height-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -95,6 +96,74 @@ for (const n of [0, items.length - 1]) {
 PAGE
 timeout 10 "$browser" --run --settle-ms=300 --width=400 --height=800 "$work/nest.html" > "$work/nest.out" 2>&1
 grep -o 'AR nest.*' "$work/nest.out" >> "$work/actual"
+
+# Shapes nested round a 50x30 box, by the layouts of the innermost grid: a
+# second layout at each level would make them hundreds or thousands.  No count
+# at all means that the profile's lines are no longer the ones read here.
+count() {
+	name=$1
+	levels=$2
+	limit=$3
+	open=$4
+	close=$5
+	nest=
+	ends=
+	level=0
+	while [ "$level" -lt "$levels" ]; do
+		nest=$nest$open
+		ends=$ends$close
+		level=$((level + 1))
+	done
+	cat > "$work/$name.html" <<PAGE
+<!DOCTYPE html><meta charset="utf-8"><title>grid-count</title>
+<style>body{margin:0;font:16px/20px monospace}.b{width:50px;height:30px}</style>
+$nest<div class="b"></div>$ends
+PAGE
+	layouts=$(BROWSER_LAYOUT_PAR_PROFILE=1 timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=800 "$work/$name.html" 2>&1 |
+	    awk '/^layout-profile: grid/{split($3,a,"=");c[a[2]]++;if(a[2]+0>m)m=a[2]+0}END{print c[m]+0}')
+	if [ "$layouts" -gt 0 ] && [ "$layouts" -le "$limit" ]; then
+		echo "AR count-$name ok"
+	else
+		echo "AR count-$name $layouts, not within 1..$limit"
+	fi >> "$work/actual"
+}
+count ratio 10 40 '<div style="display:grid"><div style="aspect-ratio:2;max-height:20%">' '</div></div>'
+count flex 10 1050 '<div style="display:grid"><div style="aspect-ratio:2;max-height:20%"><div style="display:flex"><div>' '</div></div></div></div>'
+count self 10 75 '<div style="display:grid;aspect-ratio:2;max-height:20%">' '</div>'
+count vertical 6 730 '<div style="display:grid;height:100px;writing-mode:horizontal-tb"><div style="aspect-ratio:1/2;max-height:20%;writing-mode:vertical-rl">' '</div></div>'
+
+# An item with a ratio and a percentage maximum height, whose content becomes a
+# grid, stops being one, gets one further in and loses it: it is held by the
+# limit only while there is no grid in it.  Run a second time with the kept
+# layouts checked against new ones.
+cat > "$work/change.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><title>grid-changed</title>
+<style>body{margin:0;font:16px/20px monospace}.g{display:grid;width:300px;height:150px}.r{aspect-ratio:2;max-height:50%}</style>
+<div class="g"><div class="r" id="i"><div id="in">text</div></div></div>
+<script>
+const item = document.getElementById('i');
+const inner = document.getElementById('in');
+const report = step => {
+	const r = item.getBoundingClientRect();
+	console.log('AR change-' + step + ' ' + r.width.toFixed(1) + ',' + r.height.toFixed(1));
+};
+report('block');
+inner.style.display = 'grid';
+report('grid');
+inner.style.display = 'block';
+report('block-again');
+const added = document.createElement('div');
+added.style.display = 'inline-grid';
+inner.appendChild(added);
+report('grandchild');
+added.remove();
+report('removed');
+</script>
+PAGE
+timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=800 "$work/change.html" > "$work/change.out" 2>&1
+grep -o 'AR change.*' "$work/change.out" >> "$work/actual"
+BROWSER_LAYOUT_MEMO_VERIFY=1 timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=800 "$work/change.html" > "$work/verify.out" 2>&1
+grep -o 'AR change.*' "$work/verify.out" | sed 's/^AR change/AR checked-change/' >> "$work/actual"
 cat > "$work/expected" <<'EXPECTED'
 AR r1 0.0,0.0,150.0,75.0
 AR r2 0.0,0.0,150.0,75.0
@@ -120,8 +189,22 @@ AR r20 0.0,0.0,300.0,40.0
 AR r21 0.0,0.0,300.0,40.0
 AR r22 0.0,0.0,300.0,75.0
 AR r23 0.0,0.0,300.0,40.0
-AR nest0 60.0,30.0
+AR nest0 300.0,150.0
 AR nest13 60.0,30.0
+AR count-ratio ok
+AR count-flex ok
+AR count-self ok
+AR count-vertical ok
+AR change-block 150.0,75.0
+AR change-grid 300.0,150.0
+AR change-block-again 150.0,75.0
+AR change-grandchild 300.0,150.0
+AR change-removed 150.0,75.0
+AR checked-change-block 150.0,75.0
+AR checked-change-grid 300.0,150.0
+AR checked-change-block-again 150.0,75.0
+AR checked-change-grandchild 300.0,150.0
+AR checked-change-removed 150.0,75.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-grid-aspect-ratio-max-height-host-test: PASS"

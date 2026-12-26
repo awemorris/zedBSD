@@ -762,7 +762,9 @@ layout_shrink_to_fit(
 /*
  * Measures the width an orthogonal grid item takes: its block size, laid out
  * along the inline room its row gives (the row's height when the row has a
- * fixed one, otherwise the viewport's, as a fit-content size).
+ * fixed one, otherwise the viewport's, as a fit-content size).  The width is kept in the box as a max-content width is,
+ * under what this measurement reads: a nest of such items, each measured more than once, would otherwise measure its
+ * innermost one a number of times that is a power of its depth.
  */
 static int
 position_orthogonal_width(
@@ -772,8 +774,16 @@ position_orthogonal_width(
 {
 	struct layout_context context;
 	struct wb_vector floats;
+	struct layout_kept_width held;
+	uint64_t key;
+	uint64_t rest;
 	layout_unit saved_height;
 	int saved_definite;
+	int relative;
+	int relative_padding;
+	int relative_margin;
+	int narrow;
+	int index;
 	int error;
 
 	/* The room the row gives along the item's inline axis. */
@@ -781,6 +791,41 @@ position_orthogonal_width(
 	saved_definite = tree->containing_height_definite;
 	tree->containing_height_definite = box->grid_room >= 0;
 	tree->containing_height = box->grid_room >= 0 ? box->grid_room : 0;
+
+	/*
+	 * Whether the item was measured before under the same sizes, in the same kind of measurement.  One with a frame that
+	 * is a percentage is measured each time: its callers read the frame and the size the measurement leaves.
+	 */
+	relative = 0;
+	for (index = 0; index < 4; index++) {
+		relative_padding = css_length_relative(&box->style->padding[index]);
+		relative_margin = css_length_relative(&box->style->margin[index]);
+		if (relative_padding || relative_margin)
+			relative = 1;
+	}
+
+	/* What it was measured under: the sizes a max-content width reads, the writing mode, and whether no room was given. */
+	key = position_max_content_key(tree, box, &rest);
+	narrow = 0;
+	if (tree->narrowest != 0)
+		narrow = 1;
+	key = layout_trace_fold(key, (uint64_t)tree->logical_mode);
+	key = layout_trace_fold(key, (uint64_t)narrow);
+
+	/* Looks for the width among those kept. */
+	for (index = 0; index < LAYOUT_KEPT_WIDTHS && !relative; index++) {
+		if (!box->max_content[index].known || box->max_content[index].key != key)
+			continue;
+
+		/* It takes that width again, with its frame as the measurement would leave it. */
+		held = box->max_content[index];
+		position_keep_max_content(box, &held, index);
+		layout_box_model(box, 0);
+		tree->containing_height = saved_height;
+		tree->containing_height_definite = saved_definite;
+		*width = held.width;
+		return 0;
+	}
 
 	/* The item laid out in a context of its own. */
 	tree->measuring++;
@@ -793,8 +838,16 @@ position_orthogonal_width(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: its physical width is its block size. */
-	*width = box->width;
+	/* Its physical width is its block size, kept in the place of the one used longest ago. */
+	held.width = box->width;
+	held.known = 1;
+	held.key = key;
+	held.rest = key;
+	if (!relative)
+		position_keep_max_content(box, &held, LAYOUT_KEPT_WIDTHS - 1);
+
+	/* Succeeded: the width is measured. */
+	*width = held.width;
 	return 0;
 }
 

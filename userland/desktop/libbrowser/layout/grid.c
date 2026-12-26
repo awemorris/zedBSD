@@ -122,6 +122,7 @@ static int grid_given_rows_height(const struct layout_box *box, const struct gri
 static int grid_subgrid_flipped(const struct layout_box *sub, int columns);
 static int grid_subgrid_prepare(struct layout_tree *tree, struct layout_box *sub, const struct layout_box *parent, int column_first, int row_first);
 static int grid_subgrid_preset(struct layout_tree *tree, struct layout_box *sub, int columns, const layout_unit *sizes, int first, int tracks, layout_unit gap);
+static int grid_holds_grid(const struct layout_box *item);
 static int grid_relay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, layout_unit height, int align);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
@@ -5040,6 +5041,38 @@ grid_size_rows(
 	}
 }
 
+/* Tells whether a box has a grid container under it (walked without recursion). */
+static int
+grid_holds_grid(
+	const struct layout_box *item)
+{
+	const struct layout_box *box;
+
+	/* Looks at each box under it, down first. */
+	box = item->first_child;
+	while (box != NULL) {
+		/* One grid under it is enough. */
+		if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)
+			return 1;
+
+		/* Its children come next. */
+		if (box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+
+		/* A box without any is followed by the next one, past the subtrees that are done. */
+		while (box != item && box->next == NULL)
+			box = box->parent;
+		if (box == item)
+			break;
+		box = box->next;
+	}
+
+	/* Succeeded: there is no grid under it. */
+	return 0;
+}
+
 /*
  * Lays a grid item out again at the area's definite cross size when it is
  * stretched, or when its percentage height or limits can use the area.  Placement
@@ -5073,6 +5106,7 @@ grid_relay_item(
 	int auto_floor;
 	int stretched;
 	int limited;
+	int nested;
 	int justify;
 	int fit;
 	int error;
@@ -5096,6 +5130,18 @@ grid_relay_item(
 		content = grid_clamp_height(item, item->height, height, frame);
 		if (content == item->height)
 			return 0;
+
+		/*
+		 * A box with a ratio that has grids in it keeps what it has: laid out again for its limit at every level of
+		 * nested grids, it would take time that doubles with each.
+		 */
+		nested = 0;
+		if (item->style->height.unit == CSS_UNIT_AUTO && item->style->aspect_ratio > 0.0f)
+			nested = grid_holds_grid(item);
+		if (nested)
+			return 0;
+
+		/* A height that was auto is set to the limit for the second layout. */
 		limited = item->style->height.unit == CSS_UNIT_AUTO;
 	} else {
 		return 0;
