@@ -5978,6 +5978,7 @@ svg_reference_box_walk(
 	float next_width;
 	float next_height;
 	float half;
+	float pad;
 	float x;
 	float y;
 	int child_has;
@@ -6165,13 +6166,11 @@ svg_reference_box_walk(
 	if (svg_name_is(element, "text")) {
 		error = svg_text_box(run, element, style, box, has);
 		if (error == 0 && *has && with_stroke && !style->stroke_none && style->stroke_width > 0.0f) {
-			half = style->stroke_width * 0.5f;
-			if (style->stroke_join == 0 && style->stroke_miterlimit > 1.0f)
-				half *= style->stroke_miterlimit;
-			box[0] -= half;
-			box[1] -= half;
-			box[2] += half * 2.0f;
-			box[3] += half * 2.0f;
+			pad = style->stroke_width;
+			box[0] -= pad;
+			box[1] -= pad;
+			box[2] += pad * 2.0f;
+			box[3] += pad * 2.0f;
 		}
 		return error;
 	}
