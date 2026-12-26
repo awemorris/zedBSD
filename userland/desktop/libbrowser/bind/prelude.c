@@ -6639,9 +6639,10 @@ bind_selection_text(
 
 /*
  * Selects with the pointer at a point of the document (the prelude's
- * selection-pointer.js): how is BIND_SELECT_START, with BIND_SELECT_KEEP for
- * a press, or BIND_SELECT_EXTEND, and hit is the node the pointer is on.
- * *answer is what came of it, a BIND_SELECT_*.
+ * selection-pointer.js): how is BIND_SELECT_START (with BIND_SELECT_KEEP,
+ * BIND_SELECT_WORD, BIND_SELECT_PARAGRAPH or BIND_SELECT_EXTEND for a press),
+ * BIND_SELECT_EXTEND or BIND_SELECT_DROP, and hit is the node the pointer is
+ * on.  *answer is what came of it, a BIND_SELECT_*.
  */
 int
 bind_selection_point(

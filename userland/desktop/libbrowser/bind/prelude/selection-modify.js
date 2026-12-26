@@ -16,8 +16,11 @@
     var CLOSED = { __proto__: null, 'script': 1, 'style': 1, 'noscript': 1, 'template': 1, 'select': 1, 'textarea': 1, 'input': 1, 'progress': 1, 'meter': 1, 'canvas': 1, 'video': 1, 'audio': 1, 'iframe': 1 };
     // A character with what joins it: marks, joiners, variation selectors, skin tones and tags.
     var CLUSTER = /\r\n|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
-    // A word: a line break, letters and digits (with an apostrophe or a dot between them), or a run of other marks.
-    var WORD = /\n|[\p{L}\p{N}\p{M}_]+(?:['’.](?=[\p{L}\p{N}])[\p{L}\p{N}\p{M}_]+)*|[^\s\p{L}\p{N}_]+/gu;
+    // A word: a line break; a run of Han, of hiragana or of katakana; other letters and digits (a soft hyphen among them,
+    // an apostrophe between letters, a dot or a comma between digits); or a run of other marks.
+    var WORD = /\n|[\p{Script=Han}\u3006]+|\p{Script=Hiragana}+|[\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F]+|(?:(?![\p{Script=Han}\u3006\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F])(?:[\p{L}\p{N}\p{M}_\u00AD]|(?<=\p{L})['\u2019](?=\p{L})|(?<=\p{N})[.,'](?=\p{N})))+|[^\s\p{L}\p{N}_]+/gu;
+    // What a word of letters and digits starts with (else it is a run of other marks), and white space.
+    var LETTERS = /^[\p{L}\p{N}\p{M}_\u00AD]/u, WHITE = /\s/;
     // What may end a sentence: its stop, what closes after it, and the white space; or a line break.
     var STOP = /[.!?。！？]+["'”’)\]]*\s*|\n/g;
     // What tells that it does not (Unicode's sentence boundaries): the sentence goes on with a comma and the like or another
@@ -330,7 +333,7 @@
     }
     // The start or the end of the paragraph.  From outside every editing host it stops before an editable box in it.
     function paragraphEdge(v, p, forward) {
-      var all = whole(v), block = blockOf(v, p.n), leaf = p.n, next, r;
+      var all = whole(v), block = blockOf(v, p.n), leaf = p.n, next, r, i, at;
       while (v.region === null) {
         next = forward ? nextLeaf(all, leaf) : previousLeaf(all, leaf);
         if (!next || blockOf(v, next) !== block || !isText(forward ? leaf : next)) break;
@@ -338,7 +341,50 @@
         leaf = next;
       }
       r = run(v, p.n, true);
-      return forward ? runEnd(v, r) : runStart(v, r);
+      i = indexIn(r, p);
+      // A line break the text keeps (pre's) ends the paragraph before it and starts the next one after it.
+      if (forward) {
+        at = STRING_INDEX_OF(r.text, '\n', i);
+        return at >= 0 && isText(r.leaves[leafAt(r, at)]) ? before(r, at) : runEnd(v, r);
+      }
+      for (at = i - 1; at >= 0 && r.text[at] !== '\n'; at--);
+      return at >= 0 ? before(r, at + 1) : runStart(v, r);
+    }
+    // The outermost element around a node whose user-select is all (outside the editing hosts), or null.
+    function allAround(v, node) {
+      var e = KIND(node) === 1 ? node : PARENT(node), top = null;
+      for (; e && KIND(e) === 1 && !isEditable(e) && styleOf(v, e).userSelect === 'all'; e = PARENT(e)) top = e;
+      return top;
+    }
+    function within(top, node) {
+      for (; node; node = PARENT(node)) if (node === top) return true;
+      return false;
+    }
+    // The boundary points of two places: [start node, offset, end node, offset].
+    function between(a, b) {
+      var x = boundary(a), y = boundary(b);
+      return [x[0], x[1], y[0], y[1]];
+    }
+    // The word at an index of a paragraph's text from lo to hi: the white space there, one of a run of other marks, or the word.
+    function wordAt(r, index, lo, hi) {
+      var start = index, end = index + 1, m, c;
+      if (REGEXP_TEST(WHITE, r.text[index])) {
+        while (start > lo && REGEXP_TEST(WHITE, r.text[start - 1])) start--;
+        while (end < hi && REGEXP_TEST(WHITE, r.text[end])) end++;
+        return between(before(r, start), after(r, end - 1));
+      }
+      WORD.lastIndex = lo;
+      while ((m = REGEXP_EXEC(WORD, r.text)) !== null && WORD.lastIndex <= index);
+      if (!m) return null;
+      start = m.index;
+      end = WORD.lastIndex;
+      if (!REGEXP_TEST(LETTERS, m[0])) {
+        CLUSTER.lastIndex = start;
+        while ((c = REGEXP_EXEC(CLUSTER, r.text)) !== null && CLUSTER.lastIndex <= index);
+        start = c.index;
+        end = CLUSTER.lastIndex;
+      }
+      return between(before(r, start), after(r, (end > hi ? hi : end) - 1));
     }
     // A word or a sentence.  From outside every editing host it is found over all the page, and the focus stays where it
     // is (null) when it would end inside an editable box.
@@ -404,6 +450,38 @@
       b = rectOf(startOf(next));
       return a && b && samePlace(a, b) ? [next, 0] : [node, offset];
     }
+    // What a press of the pointer selects at a point (selection-pointer.js), as [start node, offset, end node, offset]:
+    // the whole of an element around the node under the pointer (hit, or null) whose user-select is all; else the word (unit
+    // 2) or the paragraph (4) there.  Null for none of them.
+    SELECTION.unit = function (doc, node, offset, unit, hit) {
+      var v = view(doc, node), top, p, a, b, r, lo, hi, index, x, y;
+      if (!v.root) return null;
+      top = hit && allAround(v, hit);
+      if (top) {
+        a = placeOf(v, top, 0);
+        b = placeOf(v, top, Infinity);
+        if (a && b && within(top, a.n) && within(top, b.n)) return between(a, b);
+      }
+      if (!unit) return null;
+      p = placeOf(v, node, offset);
+      if (!p) return null;
+      a = paragraphEdge(v, p, false);
+      b = paragraphEdge(v, p, true);
+      if (unit === 4) return between(a, b);
+      r = run(v, p.n, true);
+      lo = indexIn(r, a);
+      hi = indexIn(r, b);
+      if (hi <= lo) return null;
+      // Right of a line's end the last word is taken: at the paragraph's end, and where the point is at the space a line wrapped at.
+      index = indexIn(r, p);
+      index = index < lo ? lo : index >= hi ? hi - 1 : index;
+      if (index > lo && REGEXP_TEST(WHITE, r.text[index])) {
+        x = rectOf(before(r, index));
+        y = rectOf(after(r, index));
+        if (x && y && !sameLine(x, y)) index--;
+      }
+      return wordAt(r, index, lo, hi);
+    };
     // Where modify() takes a selection's focus: {forward, anchor, focus, column} (focus is null when it does not move), or
     // null without a place.  The column is the document's x a move by lines or paragraphs keeps: the one given (null: none
     // is kept), else the focus's.
