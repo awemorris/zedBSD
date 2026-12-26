@@ -347,6 +347,8 @@ tb_insert_foreign(
 
 	/* Inserts it; a self-closing tag is closed at once. */
 	tb_insert_node(p, &element->node, NULL);
+	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
+		tb_image_inserted(p, element);
 	tb_push(p, element);
 	if (token->raw->self_closing) {
 		tb_pop(p);

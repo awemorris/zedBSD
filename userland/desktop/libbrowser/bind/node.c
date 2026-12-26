@@ -2376,7 +2376,8 @@ bind_images_adopted(
 	 * in shadow-including tree order; one whose change the queued microtask takes up is left to it.
 	 */
 	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || bind_image_update_waits((struct dom_element *)walk) ||
+		if ((!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE)) ||
+		    bind_image_update_waits((struct dom_element *)walk) ||
 		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))
 			continue;
 		status = window->host.image(window->host.context, (struct dom_element *)walk, 0, NULL);
