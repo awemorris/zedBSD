@@ -11,6 +11,8 @@
  * Implements the zedBSD getconf userland command.
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -71,6 +73,7 @@ main(
 	const char *specification;
 	const char *path;
 	const struct variable *variable;
+	int status;
 	int index;
 
 	specification = NULL;
@@ -116,8 +119,16 @@ main(
 				result = 0;
 		}
 
-		/* Returns the computed result. */
-		return result ? 0 : 1;
+		/* Writes out standard output, reporting a write failure. */
+		status = 1;
+		if (result)
+			status = 0;
+		status = command_finish_output(status);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: all variables were written. */
+		return 0;
 	}
 
 	/* Validates the command-line arguments. */
@@ -156,7 +167,12 @@ main(
 		return 1;
 	}
 
-	/* Reports successful completion. */
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the variable value was written. */
 	return 0;
 
 usage:
@@ -259,7 +275,12 @@ failed:
 	if (show_name)
 		putchar('\n');
 
-	/* Reports successful completion. */
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the variable value was written. */
 	return 0;
 }
 

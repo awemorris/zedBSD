@@ -11,6 +11,8 @@
  * Implements the zedBSD sysctl userland command.
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -54,17 +56,19 @@ main(
 	int argc,
 	char **argv)
 {
-	int function_result;
 	const char *equal;
+	int status;
 	int error;
 
-	/* Handles the selected command-line operation. */
+	/* Displays all sysctl values when -a is given. */
 	if (argc == 2 && strcmp(argv[1], "-a") == 0) {
-		/* Obtains the show all result. */
-		function_result = show_all();
+		status = show_all();
+		status = command_finish_output(status);
+		if (status != 0)
+			return status;
 
-		/* Returns the computed result. */
-		return function_result;
+		/* Succeeded: all sysctl values were written. */
+		return 0;
 	}
 
 	/* Validates the command-line arguments. */
@@ -76,16 +80,28 @@ main(
 	}
 	equal = strchr(argv[1], '=');
 
-	/* Handles the equal availability. */
+	/* Shows or updates the named sysctl. */
 	if (equal == NULL) {
-		/* Validates the command-line arguments. */
-		if (show_name(argv[1]) == 0)
+		status = show_name(argv[1]);
+		if (status == 0) {
+			status = command_finish_output(0);
+			if (status != 0)
+				return status;
+
+			/* Succeeded: the sysctl value was written. */
 			return 0;
+		}
 		error = errno;
 	} else {
 		error = set_name(argv[1], equal);
-		if (error == 0)
+		if (error == 0) {
+			status = command_finish_output(0);
+			if (status != 0)
+				return status;
+
+			/* Succeeded: the sysctl value was updated. */
 			return 0;
+		}
 	}
 	fprintf(stderr, "sysctl: %s: %s\n", argv[1], strerror(error));
 
