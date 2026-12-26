@@ -27749,9 +27749,11 @@ cascade_animation_shape(
 {
 	struct css_shape shape;
 	struct css_length (*points)[2];
+	struct css_shape_command *commands;
 	struct css_length zero;
 	struct css_length center[2];
 	unsigned index;
+	unsigned ctrl;
 	int ok;
 	int axis;
 	int side;
@@ -27806,6 +27808,82 @@ cascade_animation_shape(
 		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
 		free(points);
 		ok = shape.points != NULL;
+		break;
+	case CSS_SHAPE_PATH:
+		if (a->path_data != NULL || b->path_data != NULL ||
+		    a->evenodd != b->evenodd || a->command_count != b->command_count)
+			return NULL;
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->from[axis], &b->from[axis], share, add, 0, &shape.from[axis]);
+		if (ok && a->command_count > 0U) {
+			commands = calloc(a->command_count, sizeof(*commands));
+			if (commands == NULL)
+				return NULL;
+			for (index = 0; index < a->command_count && ok; index++) {
+				const struct css_shape_command *ca;
+				const struct css_shape_command *cb;
+
+				ca = &a->commands[index];
+				cb = &b->commands[index];
+				if (ca->kind != cb->kind || ca->by != cb->by) {
+					ok = 0;
+					break;
+				}
+				commands[index] = *ca;
+				switch (ca->kind) {
+				case CSS_SHAPE_CLOSE:
+					break;
+				case CSS_SHAPE_HLINE:
+				case CSS_SHAPE_VLINE:
+					ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[0], &cb->point[0], share, add, 0, &commands[index].point[0]);
+					break;
+				case CSS_SHAPE_MOVE:
+				case CSS_SHAPE_LINE:
+					for (axis = 0; axis < 2 && ok; axis++)
+						ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[axis], &cb->point[axis], share, add, 0, &commands[index].point[axis]);
+					break;
+				case CSS_SHAPE_CURVE:
+				case CSS_SHAPE_SMOOTH:
+					if (ca->controls != cb->controls) {
+						ok = 0;
+						break;
+					}
+					for (axis = 0; axis < 2 && ok; axis++)
+						ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[axis], &cb->point[axis], share, add, 0, &commands[index].point[axis]);
+					for (ctrl = 0; ctrl < ca->controls && ok; ctrl++) {
+						if (ca->anchor[ctrl] != cb->anchor[ctrl]) {
+							ok = 0;
+							break;
+						}
+						for (axis = 0; axis < 2 && ok; axis++)
+							ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->control[ctrl][axis], &cb->control[ctrl][axis], share, add, 0, &commands[index].control[ctrl][axis]);
+					}
+					break;
+				case CSS_SHAPE_ARC:
+					for (axis = 0; axis < 2 && ok; axis++)
+						ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[axis], &cb->point[axis], share, add, 0, &commands[index].point[axis]);
+					commands[index].radii = (ca->radii == 2U || cb->radii == 2U) ? 2U : 1U;
+					for (axis = 0; axis < (int)commands[index].radii && ok; axis++) {
+						const struct css_length *ra;
+						const struct css_length *rb;
+
+						ra = axis < (int)ca->radii ? &ca->radius[axis] : &ca->radius[0];
+						rb = axis < (int)cb->radii ? &cb->radius[axis] : &cb->radius[0];
+						ok = cascade_animation_shape_length(&engine->home->calc_holder, ra, rb, share, add, 0, &commands[index].radius[axis]);
+					}
+					commands[index].sweep = share < 0.5f ? ca->sweep : cb->sweep;
+					commands[index].large = share < 0.5f ? ca->large : cb->large;
+					commands[index].rotate = add ? ca->rotate + cb->rotate : ca->rotate + (cb->rotate - ca->rotate) * share;
+					break;
+				default:
+					ok = 0;
+					break;
+				}
+			}
+			shape.commands = ok ? cascade_keep(engine, commands, a->command_count * sizeof(*commands)) : NULL;
+			free(commands);
+			ok = shape.commands != NULL;
+		}
 		break;
 	default:
 		return NULL;
