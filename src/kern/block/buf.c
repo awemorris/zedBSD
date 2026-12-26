@@ -630,6 +630,7 @@ static void release_run(struct buf **lines, unsigned count, unsigned busy);
 static void finish_run_line(struct buf *buffer, uint64_t generation, int write, int error);
 static int disk_cache_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
 static int disk_left_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
+static uint64_t count_dirty_lines(struct disk *leaf, uint64_t start, uint64_t end);
 static int evict_one(struct disk *disk, uint64_t start, uint64_t end, int range, unsigned flags, size_t *freed);
 static int evict_take_locked(struct buf *buffer, unsigned flags, int range);
 static int writeback_one_reclaimable(void);
@@ -1817,6 +1818,8 @@ buf_discard_media(
 	unsigned long irq;
 	unsigned long birq;
 	unsigned long dirty_irq;
+	uint64_t before;
+	uint64_t after;
 	size_t freed;
 	int error;
 
@@ -1850,15 +1853,33 @@ buf_discard_media(
 	}
 	spin_unlock_irqrestore(&cache_lock, irq);
 
-	/* Discards one buffer at a time until the cache holds none. */
+	/* Counts the dirty lines the gone medium never took. */
+	before = count_dirty_lines(disk, 0, disk->d_block_count);
+
+	/* Discards one buffer at a time until the cache holds none, or one is held. */
 	for (;;) {
 		error = evict_one(disk, 0, disk->d_block_count, 1,
 		    BUF_INVALIDATE_DISCARD, &freed);
-		if (error == ENOENT)
-			return 0;
 		if (error != 0)
-			return error;
+			break;
 	}
+
+	/* Keeps what this call gave up until it can be said of the whole cache. */
+	after = count_dirty_lines(disk, 0, disk->d_block_count);
+	disk->d_lost_lines += before - after;
+	if (error != ENOENT)
+		return error;
+
+	/* Says once how much the medium never took, with no spin lock held. */
+	if (disk->d_lost_lines != 0) {
+		kern_logf("disk: %s: the medium was removed; blocks of its cache lost: %llu\n",
+			  disk->d_name,
+			  (unsigned long long)disk->d_lost_lines);
+		disk->d_lost_lines = 0;
+	}
+
+	/* Succeeded: the cache holds nothing of the disk. */
+	return 0;
 }
 
 /*
@@ -2095,11 +2116,9 @@ buf_dirty_lines(
 	struct disk *disk)
 {
 	struct disk *leaf;
-	struct buf *buffer;
 	uint64_t start;
 	uint64_t end;
 	uint64_t count;
-	unsigned long irq;
 	int error;
 
 	/* A disk that is not there has none. */
@@ -2107,20 +2126,32 @@ buf_dirty_lines(
 	if (error != 0)
 		return 0;
 
-	/* Counts the leaf's dirty lines that reach into the range. */
-	count = 0;
-	irq = spin_lock_irqsave(&dirty_index_lock);
-	for (buffer = leaf->d_dirty_buffers; buffer != NULL; buffer = buffer->b_device_dirty_next) {
-		/* Leaves out a line outside the range, as a neighbour partition's. */
-		if (buffer->b_block + buffer->b_block_count <= start)
-			continue;
-		if (buffer->b_block >= end)
-			continue;
-		count++;
-	}
-	spin_unlock_irqrestore(&dirty_index_lock, irq);
+	/* Succeeded: the lines counted. */
+	count = count_dirty_lines(leaf, start, end);
+	return count;
+}
+
+/*
+ * Counts the dirty lines of a disk's range as buf_dirty_lines() does, also
+ * where its medium is gone: what those lines hold, the disk never has.
+ */
+uint64_t
+buf_left_lines(
+	struct disk *disk)
+{
+	struct disk *leaf;
+	uint64_t start;
+	uint64_t end;
+	uint64_t count;
+	int error;
+
+	/* A range that does not resolve has none. */
+	error = disk_left_range(disk, &leaf, &start, &end);
+	if (error != 0)
+		return 0;
 
 	/* Succeeded: the lines counted. */
+	count = count_dirty_lines(leaf, start, end);
 	return count;
 }
 
@@ -4774,6 +4805,34 @@ disk_left_range(
 
 	/* Reports the resolved range. */
 	return 0;
+}
+
+/* Counts the dirty lines of a leaf that reach into a range. */
+static uint64_t
+count_dirty_lines(
+	struct disk *leaf,
+	uint64_t start,
+	uint64_t end)
+{
+	struct buf *buffer;
+	uint64_t count;
+	unsigned long irq;
+
+	/* Counts them under the lock of the dirty index. */
+	count = 0;
+	irq = spin_lock_irqsave(&dirty_index_lock);
+	for (buffer = leaf->d_dirty_buffers; buffer != NULL; buffer = buffer->b_device_dirty_next) {
+		/* Leaves out a line outside the range, as a neighbour partition's. */
+		if (buffer->b_block + buffer->b_block_count <= start)
+			continue;
+		if (buffer->b_block >= end)
+			continue;
+		count++;
+	}
+	spin_unlock_irqrestore(&dirty_index_lock, irq);
+
+	/* Succeeded: the lines counted. */
+	return count;
 }
 
 /* Evicts the least recently used evictable buffer, optionally within a range. */

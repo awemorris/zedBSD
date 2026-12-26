@@ -252,7 +252,7 @@ mutate lines-kept-past-pages "$LIMIT" 's/limit->least_lines = lines;\n\t\tlimit-
 mutate lines-follow "$LIMIT" 's/\n\tif \(limit->advanced != round_number\)/\n\tlimit->least_lines = lines;\n\tif (limit->advanced != round_number)/' \
     pass:lines-in-turn
 # The lines of the whole disk are counted, a neighbour's too.
-mutate_bad lines-of-the-leaf ufs "$BUF_LAYER" 's/if \(buffer->b_block \+ buffer->b_block_count <= start\)\n\t\t\tcontinue;\n\t\tif \(buffer->b_block >= end\)\n\t\t\tcontinue;\n\t\tcount\+\+;/count++;/' \
+mutate_bad lines-of-the-leaf ufs "$BUF_LAYER" 's/if \(buffer->b_block \+ buffer->b_block_count <= start\)\n\t\t\tcontinue;\n\t\tif \(buffer->b_block >= end\)\n\t\t\tcontinue;\n\t\tcount\+\+;/(void)start;\n\t\t(void)end;\n\t\tcount++;/' \
     lines-of-the-range
 # The last tries of a disk's lines.
 mutate_bad rest-error-kept ufs "$SHUTDOWN" 's/if \(\*lines != 0\)\n\t\treturn error;/if (*lines != 0 || left.flush_error == 0)\n\t\treturn error;/' \

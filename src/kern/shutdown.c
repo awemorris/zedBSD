@@ -54,6 +54,7 @@ extern int readahead_trim(void) __attribute__((weak));
 
 extern void buf_write_left(struct disk *, uint64_t, struct buf_left *) __attribute__((weak));
 extern uint64_t buf_dirty_lines(struct disk *) __attribute__((weak));
+extern uint64_t buf_left_lines(struct disk *) __attribute__((weak));
 
 static atomic_uint_t shutdown_preparation_state;
 static struct readahead_boundary shutdown_readahead;
@@ -267,8 +268,9 @@ shutdown_disks_flush(
 	disk = disk_at(index);
 	while (disk != NULL) {
 		/*
-		 * Flushes a whole writable disk, and logs one that did not flush
-		 * unless its medium is gone; a partition shares its disk's cache.
+		 * Flushes a whole writable disk, and logs one that did not flush;
+		 * of one whose medium is gone, only what its cache still held is
+		 * said.  A partition shares its disk's cache.
 		 */
 		flushable = shutdown_disk_flushable(disk);
 		if (flushable) {
@@ -298,6 +300,17 @@ shutdown_disks_flush(
 				kern_logf("shutdown: %s: the disk could not be flushed (error %d)\n",
 					  disk->d_name,
 					  error);
+			}
+
+			/* A medium that is gone takes what its cache still held with it. */
+			if (error == ENXIO && buf_left_lines != NULL) {
+				lines = buf_left_lines(disk);
+				if (lines != 0) {
+					kern_text_reveal();
+					kern_logf("shutdown: %s: the medium was removed; blocks of its cache lost: %llu\n",
+						  disk->d_name,
+						  (unsigned long long)lines);
+				}
 			}
 		}
 

@@ -213,6 +213,8 @@ struct disk {
 	uint64_t d_media_epoch;
 	/* Irreversible for this object; old references remain releasable. */
 	volatile unsigned d_media_revoked;
+	/* Dirty lines discarded with the medium and not said yet; the discard's owner's. */
+	uint64_t d_lost_lines;
 	/* Whether its going (and its partitions') was posted to the system's events (disk_media_gone); registry lock. */
 	unsigned d_media_gone_posted;
 	uint64_t d_stable_epoch;

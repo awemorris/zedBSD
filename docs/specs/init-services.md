@@ -346,7 +346,9 @@ and until the next try the kernel goes on saying every 10 seconds that one is
 waited for. For example: `shutdown: still writing /home (nvme0n1) after 25 s:
 files left 34 of 40 (160 KiB when this try began), 24 KiB written; do not turn
 the power off, or what is left is lost`. So does a disk whose cache could not
-be written back or flushed at the end, unless its medium is gone. A display
+be written back or flushed at the end. A disk whose medium is gone does so
+only where its cache still held blocks it had not taken, and the kernel then
+says how many were lost. A display
 that its driver cannot give back to the console shows none of these.
 
 ## Diagnostics
