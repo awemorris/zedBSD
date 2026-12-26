@@ -1632,6 +1632,9 @@ bind_event_construct_prototype(
 	struct vm_cell *event_root;
 	struct vm_object *event_object;
 	struct vm_object *subclass;
+	struct vm_object *target;
+	struct vm_function *fn;
+	struct vm_realm *target_realm;
 	vm_value init;
 	vm_value value;
 	int present;
@@ -1665,10 +1668,22 @@ bind_event_construct_prototype(
 	if (status != 0)
 		return status;
 
-	/* A class that extends the interface gets its own prototype (new.target's). */
+	/* A class that extends the interface gets its own prototype (new.target's); a cross-realm non-object prototype falls back to new.target's realm. */
 	event_object = (struct vm_object *)vm_value_as_cell(*result);
 	if (fallback == NULL)
 		fallback = event_object->prototype;
+	if (vm_value_is_object(realm->new_target)) {
+		target = vm_object_of(realm->new_target);
+		if (target->kind == VM_KIND_FUNCTION) {
+			fn = (struct vm_function *)target;
+			while (vm_value_is_object(fn->bound_target) &&
+			    vm_object_of(fn->bound_target)->kind == VM_KIND_FUNCTION)
+				fn = (struct vm_function *)vm_object_of(fn->bound_target);
+			target_realm = fn->realm;
+			if (target_realm != NULL && target_realm != realm && target_realm->object_prototype != NULL)
+				fallback = target_realm->object_prototype;
+		}
+	}
 	status = vm_construct_prototype(realm, realm->new_target, fallback, &subclass);
 	if (status != 0)
 		goto cleanup;
