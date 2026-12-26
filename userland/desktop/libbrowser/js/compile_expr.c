@@ -952,7 +952,7 @@ js_emit_throw_error(
 
 /*
  * Writes a register's value to an assignment target: a name or a
- * property.  Any other target (a call, in sloppy code) is a ReferenceError
+ * property.  Any other target (such as a call) is a ReferenceError
  * when the assignment runs.
  */
 void
@@ -2656,9 +2656,8 @@ expr_assign(
 		return;
 	}
 
-	/* A call cannot be assigned. */
+	/* A call cannot be assigned: evaluate the target and throw ReferenceError without evaluating the right side. */
 	if (left->kind != JS_NODE_IDENTIFIER && left->kind != JS_NODE_MEMBER) {
-		js_compile_expression(fc, node->second, target);
 		js_store_target(fc, left, target, JS_STORE_HERE);
 		return;
 	}
