@@ -3403,7 +3403,11 @@ bind_units(
 }
 
 /*
- * Converts an argument to a string (WebIDL's DOMString).
+ * Converts an argument to a string that is never moved (WebIDL's DOMString),
+ * for a C structure that keeps it for long and for a DOM function that takes
+ * one: an atom and a string made to stay are themselves, and any other is
+ * copied.  Code that only reads the characters calls bind_value_to_units or
+ * bind_value_to_string.
  */
 int
 bind_to_string(
@@ -3411,14 +3415,77 @@ bind_to_string(
 	vm_value value,
 	struct vm_string **string)
 {
+	struct vm_string *fixed;
+	vm_value converted;
+	size_t mark;
+	int status;
+
+	/* JavaScript's ToString, whose string may move, and one that stays. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &converted);
+	fixed = NULL;
+	status = vm_value_to_string(realm, value, &converted);
+	if (status == 0)
+		fixed = vm_string_fix(realm->heap, converted);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+	if (fixed == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the string is converted. */
+	*string = fixed;
+	return 0;
+}
+
+/*
+ * Converts an argument to a string (WebIDL's DOMString) that may move: string
+ * is a slot the caller has pinned, and its characters are read with vm_text_of
+ * until the next call that may collect.
+ */
+int
+bind_value_to_string(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value *string)
+{
 	int status;
 
 	/* JavaScript's ToString. */
-	status = vm_to_string(realm, value, string);
+	status = vm_value_to_string(realm, value, string);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the string is converted. */
+	/* Succeeded: the slot holds the string. */
+	return 0;
+}
+
+/*
+ * Converts an argument to a string (WebIDL's DOMString) and appends its
+ * characters to units, for a caller that needs the characters alone.  The
+ * caller releases the units, on a failure too.
+ */
+int
+bind_value_to_units(
+	struct vm_realm *realm,
+	vm_value value,
+	struct wb_units *units)
+{
+	vm_value string;
+	size_t mark;
+	int status;
+
+	/* The string, for as long as its characters are copied. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &string);
+	status = vm_value_to_string(realm, value, &string);
+	if (status == 0)
+		status = vm_text_append_units(vm_text_of(string), units);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the characters are at the end of the units. */
 	return 0;
 }
 
@@ -4593,6 +4660,7 @@ window_trace(
 	/* Initial blank fallback metadata belongs to this managed owner. */
 	VM_HEAP_VISIT_FIELD(heap, window->base_url);
 	VM_HEAP_VISIT_FIELD(heap, window->target_name);
+	VM_HEAP_VISIT_FIELD(heap, window->computed_pseudo_name);
 	VM_HEAP_VISIT_FIELD(heap, window->status_text);
 	VM_HEAP_VISIT_FIELD(heap, window->style_media);
 	for (index = 0; index < BIND_BAR_PROPS; index++)

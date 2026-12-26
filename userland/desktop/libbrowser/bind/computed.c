@@ -383,7 +383,6 @@ struct computed_ref {
  * it belongs to the computation the thread runs.
  */
 static PORTABLE_THREAD_LOCAL int computed_pseudo;
-static PORTABLE_THREAD_LOCAL struct vm_string *computed_pseudo_name;
 
 /*
  * Whether a number is written with all of its digits (the prelude reads a value under its animations so, as a sum or a blend reads
@@ -487,6 +486,7 @@ static int computed_track_minimum(const struct css_track *track, struct wb_units
 static int computed_track_breadth(const struct css_track *track, struct wb_units *out);
 static int computed_name(const char *const *names, size_t count, int value, struct wb_units *out);
 static int computed_align(int value, unsigned flags, unsigned bit, struct wb_units *out);
+static const struct vm_string *computed_pseudo_name(const struct dom_element *element);
 static void computed_pseudo_display(struct css_style *style, int pseudo);
 static void computed_blockify(struct bind_window *window, struct dom_element *element, struct css_style *style, int pseudo);
 static int computed_cascaded_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
@@ -1393,6 +1393,7 @@ bind_computed_element(
 	vm_value value,
 	struct dom_element **element)
 {
+	struct bind_window *window;
 	struct computed_ref *ref;
 	struct vm_object *object;
 	struct vm_cell *cell;
@@ -1420,8 +1421,34 @@ bind_computed_element(
 	ref = (struct computed_ref *)cell;
 	*element = (struct dom_element *)bind_node_of(ref->element);
 	computed_pseudo = ref->pseudo;
-	computed_pseudo_name = ref->pseudo_name;
+
+	/* The name of a pseudo-element is kept in the window of the element's document, a root of the collector's, so the write needs no barrier. */
+	if (computed_pseudo != 0 && *element != NULL) {
+		window = (*element)->node.document->view;
+		if (window != NULL)
+			window->computed_pseudo_name = ref->pseudo_name;
+	}
 	return 1;
+}
+
+/*
+ * Reports the name of the view transition pseudo-element of an element being
+ * read, which bind_computed_element kept: NULL for any, and for an element of
+ * a document shown in no window, which has no such pseudo-element.
+ */
+static const struct vm_string *
+computed_pseudo_name(
+	const struct dom_element *element)
+{
+	const struct bind_window *window;
+
+	/* A document shown in no window. */
+	window = element->node.document->view;
+	if (window == NULL)
+		return NULL;
+
+	/* Succeeded: the name. */
+	return window->computed_pseudo_name;
 }
 
 /*
@@ -1745,9 +1772,9 @@ computed_custom_value(
 
 	/* The style the engine keeps: a box's copy does not follow a change of a custom property alone. */
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL)
-		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
 	else if (computed_pseudo != 0 && window->host.computed_style == NULL)
-		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
 	else if (window->host.custom_style != NULL)
 		error = window->host.custom_style(window->host.context, element, style);
 	else if (window->host.computed_style != NULL)
@@ -2961,9 +2988,9 @@ computed_write(
 		return 0;
 	}
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
-		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
 	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
-		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
 	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
 		/* A value the layout does not decide needs no new layout. */
 		error = window->host.cascaded_style(window->host.context, element, style);

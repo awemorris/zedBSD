@@ -8975,11 +8975,9 @@ style_css_text_set(
 	struct style_list given;
 	struct style_list kept;
 	struct style_starts starts;
-	struct vm_string *text;
 	struct vm_string *written;
 	struct vm_string *name;
 	struct vm_string *value;
-	vm_value held_text;
 	struct wb_units units;
 	uint32_t index;
 	int clean;
@@ -8988,27 +8986,25 @@ style_css_text_set(
 	int readback;
 	int status;
 
-	/* The element and the text's declarations. */
+	/* The element. */
 	*result = VM_VALUE_UNDEFINED;
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = bind_to_string(realm, js_argument(args, count, 0), &text);
-	if (status != 0)
-		return status;
 
-	/* The text's declarations, into a list of their own (the text itself is let go once its characters are copied). */
-	vm_pin_local(realm->heap, &held_text);
-	vm_keep(&held_text, text);
+	/* The text's characters. */
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The text's declarations, into a list of their own. */
 	vm_pin_local(realm->heap, &given.names);
 	vm_pin_local(realm->heap, &given.values);
 	vm_pin_local(realm->heap, &given.priorities);
 	status = style_list_create(realm, &given);
-	if (status != 0)
-		return status;
-	wb_units_init(&units);
-	status = vm_string_append_units(text, &units);
-	held_text = VM_VALUE_EMPTY;
 	if (status == 0)
 		status = style_parse(realm, units.data, units.length, style_element_quirks(element), &given, &clean);
 	wb_units_release(&units);
