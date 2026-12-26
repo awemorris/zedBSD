@@ -130,12 +130,12 @@ heap_old(
 
 	/* All that was asked for is done. */
 	if (release) {
-		heap_due_clear(space, HEAP_DUE_FOLLOW | HEAP_DUE_SIZE | HEAP_DUE_BODY);
+		heap_due_clear(space, HEAP_DUE_FOLLOW | HEAP_DUE_SIZE | HEAP_DUE_SHORT | HEAP_DUE_BODY);
 		return;
 	}
 
 	/* The fixed cells were not freed: who asked for that waits on, and so does the heap when it kept many. */
-	heap_due_clear(space, HEAP_DUE_FOLLOW | HEAP_DUE_SIZE);
+	heap_due_clear(space, HEAP_DUE_FOLLOW | HEAP_DUE_SIZE | HEAP_DUE_SHORT);
 	worth = heap_held_worth(space);
 	if (worth)
 		heap_due_raise(space, HEAP_DUE_BODY);

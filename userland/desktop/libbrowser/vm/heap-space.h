@@ -74,6 +74,9 @@
 /* Fixed cells that nothing reaches are kept, for the last collection was not to free them. */
 #define HEAP_DUE_BODY		0x4U
 
+/* A cell was refused where nothing may collect. */
+#define HEAP_DUE_SHORT		0x8U
+
 /* What there was no memory for after the old cells had been collected for it: a cell that is not large, and so none at all. */
 #define HEAP_SHORT_SMALL	0x1U
 
@@ -122,7 +125,7 @@ struct heap_config {
 	size_t large_bytes;
 	/* The least use at which the old cells are collected. */
 	size_t old_floor_bytes;
-	/* The bytes of cells past which the heap asks for less, and an eighth above which it refuses. */
+	/* The bytes of cells past which the heap asks for less, and an eighth above which it refuses: only a copy goes past that, once, by the young cells there are. */
 	size_t limit_bytes;
 	unsigned tenure_age;
 };
@@ -140,8 +143,9 @@ struct heap_config {
  * but note it.
  *
  * pressure drops caches, and reports whether it dropped any.  It comes from an
- * allocation, or right after a collection.  Nothing collects during it, and it
- * makes no cell unless it has to.
+ * allocation, or right after a collection.  Nothing collects during it; it makes
+ * no cell unless it has to, and has to do without, for a heap that is past its
+ * limit makes none.
  *
  * may_release reports whether the next place where the engine looks
  * (heap_due_look) may free fixed cells, as far as the functions that run now
@@ -416,8 +420,10 @@ struct heap_space {
 	size_t copy_wait;
 	/*
 	 * For which cells collecting the old ones for want of memory did not
-	 * help (HEAP_SHORT_), and the bytes made or asked for since: until
-	 * they are a fair part of the heap it is not done again for these.
+	 * help (HEAP_SHORT_), and the bytes made since, and asked for in vain,
+	 * which count for the small cells alone: until they are a fair part of
+	 * the heap it is not done again for these.  The others have one more,
+	 * whenever they ask for it (short_again), after each that was due.
 	 * Who learns that there is memory again (hooks.pressure) sets the
 	 * first to 0; a collection does so only when it made a fair part of
 	 * the heap free, and clears the bit of the small cells alone when it
@@ -425,6 +431,8 @@ struct heap_space {
 	 */
 	unsigned short_of;
 	uint64_t short_since;
+	uint64_t short_asked;
+	int short_again;
 	/* When the last collection of the old cells ended, later by what the checks have taken since, and how long it took, in nanoseconds: large cells may ask for another by them. */
 	uint64_t old_ended;
 	uint64_t old_took;
