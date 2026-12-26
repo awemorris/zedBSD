@@ -30,6 +30,8 @@
 
 /* Forward declarations. */
 static float motion_length(const struct css_length *length, float reference);
+static int motion_same_vertex(const struct vec_vertex *a, const struct vec_vertex *b);
+static float motion_joint_share(float before, float after);
 static float motion_angle_wrap(float delta);
 static int motion_eval_distance(const struct vec_path *path, const struct css_length *distance, float *x, float *y, float *angle);
 static void motion_clamp_radii(float width, float height, float rx[4], float ry[4]);
@@ -188,28 +190,39 @@ layout_motion_point(
 				a1 = last_angle;
 				if (v_index > 0U || contour->closed) {
 					size_t prev = v_index > 0U ? v_index - 1U : contour->count - 1U;
-					float pdx = verts[v_index].x - verts[prev].x;
-					float pdy = verts[v_index].y - verts[prev].y;
+					float pdx;
+					float pdy;
+
+					/* A curve that ends where it starts has that vertex twice. */
+					if (contour->closed && motion_same_vertex(&verts[prev], &verts[v_index]))
+						prev = (prev + contour->count - 1U) % contour->count;
+					pdx = verts[v_index].x - verts[prev].x;
+					pdy = verts[v_index].y - verts[prev].y;
 
 					if (pdx * pdx + pdy * pdy > 1e-12f) {
 						float pa = (float)(atan2((double)pdy, (double)pdx) * 180.0 / MOTION_PI);
 
 						d_prev = motion_angle_wrap(last_angle - pa);
 						if (fabsf(d_prev) < 10.0f)
-							a0 = pa + 0.5f * d_prev;
+							a0 = pa + d_prev * motion_joint_share(sqrtf(pdx * pdx + pdy * pdy), seg_len);
 					}
 				}
 				if (v_index + 1U < seg_count || contour->closed) {
 					size_t next2 = (next + 1U) % contour->count;
-					float ndx = verts[next2].x - verts[next].x;
-					float ndy = verts[next2].y - verts[next].y;
+					float ndx;
+					float ndy;
+
+					if (contour->closed && motion_same_vertex(&verts[next2], &verts[next]))
+						next2 = (next2 + 1U) % contour->count;
+					ndx = verts[next2].x - verts[next].x;
+					ndy = verts[next2].y - verts[next].y;
 
 					if (ndx * ndx + ndy * ndy > 1e-12f) {
 						float na = (float)(atan2((double)ndy, (double)ndx) * 180.0 / MOTION_PI);
 
 						d_next = motion_angle_wrap(na - last_angle);
 						if (fabsf(d_next) < 10.0f)
-							a1 = last_angle + 0.5f * d_next;
+							a1 = last_angle + d_next * motion_joint_share(seg_len, sqrtf(ndx * ndx + ndy * ndy));
 					}
 				}
 				*angle = a0 + t * motion_angle_wrap(a1 - a0);
@@ -284,8 +297,6 @@ layout_motion_place(
 	double sine;
 	float off_x;
 	float off_y;
-	int percent;
-	int closed;
 	int complete;
 	int have_point;
 	int box_kind;
@@ -318,9 +329,6 @@ layout_motion_place(
 	doc_px = box_x;
 	doc_py = box_y;
 	angle = 0.0f;
-	percent = css_length_relative(&style->offset_distance);
-	(void)percent;
-	(void)closed;
 	if (op->kind == CSS_OFFSET_RAY) {
 		/* Starting position of ray(): at <position>, offset-position, auto (box top-left), or normal (center). */
 		if (op->at_given) {
@@ -498,6 +506,31 @@ layout_motion_place(
 	box->motion->set = 1;
 }
 
+/* Tells whether two vertices of a flattened path are at one place. */
+static int
+motion_same_vertex(
+	const struct vec_vertex *a,
+	const struct vec_vertex *b)
+{
+	return fabsf(a->x - b->x) <= 1e-4f && fabsf(a->y - b->y) <= 1e-4f;
+}
+
+/*
+ * Tells how far the tangent at the joint of two segments has turned from the first's to the second's (0 to 1): halfway
+ * between two chords of a curve; a segment much longer than the other is a line, which the curve starts or ends along.
+ */
+static float
+motion_joint_share(
+	float before,
+	float after)
+{
+	if (before > 3.0f * after)
+		return 0.0f;
+	if (after > 3.0f * before)
+		return 1.0f;
+	return 0.5f;
+}
+
 /* Wraps an angle difference in degrees into (-180, 180]. */
 static float
 motion_angle_wrap(
@@ -673,7 +706,10 @@ motion_append_ellipse(
 	return error;
 }
 
-/* Appends a closed polygon path, rounding vertices when round <length> is positive. */
+/*
+ * Appends a closed polygon path, rounding vertices when round <length> is positive: with circles of that radius that
+ * touch both edges, no farther than halfway along them; the path then starts halfway along the closing edge.
+ */
 static int
 motion_append_polygon(
 	struct vec_path *path,
@@ -720,18 +756,22 @@ motion_append_polygon(
 			float v2y = ys[next] - ys[index];
 			float len1 = sqrtf(v1x * v1x + v1y * v1y);
 			float len2 = sqrtf(v2x * v2x + v2y * v2y);
-			float cut = fminf(round_r, fminf(len1 * 0.5f, len2 * 0.5f));
+			float cross = v2x * v1y - v2y * v1x;
+			float slope = fabsf(cross) / fmaxf(len1 * len2 + v1x * v2x + v1y * v2y, 1e-6f);
+			float cut = fminf(round_r / fmaxf(slope, 1e-6f), fminf(len1 * 0.5f, len2 * 0.5f));
 			float p1x = len1 > 1e-6f ? xs[index] + v1x * (cut / len1) : xs[index];
 			float p1y = len1 > 1e-6f ? ys[index] + v1y * (cut / len1) : ys[index];
 			float p2x = len2 > 1e-6f ? xs[index] + v2x * (cut / len2) : xs[index];
 			float p2y = len2 > 1e-6f ? ys[index] + v2y * (cut / len2) : ys[index];
 
 			if (index == 0U)
-				error = vec_path_move_to(path, p1x, p1y);
-			else
+				error = vec_path_move_to(path, xs[index] + v1x * 0.5f, ys[index] + v1y * 0.5f);
+			if (error == 0)
 				error = vec_path_line_to(path, p1x, p1y);
-			if (error == 0 && cut > 1e-6f)
-				error = vec_path_quad_to(path, xs[index], ys[index], p2x, p2y);
+			if (error == 0 && cut * slope > 1e-6f)
+				error = vec_path_arc_to(path, cut * slope, cut * slope, 0.0f, 0, cross > 0.0f, p2x, p2y);
+			else if (error == 0)
+				error = vec_path_line_to(path, p2x, p2y);
 		}
 		if (error == 0)
 			error = vec_path_close(path);

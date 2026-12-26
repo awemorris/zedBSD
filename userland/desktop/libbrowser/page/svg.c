@@ -400,6 +400,9 @@ struct svg_run {
 	struct svg_kept_tile tiles[SVG_TILES_KEPT];
 	int tiles_next;
 	unsigned long visits;
+	/* The elements visited for bounding boxes, and whether the last box or basic shape could not be told (a text has none here). */
+	unsigned long box_visits;
+	int box_unknown;
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
 	int fades;
@@ -645,7 +648,7 @@ static const char *svg_style_declaration(const struct dom_element *element, cons
 static void svg_content_start(struct svg_run *run, const struct dom_element *holder, struct svg_style *style);
 static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
-static int svg_mask_region(const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
+static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
 static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
 static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
@@ -1560,6 +1563,7 @@ svg_walk(
 	struct svg_style style;
 	const struct dom_element *clip;
 	const struct dom_element *mask;
+	const struct css_shape *clip_shape;
 	const struct css_style *computed;
 	struct css_style *copy;
 	float box[4];
@@ -1641,6 +1645,7 @@ svg_walk(
 		/* A clip path and a mask (clip-path="url(#id)", mask="url(#id)", or the properties) cover what the element draws. */
 		clip = svg_effect_of(canvas->run, element, computed, "clip-path", "clipPath");
 		mask = svg_effect_of(canvas->run, element, computed, "mask", "mask");
+		clip_shape = clip == NULL && computed != NULL && computed->clip_url == NULL ? computed->clip_shape : NULL;
 
 		/* A clip path takes only the geometry of its content, so masks do not apply there. */
 		if (canvas->run->clip_count > canvas->run->mask_count)
@@ -1651,13 +1656,11 @@ svg_walk(
 			boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
 			if (boxed) {
 				boxed = svg_reference_box(canvas->run, element, style.font_size, box);
-				if (!boxed)
+				if (!boxed || canvas->run->box_unknown)
 					mask = NULL;
 			}
 		}
-		error = svg_draw_faded(canvas, element, NULL, clip,
-		    (clip == NULL && computed != NULL && computed->clip_url == NULL) ? computed->clip_shape : NULL,
-		    mask, &matrix, &style, inherited->opacity, depth);
+		error = svg_draw_faded(canvas, element, NULL, clip, clip_shape, mask, &matrix, &style, inherited->opacity, depth);
 		if (error != 0)
 			break;
 	}
@@ -5562,10 +5565,6 @@ svg_transform_of(
 	return 1;
 }
 
-/*
- * Finds the bounding box (x, y, width, height) of a shape in its user space.  Tells whether the element has an outline of
- * its own; a group, a text or a use has none here.
- */
 /* Extends a [min_x, min_y, max_x, max_y] accumulator with a rectangle. */
 static void
 svg_bounds_union(
@@ -5626,6 +5625,15 @@ svg_reference_box_walk(
 	if (depth > SVG_DEPTH)
 		return 0;
 
+	/* Uses of uses multiply: past the share of a picture the box is not told. */
+	if (run != NULL) {
+		if (run->box_visits >= SVG_VISITS_MAX) {
+			run->box_unknown = 1;
+			return 0;
+		}
+		run->box_visits++;
+	}
+
 	/* Container elements: union of rendered children's bounding boxes. */
 	if (svg_name_is(element, "g") || svg_name_is(element, "a") ||
 	    svg_name_is(element, "switch") || svg_name_is(element, "svg")) {
@@ -5633,7 +5641,9 @@ svg_reference_box_walk(
 			if (child->type != DOM_ELEMENT)
 				continue;
 			sub = (const struct dom_element *)child;
-			if (sub->ns != DOM_NS_SVG || svg_never_drawn(sub))
+			if (sub->ns != DOM_NS_SVG)
+				continue;
+			if (svg_never_drawn(sub) && !svg_name_is(sub, "foreignObject"))
 				continue;
 			copy = NULL;
 			kept = NULL;
@@ -5685,6 +5695,17 @@ svg_reference_box_walk(
 	identity.f = 0.0f;
 	memset(&shape, 0, sizeof(shape));
 	error = svg_outline_of(element, matrix, font_size, &shape);
+	if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
+		x = svg_parse_attribute_number(element, "width", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "height", font_size, 0.0f);
+		if (x > 0.0f && y > 0.0f)
+			error = svg_shape_rect(&shape, matrix, svg_parse_attribute_number(element, "x", font_size, 0.0f),
+			    svg_parse_attribute_number(element, "y", font_size, 0.0f), x, y, 0.0f, 0.0f);
+		else if (run != NULL)
+			run->box_unknown = 1;
+	} else if (run != NULL && (svg_name_is(element, "text") || svg_name_is(element, "symbol"))) {
+		run->box_unknown = 1;
+	}
 	if (error == 0 && shape.count > 0U) {
 		svg_shape_user_bbox(&shape, &identity, box);
 		svg_bounds_union(bounds, has, box);
@@ -5721,6 +5742,8 @@ svg_reference_box(
 	bounds[1] = 0.0f;
 	bounds[2] = 0.0f;
 	bounds[3] = 0.0f;
+	if (run != NULL)
+		run->box_unknown = 0;
 	error = svg_reference_box_walk(run, element, &identity, font_size, bounds, &has, 0);
 	if (error != 0 || !has)
 		return 0;
@@ -9972,7 +9995,11 @@ svg_shape_css_length(
 	return (length->value + length->offset) / zoom;
 }
 
-/* Builds an SVG clip outline from a CSS basic shape (circle, ellipse, inset, polygon, path, or geometry box). */
+/*
+ * Builds an SVG clip outline from a CSS basic shape (circle, ellipse, inset, polygon, path, or geometry box).  The run's
+ * box_unknown is set when the outline cannot be told (the box has a text in it, or the shape is a shape()): the caller
+ * then clips nothing.
+ */
 static int
 svg_clip_shape_build(
 	struct svg_run *run,
@@ -9983,6 +10010,7 @@ svg_clip_shape_build(
 	struct svg_shape *out,
 	enum svg_rule *rule)
 {
+	struct svg_matrix placed;
 	float box[4];
 	float left;
 	float top;
@@ -10009,6 +10037,7 @@ svg_clip_shape_build(
 	int error;
 
 	*rule = SVG_NONZERO;
+	run->box_unknown = 0;
 	if (spec == NULL)
 		return 0;
 
@@ -10033,7 +10062,7 @@ svg_clip_shape_build(
 			box[3] += style->stroke_width;
 		}
 	}
-	if (!boxed)
+	if (!boxed || run->box_unknown)
 		return 0;
 
 	left = box[0];
@@ -10136,6 +10165,14 @@ svg_clip_shape_build(
 		return svg_shape_rect(out, matrix, left, top, ref_w, ref_h, 0.0f, 0.0f);
 	case CSS_SHAPE_POLYGON:
 		*rule = spec->evenodd ? SVG_EVENODD : SVG_NONZERO;
+
+		/* A path() keeps its data beside the rectangle around it; its origin is the box's. */
+		if (spec->path_data != NULL) {
+			placed = *matrix;
+			placed.e += matrix->a * left + matrix->c * top;
+			placed.f += matrix->b * left + matrix->d * top;
+			return svg_shape_path(out, &placed, spec->path_data);
+		}
 		error = 0;
 		for (index = 0; index < spec->point_count && error == 0; index++) {
 			x = left + svg_shape_css_length(&spec->points[index][0], ref_w, zoom);
@@ -10145,17 +10182,13 @@ svg_clip_shape_build(
 		if (error == 0 && out->count >= 3U)
 			out->points[out->count - 1U].closed = 1;
 		return error;
-	case CSS_SHAPE_PATH:
-		*rule = spec->evenodd ? SVG_EVENODD : SVG_NONZERO;
-		if (spec->path_data == NULL)
-			return 0;
-		return svg_shape_path(out, matrix, spec->path_data);
 	default:
+		run->box_unknown = 1;
 		return 0;
 	}
 }
 
-/* Draws an element clipped by a CSS basic shape. */
+/* Draws an element clipped by a CSS basic shape (whole when the outline cannot be told). */
 static int
 svg_draw_shape_clipped(
 	struct svg_canvas *canvas,
@@ -10169,23 +10202,41 @@ svg_draw_shape_clipped(
 	struct svg_canvas layer;
 	struct svg_canvas mask;
 	struct svg_shape shape;
+	struct svg_style plain;
 	enum svg_rule rule;
+	int allowed;
 	int error;
 
-	if (!svg_layers_allowed(canvas, 2))
-		return 0;
-	error = canvas->sink->apart(&layer, canvas);
-	if (error != 0)
+	/* The outline: an element that has none that can be told is drawn whole. */
+	memset(&shape, 0, sizeof(shape));
+	error = svg_clip_shape_build(canvas->run, element, style, clip_shape, matrix, &shape, &rule);
+	if (error == 0 && canvas->run->box_unknown) {
+		free(shape.points);
+		plain = *style;
+		plain.opacity *= opacity;
+		return svg_draw_node(canvas, element, matrix, &plain, depth);
+	}
+
+	/* The two layers, within the picture's share. */
+	allowed = error == 0 && svg_layers_allowed(canvas, 2);
+	if (!allowed) {
+		free(shape.points);
 		return error;
+	}
+	error = canvas->sink->apart(&layer, canvas);
+	if (error != 0) {
+		free(shape.points);
+		return error;
+	}
 	error = canvas->sink->apart(&mask, canvas);
 	if (error != 0) {
+		free(shape.points);
 		canvas->sink->drop(&layer);
 		return error;
 	}
+
+	/* What is drawn, and where it is kept. */
 	error = svg_draw_node(&layer, element, matrix, style, depth);
-	memset(&shape, 0, sizeof(shape));
-	if (error == 0)
-		error = svg_clip_shape_build(canvas->run, element, style, clip_shape, matrix, &shape, &rule);
 	if (error == 0 && shape.count > 0U)
 		error = svg_fill(&mask, &shape, 0xffffffffU, 1.0f, rule);
 	free(shape.points);
@@ -10284,7 +10335,7 @@ svg_draw_clipped(
 	covered = NULL;
 	content = *matrix;
 	if (masks) {
-		regional = svg_mask_region(clip, element, style->font_size, region);
+		regional = svg_mask_region(canvas->run, clip, element, style->font_size, region);
 		if (regional)
 			covered = region;
 		boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
@@ -10446,10 +10497,11 @@ svg_mask_fraction(
 /*
  * Finds the region (x, y, width, height, in the element's user space) outside which a mask covers nothing, from its x,
  * y, width and height (-10%, -10%, 120% and 120% by default).  Tells whether one applies: with the default units of
- * the bounding box, only to an element with an outline of its own.
+ * the bounding box, only to an element whose bounding box can be told (no text in it).
  */
 static int
 svg_mask_region(
+	struct svg_run *run,
 	const struct dom_element *mask,
 	const struct dom_element *element,
 	float font_size,
@@ -10463,8 +10515,8 @@ svg_mask_region(
 	memset(box, 0, sizeof(box));
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (boxed) {
-		found = svg_reference_box(NULL, element, font_size, box);
-		if (!found)
+		found = svg_reference_box(run, element, font_size, box);
+		if (!found || run->box_unknown)
 			return 0;
 	}
 	svg_mask_region_in(mask, box, font_size, region);
@@ -10774,13 +10826,6 @@ svg_needs_layer(
 	    svg_name_is(element, "foreignObject");
 }
 
-/*
- * Draws an element with its opacity (style's, its own) times the inherited
- * one: what it draws is put on the canvas together, on a layer of its own
- * composited with the opacity (a clip path's or a mask's layer takes it at no cost).
- * What cannot overlap itself, and everything past the layers a picture may
- * have, scales its paints' alpha instead.
- */
 /* Tells whether the current hit point falls inside a clipPath (including its own clip-path). */
 static int
 svg_hit_in_clip(
@@ -10864,6 +10909,13 @@ svg_hit_in_clip(
 	return inside;
 }
 
+/*
+ * Draws an element with its opacity (style's, its own) times the inherited
+ * one: what it draws is put on the canvas together, on a layer of its own
+ * composited with the opacity (a clip path's or a mask's layer takes it at no cost).
+ * What cannot overlap itself, and everything past the layers a picture may
+ * have, scales its paints' alpha instead.
+ */
 static int
 svg_draw_faded(
 	struct svg_canvas *canvas,
@@ -10891,8 +10943,8 @@ svg_draw_faded(
 		if (clip_shape != NULL) {
 			memset(&hit_shape, 0, sizeof(hit_shape));
 			error = svg_clip_shape_build(canvas->run, element, style, clip_shape, matrix, &hit_shape, &hit_rule);
-			covered = error == 0 && hit_shape.count > 0U &&
-			    svg_shape_covers(&hit_shape, canvas->run->hit_x, canvas->run->hit_y, hit_rule);
+			covered = error == 0 && (canvas->run->box_unknown || (hit_shape.count > 0U &&
+			    svg_shape_covers(&hit_shape, canvas->run->hit_x, canvas->run->hit_y, hit_rule)));
 			free(hit_shape.points);
 			if (!covered)
 				return 0;
