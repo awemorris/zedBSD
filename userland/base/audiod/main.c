@@ -47,6 +47,9 @@ static int listener = -1;
 static unsigned client_count;
 static unsigned shm_counter;
 
+/* The shared memory whose first page takes the place of a stream's lost one, or -1 without it. */
+static int spare_fd = -1;
+
 static void bus_error(int signal_number, siginfo_t *info, void *context);
 static int stream_page_replace(uintptr_t address);
 static int listen_socket(void);
@@ -123,6 +126,8 @@ main(
 	struct audiod_client *clients[AUDIOD_POLL_MAX];
 	struct audiod_client *client;
 	struct sigaction action;
+	struct audiod_shm_header *spare;
+	size_t spare_bytes;
 	unsigned count;
 	unsigned index;
 	short events;
@@ -135,11 +140,17 @@ main(
 	int timeout;
 	int route_timeout;
 	int lost_error;
+	int error;
 
 	/* A client that goes away must not end audiod with SIGPIPE. */
 	signal(SIGPIPE, SIG_IGN);
 
-	/* A client that shrinks its shared memory faults the stream, not audiod. */
+	/* The page for a stream's lost one, made while there is memory for it. */
+	error = audiod_shm_make(AUDIOD_FORMAT_S16_LE, 1U, 8000U, 1U, 0U, &spare_fd, &spare, &spare_bytes);
+	if (error != 0)
+		spare_fd = -1;
+
+	/* A fault in a stream's shared memory ends the stream, not audiod. */
 	memset(&action, 0, sizeof(action));
 	action.sa_sigaction = bus_error;
 	action.sa_flags = SA_SIGINFO;
@@ -251,25 +262,29 @@ bus_error(
 {
 	int error;
 
+	/* Only for an access of audiod's own (a sent signal's code is not above 0). */
 	(void)signal_number;
 	(void)context;
-	if (audiod_bus_armed)
-		siglongjmp(audiod_bus_jump, 1);
+	if (info->si_code > 0) {
+		if (audiod_bus_armed)
+			siglongjmp(audiod_bus_jump, 1);
 
-	/* A stream's memory has a page there now. */
-	error = stream_page_replace((uintptr_t)info->si_addr);
-	if (error == 0)
-		return;
+		/* A stream's memory has a page there now. */
+		error = stream_page_replace((uintptr_t)info->si_addr);
+		if (error == 0)
+			return;
+	}
 
-	/* Any other fault ends audiod. */
+	/* Anything else ends audiod. */
 	signal(SIGBUS, SIG_DFL);
 	raise(SIGBUS);
 }
 
 /*
- * Ends the stream whose shared memory holds an address, with an empty page
- * of audiod's own there until the stream is unmapped.  Returns 0, or -1
- * when no stream has the address.
+ * Ends the stream whose shared memory holds an address, with a page of
+ * audiod's own there until the stream is unmapped: the spare one, which
+ * needs no more memory, or else a new one.  Returns 0, or -1 when no stream
+ * has the address or there is no page.
  */
 static int
 stream_page_replace(
@@ -296,7 +311,12 @@ stream_page_replace(
 	/* No longer played or recorded, and the page. */
 	stream->broken = 1;
 	page_bytes = (uintptr_t)sysconf(_SC_PAGESIZE);
-	page = mmap((void *)(address & ~(page_bytes - 1U)), page_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	address &= ~(page_bytes - 1U);
+	page = MAP_FAILED;
+	if (spare_fd >= 0)
+		page = mmap((void *)address, page_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, spare_fd, 0);
+	if (page == MAP_FAILED)
+		page = mmap((void *)address, page_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 	if (page == MAP_FAILED)
 		return -1;
 

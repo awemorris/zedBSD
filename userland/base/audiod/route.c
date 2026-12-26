@@ -2460,7 +2460,9 @@ route_write_sink(
 	}
 
 	/* The frames, as many as the ring takes; the rest is lost, counted (a sink's overruns are audiod's). */
-	room = endpoint->capacity_frames - (size_t)(write_position - read_position);
+	room = 0U;
+	if (write_position - read_position < endpoint->capacity_frames)
+		room = endpoint->capacity_frames - (size_t)(write_position - read_position);
 	if (made - skip > room) {
 		skip = made - room;
 		shm->overruns++;
