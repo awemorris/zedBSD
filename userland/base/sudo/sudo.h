@@ -38,11 +38,11 @@
 #define SUDO_ENVIRONMENT_MAX		256U
 #define SUDO_ENVIRONMENT_STORAGE	(128U * 1024U)
 
-/* The longest name of a variable taken from the caller. */
+/* The longest name of a variable always kept. */
 #define SUDO_ENVIRONMENT_NAME_MAX	64U
 
-/* The longest value taken from the caller: of the variables always kept, and of the others -E keeps. */
-#define SUDO_ENVIRONMENT_VALUE_MAX		1024U
+/* The longest value of a variable always kept; the others -E keeps may be longer. */
+#define SUDO_ENVIRONMENT_VALUE_MAX	1024U
 
 /*
  * The room of a line of the log: 767 bytes and the end.  This system's
