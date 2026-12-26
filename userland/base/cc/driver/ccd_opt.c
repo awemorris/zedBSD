@@ -93,6 +93,8 @@ enum flag_action {
 	FLAG_NEWLINE_EOF_IS_NO_ERROR,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
+	FLAG_WARN_PRAGMAS,
+	FLAG_NO_WARN_PRAGMAS,
 	FLAG_SYNTAX_ONLY,
 	FLAG_NO_DEBUG,
 	FLAG_ZCC_OPT_LIST,
@@ -400,6 +402,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-Wno-error=newline-eof", FLAG_NEWLINE_EOF_IS_NO_ERROR },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
+	{ "-Wpragmas", FLAG_WARN_PRAGMAS },
+	{ "-Wno-pragmas", FLAG_NO_WARN_PRAGMAS },
 	{ "-fsyntax-only", FLAG_SYNTAX_ONLY },
 	{ "-fzcc-opt-list", FLAG_ZCC_OPT_LIST }
 };
@@ -2246,6 +2250,12 @@ apply_flag(
 		break;
 	case FLAG_NO_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 0;
+		break;
+	case FLAG_WARN_PRAGMAS:
+		options->no_warn_pragmas = 0;
+		break;
+	case FLAG_NO_WARN_PRAGMAS:
+		options->no_warn_pragmas = 1;
 		break;
 	case FLAG_SYNTAX_ONLY:
 		state->syntax_only = 1;
