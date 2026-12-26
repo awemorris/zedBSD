@@ -292,7 +292,7 @@ struct heap_space {
 	/* Which half is in use, and the end of the cells in it. */
 	unsigned graduate_used;
 	unsigned char *graduate_end;
-	/* While copying: the free part of the other half, and the first cell there not visited yet. */
+	/* While copying: the free part of the other half, and the first cell there not visited yet; to_next is NULL at any other time. */
 	unsigned char *to_next;
 	unsigned char *to_end;
 	unsigned char *to_scan;
@@ -495,10 +495,12 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * whether there was anything.  With it heap_weak_copied brings along what the
  * ephemerons hold, and nothing is left to visit when it returns.
  *
- * heap_copy_find answers, from there until heap_copy ends, whether the cell of
- * a value was reached so far, and where it is now.  Whoever has a slot that is
- * weak asks it, and looks at nothing of the young cell itself: one that was
- * not moved may be a stale object whose newer was.
+ * heap_copy_find answers, while heap_copy runs and at no other time, whether
+ * the cell of a value was reached so far, and where it is now.  Whoever has a
+ * slot that is weak asks it in a copy, and looks at nothing of the young cell
+ * itself: one that was not moved may be a stale object whose newer was.  After
+ * a marking whether a cell lives is told by the mark of its newest
+ * (vm_cell_newest, heap_is_marked) instead, for a young one as for any other.
  */
 int heap_copy(struct heap_space *space);
 void heap_copy_value(struct vm_visitor *visitor, vm_value *slot);
