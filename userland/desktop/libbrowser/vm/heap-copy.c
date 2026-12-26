@@ -165,6 +165,9 @@ heap_copy_value(
  *
  * It moves and visits nothing.  A cell that is not young counts as reached,
  * and so does a value that refers to no cell: both are stored as they are.
+ *
+ * It is asked only while a copy runs.  Before and after one, no young cell is
+ * where that would have put it, and every one would be told to be dead.
  */
 int
 heap_copy_find(
@@ -176,6 +179,8 @@ heap_copy_find(
 	struct vm_cell *made;
 	int young;
 	int done;
+
+	assert(space->to_next != NULL);
 
 	/* A copy leaves everything else where it is. */
 	*now = value;
@@ -654,4 +659,7 @@ copy_finish(
 	space->head.nursery_next = space->young;
 	space->graduate_used ^= 1U;
 	space->graduate_end = space->to_next;
+
+	/* No copy runs any more, which whoever asks about one is told by this. */
+	space->to_next = NULL;
 }

@@ -55,7 +55,7 @@ vm_native_new(
 
 	assert((class->cell.flags & VM_CELL_NATIVE) != 0U);
 	assert(class->cell.weak == NULL);
-	assert(class->cell.visit != NULL || (class->cell.flags & VM_CELL_LEAF) != 0U);
+	assert((class->cell.visit == NULL) == ((class->cell.flags & VM_CELL_LEAF) != 0U));
 	assert(bytes >= sizeof(*native));
 
 	/* The body is a fixed cell, whose type the class begins with. */
