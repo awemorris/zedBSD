@@ -105,8 +105,8 @@
 /* The lanes of a warp: a padded compute group has one more than the warps of the unit but one. */
 #define GSI1_UNIT_WARP_LANES		32U
 
-/* The largest hardware group the pipeline state's fields hold: x and y of 10 bits, z up to 64. */
-#define GSI1_GROUP_AXIS_MAX		1023U
+/* The largest hardware group the pipeline state accepts: x and y up to 256, z up to 64. */
+#define GSI1_GROUP_AXIS_MAX		256U
 #define GSI1_GROUP_DEPTH_MAX		64U
 
 /* The most invocations a hardware group runs. */
@@ -1784,6 +1784,11 @@ compute_prologue(
 
 	/* A hardware group the pipeline state cannot hold is refused before anything is lowered. */
 	need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
+	if (need > GSI1_GROUP_INVOCATIONS_MAX) {
+		error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup of more invocations than a hardware group runs");
+		return error;
+	}
+
 	error = factor_group(need, lowering->options.unit_lanes, group);
 	if (error != 0) {
 		error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup whose hardware group the pipeline state cannot hold");
