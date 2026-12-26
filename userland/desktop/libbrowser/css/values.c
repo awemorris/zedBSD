@@ -10855,7 +10855,7 @@ values_single(
 		return 0;
 	}
 
-	/* column-count: auto or a positive integer (0 for auto). */
+	/* column-count: auto or a positive integer, clamped to 65535 (0 for auto). */
 	if (property == CSS_PROP_COLUMN_COUNT) {
 		value->kind = CSS_VALUE_NUMBER;
 		if (css_ident_equal(&tokens[0], "auto")) {
@@ -10864,7 +10864,7 @@ values_single(
 		}
 		if (tokens[0].type != CSS_TOKEN_NUMBER || !tokens[0].integer || tokens[0].number < 1)
 			return EINVAL;
-		value->number = (float)tokens[0].number;
+		value->number = tokens[0].number > 65535.0 ? 65535.0f : (float)tokens[0].number;
 		return 0;
 	}
 

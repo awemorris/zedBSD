@@ -23736,7 +23736,7 @@ cascade_apply(
 		style->table_layout = value->keyword;
 		break;
 	case CSS_PROP_COLUMN_COUNT:
-		style->multicol_count = (int)value->number;
+		style->multicol_count = value->number > 65535.0f ? 65535 : (int)value->number;
 		break;
 	case CSS_PROP_COLUMN_WIDTH:
 		{
