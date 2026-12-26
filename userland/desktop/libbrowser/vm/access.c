@@ -2822,7 +2822,6 @@ vm_for_in_next(
 	int *done)
 {
 	struct access_for_in *state;
-	struct vm_string *string;
 	struct wb_vector names;
 	vm_value candidate;
 	vm_key canonical;
@@ -2904,10 +2903,9 @@ vm_for_in_next(
 				continue;
 
 			/* The yielded name is a string, while its canonical key remains owned by the visited list. */
-			status = vm_to_string(realm, canonical, &string);
+			status = vm_value_to_string(realm, canonical, key);
 			if (status != 0)
 				goto cleanup;
-			*key = vm_value_cell(string);
 			*done = 0;
 			goto cleanup;
 		}
@@ -3956,8 +3954,8 @@ access_constructor_name(
 {
 	struct vm_function *target;
 	struct vm_function *next;
-	struct vm_string *own;
 	const struct vm_cell *cell;
+	vm_value own;
 	unsigned bound;
 	unsigned index;
 	int is_cell;
@@ -3979,22 +3977,22 @@ access_constructor_name(
 	}
 
 	/* The target's name: its code's, or a native function's property. */
-	own = NULL;
+	own = VM_VALUE_EMPTY;
 	if (target != NULL && target->bound_target == VM_VALUE_UNDEFINED) {
 		if (target->code != NULL)
-			own = target->code->name;
+			own = vm_value_cell(target->code->name);
 		else
-			own = vm_function_debug_name(realm->heap, target);
+			own = vm_function_debug_value(realm->heap, target);
 	}
-	if (bound == 0U && (own == NULL || own->length == 0U))
+	if (bound == 0U && (own == VM_VALUE_EMPTY || vm_text_length(vm_text_of(own)) == 0U))
 		return 0;
 
 	/* #<, each bound, the name and >. */
 	status = wb_buffer_append_string(name, "#<");
 	for (index = 0; status == 0 && index < bound; index++)
 		status = wb_buffer_append_string(name, "bound ");
-	if (status == 0 && own != NULL)
-		status = vm_string_to_utf8(own, name);
+	if (status == 0 && own != VM_VALUE_EMPTY)
+		status = vm_text_to_utf8(vm_text_of(own), name);
 	if (status == 0)
 		status = wb_buffer_append_string(name, ">");
 	*named = 1;
@@ -4330,7 +4328,6 @@ access_proxy_get(
 	vm_value *result)
 {
 	struct vm_descriptor descriptor;
-	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
@@ -4384,10 +4381,9 @@ access_proxy_get(
 	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
-		status = vm_to_string(realm, key, &string);
+		status = vm_value_to_string(realm, key, &args[1]);
 		if (status != 0)
 			goto cleanup;
-		args[1] = vm_value_cell(string);
 	}
 
 	/* A property trap receives the actual target, a string or symbol key, and the original receiver. */
@@ -4508,7 +4504,6 @@ access_proxy_has(
 	int *found)
 {
 	struct vm_descriptor descriptor;
-	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
@@ -4564,10 +4559,9 @@ access_proxy_has(
 	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
-		status = vm_to_string(realm, key, &string);
+		status = vm_value_to_string(realm, key, &args[1]);
 		if (status != 0)
 			goto cleanup;
-		args[1] = vm_value_cell(string);
 	}
 
 	/* Has receives exactly the actual target and a string-or-symbol property key. */
@@ -4719,7 +4713,6 @@ access_proxy_get_own(
 	int *found)
 {
 	struct vm_descriptor current;
-	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
@@ -4775,10 +4768,9 @@ access_proxy_get_own(
 	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
-		status = vm_to_string(realm, key, &string);
+		status = vm_value_to_string(realm, key, &args[1]);
 		if (status != 0)
 			goto cleanup;
-		args[1] = vm_value_cell(string);
 	}
 
 	/* The trap receives only the original target and normalized property key with handler as this. */
@@ -4882,7 +4874,6 @@ access_proxy_define(
 	int *done)
 {
 	struct vm_descriptor current;
-	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
@@ -4950,10 +4941,9 @@ access_proxy_define(
 	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
-		status = vm_to_string(realm, key, &string);
+		status = vm_value_to_string(realm, key, &args[1]);
 		if (status != 0)
 			goto cleanup;
-		args[1] = vm_value_cell(string);
 	}
 
 	/* A trap sees exactly the present descriptor fields as ordinary writable data properties. */
@@ -5368,7 +5358,6 @@ access_proxy_set(
 	int *done)
 {
 	struct vm_descriptor current;
-	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
@@ -5423,10 +5412,9 @@ access_proxy_set(
 	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
-		status = vm_to_string(realm, key, &string);
+		status = vm_value_to_string(realm, key, &args[1]);
 		if (status != 0)
 			goto cleanup;
-		args[1] = vm_value_cell(string);
 	}
 
 	/* The handler receives the target, normalized key, original value and original receiver as four arguments. */
@@ -5865,7 +5853,6 @@ access_proxy_delete(
 	int *deleted)
 {
 	struct vm_descriptor current;
-	struct vm_string *string;
 	vm_value target;
 	vm_value handler;
 	vm_value method;
@@ -5920,10 +5907,9 @@ access_proxy_delete(
 	args[1] = key;
 	is_symbol = access_is_symbol(key);
 	if (!is_symbol) {
-		status = vm_to_string(realm, key, &string);
+		status = vm_value_to_string(realm, key, &args[1]);
 		if (status != 0)
 			goto cleanup;
-		args[1] = vm_value_cell(string);
 	}
 
 	/* The handler receives exactly its original target and string-or-symbol key. */
@@ -6230,7 +6216,6 @@ access_property_key_list(
 	const vm_value *source,
 	struct wb_vector *keys)
 {
-	struct vm_string *string;
 	vm_key length_key;
 	vm_key index_key;
 	vm_key key;
@@ -6282,10 +6267,7 @@ access_property_key_list(
 		if (index <= 2147483647U) {
 			index_key = vm_value_int32((int32_t)index);
 		} else {
-			status = vm_to_string(realm, vm_value_number((double)index), &string);
-			if (status != 0)
-				goto cleanup;
-			status = vm_key_from_string(realm->heap, string, &index_key);
+			status = vm_to_key(realm, vm_value_number((double)index), &index_key);
 			if (status != 0)
 				goto cleanup;
 		}
@@ -6304,7 +6286,7 @@ access_property_key_list(
 		/* Only primitive strings are canonicalized into the VM's index-or-atom representation. */
 		key = value;
 		if (is_string) {
-			status = vm_key_from_string(realm->heap, (struct vm_string *)vm_value_as_cell(value), &key);
+			status = vm_key_from_text(realm->heap, vm_text_of(value), &key);
 			if (status != 0)
 				goto cleanup;
 		}

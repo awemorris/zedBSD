@@ -1307,7 +1307,6 @@ int vm_string_to_utf8(const struct vm_string *string, struct wb_buffer *buffer);
 int vm_string_append_units(const struct vm_string *string, struct wb_units *units);
 
 /* Atoms (atom.c). */
-struct vm_string *vm_atom(struct vm_heap *heap, struct vm_string *string);
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
@@ -1332,7 +1331,6 @@ int vm_value_is_htmldda(vm_value value);
 int vm_value_is_string(vm_value value);
 int vm_value_is_array_index(vm_value key, uint32_t *index);
 int vm_key_array_index(vm_value key, uint32_t *index);
-int vm_key_from_string(struct vm_heap *heap, struct vm_string *string, vm_value *key);
 vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
 
 /*
@@ -1501,7 +1499,7 @@ extern const struct vm_cell_type vm_script_source_type;
 extern const struct vm_cell_type vm_stack_trace_type;
 struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
-struct vm_string *vm_function_debug_name(struct vm_heap *heap, struct vm_function *function);
+vm_value vm_function_debug_value(struct vm_heap *heap, struct vm_function *function);
 vm_value vm_running_source(const struct vm_realm *realm);
 struct vm_function *vm_running_frame(const struct vm_realm *realm, uint32_t *line, uint32_t *column);
 uint32_t vm_running_base(const struct vm_realm *realm);
@@ -1573,7 +1571,6 @@ uint64_t vm_bigint_to_uint64(const struct vm_bigint *big);
 int vm_bigint_from_uint64(struct vm_heap *heap, uint64_t value, vm_value *result);
 int vm_to_int32(struct vm_realm *realm, vm_value value, int32_t *number);
 int vm_to_uint32(struct vm_realm *realm, vm_value value, uint32_t *number);
-int vm_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
 int vm_to_key(struct vm_realm *realm, vm_value value, vm_value *key);
 int vm_strict_equals(vm_value left, vm_value right);
 int vm_loose_equals(struct vm_realm *realm, vm_value left, vm_value right, int *equal);
@@ -1600,8 +1597,6 @@ int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
 int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
 int vm_throw_string_length(struct vm_realm *realm);
 int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
-int vm_concat(struct vm_realm *realm, const struct vm_string *left, const struct vm_string *right, struct vm_string **result);
-int vm_units_string(struct vm_realm *realm, const uint16_t *units, size_t length, struct vm_string **result);
 int vm_is_space(uint16_t unit);
 
 /*
@@ -1974,7 +1969,6 @@ int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_va
 struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
 struct vm_string *vm_string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, size_t length);
-struct vm_string *vm_string_from_unit(struct vm_heap *heap, uint16_t unit);
 struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
 
 /* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young.  It is not one that stays where it is (vm_string_fix). */

@@ -231,28 +231,30 @@ vm_value_is_array_index(
 /*
  * Makes the property key of a string: an int32 when the string is an array
  * index in canonical form ("0", "17", never "017") below 2^31, its atom
- * otherwise.
+ * otherwise.  No cell that moves is made.
  */
 int
-vm_key_from_string(
+vm_key_from_text(
 	struct vm_heap *heap,
-	struct vm_string *string,
+	const struct vm_text *text,
 	vm_value *key)
 {
 	struct vm_string *atom;
 	uint64_t number;
-	uint32_t index;
+	size_t length;
+	size_t index;
 	uint16_t unit;
 	uint16_t first;
 	int canonical;
 
 	/* Digits only, without a leading zero (but "0" itself), below 2^31. */
 	canonical = 0;
-	if (string->length != 0 && string->length <= 10U)
+	length = vm_text_length(text);
+	if (length != 0 && length <= 10U)
 		canonical = 1;
 	number = 0;
-	for (index = 0; canonical && index < string->length; index++) {
-		unit = vm_string_at(string, index);
+	for (index = 0; canonical && index < length; index++) {
+		unit = vm_text_at(text, index);
 		if (unit < '0' || unit > '9')
 			canonical = 0;
 		number = number * 10U + (uint64_t)(unit - '0');
@@ -260,9 +262,9 @@ vm_key_from_string(
 
 	/* A leading zero makes a string that is not the index's canonical form. */
 	first = 0;
-	if (string->length != 0)
-		first = vm_string_at(string, 0);
-	if (canonical && string->length > 1U && first == '0')
+	if (length != 0)
+		first = vm_text_at(text, 0);
+	if (canonical && length > 1U && first == '0')
 		canonical = 0;
 
 	/* An index past int32 stays a string. */
@@ -276,7 +278,7 @@ vm_key_from_string(
 	}
 
 	/* Any other string is its atom. */
-	atom = vm_atom(heap, string);
+	atom = vm_atom_from_text(heap, text);
 	if (atom == NULL)
 		return ENOMEM;
 

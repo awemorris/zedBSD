@@ -959,21 +959,20 @@ vm_script_source_of(
 
 /*
  * Reports the name a function is known by in a call stack (V8's debug
- * name): the name data property it has or inherits, when that is a string
- * (NULL when the string is empty, unless it is the empty name the function
- * was made with); else the name its code was given, or, when that is
- * empty, the name inferred from what the function was assigned to; NULL
- * when it has none.  Nothing is run: a getter is not called, and nothing is
- * allocated.
+ * name), a string: the name data property it has or inherits, when that is a
+ * string (VM_VALUE_EMPTY when the string is empty, unless it is the empty
+ * name the function was made with); else the name its code was given, or,
+ * when that is empty, the name inferred from what the function was assigned
+ * to; VM_VALUE_EMPTY when it has none.  Nothing is run: a getter is not
+ * called, and nothing is allocated.
  */
-struct vm_string *
-vm_function_debug_name(
+vm_value
+vm_function_debug_value(
 	struct vm_heap *heap,
 	struct vm_function *function)
 {
 	struct vm_property property;
 	struct vm_object *holder;
-	struct vm_string *name;
 	vm_value key;
 	unsigned depth;
 	int found;
@@ -994,13 +993,12 @@ vm_function_debug_name(
 			is_string = vm_value_is_string(*property.value);
 			if (!is_string)
 				break;
-			name = (struct vm_string *)vm_value_as_cell(*property.value);
-			if (name->length != 0U)
-				return name;
+			if (vm_text_length(vm_text_of(*property.value)) != 0U)
+				return *property.value;
 
 			/* An empty name that was defined is the name; the default one says nothing (V8 skips its accessor). */
 			if (holder != &function->object || (function->object.flags & VM_OBJECT_DEFAULT_NAME) == 0U)
-				return NULL;
+				return VM_VALUE_EMPTY;
 			break;
 		}
 		holder = holder->prototype;
@@ -1009,14 +1007,14 @@ vm_function_debug_name(
 
 	/* Else the name the code was given. */
 	if (function->code == NULL)
-		return NULL;
+		return VM_VALUE_EMPTY;
 	if (function->code->name != NULL && function->code->name->length != 0U)
-		return function->code->name;
+		return vm_value_cell(function->code->name);
 
 	/* Else the name inferred from what it was assigned to. */
 	if (function->code->inferred_name != NULL && function->code->inferred_name->length != 0U)
-		return function->code->inferred_name;
-	return NULL;
+		return vm_value_cell(function->code->inferred_name);
+	return VM_VALUE_EMPTY;
 }
 
 /*

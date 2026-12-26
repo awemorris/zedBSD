@@ -132,27 +132,6 @@ vm_string_new_utf8(
 }
 
 /*
- * Makes the string of one UTF-16 unit.
- */
-int
-vm_string_new_unit(
-	struct vm_heap *heap,
-	uint16_t unit,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* A common character's string is one the heap keeps. */
-	string = vm_string_from_unit(heap, unit);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
-/*
  * Makes the string of one string's characters followed by another's.
  */
 int
