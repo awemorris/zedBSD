@@ -772,7 +772,7 @@ bounds_empty_place(
 		else if (last == holder->line_count)
 			last = index;
 	}
-	if (at != NULL && (size_t)(at_line - holder->lines) < first && (first < holder->line_count || !holder->vertical_inline))
+	if (at != NULL && (size_t)(at_line - holder->lines) < first)
 		at = NULL;
 	if (after != NULL && ((size_t)(after_line - holder->lines) < first || (last < holder->line_count && (size_t)(after_line - holder->lines) > last))) {
 		after = NULL;
@@ -816,11 +816,18 @@ bounds_empty_place(
 		return;
 	}
 
-	/* With no line in a vertical block: the block-start and inline-start corner. */
+	/* With no vertical line from the forced break before it on: the next empty line's block-start and inline-start corner. */
 	if (at == NULL) {
 		rect.x = left;
-		if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		if (holder->line_count != 0) {
+			line = &holder->lines[holder->line_count - 1U];
+			if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL)
+				rect.x = left + line->y;
+			else
+				rect.x = left + line->y + line->height;
+		} else if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
 			rect.x = left + holder->width;
+		}
 		rect.y = top;
 		if ((holder->style->direction == CSS_DIRECTION_RTL) !=
 		    (holder->style->writing_mode == CSS_WRITING_VERTICAL_LR && holder->style->writing_sideways != 0))
