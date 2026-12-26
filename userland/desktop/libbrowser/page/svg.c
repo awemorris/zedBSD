@@ -400,7 +400,7 @@ struct svg_run {
 	struct svg_kept_tile tiles[SVG_TILES_KEPT];
 	int tiles_next;
 	unsigned long visits;
-	/* The elements visited for bounding boxes, and whether the last box or basic shape could not be told (a text has none here). */
+	/* The elements visited for bounding boxes, and whether the last box or basic shape could not be told (no font, visit limit, or auto-sized image). */
 	unsigned long box_visits;
 	int box_unknown;
 	/* When set, svg_reference_box for run->root returns root_box (the CSS-px box of the root clip-path). */
@@ -2517,6 +2517,7 @@ svg_text_glyph(
 		top = -ascent;
 		bottom = descent;
 		if (glyph.width > 0 && glyph.height > 0) {
+			/* text_glyph width is the bitmap stride (one pixel wider than the ink), so subtract 1 on the right edge. */
 			ink_left = (float)glyph.left * scale;
 			ink_right = (float)(glyph.left + glyph.width - 1) * scale;
 			ink_top = -(float)glyph.top * scale;
@@ -5738,7 +5739,7 @@ svg_transform_of(
 			boxed = 0;
 	}
 
-	/* A drawing without the page's style reads the attribute, and so does an element with no bounding box here (a group, a text, a use). */
+	/* A drawing without the page's style reads the attribute, and so does an element with no bounding box here (for example a text or use without a run). */
 	if (computed == NULL || !boxed) {
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, "transform", &buffer);
@@ -5992,6 +5993,7 @@ svg_reference_box_walk(
 	int is_container;
 	int error;
 
+	/* Nested too deep produces no box. */
 	*has = 0;
 	if (depth > SVG_DEPTH)
 		return 0;
@@ -6027,17 +6029,22 @@ svg_reference_box_walk(
 		}
 	}
 
+	/* Container elements union the transformed bounding boxes of their rendered children. */
 	is_container = is_viewport || svg_name_is(element, "g") || svg_name_is(element, "a") ||
 	    svg_name_is(element, "switch") || svg_name_is(element, "svg");
 	if (is_container) {
 		saved_width = svg_view_width;
 		saved_height = svg_view_height;
+
+		/* Switches the percentage viewport size when entering a nested viewport. */
 		if (is_viewport) {
 			if (!svg_viewport_transform(element, use, style->font_size, vrect, &viewport_matrix, &next_width, &next_height))
 				return 0;
 			svg_view_width = next_width;
 			svg_view_height = next_height;
 		}
+
+		/* Selects the single active child of a <switch>. */
 		only = NULL;
 		if (svg_name_is(element, "switch")) {
 			only = svg_switch_choice(&element->node);
@@ -6047,6 +6054,8 @@ svg_reference_box_walk(
 				return 0;
 			}
 		}
+
+		/* Walks rendered SVG children and unions each child's transformed box. */
 		bounds[0] = 0.0f;
 		bounds[1] = 0.0f;
 		bounds[2] = 0.0f;
@@ -6063,6 +6072,8 @@ svg_reference_box_walk(
 				continue;
 			if (svg_never_drawn(sub) && !svg_name_is(sub, "foreignObject"))
 				continue;
+
+			/* Stops early when the box is already unknown or visit/use limits are reached. */
 			if (run != NULL) {
 				if (run->box_unknown)
 					break;
@@ -6073,6 +6084,8 @@ svg_reference_box_walk(
 				if (run->use_count >= SVG_USE_DEPTH && svg_name_is(sub, "use"))
 					continue;
 			}
+
+			/* Resolves the child's inherited style and local transform before recursing. */
 			child_style = *style;
 			child_style.opacity = 1.0f;
 			child_style.image_zoom = 0.0f;
@@ -6094,6 +6107,8 @@ svg_reference_box_walk(
 		free(copy);
 		svg_view_width = saved_width;
 		svg_view_height = saved_height;
+
+		/* Converts the accumulated union to (x, y, width, height), mapping out of a nested viewport. */
 		if (error == 0 && *has) {
 			inner_box[0] = bounds[0];
 			inner_box[1] = bounds[1];
@@ -6123,9 +6138,12 @@ svg_reference_box_walk(
 			return 0;
 		if (run->use_count >= SVG_USE_DEPTH)
 			return 0;
+
 		/* At the deepest <use> level, a target group whose children are all <use> or non-rendered elements produces no box. */
 		if (run->use_count + 1 >= SVG_USE_DEPTH && svg_group_only_uses(target))
 			return 0;
+
+		/* Pushes the <use> copy onto the stack so target style resolution inherits from the <use>. */
 		child_style = *style;
 		child_style.opacity = 1.0f;
 		child_style.image_zoom = 0.0f;
@@ -6148,6 +6166,8 @@ svg_reference_box_walk(
 		}
 		run->use_count--;
 		free(copy);
+
+		/* Applies the target's transform and, for a nested <use>, the <use>'s own x and y offset. */
 		if (error == 0 && child_has) {
 			bounds[0] = 0.0f;
 			bounds[1] = 0.0f;
@@ -6166,7 +6186,7 @@ svg_reference_box_walk(
 		return error;
 	}
 
-	/* Leaf element: basic shape, path, image, foreignObject, or text in its own user space. */
+	/* Leaf element: text box expanded by stroke-width when stroke-box is requested. */
 	if (svg_name_is(element, "text")) {
 		error = svg_text_box(run, element, style, box, has);
 		if (error == 0 && *has && with_stroke && !style->stroke_none && style->stroke_width > 0.0f) {
@@ -6178,6 +6198,8 @@ svg_reference_box_walk(
 		}
 		return error;
 	}
+
+	/* Leaf element: <image> or <foreignObject> uses its explicit rectangle (auto size is unknown). */
 	if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
 		x = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
 		y = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
@@ -6192,6 +6214,8 @@ svg_reference_box_walk(
 		}
 		return 0;
 	}
+
+	/* Leaf element: basic shape or path outline in local coordinates, expanded for stroke-box when requested. */
 	identity.a = 1.0f;
 	identity.b = 0.0f;
 	identity.c = 0.0f;
@@ -10593,9 +10617,8 @@ svg_shape_css_length(
 }
 
 /*
- * Builds an SVG clip outline from a CSS basic shape (circle, ellipse, inset, polygon, path, or geometry box).  The run's
- * box_unknown is set when the outline cannot be told (the box has a text in it, or the shape is a shape()): the caller
- * then clips nothing.
+ * Builds an SVG clip outline from a CSS basic shape (circle, ellipse, inset, polygon, path, shape, or geometry box).
+ * The run's box_unknown is set when the reference box or shape cannot be told: the caller then clips nothing.
  */
 static int
 svg_clip_shape_build(
@@ -11929,10 +11952,14 @@ svg_viewport_transform(
 	y = svg_parse_attribute_number(element, "y", font_size, 0.0f);
 	width = svg_parse_attribute_number(element, "width", font_size, svg_view_width);
 	height = svg_parse_attribute_number(element, "height", font_size, svg_view_height);
+
+	/* A <use> overrides the target <svg> or <symbol> width and height when specified. */
 	if (use != NULL) {
 		width = svg_parse_attribute_number(use, "width", font_size, width);
 		height = svg_parse_attribute_number(use, "height", font_size, height);
 	}
+
+	/* Refuses an empty viewport or a zero-area viewBox. */
 	if (!(width > 0.0f) || !(height > 0.0f))
 		return 0;
 	view = svg_view_box_read(element, box);
@@ -11952,6 +11979,8 @@ svg_viewport_transform(
 		svg_view_box_matrix(box, width, height, &aspect, &fit);
 		svg_matrix_multiply(inner, &place, &fit);
 	}
+
+	/* Reports the viewport rectangle and the inner percentage reference size. */
 	rect[0] = x;
 	rect[1] = y;
 	rect[2] = width;
