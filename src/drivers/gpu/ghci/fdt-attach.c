@@ -327,15 +327,22 @@ interrupt_release(
 	return 0;
 }
 
-/* Answers a request to turn bus mastering on or off: the SoC has no switch. */
+/*
+ * Answers a request to turn bus mastering on or off.  The SoC has no switch:
+ * the GPU always reaches memory, so off is refused, and a stop whose reset
+ * did not end keeps the memory the GPU may still use.
+ */
 static int
 bus_master(
 	struct ghci_device *device,
 	int on)
 {
 	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(on);
 
-	/* Succeeded: the GPU reaches memory, and only its reset ends that. */
+	/* Only the GPU's reset ends its accesses. */
+	if (!on)
+		return ENOTSUP;
+
+	/* Succeeded: the GPU reaches memory. */
 	return 0;
 }

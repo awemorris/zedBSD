@@ -500,7 +500,7 @@ run_filled(
 	expect("polled", (uint64_t)started->polled, 0U);
 	expect("bus record", started->bus == (void *)started, 1U);
 	expect("bus master on", (uint64_t)started->bus_ops->bus_master(started, 1), 0U);
-	expect("bus master off", (uint64_t)started->bus_ops->bus_master(started, 0), 0U);
+	expect("bus master off", (uint64_t)started->bus_ops->bus_master(started, 0), (uint64_t)ENOTSUP);
 	expect_events("interrupt take", take, 3);
 
 	/* A tree with no status is enabled, but a GPU already started is not started again. */
