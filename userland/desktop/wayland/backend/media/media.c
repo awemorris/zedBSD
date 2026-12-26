@@ -544,6 +544,12 @@ media_release(
 	if (job->descriptor >= 0)
 		close(job->descriptor);
 	free(job->request);
+
+	/* The slot owns nothing now: the queue's close releases it again. */
+	job->input = -1;
+	job->output = -1;
+	job->descriptor = -1;
+	job->request = NULL;
 }
 
 /* Allocates an anonymous regular response stream with no inherited stdio owner. */

@@ -711,6 +711,8 @@ struct bind_intersection {
  */
 enum bind_link_status { BIND_LINK_NONE, BIND_LINK_PENDING, BIND_LINK_LOADED, BIND_LINK_FAILED };
 
+struct bind_style_sheet;
+
 /*
  * A link's sheet as the host keeps it.  For LOADED and FAILED, location is the key of the host's table (valid while the
  * host lives); for LOADED, bytes and length are the sheet's text (UTF-8, no byte order mark); clean says whether the
@@ -1008,6 +1010,10 @@ struct bind_host {
 	double (*animation_time)(void *context);
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
+	/* Lists the CSS transitions and animations the page runs under root (in composite order), after bringing style and layout up to date. 0 or ENOMEM (may be NULL). */
+	int (*css_animations)(void *context, const struct dom_node *root, struct wb_vector *out);
+	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. 0, ENOENT or EINVAL (may be NULL). */
+	int (*css_animation_control)(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
 	/*
 	 * Sets an element's animation a script gave it (Element.animate) of a number: its keyframes (the text of an @keyframes rule's
 	 * block), its timing (no name, no timing function), the easing of its whole iteration, and the time it is at (seconds), which runs
@@ -1101,6 +1107,14 @@ struct bind_host {
 	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
 	 */
 	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
+	/*
+	 * Tells what the sheet an @import rule names is, for the sheet of a <style> or <link> element of the window's document
+	 * (element is that one).  base is the location of the sheet that holds the rule (NULL: a <style> element's own rule, whose
+	 * URL is written against the element's base URL); url is the rule's URL.  A location the host has not met is fetched.  For
+	 * LOADED and FAILED the state is as link_sheet_state's and href has the URL the CSSOM shows (no fragment) appended.  Only
+	 * the thread that runs the document's scripts calls it.  May be NULL: no @import has a sheet.  0 or ENOMEM.
+	 */
+	int (*import_sheet_state)(void *context, struct dom_element *element, const char *base, const char *url, struct bind_link_state *state, struct wb_buffer *href);
 	/*
 	 * A frame's cascade keeps its style engine over the changes of its document, dropping what they reach, instead of
 	 * making it again for each (0: made again; the cache of style and layout is off).
@@ -1457,9 +1471,15 @@ struct dom_document *bind_window_child_document(struct bind_window *window);
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
 /*
  * What the cascade does with the sheet of a <link> that names location: BIND_SHEET_EDITED (units then has the sheet's text as
- * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  Makes no sheet.
+ * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  *sheet gets that
+ * CSSOM sheet, or NULL.  Makes no sheet.
  */
-int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use);
+int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use, struct bind_style_sheet **sheet);
+/*
+ * The same for the sheet of the @import rule that begins at start in the text parent's sheet is parsed from and names
+ * location (parent: the CSSOM sheet of the importing sheet, or NULL when there is none, which uses it as fetched).
+ */
+int bind_import_sheet_use(struct bind_style_sheet *parent, size_t start, const char *location, struct wb_units *units, enum bind_sheet_use *use, struct bind_style_sheet **sheet);
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);

@@ -2023,6 +2023,10 @@ list_canvas(
 		return tree->root;
 	}
 
+	/* Containment on the root or body stops background propagation from the body. */
+	if (layout_propagation_stopped(tree->root))
+		return NULL;
+
 	/* Otherwise the body's, when the root's first block is the body. */
 	body = tree->root->first_child;
 	while (body != NULL && body->node == NULL)

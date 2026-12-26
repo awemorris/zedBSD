@@ -819,7 +819,12 @@ kwl_rdp_open(
 	return 0;
 }
 
-/* Recreates offscreen image and encoder for a dynamic resize. */
+/*
+ * Recreates offscreen image and encoder for a dynamic resize, the old ones
+ * gone first; *out_image is the image there is now.  An error leaves none
+ * (VK_NULL_HANDLE) and no size, so that the next call makes them whatever
+ * its size.
+ */
 int
 kwl_rdp_resize(
 	struct kwl_server *server,
@@ -835,6 +840,8 @@ kwl_rdp_resize(
 	kwl_rdp_clamp_size(&width, &height);
 	if (width == rdp->width && height == rdp->height) {
 		__atomic_store_n(&rdp->force_key, 1U, __ATOMIC_RELEASE);
+		if (out_image != NULL)
+			*(VkImage *)out_image = rdp->image;
 		return 0;
 	}
 
@@ -842,8 +849,14 @@ kwl_rdp_resize(
 	vkDeviceWaitIdle(rdp->device);
 	rdp_destroy_targets(rdp);
 	err = rdp_create_targets(rdp, width, height);
-	if (err != 0)
+	if (err != 0) {
+		rdp_destroy_targets(rdp);
+		rdp->width = 0U;
+		rdp->height = 0U;
+		if (out_image != NULL)
+			*(VkImage *)out_image = VK_NULL_HANDLE;
 		return err;
+	}
 	if (out_image != NULL)
 		*(VkImage *)out_image = rdp->image;
 	kwl_output_size_set(server, width, height, 0U, server->scale_wanted);

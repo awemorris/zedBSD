@@ -50,6 +50,7 @@ static struct js_node *stmt_import_attributes(struct js_parser *parser);
 static int stmt_is_lexical(struct js_parser *parser);
 static int stmt_next_is(struct js_parser *parser, int punctuator);
 static int stmt_is_async_function(struct js_parser *parser);
+static int stmt_is_labeled_function(const struct js_node *node);
 static struct js_node *stmt_binding_array(struct js_parser *parser);
 static struct js_node *stmt_binding_object(struct js_parser *parser);
 static struct js_node *stmt_binding_element(struct js_parser *parser);
@@ -511,6 +512,8 @@ stmt_if(
 	struct js_parser *parser)
 {
 	struct js_node *node;
+	int labeled_function;
+	int generator;
 
 	/* The test. */
 	node = js_node_new(parser, JS_NODE_IF);
@@ -522,10 +525,16 @@ stmt_if(
 	/* The consequent. */
 	js_next_regexp(parser);
 	if (parser->lexer.token.keyword == JS_W_FUNCTION && !parser->context.strict) {
+		generator = stmt_next_is(parser, JS_P_STAR);
+		if (generator)
+			js_fail(parser, "a generator declaration cannot be an if branch");
 		node->second = js_node_new(parser, JS_NODE_BLOCK);
 		node->second->first = stmt_function_declaration(parser, 0);
 	} else {
 		node->second = stmt_statement(parser);
+		labeled_function = stmt_is_labeled_function(node->second);
+		if (labeled_function)
+			js_fail_at(parser, node->second->line, node->second->column, "a labeled function declaration cannot be an if branch");
 	}
 
 	/* The alternate. */
@@ -533,10 +542,16 @@ stmt_if(
 		js_next(parser);
 		js_next_regexp(parser);
 		if (parser->lexer.token.keyword == JS_W_FUNCTION && !parser->context.strict) {
+			generator = stmt_next_is(parser, JS_P_STAR);
+			if (generator)
+				js_fail(parser, "a generator declaration cannot be an if branch");
 			node->third = js_node_new(parser, JS_NODE_BLOCK);
 			node->third->first = stmt_function_declaration(parser, 0);
 		} else {
 			node->third = stmt_statement(parser);
+			labeled_function = stmt_is_labeled_function(node->third);
+			if (labeled_function)
+				js_fail_at(parser, node->third->line, node->third->column, "a labeled function declaration cannot be an if branch");
 		}
 	}
 
@@ -628,6 +643,8 @@ stmt_for(
 				js_fail(parser, "for (async of ...) is not allowed");
 			if (starts_let)
 				js_fail(parser, "for (let of ...) is not allowed");
+			if (init->kind == JS_NODE_ASSIGN)
+				js_fail_at(parser, init->line, init->column, "invalid left-hand side in for-of");
 			parser->no_in = 2;
 			init = js_to_pattern(parser, init, 0);
 			parser->no_in = no_in;
@@ -658,6 +675,8 @@ stmt_for(
 			    (parser->context.strict || init->op != JS_P_VAR || init->first->first->kind != JS_NODE_IDENTIFIER))
 				js_fail(parser, "for-in declaration cannot have an initializer");
 		} else {
+			if (init->kind == JS_NODE_ASSIGN)
+				js_fail_at(parser, init->line, init->column, "invalid left-hand side in for-in");
 			parser->no_in = 2;
 			init = js_to_pattern(parser, init, 0);
 			parser->no_in = no_in;
@@ -703,6 +722,7 @@ stmt_loop_body(
 {
 	struct js_node *body;
 	int in_iteration;
+	int labeled_function;
 
 	/* The body counts as inside a loop. */
 	in_iteration = parser->context.in_iteration;
@@ -712,6 +732,11 @@ stmt_loop_body(
 		js_fail(parser, "a declaration cannot be a loop's body");
 	body = stmt_statement(parser);
 	parser->context.in_iteration = in_iteration;
+
+	/* A labeled function declaration cannot be a loop's body. */
+	labeled_function = stmt_is_labeled_function(body);
+	if (labeled_function)
+		js_fail_at(parser, body->line, body->column, "a labeled function declaration cannot be a loop's body");
 
 	/* Succeeded: the body. */
 	return body;
@@ -836,6 +861,7 @@ stmt_with(
 	struct js_parser *parser)
 {
 	struct js_node *node;
+	int labeled_function;
 
 	/* Not in strict code. */
 	if (parser->context.strict)
@@ -851,6 +877,11 @@ stmt_with(
 	if (parser->lexer.token.keyword == JS_W_FUNCTION || parser->lexer.token.keyword == JS_W_CLASS)
 		js_fail(parser, "a declaration cannot be with's body");
 	node->fourth = stmt_statement(parser);
+
+	/* A labeled function declaration cannot be with's body. */
+	labeled_function = stmt_is_labeled_function(node->fourth);
+	if (labeled_function)
+		js_fail_at(parser, node->fourth->line, node->fourth->column, "a labeled function declaration cannot be with's body");
 
 	/* Succeeded: the with. */
 	return node;
@@ -988,6 +1019,7 @@ stmt_labeled(
 	struct js_label *label;
 	struct js_label *outer;
 	int same;
+	int generator;
 
 	/* The label, which must not repeat one in force. */
 	node = js_node_new(parser, JS_NODE_LABELED);
@@ -1016,10 +1048,13 @@ stmt_labeled(
 	label->outer = parser->context.labels;
 	parser->context.labels = label;
 
-	/* The body (a function declaration only in sloppy code). */
+	/* The body (a function declaration only in sloppy code, never a generator). */
 	if (parser->lexer.token.keyword == JS_W_FUNCTION) {
 		if (parser->context.strict)
 			js_fail(parser, "a labeled function declaration in strict code");
+		generator = stmt_next_is(parser, JS_P_STAR);
+		if (generator)
+			js_fail(parser, "a generator declaration cannot be labeled");
 		node->fourth = stmt_function_declaration(parser, 0);
 	} else {
 		node->fourth = stmt_statement(parser);
@@ -1030,6 +1065,27 @@ stmt_labeled(
 
 	/* Succeeded: the labeled statement. */
 	return node;
+}
+
+/* Tells whether a statement is a labeled function declaration (through any chain of labels). */
+static int
+stmt_is_labeled_function(
+	const struct js_node *node)
+{
+	/* Must start with at least one label. */
+	if (node == NULL || node->kind != JS_NODE_LABELED)
+		return 0;
+
+	/* Follows any nested labels to their body. */
+	while (node != NULL && node->kind == JS_NODE_LABELED)
+		node = node->fourth;
+
+	/* Reports whether the labeled body is a function declaration. */
+	if (node != NULL && node->kind == JS_NODE_FUNCTION_DECLARATION)
+		return 1;
+
+	/* Not a labeled function. */
+	return 0;
 }
 
 /* Parses an expression statement (which cannot start like a declaration or an object). */
@@ -1820,6 +1876,12 @@ stmt_binding_object(
 			reserved = js_word_is_reserved(key->text, key->text_length, parser->context.strict);
 			if (reserved)
 				js_fail_at(parser, key->line, key->column, "a reserved word cannot be bound");
+			if (key->word == JS_W_YIELD && (parser->context.in_generator || parser->context.strict))
+				js_fail_at(parser, key->line, key->column, "yield cannot be bound here");
+			if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
+				js_fail_at(parser, key->line, key->column, "await cannot be bound here");
+			if (key->word == JS_W_AWAIT)
+				parser->context.last_await_ident = key->offset + 1U;
 			js_check_binding_name(parser, key);
 			target = js_node_new(parser, JS_NODE_IDENTIFIER);
 			*target = *key;

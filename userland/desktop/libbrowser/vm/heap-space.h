@@ -450,9 +450,10 @@ void heap_fixed_each(struct heap_space *space, void (*each)(struct heap_space *s
 void heap_quarantine_turn(struct heap_space *space);
 void heap_fixed_destroy(struct heap_space *space);
 size_t heap_kept_bytes(const struct heap_space *space);
-int heap_kept_give(struct heap_space *space);
+int heap_kept_give(struct heap_space *space, size_t bytes);
 
 /* vm/heap-native.c */
+void heap_native_visit(struct vm_visitor *visitor, struct vm_native *native);
 void heap_native_finalize(struct heap_space *space, struct vm_native *native);
 void heap_native_settle(struct heap_space *space, int copied);
 
@@ -493,9 +494,15 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * heap_copy_drain visits what was moved and not visited yet, and reports
  * whether there was anything.  With it heap_weak_copied brings along what the
  * ephemerons hold, and nothing is left to visit when it returns.
+ *
+ * heap_copy_find answers, from there until heap_copy ends, whether the cell of
+ * a value was reached so far, and where it is now.  Whoever has a slot that is
+ * weak asks it, and looks at nothing of the young cell itself: one that was
+ * not moved may be a stale object whose newer was.
  */
 int heap_copy(struct heap_space *space);
 void heap_copy_value(struct vm_visitor *visitor, vm_value *slot);
+int heap_copy_find(const struct heap_space *space, vm_value value, vm_value *now);
 int heap_copy_drain(struct vm_visitor *visitor);
 
 /*
@@ -516,6 +523,11 @@ void heap_mark_drain(struct vm_visitor *visitor);
  * and asks for the ephemerons of all of them after the last other cell was
  * visited (heap_weak_copied): a table that is not young and refers to a young
  * cell after that has to be in the remember set again.
+ *
+ * The tables that were reached are linked from weak_tables, which is empty
+ * whenever no collection runs: heap_weak_copied leaves it so, as
+ * heap_weak_settle does after a marking.  While heap_weak_copied works through
+ * them, heap_copy_drain tells of further tables, which join the others.
  */
 void heap_weak_reached(struct heap_space *space, struct vm_cell *table);
 void heap_weak_copied(struct vm_visitor *visitor);

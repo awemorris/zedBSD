@@ -1621,6 +1621,8 @@ void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
+/* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */
+int page_sheets_import_state(void *context, struct dom_element *element, const char *base, const char *url, struct bind_link_state *state, struct wb_buffer *href);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
@@ -2067,6 +2069,8 @@ int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);
 double page_animation_time(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
+int page_css_animations(void *context, const struct dom_node *root, struct wb_vector *out);
+int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);

@@ -1959,6 +1959,7 @@ struct css_style {
 	int stroke_linecap;
 	int stroke_linejoin;
 	int fill_rule;
+	int clip_rule;
 	int text_anchor;
 	int dominant_baseline;
 	struct vm_string *fill_url;
@@ -2207,6 +2208,10 @@ struct css_style {
 	uint8_t font_variant_caps;
 	float font_stretch;
 	uint16_t font_non_shorthand;
+	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
+	struct vm_string *font_feature_settings;
+	struct vm_string *font_variation_settings;
+	struct vm_string *font_size_adjust;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
@@ -2481,6 +2486,15 @@ int css_rule_model_insert(struct css_rule_model *model, const uint16_t *units, s
 int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);
 int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
+/*
+ * The @import rules of a model: the one that begins at a place of the text the cascade parses (the original text, or the text
+ * css_rule_model_text writes when edited); whether a rule is still listed; the URL one @import's text names; and a rewrite in
+ * place with new text of the same URL.
+ */
+uint32_t css_rule_model_import_at(const struct css_rule_model *model, int edited, size_t start);
+int css_rule_model_present(const struct css_rule_model *model, uint32_t id);
+int css_rule_import_url(struct vm_heap *heap, const uint16_t *units, size_t length, struct wb_buffer *url, int *named);
+int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *units, size_t length, uint32_t id);
 
 /*
  * What of a sheet reaches past its tree, so that an engine cannot take the sheet in or out alone (css_sheet_wide): the
@@ -2512,6 +2526,8 @@ const struct css_font_face *css_sheet_font_face(const struct css_sheet *sheet, s
 struct vm_string *css_sheet_import(const struct css_sheet *sheet, size_t index);
 size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
+/* Where an @import's at-keyword is in the text the sheet was parsed from. */
+size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
 int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
@@ -2558,6 +2574,7 @@ int css_try_order_serialize(int order, struct wb_units *out);
 const char *const *css_anchor_shorthand_longhands(const struct vm_string *name);
 int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_contain_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
@@ -2980,6 +2997,30 @@ int css_motions_animation_names(struct css_motions *motions, struct dom_element 
 int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_animation *animation, float *progress);
 /* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
 int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
+/* One CSS animation or transition the table runs now, as getAnimations() lists it (times in seconds; duration may be 0, count infinity). */
+struct css_motion_listed {
+	const struct dom_element *element;
+	int pseudo;
+	int transition;
+	int index;
+	const char *property;
+	const uint16_t *name;
+	size_t name_length;
+	const char *timing;
+	uint32_t serial;
+	double start;
+	double held;
+	double delay;
+	double duration;
+	double elapsed;
+	int paused;
+	int finished;
+	int pending;
+};
+/* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order. */
+int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
+/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. */
+int css_motions_animation_control(struct css_motions *motions, uint32_t serial, int operation, double time, double *elapsed);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
 #define CSS_MOTION_SCRIPTS 8
 /* Notes a change of the cascade's value of such a property: the value before it (units, copied) and how long its transition lasts from its start (delay and duration, in seconds). */
@@ -3296,6 +3337,7 @@ void css_transform_list_matrix(const struct css_transform_op *ops, int count, fl
 void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
+void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
 /* Takes a style's transform apart (the list of functions stays the style's). */
 void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
 /*

@@ -1063,8 +1063,9 @@ struct kwl_compose {
 	/*
 	 * The display under the output was lost (unplugged): 1 until the output
 	 * moves (output-switch.c), 2 when no display took it (or the list of
-	 * displays could not be read) and the next hotplug is waited for; no
-	 * frame is drawn meanwhile.
+	 * displays could not be read) and the next hotplug is waited for, or a
+	 * headless output has no image and the next RESIZE is; no frame is
+	 * drawn meanwhile.
 	 */
 	unsigned output_lost;
 	/* The frames the display refused as in use of late, and when the output may open again (output-fault.h). */

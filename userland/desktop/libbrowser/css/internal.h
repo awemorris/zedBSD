@@ -514,6 +514,7 @@ enum css_property {
 	CSS_PROP_STROKE_DASHOFFSET,
 	CSS_PROP_STROKE_DASHARRAY,
 	CSS_PROP_FILL_RULE,
+	CSS_PROP_CLIP_RULE,
 	CSS_PROP_TEXT_ANCHOR,
 	CSS_PROP_DOMINANT_BASELINE,
 	CSS_PROP_STOP_COLOR,
@@ -656,6 +657,9 @@ struct css_token {
 	/* Original UTF16 half-open token extent, excluding skipped leading comments. */
 	size_t source_start;
 	size_t source_end;
+	/* Comments skipped directly before this token, if any, stored in the arena. */
+	const uint16_t *leading_comments;
+	size_t leading_comments_length;
 	int type;
 	const uint16_t *text;
 	size_t length;
@@ -1450,6 +1454,8 @@ struct css_sheet {
 	size_t rule_count;
 	struct vm_string **imports;
 	struct css_media **import_media;
+	/* Where each @import's at-keyword is in the text that was parsed (a UTF-16 offset), which names its rule in the CSSOM's source model. */
+	size_t *import_starts;
 	size_t import_count;
 	/*
 	 * The cascade layers the sheet names, each once, and the places that name them, in the order written.  They are ordered
@@ -1534,6 +1540,7 @@ int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const u
 int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
+int css_layer_name_valid(const struct css_token *tokens, size_t count);
 /* Where the longhands of an offset shorthand are in its tokens (0 position, 1 path, 2 distance, 3 rotate, 4 anchor): token indexes, end excluded. */
 struct css_offset_ranges {
 	int present[5];

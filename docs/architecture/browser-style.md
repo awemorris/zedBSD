@@ -111,3 +111,29 @@ why=…` for the page, `engine at=… why=…` for a frame), where `why` names t
 reason (`shadow:` reasons are those above). `BROWSER_STATS=1` counts the
 engines made for pages and frames, the times shadow trees were swapped in a
 kept engine, and each reason for falling back.
+
+## Sheets of @import rules in the CSSOM
+
+`rule.styleSheet` gives each `@import` rule of a sheet a child sheet of its
+own (`bind/style-sheet.c`). The sheet of a `<style>` or `<link>` element, or
+a child sheet, holds its children, one at most for each rule; a child holds its
+parent and the rule's id. A child is made when a script first asks for it (the
+styling only looks children up), and it stays while the parent lives, so that
+`styleSheet` and `ownerRule` give the same objects even after the rule was
+deleted.
+
+- The child has its own list of rules, made from the text the styling fetched
+  for the rule's URL. Editing it changes only that child's copy: two rules, or
+  a rule and a `<link>`, that name one URL have two sheets.
+- The styling reads the imports of a sheet in the order of their text. A child
+  is matched to its rule by the text position of the rule's `@import`, in the
+  original text or, for a sheet the CSSOM changed, in the serialized one
+  (`css_rule_model_import_at`, `css_sheet_import_start`).
+- Whether the document may read a child is decided in one place,
+  `sheets_readable` in `page/sheets.c`, from the document's origin and the
+  sheet's response: where it ended, whether a redirect changed origin, and the
+  fetch mode. An `@import` is fetched without CORS, so a response header does
+  not make a sheet of another origin readable. The natives that reach a child's
+  rules refuse an unreadable sheet; the prelude decides nothing.
+- A child's `href` is the URL the rule names, resolved, without its fragment,
+  not where a redirect ended.

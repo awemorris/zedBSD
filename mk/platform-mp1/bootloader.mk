@@ -66,6 +66,7 @@ MP1_STAGE2_C := \
 	bootloader/mp1/boot-plan.c \
 	bootloader/mp1/fdt-fill.c \
 	bootloader/common/fat32-read.c \
+	bootloader/common/gpt-read.c \
 	bootloader/bios/fat-directory.c \
 	bootloader/common/fdt-walk.c \
 	bootloader/uefi/zedbsd-config.c \
