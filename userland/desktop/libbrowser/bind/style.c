@@ -1397,10 +1397,6 @@ style_value_close(
 	return status;
 }
 
-/*
- * Cuts a declaration block's text into declarations at the semicolons
- * outside blocks, strings and comments, as the style sheet parser cuts it.
- */
 /* Tells whether an element's inline style declarations are parsed in quirks mode. */
 static int
 style_element_quirks(
@@ -1414,6 +1410,10 @@ style_element_quirks(
 	return 0;
 }
 
+/*
+ * Cuts a declaration block's text into declarations at the semicolons
+ * outside blocks, strings and comments, as the style sheet parser cuts it.
+ */
 static int
 style_parse(
 	struct vm_realm *realm,
