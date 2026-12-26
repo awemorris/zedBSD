@@ -447,6 +447,8 @@ static const struct dom_element *images_svg_mask_names(const struct page_image *
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
 static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, int resource, const char *initiator, struct page_image **loaded);
+static int images_given_wanted(const struct page *page, const char *location, int mode, const struct bind_window *window, const struct bind_window *asker);
+static void images_given(struct page *page, struct page_image *image);
 static int images_svg_resource(struct page *page, const struct dom_element *use);
 static void images_svg_document(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_svg_usable(struct page *page, struct page_image *image);
@@ -2638,6 +2640,78 @@ images_fetch(
 	return images_fetch_as(page, location, mode, requester, policy, window, asker, governed, 0, initiator, loaded);
 }
 
+/*
+ * Tells whether a picture asked for is the one the page's document was made around, to be read from the bytes of the
+ * page's own response: only while they are kept, only at their location, only for the page's own document, in no CORS
+ * mode, and on the page's thread.  Nothing is fetched for it, so the img-src of the page, which governs what is fetched,
+ * is not asked of it.
+ */
+static int
+images_given_wanted(
+	const struct page *page,
+	const char *location,
+	int mode,
+	const struct bind_window *window,
+	const struct bind_window *asker)
+{
+	int borrower;
+	int differs;
+
+	/* Only bytes kept for a location are taken. */
+	if (page->given.length == 0 || page->given_location == NULL)
+		return 0;
+
+	/* A CORS mode asks what the response says, which these bytes do not tell. */
+	if (mode != IMAGES_MODE_NONE)
+		return 0;
+
+	/* The document that asks, and the one whose policies would judge, are the page's own, not a frame's. */
+	if (window != NULL && window != page->window)
+		return 0;
+	if (asker != NULL && asker != page->window)
+		return 0;
+
+	/* A work lent to the style thread takes nothing of the page's. */
+	borrower = vm_thread_is_borrower();
+	if (borrower || page->lending != 0)
+		return 0;
+
+	/* Another location is fetched, and judged. */
+	differs = strcmp(location, page->given_location);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: these are its bytes. */
+	return 1;
+}
+
+/* Reads the kept bytes of the page's response into the picture's entry, and lets them go: they are read once. */
+static void
+images_given(
+	struct page *page,
+	struct page_image *image)
+{
+	int error;
+
+	/* It is of its own location, with no response header to tell more. */
+	images_origin_record(image, image->location, 0, NULL, 0);
+
+	/* The decode threads take it, as one that arrives; when they cannot, it is decoded here. */
+	error = images_job_queue(image, page->given.data, NULL, page->given.length, 0, 0);
+	if (error == 0) {
+		page->images_decoding++;
+		image->arriving = 1;
+		(void)images_probe_size(image, page->given.data, page->given.length);
+	} else {
+		error = images_decode(page, image, page->given.data, page->given.length);
+		if (error != 0)
+			image->failed = 1;
+	}
+
+	/* The next that asks is fetched. */
+	page_given_release(page);
+}
+
 /* Does images_fetch's work; resource tells that a <use> names an element of the document (svg_resource). */
 static int
 images_fetch_as(
@@ -2668,6 +2742,7 @@ images_fetch_as(
 	int remote;
 	int refused;
 	int blob;
+	int given;
 	int same;
 	int error;
 
@@ -2677,6 +2752,9 @@ images_fetch_as(
 		*loaded = known;
 		return 0;
 	}
+
+	/* The picture the page's document was made around comes from the bytes of the page's response: nothing is fetched. */
+	given = images_given_wanted(page, location, mode, window, asker);
 
 	/* How the location is read, and on which thread this runs. */
 	remote = net_loader_takes(location);
@@ -2694,7 +2772,7 @@ images_fetch_as(
 	 * not see those the work holds), so it asks quietly and leaves a refused or reported one to be judged again after it.
 	 */
 	refused = 0;
-	if (governed != 0) {
+	if (governed != 0 && !given) {
 		error = page_image_policy(page, asker, location, NULL, inside, &refused);
 		if (error != 0)
 			return error;
@@ -2766,6 +2844,8 @@ images_fetch_as(
 		with = &send;
 	if (refused) {
 		image->failed = 1;
+	} else if (given) {
+		images_given(page, image);
 	} else if (blob) {
 		/*
 		 * An object URL's Blob comes from the script side, here on the page's thread (an unknown or revoked URL fails): the

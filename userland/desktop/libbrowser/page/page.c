@@ -9,6 +9,10 @@
  * Loading a page: bytes to text, text to a DOM (running the scripts as the
  * parser reaches them), the DOM's <style> elements to the style engine;
  * and the text dumps the tests read.
+ *
+ * A picture opened by itself is shown by a document the page makes around it:
+ * markup of the page's own with an <img> of the response's URL, which takes
+ * the bytes of that response once in place of fetching them again.
  */
 
 #include "page/page.h"
@@ -70,6 +74,17 @@
 
 /* The longest side a canvas may record its drawing at, which a drawing side can take as one target. */
 #define PAGE_CANVAS_RECORD_EDGE	4096U
+
+/*
+ * The markup of the document made around a picture, before the title's text, after it, and around the picture: the
+ * picture stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
+ * style-src to govern inline styles here, this markup (as a text document's <pre style>) would be left out of it.
+ */
+static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
+static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
+    "display:grid;place-content:center;justify-items:center\">";
+static const char page_media_image_open[] = "<img src=\"";
+static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
 
 /* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
@@ -304,6 +319,12 @@ static int page_load_document(struct page *page, const unsigned char *bytes, siz
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_media_url(const struct page *page, struct wb_buffer *url);
+static int page_media_name(const char *url, struct wb_buffer *name);
+static int page_media_markup(const char *url, const char *type, int shown, int width, int height, struct wb_buffer *markup);
+static int page_markup_escape(struct wb_buffer *markup, const unsigned char *text, size_t length);
+static int page_given_keep(struct page *page, const char *location, const unsigned char *bytes, size_t length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
 static int page_encoding_pieces(int encoding);
@@ -803,6 +824,7 @@ page_destroy(
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
+	page_given_release(page);
 
 	/* Frees the display list, the layout, the fonts and the style engine, then every cell with the heap. */
 	if (page->painted)
@@ -1230,6 +1252,14 @@ page_parse_html(
 	int pieces;
 	int error;
 
+	/* A picture opened by itself is shown by a document the page makes around it. */
+	if (choice->kind == PAGE_DOCUMENT_IMAGE) {
+		error = page_parse_media(page, bytes, length, choice);
+		if (error != 0)
+			page_load_abort(page);
+		return error;
+	}
+
 	/* The parse in one piece: it starts, takes all the bytes and ends. */
 	error = page_parse_start(page, bytes, length, choice, &pieces);
 	if (error == 0)
@@ -1237,6 +1267,266 @@ page_parse_html(
 	if (error != 0)
 		page_load_abort(page);
 	return error;
+}
+
+/*
+ * Makes the document of a picture opened by itself and parses it, the bytes of the response kept for its <img> (page->given)
+ * so that nothing is fetched again.  A picture whose header gives no size is not shown: a line of text says so.
+ */
+static int
+page_parse_media(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const struct page_document_choice *choice)
+{
+	static const char declared[] = "text/html; charset=utf-8";
+	struct page_document_choice markup_choice;
+	struct wb_buffer url;
+	struct wb_buffer location;
+	struct wb_buffer markup;
+	int width;
+	int height;
+	int probe;
+	int shown;
+	int pieces;
+	int error;
+
+	/* A size in the header says the picture can be shown, and names it in the title. */
+	width = 0;
+	height = 0;
+	probe = img_probe(bytes, length, &width, &height);
+	shown = 0;
+	if (probe == 0 && width > 0 && height > 0)
+		shown = 1;
+
+	/* The markup around the URL the document is at. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&location);
+	wb_buffer_init(&markup);
+	error = page_media_url(page, &url);
+	if (error == 0)
+		error = page_media_markup(wb_buffer_string(&url), choice->type, shown, width, height, &markup);
+
+	/* The location the <img> will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
+	if (error == 0)
+		error = page_resolve_href(page, wb_buffer_string(&url), &location);
+	page_given_release(page);
+	if (error == 0 && shown)
+		error = page_given_keep(page, wb_buffer_string(&location), bytes, length);
+	wb_buffer_release(&url);
+	wb_buffer_release(&location);
+
+	/* Reads the markup, as HTML in UTF-8. */
+	if (error == 0) {
+		page_document_choose(declared, sizeof(declared) - 1U, 0, markup.data, markup.length, &markup_choice);
+		error = page_parse_start(page, markup.data, markup.length, &markup_choice, &pieces);
+	}
+	if (error == 0)
+		error = page_parse_end(page, markup.data, markup.length);
+	wb_buffer_release(&markup);
+
+	/* Bytes the parser did not take are not kept: they stand for a fetch only while the page's own markup is read. */
+	page_given_release(page);
+	if (error != 0)
+		return error;
+
+	/* The type of the response is the document's contentType, and the markup, which has no DOCTYPE, is not quirks. */
+	page->document->resource_mime = vm_string_from_utf8(page->heap, choice->type, strlen(choice->type));
+	if (page->document->resource_mime == NULL)
+		return ENOMEM;
+	dom_node_barrier(&page->document->node, page->document->resource_mime);
+	page->document->quirks = DOM_NO_QUIRKS;
+
+	/* Succeeded: the document holds the picture. */
+	return 0;
+}
+
+/* Writes the URL a document made around a picture names: the page's location, or a file's path as its file: URL. */
+static int
+page_media_url(
+	const struct page *page,
+	struct wb_buffer *url)
+{
+	int absolute;
+	int error;
+
+	/* A local file's location is its path. */
+	absolute = wb_os_path_is_absolute(page->base);
+	if (absolute)
+		error = net_url_from_file_path(page->base, url);
+	else
+		error = wb_buffer_append_string(url, page->base);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/* Writes the name a picture's title gives it: the last segment of its URL's path, percent-decoded, or else its host. */
+static int
+page_media_name(
+	const char *url,
+	struct wb_buffer *name)
+{
+	struct net_url parsed;
+	const char *segment;
+	const char *slash;
+	int error;
+
+	/* What does not parse as a URL names nothing. */
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* A path that is not one of segments (a data: URL's) names nothing either. */
+	error = 0;
+	if (!parsed.opaque_path && parsed.path != NULL) {
+		segment = parsed.path;
+		slash = strrchr(parsed.path, '/');
+		if (slash != NULL)
+			segment = slash + 1;
+		error = net_percent_decode(segment, strlen(segment), name);
+	}
+
+	/* A path that ends in a slash, or none, leaves the host. */
+	if (error == 0 && name->length == 0 && parsed.host != NULL)
+		error = wb_buffer_append_string(name, parsed.host);
+	net_url_release(&parsed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the name is written, or none. */
+	return 0;
+}
+
+/*
+ * Writes the markup of the document made around a picture.  The URL, the name and the type are the only text from
+ * outside that goes into it, and each is escaped.
+ */
+static int
+page_media_markup(
+	const char *url,
+	const char *type,
+	int shown,
+	int width,
+	int height,
+	struct wb_buffer *markup)
+{
+	struct wb_buffer name;
+	char size[64];
+	const char *space;
+	int error;
+
+	/* The name the title and the message give. */
+	wb_buffer_init(&name);
+	error = page_media_name(url, &name);
+
+	/* The head: the title, with the picture's size when it is shown. */
+	if (error == 0)
+		error = wb_buffer_append_string(markup, page_media_head);
+	if (error == 0)
+		error = page_markup_escape(markup, name.data, name.length);
+	if (error == 0 && shown) {
+		space = "";
+		if (name.length != 0)
+			space = " ";
+		snprintf(size, sizeof(size), "%s(%d\xc3\x97%d)", space, width, height);
+		error = wb_buffer_append_string(markup, size);
+	}
+	if (error == 0)
+		error = wb_buffer_append_string(markup, page_media_body);
+
+	/* The picture, or the line that says it cannot be shown. */
+	if (error == 0 && shown) {
+		error = wb_buffer_append_string(markup, page_media_image_open);
+		if (error == 0)
+			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
+		if (error == 0)
+			error = wb_buffer_append_string(markup, page_media_image_close);
+	} else if (error == 0) {
+		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
+		if (error == 0)
+			error = page_markup_escape(markup, name.data, name.length);
+		if (error == 0)
+			error = wb_buffer_append_string(markup, " (");
+		if (error == 0)
+			error = page_markup_escape(markup, (const unsigned char *)type, strlen(type));
+		if (error == 0)
+			error = wb_buffer_append_string(markup, ")</p>");
+	}
+	wb_buffer_release(&name);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the markup is written. */
+	return 0;
+}
+
+/* Appends text to markup with what would end a text or a quoted attribute value written as character references. */
+static int
+page_markup_escape(
+	struct wb_buffer *markup,
+	const unsigned char *text,
+	size_t length)
+{
+	size_t index;
+	int error;
+
+	/* Byte by byte: the bytes of a UTF-8 sequence are none of those written otherwise. */
+	for (index = 0; index < length; index++) {
+		switch (text[index]) {
+		case '&':
+			error = wb_buffer_append_string(markup, "&amp;");
+			break;
+		case '<':
+			error = wb_buffer_append_string(markup, "&lt;");
+			break;
+		case '>':
+			error = wb_buffer_append_string(markup, "&gt;");
+			break;
+		case '"':
+			error = wb_buffer_append_string(markup, "&quot;");
+			break;
+		default:
+			error = wb_buffer_append_byte(markup, text[index]);
+			break;
+		}
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is appended. */
+	return 0;
+}
+
+/* Keeps a copy of the bytes a document made around a picture was given, for the element that asks for their location. */
+static int
+page_given_keep(
+	struct page *page,
+	const char *location,
+	const unsigned char *bytes,
+	size_t length)
+{
+	int error;
+
+	/* Where they are of. */
+	page->given_location = strdup(location);
+	if (page->given_location == NULL)
+		return ENOMEM;
+
+	/* The bytes. */
+	error = wb_buffer_append(&page->given, bytes, length);
+	if (error != 0) {
+		page_given_release(page);
+		return error;
+	}
+
+	/* Succeeded: the element can take them. */
+	return 0;
 }
 
 /*
@@ -1508,10 +1798,10 @@ page_load_start(
 	struct page_document_choice choice;
 	int error;
 
-	/* An XML document is loaded whole. */
+	/* An XML document, and the document made around a picture, are loaded whole. */
 	*pieces = 0;
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
-	if (choice.kind == PAGE_DOCUMENT_XML)
+	if (choice.kind == PAGE_DOCUMENT_XML || choice.kind == PAGE_DOCUMENT_IMAGE)
 		return EINVAL;
 
 	/* The location. */
@@ -1648,6 +1938,17 @@ page_load_abort(
 		page->parser = NULL;
 	}
 	wb_buffer_release(&page->parse_source);
+}
+
+/* Lets go of the bytes kept for the picture of a document made around it, if any. */
+void
+page_given_release(
+	struct page *page)
+{
+	/* The bytes and where they are of. */
+	wb_buffer_release(&page->given);
+	free(page->given_location);
+	page->given_location = NULL;
 }
 
 /*

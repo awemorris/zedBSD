@@ -3630,7 +3630,9 @@ frame_load_parse(
 				return ENOTSUP;
 			}
 
-			/* An image, a sound or a video is not text to write out: no document here shows one. */
+			/* A picture, a sound or a video is not text to write out: no document here shows one. */
+			if (choice->kind == PAGE_DOCUMENT_IMAGE)
+				return ENOTSUP;
 			if (choice->kind == PAGE_DOCUMENT_TEXT && frame_load_media(choice->type))
 				return ENOTSUP;
 			content = choice->kind == PAGE_DOCUMENT_TEXT ? DOM_CONTENT_HTML : choice->content;
@@ -3673,12 +3675,12 @@ frame_load_parse(
 	return 0;
 }
 
-/* Tells whether a type, lowercase and with no parameter, is an image's, a sound's or a video's. */
+/* Tells whether a type, lowercase and with no parameter, is a sound's or a video's. */
 static int
 frame_load_media(
 	const char *type)
 {
-	static const char *const families[] = { "image/", "audio/", "video/" };
+	static const char *const families[] = { "audio/", "video/" };
 	size_t index;
 	int differs;
 

@@ -39,7 +39,7 @@ struct resource_pattern {
 
 /*
  * The patterns that tell the type of a body that declares none, in the order they are tried.  Images are told by
- * img_sniff before them; "video/x-known" stands for any audio or video the page shows as media.
+ * img_sniff before them.  The audio and video types are those the MIME Sniffing Standard names.
  */
 static const struct resource_pattern resource_patterns[] = {
 	{ 0, "<!doctype html", 14, RESOURCE_SNIFF_SPACED | RESOURCE_SNIFF_FOLD | RESOURCE_SNIFF_TAG | RESOURCE_SNIFF_MARKUP, "text/html" },
@@ -65,14 +65,14 @@ static const struct resource_pattern resource_patterns[] = {
 	{ 0, "\xfe\xff", 2, 0, "text/plain" },
 	{ 0, "\xff\xfe", 2, 0, "text/plain" },
 	{ 0, "\xef\xbb\xbf", 3, 0, "text/plain" },
-	{ 0, "ID3", 3, 0, "video/x-known" },
-	{ 0, "OggS\0", 5, 0, "video/x-known" },
-	{ 0, "MThd\0\0\0\006", 8, 0, "video/x-known" },
-	{ 0, "RIFF\0\0\0\0WAVE", 12, RESOURCE_SNIFF_SIZED, "video/x-known" },
-	{ 0, "RIFF\0\0\0\0AVI ", 12, RESOURCE_SNIFF_SIZED, "video/x-known" },
-	{ 0, "FORM\0\0\0\0AIFF", 12, RESOURCE_SNIFF_SIZED, "video/x-known" },
-	{ 0, "\x1a\x45\xdf\xa3", 4, 0, "video/x-known" },
-	{ 4, "ftyp", 4, 0, "video/x-known" },
+	{ 0, "ID3", 3, 0, "audio/mpeg" },
+	{ 0, "OggS\0", 5, 0, "application/ogg" },
+	{ 0, "MThd\0\0\0\006", 8, 0, "audio/midi" },
+	{ 0, "RIFF\0\0\0\0WAVE", 12, RESOURCE_SNIFF_SIZED, "audio/wave" },
+	{ 0, "RIFF\0\0\0\0AVI ", 12, RESOURCE_SNIFF_SIZED, "video/avi" },
+	{ 0, "FORM\0\0\0\0AIFF", 12, RESOURCE_SNIFF_SIZED, "audio/aiff" },
+	{ 0, "\x1a\x45\xdf\xa3", 4, 0, "video/webm" },
+	{ 4, "ftyp", 4, 0, "video/mp4" },
 	{ 0, "\x1f\x8b\x08", 3, 0, "application/gzip" },
 	{ 0, "PK\003\004", 4, 0, "application/zip" },
 	{ 0, "Rar \x1a\x07\0", 7, 0, "application/x-rar-compressed" },
@@ -114,6 +114,7 @@ static const char *resource_sniff(const unsigned char *bytes, size_t length, int
 static int resource_matches(const struct resource_pattern *pattern, const unsigned char *bytes, size_t length);
 static int resource_binary(const unsigned char *bytes, size_t length);
 static int resource_shows(const char *type, size_t length);
+static int resource_image(const char *type);
 static int resource_sniff_space(unsigned char character);
 static int resource_space(unsigned char character);
 static int resource_token(unsigned char character);
@@ -209,6 +210,7 @@ page_document_choose(
 	size_t index;
 	unsigned char character;
 	int shown;
+	int image;
 	int pdf;
 	int error;
 
@@ -252,11 +254,14 @@ page_document_choose(
 	if (pdf)
 		choice->pdf = page_pdf_available();
 
-	/* The type decided selects the parser; what is not markup, or is not shown, is text. */
+	/* The type decided selects the parser; a picture shown gets a document of its own, what else is not markup is text. */
 	error = page_document_content(computed, computed_length, &choice->content);
 	if (error != 0 || !shown) {
 		choice->kind = PAGE_DOCUMENT_TEXT;
 		choice->content = DOM_CONTENT_HTML;
+		image = resource_image(choice->type);
+		if (shown && image)
+			choice->kind = PAGE_DOCUMENT_IMAGE;
 		return;
 	}
 
@@ -550,8 +555,18 @@ resource_sniff(
 
 	/* An image the page decodes stays an image (no pattern tried before it matches an image's first bytes). */
 	kind = img_sniff(bytes, length);
-	if (kind != IMG_UNKNOWN)
-		return "image/x-known";
+	switch (kind) {
+	case IMG_JPEG:
+		return "image/jpeg";
+	case IMG_PNG:
+		return "image/png";
+	case IMG_GIF:
+		return "image/gif";
+	case IMG_WEBP:
+		return "image/webp";
+	case IMG_UNKNOWN:
+		break;
+	}
 
 	/* Tries each pattern in turn; markup is not looked for when the response forbids it. */
 	count = sizeof(resource_patterns) / sizeof(resource_patterns[0]);
@@ -714,6 +729,22 @@ resource_shows(
 
 	/* Succeeded: anything else is a file the browser cannot open. */
 	return 0;
+}
+
+/* Tells whether a type, lowercase, is a picture's. */
+static int
+resource_image(
+	const char *type)
+{
+	int differs;
+
+	/* The family is what comes before the slash. */
+	differs = strncmp(type, "image/", 6);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: it is a picture's. */
+	return 1;
 }
 
 /* Recognizes the white space that may stand before markup: HTTP's and the form feed. */
