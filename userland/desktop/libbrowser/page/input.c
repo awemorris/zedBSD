@@ -405,11 +405,13 @@ page_wheel_turn(
 	if (target != NULL && !blank)
 		error = input_fire_wheel(page, target, pointer, 1, canceled);
 	if (error == 0 && !*canceled) {
+		/* The scrollers are those of the page as the listeners left it. */
+		(void)page_layout_current(page);
+
 		/* An area of an image map is in a map that may be outside the img's ancestors: the point's scroller is looked for. */
 		if (target != NULL && target->document != NULL && dom_is_connected(target) && !dom_element_is(target, DOM_NS_HTML, DOM_TAG_AREA)) {
 			*scrolled = page_scroll_chain_by(page, target, pointer->delta_x, pointer->delta_y);
 		} else {
-			(void)page_layout_current(page);
 			*scrolled = page_scroll_wheel(page, pointer->x, pointer->y, pointer->delta_x, pointer->delta_y);
 		}
 	}

@@ -6014,8 +6014,14 @@ remote_input(
 	int order;
 	int slid;
 
-	/* The page's document's place of the pointer. */
+	/*
+	 * The page is laid out as it is now before its input (a script may have changed it since), as the view does for its
+	 * own page: what is under the point, and the scroll, are this layout's.
+	 */
 	page = remote->own;
+	(void)page_layout_current(page);
+
+	/* The page's document's place of the pointer. */
 	pointer = entry->pointer;
 	pointer.x = pointer.client_x + (int)page->scroll_x;
 	pointer.y = pointer.client_y + (int)page->scroll_y;
@@ -6050,8 +6056,11 @@ remote_input(
 				page_selecting_forget(page);
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+				/* The boxes as the listeners of the press left them, then those of the slider's input and of the focus. */
+				(void)page_layout_current(page);
 				(void)page_range_press(page, &pointer);
 				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+				(void)page_layout_current(page);
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
 			} else {
@@ -6127,8 +6136,11 @@ remote_input(
 		if (pointer.button == BROWSER_BUTTON_PRIMARY)
 			page_selecting_forget(page);
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+			/* The boxes as the listeners of the press left them, then those of the slider's input and of the focus. */
+			(void)page_layout_current(page);
 			(void)page_range_press(page, &pointer);
 			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+			(void)page_layout_current(page);
 			(void)page_focus_at(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
 		} else {
@@ -6629,8 +6641,11 @@ remote_menu(
 {
 	int canceled;
 
-	if (pointer->button == BROWSER_BUTTON_SECONDARY)
+	if (pointer->button == BROWSER_BUTTON_SECONDARY) {
+		/* The boxes as the listeners of the press left them. */
+		(void)page_layout_current(remote->own);
 		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+	}
 }
 
 /* The click of a mouse an element captured, which is that element's wherever the button went up, and what it follows. */
@@ -6654,7 +6669,8 @@ remote_click_captured(
 		return;
 	}
 
-	/* What the element does, and the link the frame follows itself. */
+	/* What the element does, on the page as the click's listeners left it, and the link the frame follows itself. */
+	(void)page_layout_current(page);
 	wb_buffer_init(&href);
 	follow = 0;
 	error = page_click_activate(page, pointer, &href, &follow);
@@ -6678,8 +6694,9 @@ remote_click(
 	int found;
 	int error;
 
-	/* The click, which a script may cancel. */
+	/* The click, which a script may cancel, on the page as the listeners of the release left it. */
 	page = remote->own;
+	(void)page_layout_current(page);
 	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
 		(void)page_mouse_event(page, "auxclick", pointer, &canceled);
 		return;
@@ -6688,7 +6705,8 @@ remote_click(
 	if (canceled)
 		return;
 
-	/* Follows the link under the click, which is the frame's navigation. */
+	/* Follows the link under the click, which is the frame's navigation, on the page as the click's listeners left it. */
+	(void)page_layout_current(page);
 	wb_buffer_init(&href);
 	found = 0;
 	error = page_click_control(page, pointer->x, pointer->y, &href, &found);

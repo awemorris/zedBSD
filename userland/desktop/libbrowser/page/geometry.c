@@ -367,6 +367,8 @@ page_node_local_point(
 		found = geometry_layout(page);
 		tree = &page->layout;
 	} else {
+		/* The frame's document is laid out as it is now, as the page's own is. */
+		(void)geometry_layout_whole(page);
 		found = page_frame_tree(page, node->document, &tree, &left, &top);
 	}
 	if (!found)
