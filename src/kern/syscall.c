@@ -3311,11 +3311,14 @@ sys_write_call(
 			goto out;
 		}
 
-		/* Stops on a limit or a short write. */
+		/* Stops on a limit, a short write, or a terminating signal. */
 		done += (size_t)count;
 		if (limited)
 			break;
 		if ((size_t)count < chunk)
+			break;
+		if (done < length && curthread != NULL &&
+		    signal_terminating_pending(curthread))
 			break;
 	}
 
@@ -5257,11 +5260,14 @@ sys_positional_call(
 				goto copy_error;
 		}
 
-		/* Stops on a limit or a short transfer. */
+		/* Stops on a limit, a short transfer, or a terminating signal. */
 		done += (size_t)count;
 		if (limited)
 			break;
 		if ((size_t)count < chunk)
+			break;
+		if (done < length && curthread != NULL &&
+		    signal_terminating_pending(curthread))
 			break;
 	}
 
@@ -5400,6 +5406,9 @@ sys_vector_call(
 			total += result;
 			if ((size_t)result < length)
 				goto out;
+			if (total != 0 && i + 1 < count && curthread != NULL &&
+			    signal_terminating_pending(curthread))
+				goto out;
 		}
 		goto out;
 	}
@@ -5486,6 +5495,10 @@ sys_vector_call(
 			if (!writing && (file->f_inode == NULL ||
 			    (file->f_inode->i_type != INODE_REG &&
 			     file->f_inode->i_type != INODE_BLOCK)))
+				goto out;
+			if ((done < length || i + 1 < count) &&
+			    curthread != NULL &&
+			    signal_terminating_pending(curthread))
 				goto out;
 		}
 	}
