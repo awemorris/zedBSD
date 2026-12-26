@@ -121,9 +121,9 @@
       index = indexOf(stop);
       return COMPARE_POINT(start, parent, index) >= 0 ? [parent, index] : [parent, index + 1];
     }
-    // Whether a point is inside a range of text.
+    // Whether a point is inside a range of text; a point of another tree is not (comparePoint takes only the range's).
     function inside(range, at) {
-      if (!range || COLLAPSED(range) || COMPARE_POINT(range, at[0], at[1]) !== 0) return false;
+      if (!range || COLLAPSED(range) || ROOT(START_NODE(range)) !== ROOT(at[0]) || COMPARE_POINT(range, at[0], at[1]) !== 0) return false;
       return at[0] !== END_NODE(range) || at[1] !== END_OFFSET(range);
     }
     // Whether a unit kept as a range still answers for a point: a word not at its end, a paragraph at either.

@@ -12,7 +12,9 @@
  * drag held outside it, a password, a read-only and a disabled control, the
  * page's listeners that take the control or the focus away, scroll the page
  * or select during the press, a composition, a frame of another origin, a
- * page kept for the history, and what select and selectionchange tell.
+ * page kept for the history, and what select and selectionchange tell; and
+ * the selecting of the page's text in and out of a shadow tree: a press in one
+ * tree while the other has the selection, and the drag that follows.
  *
  *   browser-control-drag-host-test BUILD_DIR
  *
@@ -73,6 +75,7 @@ static const char page_text[] =
 	"<input id=a style=\"top:570px\" value=\"don't pay 3.14 foo\">"
 	"<div style=\"position:absolute;top:1200px;width:10px;height:10px\"></div>"
 	"<p id=h>static words here</p>"
+	"<div id=y style=\"position:absolute;left:400px;top:430px;width:300px\"></div>"
 	"<input id=g type=range min=0 max=100 value=50 style=\"width:200px\">"
 	"<select id=o multiple size=5><option>a</option><option>b</option><option>c</option><option>d</option><option>e</option></select>"
 	"<textarea id=v>ab\n\ncd</textarea>"
@@ -83,7 +86,8 @@ static const char page_text[] =
 	"addEventListener('select',h,true);addEventListener('selectionchange',h,true);"
 	"addEventListener('keyup',function(v){if(v.key!=='q')return;var e=document.activeElement,s=e.selectionStart,n=e.selectionEnd;"
 	"console.log('Q '+e.id+' '+s+'-'+n+(s===n?'':e.selectionDirection==='backward'?' b':' f')+' '+a);a=''},true)</script>\"></iframe>"
-	"<script>var events='',ended=0;"
+	"<script>var events='',ended=0,Y=y.attachShadow({mode:'closed'});"
+	"Y.innerHTML='<p style=\"margin:0\">deep words here</p>';"
 	"function heard(v){if(v.target.id)events+=v.type==='select'?'S':'C'}"
 	"addEventListener('select',heard,true);addEventListener('selectionchange',heard,true);"
 	"addEventListener('compositionend',function(){ended++},true);"
@@ -694,6 +698,24 @@ main(
 	expect_value(view, "a drag of a slider", "g.value>=90", "true");
 	drag(view, COLUMN_RIGHT + 20, 78, COLUMN_RIGHT + 20, 118);
 	expect_value(view, "a drag in a list box", "o.selectedOptions.length>=2", "true");
+
+	/* A press outside the shadow tree that has the selection puts a caret there, which a drag then extends from. */
+	click(view, 460, 440, 2);
+	expect_value(view, "a double click in a shadow tree takes a word there", "Y.getSelection().toString()", "words");
+	click(view, COLUMN_RIGHT + 97, 10, 1);
+	expect_value(view, "a press outside then puts a caret there",
+	    "[getSelection().type,getSelection().anchorNode===h.firstChild,getSelection().anchorOffset].join()", "Caret,true,10");
+	drag(view, COLUMN_RIGHT + 1, 10, COLUMN_RIGHT + 58, 10);
+	expect_value(view, "and a drag there selects", "getSelection().toString()", "static");
+
+	/* And the other way: the light tree has the selection and the press is in the shadow tree. */
+	click(view, COLUMN_RIGHT + 97, 10, 2);
+	expect_value(view, "a double click outside takes a word", "getSelection().toString()", "words");
+	click(view, COLUMN_RIGHT + 20, 440, 1);
+	expect_value(view, "a press in the shadow tree then puts a caret there",
+	    "[Y.getSelection().type,Y.getSelection().anchorNode===Y.firstChild.firstChild,Y.getSelection().anchorOffset].join()", "Caret,true,2");
+	drag(view, COLUMN_RIGHT + 49, 440, COLUMN_RIGHT + 96, 440);
+	expect_value(view, "and a drag in it selects", "Y.getSelection().toString()", "words");
 
 	/* A page put in the history's kept pages while a drag goes on is not dragged when it comes back. */
 	fresh(view, "s");

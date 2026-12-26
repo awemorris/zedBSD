@@ -307,7 +307,7 @@
     native.setSelectionHook(function (what, node, off, hit, how) {
       var s = selectionOf(g.document);
       if (!s) return '';
-      if (what === 0) { collapse.call(s, node, off); return ''; }
+      if (what === 0) { REFLECT_APPLY(collapse, s, [node, off]); return ''; }
       if (what === 3) { focused(node); return ''; }
       if (what === 2) return SELECTION.pointer ? SELECTION.pointer(node, off, hit, how) : 1;
       return rendered(live(state(s)));

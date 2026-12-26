@@ -570,8 +570,7 @@
       if (open) release(host, node, end);
       return [node, end];
     }
-    // What a range a deletion takes is (TABLE, UNIT or 0), its fifth place; a range of the four ends has none, and reading
-    // one would look it up on what a page can add to.
+    // What a range a deletion takes is (TABLE, UNIT or 0), its fifth place; 0 for a range of the four ends alone.
     function taken(t) { return t.length > 4 ? t[4] : 0; }
     // Takes a range out of the host and joins the line after it to the line before it: what stays around it keeps the white
     // space it showed, and what it emptied goes.  The range's start moves to where an edit goes on; joined says that what is
