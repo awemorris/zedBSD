@@ -774,9 +774,6 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-before", COMPUTED_BREAK_BEFORE },
 	{ "break-after", COMPUTED_BREAK_AFTER },
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
-	{ "page-break-before", COMPUTED_PAGE_BREAK_BEFORE },
-	{ "page-break-after", COMPUTED_PAGE_BREAK_AFTER },
-	{ "page-break-inside", COMPUTED_PAGE_BREAK_INSIDE },
 	{ "orphans", COMPUTED_ORPHANS },
 	{ "widows", COMPUTED_WIDOWS },
 	{ "-webkit-line-clamp", COMPUTED_LINE_CLAMP },
@@ -1058,6 +1055,10 @@ static const char *const computed_column_spans[] = { "none", "all" };
 static const char *const computed_breaks[] = {
 	"auto", "avoid", "always", "all", "avoid-page", "page", "left", "right", "recto", "verso", "column", "avoid-column", "region", "avoid-region"
 };
+
+/* The words of page-break-before and page-break-after, and of page-break-inside, by the same numbers: empty for a break they have no word for. */
+static const char *const computed_page_breaks[] = { "auto", "avoid", "always", "", "", "always", "left", "right" };
+static const char *const computed_page_breaks_inside[] = { "auto", "avoid", "", "", "avoid" };
 
 /* The names of flex-direction, by enum css_flex_direction. */
 static const char *const computed_flex_directions[] = { "row", "row-reverse", "column", "column-reverse" };
@@ -2220,6 +2221,9 @@ static const struct computed_entry computed_specials[] = {
 	{ "offset", COMPUTED_OFFSET },
 	{ "column-rule", COMPUTED_COLUMN_RULE },
 	{ "container", COMPUTED_CONTAINER },
+	{ "page-break-before", COMPUTED_PAGE_BREAK_BEFORE },
+	{ "page-break-after", COMPUTED_PAGE_BREAK_AFTER },
+	{ "page-break-inside", COMPUTED_PAGE_BREAK_INSIDE },
 	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
 	{ "-webkit-mask-clip", COMPUTED_MASK_CLIP },
 	{ "-webkit-mask-origin", COMPUTED_MASK_ORIGIN },
@@ -5217,19 +5221,13 @@ computed_write_keyword(
 		error = computed_name(computed_breaks, 14, style->break_inside, out);
 		break;
 	case COMPUTED_PAGE_BREAK_BEFORE:
-		if (style->break_before == 5)
-			error = computed_ascii("always", out);
-		else
-			error = computed_name(computed_breaks, 14, style->break_before, out);
+		error = computed_name(computed_page_breaks, 8, style->break_before, out);
 		break;
 	case COMPUTED_PAGE_BREAK_AFTER:
-		if (style->break_after == 5)
-			error = computed_ascii("always", out);
-		else
-			error = computed_name(computed_breaks, 14, style->break_after, out);
+		error = computed_name(computed_page_breaks, 8, style->break_after, out);
 		break;
 	case COMPUTED_PAGE_BREAK_INSIDE:
-		error = computed_name(computed_breaks, 14, style->break_inside, out);
+		error = computed_name(computed_page_breaks_inside, 5, style->break_inside, out);
 		break;
 	case COMPUTED_CAPTION_SIDE:
 		error = computed_name(computed_caption_sides, 2, style->caption_side, out);

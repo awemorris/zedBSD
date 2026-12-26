@@ -6892,6 +6892,22 @@ cascade_compute(
 	matches = list.items;
 
 	/*
+	 * The final inherited flow determines which physical edge every logical margin uses, and the axes of
+	 * the lengths in cqi, cqb, vi and vb (the font size's too).  The user agent's sheet sets it only for
+	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
+	 */
+	for (index = 0; index < list.count; index++) {
+		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
+		    matches[index].declaration->property != CSS_PROP_DIRECTION)
+			continue;
+		applied = &matches[index];
+		if (applied->declaration->value.keyword != 1)
+			applied = cascade_reverted(style, matches, index);
+		cascade_apply(engine, style, parent, applied->declaration);
+	}
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/*
 	 * The font size and family come first: the other lengths in em depend on
 	 * the size, and the monospace family rescales a size on the keyword scale.
 	 * The line height follows them: the lengths in lh and rlh depend on it.
@@ -6927,7 +6943,11 @@ cascade_compute(
 			cascade_apply(engine, style, parent, font_size);
 		if (font_family != NULL)
 			cascade_apply(engine, style, parent, font_family);
-		cascade_monospace_size(style, parent, font_size);
+
+		/* The size the parent shows is on no scale: only a keyword declared here has one. */
+		if (font_size != NULL &&
+		    (font_size->value.kind == CSS_VALUE_INITIAL || font_size->value.unit == CSS_DUNIT_FONT_KEYWORD))
+			cascade_monospace_size(style, parent, font_size);
 		engine->work.font_parent_shown = 0;
 		font_shown = style->font_size;
 		style->font_size = font_target;
@@ -7007,21 +7027,6 @@ cascade_compute(
 		wb_arena_release(&scratch);
 		return error;
 	}
-
-	/*
-	 * The final inherited flow determines which physical edge every logical margin uses.  The user agent's sheet sets it only for
-	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
-	 */
-	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
-		    matches[index].declaration->property != CSS_PROP_DIRECTION)
-			continue;
-		applied = &matches[index];
-		if (applied->declaration->value.keyword != 1)
-			applied = cascade_reverted(style, matches, index);
-		cascade_apply(engine, style, parent, applied->declaration);
-	}
-	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 
 	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
 	memset(held, 0, sizeof(held));
@@ -12325,6 +12330,7 @@ cascade_custom_metrics(
 	metrics->line_height = engine->work.line_px / zoom;
 	metrics->viewport_width = engine->viewport_width;
 	metrics->viewport_height = engine->viewport_height;
+	metrics->vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 }
 
 /* Tells whether two values have the same tokens by what they stand for: kind, number, delimiter and text (not where they were written). */
@@ -15233,8 +15239,12 @@ cascade_container_key(
 				height = -1.0f;
 			}
 		}
-		if (cached->style->container_type != CSS_CONTAINER_SIZE)
-			height = -1.0f;
+		if (cached->style->container_type != CSS_CONTAINER_SIZE) {
+			if (cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+				width = -1.0f;
+			else
+				height = -1.0f;
+		}
 
 		/* The font units of a condition on one that has a size are measured in its font, which is not part of its size. */
 		font_bits = 0U;

@@ -1632,6 +1632,8 @@ struct css_custom_metrics {
 	float line_height;
 	float viewport_width;
 	float viewport_height;
+	/* The writing mode is a vertical one (vi and vb). */
+	int vertical;
 };
 
 /* The most tokens the computed value of a registered custom property takes (css_custom_computed). */

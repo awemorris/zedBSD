@@ -98,6 +98,13 @@ e.style.fontFamily = 'serif';
 var s3 = getComputedStyle(e).fontSize;
 check('script family switch and restore', s1 + ' ' + s2 + ' ' + s3, '18px 16px 18px');
 
+/* A size on its way in a transition of the parent is on no scale: the child has the size the parent shows. */
+o.innerHTML = '<div id="p" style="font-size:10px;transition:font-size 1s linear -0.5s"><div id="t" style="font-family:monospace">a</div></div>';
+var p = document.getElementById('p');
+getComputedStyle(p).fontSize;
+p.style.fontSize = 'x-large';
+check('monospace in a transition', getComputedStyle(document.getElementById('t')).fontSize, '17px');
+
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
 </body>

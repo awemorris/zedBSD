@@ -89,6 +89,15 @@ d.style.cssText = 'page-break-before: always; page-break-after: always; page-bre
 var cs = getComputedStyle(d);
 check('page-break computed', [cs.pageBreakBefore, cs.pageBreakAfter, cs.pageBreakInside].join(' '), 'always always avoid');
 
+/* A break the old properties have no word for is empty, and the computed list does not name them. */
+check('page-break words', ['page', 'left', 'column', 'recto', 'avoid-page', 'avoid'].map(function(v) {
+	d.style.cssText = 'break-before: ' + v;
+	return '[' + getComputedStyle(d).pageBreakBefore + ']';
+}).join(''), '[always][left][][][][avoid]');
+d.style.cssText = 'break-inside: avoid-page';
+check('page-break-inside avoid-page', getComputedStyle(d).pageBreakInside, 'avoid');
+check('computed list', Array.prototype.indexOf.call(getComputedStyle(d), 'page-break-before'), -1);
+
 /* Negative/non-target case 1: non-existent -webkit-margin-left and -webkit-padding stay invalid. */
 check('invalid -webkit-margin-left', CSS.supports('-webkit-margin-left', '1px'), false);
 check('invalid -webkit-padding', CSS.supports('-webkit-padding', '1px'), false);

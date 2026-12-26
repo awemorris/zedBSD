@@ -7334,8 +7334,8 @@ page_containers_moved(
 		if (box == NULL)
 			return 1;
 
-		/* Its width moved, or its height when the styles may ask for it (a container of the inline size alone gives none). */
-		difference = layout_to_px(box->width) - width;
+		/* Its width or its height moved, where the styles may ask for it (a container of the inline size alone gives one of the two). */
+		difference = width < 0.0f ? 0.0f : layout_to_px(box->width) - width;
 		if (difference > 0.5f || difference < -0.5f)
 			return 1;
 		if (height < 0.0f)

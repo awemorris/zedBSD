@@ -24046,12 +24046,16 @@ values_computed_unit(
 		*px = number * metrics->line_height;
 		return 1;
 	case CSS_DUNIT_VW:
-	case CSS_DUNIT_VI:
 		*px = number * metrics->viewport_width / 100.0;
 		return 1;
 	case CSS_DUNIT_VH:
-	case CSS_DUNIT_VB:
 		*px = number * metrics->viewport_height / 100.0;
+		return 1;
+	case CSS_DUNIT_VI:
+		*px = number * (metrics->vertical ? metrics->viewport_height : metrics->viewport_width) / 100.0;
+		return 1;
+	case CSS_DUNIT_VB:
+		*px = number * (metrics->vertical ? metrics->viewport_width : metrics->viewport_height) / 100.0;
 		return 1;
 	case CSS_DUNIT_VMIN:
 		*px = number * fmin(metrics->viewport_width, metrics->viewport_height) / 100.0;
@@ -24081,11 +24085,11 @@ values_computed_sum(
 	double large;
 
 	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
-	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->vi != 0.0f || sum->vb != 0.0f)
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f)
 		return 0;
 	*px = sum->px;
-	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vmin != 0.0f ||
-	    sum->vmax != 0.0f) {
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
+	    sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f) {
 		if (metrics == NULL)
 			return 0;
 		small = fmin(metrics->viewport_width, metrics->viewport_height);
@@ -24093,6 +24097,8 @@ values_computed_sum(
 		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * (double)CSS_FONT_EX_RATIO +
 		    (double)sum->rem * metrics->root_font_size +
 		    (double)sum->vw * metrics->viewport_width / 100.0 + (double)sum->vh * metrics->viewport_height / 100.0 +
+		    (double)sum->vi * (metrics->vertical ? metrics->viewport_height : metrics->viewport_width) / 100.0 +
+		    (double)sum->vb * (metrics->vertical ? metrics->viewport_width : metrics->viewport_height) / 100.0 +
 		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
 	}
 	*percent = sum->percent;

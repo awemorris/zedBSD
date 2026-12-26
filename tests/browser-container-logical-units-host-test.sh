@@ -125,6 +125,29 @@ check('item turns vertical-rl', iBefore + ' ' + iAfter, '20px 10px');
 fo.innerHTML = '<style>@keyframes kq{from{margin-left:0}to{margin-left:10cqi}}</style><div style="width:200px;height:100px;container-type:size;writing-mode:vertical-rl"><div id="t" style="animation:kq 1s linear -0.5s paused"></div></div>';
 check('keyframes cqi vertical-rl', g(q('t')).marginLeft, '5px');
 
+/* A vertical container of its inline size alone, whose height a script changes. */
+fo.innerHTML = '<div id="c" style="width:200px;height:100px;container-type:inline-size;writing-mode:vertical-rl"><div id="t" style="padding-left:10cqi;padding-right:10cqh"></div></div>';
+var hc = g(q('t'));
+var hBefore = hc.paddingLeft + ' ' + hc.paddingRight;
+q('c').style.height = '330px';
+check('vertical container grows', hBefore + ' | ' + hc.paddingLeft + ' ' + hc.paddingRight, '10px 10px | 33px 33px');
+
+/* The element's own writing mode decides for its font size and line height too. */
+fo.innerHTML = '<div style="width:200px;height:100px;container-type:size"><div id="t" style="writing-mode:vertical-rl;font-size:20cqi;line-height:max(20cqb,1px);letter-spacing:1em"></div></div>';
+var ow = g(q('t'));
+check('own writing mode font-size', ow.fontSize + ' ' + ow.lineHeight + ' ' + ow.letterSpacing, '20px 40px 20px');
+
+/* A registered custom property computes vi and vb, on the axes of the element. */
+fo.innerHTML = '<style>@property --len{syntax:"<length>";inherits:false;initial-value:0px}</style><div id="t"></div>';
+var rg = q('t');
+check('registered vi vb', ['horizontal-tb', 'vertical-rl'].map(function(w) {
+	rg.style.writingMode = w;
+	return ['5vi', '5vb', 'calc(5vi + 1px)', 'min(5vb, 90px)'].map(function(v) {
+		rg.style.setProperty('--len', v);
+		return g(rg).getPropertyValue('--len');
+	}).join(' ');
+}).join(' | '), '40px 30px 41px 30px | 30px 40px 31px 40px');
+
 f.remove();
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>

@@ -365,6 +365,18 @@ struct css_gradient_length {
 	union css_gradient_held held;
 };
 
+/* Flags describing how a -webkit- gradient was authored, for computed serialization. */
+enum css_gradient_legacy_flag {
+	CSS_GRADIENT_LEGACY_ANGLE = 1U << 0,
+	CSS_GRADIENT_LEGACY_POS = 1U << 1,
+	CSS_GRADIENT_LEGACY_SHAPE = 1U << 2,
+	CSS_GRADIENT_LEGACY_CONTAIN = 1U << 3,
+	CSS_GRADIENT_LEGACY_COVER = 1U << 4,
+	CSS_GRADIENT_LEGACY_EXPLICIT_SIZE = 1U << 5,
+	CSS_GRADIENT_LEGACY_POS_X_PCT = 1U << 6,
+	CSS_GRADIENT_LEGACY_POS_Y_PCT = 1U << 7
+};
+
 /*
  * A gradient (CSS Images 3 and 4): linear, radial or conic, its geometry and
  * its stop list.  Only the fields of its kind are read.
@@ -381,18 +393,6 @@ struct css_gradient_length {
  * The stops of a conic gradient are in degrees (CSS_GRADIENT_AT_DEGREES) or
  * percentages of a turn; the others' are lengths or percentages.
  */
-/* Flags describing how a -webkit- gradient was authored, for computed serialization. */
-enum css_gradient_legacy_flag {
-	CSS_GRADIENT_LEGACY_ANGLE = 1U << 0,
-	CSS_GRADIENT_LEGACY_POS = 1U << 1,
-	CSS_GRADIENT_LEGACY_SHAPE = 1U << 2,
-	CSS_GRADIENT_LEGACY_CONTAIN = 1U << 3,
-	CSS_GRADIENT_LEGACY_COVER = 1U << 4,
-	CSS_GRADIENT_LEGACY_EXPLICIT_SIZE = 1U << 5,
-	CSS_GRADIENT_LEGACY_POS_X_PCT = 1U << 6,
-	CSS_GRADIENT_LEGACY_POS_Y_PCT = 1U << 7
-};
-
 struct css_gradient {
 	int kind;
 	float angle;
