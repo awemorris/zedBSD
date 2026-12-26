@@ -275,12 +275,7 @@ failed:
 	if (show_name)
 		putchar('\n');
 
-	/* Writes out standard output, reporting a write failure. */
-	status = command_finish_output(0);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the variable value was written. */
+	/* Reports successful completion. */
 	return 0;
 }
 

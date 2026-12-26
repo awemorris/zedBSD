@@ -33,7 +33,7 @@ SAN="-g -O1"
 if [ "$SANITIZE" != 0 ]; then
 	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 fi
-INCLUDES="-D_GNU_SOURCE -I$WORK/inc -I$TREE -I$TREE/include -idirafter $TREE/include/libc"
+INCLUDES="-D_GNU_SOURCE -I$WORK/inc -I$TREE -I$TREE/include -I$TREE/userland/base/common -idirafter $TREE/include/libc"
 INCLUDES="$INCLUDES -include $ROOT/tests/host-getprogname.h"
 B=$TREE/userland/base
 C=$B/common
@@ -58,6 +58,7 @@ build cal "$B/cal/main.c"
 build cflow "$B/cflow/main.c" "$C/c_parser.c"
 build cxref "$B/cxref/main.c" "$C/c_parser.c"
 build echo "$B/echo/main.c" "$B/sh/printf.c" "$C/builtin-standalone.c"
+build ed "$B/ed/main.c" "$B/ed/buffer.c" "$C/multibyte.c"
 build expr "$B/expr/main.c"
 build file "$B/file/main.c"
 build fmt "$B/fmt/main.c"
@@ -65,6 +66,7 @@ build grep "$B/grep/main.c" "$B/grep/search.c" "$C/multibyte.c"
 build head "$B/head/main.c"
 build hostname "$B/hostname/main.c"
 build iconv "$B/iconv/main.c"
+build infocmp "$B/infocmp/main.c" "$C/terminfo.c"
 build join "$B/join/main.c"
 # The keywords are read with zedBSD's nl_items, which the host's C library does not
 # know, so every one of them is given as a period.
@@ -74,6 +76,8 @@ build nm "$B/nm/main.c" "$C/archive.c" "$C/elf_symbols.c"
 build od "$B/od/main.c"
 build paste "$B/paste/main.c"
 build printf "$B/printf/main.c" "$B/sh/printf.c" "$C/builtin-standalone.c"
+build prs "$B/sccs/main.c" "$C/sccs.c"
+ln -sf prs "$BIN/admin" || exit 2
 build readlink "$B/readlink/main.c"
 build realpath "$B/realpath/main.c"
 build sed "$B/sed/main.c" "$B/sed/compile.c" "$B/sed/execute.c" "$C/multibyte.c"
@@ -110,6 +114,8 @@ while [ "$i" -lt 2000 ]; do
 	i=$((i + 1))
 done >big
 "$BIN/ar" -rc lib.a t1 || exit 2
+rm -f s.test
+"$BIN/admin" -it1 s.test >/dev/null 2>&1 || exit 2
 
 bad=0
 all=0
@@ -202,6 +208,7 @@ both head 0 1 "b" head -n 1 t1
 both head-version 0 1 "=head (" head --version
 both hostname 0 1 "$(uname -n)" hostname
 both iconv 0 1 "$(cat t1)" iconv t1
+both infocmp 0 1 "=vt100" infocmp -A "$TREE/userland/base/terminfo" vt100
 both join 0 1 "1 a x
 2 b y" join j1 j2
 both locale 0 1 "=LC_ALL=C" locale
@@ -215,6 +222,7 @@ both od 0 1 "=0000002" od -c ab
 both paste 0 1 "$(printf 'b\t1\na\t2\nb\t3')" paste t1 nums
 both paste-serial 0 1 "$(printf '1\t2\t3')" paste -s nums
 both printf 0 1 "hi" printf '%s\n' hi
+both prs 0 1 "=1.1" prs s.test
 both readlink 0 1 "t1" readlink link
 both readlink-version 0 1 "=readlink (" readlink --version
 both realpath 0 1 "$(pwd -P)/t1" realpath t1
@@ -252,6 +260,110 @@ B" "$(timeout 20 "$BIN/tr" a-z A-Z <t1)"
 timeout 20 "$BIN/tr" a-z A-Z <t1 >/dev/full 2>"$WORK/err/tr.full"
 check tr-full-status 1 "$?"
 told tr.full tr
+
+# ed reads commands from standard input and prints lines to standard output.
+printf '1,$p\nq\n' | timeout 20 "$BIN/ed" -s t1 >"$WORK/out/ed" 2>"$WORK/err/ed"
+check ed-status 0 "$?"
+check ed-output "$(cat t1)" "$(cat "$WORK/out/ed")"
+check ed-silent "" "$(cat "$WORK/err/ed")"
+printf '1,$p\nq\n' | timeout 20 "$BIN/ed" -s t1 >/dev/full 2>"$WORK/err/ed.full"
+check ed-full-status 1 "$?"
+told ed.full ed
+
+# Named output files: writing to /dev/full must fail and name the file.
+# told_file NAME PROGRAM FILE
+told_file() {
+	check "$1-message" 1 "$(grep -c "^$2: $3: ." "$WORK/err/$1")"
+	check "$1-message-only" 1 "$(wc -l <"$WORK/err/$1" | tr -d ' ')"
+}
+
+timeout 20 "$BIN/uniq" t2 /dev/full >/dev/null 2>"$WORK/err/uniq-named.full" </dev/null
+check uniq-named-full-status 1 "$?"
+told_file uniq-named.full uniq /dev/full
+
+timeout 20 "$BIN/sort" -o /dev/full t1 >/dev/null 2>"$WORK/err/sort-named.full" </dev/null
+check sort-named-full-status 2 "$?"
+told_file sort-named.full sort /dev/full
+
+timeout 20 "$BIN/cxref" -o /dev/full prog.c >/dev/null 2>"$WORK/err/cxref-named.full" </dev/null
+check cxref-named-full-status 1 "$?"
+told_file cxref-named.full cxref /dev/full
+
+timeout 20 "$BIN/sed" -n 'w /dev/full' t1 >/dev/null 2>"$WORK/err/sed-w.full" </dev/null
+check sed-w-full-status 1 "$?"
+told_file sed-w.full sed /dev/full
+
+timeout 20 "$BIN/sed" -n 's/a/z/w /dev/full' t1 >/dev/null 2>"$WORK/err/sed-sw.full" </dev/null
+check sed-sw-full-status 1 "$?"
+told_file sed-sw.full sed /dev/full
+
+# sed w: one failing file does not stop other files or stdout; /dev/stdout and /dev/stderr are not double-closed.
+rm -f sed-ok.out
+timeout 20 "$BIN/sed" -e 'w /dev/full' -e 'w sed-ok.out' -e 'w /dev/stdout' t1 >"$WORK/out/sed-multi" 2>"$WORK/err/sed-multi.full" </dev/null
+check sed-multi-status 1 "$?"
+told_file sed-multi.full sed /dev/full
+check sed-multi-ok "$(cat t1)" "$(cat sed-ok.out)"
+check sed-multi-stdout "$(printf 'b\nb\na\na\nb\nb')" "$(cat "$WORK/out/sed-multi")"
+
+# sed w: an existing higher quit status is not lowered by a write failure.
+timeout 20 "$BIN/sed" -n -e 'w /dev/full' -e 'q5' t1 >/dev/null 2>"$WORK/err/sed-w-quit.full" </dev/null
+check sed-w-quit-status 5 "$?"
+told_file sed-w-quit.full sed /dev/full
+
+# Named output files: normal runs match expected contents and stay silent.
+rm -f uniq-ok.out sort-ok.out cxref-ok.out sed-good.out
+timeout 20 "$BIN/uniq" t2 uniq-ok.out >/dev/null 2>"$WORK/err/uniq-ok" </dev/null
+check uniq-ok-status 0 "$?"
+check uniq-ok-output "a
+b" "$(cat uniq-ok.out)"
+check uniq-ok-silent "" "$(cat "$WORK/err/uniq-ok")"
+
+timeout 20 "$BIN/sort" -o sort-ok.out t1 >/dev/null 2>"$WORK/err/sort-ok" </dev/null
+check sort-ok-status 0 "$?"
+check sort-ok-output "a
+b
+b" "$(cat sort-ok.out)"
+check sort-ok-silent "" "$(cat "$WORK/err/sort-ok")"
+
+timeout 20 "$BIN/cxref" -o cxref-ok.out prog.c >/dev/null 2>"$WORK/err/cxref-ok" </dev/null
+check cxref-ok-status 0 "$?"
+check cxref-ok-output found "$(grep -F -q -e main cxref-ok.out && echo found)"
+check cxref-ok-silent "" "$(cat "$WORK/err/cxref-ok")"
+
+timeout 20 "$BIN/sed" -n 'w sed-good.out' t1 >/dev/null 2>"$WORK/err/sed-good" </dev/null
+check sed-good-status 0 "$?"
+check sed-good-output "$(cat t1)" "$(cat sed-good.out)"
+check sed-good-silent "" "$(cat "$WORK/err/sed-good")"
+
+# Mid-write failure (file size limit hit after partial write) for sort, sed, and uniq.
+(
+	ulimit -f 1
+	env --ignore-signal=XFSZ timeout 20 "$BIN/uniq" big uniq-mid.out >/dev/null 2>"$WORK/err/uniq-mid" </dev/null
+	echo "$?" >"$WORK/err/uniq-mid.status"
+)
+check uniq-mid-status 1 "$(cat "$WORK/err/uniq-mid.status")"
+told_file uniq-mid uniq uniq-mid.out
+
+(
+	ulimit -f 1
+	env --ignore-signal=XFSZ timeout 20 "$BIN/sort" -o sort-mid.out big >/dev/null 2>"$WORK/err/sort-mid" </dev/null
+	echo "$?" >"$WORK/err/sort-mid.status"
+)
+check sort-mid-status 2 "$(cat "$WORK/err/sort-mid.status")"
+told_file sort-mid sort sort-mid.out
+
+(
+	ulimit -f 1
+	env --ignore-signal=XFSZ timeout 20 "$BIN/sed" -n 'w sed-mid.out' big >/dev/null 2>"$WORK/err/sed-mid" </dev/null
+	echo "$?" >"$WORK/err/sed-mid.status"
+)
+check sed-mid-status 1 "$(cat "$WORK/err/sed-mid.status")"
+told_file sed-mid sed sed-mid.out
+
+# tail -f exits with status 1 when standard output cannot be written.
+timeout 5 "$BIN/tail" -f t1 >/dev/full 2>"$WORK/err/tail-f.full" </dev/null
+check tail-f-full-status 1 "$?"
+told tail-f.full tail
 
 # Output longer than the buffer fails before the last flush.
 for program in head tail; do
@@ -323,6 +435,9 @@ told sed-epipe sed
 pipe seq-sigpipe --default-signal seq 100000
 check seq-sigpipe-status 141 "$(cat "$WORK/err/seq-sigpipe.status")"
 check seq-sigpipe-silent "" "$(cat "$WORK/err/seq-sigpipe")"
+pipe tail-f-sigpipe --default-signal tail -f -n 2000 big
+check tail-f-sigpipe-status 141 "$(cat "$WORK/err/tail-f-sigpipe.status")"
+check tail-f-sigpipe-silent "" "$(cat "$WORK/err/tail-f-sigpipe")"
 
 # A sanitizer report on any program's standard error is a failure too.
 check sanitizer-reports 0 "$(cat "$WORK"/err/* | grep -E -c 'runtime error|AddressSanitizer')"
