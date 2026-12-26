@@ -1060,11 +1060,11 @@ route_add(
 	if (request.state < AUDIOD_ENDPOINT_ACTIVE || request.state > AUDIOD_ENDPOINT_DORMANT)
 		return EINVAL;
 
-	/* A ring audiod can hold, and a target under half of it. */
+	/* A ring audiod can hold, and a target (the fill is steered by its share of it) under half of the ring. */
 	capacity = request.buffer_frames;
 	if (capacity == 0U || capacity > AUDIOD_BUFFER_MAX)
 		return EINVAL;
-	if (request.target_frames >= capacity / 2U)
+	if (request.target_frames == 0U || request.target_frames >= capacity / 2U)
 		return EINVAL;
 
 	/* The daemon restarted: its old endpoint of the key goes. */
@@ -2090,7 +2090,7 @@ audiod_route_output_delay(
 
 	/* From here a fault jumps back above. */
 	audiod_bus_armed = 1;
-	fill = shm->write_position - audiod_position_load(&shm->read_position, &shm->read_sequence);
+	fill = audiod_position_load(&shm->write_position, &shm->write_sequence) - audiod_position_load(&shm->read_position, &shm->read_sequence);
 	audiod_bus_armed = 0;
 	if (fill > output->capacity_frames)
 		fill = 0U;
@@ -2412,7 +2412,7 @@ route_write_sink(
 
 	/* From here a fault jumps back above. */
 	audiod_bus_armed = 1;
-	write_position = shm->write_position;
+	write_position = audiod_position_load(&shm->write_position, &shm->write_sequence);
 	read_position = audiod_position_load(&shm->read_position, &shm->read_sequence);
 	if (read_position > write_position || write_position - read_position > endpoint->capacity_frames) {
 		audiod_bus_armed = 0;
@@ -2542,7 +2542,7 @@ route_read_source(
 	/* From here a fault jumps back above. */
 	audiod_bus_armed = 1;
 	write_position = audiod_position_load(&shm->write_position, &shm->write_sequence);
-	read_position = shm->read_position;
+	read_position = audiod_position_load(&shm->read_position, &shm->read_sequence);
 	if (read_position > write_position || write_position - read_position > endpoint->capacity_frames) {
 		audiod_bus_armed = 0;
 		route_broken(endpoint);

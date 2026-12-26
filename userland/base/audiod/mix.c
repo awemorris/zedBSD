@@ -292,7 +292,7 @@ audiod_mix_period(
 			/* The client's position is checked, not trusted. */
 			write_position = audiod_position_load(&shm->write_position,
 			    &shm->write_sequence);
-			read_position = shm->read_position;
+			read_position = audiod_position_load(&shm->read_position, &shm->read_sequence);
 			available = write_position - read_position;
 			if (write_position < read_position ||
 			    available > stream->capacity_frames) {
@@ -497,7 +497,7 @@ audiod_capture_period(
 			}
 			audiod_bus_armed = 1;
 
-			write_position = shm->write_position;
+			write_position = audiod_position_load(&shm->write_position, &shm->write_sequence);
 			read_position = audiod_position_load(&shm->read_position,
 			    &shm->read_sequence);
 			if (read_position > write_position ||
