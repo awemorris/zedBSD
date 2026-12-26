@@ -30,6 +30,7 @@ cat <<'HTML' > "$work/test.html"
 @keyframes b2{from{background-position:0px 0px, 10px 10px}to{background-position:100px 0px}}
 @keyframes ma{from{mask-position:10px 20px}to{mask-position:50px 60px}}
 @keyframes ms{from{mask-size:10px 20px}to{mask-size:50px 60px}}
+@keyframes bs{from{background-size:10px 20px}to{background-size:50px 60px}}
 .k{width:50px;height:50px}
 .shared{width:50px;height:50px;mask-image:linear-gradient(red,blue);mask-position:10px 20px;mask-size:30px 40px;mask-composite:exclude}
 </style><div id=root style="width:200px"></div>
@@ -52,6 +53,10 @@ onload=function(){
   L('add_pos',getComputedStyle(a1).maskPosition);
   var a2=E('mask-image:'+m+';mask-size:100px 200px;animation:ms 1s linear -0.25s paused both;animation-composition:add');
   L('add_size',getComputedStyle(a2).maskSize);
+  [['mask','10px auto'],['mask','10px 20px, cover'],['background','10px auto'],['background','10px 20px, cover']].forEach(function(p,i){
+    var e=E(p[0]+'-image:'+m+','+m+';'+p[0]+'-size:'+p[1]+';animation:'+(p[0]=='mask'?'ms':'bs')+' 1s linear -0.25s paused both;animation-composition:add');
+    L('add_none_'+i,getComputedStyle(e).getPropertyValue(p[0]+'-size'));
+  });
 
   var s1=document.createElement('div');s1.className='shared';root.append(s1);
   var s2=document.createElement('div');s2.className='shared';s2.style.animation='k1 1s linear -0.25s paused both';root.append(s2);
@@ -92,6 +97,10 @@ CASE b1 = 25px 12.5% / 35px 20px
 CASE b2 = 25px 0px, 32.5px 7.5px / auto, auto
 CASE add_pos = 120px 230px
 CASE add_size = 120px 230px
+CASE add_none_0 = 20px 30px, 20px 30px
+CASE add_none_1 = 20px 30px, 20px 30px
+CASE add_none_2 = 20px 30px, 20px 30px
+CASE add_none_3 = 20px 30px, 20px 30px
 CASE shared_anim = 25px 12.5% / 35px 20px / exclude
 CASE shared_plain = 10px 20px / 30px 40px / exclude
 CASE restored = 10px 20px / 30px 40px / exclude

@@ -26513,6 +26513,43 @@ cascade_animation_layer_size(
 	return 1;
 }
 
+/* Adds one layer's underlying size to a keyframe's, an axis that is auto in both staying auto.  Returns 0 when the two do not add. */
+static int
+cascade_animation_layer_size_add(
+	struct css_calc_holder *holder,
+	int below_keyword,
+	const struct css_length *below_width,
+	const struct css_length *below_height,
+	int keyword,
+	struct css_length *width,
+	struct css_length *height)
+{
+	int added;
+
+	/* contain and cover add only to the same keyword, which stays. */
+	if (below_keyword != keyword)
+		return 0;
+	if (keyword != CSS_BACKGROUND_SIZE_LENGTHS)
+		return 1;
+
+	/* Adds the width component. */
+	if (below_width->unit != CSS_UNIT_AUTO || width->unit != CSS_UNIT_AUTO) {
+		added = cascade_length_add(holder, below_width, width);
+		if (!added)
+			return 0;
+	}
+
+	/* Adds the height component. */
+	if (below_height->unit != CSS_UNIT_AUTO || height->unit != CSS_UNIT_AUTO) {
+		added = cascade_length_add(holder, below_height, height);
+		if (!added)
+			return 0;
+	}
+
+	/* Succeeded: both dimensions added. */
+	return 1;
+}
+
 /*
  * Mixes an entry of a background longhand's list in two sets of lists (slot a of one, slot b of the other) at a share into a slot
  * of lists.  Returns 0 for a pair that does not mix (and for the longhands that change only at once: image, repeat, attachment, clip).
@@ -26589,7 +26626,7 @@ cascade_animation_background_take(
 
 /*
  * Adds a group's list of the background layers under another to it (animation-composition): each list repeated as for mixing, and each
- * entry of a position, or of a size of lengths, added; an entry that does not add, and the longhands that change only at once, are replaced.
+ * entry of a position or a size added; a list with an entry that does not add, and the longhands that change only at once, are replaced.
  */
 static void
 cascade_animation_background_add(
@@ -26618,10 +26655,11 @@ cascade_animation_background_add(
 			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
 			continue;
 		}
-		if (added.size_keyword[index] != CSS_BACKGROUND_SIZE_LENGTHS || under->size_keyword[below] != CSS_BACKGROUND_SIZE_LENGTHS)
-			continue;
-		(void)cascade_length_add(holder, &under->size[0][below], &added.size[0][index]);
-		(void)cascade_length_add(holder, &under->size[1][below], &added.size[1][index]);
+
+		/* A layer whose size does not add leaves the keyframe's whole list as written. */
+		if (!cascade_animation_layer_size_add(holder, under->size_keyword[below], &under->size[0][below], &under->size[1][below],
+						      added.size_keyword[index], &added.size[0][index], &added.size[1][index]))
+			return;
 	}
 	*value = added;
 }
@@ -26865,11 +26903,16 @@ cascade_animation_mask_add(
 			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
 			continue;
 		}
-		if (added.size_keyword[index] != CSS_BACKGROUND_SIZE_LENGTHS ||
-		    under->size_keyword[below] != CSS_BACKGROUND_SIZE_LENGTHS)
-			continue;
-		(void)cascade_length_add(holder, &under->size[0][below], &added.size[0][index]);
-		(void)cascade_length_add(holder, &under->size[1][below], &added.size[1][index]);
+
+		/* A layer whose size does not add leaves the keyframe's whole list as written. */
+		if (!cascade_animation_layer_size_add(holder,
+						      under->size_keyword[below],
+						      &under->size[0][below],
+						      &under->size[1][below],
+						      added.size_keyword[index],
+						      &added.size[0][index],
+						      &added.size[1][index]))
+			return;
 	}
 
 	/* Publishes the composed mask list. */
