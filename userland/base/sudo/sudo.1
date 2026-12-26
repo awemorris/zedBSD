@@ -2,13 +2,13 @@
 .SH NAME
 sudo \- run a command as another user
 .SH SYNOPSIS
-\fBsudo\fR [\fB\-bEHknS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fIcommand\fR [\fIargument\fR...]
+\fBsudo\fR [\fB\-bEHknS\fR] [\fB\-\-passkey\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fIcommand\fR [\fIargument\fR...]
 .br
-\fBsudo\fR [\fB\-bEHknS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fB\-s\fR | \fB\-i\fR [\fIcommand\fR [\fIargument\fR...]]
+\fBsudo\fR [\fB\-bEHknS\fR] [\fB\-\-passkey\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fB\-s\fR | \fB\-i\fR [\fIcommand\fR [\fIargument\fR...]]
 .br
-\fBsudo\fR \fB\-l\fR [\fB\-HknS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIcommand\fR [\fIargument\fR...]]
+\fBsudo\fR \fB\-l\fR [\fB\-HknS\fR] [\fB\-\-passkey\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIcommand\fR [\fIargument\fR...]]
 .br
-\fBsudo\fR \fB\-v\fR [\fB\-HknS\fR] [\fB\-p\fR \fIprompt\fR]
+\fBsudo\fR \fB\-v\fR [\fB\-HknS\fR] [\fB\-\-passkey\fR] [\fB\-p\fR \fIprompt\fR]
 .br
 \fBsudo\fR \fB\-k\fR | \fB\-K\fR
 .br
@@ -16,7 +16,7 @@ sudo \- run a command as another user
 .SH DESCRIPTION
 Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. Who may run what is written in \fB/etc/sudoers\fR (see \fBsudoers\fR(5)). The system comes without that file, and then \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may. \fBroot\fR may always run anything.
 .PP
-The caller gives the caller's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try), unless the caller is \fBroot\fR or the rule says \fBNOPASSWD:\fR. A locked or expired account is refused before it is asked anything; a \fBNOPASSWD:\fR rule lets a locked account through, never an expired one. A command the rules do not allow is refused before any password is asked, and the refusal, like a wrong password, costs two seconds. When \fB/etc/sudoers\fR is there, a command that cannot be found is said so to every caller, as \fIcommand\fR\fB: command not found\fR; without the file, someone not of \fBwheel\fR is told the same whether the command is there or not. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
+The caller gives the caller's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try), unless the caller is \fBroot\fR or the rule says \fBNOPASSWD:\fR; with \fB\-\-passkey\fR a security key of the caller's account can be used instead of it. A locked or expired account is refused before it is asked anything; a \fBNOPASSWD:\fR rule lets a locked account through, never an expired one. A command the rules do not allow is refused before any password is asked, and the refusal, like a wrong password, costs two seconds. When \fB/etc/sudoers\fR is there, a command that cannot be found is said so to every caller, as \fIcommand\fR\fB: command not found\fR; without the file, someone not of \fBwheel\fR is told the same whether the command is there or not. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
 .PP
 If \fB/etc/sudoers\fR is wrong, nobody but \fBroot\fR may run anything, except that a member of \fBwheel\fR may run \fB/usr/sbin/visudo\fR without arguments to correct it. If it cannot be read, nobody but \fBroot\fR may run anything.
 .PP
@@ -57,10 +57,13 @@ Alone, forget the memory of this session on its terminal, or without a terminal 
 Ask for the password, unless one of the caller's rules says \fBNOPASSWD:\fR, then show what the caller may run, one line for each command of the caller's rules. With a command, show its path and arguments if it may be run; run nothing.
 .TP
 \fB\-n\fR
-Ask nothing. If a password is needed, fail.
+Ask nothing. If a password is needed, fail, with \fB\-\-passkey\fR too.
 .TP
 \fB\-p\fR \fIprompt\fR
 The password's prompt. \fB%u\fR and \fB%p\fR are the caller, \fB%U\fR the target user, \fB%h\fR the host name up to its first dot, \fB%H\fR the whole host name and \fB%%\fR a percent sign. An empty prompt shows nothing.
+.TP
+\fB\-\-passkey\fR
+When a password is needed, use a security key of the caller's account instead of it: a key registered for the account on the machine where \fBsudo\fR runs (see \fBpasskey\fR(5)). Over SSH the key that lights is the one on that machine, not one at the side of the person who logged in. The account's sign\-in methods must include the security key. The key's PIN is asked at the terminal, unless the account does not ask for it; then the key is touched, or an NFC card or key is held to a reader. A card that already lies on a reader is not used: lift it for a second or more and hold it to the reader again. A USB key plugged in while \fBsudo\fR waits is seen only by the next one. An empty PIN, or Enter while the key is waited for, asks for the password instead. Whatever else keeps the key from being used (no key set up, no controlling terminal, a wrong PIN, no key touched within 30 seconds) is said in one line and the password is asked; a refusal of \fBpasskey\fR's is written to the system log too. No key is used by \fBroot\fR, for a rule with \fBNOPASSWD:\fR or while an authentication is remembered; \fB\-k \-\-passkey\fR asks for the key again. \fB\-\-passkey\fR cannot be given with \fB\-S\fR, \fB\-K\fR or \fB\-k\fR alone.
 .TP
 \fB\-S\fR
 Read the password from standard input. When no password is asked for, as with \fBNOPASSWD:\fR, nothing is read, and the whole input goes to the command.
@@ -98,6 +101,9 @@ The users and groups, the passwords and the expiry of accounts.
 .TP
 .I /run/sudo
 The memory of authentications, one file for each session on a terminal, parent process or user.
+.TP
+.I /etc/passkey
+The security keys of the accounts, read by \fBpasskey\fR(8) for \fB\-\-passkey\fR.
 .SH EXIT STATUS
 .TP
 0
@@ -136,9 +142,15 @@ sudo \-s echo a b
 The command shares the caller's terminal. Another program of the same user on that terminal can read what is typed to the command or change the terminal's settings.
 .PP
 While the memory lasts, any other program in the same session on the same terminal, such as one left in the background, can use \fBsudo\fR without the password; without a terminal, any program of the same parent process; with \fB!tty_tickets\fR, any program of the user. \fBsudo \-k\fR ends it.
+.PP
+A security key that waits for a touch does not say why. A \fBsudo \-\-passkey\fR that another program started, such as one left in the background with a terminal of its own, or one in a session over SSH, waits for the key of the machine it runs on, and a person there who touches the key for another purpose lets it through. When the account asks for the key's PIN, the default, the PIN is needed too.
+.PP
+Another program of the same user can show a false \fBsudo\fR and take the PIN or the password typed to it, with or without \fB\-\-passkey\fR.
 .SH SEE ALSO
 .BR su (1),
 .BR login (1),
 .BR id (1),
 .BR sudoers (5),
-.BR visudo (8)
+.BR passkey (5),
+.BR visudo (8),
+.BR passkey (8)

@@ -16,6 +16,10 @@
  *   sudo -v                                authenticate, and remember it
  *   sudo -k | -K                           forget this place's, or all
  *
+ * With --passkey a password that is needed is replaced by a security key of
+ * the caller's account (passkey.c); whatever keeps the key from being used,
+ * the password is asked.
+ *
  * The rules: without /etc/sudoers, root and the members of the group wheel
  * (their primary group, or named in it) may run any command as any user, and
  * nobody else may; with it, only what the file permits (sudoers-match.c), and
@@ -1038,8 +1042,8 @@ broken_text(
 
 /*
  * Makes sure the caller is who the user ID says: the account, then whether the
- * rule asks for a password, then what is remembered for this place, then the
- * password.  Returns 0, or -1 said.
+ * rule asks for a password, then what is remembered for this place, then with
+ * --passkey the security key, then the password.  Returns 0, or -1 said.
  */
 static int
 identity_check(
@@ -1055,6 +1059,7 @@ identity_check(
 	int remembering;
 	int valid;
 	int refused;
+	int signed_in;
 	int error;
 
 	/* root is not asked. */
@@ -1104,6 +1109,24 @@ identity_check(
 		refuse(run, "password required");
 		fprintf(stderr, "sudo: a password is required\n");
 		return -1;
+	}
+
+	/* With --passkey the security key first; whatever keeps it from being used, the password is next. */
+	if (run->options.passkey) {
+		refusal_record(run, &failure);
+		signed_in = passkey_authenticate(run->caller_entry.pw_name, run->caller.uid, &failure);
+		if (signed_in == PASSKEY_SIGNED) {
+			run->record.method = "security-key";
+			if (remembering)
+				remember_store(&key, 1);
+			return 0;
+		}
+
+		/* A prompt given up ends sudo, as the password's does. */
+		if (signed_in == PASSKEY_GIVEN_UP) {
+			fprintf(stderr, "sudo: authentication failed\n");
+			return -1;
+		}
 	}
 
 	/* The prompt, with -p's sequences replaced. */
@@ -1487,10 +1510,10 @@ usage(
 	FILE *stream)
 {
 	/* A command, a shell, or the questions. */
-	fputs("usage: sudo [-bEHknS] [-g group] [-p prompt] [-u user] [VAR=value] command [argument ...]\n"
-		"       sudo [-bEHknS] [-g group] [-p prompt] [-u user] [VAR=value] -s | -i [command [argument ...]]\n"
-		"       sudo -l [-HknS] [-g group] [-p prompt] [-u user] [command [argument ...]]\n"
-		"       sudo -v [-HknS] [-p prompt]\n"
+	fputs("usage: sudo [-bEHknS] [--passkey] [-g group] [-p prompt] [-u user] [VAR=value] command [argument ...]\n"
+		"       sudo [-bEHknS] [--passkey] [-g group] [-p prompt] [-u user] [VAR=value] -s | -i [command [argument ...]]\n"
+		"       sudo -l [-HknS] [--passkey] [-g group] [-p prompt] [-u user] [command [argument ...]]\n"
+		"       sudo -v [-HknS] [--passkey] [-p prompt]\n"
 		"       sudo -k | -K\n"
 		"       sudo -h | --help | -V | --version\n", stream);
 }

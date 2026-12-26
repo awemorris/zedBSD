@@ -6,10 +6,9 @@
  */
 
 /*
- * The Users page's password and sign-in methods (WS200; the 2026-10-10
- * user request: a Change Password button that opens a wizard, and the
- * methods Password, PIN and Security Key turned on and off for the login
- * and locked screens).
+ * The Users page's password and sign-in methods: a Change Password button
+ * that opens a wizard, and the methods Password, PIN and Security Key
+ * turned on and off for the login and locked screens.
  *
  * The password card's Change Password opens the popup (dialog.c): the
  * current password, then the new one twice, then Done.  The current
@@ -27,7 +26,7 @@
  * that the console keeps it) and asks the desktop
  * (kl_system_account_set_methods, on zedBSD sessiond's SETMETHODS and
  * /usr/sbin/passkey).  The console, su, sudo and SSH always take the
- * password.
+ * password; sudo --passkey uses the security key when the methods have it.
  */
 
 #include "settings.h"

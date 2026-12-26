@@ -6,7 +6,7 @@
  */
 
 /*
- * /usr/sbin/passkey's pure parts (ws172-p002; docs/architecture/security.md,
+ * /usr/sbin/passkey's pure parts (docs/architecture/security.md,
  * "Login authentication"): the request's fields (request.c) and the
  * records of /etc/passkey (record.c).  Neither touches a file, so the host
  * test runs them alone.
@@ -71,9 +71,9 @@ struct passkey_request {
 };
 
 /*
- * An account's options (ws199-p001 section 2, shared with WS200): the
- * methods it signs in with (Sign-in Methods, WS200), whether its key's
- * PIN is asked, and whether its key must be touched to unlock.  The line
+ * An account's options: the methods it signs in with (Sign-in Methods),
+ * whether its key's PIN is asked, and whether its key must be touched to
+ * unlock.  The line
  * is "name:uid:options:methods=M:key-pin=0|1:key-touch=0|1"; none, two or
  * a line that does not read are the defaults (every method, the PIN and
  * the touch).  key-touch=0 only with key-pin=0.
@@ -87,12 +87,13 @@ struct passkey_options {
 };
 
 /*
- * The sign-in methods as bits (WS200): the password, the PIN, a security
- * key.  The login and locked screens offer and take only the methods of
- * the options line that the account has set up; when none of them is the
+ * The sign-in methods as bits: the password, the PIN, a security key.
+ * The login and locked screens offer and take only the methods of the
+ * options line that the account has set up; when none of them is the
  * password or a key, the password is taken too (the PIN alone cannot be
- * the first sign-in after a start).  The console, su, sudo and SSH always
- * take the password: they do not ask passkey.
+ * the first sign-in after a start).  The console, su and SSH always take
+ * the password; sudo does too, and asks passkey for a security key only
+ * with --passkey.
  */
 #define PASSKEY_METHOD_PASSWORD	0x1U
 #define PASSKEY_METHOD_PIN	0x2U

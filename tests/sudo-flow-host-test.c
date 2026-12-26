@@ -11,7 +11,8 @@
  * caller's account and password, and the lines of the log.  The real main
  * (renamed sudo_main), authenticate, command, account core and password check
  * run; the account files, the clock of pauses, the terminal, the log, the
- * process (process.c) and the exec are this file's, which note each step in
+ * process (process.c), the security key (passkey.c) and the exec are this
+ * file's, which note each step in
  * turn.  The expected values are worked out from the rules.
  *
  *   sudo-flow-host-test WORKDIR
@@ -89,6 +90,8 @@ static int test_clock_reads;		/* how often the clock was read */
 static int test_forget_at_read;		/* the read at which the session's record is removed, 0: none */
 static int test_terminal_error;
 static int test_wheel_empty;
+static int test_passkey_result;	/* what passkey_authenticate comes to */
+static int test_passkey_calls;
 static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", "HOME=/home/caller", NULL };
 
 /* What the run did. */
@@ -131,6 +134,7 @@ static void memory_clear(void);
 static int memory_has(long session);
 static int memory_has_name(const char *name);
 static void test_memory_parent(void);
+static void test_passkey(void);
 static void test_rules_settings(void);
 static void test_command_find(void);
 static void test_account_core(void);
@@ -175,6 +179,7 @@ main(int argc, char **argv)
 	test_hidden();
 	test_memory();
 	test_memory_parent();
+	test_passkey();
 	test_command_find();
 	test_account_core();
 	test_rules();
@@ -262,6 +267,8 @@ reset(void)
 	test_forget_at_read = 0;
 	test_terminal_error = 0;
 	test_wheel_empty = 0;
+	test_passkey_result = PASSKEY_SIGNED;
+	test_passkey_calls = 0;
 }
 
 /* Runs "sudo word..." (ended by NULL), keeping what it wrote and did. */
@@ -1309,6 +1316,103 @@ memory_has_name(const char *name)
 	return access(path, F_OK) == 0;
 }
 
+/* --passkey: the security key in place of a password that is needed, and no other time. */
+static void
+test_passkey(void)
+{
+	const char *truth;
+	const char *keyed = "prepare;openlog;shadow;passkey kei 1000;log;become;closelog;before;exec";
+	const char *fell_back = "prepare;openlog;shadow;passkey kei 1000;prompt;shadow;log;become;closelog;before;exec";
+	const char *unasked = "prepare;openlog;shadow;log;become;closelog;before;exec";
+	const char *required = "sudo: a password is required\n";
+
+	truth = directory_of("/bin/true");
+
+	/* Signed in by the key: no password, the log says so, and the memory is written. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK(prompt_seen[0] == '\0');
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=security-key ; COMMAND=%s", truth));
+	CHECK(memory_has(4242));
+
+	/* A memory stands for the key too; -k asks the key again and leaves the memory alone. */
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(test_passkey_calls == 1);
+	CHECK(RUN("-n", "--passkey", "true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(RUN("-k", "--passkey", "true") == 1);
+	CHECK_TEXT(events, keyed);
+
+	/* -k with the key signs in and writes no memory, for a command and for -v. */
+	memory_clear();
+	CHECK(RUN("-k", "--passkey", "true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("-k", "-v", "--passkey") == 0);
+	CHECK(!memory_has(4242));
+
+	/* -n asks neither. */
+	memory_clear();
+	test_passkey_calls = 0;
+	CHECK(RUN("-n", "--passkey", "true") == 1);
+	CHECK_TEXT(errors, required);
+	CHECK(test_passkey_calls == 0);
+
+	/* No key: the password, logged and remembered as a password. */
+	test_passkey_result = PASSKEY_USE_PASSWORD;
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK_TEXT(events, fell_back);
+	CHECK_TEXT(prompt_seen, "[sudo] password for kei: ");
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=password ; COMMAND=%s", truth));
+	CHECK(memory_has(4242));
+
+	/* A PIN prompt given up: nothing runs, nothing is remembered. */
+	memory_clear();
+	test_passkey_result = PASSKEY_GIVEN_UP;
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK_TEXT(errors, "sudo: authentication failed\n");
+	CHECK(strstr(events, "prompt") == NULL);
+	CHECK(strstr(events, "exec") == NULL);
+	CHECK(!memory_has(4242));
+
+	/* -v and -l ask the key too. */
+	test_passkey_result = PASSKEY_SIGNED;
+	test_passkey_calls = 0;
+	CHECK(RUN("-v", "--passkey") == 0);
+	CHECK(test_passkey_calls == 1);
+	CHECK(memory_has(4242));
+	memory_clear();
+	CHECK(RUN("-l", "--passkey") == 0);
+	CHECK(test_passkey_calls == 2);
+
+	/* Without --passkey no key. */
+	memory_clear();
+	test_passkey_calls = 0;
+	CHECK(RUN("true") == 1);
+	CHECK(test_passkey_calls == 0);
+
+	/* root is asked nothing. */
+	memory_clear();
+	test_uid = 0;
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK(test_passkey_calls == 0);
+
+	/* A rule with NOPASSWD: asks nothing. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	rules_write("kei ALL=NOPASSWD: /bin/true\n");
+	CHECK(RUN("--passkey", "true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(test_passkey_calls == 0);
+	rules_remove();
+	memory_clear();
+}
+
 /* Without a terminal the parent process is remembered, apart from a terminal's record of the same number. */
 static void
 test_memory_parent(void)
@@ -1978,6 +2082,19 @@ test_getgrgid_r(gid_t gid, struct group *entry, char *buffer, size_t size, struc
 	(void)buffer;
 	(void)size;
 	return fill_group(NULL, gid, 0, entry, result);
+}
+
+/*
+ * The security key (passkey.c): notes whose key is asked, with a log record
+ * that has no method and no refusal yet, and comes to what the test says.
+ */
+int
+passkey_authenticate(const char *name, uid_t uid, struct sudo_record *record)
+{
+	test_passkey_calls++;
+	event("passkey %s %u", name, (unsigned)uid);
+	CHECK(record->method == NULL && record->refused == NULL);
+	return test_passkey_result;
 }
 
 /* The wheel group, with kei in it. */
