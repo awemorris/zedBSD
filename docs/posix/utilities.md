@@ -192,6 +192,8 @@ Not changed, so still in byte order: `diff -r` (the order of the names in a dire
 
 `fold`, `expand`, `unexpand`, `pr` and `fmt` call `setlocale(LC_ALL, "")` at start and count display columns using the locale (`fold -b` still counts bytes, and `pr` rejects multibyte arguments to `-e`, `-i`, `-n` and `-s`). A byte that is part of no character is kept unchanged and counts as one column. Run in a host test (tests/text-character-tools-host-test.sh), not on a target.
 
+`uniq`, `join` and `paste` call `setlocale(LC_ALL, "")` at start: `uniq -s` and `-w` count characters and `-i` folds case with `towlower`, `join -t` takes one multibyte character, and `paste -d` cycles through multibyte delimiter characters. A byte that is part of no character counts as one character and is kept unchanged. Run in a host test (tests/text-character-tools-host-test.sh), not on a target.
+
 `awk` calls `setlocale(LC_ALL, "")` at start: `length`, `substr`, `index`, `match` (with `RSTART`, `RLENGTH` and the positions of its array), the width and precision of `printf`, `%c` and an empty `FS` take characters of the locale, and `toupper` and `tolower` change its letters. A byte that is part of no character is a character of its own. Values stay byte strings, and only these functions count characters (userland/base/awk/text.c). Run in a host test (tests/text-regex-tools-host-test.sh), not on a target; the test takes the case mapping of the host, while in `C.UTF-8` without a locale table the C library of zedBSD changes the case of ASCII and Latin-1 letters only (read in src/libc/wide.c).
 
 Programs of `userland/base` that the standard does not list (`ifconfig`, `mount`, `top`, ...) are zedBSD's own and are not part of this comparison.

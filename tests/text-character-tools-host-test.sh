@@ -28,6 +28,9 @@ EXPAND_MAIN=${EXPAND_MAIN:-$ROOT/userland/base/expand/main.c}
 UNEXPAND_MAIN=${UNEXPAND_MAIN:-$ROOT/userland/base/unexpand/main.c}
 PR_MAIN=${PR_MAIN:-$ROOT/userland/base/pr/main.c}
 FMT_MAIN=${FMT_MAIN:-$ROOT/userland/base/fmt/main.c}
+UNIQ_MAIN=${UNIQ_MAIN:-$ROOT/userland/base/uniq/main.c}
+JOIN_MAIN=${JOIN_MAIN:-$ROOT/userland/base/join/main.c}
+PASTE_MAIN=${PASTE_MAIN:-$ROOT/userland/base/paste/main.c}
 MULTIBYTE_SRC=${MULTIBYTE_SRC:-$ROOT/userland/base/common/multibyte.c}
 mkdir -p "$WORK/bin" "$WORK/files" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
@@ -49,6 +52,9 @@ $CC $SAN $FLAGS $RENAME "$EXPAND_MAIN" "$ROOT/userland/base/expand/tabs.c" "$COM
 $CC $SAN $FLAGS $RENAME "$UNEXPAND_MAIN" "$ROOT/userland/base/expand/tabs.c" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/unexpand" || exit 2
 $CC $SAN $FLAGS $RENAME "$PR_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/pr" || exit 2
 $CC $SAN $FLAGS $RENAME "$FMT_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/fmt" || exit 2
+$CC $SAN $FLAGS $RENAME "$UNIQ_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/uniq" || exit 2
+$CC $SAN $FLAGS $RENAME "$JOIN_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/join" || exit 2
+$CC $SAN $FLAGS $RENAME "$PASTE_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/paste" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -354,6 +360,48 @@ check fmt-nul 6100200a62200a "$(run_tool fmt 'a\0 b\n' -w 3 | hx)"
 check fmt-slow-pipe e6bca2e5ad97200ae5ad97200a "$(slow_pipe e6bca2e5ad970ae5ad970a fmt -w 5 | hx)"
 check fmt-again 0 "$(tool_again fmt 'a\346\274' -w 10)"
 
+# uniq: -s and -w count characters, -i folds wide case (even across byte lengths), invalid bytes compare by byte.
+check uniq-s-wide '漢a' "$(run_tool uniq '漢a\n字a\n' -s 1)"
+check uniq-s-emoji '😀a' "$(run_tool uniq '\360\237\230\200a\n\303\251a\n' -s 1)"
+check uniq-s-combining 'éx' "$(run_tool uniq 'e\314\201x\nabx\n' -s 2)"
+check uniq-s-bad 61ff780a "$(run_tool uniq 'a\377x\nb\346x\n' -s 2 | hx)"
+check uniq-s-nul 6100780a "$(run_tool uniq 'a\0x\nb\0x\n' -s 2 | hx)"
+check uniq-f-s 'k 漢a' "$(run_tool uniq 'k 漢a\nk 字a\n' -f 1 -s 2)"
+check uniq-w-wide '漢x' "$(run_tool uniq '漢x\n漢y\n' -w 1)"
+check uniq-w-diff '漢x
+漢y' "$(run_tool uniq '漢x\n漢y\n' -w 2)"
+check uniq-w-emoji '😀a' "$(run_tool uniq '\360\237\230\200a\n\360\237\230\200b\n' -w 1)"
+check uniq-i-accent 'éa' "$(run_tool uniq '\303\251a\n\303\211A\n' -i)"
+check uniq-i-diff-len 'Ka' "$(run_tool uniq '\342\204\252a\nKA\n' -i)"
+check uniq-i-w-diff-len 'Kx' "$(run_tool uniq '\342\204\252x\nky\n' -i -w 1)"
+check uniq-i-bad-same 61ff0a "$(run_tool uniq 'a\377\nA\377\n' -i | hx)"
+check uniq-i-bad-diff 61ff0a41fe0a "$(run_tool uniq 'a\377\nA\376\n' -i | hx)"
+check uniq-short-eof 61e6bc0a "$(run_tool uniq 'a\346\274\na\346\274' | hx)"
+
+# join: -t takes one multibyte character or one invalid byte, rejects empty or 2+ characters.
+printf 'k、a\n' >j1
+printf 'k、b\n' >j2
+check join-t-mb 'k、a、b' "$(timeout 20 "$BIN/join" -t、 j1 j2)"
+printf 'k\360\237\230\200a\n' >je1
+printf 'k\360\237\230\200b\n' >je2
+check join-t-emoji 'k😀a😀b' "$(timeout 20 "$BIN/join" -t "$(printf '\360\237\230\200')" je1 je2)"
+printf 'k\377a\n' >jb1
+printf 'k\377b\n' >jb2
+check join-t-bad 6bff61ff620a "$(timeout 20 "$BIN/join" -t "$(printf '\377')" jb1 jb2 | hx)"
+check join-t-two 1 "$(timeout 20 "$BIN/join" -t、、 j1 j2 >/dev/null 2>&1; echo $?)"
+check join-t-empty 1 "$(timeout 20 "$BIN/join" -t '' j1 j2 >/dev/null 2>&1; echo $?)"
+
+# paste: -d cycles through multibyte characters, escapes, and invalid bytes.
+printf 'a\nc\n' >p1
+printf 'b\nd\n' >p2
+printf 'x\ny\n' >p3
+check paste-d-mb 'a、b😀x
+c、d😀y' "$(timeout 20 "$BIN/paste" -d '、😀' p1 p2 p3)"
+check paste-s-mb 'a、c' "$(timeout 20 "$BIN/paste" -s -d '、' p1)"
+check paste-d-escapes 'a	b、x' "$(timeout 20 "$BIN/paste" -d '\t、' p1 p2 p3 | head -n 1)"
+check paste-d-zero 'ab、x' "$(timeout 20 "$BIN/paste" -d '\0、' p1 p2 p3 | head -n 1)"
+check paste-d-bad 61ff62e6bca2780a "$(timeout 20 "$BIN/paste" -d "$(printf '\377漢')" p1 p2 p3 | head -n 1 | hx)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-wc-m 10 "$(w 'あいう\n' -m)"
@@ -368,6 +416,12 @@ check c-expand-wide '漢     x' "$(run_tool expand '漢\tx')"
 check c-unexpand-wide e6bca209780a "$(run_tool unexpand '漢     x\n' -a | hx)"
 check c-pr-wide e6bca2e5ad20e5ad970a "$(run_tool pr '漢字\n字\n' -t -2 -w 11 | hx)"
 check c-fmt-wide c3a9c3a9200ac3a9c3a9200a "$(run_tool fmt '\303\251\303\251 \303\251\303\251\n' -w 4 | hx)"
+check c-uniq-s '漢a
+字a' "$(run_tool uniq '漢a\n字a\n' -s 1)"
+check c-uniq-i 'éa
+Éa' "$(run_tool uniq '\303\251a\n\303\211a\n' -i)"
+check c-join-t-mb 1 "$(timeout 20 "$BIN/join" -t、 j1 j2 >/dev/null 2>&1; echo $?)"
+check c-paste-d-mb 61e36280780a "$(timeout 20 "$BIN/paste" -d '、' p1 p2 p3 | head -n 1 | hx)"
 
 # A sanitizer report on the program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"

@@ -29,8 +29,10 @@
  */
 
 #include "userland/base/common/command.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,7 +72,8 @@ struct group {
 
 /* The options. */
 struct options {
-	int separator;			/* -t, or -1 for blanks */
+	char separator[MB_LEN_MAX];	/* -t byte sequence */
+	size_t separator_length;	/* 0 for blanks */
 	int unpaired[3];		/* -a */
 	int only_unpaired;		/* -v */
 	const char *empty;		/* -e */
@@ -121,7 +124,7 @@ main(
 	(void)setlocale(LC_ALL, "");
 
 	/* The options and the two files. */
-	options.separator = -1;
+	options.separator_length = 0;
 	options.key[1] = 1;
 	options.key[2] = 1;
 	first = read_options(argc, argv);
@@ -203,6 +206,8 @@ read_options(
 	const char *word;
 	const char *argument;
 	unsigned long file;
+	size_t arg_length;
+	size_t next;
 	int index;
 	char letter;
 
@@ -235,9 +240,21 @@ read_options(
 			parse_list(argument);
 			break;
 		case 't':
-			if (argument[0] == '\0' || argument[1] != '\0')
+			arg_length = strlen(argument);
+			if (arg_length == 0)
 				usage();
-			options.separator = (unsigned char)argument[0];
+			if ((size_t)MB_CUR_MAX == 1U) {
+				if (arg_length != 1U)
+					usage();
+				options.separator[0] = argument[0];
+				options.separator_length = 1U;
+			} else {
+				next = multibyte_next(argument, arg_length, 0, NULL);
+				if (next != arg_length)
+					usage();
+				memcpy(options.separator, argument, next);
+				options.separator_length = next;
+			}
 			break;
 		case '1':
 			options.key[1] = parse_field(argument);
@@ -441,20 +458,35 @@ split_fields(
 {
 	size_t position;
 	size_t start;
+	size_t sep_length;
 	int blank;
+	int matched;
 
 	/* No fields yet. */
 	record->count = 0;
 	position = 0;
 
 	/* With -t: every separator ends a field. */
-	if (options.separator >= 0) {
+	sep_length = options.separator_length;
+	if (sep_length > 0) {
 		for (;;) {
 			start = position;
-			while (position < record->length &&
-			       (unsigned char)record->text[position] !=
-			       options.separator)
-				position++;
+			if (sep_length == 1U) {
+				while (position < record->length &&
+				       record->text[position] != options.separator[0])
+					position++;
+			} else {
+				while (position + sep_length <= record->length) {
+					matched = memcmp(record->text + position,
+							 options.separator,
+							 sep_length);
+					if (matched == 0)
+						break;
+					position++;
+				}
+				if (position + sep_length > record->length)
+					position = record->length;
+			}
 			if (record->count < FIELD_MAX) {
 				record->fields[record->count] = record->text + start;
 				record->lengths[record->count] = position - start;
@@ -464,7 +496,7 @@ split_fields(
 			/* Past the separator, unless the line ended. */
 			if (position >= record->length)
 				return;
-			position++;
+			position += sep_length;
 		}
 	}
 
@@ -693,10 +725,12 @@ write_field(
 {
 	/* The separator: -t, or a space. */
 	if (!*first) {
-		if (options.separator >= 0)
-			putchar(options.separator);
-		else
+		if (options.separator_length > 0) {
+			fwrite(options.separator, 1, options.separator_length,
+			       stdout);
+		} else {
 			putchar(' ');
+		}
 	}
 
 	/* Past the first field. */
