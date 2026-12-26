@@ -1062,6 +1062,8 @@ struct bind_host {
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
+	/* Whether a press with shift is moving the focus to this node, which keeps the selection where it starts (may be NULL). */
+	int (*press_extends)(void *context, const struct dom_node *node);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
 	/*
@@ -1683,12 +1685,17 @@ void bind_composition_clear(struct bind_window *window);
  * selects with the pointer at a point the engine found, hit being the node the
  * press or the drag is on: how is BIND_SELECT_START (a press or the start of a
  * drag: selectstart, then the caret there; with BIND_SELECT_KEEP, a point in the
- * selection keeps it), BIND_SELECT_EXTEND (from the start to the point) or
+ * selection keeps it; with BIND_SELECT_WORD or BIND_SELECT_PARAGRAPH, the word
+ * or paragraph there; with BIND_SELECT_EXTEND it is a press with shift, which
+ * extends from where the selection started), BIND_SELECT_EXTEND (from the start
+ * to the point) or
  * BIND_SELECT_DROP (the release of a press that kept the selection: emptied, or
  * in an editing host the caret there), and *answer is a BIND_SELECT_* of what
  * came of it.
  */
 #define BIND_SELECT_EXTEND	0x1
+#define BIND_SELECT_WORD	0x2
+#define BIND_SELECT_PARAGRAPH	0x4
 #define BIND_SELECT_START	0x8
 #define BIND_SELECT_KEEP	0x10
 #define BIND_SELECT_DROP	0x20
