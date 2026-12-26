@@ -59,6 +59,7 @@ static int window_post_message(struct vm_realm *realm, vm_value this_value, cons
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int window_named_hidden(const struct vm_object *global, vm_value key);
 static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_frame_named_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -68,7 +69,7 @@ static int window_prevent_extensions(struct vm_object *object, int *allowed);
 static int window_make_replaceable(struct vm_realm *realm, const char *name);
 
 /*
- * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
+ * Window's frames by index and the named elements and frames of the document (unenumerable) are virtual own properties; as the WindowProxy
  * does, the window refuses to define any array index, to delete the index of a frame it has and to prevent extensions.
  */
 static const struct vm_native_operations window_named_native = {
@@ -2994,8 +2995,9 @@ bind_window_install(
 
 /*
  * Exposes the index-th frame of the document as a getter that keeps the index (making the frame's window can run the
- * prelude, which this may not), and a unique connected id of an element of any namespace (as browsers do) without hiding
- * an ordinary Window property.
+ * prelude, which this may not), and the names of the window's named access: a frame of the name, then the elements
+ * that have it as an id or a name (bind_window_named_items).  No name hides a property of the window or of a
+ * prototype of it.
  */
 static int
 window_named_get_own(
@@ -3005,15 +3007,12 @@ window_named_get_own(
 {
 	struct vm_realm *realm;
 	struct bind_window *window;
-	struct dom_node *walk;
-	struct dom_node *match;
-	struct dom_element *named;
 	struct vm_string *name;
-	struct vm_string *id;
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	int found;
+	int hidden;
 	int status;
 
 	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
@@ -3049,10 +3048,13 @@ window_named_get_own(
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
-	match = NULL;
 
-	/* A frame of the name comes before an element of the id; it is an accessor, for the frame's window may take a context made now. */
+	/* A frame of the name comes before an element of it; it is an accessor, for the frame's window may take a context made now. */
 	if (bind_window_frame_named(window, name) != NULL) {
+		hidden = window_named_hidden(object, key);
+		if (hidden)
+			return 0;
+
 		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &getter);
 		if (status != 0)
 			return -status;
@@ -3071,40 +3073,40 @@ window_named_get_own(
 		return 1;
 	}
 
-	/* The document's table of ids answers while it can be made; otherwise the tree is walked. */
-	status = dom_document_named_id(window->document, name, &named);
-	if (status == 0) {
-		if (named == NULL)
-			return 0;
-		match = &named->node;
-	} else {
-		for (walk = bind_following(&window->document->node, &window->document->node);
-		     walk != NULL;
-		     walk = bind_following(walk, &window->document->node)) {
-			struct dom_element *element;
+	/* The elements that have the name, as an element or a list of several. */
+	found = bind_window_named_items(window, name, &property->temporary);
+	if (found <= 0)
+		return found;
+	hidden = window_named_hidden(object, key);
+	if (hidden)
+		return 0;
 
-			if (walk->type != DOM_ELEMENT)
-				continue;
-			element = (struct dom_element *)walk;
-			id = dom_attribute_ascii(element, "id");
-			if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
-				continue;
-			if (match != NULL)
-				return 0;
-			match = walk;
-		}
-		if (match == NULL)
-			return 0;
-	}
-
-	/* The existing DOM wrapper keeps identity across global and document access. */
-	status = bind_wrap(window, match, &property->temporary);
-	if (status != 0)
-		return -status;
+	/* Succeeded: the window holds it as a property a page may write over. */
 	property->holder = object;
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
 	return 1;
+}
+
+/* Tells whether a prototype of the window has a property of the key; nothing of the page runs. */
+static int
+window_named_hidden(
+	const struct vm_object *global,
+	vm_value key)
+{
+	struct vm_object *holder;
+	struct vm_property own;
+	int found;
+
+	/* Each object above the window, by its stored properties only. */
+	for (holder = global->prototype; holder != NULL; holder = holder->prototype) {
+		found = vm_object_get_own_ordinary(holder, key, &own);
+		if (found != 0)
+			return 1;
+	}
+
+	/* Succeeded: no prototype has it. */
+	return 0;
 }
 
 /* Lists the indices of the document's frames first among the window's own keys. */
@@ -4471,6 +4473,10 @@ window_trace(
 	bind_remote_trace(heap, window);
 	vm_heap_visit(heap, &window->listeners);
 	bind_timers_trace(heap, window);
+
+	/* The lists kept for the named properties. */
+	VM_HEAP_VISIT_FIELD(heap, window->named_lists);
+	VM_HEAP_VISIT_FIELD(heap, window->document_lists);
 
 	/* The storage objects made so far. */
 	VM_HEAP_VISIT_FIELD(heap, window->local_storage);
