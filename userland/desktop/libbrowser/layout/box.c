@@ -7548,14 +7548,26 @@ box_marker(
 			magnitude /= 10U;
 			length++;
 		} while (magnitude > 0 && sign + length < 7U);
-		if (sign != 0)
-			box->marker[0] = '-';
 
-		/* The digits were gathered from the lowest; the marker reads from the highest. */
-		for (index = 0; index < length; index++)
-			box->marker[sign + index] = (uint16_t)digits[length - 1U - index];
-		box->marker[sign + length] = '.';
-		box->marker_length = sign + length + 1U;
+		/* In horizontal right-to-left lists, the trailing period stands to the left of the number. */
+		if (item->style->direction == CSS_DIRECTION_RTL &&
+		    item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+			box->marker[0] = '.';
+			if (sign != 0)
+				box->marker[1] = '-';
+			for (index = 0; index < length; index++)
+				box->marker[1U + sign + index] = (uint16_t)digits[length - 1U - index];
+			box->marker_length = 1U + sign + length;
+		} else {
+			if (sign != 0)
+				box->marker[0] = '-';
+
+			/* The digits were gathered from the lowest; the marker reads from the highest. */
+			for (index = 0; index < length; index++)
+				box->marker[sign + index] = (uint16_t)digits[length - 1U - index];
+			box->marker[sign + length] = '.';
+			box->marker_length = sign + length + 1U;
+		}
 		break;
 	default:
 		break;
