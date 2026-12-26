@@ -1420,8 +1420,8 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
-	/* A script element that gains a src is prepared, through the insertion hook; one in a document without a window is only marked started, by the window the document is of. */
-	if (toggle_window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
+	/* A script element whose src is set is prepared, through the insertion hook; one in a document without a window is only marked started, by the window the document is of. */
+	if (toggle_window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
 	    toggle_window->host.node_inserted != NULL &&
 	    vm_string_equal_ascii(name, "src") &&
@@ -1439,9 +1439,10 @@ bind_environment_attribute_mutation(
 	}
 
 	/* One in a document whose window is gone is marked started. */
-	if (toggle_window == NULL && ns == DOM_NS_NONE && old_value == NULL &&
+	if (toggle_window == NULL && ns == DOM_NS_NONE &&
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SCRIPT) &&
-	    vm_string_equal_ascii(name, "src") && dom_is_connected(&element->node))
+	    vm_string_equal_ascii(name, "src") && dom_is_connected(&element->node) &&
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL)
 		element->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
 	/* So is an SVG one there that gained or changed its file reference. */

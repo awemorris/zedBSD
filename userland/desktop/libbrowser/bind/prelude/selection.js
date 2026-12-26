@@ -179,12 +179,18 @@
     def(Selection.prototype, 'empty', function empty_() { empty(this); });
     function collapse(sel, node, off) {
       var st = state(sel), r;
-      if (node === null) { empty(sel); return; }
+      if (node === null || node === undefined) { empty(sel); return; }
       r = point(st, node, offset(off));
       if (holdsNode(st, node)) set(st, r, false);
     }
-    def(Selection.prototype, 'collapse', function collapse_(node, off = undefined) { collapse(this, node, off); });
-    def(Selection.prototype, 'setPosition', function setPosition(node, off = undefined) { collapse(this, node, off); });
+    def(Selection.prototype, 'collapse', function collapse_(node, off = undefined) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'collapse' on 'Selection': 1 argument required, but only 0 present.");
+      collapse(this, node, off);
+    });
+    def(Selection.prototype, 'setPosition', function setPosition(node, off = undefined) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'setPosition' on 'Selection': 1 argument required, but only 0 present.");
+      collapse(this, node, off);
+    });
     function toEdge(sel, start, name) {
       var st = state(sel), r = live(st);
       if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Selection': there is no selection.", 'InvalidStateError');
@@ -202,7 +208,11 @@
       if (b) set(st, b[0], b[1]);
     });
     def(Selection.prototype, 'setBaseAndExtent', function setBaseAndExtent(an, ao, fn, fo) {
-      var st = state(this), b = between(st, an, offset(ao), fn, offset(fo));
+      var st = state(this), b;
+      if (arguments.length < 4) throw new TypeError("Failed to execute 'setBaseAndExtent' on 'Selection': 4 arguments required, but only " + arguments.length + " present.");
+      if (an === null || an === undefined) { empty(this); return; }
+      if (fn === null || fn === undefined) { collapse(this, an, ao); return; }
+      b = between(st, an, offset(ao), fn, offset(fo));
       if (b) set(st, b[0], b[1]);
     });
     def(Selection.prototype, 'selectAllChildren', function selectAllChildren(node) {

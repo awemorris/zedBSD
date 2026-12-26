@@ -345,6 +345,7 @@ static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, 
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int style_standard_name(struct wb_units *name);
 static int style_mask_standard(struct vm_realm *realm, struct vm_string **name, struct vm_string **value);
+static int style_webkit_column_break_standard(struct vm_realm *realm, struct vm_string **name, struct vm_string **value, int *mapped);
 static int style_name_settable(const struct vm_string *name);
 static int style_accessor(struct vm_realm *realm, const char *name, struct vm_string *property, vm_value *value);
 static int style_accessor_key(struct vm_heap *heap, void *context, uint32_t index, vm_value *key);
@@ -1602,6 +1603,8 @@ style_parse_one(
 		status = style_valid(realm, name, value, &valid);
 	if (status == 0 && valid)
 		status = style_mask_standard(realm, &name, &value);
+	if (status == 0 && valid)
+		status = style_webkit_column_break_standard(realm, &name, &value, NULL);
 	if (status == 0 && valid) {
 		name_root = &name->cell;
 		value_root = &value->cell;
@@ -2326,6 +2329,11 @@ style_set(
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
+	status = style_webkit_column_break_standard(realm, &name, &value, NULL);
+	if (status != 0)
+		goto roots_cleanup;
+	roots[0] = &name->cell;
+	roots[1] = &value->cell;
 
 	/* A value of whitespace or comments alone is empty, which only a custom property's can be. */
 	if (value->length == 0U && !style_name_starts(name, "--"))
@@ -2546,6 +2554,7 @@ style_remove(
 	int found;
 	int valid;
 	int removed;
+	int legacy_break;
 	int exact;
 	int old_registered;
 	int readback;
@@ -2553,6 +2562,10 @@ style_remove(
 
 	/* A -webkit- mask longhand's declarations are under the standard name. */
 	status = style_mask_standard(realm, &name, NULL);
+	if (status != 0)
+		return status;
+	legacy_break = 0;
+	status = style_webkit_column_break_standard(realm, &name, NULL, &legacy_break);
 	if (status != 0)
 		return status;
 
@@ -2617,12 +2630,14 @@ style_remove(
 		if (!present)
 			break;
 		/* The returned old value uses the same canonical view as its getter. */
-		value = (struct vm_string *)vm_value_as_cell(list.values->elements[index]);
-		status = style_canonical_factor(realm, name, value, &value);
-		if (status != 0)
-			goto cleanup;
-		*old_value = vm_value_cell(value);
-		old_root = &value->cell;
+		if (!legacy_break) {
+			value = (struct vm_string *)vm_value_as_cell(list.values->elements[index]);
+			status = style_canonical_factor(realm, name, value, &value);
+			if (status != 0)
+				goto cleanup;
+			*old_value = vm_value_cell(value);
+			old_root = &value->cell;
+		}
 		status = style_list_remove_at(realm, &list, index);
 		if (status != 0)
 			goto cleanup;
@@ -8646,6 +8661,68 @@ style_mask_standard(
 	return 0;
 }
 
+/* Maps legacy -webkit-column-break-* shorthands to their standard break-* names and keywords. */
+static int
+style_webkit_column_break_standard(
+	struct vm_realm *realm,
+	struct vm_string **name,
+	struct vm_string **value,
+	int *mapped)
+{
+	const char *standard;
+	const uint16_t *wide;
+	const unsigned char *narrow;
+	struct vm_string *atom;
+	struct vm_string *made;
+	uint16_t unit;
+	int inside;
+	size_t index;
+	static const char always_word[] = "always";
+
+	/* Recognizes the three legacy column-break shorthand names. */
+	standard = NULL;
+	inside = 0;
+	if (vm_string_equal_ascii(*name, "-webkit-column-break-before")) {
+		standard = "break-before";
+	} else if (vm_string_equal_ascii(*name, "-webkit-column-break-after")) {
+		standard = "break-after";
+	} else if (vm_string_equal_ascii(*name, "-webkit-column-break-inside")) {
+		standard = "break-inside";
+		inside = 1;
+	}
+	if (standard == NULL) {
+		if (mapped != NULL)
+			*mapped = 0;
+		return 0;
+	}
+
+	/* Replaces the legacy name with the standard break-* atom. */
+	atom = vm_atom_from_ascii(realm->heap, standard);
+	if (atom == NULL)
+		return ENOMEM;
+	*name = atom;
+	if (mapped != NULL)
+		*mapped = 1;
+	if (value == NULL || inside || (*value)->length != 6U)
+		return 0;
+
+	/* Maps the legacy always keyword to column on break-before and break-after. */
+	wide = ((*value)->flags & VM_STRING_WIDE) != 0 ? vm_string_units(*value) : NULL;
+	narrow = wide == NULL ? vm_string_latin1(*value) : NULL;
+	for (index = 0U; index < 6U; index++) {
+		unit = wide != NULL ? wide[index] : narrow[index];
+		if ((unit | 0x20U) != (uint16_t)(unsigned char)always_word[index])
+			return 0;
+	}
+	made = vm_atom_from_ascii(realm->heap, "column");
+	if (made == NULL)
+		return ENOMEM;
+	*value = made;
+
+	/* Reports a completed legacy column-break rewrite. */
+	return 0;
+}
+
 /*
  * Tells whether a name is read back as itself: a custom property's of
  * name characters after "--", or another of lower-case letters, digits and
@@ -9210,6 +9287,9 @@ style_get_property_priority(
 	if (status != 0)
 		return status;
 	status = style_mask_standard(realm, &name, NULL);
+	if (status != 0)
+		return status;
+	status = style_webkit_column_break_standard(realm, &name, NULL, NULL);
 	if (status != 0)
 		return status;
 	name_root = &name->cell;
