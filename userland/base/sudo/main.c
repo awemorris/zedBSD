@@ -25,6 +25,9 @@
  * caller, the target and the command, then applies the rule, authenticates,
  * writes the log and only then runs the command with the target's IDs and an
  * environment made anew.  A read of the account files that fails refuses.
+ * sudo, as root, sees files the caller cannot, so why a command was not taken
+ * is said only after the rule allows the caller: someone else is told the same
+ * words after the same pause whether the command is there or not.
  *
  * The program is set-user-ID root.  The exit status is the command's, or 1
  * when sudo refuses or fails, 2 for a wrong use.
@@ -82,6 +85,9 @@ struct sudo_run {
 	char *shell_arguments[4];	/* the shell's name, "-c" and its text */
 	char **arguments;		/* the command's argv */
 	const char *path;		/* what is run */
+	const char *failure_before;	/* why the command was not taken, as say_word takes it */
+	const char *failure_word;
+	const char *failure_after;
 	int state;			/* the caller's shadow line (ACCOUNT_STATE_*) */
 };
 
@@ -94,6 +100,7 @@ static int group_lookup(struct sudo_run *run, const char *word, int *known);
 static int number_read(const char *word, uint32_t *value);
 static int command_resolve(struct sudo_run *run);
 static int shell_resolve(struct sudo_run *run);
+static int command_failed(struct sudo_run *run, const char *before, const char *word, const char *after);
 static int rule_check(struct sudo_run *run);
 static int identity_check(struct sudo_run *run);
 static void list_print(const struct sudo_run *run);
@@ -115,21 +122,22 @@ main(
 	char **argv)
 {
 	struct sudo_run *run;
+	uid_t effective;
 	int status;
+	int found;
 	int error;
 
 	/* A safe process before anything of the caller's is read. */
 	run = &sudo_run;
 	memset(run, 0, sizeof(*run));
 	error = process_prepare(&run->caller);
-	if (error == EPERM) {
-		fprintf(stderr, "sudo: not installed set-user-ID root\n");
-		return SUDO_FAILED;
-	}
-
-	/* Anything else that keeps sudo from being safe. */
 	if (error != 0) {
-		fprintf(stderr, "sudo: cannot set up a safe environment: %s\n", strerror(error));
+		/* Without the set-user-ID bit, sudo cannot become root at all. */
+		effective = geteuid();
+		if (error == EPERM && effective != 0)
+			fprintf(stderr, "sudo: not installed set-user-ID root\n");
+		else
+			fprintf(stderr, "sudo: cannot set up a safe environment: %s\n", strerror(error));
 		return SUDO_FAILED;
 	}
 	openlog("sudo", LOG_PID, LOG_AUTH);
@@ -163,15 +171,19 @@ main(
 	if (error != 0)
 		return SUDO_FAILED;
 
-	/* What. */
-	error = command_resolve(run);
-	if (error != 0)
-		return SUDO_FAILED;
+	/* What.  A failure is not said yet: what is there is told only to those the rule allows. */
+	found = command_resolve(run);
 
 	/* Whether the rule allows it. */
 	error = rule_check(run);
 	if (error != 0)
 		return SUDO_FAILED;
+
+	/* Why the command was not taken. */
+	if (found != 0) {
+		say_word(run->failure_before, run->failure_word, run->failure_after);
+		return SUDO_FAILED;
+	}
 
 	/* Whether it is really the caller. */
 	error = identity_check(run);
@@ -275,8 +287,9 @@ target_find(
 		}
 	}
 
-	/* The group: -g's, or the user's own. */
+	/* The group: -g's, or the user's own.  The line of the log names the user from here on. */
 	entry = &run->target_entry;
+	run->record.target = entry->pw_name;
 	group = entry->pw_gid;
 	if (run->options.group != NULL) {
 		error = group_lookup(run, run->options.group, &known);
@@ -285,8 +298,9 @@ target_find(
 			return -1;
 		}
 
-		/* A group that is not there. */
+		/* A group that is not there is told before any password too. */
 		if (!known) {
+			refuse(run, "unknown target group");
 			say_word("unknown group ", run->options.group, "");
 			return -1;
 		}
@@ -308,7 +322,6 @@ target_find(
 	run->target.shell = entry->pw_shell;
 	if (entry->pw_shell == NULL || entry->pw_shell[0] == '\0')
 		run->target.shell = "/bin/sh";
-	run->record.target = run->target.name;
 
 	/* Succeeded: the target is known. */
 	return 0;
@@ -414,7 +427,11 @@ number_read(
 	return 1;
 }
 
-/* Finds what is run and its arguments.  -l without a command finds nothing.  Returns 0, or -1 said. */
+/*
+ * Finds what is run and its arguments; -l without a command finds nothing.
+ * The line of the log gets the command as typed until it is found.  Returns 0,
+ * or -1 with the message kept for later.
+ */
 static int
 command_resolve(
 	struct sudo_run *run)
@@ -433,17 +450,15 @@ command_resolve(
 			return -1;
 	} else {
 		word = run->options.command[0];
+		run->record.path = word;
+		run->record.arguments = run->options.command + 1;
 		error = command_find(word, ACCOUNT_SECURE_PATH, &run->command);
-		if (error == ENOENT) {
-			say_word("", word, ": command not found");
-			return -1;
-		}
+		if (error == ENOENT)
+			return command_failed(run, "", word, ": command not found");
 
 		/* The look itself failed. */
-		if (error != 0) {
-			fprintf(stderr, "sudo: cannot look for the command: %s\n", strerror(error));
-			return -1;
-		}
+		if (error != 0)
+			return command_failed(run, "cannot look for the command: ", strerror(error), "");
 		run->path = run->command.path;
 		run->arguments = run->options.command;
 	}
@@ -456,7 +471,7 @@ command_resolve(
 	return 0;
 }
 
-/* The target's shell, "-sh" for a login shell, and "-c" with the words of a command.  Returns 0, or -1 said. */
+/* The target's shell, "-sh" for a login shell, and "-c" with the words of a command.  Returns 0 or -1, as above. */
 static int
 shell_resolve(
 	struct sudo_run *run)
@@ -468,12 +483,14 @@ shell_resolve(
 	size_t index;
 	int error;
 
-	/* A relative shell would be looked for where the caller stands. */
+	/* The line of the log until the shell's text is made. */
 	shell = run->target.shell;
-	if (shell[0] != '/') {
-		say_word("the shell of ", run->target.name, " is not an absolute path");
-		return -1;
-	}
+	run->record.path = shell;
+	run->record.arguments = run->options.command;
+
+	/* A relative shell would be looked for where the caller stands. */
+	if (shell[0] != '/')
+		return command_failed(run, "the shell of ", run->target.name, " is not an absolute path");
 
 	/* Its name, with "-" for a login shell. */
 	base = strrchr(shell, '/');
@@ -496,23 +513,34 @@ shell_resolve(
 	for (index = 0; run->options.command[index] != NULL; index++)
 		size += 3U * strlen(run->options.command[index]) + 3U;
 	text = malloc(size);
-	if (text == NULL) {
-		fprintf(stderr, "sudo: %s\n", strerror(ENOMEM));
-		return -1;
-	}
+	if (text == NULL)
+		return command_failed(run, "", strerror(ENOMEM), "");
 
 	/* The words quoted for the shell. */
 	error = shell_command_text(run->options.command, text, size);
-	if (error != 0) {
-		fprintf(stderr, "sudo: the command is too long\n");
-		return -1;
-	}
+	if (error != 0)
+		return command_failed(run, "", "the command is too long", "");
 	run->shell_arguments[1] = "-c";
 	run->shell_arguments[2] = text;
 	run->shell_arguments[3] = NULL;
 
 	/* Succeeded: the shell and what it is given. */
 	return 0;
+}
+
+/* Keeps why the command was not taken, for when the rule allows the caller.  Returns -1. */
+static int
+command_failed(
+	struct sudo_run *run,
+	const char *before,
+	const char *word,
+	const char *after)
+{
+	/* say_word's three parts. */
+	run->failure_before = before;
+	run->failure_word = word;
+	run->failure_after = after;
+	return -1;
 }
 
 /* Applies the rule: root, or a member of wheel.  Returns 0, or -1 logged and said. */
@@ -686,7 +714,11 @@ command_run(
 		}
 		if (child > 0)
 			return 0;
-		(void)setpgid(0, 0);
+		error = setpgid(0, 0);
+		if (error != 0) {
+			fprintf(stderr, "sudo: cannot run in the background: %s\n", strerror(errno));
+			return SUDO_FAILED;
+		}
 	}
 
 	/* The target's groups, group and user. */

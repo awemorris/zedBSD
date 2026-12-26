@@ -70,6 +70,9 @@ static const char *test_answers[4];	/* NULL: the prompt is given up with test_an
 static int test_answer_errno;
 static pid_t test_fork_result;
 static int test_chdir_error;
+static int test_setpgid_error;
+static int test_become_error;
+static uid_t test_effective;
 static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", NULL };
 
 /* What the run did. */
@@ -106,6 +109,7 @@ static void test_targets(void);
 static void test_commands(void);
 static void test_shells(void);
 static void test_others(void);
+static void test_hidden(void);
 static void test_command_find(void);
 static void test_account_core(void);
 
@@ -137,6 +141,7 @@ main(int argc, char **argv)
 	test_commands();
 	test_shells();
 	test_others();
+	test_hidden();
 	test_command_find();
 	test_account_core();
 	printf("sudo-flow-host-test: %d checks, %d failures\n", checks, failures);
@@ -208,6 +213,9 @@ reset(void)
 	test_answer_errno = EINTR;
 	test_fork_result = 0;
 	test_chdir_error = 0;
+	test_setpgid_error = 0;
+	test_become_error = 0;
+	test_effective = 1000;
 }
 
 /* Runs "sudo word..." (ended by NULL), keeping what it wrote and did. */
@@ -566,9 +574,12 @@ test_targets(void)
 	reset();
 	CHECK(RUN("-g", "nogroup", "true") == 1);
 	CHECK_TEXT(errors, "sudo: unknown group nogroup\n");
-	CHECK(log_count == 0);
-	CHECK(RUN("-g", "#4294967295", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], expected_log("kei : refused (unknown target group) ; |USER=kei"));
+	CHECK(RUN("-u", "root", "-g", "#4294967295", "true") == 1);
 	CHECK_TEXT(errors, "sudo: unknown group #4294967295\n");
+	CHECK_TEXT(logs[0], expected_log("kei : refused (unknown target group) ; |USER=root"));
 
 	/* A group file too large to read whole refuses. */
 	big = malloc(SUDO_GROUPS_FILE_MAX);
@@ -644,6 +655,20 @@ test_commands(void)
 	test_fork_result = 0;
 	CHECK(RUN("-b", "true") == 1);
 	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;fork;setpgid;become;closelog;before;exec");
+	test_setpgid_error = EPERM;
+	CHECK(RUN("-b", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;fork;setpgid");
+	CHECK_TEXT(errors, "sudo: cannot run in the background: Operation not permitted\n");
+
+	/* A change of identity that fails runs nothing. */
+	reset();
+	test_become_error = EPERM;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become");
+	CHECK_TEXT(errors, "sudo: cannot become the target user: Operation not permitted\n");
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-i") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become");
 }
 
 /* -s and -i. */
@@ -700,9 +725,80 @@ test_others(void)
 	CHECK(RUN("true") == 1);
 	CHECK_TEXT(errors, "sudo: not installed set-user-ID root\n");
 	CHECK_TEXT(events, "prepare");
+	test_effective = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(errors, "sudo: cannot set up a safe environment: Operation not permitted\n");
 	test_prepare_error = EINVAL;
 	CHECK(RUN("true") == 1);
 	CHECK_TEXT(errors, "sudo: cannot set up a safe environment: Invalid argument\n");
+}
+
+/* Someone outside wheel cannot tell whether a command is there: the same words, log, pause and status. */
+static void
+test_hidden(void)
+{
+	char directory[4096];
+	char tool[4096];
+	char absent[4096];
+	const char *words[5];
+	const char *refusal = "sudo: guest is not in the wheel group; this is logged\n";
+	const char *steps = "prepare;openlog;shadow;log;sleep 2";
+	size_t index;
+
+	/* A command in a directory only root may search, and names that are not there. */
+	(void)snprintf(directory, sizeof(directory), "%s/hidden", work);
+	(void)mkdir(directory, 0755);
+	(void)snprintf(tool, sizeof(tool), "%s/hidden/tool", work);
+	(void)chmod(directory, 0755);
+	write_file(tool, "x", 1U, 0755);
+	(void)chmod(directory, 0);
+	(void)snprintf(absent, sizeof(absent), "%s/absent-directory/tool", work);
+	words[0] = "true";
+	words[1] = "no-such-command-here";
+	words[2] = tool;
+	words[3] = absent;
+	words[4] = "./relative/nothing";
+
+	/* Each of them, run and asked about. */
+	for (index = 0; index < sizeof(words) / sizeof(words[0]); index++) {
+		reset();
+		test_uid = 1001;
+		test_gid = 1001;
+		CHECK(RUN((char *)words[index]) == 1);
+		CHECK_TEXT(errors, refusal);
+		CHECK_TEXT(events, steps);
+		CHECK(output[0] == '\0');
+		CHECK(log_count == 1 && strstr(logs[0], "guest : refused (not in wheel) ; ") != NULL);
+		CHECK(RUN("-l", (char *)words[index]) == 1);
+		CHECK_TEXT(errors, refusal);
+		CHECK_TEXT(events, steps);
+		CHECK(output[0] == '\0');
+		CHECK(RUN("-n", (char *)words[index]) == 1);
+		CHECK_TEXT(errors, refusal);
+		CHECK_TEXT(events, steps);
+	}
+
+	/* The log keeps a command that was not found as it was typed. */
+	reset();
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("no-such-command-here", "a b") == 1);
+	CHECK_TEXT(logs[0], expected_log("guest : refused (not in wheel) ; |USER=root ; COMMAND=no-such-command-here a\\040b"));
+
+	/* A relative shell of the target is told only to those the rule allows. */
+	CHECK(RUN("-u", "rel", "-s") == 1);
+	CHECK_TEXT(errors, refusal);
+	CHECK_TEXT(events, steps);
+	CHECK(RUN("-u", "rel", "-i", "pwd") == 1);
+	CHECK_TEXT(errors, refusal);
+	CHECK_TEXT(events, steps);
+
+	/* A member of wheel is told, before any password. */
+	reset();
+	CHECK(RUN(tool) == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK(strncmp(errors, "sudo: cannot look for the command: ", 35) == 0 || geteuid() == 0);
+	(void)chmod(directory, 0755);
 }
 
 /* The finding of a command. */
@@ -865,6 +961,8 @@ process_become(const struct sudo_caller *caller, const struct sudo_target *targe
 
 	(void)caller;
 	event("become");
+	if (test_become_error != 0)
+		return test_become_error;
 	became = *target;
 	for (index = 0; index < target->group_count && index < 8U; index++)
 		became_groups[index] = target->groups[index];
@@ -1092,6 +1190,10 @@ test_setpgid(pid_t pid, pid_t group)
 {
 	CHECK(pid == 0 && group == 0);
 	event("setpgid");
+	if (test_setpgid_error != 0) {
+		errno = test_setpgid_error;
+		return -1;
+	}
 	return 0;
 }
 
@@ -1119,6 +1221,12 @@ test_execve(const char *path, char *const argv[], char *const envp[])
 		    "%s\n", envp[index]);
 	errno = ENOEXEC;
 	return -1;
+}
+
+uid_t
+test_geteuid(void)
+{
+	return test_effective;
 }
 
 int

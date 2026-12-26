@@ -12,7 +12,7 @@ sudo \- run a command as another user
 .SH DESCRIPTION
 Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. The rule is fixed and there is no sudoers file: \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may.
 .PP
-A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try). Nothing is remembered; every run asks again. A locked or expired account is refused before it is asked anything. A refusal costs two seconds.
+A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try). Nothing is remembered; every run asks again. A locked or expired account is refused before it is asked anything. A wrong password, and the refusal of a user outside \fBwheel\fR, cost two seconds. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
 .PP
 Every run and every refusal is written to the system log (facility \fBauth\fR) with the terminal, the directory, the user and the command. Spaces, backslashes and control characters inside the directory, the command and its arguments are written as \fB\e\fR\fIooo\fR.
 .PP
@@ -100,6 +100,13 @@ Write to a file only root may write:
 .RS
 .EX
 echo text | sudo sh \-c 'cat >> /etc/motd'
+.EE
+.RE
+.PP
+With \fB\-s\fR, give the words of a command separately. \fBsudo \-s 'echo a b'\fR asks the shell for one command named \fIecho a b\fR, which there is not; write:
+.RS
+.EX
+sudo \-s echo a b
 .EE
 .RE
 .SH BUGS

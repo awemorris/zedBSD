@@ -757,13 +757,13 @@ account rules (`userland/base/common/account.c`):
   the result is written to a new file in `/etc` with the original's mode,
   synced, and renamed over the original. Then `/etc` is synced.
 - **The lock:** an exclusive `flock` on `/etc/shadow.lock`. `passwd`, `su`,
-  `account-admin`, `passkey` and `passkey-fido2` take it before they
-  change an account file or `/etc/passkey`. `sudo` changes neither and takes
-  no lock. They try for 5 seconds and then
-  answer that the files are busy. The kernel releases the lock when its
-  holder exits or dies, so a crashed tool never leaves it held, and a live
-  holder's lock is never taken over. The lock file is never removed.
-  Removing it would let a waiter lock a file that nobody else sees.
+  `account-admin`, `passkey` and `passkey-fido2` take it before they change
+  an account file or `/etc/passkey`. Each of these programs tries for 5
+  seconds and then answers that the files are busy. The kernel releases the
+  lock when its holder exits or dies, so a crashed tool never leaves it held,
+  and a live holder's lock is never taken over. The lock file is never
+  removed. Removing it would let a waiter lock a file that nobody else sees.
+  `sudo` changes none of these files and takes no lock.
 - **wheel:** a user is in `wheel` when it is the primary group or the group
   names the user.
 - **Environment:** a command run by `su` as another user keeps only the
