@@ -726,6 +726,10 @@ page_image_of(
 	if (url != NULL)
 		return page_image_by_url(page, element->node.document, url);
 
+	/* An HTML <iframe> shows its child browsing context, not an image of its src. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
+		return NULL;
+
 	/*
 	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
 	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
