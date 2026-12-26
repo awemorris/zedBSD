@@ -5506,6 +5506,15 @@ svg_style_read(
 	const char *cursor;
 	size_t index;
 	size_t length;
+	size_t count;
+	size_t stripped;
+	int phase;
+	int pass;
+	int important;
+	int font_size;
+	int skipped;
+	int match;
+	int is_space;
 
 	/* alignment-baseline is the element's own, not inherited. */
 	style->align = SVG_BASELINE_AUTO;
@@ -5541,47 +5550,114 @@ svg_style_read(
 	memcpy(declarations, text, length);
 	declarations[length] = '\0';
 	wb_buffer_release(&buffer);
-	cursor = declarations;
-	while (*cursor != '\0') {
-		size_t count;
 
-		/* name: value; */
-		while (*cursor == ' ' || *cursor == ';')
-			cursor++;
-		count = 0;
-		while (*cursor != '\0' && *cursor != ':' && *cursor != ';') {
-			if (count < sizeof(name) - 1U) {
-				name[count] = *cursor;
-				count++;
+	/* Resolves winning font-size before other properties so em lengths use it; each phase applies normal declarations before !important ones. */
+	for (phase = 0; phase < 2; phase++) {
+		/* Applies normal declarations on pass 0 and !important declarations on pass 1. */
+		for (pass = 0; pass < 2; pass++) {
+			/* Scans each declaration in the style attribute in source order. */
+			cursor = declarations;
+			while (*cursor != '\0') {
+				/* Skips leading whitespace and empty declarations. */
+				while (*cursor == ' ' || *cursor == ';')
+					cursor++;
+				count = 0;
+				while (*cursor != '\0' && *cursor != ':' && *cursor != ';') {
+					if (count < sizeof(name) - 1U) {
+						name[count] = *cursor;
+						count++;
+					}
+					cursor++;
+				}
+				name[count] = '\0';
+				while (count > 0U && name[count - 1U] == ' ') {
+					count--;
+					name[count] = '\0';
+				}
+				if (*cursor != ':')
+					break;
+				cursor++;
+				while (*cursor == ' ')
+					cursor++;
+				count = 0;
+				while (*cursor != '\0' && *cursor != ';') {
+					if (count < sizeof(value) - 1U) {
+						value[count] = *cursor;
+						count++;
+					}
+					cursor++;
+				}
+
+				/* Trims trailing whitespace before testing whether !important is present. */
+				while (count > 0U) {
+					is_space = svg_is_space(value[count - 1U]);
+					if (!is_space)
+						break;
+					count--;
+				}
+				stripped = svg_without_important(value, count);
+				important = 0;
+				if (stripped != count)
+					important = 1;
+				if (important != pass)
+					continue;
+				value[stripped] = '\0';
+
+				/* Restricts phase 0 to font-size and phase 1 to all other properties. */
+				match = strcmp(name, "font-size");
+				font_size = 0;
+				if (match == 0)
+					font_size = 1;
+				if (phase == 0 && !font_size)
+					continue;
+				if (phase == 1 && font_size)
+					continue;
+
+				/* Skips root properties already governed by the page's CSS. */
+				skipped = 0;
+				if (root) {
+					if (font_size)
+						skipped = 1;
+					if (!skipped) {
+						match = svg_root_skips(name);
+						if (match != 0)
+							skipped = 1;
+					}
+					if (!skipped) {
+						match = strcmp(name, "display");
+						if (match == 0)
+							skipped = 1;
+					}
+					if (!skipped) {
+						match = strcmp(name, "font-weight");
+						if (match == 0)
+							skipped = 1;
+					}
+					if (!skipped) {
+						match = strcmp(name, "font-family");
+						if (match == 0)
+							skipped = 1;
+					}
+				}
+				if (skipped)
+					continue;
+
+				/* Updates hidden state for display so later or !important declarations can both hide and unhide. */
+				match = strcmp(name, "display");
+				if (match == 0) {
+					match = strncmp(value, "none", 4);
+					is_space = svg_is_space(value[4]);
+					if (match == 0 && (value[4] == '\0' || is_space)) {
+						*hidden = 1;
+					} else if (value[0] != '\0') {
+						*hidden = 0;
+					}
+				}
+
+				/* Applies the declaration to the resolved SVG style. */
+				svg_style_apply(style, element->node.document, name, value);
 			}
-			cursor++;
 		}
-		name[count] = '\0';
-		while (count > 0U && name[count - 1U] == ' ') {
-			count--;
-			name[count] = '\0';
-		}
-		if (*cursor != ':')
-			break;
-		cursor++;
-		while (*cursor == ' ')
-			cursor++;
-		count = 0;
-		while (*cursor != '\0' && *cursor != ';') {
-			if (count < sizeof(value) - 1U) {
-				value[count] = *cursor;
-				count++;
-			}
-			cursor++;
-		}
-		count = svg_without_important(value, count);
-		value[count] = '\0';
-		if (root && (svg_root_skips(name) || strcmp(name, "display") == 0 || strcmp(name, "font-size") == 0 ||
-		    strcmp(name, "font-weight") == 0 || strcmp(name, "font-family") == 0))
-			continue;
-		if (strcmp(name, "display") == 0 && strncmp(value, "none", 4) == 0)
-			*hidden = 1;
-		svg_style_apply(style, element->node.document, name, value);
 	}
 }
 
