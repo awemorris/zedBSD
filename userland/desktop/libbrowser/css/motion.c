@@ -460,8 +460,12 @@ struct motion_run {
 	double start;
 	double duration;
 	double delay;
+	double held;
+	double ahead;
+	uint32_t serial;
 	int pending;
 	int discrete;
+	int cancelled;
 	char timing[MOTION_TIMING];
 };
 
@@ -493,6 +497,7 @@ struct motion_channel {
 struct motion_clock {
 	uint16_t *name;
 	size_t name_length;
+	uint32_t serial;
 	double start;
 	double held;
 	double ahead;
@@ -500,6 +505,14 @@ struct motion_clock {
 	double shown;
 	double still_at;
 	double change;
+	double delay;
+	double duration;
+	double iterations;
+	int forwards;
+	int has_progress;
+	int cancelled;
+	int play_override;
+	int last_css_paused;
 	int begun;
 	int timed;
 	int live;
@@ -2866,13 +2879,22 @@ motion_run_eased(
 	const struct motion_run *run,
 	double now)
 {
+	double elapsed;
 	double progress;
+
+	/* Elapsed time respects a paused or pending transition. */
+	if (run->held >= 0.0)
+		elapsed = run->held;
+	else if (run->pending)
+		elapsed = run->ahead;
+	else
+		elapsed = now - run->start;
 
 	/* One with no duration shows its first value through its delay, and its second from then. */
 	if (run->duration > 0.0)
-		progress = (now - run->start - run->delay) / run->duration;
+		progress = (elapsed - run->delay) / run->duration;
 	else
-		progress = now - run->start - run->delay < 0.0 ? 0.0 : 1.0;
+		progress = elapsed - run->delay < 0.0 ? 0.0 : 1.0;
 	if (progress < 0.0)
 		progress = 0.0;
 	if (progress > 1.0)
@@ -2973,6 +2995,7 @@ motion_current_color(
  */
 static int
 motion_channel_apply(
+	struct css_motions *motions,
 	struct motion_channel *channel,
 	struct css_calc_holder *holder,
 	int kind,
@@ -3100,6 +3123,13 @@ motion_channel_apply(
 				return error;
 			}
 			fresh->start = now;
+			fresh->held = -1.0;
+			fresh->ahead = 0.0;
+			fresh->cancelled = 0;
+			motions->serial++;
+			if (motions->serial == 0U)
+				motions->serial = 1U;
+			fresh->serial = motions->serial;
 			fresh->pending = 1;
 			fresh->duration = item->duration * fresh->shorten;
 			fresh->delay = item->delay < 0.0 ? item->delay * fresh->shorten : item->delay;
@@ -3128,9 +3158,20 @@ motion_channel_apply(
 	run = channel->run;
 	if (run == NULL)
 		return 0;
-	if (run->pending)
-		run->start = now;
-	if (now - run->start - run->delay >= run->duration) {
+	if (run->cancelled) {
+		motion_run_free(run);
+		channel->run = NULL;
+		return 0;
+	}
+	if (run->held < 0.0) {
+		if (run->pending)
+			run->start = now - run->ahead;
+		if (now - run->start - run->delay >= run->duration) {
+			motion_run_free(run);
+			channel->run = NULL;
+			return 0;
+		}
+	} else if (run->held - run->delay >= run->duration) {
 		motion_run_free(run);
 		channel->run = NULL;
 		return 0;
@@ -3609,7 +3650,7 @@ css_motions_apply(
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
 		motion_note(record, MOTION_DISPLAY, error);
 		if (error != 0)
 			return error;
@@ -3643,7 +3684,7 @@ css_motions_apply(
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(&record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		motion_note(record, kind, error);
 		if (error != 0)
 			return error;
@@ -3935,6 +3976,8 @@ css_motions_mark(
 		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
 			run = record->channel[kind].run;
 			if (run == NULL)
+				continue;
+			if (run->held >= 0.0)
 				continue;
 			touched = 1;
 			if (now - run->start - run->delay >= run->duration) {
@@ -4588,7 +4631,7 @@ css_motions_running(
 				return 1;
 		}
 		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
-			if (record->channel[kind].run != NULL)
+			if (record->channel[kind].run != NULL && record->channel[kind].run->held < 0.0)
 				return 1;
 		}
 		/* A change of a property the script moves waits for a frame to start its transition. */
@@ -4714,6 +4757,10 @@ css_motions_animation_names(
 		made->name_length = names[at]->length;
 		for (index = 0; index < made->name_length; index++)
 			made->name[index] = vm_string_at(names[at], index);
+		motions->serial++;
+		if (motions->serial == 0U)
+			motions->serial = 1U;
+		made->serial = motions->serial;
 		made->start = now;
 		made->held = -1.0;
 		made->pending = 1;
@@ -4758,16 +4805,32 @@ css_motions_animation_progress(
 	double at;
 	int infinite;
 	int ended;
+	int paused;
 	int reverse;
 
 	record = motion_find_pseudo(motions, element, pseudo);
 	clock = motion_clock_at(record, index);
 	if (clock == NULL)
 		return 0;
+	if (clock->cancelled) {
+		clock->timed = 0;
+		clock->live = 0;
+		clock->still = 0;
+		return 0;
+	}
+	if (clock->has_progress && animation->paused != clock->last_css_paused)
+		clock->play_override = 0;
+	clock->last_css_paused = animation->paused;
+	paused = clock->play_override == 1 ? 1 : (clock->play_override == 2 ? 0 : animation->paused);
+	clock->delay = (double)animation->delay;
+	clock->duration = (double)animation->duration;
+	clock->iterations = (double)animation->iterations;
+	clock->forwards = animation->forwards;
+	clock->has_progress = 1;
 	now = motion_now(motions);
 	if (clock->pending && clock->held < 0.0)
 		clock->start = now - clock->ahead;
-	if (animation->paused) {
+	if (paused) {
 		if (clock->held < 0.0)
 			clock->held = now - clock->start;
 	} else if (clock->held >= 0.0) {
@@ -4784,7 +4847,7 @@ css_motions_animation_progress(
 	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)animation->iterations);
 	ended = time >= span - MOTION_SLACK;
 	clock->end = clock->start + (double)animation->delay + span;
-	clock->timed = !animation->paused && !ended;
+	clock->timed = !paused && !ended;
 
 	/* An event of the animation's start may come a rounding before the end of its delay: it has begun then. */
 	if (time < 0.0 && time >= -MOTION_SLACK)
@@ -4864,6 +4927,452 @@ css_motions_animation_elapsed(
 	else
 		*elapsed = motion_now(motions) - clock->start;
 	return 1;
+}
+
+/* Tells whether node lies in the DOM tree rooted at root (without crossing a shadow boundary). */
+static int
+motion_in_tree(
+	const struct dom_node *root,
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+
+	if (root == NULL)
+		return 1;
+	for (walk = node; walk != NULL; walk = walk->parent) {
+		if (walk == root)
+			return 1;
+	}
+	return 0;
+}
+
+/* Compares two nodes in the same DOM tree in document tree order (-1 if a precedes b, 1 if b precedes a, 0 if equal). */
+static int
+motion_node_order(
+	const struct dom_node *a,
+	const struct dom_node *b)
+{
+	const struct dom_node *pa;
+	const struct dom_node *pb;
+	const struct dom_node *sibling;
+	int da;
+	int db;
+
+	if (a == b)
+		return 0;
+
+	/* Measures both depths in the tree. */
+	da = 0;
+	for (pa = a; pa != NULL; pa = pa->parent)
+		da++;
+	db = 0;
+	for (pb = b; pb != NULL; pb = pb->parent)
+		db++;
+
+	/* Brings both pointers to the same depth. */
+	pa = a;
+	pb = b;
+	while (da > db) {
+		pa = pa->parent;
+		da--;
+	}
+	while (db > da) {
+		pb = pb->parent;
+		db--;
+	}
+
+	/* One is an ancestor of the other. */
+	if (pa == pb)
+		return da < db ? -1 : 1;
+
+	/* Walks up to the children of the lowest common ancestor. */
+	while (pa != NULL && pb != NULL && pa->parent != pb->parent) {
+		pa = pa->parent;
+		pb = pb->parent;
+	}
+	if (pa == NULL || pb == NULL)
+		return a < b ? -1 : 1;
+
+	/* Orders siblings by next traversal. */
+	for (sibling = pa->next; sibling != NULL; sibling = sibling->next) {
+		if (sibling == pb)
+			return -1;
+	}
+	return 1;
+}
+
+/* Orders pseudo-elements of the same element: element first, then ::before, ::after, ::backdrop, others. */
+static int
+motion_pseudo_rank(
+	int pseudo)
+{
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE)
+		return 0;
+	if (pseudo == CSS_PSEUDO_ELEMENT_BEFORE)
+		return 1;
+	if (pseudo == CSS_PSEUDO_ELEMENT_AFTER)
+		return 2;
+	if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP)
+		return 3;
+	return 4 + pseudo;
+}
+
+/* Compares two listed animations in composite order: transitions first, then CSS animations in tree order. */
+static int
+motion_listed_compare(
+	const void *left,
+	const void *right)
+{
+	const struct css_motion_listed *a;
+	const struct css_motion_listed *b;
+	int order;
+
+	a = left;
+	b = right;
+	if (a->transition != b->transition)
+		return a->transition ? -1 : 1;
+	if (a->transition) {
+		if (a->start < b->start)
+			return -1;
+		if (a->start > b->start)
+			return 1;
+		order = strcmp(a->property, b->property);
+		if (order != 0)
+			return order;
+		return a->serial < b->serial ? -1 : (a->serial > b->serial ? 1 : 0);
+	}
+	order = motion_node_order(&a->element->node, &b->element->node);
+	if (order != 0)
+		return order;
+	order = motion_pseudo_rank(a->pseudo) - motion_pseudo_rank(b->pseudo);
+	if (order != 0)
+		return order;
+	return a->index - b->index;
+}
+
+/*
+ * Lists the CSS transitions and animations the table currently runs under root (all when root is NULL), in composite order.
+ * Returns 0 on success or ENOMEM.
+ */
+int
+css_motions_list(
+	const struct css_motions *motions,
+	const struct dom_node *root,
+	struct wb_vector *out)
+{
+	const struct motion_record *record;
+	const struct motion_clock *clock;
+	const struct motion_run *run;
+	struct css_motion_listed item;
+	double now;
+	double elapsed;
+	double span;
+	int ended;
+	size_t index;
+	int kind;
+	int error;
+
+	if (motions == NULL)
+		return 0;
+	now = motion_now(motions);
+
+	/* Collects every relevant transition and CSS animation under root. */
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL || record->element == NULL)
+			continue;
+		if (record->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && record->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
+			continue;
+		if (!motion_in_tree(root, &record->element->node))
+			continue;
+
+		/* Running or paused transitions on this record. */
+		if (record->channel != NULL) {
+			for (kind = motion_mask_next(&record->runs, 0);
+			     kind < MOTION_CHANNELS_ALL;
+			     kind = motion_mask_next(&record->runs, kind + 1)) {
+				run = record->channel[kind].run;
+				if (run == NULL || run->cancelled)
+					continue;
+				if (run->held >= 0.0)
+					elapsed = run->held;
+				else if (run->pending)
+					elapsed = run->ahead;
+				else
+					elapsed = now - run->start;
+				if (elapsed >= run->delay + run->duration)
+					continue;
+				memset(&item, 0, sizeof(item));
+				item.element = record->element;
+				item.pseudo = record->pseudo;
+				item.transition = 1;
+				item.index = kind;
+				item.property = motion_name(kind);
+				item.timing = run->timing;
+				item.serial = run->serial;
+				item.start = run->start;
+				item.held = run->held;
+				item.delay = run->delay;
+				item.duration = run->duration;
+				item.elapsed = elapsed;
+				item.paused = run->held >= 0.0;
+				item.finished = 0;
+				item.pending = run->pending;
+				error = wb_vector_push(out, &item);
+				if (error != 0)
+					return error;
+			}
+		}
+
+		/* Active or forwards-filling CSS animations on this record. */
+		for (kind = 0; kind < record->anim_count; kind++) {
+			clock = &record->anim[kind];
+			if (clock->name == NULL || clock->cancelled)
+				continue;
+			if (clock->held >= 0.0)
+				elapsed = clock->held;
+			else if (clock->pending)
+				elapsed = clock->ahead;
+			else
+				elapsed = now - clock->start;
+			span = clock->duration <= 0.0 ? 0.0 : (clock->iterations < 0.0 ? HUGE_VAL : clock->duration * clock->iterations);
+			ended = clock->has_progress && (elapsed - clock->delay >= span - MOTION_SLACK);
+			if (ended && !clock->forwards)
+				continue;
+			memset(&item, 0, sizeof(item));
+			item.element = record->element;
+			item.pseudo = record->pseudo;
+			item.transition = 0;
+			item.index = kind;
+			item.name = clock->name;
+			item.name_length = clock->name_length;
+			item.serial = clock->serial;
+			item.start = clock->start;
+			item.held = clock->held;
+			item.delay = clock->delay;
+			item.duration = clock->duration;
+			item.elapsed = elapsed;
+			item.paused = clock->held >= 0.0;
+			item.finished = ended && clock->held < 0.0;
+			item.pending = clock->pending;
+			error = wb_vector_push(out, &item);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Sorts into composite order. */
+	if (out->count > 1U)
+		qsort(out->items, out->count, sizeof(struct css_motion_listed), motion_listed_compare);
+	return 0;
+}
+
+/*
+ * Controls a CSS animation or transition identified by serial.
+ * operation: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel.
+ * Returns 0 on success, ENOENT when serial is not found, or EINVAL when finishing an infinite animation.
+ */
+int
+css_motions_animation_control(
+	struct css_motions *motions,
+	uint32_t serial,
+	int operation,
+	double time,
+	double *elapsed)
+{
+	struct motion_record *record;
+	struct motion_clock *clock;
+	struct motion_run *run;
+	double now;
+	double span;
+	double total;
+	double current;
+	size_t index;
+	int kind;
+
+	if (motions == NULL || serial == 0U)
+		return ENOENT;
+	now = motion_now(motions);
+
+	/* Searches for the clock or transition with the matching serial. */
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		for (kind = 0; kind < record->anim_count; kind++) {
+			clock = &record->anim[kind];
+			if (clock->name == NULL || clock->serial != serial)
+				continue;
+			if (clock->cancelled && operation == 0)
+				return ENOENT;
+			span = clock->duration <= 0.0 ? 0.0 : (clock->iterations < 0.0 ? HUGE_VAL : clock->duration * clock->iterations);
+			if (operation == 0) {
+				if (clock->held >= 0.0)
+					current = clock->held;
+				else if (clock->pending)
+					current = clock->ahead;
+				else
+					current = now - clock->start;
+				if (elapsed != NULL)
+					*elapsed = current;
+				return 0;
+			}
+			if (operation == 1) {
+				if (clock->held < 0.0)
+					clock->held = clock->pending ? clock->ahead : (now - clock->start);
+				clock->pending = 0;
+				clock->timed = 0;
+				clock->live = 0;
+				clock->still = 0;
+				clock->play_override = 1;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 2) {
+				clock->cancelled = 0;
+				if (clock->held >= 0.0) {
+					clock->ahead = clock->held;
+					clock->start = now - clock->ahead;
+					clock->held = -1.0;
+					clock->pending = 1;
+				} else if (clock->has_progress && (now - clock->start) >= clock->delay + span - MOTION_SLACK) {
+					clock->ahead = 0.0;
+					clock->start = now;
+					clock->held = -1.0;
+					clock->pending = 1;
+				}
+				clock->still = 0;
+				clock->live = 1;
+				clock->timed = 1;
+				clock->play_override = 2;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 3) {
+				clock->cancelled = 0;
+				if (clock->held >= 0.0) {
+					clock->held = time;
+				} else {
+					clock->start = now - time;
+					clock->ahead = time;
+					clock->pending = 0;
+				}
+				clock->still = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 4) {
+				total = clock->delay + span;
+				if (!isfinite(total))
+					return EINVAL;
+				clock->cancelled = 0;
+				if (clock->held >= 0.0) {
+					clock->held = total;
+				} else {
+					clock->start = now - total;
+					clock->ahead = total;
+					clock->pending = 0;
+				}
+				clock->still = 0;
+				clock->timed = 0;
+				clock->live = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 5) {
+				clock->cancelled = 1;
+				clock->timed = 0;
+				clock->live = 0;
+				clock->still = 0;
+				clock->pending = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			return EINVAL;
+		}
+		if (record->channel == NULL)
+			continue;
+		for (kind = motion_mask_next(&record->runs, 0);
+		     kind < MOTION_CHANNELS_ALL;
+		     kind = motion_mask_next(&record->runs, kind + 1)) {
+			run = record->channel[kind].run;
+			if (run == NULL || run->serial != serial)
+				continue;
+			if (run->cancelled && operation == 0)
+				return ENOENT;
+			if (operation == 0) {
+				if (run->held >= 0.0)
+					current = run->held;
+				else if (run->pending)
+					current = run->ahead;
+				else
+					current = now - run->start;
+				if (elapsed != NULL)
+					*elapsed = current;
+				return 0;
+			}
+			if (operation == 1) {
+				if (run->held < 0.0)
+					run->held = run->pending ? run->ahead : (now - run->start);
+				run->pending = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 2) {
+				run->cancelled = 0;
+				if (run->held >= 0.0) {
+					run->ahead = run->held;
+					run->start = now - run->ahead;
+					run->held = -1.0;
+					run->pending = 1;
+				}
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 3) {
+				run->cancelled = 0;
+				if (run->held >= 0.0) {
+					run->held = time;
+				} else {
+					run->start = now - time;
+					run->ahead = time;
+					run->pending = 0;
+				}
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 4) {
+				total = run->delay + run->duration;
+				run->cancelled = 0;
+				if (run->held >= 0.0) {
+					run->held = total;
+				} else {
+					run->start = now - total;
+					run->ahead = total;
+					run->pending = 0;
+				}
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 5) {
+				run->cancelled = 1;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			return EINVAL;
+		}
+	}
+	return ENOENT;
 }
 
 /*
@@ -5060,7 +5569,8 @@ css_motions_start_pending(
 			run = record->channel[kind].run;
 			if (run != NULL && run->pending) {
 				run->pending = 0;
-				run->start = now;
+				if (run->held < 0.0)
+					run->start = now - run->ahead;
 			}
 		}
 		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {

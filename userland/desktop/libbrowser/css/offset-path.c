@@ -367,6 +367,34 @@ static const char *const offset_boxes[] = {
 	"", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box",
 };
 
+/* Tells whether a token begins a position component inside ray(... at <position> ...). */
+static int
+offset_ray_pos_token(
+	const struct css_token *token)
+{
+	char text[32];
+
+	if (token->type == CSS_TOKEN_IDENT) {
+		if (!offset_ident(token, text, sizeof(text)))
+			return 0;
+		return strcmp(text, "left") == 0 || strcmp(text, "right") == 0 ||
+		    strcmp(text, "top") == 0 || strcmp(text, "bottom") == 0 ||
+		    strcmp(text, "center") == 0;
+	}
+	if (token->type == CSS_TOKEN_PERCENTAGE)
+		return 1;
+	if (token->type == CSS_TOKEN_NUMBER)
+		return token->number == 0.0;
+	if (token->type == CSS_TOKEN_DIMENSION) {
+		return !css_ident_equal(token, "deg") && !css_ident_equal(token, "rad") &&
+		    !css_ident_equal(token, "grad") && !css_ident_equal(token, "turn");
+	}
+	if (token->type == CSS_TOKEN_FUNCTION)
+		return css_ident_equal(token, "calc") || css_ident_equal(token, "min") ||
+		    css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
+	return 0;
+}
+
 /*
  * Writes the arguments of ray() in order: the angle as written (a dimension in its shortest form), the size unless it
  * is closest-side, contain, then "at" and the position.  *known is cleared for anything it does not know.
@@ -386,13 +414,16 @@ offset_write_ray(
 	size_t index;
 	size_t used;
 	size_t number;
-	size_t after_at;
+	size_t at_start;
+	size_t at_end;
+	size_t pos_count;
 	int size;
 	int contain;
 	int have_size;
 	int error;
 
-	after_at = 0;
+	at_start = 0;
+	at_end = 0;
 	angle_first = NULL;
 	angle_last = NULL;
 	size = 0;
@@ -411,8 +442,32 @@ offset_write_ray(
 				break;
 			}
 			if (strcmp(text, "at") == 0) {
-				after_at = index + 1U;
-				break;
+				if (at_start != 0) {
+					*known = 0;
+					break;
+				}
+				index++;
+				while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+					index++;
+				at_start = index;
+				pos_count = 0;
+				while (index < end && pos_count < 4U) {
+					if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+						index++;
+						continue;
+					}
+					if (!offset_ray_pos_token(&tokens[index]))
+						break;
+					used = offset_component(tokens + index, end - index);
+					index += used;
+					at_end = index;
+					pos_count++;
+				}
+				if (pos_count == 0) {
+					*known = 0;
+					break;
+				}
+				continue;
 			}
 			if (strcmp(text, "contain") == 0) {
 				contain = 1;
@@ -470,12 +525,12 @@ offset_write_ray(
 	if (error == 0 && contain)
 		error = offset_put(out, " contain");
 
-	/* The position after "at" (index is past it, or at the end). */
-	if (error == 0 && after_at != 0) {
+	/* The position after "at". */
+	if (error == 0 && at_start != 0) {
 		struct wb_units position;
 
 		wb_units_init(&position);
-		error = css_position_canonical(units, tokens, after_at, end, CSS_POSITION_PLAIN, &position, known);
+		error = css_position_canonical(units, tokens, at_start, at_end, CSS_POSITION_PLAIN, &position, known);
 		if (error == 0 && *known) {
 			error = offset_put(out, " at ");
 			if (error == 0)
@@ -485,6 +540,68 @@ offset_write_ray(
 	}
 	if (error == 0 && *known)
 		error = offset_put(out, ")");
+	return error;
+}
+
+/* Writes offset-rotate in canonical order: [auto | reverse] before <angle>. */
+static int
+offset_canonical_rotate(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t start,
+	size_t end,
+	struct wb_units *out,
+	int *handled)
+{
+	const struct css_token *angle_first;
+	const struct css_token *angle_last;
+	const char *keyword;
+	char text[32];
+	size_t index;
+	size_t used;
+	int error;
+
+	keyword = NULL;
+	angle_first = NULL;
+	angle_last = NULL;
+	index = start;
+	while (index < end) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (tokens[index].type == CSS_TOKEN_IDENT) {
+			if (keyword != NULL || !offset_ident(&tokens[index], text, sizeof(text)))
+				return 0;
+			if (strcmp(text, "auto") == 0)
+				keyword = "auto";
+			else if (strcmp(text, "reverse") == 0)
+				keyword = "reverse";
+			else
+				return 0;
+			index++;
+			continue;
+		}
+		used = offset_component(tokens + index, end - index);
+		if (angle_first != NULL)
+			return 0;
+		angle_first = &tokens[index];
+		angle_last = &tokens[index + used - 1U];
+		index += used;
+	}
+	if (keyword == NULL && angle_first == NULL)
+		return 0;
+	error = 0;
+	if (keyword != NULL)
+		error = offset_put(out, keyword);
+	if (error == 0 && angle_first != NULL) {
+		if (keyword != NULL)
+			error = offset_put(out, " ");
+		if (error == 0)
+			error = offset_put_source(out, units, angle_first, angle_last);
+	}
+	if (error == 0)
+		*handled = 1;
 	return error;
 }
 
@@ -663,6 +780,7 @@ css_offset_canonical(
 	size_t last;
 	char text[32];
 	int path;
+	int rotate;
 	int offset;
 	int origin;
 	int layers;
@@ -672,11 +790,12 @@ css_offset_canonical(
 
 	*handled = 0;
 	path = vm_string_equal_ascii(name, "offset-path");
+	rotate = vm_string_equal_ascii(name, "offset-rotate");
 	offset = vm_string_equal_ascii(name, "offset-position") || vm_string_equal_ascii(name, "offset-anchor");
 	origin = vm_string_equal_ascii(name, "transform-origin") || vm_string_equal_ascii(name, "-webkit-transform-origin");
 	layers = vm_string_equal_ascii(name, "background-position") || vm_string_equal_ascii(name, "mask-position") ||
 	    vm_string_equal_ascii(name, "-webkit-mask-position");
-	if (!path && !offset && !origin && !layers && !vm_string_equal_ascii(name, "object-position"))
+	if (!path && !rotate && !offset && !origin && !layers && !vm_string_equal_ascii(name, "object-position"))
 		return 0;
 
 	wb_units_init(&units);
@@ -702,6 +821,10 @@ css_offset_canonical(
 		error = offset_canonical_path(units.data, tokens, count, out, handled);
 		if (error == 0 && !*handled)
 			error = css_offset_shape_canonical(units.data, units.length, out, handled);
+		goto done;
+	}
+	if (rotate) {
+		error = offset_canonical_rotate(units.data, tokens, 0, count, out, handled);
 		goto done;
 	}
 
@@ -830,6 +953,8 @@ css_offset_shorthand_part(
 
 			error = css_offset_shape_canonical(text.data + first, last - first, out, &handled);
 		}
+	} else if (which == 3U) {
+		error = offset_canonical_rotate(text.data, tokens, ranges.start[which], ranges.end[which], out, &handled);
 	}
 	if (error == 0 && !handled) {
 		out->length = 0;

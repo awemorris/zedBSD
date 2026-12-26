@@ -2907,11 +2907,13 @@ page_layout_run(
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
+
+	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
+	page->layout_serial++;
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
-	page->layout_serial++;
 
 	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
 	page->auto_count = 0;

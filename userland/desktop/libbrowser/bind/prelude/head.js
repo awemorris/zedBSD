@@ -133,7 +133,7 @@
   }
   // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether
   // a script paused one of the transition's own animations.
-  var vtAnimationsHook = null, vtPausedHook = null;
+  var vtAnimationsHook = null, vtPausedHook = null, cssAnimLifecycleHook = null;
   // The members of a set as an array, neither through the set's iterator nor through a setter a page may put on Array.prototype.
   function setValues(s) {
     var a = [], n = 0;
