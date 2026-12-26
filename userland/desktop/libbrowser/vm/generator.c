@@ -34,6 +34,15 @@ struct generator_delegate {
 	vm_value next;
 };
 
+/* Reads a value as the generator_delegate it is, until the next call that may collect. */
+static __inline struct generator_delegate *
+generator_delegate_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct generator_delegate *)(void *)vm_value_as_cell(value);
+}
+
 /* A request waiting at an async generator: how it resumes the generator, with what, and the promise its result settles. */
 struct vm_async_request {
 	struct vm_cell cell;
@@ -113,47 +122,71 @@ vm_generator_call(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_generator *generator;
+	vm_value generator;
 	vm_value value;
 	int suspended;
+	vm_value function_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	function_value = vm_value_cell(function);
+	vm_pin_argument(realm->heap, &function_value);
+	vm_pin_local(realm->heap, &generator);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &value);
 
 	/* The run's cell, running from now on. */
 	*result = VM_VALUE_UNDEFINED;
-	generator = generator_create(realm, function);
-	if (generator == NULL)
+	generator = vm_value_cell(generator_create(realm, vm_function_of(function_value)));
+	if (generator == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 
 	/* An async function: its promise, then its code up to the first await (whatever it throws rejects the promise). */
-	if ((function->code->flags & VM_CODE_ASYNC) != 0U && (function->code->flags & VM_CODE_GENERATOR) == 0U) {
-		status = vm_promise_create(realm, NULL, &generator->promise);
-		if (status != 0)
+	if ((vm_function_of(function_value)->code->flags & VM_CODE_ASYNC) != 0U && (vm_function_of(function_value)->code->flags & VM_CODE_GENERATOR) == 0U) {
+		status = vm_promise_create(realm, NULL, &vm_generator_of(generator)->promise);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		vm_heap_barrier_value(realm->heap, &generator->cell, generator->promise);
-		status = vm_interpret_start(realm, function, this_value, args, count, generator, &value, &suspended);
-		status = generator_settle(realm, generator, status, value, suspended);
-		if (status != 0)
+		}
+		vm_heap_barrier_value(realm->heap, vm_value_as_cell(generator), vm_generator_of(generator)->promise);
+		status = vm_interpret_start(realm, vm_function_of(function_value), this_value, args, count, vm_generator_of(generator), &value, &suspended);
+		status = generator_settle(realm, vm_generator_of(generator), status, value, suspended);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 
 		/* Succeeded: the promise of the function's result. */
-		*result = generator->promise;
+		*result = vm_generator_of(generator)->promise;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* A generator function (an async one too): its parameters, up to the suspend at the start of its body. */
-	status = vm_interpret_start(realm, function, this_value, args, count, generator, &value, &suspended);
-	if (status != 0)
+	status = vm_interpret_start(realm, vm_function_of(function_value), this_value, args, count, vm_generator_of(generator), &value, &suspended);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!suspended)
+	}
+	if (!suspended) {
+		vm_pin_leave(realm->heap, mark);
 		return EINVAL;
-	generator->state = VM_GENERATOR_START;
+	}
+	vm_generator_of(generator)->state = VM_GENERATOR_START;
 
 	/* The generator object. */
-	status = generator_object(realm, function, generator, result);
-	if (status != 0)
+	status = generator_object(realm, vm_function_of(function_value), vm_generator_of(generator), result);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the generator, not started. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -178,11 +211,12 @@ vm_generator_resume(
 	int *direct_result,
 	struct vm_realm **result_realm)
 {
-	struct vm_generator *generator;
+	vm_value generator;
 	struct vm_object *object;
 	vm_value yielded;
 	int is_object;
 	int suspended;
+	size_t mark;
 	int status;
 
 	/* Only a generator object can be resumed. */
@@ -203,52 +237,63 @@ vm_generator_resume(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &generator);
+	vm_pin_local(realm->heap, &yielded);
+
 	/* A generator that is running cannot be resumed from inside itself. */
-	generator = (struct vm_generator *)vm_value_as_cell(object->internal);
-	if (generator->state == VM_GENERATOR_RUNNING) {
+	generator = object->internal;
+	if (vm_generator_of(generator)->state == VM_GENERATOR_RUNNING) {
 		status = vm_throw_type_error(realm, "Generator is already running");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* A generator not started that is told to throw or return is done without running. */
-	if (generator->state == VM_GENERATOR_START && how != VM_RESUME_NEXT)
-		generator_end(generator);
+	if (vm_generator_of(generator)->state == VM_GENERATOR_START && how != VM_RESUME_NEXT)
+		generator_end(vm_generator_of(generator));
 
 	/* A generator done: throw throws the value, return returns it, next has nothing more. */
-	if (generator->state == VM_GENERATOR_DONE) {
+	if (vm_generator_of(generator)->state == VM_GENERATOR_DONE) {
 		if (how == VM_RESUME_THROW) {
 			status = vm_throw(realm, value);
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 
 		/* Return gives the value back as the end. */
 		if (how == VM_RESUME_RETURN)
 			*result = value;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* The run goes on from where it suspended. */
-	generator->state = VM_GENERATOR_RUNNING;
-	status = generator_run(realm, generator, value, how, &yielded, &suspended);
+	vm_generator_of(generator)->state = VM_GENERATOR_RUNNING;
+	status = generator_run(realm, vm_generator_of(generator), value, how, &yielded, &suspended);
 	if (status != 0) {
-		generator_end(generator);
+		generator_end(vm_generator_of(generator));
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* It yielded: it waits for the next resumption. */
 	if (suspended) {
-		generator->state = VM_GENERATOR_SUSPENDED;
+		vm_generator_of(generator)->state = VM_GENERATOR_SUSPENDED;
 		*result = yielded;
 		*done = 0;
-		*direct_result = (int)generator->direct_result;
-		if (generator->function->realm != NULL)
-			*result_realm = generator->function->realm;
+		*direct_result = (int)vm_generator_of(generator)->direct_result;
+		if (vm_generator_of(generator)->function->realm != NULL)
+			*result_realm = vm_generator_of(generator)->function->realm;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* Succeeded: it returned, and is done. */
-	generator_end(generator);
+	generator_end(vm_generator_of(generator));
 	*result = yielded;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -267,27 +312,41 @@ vm_generator_continue(
 {
 	vm_value result;
 	int suspended;
+	vm_value generator_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+	vm_pin_local(realm->heap, &result);
+
 	/* The run from the await. */
-	generator->state = VM_GENERATOR_RUNNING;
-	status = generator_run(realm, generator, value, how, &result, &suspended);
+	vm_generator_of(generator_value)->state = VM_GENERATOR_RUNNING;
+	status = generator_run(realm, vm_generator_of(generator_value), value, how, &result, &suspended);
 
 	/* An async generator's step settles the request it serves, then goes on with the ones waiting. */
-	if ((generator->function->code->flags & VM_CODE_GENERATOR) != 0U) {
-		status = async_generator_settle(realm, generator, status, result, suspended);
-		if (status != 0)
+	if ((vm_generator_of(generator_value)->function->code->flags & VM_CODE_GENERATOR) != 0U) {
+		status = async_generator_settle(realm, vm_generator_of(generator_value), status, result, suspended);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		status = async_generator_drain(realm, generator);
+		}
+		status = async_generator_drain(realm, vm_generator_of(generator_value));
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* What it came to: another await, the end, or an exception. */
-	status = generator_settle(realm, generator, status, result, suspended);
-	if (status != 0)
+	status = generator_settle(realm, vm_generator_of(generator_value), status, result, suspended);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the function waits again, or its promise is settled. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -338,7 +397,14 @@ vm_delegate_start(
 	int is_cell;
 	int is_object;
 	int callable;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &iterable);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &method);
 
 	/* Retain the realm, operand, fetched method and unpublished record across user code. */
 	roots[0] = NULL;
@@ -418,10 +484,13 @@ cleanup:
 	}
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the generator can retain the record in its registers. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -439,7 +508,7 @@ vm_delegate_step(
 	vm_value *result,
 	int *outcome)
 {
-	struct generator_delegate *state;
+	vm_value state;
 	struct vm_cell *roots[5];
 	vm_value method;
 	vm_value made;
@@ -452,16 +521,27 @@ vm_delegate_step(
 	int callable;
 	int missing_throw;
 	int done;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &done_value);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_argument(realm->heap, &sent);
+	vm_pin_local(realm->heap, &state);
+
 	/* Retain all native-only values through getters, callbacks and forced collection. */
-	state = (struct generator_delegate *)vm_value_as_cell(record);
-	if (state->cell.type != &generator_delegate_type)
+	state = record;
+	if (generator_delegate_cast(state)->cell.type != &generator_delegate_type) {
+		vm_pin_leave(realm->heap, mark);
 		return EINVAL;
+	}
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = &state->cell;
+	roots[1] = vm_value_as_cell(state);
 	roots[2] = NULL;
 	is_cell = vm_value_is_cell(sent);
 	if (is_cell)
@@ -480,7 +560,7 @@ vm_delegate_step(
 
 	/* next is cached, while return and throw are fetched afresh on each abrupt resumption. */
 	missing_throw = 0;
-	method = state->next;
+	method = generator_delegate_cast(state)->next;
 	if (how != VM_RESUME_NEXT) {
 		if (how == VM_RESUME_THROW) {
 			key = vm_key_from_ascii(realm->heap, "throw");
@@ -498,7 +578,7 @@ vm_delegate_step(
 		}
 
 		/* Observe the current abrupt-completion method rather than a cached property. */
-		status = vm_get(realm, state->iterator, key, &method);
+		status = vm_get(realm, generator_delegate_cast(state)->iterator, key, &method);
 		if (status != 0)
 			goto cleanup;
 
@@ -520,7 +600,7 @@ vm_delegate_step(
 			}
 
 			/* Closing uses the iterator's current return method and preserves its failure. */
-			status = vm_get(realm, state->iterator, key, &method);
+			status = vm_get(realm, generator_delegate_cast(state)->iterator, key, &method);
 			if (status != 0)
 				goto cleanup;
 			if (method == VM_VALUE_UNDEFINED || method == VM_VALUE_NULL) {
@@ -542,9 +622,9 @@ vm_delegate_step(
 
 	/* The initial next receives one undefined argument; closing after missing throw receives none. */
 	if (missing_throw) {
-		status = vm_call(realm, method, state->iterator, NULL, 0, &made);
+		status = vm_call(realm, method, generator_delegate_cast(state)->iterator, NULL, 0, &made);
 	} else {
-		status = vm_call(realm, method, state->iterator, &sent, 1, &made);
+		status = vm_call(realm, method, generator_delegate_cast(state)->iterator, &sent, 1, &made);
 	}
 
 	/* Any failed native operation preserves its original error status. */
@@ -605,10 +685,13 @@ cleanup:
 	}
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the compiler can suspend or propagate the classified completion. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -711,23 +794,38 @@ generator_object(
 	vm_value key;
 	vm_value value;
 	int is_object;
+	vm_value generator_value;
+	vm_value function_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	function_value = vm_value_cell(function);
+	vm_pin_argument(realm->heap, &function_value);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+	vm_pin_local(realm->heap, &value);
 
 	/* The function's prototype property. */
 	key = vm_key_from_ascii(realm->heap, "prototype");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	status = vm_get(realm, vm_value_cell(function), key, &value);
-	if (status != 0)
+	}
+	status = vm_get(realm, function_value, key, &value);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* An object is the prototype; anything else gives the realm's (Object.prototype before the built-ins). */
 	is_object = vm_value_is_object(value);
 	if (is_object) {
 		prototype = (struct vm_object *)vm_value_as_cell(value);
-	} else if ((function->code->flags & VM_CODE_ASYNC) != 0U && realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] != NULL) {
+	} else if ((vm_function_of(function_value)->code->flags & VM_CODE_ASYNC) != 0U && realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] != NULL) {
 		prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE];
-	} else if ((function->code->flags & VM_CODE_ASYNC) == 0U && realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL) {
+	} else if ((vm_function_of(function_value)->code->flags & VM_CODE_ASYNC) == 0U && realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL) {
 		prototype = realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE];
 	} else {
 		prototype = realm->object_prototype;
@@ -735,15 +833,18 @@ generator_object(
 
 	/* The object, holding the run. */
 	object = vm_object_create(realm->heap, prototype);
-	if (object == NULL)
+	if (object == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	object->kind = VM_KIND_GENERATOR;
-	if ((function->code->flags & VM_CODE_ASYNC) != 0U)
+	if ((vm_function_of(function_value)->code->flags & VM_CODE_ASYNC) != 0U)
 		object->kind = VM_KIND_ASYNC_GENERATOR;
-	object->internal = vm_value_cell(generator);
+	object->internal = generator_value;
 
 	/* Succeeded: the generator object. */
 	*result = vm_value_cell(object);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -762,7 +863,15 @@ generator_settle(
 	vm_value value,
 	int suspended)
 {
+	vm_value generator_value;
+	size_t mark;
 	vm_value reason;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+	vm_pin_argument(realm->heap, &value);
 
 	/* Each step, until the function waits or ends. */
 	for (;;) {
@@ -770,46 +879,56 @@ generator_settle(
 		if (status == VM_THROWN) {
 			reason = realm->exception;
 			realm->exception = VM_VALUE_UNDEFINED;
-			generator_end(generator);
-			status = vm_promise_reject(realm, generator->promise, reason);
-			if (status != 0)
+			generator_end(vm_generator_of(generator_value));
+			status = vm_promise_reject(realm, vm_generator_of(generator_value)->promise, reason);
+			if (status != 0) {
+				vm_pin_leave(realm->heap, mark);
 				return status;
+			}
+			vm_pin_leave(realm->heap, mark);
 			return 0;
 		}
 
 		/* Any other failure ends everything. */
 		if (status != 0) {
-			generator_end(generator);
+			generator_end(vm_generator_of(generator_value));
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 
 		/* The end resolves the promise with the value returned. */
 		if (!suspended) {
-			generator_end(generator);
-			status = vm_promise_resolve(realm, generator->promise, value);
-			if (status != 0)
+			generator_end(vm_generator_of(generator_value));
+			status = vm_promise_resolve(realm, vm_generator_of(generator_value)->promise, value);
+			if (status != 0) {
+				vm_pin_leave(realm->heap, mark);
 				return status;
+			}
+			vm_pin_leave(realm->heap, mark);
 			return 0;
 		}
 
 		/* An await: the function waits for the value's promise. */
-		generator->state = VM_GENERATOR_SUSPENDED;
-		status = vm_promise_await(realm, value, generator, VM_JOB_AWAIT);
+		vm_generator_of(generator_value)->state = VM_GENERATOR_SUSPENDED;
+		status = vm_promise_await(realm, value, vm_generator_of(generator_value), VM_JOB_AWAIT);
 		if (status != VM_THROWN)
 			break;
 
 		/* The value's promise could not be had: the exception goes into the function at the await. */
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
-		generator->state = VM_GENERATOR_RUNNING;
-		status = generator_run(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
+		vm_generator_of(generator_value)->state = VM_GENERATOR_RUNNING;
+		status = generator_run(realm, vm_generator_of(generator_value), reason, VM_RESUME_THROW, &value, &suspended);
 	}
 
 	/* An await that could not be set up. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the function waits for its promise. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -907,33 +1026,45 @@ vm_async_generator_enqueue(
 	vm_value *promise)
 {
 	struct vm_async_request *request;
-	struct vm_generator *generator;
+	vm_value generator;
 	struct vm_object *object;
 	struct vm_cell *root;
 	vm_value reason;
 	vm_value made;
 	int is_object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &generator);
+	vm_pin_argument(realm->heap, &generator_value);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_argument(realm->heap, &value);
 
 	/* The promise the caller gets, kept alive while the request is made. */
 	*promise = VM_VALUE_UNDEFINED;
 	status = vm_promise_create(realm, NULL, &made);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	root = vm_value_as_cell(made);
 	status = vm_heap_add_root_fast(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Only an async generator object can be resumed; anything else rejects the promise. */
-	generator = NULL;
+	generator = VM_VALUE_EMPTY;
 	is_object = vm_value_is_object(generator_value);
 	if (is_object) {
 		object = (struct vm_object *)vm_value_as_cell(generator_value);
 		if (object->kind == VM_KIND_ASYNC_GENERATOR)
-			generator = (struct vm_generator *)vm_value_as_cell(object->internal);
+			generator = object->internal;
 	}
-	if (generator == NULL) {
+	if (generator == VM_VALUE_EMPTY) {
 		status = vm_throw_type_error(realm, "next method called on incompatible receiver");
 		if (status != VM_THROWN)
 			goto cleanup;
@@ -952,18 +1083,18 @@ vm_async_generator_enqueue(
 	request->how = how;
 	request->value = value;
 	request->promise = made;
-	if (generator->queue_last != NULL) {
-		generator->queue_last->next = request;
-		vm_heap_barrier(realm->heap, &generator->queue_last->cell, request);
+	if (vm_generator_of(generator)->queue_last != NULL) {
+		vm_generator_of(generator)->queue_last->next = request;
+		vm_heap_barrier(realm->heap, &vm_generator_of(generator)->queue_last->cell, request);
 	} else {
-		generator->queue_first = request;
+		vm_generator_of(generator)->queue_first = request;
 	}
-	generator->queue_last = request;
-	vm_heap_barrier(realm->heap, &generator->cell, request);
+	vm_generator_of(generator)->queue_last = request;
+	vm_heap_barrier(realm->heap, vm_value_as_cell(generator), request);
 
 	/* A generator that is not running goes on with the queue now. */
-	if (generator->state != VM_GENERATOR_RUNNING && generator->state != VM_GENERATOR_AWAITING_RETURN) {
-		status = async_generator_drain(realm, generator);
+	if (vm_generator_of(generator)->state != VM_GENERATOR_RUNNING && vm_generator_of(generator)->state != VM_GENERATOR_AWAITING_RETURN) {
+		status = async_generator_drain(realm, vm_generator_of(generator));
 		if (status != 0)
 			goto cleanup;
 	}
@@ -978,10 +1109,13 @@ cleanup:
 	vm_heap_remove_root_fast(realm->heap, &root);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the promise of the result. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -999,45 +1133,62 @@ async_generator_drain(
 	struct vm_async_request *request;
 	vm_value result;
 	int suspended;
+	vm_value generator_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+	vm_pin_local(realm->heap, &result);
 
 	/* Each request, from the first. */
 	for (;;) {
-		request = generator->queue_first;
-		if (request == NULL)
+		request = vm_generator_of(generator_value)->queue_first;
+		if (request == NULL) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 
 		/* A run in progress (awaiting a promise or a return value) settles its request itself. */
-		if (generator->state == VM_GENERATOR_RUNNING || generator->state == VM_GENERATOR_AWAITING_RETURN)
+		if (vm_generator_of(generator_value)->state == VM_GENERATOR_RUNNING || vm_generator_of(generator_value)->state == VM_GENERATOR_AWAITING_RETURN) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 
 		/* A generator not started that is told to throw or return is done without running. */
-		if (generator->state == VM_GENERATOR_START && request->how != VM_RESUME_NEXT)
-			generator_end(generator);
+		if (vm_generator_of(generator_value)->state == VM_GENERATOR_START && request->how != VM_RESUME_NEXT)
+			generator_end(vm_generator_of(generator_value));
 
 		/* A generator done: next ends, throw rejects, and return waits for its value to settle. */
-		if (generator->state == VM_GENERATOR_DONE) {
+		if (vm_generator_of(generator_value)->state == VM_GENERATOR_DONE) {
 			if (request->how == VM_RESUME_RETURN) {
-				generator->state = VM_GENERATOR_AWAITING_RETURN;
-				status = async_generator_await_return(realm, generator);
+				vm_generator_of(generator_value)->state = VM_GENERATOR_AWAITING_RETURN;
+				status = async_generator_await_return(realm, vm_generator_of(generator_value));
+				vm_pin_leave(realm->heap, mark);
 				return status;
 			}
 			if (request->how == VM_RESUME_THROW) {
-				status = async_generator_complete(realm, generator, 1, request->value, 1);
+				status = async_generator_complete(realm, vm_generator_of(generator_value), 1, request->value, 1);
 			} else {
-				status = async_generator_complete(realm, generator, 0, VM_VALUE_UNDEFINED, 1);
+				status = async_generator_complete(realm, vm_generator_of(generator_value), 0, VM_VALUE_UNDEFINED, 1);
 			}
-			if (status != 0)
+			if (status != 0) {
+				vm_pin_leave(realm->heap, mark);
 				return status;
+			}
 			continue;
 		}
 
 		/* Otherwise the run goes on from where it suspended. */
-		generator->state = VM_GENERATOR_RUNNING;
-		status = generator_run(realm, generator, request->value, request->how, &result, &suspended);
-		status = async_generator_settle(realm, generator, status, result, suspended);
-		if (status != 0)
+		vm_generator_of(generator_value)->state = VM_GENERATOR_RUNNING;
+		status = generator_run(realm, vm_generator_of(generator_value), request->value, request->how, &result, &suspended);
+		status = async_generator_settle(realm, vm_generator_of(generator_value), status, result, suspended);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 }
 
@@ -1055,7 +1206,15 @@ async_generator_settle(
 	vm_value value,
 	int suspended)
 {
+	vm_value generator_value;
+	size_t mark;
 	vm_value reason;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+	vm_pin_argument(realm->heap, &value);
 
 	/* Each step, until the run waits, yields or ends. */
 	for (;;) {
@@ -1063,40 +1222,46 @@ async_generator_settle(
 		if (status == VM_THROWN) {
 			reason = realm->exception;
 			realm->exception = VM_VALUE_UNDEFINED;
-			generator_end(generator);
-			status = async_generator_complete(realm, generator, 1, reason, 1);
+			generator_end(vm_generator_of(generator_value));
+			status = async_generator_complete(realm, vm_generator_of(generator_value), 1, reason, 1);
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 
 		/* Any other failure ends everything. */
 		if (status != 0) {
-			generator_end(generator);
+			generator_end(vm_generator_of(generator_value));
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 
 		/* The end resolves the request with the value returned. */
 		if (!suspended) {
-			generator_end(generator);
-			status = async_generator_complete(realm, generator, 0, value, 1);
+			generator_end(vm_generator_of(generator_value));
+			status = async_generator_complete(realm, vm_generator_of(generator_value), 0, value, 1);
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 
 		/* A yield: the request is answered, and the generator waits for the next one. */
-		if (generator->suspend_kind != VM_SUSPEND_AWAIT) {
-			generator->state = VM_GENERATOR_SUSPENDED;
-			status = async_generator_complete(realm, generator, 0, value, 0);
+		if (vm_generator_of(generator_value)->suspend_kind != VM_SUSPEND_AWAIT) {
+			vm_generator_of(generator_value)->state = VM_GENERATOR_SUSPENDED;
+			status = async_generator_complete(realm, vm_generator_of(generator_value), 0, value, 0);
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 
 		/* An await: the run waits for the value's promise. */
-		status = vm_promise_await(realm, value, generator, VM_JOB_AWAIT);
-		if (status != VM_THROWN)
+		status = vm_promise_await(realm, value, vm_generator_of(generator_value), VM_JOB_AWAIT);
+		if (status != VM_THROWN) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 
 		/* The value's promise could not be had: the exception goes into the run at the await. */
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
-		status = generator_run(realm, generator, reason, VM_RESUME_THROW, &value, &suspended);
+		status = generator_run(realm, vm_generator_of(generator_value), reason, VM_RESUME_THROW, &value, &suspended);
 	}
 }
 
@@ -1114,19 +1279,28 @@ async_generator_complete(
 	int done)
 {
 	struct vm_async_request *request;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *roots[3];
 	vm_value promise;
 	vm_value key;
 	unsigned registered;
 	unsigned index;
 	int is_cell;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_argument(realm->heap, &value);
 
 	/* The request off the queue. */
 	request = generator->queue_first;
-	if (request == NULL)
+	if (request == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 	generator->queue_first = request->next;
 	vm_heap_barrier(realm->heap, &generator->cell, request->next);
 	if (generator->queue_first == NULL)
@@ -1158,18 +1332,18 @@ async_generator_complete(
 	}
 
 	/* The iterator result object. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL) {
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	roots[2] = &object->cell;
+	roots[2] = vm_value_as_cell(object);
 	key = vm_key_from_ascii(realm->heap, "value");
 	if (key == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, object, key, value, VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, vm_object_of(object), key, value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 	key = vm_key_from_ascii(realm->heap, "done");
@@ -1177,12 +1351,12 @@ async_generator_complete(
 		status = ENOMEM;
 		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, object, key, vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, vm_object_of(object), key, vm_value_boolean(done), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
 	/* The promise resolved with it. */
-	status = vm_promise_resolve(realm, promise, vm_value_cell(object));
+	status = vm_promise_resolve(realm, promise, object);
 
 cleanup:
 	/* The registrations go in the reverse order. */
@@ -1192,10 +1366,13 @@ cleanup:
 	}
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the request is answered. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1211,21 +1388,33 @@ async_generator_await_return(
 	struct vm_generator *generator)
 {
 	vm_value reason;
+	vm_value generator_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+
 	/* The first request's value, awaited as a job that answers the request. */
-	status = vm_promise_await(realm, generator->queue_first->value, generator, VM_JOB_ASYNC_GEN_RETURN);
-	if (status != VM_THROWN)
+	status = vm_promise_await(realm, vm_generator_of(generator_value)->queue_first->value, vm_generator_of(generator_value), VM_JOB_ASYNC_GEN_RETURN);
+	if (status != VM_THROWN) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Reading the promise's constructor threw: the request is rejected with it, and the queue goes on. */
 	reason = realm->exception;
 	realm->exception = VM_VALUE_UNDEFINED;
-	generator->state = VM_GENERATOR_DONE;
-	status = async_generator_complete(realm, generator, 1, reason, 1);
-	if (status != 0)
+	vm_generator_of(generator_value)->state = VM_GENERATOR_DONE;
+	status = async_generator_complete(realm, vm_generator_of(generator_value), 1, reason, 1);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	status = async_generator_drain(realm, generator);
+	}
+	status = async_generator_drain(realm, vm_generator_of(generator_value));
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -1240,15 +1429,25 @@ vm_async_generator_return(
 	vm_value value,
 	int rejected)
 {
+	vm_value generator_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+
 	/* The generator is done again. */
-	generator->state = VM_GENERATOR_DONE;
-	status = async_generator_complete(realm, generator, rejected, value, 1);
-	if (status != 0)
+	vm_generator_of(generator_value)->state = VM_GENERATOR_DONE;
+	status = async_generator_complete(realm, vm_generator_of(generator_value), rejected, value, 1);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The requests that waited behind it. */
-	status = async_generator_drain(realm, generator);
+	status = async_generator_drain(realm, vm_generator_of(generator_value));
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }

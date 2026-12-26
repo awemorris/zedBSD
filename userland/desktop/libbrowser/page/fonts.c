@@ -647,6 +647,7 @@ fonts_announce_window(
 	vm_value returned;
 	int began;
 	int status;
+	size_t mark;
 	int error;
 
 	/* A window with no document to tell. */
@@ -657,12 +658,18 @@ fonts_announce_window(
 	document = window->document;
 	began = fonts_scope_started(page, document->font_scope);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The document's own set is told, when a script asked for it. */
 	if (document->font_started != NULL && began) {
 		status = vm_call(window->realm, vm_value_cell(document->font_started), VM_VALUE_UNDEFINED, NULL, 0, &returned);
 		error = bind_callback_status(window, status, "document.fonts");
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return error;
+		}
 		*told = 1;
 	}
 
@@ -672,11 +679,14 @@ fonts_announce_window(
 		if (child == NULL)
 			continue;
 		error = fonts_announce_window(page, child, depth + 1U, told);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* Succeeded: the sets under this window are told. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 

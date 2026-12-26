@@ -98,19 +98,31 @@ bind_clipboard_natives(
 {
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* Each native, as a method. */
 	for (index = 0; index < sizeof(clipboard_natives) / sizeof(clipboard_natives[0]); index++) {
 		status = js_builtin_function(realm, clipboard_natives[index].name, clipboard_natives[index].length, clipboard_natives[index].function, NULL, &function);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		status = js_builtin_value(realm, natives, clipboard_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
-		if (status != 0)
+		}
+		status = js_builtin_value(realm, vm_object_of(natives_value), clipboard_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* Succeeded: the prelude has them. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -132,6 +144,7 @@ bind_clipboard_fire(
 	vm_value selected;
 	int skipped;
 	int canceled;
+	size_t mark;
 	int status;
 
 	/* A window without the prelude's hook leaves the command to the host. */
@@ -140,17 +153,27 @@ bind_clipboard_fire(
 	if (window == NULL || window->detached || window->clipboard_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &left);
+	vm_pin_local(window->realm->heap, &place);
+	vm_pin_local(window->realm->heap, &selected);
+
 	/* A select-all of the document has no event. */
 	if (command == BIND_CLIPBOARD_SELECT_ALL) {
 		*handled = 1;
-		return clipboard_call(window, CLIPBOARD_ALL, VM_VALUE_NULL, VM_VALUE_NULL, &left);
+		status = clipboard_call(window, CLIPBOARD_ALL, VM_VALUE_NULL, VM_VALUE_NULL, &left);
+		vm_pin_leave(window->realm->heap, mark);
+		return status;
 	}
 
 	/* A paste into a control that nobody hears stays out of the page's heap. */
 	if (command == BIND_CLIPBOARD_PASTE && target != NULL) {
 		skipped = bind_event_skip(window, target, clipboard_events[command]);
-		if (skipped)
+		if (skipped) {
+			vm_pin_leave(window->realm->heap, mark);
 			return 0;
+		}
 	}
 
 	/* Where the events go: the control, or where the page's selection is. */
@@ -158,18 +181,23 @@ bind_clipboard_fire(
 	status = clipboard_place(window, target, &place);
 	if (status == 0 && target == NULL)
 		status = clipboard_call(window, CLIPBOARD_SELECTED, VM_VALUE_NULL, VM_VALUE_NULL, &selected);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	if (!vm_value_is_object(place)) {
 		*handled = 1;
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
 	}
 
 	/* The event before a copy or a cut, whose cancel stops nothing (none before a cut without a selection). */
 	if (clipboard_before[command] != NULL && (command != BIND_CLIPBOARD_CUT || selected == VM_VALUE_TRUE)) {
 		status = clipboard_event(window, place, clipboard_before[command], VM_VALUE_NULL, &canceled, &left);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The text a paste gives: a string, or null for none; a copy's event has a place to write to. */
@@ -178,36 +206,49 @@ bind_clipboard_fire(
 		given = VM_VALUE_NULL;
 		if (text != NULL) {
 			string = vm_string_from_units(window->realm->heap, text->data, text->length);
-			if (string == NULL)
+			if (string == NULL) {
+				vm_pin_leave(window->realm->heap, mark);
 				return ENOMEM;
+			}
 			given = vm_value_cell(string);
 		}
 	}
 
 	/* The event itself: canceled, what the page left there is what goes on the clipboard, and nothing else is done. */
 	status = clipboard_event(window, place, clipboard_events[command], given, &canceled, &left);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	if (canceled) {
 		*handled = 1;
-		return clipboard_take(left, written_text, written);
+		status = clipboard_take(left, written_text, written);
+		vm_pin_leave(window->realm->heap, mark);
+		return status;
 	}
 
 	/* The page's selection: a copy reads it here, while a cut leaves the editing host to the page. */
-	if (target != NULL)
+	if (target != NULL) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
-	if (command == BIND_CLIPBOARD_PASTE || command == BIND_CLIPBOARD_CUT)
+	}
+	if (command == BIND_CLIPBOARD_PASTE || command == BIND_CLIPBOARD_CUT) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
+	}
 	*handled = 1;
 	status = clipboard_call(window, CLIPBOARD_TEXT, VM_VALUE_NULL, VM_VALUE_NULL, &left);
 	if (status == 0)
 		status = clipboard_take(left, written_text, written);
 	if (status == 0 && written_text->length == 0)
 		*written = 0;
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the page heard of the command. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -220,6 +261,7 @@ bind_clipboard_wants_paste(
 {
 	struct dom_node *node;
 	vm_value place;
+	size_t mark;
 	int status;
 
 	/* A window without the prelude's hook fires none. */
@@ -227,16 +269,25 @@ bind_clipboard_wants_paste(
 	if (window == NULL || window->detached || window->clipboard_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &place);
+
 	/* Where it would go. */
 	status = clipboard_place(window, target, &place);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	node = bind_node_of(place);
-	if (node == NULL)
+	if (node == NULL) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
+	}
 
 	/* Succeeded: a listener on the way wants it. */
 	*wants = bind_event_wanted(window, node, clipboard_events[BIND_CLIPBOARD_PASTE]);
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -251,6 +302,7 @@ bind_clipboard_written(
 	vm_value settle;
 	vm_value argument;
 	vm_value returned;
+	size_t mark;
 	int status;
 
 	/* The write of that number: it may be one still being started, or an older one answered from inside a later one's start. */
@@ -267,12 +319,19 @@ bind_clipboard_written(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &argument);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The promise settles: with nothing, or with why it failed. */
 	argument = VM_VALUE_NULL;
 	if (error != 0) {
 		argument = clipboard_message(window->realm, clipboard_denied);
-		if (argument == VM_VALUE_NULL)
+		if (argument == VM_VALUE_NULL) {
+			vm_pin_leave(window->realm->heap, mark);
 			return ENOMEM;
+		}
 	}
 	settle = vm_value_cell(pending->settle);
 	clipboard_pending_free(window, pending);
@@ -280,10 +339,13 @@ bind_clipboard_written(
 	status = bind_callback_status(window, status, "the clipboard");
 	if (status == 0)
 		status = bind_checkpoint(window);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the script knows. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -346,6 +408,7 @@ clipboard_event(
 	vm_value data;
 	vm_value event;
 	int status;
+	size_t mark;
 	int ended;
 
 	/* The data: the text, or a place for one. */
@@ -360,6 +423,10 @@ clipboard_event(
 	if (!vm_value_is_object(data))
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &event);
+
 	/* The event and its dispatch. */
 	status = clipboard_call(window, CLIPBOARD_EVENT, vm_value_cell(name), data, &event);
 	if (status == 0 && vm_value_is_object(event)) {
@@ -369,12 +436,17 @@ clipboard_event(
 
 	/* Its end, whatever became of it. */
 	ended = clipboard_call(window, CLIPBOARD_END, data, VM_VALUE_NULL, left);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
-	if (ended != 0)
+	}
+	if (ended != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return ended;
+	}
 
 	/* Succeeded: the page heard of it, and the data is gone. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -626,6 +698,9 @@ clipboard_write(
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
 	*result = VM_VALUE_NULL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &settle);
 
 	/* The text and the function. */
 	settle = js_argument(args, count, 1);

@@ -441,33 +441,51 @@ int
 js_builtin_install_iterator_helpers(
 	struct vm_realm *realm)
 {
-	struct vm_function *getter;
+	vm_value getter;
 	struct vm_function *setter;
 	struct vm_function *function;
 	struct vm_accessor *accessor;
-	struct vm_object *prototype;
+	vm_value prototype;
 	unsigned index;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* Iterator.prototype's constructor, whose getter gives Iterator. */
-	prototype = realm->intrinsics[VM_INTRINSIC_ITERATOR_PROTOTYPE];
-	error = js_builtin_accessor(realm, prototype, "constructor", iterator_constructor_get, iterator_constructor_set);
-	if (error != 0)
+	prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ITERATOR_PROTOTYPE]);
+	error = js_builtin_accessor(realm, vm_object_of(prototype), "constructor", iterator_constructor_get, iterator_constructor_set);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Its Symbol.toStringTag, "Iterator". */
-	error = js_builtin_function(realm, "get [Symbol.toStringTag]", 0, iterator_tag_get, NULL, &getter);
-	if (error != 0)
+	error = js_builtin_function(realm, "get [Symbol.toStringTag]", 0, iterator_tag_get, NULL, &made);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
+	getter = vm_value_cell(made);
 	error = js_builtin_function(realm, "set [Symbol.toStringTag]", 1, iterator_tag_set, NULL, &setter);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
-	if (accessor == NULL)
+	}
+	accessor = vm_accessor_create(realm->heap, getter, vm_value_cell(setter));
+	if (accessor == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	error = js_builtin_symbol_value(realm, prototype, VM_SYMBOL_TO_STRING_TAG, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
-	if (error != 0)
+	}
+	error = js_builtin_symbol_value(realm, vm_object_of(prototype), VM_SYMBOL_TO_STRING_TAG, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/*
 	 * The helpers, each a native that runs its part written in the language
@@ -476,28 +494,39 @@ js_builtin_install_iterator_helpers(
 	 */
 	for (index = 0; index < sizeof(iterator_helpers) / sizeof(iterator_helpers[0]); index++) {
 		error = js_builtin_function(realm, iterator_helpers[index].name, iterator_helpers[index].length, iterator_helper_call, NULL, &function);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 		function->data = vm_value_int32((int32_t)iterator_helpers[index].part);
-		error = js_builtin_value(realm, prototype, iterator_helpers[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
-		if (error != 0)
+		error = js_builtin_value(realm, vm_object_of(prototype), iterator_helpers[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* Symbol.dispose, which calls the iterator's return method. */
 	error = js_builtin_function(realm, "[Symbol.dispose]", 0, iterator_dispose, NULL, &function);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_symbol_value(realm, prototype, VM_SYMBOL_DISPOSE, vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (error != 0)
+	}
+	error = js_builtin_symbol_value(realm, vm_object_of(prototype), VM_SYMBOL_DISPOSE, vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* The global object's Iterator, made at its first read. */
 	error = js_builtin_value(realm, realm->global, "Iterator", vm_value_lazy(JS_BUILTIN_LAZY_ITERATOR), JS_BUILTIN_METHOD);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: Iterator.prototype has its properties and Iterator its name. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -590,6 +619,9 @@ iterator_helper_call(
 	/* Which helper this is, read before anything can call another function. */
 	callee = js_builtin_callee(realm);
 	which = (uint32_t)vm_value_as_int32(callee->data);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The helper written in the language, of the part made at the first use. */
 	error = iterator_part(realm, &part);
@@ -717,6 +749,7 @@ iterator_set_on_receiver(
 	uint32_t attributes;
 	int is_object;
 	int found;
+	size_t mark;
 	int error;
 
 	/* Only an object other than Iterator.prototype itself takes the value. */
@@ -731,27 +764,41 @@ iterator_set_on_receiver(
 		return error;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &key);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_argument(realm->heap, &value);
+
 	/* Whether the receiver has the key of its own (a Proxy's trap tells). */
 	error = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(this_value), key, &attributes, &found);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* A receiver without it gets a data property of its own. */
 	if (!found) {
 		error = vm_define_data(realm, this_value, key, value);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 
 		/* Succeeded: the receiver has the property. */
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* One with it is assigned to, as a strict assignment is. */
 	error = vm_set(realm, this_value, key, value, 1);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the receiver's property holds the value. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -780,6 +827,11 @@ iterator_dispose(
 		error = vm_throw_type_error(realm, "Iterator.prototype[Symbol.dispose] called on a non-object");
 		return error;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Its return method (GetMethod: a TypeError for one that cannot be called). */
 	key = vm_key_from_ascii(realm->heap, "return");

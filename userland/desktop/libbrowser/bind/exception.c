@@ -191,6 +191,7 @@ bind_throw_dom(
 	struct vm_string *message_string;
 	vm_value exception;
 	char text[256];
+	size_t mark;
 	int status;
 
 	/* Without the interface, an Error. */
@@ -209,13 +210,20 @@ bind_throw_dom(
 	if (message_string == NULL)
 		return ENOMEM;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &exception);
+
 	/* The exception. */
 	status = exception_create_named(window, name_string, message_string, &exception);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: it is thrown. */
 	status = vm_throw(realm, exception);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -255,6 +263,7 @@ bind_quota_exceeded_construct(
 	double requested;
 	int has_quota;
 	int has_requested;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -270,41 +279,69 @@ bind_quota_exceeded_construct(
 			return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &options);
+
 	/* The options: a dictionary of quota and requested, read in that order. */
 	options = js_argument(args, count, 1);
-	if (options != VM_VALUE_UNDEFINED && options != VM_VALUE_NULL && !vm_value_is_object(options))
-		return vm_throw_type_error(realm, "Failed to construct 'QuotaExceededError': The provided value is not of type 'QuotaExceededErrorOptions'.");
+	if (options != VM_VALUE_UNDEFINED && options != VM_VALUE_NULL && !vm_value_is_object(options)) {
+		status = vm_throw_type_error(realm, "Failed to construct 'QuotaExceededError': The provided value is not of type 'QuotaExceededErrorOptions'.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	status = exception_quota_option(realm, options, "quota", &has_quota, &quota);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	status = exception_quota_option(realm, options, "requested", &has_requested, &requested);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Neither is negative, and what was requested is not less than the quota. */
-	if (has_quota && quota < 0.0)
-		return vm_throw_range_error(realm, "Failed to construct 'QuotaExceededError': The quota must not be negative.");
-	if (has_requested && requested < 0.0)
-		return vm_throw_range_error(realm, "Failed to construct 'QuotaExceededError': The requested value must not be negative.");
-	if (has_quota && has_requested && requested < quota)
-		return vm_throw_range_error(realm, "Failed to construct 'QuotaExceededError': The requested value must not be less than the quota.");
+	if (has_quota && quota < 0.0) {
+		status = vm_throw_range_error(realm, "Failed to construct 'QuotaExceededError': The quota must not be negative.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (has_requested && requested < 0.0) {
+		status = vm_throw_range_error(realm, "Failed to construct 'QuotaExceededError': The requested value must not be negative.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (has_quota && has_requested && requested < quota) {
+		status = vm_throw_range_error(realm, "Failed to construct 'QuotaExceededError': The requested value must not be less than the quota.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 
 	/* The prototype, a class's that extends the interface or the interface's. */
 	window = bind_window_of(realm);
 	status = exception_surface_prototype(window, "QuotaExceededError", &fallback);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	status = vm_construct_prototype(realm, realm->new_target, fallback, &prototype);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The exception, with its quota. */
 	name = vm_atom_from_ascii(realm->heap, "QuotaExceededError");
-	if (name == NULL)
+	if (name == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	status = exception_create(window, prototype, name, message, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	made = (struct vm_object *)vm_value_as_cell(*result);
 	state = (struct exception_state *)vm_value_as_cell(made->internal);
 	state->is_quota = 1;
@@ -314,6 +351,7 @@ bind_quota_exceeded_construct(
 	state->requested = requested;
 
 	/* Succeeded: the exception is made. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -541,12 +579,18 @@ exception_define_stack(
 	int has_limit;
 	unsigned registered;
 	unsigned slot;
+	size_t mark;
 	int status;
 
 	/* Without Error there is no stack property to define. */
 	realm = window->realm;
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &acc_value);
+	vm_pin_local(realm->heap, &kept);
 
 	/* Roots the exception and the new functions across the capture of the frames and the making of the accessor. */
 	roots[0] = &object->cell;
@@ -612,6 +656,10 @@ cleanup:
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -647,6 +695,9 @@ exception_stack_get(
 	}
 	if (state->trace == NULL || realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER] == NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &err);
 
 	/* Roots state and temporary formatting Error across property and formatting calls. */
 	roots[0] = &state->cell;
@@ -819,6 +870,7 @@ exception_quota_option(
 {
 	vm_value value;
 	int given;
+	size_t mark;
 	int status;
 
 	/* Nothing given: not there. */
@@ -827,20 +879,34 @@ exception_quota_option(
 	if (options == VM_VALUE_UNDEFINED || options == VM_VALUE_NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	/* The member, when it is there. */
 	status = bind_get_option(realm, options, name, &given, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!given || value == VM_VALUE_UNDEFINED)
+	}
+	if (!given || value == VM_VALUE_UNDEFINED) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 	status = vm_to_number(realm, value, number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!isfinite(*number))
-		return vm_throw_type_error(realm, "Failed to construct 'QuotaExceededError': The provided double value is non-finite.");
+	}
+	if (!isfinite(*number)) {
+		status = vm_throw_type_error(realm, "Failed to construct 'QuotaExceededError': The provided double value is non-finite.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 
 	/* Succeeded: the member is read. */
 	*present = 1;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

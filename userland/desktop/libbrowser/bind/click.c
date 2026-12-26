@@ -111,6 +111,7 @@ click_element(
 	vm_value target;
 	int disabled;
 	int canceled;
+	size_t mark;
 	int status;
 
 	/* A disabled built-in or an already executing click has no script-visible side effect. */
@@ -118,19 +119,29 @@ click_element(
 	if (disabled || element->click_in_progress)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(element->node.document->heap);
+	vm_pin_local(element->node.document->heap, &target);
+	vm_pin_local(element->node.document->heap, &value);
+
 	/* The click event, rooted with the element until its dispatch ends. */
 	status = bind_event_prepare(window, &element->node, BIND_POINTER_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &value, &target, &event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(element->node.document->heap, mark);
 		return status;
+	}
 	bind_event_set_pointer(event, NULL);
 	roots[0] = &element->node.cell;
 	roots[1] = vm_value_as_cell(value);
 	status = vm_heap_add_root(window->realm->heap, &roots[0]);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(element->node.document->heap, mark);
 		return status;
+	}
 	status = vm_heap_add_root(window->realm->heap, &roots[1]);
 	if (status != 0) {
 		vm_heap_remove_root(window->realm->heap, &roots[0]);
+		vm_pin_leave(element->node.document->heap, mark);
 		return status;
 	}
 
@@ -159,10 +170,13 @@ click_element(
 	element->click_in_progress = 0;
 	vm_heap_remove_root(window->realm->heap, &roots[1]);
 	vm_heap_remove_root(window->realm->heap, &roots[0]);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(element->node.document->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the click is dispatched and its activation done. */
+	vm_pin_leave(element->node.document->heap, mark);
 	return 0;
 }
 
@@ -1132,12 +1146,20 @@ click_event(
 	struct bind_event *event;
 	vm_value value;
 	vm_value target;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(element->node.document->heap);
+	vm_pin_local(element->node.document->heap, &target);
+	vm_pin_local(element->node.document->heap, &value);
 
 	/* The target wrapper is already retained by its explicitly rooted native node. */
 	status = bind_event_prepare(window, &element->node, interface, type, flags, &value, &target, &event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(element->node.document->heap, mark);
 		return status;
+	}
 
 	/* The registered slot retains the prepared event across listener callbacks. */
 	*root = vm_value_as_cell(value);
@@ -1151,10 +1173,13 @@ click_event(
 
 	/* The root slot follows this event through every listener and dispatcher checkpoint. */
 	status = bind_dispatch(window, target, value, canceled);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(element->node.document->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: every listener saw the retained actual event graph. */
+	vm_pin_leave(element->node.document->heap, mark);
 	return 0;
 }
 

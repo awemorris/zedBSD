@@ -496,6 +496,9 @@ tool_import(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &promise);
+
 	/* The promise of the module. */
 	*result = VM_VALUE_UNDEFINED;
 	status = vm_promise_create(realm, NULL, &promise);
@@ -837,7 +840,7 @@ tool_hook_stats(
 {
 	static const char *const names[4] = { "live_bytes", "live_cells", "collections", "large_cells" };
 	struct vm_heap_stats stats;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *root;
 	vm_value key;
 	double values[4];
@@ -855,11 +858,14 @@ tool_hook_stats(
 	values[2] = (double)stats.collections;
 	values[3] = (double)stats.large_cells;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &object);
+
 	/* The object, kept while its keys are made. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY)
 		return ENOMEM;
-	root = &object->cell;
+	root = vm_value_as_cell(object);
 	if (vm_heap_add_root(realm->heap, &root) != 0)
 		return ENOMEM;
 	error = 0;
@@ -868,14 +874,14 @@ tool_hook_stats(
 		if (key == VM_VALUE_EMPTY)
 			error = ENOMEM;
 		else
-			error = vm_object_define(realm->heap, object, key, vm_value_double(values[index]), VM_PROPERTY_DEFAULT);
+			error = vm_object_define(realm->heap, vm_object_of(object), key, vm_value_double(values[index]), VM_PROPERTY_DEFAULT);
 	}
 	vm_heap_remove_root(realm->heap, &root);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the counts are the object's properties. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 
@@ -954,9 +960,11 @@ tool_dump_code(
 	struct js_syntax_error *error)
 {
 	struct js_program program;
-	struct vm_function *function;
+	vm_value function;
 	struct vm_cell *root;
 	struct wb_buffer out;
+	struct vm_function *made;
+	size_t mark;
 	int status;
 
 	/* The tree. */
@@ -964,37 +972,52 @@ tool_dump_code(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+
 	/* The code, after which the tree is no longer needed. */
-	status = js_compile(realm, &program, &function, error);
+	status = js_compile(realm, &program, &made, error);
+	if (status == 0)
+		function = vm_value_cell(made);
 	js_program_release(&program);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* With stubs, each is compiled before the code is written (the function is kept meanwhile). */
 	if (js_lazy_mode() == JS_LAZY_MODE_ALL) {
-		root = &function->object.cell;
+		root = vm_value_as_cell(function);
 		status = vm_heap_add_root(realm->heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		status = js_lazy_compile_all(realm, function->code);
+		}
+		status = js_lazy_compile_all(realm, vm_function_of(function)->code);
 		vm_heap_remove_root(realm->heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The units as text, written when they could be made. */
 	wb_buffer_init(&out);
 	if (full)
-		status = vm_code_dump_full(function->code, &out);
+		status = vm_code_dump_full(vm_function_of(function)->code, &out);
 	else
-		status = tool_dump_unit(function->code, &out);
+		status = tool_dump_unit(vm_function_of(function)->code, &out);
 	if (status == 0)
 		fwrite(wb_buffer_string(&out), 1, out.length, stdout);
 	wb_buffer_release(&out);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the code is written. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

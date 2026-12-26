@@ -172,19 +172,27 @@ bind_select_remove(
 	int32_t index;
 	int32_t offset;
 	int cell;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &receiver);
 
 	/* The receiver must be an actual select whichever overload is chosen. */
 	*result = VM_VALUE_UNDEFINED;
 	status = select_this(realm, receiver, DOM_TAG_SELECT, &select);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Overloads are resolved by the argument count alone, so remove(undefined) takes index 0. */
 	if (count == 0) {
 		status = vm_native_run(realm, bind_remove, receiver, args, count, result);
 
 		/* Reports the outcome of the select's own removal. */
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
@@ -200,12 +208,14 @@ bind_select_remove(
 		status = vm_heap_add_root(realm->heap, &roots[offset]);
 		if (status != 0) {
 			select_unroot(realm->heap, roots, (unsigned)offset);
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 	}
 	status = vm_to_int32(realm, argument, &index);
 	if (status != 0) {
 		select_unroot(realm->heap, roots, 3);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
@@ -223,6 +233,7 @@ bind_select_remove(
 		select_unroot(realm->heap, roots, 3);
 
 		/* Succeeded: no option has the index, and nothing changes. */
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
@@ -234,10 +245,13 @@ bind_select_remove(
 		status = bind_remove_node(window, option);
 	}
 	select_unroot(realm->heap, roots, 3);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the option at the index is out of the list. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

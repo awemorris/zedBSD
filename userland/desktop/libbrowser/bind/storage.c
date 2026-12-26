@@ -770,6 +770,8 @@ storage_tell(
 	vm_value args[4];
 	vm_value ignored;
 	int same;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* The same value is no change, and a window without the hook tells none. */
@@ -777,16 +779,26 @@ storage_tell(
 	if (same || window->storage_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 4U; slot++)
+		args[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, args, 4U);
+	vm_pin_local(window->realm->heap, &ignored);
+
 	/* The hook, with no URL: that tells it the change was this window's. */
 	args[0] = vm_value_boolean(area == BIND_STORAGE_LOCAL);
 	args[1] = vm_value_cell(name);
 	args[2] = old_value;
 	args[3] = new_value;
 	status = vm_call(window->realm, vm_value_cell(window->storage_hook), VM_VALUE_UNDEFINED, args, 4U, &ignored);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the change is told. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -852,6 +864,8 @@ storage_native_own_keys(
 	size_t index;
 	int found;
 	int named;
+	vm_value object_value;
+	size_t mark;
 	int status;
 
 	/* No names without storage. */
@@ -866,44 +880,64 @@ storage_native_own_keys(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &key);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
 	/* Each item's key. */
 	for (index = 0; index < items; index++) {
 		found = 0;
 		wb_units_init(&units);
-		status = window->host.storage->key(window->host.context, origin, (int)object->reserved, index, &units, &found);
+		status = window->host.storage->key(window->host.context, origin, (int)vm_object_of(object_value)->reserved, index, &units, &found);
 		if (status != 0 || !found) {
 			wb_units_release(&units);
-			if (status != 0)
+			if (status != 0) {
+				vm_pin_leave(heap, mark);
 				return status;
+			}
 			continue;
 		}
 
 		/* The key is made while the name is kept alive. */
 		name = vm_string_from_units(heap, units.data, units.length);
 		wb_units_release(&units);
-		if (name == NULL)
+		if (name == NULL) {
+			vm_pin_leave(heap, mark);
 			return ENOMEM;
+		}
 		root = &name->cell;
 		status = vm_heap_add_root(heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(heap, mark);
 			return status;
+		}
 		status = vm_key_from_string(heap, name, &key);
 		vm_heap_remove_root(heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(heap, mark);
 			return status;
+		}
 
 		/* A name an ordinary property has is not listed as an item. */
-		named = storage_named(object, key);
-		if (named < 0)
-			return -named;
+		named = storage_named(vm_object_of(object_value), key);
+		if (named < 0) {
+			status = -named;
+			vm_pin_leave(heap, mark);
+			return status;
+		}
 		if (!named)
 			continue;
 		status = wb_vector_push(keys, &key);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(heap, mark);
 			return status;
+		}
 	}
 
 	/* Succeeded: the ordinary keys are appended by the VM afterward. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 
@@ -934,6 +968,7 @@ storage_native_define(
 	int usable;
 	int found;
 	int named;
+	size_t height;
 	int status;
 
 	/* A hidden name, a symbol, or a window that is gone, is ordinary. */
@@ -957,11 +992,17 @@ storage_native_define(
 	if (realm == NULL && storage_window(object) == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &old_value);
+
 	/* The name and the values' strings stay rooted until the change is told. */
 	heap = window->realm->heap;
 	status = storage_key_string(heap, key, &name);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, height);
 		return status;
+	}
 	wb_units_init(&name_units);
 	wb_units_init(&text_units);
 	wb_units_init(&old_units);
@@ -1050,10 +1091,13 @@ cleanup:
 	wb_units_release(&name_units);
 	wb_units_release(&text_units);
 	wb_units_release(&old_units);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, height);
 		return status;
+	}
 
 	/* Succeeded: done says whether the item was set. */
+	vm_pin_leave(window->realm->heap, height);
 	return 0;
 }
 
@@ -1073,37 +1117,58 @@ storage_native_delete(
 	int is_cell;
 	int area;
 	int named;
+	vm_value object_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &key);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+	vm_pin_local(heap, &old_value);
 
 	/* A hidden name, a symbol, or no storage, is ordinary. */
 	*handled = 0;
 	*deleted = 1;
-	window = storage_window(object);
-	if (window == NULL)
+	window = storage_window(vm_object_of(object_value));
+	if (window == NULL) {
+		vm_pin_leave(heap, mark);
 		return 0;
-	named = storage_named(object, key);
-	if (named < 0)
-		return -named;
-	if (!named)
+	}
+	named = storage_named(vm_object_of(object_value), key);
+	if (named < 0) {
+		status = -named;
+		vm_pin_leave(heap, mark);
+		return status;
+	}
+	if (!named) {
+		vm_pin_leave(heap, mark);
 		return 0;
+	}
 
 	/* The name and the old value stay rooted until the change is told. */
 	status = storage_key_string(heap, key, &name);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 	roots[0] = &name->cell;
 	roots[1] = NULL;
 	status = vm_heap_add_root(heap, &roots[0]);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 	status = vm_heap_add_root(heap, &roots[1]);
 	if (status != 0) {
 		vm_heap_remove_root(heap, &roots[0]);
+		vm_pin_leave(heap, mark);
 		return status;
 	}
 
 	/* A name with no item is ordinary. */
-	area = (int)object->reserved;
+	area = (int)vm_object_of(object_value)->reserved;
 	old_value = VM_VALUE_NULL;
 	status = storage_item_read(window->realm, area, name, &old_value);
 	if (status == 0 && old_value != VM_VALUE_NULL) {
@@ -1119,10 +1184,13 @@ storage_native_delete(
 	}
 	vm_heap_remove_root(heap, &roots[1]);
 	vm_heap_remove_root(heap, &roots[0]);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the item is gone, or the ordinary property is left to be deleted. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 

@@ -83,6 +83,15 @@ struct typed_view {
 	struct vm_heap *heap;
 };
 
+/* Reads a value as the typed_view it is, until the next call that may collect. */
+static __inline struct typed_view *
+typed_view_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct typed_view *)(void *)vm_value_as_cell(value);
+}
+
 /* A view made over a resizable buffer without a length: its length follows the buffer's. */
 #define TYPED_VIEW_TRACKING	1U
 
@@ -456,26 +465,37 @@ typed_convert(
 {
 	struct vm_bigint *bigint;
 	vm_value converted;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &converted);
 
 	/* Content type selects the language conversion, independently of element width or signedness. */
 	*number = 0.0;
 	*big = 0;
 	if (type == TYPED_BIGINT64 || type == TYPED_BIGUINT64) {
 		status = vm_to_bigint(realm, value, &converted);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		bigint = vm_value_as_bigint(converted);
 		*big = vm_bigint_to_uint64(bigint);
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* Number content rejects BigInt and Symbol while honoring object conversion in the owning realm. */
 	status = vm_to_number(realm, value, number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: native storage receives scalar Number or modulo-64-bit BigInt content. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -709,12 +729,19 @@ js_typed_buffer_from(
 {
 	struct typed_buffer *buffer;
 	vm_value made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
 
 	/* A new zero-filled buffer of the length; a length too large throws a RangeError (VM_THROWN). */
 	status = typed_make_buffer(realm, length, NULL, &made);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The bytes, copied in (a buffer of no bytes has nothing to copy, and bytes may be NULL then). */
 	buffer = typed_buffer_of(made);
@@ -723,6 +750,7 @@ js_typed_buffer_from(
 
 	/* Succeeded: the buffer, a new object of the realm. */
 	*result = made;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -735,15 +763,26 @@ js_typed_uint8_from(
 	vm_value *result)
 {
 	vm_value buffer;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &buffer);
 
 	/* The buffer with the bytes (a length above a buffer's limit, which fits a view's length, throws a RangeError). */
 	status = js_typed_buffer_from(realm, bytes, length, &buffer);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the whole buffer as a Uint8Array of this realm. */
-	return typed_make_view(realm, TYPED_UINT8, typed_type_prototype(realm, TYPED_UINT8), buffer, 0, (uint32_t)length, 0, 0, result);
+	status = typed_make_view(realm, TYPED_UINT8, typed_type_prototype(realm, TYPED_UINT8), buffer, 0, (uint32_t)length, 0, 0, result);
+
+	/* Gives the answer back. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /*
@@ -762,6 +801,7 @@ js_typed_floats_from(
 	vm_value made;
 	size_t index;
 	int type;
+	size_t mark;
 	int status;
 
 	/* The element type by the number of bits. */
@@ -771,14 +811,23 @@ js_typed_floats_from(
 	else if (bits != 32)
 		return EINVAL;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+
 	/* A buffer of the elements' size. */
 	*result = VM_VALUE_UNDEFINED;
-	if (length > TYPED_BYTES_MAX / typed_sizes[type])
-		return vm_throw_range_error(realm, "Invalid typed array length");
+	if (length > TYPED_BYTES_MAX / typed_sizes[type]) {
+		status = vm_throw_range_error(realm, "Invalid typed array length");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	made = VM_VALUE_UNDEFINED;
 	status = typed_make_buffer(realm, length * typed_sizes[type], NULL, &made);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The numbers, stored as the element type stores them. */
 	buffer = typed_buffer_of(made);
@@ -787,10 +836,13 @@ js_typed_floats_from(
 
 	/* The view of the whole buffer. */
 	status = typed_make_view(realm, type, typed_type_prototype(realm, type), made, 0, (uint32_t)length, 0, 0, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the typed array. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1038,6 +1090,8 @@ typed_alloc_buffer(
 	vm_value *result)
 {
 	struct typed_buffer *buffer;
+	vm_value prototype_value;
+	size_t mark;
 	struct vm_object *object;
 
 	/* The result is defined on every path (undefined when the buffer is not made). */
@@ -1053,24 +1107,34 @@ typed_alloc_buffer(
 	buffer->resizable = resizable;
 	buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+
 	/* No memory: dead buffers may hold enough of it, so it collects and tries once more (the stack keeps the new buffer, as when its object is made below). */
 	if (buffer->data == NULL) {
 		vm_heap_collect(realm->heap);
 		buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
 	}
-	if (buffer->data == NULL)
+	if (buffer->data == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 
 	/* The bytes count for the next collection: the cells alone say little of what a page's buffers take. */
 	vm_heap_external(realm->heap, (ptrdiff_t)max_length);
-	if (prototype == NULL)
-		prototype = realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE];
-	object = vm_object_create(realm->heap, prototype);
-	if (object == NULL)
+	if (prototype_value == VM_VALUE_EMPTY)
+		prototype_value = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
+	object = vm_object_create(realm->heap, vm_object_of(prototype_value));
+	if (object == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	object->kind = VM_KIND_ARRAY_BUFFER;
 	object->internal = vm_value_cell(buffer);
 	*result = vm_value_cell(object);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1103,7 +1167,15 @@ typed_make_view(
 	struct vm_cell *roots[4];
 	unsigned index;
 	unsigned registered;
+	vm_value prototype_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &buffer_object);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
 
 	/* A direct native caller need not retain the managed owner, prototype or fresh backing buffer. */
 	*result = VM_VALUE_UNDEFINED;
@@ -1111,8 +1183,8 @@ typed_make_view(
 	if (realm->managed)
 		roots[0] = &realm->cell;
 	roots[1] = NULL;
-	if (prototype != NULL)
-		roots[1] = &prototype->cell;
+	if (prototype_value != VM_VALUE_EMPTY)
+		roots[1] = vm_value_as_cell(prototype_value);
 	roots[2] = vm_value_as_cell(buffer_object);
 	roots[3] = NULL;
 	registered = 0;
@@ -1139,7 +1211,7 @@ typed_make_view(
 	view->type = (uint32_t)type;
 	view->flags = flags;
 	view->heap = realm->heap;
-	object = vm_object_create(realm->heap, prototype);
+	object = vm_object_create(realm->heap, vm_object_of(prototype_value));
 	if (object == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -1168,10 +1240,13 @@ cleanup:
 	}
 
 	/* Preserve failed construction without publishing a partial view. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the completed typed object owns every collectible storage component. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1185,14 +1260,31 @@ typed_make_array(
 	vm_value *result)
 {
 	vm_value buffer;
+	vm_value prototype_value;
+	size_t mark;
 	int status;
 
-	if (length > TYPED_BYTES_MAX / typed_sizes[type])
-		return vm_throw_range_error(realm, "Invalid typed array length");
-	status = typed_make_buffer(realm, length * typed_sizes[type], NULL, &buffer);
-	if (status != 0)
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &buffer);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+
+	if (length > TYPED_BYTES_MAX / typed_sizes[type]) {
+		status = vm_throw_range_error(realm, "Invalid typed array length");
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	return typed_make_view(realm, type, prototype, buffer, 0, (uint32_t)length, 0, 0, result);
+	}
+	status = typed_make_buffer(realm, length * typed_sizes[type], NULL, &buffer);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	status = typed_make_view(realm, type, vm_object_of(prototype_value), buffer, 0, (uint32_t)length, 0, 0, result);
+
+	/* Gives the answer back. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /* Reads an index argument (ToIndex): an integer from 0 up. */
@@ -1270,12 +1362,23 @@ typed_validate(
 static int
 typed_iterate(struct vm_realm *realm, vm_value this_value, uint32_t kind, vm_value *result)
 {
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+
 	status = typed_check(realm, this_value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	return js_iterator_create(realm, JS_ITERATOR_ARRAY, this_value, kind, result);
+	}
+	status = js_iterator_create(realm, JS_ITERATOR_ARRAY, this_value, kind, result);
+
+	/* Gives the answer back. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 static int
@@ -1355,8 +1458,8 @@ typed_construct(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *prototype;
-	struct typed_view *source;
+	vm_value prototype;
+	vm_value source;
 	struct typed_buffer *buffer;
 	vm_value first;
 	vm_value element;
@@ -1373,107 +1476,180 @@ typed_construct(
 	uint32_t size;
 	uint32_t total;
 	int thrown;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 1U);
+	vm_pin_local(realm->heap, &constructor_array);
+	vm_pin_local(realm->heap, &created);
+	vm_pin_local(realm->heap, &element);
+	vm_pin_local(realm->heap, &first);
+	vm_pin_local(realm->heap, &from);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &source);
+	source = VM_VALUE_EMPTY;
+
 	/* The prototype from new.target (or the type's own). */
-	status = vm_construct_prototype(realm, realm->new_target, typed_type_prototype(realm, type), &prototype);
-	if (status != 0)
+	status = vm_construct_prototype(realm, realm->new_target, typed_type_prototype(realm, type), &made);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
+	prototype = vm_value_cell(made);
 	size = typed_sizes[type];
 	first = js_argument(args, count, 0);
 
 	/* No argument or a number: a zeroed array. */
 	if (!vm_value_is_object(first)) {
 		status = typed_to_index(realm, first == VM_VALUE_UNDEFINED ? vm_value_int32(0) : first, &number, &thrown);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		return typed_make_array(realm, type, prototype, (size_t)number, result);
+		}
+		status = typed_make_array(realm, type, vm_object_of(prototype), (size_t)number, result);
+		vm_pin_leave(realm->heap, mark);
+		return status;
 	}
 
 	/* A buffer: a view of it. */
 	buffer = typed_buffer_of(first);
 	if (buffer != NULL) {
 		status = typed_to_index(realm, js_argument(args, count, 1), &offset, &thrown);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		if (fmod(offset, (double)size) != 0.0)
-			return vm_throw_range_error(realm, "start offset of the typed array should be a multiple of the element size");
+		}
+		if (fmod(offset, (double)size) != 0.0) {
+			status = vm_throw_range_error(realm, "start offset of the typed array should be a multiple of the element size");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 
 		/* The length is converted before the detached check, which sees what the conversions did. */
 		length = 0.0;
 		if (js_argument(args, count, 2) != VM_VALUE_UNDEFINED) {
 			status = typed_to_index(realm, js_argument(args, count, 2), &length, &thrown);
-			if (status != 0)
+			if (status != 0) {
+				vm_pin_leave(realm->heap, mark);
 				return status;
+			}
 		}
-		if (buffer->detached)
-			return vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
-		if (offset > (double)buffer->length)
-			return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
+		if (buffer->detached) {
+			status = vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
+		if (offset > (double)buffer->length) {
+			status = vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 		/* No length over a resizable buffer: the view tracks the buffer's length. */
-		if (js_argument(args, count, 2) == VM_VALUE_UNDEFINED && buffer->resizable)
-			return typed_make_view(realm, type, prototype, first, (uint32_t)offset, 0, 0, TYPED_VIEW_TRACKING, result);
+		if (js_argument(args, count, 2) == VM_VALUE_UNDEFINED && buffer->resizable) {
+			status = typed_make_view(realm, type, vm_object_of(prototype), first, (uint32_t)offset, 0, 0, TYPED_VIEW_TRACKING, result);
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 		if (js_argument(args, count, 2) == VM_VALUE_UNDEFINED) {
-			if (fmod((double)buffer->length - offset, (double)size) != 0.0)
-				return vm_throw_range_error(realm, "byte length of the typed array should be a multiple of the element size");
+			if (fmod((double)buffer->length - offset, (double)size) != 0.0) {
+				status = vm_throw_range_error(realm, "byte length of the typed array should be a multiple of the element size");
+				vm_pin_leave(realm->heap, mark);
+				return status;
+			}
 			length = ((double)buffer->length - offset) / (double)size;
 		} else {
-			if (offset + length * (double)size > (double)buffer->length)
-				return vm_throw_range_error(realm, "Invalid typed array length");
+			if (offset + length * (double)size > (double)buffer->length) {
+				status = vm_throw_range_error(realm, "Invalid typed array length");
+				vm_pin_leave(realm->heap, mark);
+				return status;
+			}
 		}
-		return typed_make_view(realm, type, prototype, first, (uint32_t)offset, (uint32_t)length, 0, 0, result);
+		status = typed_make_view(realm, type, vm_object_of(prototype), first, (uint32_t)offset, (uint32_t)length, 0, 0, result);
+		vm_pin_leave(realm->heap, mark);
+		return status;
 	}
 
 	/* Another typed array: a converted copy. */
-	source = typed_view_of(first);
-	if (source != NULL) {
-		if (typed_view_out_of_bounds(source))
-			return vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
-		total = typed_view_length(source);
-		status = typed_make_array(realm, type, prototype, total, &created);
-		if (status != 0)
+	source = vm_value_cell(typed_view_of(first));
+	if (source != VM_VALUE_EMPTY) {
+		if (typed_view_out_of_bounds(typed_view_cast(source))) {
+			status = vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		status = typed_set_from_typed(realm, typed_view_of(created), 0, source, total);
-		if (status != 0)
+		}
+		total = typed_view_length(typed_view_cast(source));
+		status = typed_make_array(realm, type, vm_object_of(prototype), total, &created);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
+		status = typed_set_from_typed(realm, typed_view_of(created), 0, typed_view_cast(source), total);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 		*result = created;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* An iterable that is not an array: Array.from first. */
 	list = first;
 	status = vm_get_method(realm, first, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (method != VM_VALUE_UNDEFINED && !(((struct vm_object *)vm_value_as_cell(first))->flags & VM_OBJECT_ARRAY)) {
 		status = vm_get(realm, vm_value_cell(realm->global), vm_key_from_ascii(realm->heap, "Array"), &constructor_array);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		status = vm_get(realm, constructor_array, vm_key_from_ascii(realm->heap, "from"), &from);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		arguments[0] = first;
 		status = vm_call(realm, from, constructor_array, arguments, 1, &list);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* An array-like: its elements converted. */
 	status = js_builtin_length(realm, list, &total);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	status = typed_make_array(realm, type, prototype, total, &created);
-	if (status != 0)
+	}
+	status = typed_make_array(realm, type, vm_object_of(prototype), total, &created);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	for (index = 0; index < total; index++) {
 		status = vm_get(realm, list, vm_value_int32((int32_t)index), &element);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		status = vm_set(realm, created, vm_value_int32((int32_t)index), element, 1);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 	*result = created;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1633,35 +1809,62 @@ typed_species_constructor(
 	struct vm_function *function;
 	vm_value key;
 	vm_value species;
+	vm_value view_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &species);
+	view_value = vm_value_cell(view);
+	vm_pin_argument(realm->heap, &view_value);
 
 	*constructor = VM_VALUE_UNDEFINED;
 	key = vm_key_from_ascii(realm->heap, "constructor");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	status = vm_get(realm, exemplar, key, &species);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (species == VM_VALUE_UNDEFINED)
+	}
+	if (species == VM_VALUE_UNDEFINED) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
-	if (!vm_value_is_object(species))
-		return vm_throw_type_error(realm, "object.constructor is not an object");
+	}
+	if (!vm_value_is_object(species)) {
+		status = vm_throw_type_error(realm, "object.constructor is not an object");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	status = vm_get(realm, species, vm_symbol_key(realm, VM_SYMBOL_SPECIES), &species);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (species == VM_VALUE_UNDEFINED || species == VM_VALUE_NULL)
+	}
+	if (species == VM_VALUE_UNDEFINED || species == VM_VALUE_NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
-	if (!vm_value_is_constructor(species))
-		return vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+	}
+	if (!vm_value_is_constructor(species)) {
+		status = vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 
 	/* The type's own constructor of this realm makes what the default path makes, without the call. */
 	object = (struct vm_object *)vm_value_as_cell(species);
 	if (object->kind == VM_KIND_FUNCTION) {
 		function = (struct vm_function *)object;
-		if (function->construct == typed_news[view->type] && function->realm == realm)
+		if (function->construct == typed_news[typed_view_cast(view_value)->type] && function->realm == realm) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 	}
 	*constructor = species;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1683,29 +1886,57 @@ typed_species_create(
 	struct typed_view *made;
 	vm_value constructor;
 	vm_value arguments[3];
+	vm_value view_value;
+	size_t mark;
+	size_t slot;
 	int status;
 
-	status = typed_species_constructor(realm, exemplar, view, &constructor);
-	if (status != 0)
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	vm_pin_local(realm->heap, &constructor);
+	view_value = vm_value_cell(view);
+	vm_pin_argument(realm->heap, &view_value);
+
+	status = typed_species_constructor(realm, exemplar, typed_view_cast(view_value), &constructor);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The default constructor: the type's own array (the constructor's own checks, done here). */
 	if (constructor == VM_VALUE_UNDEFINED) {
-		if (!subarray)
-			return typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), length, result);
+		if (!subarray) {
+			status = typed_make_array(realm, (int)typed_view_cast(view_value)->type, typed_prototype_of(realm, typed_view_cast(view_value)), length, result);
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 		/* The constructor's own checks: the species lookup may have detached or resized the buffer. */
-		if (view->buffer->detached)
-			return vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
-		if ((size_t)offset > view->buffer->length)
-			return vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
-		if (!(flags & TYPED_VIEW_TRACKING) && (size_t)offset + (size_t)length * typed_sizes[view->type] > view->buffer->length)
-			return vm_throw_range_error(realm, "Invalid typed array length");
-		return typed_make_view(realm, (int)view->type, typed_prototype_of(realm, view), view->buffer_object, offset, length, 0, flags, result);
+		if (typed_view_cast(view_value)->buffer->detached) {
+			status = vm_throw_type_error(realm, "Cannot perform Construct on a detached ArrayBuffer");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
+		if ((size_t)offset > typed_view_cast(view_value)->buffer->length) {
+			status = vm_throw_range_error(realm, "Start offset is outside the bounds of the buffer");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
+		if (!(flags & TYPED_VIEW_TRACKING) && (size_t)offset + (size_t)length * typed_sizes[typed_view_cast(view_value)->type] > typed_view_cast(view_value)->buffer->length) {
+			status = vm_throw_range_error(realm, "Invalid typed array length");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
+		status = typed_make_view(realm, (int)typed_view_cast(view_value)->type, typed_prototype_of(realm, typed_view_cast(view_value)), typed_view_cast(view_value)->buffer_object, offset, length, 0, flags, result);
+		vm_pin_leave(realm->heap, mark);
+		return status;
 	}
 
 	/* Another constructor (TypedArrayCreateFromConstructor): its result must be a usable typed array of the same content type. */
 	if (subarray) {
-		arguments[0] = view->buffer_object;
+		arguments[0] = typed_view_cast(view_value)->buffer_object;
 		arguments[1] = vm_value_number((double)offset);
 		arguments[2] = vm_value_number((double)length);
 		status = vm_construct(realm, constructor, arguments, (flags & TYPED_VIEW_TRACKING) ? 2U : 3U, constructor, result);
@@ -1713,17 +1944,32 @@ typed_species_create(
 		arguments[0] = vm_value_number((double)length);
 		status = vm_construct(realm, constructor, arguments, 1, constructor, result);
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	made = typed_view_of(*result);
-	if (made == NULL)
-		return vm_throw_type_error(realm, "species constructor did not return a typed array");
-	if (typed_view_out_of_bounds(made))
-		return vm_throw_type_error(realm, "species constructor returned a typed array on a detached ArrayBuffer");
-	if (!subarray && typed_view_length(made) < length)
-		return vm_throw_type_error(realm, "species constructor returned a typed array that is too short");
-	if (typed_type_is_bigint(made->type) != typed_type_is_bigint(view->type))
-		return vm_throw_type_error(realm, "species constructor returned a typed array of another content type");
+	if (made == NULL) {
+		status = vm_throw_type_error(realm, "species constructor did not return a typed array");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (typed_view_out_of_bounds(made)) {
+		status = vm_throw_type_error(realm, "species constructor returned a typed array on a detached ArrayBuffer");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (!subarray && typed_view_length(made) < length) {
+		status = vm_throw_type_error(realm, "species constructor returned a typed array that is too short");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (typed_type_is_bigint(made->type) != typed_type_is_bigint(typed_view_cast(view_value)->type)) {
+		status = vm_throw_type_error(realm, "species constructor returned a typed array of another content type");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1736,21 +1982,24 @@ typed_prelude_species(
 	unsigned count,
 	vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	double length;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &view);
+
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	view = typed_view_of(js_argument(args, count, 0));
-	if (view == NULL)
+	view = vm_value_cell(typed_view_of(js_argument(args, count, 0)));
+	if (view == VM_VALUE_EMPTY)
 		return vm_throw_type_error(realm, "this is not a typed array.");
 	status = js_builtin_integer(realm, js_argument(args, count, 1), &length);
 	if (status != 0)
 		return status;
 	if (length < 0.0 || length > (double)UINT32_MAX)
 		return vm_throw_range_error(realm, "Invalid typed array length");
-	return typed_species_create(realm, js_argument(args, count, 0), view, 0, 0, (uint32_t)length, 0, result);
+	return typed_species_create(realm, js_argument(args, count, 0), typed_view_cast(view), 0, 0, (uint32_t)length, 0, result);
 }
 
 /* The prelude's copy of a typed array as the same type (TypedArrayCreateSameType and its elements), for toSorted and toReversed. */
@@ -1762,23 +2011,26 @@ typed_prelude_copy(
 	unsigned count,
 	vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	struct typed_view *copy;
 	uint32_t length;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &view);
+
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
-	view = typed_view_of(js_argument(args, count, 0));
-	if (view == NULL)
+	view = vm_value_cell(typed_view_of(js_argument(args, count, 0)));
+	if (view == VM_VALUE_EMPTY)
 		return vm_throw_type_error(realm, "this is not a typed array.");
-	length = typed_view_length(view);
-	status = typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), length, result);
+	length = typed_view_length(typed_view_cast(view));
+	status = typed_make_array(realm, (int)typed_view_cast(view)->type, typed_prototype_of(realm, typed_view_cast(view)), length, result);
 	if (status != 0)
 		return status;
 	copy = typed_view_of(*result);
 	if (length != 0U)
-		memcpy(copy->buffer->data, view->buffer->data + view->offset, (size_t)length * typed_sizes[view->type]);
+		memcpy(copy->buffer->data, typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset, (size_t)length * typed_sizes[typed_view_cast(view)->type]);
 	return 0;
 }
 
@@ -1786,17 +2038,23 @@ typed_prelude_copy(
 static int
 typed_subarray(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	double begin;
 	double end;
 	uint32_t length;
 	uint32_t flags;
+	struct typed_view *made;
 	int status;
 
-	status = typed_this(realm, this_value, &view);
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &view);
+
+	status = typed_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
-	length = typed_view_length(view);
+	view = vm_value_cell(made);
+	length = typed_view_length(typed_view_cast(view));
 	status = typed_relative(realm, js_argument(args, count, 0), (double)length, 0.0, &begin);
 	if (status != 0)
 		return status;
@@ -1807,16 +2065,16 @@ typed_subarray(struct vm_realm *realm, vm_value this_value, const vm_value *args
 		end = begin;
 	/* A view that tracks its buffer's length, asked for no end, gives one that tracks it too. */
 	flags = 0;
-	if ((view->flags & TYPED_VIEW_TRACKING) && js_argument(args, count, 1) == VM_VALUE_UNDEFINED)
+	if ((typed_view_cast(view)->flags & TYPED_VIEW_TRACKING) && js_argument(args, count, 1) == VM_VALUE_UNDEFINED)
 		flags = TYPED_VIEW_TRACKING;
-	return typed_species_create(realm, this_value, view, 1, view->offset + (uint32_t)begin * typed_sizes[view->type], (uint32_t)(end - begin), flags, result);
+	return typed_species_create(realm, this_value, typed_view_cast(view), 1, typed_view_cast(view)->offset + (uint32_t)begin * typed_sizes[typed_view_cast(view)->type], (uint32_t)(end - begin), flags, result);
 }
 
 /* %TypedArray%.prototype.slice(begin, end): a copy. */
 static int
 typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	struct typed_view *copy;
 	unsigned char *from;
 	unsigned char *to;
@@ -1827,14 +2085,21 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 	size_t bytes;
 	size_t index;
 	uint32_t length;
+	struct typed_view *made;
 	int status;
 
-	status = typed_this(realm, this_value, &view);
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &element);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &view);
+
+	status = typed_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
-	if (typed_view_out_of_bounds(view))
+	view = vm_value_cell(made);
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.slice on a detached ArrayBuffer");
-	length = typed_view_length(view);
+	length = typed_view_length(typed_view_cast(view));
 	status = typed_relative(realm, js_argument(args, count, 0), (double)length, 0.0, &begin);
 	if (status != 0)
 		return status;
@@ -1843,28 +2108,28 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 		return status;
 	if (end < begin)
 		end = begin;
-	status = typed_species_create(realm, this_value, view, 0, 0, (uint32_t)(end - begin), 0, result);
+	status = typed_species_create(realm, this_value, typed_view_cast(view), 0, 0, (uint32_t)(end - begin), 0, result);
 	if (status != 0)
 		return status;
 	if (end == begin)
 		return 0;
 
 	/* A conversion or the species may have detached the buffer: only a slice that reads bytes then fails. */
-	if (typed_view_out_of_bounds(view))
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.slice on a detached ArrayBuffer");
 	/* Or shrunk it: only the elements it still holds are copied. */
-	if (end > (double)typed_view_length(view))
-		end = (double)typed_view_length(view);
+	if (end > (double)typed_view_length(typed_view_cast(view)))
+		end = (double)typed_view_length(typed_view_cast(view));
 	if (end <= begin)
 		return 0;
 	copy = typed_view_of(*result);
-	if (copy->type == view->type) {
+	if (copy->type == typed_view_cast(view)->type) {
 		/* The same type: the bytes, in order one by one (the species may view the same buffer, overlapping). */
-		size = typed_sizes[view->type];
-		from = view->buffer->data + view->offset + (size_t)begin * size;
+		size = typed_sizes[typed_view_cast(view)->type];
+		from = typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset + (size_t)begin * size;
 		to = copy->buffer->data + copy->offset;
 		bytes = (size_t)(end - begin) * size;
-		if (copy->buffer != view->buffer) {
+		if (copy->buffer != typed_view_cast(view)->buffer) {
 			memcpy(to, from, bytes);
 		} else {
 			for (index = 0; index < bytes; index++)
@@ -1875,7 +2140,7 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 
 	/* Another type of the same content type: each element read and set (converted). */
 	for (index = 0; index < (size_t)(end - begin); index++) {
-		status = typed_load(realm->heap, view->buffer->data + view->offset + ((size_t)begin + index) * typed_sizes[view->type], (int)view->type, &element);
+		status = typed_load(realm->heap, typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset + ((size_t)begin + index) * typed_sizes[typed_view_cast(view)->type], (int)typed_view_cast(view)->type, &element);
 		if (status != 0)
 			return status;
 		status = vm_set(realm, *result, vm_value_int32((int32_t)index), element, 1);
@@ -1889,7 +2154,7 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 static int
 typed_fill(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	unsigned char element[8];
 	unsigned char *bytes;
 	double number;
@@ -1899,15 +2164,21 @@ typed_fill(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 	size_t size;
 	size_t index;
 	uint32_t length;
+	struct typed_view *made;
 	int status;
 
-	status = typed_this(realm, this_value, &view);
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &view);
+
+	status = typed_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
-	if (typed_view_out_of_bounds(view))
+	view = vm_value_cell(made);
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.fill on a detached ArrayBuffer");
-	length = typed_view_length(view);
-	status = typed_convert(realm, (int)view->type, js_argument(args, count, 0), &number, &big);
+	length = typed_view_length(typed_view_cast(view));
+	status = typed_convert(realm, (int)typed_view_cast(view)->type, js_argument(args, count, 0), &number, &big);
 	if (status != 0)
 		return status;
 	status = typed_relative(realm, js_argument(args, count, 1), (double)length, 0.0, &begin);
@@ -1918,13 +2189,13 @@ typed_fill(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 		return status;
 
 	/* The conversions may have detached or shrunk the buffer: out of bounds throws, a shorter view cuts the range. */
-	if (typed_view_out_of_bounds(view))
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.fill on a detached ArrayBuffer");
-	if (end > (double)typed_view_length(view))
-		end = (double)typed_view_length(view);
-	size = typed_sizes[view->type];
-	typed_store((int)view->type, element, number, big);
-	bytes = view->buffer->data + view->offset;
+	if (end > (double)typed_view_length(typed_view_cast(view)))
+		end = (double)typed_view_length(typed_view_cast(view));
+	size = typed_sizes[typed_view_cast(view)->type];
+	typed_store((int)typed_view_cast(view)->type, element, number, big);
+	bytes = typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset;
 	for (index = (size_t)begin; (double)index < end; index++)
 		memcpy(bytes + index * size, element, size);
 	*result = this_value;
@@ -1935,7 +2206,7 @@ typed_fill(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 static int
 typed_copy_within(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	unsigned char *bytes;
 	double target;
 	double begin;
@@ -1943,14 +2214,20 @@ typed_copy_within(struct vm_realm *realm, vm_value this_value, const vm_value *a
 	double elements;
 	size_t size;
 	uint32_t length;
+	struct typed_view *made;
 	int status;
 
-	status = typed_this(realm, this_value, &view);
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &view);
+
+	status = typed_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
-	if (typed_view_out_of_bounds(view))
+	view = vm_value_cell(made);
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.copyWithin on a detached ArrayBuffer");
-	length = typed_view_length(view);
+	length = typed_view_length(typed_view_cast(view));
 	status = typed_relative(realm, js_argument(args, count, 0), (double)length, 0.0, &target);
 	if (status != 0)
 		return status;
@@ -1966,14 +2243,14 @@ typed_copy_within(struct vm_realm *realm, vm_value this_value, const vm_value *a
 		return 0;
 
 	/* The conversions may have detached or shrunk the buffer: out of bounds throws, a shorter view cuts the count. */
-	if (typed_view_out_of_bounds(view))
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.copyWithin on a detached ArrayBuffer");
-	length = typed_view_length(view);
+	length = typed_view_length(typed_view_cast(view));
 	elements = fmin(elements, fmin((double)length - begin, (double)length - target));
 	if (elements <= 0.0)
 		return 0;
-	size = typed_sizes[view->type];
-	bytes = view->buffer->data + view->offset;
+	size = typed_sizes[typed_view_cast(view)->type];
+	bytes = typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset;
 	memmove(bytes + (size_t)target * size, bytes + (size_t)begin * size, (size_t)elements * size);
 	return 0;
 }
@@ -1982,7 +2259,7 @@ typed_copy_within(struct vm_realm *realm, vm_value this_value, const vm_value *a
 static int
 typed_with(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	struct typed_view *copy;
 	double index;
 	double number;
@@ -1991,42 +2268,47 @@ typed_with(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 	size_t at;
 	uint32_t length;
 	uint32_t reach;
+	struct typed_view *made;
 	int status;
 
-	status = typed_this(realm, this_value, &view);
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &view);
+
+	status = typed_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
-	if (typed_view_out_of_bounds(view))
+	view = vm_value_cell(made);
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.with on a detached ArrayBuffer");
-	length = typed_view_length(view);
+	length = typed_view_length(typed_view_cast(view));
 	status = js_builtin_integer(realm, js_argument(args, count, 0), &index);
 	if (status != 0)
 		return status;
 	if (index < 0.0)
 		index += (double)length;
-	status = typed_convert(realm, (int)view->type, js_argument(args, count, 1), &number, &big);
+	status = typed_convert(realm, (int)typed_view_cast(view)->type, js_argument(args, count, 1), &number, &big);
 	if (status != 0)
 		return status;
 
 	/* IsValidIntegerIndex: the index against what the view reaches after the conversions (none once it is out of bounds). */
-	reach = typed_view_length(view);
+	reach = typed_view_length(typed_view_cast(view));
 	if (index < 0.0 || index >= (double)reach)
 		return vm_throw_range_error(realm, "Invalid typed array index");
-	status = typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), length, result);
+	status = typed_make_array(realm, (int)typed_view_cast(view)->type, typed_prototype_of(realm, typed_view_cast(view)), length, result);
 	if (status != 0)
 		return status;
 	copy = typed_view_of(*result);
-	size = typed_sizes[view->type];
+	size = typed_sizes[typed_view_cast(view)->type];
 	if (reach > length)
 		reach = length;
-	memcpy(copy->buffer->data, view->buffer->data + view->offset, (size_t)reach * size);
+	memcpy(copy->buffer->data, typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset, (size_t)reach * size);
 
 	/* Past what a shrunk view reaches, the elements read undefined: NaN for numbers, a TypeError for BigInts. */
-	if (reach < length && typed_type_is_bigint(view->type))
+	if (reach < length && typed_type_is_bigint(typed_view_cast(view)->type))
 		return vm_throw_type_error(realm, "Cannot convert undefined to a BigInt");
 	for (at = reach; at < length; at++)
-		typed_store((int)view->type, copy->buffer->data + at * size, NAN, 0);
-	typed_store((int)view->type, copy->buffer->data + (size_t)index * size, number, big);
+		typed_store((int)typed_view_cast(view)->type, copy->buffer->data + at * size, NAN, 0);
+	typed_store((int)typed_view_cast(view)->type, copy->buffer->data + (size_t)index * size, number, big);
 	return 0;
 }
 
@@ -2176,7 +2458,7 @@ typed_search(
 		"Cannot perform %TypedArray%.prototype.indexOf on a detached ArrayBuffer",
 		"Cannot perform %TypedArray%.prototype.lastIndexOf on a detached ArrayBuffer",
 		"Cannot perform %TypedArray%.prototype.includes on a detached ArrayBuffer"};
-	struct typed_view *view;
+	vm_value view;
 	const unsigned char *data;
 	const unsigned char *hit;
 	unsigned char bytes[8];
@@ -2188,53 +2470,78 @@ typed_search(
 	uint32_t index;
 	int type;
 	int kind;
+	struct typed_view *made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &view);
 
 	/* The array, its length and where to start (lastIndexOf with no fromIndex: the last element). */
 	*result = search == TYPED_SEARCH_INCLUDES ? VM_VALUE_FALSE : vm_value_int32(-1);
-	status = typed_this(realm, this_value, &view);
-	if (status != 0)
+	status = typed_this(realm, this_value, &made);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (typed_view_out_of_bounds(view))
-		return vm_throw_type_error(realm, failures[search]);
-	length = typed_view_length(view);
-	if (length == 0U)
+	}
+	view = vm_value_cell(made);
+	if (typed_view_out_of_bounds(typed_view_cast(view))) {
+		status = vm_throw_type_error(realm, failures[search]);
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	length = typed_view_length(typed_view_cast(view));
+	if (length == 0U) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 	from = (double)length - 1.0;
 	if (search != TYPED_SEARCH_LAST || count > 1U) {
 		status = js_builtin_integer(realm, js_argument(args, count, 1), &from);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 	if (search == TYPED_SEARCH_LAST) {
 		from = from < 0.0 ? (double)length + from : fmin(from, (double)length - 1.0);
-		if (from < 0.0)
+		if (from < 0.0) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 	} else {
 		if (from < 0.0)
 			from = fmax((double)length + from, 0.0);
-		if (from >= (double)length)
+		if (from >= (double)length) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 	}
 
 	/* The conversion may have shrunk or detached the buffer: the elements past what the view reaches read undefined. */
-	reach = typed_view_length(view);
-	type = (int)view->type;
+	reach = typed_view_length(typed_view_cast(view));
+	type = (int)typed_view_cast(view)->type;
 	if (search == TYPED_SEARCH_INCLUDES && js_argument(args, count, 0) == VM_VALUE_UNDEFINED) {
 		if (fmax(from, (double)reach) < (double)length)
 			*result = VM_VALUE_TRUE;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 	kind = typed_search_key(type, js_argument(args, count, 0), bytes, &number);
-	if (kind == TYPED_KEY_NONE || (kind == TYPED_KEY_NAN && search != TYPED_SEARCH_INCLUDES))
+	if (kind == TYPED_KEY_NONE || (kind == TYPED_KEY_NAN && search != TYPED_SEARCH_INCLUDES)) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 	size = typed_sizes[type];
-	data = view->buffer->data + view->offset;
+	data = typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset;
 
 	/* lastIndexOf: back from the start. */
 	if (search == TYPED_SEARCH_LAST) {
-		if (reach == 0U)
+		if (reach == 0U) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 		index = (uint32_t)fmin(from, (double)reach - 1.0) + 1U;
 		if (size == 1U && kind == TYPED_KEY_BYTES) {
 			while (index > 0U && data[index - 1U] != bytes[0])
@@ -2245,6 +2552,7 @@ typed_search(
 		}
 		if (index > 0U)
 			*result = vm_value_int32((int32_t)(index - 1U));
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
@@ -2252,20 +2560,27 @@ typed_search(
 	if (reach < length)
 		length = reach;
 	index = (uint32_t)from;
-	if (index >= length)
+	if (index >= length) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 	if (size == 1U && kind == TYPED_KEY_BYTES) {
 		hit = memchr(data + index, bytes[0], length - index);
-		if (hit == NULL)
+		if (hit == NULL) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 		index = (uint32_t)(hit - data);
 	} else {
 		while (index < length && !typed_key_matches(data + (size_t)index * size, type, kind, bytes, number))
 			index++;
-		if (index >= length)
+		if (index >= length) {
+			vm_pin_leave(realm->heap, mark);
 			return 0;
+		}
 	}
 	*result = search == TYPED_SEARCH_INCLUDES ? VM_VALUE_TRUE : vm_value_int32((int32_t)index);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2300,14 +2615,23 @@ typed_element_text(
 	vm_value value;
 	size_t start;
 	int negative;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &value);
 
 	/* A number element (its load makes no cell). */
 	if (!typed_type_is_bigint((uint32_t)type)) {
 		status = typed_load(heap, element, type, &value);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(heap, mark);
 			return status;
-		return vm_number_to_text(vm_value_as_number(value), 10, out);
+		}
+		status = vm_number_to_text(vm_value_as_number(value), 10, out);
+		vm_pin_leave(heap, mark);
+		return status;
 	}
 
 	/* A BigInt element: its sign and digits, without making a BigInt. */
@@ -2325,7 +2649,11 @@ typed_element_text(
 		start--;
 		digits[start] = '-';
 	}
-	return wb_buffer_append(out, digits + start, sizeof(digits) - start);
+	status = wb_buffer_append(out, digits + start, sizeof(digits) - start);
+
+	/* Gives the answer back. */
+	vm_pin_leave(heap, mark);
+	return status;
 }
 
 /* %TypedArray%.prototype.join(separator): the elements' text; those past what the view reaches after the separator's conversion are empty. */
@@ -2333,7 +2661,7 @@ static int
 typed_join(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
 	static const uint16_t comma = ',';
-	struct typed_view *view;
+	vm_value view;
 	struct vm_string *separator;
 	struct vm_string *joined;
 	struct wb_units text;
@@ -2345,15 +2673,20 @@ typed_join(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 	uint32_t length;
 	uint32_t reach;
 	uint32_t index;
+	struct typed_view *made;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &view);
+
 	/* The array, its length and the separator ("," by default; its conversion may run page code). */
-	status = typed_this(realm, this_value, &view);
+	status = typed_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
-	if (typed_view_out_of_bounds(view))
+	view = vm_value_cell(made);
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.join on a detached ArrayBuffer");
-	length = typed_view_length(view);
+	length = typed_view_length(typed_view_cast(view));
 	wb_units_init(&between);
 	if (js_argument(args, count, 0) == VM_VALUE_UNDEFINED) {
 		status = wb_units_append(&between, &comma, 1);
@@ -2368,9 +2701,9 @@ typed_join(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 	}
 
 	/* Each element's text after the separator. */
-	reach = typed_view_length(view);
-	size = typed_sizes[view->type];
-	data = view->buffer->data + view->offset;
+	reach = typed_view_length(typed_view_cast(view));
+	size = typed_sizes[typed_view_cast(view)->type];
+	data = typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset;
 	wb_units_init(&text);
 	wb_buffer_init(&digits);
 	for (index = 0; status == 0 && index < length; index++) {
@@ -2382,7 +2715,7 @@ typed_join(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 		if (status != 0 || index >= reach)
 			continue;
 		wb_buffer_clear(&digits);
-		status = typed_element_text(realm->heap, data + (size_t)index * size, (int)view->type, &digits);
+		status = typed_element_text(realm->heap, data + (size_t)index * size, (int)typed_view_cast(view)->type, &digits);
 		if (status == 0)
 			status = vm_string_room(realm, text.length, digits.length);
 		if (status == 0)
@@ -2503,6 +2836,9 @@ typed_prelude_sort(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
+
 	/* The other numbers: as doubles (each type's values are exact in one), then stored back. */
 	numbers = malloc((size_t)length * sizeof(*numbers));
 	if (numbers == NULL)
@@ -2545,37 +2881,57 @@ typed_set_from_typed(
 	size_t target_size;
 	size_t source_size;
 	uint32_t index;
+	vm_value view_value;
+	vm_value source_value;
+	size_t mark;
 	int status;
 
-	if (typed_type_is_bigint(view->type) != typed_type_is_bigint(source->type))
-		return vm_throw_type_error(realm, "Cannot mix BigInt and other types, use explicit conversions");
-	if (total == 0)
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &element);
+	source_value = vm_value_cell(source);
+	vm_pin_argument(realm->heap, &source_value);
+	view_value = vm_value_cell(view);
+	vm_pin_argument(realm->heap, &view_value);
+
+	if (typed_type_is_bigint(typed_view_cast(view_value)->type) != typed_type_is_bigint(typed_view_cast(source_value)->type)) {
+		status = vm_throw_type_error(realm, "Cannot mix BigInt and other types, use explicit conversions");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (total == 0) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
-	target_size = typed_sizes[view->type];
-	source_size = typed_sizes[source->type];
-	target = view->buffer->data + view->offset + (size_t)offset * target_size;
-	from = source->buffer->data + source->offset;
-	if (source->type == view->type || typed_type_is_bigint(view->type)) {
+	}
+	target_size = typed_sizes[typed_view_cast(view_value)->type];
+	source_size = typed_sizes[typed_view_cast(source_value)->type];
+	target = typed_view_cast(view_value)->buffer->data + typed_view_cast(view_value)->offset + (size_t)offset * target_size;
+	from = typed_view_cast(source_value)->buffer->data + typed_view_cast(source_value)->offset;
+	if (typed_view_cast(source_value)->type == typed_view_cast(view_value)->type || typed_type_is_bigint(typed_view_cast(view_value)->type)) {
 		memmove(target, from, (size_t)total * target_size);
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 	copy = NULL;
-	if (source->buffer->data == view->buffer->data) {
+	if (typed_view_cast(source_value)->buffer->data == typed_view_cast(view_value)->buffer->data) {
 		copy = malloc((size_t)total * source_size);
-		if (copy == NULL)
+		if (copy == NULL) {
+			vm_pin_leave(realm->heap, mark);
 			return ENOMEM;
+		}
 		memcpy(copy, from, (size_t)total * source_size);
 		from = copy;
 	}
 	status = 0;
 	for (index = 0; index < total && status == 0; index++) {
-		status = typed_load(realm->heap, from + (size_t)index * source_size, (int)source->type, &element);
+		status = typed_load(realm->heap, from + (size_t)index * source_size, (int)typed_view_cast(source_value)->type, &element);
 		if (status == 0)
-			status = typed_convert(realm, (int)view->type, element, &number, &big);
+			status = typed_convert(realm, (int)typed_view_cast(view_value)->type, element, &number, &big);
 		if (status == 0)
-			typed_store((int)view->type, target + (size_t)index * target_size, number, big);
+			typed_store((int)typed_view_cast(view_value)->type, target + (size_t)index * target_size, number, big);
 	}
 	free(copy);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -2583,7 +2939,7 @@ typed_set_from_typed(
 static int
 typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	struct typed_view *source;
 	vm_value element;
 	vm_value list;
@@ -2592,19 +2948,27 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 	uint32_t total;
 	uint32_t index;
 	int thrown;
+	struct typed_view *made;
 	int status;
 
-	status = typed_this(realm, this_value, &view);
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &element);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &view);
+
+	status = typed_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
+	view = vm_value_cell(made);
 	*result = VM_VALUE_UNDEFINED;
 	status = typed_to_index(realm, js_argument(args, count, 1), &offset, &thrown);
 	if (status != 0)
 		return status;
-	if (typed_view_out_of_bounds(view))
+	if (typed_view_out_of_bounds(typed_view_cast(view)))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.set on a detached ArrayBuffer");
 	/* The target's length is taken now: a source's length getter may detach the target. */
-	target_length = (double)typed_view_length(view);
+	target_length = (double)typed_view_length(typed_view_cast(view));
 	list = js_argument(args, count, 0);
 	source = typed_view_of(list);
 	if (source != NULL) {
@@ -2622,7 +2986,7 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 	if (offset + (double)total > target_length)
 		return vm_throw_range_error(realm, "offset is out of bounds");
 	if (source != NULL)
-		return typed_set_from_typed(realm, view, (uint32_t)offset, source, total);
+		return typed_set_from_typed(realm, typed_view_cast(view), (uint32_t)offset, source, total);
 	for (index = 0; index < total; index++) {
 		status = vm_get(realm, list, vm_value_int32((int32_t)index), &element);
 		if (status != 0)
@@ -2679,6 +3043,9 @@ buffer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *ar
 	status = buffer_to_index(realm, js_argument(args, count, 0), &length);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &max);
 
 	/* An options object's maxByteLength makes the buffer resizable up to it (GetArrayBufferMaxByteLengthOption). */
 	resizable = 0;
@@ -2805,37 +3172,62 @@ buffer_copy_and_detach(struct vm_realm *realm, vm_value this_value, const vm_val
 	struct typed_buffer *copy;
 	double length;
 	size_t copied;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+
 	buffer = typed_buffer_of(this_value);
-	if (buffer == NULL)
-		return vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+	if (buffer == NULL) {
+		status = vm_throw_type_error(realm, "Receiver is not an ArrayBuffer");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	length = (double)buffer->length;
 	if (js_argument(args, count, 0) != VM_VALUE_UNDEFINED) {
 		status = js_builtin_integer(realm, js_argument(args, count, 0), &length);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		if (length < 0.0 || length > 9007199254740991.0)
-			return vm_throw_range_error(realm, "Invalid array buffer length");
+		}
+		if (length < 0.0 || length > 9007199254740991.0) {
+			status = vm_throw_range_error(realm, "Invalid array buffer length");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 	}
-	if (buffer->detached)
-		return vm_throw_type_error(realm, "Cannot transfer a detached ArrayBuffer");
-	if (length > (double)TYPED_BYTES_MAX)
-		return vm_throw_range_error(realm, "Array buffer allocation failed");
+	if (buffer->detached) {
+		status = vm_throw_type_error(realm, "Cannot transfer a detached ArrayBuffer");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (length > (double)TYPED_BYTES_MAX) {
+		status = vm_throw_range_error(realm, "Array buffer allocation failed");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	if (preserve && buffer->resizable) {
-		if (length > (double)buffer->max_length)
-			return vm_throw_range_error(realm, "Invalid array buffer length");
+		if (length > (double)buffer->max_length) {
+			status = vm_throw_range_error(realm, "Invalid array buffer length");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 		status = typed_alloc_buffer(realm, (size_t)length, buffer->max_length, 1, NULL, result);
 	} else {
 		status = typed_make_buffer(realm, (size_t)length, NULL, result);
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	copy = typed_buffer_of(*result);
 	copied = copy->length < buffer->length ? copy->length : buffer->length;
 	if (copied != 0U)
 		memcpy(copy->data, buffer->data, copied);
 	js_typed_detach(realm->heap, this_value);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2865,6 +3257,10 @@ buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, 
 	double begin;
 	double end;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_argument(realm->heap, &this_value);
 
 	buffer = typed_buffer_of(this_value);
 	if (buffer == NULL)
@@ -3093,7 +3489,7 @@ view_access(
 	unsigned count,
 	vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	unsigned char scratch[8];
 	unsigned char flipped[8];
 	double offset;
@@ -3103,39 +3499,63 @@ view_access(
 	unsigned i;
 	int little;
 	int thrown;
+	struct typed_view *made;
+	size_t mark;
 	int status;
 
-	status = view_this(realm, this_value, &view);
-	if (status != 0)
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &view);
+
+	status = view_this(realm, this_value, &made);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
+	view = vm_value_cell(made);
 	size = typed_sizes[type];
 	status = typed_to_index(realm, js_argument(args, count, 0), &offset, &thrown);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	number = 0.0;
 	big = 0;
 	if (write) {
 		status = typed_convert(realm, type, js_argument(args, count, 1), &number, &big);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 	little = vm_to_boolean(js_argument(args, count, write ? 2U : 1U));
-	if (typed_view_out_of_bounds(view))
-		return vm_throw_type_error(realm, write ? "Cannot perform DataView.prototype.set on a detached ArrayBuffer" : "Cannot perform DataView.prototype.get on a detached ArrayBuffer");
-	if (offset + (double)size > (double)typed_view_length(view))
-		return vm_throw_range_error(realm, "Offset is outside the bounds of the DataView");
+	if (typed_view_out_of_bounds(typed_view_cast(view))) {
+		status = vm_throw_type_error(realm, write ? "Cannot perform DataView.prototype.set on a detached ArrayBuffer" : "Cannot perform DataView.prototype.get on a detached ArrayBuffer");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	if (offset + (double)size > (double)typed_view_length(typed_view_cast(view))) {
+		status = vm_throw_range_error(realm, "Offset is outside the bounds of the DataView");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	if (write) {
 		typed_store(type, scratch, number, big);
 		for (i = 0; i < size; i++)
 			flipped[i] = little ? scratch[i] : scratch[size - 1U - i];
-		memcpy(view->buffer->data + view->offset + (size_t)offset, flipped, size);
+		memcpy(typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset + (size_t)offset, flipped, size);
 		*result = VM_VALUE_UNDEFINED;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
-	memcpy(scratch, view->buffer->data + view->offset + (size_t)offset, size);
+	memcpy(scratch, typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset + (size_t)offset, size);
 	for (i = 0; i < size; i++)
 		flipped[i] = little ? scratch[i] : scratch[size - 1U - i];
-	return typed_load(realm->heap, flipped, type, result);
+	status = typed_load(realm->heap, flipped, type, result);
+
+	/* Gives the answer back. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /* One getter and one setter per element type of DataView (there is no Uint8Clamped one). */
@@ -3292,7 +3712,7 @@ atomics_access(
 	unsigned count,
 	vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	unsigned char *element;
 	unsigned char scratch[8];
 	unsigned char expected_bytes[8];
@@ -3307,16 +3727,28 @@ atomics_access(
 	uint32_t index;
 	unsigned size;
 	int bigint;
+	struct typed_view *made;
+	size_t mark;
 	int status;
 
-	status = atomics_validate(realm, js_argument(args, count, 0), 0, &view);
-	if (status != 0)
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &converted);
+	vm_pin_local(realm->heap, &view);
+
+	status = atomics_validate(realm, js_argument(args, count, 0), 0, &made);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	status = atomics_index(realm, view, js_argument(args, count, 1), &index);
-	if (status != 0)
+	}
+	view = vm_value_cell(made);
+	status = atomics_index(realm, typed_view_cast(view), js_argument(args, count, 1), &index);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	bigint = typed_type_is_bigint(view->type);
-	size = typed_sizes[view->type];
+	}
+	bigint = typed_type_is_bigint(typed_view_cast(view)->type);
+	size = typed_sizes[typed_view_cast(view)->type];
 
 	/* The operands, converted before anything is read (a conversion may run script that detaches the buffer). */
 	number = 0.0;
@@ -3324,13 +3756,17 @@ atomics_access(
 	converted = VM_VALUE_UNDEFINED;
 	if (bigint) {
 		status = vm_to_bigint(realm, js_argument(args, count, 2), &converted);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		big = vm_bigint_to_uint64(vm_value_as_bigint(converted));
 	} else {
 		status = js_builtin_integer(realm, js_argument(args, count, 2), &number);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 	expected_number = number;
 	expected_big = big;
@@ -3338,33 +3774,40 @@ atomics_access(
 		/* The first operand was the expected value; the replacement follows it. */
 		if (bigint) {
 			status = vm_to_bigint(realm, js_argument(args, count, 3), &converted);
-			if (status != 0)
+			if (status != 0) {
+				vm_pin_leave(realm->heap, mark);
 				return status;
+			}
 			big = vm_bigint_to_uint64(vm_value_as_bigint(converted));
 		} else {
 			status = js_builtin_integer(realm, js_argument(args, count, 3), &number);
-			if (status != 0)
+			if (status != 0) {
+				vm_pin_leave(realm->heap, mark);
 				return status;
+			}
 		}
 	}
-	status = atomics_revalidate(realm, view, index);
-	if (status != 0)
+	status = atomics_revalidate(realm, typed_view_cast(view), index);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Atomics.store gives back the converted value itself. */
 	if (operation == ATOMICS_STORE) {
-		element = view->buffer->data + view->offset + (size_t)index * size;
-		typed_store((int)view->type, element, number, big);
+		element = typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset + (size_t)index * size;
+		typed_store((int)typed_view_cast(view)->type, element, number, big);
 		if (bigint)
 			*result = converted;
 		else
 			*result = vm_value_number(number);
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* The operand as the element's bytes would hold it. */
-	element = view->buffer->data + view->offset + (size_t)index * size;
-	typed_store((int)view->type, scratch, number, big);
+	element = typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset + (size_t)index * size;
+	typed_store((int)typed_view_cast(view)->type, scratch, number, big);
 	operand = atomics_raw(scratch, size);
 	old = atomics_raw(element, size);
 	updated = operand;
@@ -3385,17 +3828,20 @@ atomics_access(
 		updated = old ^ operand;
 		break;
 	case ATOMICS_COMPARE_EXCHANGE:
-		typed_store((int)view->type, expected_bytes, expected_number, expected_big);
+		typed_store((int)typed_view_cast(view)->type, expected_bytes, expected_number, expected_big);
 		if (atomics_raw(expected_bytes, size) != old)
 			updated = old;
 		break;
 	default:
 		break;
 	}
-	status = typed_load(realm->heap, element, (int)view->type, result);
-	if (status != 0)
+	status = typed_load(realm->heap, element, (int)typed_view_cast(view)->type, result);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	memcpy(element, &updated, size);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -3424,25 +3870,30 @@ atomics_load(
 	unsigned count,
 	vm_value *result)
 {
-	struct typed_view *view;
+	vm_value view;
 	uint32_t index;
+	struct typed_view *made;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &view);
+
 	UNUSED_PARAMETER(this_value);
-	status = atomics_validate(realm, js_argument(args, count, 0), 0, &view);
+	status = atomics_validate(realm, js_argument(args, count, 0), 0, &made);
 	if (status != 0)
 		return status;
-	status = atomics_index(realm, view, js_argument(args, count, 1), &index);
+	view = vm_value_cell(made);
+	status = atomics_index(realm, typed_view_cast(view), js_argument(args, count, 1), &index);
 	if (status != 0)
 		return status;
 
 	/* The index's conversion may have run script that detached or shrank the buffer. */
-	status = atomics_revalidate(realm, view, index);
+	status = atomics_revalidate(realm, typed_view_cast(view), index);
 	if (status != 0)
 		return status;
 
 	/* The element's value (a BigInt's is a new cell). */
-	return typed_load(realm->heap, view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type], (int)view->type, result);
+	return typed_load(realm->heap, typed_view_cast(view)->buffer->data + typed_view_cast(view)->offset + (size_t)index * typed_sizes[typed_view_cast(view)->type], (int)typed_view_cast(view)->type, result);
 }
 
 /* Atomics.isLockFree(size): whether an access of that many bytes is done without a lock. */
@@ -3545,43 +3996,51 @@ static int
 atomics_install(
 	struct vm_realm *realm)
 {
-	struct vm_object *atomics;
+	vm_value atomics;
+	size_t mark;
 	int error;
 
-	atomics = vm_object_create(realm->heap, realm->object_prototype);
-	if (atomics == NULL)
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &atomics);
+
+	atomics = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (atomics == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	error = js_builtin_value(realm, realm->global, "Atomics", vm_value_cell(atomics), JS_BUILTIN_METHOD);
+	}
+	error = js_builtin_value(realm, realm->global, "Atomics", atomics, JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "load", 2, atomics_load);
+		error = js_builtin_method(realm, vm_object_of(atomics), "load", 2, atomics_load);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "store", 3, atomics_store);
+		error = js_builtin_method(realm, vm_object_of(atomics), "store", 3, atomics_store);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "add", 3, atomics_add);
+		error = js_builtin_method(realm, vm_object_of(atomics), "add", 3, atomics_add);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "sub", 3, atomics_sub);
+		error = js_builtin_method(realm, vm_object_of(atomics), "sub", 3, atomics_sub);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "and", 3, atomics_and);
+		error = js_builtin_method(realm, vm_object_of(atomics), "and", 3, atomics_and);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "or", 3, atomics_or);
+		error = js_builtin_method(realm, vm_object_of(atomics), "or", 3, atomics_or);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "xor", 3, atomics_xor);
+		error = js_builtin_method(realm, vm_object_of(atomics), "xor", 3, atomics_xor);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "exchange", 3, atomics_exchange);
+		error = js_builtin_method(realm, vm_object_of(atomics), "exchange", 3, atomics_exchange);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "compareExchange", 4, atomics_compare_exchange);
+		error = js_builtin_method(realm, vm_object_of(atomics), "compareExchange", 4, atomics_compare_exchange);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "isLockFree", 1, atomics_is_lock_free);
+		error = js_builtin_method(realm, vm_object_of(atomics), "isLockFree", 1, atomics_is_lock_free);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "wait", 4, atomics_wait);
+		error = js_builtin_method(realm, vm_object_of(atomics), "wait", 4, atomics_wait);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "waitAsync", 4, atomics_wait);
+		error = js_builtin_method(realm, vm_object_of(atomics), "waitAsync", 4, atomics_wait);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "notify", 3, atomics_notify);
+		error = js_builtin_method(realm, vm_object_of(atomics), "notify", 3, atomics_notify);
 	if (error == 0)
-		error = js_builtin_method(realm, atomics, "pause", 0, atomics_pause);
+		error = js_builtin_method(realm, vm_object_of(atomics), "pause", 0, atomics_pause);
 	if (error == 0)
-		error = js_builtin_tag(realm, atomics, "Atomics");
+		error = js_builtin_tag(realm, vm_object_of(atomics), "Atomics");
+	vm_pin_leave(realm->heap, mark);
 	return error;
 }
 
@@ -3591,16 +4050,16 @@ js_builtin_install_typed(
 	struct vm_realm *realm)
 {
 	struct vm_function *constructor;
-	struct vm_function *base;
-	struct vm_function *array_buffer;
+	vm_value base;
+	vm_value array_buffer;
 	struct vm_function *data_view;
-	struct vm_object *prototype;
-	struct vm_object *base_prototype;
+	vm_value prototype;
+	vm_value base_prototype;
 	struct vm_function *validate;
 	struct vm_function *species;
 	struct vm_function *copy;
 	struct vm_function *sort;
-	struct vm_function *values;
+	vm_value values;
 	struct vm_function *tag;
 	struct vm_accessor *accessor;
 	vm_value function;
@@ -3608,234 +4067,304 @@ js_builtin_install_typed(
 	vm_value ignored;
 	int type;
 	int status;
+	struct vm_function *made;
+	size_t mark;
+	size_t slot;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 6U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 6U);
+	vm_pin_local(realm->heap, &array_buffer);
+	vm_pin_local(realm->heap, &base);
+	vm_pin_local(realm->heap, &base_prototype);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &values);
+
 	/* ArrayBuffer. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE] = prototype;
-	error = js_builtin_constructor(realm, "ArrayBuffer", 1, buffer_call, buffer_construct, prototype, &array_buffer);
-	if (error != 0)
+	}
+	realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE] = vm_object_of(prototype);
+	error = js_builtin_constructor(realm, "ArrayBuffer", 1, buffer_call, buffer_construct, vm_object_of(prototype), &made);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_accessor(realm, prototype, "byteLength", buffer_byte_length, NULL);
+	}
+	array_buffer = vm_value_cell(made);
+	error = js_builtin_accessor(realm, vm_object_of(prototype), "byteLength", buffer_byte_length, NULL);
 	if (error == 0)
-		error = js_builtin_species(realm, &array_buffer->object);
+		error = js_builtin_species(realm, vm_object_of(array_buffer));
 	if (error == 0)
-		error = js_builtin_accessor(realm, prototype, "detached", buffer_detached, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(prototype), "detached", buffer_detached, NULL);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "slice", 2, buffer_slice);
+		error = js_builtin_method(realm, vm_object_of(prototype), "slice", 2, buffer_slice);
 	if (error == 0)
-		error = js_builtin_accessor(realm, prototype, "maxByteLength", buffer_max_byte_length, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(prototype), "maxByteLength", buffer_max_byte_length, NULL);
 	if (error == 0)
-		error = js_builtin_accessor(realm, prototype, "resizable", buffer_resizable, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(prototype), "resizable", buffer_resizable, NULL);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "transfer", 0, buffer_transfer);
+		error = js_builtin_method(realm, vm_object_of(prototype), "transfer", 0, buffer_transfer);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "transferToFixedLength", 0, buffer_transfer_fixed);
+		error = js_builtin_method(realm, vm_object_of(prototype), "transferToFixedLength", 0, buffer_transfer_fixed);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "resize", 1, buffer_resize);
+		error = js_builtin_method(realm, vm_object_of(prototype), "resize", 1, buffer_resize);
 	if (error == 0)
-		error = js_builtin_method(realm, &array_buffer->object, "isView", 1, buffer_is_view);
+		error = js_builtin_method(realm, vm_object_of(array_buffer), "isView", 1, buffer_is_view);
 	if (error == 0)
-		error = js_builtin_tag(realm, prototype, "ArrayBuffer");
-	if (error != 0)
+		error = js_builtin_tag(realm, vm_object_of(prototype), "ArrayBuffer");
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* %TypedArray% and its prototype. */
-	base_prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (base_prototype == NULL)
+	base_prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (base_prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_PROTOTYPE] = base_prototype;
+	}
+	realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_PROTOTYPE] = vm_object_of(base_prototype);
 	/* %TypedArray% has no global name: it is reached through the concrete constructors and its prototype. */
-	error = js_builtin_function(realm, "TypedArray", 0, typed_abstract, typed_abstract, &base);
+	error = js_builtin_function(realm, "TypedArray", 0, typed_abstract, typed_abstract, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, &base->object, "prototype", vm_value_cell(base_prototype), 0);
+		base = vm_value_cell(made);
 	if (error == 0)
-		error = js_builtin_value(realm, base_prototype, "constructor", vm_value_cell(base), JS_BUILTIN_METHOD);
-	if (error != 0)
+		error = js_builtin_value(realm, vm_object_of(base), "prototype", base_prototype, 0);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(base_prototype), "constructor", base, JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_species(realm, &base->object);
+	}
+	error = js_builtin_species(realm, vm_object_of(base));
 	if (error == 0)
-		error = js_builtin_accessor(realm, base_prototype, "buffer", typed_buffer_get, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(base_prototype), "buffer", typed_buffer_get, NULL);
 	if (error == 0)
-		error = js_builtin_accessor(realm, base_prototype, "byteLength", typed_byte_length_get, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(base_prototype), "byteLength", typed_byte_length_get, NULL);
 	if (error == 0)
-		error = js_builtin_accessor(realm, base_prototype, "byteOffset", typed_byte_offset_get, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(base_prototype), "byteOffset", typed_byte_offset_get, NULL);
 	if (error == 0)
-		error = js_builtin_accessor(realm, base_prototype, "length", typed_length_get, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(base_prototype), "length", typed_length_get, NULL);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "subarray", 2, typed_subarray);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "subarray", 2, typed_subarray);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "slice", 2, typed_slice);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "slice", 2, typed_slice);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "set", 1, typed_set);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "set", 1, typed_set);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "fill", 1, typed_fill);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "fill", 1, typed_fill);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "copyWithin", 2, typed_copy_within);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "copyWithin", 2, typed_copy_within);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "with", 2, typed_with);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "with", 2, typed_with);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "indexOf", 1, typed_index_of);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "indexOf", 1, typed_index_of);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "lastIndexOf", 1, typed_last_index_of);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "lastIndexOf", 1, typed_last_index_of);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "includes", 1, typed_includes);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "includes", 1, typed_includes);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "join", 1, typed_join);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "join", 1, typed_join);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "keys", 0, typed_keys);
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "keys", 0, typed_keys);
 	if (error == 0)
-		error = js_builtin_method(realm, base_prototype, "entries", 0, typed_entries);
-	if (error != 0)
+		error = js_builtin_method(realm, vm_object_of(base_prototype), "entries", 0, typed_entries);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* values, which is also Symbol.iterator, and the Symbol.toStringTag getter (no setter). */
-	error = js_builtin_function(realm, "values", 0, typed_values, NULL, &values);
+	error = js_builtin_function(realm, "values", 0, typed_values, NULL, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, base_prototype, "values", vm_value_cell(values), JS_BUILTIN_METHOD);
+		values = vm_value_cell(made);
 	if (error == 0)
-		error = js_builtin_symbol_value(realm, base_prototype, VM_SYMBOL_ITERATOR, vm_value_cell(values), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(base_prototype), "values", values, JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_symbol_value(realm, vm_object_of(base_prototype), VM_SYMBOL_ITERATOR, values, JS_BUILTIN_METHOD);
 	if (error == 0)
 		error = js_builtin_function(realm, "get [Symbol.toStringTag]", 0, typed_tag_get, NULL, &tag);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* values as the engine's own iteration recognizes it, and how that iteration reads the length. */
-	realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_VALUES] = &values->object;
+	realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_VALUES] = vm_object_of(values);
 	realm->typed_length = typed_iteration_length;
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(tag), VM_VALUE_UNDEFINED);
-	if (accessor == NULL)
+	if (accessor == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	error = js_builtin_symbol_value(realm, base_prototype, VM_SYMBOL_TO_STRING_TAG, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
-	if (error != 0)
+	}
+	error = js_builtin_symbol_value(realm, vm_object_of(base_prototype), VM_SYMBOL_TO_STRING_TAG, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* The concrete types: each a constructor whose prototype chain leads to %TypedArray%. */
 	for (type = 0; type < TYPED_TYPES; type++) {
-		prototype = vm_object_create(realm->heap, base_prototype);
-		if (prototype == NULL)
+		prototype = vm_value_cell(vm_object_create(realm->heap, vm_object_of(base_prototype)));
+		if (prototype == VM_VALUE_EMPTY) {
+			vm_pin_leave(realm->heap, mark);
 			return ENOMEM;
+		}
 		if (type == TYPED_FLOAT16)
-			realm->intrinsics[VM_INTRINSIC_FLOAT16_PROTOTYPE] = prototype;
+			realm->intrinsics[VM_INTRINSIC_FLOAT16_PROTOTYPE] = vm_object_of(prototype);
 		else
-			realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + type] = prototype;
-		error = js_builtin_constructor(realm, typed_names[type], 3, typed_calls[type], typed_news[type], prototype, &constructor);
-		if (error != 0)
+			realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + type] = vm_object_of(prototype);
+		error = js_builtin_constructor(realm, typed_names[type], 3, typed_calls[type], typed_news[type], vm_object_of(prototype), &constructor);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
-		constructor->object.prototype = &base->object;
-		vm_heap_barrier(realm->heap, &constructor->object.cell, &base->object.cell);
+		}
+		constructor->object.prototype = vm_object_of(base);
+		vm_heap_barrier(realm->heap, &constructor->object.cell, vm_value_as_cell(base));
 		error = js_builtin_value(realm, &constructor->object, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error == 0)
-			error = js_builtin_value(realm, prototype, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
-		if (error != 0)
+			error = js_builtin_value(realm, vm_object_of(prototype), "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* DataView. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_DATA_VIEW_PROTOTYPE] = prototype;
-	error = js_builtin_constructor(realm, "DataView", 1, view_call, view_construct, prototype, &data_view);
-	if (error != 0)
+	}
+	realm->intrinsics[VM_INTRINSIC_DATA_VIEW_PROTOTYPE] = vm_object_of(prototype);
+	error = js_builtin_constructor(realm, "DataView", 1, view_call, view_construct, vm_object_of(prototype), &data_view);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_accessor(realm, prototype, "buffer", view_buffer, NULL);
+	}
+	error = js_builtin_accessor(realm, vm_object_of(prototype), "buffer", view_buffer, NULL);
 	if (error == 0)
-		error = js_builtin_accessor(realm, prototype, "byteLength", view_byte_length, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(prototype), "byteLength", view_byte_length, NULL);
 	if (error == 0)
-		error = js_builtin_accessor(realm, prototype, "byteOffset", view_byte_offset, NULL);
+		error = js_builtin_accessor(realm, vm_object_of(prototype), "byteOffset", view_byte_offset, NULL);
 	if (error == 0)
-		error = js_builtin_tag(realm, prototype, "DataView");
+		error = js_builtin_tag(realm, vm_object_of(prototype), "DataView");
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getInt8", 1, view_get_int8);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getInt8", 1, view_get_int8);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setInt8", 2, view_set_int8);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setInt8", 2, view_set_int8);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getUint8", 1, view_get_uint8);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getUint8", 1, view_get_uint8);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setUint8", 2, view_set_uint8);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setUint8", 2, view_set_uint8);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getInt16", 1, view_get_int16);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getInt16", 1, view_get_int16);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setInt16", 2, view_set_int16);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setInt16", 2, view_set_int16);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getUint16", 1, view_get_uint16);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getUint16", 1, view_get_uint16);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setUint16", 2, view_set_uint16);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setUint16", 2, view_set_uint16);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getInt32", 1, view_get_int32);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getInt32", 1, view_get_int32);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setInt32", 2, view_set_int32);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setInt32", 2, view_set_int32);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getUint32", 1, view_get_uint32);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getUint32", 1, view_get_uint32);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setUint32", 2, view_set_uint32);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setUint32", 2, view_set_uint32);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getFloat32", 1, view_get_float32);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getFloat32", 1, view_get_float32);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setFloat32", 2, view_set_float32);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setFloat32", 2, view_set_float32);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getFloat16", 1, view_get_float16);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getFloat16", 1, view_get_float16);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setFloat16", 2, view_set_float16);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setFloat16", 2, view_set_float16);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getFloat64", 1, view_get_float64);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getFloat64", 1, view_get_float64);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setFloat64", 2, view_set_float64);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setFloat64", 2, view_set_float64);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getBigInt64", 1, view_get_bigint64);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getBigInt64", 1, view_get_bigint64);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setBigInt64", 2, view_set_bigint64);
+		error = js_builtin_method(realm, vm_object_of(prototype), "setBigInt64", 2, view_set_bigint64);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "getBigUint64", 1, view_get_biguint64);
+		error = js_builtin_method(realm, vm_object_of(prototype), "getBigUint64", 1, view_get_biguint64);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "setBigUint64", 2, view_set_biguint64);
-	if (error != 0)
+		error = js_builtin_method(realm, vm_object_of(prototype), "setBigUint64", 2, view_set_biguint64);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* The page-language half, run once over %TypedArray%.prototype. */
 	status = js_builtin_evaluate_static(realm, typed_prelude, typed_prelude, sizeof(typed_prelude) - 1U, 0, &function);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	arguments[0] = vm_value_cell(base_prototype);
-	arguments[1] = vm_value_cell(base);
+	}
+	arguments[0] = base_prototype;
+	arguments[1] = base;
 	validate = vm_function_create_native(realm, "validate", 1, typed_validate);
-	if (validate == NULL)
+	if (validate == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	arguments[2] = vm_value_cell(validate);
 	species = vm_function_create_native(realm, "species", 2, typed_prelude_species);
-	if (species == NULL)
+	if (species == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	arguments[3] = vm_value_cell(species);
 	copy = vm_function_create_native(realm, "copy", 1, typed_prelude_copy);
-	if (copy == NULL)
+	if (copy == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	arguments[4] = vm_value_cell(copy);
 	sort = vm_function_create_native(realm, "sort", 1, typed_prelude_sort);
-	if (sort == NULL)
+	if (sort == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	arguments[5] = vm_value_cell(sort);
 	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 6, &ignored);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* WeakRef and FinalizationRegistry on the global object. */
 	status = js_builtin_evaluate_static(realm, typed_weak_prelude, typed_weak_prelude, sizeof(typed_weak_prelude) - 1U, 0, &function);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	arguments[0] = vm_value_cell(realm->global);
 	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 1, &ignored);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Atomics. */
 	error = atomics_install(realm);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the buffers and views are installed. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

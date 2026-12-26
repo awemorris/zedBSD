@@ -211,7 +211,12 @@ markup_set_children(
 	struct dom_node *fragment;
 	struct dom_shadow_root *shadow;
 	struct vm_cell *fragment_root;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &text);
 
 	/* The element (a shadow root's host), and the fragment parsed in its context. */
 	shadow = dom_shadow_of(bind_node_of(this_value));
@@ -219,27 +224,35 @@ markup_set_children(
 		element = shadow->host;
 	} else {
 		status = markup_element_this(realm, this_value, &element);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 	status = markup_parse(realm, element, text, shadow_roots, null_empty, &fragment);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* A shadow root takes the nodes, a template's contents, and any other element's children. */
 	if (shadow != NULL) {
 		target = &shadow->node;
 	} else {
 		status = bind_template_contents(element, &target);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The fragment survives the listeners of the frames that are unloaded. */
 	fragment_root = &fragment->cell;
 	status = vm_heap_add_root(realm->heap, &fragment_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The frames in the old children are unloaded before they go. */
 	status = bind_frames_unload(target, 0);
@@ -252,10 +265,13 @@ markup_set_children(
 cleanup:
 	/* The fragment is held until the children are inserted. */
 	vm_heap_remove_root(realm->heap, &fragment_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the fragment's nodes are the children. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -485,35 +501,49 @@ bind_insert_adjacent_element(
 	vm_value given;
 	int position;
 	int inserted;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
 
 	/* The element, the position and the element to insert. */
 	status = markup_element_this(realm, this_value, &element);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	status = markup_position(realm, "insertAdjacentElement", js_argument(args, count, 0), &position);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	given = js_argument(args, count, 1);
 	node = bind_node_of(given);
 	if (node == NULL || node->type != DOM_ELEMENT) {
 		status = vm_throw_type_error(realm, "Failed to execute 'insertAdjacentElement' on 'Element': parameter 2 is not of type 'Element'.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* The insertion. */
 	status = markup_insert(realm, element, position, node, &inserted);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Nowhere to insert it reports null. */
 	if (!inserted) {
 		*result = VM_VALUE_NULL;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* Succeeded: the element inserted. */
 	*result = given;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -617,21 +647,31 @@ markup_template_bool_set(
 	struct vm_string *empty;
 	struct vm_cell *roots[2];
 	int on;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
 
 	*result = VM_VALUE_UNDEFINED;
 	status = markup_template_this(realm, this_value, &element);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	on = vm_to_boolean(value);
 	roots[0] = &element->node.cell;
 	roots[1] = NULL;
 	status = vm_heap_add_root(realm->heap, &roots[0]);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	status = vm_heap_add_root(realm->heap, &roots[1]);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &roots[0]);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 	name = vm_atom_from_ascii(realm->heap, attr);
@@ -653,6 +693,7 @@ markup_template_bool_set(
 	}
 	vm_heap_remove_root(realm->heap, &roots[1]);
 	vm_heap_remove_root(realm->heap, &roots[0]);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 

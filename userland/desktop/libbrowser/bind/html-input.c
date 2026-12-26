@@ -828,28 +828,41 @@ input_dimension_get(
 	const char *type;
 	int available;
 	int image;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &receiver);
 
 	/* Only an image input has dimensions. */
 	status = input_this(realm, receiver, &element);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	type = input_type(element);
 	image = strcmp(type, "image");
 	if (image != 0) {
 		*result = vm_value_int32(0);
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* What it is drawn at, when it has a box. */
 	status = bind_image_rendered_dimension(realm, element, name, &available, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (available)
+	}
+	if (available) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Succeeded: the attribute's number. */
 	status = bind_reflection_ulong_get(realm, receiver, DOM_TAG_INPUT, name, 0U, result);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 

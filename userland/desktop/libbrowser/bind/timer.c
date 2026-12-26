@@ -1207,7 +1207,13 @@ timer_add(
 	uint32_t id;
 	int callable;
 	int allowed;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &arguments);
+	vm_pin_local(realm->heap, &callback);
 
 	/* The handler: a function, or a string to run as a script. */
 	window = bind_window_of(realm);
@@ -1215,17 +1221,22 @@ timer_add(
 	callable = vm_value_is_callable(callback);
 	if (!callable) {
 		status = vm_to_string(realm, callback, &code);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		callback = vm_value_cell(code);
 
 		/* A policy that does not allow 'unsafe-eval' keeps a string from becoming a timer: its number is given, and nothing is queued. */
 		status = timer_string_allowed(window, code, &allowed);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		if (!allowed) {
 			*result = vm_value_number((double)window->next_timer_id);
 			window->next_timer_id++;
+			vm_pin_leave(realm->heap, mark);
 			return 0;
 		}
 	}
@@ -1233,26 +1244,33 @@ timer_add(
 	/* The delay: a number of milliseconds, zero when it is not one or is negative. */
 	delay_argument = js_argument(args, count, 1);
 	status = vm_to_number(realm, delay_argument, &delay);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The arguments after the delay, passed on to the function. */
 	arguments = VM_VALUE_UNDEFINED;
 	if (count > 2U) {
 		status = js_builtin_array(realm, args + 2, count - 2U, &arguments);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The timer: a page's (not the browser's own) may be put off while the page is not seen. */
 	if ((flags & BIND_TIMER_OWN) == 0U)
 		flags |= TIMER_SCRIPT;
 	status = timer_queue(realm, callback, arguments, delay, flags, &id);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the number is reported. */
 	*result = vm_value_number((double)id);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1362,6 +1380,7 @@ timer_run_due(
 	void *unit;
 	size_t index;
 	int found;
+	size_t mark;
 	int status;
 
 	/* Detached contexts cannot deliver callbacks, including newly queued timers. */
@@ -1369,6 +1388,11 @@ timer_run_due(
 		bind_timers_drop(window);
 		return 0;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &timer.arguments);
+	vm_pin_local(window->realm->heap, &timer.callback);
 
 	/* Only the timers made before this round run in it. */
 	limit = window->next_sequence;
@@ -1398,8 +1422,10 @@ timer_run_due(
 		/* An animation frame starts the rendering update (the timer was taken off the queue as the update's first). */
 		if (timer.animation) {
 			status = timer_run_frame(window, limit, &timer);
-			if (status != 0)
+			if (status != 0) {
+				vm_pin_leave(window->realm->heap, mark);
 				return status;
+			}
 			continue;
 		}
 
@@ -1407,8 +1433,10 @@ timer_run_due(
 		unit = bind_unit_begin(window, 0);
 		status = timer_run(window, &timer);
 		bind_unit_end(unit);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 
 		/* A round that ran long while an input or a frame waits ends here: the timers left, in their order, run in the next round. */
 		if (!timer.animation && window->host.yield != NULL && wb_stats_now_us() - started > TIMER_ROUND_BUDGET_US) {
@@ -1418,6 +1446,7 @@ timer_run_due(
 	}
 
 	/* Succeeded: no timer made before the round is due. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -1439,6 +1468,7 @@ bind_run_presented_frame(
 	double effective;
 	size_t index;
 	size_t found;
+	size_t mark;
 	int status;
 
 	/* None yet; nothing runs in a retired window. */
@@ -1462,6 +1492,11 @@ bind_run_presented_frame(
 		found = index;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &timer.arguments);
+	vm_pin_local(window->realm->heap, &timer.callback);
+
 	/* Taken off the queue (an animation frame does not repeat), then the update it starts. */
 	if (best != NULL) {
 		queued = wb_vector_at(&window->timers, found);
@@ -1469,14 +1504,22 @@ bind_run_presented_frame(
 		timer_remove(window, found);
 		*ran = 1;
 		status = timer_run_frame(window, window->next_sequence, &timer);
-		if (status != 0 || window->detached)
+		if (status != 0 || window->detached) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The frames' updates, which their animation frames' presents (the window's count) made due too. */
-	if (window->document == NULL || window->context_depth >= 64U)
+	if (window->document == NULL || window->context_depth >= 64U) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
-	return timer_run_children(window, ran);
+	}
+	status = timer_run_children(window, ran);
+
+	/* Gives the answer back. */
+	vm_pin_leave(window->realm->heap, mark);
+	return status;
 }
 
 /* Orders the callbacks of a rendering update by the order they were made in. */
@@ -1526,16 +1569,25 @@ timer_run_frame(
 	int waiting;
 	int counted;
 	int status;
+	size_t mark;
 	int rest;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &copy.arguments);
+	vm_pin_local(window->realm->heap, &copy.callback);
 
 	/* A frame inside a frame's callbacks runs on its own, without a second update. */
 	if (window->rendering_active) {
-		if (first->callback == VM_VALUE_EMPTY)
+		if (first->callback == VM_VALUE_EMPTY) {
+			vm_pin_leave(window->realm->heap, mark);
 			return 0;
+		}
 		copy = *first;
 		unit = bind_unit_begin(window, 0);
 		status = timer_run(window, &copy);
 		bind_unit_end(unit);
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
 	}
 
@@ -1574,10 +1626,13 @@ timer_run_frame(
 		if (status != 0) {
 			if (!window->detached)
 				(void)timer_frame_keep(window, first);
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
 		}
-		if (window->detached)
+		if (window->detached) {
+			vm_pin_leave(window->realm->heap, mark);
 			return 0;
+		}
 		steps_to = window->next_sequence;
 	}
 
@@ -1599,6 +1654,7 @@ timer_run_frame(
 	if (status != 0) {
 		wb_vector_clear(&window->frame_callbacks);
 		(void)timer_frame_keep(window, first);
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
 	}
 
@@ -1686,10 +1742,13 @@ timer_run_frame(
 	wb_vector_clear(&window->frame_callbacks);
 
 	/* Report a failure of a callback or of the observers. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the rendering update is done. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -1782,6 +1841,8 @@ timer_run(
 	struct vm_incumbent_saved saved;
 	unsigned count;
 	int is_string;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* A string runs as a script. */
@@ -1810,6 +1871,13 @@ timer_run(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 16U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 16U);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* A function gets the time (an animation frame's) or the arguments given with it. */
 	count = 0;
 	if (timer->animation) {
@@ -1833,14 +1901,19 @@ timer_run(
 	if (timer->incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* The microtasks the callback queued. */
 	status = bind_checkpoint(window);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the timer has run. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }

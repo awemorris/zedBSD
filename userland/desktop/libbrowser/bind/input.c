@@ -266,11 +266,17 @@ bind_fire_key_event(
 	vm_value event_value;
 	vm_value target_value;
 	int differs;
+	size_t mark;
 	int status;
 
 	/* A key's press is the user's activation, the one that leaves fullscreen or a dialog aside. */
 	if (strcmp(type, "keydown") == 0 && strcmp(key->key, "Escape") != 0)
 		bind_window_activate(window);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(target->document->heap);
+	vm_pin_local(target->document->heap, &event_value);
+	vm_pin_local(target->document->heap, &target_value);
 
 	/* The event and its target. */
 	*canceled = 0;
@@ -283,20 +289,26 @@ bind_fire_key_event(
 		&event_value,
 		&target_value,
 		&event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(target->document->heap, mark);
 		return status;
+	}
 
 	/* The key's value. */
 	name = vm_string_from_utf8(window->realm->heap, key->key, strlen(key->key));
-	if (name == NULL)
+	if (name == NULL) {
+		vm_pin_leave(target->document->heap, mark);
 		return ENOMEM;
+	}
 	event->key = name;
 	vm_heap_barrier(window->realm->heap, &event->cell, name);
 
 	/* The key's code. */
 	name = vm_string_from_utf8(window->realm->heap, key->code, strlen(key->code));
-	if (name == NULL)
+	if (name == NULL) {
+		vm_pin_leave(target->document->heap, mark);
 		return ENOMEM;
+	}
 	event->code = name;
 	vm_heap_barrier(window->realm->heap, &event->cell, name);
 
@@ -325,10 +337,13 @@ bind_fire_key_event(
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(target->document->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the event is dispatched. */
+	vm_pin_leave(target->document->heap, mark);
 	return 0;
 }
 
@@ -348,7 +363,13 @@ bind_fire_wheel_event(
 	vm_value event_value;
 	vm_value target_value;
 	unsigned flags;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(target->document->heap);
+	vm_pin_local(target->document->heap, &event_value);
+	vm_pin_local(target->document->heap, &target_value);
 
 	/* The event and its target. */
 	*canceled = 0;
@@ -364,8 +385,10 @@ bind_fire_wheel_event(
 		&event_value,
 		&target_value,
 		&event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(target->document->heap, mark);
 		return status;
+	}
 
 	/* The pointer and the distances, and the legacy ones: 120 to a notch of 100 pixels, the other way. */
 	bind_event_set_mouse(window, event, mouse);
@@ -374,10 +397,13 @@ bind_fire_wheel_event(
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(target->document->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the event is dispatched. */
+	vm_pin_leave(target->document->heap, mark);
 	return 0;
 }
 
@@ -400,6 +426,7 @@ bind_fire_focus_event(
 	vm_value related_value;
 	unsigned flags;
 	int canceled;
+	size_t mark;
 	int status;
 
 	/* Whether it bubbles. */
@@ -407,27 +434,40 @@ bind_fire_focus_event(
 	if (bubbles)
 		flags |= BIND_EVENT_BUBBLES;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(target->document->heap);
+	vm_pin_local(target->document->heap, &event_value);
+	vm_pin_local(target->document->heap, &related_value);
+	vm_pin_local(target->document->heap, &target_value);
+
 	/* The other element of the change (relatedTarget), when there is one. */
 	related_value = VM_VALUE_NULL;
 	if (related != NULL) {
 		status = bind_wrap(window, related, &related_value);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(target->document->heap, mark);
 			return status;
+		}
 	}
 
 	/* The event and its target. */
 	status = bind_event_prepare(window, target, BIND_FOCUS_EVENT, type, flags, &event_value, &target_value, &event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(target->document->heap, mark);
 		return status;
+	}
 	event->related = related_value;
 	vm_heap_barrier_value(window->realm->heap, &event->cell, related_value);
 
 	/* The dispatch; nothing can cancel it. */
 	status = bind_dispatch(window, target_value, event_value, &canceled);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(target->document->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the event is dispatched. */
+	vm_pin_leave(target->document->heap, mark);
 	return 0;
 }
 
@@ -639,13 +679,21 @@ bind_event_init_modifiers(
 	int present;
 	int held;
 	int index;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
 
 	/* Each modifier the init says was held. */
 	for (index = 0; index < 10; index++) {
 		status = bind_get_option(realm, init, names[index], &present, &value);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 
 		/* A true value sets the modifier's flag. */
 		held = vm_to_boolean(value);
@@ -654,6 +702,7 @@ bind_event_init_modifiers(
 	}
 
 	/* Succeeded: the modifiers are taken. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1139,6 +1188,10 @@ input_construct_keyboard(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
+
 	/* The modifiers. */
 	init = js_argument(args, count, 1);
 	status = bind_event_init_modifiers(realm, init, event);
@@ -1222,6 +1275,10 @@ input_construct_wheel(
 	status = vm_heap_add_root(realm->heap, &event_root);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
 
 	/* The pointer's part of the init. */
 	init = js_argument(args, count, 1);
@@ -1465,21 +1522,33 @@ input_init_string(
 {
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!present)
+	}
+	if (!present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Its string. */
 	status = bind_to_string(realm, value, string);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the string is taken. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1497,26 +1566,39 @@ input_init_finite(
 	vm_value value;
 	double taken;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!present)
+	}
+	if (!present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Its number, which must be finite. */
 	status = vm_to_number(realm, value, &taken);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (!isfinite(taken)) {
 		status = vm_throw_type_error(realm, "Failed to construct 'WheelEvent': The provided double value is non-finite.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* Succeeded: the number is taken. */
 	*number = taken;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1530,21 +1612,33 @@ input_init_unsigned(
 {
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!present)
+	}
+	if (!present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Its number. */
 	status = vm_to_uint32(realm, value, number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the number is taken. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1558,21 +1652,33 @@ input_init_long(
 {
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!present)
+	}
+	if (!present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Its number. */
 	status = vm_to_int32(realm, value, number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the number is taken. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

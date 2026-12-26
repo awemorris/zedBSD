@@ -101,6 +101,7 @@ implementation_of_document(
 	vm_value prototype;
 	unsigned index;
 	unsigned registered;
+	size_t mark;
 	int status;
 
 	/* SameObject caching preserves user expandos and repeated getter identity. */
@@ -113,6 +114,10 @@ implementation_of_document(
 	status = implementation_snapshot(realm, document, &prototypes);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &prototype);
 
 	/* Keep the unpublished snapshot and native brand live during wrapper construction. */
 	roots[0] = &prototypes->cell;
@@ -165,10 +170,13 @@ cleanup:
 	}
 
 	/* Failed construction leaves no cached implementation object. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the Document's stable implementation object is available. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -238,10 +246,11 @@ implementation_snapshot(
 	struct vm_object **snapshot)
 {
 	struct bind_window *window;
-	struct vm_object *made;
+	vm_value made;
 	struct vm_cell *root;
 	unsigned index;
 	int written;
+	size_t mark;
 	int status;
 
 	/* A factory-created Document already has an immutable internal realm snapshot. */
@@ -255,18 +264,26 @@ implementation_snapshot(
 	if (window == NULL)
 		window = bind_window_of(realm);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+
 	/* Allocates an unexposed holder for the originating realm's prototypes. */
-	made = vm_object_create(document->heap, NULL);
-	if (made == NULL)
+	made = vm_value_cell(vm_object_create(document->heap, NULL));
+	if (made == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	root = &made->cell;
+	}
+	root = vm_value_as_cell(made);
 	status = vm_heap_add_root(document->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Each independent data property retains an existing realm prototype. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
-		status = vm_object_set(document->heap, made, vm_value_int32((int32_t)index), vm_value_cell(window->prototypes[index]), &written);
+		status = vm_object_set(document->heap, vm_object_of(made), vm_value_int32((int32_t)index), vm_value_cell(window->prototypes[index]), &written);
 		if (status != 0)
 			goto cleanup;
 
@@ -278,22 +295,25 @@ implementation_snapshot(
 	}
 
 	/* Past the prototypes, the window's anchor, by which a document made from the snapshot finds that window. */
-	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->anchor), &written);
+	status = vm_object_set(document->heap, vm_object_of(made), vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->anchor), &written);
 	if (status == 0 && !written)
 		status = EINVAL;
 	if (status != 0)
 		goto cleanup;
 
 	/* Lends the completed snapshot to the implementation's traced state. */
-	*snapshot = made;
+	*snapshot = vm_object_of(made);
 
 cleanup:
 	/* The caller roots the returned snapshot before another VM allocation. */
 	vm_heap_remove_root(document->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: no script can mutate the snapshot object through the public API. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -848,6 +868,9 @@ implementation_parse(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &wrapper);
+
 	/* Roots the converted strings, the new document and the implementation's wrapper. */
 	roots[0] = NULL;
 	roots[1] = NULL;
@@ -1160,24 +1183,40 @@ bind_implementation_natives(
 	struct vm_object *natives)
 {
 	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* The native, made and put on the prelude's object. */
 	status = js_builtin_function(realm, "parseDocument", 3, implementation_parse, NULL, &function);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	status = js_builtin_value(realm, natives, "parseDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status != 0)
+	}
+	status = js_builtin_value(realm, vm_object_of(natives_value), "parseDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The native XMLSerializer writes with. */
 	status = js_builtin_function(realm, "serializeXml", 1, bind_xml_serialize, NULL, &function);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	status = js_builtin_value(realm, natives, "serializeXml", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status != 0)
+	}
+	status = js_builtin_value(realm, vm_object_of(natives_value), "serializeXml", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the prelude has the natives. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }

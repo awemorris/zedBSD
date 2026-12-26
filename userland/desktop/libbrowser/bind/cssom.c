@@ -871,6 +871,7 @@ cssom_make_root(
 	const struct vm_cell_type *type;
 	vm_value snapshot;
 	int index;
+	size_t mark;
 	int status;
 
 	/* Root actual graph identity before prototype access, private state or object allocation. */
@@ -887,6 +888,10 @@ cssom_make_root(
 		index = BIND_CSS_STYLE_SHEET;
 	if (kind == CSSOM_RULES)
 		index = BIND_CSS_RULE_LIST;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &snapshot);
 
 	/* Resolve the actual owner's prototype rather than the borrowed getter's realm. */
 	prototype = NULL;
@@ -914,6 +919,7 @@ cssom_make_root(
 	/* Failed owner prototype resolution must unwind the protected graph. */
 	if (status != 0) {
 		vm_heap_remove_root(heap, &owner_root);
+		vm_pin_leave(heap, mark);
 		return status;
 	}
 
@@ -922,6 +928,7 @@ cssom_make_root(
 	state = vm_heap_alloc(heap, type, sizeof(*state));
 	if (state == NULL) {
 		vm_heap_remove_root(heap, &owner_root);
+		vm_pin_leave(heap, mark);
 		return ENOMEM;
 	}
 
@@ -934,6 +941,7 @@ cssom_make_root(
 	status = vm_heap_add_root(heap, &state_root);
 	if (status != 0) {
 		vm_heap_remove_root(heap, &owner_root);
+		vm_pin_leave(heap, mark);
 		return status;
 	}
 
@@ -942,6 +950,7 @@ cssom_make_root(
 	if (wrapper == NULL) {
 		vm_heap_remove_root(heap, &state_root);
 		vm_heap_remove_root(heap, &owner_root);
+		vm_pin_leave(heap, mark);
 		return ENOMEM;
 	}
 
@@ -954,6 +963,7 @@ cssom_make_root(
 	vm_heap_remove_root(heap, &owner_root);
 
 	/* Succeeded: the caller can publish this complete wrapper into its actual owner's cache. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 
@@ -1272,21 +1282,34 @@ cssom_own_keys(
 	uint32_t count;
 	uint32_t index;
 	int printed;
+	vm_value object_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
 	/* Only the live Document query exposes supported indexed properties. */
-	state = (struct cssom_state *)vm_value_as_cell(object->internal);
-	if (state->kind != CSSOM_SHEETS)
+	state = (struct cssom_state *)vm_value_as_cell(vm_object_of(object_value)->internal);
+	if (state->kind != CSSOM_SHEETS) {
+		vm_pin_leave(heap, mark);
 		return 0;
+	}
 	status = cssom_count(state->root != NULL ? state->root : &state->document->node, &count);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 
 	/* Protect the actual query while large numeric key atoms allocate. */
-	root = &object->cell;
+	root = vm_value_as_cell(object_value);
 	status = vm_heap_add_root(heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 	for (index = 0; index < count; index++) {
 		/* Small keys use immediate indices; larger supported keys use exact decimal atoms. */
 		if (index <= INT32_MAX) {
@@ -1295,6 +1318,7 @@ cssom_own_keys(
 			printed = snprintf(text, sizeof(text), "%u", (unsigned)index);
 			if (printed < 0 || (size_t)printed >= sizeof(text)) {
 				vm_heap_remove_root(heap, &root);
+				vm_pin_leave(heap, mark);
 				return EINVAL;
 			}
 
@@ -1302,6 +1326,7 @@ cssom_own_keys(
 			key = vm_key_from_ascii(heap, text);
 			if (key == VM_VALUE_EMPTY) {
 				vm_heap_remove_root(heap, &root);
+				vm_pin_leave(heap, mark);
 				return ENOMEM;
 			}
 		}
@@ -1310,6 +1335,7 @@ cssom_own_keys(
 		status = wb_vector_push(keys, &key);
 		if (status != 0) {
 			vm_heap_remove_root(heap, &root);
+			vm_pin_leave(heap, mark);
 			return status;
 		}
 	}
@@ -1318,6 +1344,7 @@ cssom_own_keys(
 	vm_heap_remove_root(heap, &root);
 
 	/* Succeeded: current native key order agrees with indexed membership. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 

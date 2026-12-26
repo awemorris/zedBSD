@@ -44,6 +44,15 @@ struct iterator_state {
 	uint32_t reserved;
 };
 
+/* Reads a value as the iterator_state it is, until the next call that may collect. */
+static __inline struct iterator_state *
+iterator_state_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct iterator_state *)(void *)vm_value_as_cell(value);
+}
+
 static void iterator_state_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int iterator_return_this(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_array_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -74,74 +83,105 @@ js_builtin_install_iterator(
 	struct vm_realm *realm)
 {
 	struct vm_function *function;
-	struct vm_object *iterator_prototype;
+	vm_value iterator_prototype;
 	struct vm_object *prototype;
 	vm_value values;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &iterator_prototype);
+	vm_pin_local(realm->heap, &values);
+
 	/* %IteratorPrototype%, whose Symbol.iterator gives the iterator itself. */
-	iterator_prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (iterator_prototype == NULL)
+	iterator_prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (iterator_prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ITERATOR_PROTOTYPE] = iterator_prototype;
+	}
+	realm->intrinsics[VM_INTRINSIC_ITERATOR_PROTOTYPE] = vm_object_of(iterator_prototype);
 	error = js_builtin_function(realm, "[Symbol.iterator]", 0, iterator_return_this, NULL, &function);
 	if (error == 0)
-		error = js_builtin_symbol_value(realm, iterator_prototype, VM_SYMBOL_ITERATOR, vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (error != 0)
+		error = js_builtin_symbol_value(realm, vm_object_of(iterator_prototype), VM_SYMBOL_ITERATOR, vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* The five families' prototypes. */
-	error = iterator_family_prototype(realm, iterator_prototype, "Array Iterator", iterator_array_next, &prototype, &function);
-	if (error != 0)
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "Array Iterator", iterator_array_next, &prototype, &function);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE] = prototype;
 	realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_NEXT] = &function->object;
-	error = iterator_family_prototype(realm, iterator_prototype, "String Iterator", iterator_string_next, &prototype, &function);
-	if (error != 0)
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "String Iterator", iterator_string_next, &prototype, &function);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE] = prototype;
 	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_NEXT] = &function->object;
-	error = iterator_family_prototype(realm, iterator_prototype, "Map Iterator", iterator_map_next, &prototype, NULL);
-	if (error != 0)
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "Map Iterator", iterator_map_next, &prototype, NULL);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_MAP_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, iterator_prototype, "Set Iterator", iterator_set_next, &prototype, NULL);
-	if (error != 0)
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "Set Iterator", iterator_set_next, &prototype, NULL);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_SET_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, iterator_prototype, "RegExp String Iterator", iterator_regexp_string_next, &prototype, NULL);
-	if (error != 0)
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "RegExp String Iterator", iterator_regexp_string_next, &prototype, NULL);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE] = prototype;
 
 	/* String.prototype[Symbol.iterator], which the engine's own iteration of a string recognizes. */
 	error = js_builtin_function(realm, "[Symbol.iterator]", 0, iterator_string_iterator, NULL, &function);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	error = js_builtin_symbol_value(realm, realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE], VM_SYMBOL_ITERATOR, vm_value_cell(function),
 	    JS_BUILTIN_METHOD);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR] = &function->object;
 
 	/* Array.prototype's keys, values (also its Symbol.iterator, which arguments objects share) and entries. */
 	error = js_builtin_method(realm, realm->array_prototype, "keys", 0, iterator_array_keys);
 	if (error == 0)
 		error = js_builtin_method(realm, realm->array_prototype, "entries", 0, iterator_array_entries);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	error = js_builtin_function(realm, "values", 0, iterator_array_values, NULL, &function);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	values = vm_value_cell(function);
 	error = js_builtin_value(realm, realm->array_prototype, "values", values, JS_BUILTIN_METHOD);
 	if (error == 0)
 		error = js_builtin_symbol_value(realm, realm->array_prototype, VM_SYMBOL_ITERATOR, values, JS_BUILTIN_METHOD);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES] = &function->object;
 
 	/* Succeeded: the iterators are installed. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -158,25 +198,33 @@ js_iterator_create(
 	vm_value *result)
 {
 	struct iterator_state *state;
-	struct vm_object *prototype;
+	vm_value prototype;
+	size_t mark;
 	struct vm_object *object;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_argument(realm->heap, &source);
 
 	/* The family's prototype. */
 	*result = VM_VALUE_UNDEFINED;
-	prototype = realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE];
+	prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE]);
 	if (family == JS_ITERATOR_STRING)
-		prototype = realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE];
+		prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE]);
 	if (family == JS_ITERATOR_MAP)
-		prototype = realm->intrinsics[VM_INTRINSIC_MAP_ITERATOR_PROTOTYPE];
+		prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_MAP_ITERATOR_PROTOTYPE]);
 	if (family == JS_ITERATOR_SET)
-		prototype = realm->intrinsics[VM_INTRINSIC_SET_ITERATOR_PROTOTYPE];
+		prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_SET_ITERATOR_PROTOTYPE]);
 	if (family == JS_ITERATOR_REGEXP_STRING)
-		prototype = realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE];
+		prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE]);
 
 	/* The state, from the start. */
 	state = vm_heap_alloc(realm->heap, &iterator_state_type, sizeof(*state));
-	if (state == NULL)
+	if (state == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	state->source = source;
 	state->input = VM_VALUE_UNDEFINED;
 	state->family = family;
@@ -184,14 +232,17 @@ js_iterator_create(
 	state->index = 0;
 
 	/* The iterator object holding it. */
-	object = vm_object_create(realm->heap, prototype);
-	if (object == NULL)
+	object = vm_object_create(realm->heap, vm_object_of(prototype));
+	if (object == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	object->kind = VM_KIND_ITERATOR;
 	object->internal = vm_value_cell(state);
 
 	/* Succeeded: the iterator. */
 	*result = vm_value_cell(object);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -234,21 +285,32 @@ js_iterator_result(
 	int done,
 	vm_value *result)
 {
-	struct vm_object *object;
+	vm_value object;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_argument(realm->heap, &value);
+
 	/* The object with its two properties. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	error = js_builtin_value(realm, object, "value", value, VM_PROPERTY_DEFAULT);
+	}
+	error = js_builtin_value(realm, vm_object_of(object), "value", value, VM_PROPERTY_DEFAULT);
 	if (error == 0)
-		error = js_builtin_value(realm, object, "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
-	if (error != 0)
+		error = js_builtin_value(realm, vm_object_of(object), "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the result. */
-	*result = vm_value_cell(object);
+	*result = object;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -290,53 +352,59 @@ iterator_array_next(
 	unsigned count,
 	vm_value *result)
 {
-	struct iterator_state *state;
+	vm_value state;
 	vm_value index;
 	vm_value value;
 	uint32_t length;
+	struct iterator_state *made;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &state);
+	vm_pin_local(realm->heap, &value);
+
 	/* The state; an iterator that ended stays ended. */
 	*result = VM_VALUE_UNDEFINED;
-	status = iterator_state_of(realm, this_value, JS_ITERATOR_ARRAY, &state);
+	status = iterator_state_of(realm, this_value, JS_ITERATOR_ARRAY, &made);
 	if (status != 0)
 		return status;
-	if (state->source == VM_VALUE_UNDEFINED) {
+	state = vm_value_cell(made);
+	if (iterator_state_cast(state)->source == VM_VALUE_UNDEFINED) {
 		status = js_iterator_result(realm, VM_VALUE_UNDEFINED, 1, result);
 		return status;
 	}
 
 	/* A typed array whose buffer was detached cannot be walked. */
-	if (js_typed_view_detached(state->source))
+	if (js_typed_view_detached(iterator_state_cast(state)->source))
 		return vm_throw_type_error(realm, "The array iterator cannot go on, as the ArrayBuffer under its typed array is detached");
 
 	/* The length, read at each step (a typed array's own, never its length property); past it the iterator ends. */
-	if (!js_typed_view_length(state->source, &length)) {
-		status = js_builtin_length(realm, state->source, &length);
+	if (!js_typed_view_length(iterator_state_cast(state)->source, &length)) {
+		status = js_builtin_length(realm, iterator_state_cast(state)->source, &length);
 		if (status != 0)
 			return status;
 	}
-	if (state->index >= length) {
-		state->source = VM_VALUE_UNDEFINED;
+	if (iterator_state_cast(state)->index >= length) {
+		iterator_state_cast(state)->source = VM_VALUE_UNDEFINED;
 		status = js_iterator_result(realm, VM_VALUE_UNDEFINED, 1, result);
 		return status;
 	}
 
 	/* The index, the element, or both. */
-	index = vm_value_int32((int32_t)state->index);
-	state->index++;
+	index = vm_value_int32((int32_t)iterator_state_cast(state)->index);
+	iterator_state_cast(state)->index++;
 	value = index;
-	if (state->kind != JS_ITERATE_KEYS) {
-		status = vm_get(realm, state->source, index, &value);
+	if (iterator_state_cast(state)->kind != JS_ITERATE_KEYS) {
+		status = vm_get(realm, iterator_state_cast(state)->source, index, &value);
 		if (status != 0)
 			return status;
 	}
 
 	/* An entry pairs the index with the element. */
-	if (state->kind == JS_ITERATE_ENTRIES) {
+	if (iterator_state_cast(state)->kind == JS_ITERATE_ENTRIES) {
 		status = iterator_entry(realm, index, value, &value);
 		if (status != 0)
 			return status;
@@ -419,6 +487,9 @@ iterator_map_next(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
+
 	/* The state and the next entry; none left ends the iterator. */
 	*result = VM_VALUE_UNDEFINED;
 	status = iterator_state_of(realm, this_value, JS_ITERATOR_MAP, &state);
@@ -456,38 +527,44 @@ iterator_regexp_string_next(
 	unsigned count,
 	vm_value *result)
 {
-	struct iterator_state *state;
+	vm_value state;
 	vm_value found;
+	struct iterator_state *made;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &found);
+	vm_pin_local(realm->heap, &state);
+
 	/* The state; an iterator that ended stays ended. */
 	*result = VM_VALUE_UNDEFINED;
-	status = iterator_state_of(realm, this_value, JS_ITERATOR_REGEXP_STRING, &state);
+	status = iterator_state_of(realm, this_value, JS_ITERATOR_REGEXP_STRING, &made);
 	if (status != 0)
 		return status;
-	if (state->source == VM_VALUE_UNDEFINED) {
+	state = vm_value_cell(made);
+	if (iterator_state_cast(state)->source == VM_VALUE_UNDEFINED) {
 		status = js_iterator_result(realm, VM_VALUE_UNDEFINED, 1, result);
 		return status;
 	}
 
 	/* The next match; an error leaves the iterator as it is. */
-	status = js_regexp_match_all_step(realm, state->source, (struct vm_string *)vm_value_as_cell(state->input), state->kind, &found);
+	status = js_regexp_match_all_step(realm, iterator_state_cast(state)->source, (struct vm_string *)vm_value_as_cell(iterator_state_cast(state)->input), iterator_state_cast(state)->kind, &found);
 	if (status != 0)
 		return status;
 
 	/* No match ends the iterator, and so does the one match of an expression without g. */
 	if (found == VM_VALUE_NULL) {
-		state->source = VM_VALUE_UNDEFINED;
-		state->input = VM_VALUE_UNDEFINED;
+		iterator_state_cast(state)->source = VM_VALUE_UNDEFINED;
+		iterator_state_cast(state)->input = VM_VALUE_UNDEFINED;
 		status = js_iterator_result(realm, VM_VALUE_UNDEFINED, 1, result);
 		return status;
 	}
-	if ((state->kind & JS_MATCH_ALL_GLOBAL) == 0) {
-		state->source = VM_VALUE_UNDEFINED;
-		state->input = VM_VALUE_UNDEFINED;
+	if ((iterator_state_cast(state)->kind & JS_MATCH_ALL_GLOBAL) == 0) {
+		iterator_state_cast(state)->source = VM_VALUE_UNDEFINED;
+		iterator_state_cast(state)->input = VM_VALUE_UNDEFINED;
 	}
 
 	/* Succeeded: the match. */
@@ -512,6 +589,9 @@ iterator_set_next(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
 
 	/* The state and the next entry; none left ends the iterator. */
 	*result = VM_VALUE_UNDEFINED;
@@ -638,16 +718,24 @@ iterator_array_method(
 	vm_value *result)
 {
 	vm_value object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
 
 	/* this as an object. */
 	*result = VM_VALUE_UNDEFINED;
 	status = vm_to_object(realm, this_value, &object);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The iterator. */
 	status = js_iterator_create(realm, JS_ITERATOR_ARRAY, object, kind, result);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -691,28 +779,42 @@ iterator_family_prototype(
 	struct vm_object **prototype,
 	struct vm_function **next_function)
 {
-	struct vm_function *function;
-	struct vm_object *made;
+	vm_value function;
+	vm_value made;
+	struct vm_function *made_function;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &made);
+
 	/* The object. */
-	made = vm_object_create(realm->heap, parent);
-	if (made == NULL)
+	made = vm_value_cell(vm_object_create(realm->heap, parent));
+	if (made == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 
 	/* next and the tag. */
-	error = js_builtin_function(realm, "next", 0, next, NULL, &function);
+	error = js_builtin_function(realm, "next", 0, next, NULL, &made_function);
 	if (error == 0)
-		error = js_builtin_value(realm, made, "next", vm_value_cell(function), JS_BUILTIN_METHOD);
+		function = vm_value_cell(made_function);
 	if (error == 0)
-		error = js_builtin_tag(realm, made, tag);
-	if (error != 0)
+		error = js_builtin_value(realm, vm_object_of(made), "next", function, JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_tag(realm, vm_object_of(made), tag);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the prototype, and its next for a caller that keeps it. */
-	*prototype = made;
+	*prototype = vm_object_of(made);
 	if (next_function != NULL)
-		*next_function = function;
+		*next_function = vm_function_of(function);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -725,15 +827,25 @@ iterator_entry(
 	vm_value *entry)
 {
 	vm_value pair[2];
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	pair[0] = VM_VALUE_UNDEFINED;
+	pair[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pair, 2U);
 
 	/* The two, in an array. */
 	pair[0] = key;
 	pair[1] = value;
 	status = js_builtin_array(realm, pair, 2, entry);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the entry. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }

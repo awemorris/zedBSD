@@ -2542,6 +2542,7 @@ csp_slot_nonce(
 	struct vm_string *string;
 	vm_value argument;
 	vm_value returned;
+	size_t mark;
 	int status;
 
 	/* Without the prelude's reader there is no slot. */
@@ -2551,11 +2552,18 @@ csp_slot_nonce(
 		return 0;
 	realm = window->realm;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &argument);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The element stays alive through the wrapping and the call (no stack is scanned). */
 	root = &check->request->element->node.cell;
 	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	status = bind_wrap(window, &check->request->element->node, &argument);
 	returned = VM_VALUE_NULL;
 	if (status == 0)
@@ -2577,6 +2585,7 @@ csp_slot_nonce(
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* Succeeded, or memory ran out. */
+	vm_pin_leave(window->realm->heap, mark);
 	return status;
 }
 
@@ -3306,6 +3315,8 @@ csp_event_queue(
 	vm_value fields;
 	vm_value arguments;
 	int error;
+	size_t mark;
+	size_t slot;
 	int traced;
 
 	/* Nothing listens until the prelude has given its hook. */
@@ -3313,11 +3324,22 @@ csp_event_queue(
 	if (window->violation_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &arguments);
+	for (slot = 0; slot < 15U; slot++)
+		event.values[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, event.values, 15U);
+	vm_pin_local(window->realm->heap, &fields);
+	vm_pin_local(window->realm->heap, &target);
+
 	/* The values are kept alive while they are made. */
 	memset(&event, 0, sizeof(event));
 	error = vm_heap_add_tracer(window->realm->heap, csp_event_trace, &event);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 	traced = 1;
 	wb_buffer_init(&text);
 
@@ -3422,10 +3444,13 @@ csp_event_queue(
 	if (traced)
 		vm_heap_remove_tracer(window->realm->heap, csp_event_trace, &event);
 	wb_buffer_release(&text);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the event is queued. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 

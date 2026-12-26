@@ -40,83 +40,112 @@ js_builtin_install_generator(
 	struct vm_realm *realm)
 {
 	struct vm_object *iterator_prototype;
-	struct vm_object *generator_prototype;
-	struct vm_object *function_prototype;
-	struct vm_object *async_iterator_prototype;
-	struct vm_object *async_generator_prototype;
+	vm_value generator_prototype;
+	vm_value function_prototype;
+	vm_value async_iterator_prototype;
+	vm_value async_generator_prototype;
 	struct vm_function *method;
+	size_t mark;
 	int error;
 
 	/* %IteratorPrototype% (builtin_iterator.c), which every built-in iterator inherits from. */
 	iterator_prototype = realm->intrinsics[VM_INTRINSIC_ITERATOR_PROTOTYPE];
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &async_generator_prototype);
+	vm_pin_local(realm->heap, &async_iterator_prototype);
+	vm_pin_local(realm->heap, &function_prototype);
+	vm_pin_local(realm->heap, &generator_prototype);
+
 	/* %GeneratorPrototype%, with the methods that resume a generator. */
-	generator_prototype = vm_object_create(realm->heap, iterator_prototype);
-	if (generator_prototype == NULL)
+	generator_prototype = vm_value_cell(vm_object_create(realm->heap, iterator_prototype));
+	if (generator_prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] = generator_prototype;
-	error = js_builtin_method(realm, generator_prototype, "next", 1, generator_next);
+	}
+	realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] = vm_object_of(generator_prototype);
+	error = js_builtin_method(realm, vm_object_of(generator_prototype), "next", 1, generator_next);
 	if (error == 0)
-		error = js_builtin_method(realm, generator_prototype, "return", 1, generator_return);
+		error = js_builtin_method(realm, vm_object_of(generator_prototype), "return", 1, generator_return);
 	if (error == 0)
-		error = js_builtin_method(realm, generator_prototype, "throw", 1, generator_throw);
-	if (error != 0)
+		error = js_builtin_method(realm, vm_object_of(generator_prototype), "throw", 1, generator_throw);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* %GeneratorFunction.prototype%, a function's prototype, linked both ways to %GeneratorPrototype% (configurable only). */
-	function_prototype = realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE];
-	error = js_builtin_value(realm, function_prototype, "prototype", vm_value_cell(generator_prototype), VM_PROPERTY_CONFIGURABLE);
+	function_prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE]);
+	error = js_builtin_value(realm, vm_object_of(function_prototype), "prototype", generator_prototype, VM_PROPERTY_CONFIGURABLE);
 	if (error == 0)
-		error = js_builtin_value(realm, generator_prototype, "constructor", vm_value_cell(function_prototype), VM_PROPERTY_CONFIGURABLE);
-	if (error != 0)
+		error = js_builtin_value(realm, vm_object_of(generator_prototype), "constructor", function_prototype, VM_PROPERTY_CONFIGURABLE);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* %AsyncIteratorPrototype%, whose Symbol.asyncIterator gives the iterator itself. */
-	async_iterator_prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (async_iterator_prototype == NULL)
+	async_iterator_prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (async_iterator_prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE] = async_iterator_prototype;
+	}
+	realm->intrinsics[VM_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE] = vm_object_of(async_iterator_prototype);
 	error = js_builtin_function(realm, "[Symbol.asyncIterator]", 0, async_iterator_return_this, NULL, &method);
 	if (error == 0)
-		error = js_builtin_symbol_value(realm, async_iterator_prototype, VM_SYMBOL_ASYNC_ITERATOR, vm_value_cell(method), JS_BUILTIN_METHOD);
-	if (error != 0)
+		error = js_builtin_symbol_value(realm, vm_object_of(async_iterator_prototype), VM_SYMBOL_ASYNC_ITERATOR, vm_value_cell(method), JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* %AsyncGeneratorPrototype%, with the methods that queue a resumption of an async generator. */
-	async_generator_prototype = vm_object_create(realm->heap, async_iterator_prototype);
-	if (async_generator_prototype == NULL)
+	async_generator_prototype = vm_value_cell(vm_object_create(realm->heap, vm_object_of(async_iterator_prototype)));
+	if (async_generator_prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] = async_generator_prototype;
-	error = js_builtin_method(realm, async_generator_prototype, "next", 1, async_generator_next);
+	}
+	realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] = vm_object_of(async_generator_prototype);
+	error = js_builtin_method(realm, vm_object_of(async_generator_prototype), "next", 1, async_generator_next);
 	if (error == 0)
-		error = js_builtin_method(realm, async_generator_prototype, "return", 1, async_generator_return);
+		error = js_builtin_method(realm, vm_object_of(async_generator_prototype), "return", 1, async_generator_return);
 	if (error == 0)
-		error = js_builtin_method(realm, async_generator_prototype, "throw", 1, async_generator_throw);
-	if (error != 0)
+		error = js_builtin_method(realm, vm_object_of(async_generator_prototype), "throw", 1, async_generator_throw);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* %AsyncGeneratorFunction.prototype%, linked both ways to %AsyncGeneratorPrototype% (configurable only). */
-	function_prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE];
-	error = js_builtin_value(realm, function_prototype, "prototype", vm_value_cell(async_generator_prototype), VM_PROPERTY_CONFIGURABLE);
+	function_prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE]);
+	error = js_builtin_value(realm, vm_object_of(function_prototype), "prototype", async_generator_prototype, VM_PROPERTY_CONFIGURABLE);
 	if (error == 0)
-		error = js_builtin_value(realm, async_generator_prototype, "constructor", vm_value_cell(function_prototype), VM_PROPERTY_CONFIGURABLE);
-	if (error != 0)
+		error = js_builtin_value(realm, vm_object_of(async_generator_prototype), "constructor", function_prototype, VM_PROPERTY_CONFIGURABLE);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* %AsyncFromSyncIteratorPrototype%, whose methods wrap a synchronous iterator's results in promises. */
-	function_prototype = vm_object_create(realm->heap, async_iterator_prototype);
-	if (function_prototype == NULL)
+	function_prototype = vm_value_cell(vm_object_create(realm->heap, vm_object_of(async_iterator_prototype)));
+	if (function_prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE] = function_prototype;
-	error = js_builtin_method(realm, function_prototype, "next", 1, vm_async_from_sync_next);
+	}
+	realm->intrinsics[VM_INTRINSIC_ASYNC_FROM_SYNC_ITERATOR_PROTOTYPE] = vm_object_of(function_prototype);
+	error = js_builtin_method(realm, vm_object_of(function_prototype), "next", 1, vm_async_from_sync_next);
 	if (error == 0)
-		error = js_builtin_method(realm, function_prototype, "return", 1, vm_async_from_sync_return);
+		error = js_builtin_method(realm, vm_object_of(function_prototype), "return", 1, vm_async_from_sync_return);
 	if (error == 0)
-		error = js_builtin_method(realm, function_prototype, "throw", 1, vm_async_from_sync_throw);
-	if (error != 0)
+		error = js_builtin_method(realm, vm_object_of(function_prototype), "throw", 1, vm_async_from_sync_throw);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the prototypes are installed. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -190,36 +219,50 @@ generator_step(
 	vm_value *result)
 {
 	struct vm_realm *owner;
-	struct vm_object *object;
+	vm_value object;
 	vm_value produced;
 	int done;
 	int direct_result;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &produced);
 
 	/* The generator's step. */
 	*result = VM_VALUE_UNDEFINED;
 	status = vm_generator_resume(realm, generator, value, how, &produced, &done, &direct_result, &owner);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Delegation exposes the original object without invoking its value getter. */
 	if (direct_result) {
 		*result = produced;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
 
 	/* The iterator result, in the realm of the yield or of the caller at the end. */
-	object = vm_object_create(owner->heap, owner->object_prototype);
-	if (object == NULL)
+	object = vm_value_cell(vm_object_create(owner->heap, owner->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	status = js_builtin_value(owner, object, "value", produced, VM_PROPERTY_DEFAULT);
+	}
+	status = js_builtin_value(owner, vm_object_of(object), "value", produced, VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(owner, object, "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
-	if (status != 0)
+		status = js_builtin_value(owner, vm_object_of(object), "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the result. */
-	*result = vm_value_cell(object);
+	*result = object;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

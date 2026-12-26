@@ -1702,7 +1702,7 @@ environment_install_navigator(
 {
 	const struct environment_navigator_member *member;
 	struct vm_realm *realm;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_object *navigator;
 	struct vm_function *function;
 	struct vm_property property;
@@ -1711,56 +1711,78 @@ environment_install_navigator(
 	vm_value key;
 	int deleted;
 	int found;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &constructor);
+	vm_pin_local(window->realm->heap, &prototype);
 
 	/* The members, in Chrome's order; an attribute's getter finds its member by its index. */
 	realm = window->realm;
-	prototype = window->prototypes[BIND_NAVIGATOR];
+	prototype = vm_value_cell(window->prototypes[BIND_NAVIGATOR]);
 	for (member = environment_navigator_members; member->name != NULL; member++) {
 		if (member->kind == ENVIRONMENT_NAVIGATOR_METHOD) {
 			error = js_builtin_function(realm, member->name, (unsigned)member->number, member->native, NULL, &function);
 			if (error == 0)
-				error = js_builtin_value(realm, prototype, member->name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
+				error = js_builtin_value(realm, vm_object_of(prototype), member->name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
 		} else if (member->kind == ENVIRONMENT_NAVIGATOR_FROZEN) {
-			error = environment_navigator_frozen(realm, prototype, member);
+			error = environment_navigator_frozen(realm, vm_object_of(prototype), member);
 		} else {
 			getter = environment_navigator_constant;
 			if (member->kind == ENVIRONMENT_NAVIGATOR_HOST)
 				getter = member->native;
-			error = environment_part_accessor(realm, prototype, member->name, getter, NULL, (int)(member - environment_navigator_members));
+			error = environment_part_accessor(realm, vm_object_of(prototype), member->name, getter, NULL, (int)(member - environment_navigator_members));
 		}
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* The constructor follows the members, as in Chrome (the interface was made with it first). */
 	key = vm_key_from_ascii(realm->heap, "constructor");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(window->realm->heap, mark);
 		return ENOMEM;
-	found = vm_object_get_own(realm->heap, prototype, key, &property);
-	if (found < 0)
-		return vm_lookup_status(found);
-	if (found == 0)
-		return EINVAL;
-	constructor = *property.value;
-	error = vm_object_delete(realm->heap, prototype, key, &deleted);
-	if (error == 0)
-		error = js_builtin_value(realm, prototype, "constructor", constructor, JS_BUILTIN_METHOD);
-	if (error != 0)
+	}
+	found = vm_object_get_own(realm->heap, vm_object_of(prototype), key, &property);
+	if (found < 0) {
+		error = vm_lookup_status(found);
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
+	if (found == 0) {
+		vm_pin_leave(window->realm->heap, mark);
+		return EINVAL;
+	}
+	constructor = *property.value;
+	error = vm_object_delete(realm->heap, vm_object_of(prototype), key, &deleted);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(prototype), "constructor", constructor, JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
+		return error;
+	}
 
 	/* The window's navigator, which its members know by its identity. */
 	error = environment_instance(window, BIND_NAVIGATOR, "navigator", 0, &navigator);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 	navigator->native_operations = &environment_navigator_native;
 
 	/* clientInformation is the navigator, under its older name. */
 	error = bind_window_global_value(window->realm, "clientInformation", vm_value_cell(navigator), VM_PROPERTY_CONFIGURABLE, 1);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: navigator is on the global object. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -1771,35 +1793,49 @@ environment_install_screen(
 {
 	const struct environment_part *size;
 	struct vm_realm *realm;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_object *screen;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &prototype);
 
 	/* The depths never change. */
 	realm = window->realm;
-	prototype = window->prototypes[BIND_SCREEN];
-	error = environment_numbers(realm, prototype, environment_screen_numbers);
-	if (error != 0)
+	prototype = vm_value_cell(window->prototypes[BIND_SCREEN]);
+	error = environment_numbers(realm, vm_object_of(prototype), environment_screen_numbers);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* The sizes follow the window's viewport, which is the whole screen the page can have. */
 	for (size = environment_screen_sizes; size->name != NULL; size++) {
-		error = environment_part_accessor(realm, prototype, size->name, environment_screen_size, NULL, size->part);
-		if (error != 0)
+		error = environment_part_accessor(realm, vm_object_of(prototype), size->name, environment_screen_size, NULL, size->part);
+		if (error != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* The window's screen. */
 	error = environment_instance(window, BIND_SCREEN, "screen", 1, &screen);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* It is an event target (its changes of size are not announced). */
 	error = bind_event_target_init(realm, screen);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: screen is on the global object. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -1872,24 +1908,34 @@ environment_install_location(
 {
 	const struct environment_part *part;
 	struct vm_realm *realm;
-	struct vm_object *prototype;
+	vm_value prototype;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &prototype);
 
 	/* Each part is an accessor that asks the host. */
 	realm = window->realm;
-	prototype = window->prototypes[BIND_LOCATION];
+	prototype = vm_value_cell(window->prototypes[BIND_LOCATION]);
 	for (part = environment_location_parts; part->name != NULL; part++) {
-		error = environment_part_accessor(realm, prototype, part->name, environment_location_part, NULL, part->part);
-		if (error != 0)
+		error = environment_part_accessor(realm, vm_object_of(prototype), part->name, environment_location_part, NULL, part->part);
+		if (error != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* The window's location, which document.location reports as well. */
 	error = environment_instance(window, BIND_LOCATION, "location", 0, &window->location);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: location is on the global object. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -1902,28 +1948,42 @@ environment_install_factory(
 	int interface)
 {
 	struct vm_realm *realm;
-	struct vm_function *factory;
+	vm_value factory;
 	vm_value prototype;
+	struct vm_function *made;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &factory);
 
 	/* The constructor, which throws when called without new. */
 	realm = window->realm;
-	error = js_builtin_function(realm, name, 0, bind_illegal_constructor, construct, &factory);
-	if (error != 0)
+	error = js_builtin_function(realm, name, 0, bind_illegal_constructor, construct, &made);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
+	factory = vm_value_cell(made);
 
 	/* Its prototype is the interface's (which keeps its own constructor). */
 	prototype = vm_value_cell(window->prototypes[interface]);
-	error = js_builtin_value(realm, &factory->object, "prototype", prototype, 0);
-	if (error != 0)
+	error = js_builtin_value(realm, vm_object_of(factory), "prototype", prototype, 0);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* The global. */
-	error = js_builtin_value(realm, realm->global, name, vm_value_cell(factory), JS_BUILTIN_METHOD);
-	if (error != 0)
+	error = js_builtin_value(realm, realm->global, name, factory, JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the constructor is on the global object. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -2294,7 +2354,7 @@ environment_install_structured_clone(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	struct vm_function *detach;
+	vm_value detach;
 	struct vm_function *detached;
 	struct vm_function *kind;
 	struct vm_function *copy;
@@ -2302,7 +2362,19 @@ environment_install_structured_clone(
 	vm_value maker;
 	vm_value arguments[5];
 	vm_value function;
+	struct vm_function *made;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
+	vm_pin_local(window->realm->heap, &detach);
+	vm_pin_local(window->realm->heap, &function);
+	vm_pin_local(window->realm->heap, &maker);
 
 	/* The maker made by running its source. */
 	realm = window->realm;
@@ -2310,11 +2382,14 @@ environment_install_structured_clone(
 	if (status != 0) {
 		/* A failure to build it leaves the global without it. */
 		realm->exception = VM_VALUE_UNDEFINED;
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
 	}
 
 	/* The natives it uses. */
-	status = js_builtin_function(realm, "detach", 1, environment_clone_detach, NULL, &detach);
+	status = js_builtin_function(realm, "detach", 1, environment_clone_detach, NULL, &made);
+	if (status == 0)
+		detach = vm_value_cell(made);
 	if (status == 0)
 		status = js_builtin_function(realm, "detached", 1, environment_clone_detached, NULL, &detached);
 	if (status == 0)
@@ -2323,9 +2398,11 @@ environment_install_structured_clone(
 		status = js_builtin_function(realm, "transferCopy", 1, environment_clone_transfer_copy, NULL, &copy);
 	if (status == 0)
 		status = js_builtin_function(realm, "transferDetach", 1, environment_clone_transfer_detach, NULL, &release);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
-	arguments[0] = vm_value_cell(detach);
+	}
+	arguments[0] = detach;
 	arguments[1] = vm_value_cell(detached);
 	arguments[2] = vm_value_cell(kind);
 	arguments[3] = vm_value_cell(copy);
@@ -2335,13 +2412,17 @@ environment_install_structured_clone(
 	status = vm_call(realm, maker, VM_VALUE_UNDEFINED, arguments, 5, &function);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	/* The window keeps it for the detail of its marks and measures. */
 	window->structured_clone = vm_value_as_cell(function);
 	status = js_builtin_value(realm, realm->global, "structuredClone", function, VM_PROPERTY_DEFAULT);
+	vm_pin_leave(window->realm->heap, mark);
 	return status;
 }
 
@@ -2355,34 +2436,47 @@ environment_install_window(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	struct vm_object *global;
+	vm_value global;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &global);
 
 	/* The device pixels per CSS pixel the document is drawn at (the window makes it replaceable). */
 	realm = window->realm;
-	global = realm->global;
-	error = environment_part_accessor(realm, global, "devicePixelRatio", environment_device_pixel_ratio, NULL, 0);
-	if (error != 0)
+	global = vm_value_cell(realm->global);
+	error = environment_part_accessor(realm, vm_object_of(global), "devicePixelRatio", environment_device_pixel_ratio, NULL, 0);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Binary string conversion used by resource loaders. */
-	error = bind_define_operation(realm, global, "atob", 1, environment_atob);
+	error = bind_define_operation(realm, vm_object_of(global), "atob", 1, environment_atob);
 	if (error == 0)
-		error = bind_define_operation(realm, global, "btoa", 1, environment_btoa);
+		error = bind_define_operation(realm, vm_object_of(global), "btoa", 1, environment_btoa);
 	if (error == 0)
 		error = environment_install_structured_clone(window);
 	if (error == 0)
 		error = environment_install_crypto(window);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* The outer size is the viewport's (the window's frame is not counted). */
-	error = environment_part_accessor(realm, global, "outerWidth", environment_outer_size, NULL, 0);
-	if (error != 0)
+	error = environment_part_accessor(realm, vm_object_of(global), "outerWidth", environment_outer_size, NULL, 0);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
-	error = environment_part_accessor(realm, global, "outerHeight", environment_outer_size, NULL, 1);
-	if (error != 0)
+	}
+	error = environment_part_accessor(realm, vm_object_of(global), "outerHeight", environment_outer_size, NULL, 1);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* The window's place on the screen is its corner. */
 	error = bind_window_global_value(realm, "screenX", vm_value_int32(0), VM_PROPERTY_CONFIGURABLE, 1);
@@ -2392,24 +2486,31 @@ environment_install_window(
 		error = bind_window_global_value(realm, "screenLeft", vm_value_int32(0), VM_PROPERTY_CONFIGURABLE, 1);
 	if (error == 0)
 		error = bind_window_global_value(realm, "screenTop", vm_value_int32(0), VM_PROPERTY_CONFIGURABLE, 1);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Browsing-context relatives are live accessors on Window's prototype. */
 	error = bind_window_global_value(realm, "opener", VM_VALUE_NULL, VM_PROPERTY_CONFIGURABLE, 1);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* The count of the window's frames (length) is the prelude's: it counts the windows of the document's frames. */
 
 	/* The window's name is an accessor: a frame's is its element's. */
-	error = environment_part_accessor(realm, global, "name", environment_name_get, environment_name_set, 0);
+	error = environment_part_accessor(realm, vm_object_of(global), "name", environment_name_get, environment_name_set, 0);
 
 	/* A failed name allocation or definition ends environment installation. */
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the window's properties are defined. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -2467,23 +2568,39 @@ bind_navigator_natives(
 	struct vm_object *natives)
 {
 	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* The native, made and put on the prelude's object. */
 	error = js_builtin_function(realm, "agentData", 0, environment_navigator_agent_data, NULL, &function);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_value(realm, natives, "agentData", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (error != 0)
+	}
+	error = js_builtin_value(realm, vm_object_of(natives_value), "agentData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	error = js_builtin_function(realm, "deviceMemory", 0, environment_navigator_device_memory, NULL, &function);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_value(realm, natives, "deviceMemory", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (error != 0)
+	}
+	error = js_builtin_value(realm, vm_object_of(natives_value), "deviceMemory", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the prelude has the natives. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2494,16 +2611,26 @@ environment_numbers(
 	struct vm_object *object,
 	const struct environment_number *table)
 {
+	vm_value object_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
 	/* Each entry, a number that cannot be assigned. */
 	for (; table->name != NULL; table++) {
-		error = js_builtin_value(realm, object, table->name, vm_value_number(table->value), VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-		if (error != 0)
+		error = js_builtin_value(realm, vm_object_of(object_value), table->name, vm_value_number(table->value), VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* Succeeded: the numbers are defined. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2520,7 +2647,7 @@ environment_part_accessor(
 	vm_native setter,
 	int part)
 {
-	struct vm_function *function;
+	vm_value function;
 	struct vm_function *set_function;
 	struct vm_accessor *accessor;
 	char getter_name[80];
@@ -2528,19 +2655,33 @@ environment_part_accessor(
 	struct vm_cell *roots[3];
 	vm_value set_value;
 	unsigned registered;
+	struct vm_function *made;
+	vm_value object_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
 	/* The getter, named "get NAME", which knows its part. */
 	snprintf(getter_name, sizeof(getter_name), "get %s", name);
-	error = js_builtin_function(realm, getter_name, 0, getter, NULL, &function);
-	if (error != 0)
+	error = js_builtin_function(realm, getter_name, 0, getter, NULL, &made);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	function->data = vm_value_int32(part);
-	roots[0] = &function->object.cell;
+	}
+	function = vm_value_cell(made);
+	vm_function_of(function)->data = vm_value_int32(part);
+	roots[0] = vm_value_as_cell(function);
 	registered = 0U;
 	error = vm_heap_add_root(realm->heap, &roots[0]);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	registered++;
 
 	/* A second function allocation must retain the first until publication. */
@@ -2559,7 +2700,7 @@ environment_part_accessor(
 	}
 
 	/* The accessor, with a setter only when this part changes. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), set_value);
+	accessor = vm_accessor_create(realm->heap, function, set_value);
 	if (accessor == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -2569,7 +2710,7 @@ environment_part_accessor(
 	if (error != 0)
 		goto cleanup;
 	registered++;
-	error = js_builtin_value(realm, object, name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 
 cleanup:
 	while (registered > 0U) {
@@ -2578,6 +2719,7 @@ cleanup:
 	}
 
 	/* Succeeded: the accessor is defined. */
+	vm_pin_leave(realm->heap, mark);
 	return error;
 }
 
@@ -2851,7 +2993,7 @@ environment_navigator_frozen(
 	const struct environment_navigator_member *member)
 {
 	const char *const *list;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_function *function;
 	struct vm_accessor *accessor;
 	struct vm_cell *roots[3];
@@ -2862,7 +3004,16 @@ environment_navigator_frozen(
 	size_t index;
 	unsigned registered;
 	int done;
+	vm_value prototype_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+	vm_pin_local(realm->heap, &value);
 
 	/* The languages, most preferred first. */
 	number = net_languages(&list);
@@ -2877,17 +3028,17 @@ environment_navigator_frozen(
 	}
 
 	/* A real array, each language an enumerable own index. */
-	array = vm_array_create(realm->heap, realm->array_prototype);
-	if (array == NULL) {
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	roots[0] = &array->cell;
+	roots[0] = vm_value_as_cell(array);
 	for (index = 0U; index < number; index++) {
 		status = bind_string(realm, list[index], &value);
 		if (status != 0)
 			goto cleanup;
-		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), value, VM_PROPERTY_ENUMERABLE);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), value, VM_PROPERTY_ENUMERABLE);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -2898,10 +3049,10 @@ environment_navigator_frozen(
 		status = ENOMEM;
 		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, array, key, vm_value_int32((int32_t)number), 0U);
+	status = vm_object_define(realm->heap, vm_object_of(array), key, vm_value_int32((int32_t)number), 0U);
 	if (status != 0)
 		goto cleanup;
-	status = vm_object_prevent_extensions(array, &done);
+	status = vm_object_prevent_extensions(vm_object_of(array), &done);
 	if (status != 0)
 		goto cleanup;
 	if (!done) {
@@ -2915,21 +3066,24 @@ environment_navigator_frozen(
 	if (status != 0)
 		goto cleanup;
 	roots[1] = &function->object.cell;
-	function->data = vm_value_cell(array);
-	vm_heap_barrier(realm->heap, &function->object.cell, array);
+	function->data = array;
+	vm_heap_barrier(realm->heap, &function->object.cell, vm_object_of(array));
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 	roots[2] = &accessor->cell;
-	status = js_builtin_value(realm, prototype, member->name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	status = js_builtin_value(realm, vm_object_of(prototype_value), member->name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 
 cleanup:
 	while (registered > 0U) {
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 
 	/* Succeeded or not: the accessor is defined. */
 	return status;
@@ -3478,6 +3632,7 @@ environment_mark_create(
 	int is_object;
 	int is_cell;
 	int equal;
+	size_t height;
 	int status;
 
 	/* Required arguments are distinct from an explicit undefined name. */
@@ -3492,6 +3647,13 @@ environment_mark_create(
 	for (index = 0; index < 5U; index++) {
 		roots[index] = NULL;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &copy);
+	vm_pin_local(realm->heap, &detail);
+	vm_pin_local(realm->heap, &options);
+	vm_pin_local(realm->heap, &timestamp);
 
 	/* Preserve intermediate dictionary values across reentrant getters. */
 	for (index = 0; index < 5U; index++) {
@@ -3628,10 +3790,13 @@ cleanup:
 	}
 
 	/* Preserve conversion, allocation or construction failures for the caller. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, height);
 		return status;
+	}
 
 	/* Succeeded: the caller receives an unbuffered, independently owned native mark. */
+	vm_pin_leave(realm->heap, height);
 	return 0;
 }
 
@@ -3826,12 +3991,13 @@ environment_entry_json(
 	const struct environment_mark *mark,
 	vm_value *result)
 {
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *roots[2];
 	unsigned registered;
 	vm_value type;
 	vm_value value;
 	int part;
+	size_t height;
 	int status;
 
 	/* Reserve the output root before allocation can collect native temporaries. */
@@ -3841,6 +4007,12 @@ environment_entry_json(
 	status = vm_heap_add_root(realm->heap, &roots[0]);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &type);
+	vm_pin_local(realm->heap, &value);
 
 	/* The output owns one root and the transient type string owns another. */
 	registered++;
@@ -3852,15 +4024,15 @@ environment_entry_json(
 	registered++;
 
 	/* The common entry dictionary does not serialize mark detail. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL) {
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Each fallible property definition sees a rooted, partially constructed dictionary. */
-	roots[0] = &object->cell;
-	status = js_builtin_value(realm, object, "name", vm_value_cell(mark->name), VM_PROPERTY_DEFAULT);
+	roots[0] = vm_value_as_cell(object);
+	status = js_builtin_value(realm, vm_object_of(object), "name", vm_value_cell(mark->name), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
@@ -3873,18 +4045,18 @@ environment_entry_json(
 	roots[1] = vm_value_as_cell(type);
 
 	/* The type string remains owned by this property before the next VM allocation. */
-	status = js_builtin_value(realm, object, "entryType", type, VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(object), "entryType", type, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
 	/* Explicit times preserve their exact finite numeric value. */
-	status = js_builtin_value(realm, object, "startTime", vm_value_number(mark->start), VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(object), "startTime", vm_value_number(mark->start), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
 	/* The duration as the getter reports it. */
 	value = vm_value_number(environment_entry_duration(mark));
-	status = js_builtin_value(realm, object, "duration", value, VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(object), "duration", value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
@@ -3899,7 +4071,7 @@ environment_entry_json(
 			roots[1] = NULL;
 			if (vm_value_is_cell(value))
 				roots[1] = vm_value_as_cell(value);
-			status = js_builtin_value(realm, object, environment_resource_parts[part], value, VM_PROPERTY_DEFAULT);
+			status = js_builtin_value(realm, vm_object_of(object), environment_resource_parts[part], value, VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
 		}
@@ -3916,14 +4088,14 @@ environment_entry_json(
 			roots[1] = NULL;
 			if (vm_value_is_cell(value))
 				roots[1] = vm_value_as_cell(value);
-			status = js_builtin_value(realm, object, environment_navigation_parts[part], value, VM_PROPERTY_DEFAULT);
+			status = js_builtin_value(realm, vm_object_of(object), environment_navigation_parts[part], value, VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
 		}
 	}
 
 	/* Publish the complete dictionary before releasing its construction root. */
-	*result = vm_value_cell(object);
+	*result = object;
 
 cleanup:
 	/* Release temporary ownership on both partial and complete dictionaries. */
@@ -3933,10 +4105,13 @@ cleanup:
 	}
 
 	/* Propagate an incomplete serialization without claiming success. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, height);
 		return status;
+	}
 
 	/* Succeeded: the caller owns a common-entry snapshot. */
+	vm_pin_leave(realm->heap, height);
 	return 0;
 }
 
@@ -3951,7 +4126,7 @@ environment_entries_snapshot(
 	vm_value *result)
 {
 	struct environment_mark *mark;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_object *entry;
 	struct vm_string *name;
 	struct vm_string *type;
@@ -3962,6 +4137,7 @@ environment_entries_snapshot(
 	uint32_t output;
 	unsigned registered;
 	int matches;
+	size_t height;
 	int status;
 
 	/* The calling native method already validated and retains the real source receiver. */
@@ -3978,6 +4154,10 @@ environment_entries_snapshot(
 	for (index = 0; index < 3U; index++) {
 		roots[index] = NULL;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
 
 	/* Register every slot before constructing either filter or the output array. */
 	for (index = 0; index < 3U; index++) {
@@ -4024,14 +4204,14 @@ environment_entries_snapshot(
 	}
 
 	/* A real array remains rooted until the native snapshot is complete. */
-	object = vm_array_create(realm->heap, realm->array_prototype);
-	if (object == NULL) {
+	object = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (object == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* No later snapshot step calls script or keeps a pointer across user conversion. */
-	roots[2] = &object->cell;
+	roots[2] = vm_value_as_cell(object);
 	entries = buffer->items;
 	output = 0U;
 	for (index = 0; index < buffer->count; index++) {
@@ -4054,7 +4234,7 @@ environment_entries_snapshot(
 		}
 
 		/* Own data definitions cannot invoke an inherited Array index setter. */
-		status = vm_object_define(realm->heap, object, vm_value_int32((int32_t)output), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(object), vm_value_int32((int32_t)output), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
@@ -4063,7 +4243,7 @@ environment_entries_snapshot(
 	}
 
 	/* The source supplies chronological query storage or raw takeRecords order as appropriate. */
-	*result = vm_value_cell(object);
+	*result = object;
 	status = 0;
 
 cleanup:
@@ -4074,10 +4254,13 @@ cleanup:
 	}
 
 	/* An incomplete snapshot never becomes a successful result. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, height);
 		return status;
+	}
 
 	/* Succeeded: the caller owns an independent array of real entry identities. */
+	vm_pin_leave(realm->heap, height);
 	return 0;
 }
 
@@ -4489,6 +4672,8 @@ environment_install_entry_tag(
 	struct vm_cell *root;
 	vm_value value;
 	vm_value key;
+	vm_value prototype_value;
+	size_t mark;
 	int status;
 
 	/* Keep the generated tag string through property-storage allocation. */
@@ -4497,24 +4682,34 @@ environment_install_entry_tag(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+	vm_pin_local(realm->heap, &value);
+
 	/* A tag describes the real native interface rather than supplying its brand. */
 	status = bind_string(realm, name, &value);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &root);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* The well-known symbol itself remains owned by the actual realm. */
 	root = vm_value_as_cell(value);
 	key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
-	status = vm_object_define(realm->heap, prototype, key, value, VM_PROPERTY_CONFIGURABLE);
+	status = vm_object_define(realm->heap, vm_object_of(prototype_value), key, value, VM_PROPERTY_CONFIGURABLE);
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* A failed definition leaves interface installation incomplete. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: Object.prototype.toString can report this native interface. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -4524,80 +4719,110 @@ environment_install_mark_fields(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_property property;
 	vm_value key;
 	const char *name;
 	int part;
 	int found;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &prototype);
 
 	/* Part selection stays private to each native getter's function data. */
 	realm = window->realm;
 	for (part = 0; part < 5; part++) {
-		prototype = window->prototypes[BIND_PERFORMANCE_ENTRY];
+		prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_ENTRY]);
 		name = environment_entry_parts[part];
 
 		/* Only mark detail belongs to the more specific prototype. */
 		if (part == 4)
-			prototype = window->prototypes[BIND_PERFORMANCE_MARK];
+			prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_MARK]);
 
 		/* Existing accessor construction roots getter and accessor allocations. */
-		status = environment_part_accessor(realm, prototype, name, environment_mark_part, NULL, part);
-		if (status != 0)
+		status = environment_part_accessor(realm, vm_object_of(prototype), name, environment_mark_part, NULL, part);
+		if (status != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 
 		/* WebIDL attributes are enumerable as well as configurable and readonly. */
 		key = vm_key_from_ascii(realm->heap, name);
-		if (key == VM_VALUE_EMPTY)
+		if (key == VM_VALUE_EMPTY) {
+			vm_pin_leave(window->realm->heap, mark);
 			return ENOMEM;
+		}
 
 		/* Read the genuine accessor object without replacing its native getter identity. */
-		found = vm_object_get_own(realm->heap, prototype, key, &property);
-		if (found < 0)
-			return vm_lookup_status(found);
+		found = vm_object_get_own(realm->heap, vm_object_of(prototype), key, &property);
+		if (found < 0) {
+			status = vm_lookup_status(found);
+			vm_pin_leave(window->realm->heap, mark);
+			return status;
+		}
 
 		/* A missing newly installed field indicates incomplete publication. */
-		if (found == 0)
+		if (found == 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return EINVAL;
+		}
 
 		/* Refining one flag preserves the accessor's getter and absent setter. */
-		status = vm_object_define(realm->heap, prototype, key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
-		if (status != 0)
+		status = vm_object_define(realm->heap, vm_object_of(prototype), key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
+		if (status != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The common entry serializer is also an enumerable WebIDL operation. */
-	prototype = window->prototypes[BIND_PERFORMANCE_ENTRY];
+	prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_ENTRY]);
 	key = vm_key_from_ascii(realm->heap, "toJSON");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(window->realm->heap, mark);
 		return ENOMEM;
+	}
 
 	/* Preserve the serializer installed from the actual native interface table. */
-	found = vm_object_get_own(realm->heap, prototype, key, &property);
-	if (found < 0)
-		return vm_lookup_status(found);
+	found = vm_object_get_own(realm->heap, vm_object_of(prototype), key, &property);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		vm_pin_leave(window->realm->heap, mark);
+		return status;
+	}
 
 	/* An absent serializer cannot be exposed as a complete native interface. */
-	if (found == 0)
+	if (found == 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return EINVAL;
+	}
 
 	/* WebIDL methods retain writable and configurable flags while becoming enumerable. */
-	status = vm_object_define(realm->heap, prototype, key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
-	if (status != 0)
+	status = vm_object_define(realm->heap, vm_object_of(prototype), key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Tags describe the actual interface prototypes while native invocation still checks private state. */
 	status = environment_install_entry_tag(realm, window->prototypes[BIND_PERFORMANCE_ENTRY], "PerformanceEntry");
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* A concrete mark reports its own tag through the inherited native object protocol. */
 	status = environment_install_entry_tag(realm, window->prototypes[BIND_PERFORMANCE_MARK], "PerformanceMark");
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: genuine entry prototypes expose their readonly native data. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -4890,7 +5115,7 @@ bind_performance_resource(
 	struct environment_mark *mark;
 	struct vm_realm *realm;
 	struct vm_object *object;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_string *name;
 	struct vm_string *type;
 	struct vm_cell *roots[4];
@@ -4898,6 +5123,8 @@ bind_performance_resource(
 	double times[ENVIRONMENT_RESOURCE_TIMES];
 	double end;
 	size_t index;
+	struct vm_object *made;
+	size_t height;
 	int status;
 
 	/* A window that is gone or has no buffer records nothing. */
@@ -4906,10 +5133,17 @@ bind_performance_resource(
 	timeline = (struct environment_timeline *)window->performance_timeline;
 	realm = window->realm;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &prototype);
+
 	/* The interface of the entry. */
-	status = environment_interface_prototype(window, "PerformanceResourceTiming", &prototype);
-	if (status != 0)
+	status = environment_interface_prototype(window, "PerformanceResourceTiming", &made);
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, height);
 		return status;
+	}
+	prototype = vm_value_cell(made);
 
 	/* The moments, from the end of the fetch (now) back by what the loader measured. */
 	end = bind_window_current_time(window);
@@ -4977,7 +5211,7 @@ bind_performance_resource(
 	}
 
 	/* The wrapper. */
-	object = environment_entry_wrap(realm->heap, prototype, mark);
+	object = environment_entry_wrap(realm->heap, vm_object_of(prototype), mark);
 	if (object == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -5000,6 +5234,7 @@ cleanup:
 	}
 
 	/* Succeeded when the entry is in the buffer. */
+	vm_pin_leave(window->realm->heap, height);
 	return status;
 }
 
@@ -5165,6 +5400,7 @@ bind_performance_visibility(
 	struct environment_timeline *timeline;
 	vm_value entry;
 	int observed;
+	size_t mark;
 	int status;
 
 	/* A window that is gone or has no buffer records nothing. */
@@ -5182,21 +5418,34 @@ bind_performance_visibility(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &entry);
+
 	/* The entry is made only for an observer that waits for it. */
 	observed = environment_timeline_observed(timeline, ENVIRONMENT_ENTRY_VISIBILITY);
-	if (!observed)
+	if (!observed) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
+	}
 	entry = VM_VALUE_UNDEFINED;
 	status = environment_visibility_ensure(timeline, &entry);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
-	if (entry == VM_VALUE_UNDEFINED)
+	}
+	if (entry == VM_VALUE_UNDEFINED) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
+	}
 	status = environment_performance_queue_entry(window->realm->heap, timeline, entry, ENVIRONMENT_ENTRY_VISIBILITY);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the state is recorded and its observers wait for their task. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -5234,13 +5483,15 @@ environment_visibility_ensure(
 	struct environment_mark *mark;
 	struct bind_window *window;
 	struct vm_realm *realm;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_object *object;
 	struct vm_cell *roots[2];
 	vm_value name;
 	const char *text;
 	unsigned registered;
 	size_t index;
+	struct vm_object *made;
+	size_t height;
 	int status;
 
 	/* A window that is gone makes none. */
@@ -5258,10 +5509,18 @@ environment_visibility_ensure(
 	if (timeline->visibility_made == timeline->visibility.count)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &name);
+	vm_pin_local(window->realm->heap, &prototype);
+
 	/* The interface of the entries. */
-	status = environment_interface_prototype(window, "VisibilityStateEntry", &prototype);
-	if (status != 0)
+	status = environment_interface_prototype(window, "VisibilityStateEntry", &made);
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, height);
 		return status;
+	}
+	prototype = vm_value_cell(made);
 
 	/* Newborn cells stay rooted until the buffer has the entry. */
 	for (index = 0; index < 2U; index++) {
@@ -5294,7 +5553,7 @@ environment_visibility_ensure(
 		roots[1] = &mark->cell;
 
 		/* The wrapper takes the payload's root. */
-		object = environment_entry_wrap(realm->heap, prototype, mark);
+		object = environment_entry_wrap(realm->heap, vm_object_of(prototype), mark);
 		if (object == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -5316,10 +5575,13 @@ cleanup:
 	}
 
 	/* Failed: a state may still have no entry. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, height);
 		return status;
+	}
 
 	/* Succeeded: every state has its entry. */
+	vm_pin_leave(window->realm->heap, height);
 	return 0;
 }
 
@@ -5417,7 +5679,7 @@ environment_navigation_ensure(
 	struct bind_window *window;
 	struct vm_realm *realm;
 	struct vm_object *object;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_string *name;
 	struct vm_string *type;
 	struct vm_cell *roots[4];
@@ -5425,6 +5687,8 @@ environment_navigation_ensure(
 	vm_value entry;
 	unsigned registered;
 	size_t index;
+	struct vm_object *made;
+	size_t height;
 	int status;
 
 	/* The entry is made once. */
@@ -5438,10 +5702,18 @@ environment_navigation_ensure(
 		return 0;
 	navigation = &timeline->navigation;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &location);
+	vm_pin_local(window->realm->heap, &prototype);
+
 	/* The interface of the entry. */
-	status = environment_interface_prototype(window, "PerformanceNavigationTiming", &prototype);
-	if (status != 0)
+	status = environment_interface_prototype(window, "PerformanceNavigationTiming", &made);
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, height);
 		return status;
+	}
+	prototype = vm_value_cell(made);
 
 	/* Newborn cells stay rooted until the entry is whole. */
 	for (index = 0; index < 4U; index++) {
@@ -5504,7 +5776,7 @@ environment_navigation_ensure(
 	roots[2] = &mark->cell;
 
 	/* The wrapper. */
-	object = environment_entry_wrap(realm->heap, prototype, mark);
+	object = environment_entry_wrap(realm->heap, vm_object_of(prototype), mark);
 	if (object == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -5527,10 +5799,13 @@ cleanup:
 	}
 
 	/* Failed: no entry. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, height);
 		return status;
+	}
 
 	/* Succeeded: the entry is in the buffer. */
+	vm_pin_leave(window->realm->heap, height);
 	return 0;
 }
 
@@ -5727,7 +6002,7 @@ environment_performance_json(
 {
 	struct environment_timeline *timeline;
 	const struct bind_window *window;
-	struct vm_object *object;
+	vm_value object;
 	vm_value made;
 	vm_value timing;
 	vm_value navigation;
@@ -5757,23 +6032,26 @@ environment_performance_json(
 	if (window != NULL)
 		origin = window->time_origin;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &object);
+
 	/* The dictionary. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY)
 		return ENOMEM;
-	made = vm_value_cell(object);
+	made = object;
 
 	/* The three members, in the order browsers give them. */
-	status = js_builtin_value(realm, object, "timeOrigin", vm_value_number(origin), VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(object), "timeOrigin", vm_value_number(origin), VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(realm, object, "timing", timing, VM_PROPERTY_DEFAULT);
+		status = js_builtin_value(realm, vm_object_of(object), "timing", timing, VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(realm, object, "navigation", navigation, VM_PROPERTY_DEFAULT);
+		status = js_builtin_value(realm, vm_object_of(object), "navigation", navigation, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the caller has the dictionary. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 
@@ -5860,10 +6138,11 @@ bind_performance_timing_json(
 	vm_value *result)
 {
 	struct environment_timeline *timeline;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *root;
 	vm_value value;
 	size_t index;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -5874,27 +6153,35 @@ bind_performance_timing_json(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+
 	/* The dictionary stays rooted while its properties are defined. */
 	root = NULL;
 	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL) {
+	}
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
 		vm_heap_remove_root(realm->heap, &root);
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
 	}
-	root = &object->cell;
+	root = vm_value_as_cell(object);
 
 	/* Each moment by its name. */
 	for (index = 0; environment_timing_names[index] != NULL && status == 0; index++) {
 		value = vm_value_number(environment_timing_value(timeline, index));
-		status = js_builtin_value(realm, object, environment_timing_names[index], value, VM_PROPERTY_DEFAULT);
+		status = js_builtin_value(realm, vm_object_of(object), environment_timing_names[index], value, VM_PROPERTY_DEFAULT);
 	}
-	*result = vm_value_cell(object);
+	*result = object;
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* Succeeded when every moment is in the dictionary. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -5942,9 +6229,10 @@ bind_performance_legacy_navigation_json(
 	vm_value *result)
 {
 	struct environment_timeline *timeline;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *root;
 	vm_value type;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -5955,27 +6243,35 @@ bind_performance_legacy_navigation_json(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+
 	/* The dictionary stays rooted while its properties are defined. */
 	root = NULL;
 	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL) {
+	}
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
 		vm_heap_remove_root(realm->heap, &root);
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
 	}
-	root = &object->cell;
+	root = vm_value_as_cell(object);
 
 	/* The two members, as the getters report them. */
 	type = vm_value_int32(environment_navigation_number(timeline));
-	status = js_builtin_value(realm, object, "type", type, VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(object), "type", type, VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(realm, object, "redirectCount", vm_value_int32(0), VM_PROPERTY_DEFAULT);
-	*result = vm_value_cell(object);
+		status = js_builtin_value(realm, vm_object_of(object), "redirectCount", vm_value_int32(0), VM_PROPERTY_DEFAULT);
+	*result = object;
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* Succeeded when both members are in the dictionary. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -6060,30 +6356,43 @@ bind_event_counts_get(
 	struct bind_window *window;
 	struct vm_string *type;
 	int index;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Only a genuine EventCounts has counts, and the type is required. */
 	status = environment_event_counts_of(realm, this_value, &window);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (count == 0U) {
 		status = vm_throw_type_error(realm, "Failed to execute 'get' on 'EventCounts': 1 argument required, but only 0 present.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 	status = vm_to_string(realm, args[0], &type);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The conversion may have run script that removed the window's frame, so its window is taken again. */
 	status = environment_event_counts_of(realm, this_value, &window);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	*result = VM_VALUE_UNDEFINED;
 	index = environment_counted_type_index(type);
 	if (index >= 0)
 		*result = vm_value_number((double)environment_event_count(window, (size_t)index));
 
 	/* Succeeded: the count is reported. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -6209,16 +6518,31 @@ bind_event_counts_for_each(
 	vm_value ignored;
 	size_t index;
 	int callable;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &this_argument);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Only a genuine EventCounts has counts, and the callback must be a function. */
 	status = environment_event_counts_of(realm, this_value, &window);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	callback = js_argument(args, count, 0);
 	callable = vm_value_is_callable(callback);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "Failed to execute 'forEach' on 'EventCounts': parameter 1 is not of type 'Function'.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 	this_argument = js_argument(args, count, 1);
@@ -6226,8 +6550,10 @@ bind_event_counts_for_each(
 	/* The name stays rooted while the callback runs. */
 	root = NULL;
 	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Each type in the list's order, with its count as it is at its turn. */
 	for (index = 0U; index < ENVIRONMENT_COUNTED_TYPES; index++) {
@@ -6247,11 +6573,14 @@ bind_event_counts_for_each(
 			break;
 	}
 	vm_heap_remove_root(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the callback saw every type. */
 	*result = VM_VALUE_UNDEFINED;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -6284,20 +6613,28 @@ environment_event_counts_snapshot(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct vm_object *list;
-	struct vm_object *pair;
+	vm_value list;
+	vm_value pair;
 	struct vm_cell *roots[2];
 	vm_value name;
 	vm_value number;
 	vm_value value;
 	size_t registered;
 	size_t index;
+	size_t mark;
 	int status;
 
 	/* Only a genuine EventCounts has counts. */
 	status = environment_event_counts_of(realm, receiver, &window);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &pair);
+	vm_pin_local(realm->heap, &value);
 
 	/* The list and the pair being built stay rooted. */
 	roots[0] = NULL;
@@ -6307,12 +6644,12 @@ environment_event_counts_snapshot(
 		if (status != 0)
 			goto cleanup;
 	}
-	list = vm_array_create(realm->heap, realm->array_prototype);
-	if (list == NULL) {
+	list = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (list == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	roots[0] = &list->cell;
+	roots[0] = vm_value_as_cell(list);
 
 	/* One element for each type, in the list's order. */
 	for (index = 0U; index < ENVIRONMENT_COUNTED_TYPES; index++) {
@@ -6323,30 +6660,30 @@ environment_event_counts_snapshot(
 			if (status != 0)
 				goto cleanup;
 		} else if (part == ENVIRONMENT_COUNT_ENTRIES) {
-			pair = vm_array_create(realm->heap, realm->array_prototype);
-			if (pair == NULL) {
+			pair = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+			if (pair == VM_VALUE_EMPTY) {
 				status = ENOMEM;
 				goto cleanup;
 			}
-			roots[1] = &pair->cell;
+			roots[1] = vm_value_as_cell(pair);
 			status = bind_string(realm, environment_counted_types[index], &name);
 			if (status != 0)
 				goto cleanup;
-			status = vm_object_define(realm->heap, pair, vm_value_int32(0), name, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(pair), vm_value_int32(0), name, VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
-			status = vm_object_define(realm->heap, pair, vm_value_int32(1), number, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(pair), vm_value_int32(1), number, VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
-			value = vm_value_cell(pair);
+			value = pair;
 		}
-		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* The iterator over the list, which holds it. */
-	status = js_iterator_create(realm, JS_ITERATOR_ARRAY, vm_value_cell(list), JS_ITERATE_VALUES, result);
+	status = js_iterator_create(realm, JS_ITERATOR_ARRAY, list, JS_ITERATE_VALUES, result);
 
 cleanup:
 	/* Releases the roots that were registered. */
@@ -6354,10 +6691,13 @@ cleanup:
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the caller has the iterator. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -6474,6 +6814,14 @@ environment_performance_measure(
 		return status;
 	}
 	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &copy);
+	vm_pin_local(realm->heap, &detail);
+	vm_pin_local(realm->heap, &end_mark);
+	vm_pin_local(realm->heap, &end_value);
+	vm_pin_local(realm->heap, &start_mark);
+	vm_pin_local(realm->heap, &start_value);
 
 	/* Every value read or converted stays rooted while later ones run script. */
 	for (index = 0; index < 8U; index++) {
@@ -6652,27 +7000,40 @@ environment_measure_options(
 	size_t index;
 	int present;
 	int is_number;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &options);
+	vm_pin_local(realm->heap, &value);
 
 	/* The detail, cloned later. */
 	status = bind_get_option(realm, options, "detail", &present, detail);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (vm_value_is_cell(*detail))
 		roots[0] = vm_value_as_cell(*detail);
 
 	/* The duration, a finite number. */
 	status = bind_get_option(realm, options, "duration", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present) {
 		if (vm_value_is_cell(value))
 			roots[1] = vm_value_as_cell(value);
 		status = vm_to_number(realm, value, duration);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		if (*duration != *duration || *duration > DBL_MAX || *duration < -DBL_MAX) {
 			status = vm_throw_type_error(realm, "Failed to execute 'measure' on 'Performance': Failed to read the 'duration' property from 'PerformanceMeasureOptions': The provided double value is non-finite.");
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 		*has_duration = 1;
@@ -6684,8 +7045,10 @@ environment_measure_options(
 		if (index == 1U)
 			member = start;
 		status = bind_get_option(realm, options, moments[index], &present, &value);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		if (!present)
 			continue;
 		is_number = vm_value_is_number(value);
@@ -6693,6 +7056,7 @@ environment_measure_options(
 			number = vm_value_as_number(value);
 			if (number != number || number > DBL_MAX || number < -DBL_MAX) {
 				status = vm_throw_type_error(realm, non_finite[index]);
+				vm_pin_leave(realm->heap, mark);
 				return status;
 			}
 			*member = value;
@@ -6701,11 +7065,14 @@ environment_measure_options(
 		if (vm_value_is_cell(value))
 			roots[1U + index] = vm_value_as_cell(value);
 		status = environment_measure_mark(realm, value, &roots[1U + index], member);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* Succeeded: the options are read. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -6926,6 +7293,7 @@ environment_detail_clone(
 	struct vm_cell *cell;
 	int is_object;
 	int is_cell;
+	size_t mark;
 	int status;
 
 	/* A primitive is its own clone; a symbol has none. */
@@ -6942,16 +7310,24 @@ environment_detail_clone(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &detail);
+
 	/* An object is cloned by the window's structuredClone. */
 	if (window->structured_clone == NULL) {
 		status = bind_throw_dom(realm, "DataCloneError", "The detail cannot be cloned");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 	status = vm_call(realm, vm_value_cell(window->structured_clone), VM_VALUE_UNDEFINED, &detail, 1U, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the clone. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -7870,13 +8246,21 @@ environment_layout_construct(
 	vm_value callback;
 	unsigned slot;
 	unsigned registered;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &callback);
 
 	/* The one argument is the function that receives the entries. */
 	*result = VM_VALUE_UNDEFINED;
 	callback = js_argument(args, count, 0);
-	if (!vm_value_is_callable(callback))
-		return vm_throw_type_error(realm, "The observer callback is not a function.");
+	if (!vm_value_is_callable(callback)) {
+		status = vm_throw_type_error(realm, "The observer callback is not a function.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 
 	/* The callback and the objects made below stay alive across the allocations. */
 	memset(roots, 0, sizeof(roots));
@@ -7940,10 +8324,13 @@ environment_layout_construct(
 	}
 
 	/* Report why no observer was made. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the new observer. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -8091,24 +8478,39 @@ environment_margin_option(
 	struct vm_string *text;
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* Absent: 0px on every side. */
 	memset(margins, 0, sizeof(*margins));
 	status = bind_get_option(realm, options, name, &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!present)
+	}
+	if (!present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* The text's lengths. */
 	status = vm_to_string(realm, value, &text);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!environment_margin_parse(text, margins))
-		return bind_throw_dom(realm, "SyntaxError", "The margin is not valid.");
+	}
+	if (!environment_margin_parse(text, margins)) {
+		status = bind_throw_dom(realm, "SyntaxError", "The margin is not valid.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 
 	/* Succeeded: the margins. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -8177,6 +8579,7 @@ environment_intersection_options(
 	uint32_t index;
 	double zero;
 	int present;
+	size_t mark;
 	int status;
 
 	/* No options: the defaults. */
@@ -8185,35 +8588,54 @@ environment_intersection_options(
 	if (options != VM_VALUE_UNDEFINED && options != VM_VALUE_NULL && !vm_value_is_object(options))
 		return vm_throw_type_error(realm, "The options are not an object.");
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &item);
+	vm_pin_argument(realm->heap, &options);
+	vm_pin_local(realm->heap, &value);
+
 	/* The root: an Element or a Document; absent or null is the viewport. */
 	status = bind_get_option(realm, options, "root", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present && value != VM_VALUE_NULL) {
 		node = bind_node_of(value);
-		if (node == NULL || (node->type != DOM_ELEMENT && node->type != DOM_DOCUMENT))
-			return vm_throw_type_error(realm, "The root is not an Element or a Document.");
+		if (node == NULL || (node->type != DOM_ELEMENT && node->type != DOM_DOCUMENT)) {
+			status = vm_throw_type_error(realm, "The root is not an Element or a Document.");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 		observer->root = value;
 		vm_heap_barrier_value(realm->heap, &observer->cell, value);
 	}
 
 	/* The margins. */
 	status = environment_margin_option(realm, options, "rootMargin", &observer->root_margin);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	status = environment_margin_option(realm, options, "scrollMargin", &observer->scroll_margin);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The thresholds: a number, or a sequence of them; the array is kept alive while its elements are read. */
 	status = bind_get_option(realm, options, "threshold", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present && vm_value_is_object(value)) {
 		root = vm_value_as_cell(value);
 		status = vm_heap_add_root(realm->heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		status = js_builtin_length(realm, value, &length);
 		for (index = 0; status == 0 && index < length; index++) {
 			status = vm_get(realm, value, vm_value_int32((int32_t)index), &item);
@@ -8221,24 +8643,31 @@ environment_intersection_options(
 				status = environment_threshold_add(realm, observer, item);
 		}
 		vm_heap_remove_root(realm->heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	} else if (present) {
 		status = environment_threshold_add(realm, observer, value);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The thresholds ascend; none is the one 0. */
 	if (observer->thresholds.count == 0) {
 		zero = 0.0;
 		status = wb_vector_push(&observer->thresholds, &zero);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 	qsort(observer->thresholds.items, observer->thresholds.count, sizeof(double), environment_threshold_compare);
 
 	/* Succeeded: the options are kept. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -8381,7 +8810,7 @@ environment_intersection_thresholds_get(
 	vm_value *result)
 {
 	struct environment_layout_observer *observer;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_cell *root;
 	const double *thresholds;
 	vm_value key;
@@ -8397,17 +8826,20 @@ environment_intersection_thresholds_get(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* The array stays alive while its elements are defined. */
-	array = vm_array_create(realm->heap, realm->array_prototype);
-	if (array == NULL)
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY)
 		return ENOMEM;
-	root = &array->cell;
+	root = vm_value_as_cell(array);
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
 	thresholds = observer->thresholds.items;
 	for (index = 0; status == 0 && index < observer->thresholds.count; index++)
-		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_number(thresholds[index]), VM_PROPERTY_ENUMERABLE);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), vm_value_number(thresholds[index]), VM_PROPERTY_ENUMERABLE);
 
 	/* Its length cannot change, and nothing is added: it is frozen. */
 	if (status == 0) {
@@ -8416,15 +8848,15 @@ environment_intersection_thresholds_get(
 			status = ENOMEM;
 	}
 	if (status == 0)
-		status = vm_object_define(realm->heap, array, key, vm_value_int32((int32_t)observer->thresholds.count), 0U);
+		status = vm_object_define(realm->heap, vm_object_of(array), key, vm_value_int32((int32_t)observer->thresholds.count), 0U);
 	if (status == 0)
-		status = vm_object_prevent_extensions(array, &done);
+		status = vm_object_prevent_extensions(vm_object_of(array), &done);
 	if (status == 0 && !done)
 		status = EINVAL;
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(array);
+	*result = array;
 
 	/* Succeeded: the thresholds. */
 	return 0;
@@ -8941,6 +9373,9 @@ environment_layout_observe(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &target);
+
 	/* Only an element is a target, and a ResizeObserver reads the box to watch. */
 	target = js_argument(args, count, 0);
 	status = environment_layout_element(realm, target, &node);
@@ -9220,18 +9655,31 @@ environment_layout_deliver(
 	vm_value arguments[2];
 	vm_value array;
 	vm_value ignored;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	vm_pin_local(window->realm->heap, &array);
+	vm_pin_local(window->realm->heap, &ignored);
 
 	/* The entries leave the observer as one array. */
 	realm = window->realm;
 	status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	wb_vector_clear(&observer->records);
 	root = vm_value_as_cell(array);
 	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* The callback gets the entries and the observer, which is its this; the script that made the observer is the incumbent. */
 	arguments[0] = array;
@@ -9245,15 +9693,20 @@ environment_layout_deliver(
 
 	/* What it throws, or an error the engine could not report, is said; running out of memory or a request to end stops. */
 	status = bind_callback_status(window, status, observer->type == 2 ? "a ResizeObserver" : "an IntersectionObserver");
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* The microtasks the callback queued. */
 	status = bind_checkpoint(window);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the callback has run. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -9635,19 +10088,29 @@ environment_resize_size_array(
 	vm_value *result)
 {
 	struct environment_resize_size *size;
-	struct vm_object *wrapper;
-	struct vm_object *array;
+	vm_value wrapper;
+	vm_value array;
 	struct vm_cell *roots[2];
 	vm_value key;
 	unsigned registered;
 	unsigned slot;
 	int done;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &array);
+	array = VM_VALUE_EMPTY;
+	vm_pin_local(window->realm->heap, &wrapper);
+	wrapper = VM_VALUE_EMPTY;
 
 	/* The size's cell, then its object and the array, are kept alive while the next is made. */
 	size = vm_heap_alloc(window->realm->heap, &environment_resize_size_type, sizeof(*size));
-	if (size == NULL)
+	if (size == NULL) {
+		vm_pin_leave(window->realm->heap, mark);
 		return ENOMEM;
+	}
 	size->inline_size = inline_size;
 	size->block_size = block_size;
 	roots[0] = &size->cell;
@@ -9661,35 +10124,35 @@ environment_resize_size_array(
 		registered++;
 	}
 	if (status == 0) {
-		wrapper = vm_object_create(window->realm->heap, window->prototypes[BIND_RESIZE_OBSERVER_SIZE]);
-		if (wrapper == NULL) {
+		wrapper = vm_value_cell(vm_object_create(window->realm->heap, window->prototypes[BIND_RESIZE_OBSERVER_SIZE]));
+		if (wrapper == VM_VALUE_EMPTY) {
 			status = ENOMEM;
 		} else {
-			wrapper->kind = VM_KIND_PLATFORM;
-			wrapper->internal = vm_value_cell(size);
-			wrapper->native_operations = &environment_resize_size_native;
-			roots[0] = &wrapper->cell;
+			vm_object_of(wrapper)->kind = VM_KIND_PLATFORM;
+			vm_object_of(wrapper)->internal = vm_value_cell(size);
+			vm_object_of(wrapper)->native_operations = &environment_resize_size_native;
+			roots[0] = vm_value_as_cell(wrapper);
 
 			/* The array has the one size, and cannot change. */
-			array = vm_array_create(window->realm->heap, window->realm->array_prototype);
-			if (array == NULL) {
+			array = vm_value_cell(vm_array_create(window->realm->heap, window->realm->array_prototype));
+			if (array == VM_VALUE_EMPTY) {
 				status = ENOMEM;
 			} else {
-				roots[1] = &array->cell;
-				status = vm_object_define(window->realm->heap, array, vm_value_int32(0), vm_value_cell(wrapper), VM_PROPERTY_ENUMERABLE);
+				roots[1] = vm_value_as_cell(array);
+				status = vm_object_define(window->realm->heap, vm_object_of(array), vm_value_int32(0), wrapper, VM_PROPERTY_ENUMERABLE);
 				if (status == 0) {
 					key = vm_key_from_ascii(window->realm->heap, "length");
 					if (key == VM_VALUE_EMPTY)
 						status = ENOMEM;
 				}
 				if (status == 0)
-					status = vm_object_define(window->realm->heap, array, key, vm_value_int32(1), 0U);
+					status = vm_object_define(window->realm->heap, vm_object_of(array), key, vm_value_int32(1), 0U);
 				if (status == 0)
-					status = vm_object_prevent_extensions(array, &done);
+					status = vm_object_prevent_extensions(vm_object_of(array), &done);
 				if (status == 0 && !done)
 					status = EINVAL;
 				if (status == 0)
-					*result = vm_value_cell(array);
+					*result = array;
 			}
 		}
 	}
@@ -9699,6 +10162,7 @@ environment_resize_size_array(
 	}
 
 	/* Succeeded: the array of the size, or the reason there is none. */
+	vm_pin_leave(window->realm->heap, mark);
 	return status;
 }
 
@@ -10162,6 +10626,7 @@ environment_intersection_measure(
 	size_t index;
 	int *previous;
 	int level;
+	size_t mark;
 	int status;
 
 	/* The targets, and the document they are measured in: the window's, or the root's. */
@@ -10204,6 +10669,10 @@ environment_intersection_measure(
 	}
 	targets = observer->targets.items;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &entry);
+
 	/* An entry for each target whose share moved past a threshold (or the first report). */
 	for (index = 0; index < count && status == 0; index++) {
 		area_target = items[index].target_rect[2] * items[index].target_rect[3];
@@ -10235,6 +10704,10 @@ environment_intersection_measure(
 
 	/* Succeeded: the entries wait for their task. */
 	free(items);
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
 	return status;
 }
 
@@ -10560,6 +11033,9 @@ environment_performance_observer_construct(
 
 	UNUSED_PARAMETER(receiver);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &callback);
+
 	/* WebIDL callback conversion rejects both missing and non-callable arguments. */
 	*result = VM_VALUE_UNDEFINED;
 	callback = js_argument(args, count, 0);
@@ -10665,6 +11141,7 @@ environment_performance_entry_types(
 	int is_cell;
 	int done;
 	int kind;
+	size_t mark;
 	int status;
 
 	/* WebIDL sequences require an object, even though primitive JS strings are iterable. */
@@ -10674,6 +11151,11 @@ environment_performance_entry_types(
 		status = vm_throw_type_error(realm, "entryTypes must be an iterable object");
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &value);
 
 	/* A getter may have produced a sequence with no other owning reference. */
 	roots[0] = vm_value_as_cell(sequence);
@@ -10735,10 +11217,13 @@ cleanup:
 	}
 
 	/* A partial conversion cannot register a partially observed type set. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the complete sequence determines whether real marks are supported. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -10782,6 +11267,10 @@ environment_performance_observe(
 	status = environment_performance_observer_of(realm, receiver, &observer);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &options);
+	vm_pin_local(realm->heap, &value);
 
 	/* Null and undefined become empty dictionaries; other primitives are rejected. */
 	options = js_argument(args, count, 0);
@@ -11218,8 +11707,8 @@ environment_performance_dispatch(
 	struct environment_performance_observer *observer;
 	struct vm_function *callee;
 	struct bind_window *window;
-	struct vm_object *notify;
-	struct vm_object *options;
+	vm_value notify;
+	vm_value options;
 	struct vm_cell *roots[3];
 	vm_value snapshot;
 	vm_value list;
@@ -11230,6 +11719,7 @@ environment_performance_dispatch(
 	unsigned index;
 	unsigned registered;
 	uint32_t position;
+	size_t slot;
 	int status;
 
 	UNUSED_PARAMETER(receiver);
@@ -11255,6 +11745,17 @@ environment_performance_dispatch(
 		roots[index] = NULL;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 3U; slot++)
+		callback_args[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, callback_args, 3U);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &notify);
+	vm_pin_local(realm->heap, &options);
+	vm_pin_local(realm->heap, &returned);
+	vm_pin_local(realm->heap, &snapshot);
+	vm_pin_local(realm->heap, &wrapper);
+
 	/* No collector depends on this native task's conservative C stack. */
 	for (index = 0; index < 3U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
@@ -11272,14 +11773,14 @@ environment_performance_dispatch(
 
 	/* A genuine private array retains every original observer throughout dispatch. */
 	roots[0] = vm_value_as_cell(snapshot);
-	notify = (struct vm_object *)roots[0];
-	for (position = 0U; position < notify->length; position++) {
+	notify = vm_value_cell((struct vm_object *)roots[0]);
+	for (position = 0U; position < vm_object_of(notify)->length; position++) {
 		/* An earlier callback or microtask can retire the actual owning frame. */
 		if (window->detached)
 			break;
 
 		/* This snapshot contains only genuine wrappers published by native registration. */
-		wrapper = notify->elements[position];
+		wrapper = vm_object_of(notify)->elements[position];
 		observer = NULL;
 		status = environment_performance_observer_of(realm, wrapper, &observer);
 		if (status != 0)
@@ -11296,16 +11797,16 @@ environment_performance_dispatch(
 
 		/* A callback or one of its microtasks may collect while this exact list remains in use. */
 		roots[1] = vm_value_as_cell(list);
-		options = vm_object_create(realm->heap, realm->object_prototype);
-		if (options == NULL) {
+		options = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+		if (options == VM_VALUE_EMPTY) {
 			status = ENOMEM;
 			goto cleanup;
 		}
 
 		/* Only the first delivery after observe reports the real mark-only dropped count of zero. */
-		roots[2] = &options->cell;
+		roots[2] = vm_value_as_cell(options);
 		if (observer->dropped_required) {
-			status = js_builtin_value(realm, options, "droppedEntriesCount", vm_value_int32(0), VM_PROPERTY_DEFAULT);
+			status = js_builtin_value(realm, vm_object_of(options), "droppedEntriesCount", vm_value_int32(0), VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
 
@@ -11316,7 +11817,7 @@ environment_performance_dispatch(
 		/* The callback receives the actual list, observer identity and ordinary options dictionary. */
 		callback_args[0] = list;
 		callback_args[1] = wrapper;
-		callback_args[2] = vm_value_cell(options);
+		callback_args[2] = options;
 		if (observer->incumbent != NULL)
 			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
 		status = vm_call(realm, observer->callback, wrapper, callback_args, 3U, &returned);
@@ -11510,30 +12011,47 @@ environment_performance_enumerate(
 	struct vm_property property;
 	vm_value key;
 	int found;
+	vm_value prototype_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
 
 	/* Preserve actual native method identities and their writable/configurable flags. */
 	for (; operation->name != NULL; operation++) {
 		key = vm_key_from_ascii(realm->heap, operation->name);
-		if (key == VM_VALUE_EMPTY)
+		if (key == VM_VALUE_EMPTY) {
+			vm_pin_leave(realm->heap, mark);
 			return ENOMEM;
+		}
 
 		/* The just-installed method must exist as an own prototype property. */
-		found = vm_object_get_own(realm->heap, prototype, key, &property);
-		if (found < 0)
-			return vm_lookup_status(found);
+		found = vm_object_get_own(realm->heap, vm_object_of(prototype_value), key, &property);
+		if (found < 0) {
+			status = vm_lookup_status(found);
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 
 		/* Missing native members make interface publication incomplete. */
-		if (found == 0)
+		if (found == 0) {
+			vm_pin_leave(realm->heap, mark);
 			return EINVAL;
+		}
 
 		/* Enumerability is the only refined flag. */
-		status = vm_object_define(realm->heap, prototype, key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
-		if (status != 0)
+		status = vm_object_define(realm->heap, vm_object_of(prototype_value), key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* Succeeded: every native operation has its WebIDL prototype descriptor. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -11544,9 +12062,9 @@ environment_install_performance_observer(
 	struct environment_timeline *timeline)
 {
 	struct vm_realm *realm;
-	struct vm_object *prototype;
-	struct vm_object *array;
-	struct vm_function *constructor;
+	vm_value prototype;
+	vm_value array;
+	vm_value constructor;
 	struct vm_function *function;
 	struct vm_accessor *accessor;
 	struct vm_property property;
@@ -11558,28 +12076,43 @@ environment_install_performance_observer(
 	unsigned types;
 	int found;
 	int done;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &array);
+	vm_pin_local(window->realm->heap, &constructor);
+	vm_pin_local(window->realm->heap, &prototype);
+	vm_pin_local(window->realm->heap, &value);
 
 	/* Read the pristine native constructor through its private installed prototype, never a mutable global lookup. */
 	realm = window->realm;
-	prototype = window->prototypes[BIND_PERFORMANCE_OBSERVER];
+	prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_OBSERVER]);
 	key = vm_key_from_ascii(realm->heap, "constructor");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(window->realm->heap, mark);
 		return ENOMEM;
+	}
 
 	/* Window interface installation already published this exact real constructor. */
-	found = vm_object_get_own(realm->heap, prototype, key, &property);
-	if (found < 0)
-		return vm_lookup_status(found);
+	found = vm_object_get_own(realm->heap, vm_object_of(prototype), key, &property);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		vm_pin_leave(window->realm->heap, mark);
+		return status;
+	}
 
 	/* An absent native constructor cannot provide a working observer. */
-	if (found == 0)
+	if (found == 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return EINVAL;
+	}
 
 	/* Constructor-native data binds future instances to their relevant timeline even after global replacement. */
-	constructor = (struct vm_function *)vm_value_as_cell(*property.value);
-	constructor->data = vm_value_cell(timeline);
-	vm_heap_barrier(realm->heap, &constructor->object.cell, timeline);
+	constructor = *property.value;
+	vm_function_of(constructor)->data = vm_value_cell(timeline);
+	vm_heap_barrier(realm->heap, vm_value_as_cell(constructor), timeline);
 	registered = 0U;
 	for (index = 0; index < 3U; index++) {
 		roots[index] = NULL;
@@ -11596,21 +12129,21 @@ environment_install_performance_observer(
 	}
 
 	/* A real array contains only entry types backed by an actual native producer and delivery path. */
-	array = vm_array_create(realm->heap, realm->array_prototype);
-	if (array == NULL) {
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Array ownership precedes allocating its supported-type strings. */
-	roots[0] = &array->cell;
+	roots[0] = vm_value_as_cell(array);
 	for (types = 0U; environment_supported_entry_types[types] != NULL; types++) {
 		status = bind_string(realm, environment_supported_entry_types[types], &value);
 		if (status != 0)
 			goto cleanup;
 
 		/* Define an immutable enumerable own index without invoking inherited setters. */
-		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)types), value, VM_PROPERTY_ENUMERABLE);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)types), value, VM_PROPERTY_ENUMERABLE);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -11623,12 +12156,12 @@ environment_install_performance_observer(
 	}
 
 	/* Preserve the actual array while making its native length readonly. */
-	status = vm_object_define(realm->heap, array, key, vm_value_int32((int32_t)types), 0U);
+	status = vm_object_define(realm->heap, vm_object_of(array), key, vm_value_int32((int32_t)types), 0U);
 	if (status != 0)
 		goto cleanup;
 
 	/* Prevent all further own-property additions through the ordinary object implementation. */
-	status = vm_object_prevent_extensions(array, &done);
+	status = vm_object_prevent_extensions(vm_object_of(array), &done);
 	if (status != 0)
 		goto cleanup;
 
@@ -11645,8 +12178,8 @@ environment_install_performance_observer(
 
 	/* Getter construction is complete before its accessor allocates. */
 	roots[1] = &function->object.cell;
-	function->data = vm_value_cell(array);
-	vm_heap_barrier(realm->heap, &function->object.cell, array);
+	function->data = array;
+	vm_heap_barrier(realm->heap, &function->object.cell, vm_object_of(array));
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
 	if (accessor == NULL) {
 		status = ENOMEM;
@@ -11655,7 +12188,7 @@ environment_install_performance_observer(
 
 	/* WebIDL static attributes are enumerable/configurable accessors with no setter. */
 	roots[2] = &accessor->cell;
-	status = js_builtin_value(realm, &constructor->object, "supportedEntryTypes", vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	status = js_builtin_value(realm, vm_object_of(constructor), "supportedEntryTypes", vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		goto cleanup;
 
@@ -11669,13 +12202,13 @@ environment_install_performance_observer(
 	vm_heap_barrier(realm->heap, &function->object.cell, timeline);
 	timeline->dispatch = vm_value_cell(function);
 	vm_heap_barrier(realm->heap, &timeline->cell, function);
-	status = environment_performance_enumerate(realm, prototype, environment_performance_observer_operations);
+	status = environment_performance_enumerate(realm, vm_object_of(prototype), environment_performance_observer_operations);
 	if (status != 0)
 		goto cleanup;
 
 	/* Native list query methods expose the same standard enumerable operation descriptors. */
-	prototype = window->prototypes[BIND_PERFORMANCE_OBSERVER_ENTRY_LIST];
-	status = environment_performance_enumerate(realm, prototype, environment_performance_list_operations);
+	prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_OBSERVER_ENTRY_LIST]);
+	status = environment_performance_enumerate(realm, vm_object_of(prototype), environment_performance_list_operations);
 	if (status != 0)
 		goto cleanup;
 
@@ -11685,7 +12218,7 @@ environment_install_performance_observer(
 		goto cleanup;
 
 	/* A delivered list identifies its actual native interface. */
-	status = environment_install_entry_tag(realm, prototype, "PerformanceObserverEntryList");
+	status = environment_install_entry_tag(realm, vm_object_of(prototype), "PerformanceObserverEntryList");
 	if (status != 0)
 		goto cleanup;
 
@@ -11697,9 +12230,12 @@ cleanup:
 	}
 
 	/* Failed metadata publication leaves Window initialization incomplete. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: real native mark observers replace the unused Prelude fallback. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }

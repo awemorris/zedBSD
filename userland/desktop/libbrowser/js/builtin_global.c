@@ -54,45 +54,62 @@ int
 js_builtin_install_global(
 	struct vm_realm *realm)
 {
-	struct vm_object *number;
+	vm_value number;
 	vm_value key;
 	vm_value value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &number);
+	vm_pin_local(realm->heap, &value);
 
 	/* Number, which shares parseInt and parseFloat. */
 	key = vm_key_from_ascii(realm->heap, "Number");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	error = vm_object_get(realm->heap, realm->global, key, &value);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	number = (struct vm_object *)vm_value_as_cell(value);
+	}
+	number = value;
 
 	/* The functions. */
-	error = global_define_both(realm, number, "parseInt", 2, global_parse_int);
+	error = global_define_both(realm, vm_object_of(number), "parseInt", 2, global_parse_int);
 	if (error == 0)
-		error = global_define_both(realm, number, "parseFloat", 1, global_parse_float);
+		error = global_define_both(realm, vm_object_of(number), "parseFloat", 1, global_parse_float);
 	if (error == 0)
 		error = js_builtin_method(realm, realm->global, "isNaN", 1, global_is_nan);
 	if (error == 0)
 		error = js_builtin_method(realm, realm->global, "isFinite", 1, global_is_finite);
 	if (error == 0)
 		error = js_builtin_method(realm, realm->global, "eval", 1, global_eval);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* The realm's eval, which a direct eval must call, and what runs one. */
 	key = vm_key_from_ascii(realm->heap, "eval");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	error = vm_object_get(realm->heap, realm->global, key, &value);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	realm->intrinsics[VM_INTRINSIC_EVAL] = (struct vm_object *)vm_value_as_cell(value);
 	realm->direct_eval = global_direct_eval;
 	realm->lazy_compile = js_lazy_compile;
 
 	/* Succeeded: the global functions are installed. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -732,14 +749,25 @@ global_run_eval(
 	unsigned how;
 	uint16_t flags;
 	int kind;
+	vm_value caller_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	caller_value = vm_value_cell(caller);
+	vm_pin_argument(realm->heap, &caller_value);
+	vm_pin_argument(realm->heap, &env);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
 	*result = VM_VALUE_UNDEFINED;
 	if (realm->compile_strings != NULL) {
 		status = realm->compile_strings(realm, source);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The source's characters. */
@@ -747,6 +775,7 @@ global_run_eval(
 	status = vm_string_append_units(source, &units);
 	if (status != 0) {
 		wb_units_release(&units);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
@@ -779,14 +808,18 @@ global_run_eval(
 	/* A syntax error is a SyntaxError, too deep a source a RangeError; what is not supported yet an Error. */
 	if (status == EINVAL) {
 		kind = js_syntax_error_kind(&error);
-		return vm_throw_error(realm, kind, error.message);
-	}
-	if (status != 0)
+		status = vm_throw_error(realm, kind, error.message);
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 
 	/* A direct eval's code sees its caller's scope objects, and is reported as its source. */
-	if (caller != NULL) {
-		function->scope = caller->scope;
+	if (caller_value != VM_VALUE_EMPTY) {
+		function->scope = vm_function_of(caller_value)->scope;
 		vm_heap_barrier_value(realm->heap, &function->object.cell, function->scope);
 	}
 
@@ -794,27 +827,32 @@ global_run_eval(
 	 * The code belongs to the script that is running, marked as made at run time.  When none is known it has no URL and no
 	 * trust, and is no script's: the incumbent is looked for past it, as it is past code a script did not make.
 	 */
-	parent = vm_script_source_of(caller != NULL ? caller->source : vm_running_source(realm));
-	if (parent == NULL && caller == NULL && realm->caller != NULL && realm->caller != realm)
+	parent = vm_script_source_of(caller_value != VM_VALUE_EMPTY ? vm_function_of(caller_value)->source : vm_running_source(realm));
+	if (parent == NULL && caller_value == VM_VALUE_EMPTY && realm->caller != NULL && realm->caller != realm)
 		parent = vm_script_source_of(vm_running_source(realm->caller));
 	root = &function->object.cell;
 	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (parent != NULL)
 		made = vm_script_source_create(realm->heap, parent->url, parent->base,
 		    VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED | VM_SOURCE_NO_SCRIPT)));
 	else
 		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC | VM_SOURCE_NO_SCRIPT);
 	vm_heap_remove_root(realm->heap, &root);
-	if (made == NULL)
+	if (made == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	js_builtin_source_origin(realm, made);
 	function->source = vm_value_cell(made);
 	vm_heap_barrier(realm->heap, &function->object.cell, &made->cell);
 
 	/* The run. */
 	status = vm_call(realm, vm_value_cell(function), this_value, NULL, 0, result);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -872,19 +910,33 @@ global_define_both(
 	unsigned length,
 	vm_native native)
 {
-	struct vm_function *function;
+	vm_value function;
+	struct vm_function *made;
+	vm_value number_value;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+	number_value = vm_value_cell(number);
+	vm_pin_argument(realm->heap, &number_value);
+
 	/* The function, then the two properties. */
-	error = js_builtin_function(realm, name, length, native, NULL, &function);
+	error = js_builtin_function(realm, name, length, native, NULL, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, realm->global, name, vm_value_cell(function), JS_BUILTIN_METHOD);
+		function = vm_value_cell(made);
 	if (error == 0)
-		error = js_builtin_value(realm, number, name, vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (error != 0)
+		error = js_builtin_value(realm, realm->global, name, function, JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(number_value), name, function, JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the function is defined. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

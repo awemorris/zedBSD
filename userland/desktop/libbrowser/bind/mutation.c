@@ -707,38 +707,57 @@ bind_mutation_custom(
 {
 	struct mutation_observer *observer;
 	struct bind_window *window;
-	struct vm_object *source;
-	struct vm_object *array;
+	vm_value source;
+	vm_value array;
 	struct vm_cell *roots[3];
 	vm_value member;
 	vm_value made;
 	uint32_t index;
 	unsigned registered;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_argument(realm->heap, &names);
+	vm_pin_local(realm->heap, &source);
+	source = VM_VALUE_EMPTY;
 
 	/* Only a MutationObserver of a window that still takes records. */
 	status = mutation_observer_of(realm, value, &observer);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	window = mutation_owner_window(observer);
-	if (window == NULL)
+	if (window == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* The names are a dense array of strings, or nothing. */
-	source = NULL;
+	source = VM_VALUE_EMPTY;
 	if (names != VM_VALUE_NULL && names != VM_VALUE_UNDEFINED) {
-		if (!vm_value_is_object(names))
-			return vm_throw_type_error(realm, "The custom element attribute names are not an array.");
-		source = (struct vm_object *)vm_value_as_cell(names);
-		if ((source->flags & VM_OBJECT_ARRAY) == 0)
-			return vm_throw_type_error(realm, "The custom element attribute names are not an array.");
+		if (!vm_value_is_object(names)) {
+			status = vm_throw_type_error(realm, "The custom element attribute names are not an array.");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
+		source = names;
+		if ((vm_object_of(source)->flags & VM_OBJECT_ARRAY) == 0) {
+			status = vm_throw_type_error(realm, "The custom element attribute names are not an array.");
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 	}
 
 	/* The observer, the names and their copy stay alive while the copy is made (making it may collect). */
 	memset(roots, 0, sizeof(roots));
 	roots[0] = &observer->cell;
-	if (source != NULL)
-		roots[1] = &source->cell;
+	if (source != VM_VALUE_EMPTY)
+		roots[1] = vm_value_as_cell(source);
 	registered = 0;
 	status = 0;
 	for (index = 0; index < 3U; index++) {
@@ -749,15 +768,15 @@ bind_mutation_custom(
 	}
 
 	/* The names are copied (as observe copies attributeFilter), each checked to be a string. */
-	if (status == 0 && source != NULL) {
+	if (status == 0 && source != VM_VALUE_EMPTY) {
 		do {
 			status = js_builtin_array(realm, NULL, 0, &made);
 			if (status != 0)
 				break;
 			roots[2] = vm_value_as_cell(made);
-			array = (struct vm_object *)roots[2];
-			for (index = 0; index < source->length; index++) {
-				member = index < source->element_capacity ? source->elements[index] : VM_VALUE_EMPTY;
+			array = vm_value_cell((struct vm_object *)roots[2]);
+			for (index = 0; index < vm_object_of(source)->length; index++) {
+				member = index < vm_object_of(source)->element_capacity ? vm_object_of(source)->elements[index] : VM_VALUE_EMPTY;
 				if (member == VM_VALUE_EMPTY || !vm_value_is_string(member)) {
 					status = vm_throw_type_error(realm, "A custom element attribute name is not a string.");
 					break;
@@ -766,7 +785,7 @@ bind_mutation_custom(
 					status = EOVERFLOW;
 					break;
 				}
-				status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), member, VM_PROPERTY_DEFAULT);
+				status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), member, VM_PROPERTY_DEFAULT);
 				if (status != 0)
 					break;
 			}
@@ -787,10 +806,13 @@ bind_mutation_custom(
 	}
 
 	/* Conversion and allocation failures keep their status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the window's custom elements report to the observer. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1387,6 +1409,13 @@ mutation_notify(
 	/* The oldest first (an empty list has no array to sort). */
 	if (total > 1U)
 		qsort(items, total, sizeof(*items), mutation_compare_priority);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &ignored);
 
 	/* Each observer is served at its turn; a callback may retire a window, whose observers then have nothing left. */
 	for (index = 0; index < agent->notifying.count; index++) {
@@ -2509,6 +2538,7 @@ mutation_record_list(
 	struct vm_object **slot;
 	struct vm_object *wrapper;
 	vm_value made;
+	size_t mark;
 	int status;
 
 	/* A list that was read once is the same object again. */
@@ -2532,14 +2562,20 @@ mutation_record_list(
 	if (window == NULL)
 		return EINVAL;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+
 	/* An attribute or character data change has an empty NodeList; a child-list change has a snapshot of its nodes. */
 	if (record->kind != MUTATION_RECORD_CHILD_LIST) {
 		status = bind_empty_node_list(window, &made);
 	} else {
 		status = bind_static_node_list(window->realm, record->target, mutation_nodes_array(nodes), nodes->count, &made);
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* A snapshot takes the prototype of its node's document; a record's list takes that of the record's window. */
 	wrapper = (struct vm_object *)vm_value_as_cell(made);
@@ -2554,6 +2590,7 @@ mutation_record_list(
 	*result = made;
 
 	/* Succeeded: the list is reported. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2879,6 +2916,9 @@ mutation_observer_construct(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &callback);
+
 	/* The one argument is the function that receives the records. */
 	*result = VM_VALUE_UNDEFINED;
 	callback = js_argument(args, count, 0);
@@ -3195,50 +3235,72 @@ mutation_options(
 	int child_list;
 	int subtree;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &options);
+	vm_pin_local(realm->heap, &value);
 
 	/* Dictionary members are read in WebIDL lexicographic order, treating undefined as absent. */
 	memset(settings, 0, sizeof(*settings));
 	status = bind_get_option(realm, options, "attributeFilter", &filter_present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Sequence conversion happens before any later dictionary getter can run. */
 	if (filter_present) {
 		status = mutation_filter(realm, value, filter);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* A present old-value option also affects the default attributes flag. */
 	status = mutation_boolean(realm, options, "attributeOldValue", &old_present, &attribute_old_value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* An explicit attributes value must not be confused with its omitted default. */
 	status = mutation_boolean(realm, options, "attributes", &attributes_present, &attributes);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Character data is registered, and its changes make records. */
 	status = mutation_boolean(realm, options, "characterData", &character_present, &character_data);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Its dictionary validation follows the same optional-boolean default rule. */
 	status = mutation_boolean(realm, options, "characterDataOldValue", &character_old_present, &character_old_value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Child-list registration keeps its ordinary default and scope. */
 	status = mutation_boolean(realm, options, "childList", &present, &child_list);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Subtree applies independently to the enabled mutation kinds. */
 	status = mutation_boolean(realm, options, "subtree", &present, &subtree);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Presence, including false oldValue and an empty filter, enables an omitted attributes flag. */
 	if (!attributes_present && (old_present || filter_present))
@@ -3251,24 +3313,28 @@ mutation_options(
 	/* A dictionary with no enabled mutation kind cannot establish an observation. */
 	if (!child_list && !attributes && !character_data) {
 		status = vm_throw_type_error(realm, "MutationObserver has no enabled mutation type.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* Explicitly disabling attributes is incompatible with requesting old attribute values. */
 	if (attribute_old_value && !attributes) {
 		status = vm_throw_type_error(realm, "attributeOldValue requires attributes.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* A present filter likewise requires attribute observation, even when it is empty. */
 	if (filter_present && !attributes) {
 		status = vm_throw_type_error(realm, "attributeFilter requires attributes.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* The character-data options cannot contradict their own enabled flag. */
 	if (character_old_value && !character_data) {
 		status = vm_throw_type_error(realm, "characterDataOldValue requires characterData.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
@@ -3290,6 +3356,7 @@ mutation_options(
 	settings->attribute_filter = NULL;
 	if (filter_present)
 		settings->attribute_filter = *filter;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -3303,19 +3370,27 @@ mutation_boolean(
 	int *enabled)
 {
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* Dictionary lookup runs the actual inherited getter exactly once. */
 	*enabled = 0;
 	status = bind_get_option(realm, options, name, present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Only a defined member contributes its Boolean conversion. */
 	if (*present)
 		*enabled = vm_to_boolean(value);
 
 	/* Succeeded: absence and the converted value remain independent outputs. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -3327,7 +3402,7 @@ mutation_filter(
 	struct vm_cell **filter)
 {
 	struct vm_cell *roots[4];
-	struct vm_object *array;
+	vm_value array;
 	struct vm_string *name;
 	vm_value iterator;
 	vm_value member;
@@ -3337,6 +3412,7 @@ mutation_filter(
 	int object;
 	int cell;
 	int done;
+	size_t mark;
 	int status;
 
 	/* WebIDL sequences require an object before consulting its iterator. */
@@ -3358,6 +3434,13 @@ mutation_filter(
 		registered++;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &member);
+
 	/* Conversion publishes only a private caller-rooted array, never the original sequence. */
 	if (status == 0) {
 		do {
@@ -3371,7 +3454,7 @@ mutation_filter(
 			if (status != 0)
 				break;
 			*filter = vm_value_as_cell(made);
-			array = (struct vm_object *)*filter;
+			array = vm_value_cell((struct vm_object *)*filter);
 
 			/* Each member becomes a string before the next observable iterator step. */
 			for (;;) {
@@ -3391,13 +3474,13 @@ mutation_filter(
 				roots[3] = &name->cell;
 
 				/* The private array uses the VM's bounded integer-index representation. */
-				if (array->length > INT32_MAX) {
+				if (vm_object_of(array)->length > INT32_MAX) {
 					status = EOVERFLOW;
 					break;
 				}
 
 				/* Store the converted string, not the original mutable member. */
-				status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
+				status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_of(array)->length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
 				if (status != 0)
 					break;
 			}
@@ -3411,10 +3494,13 @@ mutation_filter(
 	}
 
 	/* Preserve conversion, iteration and allocation failures precisely. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the caller owns an independent sequence of converted names. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -3513,18 +3599,30 @@ mutation_reactions(
 	vm_value array;
 	vm_value arguments[2];
 	vm_value ignored;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &ignored);
 
 	(void)context;
 	window = bind_window_of(realm);
-	if (window == NULL || window->mutation_agent == NULL)
+	if (window == NULL || window->mutation_agent == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 	agent = window->mutation_agent;
 	for (;;) {
 		observer = mutation_reactions_next(agent);
 		if (observer == NULL) {
 			if (!deferred)
 				mutation_reactions_settle(agent);
+			vm_pin_leave(realm->heap, mark);
 			return 0;
 		}
 
@@ -3534,19 +3632,26 @@ mutation_reactions(
 			wb_vector_clear(&observer->records);
 			continue;
 		}
-		if (deferred)
-			return mutation_notify_queue(owner);
+		if (deferred) {
+			status = mutation_notify_queue(owner);
+			vm_pin_leave(realm->heap, mark);
+			return status;
+		}
 
 		/* The records leave the observer as one array, made in the callback's realm. */
 		callback = mutation_callback_window(observer, owner);
 		status = js_builtin_array(callback->realm, observer->records.items, (uint32_t)observer->records.count, &array);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		wb_vector_clear(&observer->records);
 		array_root = vm_value_as_cell(array);
 		status = vm_heap_add_root(realm->heap, &array_root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		arguments[0] = array;
 		arguments[1] = vm_value_cell(observer->wrapper);
 		if (observer->incumbent != NULL)
@@ -3558,7 +3663,9 @@ mutation_reactions(
 
 		/* An exception of the callback is said in its window, and the native call goes on. */
 		status = bind_callback_status(callback, status, "a custom element reaction");
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 }

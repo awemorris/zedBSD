@@ -709,16 +709,22 @@ bind_get_elements_by_class_name(
 {
 	struct dom_node *root;
 	struct vm_string *classes;
-	struct vm_object *names;
+	vm_value names;
 	struct vm_cell *roots[3];
 	unsigned slot;
 	unsigned registered;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
 	/* The root, and the class names. */
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &names);
 
 	/* Retain the fresh query string and token list. */
 	roots[0] = NULL;
@@ -741,16 +747,17 @@ bind_get_elements_by_class_name(
 	if (status != 0)
 		goto cleanup;
 	roots[1] = &classes->cell;
-	status = bind_array_create(realm, &names);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		goto cleanup;
-	roots[2] = &names->cell;
-	status = bind_split_classes(realm, classes, names);
+	names = vm_value_cell(made);
+	roots[2] = vm_value_as_cell(names);
+	status = bind_split_classes(realm, classes, vm_object_of(names));
 	if (status != 0)
 		goto cleanup;
 
 	/* No class names make a collection that stays empty. */
-	status = bind_collection_class_name(realm, root, names, result);
+	status = bind_collection_class_name(realm, root, vm_object_of(names), result);
 
 cleanup:
 	/* Return no root that points into the native query frame. */
@@ -760,10 +767,13 @@ cleanup:
 	}
 
 	/* A failed token split or allocation cannot report a collection. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the caller owns the live collection. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -787,10 +797,17 @@ bind_split_classes(
 	unsigned registered;
 	int space;
 	int units_ready;
+	vm_value names_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	names_value = vm_value_cell(names);
+	vm_pin_argument(realm->heap, &names_value);
+
 	/* Keep the destination and each new atom alive until its property owns it. */
-	roots[0] = &names->cell;
+	roots[0] = vm_value_as_cell(names_value);
 	roots[1] = NULL;
 	registered = 0;
 	units_ready = 0;
@@ -838,7 +855,7 @@ bind_split_classes(
 			roots[1] = &atom->cell;
 
 			/* The name at the array's end. */
-			status = vm_object_define(realm->heap, names, vm_value_int32((int32_t)names->length), vm_value_cell(atom), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(names_value), vm_value_int32((int32_t)vm_object_of(names_value)->length), vm_value_cell(atom), VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
 		}
@@ -862,10 +879,13 @@ cleanup:
 	}
 
 	/* An allocation or property write failure leaves the list incomplete. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the names are in the array. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

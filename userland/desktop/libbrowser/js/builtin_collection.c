@@ -70,6 +70,15 @@ struct collection_table {
 	uint32_t reserved;
 };
 
+/* Reads a value as the collection_table it is, until the next call that may collect. */
+static __inline struct collection_table *
+collection_table_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct collection_table *)(void *)vm_value_as_cell(value);
+}
+
 static void collection_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void collection_weak_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void collection_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
@@ -372,69 +381,94 @@ collection_install_one(
 	struct vm_object **prototype)
 {
 	const struct collection_method *method;
-	struct vm_function *constructor;
+	vm_value constructor;
 	struct vm_function *function;
 	struct vm_accessor *accessor;
-	struct vm_object *made;
+	vm_value made;
 	uint32_t bit;
+	struct vm_function *made_function;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &made);
+
 	/* The prototype and the constructor (whose data is its kind). */
-	made = vm_object_create(realm->heap, realm->object_prototype);
-	if (made == NULL)
+	made = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (made == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	error = js_builtin_constructor(realm, name, 0, collection_call, collection_construct, made, &constructor);
-	if (error != 0)
+	}
+	error = js_builtin_constructor(realm, name, 0, collection_call, collection_construct, vm_object_of(made), &made_function);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	constructor->data = vm_value_int32((int32_t)kind);
-	realm->intrinsics[VM_INTRINSIC_MAP_PROTOTYPE + (kind - VM_KIND_MAP)] = made;
+	}
+	constructor = vm_value_cell(made_function);
+	vm_function_of(constructor)->data = vm_value_int32((int32_t)kind);
+	realm->intrinsics[VM_INTRINSIC_MAP_PROTOTYPE + (kind - VM_KIND_MAP)] = vm_object_of(made);
 
 	/* The methods of this kind, each knowing the kind its this must be (its data). */
 	bit = 1U << (kind - VM_KIND_MAP);
 	for (method = collection_methods; method->name != NULL; method++) {
 		if ((method->kinds & bit) == 0U)
 			continue;
-		error = collection_define(realm, made, method->name, method->length, method->native, bit, &function);
-		if (error != 0)
+		error = collection_define(realm, vm_object_of(made), method->name, method->length, method->native, bit, &function);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* Map and Set: size, the iterator (entries for a Map, values for a Set) and species. */
 	if (kind == VM_KIND_MAP || kind == VM_KIND_SET) {
 		error = js_builtin_function(realm, "get size", 0, collection_size, NULL, &function);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 		function->data = vm_value_int32((int32_t)bit);
 		accessor = vm_accessor_create(realm->heap, vm_value_cell(function), VM_VALUE_UNDEFINED);
-		if (accessor == NULL)
+		if (accessor == NULL) {
+			vm_pin_leave(realm->heap, mark);
 			return ENOMEM;
-		error = js_builtin_value(realm, made, "size", vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
-		if (error != 0)
+		}
+		error = js_builtin_value(realm, vm_object_of(made), "size", vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 		if (kind == VM_KIND_MAP) {
-			error = collection_define(realm, made, "entries", 0, collection_entries, bit, &function);
+			error = collection_define(realm, vm_object_of(made), "entries", 0, collection_entries, bit, &function);
 		} else {
-			error = collection_define(realm, made, "values", 0, collection_values, bit, &function);
+			error = collection_define(realm, vm_object_of(made), "values", 0, collection_values, bit, &function);
 			if (error == 0)
-				error = js_builtin_value(realm, made, "keys", vm_value_cell(function), JS_BUILTIN_METHOD);
+				error = js_builtin_value(realm, vm_object_of(made), "keys", vm_value_cell(function), JS_BUILTIN_METHOD);
 		}
 
 		/* The iterator also under Symbol.iterator, and the constructor's species. */
 		if (error == 0)
-			error = js_builtin_symbol_value(realm, made, VM_SYMBOL_ITERATOR, vm_value_cell(function), JS_BUILTIN_METHOD);
+			error = js_builtin_symbol_value(realm, vm_object_of(made), VM_SYMBOL_ITERATOR, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (error == 0)
-			error = js_builtin_species(realm, &constructor->object);
-		if (error != 0)
+			error = js_builtin_species(realm, vm_object_of(constructor));
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* The tag. */
-	error = js_builtin_tag(realm, made, name);
-	if (error != 0)
+	error = js_builtin_tag(realm, vm_object_of(made), name);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the collection is installed. */
-	*prototype = made;
+	*prototype = vm_object_of(made);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -475,7 +509,7 @@ collection_construct(
 	const struct vm_cell_type *table_type;
 	struct collection_table *table;
 	struct vm_object *prototype;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_function *constructor;
 	vm_value new_target;
 	uint32_t kind;
@@ -489,14 +523,17 @@ collection_construct(
 	kind = (uint32_t)vm_value_as_int32(constructor->data);
 	new_target = realm->new_target;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &object);
+
 	/* The object from new.target's prototype, of the kind. */
 	status = vm_construct_prototype(realm, new_target, realm->intrinsics[VM_INTRINSIC_MAP_PROTOTYPE + (kind - VM_KIND_MAP)], &prototype);
 	if (status != 0)
 		return status;
-	object = vm_object_create(realm->heap, prototype);
-	if (object == NULL)
+	object = vm_value_cell(vm_object_create(realm->heap, prototype));
+	if (object == VM_VALUE_EMPTY)
 		return ENOMEM;
-	object->kind = kind;
+	vm_object_of(object)->kind = kind;
 
 	/* Its empty table, a weak one for a weak collection. */
 	table_type = &collection_type;
@@ -505,16 +542,16 @@ collection_construct(
 	table = vm_heap_alloc(realm->heap, table_type, sizeof(*table));
 	if (table == NULL)
 		return ENOMEM;
-	object->internal = vm_value_cell(table);
-	vm_heap_barrier(realm->heap, &object->cell, &table->cell);
+	vm_object_of(object)->internal = vm_value_cell(table);
+	vm_heap_barrier(realm->heap, vm_value_as_cell(object), &table->cell);
 
 	/* The iterable's values or entries. */
-	status = collection_fill(realm, vm_value_cell(object), kind, js_argument(args, count, 0));
+	status = collection_fill(realm, object, kind, js_argument(args, count, 0));
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the collection. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 
@@ -541,29 +578,47 @@ collection_fill(
 	int callable;
 	int is_object;
 	int done;
+	size_t mark;
 	int status;
 
 	/* Nothing to add. */
 	if (iterable == VM_VALUE_UNDEFINED || iterable == VM_VALUE_NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &adder);
+	vm_pin_argument(realm->heap, &collection);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &item);
+	vm_pin_argument(realm->heap, &iterable);
+	vm_pin_local(realm->heap, &iterator);
+	pair[0] = VM_VALUE_UNDEFINED;
+	pair[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pair, 2U);
+
 	/* The collection's own adder. */
 	name = "set";
 	if (kind == VM_KIND_SET || kind == VM_KIND_WEAK_SET)
 		name = "add";
 	status = vm_get(realm, collection, vm_key_from_ascii(realm->heap, name), &adder);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	callable = vm_value_is_callable(adder);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "The collection's adder is not a function");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* Each value of the iterable. */
 	status = vm_iter_start(realm, iterable, &iterator);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	for (;;) {
 		/* The step before keeps nothing alive while this one runs a script. */
 		item = VM_VALUE_UNDEFINED;
@@ -574,8 +629,10 @@ collection_fill(
 
 		/* The next item. */
 		status = vm_iter_next(realm, iterator, &item, &done);
-		if (status != 0 || done)
+		if (status != 0 || done) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 
 		/* A Map's item must be an object with the key and the value. */
 		pair[0] = item;
@@ -599,12 +656,15 @@ collection_fill(
 			status = vm_call(realm, adder, collection, pair, count, &ignored);
 		if (status == VM_THROWN) {
 			vm_iter_close(realm, iterator, 1);
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 
 		/* Any other failure ends the filling. */
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 }
 
@@ -647,17 +707,24 @@ collection_set(
 	unsigned count,
 	vm_value *result)
 {
-	struct collection_table *table;
+	vm_value table;
 	struct vm_object *object;
 	vm_value key;
 	int weak_key;
+	struct collection_table *made;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &table);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The table. */
 	*result = VM_VALUE_UNDEFINED;
-	status = collection_this(realm, this_value, collection_bits(realm), &table);
+	status = collection_this(realm, this_value, collection_bits(realm), &made);
 	if (status != 0)
 		return status;
+	table = vm_value_cell(made);
 
 	/* A WeakMap's key must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
@@ -669,11 +736,11 @@ collection_set(
 	}
 
 	/* The entry. */
-	status = collection_put(realm->heap, table, collection_normalize(key), js_argument(args, count, 1));
+	status = collection_put(realm->heap, collection_table_cast(table), collection_normalize(key), js_argument(args, count, 1));
 	if (status != 0)
 		return status;
-	vm_heap_barrier_value(realm->heap, &table->cell, key);
-	vm_heap_barrier_value(realm->heap, &table->cell, js_argument(args, count, 1));
+	vm_heap_barrier_value(realm->heap, vm_value_as_cell(table), key);
+	vm_heap_barrier_value(realm->heap, vm_value_as_cell(table), js_argument(args, count, 1));
 
 	/* Succeeded: this. */
 	*result = this_value;
@@ -689,17 +756,24 @@ collection_add(
 	unsigned count,
 	vm_value *result)
 {
-	struct collection_table *table;
+	vm_value table;
 	struct vm_object *object;
 	vm_value key;
 	int weak_key;
+	struct collection_table *made;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &table);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The table. */
 	*result = VM_VALUE_UNDEFINED;
-	status = collection_this(realm, this_value, collection_bits(realm), &table);
+	status = collection_this(realm, this_value, collection_bits(realm), &made);
 	if (status != 0)
 		return status;
+	table = vm_value_cell(made);
 
 	/* A WeakSet's value must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
@@ -712,10 +786,10 @@ collection_add(
 
 	/* The entry, whose value is its key. */
 	key = collection_normalize(key);
-	status = collection_put(realm->heap, table, key, key);
+	status = collection_put(realm->heap, collection_table_cast(table), key, key);
 	if (status != 0)
 		return status;
-	vm_heap_barrier_value(realm->heap, &table->cell, key);
+	vm_heap_barrier_value(realm->heap, vm_value_as_cell(table), key);
 
 	/* Succeeded: this. */
 	*result = this_value;
@@ -855,20 +929,32 @@ collection_for_each(
 	unsigned count,
 	vm_value *result)
 {
-	struct collection_table *table;
+	vm_value table;
 	vm_value callback;
 	vm_value arguments[3];
 	vm_value ignored;
 	uint32_t index;
 	int callable;
 	int found;
+	struct collection_table *made;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &table);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The table and the callback. */
 	*result = VM_VALUE_UNDEFINED;
-	status = collection_this(realm, this_value, collection_bits(realm), &table);
+	status = collection_this(realm, this_value, collection_bits(realm), &made);
 	if (status != 0)
 		return status;
+	table = vm_value_cell(made);
 	callback = js_argument(args, count, 0);
 	callable = vm_value_is_callable(callback);
 	if (!callable) {
@@ -877,7 +963,7 @@ collection_for_each(
 	}
 
 	/* Each entry, the walk holding the table (entries added meanwhile come too). */
-	table->holds++;
+	collection_table_cast(table)->holds++;
 	index = 0;
 	for (;;) {
 		found = js_collection_step(this_value, &index, &arguments[1], &arguments[0]);
@@ -886,7 +972,7 @@ collection_for_each(
 		arguments[2] = this_value;
 		status = vm_call(realm, callback, js_argument(args, count, 1), arguments, 3, &ignored);
 		if (status != 0) {
-			table->holds--;
+			collection_table_cast(table)->holds--;
 			return status;
 		}
 	}
@@ -960,16 +1046,26 @@ collection_iterator(
 	uint32_t iterate,
 	vm_value *result)
 {
-	struct collection_table *table;
+	vm_value table;
 	struct vm_object *object;
 	uint32_t family;
+	struct collection_table *made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &table);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* A Map or a Set. */
 	*result = VM_VALUE_UNDEFINED;
-	status = collection_this(realm, this_value, collection_bits(realm), &table);
-	if (status != 0)
+	status = collection_this(realm, this_value, collection_bits(realm), &made);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
+	table = vm_value_cell(made);
 
 	/* The family by the kind. */
 	object = (struct vm_object *)vm_value_as_cell(this_value);
@@ -979,11 +1075,14 @@ collection_iterator(
 
 	/* The iterator, which holds the table until it ends. */
 	status = js_iterator_create(realm, family, this_value, iterate, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	table->holds++;
+	}
+	collection_table_cast(table)->holds++;
 
 	/* Succeeded: the iterator. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1040,20 +1139,32 @@ collection_define(
 	uint32_t bit,
 	struct vm_function **function)
 {
+	vm_value object_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
 	/* The function, knowing its kind. */
 	error = js_builtin_function(realm, name, length, native, NULL, function);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	(*function)->data = vm_value_int32((int32_t)bit);
 
 	/* The property. */
-	error = js_builtin_value(realm, object, name, vm_value_cell(*function), JS_BUILTIN_METHOD);
-	if (error != 0)
+	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(*function), JS_BUILTIN_METHOD);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: the method is defined. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1218,6 +1329,7 @@ collection_put(
 	uint32_t hash;
 	uint32_t found;
 	uint32_t bucket;
+	size_t mark;
 	int status;
 
 	/* A key present already has its value changed. */
@@ -1228,12 +1340,19 @@ collection_put(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &key);
+	vm_pin_argument(heap, &value);
+
 	/* Room for one more entry. */
 	if (table->count == table->capacity) {
 		VM_HEAP_GROW_POINT(heap, 1, (size_t)table->capacity * 2U);
 		status = collection_grow(table);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(heap, mark);
 			return status;
+		}
 	}
 
 	/* The entry at the end, at the head of its chain. */
@@ -1248,6 +1367,7 @@ collection_put(
 	table->size++;
 
 	/* Succeeded: the entry is added. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 

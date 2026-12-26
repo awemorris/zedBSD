@@ -982,6 +982,7 @@ js_run_script_source(
 {
 	struct js_program program;
 	struct vm_function *function;
+	size_t mark;
 	int status;
 
 	/* The tree. */
@@ -990,11 +991,17 @@ js_run_script_source(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &metadata);
+
 	/* The code (the tree is no longer needed after it). */
 	status = js_compile(realm, &program, &function, error);
 	js_program_release(&program);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The source metadata, before any closure can be made. */
 	function->source = metadata;
@@ -1006,10 +1013,13 @@ js_run_script_source(
 		status = vm_call(realm, vm_value_cell(function), VM_VALUE_UNDEFINED, NULL, 0, result);
 	else
 		status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->shown), NULL, 0, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the script ran to its end. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1160,21 +1170,34 @@ js_module_evaluate(
 {
 	vm_value completion;
 	size_t index;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(module->realm->heap);
+	vm_pin_local(module->realm->heap, &completion);
+
 	/* A second call cannot repeat a module's side effects. */
-	if (module->evaluated)
-		return module->eval_status;
+	if (module->evaluated) {
+		status = module->eval_status;
+		vm_pin_leave(module->realm->heap, mark);
+		return status;
+	}
 	for (index = 0; index < module->import_count; index++) {
-		if (!module->imports[index].linked)
+		if (!module->imports[index].linked) {
+			vm_pin_leave(module->realm->heap, mark);
 			return EAGAIN;
+		}
 	}
 	status = js_module_instantiate(module);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(module->realm->heap, mark);
 		return status;
+	}
 	module->evaluated = 1;
 	status = vm_call(module->realm, vm_value_cell(module->function), VM_VALUE_UNDEFINED, NULL, 0, &completion);
 	module->eval_status = status;
+	vm_pin_leave(module->realm->heap, mark);
 	return status;
 }
 
@@ -1606,13 +1629,14 @@ module_namespace_env(
 	struct module_resolve_visit *sorted;
 	struct module_resolution found;
 	struct module_names names;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_string *text;
 	struct vm_heap *heap;
 	struct vm_env *target_env;
 	size_t index;
 	size_t count;
 	int kind;
+	size_t mark;
 	int status;
 
 	/* Made already. */
@@ -1620,18 +1644,25 @@ module_namespace_env(
 	if (*env != NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(module->realm->heap);
+	vm_pin_local(module->realm->heap, &object);
+
 	/* The environment (rooted by the module), then the object in it. */
 	heap = module->realm->heap;
 	module->namespace_env = vm_env_create(heap, NULL, 1);
-	if (module->namespace_env == NULL)
-		return ENOMEM;
-	object = vm_object_create(heap, NULL);
-	if (object == NULL) {
-		module->namespace_env = NULL;
+	if (module->namespace_env == NULL) {
+		vm_pin_leave(module->realm->heap, mark);
 		return ENOMEM;
 	}
-	vm_env_slots(module->namespace_env)[0] = vm_value_cell(object);
-	vm_heap_barrier(heap, &module->namespace_env->cell, &object->cell);
+	object = vm_value_cell(vm_object_create(heap, NULL));
+	if (object == VM_VALUE_EMPTY) {
+		module->namespace_env = NULL;
+		vm_pin_leave(module->realm->heap, mark);
+		return ENOMEM;
+	}
+	vm_env_slots(module->namespace_env)[0] = object;
+	vm_heap_barrier(heap, &module->namespace_env->cell, vm_value_as_cell(object));
 
 	/* The names that resolve to one binding, in code unit order. */
 	memset(&names, 0, sizeof(names));
@@ -1664,8 +1695,8 @@ module_namespace_env(
 	}
 	if (status == 0) {
 		table->count = 0;
-		object->internal = vm_value_cell(table);
-		vm_heap_barrier(heap, &object->cell, &table->cell);
+		vm_object_of(object)->internal = vm_value_cell(table);
+		vm_heap_barrier(heap, vm_value_as_cell(object), &table->cell);
 	}
 	for (index = 0; index < count && status == 0; index++) {
 		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
@@ -1702,15 +1733,17 @@ module_namespace_env(
 		if (text == NULL)
 			status = ENOMEM;
 		else
-			status = vm_object_define(heap, object, vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
+			status = vm_object_define(heap, vm_object_of(object), vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
 	}
 	if (status != 0) {
 		module->namespace_env = NULL;
+		vm_pin_leave(module->realm->heap, mark);
 		return status;
 	}
-	object->native_operations = &module_namespace_native;
-	object->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+	vm_object_of(object)->native_operations = &module_namespace_native;
+	vm_object_of(object)->flags |= VM_OBJECT_NOT_EXTENSIBLE;
 	*env = module->namespace_env;
+	vm_pin_leave(module->realm->heap, mark);
 	return 0;
 }
 

@@ -1562,33 +1562,52 @@ bind_check_visibility(
 	size_t index;
 	int present;
 	int shown;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+	vm_pin_local(realm->heap, &value);
 
 	/* The element and the options. */
 	node = bind_node_of(this_value);
-	if (node == NULL || node->type != DOM_ELEMENT)
-		return bind_throw_illegal(realm);
+	if (node == NULL || node->type != DOM_ELEMENT) {
+		error = bind_throw_illegal(realm);
+		vm_pin_leave(realm->heap, mark);
+		return error;
+	}
 	argument = js_argument(args, count, 0);
-	if (argument != VM_VALUE_UNDEFINED && argument != VM_VALUE_NULL && !vm_value_is_object(argument))
-		return vm_throw_type_error(realm, "The options are not an object.");
+	if (argument != VM_VALUE_UNDEFINED && argument != VM_VALUE_NULL && !vm_value_is_object(argument)) {
+		error = vm_throw_type_error(realm, "The options are not an object.");
+		vm_pin_leave(realm->heap, mark);
+		return error;
+	}
 	for (index = 0; index < 5U; index++) {
 		error = bind_get_option(realm, argument, names[index], &present, &value);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 		options[index] = present && vm_to_boolean(value);
 	}
 
 	/* The answer by the styles, on the heap: they are large. */
 	style = malloc(sizeof(*style));
-	if (style == NULL)
+	if (style == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	error = computed_shown(node->document->view != NULL ? node->document->view : bind_window_of(realm), node, options[0] || options[3], options[1] || options[4], options[2], style, &shown);
 	free(style);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: whether it is visible. */
 	*result = vm_value_boolean(shown);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2421,14 +2440,23 @@ computed_value_text(
 	struct wb_buffer text;
 	vm_value value;
 	size_t length;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	key = vm_atom_from_ascii(realm->heap, name);
-	if (key == NULL)
+	if (key == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	status = bind_computed_value(realm, element, key, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	wb_buffer_init(&text);
 	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), &text);
 	if (status == 0) {
@@ -2437,6 +2465,7 @@ computed_value_text(
 		out[length] = '\0';
 	}
 	wb_buffer_release(&text);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 

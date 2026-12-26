@@ -552,6 +552,7 @@ offscreen_context_options(
 	int is_object;
 	int present;
 	int same;
+	size_t mark;
 	int status;
 
 	/* The defaults: the picture keeps alpha, and is not read often. */
@@ -563,42 +564,59 @@ offscreen_context_options(
 	if (!is_object)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &option);
+	vm_pin_argument(realm->heap, &options);
+
 	/* Whether the picture keeps alpha. */
 	status = bind_get_option(realm, options, "alpha", &present, &option);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present)
 		*alpha = vm_to_boolean(option);
 
 	/* The color space, which has to be one of the enumeration's. */
 	status = bind_get_option(realm, options, "colorSpace", &present, &option);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present) {
 		status = bind_to_string(realm, option, &space);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		same = vm_string_equal_ascii(space, "srgb");
 		if (!same)
 			same = vm_string_equal_ascii(space, "display-p3");
 		if (!same) {
 			status = vm_throw_type_error(realm, "Failed to execute 'getContext' on 'OffscreenCanvas': The provided value is not a valid enum value of type PredefinedColorSpace.");
+			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
 	}
 
 	/* A hint that is read and not followed. */
 	status = bind_get_option(realm, options, "desynchronized", &present, &option);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Whether the picture is read often. */
 	status = bind_get_option(realm, options, "willReadFrequently", &present, &option);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present)
 		*frequently = vm_to_boolean(option);
 
 	/* Succeeded: the settings are read. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }

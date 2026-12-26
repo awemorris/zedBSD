@@ -56,14 +56,22 @@ vm_promise_new(
 	vm_value *result)
 {
 	vm_value promise;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &promise);
 
 	/* The promise is written in the slot once it is whole. */
 	status = vm_promise_create(realm, prototype, &promise);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	*result = promise;
 
 	/* Succeeded: the caller has the promise. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }

@@ -1124,6 +1124,11 @@ element_hidden_set(
 			remove = 1;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	pair[0] = VM_VALUE_UNDEFINED;
+	pair[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pair, 2U);
+
 	/* The attribute's name and its resulting value stay live through mutation. */
 	status = bind_string(realm, "hidden", &pair[0]);
 	if (status != 0)
@@ -1208,6 +1213,9 @@ element_inert_set(
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &name);
 
 	/* The attribute is there when the value is true, and not when it is false. */
 	status = bind_string(realm, "inert", &name);
@@ -2048,6 +2056,11 @@ details_open_set(
 	int open;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	pair[0] = VM_VALUE_UNDEFINED;
+	pair[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pair, 2U);
+
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
@@ -2340,24 +2353,29 @@ element_get_attribute_names(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_string *qualified;
 	struct vm_cell *array_root;
 	struct vm_cell *name_root;
 	size_t index;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* The element and an empty list that survives the string allocations. */
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
-	array_root = &array->cell;
+	array = vm_value_cell(made);
+	array_root = vm_value_as_cell(array);
 	status = vm_heap_add_root(realm->heap, &array_root);
 	if (status != 0)
 		return status;
@@ -2371,7 +2389,7 @@ element_get_attribute_names(
 		status = vm_heap_add_root(realm->heap, &name_root);
 		if (status != 0)
 			break;
-		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_cell(qualified), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), vm_value_cell(qualified), VM_PROPERTY_DEFAULT);
 		vm_heap_remove_root(realm->heap, &name_root);
 		if (status != 0)
 			break;
@@ -2381,7 +2399,7 @@ element_get_attribute_names(
 		return status;
 
 	/* Succeeded: the list is reported. */
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 
@@ -2902,6 +2920,11 @@ script_async_set(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	pair[0] = VM_VALUE_UNDEFINED;
+	pair[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pair, 2U);
+
 	/* The attribute's name and the Boolean value. */
 	asynchronous = vm_to_boolean(js_argument(args, count, 0));
 	status = bind_string(realm, "async", &pair[0]);
@@ -3334,29 +3357,44 @@ image_dimension(
 	size_t index;
 	size_t first;
 	int32_t pixels;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &attribute);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Width and height accessors belong only to actual HTML namespace img elements. */
 	status = element_this(realm, this_value, &element);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	same = vm_string_equal_ascii(element->local_name, "img");
 	if (element->ns != DOM_NS_HTML || !same) {
 		status = bind_throw_illegal(realm);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* Rendered content dimensions precede the nonrendered content-attribute fallback. */
 	status = bind_image_rendered_dimension(realm, element, name, &available, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (available)
+	}
+	if (available) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* The attribute's text. */
 	status = element_reflect_get(realm, this_value, name, &attribute);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	text = (const struct vm_string *)vm_value_as_cell(attribute);
 
 	/* Skips the leading spaces. */
@@ -3388,14 +3426,17 @@ image_dimension(
 	/* An attribute that gives no number leaves the picture's natural size (0 while it has none). */
 	if (index == first) {
 		status = image_state(realm, element, &state);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		same = strcmp(name, "width");
 		pixels = same == 0 ? state.width : state.height;
 	}
 
 	/* Succeeded: the number. */
 	*result = vm_value_int32(pixels);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

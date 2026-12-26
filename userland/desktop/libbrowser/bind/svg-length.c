@@ -1031,20 +1031,29 @@ svg_length_write(
 	double previous;
 	double factor;
 	int unit;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &argument);
 
 	/* A genuine SVGLength. */
 	state = NULL;
 	object = NULL;
 	error = svg_length_this(realm, receiver, 0, &state, &object);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* The record lives while a page's script converts the value. */
 	root = &state->cell;
 	error = vm_heap_add_root(realm->heap, &root);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* A string is parsed after it is converted; a number is a WebIDL float. */
 	number = 0;
@@ -1090,11 +1099,14 @@ svg_length_write(
 		error = svg_length_publish(state, number, unit);
 
 	vm_heap_remove_root(realm->heap, &root);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: every handle of the record reads the new attribute. */
 	*result = VM_VALUE_UNDEFINED;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

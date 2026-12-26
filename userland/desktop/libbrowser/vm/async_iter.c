@@ -44,6 +44,15 @@ struct async_record {
 	vm_value next;
 };
 
+/* Reads a value as the async_record it is, until the next call that may collect. */
+static __inline struct async_record *
+async_record_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct async_record *)(void *)vm_value_as_cell(value);
+}
+
 static void async_record_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* The cell type of the record. */
@@ -130,10 +139,16 @@ async_make_result(
 	int done,
 	vm_value *result)
 {
-	struct vm_object *object;
+	vm_value object;
 	struct async_roots roots;
 	vm_value key;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_argument(realm->heap, &value);
 
 	/* The value stays alive while the object is made. */
 	*result = VM_VALUE_UNDEFINED;
@@ -141,18 +156,18 @@ async_make_result(
 	if (status != 0)
 		goto cleanup;
 	async_root_set(&roots, 1, value);
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL) {
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	roots.slots[2] = &object->cell;
+	roots.slots[2] = vm_value_as_cell(object);
 	key = vm_key_from_ascii(realm->heap, "value");
 	if (key == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, object, key, value, VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, vm_object_of(object), key, value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 	key = vm_key_from_ascii(realm->heap, "done");
@@ -160,20 +175,23 @@ async_make_result(
 		status = ENOMEM;
 		goto cleanup;
 	}
-	status = vm_object_define(realm->heap, object, key, vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, vm_object_of(object), key, vm_value_boolean(done), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
-	*result = vm_value_cell(object);
+	*result = object;
 
 cleanup:
 	/* The slots are let go. */
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the iterator result. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -206,11 +224,20 @@ async_reject_type_error(
 	vm_value promise,
 	const char *message)
 {
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &promise);
 
 	/* The error the engine throws, taken as the reason. */
 	status = vm_throw_type_error(realm, message);
 	status = async_reject_thrown(realm, promise, status);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -227,12 +254,21 @@ async_close_quiet(
 	vm_value method;
 	vm_value ignored;
 	vm_value key;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_argument(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &method);
 
 	/* The return method, and its call when there is one. */
 	key = vm_key_from_ascii(realm->heap, "return");
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	status = vm_get_method(realm, iterator, key, &method);
 	if (status == 0 && method != VM_VALUE_UNDEFINED)
 		status = vm_call(realm, method, iterator, NULL, 0, &ignored);
@@ -240,8 +276,10 @@ async_close_quiet(
 	/* What it threw is dropped. */
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
+		vm_pin_leave(realm->heap, mark);
 		return 0;
 	}
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -267,7 +305,15 @@ vm_async_delegate_start(
 	vm_value key;
 	int is_object;
 	int sync;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &iterable);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &next);
 
 	/* The operand, the method and the unpublished record stay alive across user code. */
 	*result = VM_VALUE_UNDEFINED;
@@ -352,10 +398,13 @@ cleanup:
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the generator can keep the record in its registers. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -376,27 +425,36 @@ vm_async_delegate_call(
 	vm_value *result,
 	int *outcome)
 {
-	struct async_record *record;
+	vm_value record;
 	struct async_roots roots;
 	vm_value method;
 	vm_value key;
 	int callable;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &record);
+	vm_pin_argument(realm->heap, &sent);
+
 	/* The record, the sent value and the method stay alive through the call. */
-	record = (struct async_record *)vm_value_as_cell(record_value);
-	if (record->cell.type != &async_record_type)
+	record = record_value;
+	if (async_record_cast(record)->cell.type != &async_record_type) {
+		vm_pin_leave(realm->heap, mark);
 		return EINVAL;
+	}
 	*result = VM_VALUE_UNDEFINED;
 	*outcome = 0;
 	status = async_roots_open(realm, &roots);
 	if (status != 0)
 		goto cleanup;
-	roots.slots[1] = &record->cell;
+	roots.slots[1] = vm_value_as_cell(record);
 	async_root_set(&roots, 2, sent);
 
 	/* A next is cached, while throw and return are looked for on each abrupt resumption. */
-	method = record->next;
+	method = async_record_cast(record)->next;
 	if (how != VM_RESUME_NEXT) {
 		if (how == VM_RESUME_THROW) {
 			key = vm_key_from_ascii(realm->heap, "throw");
@@ -410,7 +468,7 @@ vm_async_delegate_call(
 			status = ENOMEM;
 			goto cleanup;
 		}
-		status = vm_get_method(realm, record->iterator, key, &method);
+		status = vm_get_method(realm, async_record_cast(record)->iterator, key, &method);
 		if (status != 0)
 			goto cleanup;
 
@@ -428,7 +486,7 @@ vm_async_delegate_call(
 				status = ENOMEM;
 				goto cleanup;
 			}
-			status = vm_get_method(realm, record->iterator, key, &method);
+			status = vm_get_method(realm, async_record_cast(record)->iterator, key, &method);
 			if (status != 0)
 				goto cleanup;
 			if (method == VM_VALUE_UNDEFINED) {
@@ -436,7 +494,7 @@ vm_async_delegate_call(
 				goto cleanup;
 			}
 			async_root_set(&roots, 3, method);
-			status = vm_call(realm, method, record->iterator, NULL, 0, result);
+			status = vm_call(realm, method, async_record_cast(record)->iterator, NULL, 0, result);
 			*outcome = 1;
 			goto cleanup;
 		}
@@ -449,17 +507,20 @@ vm_async_delegate_call(
 		status = vm_throw_type_error(realm, "yield* iterator method is not callable");
 		goto cleanup;
 	}
-	status = vm_call(realm, method, record->iterator, &sent, 1, result);
+	status = vm_call(realm, method, async_record_cast(record)->iterator, &sent, 1, result);
 
 cleanup:
 	/* The slots are let go. */
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the result and how to go on. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -474,7 +535,13 @@ vm_iter_result(
 	struct async_roots roots;
 	vm_value flag;
 	vm_value key;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &flag);
+	vm_pin_argument(realm->heap, &result);
 
 	/* The result stays alive through its getters. */
 	*value = VM_VALUE_UNDEFINED;
@@ -504,10 +571,13 @@ cleanup:
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: both are read. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -525,7 +595,13 @@ vm_async_from_sync_create(
 	struct async_record *record;
 	struct vm_object *object;
 	struct async_roots roots;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &iterator);
+	vm_pin_argument(realm->heap, &next);
 
 	/* The iterator and next stay alive while the record and the object are made. */
 	*result = VM_VALUE_UNDEFINED;
@@ -557,10 +633,13 @@ cleanup:
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the wrapper. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -609,12 +688,24 @@ async_continue(
 	vm_value wrapper;
 	vm_value reason;
 	int done;
+	vm_value record_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &promise);
+	vm_pin_local(realm->heap, &reason);
+	record_value = vm_value_cell(record);
+	vm_pin_argument(realm->heap, &record_value);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &wrapper);
 
 	/* done, then value; a throw rejects the promise. */
 	status = vm_iter_result(realm, result, &value, &done);
 	if (status != 0) {
 		status = async_reject_thrown(realm, promise, status);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 	async_root_set(roots, 3, value);
@@ -627,23 +718,31 @@ async_continue(
 		realm->exception = VM_VALUE_UNDEFINED;
 		async_root_set(roots, 4, reason);
 		if (!done && close_on_rejection) {
-			status = async_close_quiet(realm, record->iterator);
-			if (status != 0)
+			status = async_close_quiet(realm, async_record_cast(record_value)->iterator);
+			if (status != 0) {
+				vm_pin_leave(realm->heap, mark);
 				return status;
+			}
 		}
 		status = vm_promise_reject(realm, promise, reason);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	async_root_set(roots, 4, wrapper);
 
 	/* The wrapper's promise follows it: done states how the result is made, and the close applies to a rejection while going. */
-	status = vm_promise_unwrap_then(realm, wrapper, promise, record->iterator, done, close_on_rejection && !done);
-	if (status != 0)
+	status = vm_promise_unwrap_then(realm, wrapper, promise, async_record_cast(record_value)->iterator, done, close_on_rejection && !done);
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the promise waits for the value. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -691,24 +790,33 @@ vm_async_from_sync_next(
 	unsigned count,
 	vm_value *result)
 {
-	struct async_record *record;
+	vm_value record;
 	struct async_roots roots;
 	vm_value promise;
 	vm_value made;
 	int is_object;
+	struct async_record *made_nc_record;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &record);
 
 	/* The record and the promise. */
 	*result = VM_VALUE_UNDEFINED;
-	status = async_method_begin(realm, &roots, this_value, &record, &promise);
+	status = async_method_begin(realm, &roots, this_value, &made_nc_record, &promise);
 	if (status != 0)
 		goto cleanup;
+	record = vm_value_cell(made_nc_record);
 
 	/* The synchronous iterator's next, with the value when one was given. */
 	if (count > 0U) {
-		status = vm_call(realm, record->next, record->iterator, args, 1, &made);
+		status = vm_call(realm, async_record_cast(record)->next, async_record_cast(record)->iterator, args, 1, &made);
 	} else {
-		status = vm_call(realm, record->next, record->iterator, NULL, 0, &made);
+		status = vm_call(realm, async_record_cast(record)->next, async_record_cast(record)->iterator, NULL, 0, &made);
 	}
 	if (status != 0) {
 		status = async_reject_thrown(realm, promise, status);
@@ -722,7 +830,7 @@ vm_async_from_sync_next(
 	async_root_set(&roots, 5, made);
 
 	/* The result continues as a promise of its value. */
-	status = async_continue(realm, &roots, record, promise, made, 1);
+	status = async_continue(realm, &roots, async_record_cast(record), promise, made, 1);
 
 finish:
 	/* The promise is the result when nothing failed outright. */
@@ -734,10 +842,13 @@ cleanup:
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the promise. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -753,20 +864,30 @@ vm_async_from_sync_return(
 	unsigned count,
 	vm_value *result)
 {
-	struct async_record *record;
+	vm_value record;
 	struct async_roots roots;
 	vm_value promise;
 	vm_value method;
 	vm_value made;
 	vm_value key;
 	int is_object;
+	struct async_record *made_nc_record;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &record);
 
 	/* The record and the promise. */
 	*result = VM_VALUE_UNDEFINED;
-	status = async_method_begin(realm, &roots, this_value, &record, &promise);
+	status = async_method_begin(realm, &roots, this_value, &made_nc_record, &promise);
 	if (status != 0)
 		goto cleanup;
+	record = vm_value_cell(made_nc_record);
 
 	/* The synchronous iterator's return method. */
 	key = vm_key_from_ascii(realm->heap, "return");
@@ -774,7 +895,7 @@ vm_async_from_sync_return(
 		status = ENOMEM;
 		goto cleanup;
 	}
-	status = vm_get_method(realm, record->iterator, key, &method);
+	status = vm_get_method(realm, async_record_cast(record)->iterator, key, &method);
 	if (status != 0) {
 		status = async_reject_thrown(realm, promise, status);
 		goto finish;
@@ -795,9 +916,9 @@ vm_async_from_sync_return(
 
 	/* Its call, with the value when one was given. */
 	if (count > 0U) {
-		status = vm_call(realm, method, record->iterator, args, 1, &made);
+		status = vm_call(realm, method, async_record_cast(record)->iterator, args, 1, &made);
 	} else {
-		status = vm_call(realm, method, record->iterator, NULL, 0, &made);
+		status = vm_call(realm, method, async_record_cast(record)->iterator, NULL, 0, &made);
 	}
 	if (status != 0) {
 		status = async_reject_thrown(realm, promise, status);
@@ -811,7 +932,7 @@ vm_async_from_sync_return(
 	async_root_set(&roots, 5, made);
 
 	/* The result continues as a promise of its value. */
-	status = async_continue(realm, &roots, record, promise, made, 0);
+	status = async_continue(realm, &roots, async_record_cast(record), promise, made, 0);
 
 finish:
 	/* The promise is the result when nothing failed outright. */
@@ -823,10 +944,13 @@ cleanup:
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the promise. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -843,20 +967,30 @@ vm_async_from_sync_throw(
 	unsigned count,
 	vm_value *result)
 {
-	struct async_record *record;
+	vm_value record;
 	struct async_roots roots;
 	vm_value promise;
 	vm_value method;
 	vm_value made;
 	vm_value key;
 	int is_object;
+	struct async_record *made_nc_record;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &record);
 
 	/* The record and the promise. */
 	*result = VM_VALUE_UNDEFINED;
-	status = async_method_begin(realm, &roots, this_value, &record, &promise);
+	status = async_method_begin(realm, &roots, this_value, &made_nc_record, &promise);
 	if (status != 0)
 		goto cleanup;
+	record = vm_value_cell(made_nc_record);
 
 	/* The synchronous iterator's throw method. */
 	key = vm_key_from_ascii(realm->heap, "throw");
@@ -864,7 +998,7 @@ vm_async_from_sync_throw(
 		status = ENOMEM;
 		goto cleanup;
 	}
-	status = vm_get_method(realm, record->iterator, key, &method);
+	status = vm_get_method(realm, async_record_cast(record)->iterator, key, &method);
 	if (status != 0) {
 		status = async_reject_thrown(realm, promise, status);
 		goto finish;
@@ -878,10 +1012,10 @@ vm_async_from_sync_throw(
 			status = ENOMEM;
 			goto cleanup;
 		}
-		status = vm_get_method(realm, record->iterator, key, &method);
+		status = vm_get_method(realm, async_record_cast(record)->iterator, key, &method);
 		if (status == 0 && method != VM_VALUE_UNDEFINED) {
 			async_root_set(&roots, 3, method);
-			status = vm_call(realm, method, record->iterator, NULL, 0, &made);
+			status = vm_call(realm, method, async_record_cast(record)->iterator, NULL, 0, &made);
 			if (status == 0) {
 				is_object = vm_value_is_object(made);
 				if (!is_object)
@@ -898,9 +1032,9 @@ vm_async_from_sync_throw(
 
 	/* Its call, with the exception when one was given. */
 	if (count > 0U) {
-		status = vm_call(realm, method, record->iterator, args, 1, &made);
+		status = vm_call(realm, method, async_record_cast(record)->iterator, args, 1, &made);
 	} else {
-		status = vm_call(realm, method, record->iterator, NULL, 0, &made);
+		status = vm_call(realm, method, async_record_cast(record)->iterator, NULL, 0, &made);
 	}
 	if (status != 0) {
 		status = async_reject_thrown(realm, promise, status);
@@ -914,7 +1048,7 @@ vm_async_from_sync_throw(
 	async_root_set(&roots, 5, made);
 
 	/* The result continues as a promise of its value; a rejection closes the iterator. */
-	status = async_continue(realm, &roots, record, promise, made, 1);
+	status = async_continue(realm, &roots, async_record_cast(record), promise, made, 1);
 
 finish:
 	/* The promise is the result when nothing failed outright. */
@@ -926,10 +1060,13 @@ cleanup:
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the promise. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -947,41 +1084,53 @@ vm_async_unwrap_run(
 {
 	struct async_roots roots;
 	vm_value made;
+	vm_value job_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &argument);
+	job_value = vm_value_cell(job);
+	vm_pin_argument(realm->heap, &job_value);
+	vm_pin_local(realm->heap, &made);
 
 	/* The job, the promise it settles and the argument stay alive. */
 	status = async_roots_open(realm, &roots);
 	if (status != 0)
 		goto cleanup;
-	roots.slots[1] = &job->cell;
+	roots.slots[1] = vm_value_as_cell(job_value);
 	async_root_set(&roots, 2, argument);
-	async_root_set(&roots, 3, job->derived);
+	async_root_set(&roots, 3, vm_promise_job_of(job_value)->derived);
 
 	/* A rejection passes on, after the close when there is one. */
-	if (job->rejected) {
-		if (job->closes) {
-			status = async_close_quiet(realm, job->on_fulfilled);
+	if (vm_promise_job_of(job_value)->rejected) {
+		if (vm_promise_job_of(job_value)->closes) {
+			status = async_close_quiet(realm, vm_promise_job_of(job_value)->on_fulfilled);
 			if (status != 0)
 				goto cleanup;
 		}
-		status = vm_promise_reject(realm, job->derived, argument);
+		status = vm_promise_reject(realm, vm_promise_job_of(job_value)->derived, argument);
 		goto cleanup;
 	}
 
 	/* A fulfilment becomes the iterator result. */
-	status = async_make_result(realm, argument, (int)job->done, &made);
+	status = async_make_result(realm, argument, (int)vm_promise_job_of(job_value)->done, &made);
 	if (status != 0)
 		goto cleanup;
-	status = vm_promise_resolve(realm, job->derived, made);
+	status = vm_promise_resolve(realm, vm_promise_job_of(job_value)->derived, made);
 
 cleanup:
 	/* The slots are let go. */
 	async_roots_close(realm, &roots);
 
 	/* Any failed native operation preserves its original error status. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the wrapper's promise follows the value. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }

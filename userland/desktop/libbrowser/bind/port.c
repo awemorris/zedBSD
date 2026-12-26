@@ -90,15 +90,25 @@ bind_port_natives(
 {
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* Each native, made and put on the prelude's object by its name. */
 	status = 0;
 	for (index = 0; status == 0 && index < sizeof(port_natives) / sizeof(port_natives[0]); index++) {
 		status = js_builtin_function(realm, port_natives[index].name, port_natives[index].length, port_natives[index].function, NULL, &function);
 		if (status == 0)
-			status = js_builtin_value(realm, natives, port_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(natives_value), port_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports why a native could not be added. */
 	return status;
@@ -169,6 +179,8 @@ bind_port_deliver(
 	unsigned index;
 	int failed;
 	int note;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* A window gone takes nothing; neither does one that never read a message from another agent. */
@@ -177,6 +189,15 @@ bind_port_deliver(
 		return 0;
 	}
 	realm = window->realm;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 6U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local(window->realm->heap, &array);
+	vm_pin_local(window->realm->heap, &ignored);
+	vm_pin_local(window->realm->heap, &read);
 
 	/* An empty tape stands for a message that could not be written: it only takes its place.  A note is not read as a message. */
 	arguments[0] = vm_value_number((double)id);
@@ -250,6 +271,10 @@ done:
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
 	return status;
 }
 
@@ -297,34 +322,54 @@ bind_port_export(
 	vm_value argument;
 	double number;
 	uint64_t id;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+
 	/* The prelude of the window that made the port carries it (what no window knows is left to the caller's own, which refuses it). */
 	*result = vm_value_int32(0);
 	window = bind_window_of(realm);
-	if (window->port_hooks == NULL)
-		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+	if (window->port_hooks == NULL) {
+		status = bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	argument = js_argument(args, count, 0);
 	status = port_find(window, argument, 1, result);
 	if (status == ENOENT)
 		status = port_call(window, "carry", &argument, 1, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The end is the write's that runs in this window (the head of its tape is made of these). */
-	if (!vm_value_is_number(*result))
-		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+	if (!vm_value_is_number(*result)) {
+		status = bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	number = vm_value_as_number(*result);
-	if (!(number >= 1.0 && number <= 9007199254740991.0))
-		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+	if (!(number >= 1.0 && number <= 9007199254740991.0)) {
+		status = bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	id = (uint64_t)number;
-	if ((double)id != number)
-		return bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+	if ((double)id != number) {
+		status = bind_throw_dom(realm, "DataCloneError", "A MessagePort could not be cloned.");
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
 	status = wb_vector_push(&window->port_carried, &id);
 	if (status != 0 && window->host.remote != NULL && window->host.remote->port_close != NULL)
 		window->host.remote->port_close(window->host.remote_context, id);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -338,17 +383,29 @@ bind_port_adopt(
 	vm_value *result)
 {
 	struct bind_window *window;
+	int status;
+	size_t mark;
 	vm_value argument;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+
 	/* The prelude's answer. */
 	*result = VM_VALUE_NULL;
 	window = bind_window_of(realm);
-	if (window->port_hooks == NULL)
+	if (window->port_hooks == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 	argument = js_argument(args, count, 0);
-	return port_call(window, "adopt", &argument, 1, result);
+	status = port_call(window, "adopt", &argument, 1, result);
+
+	/* Gives the answer back. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /*
@@ -370,7 +427,13 @@ port_find(
 	struct bind_window *top;
 	struct bind_window *parent;
 	unsigned depth;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_argument(window->realm->heap, &port);
+	vm_pin_local(window->realm->heap, &question.port);
 
 	question.port = port;
 	question.carry = carry;
@@ -380,15 +443,19 @@ port_find(
 
 	/* The caller's window. */
 	status = port_find_one(window, &question);
-	if (status != ENOENT)
+	if (status != ENOENT) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* The window the port was made in, which its set of listeners keeps. */
 	status = bind_listeners_of(window, port, 0, &listeners);
 	if (status == 0 && listeners != NULL && listeners->home != NULL && listeners->home != window->realm) {
 		status = port_find_one(bind_window_of(listeners->home), &question);
-		if (status != ENOENT)
+		if (status != ENOENT) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The topmost window that shares the caller's heap, and then the frames below it. */
@@ -402,10 +469,16 @@ port_find(
 	if (top != window) {
 		question.skip[1] = top;
 		status = port_find_one(top, &question);
-		if (status != ENOENT)
+		if (status != ENOENT) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
-	return bind_frames_ask(top, port_find_ask, &question);
+	status = bind_frames_ask(top, port_find_ask, &question);
+
+	/* Gives the answer back. */
+	vm_pin_leave(window->realm->heap, mark);
+	return status;
 }
 
 /* Asks one frame's window (bind_frames_ask's question); the windows already asked are not asked again. */
@@ -429,21 +502,31 @@ port_find_one(
 	struct port_question *question)
 {
 	vm_value kind;
+	size_t mark;
 	int status;
 
 	if (each->port_hooks == NULL)
 		return ENOENT;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(each->realm->heap);
+	vm_pin_local(each->realm->heap, &kind);
+
 	/* A failing hook counts as no port. */
 	status = port_call(each, "kind", &question->port, 1, &kind);
 	if (status == VM_THROWN) {
 		each->realm->exception = VM_VALUE_UNDEFINED;
+		vm_pin_leave(each->realm->heap, mark);
 		return ENOENT;
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(each->realm->heap, mark);
 		return status;
-	if (!vm_value_is_int32(kind) || vm_value_as_int32(kind) == 0)
+	}
+	if (!vm_value_is_int32(kind) || vm_value_as_int32(kind) == 0) {
+		vm_pin_leave(each->realm->heap, mark);
 		return ENOENT;
+	}
 	if (question->carry) {
 		status = port_call(each, "carry", &question->port, 1, question->result);
 
@@ -452,9 +535,11 @@ port_find_one(
 			question->skip[0]->realm->exception = each->realm->exception;
 			each->realm->exception = VM_VALUE_UNDEFINED;
 		}
+		vm_pin_leave(each->realm->heap, mark);
 		return status;
 	}
 	*question->result = kind;
+	vm_pin_leave(each->realm->heap, mark);
 	return 0;
 }
 
@@ -469,16 +554,30 @@ port_call(
 {
 	struct vm_realm *realm;
 	vm_value function;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &function);
 
 	/* The hook, then its call with the hooks' object as this. */
 	realm = window->realm;
 	status = vm_get(realm, vm_value_cell(window->port_hooks), vm_value_cell(vm_atom_from_ascii(realm->heap, name)), &function);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
-	if (!vm_value_is_callable(function))
-		return vm_throw_type_error(realm, "A message port hook is missing.");
-	return vm_call(realm, function, vm_value_cell(window->port_hooks), args, count, result);
+	}
+	if (!vm_value_is_callable(function)) {
+		status = vm_throw_type_error(realm, "A message port hook is missing.");
+		vm_pin_leave(window->realm->heap, mark);
+		return status;
+	}
+	status = vm_call(realm, function, vm_value_cell(window->port_hooks), args, count, result);
+
+	/* Gives the answer back. */
+	vm_pin_leave(window->realm->heap, mark);
+	return status;
 }
 
 /* Reads an argument as the number of an end. */
@@ -618,6 +717,7 @@ port_post(
 	struct vm_string *name;
 	vm_value arguments[4];
 	uint64_t id;
+	size_t slot;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -633,6 +733,11 @@ port_post(
 	status = bind_remote_ready(window);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 4U);
 
 	/* The message written out of this heap (the ports it transfers leave their objects here), as the tape's array. */
 	arguments[0] = js_argument(args, count, 1);
@@ -730,19 +835,35 @@ port_requeue_write(
 {
 	struct vm_string *name;
 	vm_value arguments[4];
+	size_t mark;
+	size_t slot;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 4U);
+
 	status = bind_remote_ready(window);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	arguments[0] = js_argument(args, count, 2);
 	arguments[1] = js_argument(args, count, 3);
 	arguments[2] = VM_VALUE_UNDEFINED;
 	name = vm_string_from_utf8(realm->heap, "MessagePort", 11);
-	if (name == NULL)
+	if (name == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	arguments[3] = vm_value_cell(name);
-	return bind_remote_write(window->realm, window, arguments, 4, tape);
+	status = bind_remote_write(window->realm, window, arguments, 4, tape);
+
+	/* Gives the answer back. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /* portMove(end, next): the end is carried in a message; its next home receives the message numbered next first. */

@@ -471,9 +471,10 @@ bind_event_create(
 	struct bind_event **event)
 {
 	struct bind_event *state;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *state_root;
 	uint32_t slot;
+	size_t mark;
 	int status;
 
 	/* The state, zeroed: no flags, no phase. */
@@ -516,34 +517,43 @@ bind_event_create(
 	state->ports = VM_VALUE_NULL;
 	state->time_stamp = bind_window_current_time(window);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &object);
+
 	/* The object with the interface's prototype. */
 	state_root = &state->cell;
 	status = vm_heap_add_root(window->realm->heap, &state_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
-	object = vm_object_create(window->realm->heap, window->prototypes[interface]);
-	if (object == NULL) {
+	}
+	object = vm_value_cell(vm_object_create(window->realm->heap, window->prototypes[interface]));
+	if (object == VM_VALUE_EMPTY) {
 		vm_heap_remove_root(window->realm->heap, &state_root);
+		vm_pin_leave(window->realm->heap, mark);
 		return ENOMEM;
 	}
 
 	/* The wrapper now owns the event state through its internal slot. */
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(state);
+	vm_object_of(object)->kind = VM_KIND_PLATFORM;
+	vm_object_of(object)->internal = vm_value_cell(state);
 
 	/* isTrusted is the event's own property, which a script cannot redefine or remove. */
 	if (window->event_is_trusted != NULL) {
-		status = event_define_is_trusted(window, object);
+		status = event_define_is_trusted(window, vm_object_of(object));
 		if (status != 0) {
 			vm_heap_remove_root(window->realm->heap, &state_root);
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
 		}
 	}
 	vm_heap_remove_root(window->realm->heap, &state_root);
 
 	/* Succeeded: the event is made. */
-	*value = vm_value_cell(object);
+	*value = object;
 	*event = state;
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -588,6 +598,8 @@ event_popover_activate(
 	struct vm_cell *root;
 	vm_value arguments[3];
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* The listeners may have taken the button away, or its document out of its window. */
@@ -606,6 +618,13 @@ event_popover_activate(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(heap, arguments, 3U);
+	vm_pin_local(heap, &returned);
+
 	/* A script's exception is the console's, not an error of the click. */
 	arguments[0] = VM_VALUE_NULL;
 	arguments[2] = VM_VALUE_NULL;
@@ -618,6 +637,10 @@ event_popover_activate(
 		status = 0;
 	}
 	vm_heap_remove_root(heap, &root);
+
+	/* Gives the slots back. */
+	vm_pin_leave(heap, mark);
+
 	return status;
 }
 
@@ -689,9 +712,9 @@ event_dispatch_run(
 	int *canceled)
 {
 	struct bind_event *event;
-	struct vm_object *path;
-	struct vm_object *targets;
-	struct vm_object *relateds;
+	vm_value path;
+	vm_value targets;
+	vm_value relateds;
 	struct vm_object *closed;
 	struct vm_cell *roots[6];
 	struct dom_node *last_target;
@@ -703,6 +726,8 @@ event_dispatch_run(
 	unsigned root_index;
 	int at_target;
 	int empty;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
 	/* The event, and what it names before the dispatch (the relatedTarget is retained: the dispatch replaces it). */
@@ -738,62 +763,76 @@ event_dispatch_run(
 	vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 	first_target = event->target;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_argument(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &path);
+	vm_pin_local(window->realm->heap, &relateds);
+	vm_pin_argument(window->realm->heap, &target);
+	vm_pin_local(window->realm->heap, &targets);
+
 	/* The path from the target up, and the target and relatedTarget each of its items sees. */
-	path = NULL;
-	targets = NULL;
-	relateds = NULL;
+	path = VM_VALUE_EMPTY;
+	targets = VM_VALUE_EMPTY;
+	relateds = VM_VALUE_EMPTY;
 	empty = 0;
-	status = bind_array_create(window->realm, &path);
+	status = bind_array_create(window->realm, &made);
+	if (status == 0)
+		path = vm_value_cell(made);
 	if (status == 0) {
-		roots[2] = &path->cell;
-		status = bind_array_create(window->realm, &targets);
+		roots[2] = vm_value_as_cell(path);
+		status = bind_array_create(window->realm, &made);
+		if (status == 0)
+			targets = vm_value_cell(made);
 	}
 	if (status == 0) {
-		roots[3] = &targets->cell;
-		status = bind_array_create(window->realm, &relateds);
+		roots[3] = vm_value_as_cell(targets);
+		status = bind_array_create(window->realm, &made);
+		if (status == 0)
+			relateds = vm_value_cell(made);
 	}
 	if (status == 0) {
-		roots[4] = &relateds->cell;
-		status = event_build_path(window, target, event, path, &empty);
+		roots[4] = vm_value_as_cell(relateds);
+		status = event_build_path(window, target, event, vm_object_of(path), &empty);
 	}
 	if (status == 0)
-		status = event_retargets(window, target, event, path, targets, relateds);
+		status = event_retargets(window, target, event, vm_object_of(path), vm_object_of(targets), vm_object_of(relateds));
 	if (status == 0 && !empty) {
 		/* The bits come back in a local: the call allocates, so the store and its barrier follow it. */
-		status = event_closed_bits(window, path, &closed);
+		status = event_closed_bits(window, vm_object_of(path), &closed);
 		event->path_closed = closed;
 		vm_heap_barrier(window->realm->heap, &event->cell, closed);
 	}
 	if (status == 0 && !empty) {
-		event->path = path;
-		vm_heap_barrier(window->realm->heap, &event->cell, path);
+		event->path = vm_object_of(path);
+		vm_heap_barrier(window->realm->heap, &event->cell, vm_object_of(path));
 	}
 
 	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
 	if (status == 0 && !empty)
-		index = path->length;
+		index = vm_object_of(path)->length;
 	for (;
 	     status == 0 && index > 0;
 	     index--) {
-		at_target = event_item_is_target(targets, index - 1U);
-		event->target = targets->elements[index - 1U];
-		event->related = relateds->elements[index - 1U];
+		at_target = event_item_is_target(vm_object_of(targets), index - 1U);
+		event->target = vm_object_of(targets)->elements[index - 1U];
+		event->related = vm_object_of(relateds)->elements[index - 1U];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
-		status = event_invoke(window, path->elements[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
+		status = event_invoke(window, vm_object_of(path)->elements[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
 	}
 
 	/* The bubble phase, from the target up: its handler and the others, and for an event that bubbles, those above. */
-	for (index = 0; status == 0 && !empty && index < path->length; index++) {
-		at_target = event_item_is_target(targets, index);
+	for (index = 0; status == 0 && !empty && index < vm_object_of(path)->length; index++) {
+		at_target = event_item_is_target(vm_object_of(targets), index);
 		if (!at_target && !event->bubbles)
 			continue;
-		event->target = targets->elements[index];
-		event->related = relateds->elements[index];
+		event->target = vm_object_of(targets)->elements[index];
+		event->related = vm_object_of(relateds)->elements[index];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
-		status = event_invoke(window, path->elements[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
+		status = event_invoke(window, vm_object_of(path)->elements[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
 	/* The dispatch is over: no phase, no current target, no path. */
@@ -818,12 +857,12 @@ event_dispatch_run(
 	} else {
 		/* The outermost target decides: the event no longer names a node of a shadow tree it left. */
 		last = 0;
-		for (index = 1; index < path->length; index++) {
-			if (event_item_is_target(targets, index))
+		for (index = 1; index < vm_object_of(path)->length; index++) {
+			if (event_item_is_target(vm_object_of(targets), index))
 				last = index;
 		}
-		last_target = bind_node_of(targets->elements[last]);
-		last_related = bind_node_of(relateds->elements[last]);
+		last_target = bind_node_of(vm_object_of(targets)->elements[last]);
+		last_related = bind_node_of(vm_object_of(relateds)->elements[last]);
 		if ((last_target != NULL && dom_shadow_of(dom_tree_root(last_target)) != NULL) ||
 		    (last_related != NULL && dom_shadow_of(dom_tree_root(last_related)) != NULL)) {
 			event->target = VM_VALUE_NULL;
@@ -834,11 +873,14 @@ event_dispatch_run(
 	/* Every path/event root is removed after dispatch state is reset, including failures. */
 	for (root_index = 0; root_index < 6U; root_index++)
 		vm_heap_remove_root(window->realm->heap, &roots[root_index]);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: whether it was canceled is reported. */
 	*canceled = event->canceled;
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -1630,11 +1672,13 @@ bind_event_construct_prototype(
 	struct bind_window *window;
 	struct vm_string *type;
 	struct vm_cell *event_root;
-	struct vm_object *event_object;
+	vm_value event_object;
 	struct vm_object *subclass;
 	vm_value init;
 	vm_value value;
 	int present;
+	vm_value fallback_value;
+	size_t mark;
 	int status;
 
 	/* The type is required. */
@@ -1644,36 +1688,51 @@ bind_event_construct_prototype(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &event_object);
+	fallback_value = vm_value_cell(fallback);
+	vm_pin_argument(realm->heap, &fallback_value);
+	vm_pin_local(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
+
 	/* The type's atom. */
 	status = bind_to_atom(realm, args[0], 0, &type);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The init is a dictionary: an object, or null or undefined for none. */
 	init = js_argument(args, count, 1);
 	if (!vm_value_is_object(init) && init != VM_VALUE_NULL && init != VM_VALUE_UNDEFINED) {
 		status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'EventInit'.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* The event. */
 	status = bind_event_create(window, interface, type, result, event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	event_root = vm_value_as_cell(*result);
 	status = vm_heap_add_root(realm->heap, &event_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* A class that extends the interface gets its own prototype (new.target's). */
-	event_object = (struct vm_object *)vm_value_as_cell(*result);
-	if (fallback == NULL)
-		fallback = event_object->prototype;
-	status = vm_construct_prototype(realm, realm->new_target, fallback, &subclass);
+	event_object = *result;
+	if (fallback_value == VM_VALUE_EMPTY)
+		fallback_value = vm_value_cell(vm_object_of(event_object)->prototype);
+	status = vm_construct_prototype(realm, realm->new_target, vm_object_of(fallback_value), &subclass);
 	if (status != 0)
 		goto cleanup;
-	event_object->prototype = subclass;
-	vm_heap_barrier(realm->heap, &event_object->cell, subclass);
+	vm_object_of(event_object)->prototype = subclass;
+	vm_heap_barrier(realm->heap, vm_value_as_cell(event_object), subclass);
 
 	/* The init's flags. */
 	status = bind_get_option(realm, init, "bubbles", &present, &value);
@@ -1699,10 +1758,13 @@ bind_event_construct_prototype(
 	/* The constructed wrapper now carries the initialized state. */
 cleanup:
 	vm_heap_remove_root(realm->heap, &event_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the event is made. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1716,27 +1778,40 @@ bind_event_init_related(
 	struct bind_listeners *listeners;
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member, when the init has one that is not null. */
 	status = bind_get_option(realm, init, "relatedTarget", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!present || value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED)
+	}
+	if (!present || value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Only an event target is taken. */
 	status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
 	if (status == EINVAL) {
 		status = vm_throw_type_error(realm, "Failed to construct the event: relatedTarget is not of type EventTarget.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the event has its other target. */
 	event->related = value;
 	vm_heap_barrier_value(realm->heap, &event->cell, value);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1753,25 +1828,38 @@ event_init_coordinate(
 	double *number)
 {
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!*present)
+	}
+	if (!*present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* A number that is finite. */
 	status = vm_to_number(realm, value, number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (!isfinite(*number)) {
 		status = vm_throw_type_error(realm, "Failed to construct the event: The provided double value is non-finite.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* Succeeded: the number is taken. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1788,17 +1876,27 @@ event_init_long(
 	int32_t *number)
 {
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!*present)
+	}
+	if (!*present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Succeeded: the number is converted. */
 	status = vm_to_int32(realm, value, number);
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -1820,17 +1918,27 @@ bind_event_init_mouse(
 	uint32_t whole;
 	int32_t signed_number;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
 
 	/* The modifiers (the parent dictionary's members come first). */
 	status = bind_event_init_modifiers(realm, init, event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The button: a short. */
 	status = event_init_long(realm, init, "button", &present, &signed_number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present) {
 		whole = (uint32_t)signed_number & 0xffffU;
 		if (whole >= 0x8000U)
@@ -1841,19 +1949,25 @@ bind_event_init_mouse(
 
 	/* The buttons: an unsigned short. */
 	status = bind_get_option(realm, init, "buttons", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present) {
 		status = vm_to_uint32(realm, value, &whole);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		event->mouse.buttons = whole & 0xffffU;
 	}
 
 	/* The horizontal place. */
 	status = event_init_coordinate(realm, init, "clientX", &present, &number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present) {
 		event->mouse.client_x = number;
 		event->mouse.page_x = number;
@@ -1861,8 +1975,10 @@ bind_event_init_mouse(
 
 	/* The vertical place. */
 	status = event_init_coordinate(realm, init, "clientY", &present, &number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present) {
 		event->mouse.client_y = number;
 		event->mouse.page_y = number;
@@ -1870,34 +1986,45 @@ bind_event_init_mouse(
 
 	/* The movement since the last event. */
 	status = event_init_long(realm, init, "movementX", &present, &signed_number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present)
 		event->movement_x = signed_number;
 	status = event_init_long(realm, init, "movementY", &present, &signed_number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present)
 		event->movement_y = signed_number;
 
 	/* The other target of a crossing: an event target or nothing. */
 	status = bind_event_init_related(realm, init, event);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* The place on the screen. */
 	status = event_init_coordinate(realm, init, "screenX", &present, &number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present)
 		event->screen_x = number;
 	status = event_init_coordinate(realm, init, "screenY", &present, &number);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present)
 		event->screen_y = number;
 
 	/* Succeeded: the init is taken. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2420,6 +2547,10 @@ event_add_listener(
 	int found;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &target);
+
 	/* The target (a function called plainly is the window's). */
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
@@ -2501,6 +2632,9 @@ event_remove_listener(
 	int capture;
 	int found;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &target);
 
 	/* The target (a function called plainly is the window's). */
 	*result = VM_VALUE_UNDEFINED;
@@ -2603,30 +2737,45 @@ event_listener_options(
 	vm_value value;
 	int present;
 	int is_object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &options);
+	vm_pin_local(realm->heap, &value);
 
 	/* The capture flag, which a value that is not an object is. */
 	*once = 0;
 	*passive = -1;
 	status = event_listener_capture(realm, options, capture);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	is_object = vm_value_is_object(options);
-	if (!is_object)
+	if (!is_object) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* The dictionary's other members. */
 	status = bind_get_option(realm, options, "once", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	*once = vm_to_boolean(value);
 	status = bind_get_option(realm, options, "passive", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present)
 		*passive = vm_to_boolean(value);
 
 	/* Succeeded: the options are read. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2640,6 +2789,7 @@ event_listener_capture(
 	vm_value value;
 	int present;
 	int is_object;
+	size_t mark;
 	int status;
 
 	/* A value that is not an object is the capture flag. */
@@ -2650,13 +2800,20 @@ event_listener_capture(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	/* The dictionary's member. */
 	status = bind_get_option(realm, options, "capture", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	*capture = vm_to_boolean(value);
 
 	/* Succeeded: the flag is read. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2669,24 +2826,35 @@ event_listener_signal(
 {
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member, which only a dictionary has. */
 	*signal = NULL;
 	status = bind_get_option(realm, options, "signal", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
-	if (!present)
+	}
+	if (!present) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Null and every other value that is no signal are refused. */
 	*signal = bind_abort_of(realm, value);
 	if (*signal == NULL) {
 		status = vm_throw_type_error(realm, "Failed to execute 'addEventListener' on 'EventTarget': Failed to read the 'signal' property from 'AddEventListenerOptions': Failed to convert value to 'AbortSignal'.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* Succeeded: the signal is read. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2810,6 +2978,9 @@ event_construct_custom(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
+
 	/* The detail. */
 	event_root = vm_value_as_cell(*result);
 	status = vm_heap_add_root(realm->heap, &event_root);
@@ -2854,6 +3025,9 @@ event_construct_message(
 	status = vm_heap_add_root(realm->heap, &event_root);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
 
 	/* Its cloned value (the constructor keeps the value itself). */
 	status = bind_get_option(realm, js_argument(args, count, 1), "data", &present, &value);
@@ -2945,6 +3119,9 @@ event_construct_page_transition(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
+
 	/* Its persisted flag, false unless the init says so. */
 	status = bind_get_option(realm, js_argument(args, count, 1), "persisted", &present, &value);
 	if (status != 0)
@@ -3000,7 +3177,7 @@ event_construct_error(
 	struct bind_event *event;
 	struct vm_string *type;
 	struct vm_cell *event_root;
-	struct vm_object *wrapper;
+	vm_value wrapper;
 	struct vm_object *prototype;
 	vm_value init;
 	vm_value member;
@@ -3020,6 +3197,11 @@ event_construct_error(
 	status = bind_to_atom(realm, args[0], 0, &type);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &init);
+	vm_pin_local(realm->heap, &member);
+	vm_pin_local(realm->heap, &wrapper);
 
 	/* WebIDL dictionaries accept null and undefined, but reject other primitives. */
 	init = js_argument(args, count, 1);
@@ -3112,12 +3294,12 @@ event_construct_error(
 	}
 
 	/* Only after argument conversion does subclass construction consult new.target.prototype. */
-	wrapper = (struct vm_object *)vm_value_as_cell(*result);
-	status = vm_construct_prototype(realm, realm->new_target, wrapper->prototype, &prototype);
+	wrapper = *result;
+	status = vm_construct_prototype(realm, realm->new_target, vm_object_of(wrapper)->prototype, &prototype);
 	if (status != 0)
 		goto cleanup;
-	wrapper->prototype = prototype;
-	vm_heap_barrier(realm->heap, &wrapper->cell, prototype);
+	vm_object_of(wrapper)->prototype = prototype;
+	vm_heap_barrier(realm->heap, vm_value_as_cell(wrapper), prototype);
 
 cleanup:
 	/* The returned wrapper owns its state; failure releases the same temporary root. */
@@ -4335,6 +4517,9 @@ event_init_ui(
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &view);
+
 	/* Only an actual Window global or null may become the stored view. */
 	error = bind_event_window_value(realm, js_argument(args, count, 3), &view);
 	if (error != 0)
@@ -4467,6 +4652,9 @@ event_init_mouse(
 		return error;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &view);
+
 	/* Converts the arguments in order before anything is stored. */
 	error = bind_to_atom(realm, args[0], 0, &type);
 	if (error != 0)
@@ -4578,6 +4766,7 @@ bind_event_init_keyboard(
 	int alt;
 	int shift;
 	int meta;
+	size_t mark;
 	int error;
 
 	/* The receiver must be a genuine KeyboardEvent. */
@@ -4600,29 +4789,43 @@ bind_event_init_keyboard(
 		return error;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &view);
+
 	/* Converts the arguments in order before anything is stored. */
 	error = bind_to_atom(realm, args[0], 0, &type);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 	error = bind_event_window_value(realm, js_argument(args, count, 3), &view);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	error = bind_to_string(realm, js_argument(args, count, 4), &identifier);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	error = vm_to_uint32(realm, js_argument(args, count, 5), &location);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 	ctrl = vm_to_boolean(js_argument(args, count, 6));
 	alt = vm_to_boolean(js_argument(args, count, 7));
 	shift = vm_to_boolean(js_argument(args, count, 8));
 	meta = vm_to_boolean(js_argument(args, count, 9));
 
 	/* An event being dispatched keeps its state. */
-	if (event->dispatching)
+	if (event->dispatching) {
+		vm_pin_leave(realm->heap, mark);
 		return 0;
+	}
 
 	/* Publishes the base, UI and key fields together. */
 	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
@@ -4642,6 +4845,7 @@ bind_event_init_keyboard(
 		event->mouse.modifiers |= BIND_MOD_META;
 
 	/* Succeeded: the event may be dispatched. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -4921,40 +5125,59 @@ event_take_ui_init(
 	vm_value view;
 	int32_t detail;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &view);
 
 	/* The detail, a long: a missing member is 0. */
 	detail = 0;
 	status = bind_get_option(realm, init, "detail", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present) {
 		status = vm_to_int32(realm, value, &detail);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The source capabilities: only nothing can be given, as there is no InputDeviceCapabilities. */
 	status = bind_get_option(realm, init, "sourceCapabilities", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	if (present && value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
 		status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'InputDeviceCapabilities'.");
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
 	/* The view: missing, undefined and null name no Window. */
 	status = bind_get_option(realm, init, "view", &present, &value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	status = bind_event_window_value(realm, value, &view);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the event carries its view and detail. */
 	event->detail = vm_value_int32(detail);
 	event->view = view;
 	vm_heap_barrier_value(realm->heap, &event->cell, view);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -5056,8 +5279,8 @@ event_composed_path(
 {
 	unsigned char keep[(EVENT_PATH_MAX + 1U + 7U) / 8U];
 	struct bind_event *event;
-	struct vm_object *path;
-	struct vm_object *list;
+	vm_value path;
+	vm_value list;
 	struct vm_cell *list_root;
 	uint32_t length;
 	uint32_t index;
@@ -5066,17 +5289,23 @@ event_composed_path(
 	int highest;
 	int start;
 	int bits;
+	struct vm_object *made;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &path);
+	path = VM_VALUE_EMPTY;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	status = event_this(realm, this_value, &event);
 	if (status != 0)
 		return status;
-	path = event->path;
-	if (path == NULL || path->length == 0)
+	path = vm_value_cell(event->path);
+	if (path == VM_VALUE_EMPTY || vm_object_of(path)->length == 0)
 		return js_builtin_array(realm, NULL, 0, result);
-	length = path->length;
+	length = vm_object_of(path)->length;
 	if (length > EVENT_PATH_MAX + 1U)
 		length = EVENT_PATH_MAX + 1U;
 
@@ -5086,7 +5315,7 @@ event_composed_path(
 		bits = event_path_closed(event, index - 1U);
 		if ((bits & EVENT_PATH_CLOSED_ROOT) != 0)
 			start++;
-		if (path->elements[index - 1U] == event->current_target) {
+		if (vm_object_of(path)->elements[index - 1U] == event->current_target) {
 			current = index - 1U;
 			break;
 		}
@@ -5125,22 +5354,23 @@ event_composed_path(
 		}
 	}
 
-	status = bind_array_create(realm, &list);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
-	list_root = &list->cell;
+	list = vm_value_cell(made);
+	list_root = vm_value_as_cell(list);
 	status = vm_heap_add_root(realm->heap, &list_root);
 	if (status != 0)
 		return status;
 	for (index = 0; status == 0 && index < length; index++) {
 		if ((keep[index / 8U] & (1U << (index % 8U))) == 0)
 			continue;
-		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), path->elements[index], VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)vm_object_of(list)->length), vm_object_of(path)->elements[index], VM_PROPERTY_DEFAULT);
 	}
 	vm_heap_remove_root(realm->heap, &list_root);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(list);
+	*result = list;
 	return 0;
 }
 
@@ -5548,6 +5778,7 @@ event_legacy_type(
 	size_t index;
 	int own;
 	int older;
+	size_t mark;
 	int status;
 
 	/* The event's own type, unless it is a trusted event of a type with a legacy type. */
@@ -5564,20 +5795,32 @@ event_legacy_type(
 	if (legacy == NULL)
 		return ENOMEM;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_argument(window->realm->heap, &current);
+
 	/* Both handler attributes become listeners first, so that an uncompiled one counts. */
 	status = bind_handler_prepare(window, current, event->type);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	status = bind_handler_prepare(window, current, legacy);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Which of the two types the target listens to (a null handler is no listener). */
 	status = bind_listeners_of(window, current, 0, &listeners);
-	if (status == EINVAL || listeners == NULL)
+	if (status == EINVAL || listeners == NULL) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
-	if (status != 0)
+	}
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	own = 0;
 	older = 0;
 	for (index = 0; index < listeners->count; index++) {
@@ -5592,6 +5835,7 @@ event_legacy_type(
 	/* Succeeded: the legacy type only when the target has no listener of the event's own. */
 	if (!own && older)
 		*type = legacy;
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -5607,7 +5851,7 @@ event_invoke(
 	struct bind_event *event;
 	struct bind_listeners *listeners;
 	struct bind_listener *listener;
-	struct vm_object *snapshot;
+	vm_value snapshot;
 	struct vm_cell *snapshot_root;
 	struct vm_realm *incumbent;
 	struct vm_string *own_type;
@@ -5623,6 +5867,8 @@ event_invoke(
 	int legacy_error;
 	int passive;
 	int present;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
 	/* A stopped event reaches no further target. */
@@ -5633,40 +5879,58 @@ event_invoke(
 	vm_heap_barrier_value(window->realm->heap, &event->cell, current);
 	event->phase = phase;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_argument(window->realm->heap, &current);
+	vm_pin_argument(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &returned);
+	vm_pin_local(window->realm->heap, &snapshot);
+
 	/* A handler attribute (onclick="...") becomes the target's handler before the listeners run. */
 	if ((kinds & EVENT_INVOKE_BUBBLE) != 0) {
 		status = bind_handler_prepare(window, current, event->type);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* The type whose listeners run here, which the event says while they run. */
 	status = event_legacy_type(window, current, event, &type);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* The listeners of that type and the phase's kind as they are now (ones added while they run wait). */
 	status = bind_listeners_of(window, current, 0, &listeners);
-	if (status == EINVAL || listeners == NULL)
+	if (status == EINVAL || listeners == NULL) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
-	if (status != 0)
+	}
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 	/* Any listener added (or removed and re-added) from this point on gets a sequence >= cutoff and is skipped here. */
 	cutoff = listeners->next_sequence;
 	own_type = event->type;
 	event->type = type;
 	vm_heap_barrier(window->realm->heap, &event->cell, type);
-	status = bind_array_create(window->realm, &snapshot);
+	status = bind_array_create(window->realm, &made);
 	if (status != 0) {
 		event->type = own_type;
 		vm_heap_barrier(window->realm->heap, &event->cell, own_type);
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
 	}
-	snapshot_root = &snapshot->cell;
+	snapshot = vm_value_cell(made);
+	snapshot_root = vm_value_as_cell(snapshot);
 	status = vm_heap_add_root(window->realm->heap, &snapshot_root);
 	if (status != 0) {
 		event->type = own_type;
 		vm_heap_barrier(window->realm->heap, &event->cell, own_type);
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
 	}
 	for (index = 0; status == 0 && index < listeners->count; index++) {
@@ -5681,9 +5945,9 @@ event_invoke(
 			continue;
 
 		/* Each is kept as its callback and whether it is a handler. */
-		status = vm_object_define(window->realm->heap, snapshot, vm_value_int32((int32_t)snapshot->length), listener->callback, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(window->realm->heap, vm_object_of(snapshot), vm_value_int32((int32_t)vm_object_of(snapshot)->length), listener->callback, VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = vm_object_define(window->realm->heap, snapshot, vm_value_int32((int32_t)snapshot->length), vm_value_boolean(listener->handler), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(window->realm->heap, vm_object_of(snapshot), vm_value_int32((int32_t)vm_object_of(snapshot)->length), vm_value_boolean(listener->handler), VM_PROPERTY_DEFAULT);
 	}
 
 	/* The copy may have run out of memory. */
@@ -5694,10 +5958,10 @@ event_invoke(
 	capture = 0;
 	if ((kinds & EVENT_INVOKE_CAPTURE) != 0)
 		capture = 1;
-	for (item = 0; item + 1U < snapshot->length && !event->stop_immediate; item += 2U) {
-		callback = snapshot->elements[item];
+	for (item = 0; item + 1U < vm_object_of(snapshot)->length && !event->stop_immediate; item += 2U) {
+		callback = vm_object_of(snapshot)->elements[item];
 		handler = 0;
-		if (snapshot->elements[item + 1U] == VM_VALUE_TRUE)
+		if (vm_object_of(snapshot)->elements[item + 1U] == VM_VALUE_TRUE)
 			handler = 1;
 
 		/* A listener removed by an earlier one does not run; a once listener is removed before it runs. */
@@ -5766,10 +6030,13 @@ cleanup:
 	vm_heap_remove_root(window->realm->heap, &snapshot_root);
 	event->type = own_type;
 	vm_heap_barrier(window->realm->heap, &event->cell, own_type);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the target's listeners have run. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -5820,11 +6087,13 @@ event_call_listener(
 	struct bind_event *event;
 	struct vm_string *empty;
 	struct vm_incumbent_saved saved;
-	struct vm_cell *saved_event;
+	vm_value saved_event;
 	struct bind_window *holder;
 	struct dom_node *node;
 	unsigned argument_count;
 	int callable;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* A function is called with the current target as this. */
@@ -5836,6 +6105,16 @@ event_call_listener(
 	this_value = current;
 	callable = vm_value_is_callable(callback);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
+	vm_pin_argument(window->realm->heap, &callback);
+	vm_pin_argument(window->realm->heap, &current);
+	vm_pin_argument(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &saved_event);
+
 	/* An object's handleEvent is called with the object as this. */
 	status = 0;
 	if (!callable) {
@@ -5843,6 +6122,7 @@ event_call_listener(
 		if (key == VM_VALUE_EMPTY) {
 			if (incumbent != NULL)
 				vm_incumbent_leave(realm->heap, &saved);
+			vm_pin_leave(window->realm->heap, mark);
 			return ENOMEM;
 		}
 		status = vm_get(realm, callback, key, &method);
@@ -5863,6 +6143,7 @@ event_call_listener(
 		if (empty == NULL) {
 			if (incumbent != NULL)
 				vm_incumbent_leave(realm->heap, &saved);
+			vm_pin_leave(window->realm->heap, mark);
 			return ENOMEM;
 		}
 		arguments[0] = vm_value_cell(empty);
@@ -5890,12 +6171,12 @@ event_call_listener(
 	 */
 	if (status == 0) {
 		holder = event_listener_window(window, method);
-		saved_event = holder->current_event;
+		saved_event = vm_value_cell(holder->current_event);
 		node = bind_node_of(current);
 		if (node == NULL || dom_shadow_of(dom_tree_root(node)) == NULL)
 			holder->current_event = vm_value_as_cell(event_value);
 		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
-		holder->current_event = saved_event;
+		holder->current_event = vm_value_as_cell(saved_event);
 	}
 	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
@@ -5908,17 +6189,22 @@ event_call_listener(
 	if (status != 0)
 		*returned = VM_VALUE_UNDEFINED;
 	status = bind_callback_status(window, status, "an event listener");
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* The microtasks run after each listener when no script of the agent (any frame's) is running. */
 	if (vm_script_depth(realm->heap) == 0) {
 		status = bind_checkpoint(window);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
 
 	/* Succeeded: the listener has run. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 

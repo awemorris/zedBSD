@@ -143,36 +143,51 @@ js_builtin_install_object(
 	struct vm_realm *realm)
 {
 	const struct object_entry *entry;
-	struct vm_function *constructor;
+	vm_value constructor;
 	struct vm_property property;
 	vm_value key;
 	int found;
 	int is_object;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+
 	/* The constructor over the realm's Object.prototype. */
-	error = js_builtin_constructor(realm, "Object", 1, object_call, object_construct, realm->object_prototype, &constructor);
-	if (error != 0)
+	error = js_builtin_constructor(realm, "Object", 1, object_call, object_construct, realm->object_prototype, &made);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
+	constructor = vm_value_cell(made);
 
 	/* Its functions. */
 	for (entry = object_statics; entry->name != NULL; entry++) {
-		error = js_builtin_method(realm, &constructor->object, entry->name, entry->length, entry->native);
-		if (error != 0)
+		error = js_builtin_method(realm, vm_object_of(constructor), entry->name, entry->length, entry->native);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* The prototype's methods and the __proto__ accessor. */
 	for (entry = object_methods; entry->name != NULL; entry++) {
 		error = js_builtin_method(realm, realm->object_prototype, entry->name, entry->length, entry->native);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* The __proto__ accessor. */
 	error = js_builtin_accessor(realm, realm->object_prototype, "__proto__", object_proto_get, object_proto_set);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Object.prototype.toString, which tells an object a key of an access to undefined or null can name without running it. */
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_TO_STRING);
@@ -184,6 +199,7 @@ js_builtin_install_object(
 		realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING] = (struct vm_object *)vm_value_as_cell(*property.value);
 
 	/* Succeeded: Object is installed. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -346,6 +362,12 @@ object_assign(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &source);
+	vm_pin_local(realm->heap, &target);
+	vm_pin_local(realm->heap, &value);
+
 	/* The target as an object. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &target);
 	if (status != 0)
@@ -357,6 +379,7 @@ object_assign(
 
 	/* Empty native vectors make root-registration failures share the same ownership cleanup. */
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	traced = 0;
 
 	/* Register each temporary input slot before any callback can collect it. */
@@ -495,21 +518,26 @@ object_define_properties(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *object;
+	vm_value object;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &object);
+
 	/* The object, then its properties. */
-	status = object_require(realm, js_argument(args, count, 0), "Object.defineProperties called on non-object", &object);
+	status = object_require(realm, js_argument(args, count, 0), "Object.defineProperties called on non-object", &made);
 	if (status != 0)
 		return status;
-	status = object_define_all(realm, vm_value_cell(object), js_argument(args, count, 1));
+	object = vm_value_cell(made);
+	status = object_define_all(realm, object, js_argument(args, count, 1));
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the object. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 
@@ -535,19 +563,38 @@ object_define_all(
 	int found;
 	int keys_traced;
 	int descriptors_traced;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &own.getter);
+	vm_pin_local(realm->heap, &own.setter);
+	vm_pin_local(realm->heap, &own.value);
+	vm_pin_local(realm->heap, &properties);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_local(realm->heap, &value);
 
 	/* The properties as an object. */
 	status = vm_to_object(realm, source, &properties);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	properties_root = vm_value_as_cell(properties);
 	status = vm_heap_add_root(realm->heap, &properties_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* All the descriptors first (a bad one defines nothing), then each definition. */
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	wb_vector_init(&descriptors, sizeof(struct vm_descriptor));
 	keys_traced = 0;
 	descriptors_traced = 0;
@@ -602,10 +649,13 @@ cleanup:
 	vm_heap_remove_root(realm->heap, &properties_root);
 	wb_vector_release(&keys);
 	wb_vector_release(&descriptors);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: every property is defined. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -619,19 +669,28 @@ object_define_property(
 	vm_value *result)
 {
 	struct vm_descriptor descriptor;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *key_root;
 	vm_value key;
 	int is_cell;
 	int key_rooted;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+
 	/* The object, the key and the descriptor, in that order. */
-	status = object_require(realm, js_argument(args, count, 0), "Object.defineProperty called on non-object", &object);
+	status = object_require(realm, js_argument(args, count, 0), "Object.defineProperty called on non-object", &made);
 	if (status != 0)
 		return status;
+	object = vm_value_cell(made);
 	status = vm_to_key(realm, js_argument(args, count, 1), &key);
 	if (status != 0)
 		return status;
@@ -651,7 +710,7 @@ object_define_property(
 	status = vm_heap_add_tracer(realm->heap, object_trace_descriptor, &descriptor);
 	if (status != 0)
 		goto cleanup;
-	status = object_define_or_throw(realm, object, key, &descriptor);
+	status = object_define_or_throw(realm, vm_object_of(object), key, &descriptor);
 	vm_heap_remove_tracer(realm->heap, object_trace_descriptor, &descriptor);
 
 cleanup:
@@ -662,7 +721,7 @@ cleanup:
 		return status;
 
 	/* Succeeded: the object. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 
@@ -737,6 +796,13 @@ object_get_own_property_descriptor(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+
 	/* The object, then the key. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &object);
 	if (status != 0)
@@ -778,7 +844,7 @@ object_get_own_property_descriptors(
 {
 	struct wb_vector keys;
 	struct vm_descriptor descriptor;
-	struct vm_object *made;
+	vm_value made;
 	struct vm_cell *roots[3];
 	vm_value object;
 	vm_value key;
@@ -791,6 +857,15 @@ object_get_own_property_descriptors(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &value);
+
 	/* The object and the result. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &object);
 	if (status != 0)
@@ -799,19 +874,20 @@ object_get_own_property_descriptors(
 	status = vm_heap_add_root(realm->heap, &roots[0]);
 	if (status != 0)
 		return status;
-	made = vm_object_create(realm->heap, realm->object_prototype);
-	if (made == NULL) {
+	made = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (made == VM_VALUE_EMPTY) {
 		vm_heap_remove_root(realm->heap, &roots[0]);
 		return ENOMEM;
 	}
 
 	/* The new descriptor map stays live until every property is published. */
-	roots[1] = &made->cell;
+	roots[1] = vm_value_as_cell(made);
 	roots[2] = NULL;
 	registered = 1;
 
 	/* Empty native vectors make root-registration failures share the same ownership cleanup. */
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	traced = 0;
 
 	/* Register each temporary input slot before any callback can collect it. */
@@ -842,7 +918,7 @@ object_get_own_property_descriptors(
 		status = object_from_descriptor(realm, &descriptor, &value);
 		if (status == 0) {
 			roots[2] = vm_value_as_cell(value);
-			status = vm_object_define(realm->heap, made, key, value, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(made), key, value, VM_PROPERTY_DEFAULT);
 		}
 	}
 
@@ -863,7 +939,7 @@ cleanup:
 		return status;
 
 	/* Succeeded: the descriptors. */
-	*result = vm_value_cell(made);
+	*result = made;
 	return 0;
 }
 
@@ -888,6 +964,10 @@ object_get_own_property_names(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &object);
+
 	/* The object's own string keys. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &object);
 	if (status != 0)
@@ -897,7 +977,9 @@ object_get_own_property_names(
 	if (status != 0)
 		return status;
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	wb_vector_init(&names, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &names);
 	keys_traced = 0;
 	names_traced = 0;
 	status = vm_heap_add_tracer(realm->heap, object_trace_values, &keys);
@@ -960,6 +1042,9 @@ object_get_own_property_symbols(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &object);
+
 	/* The object's own keys, strings and symbols. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &object);
 	if (status != 0)
@@ -969,7 +1054,9 @@ object_get_own_property_symbols(
 	if (status != 0)
 		return status;
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	wb_vector_init(&symbols, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &symbols);
 	keys_traced = 0;
 	symbols_traced = 0;
 	status = vm_heap_add_tracer(realm->heap, object_trace_values, &keys);
@@ -1027,6 +1114,9 @@ object_get_prototype_of(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
+
 	/* The object's prototype, or null. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &value);
 	if (status != 0)
@@ -1057,6 +1147,10 @@ object_has_own(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
 
 	/* The object, then the key. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &object);
@@ -1396,6 +1490,11 @@ object_has_own_property(
 	int is_cell;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The key, then the object. */
 	status = vm_to_key(realm, js_argument(args, count, 0), &key);
 	if (status != 0)
@@ -1454,6 +1553,10 @@ object_is_prototype_of(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &prototype);
 
 	/* The target receiver and the current chain link remain owned across every internal-method callback. */
 	memset(roots, 0, sizeof(roots));
@@ -1524,6 +1627,11 @@ object_property_is_enumerable(
 	int enumerable;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The key, then the object. */
 	status = vm_to_key(realm, js_argument(args, count, 0), &key);
 	if (status != 0)
@@ -1577,6 +1685,10 @@ object_to_locale_string(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &method);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The toString method, called on this. */
 	key = vm_key_from_ascii(realm->heap, "toString");
 	if (key == VM_VALUE_EMPTY)
@@ -1601,7 +1713,7 @@ object_to_string(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *object;
+	vm_value object;
 	struct vm_string *text_string;
 	struct vm_cell *roots[4];
 	vm_value value;
@@ -1617,8 +1729,14 @@ object_to_string(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &named);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &prefix);
+	vm_pin_local(realm->heap, &value);
+
 	/* undefined and null have their own tags. */
-	object = NULL;
+	object = VM_VALUE_EMPTY;
 	registered = 0;
 	if (this_value == VM_VALUE_UNDEFINED) {
 		tag = "Undefined";
@@ -1628,8 +1746,8 @@ object_to_string(
 		status = vm_to_object(realm, this_value, &value);
 		if (status != 0)
 			return status;
-		object = (struct vm_object *)vm_value_as_cell(value);
-		roots[0] = &object->cell;
+		object = value;
+		roots[0] = vm_value_as_cell(object);
 		roots[1] = NULL;
 		roots[2] = NULL;
 		roots[3] = NULL;
@@ -1648,7 +1766,7 @@ object_to_string(
 		if (is_array)
 			tag = "Array";
 		else
-			tag = object_tag(value, object);
+			tag = object_tag(value, vm_object_of(object));
 
 		/* A string Symbol.toStringTag names it instead. */
 		status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG), &named);
@@ -1738,6 +1856,9 @@ object_proto_get(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
 
 	/* This as an object. */
 	status = vm_to_object(realm, this_value, &value);
@@ -1980,10 +2101,15 @@ object_own_keys(
 	size_t item;
 	int is_int32;
 	int is_string;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
 
 	/* Every own key in order (indices, strings, symbols). */
 	wb_vector_init(&all, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &all);
 	status = vm_own_property_keys(realm, object, &all);
 
 	/* Those wanted. */
@@ -1998,10 +2124,13 @@ object_own_keys(
 
 	/* The full list is no longer needed. */
 	wb_vector_release(&all);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the keys. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2057,12 +2186,26 @@ object_list(
 	int keys_traced;
 	int items_traced;
 	int is_cell;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &object);
+	pair[0] = VM_VALUE_UNDEFINED;
+	pair[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pair, 2U);
+	vm_pin_local(realm->heap, &property);
 
 	/* The object and its own string keys. */
 	status = vm_to_object(realm, value, &object);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	roots[0] = vm_value_as_cell(object);
 	roots[1] = NULL;
 	roots[2] = NULL;
@@ -2070,7 +2213,9 @@ object_list(
 
 	/* Empty native vectors make root-registration failures share the same ownership cleanup. */
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	wb_vector_init(&items, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &items);
 	keys_traced = 0;
 	items_traced = 0;
 
@@ -2157,10 +2302,13 @@ cleanup:
 	}
 
 	/* Failed enumeration does not publish a partial array. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the array. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2181,15 +2329,29 @@ object_set_integrity(
 	int found;
 	int done;
 	int traced;
+	vm_value object_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
 	/* The original object remains live across every separate trap and partial definition. */
 	default_name = 0;
-	object_root = &object->cell;
+	object_root = vm_value_as_cell(object_value);
 	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	traced = 0;
 	status = vm_heap_add_tracer(realm->heap, object_trace_values, &keys);
 	if (status != 0)
@@ -2197,7 +2359,7 @@ object_set_integrity(
 	traced = 1;
 
 	/* PreventExtensions runs before enumeration or any property definition. */
-	status = vm_prevent_extensions(realm, object, &done);
+	status = vm_prevent_extensions(realm, vm_object_of(object_value), &done);
 	if (status != 0)
 		goto cleanup;
 	if (!done) {
@@ -2206,10 +2368,10 @@ object_set_integrity(
 	}
 
 	/* A function's default name stays the default one (V8 changes no name's accessor for an integrity level). */
-	default_name = object->flags & VM_OBJECT_DEFAULT_NAME;
+	default_name = vm_object_of(object_value)->flags & VM_OBJECT_DEFAULT_NAME;
 
 	/* Sealing defines configurable:false directly; only freezing first asks each key for its current descriptor. */
-	status = object_own_keys(realm, object, 1, &keys);
+	status = object_own_keys(realm, vm_object_of(object_value), 1, &keys);
 	if (status != 0)
 		goto cleanup;
 	for (item = 0; item < keys.count; item++) {
@@ -2217,7 +2379,7 @@ object_set_integrity(
 		memset(&change, 0, sizeof(change));
 		change.has = VM_HAS_CONFIGURABLE;
 		if (level == OBJECT_FROZEN) {
-			status = vm_get_own_property(realm, object, key, &descriptor, &found);
+			status = vm_get_own_property(realm, vm_object_of(object_value), key, &descriptor, &found);
 			if (status != 0)
 				goto cleanup;
 			if (!found)
@@ -2229,7 +2391,7 @@ object_set_integrity(
 		}
 
 		/* Each partial definition uses actual Proxy or ordinary policy and throws on Boolean refusal. */
-		status = vm_define_own_property(realm, object, key, &change, &done);
+		status = vm_define_own_property(realm, vm_object_of(object_value), key, &change, &done);
 		if (status != 0)
 			goto cleanup;
 		if (!done) {
@@ -2243,17 +2405,20 @@ object_set_integrity(
 
 cleanup:
 	/* The default name stays, whether every key was defined or not. */
-	object->flags |= default_name;
+	vm_object_of(object_value)->flags |= default_name;
 
 	/* Neither copied keys nor the converted input object remain rooted after completion. */
 	if (traced)
 		vm_heap_remove_tracer(realm->heap, object_trace_values, &keys);
 	wb_vector_release(&keys);
 	vm_heap_remove_root(realm->heap, &object_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: every actual own property has the requested integrity level. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2273,15 +2438,28 @@ object_test_integrity(
 	int found;
 	int extensible;
 	int traced;
+	vm_value object_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
 	/* The original input and every copied key survive reentrant extent, key and descriptor traps. */
 	*holds = 0;
-	object_root = &object->cell;
+	object_root = vm_value_as_cell(object_value);
 	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	traced = 0;
 	status = vm_heap_add_tracer(realm->heap, object_trace_values, &keys);
 	if (status != 0)
@@ -2289,7 +2467,7 @@ object_test_integrity(
 	traced = 1;
 
 	/* An extensible object fails without enumerating or inspecting any property. */
-	status = vm_is_extensible(realm, object, &extensible);
+	status = vm_is_extensible(realm, vm_object_of(object_value), &extensible);
 	if (status != 0)
 		goto cleanup;
 	if (extensible)
@@ -2297,12 +2475,12 @@ object_test_integrity(
 
 	/* Inspect own descriptors in order and stop at the first violation of the requested level. */
 	*holds = 1;
-	status = object_own_keys(realm, object, 1, &keys);
+	status = object_own_keys(realm, vm_object_of(object_value), 1, &keys);
 	if (status != 0)
 		goto cleanup;
 	for (item = 0; item < keys.count; item++) {
 		key = ((vm_value *)keys.items)[item];
-		status = vm_get_own_property(realm, object, key, &descriptor, &found);
+		status = vm_get_own_property(realm, vm_object_of(object_value), key, &descriptor, &found);
 		if (status != 0)
 			goto cleanup;
 		if (!found)
@@ -2332,10 +2510,13 @@ cleanup:
 		vm_heap_remove_tracer(realm->heap, object_trace_values, &keys);
 	wb_vector_release(&keys);
 	vm_heap_remove_root(realm->heap, &object_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: holds reports the completed internal integrity inspection. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2356,22 +2537,36 @@ object_accessor_half(
 	vm_value function;
 	vm_value key;
 	int callable;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
 
 	/* This as an object, and a function. */
 	*result = VM_VALUE_UNDEFINED;
 	status = vm_to_object(realm, this_value, &object);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	object_root = vm_value_as_cell(object);
 	status = vm_heap_add_root(realm->heap, &object_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	function = js_argument(args, count, 1);
 	callable = vm_value_is_callable(function);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "The accessor given to __defineGetter__ or __defineSetter__ is not a function");
 		vm_heap_remove_root(realm->heap, &object_root);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
@@ -2379,6 +2574,7 @@ object_accessor_half(
 	status = vm_to_key(realm, js_argument(args, count, 0), &key);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &object_root);
+		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 
@@ -2397,10 +2593,13 @@ object_accessor_half(
 	/* The definition. */
 	status = object_define_or_throw(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor);
 	vm_heap_remove_root(realm->heap, &object_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: undefined. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2423,13 +2622,25 @@ object_lookup_half(
 	unsigned index;
 	int is_cell;
 	int found;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &prototype);
 
 	/* The converted receiver must exist before the property key is coerced. */
 	*result = VM_VALUE_UNDEFINED;
 	status = vm_to_object(realm, this_value, &object);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Preserve the boxed receiver, current link and any fresh key throughout descriptor and prototype traps. */
 	memset(roots, 0, sizeof(roots));
@@ -2488,10 +2699,13 @@ cleanup:
 	}
 
 	/* Preserve the original abrupt completion or native errno. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the nearest descriptor supplied the requested half or undefined. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 

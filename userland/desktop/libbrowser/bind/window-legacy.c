@@ -99,26 +99,38 @@ legacy_replace(
 {
 	vm_value target;
 	vm_value key;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The receiver. */
 	status = legacy_receiver(realm, this_value);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	target = this_value;
 	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL)
 		target = vm_value_cell(realm->global);
 
 	/* The data property, writable, enumerable and configurable. */
 	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
+	if (key == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	status = vm_define_data(realm, target, key, js_argument(args, count, 0));
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the attribute is replaced. */
 	*result = VM_VALUE_UNDEFINED;
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -621,37 +633,48 @@ legacy_style_media_make(
 	struct vm_realm *realm,
 	struct bind_window *window)
 {
-	struct vm_object *object;
-	struct vm_object *prototype;
+	vm_value object;
+	vm_value prototype;
+	size_t mark;
 	int error;
 
-	/* The object, kept by the window at once. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
-		return ENOMEM;
-	window->style_media = object;
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &prototype);
 
-	/* Its prototype, kept by the object at once. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL) {
-		window->style_media = NULL;
+	/* The object, kept by the window at once. */
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
 	}
-	object->prototype = prototype;
-	vm_heap_barrier(realm->heap, &object->cell, prototype);
+	window->style_media = vm_object_of(object);
+
+	/* Its prototype, kept by the object at once. */
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY) {
+		window->style_media = NULL;
+		vm_pin_leave(realm->heap, mark);
+		return ENOMEM;
+	}
+	vm_object_of(object)->prototype = vm_object_of(prototype);
+	vm_heap_barrier(realm->heap, vm_value_as_cell(object), vm_object_of(prototype));
 
 	/* The members and the label. */
-	error = js_builtin_accessor_flags(realm, prototype, "type", legacy_style_media_type, NULL, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_accessor_flags(realm, vm_object_of(prototype), "type", legacy_style_media_type, NULL, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (error == 0)
-		error = bind_define_operation(realm, prototype, "matchMedium", 1, legacy_style_media_match);
+		error = bind_define_operation(realm, vm_object_of(prototype), "matchMedium", 1, legacy_style_media_match);
 	if (error == 0)
-		error = bind_define_tag(realm, prototype, "StyleMedia");
+		error = bind_define_tag(realm, vm_object_of(prototype), "StyleMedia");
 	if (error != 0) {
 		window->style_media = NULL;
+		vm_pin_leave(realm->heap, mark);
 		return error;
 	}
 
 	/* Succeeded: the object is complete. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -760,41 +783,59 @@ static int
 legacy_define_objects(
 	struct vm_realm *realm)
 {
-	struct vm_function *getter;
+	vm_value getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	char function_name[24];
 	vm_value key;
 	int number;
+	struct vm_function *made;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
 
 	/* Each attribute, whose getter and setter keep its number. */
 	for (number = 0; number < LEGACY_OBJECTS; number++) {
 		(void)snprintf(function_name, sizeof(function_name), "get %s", legacy_object_names[number]);
-		error = js_builtin_function(realm, function_name, 0, legacy_object_get, NULL, &getter);
-		if (error != 0)
+		error = js_builtin_function(realm, function_name, 0, legacy_object_get, NULL, &made);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
-		getter->data = vm_value_int32(number);
+		}
+		getter = vm_value_cell(made);
+		vm_function_of(getter)->data = vm_value_int32(number);
 		(void)snprintf(function_name, sizeof(function_name), "set %s", legacy_object_names[number]);
 		error = js_builtin_function(realm, function_name, 1, legacy_object_set, NULL, &setter);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 		setter->data = vm_value_int32(number);
 
 		/* The accessor on the global object. */
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
-		if (accessor == NULL)
+		accessor = vm_accessor_create(realm->heap, getter, vm_value_cell(setter));
+		if (accessor == NULL) {
+			vm_pin_leave(realm->heap, mark);
 			return ENOMEM;
+		}
 		key = vm_key_from_ascii(realm->heap, legacy_object_names[number]);
-		if (key == VM_VALUE_EMPTY)
+		if (key == VM_VALUE_EMPTY) {
+			vm_pin_leave(realm->heap, mark);
 			return ENOMEM;
+		}
 		error = vm_object_define(realm->heap, realm->global, key, vm_value_cell(accessor),
 		    VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-		if (error != 0)
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return error;
+		}
 	}
 
 	/* Succeeded: the attributes are defined. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -864,35 +905,51 @@ legacy_object_make(
 	struct vm_object **object)
 {
 	const struct vm_cell_type *type;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_object *made;
 	struct vm_cell *state;
 	const char *name;
 	uint32_t surface;
+	struct vm_object *made_object;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &prototype);
 
 	/* The interface's prototype. */
 	name = number < BIND_BAR_PROPS ? "BarProp" : "External";
 	type = number < BIND_BAR_PROPS ? &legacy_bar_prop_type : &legacy_external_type;
 	error = bind_surface_number(name, &surface);
-	if (error != 0)
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
-	error = bind_surface_prototype(window, surface, &prototype);
-	if (error != 0)
+	}
+	error = bind_surface_prototype(window, surface, &made_object);
+	if (error != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return error;
+	}
+	prototype = vm_value_cell(made_object);
 
 	/* The cell that says which interface the object is, then the object. */
 	state = vm_heap_alloc(window->realm->heap, type, sizeof(*state));
-	if (state == NULL)
+	if (state == NULL) {
+		vm_pin_leave(window->realm->heap, mark);
 		return ENOMEM;
-	made = vm_object_create(window->realm->heap, prototype);
-	if (made == NULL)
+	}
+	made = vm_object_create(window->realm->heap, vm_object_of(prototype));
+	if (made == NULL) {
+		vm_pin_leave(window->realm->heap, mark);
 		return ENOMEM;
+	}
 	made->kind = VM_KIND_PLATFORM;
 	made->internal = vm_value_cell(state);
 
 	/* Succeeded: the object is made. */
 	*object = made;
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 

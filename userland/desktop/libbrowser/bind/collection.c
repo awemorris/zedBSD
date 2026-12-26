@@ -562,18 +562,28 @@ bind_collection_class_name(
 {
 	struct collection_state *state;
 	struct vm_object *wrapper;
+	vm_value names_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	names_value = vm_value_cell(names);
+	vm_pin_argument(realm->heap, &names_value);
 
 	/* The class atoms are stored before any further allocation can collect them. */
 	status = collection_create(realm, root, COLLECTION_CLASS_NAME, NULL, &wrapper);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
-	state->filter = &names->cell;
-	vm_heap_barrier(realm->heap, &state->cell, names);
+	state->filter = vm_value_as_cell(names_value);
+	vm_heap_barrier(realm->heap, &state->cell, vm_object_of(names_value));
 
 	/* Succeeded: the wrapper owns the atoms. */
 	*result = vm_value_cell(wrapper);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -1354,12 +1364,19 @@ bind_window_named_items(
 	int name_status;
 	int found;
 	int matches;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_argument(window->realm->heap, &key);
 
 	/* The name the key stands for. */
 	found = document_named_name(window->document, key, &name);
-	if (found <= 0)
+	if (found <= 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return found;
+	}
 
 	/* The two tables of the document: a name neither has costs these two lookups alone. */
 	id_status = dom_document_named_id(window->document, name, &by_id, &ids);
@@ -1367,8 +1384,10 @@ bind_window_named_items(
 	only = NULL;
 	matched = 0;
 	if (id_status == 0 && name_status == 0) {
-		if (ids == 0U && names == 0U)
+		if (ids == 0U && names == 0U) {
+			vm_pin_leave(window->realm->heap, mark);
 			return 0;
+		}
 
 		/*
 		 * Two ids are several: the table of ids counts every element of the document's tree with the id, and each of
@@ -1409,22 +1428,32 @@ bind_window_named_items(
 	}
 
 	/* The walk may find nothing: the tables count names that do not stand for anything here (a frame's). */
-	if (matched == 0U)
+	if (matched == 0U) {
+		vm_pin_leave(window->realm->heap, mark);
 		return 0;
+	}
 
 	/* Several: the list the window keeps for the name. */
 	if (matched == 2U) {
 		status = collection_named_cached(&window->named_lists, window->document, COLLECTION_WINDOW_NAMED, key, name, &wrapper);
-		if (status != 0)
-			return -status;
+		if (status != 0) {
+			found = -status;
+			vm_pin_leave(window->realm->heap, mark);
+			return found;
+		}
 		*value = vm_value_cell(wrapper);
+		vm_pin_leave(window->realm->heap, mark);
 		return 1;
 	}
 
 	/* Succeeded: the one element's own object. */
 	status = bind_wrap(window, only, value);
-	if (status != 0)
-		return -status;
+	if (status != 0) {
+		found = -status;
+		vm_pin_leave(window->realm->heap, mark);
+		return found;
+	}
+	vm_pin_leave(window->realm->heap, mark);
 	return 1;
 }
 
@@ -1494,7 +1523,12 @@ collection_create(
 	vm_value snapshot;
 	int index;
 	int kept;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(root->document->heap);
+	vm_pin_local(root->document->heap, &snapshot);
 
 	/* Native construction owns its root, captured name and unpublished state until wrapper publication. */
 	heap = root->document->heap;
@@ -1615,10 +1649,13 @@ cleanup:
 	}
 
 	/* Unpublished construction failures never supply a usable output wrapper. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(root->document->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: only the complete wrapper can pass the native collection brand check. */
+	vm_pin_leave(root->document->heap, mark);
 	return 0;
 }
 
@@ -2404,6 +2441,7 @@ bind_legacy_name_visible(
 {
 	struct vm_object *prototype;
 	struct vm_property property;
+	size_t mark;
 	int found;
 
 	/* This explicit ordinary bypass avoids recursively dispatching this collection. */
@@ -2411,18 +2449,27 @@ bind_legacy_name_visible(
 	if (found != 0)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &key);
+
 	/* An own property anywhere on the prototype chain wins over a legacy member name. */
 	for (prototype = object->prototype;
 	     prototype != NULL;
 	     prototype = prototype->prototype) {
 		found = vm_object_get_own(heap, prototype, key, &property);
-		if (found < 0)
+		if (found < 0) {
+			vm_pin_leave(heap, mark);
 			return found;
-		if (found != 0)
+		}
+		if (found != 0) {
+			vm_pin_leave(heap, mark);
 			return 0;
+		}
 	}
 
 	/* Succeeded: absent ordinary properties allow the legacy name to become visible. */
+	vm_pin_leave(heap, mark);
 	return 1;
 }
 
@@ -2494,26 +2541,43 @@ collection_name_key(
 {
 	vm_value key;
 	int visible;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &key);
+
 	/* No empty attribute creates a legacy supported property name. */
-	if (name == NULL || name->length == 0)
+	if (name == NULL || name->length == 0) {
+		vm_pin_leave(heap, mark);
 		return 0;
+	}
 	status = vm_key_from_string(heap, name, &key);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 	visible = bind_legacy_name_visible(heap, object, key);
-	if (visible < 0)
-		return -visible;
-	if (!visible)
+	if (visible < 0) {
+		status = -visible;
+		vm_pin_leave(heap, mark);
+		return status;
+	}
+	if (!visible) {
+		vm_pin_leave(heap, mark);
 		return 0;
+	}
 
 	/* VM merging preserves the first appearance of each normalized key. */
 	status = wb_vector_push(keys, &key);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 
 	/* Succeeded: this visible name contributes to the ordered native key prefix. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 
@@ -2566,6 +2630,8 @@ collection_own_keys(
 	struct vm_string *name;
 	uint32_t index;
 	int matches;
+	vm_value object_value;
+	size_t mark;
 	int status;
 
 	/* A static list has an index key for each fixed member and no names. */
@@ -2589,6 +2655,11 @@ collection_own_keys(
 	if (collection_node_list(state->kind))
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
 	/* Each current member contributes its id, followed by its HTML namespace name. */
 	node = collection_next(state, NULL);
 	while (node != NULL) {
@@ -2596,16 +2667,20 @@ collection_own_keys(
 		if (matches) {
 			element = (struct dom_element *)node;
 			name = dom_attribute_ascii(element, "id");
-			status = collection_name_key(heap, object, name, keys);
-			if (status != 0)
+			status = collection_name_key(heap, vm_object_of(object_value), name, keys);
+			if (status != 0) {
+				vm_pin_leave(heap, mark);
 				return status;
+			}
 
 			/* Foreign names never contribute, although foreign ids still do. */
 			if (element->ns == DOM_NS_HTML) {
 				name = dom_attribute_ascii(element, "name");
-				status = collection_name_key(heap, object, name, keys);
-				if (status != 0)
+				status = collection_name_key(heap, vm_object_of(object_value), name, keys);
+				if (status != 0) {
+					vm_pin_leave(heap, mark);
 					return status;
+				}
 			}
 		}
 
@@ -2614,6 +2689,7 @@ collection_own_keys(
 	}
 
 	/* Succeeded: ordinary strings and symbols are appended by the VM afterward. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 
@@ -2884,6 +2960,9 @@ options_length_set(
 	vm_value select;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &select);
+
 	/* The select acts on the converted length. */
 	*result = VM_VALUE_UNDEFINED;
 	status = options_select(realm, receiver, &state, &select);
@@ -2906,6 +2985,9 @@ options_index_get(
 	vm_value select;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &select);
+
 	/* The select's own getter. */
 	status = options_select(realm, receiver, &state, &select);
 	if (status != 0)
@@ -2926,6 +3008,9 @@ options_index_set(
 	struct collection_state *state;
 	vm_value select;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &select);
 
 	/* The select's own setter. */
 	status = options_select(realm, receiver, &state, &select);
@@ -2948,6 +3033,9 @@ options_add(
 	vm_value select;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &select);
+
 	/* The select's own add. */
 	status = options_select(realm, receiver, &state, &select);
 	if (status != 0)
@@ -2968,6 +3056,9 @@ options_remove(
 	struct collection_state *state;
 	vm_value select;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &select);
 
 	/* Without an index nothing is removed (the select's remove() would take the select itself). */
 	status = options_select(realm, receiver, &state, &select);
@@ -3253,16 +3344,26 @@ collection_radio_cached(
 	struct vm_object *controls;
 	struct collection_state *controls_state;
 	struct vm_object *cache;
-	struct vm_object *wrapper;
+	vm_value wrapper;
 	struct vm_cell *roots[4];
 	vm_value found;
 	unsigned registered;
 	unsigned slot;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(root->document->heap);
+	vm_pin_local(root->document->heap, &found);
+	vm_pin_local(root->document->heap, &wrapper);
+
 	/* Only form elements cache per-name RadioNodeLists. */
-	if (root->type != DOM_ELEMENT)
-		return collection_create(NULL, root, kind, name, out);
+	if (root->type != DOM_ELEMENT) {
+		status = collection_create(NULL, root, kind, name, out);
+		vm_pin_leave(root->document->heap, mark);
+		return status;
+	}
 	form = (struct dom_element *)root;
 	heap = root->document->heap;
 	roots[0] = &root->cell;
@@ -3317,20 +3418,22 @@ collection_radio_cached(
 	}
 
 	/* Creates and caches a new live RadioNodeList for this form and name. */
-	status = collection_create(NULL, (struct dom_node *)roots[0], kind, (struct vm_string *)roots[1], &wrapper);
+	status = collection_create(NULL, (struct dom_node *)roots[0], kind, (struct vm_string *)roots[1], &made);
 	if (status != 0)
 		goto cleanup;
+	wrapper = vm_value_cell(made);
 	cache = (struct vm_object *)roots[3];
-	status = vm_object_define(heap, cache, vm_value_cell(roots[1]), vm_value_cell(wrapper), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(heap, cache, vm_value_cell(roots[1]), wrapper, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
-	*out = wrapper;
+	*out = vm_object_of(wrapper);
 
 cleanup:
 	while (registered != 0) {
 		registered--;
 		vm_heap_remove_root(heap, &roots[registered]);
 	}
+	vm_pin_leave(root->document->heap, mark);
 	return status;
 }
 
@@ -3357,7 +3460,13 @@ collection_named_cached(
 	vm_value found;
 	unsigned registered;
 	unsigned slot;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(document->heap);
+	vm_pin_local(document->heap, &found);
+	vm_pin_argument(document->heap, &key);
 
 	/* The name, which may have been made now, the map and the list stay alive while cells are made. */
 	heap = document->heap;
@@ -3414,10 +3523,13 @@ cleanup:
 	}
 
 	/* Reports why no list could be given. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(document->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: *out is the list of the name. */
+	vm_pin_leave(document->heap, mark);
 	return 0;
 }
 
@@ -3866,16 +3978,24 @@ select_options_state(
 {
 	struct vm_object *wrapper;
 	vm_value collection;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(select->node.document->heap);
+	vm_pin_local(select->node.document->heap, &collection);
 
 	/* The collection the select keeps, the same one its options getter gives. */
 	status = collection_element_list(realm, &select->node, &select->options_collection, COLLECTION_OPTIONS, &collection);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(select->node.document->heap, mark);
 		return status;
+	}
 	wrapper = (struct vm_object *)vm_value_as_cell(collection);
 
 	/* Succeeded: its state. */
 	*out = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	vm_pin_leave(select->node.document->heap, mark);
 	return 0;
 }
 

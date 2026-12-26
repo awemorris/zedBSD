@@ -32,40 +32,65 @@ int
 js_builtin_install_bigint(
 	struct vm_realm *realm)
 {
-	struct vm_function *constructor;
-	struct vm_object *prototype;
+	vm_value constructor;
+	vm_value prototype;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* The prototype, rooted in the realm before the function that refers to it. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_BIGINT_PROTOTYPE] = prototype;
-	error = js_builtin_constructor(realm, "BigInt", 1, bigint_call, NULL, prototype, &constructor);
-	if (error != 0)
+	}
+	realm->intrinsics[VM_INTRINSIC_BIGINT_PROTOTYPE] = vm_object_of(prototype);
+	error = js_builtin_constructor(realm, "BigInt", 1, bigint_call, NULL, vm_object_of(prototype), &made);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
+	constructor = vm_value_cell(made);
 
 	/* The functions. */
-	error = js_builtin_method(realm, &constructor->object, "asIntN", 2, bigint_as_int_n);
-	if (error != 0)
+	error = js_builtin_method(realm, vm_object_of(constructor), "asIntN", 2, bigint_as_int_n);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_method(realm, &constructor->object, "asUintN", 2, bigint_as_uint_n);
-	if (error != 0)
+	}
+	error = js_builtin_method(realm, vm_object_of(constructor), "asUintN", 2, bigint_as_uint_n);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_method(realm, prototype, "toString", 0, bigint_to_string);
-	if (error != 0)
+	}
+	error = js_builtin_method(realm, vm_object_of(prototype), "toString", 0, bigint_to_string);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_method(realm, prototype, "toLocaleString", 0, bigint_to_locale_string);
-	if (error != 0)
+	}
+	error = js_builtin_method(realm, vm_object_of(prototype), "toLocaleString", 0, bigint_to_locale_string);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_method(realm, prototype, "valueOf", 0, bigint_value_of);
-	if (error != 0)
+	}
+	error = js_builtin_method(realm, vm_object_of(prototype), "valueOf", 0, bigint_value_of);
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
-	error = js_builtin_tag(realm, prototype, "BigInt");
-	if (error != 0)
+	}
+	error = js_builtin_tag(realm, vm_object_of(prototype), "BigInt");
+	if (error != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return error;
+	}
 
 	/* Succeeded: BigInt is installed. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -86,6 +111,9 @@ bigint_call(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &primitive);
 
 	/* The value as a primitive. */
 	status = vm_to_primitive(realm, js_argument(args, count, 0), VM_HINT_NUMBER, &primitive);
@@ -145,6 +173,7 @@ bigint_as_n(
 	struct vm_bigint *big;
 	vm_value argument;
 	double bits;
+	size_t mark;
 	int status;
 
 	/* The bit count as an integer index. */
@@ -159,17 +188,26 @@ bigint_as_n(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+
 	/* ToBigInt rejects Number inputs even when the bit count is zero. */
 	argument = js_argument(args, count, 1);
 	status = vm_to_bigint(realm, argument, &argument);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 	big = vm_value_as_bigint(argument);
 	status = vm_bigint_as_n(realm, (uint64_t)bits, is_signed, big, result);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the properly converted BigInt is truncated to the requested width. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -231,14 +269,19 @@ bigint_to_string(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_bigint *big;
+	vm_value big;
 	vm_value radix_value;
 	double radix;
+	struct vm_bigint *made;
 	int status;
 
-	status = bigint_this(realm, this_value, &big);
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &big);
+
+	status = bigint_this(realm, this_value, &made);
 	if (status != 0)
 		return status;
+	big = vm_value_cell(made);
 
 	/* The radix, 10 by default. */
 	radix = 10.0;
@@ -255,7 +298,7 @@ bigint_to_string(
 	}
 
 	/* Succeeded: the digits, or the failure to make them. */
-	return bigint_text(realm, vm_value_cell(big), (unsigned)radix, result);
+	return bigint_text(realm, big, (unsigned)radix, result);
 }
 
 /* Makes the string of a BigInt's digits in a radix from 2 to 36.  The value needs no pin: it is not read after the string's allocation. */
