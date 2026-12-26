@@ -103,6 +103,8 @@ CONTRACT_BODIES = {
     "kl_trc": ("The English text itself.",
                ['\tif (english == NULL)', '\t\treturn "";', '\treturn english;']),
     "kl_security_key_finished": ("No operation ever starts here, so none has ended.", ['\treturn 0;']),
+    "kl_system_account_key_enrolled": ("No key is ever enrolled here, so there is none to tell of.", ['\treturn 0;']),
+    "kl_system_account_replugged": ("No request ever waits for a key here, so none was put back.", ['\treturn 0;']),
 }
 
 # A Vulkan type in a prototype (VkInstance, PFN_vkVoidFunction, ...).

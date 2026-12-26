@@ -770,8 +770,8 @@ kl_system_account_key_enrolled(
 	(void)name;
 	(void)size;
 
-	/* Not on Linux. */
-	return ENOTSUP;
+	/* No key is ever enrolled here, so there is none to tell of. */
+	return 0;
 }
 
 /* Not on Linux. */
@@ -929,8 +929,8 @@ kl_system_account_replugged(
 	(void)system;
 	(void)request;
 
-	/* Not on Linux. */
-	return ENOTSUP;
+	/* No request ever waits for a key here, so none was put back. */
+	return 0;
 }
 
 /* Not on Linux. */
