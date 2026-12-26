@@ -210,7 +210,8 @@ language.
    - has a shadow line whose hash is not empty and does not start with `!`
      or `*`;
    - has an account that has not expired (the shadow's expiry field is
-     empty, 0, or a later day).
+     empty, 0, negative, or a later day; anything that is not a number is
+     expired).
 
    root does not count. It is always in `wheel`, but its password is locked
    in a release build, so the machine must keep an administrator who can log
@@ -288,10 +289,14 @@ Only after every check passes does the tool change anything.
   account is refused by `login`, `su`, `sudo`, `passwd`, `account-admin`,
   `passkey` and `sshd` (with a password or a key), root's too. The password
   checks share `login_verify` and the expiry rule `login_expired`
-  (`userland/base/login/verify.c`). The caller is told the same as for a wrong
-  password, after the same work; only the system log says that the account has
-  expired. An empty field, 0 or a negative number is no expiry. Running
-  programs are not stopped, and root can still use `su` to an expired account.
+  (`userland/base/login/verify.c`). Who gave a password is told the same as for a
+  wrong password, after the same work; only the system log says that the account
+  has expired. A PIN or a key is answered as for a locked account. An empty
+  field, 0 or a negative number is no expiry. A field that is not a number is
+  read by the C library as a day long past, and the line is kept: a skipped line
+  would look like an account without a shadow entry. Running programs are not
+  stopped, cron and `at` jobs still start, and root can still use `su` to an
+  expired account.
 
 ### Robustness
 

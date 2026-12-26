@@ -60,6 +60,9 @@ The day, counted as
 .IR lastchg ,
 on which the account expires (the day begins at 00:00 UTC).
 An empty field, 0 or a negative number means that it does not expire.
+Anything that is not a decimal number, for example a date such as
+.I 2026\-12\-25
+or a number with a blank after it, means that the account has expired.
 .TP
 .I flag
 Reserved; read and returned to the caller.
@@ -67,7 +70,10 @@ Reserved; read and returned to the caller.
 A number field is a decimal number.
 An empty field is returned as \-1 (as all bits set for
 .IR flag ).
-A field that is not a decimal number is also returned as \-1.
+A field that is not a decimal number is also returned as \-1, except in
+.IR expire ,
+where it is returned as 1, a day long past.
+The programs that change the file keep the field as it is written.
 .SS The hash field
 The hash is made by
 .BR crypt (3).
@@ -131,9 +137,14 @@ that checks a password, a PIN or a security key, among them
 and the login and locked screens; by
 .BR sshd (8),
 with a password or a key; and by the automatic login of the session manager.
-The user is told the same as for a wrong password.
-Programs that already run are not stopped, and the superuser can still become
-the user with
+A program that asks for the password tells the user the same as for a wrong
+password.
+A PIN or a security key is answered as for a locked account.
+Programs that already run are not stopped, the user's
+.BR cron (8)
+and
+.BR at (1)
+jobs still start, and the superuser can still become the user with
 .BR su (1).
 .SS Syntax
 A line that begins with
@@ -161,6 +172,70 @@ The lock taken while the file is rewritten.
 .TP
 .I /etc/passwd
 The accounts.
+.SH EXPIRED ADMINISTRATOR
+When the only administrator has expired, nobody can use
+.BR sudo (1)
+to change the file.
+Before an administrator's day comes, empty the field or make another user an
+administrator.
+.PP
+Afterwards the field is emptied from outside the system, in one of two ways.
+.IP 1. 3
+Start the machine from the installation medium, open a terminal, and mount the
+root partition of the installed system
+.RB ( lsblk (1)
+lists the partitions):
+.IP
+.EX
+sudo sh
+mkdir /tmp/root
+mount \-t ufs \fIPARTITION\fR /tmp/root
+cd /tmp/root/etc
+.EE
+.IP 2. 3
+Or add the line
+.B init=/bin/sh
+to
+.I zedbsd.cfg
+on the boot partition, which any computer that reads FAT can do (on a
+Raspberry Pi, add the word to the line in
+.IR cmdline.txt ).
+The machine then starts a shell of the superuser instead of the system:
+.IP
+.EX
+cd /etc
+.EE
+.PP
+Then, for the user
+.IR NAME :
+.PP
+.RS
+.EX
+umask 077
+awk 'BEGIN { FS = OFS = ":" } $1 == "NAME" { $8 = "" } { print }' shadow > shadow.new
+cmp shadow shadow.new
+chmod 0400 shadow.new
+mv shadow.new shadow
+sync
+.EE
+.RE
+.PP
+.BR cmp (1)
+must report a difference; when it reports none, the name was not found.
+In the first way, leave the directory, unmount it with
+.BR umount (8),
+and restart without the medium.
+In the second, take
+.B init=/bin/sh
+out of the file again
+.RI ( /boot/boot0/zedbsd.cfg
+in that shell), run
+.BR sync (1)
+once more, and switch the power off and on:
+.BR reboot (8)
+needs
+.BR init (8),
+which does not run there.
 .SH EXAMPLES
 .PP
 .RS
