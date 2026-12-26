@@ -6111,9 +6111,11 @@ page_select_key(
 		return 0;
 	}
 
-	/* A key with a name moves the selection without Shift (a typed character may have it). */
-	if (!typing && (modifiers & BIND_MOD_SHIFT) != 0U)
+	/* A key with a name moves the selection without Shift (a typed character may have it); with Shift it is consumed so it does not scroll the page. */
+	if (!typing && (modifiers & BIND_MOD_SHIFT) != 0U) {
+		*handled = 1;
 		return 0;
+	}
 	*handled = 1;
 
 	/* Where the selection goes from the option it is at. */

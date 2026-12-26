@@ -1812,26 +1812,41 @@
       if (MAP_SIZE(properties) === 0) MAP_DELETE(running, element);
       if (runningCount === 0) setLive();
     }
+    // The elapsedTime of transitionrun and transitionstart: min(max(-delay, 0), duration), in seconds.
+    function initialElapsed(delay, duration) {
+      var active = delay < 0 ? -delay : 0;
+      if (active > duration) active = duration;
+      return active / 1000;
+    }
+    // The elapsedTime of transitioncancel: active time elapsed since the end of delay, clamped to [0, duration], in seconds.
+    function cancelElapsed(state) {
+      var now = PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0;
+      var active = now - state.origin - state.delay;
+      if (active < 0) active = 0;
+      if (active > state.duration) active = state.duration;
+      return active / 1000;
+    }
     // Stops a transition that runs: its timers go, and it is cancelled.
     function stop(element, number, state) {
+      var seconds = cancelElapsed(state);
       CLEAR_TIMEOUT(state.run);
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
       state.run = state.start = state.end = state.wait = 0;
       remove(element, number);
       if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
-      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
+      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, seconds); }, 0);
     }
     // It runs at once.  Begun in a frame's rendering update, its start and end are timed from that frame's time, which its style starts
     // at; begun in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it sends it) and
     // again from the next frame's time, which its style starts at (its time is pending until then).
     function begin(element, name, number, delay, duration) {
-      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0, wait: 0 }, token, frame;
+      var properties = MAP_GET(running, element), state = { name: name, delay: delay, duration: duration, origin: 0, run: 0, start: 0, end: 0, wait: 0 }, token, frame, initial = initialElapsed(delay, duration);
       if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
       MAP_SET(properties, number, state);
       runningCount++;
       if (runningCount === 1) setLive();
-      state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
+      state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, initial); }, 0);
       frame = native.frameTime();
       if (frame >= 0) {
         arm(element, name, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
@@ -1848,15 +1863,17 @@
     // Sets the timers of a transition's start and end for the time it has run (past), the ones that have not come (-1 is one that has):
     // a start with no delay is kept where it was set first.
     function arm(element, name, number, state, delay, duration, past) {
+      var now = PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0, initial = initialElapsed(delay, duration);
+      state.origin = now - past;
       if (state.start === 0 || (state.start !== -1 && delay > 0)) {
         CLEAR_TIMEOUT(state.start);
-        state.start = SET_PAGE_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);
+        state.start = SET_PAGE_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, initial); }, delay - past > 0 ? delay - past : 0);
       }
       if (state.end === -1)
         return;
       CLEAR_TIMEOUT(state.end);
       // When it ends, by the script's clock.
-      state.due = (PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0) + delay + duration - past;
+      state.due = now + delay + duration - past;
       state.end = SET_PAGE_TIMEOUT(function () {
         state.end = -1;
         remove(element, number);

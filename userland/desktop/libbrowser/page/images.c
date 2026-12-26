@@ -726,6 +726,10 @@ page_image_of(
 	if (url != NULL)
 		return page_image_by_url(page, element->node.document, url);
 
+	/* An HTML <iframe> shows its child browsing context, not an image of its src. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
+		return NULL;
+
 	/*
 	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
 	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
@@ -1085,8 +1089,13 @@ images_element(
 			return error;
 	}
 
-	/* An SVG image loads the picture its href names. */
+	/* An SVG image loads the picture its href names, and watches for its load or error event. */
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) {
+		if (!bind_image_update_waits(element) && (!element->image_watched || element->image_update_queued)) {
+			error = page_image_host(page, (struct dom_element *)element, 0, NULL);
+			if (error != 0)
+				return error;
+		}
 		error = images_svg_picture(page, element);
 		if (error != 0)
 			return error;
@@ -4164,6 +4173,10 @@ images_note_settled(
 			}
 			image->arriving = 3;
 
+			/* An SVG <image> redraws only its picture pixels through svg_reference_generation above. */
+			if (dom_element_is(&watch->element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
+				continue;
+
 			/*
 			 * An <img> that had no picture is given the one that came where its box stands, when that moves no box
 			 * (page_img_patchable); any other element is laid out.
@@ -5160,9 +5173,13 @@ page_image_host(
 	struct page_image_watch *watch;
 	struct page_image *image;
 	struct wb_buffer location;
+	struct wb_buffer href;
 	size_t index;
 	float density;
 	uint64_t governed;
+	int svg_image;
+	int mode;
+	int named;
 	int responsive;
 	int known;
 	int found;
@@ -5170,6 +5187,9 @@ page_image_host(
 
 	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
 	page = page_of_document(context, element->node.document);
+	svg_image = 0;
+	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
+		svg_image = 1;
 	if (state != NULL)
 		memset(state, 0, sizeof(*state));
 	if (!page_document_shown(page, element->node.document))
@@ -5182,7 +5202,7 @@ page_image_host(
 	}
 
 	/* An image with loading=lazy that is far from the viewport is not fetched, nor watched, until it comes near. */
-	if (images_lazy_waits(page, element, restart)) {
+	if (!svg_image && images_lazy_waits(page, element, restart)) {
 		/*
 		 * One that loaded (or began to) before it waited, as an eager one or one made lazy after, waits from now as one
 		 * not seen yet: what it waited for before is dropped, without its event.
@@ -5208,13 +5228,27 @@ page_image_host(
 
 	/* The source's location; an image without one has nothing to load. */
 	wb_buffer_init(&location);
-	error = images_select(page, element, NULL, NULL, &location, &density, &found, &responsive);
+	density = 1.0f;
+	responsive = 0;
+	if (svg_image)
+		error = images_svg_location(page, element, &location, &found);
+	else
+		error = images_select(page, element, NULL, NULL, &location, &density, &found, &responsive);
 	if (error == 0 && responsive)
 		page->images_responsive = 1;
 	if (error == 0 && !found) {
-		/* An image with a src or srcset attribute (or in a <picture>) that names nothing fails at once, and its error event fires. */
-		if ((dom_attribute_ascii(element, "src") != NULL || dom_attribute_ascii(element, "srcset") != NULL ||
-		    (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE))) && page->base != NULL) {
+		/* An image whose source attribute names nothing fails at once, and its error event fires. */
+		named = 0;
+		if (svg_image) {
+			wb_buffer_init(&href);
+			if (dom_attribute_ascii(element, "href") != NULL || page_svg_href(element, &href) != NULL)
+				named = 1;
+			wb_buffer_release(&href);
+		} else if (dom_attribute_ascii(element, "src") != NULL || dom_attribute_ascii(element, "srcset") != NULL ||
+		    (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE))) {
+			named = 1;
+		}
+		if (named && page->base != NULL) {
 			if (restart || !element->image_watched)
 				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE, images_element_origin(page, element), images_element_governed(page, element));
 			if (error == 0 && state != NULL)
@@ -5229,14 +5263,25 @@ page_image_host(
 	}
 
 	/* Its image, fetched when it is new (and judged by the policies of now when its source is taken up again). */
+	mode = svg_image ? page_cors_mode(element) : images_mode(element);
 	governed = images_element_governed(page, element);
 	if (!restart)
 		governed = images_kept_governed(page, element, wb_buffer_string(&location));
-	known = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), governed) != NULL;
-	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), images_element_window(page, element), governed, "img", &image);
+	known = images_find(page, wb_buffer_string(&location), mode, images_element_origin(page, element), governed) != NULL;
+	error = images_fetch(page, wb_buffer_string(&location), mode, images_element_origin(page, element), bind_element_referrer_policy(element),
+	    images_element_window(page, element), images_element_window(page, element), governed, svg_image ? images_initiator(element) : "img", &image);
+	if (error == 0 && svg_image) {
+		/* A frame's inline svg repaints via unwatched_use; the page's own repaints via svg_drawn. */
+		if (element->node.document != page->document)
+			image->unwatched_use = 1;
+		if (!image->svg_drawn) {
+			image->svg_drawn = 1;
+			if (image->held != NULL)
+				images_release(page, image, 0);
+		}
+	}
 	if (error == 0 && (restart || !element->image_watched)) {
-		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), governed);
+		error = images_watch(page, element, wb_buffer_string(&location), mode, images_element_origin(page, element), governed);
 		/* A frame's element watched for a picture that is there already: the layout kept of its document may be without it. */
 		if (error == 0 && element->node.document != page->document && !images_on_way(image) && dom_is_connected(&element->node)) {
 			element->node.document->images_generation++;
@@ -5253,7 +5298,7 @@ page_image_host(
 	 * the table since: this call decoded it (data:, blob:, a page with no loader), or another element or a layout did.  In a
 	 * frame's document only the call that decodes it tells, which has that document laid out again.
 	 */
-	if (restart && !image->failed && !images_on_way(image) && dom_is_connected(&element->node) &&
+	if (!svg_image && restart && !image->failed && !images_on_way(image) && dom_is_connected(&element->node) &&
 	    (!known || (element->node.document == page->document && !page_node_shows(page, &element->node, &image->bitmap, density))))
 		images_box_changed(page, element);
 
@@ -5354,7 +5399,8 @@ page_images_inserted(
 	 * runs no script, so the subtree stays as it is.
 	 */
 	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || bind_image_update_waits((struct dom_element *)walk) ||
+		if ((!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE)) ||
+		    bind_image_update_waits((struct dom_element *)walk) ||
 		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))
 			continue;
 		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);

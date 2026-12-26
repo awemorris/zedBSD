@@ -1369,6 +1369,19 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/* An SVG <image> whose href or CORS mode changed loads it again, its load or error event to follow. */
+	if (window != NULL &&
+	    element->ns == DOM_NS_SVG &&
+	    element->tag == DOM_TAG_IMAGE &&
+	    window->host.image != NULL &&
+	    ((ns == DOM_NS_NONE && (vm_string_equal_ascii(name, "href") || vm_string_equal_ascii(name, "crossorigin"))) ||
+	     (ns == DOM_NS_XLINK && vm_string_equal_ascii(name, "href"))) &&
+	    !bind_template_inert(&element->node)) {
+		status = bind_image_update_queue(window, element);
+		if (status != 0)
+			return status;
+	}
+
 	/* A source of a picture whose choice changed makes the images after it choose again, a load or error event to follow. */
 	if (window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML &&
