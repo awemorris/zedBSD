@@ -336,6 +336,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/presenter.c \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
+	$(LIBBROWSER_DIR)/image/mip.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-log.c \

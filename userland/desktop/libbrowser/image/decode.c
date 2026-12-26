@@ -42,6 +42,11 @@ static uint64_t img_next_serial = 1;
  * instead keep an owner (release is set, pixels NULL), which the last calls
  * with it: a canvas's frame stands for pixels this way.  refs is changed
  * atomically (frames are let go on other threads than the page's).
+ *
+ * mip is the lazily published head of the downscaled copy chain, published
+ * with a release compare-and-swap and freed when refs reaches zero.  no_mip
+ * is set once a hold is prepared for in-place mutation so no downscaled copy
+ * is ever built for mutable pixels.
  */
 struct img_hold {
 	unsigned refs;
@@ -49,7 +54,11 @@ struct img_hold {
 	size_t bytes;
 	void *owner;
 	void (*release)(void *owner);
+	struct img_mip *mip;
+	int no_mip;
 };
+
+static void img_hold_discard_mip(struct img_hold *hold);
 
 static unsigned img_probe_be16(const unsigned char *bytes);
 static uint32_t img_probe_be32(const unsigned char *bytes);
@@ -350,21 +359,33 @@ img_serial_next(
 
 /*
  * Gives a bitmap whose pixels were drawn again a new serial (a video's
- * picture), so that a GPU takes its pixels anew.
+ * picture), so that a GPU takes its pixels anew.  Any downscaled copy held
+ * solely by this bitmap is discarded before or after mutation and further
+ * copies on the same hold are disallowed.
  */
 void
 img_bitmap_renew(
 	struct img_bitmap *bitmap)
 {
+	unsigned refs;
+
 	/* A serial no other bitmap has. */
 	bitmap->serial = img_serial_next();
+
+	/* Discards any downscaled copy when no other frame shares this hold. */
+	if (bitmap->hold != NULL) {
+		refs = portable_atomic_load(&bitmap->hold->refs, PORTABLE_ACQUIRE);
+		if (refs == 1U)
+			img_hold_discard_mip(bitmap->hold);
+	}
 }
 
 /*
  * Makes a bitmap's pixels its own before it is drawn into again: pixels a
  * committed frame holds too are copied into new ones (the frame keeps the
- * old).  Reports 0, ENOMEM, or EINVAL for a hold without pixels (the
- * bitmap is unchanged).
+ * old).  Any downscaled copy on a solely owned hold is discarded and further
+ * copies are disallowed on the writable hold.  Reports 0, ENOMEM, or EINVAL
+ * for a hold without pixels (the bitmap is unchanged).
  */
 int
 img_bitmap_writable(
@@ -379,12 +400,14 @@ img_bitmap_writable(
 	if (bitmap->pixels == NULL && bitmap->hold != NULL)
 		return EINVAL;
 
-	/* Pixels nobody else holds are the bitmap's already. */
+	/* Pixels nobody else holds are the bitmap's already; drop any cached copy before mutation. */
 	if (bitmap->hold == NULL)
 		return 0;
 	refs = portable_atomic_load(&bitmap->hold->refs, PORTABLE_ACQUIRE);
-	if (refs == 1U)
+	if (refs == 1U) {
+		img_hold_discard_mip(bitmap->hold);
 		return 0;
+	}
 
 	/* New pixels with the same picture, and their hold. */
 	count = (size_t)bitmap->width * (size_t)bitmap->height;
@@ -401,6 +424,8 @@ img_bitmap_writable(
 	hold->bytes = count * sizeof(uint32_t);
 	hold->owner = NULL;
 	hold->release = NULL;
+	hold->mip = NULL;
+	hold->no_mip = 1;
 	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)hold->bytes);
 	wb_stats_add(WB_STAT_IMAGE_COUNT, 1);
 
@@ -485,11 +510,67 @@ img_hold_release(
 		return;
 	}
 
-	/* The pixels go. */
+	/* The pixels and any downscaled copies go together. */
+	img_mip_release(hold->mip);
 	wb_stats_memory_add(WB_MEMORY_IMAGE, -(int64_t)hold->bytes);
 	wb_stats_add(WB_STAT_IMAGE_COUNT, -1);
 	free(hold->pixels);
 	free(hold);
+}
+
+/*
+ * Returns the address of the mip chain head stored on a hold.
+ *
+ * Callers publish and read levels through atomic operations on this slot.
+ */
+struct img_mip **
+img_hold_mip_slot(
+	struct img_hold *hold)
+{
+	/* Reports the hold's mip slot. */
+	return &hold->mip;
+}
+
+/*
+ * Reports whether a hold owns immutable pixels matching the given pointer
+ * and allows downscaled copies to be attached to it.
+ */
+int
+img_hold_allows_mip(
+	const struct img_hold *hold,
+	const uint32_t *pixels)
+{
+	int disallowed;
+
+	/* An owner hold or one without matching pixels cannot carry mips. */
+	if (hold == NULL || hold->release != NULL || hold->pixels == NULL)
+		return 0;
+	if (hold->pixels != pixels)
+		return 0;
+
+	/* Mutable holds never generate downscaled copies. */
+	disallowed = portable_atomic_load(&hold->no_mip, PORTABLE_RELAXED);
+	if (disallowed != 0)
+		return 0;
+
+	/* Succeeded: downscaled copies are allowed on this hold. */
+	return 1;
+}
+
+/* Discards any mip chain on a solely owned hold and prevents future creation. */
+static void
+img_hold_discard_mip(
+	struct img_hold *hold)
+{
+	struct img_mip *mip;
+
+	/* Marks the hold mutable so no future downscale builds a copy on it. */
+	portable_atomic_store(&hold->no_mip, 1, PORTABLE_RELAXED);
+
+	/* Frees any existing chain; caller verified refs == 1. */
+	mip = portable_atomic_exchange(&hold->mip, (struct img_mip *)NULL, PORTABLE_ACQ_REL);
+	if (mip != NULL)
+		img_mip_release(mip);
 }
 
 /* Reads a big-endian 16-bit number. */

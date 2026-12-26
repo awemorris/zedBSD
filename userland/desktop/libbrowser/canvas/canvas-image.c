@@ -60,6 +60,9 @@ struct canvas_image_shade {
 	double top;
 	double right;
 	double bottom;
+	double foot_x;
+	double foot_y;
+	int use_area;
 };
 
 /* Where a column of the destination reads the picture: the pixels to blend (from the samples' left), the far one's weight, and how much of the column the drawing covers. */
@@ -103,6 +106,9 @@ canvas_draw_image(
 {
 	struct canvas_samples samples;
 	struct canvas_layer layer;
+	struct img_bitmap mip_bitmap;
+	const struct img_bitmap *active_source;
+	const struct img_mip *mip;
 	const struct canvas_clip *clip;
 	const struct canvas_output *out;
 	uint32_t *copy;
@@ -110,6 +116,13 @@ canvas_draw_image(
 	const uint32_t *picture;
 	double scale_x;
 	double scale_y;
+	double ratio_x;
+	double ratio_y;
+	double min_ratio;
+	double mat_x;
+	double mat_y;
+	double factor_x;
+	double factor_y;
 	double source_low_x;
 	double source_high_x;
 	double source_low_y;
@@ -130,6 +143,10 @@ canvas_draw_image(
 	double center_y;
 	double u;
 	double v;
+	double u0;
+	double u1;
+	double v0;
+	double v1;
 	double span_low;
 	double span_high;
 	unsigned level;
@@ -143,6 +160,10 @@ canvas_draw_image(
 	int row;
 	int column;
 	int general;
+	int partial;
+	int mip_level;
+	int eligible;
+	int use_area;
 	int error;
 
 	/* A rectangle with no area or no number, or a picture without pixels, draws nothing. */
@@ -205,12 +226,71 @@ canvas_draw_image(
 	top = dy + (source_low_y - sy) * scale_y;
 	bottom = dy + (source_high_y - sy) * scale_y;
 
+	/* Selects a cached mip level or local area averaging when downscaling smoothly. */
+	if (general) {
+		mat_x = hypot((double)surface->state.matrix.a, (double)surface->state.matrix.b);
+		mat_y = hypot((double)surface->state.matrix.c, (double)surface->state.matrix.d);
+		ratio_x = scale_x * mat_x > 0.0 ? 1.0 / (scale_x * mat_x) : 0.0;
+		ratio_y = scale_y * mat_y > 0.0 ? 1.0 / (scale_y * mat_y) : 0.0;
+	} else {
+		ratio_x = scale_x > 0.0 ? 1.0 / scale_x : 0.0;
+		ratio_y = scale_y > 0.0 ? 1.0 / scale_y : 0.0;
+	}
+	active_source = source;
+	use_area = 0;
+	if (surface->state.smoothing && (ratio_x >= 2.0 || ratio_y >= 2.0)) {
+		if (source->pixels == surface->bitmap.pixels) {
+			use_area = 1;
+		} else {
+			partial = 0;
+			if (source_low_x > 0.0 || source_low_y > 0.0 || source_high_x < (double)source->width || source_high_y < (double)source->height)
+				partial = 1;
+			if (partial != 0) {
+				use_area = 1;
+			} else {
+				min_ratio = ratio_x < ratio_y ? ratio_x : ratio_y;
+				mip_level = img_mip_level(min_ratio);
+				mip = NULL;
+				if (mip_level > 0) {
+					mip = img_bitmap_mip(source, mip_level);
+					if (mip != NULL) {
+						factor_x = (double)mip->width / (double)source->width;
+						factor_y = (double)mip->height / (double)source->height;
+						sx *= factor_x;
+						sw *= factor_x;
+						scale_x = dw / sw;
+						sy *= factor_y;
+						sh *= factor_y;
+						scale_y = dh / sh;
+						source_low_x = 0.0;
+						source_high_x = (double)mip->width;
+						source_low_y = 0.0;
+						source_high_y = (double)mip->height;
+						ratio_x *= factor_x;
+						ratio_y *= factor_y;
+						memset(&mip_bitmap, 0, sizeof(mip_bitmap));
+						mip_bitmap.pixels = mip->pixels;
+						mip_bitmap.width = mip->width;
+						mip_bitmap.height = mip->height;
+						active_source = &mip_bitmap;
+					} else {
+						eligible = img_bitmap_mip_eligible(source);
+						if (eligible == 0)
+							use_area = 1;
+					}
+				}
+				if ((ratio_x >= 2.0 || ratio_y >= 2.0) && (mip_level == 0 || mip != NULL))
+					use_area = 1;
+			}
+		}
+	}
+
 	/* A transformed or shape-clipped drawing: the destination is a shape, whose pixels find their colors by the inverse transform. */
 	if (general) {
 		error = canvas_matrix_invert_single(&shade.inverse, &surface->state.matrix, 1.0);
 		if (error != 0)
 			return;
-		error = canvas_samples_prepare(surface, source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);
+		error = canvas_samples_prepare(surface, active_source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);
 		if (error != 0)
 			return;
 		shade.samples = &samples;
@@ -224,6 +304,9 @@ canvas_draw_image(
 		shade.top = top;
 		shade.right = right;
 		shade.bottom = bottom;
+		shade.foot_x = ratio_x;
+		shade.foot_y = ratio_y;
+		shade.use_area = use_area;
 		outer[0] = left;
 		outer[1] = top;
 		outer[2] = right;
@@ -270,7 +353,7 @@ canvas_draw_image(
 		return;
 
 	/* The pixels the sampling may read, and a copy of them when they are the canvas's own (the drawing changes them, and a frame's hold may be swapped). */
-	error = canvas_samples_prepare(surface, source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);
+	error = canvas_samples_prepare(surface, active_source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);
 	if (error != 0)
 		return;
 
@@ -324,7 +407,7 @@ canvas_draw_image(
 	for (column = first_column; column < last_column; column++) {
 		place = &columns[column - first_column];
 		place->cover = canvas_overlap_span(left, right, column);
-		if (place->cover <= 0.0)
+		if (place->cover <= 0.0 || use_area != 0)
 			continue;
 		span_low = left > (double)column ? left : (double)column;
 		span_high = right < (double)column + 1.0 ? right : (double)column + 1.0;
@@ -342,18 +425,30 @@ canvas_draw_image(
 	}
 	out = &surface->out;
 
-	/* Each pixel of the destination the picture reaches, blended from the two rows its row reads. */
+	/* Each pixel of the destination the picture reaches, blended from the two rows its row reads or averaged over its source footprint. */
+	upper = NULL;
+	lower = NULL;
+	ty = 0.0;
 	for (row = first_row; row < last_row; row++) {
 		cover_y = canvas_overlap_span(top, bottom, row);
 		if (cover_y <= 0.0)
 			continue;
-		span_low = top > (double)row ? top : (double)row;
-		span_high = bottom < (double)row + 1.0 ? bottom : (double)row + 1.0;
-		center_y = (span_low + span_high) / 2.0;
-		v = sy + (center_y - dy) / scale_y;
-		canvas_sample_axis(&samples, v, samples.top, samples.bottom, &first_line, &second_line, &ty);
-		upper = samples.pixels + first_line * samples.stride;
-		lower = samples.pixels + second_line * samples.stride;
+		if (use_area == 0) {
+			span_low = top > (double)row ? top : (double)row;
+			span_high = bottom < (double)row + 1.0 ? bottom : (double)row + 1.0;
+			center_y = (span_low + span_high) / 2.0;
+			v = sy + (center_y - dy) / scale_y;
+			canvas_sample_axis(&samples, v, samples.top, samples.bottom, &first_line, &second_line, &ty);
+			upper = samples.pixels + first_line * samples.stride;
+			lower = samples.pixels + second_line * samples.stride;
+		} else {
+			v0 = sy + ((double)row - dy) / scale_y;
+			v1 = sy + ((double)(row + 1) - dy) / scale_y;
+			if (v0 < source_low_y)
+				v0 = source_low_y;
+			if (v1 > source_high_y)
+				v1 = source_high_y;
+		}
 		pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 		for (column = first_column; column < last_column; column++) {
 			place = &columns[column - first_column];
@@ -364,7 +459,26 @@ canvas_draw_image(
 				continue;
 			if (level > 255U)
 				level = 255U;
-			color = canvas_blend(upper[place->first], upper[place->second], lower[place->first], lower[place->second], place->far, ty);
+			if (use_area != 0) {
+				u0 = sx + ((double)column - dx) / scale_x;
+				u1 = sx + ((double)(column + 1) - dx) / scale_x;
+				if (u0 < source_low_x)
+					u0 = source_low_x;
+				if (u1 > source_high_x)
+					u1 = source_high_x;
+				color = img_sample_area(samples.pixels,
+							samples.stride,
+							0,
+							0,
+							samples.right - samples.left,
+							samples.bottom - samples.top,
+							u0 - (double)samples.left,
+							u1 - (double)samples.left,
+							v0 - (double)samples.top,
+							v1 - (double)samples.top);
+			} else {
+				color = canvas_blend(upper[place->first], upper[place->second], lower[place->first], lower[place->second], place->far, ty);
+			}
 			if ((color >> 24) == 0U)
 				continue;
 
@@ -621,6 +735,8 @@ canvas_image_shade_pixel(
 	struct vec_point center;
 	double ux;
 	double uy;
+	double sample_u;
+	double sample_v;
 
 	/* The pixel's center in the user's space, kept on the rectangle. */
 	shade = context;
@@ -638,6 +754,20 @@ canvas_image_shade_pixel(
 	if (uy > shade->bottom)
 		uy = shade->bottom;
 
-	/* The picture's color there. */
-	return canvas_sample(shade->samples, shade->sx + (ux - shade->dx) / shade->scale_x, shade->sy + (uy - shade->dy) / shade->scale_y);
+	/* The picture's color there, averaged over the footprint when area sampling is active. */
+	sample_u = shade->sx + (ux - shade->dx) / shade->scale_x;
+	sample_v = shade->sy + (uy - shade->dy) / shade->scale_y;
+	if (shade->use_area != 0) {
+		return img_sample_area(shade->samples->pixels,
+				       shade->samples->stride,
+				       0,
+				       0,
+				       shade->samples->right - shade->samples->left,
+				       shade->samples->bottom - shade->samples->top,
+				       sample_u - shade->foot_x * 0.5 - (double)shade->samples->left,
+				       sample_u + shade->foot_x * 0.5 - (double)shade->samples->left,
+				       sample_v - shade->foot_y * 0.5 - (double)shade->samples->top,
+				       sample_v + shade->foot_y * 0.5 - (double)shade->samples->top);
+	}
+	return canvas_sample(shade->samples, sample_u, sample_v);
 }
