@@ -54,6 +54,8 @@ static int function_bound_construct(struct vm_realm *realm, vm_value this_value,
 static int function_bound_arguments(struct vm_function *bound, const vm_value *args, unsigned count, vm_value **all, unsigned *all_count);
 static int function_bound_name(struct vm_realm *realm, vm_value target, vm_value *name);
 static int function_append_text(struct wb_units *units, const char *text);
+static int function_params_are_simple(const uint16_t *units, size_t length);
+static int function_validate_expression(struct vm_realm *realm, const uint16_t *units, size_t length);
 
 static int function_bound_length(struct vm_realm *realm, vm_value target, unsigned bound_count, vm_value *length);
 
@@ -185,20 +187,33 @@ function_call_constructor(
 	vm_value *result)
 {
 	struct wb_units source;
+	struct wb_units param_check;
 	struct vm_string *part;
 	struct vm_string *text;
+	struct vm_cell *text_root;
+	size_t params_start;
+	size_t params_end;
+	size_t body_start;
 	unsigned index;
+	int simple_params;
+	int rooted;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The source: (function anonymous(p1,...,pn\n) {\nbody\n}), with async and * by the kind. */
+	/* Initializes the native source buffers and GC root tracking. */
 	wb_units_init(&source);
+	wb_units_init(&param_check);
+	text_root = NULL;
+	rooted = 0;
+
+	/* The source: (function anonymous(p1,...,pn\n) {\nbody\n}), with async and * by the kind. */
 	status = function_append_text(&source, function_kind_starts[vm_value_as_int32(js_builtin_callee(realm)->data)]);
 	if (status == 0)
 		status = function_append_text(&source, " anonymous(");
 	if (status != 0)
 		goto cleanup;
+	params_start = source.length;
 	for (index = 0; index + 1U < count; index++) {
 		if (index > 0) {
 			status = function_append_text(&source, ",");
@@ -217,11 +232,15 @@ function_call_constructor(
 		if (status != 0)
 			goto cleanup;
 	}
+	params_end = source.length;
 
-	/* The end of the parameters, the body and the end. */
+	/* Marks the boundary between the parameter list and the body. */
 	status = function_append_text(&source, "\n) {\n");
 	if (status != 0)
 		goto cleanup;
+	body_start = source.length;
+
+	/* Appends the function body when provided. */
 	if (count > 0) {
 		status = vm_to_string(realm, args[count - 1U], &part);
 		if (status != 0)
@@ -234,21 +253,55 @@ function_call_constructor(
 			goto cleanup;
 	}
 
-	/* The end of the function expression. */
+	/* Closes the function expression. */
 	status = function_append_text(&source, "\n})");
 	if (status != 0)
 		goto cleanup;
 
-	/* The source as a string, evaluated in the global scope. */
+	/* Builds and roots the UTF-16 source string for policy checks and evaluation. */
 	status = vm_units_string(realm, source.data, source.length, &text);
+	if (status != 0)
+		goto cleanup;
+	text_root = &text->cell;
+	status = vm_heap_add_root(realm->heap, &text_root);
+	if (status != 0)
+		goto cleanup;
+	rooted = 1;
+
+	/* Checks the host's compile-strings policy before parsing parameters and body. */
+	if (realm->compile_strings != NULL) {
+		status = realm->compile_strings(realm, text);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Parses the parameters alone with an empty body unless they cannot leave the parameter list. */
+	simple_params = function_params_are_simple(source.data + params_start, params_end - params_start);
+	if (!simple_params) {
+		status = wb_units_append(&param_check, source.data + 1U, body_start - 1U);
+		if (status == 0)
+			status = function_append_text(&param_check, "\n}");
+		if (status != 0)
+			goto cleanup;
+		status = function_validate_expression(realm, param_check.data, param_check.length);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Parses the full function source as one complete function expression before evaluation. */
+	status = function_validate_expression(realm, source.data + 1U, source.length - 2U);
 	if (status != 0)
 		goto cleanup;
 
 	/* Evaluation reads the completed UTF-16 source and publishes its result. */
+	text = (struct vm_string *)text_root;
 	status = js_builtin_evaluate_dynamic(realm, text, 0, result);
 
 cleanup:
-	/* The native source buffer is released on success and every failure. */
+	/* Releases the GC root and native source buffers on success and every failure. */
+	if (rooted)
+		vm_heap_remove_root(realm->heap, &text_root);
+	wb_units_release(&param_check);
 	wb_units_release(&source);
 
 	/* Parsing or evaluation failure cannot publish a constructed function. */
@@ -257,6 +310,59 @@ cleanup:
 
 	/* Succeeded: the function. */
 	return 0;
+}
+
+/* Reports whether parameter text contains only ASCII identifier characters, commas, spaces and tabs. */
+static int
+function_params_are_simple(
+	const uint16_t *units,
+	size_t length)
+{
+	size_t index;
+	uint16_t unit;
+
+	/* Rejects any character that could close the parameter list or start a comment or literal. */
+	for (index = 0; index < length; index++) {
+		unit = units[index];
+		if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') ||
+		    (unit >= '0' && unit <= '9') || unit == '_' || unit == '$' ||
+		    unit == ',' || unit == ' ' || unit == '\t')
+			continue;
+		return 0;
+	}
+
+	/* Every unit is safe to validate in a single parse with the body. */
+	return 1;
+}
+
+/* Validates that units parse as one standalone function expression with nothing after it. */
+static int
+function_validate_expression(
+	struct vm_realm *realm,
+	const uint16_t *units,
+	size_t length)
+{
+	struct js_program program;
+	struct js_syntax_error error;
+	int kind;
+	int status;
+
+	/* Parses the units as one standalone function expression. */
+	status = js_parse_function_expression(units, length, &program, &error);
+	if (status == 0) {
+		js_program_release(&program);
+		return 0;
+	}
+
+	/* Translates syntax and nesting errors into the corresponding JS error object. */
+	if (status == EINVAL) {
+		kind = js_syntax_error_kind(&error);
+		status = vm_throw_error(realm, kind, error.message);
+		return status;
+	}
+
+	/* Propagates an allocation failure. */
+	return status;
 }
 
 /* Function.prototype.call(thisArg, ...args). */
