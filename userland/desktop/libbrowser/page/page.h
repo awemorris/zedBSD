@@ -1249,6 +1249,8 @@ struct page {
 	int space_armed;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
 	int press_fixed;
+	/* The editing host a press with shift is moving the focus to, while it moves (NULL otherwise; only compared with, never followed). */
+	const struct dom_node *press_extending;
 	int window_focused;
 	int focus_quiet;
 	int focus_enter;
@@ -1810,6 +1812,7 @@ void page_autofocus_release(struct page *page);
 int page_autofocus_flush(struct page *page, int *moved);
 void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context, struct dom_document *document);
+int page_press_extends(void *context, const struct dom_node *node);
 struct dom_element *page_focused_element(struct page *page);
 struct dom_document *page_focused_document(struct page *page);
 struct dom_element *page_document_body(const struct dom_document *document);
