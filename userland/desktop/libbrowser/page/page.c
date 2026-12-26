@@ -298,6 +298,8 @@ static int page_img_patchable(struct page *page, struct layout_tree *tree, const
 static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static int page_svg_paint_def_kind(const struct dom_element *element);
+static void page_svg_paint_def_changed(struct dom_element *element);
 static int page_tree_work(void *argument);
 static void page_lend_told(struct page *page, vm_lend_work work, int64_t from_us, int64_t boxes, int64_t styles, int64_t build_us);
 static int64_t page_styles_computed(void);
@@ -3279,6 +3281,10 @@ page_layout_run(
 		if (error != 0)
 			goto cleanup;
 	}
+
+	/* Marks referencing SVGs and masked boxes when restyling changed a paint definition's style. */
+	if (page->document != NULL)
+		page_svg_references_mark(page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
 
 	/*
 	 * Nothing the boxes are made of changed since the last layout: the
@@ -8671,6 +8677,63 @@ page_styles_settle(
 	page->retired_css = NULL;
 }
 
+/* Reports whether an SVG element is inside a mask, gradient, pattern (1) or clipPath (2) definition. */
+static int
+page_svg_paint_def_kind(
+	const struct dom_element *element)
+{
+	const struct dom_node *up;
+	const struct dom_element *current;
+	int depth;
+
+	/* Only elements inside an inline <svg> can belong to a referenced SVG definition. */
+	if (element->ns != DOM_NS_SVG || element->tag == DOM_TAG_SVG)
+		return 0;
+
+	/* Climbs SVG ancestors until the enclosing <svg> root or a paint definition container. */
+	up = &element->node;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX && up != NULL && up->type == DOM_ELEMENT; depth++) {
+		current = (const struct dom_element *)up;
+		if (current->ns != DOM_NS_SVG || current->tag == DOM_TAG_SVG)
+			return 0;
+		if (current->local_name != NULL) {
+			if (vm_string_equal_ascii(current->local_name, "clipPath"))
+				return 2;
+			if (vm_string_equal_ascii(current->local_name, "mask") ||
+			    vm_string_equal_ascii(current->local_name, "linearGradient") ||
+			    vm_string_equal_ascii(current->local_name, "radialGradient") ||
+			    vm_string_equal_ascii(current->local_name, "pattern"))
+				return 1;
+		}
+		up = up->parent;
+	}
+
+	/* Not inside a referenced paint definition container. */
+	return 0;
+}
+
+/* Notifies SVG reference consumers when a styled element inside a paint definition changed. */
+static void
+page_svg_paint_def_changed(
+	struct dom_element *element)
+{
+	int kind;
+
+	/* Checks whether the element belongs to a mask, clipPath, gradient, or pattern. */
+	if (element->ns != DOM_NS_SVG || element->node.document == NULL)
+		return;
+	kind = page_svg_paint_def_kind(element);
+	if (kind == 0)
+		return;
+
+	/* Advances svg_reference_generation so referencing SVGs and masked boxes refresh. */
+	element->node.document->svg_reference_generation++;
+
+	/* An animated clipPath also updates HTML clip-path geometry during layout. */
+	if (kind == 2)
+		dom_changes_mark_layout(&element->node.document->node);
+}
+
 /* Marks an element whose style came out different (or new) for a new layout of its box. */
 static void
 page_style_changed(
@@ -8681,6 +8744,7 @@ page_style_changed(
 
 	page = context;
 	dom_changes_mark_layout(&element->node);
+	page_svg_paint_def_changed(element);
 	(void)page;
 }
 
@@ -8694,6 +8758,7 @@ page_style_painted(
 
 	page = context;
 	dom_changes_mark_paint(&element->node);
+	page_svg_paint_def_changed(element);
 	(void)page;
 }
 
