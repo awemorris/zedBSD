@@ -20032,6 +20032,7 @@ values_shape_arc(
 	size_t found,
 	struct css_declared_shape_command *command)
 {
+	struct values_fixed fixed;
 	float degrees;
 	size_t end;
 	size_t index;
@@ -20088,8 +20089,6 @@ values_shape_arc(
 			command->large = values_shape_word(items[index], "large");
 			index++;
 		} else if (values_shape_word(items[index], "rotate")) {
-			struct values_fixed fixed;
-
 			if (have_rotate)
 				return EINVAL;
 			have_rotate = 1;

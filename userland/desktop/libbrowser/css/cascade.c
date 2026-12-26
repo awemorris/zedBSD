@@ -1751,7 +1751,9 @@ static void cascade_animation_apply_decl(struct css_engine *engine, struct css_s
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static int cascade_length_mix(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
+static int cascade_animation_shape_command(struct css_calc_holder *holder, const struct css_shape_command *ca, const struct css_shape_command *cb, float share, int add, struct css_shape_command *out);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
+static int cascade_animation_font_style(const struct css_style *from, const struct css_style *to, float share, struct css_style *style);
 static int cascade_animation_layer_size(struct css_calc_holder *holder, int from_keyword, const struct css_length *from_width, const struct css_length *from_height, int to_keyword, const struct css_length *to_width, const struct css_length *to_height, float share, int *out_keyword, struct css_length *out_width, struct css_length *out_height);
 static int cascade_animation_mask_entry(struct css_calc_holder *holder, const struct css_mask_more *from, int a, const struct css_mask_more *to, int b, int group, float share, struct css_mask_more *out, int slot);
 static void cascade_animation_mask_take(struct css_mask_more *to, int to_slot, const struct css_mask_more *from, int from_slot, int group, int count);
@@ -27733,6 +27735,75 @@ cascade_animation_shape_length(
 	return cascade_length_add(holder, a, out);
 }
 
+/* Mixes one command of a shape() at a share (or adds ca onto cb when add is set).  Returns 0 when incompatible. */
+static int
+cascade_animation_shape_command(
+	struct css_calc_holder *holder,
+	const struct css_shape_command *ca,
+	const struct css_shape_command *cb,
+	float share,
+	int add,
+	struct css_shape_command *out)
+{
+	const struct css_length *ra;
+	const struct css_length *rb;
+	unsigned ctrl;
+	int axis;
+	int ok;
+
+	/* Both commands must share kind and relative-vs-absolute mode. */
+	if (ca->kind != cb->kind || ca->by != cb->by)
+		return 0;
+
+	/* Copies the baseline fields, then mixes the command's numeric parameters. */
+	*out = *ca;
+	ok = 1;
+	switch (ca->kind) {
+	case CSS_SHAPE_CLOSE:
+		break;
+	case CSS_SHAPE_HLINE:
+	case CSS_SHAPE_VLINE:
+		ok = cascade_animation_shape_length(holder, &ca->point[0], &cb->point[0], share, add, 0, &out->point[0]);
+		break;
+	case CSS_SHAPE_MOVE:
+	case CSS_SHAPE_LINE:
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
+		break;
+	case CSS_SHAPE_CURVE:
+	case CSS_SHAPE_SMOOTH:
+		if (ca->controls != cb->controls)
+			return 0;
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
+		for (ctrl = 0; ctrl < ca->controls && ok; ctrl++) {
+			if (ca->anchor[ctrl] != cb->anchor[ctrl])
+				return 0;
+			for (axis = 0; axis < 2 && ok; axis++)
+				ok = cascade_animation_shape_length(holder, &ca->control[ctrl][axis], &cb->control[ctrl][axis], share, add, 0, &out->control[ctrl][axis]);
+		}
+		break;
+	case CSS_SHAPE_ARC:
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
+		out->radii = (ca->radii == 2U || cb->radii == 2U) ? 2U : 1U;
+		for (axis = 0; axis < (int)out->radii && ok; axis++) {
+			ra = axis < (int)ca->radii ? &ca->radius[axis] : &ca->radius[0];
+			rb = axis < (int)cb->radii ? &cb->radius[axis] : &cb->radius[0];
+			ok = cascade_animation_shape_length(holder, ra, rb, share, add, 0, &out->radius[axis]);
+		}
+		out->sweep = share < 0.5f ? ca->sweep : cb->sweep;
+		out->large = share < 0.5f ? ca->large : cb->large;
+		out->rotate = add ? ca->rotate + cb->rotate : ca->rotate + (cb->rotate - ca->rotate) * share;
+		break;
+	default:
+		return 0;
+	}
+
+	/* Reports whether every component mixed cleanly. */
+	return ok;
+}
+
 /*
  * Mixes two basic shapes of the same kind and reference box at a share into a shape the engine keeps: each length of
  * circle(), ellipse(), inset() or polygon() (of as many vertices) mixed, the center from the start sides, a corner that is
@@ -27753,7 +27824,6 @@ cascade_animation_shape(
 	struct css_length zero;
 	struct css_length center[2];
 	unsigned index;
-	unsigned ctrl;
 	int ok;
 	int axis;
 	int side;
@@ -27820,65 +27890,12 @@ cascade_animation_shape(
 			if (commands == NULL)
 				return NULL;
 			for (index = 0; index < a->command_count && ok; index++) {
-				const struct css_shape_command *ca;
-				const struct css_shape_command *cb;
-
-				ca = &a->commands[index];
-				cb = &b->commands[index];
-				if (ca->kind != cb->kind || ca->by != cb->by) {
-					ok = 0;
-					break;
-				}
-				commands[index] = *ca;
-				switch (ca->kind) {
-				case CSS_SHAPE_CLOSE:
-					break;
-				case CSS_SHAPE_HLINE:
-				case CSS_SHAPE_VLINE:
-					ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[0], &cb->point[0], share, add, 0, &commands[index].point[0]);
-					break;
-				case CSS_SHAPE_MOVE:
-				case CSS_SHAPE_LINE:
-					for (axis = 0; axis < 2 && ok; axis++)
-						ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[axis], &cb->point[axis], share, add, 0, &commands[index].point[axis]);
-					break;
-				case CSS_SHAPE_CURVE:
-				case CSS_SHAPE_SMOOTH:
-					if (ca->controls != cb->controls) {
-						ok = 0;
-						break;
-					}
-					for (axis = 0; axis < 2 && ok; axis++)
-						ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[axis], &cb->point[axis], share, add, 0, &commands[index].point[axis]);
-					for (ctrl = 0; ctrl < ca->controls && ok; ctrl++) {
-						if (ca->anchor[ctrl] != cb->anchor[ctrl]) {
-							ok = 0;
-							break;
-						}
-						for (axis = 0; axis < 2 && ok; axis++)
-							ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->control[ctrl][axis], &cb->control[ctrl][axis], share, add, 0, &commands[index].control[ctrl][axis]);
-					}
-					break;
-				case CSS_SHAPE_ARC:
-					for (axis = 0; axis < 2 && ok; axis++)
-						ok = cascade_animation_shape_length(&engine->home->calc_holder, &ca->point[axis], &cb->point[axis], share, add, 0, &commands[index].point[axis]);
-					commands[index].radii = (ca->radii == 2U || cb->radii == 2U) ? 2U : 1U;
-					for (axis = 0; axis < (int)commands[index].radii && ok; axis++) {
-						const struct css_length *ra;
-						const struct css_length *rb;
-
-						ra = axis < (int)ca->radii ? &ca->radius[axis] : &ca->radius[0];
-						rb = axis < (int)cb->radii ? &cb->radius[axis] : &cb->radius[0];
-						ok = cascade_animation_shape_length(&engine->home->calc_holder, ra, rb, share, add, 0, &commands[index].radius[axis]);
-					}
-					commands[index].sweep = share < 0.5f ? ca->sweep : cb->sweep;
-					commands[index].large = share < 0.5f ? ca->large : cb->large;
-					commands[index].rotate = add ? ca->rotate + cb->rotate : ca->rotate + (cb->rotate - ca->rotate) * share;
-					break;
-				default:
-					ok = 0;
-					break;
-				}
+				ok = cascade_animation_shape_command(&engine->home->calc_holder,
+								     &a->commands[index],
+								     &b->commands[index],
+								     share,
+								     add,
+								     &commands[index]);
 			}
 			shape.commands = ok ? cascade_keep(engine, commands, a->command_count * sizeof(*commands)) : NULL;
 			free(commands);
@@ -27891,6 +27908,47 @@ cascade_animation_shape(
 	if (!ok)
 		return NULL;
 	return cascade_keep(engine, &shape, sizeof(shape));
+}
+
+/* Mixes two oblique font-style angles linearly within [-90deg, 90deg]; bare oblique defaults to 14deg. */
+static int
+cascade_animation_font_style(
+	const struct css_style *from,
+	const struct css_style *to,
+	float share,
+	struct css_style *style)
+{
+	float angle_from;
+	float angle_to;
+	float angle;
+
+	/* Only two oblique values interpolate smoothly. */
+	if ((from->font_style != CSS_FONT_STYLE_OBLIQUE && from->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE) ||
+	    (to->font_style != CSS_FONT_STYLE_OBLIQUE && to->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE))
+		return 0;
+
+	/* Interpolates the slant angle and clamps it to [-90deg, 90deg]. */
+	angle_from = from->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? from->font_oblique : 14.0f;
+	angle_to = to->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? to->font_oblique : 14.0f;
+	angle = angle_from + (angle_to - angle_from) * share;
+	if (angle < -90.0f)
+		angle = -90.0f;
+	if (angle > 90.0f)
+		angle = 90.0f;
+
+	/* Stores normal for 0deg, otherwise an explicit oblique angle. */
+	if (angle == 0.0f) {
+		style->font_style = CSS_FONT_STYLE_NORMAL;
+		style->font_oblique = 0.0f;
+		style->font_italic = 0;
+	} else {
+		style->font_style = CSS_FONT_STYLE_OBLIQUE_ANGLE;
+		style->font_oblique = angle;
+		style->font_italic = angle > 0.0f;
+	}
+
+	/* Reports a smooth font-style mix. */
+	return 1;
 }
 
 /*
@@ -28121,33 +28179,7 @@ cascade_animation_mix(
 		style->offset_position[1] = edges[1];
 		return 1;
 	case CSS_PROP_FONT_STYLE:
-		/* Two oblique values (bare oblique defaults to 14deg) mix linearly within [-90deg, 90deg]. */
-		if ((from->font_style != CSS_FONT_STYLE_OBLIQUE && from->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE) ||
-		    (to->font_style != CSS_FONT_STYLE_OBLIQUE && to->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE))
-			return 0;
-		{
-			float angle_from;
-			float angle_to;
-			float angle;
-
-			angle_from = from->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? from->font_oblique : 14.0f;
-			angle_to = to->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? to->font_oblique : 14.0f;
-			angle = angle_from + (angle_to - angle_from) * share;
-			if (angle < -90.0f)
-				angle = -90.0f;
-			if (angle > 90.0f)
-				angle = 90.0f;
-			if (angle == 0.0f) {
-				style->font_style = CSS_FONT_STYLE_NORMAL;
-				style->font_oblique = 0.0f;
-				style->font_italic = 0;
-			} else {
-				style->font_style = CSS_FONT_STYLE_OBLIQUE_ANGLE;
-				style->font_oblique = angle;
-				style->font_italic = angle > 0.0f;
-			}
-			return 1;
-		}
+		return cascade_animation_font_style(from, to, share, style);
 	case CSS_PROP_OFFSET_PATH:
 		/* Two path() or two ray() values mix into one the shared table keeps. */
 		return cascade_offset_path_mix(intern, holder, from->offset_path, to->offset_path, share, style);
