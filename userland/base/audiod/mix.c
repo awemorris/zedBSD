@@ -72,6 +72,7 @@ static int64_t convert_out(float sample);
 static void fetch(const struct audiod_stream *stream, uint64_t position, int64_t sample[2]);
 static void store(struct audiod_stream *stream, uint64_t position, const int64_t sample[2]);
 static int32_t clamp32(int64_t value);
+static int32_t sample_from_float(float value);
 static void audiod_played_store(struct audiod_stream *stream, uint64_t position, int64_t time_ns);
 static void device_to_stereo(const struct audiod_device *device, const uint8_t *in, uint32_t frames, int32_t *out);
 static void feedback_mix(struct audiod_device *device, int64_t *mix, uint32_t frames);
@@ -80,7 +81,7 @@ static uint32_t soft_gain(uint32_t percent);
 static double series_cos(double x);
 static double series_sin(double x);
 
-/* Reports the bytes of one frame. */
+/* Reports the bytes of one frame in a device's format (KERN_AUDIO_FORMAT_*). */
 uint32_t
 audiod_frame_bytes(
 	uint32_t format,
@@ -92,6 +93,18 @@ audiod_frame_bytes(
 		return 2U * channels;
 	if (format == KERN_AUDIO_FORMAT_S24_3LE)
 		return 3U * channels;
+	return 4U * channels;
+}
+
+/* Reports the bytes of one frame in a stream's format (AUDIOD_FORMAT_*, numbers apart from the devices'). */
+uint32_t
+audiod_stream_frame_bytes(
+	uint32_t format,
+	uint32_t channels)
+{
+	/* 16 bits a sample, or 32 (an integer or a float). */
+	if (format == AUDIOD_FORMAT_S16_LE)
+		return 2U * channels;
 	return 4U * channels;
 }
 
@@ -275,7 +288,7 @@ audiod_mix_period(
 			shm = stream->shm;
 
 			/*
-			 * A fault in memory the client shrank ends this stream only.
+			 * A fault in the stream's memory ends this stream only.
 			 * sigsetjmp stays in the condition: the C standard allows it
 			 * only there or as a statement of its own, not in an
 			 * assignment (an exception to the call-in-condition rule).
@@ -768,7 +781,7 @@ fetch(
 			sample[channel] = s32;
 		} else {
 			memcpy(&f32, frame + channel * 4U, 4);
-			sample[channel] = clamp32((int64_t)(f32 * 2147483648.0f));
+			sample[channel] = sample_from_float(f32);
 		}
 	}
 
@@ -822,6 +835,25 @@ clamp32(
 	if (value < INT32_MIN)
 		return INT32_MIN;
 	return (int32_t)value;
+}
+
+/* Gives a float sample (full scale 1) as 32 bits: saturated at full scale, silence for what is not a number. */
+static int32_t
+sample_from_float(
+	float value)
+{
+	/* Full scale and past it. */
+	if (value >= 1.0f)
+		return INT32_MAX;
+	if (value <= -1.0f)
+		return INT32_MIN;
+
+	/* Not a number. */
+	if (value != value)
+		return 0;
+
+	/* Succeeded: scaled. */
+	return (int32_t)(value * 2147483648.0f);
 }
 
 /*

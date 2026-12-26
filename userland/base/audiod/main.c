@@ -789,7 +789,7 @@ create_stream(
 	stream->format = request->format;
 	stream->channels = request->channels;
 	stream->rate = request->rate;
-	stream->frame_bytes = audiod_frame_bytes(request->format, request->channels);
+	stream->frame_bytes = audiod_stream_frame_bytes(request->format, request->channels);
 	stream->capacity_frames = capacity;
 	stream->period_frames = period;
 	stream->volume_left = AUDIOD_VOLUME_UNITY;
@@ -964,7 +964,7 @@ audiod_shm_make(
 	int error;
 
 	/* The size: the header's page and the ring in whole pages. */
-	frame_bytes = audiod_frame_bytes(format, channels);
+	frame_bytes = audiod_stream_frame_bytes(format, channels);
 	ring_bytes = ((size_t)capacity * frame_bytes + 4095U) & ~(size_t)4095U;
 	size = AUDIOD_SHM_HEADER + ring_bytes;
 
