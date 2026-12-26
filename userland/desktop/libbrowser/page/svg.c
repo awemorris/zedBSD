@@ -675,6 +675,9 @@ static void svg_ref_copy(char *out, struct dom_document *document, const char *t
 static void svg_ref_from_atom(char *out, struct dom_document *document, const struct vm_string *url);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
+static int svg_is_paint_def(const struct dom_element *element);
+static int svg_has_paint_defs(const struct dom_node *first, int depth);
+static int svg_digest_defs_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_digest_use(struct svg_run *run, const struct dom_element *use, const struct css_style *style, struct css_style *scratch, uint64_t *hash, int depth);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
@@ -7618,6 +7621,8 @@ page_svg_style_digest(
 	struct svg_run run;
 	struct css_style *scratch;
 	uint64_t hash;
+	int nothing;
+	int has_defs;
 	int found;
 
 	*kept = 0;
@@ -7626,9 +7631,17 @@ page_svg_style_digest(
 	if (paint == NULL || paint->css == NULL || paint->style == NULL)
 		return 0;
 
-	/* A picture that draws nothing follows no style of what is inside (the definitions of a sprite sheet are drawn by others' use). */
-	if (svg_draws_nothing(svg))
-		return 0;
+	/* A picture that draws nothing only resolves styles for referenceable mask, clipPath, gradient, or pattern definitions. */
+	nothing = svg_draws_nothing(svg);
+	if (nothing) {
+		has_defs = svg_has_paint_defs(svg->node.first_child, 0);
+		if (!has_defs) {
+			*kept = 1;
+			return 0;
+		}
+	}
+
+	/* Sets up the traversal context and scratch styles. */
 	memset(&run, 0, sizeof(run));
 	run.page = paint->page;
 	run.css = paint->css;
@@ -7641,6 +7654,15 @@ page_svg_style_digest(
 
 	/* The FNV-1a offset basis, then every element's values. */
 	hash = 14695981039346656037ULL;
+	if (nothing) {
+		(void)svg_digest_defs_walk(&run, svg->node.first_child, run.root_style, scratch, &hash, 0);
+		free(scratch);
+		*kept = !run.computed;
+		*has_text = 0;
+
+		/* The root picture itself draws nothing, so its digest stays 0. */
+		return 0;
+	}
 	found = svg_digest_walk(&run, svg->node.first_child, run.root_style, scratch, &hash, 0);
 	free(scratch);
 	*kept = !run.computed;
@@ -7845,6 +7867,153 @@ svg_hash_bytes(
 		hash *= 1099511628211ULL;
 	}
 	return hash;
+}
+
+/* Tells whether an SVG element is a referenceable mask, clipPath, gradient, or pattern definition. */
+static int
+svg_is_paint_def(
+	const struct dom_element *element)
+{
+	struct wb_buffer buffer;
+	const char *id;
+	int match;
+	int has_id;
+
+	/* Only SVG definition containers whose children may be styled or animated qualify. */
+	if (element->ns != DOM_NS_SVG)
+		return 0;
+	match = 0;
+	if (svg_name_is(element, "mask"))
+		match = 1;
+	else if (svg_name_is(element, "clipPath"))
+		match = 1;
+	else if (svg_name_is(element, "linearGradient"))
+		match = 1;
+	else if (svg_name_is(element, "radialGradient"))
+		match = 1;
+	else if (svg_name_is(element, "pattern"))
+		match = 1;
+	if (!match)
+		return 0;
+
+	/* Only definitions with a non-empty id can be referenced by url(#id) or href. */
+	wb_buffer_init(&buffer);
+	id = svg_attribute(element, "id", &buffer);
+	has_id = 0;
+	if (id != NULL && id[0] != '\0')
+		has_id = 1;
+	wb_buffer_release(&buffer);
+
+	/* Reports whether the element is a referenceable paint definition. */
+	return has_id;
+}
+
+/* Tells whether a sibling list or any nested <defs> contains a referenceable paint definition. */
+static int
+svg_has_paint_defs(
+	const struct dom_node *first,
+	int depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	int is_def;
+	int found;
+
+	/* Stops once the SVG nesting limit is reached. */
+	if (depth > SVG_DEPTH)
+		return 0;
+
+	/* Scans direct children and recurses only into <defs>, skipping <symbol> subtrees. */
+	for (child = first; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns != DOM_NS_SVG)
+			continue;
+		is_def = svg_is_paint_def(element);
+		if (is_def)
+			return 1;
+		if (svg_name_is(element, "defs")) {
+			found = svg_has_paint_defs(child->first_child, depth + 1);
+			if (found)
+				return 1;
+		}
+	}
+
+	/* No referenceable mask, clipPath, gradient, or pattern was found. */
+	return 0;
+}
+
+/* Keeps computed styles only for referenceable paint definitions and their <defs> ancestors inside a non-drawing svg. */
+static int
+svg_digest_defs_walk(
+	struct svg_run *run,
+	struct dom_node *first,
+	const struct css_style *parent,
+	struct css_style *scratch,
+	uint64_t *hash,
+	int depth)
+{
+	struct dom_node *child;
+	struct dom_element *element;
+	const struct css_style *block;
+	const struct css_style *kept;
+	struct css_style *copy;
+	int is_def;
+	int has_defs;
+	int found;
+
+	/* Stops once the SVG nesting limit is reached. */
+	if (depth > SVG_DEPTH)
+		return 0;
+
+	/* Styles only <defs> leading to paint definitions and the paint definitions themselves. */
+	found = 0;
+	for (child = first; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)child;
+		if (element->ns != DOM_NS_SVG)
+			continue;
+		is_def = svg_is_paint_def(element);
+		if (is_def) {
+			if (!svg_visit(run))
+				break;
+			copy = NULL;
+			block = svg_css_of(run, element, parent, &copy, &kept);
+			if (block != NULL) {
+				*hash = svg_hash_paint(*hash, block);
+				found = 1;
+			}
+			if (block == NULL || block->display != CSS_DISPLAY_NONE) {
+				if (svg_digest_walk(run, child->first_child, kept, scratch, hash, depth + 1))
+					found = 1;
+			}
+			free(copy);
+			continue;
+		}
+		if (svg_name_is(element, "defs")) {
+			has_defs = svg_has_paint_defs(child->first_child, depth + 1);
+			if (!has_defs)
+				continue;
+			if (!svg_visit(run))
+				break;
+			copy = NULL;
+			block = svg_css_of(run, element, parent, &copy, &kept);
+			if (block != NULL) {
+				*hash = svg_hash_paint(*hash, block);
+				found = 1;
+			}
+			if (block == NULL || block->display != CSS_DISPLAY_NONE) {
+				if (svg_digest_defs_walk(run, child->first_child, kept, scratch, hash, depth + 1))
+					found = 1;
+			}
+			free(copy);
+		}
+	}
+
+	/* Reports whether any paint definition style was resolved. */
+	return found;
 }
 
 /*
@@ -9245,6 +9414,9 @@ page_svg_clip_shape(
 	const struct dom_element *only;
 	const struct dom_element *element_child;
 	struct svg_matrix only_matrix;
+	struct page *page;
+	struct css_engine *css;
+	const struct css_style *kept;
 	const char *text;
 	float saved_width;
 	float saved_height;
@@ -9255,7 +9427,10 @@ page_svg_clip_shape(
 	int units;
 	int error;
 
-	(void)context;
+	page = (struct page *)context;
+	css = NULL;
+	if (page != NULL)
+		css = page->css;
 	memset(out, 0, sizeof(*out));
 
 	/* The clipPath of that id in the element's document. */
@@ -9285,16 +9460,18 @@ page_svg_clip_shape(
 		base = bbox;
 	}
 	wb_buffer_release(&buffer);
-	wb_buffer_init(&buffer);
-	text = svg_attribute(clip, "transform", &buffer);
-	if (text != NULL && svg_matrix_parse(text, &local)) {
+
+	/* Applies the clipPath's CSS or attribute transform. */
+	kept = NULL;
+	if (css != NULL)
+		kept = css_engine_kept_style(css, clip);
+	if (svg_transform_of(clip, kept, 16.0f, &local)) {
 		/* The transform acts outside the unit square's scale to the box. */
 		if (units)
 			svg_matrix_multiply(&base, &local, &bbox);
 		else
 			svg_matrix_multiply(&base, &base, &local);
 	}
-	wb_buffer_release(&buffer);
 
 	/* The rectangle around the outlines of its shapes (percentages of the border box). */
 	saved_width = svg_view_width;
@@ -9323,11 +9500,11 @@ page_svg_clip_shape(
 		    !svg_name_is(element_child, "line"))
 			continue;
 		matrix = base;
-		wb_buffer_init(&buffer);
-		text = svg_attribute(element_child, "transform", &buffer);
-		if (text != NULL && svg_matrix_parse(text, &local))
+		kept = NULL;
+		if (css != NULL)
+			kept = css_engine_kept_style(css, element_child);
+		if (svg_transform_of(element_child, kept, 16.0f, &local))
 			svg_matrix_multiply(&matrix, &base, &local);
-		wb_buffer_release(&buffer);
 		memset(&shape, 0, sizeof(shape));
 		error = svg_outline_of(element_child, &matrix, 16.0f, &shape);
 		for (index = 0; index < shape.count; index++) {
