@@ -149,11 +149,17 @@ When the list names neither the password nor a security key, the password is
 accepted too, because a PIN alone cannot be the first sign-in after the
 system starts.
 The console login,
-.BR su (1),
-.BR sudo (8)
+.BR su (1)
 and
 .BR sshd (8)
 do not consult this file and take the password.
+.BR sudo (1)
+takes the password too, except with
+.BR \-\-passkey ,
+which uses a security key of this file in its place, when the account's
+methods include it, and follows its
+.B key\-pin
+choice; it always takes a touch.
 .SH FILES
 .TP
 .I /etc/passkey

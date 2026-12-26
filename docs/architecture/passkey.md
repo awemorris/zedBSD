@@ -29,6 +29,7 @@ these registrations; it does not add its own screen for registering one.
 | Choose what a key asks: PIN and touch, touch only, or neither to unlock | Settings → Security Keys → **Sign in with a security key** |
 | Turn the password, the PIN and the security key on or off for the login and lock screens | Settings → Users → **Sign-in Methods** |
 | Log in or unlock with the PIN or a key | The login screen and the lock screen |
+| Run a command as another user with a key instead of the password | [`sudo --passkey`](../../userland/base/sudo/sudo.1) in a terminal |
 | Register or sign in at a web site with a key | The Browser App; the compositor shows the dialog |
 | Look at a key, set its PIN, list or delete the credentials it keeps | [`fidoctl`](../../userland/base/fidoctl/fidoctl.1) in a terminal |
 
@@ -44,10 +45,10 @@ these registrations; it does not add its own screen for registering one.
 | While `passkey-fido2` uses the keys it claims them. | No other program can send a key a request that the user's touch would answer. |
 | A key's PIN is sent to one key only. | A key that does not know the PIN counts it as a wrong try. |
 | A registration takes exactly one key being present. | A second device cannot slip in its own credential. |
-| The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. On an NFC reader, being there is the touch: a card already lying on the reader can answer a login with nobody doing anything. With that said, a login always asks for a touch; an unlock may go without one only if the account chose so, and only after the lock screen's swipe. | The compositor of a session runs as its user, so it must not be able to name another account. |
+| The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. On an NFC reader, being there is the touch: a card already lying on the reader can answer a login with nobody doing anything (`sudo`'s request, `auth-fido2 NAME sudo`, takes only a card that arrives after the reader was empty). With that said, a login always asks for a touch; an unlock may go without one only if the account chose so, and only after the lock screen's swipe. | The compositor of a session runs as its user, so it must not be able to name another account. |
 | The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. | The methods can never shut an account out of the screens. |
 | Changing the PIN, the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
-| The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
+| The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. `sudo --passkey` uses a key only when the methods have the security key, and takes the password whenever the key does not sign in. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
 | An application never gets a key's PIN. The compositor shows its own dialog. | A program cannot cover that dialog or type into it. |
 | The relying party of account sign-in is `zedbsd.login`. | It cannot collide with a web site's. |
 
@@ -63,11 +64,12 @@ First decide what the program wants to prove, and to whom.
 | Work on a key itself (information, its PIN, stored credentials) | `fidoctl`; from the desktop, the `kl_system_account_key_*` calls | |
 | Be a new base program that speaks CTAP to a key for some other purpose | The source files of [`libpasskey`](#libpasskey) | Its own CTAP code |
 
-The console login, `su`, `sudo` and SSH are checks of the first row too. Today
-none of them calls `passkey`: they check the password against `/etc/shadow`
-themselves (SSH also has its own public keys), and take no PIN and no security
-key of the account. That is what these programs do now, not a limit of
-`passkey`: nothing in it keeps a root program such as `sudo` from asking it.
+The console login, `su`, `sudo` and SSH are checks of the first row too.
+`sudo` asks `passkey` for a security key of the account when it is given
+`--passkey` ([Security](security.md#sudo)). Otherwise, and the other programs
+always, they check the password against `/etc/shadow` themselves (SSH also has
+its own public keys), and take no PIN and no security key of the account. That
+is what these programs do now, not a limit of `passkey`.
 
 ### Calling passkey from another root program
 
@@ -75,10 +77,10 @@ What the program has to decide:
 
 | Question | What `passkey` gives |
 | --- | --- |
-| Which request asks for a key? | `auth-fido2 NAME login` follows the account's choice about the key's PIN and always asks a touch. `auth NAME fido2` always asks the PIN and a touch. `auth-fido2 NAME unlock` may go without the touch, and is for the lock screen only. |
+| Which request asks for a key? | `auth-fido2 NAME login` follows the account's choice about the key's PIN and always asks a touch. `auth-fido2 NAME sudo` does the same and takes no card that already lay on an NFC reader; it is `sudo`'s. `auth NAME fido2` always asks the PIN and a touch. `auth-fido2 NAME unlock` may go without the touch, and is for the lock screen only. |
 | May the account's sign-in methods refuse it? | They do. They are chosen for the login and lock screens, but every `auth` and `auth-fido2` request, a password's too, obeys them and may answer `fail style-off`. A program that must take the password whatever they are checks it as `login` does, not through `passkey`. |
-| Is the person who asks at this machine? | `passkey` does not know. It uses the keys of this machine, so a request made for a remote user (over SSH) would ask whoever sits here to touch a key. The caller refuses such a request itself. |
-| Does the answer prove that somebody is here now? | Not with NFC: a card left on the reader counts as touched. |
+| Is the person who asks at this machine? | `passkey` does not know. It uses the keys of this machine, so a request made for a remote user (over SSH) asks whoever sits here to touch a key. A caller that must not do that refuses such a request itself. `sudo --passkey` does not refuse it; its manual says the key is this machine's. |
+| Does the answer prove that somebody is here now? | Not with NFC: a card left on the reader counts as touched, except for `auth-fido2 NAME sudo`, which takes only a card that arrives while it waits. |
 | May the caller hold the lock of the account files? | No. `passkey` takes that lock itself for every change, and to store a key's new signature count after a sign-in; it would wait for its own caller. |
 
 What it has to know:
@@ -182,6 +184,8 @@ login and lock screens        Settings                    application, web page
 `fidoctl` opens the same nodes itself. Besides `sessiond`, the Remote Desktop
 server (`rdpd`) and the setup of an RDP user in `sessiond` check a password
 with `passkey`, so the account's sign-in methods apply to them too.
+`sudo --passkey` also runs `passkey`, with `enrolled` and then
+`auth-fido2 NAME sudo`, for the account that ran it.
 
 | Program | Runs as | Opens | Trusts |
 | --- | --- | --- | --- |
@@ -191,6 +195,7 @@ with `passkey`, so the account's sign-in methods apply to them too.
 | [`passkey-fido2`](../../userland/base/passkey-fido2/passkey-fido2.8) | root | `/etc/passkey`, the key and card nodes | Not the helper's bytes until they are checked against the record |
 | Device helper | `_passkey` (user ID 79) | Nothing by name; it is given the nodes and two pipes | Nothing from the device |
 | [`fidoctl`](../../userland/base/fidoctl/fidoctl.1) | The invoking user | The key nodes that user may open | |
+| [`sudo --passkey`](../../userland/base/sudo/sudo.1) | root (set-user-ID) | The controlling terminal, for the key's PIN | `passkey`'s answer about its own caller's account |
 | `account-admin` | root (set-user-ID) | `/etc/passkey`, to give a new account its first PIN and to remove an account's lines | |
 
 ## libpasskey
@@ -314,7 +319,10 @@ account and the removal of an account's lines. The format is in
   The steps with a key need real hardware.
 - [`tests/account-admin-timezone-host-test.sh`](../../tests/account-admin-timezone-host-test.sh)
   compiles the record code of `/etc/passkey`.
-- The tree has no host test of `libpasskey`, of the request parser, of
+- [`tests/sudo-passkey-host-test.sh`](../../tests/sudo-passkey-host-test.sh)
+  checks how `sudo --passkey` runs `passkey` and reads its answer, and how the
+  device helper waits for a card that was lifted and held again.
+- The tree has no other host test of `libpasskey`, of the request parser, of
   `passkey-fido2` or of the compositor's engine.
 
 ## Limits
@@ -324,8 +332,11 @@ account and the removal of an account's lines. The format is in
   key's request answers `fail no-key`. It is not tied to one architecture: the
   default configurations of x86_64, the Raspberry Pi 4 and 5 and the VisionFive 2
   name it.
-- The console login, `su`, `sudo`, `passwd` and SSH take no PIN and no security
-  key of an account now.
+- The console login, `su`, `passwd` and SSH take no PIN and no security key of
+  an account now. `sudo` takes a security key only with `--passkey`, and never
+  the account's PIN.
+- `sudo --passkey` over SSH asks the keys of the machine it runs on, not a key
+  at the side of the person who logged in.
 - SSH with a key held on a security key, and unlocking an encrypted home with a
   key (PRF), do not exist now.
 - The application dialog does not use NFC readers. It is not offered on the login
