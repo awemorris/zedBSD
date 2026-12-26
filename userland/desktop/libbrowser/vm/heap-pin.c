@@ -19,8 +19,13 @@
  * or of the vector itself (struct wb_vector).
  *
  * A pin cannot fail: a caller has no way out that would not hold the value
- * unknown to the collector.  A table that cannot grow ends the program,
- * which only a recursion no check of the C stack stopped comes to.
+ * unknown to the collector.  So the last PINS_SPARE entries committed are kept
+ * back: head.pin_committed says where they begin.  When the stack comes there
+ * and the table cannot grow, they are given to the running functions, and from
+ * then on every check of the C stack (vm_stack_check), which each call of a
+ * native or of a script from C makes, throws a RangeError, until the stack is
+ * below them again.  The program ends only when they are used up too, which
+ * takes more pins between two checks than any function nests.
  */
 
 #include "vm/internal.h"
@@ -37,6 +42,9 @@
 /* The most entries of the table, and how many are committed with the heap. */
 #define PINS_MAX	((size_t)1024U * 1024U)
 #define PINS_FIRST	((size_t)256U)
+
+/* The entries kept back for the functions that run when the table cannot grow: more than are pinned between two checks of the C stack. */
+#define PINS_SPARE	((size_t)8192U)
 
 /* The bytes after the last entry that are never committed: a page of any system. */
 #define PINS_GUARD	((size_t)64U * 1024U)
@@ -90,9 +98,9 @@ heap_pins_create(
 	if (error != 0)
 		return ENOMEM;
 
-	/* The first entries can be written from the start. */
+	/* The first entries, and those kept back after them, can be written from the start. */
 	heap->head.pins = memory;
-	error = wb_os_commit(memory, 0, PINS_FIRST * sizeof(struct vm_pin_entry));
+	error = wb_os_commit(memory, 0, (PINS_FIRST + PINS_SPARE) * sizeof(struct vm_pin_entry));
 	if (error != 0)
 		return ENOMEM;
 	heap->head.pin_committed = PINS_FIRST;
@@ -413,28 +421,64 @@ vm_no_gc_end(
 }
 
 /*
- * Commits as many entries of the table of pins again as are committed, for
- * vm_pin_push; without them the program ends.
+ * Makes room for another pin, for vm_pin_push: commits as many entries of the
+ * table again as are in use, or gives the entries kept back when the system
+ * commits no more or the table is whole.  Without those either the program ends.
  */
 void
 vm_pin_grow(
 	struct vm_heap *heap)
 {
-	size_t offset;
+	size_t committed;
+	size_t more;
 	int error;
 
-	/* The table was made for more pins than any stack of functions has. */
-	if (heap->head.pin_committed >= PINS_MAX) {
-		fprintf(stderr, "browser: too many values pinned by the running functions\n");
+	/* The functions entered since the last check of the C stack used up what was kept back. */
+	if (heap->pins_short) {
+		fprintf(stderr, "browser: out of memory for the values pinned by the running functions (%lu pins)\n", (unsigned long)heap->head.pin_count);
 		abort();
 	}
 
-	/* The entries after those committed. */
-	offset = heap->head.pin_committed * sizeof(struct vm_pin_entry);
-	error = wb_os_commit(heap->head.pins, offset, offset);
-	if (error != 0) {
-		fprintf(stderr, "browser: out of memory for the values pinned by the running functions (%lu bytes)\n", (unsigned long)offset);
-		abort();
+	/* As many again as are in use, as far as the table goes. */
+	committed = heap->head.pin_committed + PINS_SPARE;
+	more = heap->head.pin_committed;
+	if (more > PINS_MAX - committed)
+		more = PINS_MAX - committed;
+
+	/* The entries after those committed; as many as before stay kept back. */
+	error = ENOMEM;
+	if (more != 0U)
+		error = wb_os_commit(heap->head.pins, committed * sizeof(struct vm_pin_entry), more * sizeof(struct vm_pin_entry));
+	if (error == 0) {
+		heap->head.pin_committed += more;
+		return;
 	}
-	heap->head.pin_committed *= 2U;
+
+	/* The running functions get the ones kept back, and the next check of the C stack goes the long way, which throws. */
+	heap->head.pin_committed = committed;
+	heap->pins_short = 1;
+	heap->stack_budget = 0;
+}
+
+/*
+ * Tells whether the running functions use the entries of the table of pins that
+ * are kept back, for the check of the C stack; when they are done with them,
+ * they are kept back again.
+ */
+int
+heap_pins_short(
+	struct vm_heap *heap)
+{
+	/* The table grew whenever it had to. */
+	if (!heap->pins_short)
+		return 0;
+
+	/* A pin still is in one of them. */
+	if (heap->head.pin_count > heap->head.pin_committed - PINS_SPARE)
+		return 1;
+
+	/* None is: the next function that needs them asks the system again first. */
+	heap->head.pin_committed -= PINS_SPARE;
+	heap->pins_short = 0;
+	return 0;
 }
