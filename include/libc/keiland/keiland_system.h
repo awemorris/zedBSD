@@ -1488,6 +1488,12 @@ int kl_system_account_key_reset(struct kl_system *system, const char *password, 
 int kl_system_account_key_cancel(struct kl_system *system);
 int kl_system_account_replugged(struct kl_system *system, uint32_t *request);
 unsigned kl_system_account_key_removed(const struct kl_system *system);
+
+/*
+ * Gives the transport kind (1 USB, 2 NFC) and sanitized product name of the
+ * last security key added by kl_system_account_add_key (KL_VERSION 128).
+ * Returns 1 when reported, 0 otherwise.
+ */
 int kl_system_account_key_enrolled(const struct kl_system *system, unsigned *kind, char *name, size_t size);
 
 /*

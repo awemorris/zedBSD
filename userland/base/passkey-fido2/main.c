@@ -292,9 +292,10 @@ main_setup(void)
 	none.rlim_max = 0;
 	(void)setrlimit(RLIMIT_CORE, &none);
 
-	/* The signals as a new process has them. */
+	/* The signals as a new process has them; SIGPIPE is ignored so a closed helper pipe reports EPIPE. */
 	for (signal_number = 1; signal_number < 32; signal_number++)
 		(void)signal(signal_number, SIG_DFL);
+	(void)signal(SIGPIPE, SIG_IGN);
 	sigemptyset(&all);
 	(void)sigprocmask(SIG_SETMASK, &all, NULL);
 

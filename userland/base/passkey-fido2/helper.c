@@ -224,11 +224,6 @@ helper_sandbox(
 	result = setrlimit(RLIMIT_NOFILE, &files);
 	if (result != 0)
 		return errno;
-#ifdef RLIMIT_NPROC
-	result = setrlimit(RLIMIT_NPROC, &none);
-	if (result != 0)
-		return errno;
-#endif
 	(void)alarm(FIDO2_HELPER_SECONDS);
 
 	/* The empty root. */

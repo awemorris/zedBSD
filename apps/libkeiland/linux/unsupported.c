@@ -759,6 +759,23 @@ kl_system_account_key_cancel(
 
 /* Not on Linux. */
 int
+kl_system_account_key_enrolled(
+	const struct kl_system *system,
+	unsigned *kind,
+	char *name,
+	size_t size)
+{
+	(void)system;
+	(void)kind;
+	(void)name;
+	(void)size;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
+int
 kl_system_account_key_info(
 	struct kl_system *system,
 	uint32_t *request)
