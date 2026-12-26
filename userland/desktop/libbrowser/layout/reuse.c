@@ -95,6 +95,7 @@ static void reuse_note_children(struct layout_reuse *reuse, const struct layout_
 static int reuse_local_ok(const struct layout_box *box);
 static int reuse_plain_below(const struct layout_box *box, int depth);
 static int reuse_sealed_local(const struct layout_box *box);
+static int reuse_refers_elsewhere(const struct css_style *style);
 static int reuse_sealed_below(const struct layout_box *box, int depth, int placed_later, int *escape, int *oof);
 static int reuse_whole(const struct layout_box *box);
 static void reuse_auto_take(struct layout_tree *tree, struct layout_tree *previous);
@@ -523,6 +524,18 @@ layout_reuse_list_rows(
 	return box->list_rows;
 }
 
+/*
+ * Tells whether a box's place is made from an element elsewhere in the
+ * tree (an offset-path url()), which a layout kept from before would not
+ * follow.
+ */
+static int
+reuse_refers_elsewhere(
+	const struct css_style *style)
+{
+	return style->offset_path != NULL && style->offset_path->kind == CSS_OFFSET_URL;
+}
+
 /* Tells whether a box, on its own, is plain flow whose layout and final position need nothing from outside it. */
 static int
 reuse_local_ok(
@@ -571,6 +584,8 @@ reuse_local_ok(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->transform_set != 0 || box->style->transform_own != 0 || box->style->shape_outside != NULL)
 		return 0;
 	if (box->style->content_visibility != 0 || box->style->container_type != 0 || box->style->contain != 0U || box->style->column_count != 0)
+		return 0;
+	if (reuse_refers_elsewhere(box->style))
 		return 0;
 	if (layout_multicol_wanted(box))
 		return 0;
@@ -795,6 +810,8 @@ reuse_sealed_local(
 	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0)
 		return 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
+		return 0;
+	if (reuse_refers_elsewhere(box->style))
 		return 0;
 	if (box->control != 0)
 		return 0;

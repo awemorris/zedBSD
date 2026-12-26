@@ -252,6 +252,8 @@ static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
 static int page_mask_owners(const struct layout_tree *tree, struct wb_vector *owners);
+static int page_offset_owners(const struct layout_box *root, struct wb_vector *owners);
+static int page_owner_push(const struct layout_box *box, struct wb_vector *owners);
 static int page_mask_owner(const struct wb_vector *owners, const struct dom_node *node);
 static int page_mask_owner_order(const void *first, const void *second);
 static int page_family_drawn(const void *family);
@@ -4477,8 +4479,9 @@ page_layout_previous(
  * svg the paint mark cannot tell of (in a shadow tree, or with a
  * foreignObject) is marked for a new layout instead.
  *
- * An element whose box the tree lists for its mask is marked for a new layout too: the <mask> element the mask names may
- * have come, gone or changed.  The tree is the document's last one, whose boxes may stand or be taken (NULL: none).
+ * An element whose box the tree lists for its mask, or whose box has an offset-path url(), is marked for a new layout
+ * too: the element the url() names may have come, gone or changed.  The tree is the document's last one, whose boxes may
+ * stand or be taken (NULL: none).
  */
 void
 page_svg_references_mark(
@@ -4497,7 +4500,7 @@ page_svg_references_mark(
 	if (document->svg_reference_generation == *seen)
 		return;
 
-	/* The elements of the boxes listed for their masks; without them the marking is left for the next time. */
+	/* The elements of the boxes that find an element by id (masks, offset paths); without them the marking is left for the next time. */
 	wb_vector_init(&masked, sizeof(const struct dom_node *));
 	error = page_mask_owners(tree, &masked);
 	if (error != 0) {
@@ -4519,7 +4522,7 @@ page_svg_references_mark(
 		if (svg && page_svg_has_references(element))
 			dom_changes_mark_paint(walk);
 
-		/* The box finds its mask anew. */
+		/* The box finds what it names anew. */
 		owns = page_mask_owner(&masked, walk);
 		if (owns)
 			dom_changes_mark_layout(walk);
@@ -4528,8 +4531,10 @@ page_svg_references_mark(
 }
 
 /*
- * Collects the elements of the boxes a tree lists for their masks, sorted by address (a pseudo-element's box has its
- * element's).  The addresses are only compared with those of nodes of the document.
+ * Collects the elements of the boxes of a tree that find an element by id:
+ * those it lists for their masks and those with an offset-path url(),
+ * sorted by address (a pseudo-element's box has its element's).  The
+ * addresses are only compared with those of nodes of the document.
  */
 static int
 page_mask_owners(
@@ -4537,8 +4542,6 @@ page_mask_owners(
 	struct wb_vector *owners)
 {
 	const struct layout_mask_box *listed;
-	const struct layout_box *box;
-	const struct dom_node *node;
 	int error;
 
 	/* No tree, no boxes. */
@@ -4547,19 +4550,15 @@ page_mask_owners(
 
 	/* Each listed box's element. */
 	for (listed = tree->mask_first; listed != NULL; listed = listed->next) {
-		/* The box's element, or the nearest one's for a box that has none. */
-		box = listed->box;
-		while (box != NULL && !box->node_element)
-			box = box->parent;
-		if (box == NULL)
-			continue;
-
-		/* Its address is collected. */
-		node = box->node;
-		error = wb_vector_push(owners, &node);
+		error = page_owner_push(listed->box, owners);
 		if (error != 0)
 			return error;
 	}
+
+	/* And each element of a box with an offset-path url(). */
+	error = page_offset_owners(tree->root, owners);
+	if (error != 0)
+		return error;
 
 	/* Sorted for the search (an empty list has no array). */
 	if (owners->count != 0)
@@ -4567,6 +4566,56 @@ page_mask_owners(
 
 	/* Succeeded: the elements, sorted. */
 	return 0;
+}
+
+/* Adds the elements of the boxes under a box (and its own) whose offset-path is a url() to the owners. */
+static int
+page_offset_owners(
+	const struct layout_box *root,
+	struct wb_vector *owners)
+{
+	const struct layout_box *box;
+	const struct css_offset_path *path;
+	int error;
+
+	for (box = root; box != NULL; ) {
+		path = box->style->offset_path;
+		if (path != NULL && path->kind == CSS_OFFSET_URL) {
+			error = page_owner_push(box, owners);
+			if (error != 0)
+				return error;
+		}
+
+		/* The next box in tree order within the root. */
+		if (box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != root && box->next == NULL)
+			box = box->parent;
+		box = box == root ? NULL : box->next;
+	}
+
+	/* Succeeded: the elements are added. */
+	return 0;
+}
+
+/* Adds a box's element, or the nearest one's for a box that has none, to the owners. */
+static int
+page_owner_push(
+	const struct layout_box *box,
+	struct wb_vector *owners)
+{
+	const struct dom_node *node;
+
+	while (box != NULL && !box->node_element)
+		box = box->parent;
+	if (box == NULL)
+		return 0;
+
+	/* Its address is collected. */
+	node = box->node;
+	return wb_vector_push(owners, &node);
 }
 
 /* Tells whether a node is one of the elements page_mask_owners collected. */

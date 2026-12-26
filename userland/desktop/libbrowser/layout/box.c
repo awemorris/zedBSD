@@ -1578,7 +1578,7 @@ box_makes_context(
 		if (box->split_part == 3)
 			return 0;
 		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0 ||
-		    (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL)))
+		    style->offset_path != NULL))
 			return 1;
 		masked = css_style_masked(style);
 		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
@@ -5234,7 +5234,7 @@ box_new(
 	box->style = own;
 	box->writable = (unsigned char)writable;
 	box->born = tree->serial;
-	if (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL) {
+	if (style->offset_path != NULL) {
 		box->motion = wb_arena_zalloc(&tree->arena, sizeof(*box->motion));
 		if (box->motion == NULL)
 			return NULL;
