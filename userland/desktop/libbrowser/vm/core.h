@@ -365,11 +365,13 @@ vm_text_to_number(
 #ifndef VM_SLOT_API
 /*
  * The same outside slots, for the files that do not hold their values so.
- * Each gives the function above the address of its own copy, which is on the
- * C stack for as long as the call runs, where a collector that scans the C
- * stack finds it by itself; so nothing is pinned, but for the arguments of
- * vm_call and vm_construct, which may be elsewhere.  The files that use them
- * rely on such a collector.
+ * Each gives the function above the address of its own copy.  Those that are
+ * given the heap or the realm pin the copies until the function returns, so
+ * a collection in between keeps the cells and writes where they moved; the
+ * copies are gone with the call, and what the caller holds stays its own to
+ * keep.  Those that are given neither may only rely on a collector that
+ * scans the C stack.  A result goes straight to the caller's variable: the
+ * function that writes it keeps it for as long as it still may collect.
  */
 
 /* Puts an own property with its attributes on an object. */
@@ -382,11 +384,16 @@ vm_object_define(
 	uint32_t attributes)
 {
 	vm_value owner;
+	size_t mark;
 	int status;
 
-	/* The object and the value are this frame's while the property is put. */
+	/* The object and the value are pinned while the property is put. */
 	owner = vm_value_cell(object);
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &owner);
+	vm_pin_argument(heap, &value);
 	status = vm_property_put_own(heap, &owner, key, &value, attributes);
+	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
 
@@ -481,10 +488,14 @@ vm_object_create(
 	struct vm_object *prototype)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The object, without a property. */
+	/* The object, without a property, is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_object_new(heap, prototype, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -499,10 +510,14 @@ vm_array_create(
 	struct vm_object *prototype)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The array, of length 0. */
+	/* The array, of length 0, is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_array_new(heap, prototype, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -537,10 +552,14 @@ vm_accessor_create(
 	vm_value setter)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The pair is a cell of its own. */
+	/* The pair is a cell of its own, pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_accessor_new(heap, getter, setter, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -556,10 +575,14 @@ vm_get(
 	vm_value key,
 	vm_value *result)
 {
+	size_t mark;
 	int status;
 
-	/* A getter runs with base as its this. */
+	/* A getter runs with base as its this, which is pinned meanwhile. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
 	status = vm_property_get(realm, &base, key, result);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -576,10 +599,15 @@ vm_get_receiver(
 	vm_value receiver,
 	vm_value *result)
 {
+	size_t mark;
 	int status;
 
-	/* The property is looked for from base on, and read for receiver. */
+	/* The property is looked for from base on, and read for receiver; both are pinned. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
+	vm_pin_argument(realm->heap, &receiver);
 	status = vm_property_get_as(realm, &base, key, &receiver, result);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -595,10 +623,14 @@ vm_get_method(
 	vm_value key,
 	vm_value *method)
 {
+	size_t mark;
 	int status;
 
-	/* Reads the property and checks what it holds. */
+	/* Reads the property of the pinned value and checks what it holds. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
 	status = vm_method_get(realm, &value, key, method);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -614,10 +646,15 @@ vm_put(
 	vm_value key,
 	vm_value value)
 {
+	size_t mark;
 	int status;
 
-	/* A setter runs with base as its this. */
+	/* A setter runs with base as its this; both values are pinned meanwhile. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
+	vm_pin_argument(realm->heap, &value);
 	status = vm_property_put(realm, &base, key, &value);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -634,10 +671,15 @@ vm_set(
 	vm_value value,
 	int strict)
 {
+	size_t mark;
 	int status;
 
-	/* A setter runs with base as its this. */
+	/* A setter runs with base as its this; both values are pinned meanwhile. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
+	vm_pin_argument(realm->heap, &value);
 	status = vm_property_set(realm, &base, key, &value, strict);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -656,11 +698,17 @@ vm_set_receiver(
 	int *done)
 {
 	vm_value owner;
+	size_t mark;
 	int status;
 
-	/* The property is looked for from object on, and written for receiver. */
+	/* The property is looked for from object on, and written for receiver; the three are pinned. */
 	owner = vm_value_cell(object);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &owner);
+	vm_pin_argument(realm->heap, &value);
+	vm_pin_argument(realm->heap, &receiver);
 	status = vm_property_set_as(realm, &owner, key, &value, &receiver, done);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -676,10 +724,15 @@ vm_define_data(
 	vm_value key,
 	vm_value value)
 {
+	size_t mark;
 	int status;
 
-	/* A refusal is a TypeError. */
+	/* The object and the value are pinned.  A refusal is a TypeError. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &object);
+	vm_pin_argument(realm->heap, &value);
 	status = vm_property_define_data(realm, &object, key, &value);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -697,11 +750,16 @@ vm_define_own_property(
 	int *done)
 {
 	vm_value owner;
+	size_t mark;
 	int status;
 
-	/* The object's own operation: a Proxy's trap, or the ordinary one. */
+	/* The object's own operation: a Proxy's trap, or the ordinary one.  The descriptor is pinned where it is. */
 	owner = vm_value_cell(object);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &owner);
+	vm_pin_descriptor(realm->heap, (struct vm_descriptor *)descriptor);
 	status = vm_property_define(realm, &owner, key, descriptor, done);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -743,14 +801,18 @@ vm_call(
 	unsigned count,
 	vm_value *result)
 {
+	vm_value inputs[2];
 	size_t mark;
 	int status;
 
-	/* The list itself is pinned, whose values the collector may move. */
+	/* The function and its this are pinned, and the list itself, whose values the collector may move. */
+	inputs[0] = callee;
+	inputs[1] = this_value;
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, inputs, 2U);
 	if (count != 0U)
 		vm_pin_local_values(realm->heap, (vm_value *)args, count);
-	status = vm_function_call(realm, &callee, &this_value, args, count, result);
+	status = vm_function_call(realm, &inputs[0], &inputs[1], args, count, result);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -769,14 +831,18 @@ vm_construct(
 	vm_value new_target,
 	vm_value *result)
 {
+	vm_value inputs[2];
 	size_t mark;
 	int status;
 
-	/* The list itself is pinned, whose values the collector may move. */
+	/* The constructor and new.target are pinned, and the list itself, whose values the collector may move. */
+	inputs[0] = constructor;
+	inputs[1] = new_target;
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, inputs, 2U);
 	if (count != 0U)
 		vm_pin_local_values(realm->heap, (vm_value *)args, count);
-	status = vm_function_construct(realm, &constructor, args, count, &new_target, result);
+	status = vm_function_construct(realm, &inputs[0], args, count, &inputs[1], result);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -794,10 +860,14 @@ vm_function_create_native(
 	vm_native native)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The function, of this realm. */
+	/* The function, of this realm, is pinned while it is made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
 	error = vm_function_new_native(realm, name, length, native, &made);
+	vm_pin_leave(realm->heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -813,10 +883,14 @@ vm_string_from_latin1(
 	size_t length)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The string has a copy of the bytes. */
+	/* The string has a copy of the bytes, and is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_string_new_latin1(heap, bytes, length, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -832,10 +906,14 @@ vm_string_from_units(
 	size_t length)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The string has a copy of the units. */
+	/* The string has a copy of the units, and is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_string_new_units(heap, units, length, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -851,10 +929,14 @@ vm_string_from_utf8(
 	size_t length)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The string has the decoded characters. */
+	/* The string has the decoded characters, and is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_string_new_utf8(heap, bytes, length, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -870,10 +952,14 @@ vm_string_concat(
 	const struct vm_string *right)
 {
 	vm_value joined;
+	size_t mark;
 	int error;
 
-	/* The two as values, which are kept while the string is made. */
+	/* The two as values, which are kept while the string is made; it is pinned. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &joined);
 	error = vm_string_new_concat(heap, vm_value_cell(left), vm_value_cell(right), &joined);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -888,10 +974,14 @@ vm_string_from_unit(
 	uint16_t unit)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* A common character's string is one the heap keeps. */
+	/* A common character's string is one the heap keeps; another is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_string_new_unit(heap, unit, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -959,10 +1049,22 @@ vm_to_string(
 	struct vm_string **string)
 {
 	vm_value made;
+	size_t mark;
+	int is_string;
 	int status;
 
-	/* An object's methods run; the string is this frame's until the return. */
+	/* A string is its own string: nothing is made. */
+	is_string = vm_value_is_string(value);
+	if (is_string) {
+		*string = (struct vm_string *)(void *)vm_value_as_cell(value);
+		return 0;
+	}
+
+	/* An object's methods run; the string is pinned while it is made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
 	status = vm_value_to_string(realm, value, &made);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -980,10 +1082,14 @@ vm_concat(
 	struct vm_string **result)
 {
 	vm_value joined;
+	size_t mark;
 	int status;
 
-	/* The two as values, which are this frame's while they are joined. */
+	/* The two as values, which are kept while they are joined; the string is pinned. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &joined);
 	status = vm_value_concat(realm, vm_value_cell(left), vm_value_cell(right), &joined);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -1001,10 +1107,14 @@ vm_units_string(
 	struct vm_string **result)
 {
 	vm_value made;
+	size_t mark;
 	int status;
 
-	/* The units are copied. */
+	/* The units are copied to the string, which is pinned while it is made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
 	status = vm_value_from_units(realm, units, length, &made);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
