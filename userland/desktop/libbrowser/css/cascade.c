@@ -524,6 +524,17 @@ struct cascade_hints {
 	struct wb_arena arena;
 };
 
+/*
+ * Pre-animation layer image counts and per-list written masks for stacked
+ * background and mask animations on one element.
+ */
+struct cascade_animation_layers {
+	int bg_images;
+	int mask_images;
+	unsigned int bg_written;
+	unsigned int mask_written;
+};
+
 /* The kinds of the texts kept parsed: one presentational hint's declaration, and a style attribute's. */
 enum cascade_hint_kind {
 	CASCADE_HINT_PRESENTATIONAL,
@@ -1671,7 +1682,7 @@ static int cascade_animation_mask_entry(struct css_calc_holder *holder, const st
 static void cascade_animation_mask_take(struct css_mask_more *to, int to_slot, const struct css_mask_more *from, int from_slot, int group, int count);
 static void cascade_animation_mask_add(struct css_calc_holder *holder, const struct css_mask_more *under, int group, struct css_mask_more *value);
 static void cascade_animation_mask_mix(struct css_calc_holder *holder, const struct css_mask_more *from, const struct css_mask_more *to, const struct css_mask_more *under, int sum_from, int sum_to, int group, float share, struct css_mask_more *out);
-static void cascade_animation_mask_under(const struct css_mask_more *own, struct css_mask_more *under);
+static void cascade_animation_mask_under(const struct css_mask_more *own, int image_count, unsigned int written, struct css_mask_more *under);
 static void cascade_animation_mask_frame(struct css_engine *engine, struct css_style *work, const struct css_style *parent, const struct css_keyframe *frame, int group, const struct css_mask_more *own, struct css_mask_more *out);
 static void cascade_animation_mask_keep(struct css_engine *engine, struct css_style *style, const struct css_mask_more *more);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
@@ -26820,19 +26831,21 @@ cascade_animation_background_mix(
 	*out = mixed;
 }
 
-/* Gives the lists of the background's layers a style has under an animation: as many entries as the style has images, for no other layer is there to add to. */
+/* Gives the lists of the background's layers a style has under an animation: unwritten lists are clipped to the pre-animation image count, while lists written by an earlier animation keep their length. */
 static void
 cascade_animation_background_under(
 	const struct css_background_more *own,
+	int image_count,
+	unsigned int written,
 	struct css_background_more *under)
 {
 	int list;
 
-	/* A list longer than the images keeps the entries of the images. */
+	/* Unwritten lists longer than the original images keep only the image count. */
 	*under = *own;
 	for (list = 0; list < CSS_BG_LISTS; list++) {
-		if (under->count[list] > own->count[CSS_BG_LIST_IMAGE])
-			under->count[list] = own->count[CSS_BG_LIST_IMAGE];
+		if ((written & (1U << list)) == 0U && under->count[list] > image_count)
+			under->count[list] = image_count;
 	}
 }
 
@@ -27112,19 +27125,21 @@ cascade_animation_mask_mix(
 	*out = mixed;
 }
 
-/* Gives the lists of the mask's layers a style has under an animation: as many entries as the style has images, for no other layer is there to add to. */
+/* Gives the lists of the mask's layers a style has under an animation: unwritten lists are clipped to the pre-animation image count, while lists written by an earlier animation keep their length. */
 static void
 cascade_animation_mask_under(
 	const struct css_mask_more *own,
+	int image_count,
+	unsigned int written,
 	struct css_mask_more *under)
 {
 	int list;
 
-	/* A list longer than the images keeps the entries of the images. */
+	/* Unwritten lists longer than the original images keep only the image count. */
 	*under = *own;
 	for (list = 0; list < CSS_MASK_LISTS; list++) {
-		if (under->count[list] > own->count[CSS_MASK_LIST_IMAGE])
-			under->count[list] = own->count[CSS_MASK_LIST_IMAGE];
+		if ((written & (1U << list)) == 0U && under->count[list] > image_count)
+			under->count[list] = image_count;
 	}
 }
 
@@ -27238,6 +27253,7 @@ cascade_animation_others(
 	const struct css_keyframes_rule *rule,
 	const struct css_animation *animation,
 	struct css_style *work,
+	struct cascade_animation_layers *anim_layers,
 	float progress,
 	int colors)
 {
@@ -27265,10 +27281,14 @@ cascade_animation_others(
 	int mixed;
 	int layered;
 	int mask_layered;
+	unsigned int bg_touched;
+	unsigned int mask_touched;
 
 	memset(seen, 0, sizeof(seen));
 	layered = 0;
 	mask_layered = 0;
+	bg_touched = 0U;
+	mask_touched = 0U;
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
@@ -27307,7 +27327,7 @@ cascade_animation_others(
 						mask_layers = *style->mask_more;
 					else
 						cascade_mask_fields(style, &mask_layers);
-					cascade_animation_mask_under(&mask_layers, &mask_under);
+					cascade_animation_mask_under(&mask_layers, anim_layers->mask_images, anim_layers->mask_written, &mask_under);
 					mask_layered = 1;
 				}
 				cascade_animation_mask_frame(engine, &work[0], parent, from_frame, group, &mask_under, &from_mask);
@@ -27321,6 +27341,9 @@ cascade_animation_others(
 							   group,
 							   share,
 							   &mask_layers);
+				mask_touched |= 1U << cascade_mask_list(group);
+				if (group == CSS_PROP_MASK_SIZE_WIDTH)
+					mask_touched |= 1U << CSS_MASK_LIST_SIZE_HEIGHT;
 				continue;
 			}
 
@@ -27331,13 +27354,16 @@ cascade_animation_others(
 						layers = *style->background_more;
 					else
 						cascade_background_fields(style, &layers);
-					cascade_animation_background_under(&layers, &under_layers);
+					cascade_animation_background_under(&layers, anim_layers->bg_images, anim_layers->bg_written, &under_layers);
 					layered = 1;
 				}
 				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &under_layers, &from_layers);
 				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &under_layers, &to_layers);
 				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &under_layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
 				    to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0, group, share, &layers);
+				bg_touched |= 1U << cascade_background_list(group);
+				if (group == CSS_PROP_BACKGROUND_SIZE_WIDTH)
+					bg_touched |= 1U << CSS_BG_LIST_SIZE_HEIGHT;
 				continue;
 			}
 			if (from_frame != NULL) {
@@ -27377,10 +27403,14 @@ cascade_animation_others(
 				(void)cascade_animation_group_frame(engine, style, parent, chosen, group, 1);
 		}
 	}
-	if (layered)
+	if (layered) {
 		cascade_animation_background_keep(engine, style, &layers);
-	if (mask_layered)
+		anim_layers->bg_written |= bg_touched;
+	}
+	if (mask_layered) {
 		cascade_animation_mask_keep(engine, style, &mask_layers);
+		anim_layers->mask_written |= mask_touched;
+	}
 }
 
 /*
@@ -28099,6 +28129,7 @@ cascade_animation(
 	int clock_of[CSS_ANIMATIONS + CSS_SCRIPTED];
 	const struct css_sheet *sheet;
 	struct css_style *others;
+	struct cascade_animation_layers anim_layers;
 	struct wb_arena resolved;
 	int count;
 	int total;
@@ -28180,6 +28211,12 @@ cascade_animation(
 	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, pseudo, names, count) != 0)
 		clocks = 0;
 
+	/* Records pre-animation layer image counts before any animation modifies the style. */
+	anim_layers.bg_images = style->background_more != NULL ? style->background_more->count[CSS_BG_LIST_IMAGE] : 1;
+	anim_layers.mask_images = style->mask_more != NULL ? style->mask_more->count[CSS_MASK_LIST_IMAGE] : 1;
+	anim_layers.bg_written = 0U;
+	anim_layers.mask_written = 0U;
+
 	/* The animations mix the widths of the borders and the outline as the cascade gave them. */
 	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	for (side = 0; side < 4; side++)
@@ -28217,7 +28254,7 @@ cascade_animation(
 				failed = 1;
 				break;
 			}
-			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, progress[index], pass == 0);
+			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, &anim_layers, progress[index], pass == 0);
 		}
 	}
 	free(others);
