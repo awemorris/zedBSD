@@ -619,8 +619,8 @@ static void svg_baseline_parse(const char *value, int alignment, enum svg_baseli
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
 static void svg_bounds_union(float bounds[4], int *has, const float rect[4]);
-static int svg_reference_box(struct svg_run *run, const struct dom_element *element, float font_size, float box[4]);
-static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct svg_matrix *matrix, float font_size, float bounds[4], int *has, int depth);
+static int svg_reference_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4]);
+static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, float bounds[4], int *has, int depth);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
@@ -641,14 +641,14 @@ static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element 
 static int svg_draw_shape_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_shape *clip_shape, float opacity, int depth);
 static float svg_shape_css_length(const struct css_length *length, float reference, float zoom);
 static int svg_clip_shape_build(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, const struct css_shape *spec, const struct svg_matrix *matrix, struct svg_shape *out, enum svg_rule *rule);
-static int svg_hit_in_clip(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, float font_size, int depth);
-static int svg_clip_content(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, float font_size, int depth);
+static int svg_hit_in_clip(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
+static int svg_clip_content(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static void svg_content_start(struct svg_run *run, const struct dom_element *holder, struct svg_style *style);
 static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
-static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
+static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, const struct svg_style *style, float region[4]);
 static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
 static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
@@ -742,6 +742,7 @@ static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, 
 static int svg_never_drawn(const struct dom_element *element);
 static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_text_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], int *has);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_shape_covers(const struct svg_shape *shape, float x, float y, enum svg_rule rule);
 
@@ -1351,7 +1352,7 @@ svg_render(
 			if (error == 0) {
 				error = svg_walk(&root_layer, &svg->node, &matrix, &style, 0);
 				if (error == 0)
-					error = svg_clip_content(&root_mask, root_clip, svg, &matrix, style.font_size, 0);
+					error = svg_clip_content(&root_mask, root_clip, svg, &matrix, &style, 0);
 				if (error == 0)
 					error = canvas.sink->join(&canvas, &root_layer, &root_mask, 1.0f);
 				canvas.sink->drop(&root_layer);
@@ -1655,7 +1656,7 @@ svg_walk(
 		if (mask != NULL) {
 			boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
 			if (boxed) {
-				boxed = svg_reference_box(canvas->run, element, style.font_size, box);
+				boxed = svg_reference_box(canvas->run, element, &style, box);
 				if (!boxed || canvas->run->box_unknown)
 					mask = NULL;
 			}
@@ -2121,6 +2122,7 @@ struct svg_glyphs {
 /* A <text> being laid out: the pen in its user space, a collapsed space waiting for the next character, and whether only the pen moves. */
 struct svg_text {
 	struct svg_canvas *canvas;
+	struct svg_run *run;
 	const struct svg_matrix *matrix;
 	struct svg_glyphs glyphs;
 	float x;
@@ -2131,6 +2133,9 @@ struct svg_text {
 	int space;
 	int preserve;
 	int measure;
+	int box_mode;
+	float box_bounds[4];
+	int box_has;
 	unsigned chunk;
 	float chunk_start[SVG_TEXT_CHUNKS];
 	float chunk_width[SVG_TEXT_CHUNKS];
@@ -2401,14 +2406,24 @@ svg_text_glyph(
 	unsigned contour;
 	unsigned from;
 	float place[3];
+	float rect[4];
 	float advance;
 	float ascent;
 	float descent;
+	float scale;
+	float left;
+	float right;
+	float top;
+	float bottom;
+	float ink_left;
+	float ink_right;
+	float ink_top;
+	float ink_bottom;
 	int hidden;
 	int error;
 
 	/* The advance, at the font's size scaled to the text's. */
-	system = text->canvas->run->text;
+	system = text->run->text;
 	error = text_glyph(system, font, code_point, 0, &glyph);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : 0;
@@ -2418,8 +2433,40 @@ svg_text_glyph(
 		return 0;
 	}
 
+	/* Bounding box collection: unions each character's cell and ink overhang in user space. */
+	if (text->box_mode) {
+		scale = size / font->size;
+		ascent = (float)vertical->ascent * scale;
+		descent = (float)vertical->descent * scale;
+		left = 0.0f;
+		right = advance;
+		top = -ascent;
+		bottom = descent;
+		if (glyph.width > 0 && glyph.height > 0) {
+			ink_left = (float)glyph.left * scale;
+			ink_right = (float)(glyph.left + glyph.width - 1) * scale;
+			ink_top = -(float)glyph.top * scale;
+			ink_bottom = (float)(glyph.height - glyph.top) * scale;
+			if (ink_left < left)
+				left = ink_left;
+			if (ink_right > right)
+				right = ink_right;
+			if (ink_top < top)
+				top = ink_top;
+			if (ink_bottom > bottom)
+				bottom = ink_bottom;
+		}
+		rect[0] = text->x + text->shift + left;
+		rect[1] = text->y + text->drop + top;
+		rect[2] = right - left;
+		rect[3] = bottom - top;
+		svg_bounds_union(text->box_bounds, &text->box_has, rect);
+		text->x += advance;
+		return 0;
+	}
+
 	/* A hit test's cell. */
-	if (text->canvas->run->hit_mode) {
+	if (text->run->hit_mode) {
 		ascent = (float)vertical->ascent * size / font->size;
 		descent = (float)vertical->descent * size / font->size;
 		begin = shape->count;
@@ -2639,12 +2686,20 @@ svg_text_chars(
 	int error;
 
 	/* Text without fonts, or of no size, has nothing to draw. */
-	system = text->canvas->run->text;
-	if (system == NULL || style->font_size <= 0.0f || data->length == 0U)
+	system = text->run->text;
+	if (system == NULL) {
+		if (text->box_mode)
+			text->run->box_unknown = 1;
 		return 0;
-	svg_text_font(text->canvas->run, style, &font);
-	if (font.size <= 0.0f || text_font_metrics(system, &font, &vertical) != 0)
+	}
+	if (style->font_size <= 0.0f || data->length == 0U)
 		return 0;
+	svg_text_font(text->run, style, &font);
+	if (font.size <= 0.0f || text_font_metrics(system, &font, &vertical) != 0) {
+		if (text->box_mode)
+			text->run->box_unknown = 1;
+		return 0;
+	}
 	text->drop = svg_text_drop(system, &font, &vertical, style);
 
 	/* The characters as they are drawn: each collapsed character takes at most its own place, and a space held from before one more. */
@@ -2665,7 +2720,7 @@ svg_text_chars(
 	}
 
 	/* Drawn with the element's paints. */
-	if (error == 0 && !text->measure && shape.count >= 2U) {
+	if (error == 0 && !text->measure && !text->box_mode && shape.count >= 2U) {
 		filled = *style;
 		filled.rule = SVG_NONZERO;
 		error = svg_paint_shape(text->canvas, element, &shape, text->matrix, &filled);
@@ -2700,8 +2755,15 @@ svg_text_children(
 	copy = NULL;
 	error = 0;
 	for (child = element->node.first_child; child != NULL; child = child->next) {
-		if (!svg_visit(text->canvas->run))
+		if (text->box_mode) {
+			if (text->run->box_visits >= SVG_VISITS_MAX) {
+				text->run->box_unknown = 1;
+				break;
+			}
+			text->run->box_visits++;
+		} else if (!svg_visit(text->run)) {
 			break;
+		}
 		if (child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) {
 			error = svg_text_chars(text, element, style, &((const struct dom_character_data *)child)->data);
 			if (error != 0)
@@ -2718,12 +2780,13 @@ svg_text_children(
 		own = *style;
 		hidden = 0;
 		svg_style_read(inner, &own, &hidden, 0);
-		computed = svg_css_of(text->canvas->run, inner, style->css, &copy, &own.css);
+		computed = svg_css_of(text->run, inner, style->css, &copy, &own.css);
 		if (computed != NULL)
 			svg_css_apply(&own, inner->node.document, computed, &hidden);
 		if (hidden)
 			continue;
-		svg_style_clip(text->canvas->run, &own);
+		if (!text->box_mode)
+			svg_style_clip(text->run, &own);
 
 		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
 		if (own.baseline == SVG_BASELINE_AUTO)
@@ -2760,6 +2823,55 @@ svg_text_children(
 	return error;
 }
 
+/* Runs the two-pass layout (anchor measurement and main pass) of a <text> element. */
+static int
+svg_text_layout(
+	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style)
+{
+	float x;
+	float y;
+	float value;
+	int error;
+
+	/* Reads the starting pen position from x, y, dx, and dy. */
+	x = 0.0f;
+	y = 0.0f;
+	svg_text_number(element, "x", style->font_size, &x);
+	svg_text_number(element, "y", style->font_size, &y);
+	if (svg_text_number(element, "dx", style->font_size, &value))
+		x += value;
+	if (svg_text_number(element, "dy", style->font_size, &value))
+		y += value;
+
+	/* Measures the advance of each chunk when text-anchor shifts the text. */
+	text->x = x;
+	text->y = y;
+	text->preserve = svg_text_preserve(element, 0);
+	text->chunk_start[0] = x;
+	text->chunk_anchor[0] = style->anchor;
+	if (style->anchor != 0) {
+		text->measure = 1;
+		error = svg_text_children(text, element, style, 0);
+		if (error != 0)
+			return error;
+		if (text->chunk < SVG_TEXT_CHUNKS)
+			text->chunk_width[text->chunk] = text->x - text->chunk_start[text->chunk];
+	}
+
+	/* Runs the main pass with chunk anchor shifts applied. */
+	text->measure = 0;
+	text->x = x;
+	text->y = y;
+	text->started = 0;
+	text->space = 0;
+	text->chunk = 0;
+	text->shift = -text->chunk_width[0] * (style->anchor == 1 ? 0.5f : (style->anchor == 2 ? 1.0f : 0.0f));
+	error = svg_text_children(text, element, style, 0);
+	return error;
+}
+
 /*
  * Draws a <text>: its characters from its x and y (the first of each list,
  * moved by the first dx and dy), in the font its style gives, placed along
@@ -2778,9 +2890,6 @@ svg_draw_text(
 	const struct svg_style *style)
 {
 	struct svg_text text;
-	float x;
-	float y;
-	float value;
 	int error;
 
 	/* The drawing has a <text>: one that shows nothing now may show with other fonts. */
@@ -2789,48 +2898,57 @@ svg_draw_text(
 	/* Nothing to draw without fonts or paints. */
 	if (canvas->run->text == NULL || (style->fill_none && style->stroke_none))
 		return 0;
-	x = 0.0f;
-	y = 0.0f;
-	svg_text_number(element, "x", style->font_size, &x);
-	svg_text_number(element, "y", style->font_size, &y);
-	if (svg_text_number(element, "dx", style->font_size, &value))
-		x += value;
-	if (svg_text_number(element, "dy", style->font_size, &value))
-		y += value;
 
-	/* The advance of each chunk, for the anchor. */
+	/* Lays out and paints the text. */
 	memset(&text, 0, sizeof(text));
 	text.canvas = canvas;
+	text.run = canvas->run;
 	text.matrix = matrix;
-	text.x = x;
-	text.y = y;
-	text.preserve = svg_text_preserve(element, 0);
-	text.chunk_start[0] = x;
-	text.chunk_anchor[0] = style->anchor;
-	if (style->anchor != 0) {
-		text.measure = 1;
-		error = svg_text_children(&text, element, style, 0);
-		if (error != 0) {
-			free(text.glyphs.points);
-			free(text.glyphs.ends);
-			return error;
-		}
-		if (text.chunk < SVG_TEXT_CHUNKS)
-			text.chunk_width[text.chunk] = text.x - text.chunk_start[text.chunk];
-	}
-
-	/* Drawn. */
-	text.measure = 0;
-	text.x = x;
-	text.y = y;
-	text.started = 0;
-	text.space = 0;
-	text.chunk = 0;
-	text.shift = -text.chunk_width[0] * (style->anchor == 1 ? 0.5f : (style->anchor == 2 ? 1.0f : 0.0f));
-	error = svg_text_children(&text, element, style, 0);
+	error = svg_text_layout(&text, element, style);
 	free(text.glyphs.points);
 	free(text.glyphs.ends);
 	return error;
+}
+
+/* Computes the user-space bounding box of a <text> element from its character cells. */
+static int
+svg_text_box(
+	struct svg_run *run,
+	const struct dom_element *element,
+	const struct svg_style *style,
+	float box[4],
+	int *has)
+{
+	struct svg_text text;
+	int error;
+
+	*has = 0;
+
+	/* Without a font system the text bounding box cannot be determined. */
+	if (run == NULL || run->text == NULL) {
+		if (run != NULL)
+			run->box_unknown = 1;
+		return 0;
+	}
+	run->has_text = 1;
+
+	/* Lays out the text in box-collection mode without skipping unpainted text. */
+	memset(&text, 0, sizeof(text));
+	text.run = run;
+	text.box_mode = 1;
+	error = svg_text_layout(&text, element, style);
+	free(text.glyphs.points);
+	free(text.glyphs.ends);
+	if (error != 0)
+		return error;
+	if (text.box_has) {
+		box[0] = text.box_bounds[0];
+		box[1] = text.box_bounds[1];
+		box[2] = text.box_bounds[2] - text.box_bounds[0];
+		box[3] = text.box_bounds[3] - text.box_bounds[1];
+		*has = 1;
+	}
+	return 0;
 }
 
 /* Keeps the paint that follows a url() in a fill or stroke value (a color or currentColor; none is no fallback); 0 when there is none. */
@@ -5518,6 +5636,7 @@ svg_transform_of(
 {
 	struct css_transform_parts parts;
 	struct css_matrix own;
+	struct svg_style plain;
 	struct wb_buffer buffer;
 	const char *text;
 	float box[4];
@@ -5538,8 +5657,11 @@ svg_transform_of(
 	box[2] = svg_view_width;
 	box[3] = svg_view_height;
 	boxed = 1;
-	if (computed != NULL && computed->transform_box != CSS_TRANSFORM_BOX_VIEW)
-		boxed = svg_reference_box(NULL, element, font_size, box);
+	if (computed != NULL && computed->transform_box != CSS_TRANSFORM_BOX_VIEW) {
+		memset(&plain, 0, sizeof(plain));
+		plain.font_size = font_size;
+		boxed = svg_reference_box(NULL, element, &plain, box);
+	}
 
 	/* A drawing without the page's style reads the attribute, and so does an element with no bounding box here (a group, a text, a use). */
 	if (computed == NULL || !boxed) {
@@ -5601,7 +5723,7 @@ svg_reference_box_walk(
 	struct svg_run *run,
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
-	float font_size,
+	const struct svg_style *style,
 	float bounds[4],
 	int *has,
 	int depth)
@@ -5611,15 +5733,18 @@ svg_reference_box_walk(
 	struct svg_matrix local;
 	struct svg_matrix child_matrix;
 	struct svg_matrix shift;
+	struct svg_style child_style;
 	const struct dom_node *child;
+	const struct dom_node *only;
 	const struct dom_element *sub;
 	const struct dom_element *target;
 	const struct css_style *computed;
-	const struct css_style *kept;
 	struct css_style *copy;
 	float box[4];
 	float x;
 	float y;
+	int hidden;
+	int text_has;
 	int error;
 
 	if (depth > SVG_DEPTH)
@@ -5637,30 +5762,43 @@ svg_reference_box_walk(
 	/* Container elements: union of rendered children's bounding boxes. */
 	if (svg_name_is(element, "g") || svg_name_is(element, "a") ||
 	    svg_name_is(element, "switch") || svg_name_is(element, "svg")) {
+		only = NULL;
+		if (svg_name_is(element, "switch")) {
+			only = svg_switch_choice(&element->node);
+			if (only == NULL)
+				return 0;
+		}
+		copy = NULL;
+		error = 0;
 		for (child = element->node.first_child; child != NULL; child = child->next) {
 			if (child->type != DOM_ELEMENT)
+				continue;
+			if (only != NULL && child != only)
 				continue;
 			sub = (const struct dom_element *)child;
 			if (sub->ns != DOM_NS_SVG)
 				continue;
 			if (svg_never_drawn(sub) && !svg_name_is(sub, "foreignObject"))
 				continue;
-			copy = NULL;
-			kept = NULL;
-			computed = run != NULL ? svg_css_of(run, sub, NULL, &copy, &kept) : NULL;
-			if (computed != NULL && computed->display == CSS_DISPLAY_NONE) {
-				free(copy);
+			child_style = *style;
+			child_style.opacity = 1.0f;
+			child_style.image_zoom = 0.0f;
+			hidden = 0;
+			svg_style_read(sub, &child_style, &hidden, 0);
+			computed = run != NULL ? svg_css_of(run, sub, style->css, &copy, &child_style.css) : NULL;
+			if (computed != NULL)
+				svg_css_apply(&child_style, sub->node.document, computed, &hidden);
+			if (hidden)
 				continue;
-			}
 			child_matrix = *matrix;
-			if (svg_transform_of(sub, computed, font_size, &local))
+			if (svg_transform_of(sub, computed, child_style.font_size, &local))
 				svg_matrix_multiply(&child_matrix, matrix, &local);
-			free(copy);
-			error = svg_reference_box_walk(run, sub, &child_matrix, font_size, bounds, has, depth + 1);
+			error = svg_reference_box_walk(run, sub, &child_matrix, &child_style, bounds, has, depth + 1);
 			if (error != 0)
-				return error;
+				break;
 		}
-		return 0;
+		free(copy);
+		return error;
 	}
 
 	/* <use>: bounding box of its referenced target, shifted by x and y. */
@@ -5668,8 +5806,10 @@ svg_reference_box_walk(
 		target = svg_use_target(run, element, depth);
 		if (target == NULL || svg_use_circular(run, element, target))
 			return 0;
-		x = svg_parse_attribute_number(element, "x", font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "y", font_size, 0.0f);
+		if (run->use_count >= SVG_USE_DEPTH)
+			return 0;
+		x = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
 		shift.a = 1.0f;
 		shift.b = 0.0f;
 		shift.c = 0.0f;
@@ -5677,16 +5817,31 @@ svg_reference_box_walk(
 		shift.e = x;
 		shift.f = y;
 		svg_matrix_multiply(&child_matrix, matrix, &shift);
+		child_style = *style;
+		child_style.opacity = 1.0f;
+		child_style.image_zoom = 0.0f;
+		hidden = 0;
+		svg_style_read(target, &child_style, &hidden, 0);
+		run->uses[run->use_count] = element;
+		run->targets[run->use_count] = target;
+		run->use_count++;
 		copy = NULL;
-		kept = NULL;
-		computed = svg_css_of(run, target, NULL, &copy, &kept);
-		if (svg_transform_of(target, computed, font_size, &local))
-			svg_matrix_multiply(&child_matrix, &child_matrix, &local);
+		computed = svg_css_of(run, target, style->css, &copy, &child_style.css);
+		if (computed != NULL)
+			svg_css_apply(&child_style, target->node.document, computed, &hidden);
+		if (!hidden) {
+			if (svg_transform_of(target, computed, child_style.font_size, &local))
+				svg_matrix_multiply(&child_matrix, &child_matrix, &local);
+			error = svg_reference_box_walk(run, target, &child_matrix, &child_style, bounds, has, depth + 1);
+		} else {
+			error = 0;
+		}
+		run->use_count--;
 		free(copy);
-		return svg_reference_box_walk(run, target, &child_matrix, font_size, bounds, has, depth + 1);
+		return error;
 	}
 
-	/* Basic shape or path outline in the accumulated coordinate space. */
+	/* Basic shape, path, image, foreignObject, or text outline in the accumulated coordinate space. */
 	identity.a = 1.0f;
 	identity.b = 0.0f;
 	identity.c = 0.0f;
@@ -5694,17 +5849,24 @@ svg_reference_box_walk(
 	identity.e = 0.0f;
 	identity.f = 0.0f;
 	memset(&shape, 0, sizeof(shape));
-	error = svg_outline_of(element, matrix, font_size, &shape);
-	if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
-		x = svg_parse_attribute_number(element, "width", font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "height", font_size, 0.0f);
-		if (x > 0.0f && y > 0.0f)
-			error = svg_shape_rect(&shape, matrix, svg_parse_attribute_number(element, "x", font_size, 0.0f),
-			    svg_parse_attribute_number(element, "y", font_size, 0.0f), x, y, 0.0f, 0.0f);
-		else if (run != NULL)
+	if (svg_name_is(element, "text")) {
+		text_has = 0;
+		error = svg_text_box(run, element, style, box, &text_has);
+		if (error == 0 && text_has)
+			error = svg_shape_rect(&shape, matrix, box[0], box[1], box[2], box[3], 0.0f, 0.0f);
+	} else {
+		error = svg_outline_of(element, matrix, style->font_size, &shape);
+		if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
+			x = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
+			y = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
+			if (x > 0.0f && y > 0.0f)
+				error = svg_shape_rect(&shape, matrix, svg_parse_attribute_number(element, "x", style->font_size, 0.0f),
+				    svg_parse_attribute_number(element, "y", style->font_size, 0.0f), x, y, 0.0f, 0.0f);
+			else if (run != NULL)
+				run->box_unknown = 1;
+		} else if (run != NULL && svg_name_is(element, "symbol")) {
 			run->box_unknown = 1;
-	} else if (run != NULL && (svg_name_is(element, "text") || svg_name_is(element, "symbol"))) {
-		run->box_unknown = 1;
+		}
 	}
 	if (error == 0 && shape.count > 0U) {
 		svg_shape_user_bbox(&shape, &identity, box);
@@ -5716,14 +5878,14 @@ svg_reference_box_walk(
 
 /*
  * Finds the object bounding box of an element in its own user space:
- * shapes and paths by outline, containers (<g>, <a>, <switch>, <svg>) and
- * <use> by the union of their rendered children's boxes.
+ * shapes, paths, and text by outline, containers (<g>, <a>, <switch>, <svg>)
+ * and <use> by the union of their rendered children's boxes.
  */
 static int
 svg_reference_box(
 	struct svg_run *run,
 	const struct dom_element *element,
-	float font_size,
+	const struct svg_style *style,
 	float box[4])
 {
 	struct svg_matrix identity;
@@ -5744,7 +5906,7 @@ svg_reference_box(
 	bounds[3] = 0.0f;
 	if (run != NULL)
 		run->box_unknown = 0;
-	error = svg_reference_box_walk(run, element, &identity, font_size, bounds, &has, 0);
+	error = svg_reference_box_walk(run, element, &identity, style, bounds, &has, 0);
 	if (error != 0 || !has)
 		return 0;
 	box[0] = bounds[0];
@@ -9309,7 +9471,7 @@ page_svg_record(
 			if (error == 0) {
 				error = svg_walk(&root_layer, &svg->node, &frame.matrix, &style, 0);
 				if (error == 0)
-					error = svg_clip_content(&root_mask, root_clip, svg, &frame.matrix, style.font_size, 0);
+					error = svg_clip_content(&root_mask, root_clip, svg, &frame.matrix, &style, 0);
 				if (error == 0)
 					error = canvas.sink->join(&canvas, &root_layer, &root_mask, 1.0f);
 				canvas.sink->drop(&root_layer);
@@ -9889,7 +10051,7 @@ svg_clip_content(
 	const struct dom_element *clip,
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
-	float font_size,
+	const struct svg_style *style,
 	int depth)
 {
 	struct svg_canvas inner_layer;
@@ -9913,10 +10075,12 @@ svg_clip_content(
 	if (canvas->run->clip_count >= SVG_CLIP_DEPTH)
 		return 0;
 
-	/* objectBoundingBox clips everything out when the target has no non-empty box. */
+	/* objectBoundingBox clips everything out when the target has no non-empty box; an unknown box leaves it unclipped. */
 	clip_boxed = 0;
 	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, font_size, box);
+		boxed = svg_reference_box(canvas->run, element, style, box);
+		if (canvas->run->box_unknown)
+			return 0;
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
 			return 0;
 		clip_boxed = 1;
@@ -9970,10 +10134,15 @@ svg_clip_content(
 		}
 		if (error == 0) {
 			error = svg_walk(&inner_layer, &clip->node, &content, &plain, depth + 1);
-			if (error == 0)
-				error = svg_clip_content(&outer_mask, outer, element, &placed, font_size, depth + 1);
-			if (error == 0)
-				error = canvas->sink->join(canvas, &inner_layer, &outer_mask, 1.0f);
+			if (error == 0) {
+				canvas->run->box_unknown = 0;
+				error = svg_clip_content(&outer_mask, outer, element, &placed, style, depth + 1);
+			}
+			if (error == 0) {
+				error = canvas->sink->join(canvas, &inner_layer,
+				    canvas->run->box_unknown ? NULL : &outer_mask, 1.0f);
+				canvas->run->box_unknown = 0;
+			}
 			canvas->sink->drop(&inner_layer);
 			canvas->sink->drop(&outer_mask);
 		}
@@ -10049,7 +10218,7 @@ svg_clip_shape_build(
 		box[3] = svg_view_height;
 		boxed = box[2] > 0.0f && box[3] > 0.0f;
 	} else {
-		boxed = svg_reference_box(run, element, style->font_size, box);
+		boxed = svg_reference_box(run, element, style, box);
 		if (boxed &&
 		    spec->box != CSS_SHAPE_FILL_BOX &&
 		    spec->box != CSS_SHAPE_CONTENT_BOX &&
@@ -10292,7 +10461,12 @@ svg_draw_clipped(
 	 */
 	masks = svg_name_is(clip, "mask");
 	if (!masks && svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, style->font_size, box);
+		boxed = svg_reference_box(canvas->run, element, style, box);
+		if (canvas->run->box_unknown) {
+			plain = *style;
+			plain.opacity *= opacity;
+			return svg_draw_node(canvas, element, matrix, &plain, depth);
+		}
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
 			return 0;
 	}
@@ -10335,13 +10509,13 @@ svg_draw_clipped(
 	covered = NULL;
 	content = *matrix;
 	if (masks) {
-		regional = svg_mask_region(canvas->run, clip, element, style->font_size, region);
+		regional = svg_mask_region(canvas->run, clip, element, style, region);
 		if (regional)
 			covered = region;
 		boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
 		if (boxed)
-			boxed = svg_reference_box(canvas->run, element, style->font_size, box);
-		if (boxed) {
+			boxed = svg_reference_box(canvas->run, element, style, box);
+		if (boxed && !canvas->run->box_unknown) {
 			unit.a = box[2];
 			unit.b = 0.0f;
 			unit.c = 0.0f;
@@ -10374,7 +10548,7 @@ svg_draw_clipped(
 			canvas->run->mask_count -= masks;
 			canvas->run->clip_count--;
 		} else {
-			error = svg_clip_content(&mask, clip, element, matrix, style->font_size, depth);
+			error = svg_clip_content(&mask, clip, element, matrix, style, depth);
 		}
 	}
 
@@ -10504,7 +10678,7 @@ svg_mask_region(
 	struct svg_run *run,
 	const struct dom_element *mask,
 	const struct dom_element *element,
-	float font_size,
+	const struct svg_style *style,
 	float region[4])
 {
 	float box[4];
@@ -10515,11 +10689,11 @@ svg_mask_region(
 	memset(box, 0, sizeof(box));
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (boxed) {
-		found = svg_reference_box(run, element, font_size, box);
+		found = svg_reference_box(run, element, style, box);
 		if (!found || run->box_unknown)
 			return 0;
 	}
-	svg_mask_region_in(mask, box, font_size, region);
+	svg_mask_region_in(mask, box, style->font_size, region);
 
 	/* Succeeded: the region. */
 	return 1;
@@ -10833,7 +11007,7 @@ svg_hit_in_clip(
 	const struct dom_element *clip,
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
-	float font_size,
+	const struct svg_style *style,
 	int depth)
 {
 	struct svg_style plain;
@@ -10857,7 +11031,9 @@ svg_hit_in_clip(
 		return 0;
 	clip_boxed = 0;
 	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, font_size, box);
+		boxed = svg_reference_box(canvas->run, element, style, box);
+		if (canvas->run->box_unknown)
+			return 1;
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
 			return 0;
 		clip_boxed = 1;
@@ -10903,7 +11079,7 @@ svg_hit_in_clip(
 	canvas->run->hit_covered = saved_covered;
 	canvas->run->hit = saved_hit;
 	if (inside && outer != NULL)
-		inside = svg_hit_in_clip(canvas, outer, element, &placed, font_size, depth + 1);
+		inside = svg_hit_in_clip(canvas, outer, element, &placed, style, depth + 1);
 	canvas->run->use_styled = styled;
 	canvas->run->clip_count--;
 	return inside;
@@ -10938,7 +11114,7 @@ svg_draw_faded(
 
 	opacity = style->opacity * inherited;
 	if (canvas->run->hit_mode) {
-		if (clip != NULL && !svg_hit_in_clip(canvas, clip, element, matrix, style->font_size, depth))
+		if (clip != NULL && !svg_hit_in_clip(canvas, clip, element, matrix, style, depth))
 			return 0;
 		if (clip_shape != NULL) {
 			memset(&hit_shape, 0, sizeof(hit_shape));
