@@ -67,6 +67,7 @@
 #include "page/page.h"
 #include "svg/svg-conditions.h"
 #include "vector/vec-stroke.h"
+#include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -8561,17 +8562,52 @@ page_svg_parse(
 	size_t length,
 	struct vm_cell **root)
 {
+	struct dom_document *document;
+	struct xml_document *model;
+	struct xml_error failure;
 	struct wb_units units;
 	size_t start;
+	size_t scan;
+	int has_plain;
+	int has_prefixed;
 	int error;
 
 	*root = NULL;
 
-	/* The text must hold an <svg> start tag near its start (after a BOM, whitespace, an XML declaration or comments). */
+	/* The text must hold an <svg> or prefixed <p:svg> start tag near its start (after a BOM, whitespace, an XML declaration or comments). */
 	start = 0;
 	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU)
 		start = 3U;
-	if (length - start < 5U || wb_memmem(bytes + start, length - start < 2048U ? length - start : 2048U, "<svg", 4) == NULL)
+	if (length - start < 5U)
+		return ENOTSUP;
+	scan = length - start < 2048U ? length - start : 2048U;
+	has_plain = wb_memmem(bytes + start, scan, "<svg", 4) != NULL;
+	has_prefixed = wb_memmem(bytes + start, scan, ":svg", 4) != NULL;
+	if (!has_plain && !has_prefixed)
+		return ENOTSUP;
+
+	/* An SVG image is an XML document, so XML namespaces and element prefixes resolve first. */
+	model = NULL;
+	if (xml_document_parse(&model, bytes, length, &failure) == 0) {
+		document = NULL;
+		error = xml_document_project(page->heap, model, DOM_CONTENT_SVG, &document);
+		xml_document_destroy(model);
+		if (error == ENOMEM)
+			return ENOMEM;
+		if (error == 0 && document != NULL) {
+			*root = &document->node.cell;
+			error = vm_heap_add_root(page->heap, root);
+			if (error != 0) {
+				*root = NULL;
+				return error;
+			}
+			if (svg_find_root(&document->node, 0) != NULL)
+				return 0;
+			vm_heap_remove_root(page->heap, root);
+			*root = NULL;
+		}
+	}
+	if (!has_plain)
 		return ENOTSUP;
 
 	/* The text as UTF-16, then into the document. */
@@ -8731,6 +8767,10 @@ svg_image_dashed(
 			if (same)
 				return 0;
 		}
+		if (node->type == DOM_PROCESSING_INSTRUCTION &&
+		    ((const struct dom_character_data *)node)->target != NULL &&
+		    vm_string_equal_ascii(((const struct dom_character_data *)node)->target, "xml-stylesheet"))
+			return 0;
 
 		element = NULL;
 		if (node->type == DOM_ELEMENT)
