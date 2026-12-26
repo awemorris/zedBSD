@@ -15,7 +15,8 @@ lumiere-gpu's source is taken from MP1_LUMIERE_DIR, or from the cache of the
 build (make PLATFORM=mp1 firmware).  WORKDIR is made if it is missing and
 nothing is removed from it: each run makes a directory of its own in it.  The
 test makes every input itself and checks the images against block numbers and
-values written here by hand.  No file it or the tools write can grow past
+values written here by hand; the root and the swap are given to mp1-card.py as
+mk/platform-mp1/image.mk gives them.  No file it or the tools write can grow past
 2 GiB.  The last line is PASS or FAIL; the status is 77 when a tool or the
 source is missing.  It needs gcc, dtc, mtools, sfdisk and /usr/bin/python3.
 """
@@ -59,13 +60,14 @@ CARD_TOOL = LUMIERE / "fw/mp1-bootloader/tools/mp1-card.py"
 
 # GUIDs as their 16 bytes lie in a GPT: the first three fields little-endian.
 TYPE_UFS = "b67c6e51cf6ed6118ff800022d09712b"
+TYPE_SWAP = "b57c6e51cf6ed6118ff800022d09712b"
 RAMDISK_DISK = "4264657a4452764ba1726d703172616d"
 RAMDISK_ROOT = "4264657a4452764ba1726d7031727431"
 
-# The GPT types of the root and the swap, as mk/platform-mp1/image.mk gives
-# them to mp1-card.py.
-ROOT_PARTITION = "zedBSD-root-sd,516e7cb6-6ecf-11d6-8ff8-00022d09712b"
-SWAP_PARTITION = "zedBSD-swap,516e7cb5-6ecf-11d6-8ff8-00022d09712b"
+# The names the kernel finds the root and the swap by, on the card after the
+# boot partition.
+ROOT_NAME = "zedBSD-root-sd"
+SWAP_NAME = "zedBSD-swap"
 
 FAILURES = []
 CHECKS = [0]
@@ -335,6 +337,16 @@ def test_refusals(work):
 # the card
 
 
+def image_partition(variable):
+    """Returns the name and the GPT type mk/platform-mp1/image.mk gives a
+    partition, as mp1-card.py takes them."""
+    text = (ROOT / "mk/platform-mp1/image.mk").read_text()
+    match = re.search(r"^%s = ([^,\n]+,[^,\n]+),\$\(\w+\)$" % variable, text, re.MULTILINE)
+    if match is None:
+        raise SystemExit("FAIL: mk/platform-mp1/image.mk has no %s line" % variable)
+    return match.group(1)
+
+
 def card_arguments(inputs, ramdisk):
     """The options the build gives mp1-card.py, with a 129 MiB boot
     partition."""
@@ -342,8 +354,8 @@ def card_arguments(inputs, ramdisk):
     for option in ("stage1", "stage2", "sbi", "dtb", "kernel", "config"):
         arguments += ["--" + option, inputs[option]]
     arguments += ["--ramdisk", ramdisk,
-                  "--partition", "%s,%s" % (ROOT_PARTITION, inputs["root"]),
-                  "--partition", "%s,%s" % (SWAP_PARTITION, inputs["swap"]),
+                  "--partition", "%s,%s" % (image_partition("MP1_ROOT_PARTITION"), inputs["root"]),
+                  "--partition", "%s,%s" % (image_partition("MP1_SWAP_PARTITION"), inputs["swap"]),
                   "--volume-label", "ZEDBSD", "--boot-mib", 129]
     return arguments
 
@@ -354,6 +366,19 @@ def make_card(work, inputs, ramdisk):
     expect_status(card("disk", *arguments, image), 0, "disk")
     expect_status(card("check", *arguments, image), 0, "check")
     return image
+
+
+def test_card_entries(image):
+    """The entries of the root and the swap in the card's GPT have zedBSD's
+    types and names."""
+    with image.open("rb") as stream:
+        stream.seek(1024)
+        entries = stream.read(3 * 128)
+    for index, name, kind in ((1, ROOT_NAME, TYPE_UFS), (2, SWAP_NAME, TYPE_SWAP)):
+        entry = entries[128 * index:128 * (index + 1)]
+        check(entry[:16].hex() == kind, "card: partition %d has type %s, not %s" % (index + 1, entry[:16].hex(), kind))
+        found = entry[56:].decode("utf-16-le", errors="replace").rstrip("\0")
+        check(found == name, "card: partition %d is named %r, not %r" % (index + 1, found, name))
 
 
 PARTITION_PROGRAM = r"""
@@ -438,8 +463,8 @@ def build_partitions(work):
 # What the kernel finds on the card with the swap.
 CARD_PARTITIONS = ["count 3",
                    "2048 264192 7a656442-5244-4b76-a172-6d7031707431 mp1-boot",
-                   "266240 6144 7a656442-5244-4b76-a172-6d7031707432 zedBSD-root-sd",
-                   "272384 4096 7a656442-5244-4b76-a172-6d7031707433 zedBSD-swap"]
+                   "266240 6144 7a656442-5244-4b76-a172-6d7031707432 " + ROOT_NAME,
+                   "272384 4096 7a656442-5244-4b76-a172-6d7031707433 " + SWAP_NAME]
 
 
 def check_partitions(program, image, name):
@@ -515,6 +540,7 @@ def main():
     ramdisk = test_ramdisk(work, inputs)
     test_refusals(work)
     image = make_card(work, inputs, ramdisk)
+    test_card_entries(image)
     test_partitions(work, image)
 
     print("%d checks in %s" % (CHECKS[0], work))

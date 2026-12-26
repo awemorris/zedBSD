@@ -12,8 +12,11 @@
 It checks that the boot loader's idea of the kernel (where it is linked, the
 boot parameter record, zedbsd.cfg) is zedBSD's, that the SBI firmware and the
 loader BUILDDIR holds (make PLATFORM=mp1 bootloader) are images the machine
-can start (the last argument names the compiler that built them), and that the build takes only the files of the
-commit mk/platform-mp1/lumiere-gpu.sha256 lists.
+can start (the last argument names the compiler that built them), that the
+build takes only the files of the commit mk/platform-mp1/lumiere-gpu.sha256
+lists and repairs a cache that has lost them, and that what is built from a
+tree without the check is built again when the build goes back to the commit.
+The last of these needs the toolchain under build/ and is skipped without it.
 
 lumiere-gpu's source is taken from MP1_LUMIERE_DIR, or from the cache of the
 build (make PLATFORM=mp1 firmware).  MP1_LUMIERE_GIT names a clone of
@@ -265,14 +268,23 @@ def test_images(work, build, toolchain):
     if missing:
         return
     # The harts have no compressed instructions.  An image of llvm's has only
-    # instructions in its executable sections, and each of them is looked at.
-    # zcc puts the tables of its switches there too, words whose low two bits
-    # cannot tell them from compressed instructions, so of its images only the
-    # flag that says compressed instructions are in them and the first
-    # instruction are looked at.
+    # instructions in its executable sections, and lumiere-gpu's
+    # no-compressed.py looks at each of them.  zcc puts the tables of its
+    # switches there too, so its images are read by the tree's rvcscan, which
+    # tells the tables from the instructions by their mapping symbols.
     if toolchain == "llvm":
         result = run([PYTHON, "-I", LUMIERE / "fw/mp1-common/no-compressed.py", firmware, stage1, stage2], 60)
         check(result.returncode == 0, "images: compressed instructions: %s" % result.stderr.decode(errors="replace"))
+    else:
+        scanner = work / "rvcscan"
+        result = run(["gcc", "-std=c89", "-pedantic", "-D_POSIX_C_SOURCE=200809L", "-g", "-Wall", "-Wextra",
+                      "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                      ROOT / "userland/base/cc/tests/rvcscan.c", "-o", scanner])
+        check(result.returncode == 0, "images: rvcscan builds: %s" % result.stderr.decode(errors="replace"))
+        if result.returncode == 0:
+            result = run([scanner, "--linked", firmware, stage1, stage2], 60)
+            check(result.returncode == 0, "images: compressed instructions: %s%s"
+                  % (result.stdout.decode(errors="replace"), result.stderr.decode(errors="replace")))
 
     # The entry, the most bytes of the flat image, and the ends of bss and of
     # the stack: the firmware's below the device tree, the stages' in their
@@ -346,7 +358,8 @@ def download(work, name, tree, wrapper=()):
     cache = work / (name + "-cache")
     environment = {key: value for key, value in os.environ.items()
                    if key not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL") and not key.startswith("MP1_")}
-    command = [*wrapper, "make", "--no-print-directory", "-C", ROOT, "-f", "mk/platform-mp1/Makefile", "download",
+    command = [*wrapper, "make", "-j4", "--no-print-directory", "-C", ROOT, "-f", "mk/platform-mp1/Makefile",
+               "download",
                "PLATFORM=mp1", "ZEDBSD_CONFIGMK=%s" % config, "KERNEL_LTO=full",
                "MP1_LUMIERE_CACHE_ROOT=%s" % cache, "MP1_LUMIERE_TREE=%s" % tree, "BUILD=%s" % (work / name)]
     return run(command, 600, environment), cache / REVISION
@@ -370,6 +383,51 @@ def check_refused(result, directory, name, message):
     check(not (directory / ".verified").exists() and not any((directory / path).exists() for path in LISTED),
           "%s: nothing in the cache" % name)
     check(not list(directory.parent.glob("*.tmp.*")), "%s: no temporary directory left" % name)
+
+
+def offline():
+    """Returns the wrapper that runs a command without a network, or None."""
+    if shutil.which("unshare") and run(["unshare", "-rn", "true"], 60).returncode == 0:
+        return ("unshare", "-rn")
+    return None
+
+
+def times(directory):
+    """Returns the modification time of every listed file in directory."""
+    return {name: (directory / name).stat().st_mtime for name in LISTED}
+
+
+def test_cache(work, tree):
+    """A cache that holds the listed contents is used as it is, whatever the
+    times say; one that lost them is filled again."""
+    wrapper = offline()
+    if wrapper is None:
+        print("skipped: the cache: unshare -rn cannot be used")
+        return
+    result, directory = download(work, "cache", tree)
+    check_taken(result, directory, "cache, filled")
+    if result.returncode != 0:
+        return
+
+    # Files older than the list, and no tree and no network.
+    old = 1000.0
+    for name in [*LISTED, ".verified"]:
+        os.utime(directory / name, (old, old))
+    check_taken(*download(work, "cache", "", wrapper), "cache older than the list, no network")
+    check(set(times(directory).values()) == {old}, "cache older than the list: a file was written again")
+
+    # One file moved aside and one with a changed byte.
+    lost, changed = "fw/mp1-sbi/uart.c", "fw/mp1-sbi/main.c"
+    (directory / lost).rename(directory / (lost + ".aside"))
+    data = (directory / changed).read_bytes()
+    (directory / changed).write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    result, _ = download(work, "cache", "", wrapper)
+    check(result.returncode != 0 and b"mp1: cannot fetch the boot loader's source" in result.stderr,
+          "cache broken, no tree: status %d: %s" % (result.returncode, result.stderr.decode(errors="replace")))
+    check_taken(*download(work, "cache", tree, wrapper), "cache broken, filled from the tree")
+    if (directory / lost).is_file():
+        rewritten = sorted(name for name, when in times(directory).items() if when != old)
+        check(rewritten == sorted([lost, changed]), "cache broken: written again: %s" % rewritten)
 
 
 def git_source():
@@ -400,8 +458,10 @@ def test_fetch(work):
                   "mp1: MP1_LUMIERE_TREE=%s has no fw/mp1-bootloader. Give a checkout of lumiere-gpu, or leave "
                   "MP1_LUMIERE_TREE out to fetch commit %s." % (nothing, REVISION))
 
-    if shutil.which("unshare") and run(["unshare", "-rn", "true"], 60).returncode == 0:
-        check_refused(*download(work, "offline", "", ("unshare", "-rn")), "no network",
+    test_cache(work, tree)
+
+    if offline() is not None:
+        check_refused(*download(work, "offline", "", offline()), "no network",
                       "mp1: cannot fetch the boot loader's source (lumiere-gpu %s). Run \"make PLATFORM=mp1 "
                       "firmware\" once with a network, or give MP1_LUMIERE_TREE=/path/to/lumiere-gpu, a clone that "
                       "has this commit." % REVISION)
@@ -426,6 +486,85 @@ def test_fetch(work):
     check_taken(*download(work, "git", clone), "a git work tree")
 
 
+def missing_tools(toolchain):
+    """Returns the files of the compiler's toolchain that are not built."""
+    needed = [ROOT / "build/llvm/bin" / name for name in ("clang", "ld.lld", "llvm-objcopy")]
+    if toolchain == "zcc":
+        needed.append(ROOT / "build/zcc/.cc-stamp")
+    return [str(path) for path in needed if not path.exists()]
+
+
+def test_unverified(work, toolchain):
+    """What is built from a tree without the check is built again when the build
+    goes back to the commit, and a changed cache is repaired before anything is
+    compiled from it."""
+    missing = missing_tools(toolchain)
+    if missing:
+        print("skipped: an unverified tree and back: no %s" % ", ".join(missing))
+        return
+
+    good = copy_listed(work / "round-good")
+    other = copy_listed(work / "round-other")
+    marker = b"mp1-round-trip"
+    with (other / "fw/mp1-bootloader/stage2.c").open("ab") as stream:
+        stream.write(b'\nconst char mp1_round_trip[] = "%s";\n' % marker)
+
+    config = work / "round-config.mk"
+    config.write_bytes(b"")
+    build = work / "round-build"
+    cache = work / "round-cache"
+    environment = {key: value for key, value in os.environ.items()
+                   if key not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL") and not key.startswith("MP1_")}
+    environment["ZEDBSD_DIRECT_PYTHON"] = "1"
+
+    def make(name, tree, *more):
+        """Builds the loader and returns the number of files compiled and
+        stage 2, or None when the build fails."""
+        command = ["make", "-j4", "--no-print-directory", "-C", ROOT, "-f", "mk/platform-mp1/Makefile",
+                   "bootloader-platform", "PLATFORM=mp1", "ZEDBSD_CONFIGMK=%s" % config, "BUILD=%s" % build,
+                   "HOST_CC=cc", "HOST_CXX=c++", "PYTHON=%s" % PYTHON, "VERSION=1.0.0", "KERNEL_LTO=full",
+                   "TOPLEVEL_BUILD=1", "KERNEL_TOOLCHAIN=%s" % toolchain, "MP1_LUMIERE_CACHE_ROOT=%s" % cache,
+                   "MP1_LUMIERE_TREE=%s" % tree, *more]
+        result = run(command, 1800, environment)
+        check(result.returncode == 0, "%s: %s" % (name, result.stderr.decode(errors="replace")))
+        if result.returncode != 0:
+            return None
+        compiled = len(re.findall(rb"^  (?:CC|AS) ", result.stdout, re.MULTILINE))
+        return compiled, (build / "mp1-loader/stage2.bin").read_bytes()
+
+    first = make("round trip, verified", good)
+    if first is None:
+        return
+    check(first[0] > 0 and marker not in first[1], "round trip: the first build compiled %d" % first[0])
+    unverified = make("round trip, unverified", other, "MP1_LUMIERE_UNVERIFIED=y")
+    if unverified is None:
+        return
+    check(unverified[0] == first[0] and marker in unverified[1],
+          "round trip: the unverified build compiled %d of %d" % (unverified[0], first[0]))
+    back = make("round trip, back", good)
+    if back is None:
+        return
+    check(back == first, "round trip: back compiled %d and stage 2 %s"
+          % (back[0], "is the same" if back[1] == first[1] else "differs"))
+    again = make("round trip, again", good)
+    if again is None:
+        return
+    check(again == (0, first[1]), "round trip: a second build compiled %d" % again[0])
+
+    # A changed file of the cache is never compiled: it would not get past the
+    # compiler.
+    directory = cache / REVISION
+    with (directory / "fw/mp1-bootloader/stage2.c").open("ab") as stream:
+        stream.write(b"\n#error changed\n")
+    repaired = make("round trip, changed cache", good)
+    if repaired is None:
+        return
+    check(repaired[1] == first[1], "round trip: stage 2 after a repaired cache")
+    wrong = [path for path, value in LISTED.items()
+             if hashlib.sha256((directory / path).read_bytes()).hexdigest() != value]
+    check(not wrong, "round trip: the repaired cache: %s" % wrong)
+
+
 def main():
     if len(sys.argv) != 4 or sys.argv[3] not in ("llvm", "zcc"):
         print("usage: %s WORKDIR BUILDDIR llvm|zcc" % sys.argv[0], file=sys.stderr)
@@ -448,6 +587,7 @@ def main():
     test_config(work)
     test_images(work, Path(sys.argv[2]).resolve(), sys.argv[3])
     test_fetch(work)
+    test_unverified(work, sys.argv[3])
 
     print("%d checks in %s" % (CHECKS[0], work))
     if FAILURES:

@@ -345,19 +345,17 @@ How complete the set of stage files is on each platform:
   `make PLATFORM=mac68k disk` works. `defaults.mk` sets `PLATFORM_TOOLCHAIN := gcc`, and the `Makefile` reads
   `mk/toolchain-gcc/gcc.mk` (`toolchain-platform` is `toolchain-gcc`, and `toolchain-cached-platform` is
   `toolchain-gcc-cached`).
-- `mp1`: has no `zedbsd.cfg` source; `image.mk` writes it from `MP1_BOOTARGS`. `firmware.mk` fetches the source of
-  the SBI firmware, the boot loader, the device tree and the card tools from lumiere-gpu (section 4.4), and compiles
-  the device tree into `$(BUILD)/mp1.dtb`, which needs `dtc` on the host; `bootloader.mk` builds the firmware and the
-  two loader stages, and `MP1_FIRMWARE=FILE` puts another firmware file on the card instead. `ramdisk-root.list`
-  names what the initial ramdisk's root takes from the full root, and `RAMDISK_ROOT_MIB` is its size (`0` leaves the
-  ramdisk out and names the card's root in `MP1_BOOTARGS`). The card image also needs mtools. `tools/` holds the
-  ramdisk's tool. Section 4.4 describes the card.
+- `mp1`: has no `zedbsd.cfg` source; `image.mk` writes it from `MP1_BOOTARGS`. `firmware.mk` takes the source of
+  the SBI firmware, the boot loader, the device tree and the card tools from lumiere-gpu into a cache, checking each
+  file's SHA-256 (section 4.4), and compiles the device tree into `$(BUILD)/mp1.dtb`, which needs `dtc` on the host;
+  `bootloader.mk` builds the firmware and the two loader stages, and `MP1_FIRMWARE=FILE` puts another firmware file
+  on the card instead. `ramdisk-root.list` names what the initial ramdisk's root takes from the full root, and
+  `RAMDISK_ROOT_MIB` is its size (`0` leaves the ramdisk out and names the card's root in `MP1_BOOTARGS`). The card
+  image also needs mtools. `tools/` holds the ramdisk's tool. Section 4.4 describes the card.
 - `macppc64`: has no `zedbsd.cfg`. Its `Makefile` defines no `toolchain-cached-platform`.
 - `macppc32`: has a `zedbsd.cfg`, but `image.mk` does not use it.
 - `rpi4`, `rpi5` and `vf2`: `firmware.mk` fetches the firmware and device tree. The fetch into the cache checks the size
   and SHA-256, and the license confirmation is done (through the mechanism of `userland/firmware/zedbsd-firmware.mk`).
-- `mp1`: `firmware.mk` also fetches into a cache, the source that `lumiere-gpu.sha256` lists, and checks each file's
-  SHA-256 (section 4.4).
 - Extra files that some platforms have: `config.txt` and `*-boot-firmware.notice` for `rpi4` and `rpi5`,
   `rpi4/tools/make-rpi4-config.py`, `boot.cmd`, `uEnv.txt`, `dtb.LICENSE`, `config.txt` and `tools/` for `vf2`,
   `x86_64/bootcfg/` (three examples of `zedbsd.cfg`), `lumiere-gpu.sha256` for `mp1`, and `pc9801ns/README.md` (notes
@@ -391,16 +389,21 @@ in `MP1_LUMIERE_CACHE_ROOT/COMMIT/` (by default under `build/sources/firmware/lu
 `MP1_LUMIERE_DIR` below. So a clone of zedBSD alone cannot build the card: the first build needs a network, or
 `MP1_LUMIERE_TREE`; after that it works offline. `make PLATFORM=mp1 firmware` fetches them.
 
+Every build that uses the files checks the cache again by their contents, not their times: a cache that holds the
+listed contents is left as it is, wherever they came from, and nothing is built again. A file that is missing or
+differs is taken again, from GitHub or from `MP1_LUMIERE_TREE`, before anything is compiled from it. The cache's path
+has no spaces.
+
 - `MP1_LUMIERE_TREE=DIR` takes the files from DIR, a checkout or a copy of lumiere-gpu, instead of GitHub. They are
   checked the same way; a git work tree that holds the commit gives the commit's files, whatever it has checked out.
 - `MP1_LUMIERE_UNVERIFIED=y`, with `MP1_LUMIERE_TREE`, builds from that tree as it is, with no check and no cache,
-  for work on the loader.
-- To fetch the files again, delete the cache's directory of the commit.
+  for work on the loader; DIR then is a path without spaces.
 
 The card has a GPT: the boot ROM's header is in block 0, its copy in block 64, and the two stages of the loader are
-in blocks 65 to 2015, behind the GPT's entries (lumiere-gpu's `fw/mp1-bootloader/README.md`). Partition 1 (`mp1-boot`) is a FAT32
-volume of `MP1_BOOT_MIB` MiB (256 by default, at least 129), partition 2 (`zedBSD-root-sd`) the UFS root (`ROOT_MIB`)
-and partition 3 (`zedBSD-swap`) the swap (`SWAP_MIB`; `0` leaves it out). The first usable block is 2048.
+in blocks 65 to 2015, behind the GPT's entries (lumiere-gpu's `fw/mp1-bootloader/README.md`). Partition 1
+(`mp1-boot`) is a FAT32 volume of `MP1_BOOT_MIB` MiB (256 by default, at least 129), partition 2 (`zedBSD-root-sd`)
+the UFS root (`ROOT_MIB`) and partition 3 (`zedBSD-swap`) the swap (`SWAP_MIB`; `0` leaves it out). The first usable
+block is 2048.
 
 Another computer can replace the files of the FAT32 partition: `sbi.bin`, `mp1.dtb`, `vmunix`, `zedbsd.cfg` and
 `ramdisk.img`. The loader takes `sbi.bin` up to 1 MiB, and checks only the file's size: a replacement firmware must
