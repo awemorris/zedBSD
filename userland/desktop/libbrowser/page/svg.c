@@ -1147,6 +1147,12 @@ svg_size(
 	height *= shrink;
 	pixel_width = svg_side(width);
 	pixel_height = svg_side(height);
+	if (shrink < 1.0f) {
+		if (pixel_width < 1 && fit_width > 0.0f)
+			pixel_width = 1;
+		if (pixel_height < 1 && fit_height > 0.0f)
+			pixel_height = 1;
+	}
 	if (pixel_width < 1 || pixel_height < 1)
 		return EINVAL;
 
