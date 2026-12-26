@@ -378,6 +378,13 @@ bounds_lines(
 			if (box->vertical_inline) {
 				x = left + line->y;
 				y = top + line->left + fragment->x + shift;
+				if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
+					piece = fragment->box;
+					bounds_add(rect, found, x + piece->margin[CSS_LEFT], y + piece->margin[CSS_TOP],
+					    piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT],
+					    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
+					continue;
+				}
 				bounds_add(rect, found, x, y, line->height, length);
 				continue;
 			}
@@ -1851,6 +1858,12 @@ bounds_line_walk(
 				if (box->vertical_inline) {
 					x = left + line->y;
 					y = top + line->left + fragment->x + shift;
+					if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
+						bounds_add(&rect, &found, x + fragment->box->margin[CSS_LEFT], y + fragment->box->margin[CSS_TOP],
+						    fragment->box->border[CSS_LEFT] + fragment->box->padding[CSS_LEFT] + fragment->box->width + fragment->box->padding[CSS_RIGHT] + fragment->box->border[CSS_RIGHT],
+						    fragment->box->border[CSS_TOP] + fragment->box->padding[CSS_TOP] + fragment->box->height + fragment->box->padding[CSS_BOTTOM] + fragment->box->border[CSS_BOTTOM]);
+						continue;
+					}
 					bounds_add(&rect, &found, x, y, line->height, length);
 					continue;
 				}
