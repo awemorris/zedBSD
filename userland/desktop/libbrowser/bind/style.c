@@ -302,6 +302,7 @@ static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string
 static int style_canonical_misc(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_contain(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shape(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_offset(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3498,6 +3499,7 @@ style_canonical_value(
 		style_canonical_flex,
 		style_canonical_anchor,
 		style_canonical_filter,
+		style_canonical_contain,
 		style_canonical_shadow,
 		style_canonical_offset,
 		style_canonical_shape,
@@ -4465,6 +4467,34 @@ style_canonical_anchor(
 	return status;
 }
 
+/* Puts a contain keyword list in its canonical order (another property's value as it is). */
+static int
+style_canonical_contain(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "contain"))
+		return 0;
+	if (style_wide_keyword(value))
+		return 0;
+	wb_units_init(&canonical);
+	status = css_contain_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
 /* Puts a filter list in its canonical form (another property's value as it is). */
 static int
 style_canonical_filter(
@@ -4563,8 +4593,8 @@ style_canonical_offset(
 	int status;
 
 	*out = value;
-	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-position") &&
-	    !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
+	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-rotate") &&
+	    !vm_string_equal_ascii(name, "offset-position") && !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
 	    !vm_string_equal_ascii(name, "transform-origin") && !vm_string_equal_ascii(name, "-webkit-transform-origin") &&
 	    !vm_string_equal_ascii(name, "background-position") && !vm_string_equal_ascii(name, "mask-position") &&
 	    !vm_string_equal_ascii(name, "-webkit-mask-position")) ||
@@ -6854,6 +6884,7 @@ style_join_offset(
 	static const uint16_t normal_units[6] = { 'n', 'o', 'r', 'm', 'a', 'l' };
 	static const struct style_view normal_view = { normal_units, 6U };
 	int distance_initial;
+	int rotate_initial;
 	int status;
 
 	status = 0;
@@ -6862,13 +6893,16 @@ style_join_offset(
 	else if (!style_view_is_exactly(&part[0], "normal"))
 		*omitted = 1;
 	distance_initial = style_view_is(&part[2], "0px") || style_view_is(&part[2], "0");
-	if (status == 0 && (!style_view_is(&part[1], "none") || !distance_initial || !style_view_is(&part[3], "auto"))) {
+	rotate_initial = style_view_is(&part[3], "auto") || style_view_is(&part[3], "auto 0deg") ||
+	    style_view_is(&part[3], "auto 0rad") || style_view_is(&part[3], "auto 0grad") ||
+	    style_view_is(&part[3], "auto 0turn");
+	if (status == 0 && (!style_view_is(&part[1], "none") || !distance_initial || !rotate_initial)) {
 		status = style_append_part(out, base, &part[1]);
 		if (status == 0 && !distance_initial)
 			status = style_append_part(out, base, &part[2]);
 		else if (!style_view_is_exactly(&part[2], "0px"))
 			*omitted = 1;
-		if (status == 0 && !style_view_is(&part[3], "auto"))
+		if (status == 0 && !rotate_initial)
 			status = style_append_part(out, base, &part[3]);
 		else if (!style_view_is_exactly(&part[3], "auto"))
 			*omitted = 1;
