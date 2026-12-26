@@ -59,6 +59,9 @@ static int caret_break_rect(const struct layout_tree *tree, const struct layout_
 static int caret_atom_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, int after, struct layout_rect *rect);
 static int caret_empty_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, struct layout_rect *rect);
 static int caret_edge_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, int after, struct layout_rect *rect, int depth);
+static int caret_is_block_stack(const struct layout_box *box);
+static const struct layout_box *caret_block_child(const struct layout_box *box, const struct dom_node *root, layout_unit x, layout_unit y);
+static const struct layout_box *caret_descend_blocks(const struct layout_box *box, const struct dom_node *root, layout_unit x, layout_unit y);
 static void caret_scan(const struct layout_box *box, const struct dom_node *root, layout_unit x, layout_unit y, struct caret_best *best, int depth);
 static void caret_nearest(const struct layout_box *block, const struct layout_line **line_out, layout_unit y);
 static int caret_pick(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit x, struct dom_node **node, size_t *offset);
@@ -876,6 +879,140 @@ caret_nearest(
 	*line_out = best;
 }
 
+/* Reports whether a box stacks its in-flow block children along its block-progression axis. */
+static int
+caret_is_block_stack(
+	const struct layout_box *box)
+{
+	int display;
+
+	/* Only a non-inline block box with children can stack block children. */
+	if (box == NULL || box->children_inline || box->first_child == NULL)
+		return 0;
+
+	/* Rejects boxes that are not block containers. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+
+	/* Anonymous blocks with no style still stack block children vertically. */
+	if (box->style == NULL)
+		return 1;
+
+	/* Multi-column containers lay children across columns rather than a single stack. */
+	if (box->style->multicol_count > 1 || box->style->multicol_width > 0.0f)
+		return 0;
+
+	/* Restricts the stack rule to block containers, leaving flex, grid, and table layouts unchanged. */
+	display = box->style->display;
+	if (display == CSS_DISPLAY_BLOCK ||
+	    display == CSS_DISPLAY_INLINE_BLOCK ||
+	    display == CSS_DISPLAY_LIST_ITEM ||
+	    display == CSS_DISPLAY_TABLE_CELL ||
+	    display == CSS_DISPLAY_TABLE_CAPTION)
+		return 1;
+
+	/* Not a stacked block container. */
+	return 0;
+}
+
+/* Picks the in-flow child block that holds or follows a point along the container's block-progression direction. */
+static const struct layout_box *
+caret_block_child(
+	const struct layout_box *box,
+	const struct dom_node *root,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *child;
+	const struct layout_box *last;
+	layout_unit extent;
+	int writing_mode;
+	int inside;
+
+	/* Reads the block-progression axis from the container's writing mode. */
+	writing_mode = CSS_WRITING_HORIZONTAL_TB;
+	if (box->style != NULL)
+		writing_mode = box->style->writing_mode;
+
+	/* Walks in-flow children in document order to find the first whose block-end edge lies past the point. */
+	last = NULL;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		/* Ignores out-of-flow and floated children so margin clicks follow the main block flow. */
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+			continue;
+
+		/* Ignores children outside the requested selection root. */
+		inside = caret_inside(root, child);
+		if (!inside)
+			continue;
+
+		/* Measures the child's border-box size along the block-progression axis. */
+		if (writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+			extent = child->border[CSS_TOP] + child->padding[CSS_TOP] +
+			    child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+		} else {
+			extent = child->border[CSS_LEFT] + child->padding[CSS_LEFT] +
+			    child->width + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+		}
+
+		/* Skips empty zero-extent boxes so a collapsed spacer does not capture the caret. */
+		if (extent <= 0 && child->line_count == 0 && child->first_child == NULL)
+			continue;
+
+		/* Remembers the last eligible in-flow child in case the point lies past all children. */
+		last = child;
+
+		/* Selects the first child whose block-end edge has not been passed by the point. */
+		if (writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+			if (child->y + extent > y)
+				return child;
+		} else if (writing_mode == CSS_WRITING_VERTICAL_LR) {
+			if (child->x + extent > x)
+				return child;
+		} else if (child->x < x) {
+			return child;
+		}
+	}
+
+	/* Succeeded: returns the last eligible child when the point is past all of them, or NULL if none exist. */
+	return last;
+}
+
+/* Descends through nested stacked block containers to the child block owning the point or the margin before it. */
+static const struct layout_box *
+caret_descend_blocks(
+	const struct layout_box *box,
+	const struct dom_node *root,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *current;
+	const struct layout_box *next;
+	int stack;
+	int depth;
+
+	/* Walks down nested block stacks until reaching an inline-holding, empty, or non-stack box. */
+	current = box;
+	for (depth = 0; depth < LAYOUT_DEPTH_MAX; depth++) {
+		stack = caret_is_block_stack(current);
+		if (!stack)
+			break;
+
+		next = caret_block_child(current, root, x, y);
+		if (next == NULL)
+			break;
+
+		current = next;
+	}
+
+	/* Reports NULL when no descent took place. */
+	if (current == box)
+		return NULL;
+
+	/* Succeeded: returns the descendant block chosen along the block-progression axis. */
+	return current;
+}
+
 /* Walks the boxes for the line nearest a point, in the blocks inside the root: the one by the vertical distance, then the horizontal. */
 static void
 caret_scan(
@@ -1100,6 +1237,7 @@ layout_position_at(
 	const struct layout_box *box;
 	const struct layout_box *block;
 	const struct layout_box *around;
+	const struct layout_box *picked;
 	const struct layout_line *line;
 	struct dom_node *hit;
 	layout_unit left;
@@ -1164,6 +1302,39 @@ layout_position_at(
 		around = box;
 		if (around == NULL && root != NULL)
 			around = layout_box_of(tree, root);
+
+		/* In stacked block containers, descends to the next in-flow block along the block-progression axis. */
+		picked = caret_descend_blocks(around, root, x, y);
+		if (picked != NULL) {
+			/* Places the caret beside a block-level replaced box chosen through a margin. */
+			if (picked->replaced && picked->kind == LAYOUT_BLOCK &&
+			    picked->node != NULL && picked->node->type == DOM_ELEMENT &&
+			    picked->node->parent != NULL) {
+				*node = picked->node->parent;
+				*offset = caret_index(picked->node);
+				if (x >= picked->x + (picked->border[CSS_LEFT] + picked->padding[CSS_LEFT] +
+				    picked->width + picked->padding[CSS_RIGHT] + picked->border[CSS_RIGHT]) / 2)
+					(*offset)++;
+
+				/* Succeeded: placed the caret beside the picked replaced block. */
+				return 1;
+			}
+
+			/* Searches the picked block first, before the enclosing ones. */
+			caret_scan(picked, root, x, y, &best, 0);
+
+			/* Places the caret at the start of a block with no line at all, not even in a float, so a textless child does not lose it. */
+			if (!best.found && (picked->kind == LAYOUT_BLOCK || picked->kind == LAYOUT_ANONYMOUS_BLOCK) &&
+			    picked->line_count == 0 && (picked->children_inline || picked->first_child == NULL) &&
+			    picked->node != NULL && picked->node->type == DOM_ELEMENT) {
+				*node = picked->node;
+				*offset = 0;
+
+				/* Succeeded: placed the caret inside the picked empty block. */
+				return 1;
+			}
+		}
+
 		for (; around != NULL && !best.found; around = around->parent)
 			caret_scan(around, root, x, y, &best, 0);
 		if (!best.found)
