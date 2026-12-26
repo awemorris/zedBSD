@@ -11841,14 +11841,30 @@ values_rgb_function(
 	double channels[4];
 	size_t index;
 	size_t used;
+	size_t commas;
+	size_t slashes;
 	int made;
 	int type;
+	int has_none;
 	double value;
 
 	/* Reads up to four numeric arguments, separated by commas, spaces or a slash. */
 	made = 0;
+	commas = 0;
+	slashes = 0;
+	has_none = 0;
 	channels[3] = 1.0;
 	for (index = 0; index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN; index++) {
+		/* Modern syntax allows the missing-component keyword none, which resolves to zero. */
+		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none")) {
+			if (made >= 4)
+				return EINVAL;
+			channels[made] = 0.0;
+			made++;
+			has_none = 1;
+			continue;
+		}
+
 		/* A math function stands for the number or the percentage it makes. */
 		type = tokens[index].type;
 		value = tokens[index].number;
@@ -11883,15 +11899,23 @@ values_rgb_function(
 		}
 
 		/* Separators are skipped. */
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_COMMA)
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
-		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/')
+		if (tokens[index].type == CSS_TOKEN_COMMA) {
+			commas++;
 			continue;
+		}
+		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			slashes++;
+			continue;
+		}
 		return EINVAL;
 	}
 
-	/* Three channels are needed. */
+	/* Three channels are needed; none is valid only in modern space-separated syntax. */
 	if (made < 3)
+		return EINVAL;
+	if (has_none && (commas != 0U || slashes != (made == 4 ? 1U : 0U)))
 		return EINVAL;
 
 	/* Clamps and packs the channels. */
@@ -11942,12 +11966,14 @@ values_hsl_function(
 	size_t commas;
 	size_t slashes;
 	int awaiting;
+	int has_none;
 
 	/* The legacy form has commas; the modern form uses spaces and a slash. */
 	made = 0;
 	commas = 0;
 	slashes = 0;
 	awaiting = 0;
+	has_none = 0;
 	for (index = 0; index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN; index++) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
@@ -11988,6 +12014,16 @@ values_hsl_function(
 			awaiting = 0;
 			continue;
 		}
+		/* Modern syntax allows the missing-component keyword none, which resolves to zero. */
+		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none")) {
+			memset(&parts[made], 0, sizeof(parts[made]));
+			parts[made].type = CSS_TOKEN_NUMBER;
+			parts[made].number = 0.0;
+			made++;
+			awaiting = 0;
+			has_none = 1;
+			continue;
+		}
 		if (tokens[index].type != CSS_TOKEN_NUMBER &&
 		    tokens[index].type != CSS_TOKEN_PERCENTAGE &&
 		    tokens[index].type != CSS_TOKEN_DIMENSION)
@@ -11995,7 +12031,8 @@ values_hsl_function(
 		parts[made++] = tokens[index];
 		awaiting = 0;
 	}
-	if (made < 3 || awaiting || (commas != 0 && (slashes != 0 || commas != made - 1)) ||
+	if (made < 3 || awaiting || (has_none && commas != 0U) ||
+	    (commas != 0 && (slashes != 0 || commas != made - 1)) ||
 	    (commas == 0 && slashes != (made == 4 ? 1U : 0U)))
 		return EINVAL;
 
