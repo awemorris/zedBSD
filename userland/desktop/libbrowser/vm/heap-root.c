@@ -125,8 +125,15 @@ heap_root_create(
 	if (error != 0)
 		return ENOMEM;
 
-	/* Succeeded: the table is empty and ready. */
+	/* The table is empty and ready. */
 	space->head.pin_committed = ROOT_PINS_FIRST;
+
+	/* A marking has some places on its stack from the start: without any it would look for each cell by a walk over all of them. */
+	error = heap_list_room(space, &space->stack, 1U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the heap has its table and its stack. */
 	return 0;
 }
 
