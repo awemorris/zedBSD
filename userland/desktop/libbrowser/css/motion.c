@@ -118,7 +118,8 @@ static const struct motion_length motion_lengths[] = {
 	{ "letter-spacing", "", offsetof(struct css_style, letter_spacing), 0, 0 },
 	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 },
 	{ "shape-margin", "", offsetof(struct css_style, shape_margin), 1, 0 },
-	{ "perspective", "", offsetof(struct css_style, perspective), 1, 0 }
+	{ "perspective", "", offsetof(struct css_style, perspective), 1, 0 },
+	{ "offset-distance", "offset", offsetof(struct css_style, offset_distance), 0, 0 }
 };
 /* The first channel of the other fields (the border, the outline and the others of motion_fields), after the lengths. */
 #define MOTION_FIELD_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
@@ -153,6 +154,8 @@ enum motion_field_kind {
 	MOTION_FIELD_LAYER_SIZE,
 	MOTION_FIELD_MASK_REPEAT,
 	MOTION_FIELD_ORIGIN,
+	MOTION_FIELD_OFFSET_ROTATE,
+	MOTION_FIELD_OFFSET_PATH,
 	MOTION_FIELD_VISIBILITY,
 	MOTION_FIELD_CONTENT_VISIBILITY,
 	MOTION_FIELD_KEYWORD,
@@ -237,6 +240,10 @@ static const struct motion_field motion_fields[] = {
 	{ "object-position", "", MOTION_FIELD_ORIGIN, 0 },
 	{ "transform-origin", "", MOTION_FIELD_ORIGIN, 1 },
 	{ "perspective-origin", "", MOTION_FIELD_ORIGIN, 2 },
+	{ "offset-anchor", "offset", MOTION_FIELD_ORIGIN, 3 },
+	{ "offset-position", "offset", MOTION_FIELD_ORIGIN, 4 },
+	{ "offset-rotate", "offset", MOTION_FIELD_OFFSET_ROTATE, 0 },
+	{ "offset-path", "offset", MOTION_FIELD_OFFSET_PATH, 0 },
 	{ "float", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, float_side) },
 	{ "clear", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, clear) },
 	{ "position", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, position) },
@@ -462,6 +469,8 @@ struct motion_value {
 	size_t item_size;
 	unsigned item_current;
 	struct css_length edges[4];
+	const struct css_offset_path *offset_path_ptr;
+	struct css_offset_path offset_path;
 };
 
 /* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, or the shadows and the filter functions. */
@@ -470,6 +479,7 @@ struct motion_buffer {
 	struct css_track tracks[CSS_TRACKS];
 	struct css_shadow shadows[CSS_SHADOWS];
 	struct css_filter filters[CSS_FILTERS];
+	char *path_data;
 };
 
 /*
@@ -835,6 +845,25 @@ motion_keep(
 	to->ops = copy;
 	to->tracks = tracks;
 	to->items = items;
+	to->offset_path_ptr = NULL;
+	if (to->keyword == CSS_OFFSET_PATH_DATA && to->item_size == 1U) {
+		memset(&to->offset_path, 0, sizeof(to->offset_path));
+		to->offset_path.kind = CSS_OFFSET_PATH_DATA;
+		to->offset_path.box = to->set;
+		to->offset_path.data = to->items;
+	} else if (to->keyword == CSS_OFFSET_RAY) {
+		memset(&to->offset_path, 0, sizeof(to->offset_path));
+		to->offset_path.kind = CSS_OFFSET_RAY;
+		to->offset_path.box = to->set;
+		to->offset_path.angle = to->number;
+		to->offset_path.size = to->own;
+		to->offset_path.contain = to->current;
+		to->offset_path.at_given = to->whole != 0.0 ? 1 : 0;
+		if (to->offset_path.at_given) {
+			to->offset_path.at[0] = to->edges[0];
+			to->offset_path.at[1] = to->edges[1];
+		}
+	}
 	return 0;
 }
 
@@ -894,7 +923,8 @@ motion_note(
 	if (channel->run != NULL)
 		record->runs.word[kind / 64] |= bit;
 	else if (error == 0 && !channel->animated && channel->has_last && channel->moved == 0 &&
-	    channel->last.count <= 0 && channel->last.track_count <= 0 && channel->last.item_count <= 0)
+	    channel->last.count <= 0 && channel->last.track_count <= 0 && channel->last.item_count <= 0 &&
+	    motion_field_kind(kind) != MOTION_FIELD_OFFSET_PATH)
 		record->settled.word[kind / 64] |= bit;
 }
 
@@ -1224,7 +1254,7 @@ motion_get(
 				}
 				break;
 			case MOTION_FIELD_ORIGIN:
-				/* Two-axis position/origin, plus the z offset for transform-origin. */
+				/* Two-axis position/origin, plus the z offset for transform-origin or keyword for offset-anchor/position. */
 				if (field->side == 0) {
 					value->edges[0] = style->object_position[0];
 					value->edges[1] = style->object_position[1];
@@ -1232,9 +1262,66 @@ motion_get(
 					value->edges[0] = style->transform_origin[0];
 					value->edges[1] = style->transform_origin[1];
 					value->number = style->transform_origin_z;
-				} else {
+				} else if (field->side == 2) {
 					value->edges[0] = style->perspective_origin[0];
 					value->edges[1] = style->perspective_origin[1];
+				} else if (field->side == 3) {
+					if (!style->offset_anchor_set) {
+						value->keyword = 1;
+					} else {
+						value->edges[0] = style->offset_anchor[0];
+						value->edges[1] = style->offset_anchor[1];
+					}
+				} else {
+					if (style->offset_position_kind != 2) {
+						value->keyword = style->offset_position_kind + 1;
+					} else {
+						value->edges[0] = style->offset_position[0];
+						value->edges[1] = style->offset_position[1];
+					}
+				}
+				break;
+			case MOTION_FIELD_OFFSET_ROTATE:
+				value->whole = style->offset_rotate_fixed ? 1.0 : 0.0;
+				value->number = style->offset_rotate;
+				break;
+			case MOTION_FIELD_OFFSET_PATH:
+				if (style->offset_path == NULL) {
+					value->keyword = 0;
+				} else if (style->offset_path->kind == CSS_OFFSET_PATH_DATA && style->offset_path->data != NULL) {
+					value->keyword = CSS_OFFSET_PATH_DATA;
+					value->set = style->offset_path->box;
+					value->items = style->offset_path->data;
+					value->item_count = (int)(strlen(style->offset_path->data) + 1U);
+					value->item_size = 1U;
+					value->offset_path_ptr = style->offset_path;
+					memset(&value->offset_path, 0, sizeof(value->offset_path));
+					value->offset_path.kind = CSS_OFFSET_PATH_DATA;
+					value->offset_path.box = style->offset_path->box;
+					value->offset_path.data = style->offset_path->data;
+				} else if (style->offset_path->kind == CSS_OFFSET_RAY) {
+					value->keyword = CSS_OFFSET_RAY;
+					value->set = style->offset_path->box;
+					value->number = style->offset_path->angle;
+					value->own = style->offset_path->size;
+					value->current = style->offset_path->contain;
+					value->whole = style->offset_path->at_given ? 1.0 : 0.0;
+					value->offset_path_ptr = style->offset_path;
+					memset(&value->offset_path, 0, sizeof(value->offset_path));
+					value->offset_path.kind = CSS_OFFSET_RAY;
+					value->offset_path.box = style->offset_path->box;
+					value->offset_path.angle = style->offset_path->angle;
+					value->offset_path.size = style->offset_path->size;
+					value->offset_path.contain = style->offset_path->contain;
+					value->offset_path.at_given = style->offset_path->at_given;
+					if (style->offset_path->at_given) {
+						value->edges[0] = style->offset_path->at[0];
+						value->edges[1] = style->offset_path->at[1];
+						value->offset_path.at[0] = style->offset_path->at[0];
+						value->offset_path.at[1] = style->offset_path->at[1];
+					}
+				} else {
+					value->keyword = -1;
 				}
 				break;
 			case MOTION_FIELD_KEYWORD:
@@ -1342,6 +1429,72 @@ motion_target(
 	default:
 		break;
 	}
+}
+
+/*
+ * Writes an offset-path's value into a style, as a value the engine's shared table keeps (without an intern the style borrows
+ * the value's own); a shape or url() the cascade gave is left.  Returns 0, or ENOMEM, leaving the style as it was.
+ */
+static int
+motion_put_offset_path(
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct motion_value *value)
+{
+	const struct css_offset_path *kept;
+	const char *kept_data;
+	struct css_offset_path path;
+	int error;
+
+	/* Only none, a path() and a ray() are the motions' to write. */
+	if (value->keyword < 0)
+		return 0;
+	if (value->keyword == 0) {
+		style->offset_path = NULL;
+		return 0;
+	}
+
+	/* A style of no table borrows the value's own. */
+	if (intern == NULL) {
+		style->offset_path = &value->offset_path;
+		if (value->offset_path_ptr != NULL)
+			style->offset_path = value->offset_path_ptr;
+		return 0;
+	}
+
+	/* Zeroed first, for the comparison of kept values. */
+	memset(&path, 0, sizeof(path));
+	path.kind = value->keyword;
+	path.box = value->set;
+	if (value->keyword == CSS_OFFSET_PATH_DATA) {
+		/* The text is kept first, as the descriptor points at it. */
+		if (value->items == NULL || value->item_count <= 0)
+			return 0;
+		error = css_intern_offset_data(intern, value->items, (size_t)(value->item_count - 1), &kept_data);
+		if (error != 0)
+			return error;
+		path.data = kept_data;
+	} else if (value->keyword == CSS_OFFSET_RAY) {
+		path.angle = value->number;
+		path.size = value->own;
+		path.contain = value->current;
+		if (value->whole != 0.0) {
+			path.at_given = 1;
+			path.at[0] = value->edges[0];
+			path.at[1] = value->edges[1];
+		}
+	} else {
+		return 0;
+	}
+
+	/* The descriptor is kept in the table. */
+	error = css_intern_offset_path(intern, &path, &kept);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style holds the shared value. */
+	style->offset_path = kept;
+	return 0;
 }
 
 /*
@@ -1599,10 +1752,37 @@ motion_put(
 					style->transform_origin[0] = value->edges[0];
 					style->transform_origin[1] = value->edges[1];
 					style->transform_origin_z = value->number;
-				} else {
+				} else if (field->side == 2) {
 					style->perspective_origin[0] = value->edges[0];
 					style->perspective_origin[1] = value->edges[1];
+				} else if (field->side == 3) {
+					if (value->keyword != 0) {
+						style->offset_anchor_set = 0;
+						memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
+					} else {
+						style->offset_anchor_set = 1;
+						style->offset_anchor[0] = value->edges[0];
+						style->offset_anchor[1] = value->edges[1];
+					}
+				} else {
+					if (value->keyword != 0) {
+						style->offset_position_kind = value->keyword - 1;
+						memset(style->offset_position, 0, sizeof(style->offset_position));
+					} else {
+						style->offset_position_kind = 2;
+						style->offset_position[0] = value->edges[0];
+						style->offset_position[1] = value->edges[1];
+					}
 				}
+				break;
+			case MOTION_FIELD_OFFSET_ROTATE:
+				style->offset_rotate_fixed = value->whole != 0.0 ? 1 : 0;
+				style->offset_rotate = value->number;
+				break;
+			case MOTION_FIELD_OFFSET_PATH:
+				error = motion_put_offset_path(intern, style, value);
+				if (error != 0)
+					return error;
 				break;
 			case MOTION_FIELD_KEYWORD:
 				side = (int)value->whole;
@@ -1727,6 +1907,27 @@ motion_equal(
 			}
 			return 1;
 		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			if (a->keyword != b->keyword)
+				return 0;
+			if (a->keyword <= 0)
+				return 1;
+			if (a->set != b->set)
+				return 0;
+			if (a->keyword == CSS_OFFSET_PATH_DATA)
+				return a->item_count == b->item_count &&
+				    (a->item_count == 0 || memcmp(a->items, b->items, (size_t)a->item_count) == 0);
+			if (a->number != b->number || a->own != b->own || a->current != b->current || a->whole != b->whole)
+				return 0;
+			if (a->whole != 0.0) {
+				for (index = 0; index < 2; index++) {
+					if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
+					    a->edges[index].offset != b->edges[index].offset)
+						return 0;
+				}
+			}
+			return 1;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
 			if (a->keyword != b->keyword)
 				return 0;
@@ -1814,8 +2015,28 @@ motion_interpolable(
 		return 1;
 	}
 	if (channel >= MOTION_FIELD_FIRST) {
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			if (a->keyword != b->keyword || a->keyword <= 0 || a->set != b->set)
+				return 0;
+			if (a->keyword == CSS_OFFSET_PATH_DATA)
+				return css_offset_path_data_compatible(a->items, b->items);
+			if (a->keyword == CSS_OFFSET_RAY) {
+				if (a->own != b->own || a->current != b->current)
+					return 0;
+				for (index = 0; index < 2; index++) {
+					if (a->whole != 0.0 && !motion_mixable_length(&a->edges[index]))
+						return 0;
+					if (b->whole != 0.0 && !motion_mixable_length(&b->edges[index]))
+						return 0;
+				}
+				return 1;
+			}
+			return 0;
+		}
 		if (a->keyword || b->keyword)
 			return 0;
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE)
+			return a->whole == b->whole;
 		/* visibility moves only between visible and another value. */
 		if (motion_field_kind(channel) == MOTION_FIELD_VISIBILITY)
 			return a->whole == MOTION_VISIBLE || b->whole == MOTION_VISIBLE;
@@ -2459,6 +2680,80 @@ motion_mix_filters(
 }
 
 /*
+ * Mixes two offset-path values at t: two path() of the same commands mix their numbers, two ray() their angles and centers;
+ * a path() that does not mix takes the nearer value.
+ */
+static void
+motion_mix_offset_path(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out,
+	struct motion_buffer *buffer)
+{
+	const struct css_length *at_a;
+	const struct css_length *at_b;
+	struct css_length center;
+	char *data;
+	size_t length;
+	int at_given;
+	int index;
+	int error;
+
+	/* Two paths of the same commands mix their numbers into a text the buffer owns. */
+	if (a->keyword == CSS_OFFSET_PATH_DATA) {
+		error = css_offset_path_data_mix(a->items, b->items, t, &data, &length);
+		if (error != 0) {
+			*out = *a;
+			if (t >= 0.5f)
+				*out = *b;
+			out->offset_path_ptr = NULL;
+			return;
+		}
+		free(buffer->path_data);
+		buffer->path_data = data;
+		out->keyword = CSS_OFFSET_PATH_DATA;
+		out->set = a->set;
+		out->items = data;
+		out->item_count = (int)(length + 1U);
+		out->item_size = 1U;
+		return;
+	}
+	if (a->keyword != CSS_OFFSET_RAY)
+		return;
+
+	/* Two rays mix their angles. */
+	out->keyword = CSS_OFFSET_RAY;
+	out->set = a->set;
+	out->own = a->own;
+	out->current = a->current;
+	out->number = motion_lerp(a->number, b->number, t);
+
+	/* The centers; at an end of the time "at" is written only as that end wrote it. */
+	at_given = 0;
+	if (a->whole != 0.0 && t != 1.0f)
+		at_given = 1;
+	if (b->whole != 0.0 && t != 0.0f)
+		at_given = 1;
+	if (!at_given)
+		return;
+	out->whole = 1.0;
+	center.value = 50.0f;
+	center.unit = CSS_UNIT_PERCENT;
+	center.offset = 0.0f;
+	for (index = 0; index < 2; index++) {
+		at_a = &center;
+		if (a->whole != 0.0)
+			at_a = &a->edges[index];
+		at_b = &center;
+		if (b->whole != 0.0)
+			at_b = &b->edges[index];
+		out->edges[index] = motion_mix_length(at_a, at_b, t, holder);
+	}
+}
+
+/*
  * Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform, the tracks, the shadows or the filter
  * functions in buffer).  The color is the element's, which the text shadows of currentcolor take.
  */
@@ -2579,6 +2874,15 @@ motion_mix(
 			for (index = 0; index < 2; index++)
 				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
 			out->number = motion_lerp(a->number, b->number, t);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE) {
+			out->whole = a->whole;
+			out->number = motion_lerp(a->number, b->number, t);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			motion_mix_offset_path(a, b, t, holder, out, buffer);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -3220,6 +3524,7 @@ motion_channel_apply(
 	int smooth;
 	int error;
 
+	buffer.path_data = NULL;
 	motion_get(style, kind, &base);
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
@@ -3304,11 +3609,14 @@ motion_channel_apply(
 		if (eligible && !ticked && item->duration >= 0.0 && item->duration + item->delay > 0.0 && channel->moved &&
 		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
 		     motion_field_kind(kind) != MOTION_FIELD_LAYER_POS &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)))) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)))) &&
 		    (run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
-			if (fresh == NULL)
+			if (fresh == NULL) {
+				free(buffer.path_data);
 				return ENOMEM;
+			}
 			error = motion_keep(&fresh->from, &from, holder);
 			if (error == 0)
 				error = motion_keep(&fresh->to, &base, holder);
@@ -3325,6 +3633,7 @@ motion_channel_apply(
 				error = motion_keep(&fresh->back, &from, holder);
 			}
 			if (error != 0) {
+				free(buffer.path_data);
 				motion_run_free(fresh);
 				return error;
 			}
@@ -3349,12 +3658,16 @@ motion_channel_apply(
 			 * runs keeps its time and runs on to the new value.
 			 */
 			error = motion_keep(&run->to, &base, holder);
-			if (error != 0)
+			if (error != 0) {
+				free(buffer.path_data);
 				return error;
+			}
 		} else if (run != NULL) {
 			motion_run_free(run);
 			channel->run = NULL;
 		}
+		free(buffer.path_data);
+		buffer.path_data = NULL;
 	}
 	if (channel->moved) {
 		error = motion_keep(&channel->last, &base, holder);
@@ -3383,7 +3696,9 @@ motion_channel_apply(
 		return 0;
 	}
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
-	return motion_put(intern, style, kind, &from);
+	error = motion_put(intern, style, kind, &from);
+	free(buffer.path_data);
+	return error;
 }
 
 /* Whether a number is infinite, or so large that a zoom (up to MOTION_ZOOM_HUGE times another) could make it infinite. */
@@ -3638,6 +3953,18 @@ motion_scale(
 				value->number *= ratio;
 				if (near != NULL)
 					motion_snap(&value->number, near->number);
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			/* Scales ray() at px on zoom change; path() data is scaled by layout, not here. */
+			if (value->keyword == CSS_OFFSET_RAY && value->whole != 0.0) {
+				for (index = 0; index < 2; index++) {
+					motion_scale_length(&value->edges[index], ratio,
+							    near != NULL && near->keyword == CSS_OFFSET_RAY && near->whole != 0.0 ? &near->edges[index] : NULL,
+							    holder);
+					value->offset_path.at[index] = value->edges[index];
+				}
 			}
 			break;
 		}
@@ -5990,11 +6317,15 @@ css_motion_style_mix(
 	struct motion_value left;
 	struct motion_value right;
 	struct motion_value mixed;
+	int error;
 
+	buffer.path_data = NULL;
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);
-	return motion_put(intern, out, channel, &mixed);
+	error = motion_put(intern, out, channel, &mixed);
+	free(buffer.path_data);
+	return error;
 }
 
 /* The sum of two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in offset. */
@@ -6145,6 +6476,12 @@ timing_bezier(
 	float mid;
 	float x;
 	int step;
+
+	/* A curve's ends are its end points exactly, which the bisection only comes near. */
+	if (progress == 0.0f)
+		return 0.0f;
+	if (progress == 1.0f)
+		return 1.0f;
 
 	/* Solves x(t) = progress by bisection; then y(t). */
 	low = 0.0f;

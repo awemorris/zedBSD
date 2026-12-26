@@ -67,6 +67,7 @@
     "userland/desktop/libbrowser/js/unicode-props",
     "userland/desktop/libbrowser/text/arabic-table.c",
     "userland/desktop/libbrowser/text/grapheme-table.c",
+    "userland/desktop/libbrowser/text/linebreak-table.c",
     "userland/desktop/libbrowser/text/orientation-table.c"
    ],
    "note": ""

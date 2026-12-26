@@ -11,6 +11,7 @@
 #   text/grapheme-table.c        the Unicode Character Database 17.0.0's grapheme cluster breaks (Unicode License V3)
 #   text/arabic-table.c          the Unicode Character Database 16.0.0's forms of Arabic letters (Unicode License V3)
 #   text/orientation-table.c     the Unicode Character Database's Vertical_Orientation (Unicode License V3; read from /usr/share/unicode, not fetched)
+#   text/linebreak-table.c       the Unicode Character Database's Line_Break and East_Asian_Width (Unicode License V3; read from /usr/share/unicode, not fetched)
 #   ../website/psl-table.c       Mozilla's Public Suffix List, at a pinned revision of its repository (MPL-2.0)
 #
 # The notices of the licences are installed with the program (userland/base/licenses/browser/).
@@ -25,12 +26,16 @@ lists=build/browser-lists
 python=${PYTHON:-/usr/bin/python3}
 mkdir -p "$lists"
 
-# The Vertical_Orientation list is the host's (not fetched yet): without it nothing is regenerated.
+# The Vertical_Orientation and Line_Break lists are the host's (not fetched yet): without them nothing is regenerated.
 orientation=/usr/share/unicode/VerticalOrientation.txt
-if [ ! -f "$orientation" ]; then
-	echo "regenerate: $orientation is missing (install the Unicode Character Database, e.g. Debian's unicode-data)" >&2
-	exit 1
-fi
+linebreak=/usr/share/unicode/LineBreak.txt
+eaw=/usr/share/unicode/EastAsianWidth.txt
+for local_list in "$orientation" "$linebreak" "$eaw"; do
+	if [ ! -f "$local_list" ]; then
+		echo "regenerate: $local_list is missing (install the Unicode Character Database, e.g. Debian's unicode-data)" >&2
+		exit 1
+	fi
+done
 
 # fetch URL SHA256 FILE: downloads a list unless it is there already, and checks its SHA-256.
 fetch() {
@@ -103,5 +108,6 @@ fetch $psl/LICENSE \
 "$python" "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$src/text/grapheme-table.c"
 "$python" "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
+"$python" "$src/tools/gen-unicode-linebreak.py" "$linebreak" "$eaw" "$src/text/linebreak-table.c"
 "$python" "$src/../website/gen-psl.py" "$lists/public_suffix_list.dat" "$src/../website/psl-table.c"
-echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c and $src/../website/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c, $src/text/linebreak-table.c and $src/../website/psl-table.c"

@@ -23,6 +23,213 @@
 /* The most arguments of one path command (an arc's). */
 #define OFFSET_ARGUMENTS 7U
 
+/*
+ * Streaming cursor for reading SVG path data command-by-command, tracking the
+ * current point and subpath start so relative coordinates can be converted to
+ * absolute form.
+ */
+struct offset_path_cursor {
+	const char *at;
+	char letter;
+	int commands;
+	double x;
+	double y;
+	double start_x;
+	double start_y;
+};
+
+static const char *offset_skip_space(const char *at);
+static const char *offset_number(const char *at, double *number);
+static const char *offset_after_argument(const char *at);
+static int offset_command_arguments(char letter);
+
+/* Initializes a path data cursor at the first non-whitespace character. */
+static void
+offset_cursor_init(
+	struct offset_path_cursor *cursor,
+	const char *data)
+{
+	cursor->at = offset_skip_space(data);
+	cursor->letter = 0;
+	cursor->commands = 0;
+	cursor->x = 0.0;
+	cursor->y = 0.0;
+	cursor->start_x = 0.0;
+	cursor->start_y = 0.0;
+}
+
+/*
+ * Reads the next command from cursor.  Returns 1 if a command was read, 0 at
+ * clean end-of-data (with at least one command), or -1 on syntax error.
+ * When absolute is non-zero, coordinates are converted to absolute and
+ * *shown_out is always uppercase.
+ */
+static int
+offset_cursor_next(
+	struct offset_path_cursor *cursor,
+	int absolute,
+	char *shown_out,
+	double *args_out,
+	int *need_out)
+{
+	const char *next;
+	char letter;
+	char shown;
+	int need;
+	int index;
+	int relative;
+	int moved;
+
+	/* End of input is valid only after at least one command. */
+	if (*cursor->at == '\0')
+		return cursor->commands > 0 ? 0 : -1;
+
+	/* Reads an explicit command letter or repeats the previous command. */
+	need = offset_command_arguments(*cursor->at);
+	if (need >= 0) {
+		letter = *cursor->at;
+		cursor->at = offset_skip_space(cursor->at + 1);
+		if (cursor->commands == 0 && letter != 'M' && letter != 'm')
+			return -1;
+	} else {
+		if (cursor->letter == 0 || cursor->letter == 'Z' || cursor->letter == 'z')
+			return -1;
+		letter = cursor->letter;
+		if (letter == 'M')
+			letter = 'L';
+		else if (letter == 'm')
+			letter = 'l';
+		need = offset_command_arguments(letter);
+	}
+	cursor->letter = letter;
+
+	/* Parses each numeric or arc-flag argument for the command. */
+	relative = letter >= 'a';
+	for (index = 0; index < need; index++) {
+		if ((letter == 'A' || letter == 'a') && (index == 3 || index == 4)) {
+			if (*cursor->at != '0' && *cursor->at != '1')
+				return -1;
+			args_out[index] = *cursor->at - '0';
+			next = cursor->at + 1;
+		} else {
+			next = offset_number(cursor->at, &args_out[index]);
+			if (next == NULL)
+				return -1;
+		}
+		cursor->at = offset_after_argument(next);
+	}
+	cursor->commands++;
+
+	/* Converts relative coordinates to absolute when requested. */
+	shown = letter;
+	if (letter == 'z')
+		shown = 'Z';
+	if (absolute && relative && need != 0) {
+		shown = (char)(letter - 'a' + 'A');
+		switch (shown) {
+		case 'H':
+			args_out[0] += cursor->x;
+			break;
+		case 'V':
+			args_out[0] += cursor->y;
+			break;
+		case 'A':
+			args_out[5] += cursor->x;
+			args_out[6] += cursor->y;
+			break;
+		default:
+			for (index = 0; index + 1 < need; index += 2) {
+				args_out[index] += cursor->x;
+				args_out[index + 1] += cursor->y;
+			}
+			break;
+		}
+	}
+	moved = !relative || absolute;
+
+	/* Advances the current point and subpath start. */
+	switch (letter) {
+	case 'H':
+	case 'h':
+		cursor->x = moved ? args_out[0] : cursor->x + args_out[0];
+		break;
+	case 'V':
+	case 'v':
+		cursor->y = moved ? args_out[0] : cursor->y + args_out[0];
+		break;
+	case 'Z':
+	case 'z':
+		cursor->x = cursor->start_x;
+		cursor->y = cursor->start_y;
+		break;
+	default:
+		cursor->x = moved ? args_out[need - 2] : cursor->x + args_out[need - 2];
+		cursor->y = moved ? args_out[need - 1] : cursor->y + args_out[need - 1];
+		if (letter == 'M' || letter == 'm') {
+			cursor->start_x = cursor->x;
+			cursor->start_y = cursor->y;
+		}
+		break;
+	}
+
+	*shown_out = shown;
+	*need_out = need;
+	return 1;
+}
+
+/* Appends ASCII text to a growable char buffer. */
+static int
+offset_chars_put(
+	char **buf,
+	size_t *length,
+	size_t *capacity,
+	const char *text,
+	size_t text_len)
+{
+	char *grown;
+	size_t next_cap;
+
+	if (*length + text_len + 1U > *capacity) {
+		next_cap = *capacity == 0U ? 128U : *capacity;
+		while (next_cap < *length + text_len + 1U)
+			next_cap *= 2U;
+		grown = realloc(*buf, next_cap);
+		if (grown == NULL)
+			return ENOMEM;
+		*buf = grown;
+		*capacity = next_cap;
+	}
+	memcpy(*buf + *length, text, text_len);
+	*length += text_len;
+	(*buf)[*length] = '\0';
+	return 0;
+}
+
+/* Appends a formatted number to a growable char buffer using %.6g with dot decimal and no -0. */
+static int
+offset_chars_put_number(
+	char **buf,
+	size_t *length,
+	size_t *capacity,
+	double number)
+{
+	char text[64];
+	int written;
+	int index;
+
+	if (number == 0.0)
+		number = 0.0;
+	written = snprintf(text, sizeof(text), "%.6g", number);
+	if (written <= 0 || (size_t)written >= sizeof(text))
+		return EINVAL;
+	for (index = 0; index < written; index++) {
+		if (!((text[index] >= '0' && text[index] <= '9') || text[index] == 'e' || text[index] == '+' ||
+		    text[index] == '-'))
+			text[index] = '.';
+	}
+	return offset_chars_put(buf, length, capacity, text, (size_t)written);
+}
+
 /* Appends ASCII text to a unit buffer. */
 static int
 offset_put(
@@ -165,96 +372,27 @@ css_offset_path_data_write(
 	int absolute,
 	struct wb_units *out)
 {
+	struct offset_path_cursor cursor;
 	double args[OFFSET_ARGUMENTS];
-	char letter;
 	char shown;
-	const char *at;
-	const char *next;
-	double x;
-	double y;
-	double start_x;
-	double start_y;
+	char one[2];
 	int need;
 	int index;
 	int written;
-	int commands;
-	int relative;
-	int moved;
-	char one[2];
+	int step;
 	int error;
 
-	at = offset_skip_space(data);
-	if (*at == '\0')
-		return EINVAL;
-	letter = 0;
+	offset_cursor_init(&cursor, data);
 	written = 0;
-	commands = 0;
-	x = 0.0;
-	y = 0.0;
-	start_x = 0.0;
-	start_y = 0.0;
 	error = 0;
-	while (*at != '\0') {
-		need = offset_command_arguments(*at);
-		if (need >= 0) {
-			letter = *at;
-			at = offset_skip_space(at + 1);
-			if (commands == 0 && letter != 'M' && letter != 'm')
-				return EINVAL;
-		} else {
-			/* A number repeats the command (a moveto's repeat is a lineto); a closed path takes none. */
-			if (letter == 0 || letter == 'Z' || letter == 'z')
-				return EINVAL;
-			if (letter == 'M')
-				letter = 'L';
-			else if (letter == 'm')
-				letter = 'l';
-			need = offset_command_arguments(letter);
-		}
-		relative = letter >= 'a';
-		for (index = 0; index < need; index++) {
-			if ((letter == 'A' || letter == 'a') && (index == 3 || index == 4)) {
-				if (*at != '0' && *at != '1')
-					return EINVAL;
-				args[index] = *at - '0';
-				next = at + 1;
-			} else {
-				next = offset_number(at, &args[index]);
-				if (next == NULL)
-					return EINVAL;
-			}
-			at = offset_after_argument(next);
-		}
-		commands++;
+	for (;;) {
+		step = offset_cursor_next(&cursor, absolute, &shown, args, &need);
+		if (step < 0)
+			return EINVAL;
+		if (step == 0)
+			break;
 		if (out == NULL)
 			continue;
-
-		/* Absolute: the coordinates move by the current point. */
-		shown = letter;
-		if (letter == 'z')
-			shown = 'Z';
-		if (absolute && relative && need != 0) {
-			shown = (char)(letter - 'a' + 'A');
-			switch (shown) {
-			case 'H':
-				args[0] += x;
-				break;
-			case 'V':
-				args[0] += y;
-				break;
-			case 'A':
-				args[5] += x;
-				args[6] += y;
-				break;
-			default:
-				for (index = 0; index + 1 < need; index += 2) {
-					args[index] += x;
-					args[index + 1] += y;
-				}
-				break;
-			}
-		}
-		moved = !relative || absolute;
 
 		error = written == 0 ? 0 : offset_put(out, " ");
 		if (error == 0) {
@@ -270,33 +408,135 @@ css_offset_path_data_write(
 		if (error != 0)
 			return error;
 		written++;
-
-		/* The current point after the command. */
-		switch (letter) {
-		case 'H':
-		case 'h':
-			x = moved ? args[0] : x + args[0];
-			break;
-		case 'V':
-		case 'v':
-			y = moved ? args[0] : y + args[0];
-			break;
-		case 'Z':
-		case 'z':
-			x = start_x;
-			y = start_y;
-			break;
-		default:
-			x = moved ? args[need - 2] : x + args[need - 2];
-			y = moved ? args[need - 1] : y + args[need - 1];
-			if (letter == 'M' || letter == 'm') {
-				start_x = x;
-				start_y = y;
-			}
-			break;
-		}
 	}
-	return commands == 0 ? EINVAL : 0;
+	return 0;
+}
+
+/*
+ * Reports whether two path() data strings have the same command count and
+ * matching command types (ignoring case) so they can be interpolated.
+ */
+int
+css_offset_path_data_compatible(
+	const char *a,
+	const char *b)
+{
+	struct offset_path_cursor cursor_a;
+	struct offset_path_cursor cursor_b;
+	double args_a[OFFSET_ARGUMENTS];
+	double args_b[OFFSET_ARGUMENTS];
+	char cmd_a;
+	char cmd_b;
+	int need_a;
+	int need_b;
+	int step_a;
+	int step_b;
+
+	if (a == NULL || b == NULL)
+		return 0;
+
+	/* Steps both paths in lockstep and requires identical uppercase command sequences. */
+	offset_cursor_init(&cursor_a, a);
+	offset_cursor_init(&cursor_b, b);
+	for (;;) {
+		step_a = offset_cursor_next(&cursor_a, 1, &cmd_a, args_a, &need_a);
+		step_b = offset_cursor_next(&cursor_b, 1, &cmd_b, args_b, &need_b);
+		if (step_a < 0 || step_b < 0 || step_a != step_b)
+			return 0;
+		if (step_a == 0)
+			return 1;
+		if (cmd_a != cmd_b || need_a != need_b)
+			return 0;
+	}
+}
+
+/*
+ * Interpolates two compatible path() data strings at share in absolute
+ * coordinates, returning a newly allocated NUL-terminated ASCII string in *out.
+ */
+int
+css_offset_path_data_mix(
+	const char *a,
+	const char *b,
+	float share,
+	char **out,
+	size_t *out_length)
+{
+	struct offset_path_cursor cursor_a;
+	struct offset_path_cursor cursor_b;
+	double args_a[OFFSET_ARGUMENTS];
+	double args_b[OFFSET_ARGUMENTS];
+	char *buf;
+	size_t length;
+	size_t capacity;
+	char cmd_a;
+	char cmd_b;
+	char one[2];
+	double value;
+	int need_a;
+	int need_b;
+	int step_a;
+	int step_b;
+	int index;
+	int written;
+	int error;
+
+	*out = NULL;
+	if (out_length != NULL)
+		*out_length = 0U;
+	if (a == NULL || b == NULL)
+		return EINVAL;
+
+	/* Steps both paths in lockstep, mixing each absolute command's arguments. */
+	offset_cursor_init(&cursor_a, a);
+	offset_cursor_init(&cursor_b, b);
+	buf = NULL;
+	length = 0U;
+	capacity = 0U;
+	written = 0;
+	error = 0;
+	for (;;) {
+		step_a = offset_cursor_next(&cursor_a, 1, &cmd_a, args_a, &need_a);
+		step_b = offset_cursor_next(&cursor_b, 1, &cmd_b, args_b, &need_b);
+		if (step_a < 0 || step_b < 0 || step_a != step_b) {
+			free(buf);
+			return EINVAL;
+		}
+		if (step_a == 0)
+			break;
+		if (cmd_a != cmd_b || need_a != need_b) {
+			free(buf);
+			return EINVAL;
+		}
+		if (written != 0)
+			error = offset_chars_put(&buf, &length, &capacity, " ", 1U);
+		if (error == 0) {
+			one[0] = cmd_a;
+			one[1] = '\0';
+			error = offset_chars_put(&buf, &length, &capacity, one, 1U);
+		}
+		for (index = 0; index < need_a && error == 0; index++) {
+			value = args_a[index] + (args_b[index] - args_a[index]) * (double)share;
+			if (cmd_a == 'A' && (index == 3 || index == 4))
+				value = value >= 0.5 ? 1.0 : 0.0;
+			error = offset_chars_put(&buf, &length, &capacity, " ", 1U);
+			if (error == 0)
+				error = offset_chars_put_number(&buf, &length, &capacity, value);
+		}
+		if (error != 0) {
+			free(buf);
+			return error;
+		}
+		written++;
+	}
+	if (buf == NULL)
+		return EINVAL;
+
+	/* Succeeded: caller owns the allocated path string. */
+	*out = buf;
+	if (out_length != NULL)
+		*out_length = length;
+	return 0;
 }
 
 /* Measures a component: one token, or a function with its arguments. */
