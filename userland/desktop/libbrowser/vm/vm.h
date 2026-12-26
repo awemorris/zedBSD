@@ -458,11 +458,19 @@ struct vm_cell_type {
  * The header at the start of every cell.
  *
  * A cell's own structure begins with this header, so a pointer to the
- * structure is a pointer to its cell.
+ * structure is a pointer to its cell.  The collector here writes size and
+ * reads neither it nor gc, which stays zero: they are for the collector that
+ * moves cells (vm/cell.h), whose cells begin with the same 16 bytes.
  */
 struct vm_cell {
 	const struct vm_cell_type *type;
+	/* What the cell takes up, in units of 8 bytes, the header included. */
+	uint32_t size;
+	uint32_t gc;
 };
+
+/* The header is as long as the one of vm/cell.h. */
+_Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
 
 /*
  * A string in the heap: Latin-1 (one byte per unit) or UTF-16.

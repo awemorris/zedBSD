@@ -122,12 +122,12 @@ struct vm_block {
 };
 
 /*
- * A cell a collection moved, until the collection ends: its type is
- * vm_forwarded_type and its second word the cell's new address (every cell
- * has two words).
+ * A cell a collection moved, until the collection ends: its type (which is
+ * written and read as that of a struct vm_cell) is vm_forwarded_type, and in
+ * place of the rest of its header is the cell's new address.
  */
 struct vm_forwarded {
-	struct vm_cell cell;
+	const struct vm_cell_type *type;
 	struct vm_cell *to;
 };
 
@@ -136,6 +136,7 @@ extern const struct vm_cell_type vm_forwarded_type;
 /* The barrier (vm_heap_barrier_card) finds the cards and the clean byte at the block's start without the structure. */
 _Static_assert(offsetof(struct vm_block, cards) == 0, "the cards begin the block");
 _Static_assert(offsetof(struct vm_block, clean) == VM_HEAP_CARDS_CLEAN, "the clean byte follows the cards");
+_Static_assert(sizeof(struct vm_forwarded) <= sizeof(struct vm_cell), "a cell without fields has room for its new address");
 _Static_assert(VM_BLOCK_SIZE == VM_HEAP_BLOCK_MASK + 1U, "the barrier's block mask is the block size");
 _Static_assert((VM_BLOCK_SIZE >> VM_HEAP_CARD_SHIFT) == VM_HEAP_CARDS, "the cards cover the block");
 

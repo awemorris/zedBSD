@@ -125,6 +125,9 @@
 /* The most bytes that wait for the end of a round to be freed (vm_heap_free_later): a script that runs for long gives up no more to it. */
 #define HEAP_LATER_MAX		(64U * 1024U * 1024U)
 
+/* The bytes a cell's size counts by (struct vm_cell). */
+#define HEAP_CELL_UNIT		8U
+
 /* The size of the block-address set when the first block arrives. */
 #define HEAP_BLOCK_SET_MIN	64U
 
@@ -192,14 +195,15 @@ const struct vm_cell_type vm_forwarded_type = {
 	"forwarded", NULL, NULL, 0
 };
 
-/* The old place of a cell the test of moving moved, poisoned until the next collection frees it, with the type the cell had. */
+/* The old place of a cell the test of moving moved, poisoned until the next collection frees it, with the type the cell had in place of the rest of its header. */
 static const struct vm_cell_type heap_moved_type = {
 	"moved", NULL, NULL, 0
 };
 struct heap_moved {
-	struct vm_cell cell;
+	const struct vm_cell_type *type;
 	const struct vm_cell_type *was;
 };
+_Static_assert(sizeof(struct heap_moved) <= sizeof(struct vm_cell), "a cell without fields has room for the type it had");
 
 static int heap_size_class(size_t size, unsigned *size_class);
 static int heap_add_block(struct vm_heap *heap, unsigned size_class, unsigned eager);
@@ -651,6 +655,7 @@ vm_heap_alloc(
 
 		/* Succeeded: the large cell has its type (and its card is dirty when it is old among young cells). */
 		cell->type = type;
+		cell->size = (uint32_t)((size + HEAP_CELL_UNIT - 1U) / HEAP_CELL_UNIT);
 		heap_card_dirty_new(heap, cell);
 		return cell;
 	}
@@ -692,6 +697,7 @@ vm_heap_alloc(
 	/* Clears the cell and gives it its type. */
 	memset(cell, 0, heap_class_sizes[size_class]);
 	cell->type = type;
+	cell->size = heap_class_sizes[size_class] / HEAP_CELL_UNIT;
 
 	/* A cell made outside the young cells while there are some starts with a dirty card (no barrier follows its first stores). */
 	heap_card_dirty_new(heap, cell);
@@ -3796,7 +3802,7 @@ heap_move_marked(
 
 				/* The old place forwards to it and is no longer a live cell. */
 				forwarded = (struct vm_forwarded *)cell;
-				forwarded->cell.type = &vm_forwarded_type;
+				cell->type = &vm_forwarded_type;
 				forwarded->to = to;
 				heap_clear_bit(block->marked, index);
 				block->live--;
@@ -5162,6 +5168,7 @@ heap_alloc_young(
 	/* Cleared, with its type. */
 	memset(cell, 0, block->cell_size);
 	cell->type = type;
+	cell->size = block->cell_size / HEAP_CELL_UNIT;
 	if (type->finalize != NULL)
 		block->finalizes = 1U;
 	heap->live_bytes += block->cell_size;
@@ -5536,7 +5543,7 @@ heap_minor_evacuate(
 				if (cell->type->finalize != NULL)
 					((struct vm_block *)((uintptr_t)to & ~(uintptr_t)VM_HEAP_BLOCK_MASK))->finalizes = 1U;
 				forwarded = (struct vm_forwarded *)cell;
-				forwarded->cell.type = &vm_forwarded_type;
+				cell->type = &vm_forwarded_type;
 				forwarded->to = to;
 			}
 		}
@@ -5705,7 +5712,7 @@ static void
 heap_poison_free(
 	struct vm_block *block)
 {
-	struct heap_moved *moved;
+	struct vm_cell *cell;
 	uint32_t index;
 	int live;
 
@@ -5714,11 +5721,11 @@ heap_poison_free(
 		live = heap_bit(block->allocated, index);
 		if (live)
 			continue;
-		moved = (struct heap_moved *)(void *)heap_block_cell(block, index);
-		if (moved->cell.type != &heap_moved_type)
-			moved->was = NULL;
-		moved->cell.type = &heap_moved_type;
-		memset((unsigned char *)moved + sizeof(*moved), HEAP_POISON, block->cell_size - sizeof(*moved));
+		cell = (struct vm_cell *)heap_block_cell(block, index);
+		if (cell->type != &heap_moved_type)
+			((struct heap_moved *)cell)->was = NULL;
+		cell->type = &heap_moved_type;
+		memset((unsigned char *)cell + sizeof(*cell), HEAP_POISON, block->cell_size - sizeof(*cell));
 	}
 }
 
