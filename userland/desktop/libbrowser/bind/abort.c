@@ -25,7 +25,7 @@
 
 #include <errno.h>
 
-static void abort_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void abort_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void abort_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void abort_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void abort_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
@@ -181,7 +181,7 @@ bind_abort_listened(
 /* Marks what a signal's state refers to strongly, and hands the weak references to the heap. */
 static void
 abort_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct bind_abort *state;
@@ -189,17 +189,17 @@ abort_trace(
 
 	/* The signal's object, its set of listeners and its reason. */
 	state = (struct bind_abort *)cell;
-	VM_HEAP_VISIT_FIELD(heap, state->object);
+	VM_HEAP_VISIT_FIELD(visitor->heap, state->object);
 	if (state->events != NULL)
-		vm_heap_mark(heap, &state->events->cell);
-	vm_heap_visit_value(heap, &state->reason);
+		vm_visit_fixed(visitor, &state->events->cell);
+	vm_visit_value(visitor, &state->reason);
 
 	/* The sources of a dependent signal. */
 	for (index = 0; index < state->sources.count; index++)
-		vm_heap_mark(heap, abort_item(&state->sources, index));
+		vm_visit_fixed(visitor, abort_item(&state->sources, index));
 
 	/* The sets listened to and the dependents are weak, settled after the strong marks. */
-	vm_heap_add_weak(heap, cell, &abort_weak_part);
+	vm_heap_add_weak(visitor->heap, cell, &abort_weak_part);
 }
 
 /* Frees the arrays of a dead signal. */

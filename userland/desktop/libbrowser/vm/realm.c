@@ -38,7 +38,7 @@
 /* The bytes of address space a realm's VM stack reserves. */
 #define REALM_STACK_BYTES ((size_t)(REALM_STACK_SLOTS + REALM_STACK_RESERVE) * sizeof(vm_value))
 
-static void realm_cell_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void realm_cell_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void realm_cell_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A managed realm owns its C stack and host until no cell reaches it. */
@@ -964,18 +964,18 @@ realm_create(
 /* Marks a managed realm and the cells retained by its host. */
 static void
 realm_cell_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_realm *realm;
 
 	/* Uses the same root walk for explicit and GC ownership. */
 	realm = (struct vm_realm *)cell;
-	realm_trace(heap, realm);
+	realm_trace(visitor->heap, realm);
 
 	/* Host records are malloc objects whose cells need this owner's trace. */
 	if (realm->host_trace != NULL)
-		realm->host_trace(heap, realm->host);
+		realm->host_trace(visitor->heap, realm->host);
 
 	/* Succeeded: the child and its host's references were marked. */
 	return;

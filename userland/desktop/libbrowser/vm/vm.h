@@ -394,10 +394,12 @@ struct interpreter;
 /*
  * The behavior every cell of one kind shares.
  *
- * trace marks the cells a cell refers to (with vm_heap_mark); finalize
- * frees what a dead cell owns outside the heap and must not allocate in
- * the heap.  Either may be NULL.  A type lives as long as the program:
- * cells point to it.
+ * visit hands the collector every slot of a cell (vm_visit_value,
+ * vm_visit_values), and by its address a cell that is never moved
+ * (vm_visit_fixed); it neither allocates nor writes.  finalize frees what
+ * a dead cell owns outside the heap and must not allocate in the heap.
+ * Either may be NULL.  A type lives as long as the program: cells point
+ * to it.
  *
  * flags is 0 for most types (written by leaving the member out).
  * VM_CELL_LAZY_SWEEP says a dead cell's finalize may run well after the
@@ -413,9 +415,9 @@ struct interpreter;
 /*
  * VM_CELL_SIZED says a cell of the type may be larger than a block's
  * cells (its size varies, or is past VM_SMALL_MAX): the write barrier
- * looks for its card among the large cells, and a type with a trace but
+ * looks for its card among the large cells, and a type with a visit but
  * without the flag never gets a large cell (the heap aborts; a type without
- * a trace has no references, so its cells are never a barrier's owner).
+ * a visit has no references, so its cells are never a barrier's owner).
  */
 #define VM_CELL_SIZED		0x2U
 
@@ -443,9 +445,11 @@ struct interpreter;
 /* VM_CELL_TEXT is of the two types a string that a script makes consists of: its own, and that of the buffer it may share. */
 #define VM_CELL_TEXT		0x10U
 
+struct vm_visitor;
+
 struct vm_cell_type {
 	const char *name;
-	void (*trace)(struct vm_heap *heap, struct vm_cell *cell);
+	void (*visit)(struct vm_visitor *visitor, struct vm_cell *cell);
 	void (*finalize)(struct vm_heap *heap, struct vm_cell *cell);
 	unsigned flags;
 };
@@ -535,7 +539,7 @@ typedef int (*vm_reactions)(struct vm_realm *realm, void *context, int deferred)
  * The part a cell with weak references (a table of ephemerons) takes in a
  * collection.
  *
- * The cell's trace hands the cell to the heap (vm_heap_add_weak) instead of
+ * The cell's visit hands the cell to the heap (vm_heap_add_weak) instead of
  * marking what it holds weakly.  Once nothing more is reached strongly, the
  * heap calls visit, which marks what the cell holds for its marked keys
  * (vm_heap_mark_ephemeron), and goes on until a round marks nothing new.
@@ -856,15 +860,15 @@ struct vm_script_source {
 #define VM_SOURCE_FUNCTION	0x10U
 
 /*
- * One frame of a captured call stack: the function's name (NULL for an
- * anonymous one), the source metadata of the script it is in (undefined
- * when it has none), the function and the this value it was called with
+ * One frame of a captured call stack: the function's name (the empty value
+ * for an anonymous one), the source metadata of the script it is in
+ * (undefined when it has none), the function and the this value it was called with
  * (what the text of the frame names the receiver's type and the property
  * after), the position of the call or construction that is running in it
  * (line 0 when not known), and VM_FRAME_* flags.
  */
 struct vm_stack_frame {
-	struct vm_string *name;
+	vm_value name;
 	vm_value source;
 	vm_value function;
 	vm_value receiver;
@@ -906,17 +910,18 @@ struct vm_native_frame {
  * The call stack as it was when an error was made, innermost frame first.
  *
  * An error object keeps it until the error's stack text is first read;
- * then text holds that text and the frames are dropped (count 0).  message
- * is the message the error was made with (empty without one), which heads
- * the text whatever the message is when it is read; it is NULL only in a
- * stack Error.captureStackTrace took of an object that is no error, whose
- * text is written at once with the message the object has then.  The frames' names and
- * source metadata are the cells it keeps alive.
+ * then text holds that text and the frames are dropped (count 0); before, it
+ * is the empty value.  message is the message the error was made with (an
+ * empty string without one), which heads the text whatever the message is
+ * when it is read; it is the empty value only in a stack
+ * Error.captureStackTrace took of an object that is no error, whose text is
+ * written at once with the message the object has then.  The frames' names
+ * and source metadata are the cells it keeps alive.
  */
 struct vm_stack_trace {
 	struct vm_cell cell;
-	struct vm_string *text;
-	struct vm_string *message;
+	vm_value text;
+	vm_value message;
 	uint32_t count;
 	struct vm_stack_frame frames[];
 };
@@ -1465,7 +1470,7 @@ int vm_array_set_length(struct vm_heap *heap, struct vm_object *array, uint32_t 
 int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 /* Refuses every later new own property of the object, unless its native operations do not allow that; it never collects, so the caller's pointer stays good. */
 int vm_object_prevent_extensions(struct vm_object *object, int *done);
-void vm_object_trace(struct vm_heap *heap, struct vm_cell *cell);
+void vm_object_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);
 void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
@@ -1724,7 +1729,7 @@ vm_lookup_status(
 }
 
 /*
- * The two ways a trace function or a tracer hands the collector what it
+ * The two ways a visit function or a tracer hands the collector what it
  * refers to.
  *
  * vm_heap_mark, vm_heap_mark_value and vm_heap_mark_word are given the cell

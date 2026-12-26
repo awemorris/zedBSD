@@ -436,17 +436,16 @@ error_stack_get(
 	trace = (struct vm_stack_trace *)vm_value_as_cell(object->internal);
 
 	/* The text, written the first time; the frames are no longer kept after it. */
-	if (trace->text == NULL) {
+	if (trace->text == VM_VALUE_EMPTY) {
 		status = error_stack_format(realm, this_value, trace, &text);
 		if (status != 0)
 			return status;
-		trace->text = text;
-		vm_heap_barrier(realm->heap, &trace->cell, &text->cell);
+		vm_write(realm->heap, trace, &trace->text, vm_value_cell(text));
 		trace->count = 0;
 	}
 
 	/* Succeeded: the text. */
-	*result = vm_value_cell(trace->text);
+	*result = trace->text;
 	return 0;
 }
 
@@ -573,8 +572,7 @@ error_capture_stack_trace(
 			cell = vm_value_as_cell(object->internal);
 			if (cell->type == &vm_stack_trace_type) {
 				made = (struct vm_stack_trace *)cell;
-				trace->message = made->message;
-				vm_heap_barrier(realm->heap, &trace->cell, trace->message);
+				vm_write(realm->heap, trace, &trace->message, made->message);
 			}
 		}
 		status = error_stack_format(realm, target, trace, &text);
@@ -649,18 +647,22 @@ error_stack_format(
 	struct vm_string **text)
 {
 	struct wb_units out;
+	struct vm_string *message;
 	vm_value header;
 	uint32_t index;
 	int status;
 
 	/* The first line is what Error.prototype.toString says of the target, with the message an error was made with (it may throw). */
-	status = error_header(realm, target, trace->message, &header);
+	message = NULL;
+	if (trace->message != VM_VALUE_EMPTY)
+		message = (struct vm_string *)vm_value_as_cell(trace->message);
+	status = error_header(realm, target, message, &header);
 	if (status != 0)
 		return status;
 
 	/* A getter of the name or the message may have read the stack, which wrote it: that text stands. */
-	if (trace->text != NULL) {
-		*text = trace->text;
+	if (trace->text != VM_VALUE_EMPTY) {
+		*text = (struct vm_string *)vm_value_as_cell(trace->text);
 		return 0;
 	}
 	wb_units_init(&out);
@@ -1304,7 +1306,9 @@ error_stack_method(
 
 	/* The type, and the property (looked for by the function's own name, not one inferred from an assignment: V8 looks with the name its code has). */
 	object = error_type_name(realm, frame->receiver, &type);
-	own = frame->name;
+	own = NULL;
+	if (frame->name != VM_VALUE_EMPTY)
+		own = (const struct vm_string *)vm_value_as_cell(frame->name);
 	function = NULL;
 	is_cell = vm_value_is_cell(frame->function);
 	if (is_cell) {
@@ -1383,14 +1387,16 @@ error_stack_frame(
 	script = NULL;
 	if ((frame->flags & VM_FRAME_NATIVE) == 0U)
 		script = vm_script_source_of(frame->source);
-	name.string = frame->name;
+	name.string = NULL;
+	if (frame->name != VM_VALUE_EMPTY)
+		name.string = (const struct vm_string *)vm_value_as_cell(frame->name);
 	name.ascii = NULL;
 	eval_code = 0;
 	if (script != NULL && (script->flags & VM_SOURCE_DYNAMIC) != 0U) {
-		if (frame->name == NULL) {
+		if (name.string == NULL) {
 			name.ascii = "eval";
 			eval_code = 1;
-		} else if ((script->flags & VM_SOURCE_FUNCTION) != 0U && vm_string_equal_ascii(frame->name, "anonymous")) {
+		} else if ((script->flags & VM_SOURCE_FUNCTION) != 0U && vm_string_equal_ascii(name.string, "anonymous")) {
 			name.string = NULL;
 			name.ascii = "eval";
 		}

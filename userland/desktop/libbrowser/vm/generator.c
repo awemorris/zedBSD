@@ -43,9 +43,9 @@ struct vm_async_request {
 	int how;
 };
 
-static void generator_delegate_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void async_request_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void generator_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void generator_delegate_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void async_request_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void generator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void generator_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of a generator's run: it holds its function, its frame's values and its promise. */
@@ -615,7 +615,7 @@ cleanup:
 /* Marks what a generator's run refers to: its function, its frame's values and its promise. */
 static void
 generator_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_generator *generator;
@@ -625,16 +625,16 @@ generator_trace(
 	/* The function and the header's values. */
 	generator = (struct vm_generator *)cell;
 	if (generator->function != NULL)
-		VM_HEAP_VISIT_FIELD(heap, generator->function);
-	vm_heap_visit_value(heap, &generator->this_value);
-	vm_heap_visit_value(heap, &generator->new_target);
-	vm_heap_visit_value(heap, &generator->promise);
+		VM_HEAP_VISIT_FIELD(visitor->heap, generator->function);
+	vm_visit_value(visitor, &generator->this_value);
+	vm_visit_value(visitor, &generator->new_target);
+	vm_visit_value(visitor, &generator->promise);
 
 	/* An async generator's waiting requests (each marks the next), and the last. */
 	if (generator->queue_first != NULL)
-		VM_HEAP_VISIT_FIELD(heap, generator->queue_first);
+		VM_HEAP_VISIT_FIELD(visitor->heap, generator->queue_first);
 	if (generator->queue_last != NULL)
-		VM_HEAP_VISIT_FIELD(heap, generator->queue_last);
+		VM_HEAP_VISIT_FIELD(visitor->heap, generator->queue_last);
 
 	/* The registers kept while it is suspended: values, unless its code keeps raw numbers in them (then each word that points into a cell pins it). */
 	if (generator->registers == NULL)
@@ -642,10 +642,10 @@ generator_trace(
 	raw = generator->function != NULL && (generator->function->code->flags & VM_CODE_RAW) != 0U;
 	for (index = 0; index < generator->register_count; index++) {
 		if (raw) {
-			vm_heap_mark_word(heap, (uintptr_t)generator->registers[index]);
+			vm_heap_mark_word(visitor->heap, (uintptr_t)generator->registers[index]);
 			continue;
 		}
-		vm_heap_visit_value(heap, &generator->registers[index]);
+		vm_visit_value(visitor, &generator->registers[index]);
 	}
 }
 
@@ -865,21 +865,21 @@ generator_end(
 /* Marks both protocol edges while a delegating generator is suspended or executing native protocol work. */
 static void
 generator_delegate_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct generator_delegate *state;
 
 	/* The actual iterator and the cached next method can be independently collectible. */
 	state = (struct generator_delegate *)cell;
-	vm_heap_visit_value(heap, &state->iterator);
-	vm_heap_visit_value(heap, &state->next);
+	vm_visit_value(visitor, &state->iterator);
+	vm_visit_value(visitor, &state->next);
 }
 
 /* Marks what a request waiting at an async generator refers to. */
 static void
 async_request_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_async_request *request;
@@ -887,9 +887,9 @@ async_request_trace(
 	/* The next request, the value it brings and the promise of its result. */
 	request = (struct vm_async_request *)cell;
 	if (request->next != NULL)
-		VM_HEAP_VISIT_FIELD(heap, request->next);
-	vm_heap_visit_value(heap, &request->value);
-	vm_heap_visit_value(heap, &request->promise);
+		VM_HEAP_VISIT_FIELD(visitor->heap, request->next);
+	vm_visit_value(visitor, &request->value);
+	vm_visit_value(visitor, &request->promise);
 }
 
 /*

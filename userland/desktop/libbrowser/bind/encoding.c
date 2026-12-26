@@ -71,7 +71,7 @@ static int encoding_step(struct encoding_decoder *decoder, unsigned byte, struct
 static int encoding_error(struct vm_realm *realm, struct encoding_decoder *decoder, struct wb_units *out);
 static int encoding_emit(struct encoding_decoder *decoder, uint32_t code_point, struct wb_units *out);
 static void encoding_reset(struct encoding_decoder *decoder);
-static size_t encoding_next_code_point(const struct vm_string *string, size_t index, uint32_t *code_point);
+static size_t encoding_next_code_point(const struct vm_text *text, size_t index, uint32_t *code_point);
 static int encoding_encoder_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int encoding_encoder_encoding(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int encoding_encode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -212,9 +212,10 @@ encoding_encode(
 	vm_value *result)
 {
 	unsigned char bytes[4];
-	struct vm_string *input;
+	const struct vm_text *text;
 	struct wb_buffer out;
 	vm_value input_value;
+	vm_value input;
 	uint32_t code_point;
 	size_t index;
 	size_t step;
@@ -235,16 +236,18 @@ encoding_encode(
 	}
 
 	/* Its characters. */
-	status = bind_to_string(realm, input_value, &input);
+	vm_pin_local(realm->heap, &input);
+	status = bind_value_to_string(realm, input_value, &input);
 	if (status != 0)
 		return status;
 
-	/* Each code point's bytes, gathered outside the heap. */
+	/* Each code point's bytes, gathered outside the heap (nothing here collects, so that the string stays where it is). */
 	wb_buffer_init(&out);
 	status = 0;
 	index = 0;
-	while (status == 0 && index < input->length) {
-		step = encoding_next_code_point(input, index, &code_point);
+	text = vm_text_of(input);
+	while (status == 0 && index < vm_text_length(text)) {
+		step = encoding_next_code_point(text, index, &code_point);
 		length = wb_utf8_encode(code_point, bytes);
 		status = wb_buffer_append(&out, bytes, length);
 
@@ -277,9 +280,9 @@ encoding_encode_into(
 	vm_value *result)
 {
 	unsigned char bytes[4];
-	struct vm_string *input;
 	struct vm_string *length_atom;
 	struct vm_object *report;
+	vm_value input;
 	vm_value destination;
 	vm_value length_value;
 	uint32_t capacity;
@@ -296,7 +299,9 @@ encoding_encode_into(
 	status = encoding_encoder_check(realm, this_value);
 	if (status != 0)
 		return status;
-	status = bind_to_string(realm, js_argument(args, count, 0), &input);
+	vm_pin_local(realm->heap, &input);
+	vm_pin_local(realm->heap, &destination);
+	status = bind_value_to_string(realm, js_argument(args, count, 0), &input);
 	if (status != 0)
 		return status;
 	destination = js_argument(args, count, 1);
@@ -317,11 +322,11 @@ encoding_encode_into(
 	if (status != 0)
 		return status;
 
-	/* Each whole code point that fits. */
+	/* Each whole code point that fits (a write may collect, so the string is found again for each). */
 	read = 0;
 	written = 0;
-	while (read < input->length) {
-		step = encoding_next_code_point(input, read, &code_point);
+	while (read < vm_text_length(vm_text_of(input))) {
+		step = encoding_next_code_point(vm_text_of(input), read, &code_point);
 		length = wb_utf8_encode(code_point, bytes);
 		if (written + length > capacity)
 			break;
@@ -1021,7 +1026,7 @@ encoding_reset(
  */
 static size_t
 encoding_next_code_point(
-	const struct vm_string *string,
+	const struct vm_text *text,
 	size_t index,
 	uint32_t *code_point)
 {
@@ -1029,7 +1034,7 @@ encoding_next_code_point(
 	uint16_t next;
 
 	/* A unit that is not a surrogate is itself. */
-	unit = vm_string_at(string, index);
+	unit = vm_text_at(text, index);
 	if (unit < 0xd800U || unit > 0xdfffU) {
 		*code_point = unit;
 		return 1;
@@ -1037,11 +1042,11 @@ encoding_next_code_point(
 
 	/* A trailing surrogate on its own, or a leading one at the end, is replaced. */
 	*code_point = ENCODING_REPLACEMENT;
-	if (unit > 0xdbffU || index + 1U >= string->length)
+	if (unit > 0xdbffU || index + 1U >= vm_text_length(text))
 		return 1;
 
 	/* A leading surrogate needs a trailing one after it. */
-	next = vm_string_at(string, index + 1U);
+	next = vm_text_at(text, index + 1U);
 	if (next < 0xdc00U || next > 0xdfffU)
 		return 1;
 
