@@ -5,8 +5,10 @@
 # natural size), except where the attribute's presentational hint still holds a
 # length, which is a CSS size like any other attribute's.  A side the viewBox's
 # ratio gives is not rounded first.  An auto height follows the ratio of an <svg>
-# or an <img> up to its min-width, and no further than its max-height.  A
-# @position-try fallback and its flip-start take the hint's hold with the sizes.
+# or an <img> up to its min-width, and no further than its max-height; a width
+# min-height carries stops at max-width, and a viewBox's ratio carries a limit
+# to a side a var() gave nothing.  A @position-try fallback and its flip-start
+# take the hint's hold with the sizes.
 # Last line: browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-ratio-intrinsic-and-var-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -68,6 +70,9 @@ cat > "$work/page.html" <<'PAGE'
 <div id="m2" style="width:200px"><img width="33" style="aspect-ratio:2;min-width:240px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACEAAAAUCAIAAACMMcMmAAAAIElEQVR42mNocFCgNWIYtWPUjlE7Ru0YtWPUjlE7aIoAX49Bn/Xj/VsAAAAASUVORK5CYII="></div>
 <div id="m3" style="width:200px"><img width="33" style="aspect-ratio:2;min-width:50%;max-height:15px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACEAAAAUCAIAAACMMcMmAAAAIElEQVR42mNocFCgNWIYtWPUjlE7Ru0YtWPUjlE7aIoAX49Bn/Xj/VsAAAAASUVORK5CYII="></div>
 <div id="m4" style="width:200px"><canvas width="40" height="20" style="width:40px;aspect-ratio:2;min-width:50%;max-height:15px"></canvas></div>
+<div id="m5" style="width:200px"><canvas width="40" height="20" style="height:20px;min-height:60px;max-width:15px"></canvas></div>
+<div id="m6" style="width:200px;writing-mode:vertical-rl"><canvas width="40" height="20" style="width:20px;min-width:60px;max-height:15px"></canvas></div>
+<div id="m7" style="width:200px;--l2:30px"><svg width="var(--none)" height="var(--l2)" viewBox="0 0 40 20" style="height:20px;min-height:60px"></svg></div>
 <style>@position-try --wa{width:auto;left:0}</style>
 <div id="y1" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--none)" viewBox="0 0 40 20" style="position:absolute;left:190px;top:0;position-try-fallbacks:--wa"></svg></div>
 <div id="y2" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg height="var(--l2)" style="position:absolute;left:190px;top:0;position-try-fallbacks:--wa flip-start"></svg></div>
@@ -138,6 +143,9 @@ SVG m1 240.0x120.0
 SVG m2 240.0x120.0
 SVG m3 100.0x15.0
 SVG m4 100.0x15.0
+SVG m5 15.0x60.0
+SVG m6 60.0x15.0
+SVG m7 120.0x60.0
 SVG y1 40.0x20.0
 SVG y2 30.0x30.0
 SVG k1 120.0x60.0

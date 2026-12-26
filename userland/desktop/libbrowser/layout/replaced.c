@@ -299,6 +299,15 @@ layout_replaced_size(
 	if (height_void && !ratio)
 		height_given = 1;
 
+	/*
+	 * Where one side of such an svg is left to a var() that gave nothing and the style sizes the other, the limits still
+	 * carry the one to the other through the viewBox's ratio.
+	 */
+	if (svg_numbers && !svg_given && !ratio_override && !has_ratio && view_ratio > 0.0f && width_given != height_given) {
+		has_ratio = 1;
+		view_shaped = 1;
+	}
+
 	/* What is not given comes from the other side through the ratio, or from the image. */
 	if (width_given && !height_given) {
 		height = natural_height;
@@ -478,8 +487,8 @@ layout_replaced_size(
 		}
 
 		/*
-		 * The minimums hold each side, and carry the side that was not given along through the ratio; a height min-width
-		 * carries still stops at max-height.
+		 * The minimums hold each side, and carry the side that was not given along through the ratio; a side one minimum
+		 * carries so still stops at its own maximum.
 		 */
 		if (width < min_width) {
 			if (!height_given && width > 0 && (has_ratio || ratio_override)) {
@@ -495,6 +504,12 @@ layout_replaced_size(
 			else if (!width_given && height == 0 && !ratio_override && layout_replaced_fills(box))
 				width = (layout_unit)((float)min_height * box->image->view_ratio);
 			height = min_height;
+
+			/* The width that was not given stays within its own limits, the minimum last. */
+			if (!width_given && max_width >= 0 && width > max_width)
+				width = max_width;
+			if (!width_given && width < min_width)
+				width = min_width;
 		}
 	}
 
