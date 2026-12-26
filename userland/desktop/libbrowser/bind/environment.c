@@ -1415,6 +1415,7 @@ bind_environment_attribute_mutation(
 	/* A meta element whose pragma changed gives it again. */
 	if (window != NULL && ns == DOM_NS_NONE && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_META) &&
 	    (vm_string_equal_ascii(name, "http-equiv") || vm_string_equal_ascii(name, "content"))) {
+		element->node.flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 		status = bind_csp_meta(window, element);
 		if (status != 0)
 			return status;
