@@ -3406,8 +3406,9 @@ bind_units(
  * Converts an argument to a string that is never moved (WebIDL's DOMString),
  * for a C structure that keeps it for long and for a DOM function that takes
  * one: an atom and a string made to stay are themselves, and any other is
- * copied.  Code that only reads the characters calls bind_value_to_units or
- * bind_value_to_string.
+ * copied.  Nothing else keeps the copy: the caller keeps it alive (vm_keep)
+ * across a call that may collect.  Code that only reads the characters calls
+ * bind_value_to_units or bind_value_to_string.
  */
 int
 bind_to_string(
