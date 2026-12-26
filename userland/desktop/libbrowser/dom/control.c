@@ -56,6 +56,7 @@ static const struct control_type control_types[] = {
 
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
+static void control_normalize_newlines(struct wb_units *units);
 static int control_selected_by(struct dom_element *element);
 static int control_validity(struct dom_element *element);
 
@@ -183,17 +184,23 @@ dom_control_value(
 		if (error != 0)
 			return error;
 
+		/* A textarea's API value normalizes CRLF and standalone CR to LF. */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
+			control_normalize_newlines(out);
+
 		/* Succeeded: the caller receives the control's owned dirty value. */
 		return 0;
 	}
 
-	/* A textarea's default value is its text. */
+	/* A textarea's default value is its text, normalized for the API value. */
 	if (element->tag == DOM_TAG_TEXTAREA) {
 		error = control_text_of(&element->node, out);
 		if (error != 0)
 			return error;
+		if (element->ns == DOM_NS_HTML)
+			control_normalize_newlines(out);
 
-		/* Succeeded: the caller receives the textarea's ordinary default text. */
+		/* Succeeded: the caller receives the textarea's normalized default text. */
 		return 0;
 	}
 
@@ -803,6 +810,10 @@ dom_input_set_value(
 		return status;
 	}
 
+	/* A textarea keeps its own value with LF line endings so offsets match its API value. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
+		control_normalize_newlines(&prepared);
+
 	/* A value equal to the current one keeps the selection; only a new value puts the caret after it. */
 	wb_units_init(&previous);
 	status = dom_control_value(element, &previous);
@@ -811,7 +822,7 @@ dom_input_set_value(
 		wb_units_release(&prepared);
 		return status;
 	}
-	same = previous.length == length && (length == 0 || memcmp(previous.data, units, length * sizeof(uint16_t)) == 0);
+	same = previous.length == prepared.length && (prepared.length == 0 || memcmp(previous.data, prepared.data, prepared.length * sizeof(uint16_t)) == 0);
 	wb_units_release(&previous);
 
 	/* The element publishes new owned state only after all required storage exists. */
@@ -827,7 +838,7 @@ dom_input_set_value(
 	control->dirty = 1;
 	control->user_edited = 0;
 	if (!same)
-		dom_control_collapse(control, length);
+		dom_control_collapse(control, control->value.length);
 	wb_units_release(&previous);
 
 	/*
@@ -943,4 +954,27 @@ control_text_of(
 
 	/* Succeeded: the text is appended. */
 	return 0;
+}
+
+/* Normalizes CRLF and standalone CR line endings in a textarea value to LF in place. */
+static void
+control_normalize_newlines(
+	struct wb_units *units)
+{
+	size_t read;
+	size_t write;
+	uint16_t unit;
+
+	/* Collapses each CR LF pair and turns every remaining CR into LF. */
+	write = 0;
+	for (read = 0; read < units->length; read++) {
+		unit = units->data[read];
+		if (unit == '\r') {
+			if (read + 1 < units->length && units->data[read + 1] == '\n')
+				read++;
+			unit = '\n';
+		}
+		units->data[write++] = unit;
+	}
+	units->length = write;
 }

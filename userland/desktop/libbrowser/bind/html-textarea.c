@@ -133,10 +133,15 @@ textarea_value_set(
 			return status;
 	}
 
-	/* Its units (a textarea keeps its line breaks). */
+	/* Its units, with CRLF and standalone CR normalized to LF. */
 	wb_units_init(&units);
 	for (index = 0; index < text->length; index++) {
 		unit = vm_string_at(text, index);
+		if (unit == '\r') {
+			if (index + 1 < text->length && vm_string_at(text, index + 1) == '\n')
+				index++;
+			unit = '\n';
+		}
 		status = wb_units_append(&units, &unit, 1);
 		if (status != 0) {
 			wb_units_release(&units);
