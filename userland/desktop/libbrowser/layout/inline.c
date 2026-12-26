@@ -3695,8 +3695,10 @@ inline_justify_gap(
 	size_t length;
 	size_t next;
 
-	/* A space grows (one in a ruby's base between two characters); an edge and a forced break do not. */
-	if (pieces[index].space || (pieces[index].ruby && pieces[index].text == inline_space && index + 1U < end))
+	/* A space grows (including a preserved space before trailing hanging spaces, or a ruby space between characters); an edge and a forced break do not. */
+	if (pieces[index].space ||
+	    (pieces[index].hangs && pieces[index].length == 1 && pieces[index].text != NULL && pieces[index].text[0] == 0x20U) ||
+	    (pieces[index].ruby && pieces[index].text == inline_space && index + 1U < end))
 		return 1;
 	if (pieces[index].edge != 0 || pieces[index].forced_break)
 		return 0;
@@ -4047,32 +4049,14 @@ inline_finish_pieces(
 	}
 
 	/*
-	 * The preserved white space that ends the line hangs where it does not fit: it reaches no further than the line's
-	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
+	 * Measure the preserved white space that ends the line so justification distributes the room left before it,
+	 * and trimming then clamps any hanging white space past the line's end.
 	 */
+	hung = 0;
 	if (hang_fragment != SIZE_MAX) {
-		hung = 0;
 		for (index = hang_fragment; index < piece_count; index++) {
 			if (line.fragments[index].edge == 0)
 				hung += line.fragments[index].width;
-		}
-		limit = x - hung;
-		if (limit < line_width)
-			limit = line_width;
-		if (x > limit) {
-			shift = x - limit;
-			for (index = piece_count; index > hang_fragment && shift > 0; index--) {
-				fragment = &line.fragments[index - 1U];
-				if (fragment->edge != 0)
-					continue;
-				grow = fragment->width < shift ? fragment->width : shift;
-				fragment->width -= grow;
-				fragment->hang = grow;
-				shift -= grow;
-			}
-			for (index = hang_fragment + 1U; index < piece_count; index++)
-				line.fragments[index].x = line.fragments[index - 1U].x + line.fragments[index - 1U].width;
-			x = limit;
 		}
 	}
 
@@ -4082,22 +4066,22 @@ inline_finish_pieces(
 	 * growth.  The preserved white space that ends the line does not grow.
 	 */
 	gaps = 0;
-	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x) {
+	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x - hung) {
 		for (index = start; index < hang_piece; index++)
 			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
 	}
 
 	/* A ruby's annotation narrower than its base spreads its characters over it. */
 	ruby_share = 0;
-	if (box->ruby_spread && line_width > x) {
+	if (box->ruby_spread && line_width > x - hung) {
 		for (index = start; index < hang_piece; index++)
 			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
-		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, line_width - x, layout_from_px(box->style->font_size));
+		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, line_width - (x - hung), layout_from_px(box->style->font_size));
 		if (ruby_share == 0)
 			gaps = 0;
 	}
 	if (gaps != 0) {
-		room = line_width - x;
+		room = line_width - (x - hung);
 		if (box->ruby_spread)
 			room = ruby_share * (layout_unit)gaps;
 		share = room / (layout_unit)gaps;
@@ -4120,6 +4104,31 @@ inline_finish_pieces(
 			at++;
 		}
 		x += shift;
+	}
+
+	/*
+	 * The preserved white space that ends the line hangs where it does not fit: it reaches no further than the line's
+	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
+	 */
+	if (hang_fragment != SIZE_MAX) {
+		limit = x - hung;
+		if (limit < line_width)
+			limit = line_width;
+		if (x > limit) {
+			shift = x - limit;
+			for (index = piece_count; index > hang_fragment && shift > 0; index--) {
+				fragment = &line.fragments[index - 1U];
+				if (fragment->edge != 0)
+					continue;
+				grow = fragment->width < shift ? fragment->width : shift;
+				fragment->width -= grow;
+				fragment->hang = grow;
+				shift -= grow;
+			}
+			for (index = hang_fragment + 1U; index < piece_count; index++)
+				line.fragments[index].x = line.fragments[index - 1U].x + line.fragments[index - 1U].width;
+			x = limit;
+		}
 	}
 
 	/* vertical-align places the pieces, and the line grows to hold them over the strut. */
