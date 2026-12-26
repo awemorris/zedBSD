@@ -768,6 +768,59 @@ uint32_t arc4random_uniform(uint32_t upper)
 { if (upper < 2) return 0; uint32_t minimum = (uint32_t)(-upper) % upper, value; do value = arc4random(); while (value < minimum); return value % upper; }
 void srandomdev(void) { srand(arc4random()); }
 
+void __stdlib_fork_prepare(void);
+void __stdlib_fork_parent(void);
+void __stdlib_fork_child(void);
+
+/*
+ * Holds the stdlib spin locks across fork().
+ *
+ * Acquiring handler_lock and random_lock before the copy ensures that no
+ * other thread is mid-update on the exit-handler table or the fallback
+ * random state when the child's address space is snapshotted.
+ */
+void
+__stdlib_fork_prepare(
+	void)
+{
+	/* Takes the exit-handler lock first, then the fallback-random lock. */
+	lock_handlers();
+	while (__atomic_exchange_n(&random_lock, 1U, __ATOMIC_ACQUIRE) != 0)
+		;
+}
+
+/*
+ * Releases the stdlib spin locks in the parent after fork() (or on failure).
+ */
+void
+__stdlib_fork_parent(
+	void)
+{
+	/* Releases the locks in reverse acquisition order. */
+	__atomic_store_n(&random_lock, 0U, __ATOMIC_RELEASE);
+	unlock_handlers();
+}
+
+/*
+ * Re-seeds the fallback random state and releases the stdlib spin locks in
+ * the child after fork().
+ *
+ * Clearing random_counter forces the child to seed from its own process ID
+ * and clocks on its first fallback draw, so parent and child do not emit the
+ * same byte stream.
+ */
+void
+__stdlib_fork_child(
+	void)
+{
+	/* Invalidates the inherited fallback random state for the child. */
+	random_counter = 0;
+
+	/* Releases the locks in reverse acquisition order. */
+	__atomic_store_n(&random_lock, 0U, __ATOMIC_RELEASE);
+	unlock_handlers();
+}
+
 /*
  * Runs a command with /bin/sh and waits for it to end, as C and POSIX
  * system() does.
