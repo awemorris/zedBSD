@@ -1564,6 +1564,7 @@ double dom_meter_position(const struct dom_element *element, int *range);
 int dom_control_kind(const struct dom_element *element);
 struct dom_control *dom_control_of(struct dom_element *element);
 int dom_control_value(struct dom_element *element, struct wb_units *out);
+size_t dom_textarea_text_length(const struct dom_element *element);
 
 /* Native input text prepares owned storage before changing dirty value state. */
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
