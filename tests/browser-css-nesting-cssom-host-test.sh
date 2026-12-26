@@ -111,7 +111,25 @@ check('ins-trailing-comment', tryIns(sy, 'b{top:1px} /*x*/') === '0:& b { top: 1
 check('ins-bad-decl', [tryIns(sy, 'nope:1px'), tryIns(sy, 'top:zz'), tryIns(sy, 'b,{}')].join() === 'SyntaxError,SyntaxError,SyntaxError', tryIns(sy, 'top:zz'));
 s2.remove();
 
-// 7. Prototype tampering safety.
+// 7. A rule taken out has no parent and no sheet, nor have the rules inside it a sheet; the rest keep theirs.
+var s3 = document.createElement('style');
+s3.textContent = '@media all{.g1{top:1px} .g2{top:2px}} .g3{top:3px} .g4{top:4px}';
+document.head.appendChild(s3);
+var S3 = s3.sheet, media = S3.cssRules[0], g1 = media.cssRules[0], g2 = media.cssRules[1], g3 = S3.cssRules[1], g4 = S3.cssRules[2];
+function home(r) { return (r.parentRule === null ? '-' : r.parentRule === media ? 'media' : '?') + (r.parentStyleSheet === null ? '-' : r.parentStyleSheet === S3 ? 'sheet' : '?'); }
+check('home-before', [media, g1, g3].map(home).join() === '-sheet,mediasheet,-sheet', [media, g1, g3].map(home).join());
+media.deleteRule(0);
+check('home-nested', [media, g1, g2].map(home).join() === '-sheet,--,mediasheet', [media, g1, g2].map(home).join());
+S3.deleteRule(0);
+check('home-deleted', [media, g2, g3, g4].map(home).join() === '--,media-,-sheet,-sheet', [media, g2, g3, g4].map(home).join());
+check('home-same', S3.cssRules[0] === g3 && S3.cssRules[1] === g4 && S3.cssRules.length === 2, S3.cssRules.length);
+check('gone-text', media.cssText.indexOf('.g2') > 0 && g1.cssText === '.g1 { top: 1px; }', g1.cssText);
+function thrown(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+check('delete-errors', [thrown(function () { S3.deleteRule(); }), thrown(function () { S3.deleteRule(9); }), thrown(function () { S3.deleteRule(-1); })].join() === 'TypeError,IndexSizeError,IndexSizeError',
+	[thrown(function () { S3.deleteRule(); }), thrown(function () { S3.deleteRule(9); })].join());
+s3.remove();
+
+// 8. Prototype tampering safety.
 var origSplit = String.prototype.split;
 var origMap = Array.prototype.map;
 var origJoin = Array.prototype.join;
