@@ -505,14 +505,23 @@ input_focus_node(
 	struct dom_document *shown;
 	struct dom_element *area;
 	struct dom_element *focused;
+	struct dom_element *host;
+	struct bind_window *window;
 	struct bind_origin pressed;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
 	long order;
+	int backward;
 	int delegated;
 	int depth;
 	int focusable;
 	int editing;
+	int extending;
 	int fixed;
 	int visible;
+	int selected;
 	int error;
 
 	/* The node's document (the iframe's when it is in one, the page's own when there is no node). */
@@ -580,7 +589,17 @@ input_focus_node(
 	visible = 0;
 	if (node != NULL)
 		visible = input_ring_always((const struct dom_element *)node);
+
+	/* A mouse press with shift on an editing host extends the selection: the host's focus must not put the caret first. */
+	extending = 0;
+	if (node != NULL && pointer->contact == 0U && (pointer->modifiers & BIND_MOD_SHIFT) != 0U) {
+		host = page_editing_host_of_node(node);
+		extending = host != NULL && &host->node == node;
+	}
+
+	page->press_extending = extending ? node : NULL;
 	error = input_set_focus_in(page, document, (struct dom_element *)node, visible);
+	page->press_extending = NULL;
 	if (error != 0)
 		return error;
 	page->press_fixed = fixed;
@@ -608,6 +627,17 @@ input_focus_node(
 		error = page_text_press(page, focused, pointer);
 		if (error != 0)
 			return error;
+	}
+
+	/* A press with shift that found no selection to extend leaves the caret at the start of the host it focused. */
+	if (extending && focused != NULL && &focused->node == node) {
+		window = page_input_window(page, &focused->node);
+		selected = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+		if (!selected) {
+			error = bind_selection_place(window, &focused->node, 0);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the focus is where the press landed. */
@@ -1431,6 +1461,22 @@ page_focus_fixup(
 
 	/* Succeeded: the focus left the element. */
 	return 0;
+}
+
+/*
+ * Whether a press with shift is moving the focus to a node (bind_host.press_extends): the focus of an editing host
+ * then leaves the selection where it starts.
+ */
+int
+page_press_extends(
+	void *context,
+	const struct dom_node *node)
+{
+	struct page *page;
+
+	/* The node belongs to the page of its document, which keeps the press. */
+	page = page_of_document(context, node->document);
+	return node == page->press_extending;
 }
 
 /*

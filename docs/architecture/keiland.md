@@ -377,7 +377,9 @@ it, canceling `mousemove` does not.
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift
   extends from where the selection started (the unit of the press or drag that
-  made it, else its anchor, as a caret). Text of `user-select: all`, outside
+  made it, else its anchor, as a caret); where it focuses an editing host, the
+  focus does not put the caret at the host's start, so the start is not lost.
+  Text of `user-select: all`, outside
   the editing hosts, is taken whole by a press on it, not by a drag into it.
   The words are those of `Selection.modify` and the keys that move by words
   ([selection-modify.js](../../userland/desktop/libbrowser/bind/prelude/selection-modify.js)):

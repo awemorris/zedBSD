@@ -290,6 +290,8 @@
       st = state(s);
       r = live(st);
       if (r && hostOf(START_NODE(r)) === host) return;
+      // A press with shift extends from where the selection started instead.
+      if (native.pressExtends(host)) return;
       for (n = host; n.firstChild && n.nodeType === 1; n = n.firstChild);
       set(st, point(st, n.nodeType === 3 ? n : host, 0), false);
     }, true);

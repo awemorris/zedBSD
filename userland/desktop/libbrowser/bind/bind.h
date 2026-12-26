@@ -1062,6 +1062,8 @@ struct bind_host {
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
+	/* Whether a press with shift is moving the focus to this node, which keeps the selection where it starts (may be NULL). */
+	int (*press_extends)(void *context, const struct dom_node *node);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
 	/*
