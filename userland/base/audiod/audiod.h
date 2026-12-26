@@ -37,6 +37,15 @@ struct audiod_stream {
 	struct audiod_shm_header *shm;
 	uint8_t *ring;
 	size_t shm_bytes;
+
+	/* The ring's shape as it was made.  The header tells the client the same, and what the client writes there is never read back. */
+	uint32_t format;
+	uint32_t channels;
+	uint32_t rate;
+	uint32_t frame_bytes;
+	uint32_t capacity_frames;
+	uint32_t period_frames;
+
 	unsigned running;
 	unsigned draining;
 	unsigned broken;

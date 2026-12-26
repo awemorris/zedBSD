@@ -461,7 +461,7 @@ handle_message(
 		created.header.serial = request.header.serial;
 		created.header.stream = request.header.stream;
 		created.shm_bytes = (uint32_t)stream->shm_bytes;
-		created.capacity_frames = stream->shm->capacity_frames;
+		created.capacity_frames = stream->capacity_frames;
 		send_message(client, &created, sizeof(created), fd);
 		close(fd);
 		return;
@@ -734,6 +734,12 @@ create_stream(
 	stream->shm = shm;
 	stream->ring = (uint8_t *)memory + AUDIOD_SHM_HEADER;
 	stream->shm_bytes = bytes;
+	stream->format = request->format;
+	stream->channels = request->channels;
+	stream->rate = request->rate;
+	stream->frame_bytes = audiod_frame_bytes(request->format, request->channels);
+	stream->capacity_frames = capacity;
+	stream->period_frames = period;
 	stream->volume_left = AUDIOD_VOLUME_UNITY;
 	stream->volume_right = AUDIOD_VOLUME_UNITY;
 	audiod_stream_rates(stream, &audiod_device);
