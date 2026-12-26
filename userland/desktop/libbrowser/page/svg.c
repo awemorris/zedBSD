@@ -13430,113 +13430,234 @@ svg_marker_path_read(
 	size_t *scount,
 	size_t *scap)
 {
+	struct svg_marker_seg seg;
 	struct wb_buffer buffer;
 	const char *text;
-	const char *p;
+	const char *cursor;
+	float v[6];
+	float x;
+	float y;
+	float sx;
+	float sy;
+	float cx;
+	float cy;
+	float nx;
+	float ny;
+	float x1;
+	float y1;
+	float x2;
+	float y2;
+	char cmd;
+	char prev;
+	int new_sub;
+	int rel;
+	int ho;
+	int hi;
+	int large;
+	int sweep;
 	int error;
 
+	/* Walks path commands, computing exact endpoint tangents for lines, Beziers and arcs. */
+	x = 0.0f;
+	y = 0.0f;
+	sx = 0.0f;
+	sy = 0.0f;
+	cx = 0.0f;
+	cy = 0.0f;
+	cmd = 0;
+	prev = 0;
+	new_sub = 1;
 	error = 0;
-	{
-		float x = 0.0f, y = 0.0f, sx = 0.0f, sy = 0.0f, cx = 0.0f, cy = 0.0f;
-		char cmd = 0, prev = 0;
-		int new_sub = 1;
-		wb_buffer_init(&buffer);
-		text = svg_attribute(element, "d", &buffer);
-		p = text;
-		while (p != NULL && error == 0) {
-			svg_skip(&p);
-			if (*p == '\0') break;
-			if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')) { cmd = *p++; }
-			else if (cmd == 0) break;
-			if (cmd == 'Z' || cmd == 'z') {
-				struct svg_marker_seg s = { x, y, sx, sy, 0.0f, 0.0f, 0, new_sub, 1 };
-				s.has_dir = svg_marker_dir(sx - x, sy - y, &s.out_a);
-				s.in_a = s.out_a;
-				error = svg_marker_push_seg(segs, scount, scap, &s);
-				x = sx; y = sy; cx = x; cy = y; prev = cmd; new_sub = 1; cmd = 0;
-				continue;
-			}
-			float v[6];
-			if (cmd == 'M' || cmd == 'm') {
-				if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1])) break;
-				x = (cmd == 'm') ? x + v[0] : v[0];
-				y = (cmd == 'm') ? y + v[1] : v[1];
-				sx = cx = x; sy = cy = y; new_sub = 1; prev = cmd;
-				cmd = (cmd == 'm') ? 'l' : 'L';
-			} else if (cmd == 'L' || cmd == 'l' || cmd == 'H' || cmd == 'h' || cmd == 'V' || cmd == 'v') {
-				float nx = x, ny = y;
-				if (cmd == 'L' || cmd == 'l') {
-					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1])) break;
-					nx = (cmd == 'l') ? x + v[0] : v[0]; ny = (cmd == 'l') ? y + v[1] : v[1];
-				} else if (cmd == 'H' || cmd == 'h') {
-					if (!svg_number(&p, &v[0])) break;
-					nx = (cmd == 'h') ? x + v[0] : v[0];
-				} else {
-					if (!svg_number(&p, &v[0])) break;
-					ny = (cmd == 'v') ? y + v[0] : v[0];
-				}
-				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
-				s.has_dir = svg_marker_dir(nx - x, ny - y, &s.out_a);
-				s.in_a = s.out_a;
-				error = svg_marker_push_seg(segs, scount, scap, &s);
-				x = cx = nx; y = cy = ny; new_sub = 0; prev = cmd;
-			} else if (cmd == 'C' || cmd == 'c' || cmd == 'S' || cmd == 's') {
-				float x1, y1, x2, y2, nx, ny;
-				int rel = (cmd == 'c' || cmd == 's');
-				if (cmd == 'C' || cmd == 'c') {
-					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) ||
-					    !svg_number(&p, &v[3]) || !svg_number(&p, &v[4]) || !svg_number(&p, &v[5])) break;
-					x1 = rel ? x + v[0] : v[0]; y1 = rel ? y + v[1] : v[1];
-					x2 = rel ? x + v[2] : v[2]; y2 = rel ? y + v[3] : v[3];
-					nx = rel ? x + v[4] : v[4]; ny = rel ? y + v[5] : v[5];
-				} else {
-					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) || !svg_number(&p, &v[3])) break;
-					x1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * x - cx : x;
-					y1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * y - cy : y;
-					x2 = rel ? x + v[0] : v[0]; y2 = rel ? y + v[1] : v[1];
-					nx = rel ? x + v[2] : v[2]; ny = rel ? y + v[3] : v[3];
-				}
-				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
-				int ho = svg_marker_dir(x1 - x, y1 - y, &s.out_a) || svg_marker_dir(x2 - x, y2 - y, &s.out_a) || svg_marker_dir(nx - x, ny - y, &s.out_a);
-				int hi = svg_marker_dir(nx - x2, ny - y2, &s.in_a) || svg_marker_dir(nx - x1, ny - y1, &s.in_a) || svg_marker_dir(nx - x, ny - y, &s.in_a);
-				s.has_dir = ho && hi;
-				error = svg_marker_push_seg(segs, scount, scap, &s);
-				cx = x2; cy = y2; x = nx; y = ny; new_sub = 0; prev = cmd;
-			} else if (cmd == 'Q' || cmd == 'q' || cmd == 'T' || cmd == 't') {
-				float x1, y1, nx, ny;
-				int rel = (cmd == 'q' || cmd == 't');
-				if (cmd == 'Q' || cmd == 'q') {
-					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) || !svg_number(&p, &v[3])) break;
-					x1 = rel ? x + v[0] : v[0]; y1 = rel ? y + v[1] : v[1];
-					nx = rel ? x + v[2] : v[2]; ny = rel ? y + v[3] : v[3];
-				} else {
-					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1])) break;
-					x1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * x - cx : x;
-					y1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * y - cy : y;
-					nx = rel ? x + v[0] : v[0]; ny = rel ? y + v[1] : v[1];
-				}
-				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
-				int ho = svg_marker_dir(x1 - x, y1 - y, &s.out_a) || svg_marker_dir(nx - x, ny - y, &s.out_a);
-				int hi = svg_marker_dir(nx - x1, ny - y1, &s.in_a) || svg_marker_dir(nx - x, ny - y, &s.in_a);
-				s.has_dir = ho && hi;
-				error = svg_marker_push_seg(segs, scount, scap, &s);
-				cx = x1; cy = y1; x = nx; y = ny; new_sub = 0; prev = cmd;
-			} else if (cmd == 'A' || cmd == 'a') {
-				float nx, ny;
-				int large, sweep;
-				if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) ||
-				    !svg_flag(&p, &large) || !svg_flag(&p, &sweep) || !svg_number(&p, &v[3]) || !svg_number(&p, &v[4])) break;
-				nx = (cmd == 'a') ? x + v[3] : v[3]; ny = (cmd == 'a') ? y + v[4] : v[4];
-				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
-				s.has_dir = svg_marker_arc_tangents(x, y, v[0], v[1], v[2], large, sweep, nx, ny, &s.out_a, &s.in_a);
-				error = svg_marker_push_seg(segs, scount, scap, &s);
-				x = cx = nx; y = cy = ny; new_sub = 0; prev = cmd;
-			} else {
-				break;
-			}
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "d", &buffer);
+	cursor = text;
+	while (cursor != NULL && error == 0) {
+		svg_skip(&cursor);
+		if (*cursor == '\0')
+			break;
+		if ((*cursor >= 'A' && *cursor <= 'Z') || (*cursor >= 'a' && *cursor <= 'z')) {
+			cmd = *cursor;
+			cursor++;
+		} else if (cmd == 0) {
+			break;
 		}
-		wb_buffer_release(&buffer);
+		if (cmd == 'Z' || cmd == 'z') {
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = sx;
+			seg.y1 = sy;
+			seg.start = new_sub;
+			seg.closed = 1;
+			seg.has_dir = svg_marker_dir(sx - x, sy - y, &seg.out_a);
+			seg.in_a = seg.out_a;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			x = sx;
+			y = sy;
+			cx = x;
+			cy = y;
+			prev = cmd;
+			new_sub = 1;
+			cmd = 0;
+			continue;
+		}
+		if (cmd == 'M' || cmd == 'm') {
+			if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]))
+				break;
+			x = cmd == 'm' ? x + v[0] : v[0];
+			y = cmd == 'm' ? y + v[1] : v[1];
+			sx = x;
+			sy = y;
+			cx = x;
+			cy = y;
+			new_sub = 1;
+			prev = cmd;
+			cmd = cmd == 'm' ? 'l' : 'L';
+		} else if (cmd == 'L' || cmd == 'l' || cmd == 'H' || cmd == 'h' || cmd == 'V' || cmd == 'v') {
+			nx = x;
+			ny = y;
+			if (cmd == 'L' || cmd == 'l') {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]))
+					break;
+				nx = cmd == 'l' ? x + v[0] : v[0];
+				ny = cmd == 'l' ? y + v[1] : v[1];
+			} else if (cmd == 'H' || cmd == 'h') {
+				if (!svg_number(&cursor, &v[0]))
+					break;
+				nx = cmd == 'h' ? x + v[0] : v[0];
+			} else {
+				if (!svg_number(&cursor, &v[0]))
+					break;
+				ny = cmd == 'v' ? y + v[0] : v[0];
+			}
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			seg.has_dir = svg_marker_dir(nx - x, ny - y, &seg.out_a);
+			seg.in_a = seg.out_a;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			x = nx;
+			y = ny;
+			cx = nx;
+			cy = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else if (cmd == 'C' || cmd == 'c' || cmd == 'S' || cmd == 's') {
+			rel = cmd == 'c' || cmd == 's';
+			if (cmd == 'C' || cmd == 'c') {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+				    !svg_number(&cursor, &v[2]) || !svg_number(&cursor, &v[3]) ||
+				    !svg_number(&cursor, &v[4]) || !svg_number(&cursor, &v[5]))
+					break;
+				x1 = rel ? x + v[0] : v[0];
+				y1 = rel ? y + v[1] : v[1];
+				x2 = rel ? x + v[2] : v[2];
+				y2 = rel ? y + v[3] : v[3];
+				nx = rel ? x + v[4] : v[4];
+				ny = rel ? y + v[5] : v[5];
+			} else {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+				    !svg_number(&cursor, &v[2]) || !svg_number(&cursor, &v[3]))
+					break;
+				x1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * x - cx : x;
+				y1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * y - cy : y;
+				x2 = rel ? x + v[0] : v[0];
+				y2 = rel ? y + v[1] : v[1];
+				nx = rel ? x + v[2] : v[2];
+				ny = rel ? y + v[3] : v[3];
+			}
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			ho = svg_marker_dir(x1 - x, y1 - y, &seg.out_a);
+			if (!ho)
+				ho = svg_marker_dir(x2 - x, y2 - y, &seg.out_a);
+			if (!ho)
+				ho = svg_marker_dir(nx - x, ny - y, &seg.out_a);
+			hi = svg_marker_dir(nx - x2, ny - y2, &seg.in_a);
+			if (!hi)
+				hi = svg_marker_dir(nx - x1, ny - y1, &seg.in_a);
+			if (!hi)
+				hi = svg_marker_dir(nx - x, ny - y, &seg.in_a);
+			seg.has_dir = ho && hi;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			cx = x2;
+			cy = y2;
+			x = nx;
+			y = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else if (cmd == 'Q' || cmd == 'q' || cmd == 'T' || cmd == 't') {
+			rel = cmd == 'q' || cmd == 't';
+			if (cmd == 'Q' || cmd == 'q') {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+				    !svg_number(&cursor, &v[2]) || !svg_number(&cursor, &v[3]))
+					break;
+				x1 = rel ? x + v[0] : v[0];
+				y1 = rel ? y + v[1] : v[1];
+				nx = rel ? x + v[2] : v[2];
+				ny = rel ? y + v[3] : v[3];
+			} else {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]))
+					break;
+				x1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * x - cx : x;
+				y1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * y - cy : y;
+				nx = rel ? x + v[0] : v[0];
+				ny = rel ? y + v[1] : v[1];
+			}
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			ho = svg_marker_dir(x1 - x, y1 - y, &seg.out_a);
+			if (!ho)
+				ho = svg_marker_dir(nx - x, ny - y, &seg.out_a);
+			hi = svg_marker_dir(nx - x1, ny - y1, &seg.in_a);
+			if (!hi)
+				hi = svg_marker_dir(nx - x, ny - y, &seg.in_a);
+			seg.has_dir = ho && hi;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			cx = x1;
+			cy = y1;
+			x = nx;
+			y = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else if (cmd == 'A' || cmd == 'a') {
+			if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+			    !svg_number(&cursor, &v[2]) || !svg_flag(&cursor, &large) ||
+			    !svg_flag(&cursor, &sweep) || !svg_number(&cursor, &v[3]) ||
+			    !svg_number(&cursor, &v[4]))
+				break;
+			nx = cmd == 'a' ? x + v[3] : v[3];
+			ny = cmd == 'a' ? y + v[4] : v[4];
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			seg.has_dir = svg_marker_arc_tangents(x, y, v[0], v[1], v[2], large, sweep, nx, ny, &seg.out_a, &seg.in_a);
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			x = nx;
+			y = ny;
+			cx = nx;
+			cy = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else {
+			break;
+		}
 	}
+	wb_buffer_release(&buffer);
 	return error;
 }
 
