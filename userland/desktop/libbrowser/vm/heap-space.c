@@ -91,6 +91,7 @@ static PORTABLE_ALWAYS_INLINE struct vm_cell *space_new_next(struct heap_space *
 static struct vm_cell *space_new_slow(struct heap_space *space, const struct vm_cell_type *type, size_t bytes);
 static int space_may_collect(const struct heap_space *space);
 static int space_collect(struct heap_space *space, int old, int release);
+static int space_collect_counted(struct heap_space *space, int old, int release);
 static void space_short_collect(struct heap_space *space, size_t bytes, int small);
 static void space_short_settle(struct heap_space *space, uint64_t before);
 static int space_short_worth(const struct heap_space *space, int small);
@@ -768,7 +769,6 @@ space_collect(
 	int old,
 	int release)
 {
-	uint64_t began;
 	int error;
 
 	assert(space->no_gc == 0U);
@@ -778,11 +778,32 @@ space_collect(
 	/* From here on an allocation is an error: a visit or a finalize has made it. */
 	space->collecting = 1;
 
-	/* What the program did since the last collection. */
-	if (space->modes.verify != 0U)
-		heap_verify(space, "before a collection");
+	/* The collection, or between two checks: of what the program did since the last one, and of what this one did. */
+	if (space->modes.verify == 0U) {
+		error = space_collect_counted(space, old, release);
+	} else {
+		heap_verify(space, "before a collection", 0);
+		error = space_collect_counted(space, old, release);
+		heap_verify(space, "after a collection", old);
+	}
 
-	/* Collects, and counts it and the time it took. */
+	/* The cells are made where the collection left the nursery. */
+	space->collecting = 0;
+	space_nursery_open(space);
+	return error;
+}
+
+/* Runs a collection, and counts it and the time it took: 0, or ENOMEM for a copy that did not begin. */
+static int
+space_collect_counted(
+	struct heap_space *space,
+	int old,
+	int release)
+{
+	uint64_t began;
+	int error;
+
+	/* The time is that of the collection alone. */
 	began = wb_os_monotonic_ns();
 	error = 0;
 	if (old) {
@@ -808,13 +829,7 @@ space_collect(
 		}
 	}
 
-	/* What the collection did. */
-	if (space->modes.verify != 0U)
-		heap_verify(space, "after a collection");
-
-	/* The cells are made where the collection left the nursery. */
-	space->collecting = 0;
-	space_nursery_open(space);
+	/* Succeeded, or the copy found no memory. */
 	return error;
 }
 

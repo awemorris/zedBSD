@@ -436,7 +436,9 @@ void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
  * object.  Between its making and its tie nothing may collect, for a copy does
  * not find the slots of an owned body without an object, and a marking frees
  * it; what is in it and takes a collection to make is made before the body, or
- * stored after the tie.
+ * stored after the tie.  Who gives up a body it cannot tie leaves no cell in its
+ * slots: until the next marking frees it a check of the heap takes one for a
+ * cell that is about to be lost.
  */
 struct vm_native *vm_native_new(struct vm_heap *heap, const struct vm_native_class *class, size_t bytes);
 

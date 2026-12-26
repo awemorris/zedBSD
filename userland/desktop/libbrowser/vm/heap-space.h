@@ -248,6 +248,9 @@ struct vm_visitor {
 	/* HEAP_PHASE_CHECK: given each slot, or each fixed cell, with context. */
 	void (*check)(struct vm_visitor *visitor, const vm_value *slot, const void *fixed);
 	void *context;
+	/* HEAP_PHASE_CHECK: what kind of roots is visited, for a report, and the flags of a function of vm_root_add (VM_ROOT_). */
+	const char *root;
+	unsigned root_flags;
 };
 
 /* What the collections did, for the statistics and the tests. */
@@ -272,6 +275,9 @@ struct heap_counts {
 	size_t held_bytes;
 	size_t held_most;
 	size_t finalized;
+	/* What the checks of modes.verify found, and those for which there was no memory. */
+	size_t faults;
+	size_t unchecked;
 };
 
 /* Finds the values that wait for a key, while a collection works through the ephemerons (vm/heap-weak.c). */
@@ -315,6 +321,8 @@ struct heap_space {
 	struct heap_chunk *spare;
 	size_t spare_count;
 	size_t spare_wanted;
+	/* What copied_bytes and promoted_bytes together come to at most by the end of the copy for which the spare chunks were last reckoned. */
+	uint64_t copy_most;
 	/* The free pieces, and a bit for each list that has one. */
 	struct heap_piece *pieces[HEAP_PIECE_LISTS];
 	uint64_t piece_bits[2];
@@ -432,11 +440,12 @@ int heap_is_forbidden(void);
 /*
  * vm/heap-region.c, where nothing collects.
  *
- * No free place among the tenured cells is poisoned yet.  Whoever does that
- * (modes.poison) leaves its struct heap_piece alone, and has heap_piece_give
- * unpoison the one it is about to write: heap_tenure_take gives the rest of a
- * place back, which begins within the poisoned part.  Who takes a place
- * unpoisons all of it.
+ * With modes.poison a free place among the tenured cells is poisoned but for
+ * its struct heap_piece, by the sweep that finds it and where a chunk is put
+ * in use.  heap_piece_give unpoisons the one it is about to write, for the rest
+ * of a place that was taken begins within the poisoned part; who takes a place
+ * unpoisons all of it.  Memory that goes back to the system is not poisoned:
+ * its addresses may be somebody else's next.
  */
 int heap_fail_now(struct heap_space *space);
 void *heap_memory_take(struct heap_space *space, size_t bytes);
@@ -574,8 +583,13 @@ void heap_weak_marked(struct vm_visitor *visitor);
 void heap_weak_settle(struct heap_space *space);
 void heap_index_reached(struct heap_space *space, const struct vm_cell *key);
 
-/* vm/heap-verify.c */
-void heap_verify(struct heap_space *space, const char *when);
+/*
+ * vm/heap-verify.c.  heap_verify is called where a collection begins or has
+ * ended; marked says that it was one of the old cells, after which no slot has
+ * a stale object.  It changes nothing in the heap but counts.faults and
+ * counts.unchecked.
+ */
+void heap_verify(struct heap_space *space, const char *when, int marked);
 void heap_poison(void *memory, size_t bytes);
 void heap_unpoison(void *memory, size_t bytes);
 

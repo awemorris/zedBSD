@@ -196,23 +196,29 @@ heap_roots_visit(
 		space->pin_peak = space->head.pin_count;
 
 	/* The pins of the running functions. */
+	visitor->root = "a pin";
 	root_visit_pins(visitor);
 
 	/* The slots that live long. */
+	visitor->root = "a global slot";
 	for (index = 0; index < space->globals.count; index++)
 		vm_visit_value(visitor, space->globals.items[index]);
 
 	/* The structures that visit their own slots; a copy moves none of the fixed cells. */
+	visitor->root = "a root function";
 	roots = space->roots.items;
 	for (index = 0; index < space->roots.count; index++) {
 		if (visitor->phase == HEAP_PHASE_COPY && (roots[index].flags & VM_ROOT_FIXED_ONLY) != 0U)
 			continue;
 
 		/* The function reads its structure. */
+		visitor->root_flags = roots[index].flags;
 		roots[index].visit(visitor, roots[index].context);
 	}
 
 	/* The roots the heap knows no table of. */
+	visitor->root = "the user's roots";
+	visitor->root_flags = 0;
 	if (space->hooks.roots != NULL)
 		space->hooks.roots(visitor, space->hooks.context);
 

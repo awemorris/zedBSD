@@ -53,7 +53,6 @@ vm_native_new(
 	int error;
 
 	assert((class->cell.flags & VM_CELL_NATIVE) != 0U);
-	assert(class->cell.weak == NULL);
 	assert((class->cell.visit == NULL) == ((class->cell.flags & VM_CELL_LEAF) != 0U));
 	assert(bytes >= sizeof(*native));
 
