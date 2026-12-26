@@ -5560,6 +5560,11 @@ geometry_textarea_size(
 	layout_unit height;
 	layout_unit width;
 	layout_unit widest;
+	double pad_width;
+	double pad_height;
+	double zoom;
+	double max_x;
+	double max_y;
 	size_t end;
 	int found;
 	int error;
@@ -5614,12 +5619,31 @@ geometry_textarea_size(
 		return;
 
 	/* With the padding around them, when they pass the padding box. */
+	pad_width = layout_to_px(first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
+	pad_height = layout_to_px(first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM]);
 	width = first->padding[CSS_LEFT] + widest + first->padding[CSS_RIGHT];
 	height += first->padding[CSS_TOP] + first->padding[CSS_BOTTOM];
 	if (layout_to_px(width) > box->scroll_width)
 		box->scroll_width = layout_to_px(width);
 	if (layout_to_px(height) > box->scroll_height)
 		box->scroll_height = layout_to_px(height);
+
+	/* Clamps any stored scroll offset to the textarea's current scrollable range. */
+	zoom = first->style->zoom_eff > 0.0f ? (double)first->style->zoom_eff : 1.0;
+	max_x = (box->scroll_width - pad_width) / zoom;
+	max_y = (box->scroll_height - pad_height) / zoom;
+	if (max_x < 0.0)
+		max_x = 0.0;
+	if (max_y < 0.0)
+		max_y = 0.0;
+	if (element->scroll_x > max_x)
+		element->scroll_x = max_x;
+	if (element->scroll_x < 0.0)
+		element->scroll_x = 0.0;
+	if (element->scroll_y > max_y)
+		element->scroll_y = max_y;
+	if (element->scroll_y < 0.0)
+		element->scroll_y = 0.0;
 }
 
 /*
