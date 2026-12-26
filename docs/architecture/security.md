@@ -569,8 +569,11 @@ the same way. `sudo --passkey` is the exception: it takes only a card that
 arrives at a reader while it waits ([sudo](#sudo)).
 
 **Registering.** Registration asks for exactly one security key: with two or
-more present it is refused (`many-keys`), so a rogue device cannot slip in
-its own credential. The settings page shows the key's name before
+more present it is refused (`many-keys`), so a second device cannot slip in
+its own credential. A USB key currently held by another program is not counted;
+if another card is lying on an NFC reader at that time, that card is registered,
+so leave only the intended key connected and clear the reader before adding a
+key. The settings page shows the key's name before
 the user touches it. The key makes a new non-resident ES256 credential with
 user verification. passkey-fido2 reads the key's answer itself: the
 relying-party hash, the user-present, user-verified and attested-data flags,
@@ -585,7 +588,8 @@ Keys page how it signs in (a line of /etc/passkey,
 Sign-in Methods shares; none, several or one that does not read are the
 defaults): the key's PIN and a touch (the default), a touch alone, or
 neither to unlock. The login screen always asks for a touch; only an unlock
-may go without one, and only after the lock screen's swipe. Without the
+may go without one, and the compositor sends `UNLOCK` only after the lock
+screen's swipe (`sessiond` itself does not see pointer or touch input). Without the
 PIN the key does not verify the user, so anyone who holds the key signs in
 with a touch; and a key left plugged in, or lying on an NFC reader (being
 in the field counts as a touch), signs in or unlocks for anyone at the
