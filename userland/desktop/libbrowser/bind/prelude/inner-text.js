@@ -19,50 +19,76 @@
         return sr;
       });
     }
+    // The members of nodes that the collection reads, as they were before any script of the page: a node of a closed
+    // shadow tree is never handed to a function of the page.
+    function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
+    var FIRST_CHILD = getter(g.Node.prototype, 'firstChild'), LAST_CHILD = getter(g.Node.prototype, 'lastChild'),
+        NEXT_SIBLING = getter(g.Node.prototype, 'nextSibling'), PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'),
+        IS_CONNECTED = getter(g.Node.prototype, 'isConnected'), TEXT_CONTENT = getter(g.Node.prototype, 'textContent'),
+        CHARACTER_DATA = getter(g.CharacterData.prototype, 'data'), TEXT_SLOT = getter(g.Text.prototype, 'assignedSlot'),
+        FIRST_ELEMENT = getter(g.Element.prototype, 'firstElementChild'), NEXT_ELEMENT = getter(g.Element.prototype, 'nextElementSibling'),
+        SHADOW_HOST = g.ShadowRoot ? getter(g.ShadowRoot.prototype, 'host') : null;
+    // The host of a shadow root, or null for what is none.
+    var hostOfRoot = function (node) {
+      if (!SHADOW_HOST || NODE_KIND(node) !== 11) return null;
+      try { return SHADOW_HOST(node); } catch (e) { return null; }
+    };
+    // The child of a node at a number, or null; and how many it has.
+    var childAt = function (node, offset) {
+      var child = FIRST_CHILD(node);
+      for (; child && offset > 0; offset--) child = NEXT_SIBLING(child);
+      return child;
+    };
+    var childCount = function (node) {
+      var child, count = 0;
+      for (child = FIRST_CHILD(node); child; child = NEXT_SIBLING(child)) count++;
+      return count;
+    };
+    var bare = function (array) { return OBJECT_SET_PROTOTYPE_OF(array, null); };
     var shadowRootOf = function (element) {
       var sr = WEAK_MAP_GET(SHADOW_ROOTS, element);
       if (sr !== undefined) return sr;
       return SHADOW_ROOT_GET ? SHADOW_ROOT_GET(element) : null;
     };
     var slottedSet = function (sr) {
-      var set = new SAFE_SET(), stack = [], cur, i, nodes;
+      var set = new SAFE_SET(), stack = bare([]), cur, i, nodes;
       if (!SLOT_ASSIGNED) return set;
-      for (cur = sr.firstChild; cur; cur = cur.nextSibling) stack[stack.length] = cur;
+      for (cur = FIRST_CHILD(sr); cur; cur = NEXT_SIBLING(cur)) stack[stack.length] = cur;
       while (stack.length > 0) {
         cur = stack[stack.length - 1];
         stack.length--;
         if (NODE_KIND(cur) !== 1) continue;
-        if (cur.localName === 'slot' && cur.namespaceURI === HTML_NS) {
+        if (ELEMENT_LOCAL_NAME(cur) === 'slot' && ELEMENT_NAMESPACE(cur) === HTML_NS) {
           nodes = SLOT_ASSIGNED(cur, { __proto__: null, flatten: true });
           for (i = 0; i < nodes.length; i++) SET_ADD(set, nodes[i]);
         }
-        for (cur = cur.firstChild; cur; cur = cur.nextSibling) stack[stack.length] = cur;
+        for (cur = FIRST_CHILD(cur); cur; cur = NEXT_SIBLING(cur)) stack[stack.length] = cur;
       }
       return set;
     };
     var HTML_NS = 'http://www.w3.org/1999/xhtml';
     var isClosedDetails = function (element) {
-      return element.localName === 'details' && element.namespaceURI === HTML_NS && !ELEMENT_HAS_ATTRIBUTE(element, 'open');
+      return ELEMENT_LOCAL_NAME(element) === 'details' && ELEMENT_NAMESPACE(element) === HTML_NS && !ELEMENT_HAS_ATTRIBUTE(element, 'open');
     };
     var firstSummary = function (details) {
-      for (var c = details.firstChild; c; c = c.nextSibling) {
-        if (NODE_KIND(c) === 1 && c.localName === 'summary' && c.namespaceURI === HTML_NS) return c;
+      for (var c = FIRST_CHILD(details); c; c = NEXT_SIBLING(c)) {
+        if (NODE_KIND(c) === 1 && ELEMENT_LOCAL_NAME(c) === 'summary' && ELEMENT_NAMESPACE(c) === HTML_NS) return c;
       }
       return null;
     };
     var isInertElement = function (element) {
-      return element.namespaceURI === HTML_NS && ELEMENT_HAS_ATTRIBUTE(element, 'inert');
+      return ELEMENT_NAMESPACE(element) === HTML_NS && ELEMENT_HAS_ATTRIBUTE(element, 'inert');
     };
     var inClosedDetails = function (element) {
       for (var n = element, p; n; n = p) {
         p = NODE_PARENT(n);
         if (p && NODE_KIND(p) === 1 && isClosedDetails(p) && n !== firstSummary(p)) return true;
-        if (!p && NODE_KIND(n) === 11) p = n.host;
+        if (!p) p = hostOfRoot(n);
       }
       return false;
     };
     var hasInertAncestor = function (element) {
-      for (var n = element; n; n = NODE_PARENT(n) || (NODE_KIND(n) === 11 ? n.host : null)) {
+      for (var n = element; n; n = NODE_PARENT(n) || hostOfRoot(n)) {
         if (NODE_KIND(n) === 1 && isInertElement(n)) return true;
       }
       return false;
@@ -88,13 +114,13 @@
     // Atomic replaced elements that occupy inline layout inside a cell/block even without text children.
     var atomicContent = { __proto__: null, 'input': 1, 'img': 1, 'textarea': 1, 'canvas': 1, 'video': 1, 'iframe': 1, 'progress': 1, 'meter': 1, 'svg': 1, 'object': 1, 'embed': 1, 'hr': 1, 'button': 1 };
     var childrenHidden = function (element) {
-      return replaced[element.localName] === 1 && element.namespaceURI === 'http://www.w3.org/1999/xhtml';
+      return NODE_KIND(element) === 1 && replaced[ELEMENT_LOCAL_NAME(element)] === 1 && ELEMENT_NAMESPACE(element) === 'http://www.w3.org/1999/xhtml';
     };
     // Whether the element has a box: it and each ancestor (through the shadow host) has a display other than none, and no
     // ancestor hides its children.
     var isRendered = function (element, cache) {
-      if (!element.isConnected) return false;
-      for (var n = element; n; n = NODE_PARENT(n) || (NODE_KIND(n) === 11 ? n.host : null)) {
+      if (!IS_CONNECTED(element)) return false;
+      for (var n = element; n; n = NODE_PARENT(n) || hostOfRoot(n)) {
         if (NODE_KIND(n) !== 1) continue;
         if (styleOf(n, cache).display === 'none') return false;
         if (n !== element && childrenHidden(n)) return false;
@@ -105,14 +131,14 @@
       return !!limits && styleOf(element, cache).userSelect === 'none' && !isEditable(element);
     };
     var sibling = function (element, wanted, cache, limits) {
-      for (var s = element.nextElementSibling; s; s = s.nextElementSibling) {
+      for (var s = NEXT_ELEMENT(element); s; s = NEXT_ELEMENT(s)) {
         var d = styleOf(s, cache).display;
         if (wanted[d] === 1) {
           if (wanted === cellOnly && cellUnselectable(s, cache, limits)) continue;
           return true;
         }
         if (wanted === rowOnly && rowGroup[d] === 1) {
-          for (var r = s.firstElementChild; r; r = r.nextElementSibling) if (styleOf(r, cache).display === 'table-row') return true;
+          for (var r = FIRST_ELEMENT(s); r; r = NEXT_ELEMENT(r)) if (styleOf(r, cache).display === 'table-row') return true;
         }
       }
       return false;
@@ -135,37 +161,38 @@
     };
     // The first node a range covers from its boundary on within root: the Text or the child at the offset, else what follows the container inside root (or null).
     var nodeAtWithin = function (node, offset, root) {
-      if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return node;
-      if (offset < node.childNodes.length) return node.childNodes[offset];
-      for (; node && node !== root; node = NODE_PARENT(node)) if (node.nextSibling) return node.nextSibling;
+      if (NODE_KIND(node) !== 1 && NODE_KIND(node) !== 9 && NODE_KIND(node) !== 11) return node;
+      var child = childAt(node, offset);
+      if (child) return child;
+      for (; node && node !== root; node = NODE_PARENT(node)) if (NEXT_SIBLING(node)) return NEXT_SIBLING(node);
       return null;
     };
     var hasNonEmptyText = function (node) {
-      var stack = [], cur, c;
-      for (c = node.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+      var stack = bare([]), cur, c;
+      for (c = FIRST_CHILD(node); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
       while (stack.length > 0) {
         cur = stack[stack.length - 1];
         stack.length--;
-        if (cur.nodeType === 3 || cur.nodeType === 4) {
-          if (/[^ \t\n\r\f]/.test(cur.data)) return true;
-        } else if (cur.nodeType === 1) {
-          for (c = cur.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+        if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
+          if (/[^ \t\n\r\f]/.test(CHARACTER_DATA(cur))) return true;
+        } else if (NODE_KIND(cur) === 1) {
+          for (c = FIRST_CHILD(cur); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
         }
       }
       return false;
     };
     var hasUnselectableOnly = function (node, cache) {
-      var stack = [], cur, c, sawUnselectable = false;
-      for (c = node.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+      var stack = bare([]), cur, c, sawUnselectable = false;
+      for (c = FIRST_CHILD(node); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
       while (stack.length > 0) {
         cur = stack[stack.length - 1];
         stack.length--;
-        if (cur.nodeType === 1) {
+        if (NODE_KIND(cur) === 1) {
           if (isInertElement(cur) || (styleOf(cur, cache).userSelect === 'none' && !isEditable(cur))) { sawUnselectable = true; continue; }
           if (styleOf(cur, cache).display === 'none') continue;
-          for (c = cur.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
-        } else if (cur.nodeType === 3 || cur.nodeType === 4) {
-          if (/[^ \t\n\r\f]/.test(cur.data)) return false;
+          for (c = FIRST_CHILD(cur); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
+        } else if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
+          if (/[^ \t\n\r\f]/.test(CHARACTER_DATA(cur))) return false;
         }
       }
       return sawUnselectable;
@@ -173,7 +200,7 @@
     // Finishes one element after its children have been collected.
     var finishElement = function (node, d, name, closeCount, items, cache, limits, f, parentFrame) {
       if (limits && SET_HAS(limits.endAncestors, node)) {
-        if (d === 'table-cell' && node.nextSibling === limits.stop && limits.endNode.nodeType === 1 && limits.endNode.childNodes.length === 0 && sibling(node, cellOnly, cache, limits)) {
+        if (d === 'table-cell' && NEXT_SIBLING(node) === limits.stop && NODE_KIND(limits.endNode) === 1 && !FIRST_CHILD(limits.endNode) && sibling(node, cellOnly, cache, limits)) {
           items[items.length] = { __proto__: null, text: '\t', collapsible: false, cellTab: true };
         }
         return;
@@ -239,30 +266,30 @@
     var hasRenderedSiblingAfter = function (node, cache, forSelection) {
       var cur = node, p, st, d;
       for (;;) {
-        if (cur.nextSibling) { cur = cur.nextSibling; break; }
+        if (NEXT_SIBLING(cur)) { cur = NEXT_SIBLING(cur); break; }
         p = NODE_PARENT(cur);
-        if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+        if (!p || NODE_KIND(p) !== 1 || isBlockBoundary(p, cache)) return false;
         cur = p;
       }
       while (cur) {
-        if (cur.nodeType === 3 || cur.nodeType === 4) {
-          if (!forSelection || !cur.parentNode || cur.parentNode.nodeType !== 1 || styleOf(cur.assignedSlot || cur.parentNode, cache).userSelect !== 'none' || isEditable(cur.parentNode)) {
+        if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
+          if (!forSelection || !NODE_PARENT(cur) || NODE_KIND(NODE_PARENT(cur)) !== 1 || styleOf(TEXT_SLOT(cur) || NODE_PARENT(cur), cache).userSelect !== 'none' || isEditable(NODE_PARENT(cur))) {
             if (textAfterState(cur, 0, cache) > 0) return true;
           }
-        } else if (cur.nodeType === 1) {
+        } else if (NODE_KIND(cur) === 1) {
           st = styleOf(cur, cache);
           d = st.display;
-          if (d !== 'none' && (!forSelection || (!isInertElement(cur) && cur.localName !== 'select'))) {
-            if (isBlockBoundary(cur, cache)) return cur === node.nextSibling;
-            if (cur.localName === 'br' && cur.namespaceURI === HTML_NS) return true;
-            if (atomicContent[cur.localName] === 1 && cur.namespaceURI === HTML_NS && st.visibility === 'visible') return true;
-            if (!childrenHidden(cur) && cur.firstChild) { cur = cur.firstChild; continue; }
+          if (d !== 'none' && (!forSelection || (!isInertElement(cur) && ELEMENT_LOCAL_NAME(cur) !== 'select'))) {
+            if (isBlockBoundary(cur, cache)) return cur === NEXT_SIBLING(node);
+            if (ELEMENT_LOCAL_NAME(cur) === 'br' && ELEMENT_NAMESPACE(cur) === HTML_NS) return true;
+            if (atomicContent[ELEMENT_LOCAL_NAME(cur)] === 1 && ELEMENT_NAMESPACE(cur) === HTML_NS && st.visibility === 'visible') return true;
+            if (!childrenHidden(cur) && FIRST_CHILD(cur)) { cur = FIRST_CHILD(cur); continue; }
           }
         }
         for (;;) {
-          if (cur.nextSibling) { cur = cur.nextSibling; break; }
+          if (NEXT_SIBLING(cur)) { cur = NEXT_SIBLING(cur); break; }
           p = NODE_PARENT(cur);
-          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          if (!p || NODE_KIND(p) !== 1 || isBlockBoundary(p, cache)) return false;
           cur = p;
         }
       }
@@ -301,7 +328,7 @@
         frame = { __proto__: null, node: node, nextChild: next, onlyChild: true, slotted: null, d: d, name: name, closeCount: closeCount, isRoot: isRoot, hasContent: false, hasNonBr: false, rowActive: false, rowFrame: rf, closedChildBoundary: 0, endedWithBr: false, openBoundaryIdx: -1 };
       } else {
         slotted = sr ? slottedSet(sr) : null;
-        c = (limits && MAP_GET(limits.path, node)) || node.firstChild;
+        c = (limits && MAP_GET(limits.path, node)) || FIRST_CHILD(node);
         frame = { __proto__: null, node: node, nextChild: c, onlyChild: false, slotted: slotted, d: d, name: name, closeCount: closeCount, isRoot: isRoot, hasContent: false, hasNonBr: false, rowActive: false, rowFrame: rf, closedChildBoundary: 0, endedWithBr: false, openBoundaryIdx: -1 };
       }
       if (d === 'table-row') {
@@ -315,19 +342,19 @@
       var rootD = NODE_KIND(root) === 1 ? styleOf(root, cache).display : '';
       if (limits) limits.inTableRoot = rootD === 'table' || rowGroup[rootD] === 1 || rootD === 'table-row';
       var rootF = childFrame(root, rootD, '', 0, true, limits, null);
-      var stack = [rootF];
+      var stack = bare([rootF]);
       if (limits && limits.exitedStart.length > 0) {
         var exitedBlockDone = false;
         for (var ei = 0; ei < limits.exitedStart.length; ei++) {
           var ex = limits.exitedStart[ei];
           if (SET_HAS(limits.endAncestors, ex)) continue;
-          var exStyle = styleOf(ex, cache), exD = exStyle.display, exName = ex.localName;
+          var exStyle = styleOf(ex, cache), exD = exStyle.display, exName = ELEMENT_LOCAL_NAME(ex);
           if (exD === 'none') continue;
           if (exD === 'table-cell') {
-            var exCellActive = limits.startHadRendered || (ex.childNodes.length === 0 && !hasInertAncestor(ex));
+            var exCellActive = limits.startHadRendered || (!FIRST_CHILD(ex) && !hasInertAncestor(ex));
             if (exCellActive) {
-              var exLast = ex.lastChild;
-              if (exLast && exLast.nodeType === 1 && exLast.localName === 'br' && exLast.namespaceURI === HTML_NS) {
+              var exLast = LAST_CHILD(ex);
+              if (exLast && NODE_KIND(exLast) === 1 && ELEMENT_LOCAL_NAME(exLast) === 'br' && ELEMENT_NAMESPACE(exLast) === HTML_NS) {
                 var exRow = NODE_PARENT(ex);
                 if (sibling(ex, cellOnly, cache, limits) || (exRow !== limits.endNode && !SET_HAS(limits.endAncestors, exRow))) {
                   items[items.length] = { __proto__: null, boundary: 1, keepAtEnd: true };
@@ -347,8 +374,8 @@
               limits.hasAnyContent = true;
             }
           } else if (exName === 'p' || blockLevel[exD] === 1) {
-            var lastChild = ex.lastChild;
-            var endsWithBlock = exD !== 'table' && lastChild && lastChild.nodeType === 1 && blockLevel[styleOf(lastChild, cache).display] === 1;
+            var lastChild = LAST_CHILD(ex);
+            var endsWithBlock = exD !== 'table' && lastChild && NODE_KIND(lastChild) === 1 && blockLevel[styleOf(lastChild, cache).display] === 1;
             if (!exitedBlockDone && !endsWithBlock && limits.first !== null && limits.nextIsBlock && (limits.startHadRendered || (exD === 'table' && limits.exitedRowActive !== null))) {
               items[items.length] = { __proto__: null, boundary: 1, fromExited: true };
               exitedBlockDone = true;
@@ -378,7 +405,7 @@
           }
           continue;
         }
-        f.nextChild = f.onlyChild ? null : node.nextSibling;
+        f.nextChild = f.onlyChild ? null : NEXT_SIBLING(node);
         if (f.slotted && !SET_HAS(f.slotted, node)) {
           if (limits && (node === limits.stop || SET_HAS(limits.endAncestors, node))) { limits.done = true; break; }
           continue;
@@ -386,28 +413,28 @@
         if (limits && node === limits.stop) {
           limits.done = true;
           if (node !== limits.endNode) {
-            if (node.nodeType === 1 && NODE_PARENT(node) === limits.endNode && !SET_HAS(limits.startAncestors, node)) {
+            if (NODE_KIND(node) === 1 && NODE_PARENT(node) === limits.endNode && !SET_HAS(limits.startAncestors, node)) {
               var stopD = styleOf(node, cache).display;
               if (blockLevel[stopD] === 1 && stopD !== 'table') items[items.length] = { __proto__: null, openBoundary: 1 };
             }
             break;
           }
         }
-        var t = node.nodeType, style, d, name, openCount, closeCount, from, to;
+        var t = NODE_KIND(node), style, d, name, openCount, closeCount, from, to;
         if (t === 3 || t === 4) {
-          var parent = node.parentNode;
-          if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else continue; }
+          var parent = NODE_PARENT(node);
+          if (!parent || NODE_KIND(parent) !== 1) { parent = parent && hostOfRoot(parent); if (!parent) continue; }
           style = styleOf(parent, cache);
           if (style.visibility !== 'visible') continue;
-          if (limits && styleOf(node.assignedSlot || parent, cache).userSelect === 'none' && !isEditable(parent)) {
-            if (/[^ \t\n\r\f]/.test(node.data)) items[items.length] = { __proto__: null, visualOnly: true };
+          if (limits && styleOf(TEXT_SLOT(node) || parent, cache).userSelect === 'none' && !isEditable(parent)) {
+            if (/[^ \t\n\r\f]/.test(CHARACTER_DATA(node))) items[items.length] = { __proto__: null, visualOnly: true };
             continue;
           }
           from = 0;
-          to = node.data.length;
+          to = CHARACTER_DATA(node).length;
           if (limits && node === limits.startNode) from = limits.startOffset;
           if (limits && node === limits.endNode) to = limits.endOffset;
-          var data = transformed(STRING_SLICE(node.data, from, to), style.textTransform), ws = style.whiteSpace;
+          var data = transformed(STRING_SLICE(CHARACTER_DATA(node), from, to), style.textTransform), ws = style.whiteSpace;
           var chunk;
           if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') chunk = { __proto__: null, text: data, collapsible: false };
           else if (ws === 'pre-line') chunk = { __proto__: null, text: data.replace(/[ \t\f\r]+/g, ' ').replace(/ ?\n ?/g, '\n'), collapsible: true };
@@ -419,7 +446,7 @@
         if (t !== 1) continue;
         style = styleOf(node, cache);
         d = style.display;
-        name = node.localName;
+        name = ELEMENT_LOCAL_NAME(node);
         if (d === 'none' || (limits && name === 'select')) {
           if (limits && SET_HAS(limits.endAncestors, node)) { limits.done = true; break; }
           continue;
@@ -448,7 +475,7 @@
           if (SET_HAS(limits.endAncestors, node)) { limits.done = true; break; }
           continue;
         }
-        if (name === 'br' && node.namespaceURI === HTML_NS && !(limits && style.userSelect === 'none' && !isEditable(node))) {
+        if (name === 'br' && ELEMENT_NAMESPACE(node) === HTML_NS && !(limits && style.userSelect === 'none' && !isEditable(node))) {
           if (limits) {
             var trailingBr = !hasRenderedSiblingAfter(node, cache, true);
             if (!trailingBr) {
@@ -466,7 +493,7 @@
         }
         var childF = childFrame(node, d, name, closeCount, false, limits, f.rowFrame);
         childF.openBoundaryIdx = openIdx;
-        if (atomicContent[name] === 1 && node.namespaceURI === HTML_NS && style.visibility === 'visible') {
+        if (atomicContent[name] === 1 && ELEMENT_NAMESPACE(node) === HTML_NS && style.visibility === 'visible') {
           if (limits) {
             if (name !== 'hr' && !(childrenHidden(node) && (SET_HAS(limits.startAncestors, node) || SET_HAS(limits.endAncestors, node)))) {
               items[items.length] = { __proto__: null, text: '', placeholder: true };
@@ -477,7 +504,7 @@
           }
         }
         if (limits && limits.exitedRowActive === node) childF.rowActive = true;
-        if (!childrenHidden(node) && node.firstChild) {
+        if (!childrenHidden(node) && FIRST_CHILD(node)) {
           stack[stack.length] = childF;
         } else {
           if (limits && SET_HAS(limits.endAncestors, node)) { limits.done = true; break; }
@@ -499,17 +526,17 @@
     // Whether an element forms a line/block boundary for rendered whitespace collapsing.
     var isBlockBoundary = function (element, cache) {
       var d = styleOf(element, cache).display;
-      return element.localName === 'p' || blockLevel[d] === 1 || d === 'table-row' || d === 'table-cell' || rowGroup[d] === 1;
+      return ELEMENT_LOCAL_NAME(element) === 'p' || blockLevel[d] === 1 || d === 'table-row' || d === 'table-cell' || rowGroup[d] === 1;
     };
     // Classifies the trailing character of a text slice for leading-space collapsing:
     // 1 = non-space rendered char (keep following space), -1 = line break or collapsible space (drop following space), 0 = empty/invisible.
     var textBeforeState = function (node, endOffset, cache) {
-      var parent = node.parentNode, style, ws, slice, ch;
+      var parent = NODE_PARENT(node), style, ws, slice, ch;
       if (endOffset <= 0) return 0;
-      if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return 0; }
+      if (!parent || NODE_KIND(parent) !== 1) { parent = parent && hostOfRoot(parent); if (!parent) return 0; }
       style = styleOf(parent, cache);
       if (style.visibility !== 'visible') return 0;
-      slice = node.data.slice(0, endOffset);
+      slice = CHARACTER_DATA(node).slice(0, endOffset);
       if (slice.length === 0) return 0;
       ch = slice.charAt(slice.length - 1);
       ws = style.whiteSpace;
@@ -520,12 +547,12 @@
     // Classifies a text slice after a selection end for trailing-space collapsing:
     // 1 = non-space rendered char follows on the same line (keep trailing space), -1 = line break follows (drop), 0 = only collapsible spaces/invisible.
     var textAfterState = function (node, startOffset, cache) {
-      var parent = node.parentNode, style, ws, slice, i, ch;
-      if (startOffset >= node.data.length) return 0;
-      if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return 0; }
+      var parent = NODE_PARENT(node), style, ws, slice, i, ch;
+      if (startOffset >= CHARACTER_DATA(node).length) return 0;
+      if (!parent || NODE_KIND(parent) !== 1) { parent = parent && hostOfRoot(parent); if (!parent) return 0; }
       style = styleOf(parent, cache);
       if (style.visibility !== 'visible') return 0;
-      slice = node.data.slice(startOffset);
+      slice = CHARACTER_DATA(node).slice(startOffset);
       if (slice.length === 0) return 0;
       ws = style.whiteSpace;
       if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') return slice.charAt(0) === '\n' ? -1 : 1;
@@ -543,14 +570,14 @@
     var hasRenderedBefore = function (sn, so, cache, forSelection) {
       var cur, st, d, p, skipTop = null;
       if (inClosedDetails(sn)) return false;
-      for (p = sn.nodeType === 1 ? sn : NODE_PARENT(sn); p; p = NODE_PARENT(p)) {
-        if (p.nodeType !== 1) continue;
+      for (p = NODE_KIND(sn) === 1 ? sn : NODE_PARENT(sn); p; p = NODE_PARENT(p)) {
+        if (NODE_KIND(p) !== 1) continue;
         if (childrenHidden(p) && p !== sn) return false;
         if (styleOf(p, cache).display === 'none') {
           if (!forSelection || isBlockBoundary(p, cache)) return false;
           skipTop = p;
         }
-        if (forSelection && p.localName === 'select' && p.namespaceURI === HTML_NS) return false;
+        if (forSelection && ELEMENT_LOCAL_NAME(p) === 'select' && ELEMENT_NAMESPACE(p) === HTML_NS) return false;
         if (forSelection && isInertElement(p)) {
           if (isBlockBoundary(p, cache)) return false;
           skipTop = p;
@@ -559,23 +586,23 @@
       if (skipTop) {
         cur = skipTop;
         sn = skipTop;
-      } else if (sn.nodeType === 3 || sn.nodeType === 4) {
-        p = sn.parentNode;
-        if (!forSelection || !p || p.nodeType !== 1 || styleOf(sn.assignedSlot || p, cache).userSelect !== 'none' || isEditable(p)) {
+      } else if (NODE_KIND(sn) === 3 || NODE_KIND(sn) === 4) {
+        p = NODE_PARENT(sn);
+        if (!forSelection || !p || NODE_KIND(p) !== 1 || styleOf(TEXT_SLOT(sn) || p, cache).userSelect !== 'none' || isEditable(p)) {
           if (forSelection) {
-            if (so > 0 && p && p.nodeType === 1 && styleOf(p, cache).visibility === 'visible' && /[^ \t\n\r\f]/.test(sn.data.slice(0, so))) return true;
+            if (so > 0 && p && NODE_KIND(p) === 1 && styleOf(p, cache).visibility === 'visible' && /[^ \t\n\r\f]/.test(CHARACTER_DATA(sn).slice(0, so))) return true;
           } else {
             st = textBeforeState(sn, so, cache);
             if (st !== 0) return st > 0;
           }
         }
         cur = sn;
-      } else if (sn.nodeType === 1 || sn.nodeType === 9 || sn.nodeType === 11) {
+      } else if (NODE_KIND(sn) === 1 || NODE_KIND(sn) === 9 || NODE_KIND(sn) === 11) {
         if (so > 0) {
-          cur = sn.childNodes[so - 1];
+          cur = childAt(sn, so - 1);
         } else {
-          if (forSelection && sn.nodeType === 1 && sn.childNodes.length === 0 && styleOf(sn, cache).display === 'list-item') return true;
-          if (sn.nodeType === 1 && isBlockBoundary(sn, cache)) return false;
+          if (forSelection && NODE_KIND(sn) === 1 && !FIRST_CHILD(sn) && styleOf(sn, cache).display === 'list-item') return true;
+          if (NODE_KIND(sn) === 1 && isBlockBoundary(sn, cache)) return false;
           cur = sn;
         }
       } else {
@@ -584,37 +611,37 @@
       // Step backward in tree order within the enclosing block.
       if (cur === sn) {
         for (;;) {
-          if (cur.previousSibling) { cur = cur.previousSibling; break; }
+          if (PREVIOUS_SIBLING(cur)) { cur = PREVIOUS_SIBLING(cur); break; }
           p = NODE_PARENT(cur);
-          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          if (!p || NODE_KIND(p) !== 1 || isBlockBoundary(p, cache)) return false;
           cur = p;
         }
       }
       while (cur) {
-        if (cur.nodeType === 3 || cur.nodeType === 4) {
-          if (!forSelection || !cur.parentNode || cur.parentNode.nodeType !== 1 || styleOf(cur.assignedSlot || cur.parentNode, cache).userSelect !== 'none' || isEditable(cur.parentNode)) {
+        if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
+          if (!forSelection || !NODE_PARENT(cur) || NODE_KIND(NODE_PARENT(cur)) !== 1 || styleOf(TEXT_SLOT(cur) || NODE_PARENT(cur), cache).userSelect !== 'none' || isEditable(NODE_PARENT(cur))) {
             if (forSelection) {
-              if (cur.parentNode && cur.parentNode.nodeType === 1 && styleOf(cur.parentNode, cache).visibility === 'visible' && /[^ \t\n\r\f]/.test(cur.data)) return true;
+              if (NODE_PARENT(cur) && NODE_KIND(NODE_PARENT(cur)) === 1 && styleOf(NODE_PARENT(cur), cache).visibility === 'visible' && /[^ \t\n\r\f]/.test(CHARACTER_DATA(cur))) return true;
             } else {
-              st = textBeforeState(cur, cur.data.length, cache);
+              st = textBeforeState(cur, CHARACTER_DATA(cur).length, cache);
               if (st !== 0) return st > 0;
             }
           }
-        } else if (cur.nodeType === 1) {
+        } else if (NODE_KIND(cur) === 1) {
           d = styleOf(cur, cache).display;
-          if (d !== 'none' && (!forSelection || (!isInertElement(cur) && cur.localName !== 'select'))) {
+          if (d !== 'none' && (!forSelection || (!isInertElement(cur) && ELEMENT_LOCAL_NAME(cur) !== 'select'))) {
             if (isBlockBoundary(cur, cache)) return false;
-            if (cur.localName === 'br' && cur.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+            if (ELEMENT_LOCAL_NAME(cur) === 'br' && ELEMENT_NAMESPACE(cur) === 'http://www.w3.org/1999/xhtml') {
               return !!forSelection;
-            } else if (forSelection && atomicContent[cur.localName] === 1 && cur.namespaceURI === HTML_NS && styleOf(cur, cache).visibility === 'visible') {
+            } else if (forSelection && atomicContent[ELEMENT_LOCAL_NAME(cur)] === 1 && ELEMENT_NAMESPACE(cur) === HTML_NS && styleOf(cur, cache).visibility === 'visible') {
               return true;
-            } else if (!childrenHidden(cur) && cur.lastChild) { cur = cur.lastChild; continue; }
+            } else if (!childrenHidden(cur) && LAST_CHILD(cur)) { cur = LAST_CHILD(cur); continue; }
           }
         }
         for (;;) {
-          if (cur.previousSibling) { cur = cur.previousSibling; break; }
+          if (PREVIOUS_SIBLING(cur)) { cur = PREVIOUS_SIBLING(cur); break; }
           p = NODE_PARENT(cur);
-          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          if (!p || NODE_KIND(p) !== 1 || isBlockBoundary(p, cache)) return false;
           cur = p;
         }
       }
@@ -623,20 +650,19 @@
     // Whether rendered non-space content follows (en, eo) on the same line (so a trailing space in the selection is rendered).
     var hasRenderedAfter = function (en, eo, cache) {
       var cur, st, d, p;
-      for (p = en.nodeType === 1 ? en : NODE_PARENT(en); p; p = NODE_PARENT(p)) {
-        if (p.nodeType !== 1) continue;
+      for (p = NODE_KIND(en) === 1 ? en : NODE_PARENT(en); p; p = NODE_PARENT(p)) {
+        if (NODE_KIND(p) !== 1) continue;
         if (styleOf(p, cache).display === 'none') return false;
         if (p !== en && childrenHidden(p)) return false;
       }
-      if (en.nodeType === 3 || en.nodeType === 4) {
+      if (NODE_KIND(en) === 3 || NODE_KIND(en) === 4) {
         st = textAfterState(en, eo, cache);
         if (st !== 0) return st > 0;
         cur = en;
-      } else if (en.nodeType === 1 || en.nodeType === 9 || en.nodeType === 11) {
-        if (eo < en.childNodes.length) {
-          cur = en.childNodes[eo];
-        } else {
-          if (en.nodeType === 1 && isBlockBoundary(en, cache)) return false;
+      } else if (NODE_KIND(en) === 1 || NODE_KIND(en) === 9 || NODE_KIND(en) === 11) {
+        cur = childAt(en, eo);
+        if (!cur) {
+          if (NODE_KIND(en) === 1 && isBlockBoundary(en, cache)) return false;
           cur = en;
         }
       } else {
@@ -645,28 +671,28 @@
       // Step forward in tree order within the enclosing block.
       if (cur === en) {
         for (;;) {
-          if (cur.nextSibling) { cur = cur.nextSibling; break; }
+          if (NEXT_SIBLING(cur)) { cur = NEXT_SIBLING(cur); break; }
           p = NODE_PARENT(cur);
-          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          if (!p || NODE_KIND(p) !== 1 || isBlockBoundary(p, cache)) return false;
           cur = p;
         }
       }
       while (cur) {
-        if (cur.nodeType === 3 || cur.nodeType === 4) {
+        if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
           st = textAfterState(cur, 0, cache);
           if (st !== 0) return st > 0;
-        } else if (cur.nodeType === 1) {
+        } else if (NODE_KIND(cur) === 1) {
           d = styleOf(cur, cache).display;
           if (d !== 'none') {
             if (isBlockBoundary(cur, cache)) return false;
-            if (cur.localName === 'br' && cur.namespaceURI === 'http://www.w3.org/1999/xhtml') return false;
-            if (!childrenHidden(cur) && cur.firstChild) { cur = cur.firstChild; continue; }
+            if (ELEMENT_LOCAL_NAME(cur) === 'br' && ELEMENT_NAMESPACE(cur) === 'http://www.w3.org/1999/xhtml') return false;
+            if (!childrenHidden(cur) && FIRST_CHILD(cur)) { cur = FIRST_CHILD(cur); continue; }
           }
         }
         for (;;) {
-          if (cur.nextSibling) { cur = cur.nextSibling; break; }
+          if (NEXT_SIBLING(cur)) { cur = NEXT_SIBLING(cur); break; }
           p = NODE_PARENT(cur);
-          if (!p || p.nodeType !== 1 || isBlockBoundary(p, cache)) return false;
+          if (!p || NODE_KIND(p) !== 1 || isBlockBoundary(p, cache)) return false;
           cur = p;
         }
       }
@@ -676,33 +702,33 @@
     var hasSelectableAtEnd = function (en, eo, cache, root) {
       var p, st, stack, cur, c, d, sum, anc;
       if (inClosedDetails(en) || hasInertAncestor(en)) return false;
-      for (p = en.nodeType === 1 ? en : NODE_PARENT(en); p; p = NODE_PARENT(p)) {
-        if (p.nodeType !== 1) continue;
+      for (p = NODE_KIND(en) === 1 ? en : NODE_PARENT(en); p; p = NODE_PARENT(p)) {
+        if (NODE_KIND(p) !== 1) continue;
         if (styleOf(p, cache).display === 'none') return false;
         if (p !== en && childrenHidden(p)) return false;
-        if (p.localName === 'select' && p.namespaceURI === HTML_NS) return false;
+        if (ELEMENT_LOCAL_NAME(p) === 'select' && ELEMENT_NAMESPACE(p) === HTML_NS) return false;
       }
-      stack = [];
-      if (en.nodeType === 3 || en.nodeType === 4) {
-        p = en.parentNode;
-        if (p && p.nodeType === 1) {
+      stack = bare([]);
+      if (NODE_KIND(en) === 3 || NODE_KIND(en) === 4) {
+        p = NODE_PARENT(en);
+        if (p && NODE_KIND(p) === 1) {
           st = styleOf(p, cache);
-          if (st.visibility === 'visible' && (styleOf(en.assignedSlot || p, cache).userSelect !== 'none' || isEditable(p)) && eo < en.data.length && textAfterState(en, eo, cache) !== 0) return true;
+          if (st.visibility === 'visible' && (styleOf(TEXT_SLOT(en) || p, cache).userSelect !== 'none' || isEditable(p)) && eo < CHARACTER_DATA(en).length && textAfterState(en, eo, cache) !== 0) return true;
         }
         for (anc = en; anc && anc !== root; anc = NODE_PARENT(anc)) {
-          for (c = anc.nextSibling; c; c = c.nextSibling) stack[stack.length] = c;
+          for (c = NEXT_SIBLING(anc); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
         }
-      } else if (en.nodeType === 1) {
+      } else if (NODE_KIND(en) === 1) {
         if (!childrenHidden(en)) {
           if (isClosedDetails(en)) {
             sum = firstSummary(en);
-            for (c = en.childNodes[eo]; c; c = c.nextSibling) if (c === sum) stack[stack.length] = c;
+            for (c = childAt(en, eo); c; c = NEXT_SIBLING(c)) if (c === sum) stack[stack.length] = c;
           } else {
-            for (c = en.childNodes[eo]; c; c = c.nextSibling) stack[stack.length] = c;
+            for (c = childAt(en, eo); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
           }
         }
         for (anc = en; anc && anc !== root; anc = NODE_PARENT(anc)) {
-          for (c = anc.nextSibling; c; c = c.nextSibling) stack[stack.length] = c;
+          for (c = NEXT_SIBLING(anc); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
         }
       } else {
         return false;
@@ -710,26 +736,26 @@
       while (stack.length > 0) {
         cur = stack[stack.length - 1];
         stack.length--;
-        if (cur.nodeType === 3 || cur.nodeType === 4) {
-          p = cur.parentNode;
-          if (!p || p.nodeType !== 1) continue;
+        if (NODE_KIND(cur) === 3 || NODE_KIND(cur) === 4) {
+          p = NODE_PARENT(cur);
+          if (!p || NODE_KIND(p) !== 1) continue;
           st = styleOf(p, cache);
           if (st.visibility !== 'visible') continue;
-          if (styleOf(cur.assignedSlot || p, cache).userSelect === 'none' && !isEditable(p)) continue;
+          if (styleOf(TEXT_SLOT(cur) || p, cache).userSelect === 'none' && !isEditable(p)) continue;
           if (textAfterState(cur, 0, cache) > 0) return true;
-        } else if (cur.nodeType === 1) {
+        } else if (NODE_KIND(cur) === 1) {
           st = styleOf(cur, cache);
           d = st.display;
-          if (d === 'none' || isInertElement(cur) || cur.localName === 'select') continue;
+          if (d === 'none' || isInertElement(cur) || ELEMENT_LOCAL_NAME(cur) === 'select') continue;
           if (d === 'table-cell' && st.userSelect === 'none' && !isEditable(cur)) continue;
-          if (cur.localName === 'br' && cur.namespaceURI === HTML_NS && !(st.userSelect === 'none' && !isEditable(cur))) return true;
-          if (atomicContent[cur.localName] === 1 && cur.namespaceURI === HTML_NS && st.visibility === 'visible') return true;
+          if (ELEMENT_LOCAL_NAME(cur) === 'br' && ELEMENT_NAMESPACE(cur) === HTML_NS && !(st.userSelect === 'none' && !isEditable(cur))) return true;
+          if (atomicContent[ELEMENT_LOCAL_NAME(cur)] === 1 && ELEMENT_NAMESPACE(cur) === HTML_NS && st.visibility === 'visible') return true;
           if (childrenHidden(cur)) continue;
           if (isClosedDetails(cur)) {
             sum = firstSummary(cur);
             if (sum) stack[stack.length] = sum;
           } else {
-            for (c = cur.firstChild; c; c = c.nextSibling) stack[stack.length] = c;
+            for (c = FIRST_CHILD(cur); c; c = NEXT_SIBLING(c)) stack[stack.length] = c;
           }
         }
       }
@@ -738,7 +764,7 @@
     // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.
     var renderedText = function (element, limits) {
       var cache = new SAFE_MAP(), items = [], out = '', pending = 0, trailing = false, afterCellTab = false, absorbNewline = false, i, item, keepLead;
-      if (!isRendered(element, cache)) return limits ? '' : element.textContent;
+      if (!isRendered(element, cache)) return limits ? '' : TEXT_CONTENT(element);
       if (inClosedDetails(element)) return '';
       if (limits && hasInertAncestor(element)) return '';
       if (limits) {
@@ -748,22 +774,22 @@
       }
       if (limits && limits.first) {
         var nf = limits.first;
-        if (nf.nodeType === 3 && nf === limits.startNode && limits.startOffset >= nf.data.length) nf = null;
+        if (NODE_KIND(nf) === 3 && nf === limits.startNode && limits.startOffset >= CHARACTER_DATA(nf).length) nf = null;
         if (nf === null) {
           for (var an = limits.startNode; an && an !== element; an = NODE_PARENT(an)) {
-            if (an.nextSibling) {
-              nf = an.nextSibling;
-              if (nf.nodeType === 1 && nf.localName === 'br' && nf.namespaceURI === HTML_NS && !hasRenderedSiblingAfter(nf, cache)) { nf = null; continue; }
+            if (NEXT_SIBLING(an)) {
+              nf = NEXT_SIBLING(an);
+              if (NODE_KIND(nf) === 1 && ELEMENT_LOCAL_NAME(nf) === 'br' && ELEMENT_NAMESPACE(nf) === HTML_NS && !hasRenderedSiblingAfter(nf, cache)) { nf = null; continue; }
               break;
             }
           }
         }
-        var nfD = nf && nf.nodeType === 1 ? styleOf(nf, cache).display : '';
-        limits.nextIsBlock = !!(nf && nf.nodeType === 1 && (nf.localName === 'p' || blockLevel[nfD] === 1 || rowGroup[nfD] === 1 || nfD === 'table-row' || nfD === 'table-cell'));
+        var nfD = nf && NODE_KIND(nf) === 1 ? styleOf(nf, cache).display : '';
+        limits.nextIsBlock = !!(nf && NODE_KIND(nf) === 1 && (ELEMENT_LOCAL_NAME(nf) === 'p' || blockLevel[nfD] === 1 || rowGroup[nfD] === 1 || nfD === 'table-row' || nfD === 'table-cell'));
       }
-      if (limits && limits.endNode.nodeType === 1 && limits.endOffset === limits.endNode.childNodes.length &&
-          limits.endNode.lastChild && limits.endNode.lastChild.nodeType === 1 &&
-          isBlockBoundary(limits.endNode.lastChild, cache) && !hasUnselectableOnly(limits.endNode.lastChild, cache)) {
+      if (limits && NODE_KIND(limits.endNode) === 1 && limits.endOffset === childCount(limits.endNode) &&
+          LAST_CHILD(limits.endNode) && NODE_KIND(LAST_CHILD(limits.endNode)) === 1 &&
+          isBlockBoundary(LAST_CHILD(limits.endNode), cache) && !hasUnselectableOnly(LAST_CHILD(limits.endNode), cache)) {
         limits.endAtBlockTail = true;
       }
       if (!childrenHidden(element)) collectChildren(element, items, cache, limits);
@@ -858,7 +884,7 @@
     };
     // The text of a selection's range as it is rendered (Selection.toString() and what a copy takes).
     SELECTION.rendered = function (sn, so, en, eo, root) {
-      var first, stop, endAtBlockTail = false, path = new SAFE_MAP(), startAncestors = new SAFE_SET(), endAncestors = new SAFE_SET(), firstAncestors = new SAFE_SET(), exitedStart = [], n;
+      var first, stop, endAtBlockTail = false, path = new SAFE_MAP(), startAncestors = new SAFE_SET(), endAncestors = new SAFE_SET(), firstAncestors = new SAFE_SET(), exitedStart = bare([]), n;
       while (root && NODE_KIND(root) !== 1 && NODE_KIND(root) !== 11) root = NODE_KIND(root) === 9 ? root.documentElement : NODE_PARENT(root);
       if (!root) return '';
       first = nodeAtWithin(sn, so, root);
@@ -876,7 +902,7 @@
       if (!first && exitedStart.length === 0) return '';
       for (n = en; n && n !== root; n = NODE_PARENT(n)) SET_ADD(endAncestors, n);
       stop = nodeAtWithin(en, eo, root);
-      return renderedText(root, { path: path, first: first, startNode: sn, startOffset: so, endNode: en, endOffset: eo, stop: stop, endAtBlockTail: false, done: false, startAncestors: startAncestors, endAncestors: endAncestors, exitedStart: exitedStart, exitedRowActive: null });
+      return renderedText(root, { __proto__: null, path: path, first: first, startNode: sn, startOffset: so, endNode: en, endOffset: eo, stop: stop, endAtBlockTail: false, done: false, startAncestors: startAncestors, endAncestors: endAncestors, exitedStart: exitedStart, exitedRowActive: null });
     };
     OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'innerText', {
       get: function () { return renderedText(this, null); },
