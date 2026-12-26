@@ -293,6 +293,10 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_THICKNESS,
 	COMPUTED_TEXT_UNDERLINE_OFFSET,
 	COMPUTED_WILL_CHANGE,
+	COMPUTED_FONT_STRETCH,
+	COMPUTED_FONT_FEATURE_SETTINGS,
+	COMPUTED_FONT_VARIATION_SETTINGS,
+	COMPUTED_FONT_SIZE_ADJUST,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
 	COMPUTED_LINE_CLAMP,
@@ -526,10 +530,10 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-size-adjust", "auto" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
-	{ "font-stretch", "100%" },
+	{ "font-variant-ligatures", "normal" },
+	{ "font-variant-numeric", "normal" },
+	{ "font-variant-east-asian", "normal" },
 	{ "font-kerning", "auto" },
-	{ "font-feature-settings", "normal" },
-	{ "font-variation-settings", "normal" },
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
@@ -876,6 +880,10 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-decoration-thickness", COMPUTED_TEXT_DECORATION_THICKNESS },
 	{ "text-underline-offset", COMPUTED_TEXT_UNDERLINE_OFFSET },
 	{ "will-change", COMPUTED_WILL_CHANGE },
+	{ "font-stretch", COMPUTED_FONT_STRETCH },
+	{ "font-feature-settings", COMPUTED_FONT_FEATURE_SETTINGS },
+	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
+	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
 	{ NULL, 0 }
 };
 
@@ -5002,6 +5010,53 @@ computed_write_keyword(
 		break;
 	case COMPUTED_FONT_WEIGHT:
 		error = computed_number(style->font_weight, out);
+		break;
+	case COMPUTED_FONT_STRETCH:
+		error = computed_number(style->font_stretch, out);
+		if (error == 0)
+			error = computed_ascii("%", out);
+		break;
+	case COMPUTED_FONT_FEATURE_SETTINGS:
+		if (style->font_feature_settings != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_feature_settings->length && error == 0; si++) {
+				su = vm_string_at(style->font_feature_settings, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("normal", out);
+		}
+		break;
+	case COMPUTED_FONT_VARIATION_SETTINGS:
+		if (style->font_variation_settings != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_variation_settings->length && error == 0; si++) {
+				su = vm_string_at(style->font_variation_settings, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("normal", out);
+		}
+		break;
+	case COMPUTED_FONT_SIZE_ADJUST:
+		if (style->font_size_adjust != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_size_adjust->length && error == 0; si++) {
+				su = vm_string_at(style->font_size_adjust, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("none", out);
+		}
 		break;
 	case COMPUTED_FONT_STYLE:
 		/* The keyword, and for oblique the angle when one was given. */
