@@ -1250,8 +1250,8 @@ network_script_nosniff(
 {
 	int refused;
 
-	/* Only an ok response of a classic script is judged. */
-	if (kind != NET_FETCH_SCRIPT || response->status < 200 || response->status > 299)
+	/* Only an ok response (or unrequested 304) of a classic script is judged. */
+	if (kind != NET_FETCH_SCRIPT || ((response->status < 200 || response->status > 299) && response->status != 304))
 		return 0;
 
 	/* The console of the asking document says why. */

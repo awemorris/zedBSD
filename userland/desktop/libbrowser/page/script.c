@@ -332,6 +332,7 @@ static int script_cookie_url(struct page *page, const char *text, size_t length,
 static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
+static int script_status_ok(int status);
 static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
@@ -3411,12 +3412,12 @@ page_script_fetch_cors_now(
 
 	/* Only an ok response is judged. */
 	*status = error == 0 ? response.status : 0;
-	if (error == 0 && response.status >= 200 && response.status <= 299)
+	if (error == 0 && script_status_ok(response.status))
 		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location,
 		    response.origin_changes, (const char *)response.headers.data, response.headers.length);
 
 	/* An ok response that forbids sniffing runs only as a JavaScript one. */
-	if (error == 0 && response.status >= 200 && response.status <= 299) {
+	if (error == 0 && script_status_ok(response.status)) {
 		refused = page_nosniff_judge(window, NET_FETCH_SCRIPT, response.url.length != 0 ? wb_buffer_string(&response.url) : location,
 		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
 		if (refused)
@@ -5572,7 +5573,7 @@ page_preload_take(
 			continue;
 
 		/* One that ended badly is fetched again by the script. */
-		if (!entry->pending && (entry->error != 0 || entry->status < 200 || entry->status > 299))
+		if (!entry->pending && (entry->error != 0 || !script_status_ok(entry->status)))
 			continue;
 
 		/* One on its way is waited for: it no longer waits behind the others for its place. */
@@ -5607,7 +5608,7 @@ script_take_ahead(
 	/* One that came is judged by the URL its redirects reached. */
 	error = 0;
 	refused = 0;
-	if (ahead->error == 0 && ahead->status >= 200 && ahead->status <= 299)
+	if (ahead->error == 0 && script_status_ok(ahead->status))
 		error = script_judge_redirect(entry, ahead->final_url, &refused);
 
 	/* A fetch that ended badly, or that the policies refuse, is a script that fails to load. */
@@ -5616,7 +5617,7 @@ script_take_ahead(
 		entry->fail_error = EPERM;
 	} else if (error != 0) {
 		/* No memory to judge it: the failure is the caller's. */
-	} else if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+	} else if (ahead->error != 0 || !script_status_ok(ahead->status)) {
 		entry->failed = 1;
 		entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
 	} else if (entry->cors != PAGE_CORS_NONE &&
@@ -5753,7 +5754,7 @@ script_waiter_go(
 	page = waiter->page;
 
 	/* One that ended badly: the script's own fetch, or its failure when that cannot start. */
-	if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+	if (entry->error != 0 || !script_status_ok(entry->status)) {
 		wb_buffer_release(&entry->bytes);
 		error = entry->error != 0 ? entry->error : EINVAL;
 		if (page->loader != NULL && net_loader_takes(waiter->location))
@@ -6025,7 +6026,7 @@ script_prepare_external(
 			page_resource_timing_sync(page, "script", entry->location, wb_buffer_string(&final), entry->origin_changes, status, NULL, 0,
 			    (const char *)content_type.data, content_type.length, bytes.length, begun,
 			    dom_attribute_ascii(script, "async") == NULL && dom_attribute_ascii(script, "defer") == NULL);
-		if (error == 0 && (status < 200 || status > 299))
+		if (error == 0 && !script_status_ok(status))
 			error = EINVAL;
 		if (error == 0)
 			error = script_decode(entry, bytes.data, bytes.length, wb_buffer_string(&content_type), content_type.length);
@@ -6526,7 +6527,7 @@ script_arrived(
 	if (script_entry_window(entry) == entry->page->window)
 		page_resource_timing_request(entry->page, "script", entry->location, 0, request,
 		    !entry->delays_load && dom_attribute_ascii(entry->element, "async") == NULL && dom_attribute_ascii(entry->element, "defer") == NULL);
-	if (error == 0 && (response->status < 200 || response->status > 299))
+	if (error == 0 && !script_status_ok(response->status))
 		error = EINVAL;
 
 	/* The URL its redirects reached, or were refused at, is judged by the window's policies. */
@@ -8383,7 +8384,7 @@ script_fetch_file(
 	if (error == 0 && entry == NULL && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
 		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
 		wb_buffer_release(&location);
-		if (error == 0 && (status < 200 || status > 299))
+		if (error == 0 && !script_status_ok(status))
 			error = EINVAL;
 		return error;
 	}
@@ -8394,7 +8395,7 @@ script_fetch_file(
 		*origin_changes = entry->origin_changes;
 		if (entry->final_url != NULL)
 			error = wb_buffer_append_string(final_url, entry->final_url);
-		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
+		if (error == 0 && entry->error == 0 && script_status_ok(entry->status) && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
 			    entry->origin_changes, (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
@@ -8402,7 +8403,7 @@ script_fetch_file(
 			return error;
 		if (entry->error != 0)
 			return entry->error;
-		if (entry->status < 200 || entry->status > 299)
+		if (!script_status_ok(entry->status))
 			return EINVAL;
 
 		/* A response that forbids sniffing its type runs only as a JavaScript one. */
@@ -8431,11 +8432,19 @@ script_fetch_file(
 	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, rules, bytes, final_url, mime, &status, origin_changes);
 	if (error != 0)
 		return error;
-	if (status < 200 || status > 299)
+	if (!script_status_ok(status))
 		return EINVAL;
 
 	/* Succeeded: the bytes are read. */
 	return 0;
+}
+
+/* Tells whether an HTTP status is acceptable for a script resource (2xx or unrequested 304). */
+static int
+script_status_ok(
+	int status)
+{
+	return (status >= 200 && status <= 299) || status == 304;
 }
 
 /*
