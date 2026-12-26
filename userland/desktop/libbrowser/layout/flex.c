@@ -2816,8 +2816,11 @@ flex_base_size(
 	 * width; but a column's height in pixels stays one).
 	 */
 	item->base = -1;
-	if (basis->unit == CSS_UNIT_PX)
+	if (basis->unit == CSS_UNIT_PX) {
 		item->base = layout_from_px(basis->value) - sizing;
+		if (item->base < 0)
+			item->base = 0;
+	}
 
 	/* A percentage math result is clamped only after its basis becomes definite. */
 	if (css_length_relative(basis) &&
@@ -2832,6 +2835,8 @@ flex_base_size(
 
 		/* The base is measured inside the frame for border-box sizing. */
 		item->base = resolved - sizing;
+		if (item->base < 0)
+			item->base = 0;
 	}
 
 	/* A stretch basis fills the definite main size less margins and frame. */
