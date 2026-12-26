@@ -3752,7 +3752,10 @@ inline_finish_pieces(
 	layout_unit ruby_under;
 	layout_unit ruby_share;
 	layout_unit push;
+	layout_unit marker_gap;
 	int align;
+	int has_marker;
+	int marker_rtl;
 	int error;
 
 	/* Trailing spaces hang past the line and are dropped (preserved ones too where the narrowest width is measured). */
@@ -3922,8 +3925,11 @@ inline_finish_pieces(
 
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
+	has_marker = 0;
+	marker_rtl = 0;
+	marker_gap = 0;
 
-	/* A list item's marker hangs to the left of its first line, using the list item's (or ::marker's) style. */
+	/* A list item's marker hangs outside its first line's start edge, using the list item's (or ::marker's) style. */
 	if (first_line && box->marker_length != 0) {
 		marker_owner = box;
 		while (marker_owner != NULL && marker_owner->style->display != CSS_DISPLAY_LIST_ITEM)
@@ -3931,6 +3937,14 @@ inline_finish_pieces(
 		if (marker_owner == NULL)
 			marker_owner = box;
 		marker_style = marker_owner->marker_style != NULL ? marker_owner->marker_style : marker_owner->style;
+		has_marker = 1;
+		if (!box->vertical_inline &&
+		    box->physical_style == NULL &&
+		    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    marker_owner->physical_style == NULL &&
+		    marker_owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    marker_owner->style->direction == CSS_DIRECTION_RTL)
+			marker_rtl = 1;
 		fragment = &line.fragments[line.fragment_count];
 		line.fragment_count++;
 		layout_font_of(tree, marker_style, &font);
@@ -3953,24 +3967,29 @@ inline_finish_pieces(
 			fragment->width += glyph.advance_units;
 		}
 
-		/* It ends a space's width before the content's left edge. */
+		/* It ends a space's width before the content's start edge. */
 		error = text_glyph(tree->text, &font, 0x20U, 0, &glyph);
 		if (error != 0) {
 			free(reach);
 			return error;
 		}
+		marker_gap = glyph.advance_units;
 
-		/* Its right edge is that space before the content. */
-		fragment->x = -(fragment->width + glyph.advance_units);
+		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
+		fragment->x = -(fragment->width + marker_gap);
 
 		/* An inside marker starts the line, and the content follows it. */
 		if (box->style->list_style_inside) {
 			layout_unit inside_shift;
 
-			inside_shift = fragment->width + glyph.advance_units;
-			for (index = 0; index < piece_count; index++)
-				line.fragments[index].x += inside_shift;
-			fragment->x = 0;
+			inside_shift = fragment->width + marker_gap;
+			if (!marker_rtl) {
+				for (index = 0; index < piece_count; index++)
+					line.fragments[index].x += inside_shift;
+				fragment->x = 0;
+			} else {
+				fragment->x = x + marker_gap;
+			}
 			x += inside_shift;
 		}
 
@@ -4137,6 +4156,14 @@ inline_finish_pieces(
 		line.left = line_left + room / 2;
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = line_left + room;
+
+	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
+	if (has_marker && marker_rtl) {
+		if (box->style->list_style_inside)
+			line.fragments[piece_count].x = x - line.fragments[piece_count].width;
+		else
+			line.fragments[piece_count].x = (line_left + line_width + marker_gap) - line.left;
+	}
 
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
 	error = inline_mark_ellipsis(tree, box, &line, first_line, x, line_left, line_width);
