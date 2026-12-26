@@ -26709,14 +26709,18 @@ cascade_animation_in_effect(
 	const struct css_animation *animation)
 {
 	double elapsed;
-	double time;
+	double delay_ms;
+	double duration_ms;
+	double time_ms;
 
 	if (engine->motions == NULL || !css_motions_animation_elapsed(engine->motions, element, index, &elapsed))
 		return 1;
-	time = elapsed - (double)animation->delay;
-	if (time < 0.0)
+	delay_ms = css_animation_ms(animation->delay);
+	duration_ms = css_animation_ms(animation->duration);
+	time_ms = elapsed * 1000.0 - delay_ms;
+	if (time_ms < -0.1)
 		return animation->backwards;
-	if (animation->duration > 0.0f && (animation->iterations < 0.0f || time < (double)animation->duration * (double)animation->iterations))
+	if (duration_ms > 0.0 && (animation->iterations < 0.0f || time_ms < duration_ms * (double)animation->iterations - 0.1))
 		return 1;
 	return animation->forwards;
 }

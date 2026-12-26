@@ -5321,6 +5321,19 @@ css_motions_animation_names(
 	return 0;
 }
 
+/* Rounds a single-precision animation time in seconds to whole microseconds as milliseconds. */
+double
+css_animation_ms(
+	float seconds)
+{
+	double ms;
+
+	ms = (double)seconds * 1000.0;
+	if (!isfinite(ms))
+		return ms;
+	return floor(ms * 1000.0 + 0.5) / 1000.0;
+}
+
 /*
  * Gives the progress (0 to 1, with the animation's direction) an element's animation (the index of its name) has by the clock: it
  * begins when the style first asks for an animation of the name, and its time stops while it is paused.  The timing functions act
@@ -5338,6 +5351,9 @@ css_motions_animation_progress(
 {
 	struct motion_record *record;
 	struct motion_clock *clock;
+	double delay_ms;
+	double duration_ms;
+	double span_ms;
 	double now;
 	double elapsed;
 	double time;
@@ -5365,8 +5381,10 @@ css_motions_animation_progress(
 		clock->play_override = 0;
 	clock->last_css_paused = animation->paused;
 	paused = clock->play_override == 1 ? 1 : (clock->play_override == 2 ? 0 : animation->paused);
-	clock->delay = (double)animation->delay;
-	clock->duration = (double)animation->duration;
+	delay_ms = css_animation_ms(animation->delay);
+	duration_ms = css_animation_ms(animation->duration);
+	clock->delay = delay_ms / 1000.0;
+	clock->duration = duration_ms / 1000.0;
 	clock->iterations = (double)animation->iterations;
 	clock->forwards = animation->forwards;
 	clock->has_progress = 1;
@@ -5384,12 +5402,13 @@ css_motions_animation_progress(
 		clock->pending = 1;
 	}
 	elapsed = clock->held >= 0.0 ? clock->held : now - clock->start;
-	time = elapsed - (double)animation->delay;
-	duration = (double)animation->duration;
+	time = elapsed - clock->delay;
+	duration = clock->duration;
 	infinite = animation->iterations < 0.0f;
-	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)animation->iterations);
+	span_ms = duration_ms <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration_ms * (double)animation->iterations);
+	span = infinite && duration_ms > 0.0 ? HUGE_VAL : span_ms / 1000.0;
 	ended = time >= span - MOTION_SLACK;
-	clock->end = clock->start + (double)animation->delay + span;
+	clock->end = infinite && duration_ms > 0.0 ? HUGE_VAL : clock->start + (delay_ms + span_ms) / 1000.0;
 	clock->timed = !paused && !ended;
 
 	/* An event of the animation's start may come a rounding before the end of its delay: it has begun then. */
@@ -5401,7 +5420,7 @@ css_motions_animation_progress(
 	if (clock->begun)
 		clock->change = clock->end - MOTION_SLACK;
 	else
-		clock->change = clock->start + (double)animation->delay - MOTION_SLACK;
+		clock->change = clock->start + clock->delay - MOTION_SLACK;
 
 	/* A still clock shows the time it became still at, whenever the style is computed. */
 	if (clock->timed && clock->still)
