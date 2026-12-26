@@ -68,6 +68,7 @@ static const char *const op_names[] = {
 	"copy", "const", "slotaddr", "globaladdr",
 	"add", "sub", "mul", "sdiv", "udiv", "srem", "urem",
 	"and", "or", "xor", "shl", "lshr", "ashr", "neg", "not",
+	"mulhu", "mulhs",
 	"fadd", "fsub", "fmul", "fdiv", "fneg",
 	"icmp", "fcmp",
 	"sext", "zext", "trunc",

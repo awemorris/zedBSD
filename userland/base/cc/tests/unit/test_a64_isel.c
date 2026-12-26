@@ -73,6 +73,8 @@ opcode_name(
 	case A64_MVN: return "MVN";
 	case A64_NEG: return "NEG";
 	case A64_MUL: return "MUL";
+	case A64_UMULH: return "UMULH";
+	case A64_SMULH: return "SMULH";
 	case A64_SDIV: return "SDIV";
 	case A64_UDIV: return "UDIV";
 	case A64_LSL: return "LSL";
@@ -3915,6 +3917,8 @@ static const struct info_row info_rows[] = {
 	{ A64_MVN, "RR", CG_DEF, CG_USE, 0, 0, 0 },
 	{ A64_NEG, "RR", CG_DEF, CG_USE, 0, 0, 0 },
 	{ A64_MUL, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
+	{ A64_UMULH, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
+	{ A64_SMULH, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_SDIV, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_UDIV, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_LSL, "RRI", CG_DEF, CG_USE, 0, 0, 0 },
@@ -4521,6 +4525,23 @@ test_a64_lower_retaddr(void)
 	};
 
 	expect_function("return address", ir, "f", expected);
+	{
+		static const char *const mulh_ir[] = {
+			"func $h global (i64 v1, i64 v2) -> i64 {",
+			"b0:",
+			"  v3 = mulhu.i64 v1, v2",
+			"  v4 = mulhs.i64 v3, v2",
+			"  ret v4",
+			"}",
+			NULL
+		};
+		struct fixture fx;
+
+		fixture_parse(&fx, mulh_ir);
+		if (fx.parsed)
+			fixture_lower(&fx, "h");
+		fixture_close(&fx);
+	}
 }
 
 /* Returns the first instruction of a machine function with an opcode, or NULL. */

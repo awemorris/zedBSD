@@ -495,6 +495,19 @@ verify_inst(
 		problems += verify_operand_type(module, func, inst, 0, type, diag);
 		break;
 
+	case IR_MULHU:
+	case IR_MULHS:
+		/* V8: high-half 64-bit multiplication reads two I64 operands and produces I64. */
+		if (type != IR_I64) {
+			report_format(diag, &inst->loc, "V8", "%s requires type i64, not %s", ir_op_name(inst->op), ir_type_name(type));
+			problems++;
+		}
+
+		problems += verify_result(func, inst, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 1, IR_I64, diag);
+		break;
+
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:

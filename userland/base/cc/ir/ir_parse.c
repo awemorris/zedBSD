@@ -1665,6 +1665,8 @@ parse_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:
@@ -2096,6 +2098,8 @@ parse_opcode(
 	case IR_ASHR:
 	case IR_NEG:
 	case IR_NOT:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:
@@ -4194,6 +4198,8 @@ result_type_of(
 	case IR_ASHR:
 	case IR_NEG:
 	case IR_NOT:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:

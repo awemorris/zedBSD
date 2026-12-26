@@ -5282,6 +5282,8 @@ test_every_ir_opcode_covered(void)
 		switch ((enum ir_op)op) {
 		case IR_FRAMEADDR:
 		case IR_RETADDR:
+		case IR_MULHU:
+		case IR_MULHS:
 		case IR_FADD:
 		case IR_FSUB:
 		case IR_FMUL:

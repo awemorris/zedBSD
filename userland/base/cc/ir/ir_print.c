@@ -486,6 +486,8 @@ print_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:

@@ -102,7 +102,9 @@ static const char *const rv_mnemonics[RV_OP_LIMIT] = {
 	NULL, NULL,
 	NULL, NULL, NULL, NULL, NULL, NULL,
 	NULL, NULL, NULL,
-	NULL
+	NULL,
+	NULL,
+	"mulhu", "mulh"
 };
 
 /* Branch mnemonics by enum rv_cond.  The two values the hardware has no branch for are empty. */
