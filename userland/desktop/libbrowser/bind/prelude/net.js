@@ -568,8 +568,11 @@
         add(list, name, charset);
       } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {
         add(list, name, 'Submit');
+      } else if (local === 'textarea') {
+        value = lowerOf(GET_ATTRIBUTE(el, 'wrap') || '') === 'hard' ? native.textareaWrapValue(el) : TEXTAREA_VALUE(el);
+        add(list, name, SAFE_STRING(value));
       } else {
-        value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));
+        value = local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el);
         add(list, name, SAFE_STRING(value));
       }
       if (isAutoDirControl(local, type)) {

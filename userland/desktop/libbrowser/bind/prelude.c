@@ -149,6 +149,7 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_textarea_wrap_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3178,6 +3179,79 @@ prelude_control_disabled(
 	/* Succeeded: whether it is disabled. */
 	disabled = dom_element_disabled((const struct dom_element *)node);
 	*result = vm_value_boolean(disabled);
+	return 0;
+}
+
+/* textareaWrapValue(element): returns a textarea's submission value, inserting line feeds at visual soft wraps when wrap is hard. */
+static int
+prelude_textarea_wrap_value(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct vm_string *wrap;
+	struct wb_units units;
+	uint16_t unit;
+	size_t index;
+	int kind;
+	int is_hard;
+	int connected;
+	int wrapped;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an HTML textarea element is accepted. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "textareaWrapValue: parameter 1 is not an element.");
+	element = (struct dom_element *)node;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXTAREA)
+		return vm_throw_type_error(realm, "textareaWrapValue: parameter 1 is not a textarea.");
+
+	/* Checks whether the wrap content attribute is ASCII case-insensitively "hard". */
+	is_hard = 0;
+	wrap = dom_attribute_ascii(element, "wrap");
+	if (wrap != NULL && wrap->length == 4) {
+		is_hard = 1;
+		for (index = 0; index < 4; index++) {
+			unit = vm_string_at(wrap, index);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit - 'A' + 'a');
+			if (unit != (uint16_t)(unsigned char)"hard"[index]) {
+				is_hard = 0;
+				break;
+			}
+		}
+	}
+
+	/* Only wrap=hard textareas connected to a laid-out page consult layout. */
+	wb_units_init(&units);
+	wrapped = 0;
+	status = 0;
+	connected = dom_is_connected(&element->node);
+	window = bind_window_of(realm);
+	if (is_hard && connected && window != NULL && window->host.textarea_wrapped_value != NULL)
+		status = window->host.textarea_wrapped_value(window->host.context, element, &units, &wrapped);
+
+	/* Falls back to the normalized unwrapped value when not hard-wrapped or without a box. */
+	if (status == 0 && !wrapped)
+		status = dom_control_value(element, &units);
+
+	/* Converts the resulting UTF-16 units into a script string. */
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the submission value is returned to the entry list builder. */
 	return 0;
 }
 
@@ -12322,6 +12396,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "textareaWrapValue", 1, prelude_textarea_wrap_value, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "textareaWrapValue", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "shared", vm_value_cell(shared), JS_BUILTIN_METHOD);
 	if (status == 0)

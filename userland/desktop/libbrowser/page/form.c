@@ -1852,6 +1852,117 @@ page_edit_commit(
 	return 0;
 }
 
+/*
+ * Writes a wrap=hard textarea's submission value with line feeds inserted at
+ * its visual soft-wrap boundaries.
+ *
+ * Leaves *wrapped as 0 when the textarea is disconnected or has no laid-out
+ * box, so the caller can fall back to the unwrapped control value.
+ */
+int
+page_textarea_wrapped_value(
+	void *context,
+	struct dom_element *element,
+	struct wb_units *out,
+	int *wrapped)
+{
+	struct page *page;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct wb_units value;
+	struct layout_shown shown;
+	struct layout_text_lines lines;
+	struct layout_text_line row;
+	layout_unit left;
+	layout_unit top;
+	size_t source_start;
+	size_t source_end;
+	uint16_t newline;
+	int connected;
+	int laid_out;
+	int in_tree;
+	int found;
+	int error;
+
+	/* Defaults to unwrapped until a laid-out box supplies line breaks. */
+	page = (struct page *)context;
+	*wrapped = 0;
+	if (page == NULL || element == NULL)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+
+	/* Brings layout up to date before reading the textarea's box geometry. */
+	laid_out = page_layout_current(page);
+	if (!laid_out || !page->laid_out)
+		return 0;
+
+	/* Locates the textarea's layout box in its owning document's tree. */
+	in_tree = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!in_tree)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return 0;
+
+	/* Reads the normalized API value without mutating the control state. */
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+
+	/* Empty text needs no line walk. */
+	wb_units_clear(out);
+	if (value.length == 0) {
+		wb_units_release(&value);
+		*wrapped = 1;
+		return 0;
+	}
+
+	/* Applies text-transform only for visual line breaking while copying original units. */
+	layout_shown_init(&shown);
+	error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
+	if (error != 0) {
+		layout_shown_release(&shown);
+		wb_units_release(&value);
+		return error;
+	}
+
+	/* Walks each visual line and appends a line feed at every soft wrap and hard break. */
+	newline = 0x0aU;
+	layout_text_lines_begin(&lines, tree, box->style, box->width, shown.text.data, shown.text.length);
+	for (;;) {
+		error = layout_text_lines_next(&lines, &row, &found);
+		if (error != 0 || !found)
+			break;
+		source_start = layout_shown_source(&shown, row.start);
+		source_end = layout_shown_source(&shown, row.end);
+		if (source_end > source_start) {
+			error = wb_units_append(out, value.data + source_start, source_end - source_start);
+			if (error != 0)
+				break;
+		}
+		if (row.soft || row.end < shown.text.length) {
+			error = wb_units_append(out, &newline, 1);
+			if (error != 0)
+				break;
+		}
+	}
+
+	/* Releases temporary text buffers before reporting the outcome. */
+	layout_shown_release(&shown);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the visually wrapped submission value. */
+	*wrapped = 1;
+	return 0;
+}
+
 /* Does what a key does in a text control (page_edit_key): text is what it types (NULL: nothing), edit how it edits otherwise. */
 static int
 form_edit_key(

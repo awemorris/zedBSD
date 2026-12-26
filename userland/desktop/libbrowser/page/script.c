@@ -2076,6 +2076,7 @@ page_start_scripts(
 	host.transition_change = page_transition_change;
 	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;
+	host.textarea_wrapped_value = page_textarea_wrapped_value;
 	host.view_transition_names = page_view_transition_names;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;

@@ -225,6 +225,53 @@ dom_control_value(
 }
 
 /*
+ * Computes a textarea's API value length in UTF-16 code units without copying
+ * its text storage.
+ *
+ * Dirty textareas keep LF-normalized owned storage, so their length is read
+ * directly; clean textareas count direct Text children while collapsing CRLF
+ * pairs across node boundaries.
+ */
+size_t
+dom_textarea_text_length(
+	const struct dom_element *element)
+{
+	const struct dom_character_data *text;
+	const struct dom_node *child;
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	int prev_cr;
+
+	/* Dirty storage is already LF-normalized for HTML textareas. */
+	if (element->control != NULL && element->control->dirty)
+		return element->control->value.length;
+
+	/* Counts direct Text children without allocating, collapsing CRLF pairs. */
+	length = 0;
+	prev_cr = 0;
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT)
+			continue;
+		text = (const struct dom_character_data *)child;
+		for (index = 0; index < text->data.length; index++) {
+			unit = text->data.data[index];
+			if (prev_cr && unit == '\n') {
+				prev_cr = 0;
+				continue;
+			}
+			prev_cr = 0;
+			if (unit == '\r')
+				prev_cr = 1;
+			length++;
+		}
+	}
+
+	/* Reports the normalized UTF-16 code unit count. */
+	return length;
+}
+
+/*
  * Tells what the selectors that read a control's value see of it: whether
  * its placeholder shows in place of an empty value (:placeholder-shown),
  * and how the value stands to its range (:in-range, :out-of-range).
@@ -301,13 +348,17 @@ dom_control_set_value(
 	if (error != 0)
 		return error;
 
+	/* Keeps dirty textarea storage LF-normalized so its length matches the API value. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
+		control_normalize_newlines(&control->value);
+
 	/*
 	 * dirty tells the submission and the painting that the value is the
 	 * control's own now, whatever the value attribute says.
 	 */
 	control->dirty = 1;
 	control->user_edited = 1;
-	dom_control_collapse(control, length);
+	dom_control_collapse(control, control->value.length);
 
 	/*
 	 * The styles are computed again only when a selector that reads the

@@ -568,8 +568,11 @@ static const char prelude_net_source_2[] =
 	"        add(list, name, charset);\n"
 	"      } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {\n"
 	"        add(list, name, 'Submit');\n"
+	"      } else if (local === 'textarea') {\n"
+	"        value = lowerOf(GET_ATTRIBUTE(el, 'wrap') || '') === 'hard' ? native.textareaWrapValue(el) : TEXTAREA_VALUE(el);\n"
+	"        add(list, name, SAFE_STRING(value));\n"
 	"      } else {\n"
-	"        value = local === 'textarea' ? TEXTAREA_VALUE(el) : (local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el));\n"
+	"        value = local === 'button' ? BUTTON_VALUE(el) : INPUT_VALUE(el);\n"
 	"        add(list, name, SAFE_STRING(value));\n"
 	"      }\n"
 	"      if (isAutoDirControl(local, type)) {\n"
@@ -814,11 +817,11 @@ static const char prelude_net_source_2[] =
 	"      var type = this.headers.get('content-type') || '';\n"
 	"      return PROMISE_THEN(consume(this), function (src) { return new Blob([src === null ? '' : src], { type: type }); });\n"
 	"    });\n"
-	"    def(P, 'formData', function formData() {\n"
+	"    def(P, 'formData', function formData() {\n";
+static const char prelude_net_source_3[] =
 	"      var type = lower(this.headers.get('content-type') || '');\n"
 	"      return PROMISE_THEN(consume(this), function (src) {\n"
-	"        var fd = new FormData(), p;\n";
-static const char prelude_net_source_3[] =
+	"        var fd = new FormData(), p;\n"
 	"        if (type.indexOf('application/x-www-form-urlencoded') !== 0) throw new TypeError('Failed to fetch');\n"
 	"        p = new g.URLSearchParams(bodyText(src));\n"
 	"        p.forEach(function (v, k) { fd.append(k, v); });\n"
@@ -1077,11 +1080,11 @@ static const char prelude_net_source_3[] =
 	"      hidden(r, '_owned', false);\n"
 	"      hidden(r, '_cloned', this._body !== null);\n"
 	"      hidden(r, '_aborted', false);\n"
-	"      hidden(r, '_abortReason', undefined);\n"
+	"      hidden(r, '_abortReason', undefined);\n";
+static const char prelude_net_source_4[] =
 	"      hidden(r, '_credentials', this._credentials);\n"
 	"      hidden(r, '_mode', this._mode);\n"
-	"      hidden(r, '_cache', this._cache);\n";
-static const char prelude_net_source_4[] =
+	"      hidden(r, '_cache', this._cache);\n"
 	"      hidden(r, '_redirect', this._redirect);\n"
 	"      hidden(r, '_referrer', this._referrer);\n"
 	"      hidden(r, '_referrerPolicy', this._referrerPolicy);\n"
@@ -1377,12 +1380,12 @@ static const char prelude_net_source_4[] =
 	"  tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');\n"
 	"  ownHandlers(XMLHttpRequestEventTarget.prototype, XHR_EVENTS);\n"
 	"  class XMLHttpRequest extends XMLHttpRequestEventTarget {\n"
-	"    constructor() {\n"
+	"    constructor() {\n";
+static const char prelude_net_source_5[] =
 	"      super();\n"
 	"      hidden(this, '_state', 0);\n"
 	"      hidden(this, '_method', 'GET');\n"
-	"      hidden(this, '_url', '');\n";
-static const char prelude_net_source_5[] =
+	"      hidden(this, '_url', '');\n"
 	"      hidden(this, '_async', true);\n"
 	"      hidden(this, '_headers', new Headers());\n"
 	"      hidden(this, '_status', 0);\n"
@@ -1692,12 +1695,12 @@ static const char prelude_net_source_5[] =
 	"          if (this._state !== 3) return;\n"
 	"          this._told = length;\n"
 	"          fire(this, 'progress', length, this._contentLength);\n"
-	"        }\n"
+	"        }\n";
+static const char prelude_net_source_6[] =
 	"        if (this._state !== 2 && this._state !== 3) return;\n"
 	"      }\n"
 	"      setState(this, 4);\n"
-	"      fire(this, 'load', length, this._contentLength);\n";
-static const char prelude_net_source_6[] =
+	"      fire(this, 'load', length, this._contentLength);\n"
 	"      fire(this, 'loadend', length, this._contentLength);\n"
 	"    }\n"
 	"    send(body = undefined) {\n"

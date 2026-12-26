@@ -2128,6 +2128,7 @@ void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 const struct layout_box *page_first_box(struct page *page, const struct dom_node *node);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
