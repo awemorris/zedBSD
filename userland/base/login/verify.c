@@ -20,6 +20,7 @@
 #include <crypt.h>
 #include <shadow.h>
 #include <string.h>
+#include <strings.h>
 #include <syslog.h>
 #include <time.h>
 
@@ -52,7 +53,7 @@ login_verify(
 	found = NULL;
 	error = getpwnam_r(name, account, buffer, size, &found);
 	if (error != 0 || found == NULL) {
-		memset(password, 0, strlen(password));
+		explicit_bzero(password, strlen(password));
 		return -1;
 	}
 
@@ -60,14 +61,14 @@ login_verify(
 	shadow_found = NULL;
 	error = getspnam_r(name, &shadow, shadow_buffer, sizeof(shadow_buffer), &shadow_found);
 	if (error != 0 || shadow_found == NULL) {
-		memset(password, 0, strlen(password));
+		explicit_bzero(password, strlen(password));
 		return -1;
 	}
 
 	/* Compares the password with the stored one, which erases it; an expired account's too. */
 	expired = login_expired(&shadow);
 	matched = verify_hash(shadow.sp_pwdp, password);
-	memset(shadow_buffer, 0, sizeof(shadow_buffer));
+	explicit_bzero(shadow_buffer, sizeof(shadow_buffer));
 
 	/* An expired account takes no password; only the log says why. */
 	if (expired) {
@@ -116,7 +117,7 @@ verify_hash(
 
 	/* A locked account ("!" or "*" in front of its hash) takes no password. */
 	if (stored[0] == '!' || stored[0] == '*') {
-		memset(password, 0, strlen(password));
+		explicit_bzero(password, strlen(password));
 		return 0;
 	}
 
@@ -125,18 +126,19 @@ verify_hash(
 		empty = 0;
 		if (password[0] == '\0')
 			empty = 1;
-		memset(password, 0, strlen(password));
+		explicit_bzero(password, strlen(password));
 		return empty;
 	}
 
 	/* Hashes the password with the stored salt, then erases it. */
 	hash = crypt(password, stored);
-	memset(password, 0, strlen(password));
+	explicit_bzero(password, strlen(password));
 	if (hash == NULL)
 		return 0;
 
-	/* The password matches when its hash is the stored one. */
+	/* The password matches when its hash is the stored one; crypt()'s buffer is cleared before returning. */
 	equal = strcmp(hash, stored);
+	explicit_bzero(hash, strlen(hash));
 	if (equal != 0)
 		return 0;
 

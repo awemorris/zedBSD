@@ -72,7 +72,8 @@ and
 or neither.
 .TP
 .B ENOMEM
-The range contains an address that is not mapped.
+The range contains an address that is not mapped or lies outside the
+user address space.
 .TP
 .B EROFS
 The file system stopped taking writes, so the data may not be durable.

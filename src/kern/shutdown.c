@@ -256,18 +256,27 @@ static void
 shutdown_disks_flush(
 	void)
 {
+	static struct disk *disks[DISK_MAX];
 	struct disk *disk;
 	uint64_t lines;
+	unsigned count;
 	unsigned index;
 	int flushable;
 	int flush_error;
 	int media;
 	int error;
 
-	/* Visits the live disks in registration order. */
-	index = 0;
-	disk = disk_at(index);
-	while (disk != NULL) {
+	/*
+	 * Takes a single-lock snapshot of every live disk before any I/O so
+	 * that a disk detached mid-flush cannot shift later entries past the
+	 * walk.  The registry holds at most DISK_MAX disks, so every live
+	 * disk fits.
+	 */
+	count = disk_snapshot(disks, DISK_MAX);
+
+	/* Visits the collected disks in registration order. */
+	for (index = 0; index < count; index++) {
+		disk = disks[index];
 		/*
 		 * Flushes a whole writable disk, and logs one that did not flush
 		 * unless it answered ENXIO; what the cache of a disk whose medium
@@ -324,8 +333,6 @@ shutdown_disks_flush(
 
 		/* Drops the reference and moves to the next disk. */
 		disk_release(disk);
-		index++;
-		disk = disk_at(index);
 	}
 }
 

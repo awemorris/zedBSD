@@ -153,18 +153,29 @@ fido2_run_helper(
 	char *end;
 	pid_t child;
 	int pipes[2];
+	int reply_pipes[2];
+	const char *verdict;
+	ssize_t wrote;
 	pid_t waited;
 	int ready;
 	int status;
 	int result;
 	int error;
+	int accepted;
 	int answered;
 	int passed_on;
 
-	/* The helper's pipe. */
+	/* The helper's pipes: helper-to-parent messages and parent-to-helper probe verdicts. */
 	result = pipe(pipes);
 	if (result != 0)
 		return errno;
+	result = pipe(reply_pipes);
+	if (result != 0) {
+		error = errno;
+		(void)close(pipes[0]);
+		(void)close(pipes[1]);
+		return error;
+	}
 
 	/* The helper. */
 	(void)fflush(stdout);
@@ -173,18 +184,22 @@ fido2_run_helper(
 		error = errno;
 		(void)close(pipes[0]);
 		(void)close(pipes[1]);
+		(void)close(reply_pipes[0]);
+		(void)close(reply_pipes[1]);
 		return error;
 	}
 
 	/* The child becomes the helper and never comes back. */
 	if (child == 0) {
 		(void)close(pipes[0]);
-		fido2_helper(devices, job, pipes[1], uid, gid);
+		(void)close(reply_pipes[1]);
+		fido2_helper(devices, job, reply_pipes[0], pipes[1], uid, gid);
 		_exit(2);
 	}
 
-	/* Only the helper writes on its pipe. */
+	/* Only the helper writes on pipes[1] and reads from reply_pipes[0]. */
 	(void)close(pipes[1]);
+	(void)close(reply_pipes[0]);
 
 	/* Its lines until its answer, within the touch's time. */
 	deadline = device_now_ms() + FIDO2_TOUCH_MS + DEVICE_SLACK_MS;
@@ -211,6 +226,22 @@ fido2_run_helper(
 			if (message->kind == FIDO2_MESSAGE_TOUCH) {
 				printf("status touch\n");
 				(void)fflush(stdout);
+				continue;
+			}
+
+			/* A silent probe answer is verified here before the helper sends the PIN. */
+			if (message->kind == FIDO2_MESSAGE_PROBE) {
+				accepted = 1;
+				if (job->probe_check != NULL)
+					accepted = job->probe_check(job->probe_context, message);
+				verdict = "no\n";
+				if (accepted)
+					verdict = "ok\n";
+				wrote = write(reply_pipes[1], verdict, strlen(verdict));
+				if (wrote <= 0) {
+					error = EPIPE;
+					break;
+				}
 				continue;
 			}
 
@@ -261,6 +292,7 @@ fido2_run_helper(
 
 	/* The helper is done with: stopped when it did not answer, and waited for. */
 	(void)close(pipes[0]);
+	(void)close(reply_pipes[1]);
 	if (!answered)
 		(void)kill(child, SIGKILL);
 	for (;;) {

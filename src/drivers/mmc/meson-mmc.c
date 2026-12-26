@@ -2096,6 +2096,7 @@ transfer_run_tries(
 	uint8_t *data)
 {
 	const char *direction;
+	uint32_t status;
 	unsigned attempt;
 	int recovered;
 	int error;
@@ -2113,14 +2114,15 @@ transfer_run_tries(
 		if (error == 0)
 			break;
 
-		/* Reports the failed try with the status that ended it, and the count so far. */
+		/* Keeps the status that ended the try, which recovery replaces, and reports it. */
+		status = unit->last_status;
 		unit->errors++;
 		kern_logf("meson-mmc: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)\n",
 			  direction,
 			  count,
 			  (unsigned long long)block,
 			  error,
-			  unit->last_status,
+			  status,
 			  attempt + 1U,
 			  (unsigned long long)unit->errors);
 
@@ -2132,7 +2134,7 @@ transfer_run_tries(
 		}
 
 		/* A CRC error at high speed moves the clock down before the next try. */
-		if ((unit->last_status & MESON_MMC_STATUS_CRC_ERRORS) != 0) {
+		if ((status & MESON_MMC_STATUS_CRC_ERRORS) != 0) {
 			recovered = slow_bus(unit);
 			if (recovered != 0) {
 				unit->failed = 1;

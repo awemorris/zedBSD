@@ -3486,6 +3486,7 @@ transfer_run_tries(
 	uint32_t count,
 	uint8_t *data)
 {
+	uint32_t status;
 	unsigned attempt;
 	int recovered;
 	int refused;
@@ -3501,14 +3502,15 @@ transfer_run_tries(
 		if (error == 0)
 			break;
 
-		/* Reports the failed try with the status that ended it, and the count so far. */
+		/* Keeps the status that ended the try, which recovery replaces, and reports it. */
+		status = unit->last_status;
 		unit->errors++;
 		kern_logf("dw-mmc: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)\n",
 			  write ? "write" : "read",
 			  count,
 			  (unsigned long long)block,
 			  error,
-			  unit->last_status,
+			  status,
 			  attempt + 1U,
 			  (unsigned long long)unit->errors);
 
@@ -3520,7 +3522,7 @@ transfer_run_tries(
 		}
 
 		/* An error of the data lines' signal adapts the bus before the next try. */
-		if ((unit->last_status & DW_MMC_STATUS_SIGNAL_ERRORS) != 0) {
+		if ((status & DW_MMC_STATUS_SIGNAL_ERRORS) != 0) {
 			recovered = adapt_bus(unit, write, block, count, data);
 			if (recovered != 0) {
 				unit->failed = 1;

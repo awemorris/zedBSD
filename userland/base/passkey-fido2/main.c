@@ -120,7 +120,9 @@ static int main_file(size_t *length, int need_private);
 static int main_keys(const char *name, uid_t uid, struct main_keys *keys);
 static int main_helper_account(uid_t *uid, gid_t *gid);
 static int main_auth(const char *name, uid_t uid, char *pin, int unlock, int optional, int fresh_card);
+static int main_probe_verify(void *context, const struct fido2_message *message);
 static int main_enroll(const char *name, uid_t uid, const char *label, char *pin);
+static void main_clean_name(const char *raw, char *out, size_t capacity);
 static int main_remove(const char *name, uid_t uid, const char *id);
 static int main_change(const char *name, const char *field, const char *added);
 static int main_run(const struct fido2_job *job, struct fido2_message *message);
@@ -290,9 +292,10 @@ main_setup(void)
 	none.rlim_max = 0;
 	(void)setrlimit(RLIMIT_CORE, &none);
 
-	/* The signals as a new process has them. */
+	/* The signals as a new process has them; SIGPIPE is ignored so a closed helper pipe reports EPIPE. */
 	for (signal_number = 1; signal_number < 32; signal_number++)
 		(void)signal(signal_number, SIG_DFL);
+	(void)signal(SIGPIPE, SIG_IGN);
 	sigemptyset(&all);
 	(void)sigprocmask(SIG_SETMASK, &all, NULL);
 
@@ -531,7 +534,9 @@ main_auth(
 	static struct fido2_job job;
 	static struct fido2_message message;
 	struct pk_credential allowed[PASSKEY_FIDO2_MAX];
+	struct pk_credential probe_allowed[PASSKEY_FIDO2_MAX];
 	struct pk_expectation expectation;
+	struct pk_expectation probe_expectation;
 	struct pk_assertion assertion;
 	struct main_keys *keys;
 	char line[MAIN_LINE_MAX];
@@ -581,6 +586,7 @@ main_auth(
 		pin_given = 1;
 
 	/* What the key is asked and what its answer must carry; an empty PIN the account asks for is refused. */
+	memset(&job, 0, sizeof(job));
 	error = fido2_auth_flags(options.key_pin, options.key_touch, unlock, pin_given, &required, &job.presence);
 	if (error != 0)
 		return main_fail("bad-request");
@@ -594,9 +600,26 @@ main_auth(
 		return main_fail("internal");
 	}
 
-	/* The helper's job: the credentials allowed and the key's PIN. */
+	/* Prepare the silent probe expectation so the helper sends the PIN only to a verified key. */
+	memset(&probe_expectation, 0, sizeof(probe_expectation));
+	for (index = 0U; index < keys->count; index++) {
+		probe_allowed[index].id = keys->records[index].id;
+		probe_allowed[index].id_size = keys->records[index].id_size;
+		probe_allowed[index].cose_key = keys->records[index].cose_key;
+		probe_allowed[index].cose_key_size = keys->records[index].cose_key_size;
+		probe_allowed[index].sign_count = 0U;
+	}
+	probe_expectation.rp_id = FIDO2_RP;
+	memcpy(probe_expectation.client_data_hash, job.client_data_hash, sizeof(probe_expectation.client_data_hash));
+	probe_expectation.required_flags = 0U;
+	probe_expectation.credentials = probe_allowed;
+	probe_expectation.credential_count = keys->count;
+
+	/* The helper's job: the credentials allowed, the verifier callback, and the key's PIN. */
 	job.kind = FIDO2_JOB_ASSERT;
 	job.fresh_card = fresh_card;
+	job.probe_check = main_probe_verify;
+	job.probe_context = &probe_expectation;
 	(void)snprintf(job.pin, sizeof(job.pin), "%s", pin);
 	passkey_wipe(pin, strlen(pin));
 	for (index = 0U; index < keys->count; index++) {
@@ -661,6 +684,34 @@ main_auth(
 	return main_ok(uid, NULL);
 }
 
+/* Verifies a key's silent probe signature against the account's stored public keys. */
+static int
+main_probe_verify(
+	void *context,
+	const struct fido2_message *message)
+{
+	const struct pk_expectation *expectation;
+	struct pk_assertion assertion;
+	size_t matched;
+	uint32_t count;
+	int error;
+
+	/* Check the signature against the account's registered credentials (no UP/UV required for the silent probe). */
+	expectation = context;
+	assertion.credential_id = message->id;
+	assertion.credential_id_size = message->id_size;
+	assertion.auth_data = message->auth_data;
+	assertion.auth_data_size = message->auth_data_size;
+	assertion.signature = message->signature;
+	assertion.signature_size = message->signature_size;
+	error = pk_verify_assertion(expectation, &assertion, &matched, &count);
+	if (error != 0)
+		return 0;
+
+	/* Verified: the helper may proceed with this key. */
+	return 1;
+}
+
 /*
  * Registers a new key: a usable account with room, a valid label, the one
  * key there making a credential, its authenticator data read here.
@@ -682,7 +733,11 @@ main_enroll(
 	char cose_key[FIDO2_BASE64_MAX];
 	char date[16];
 	char line[MAIN_LINE_MAX];
-	char extra[FIDO2_BASE64_MAX + 8U];
+	char device_name[64];
+	char name_hex[129];
+	char extra[FIDO2_BASE64_MAX + 160U];
+	const char *kind;
+	const char *raw_name;
 	size_t index;
 	int usable;
 	int valid;
@@ -761,9 +816,66 @@ main_enroll(
 	if (error != 0)
 		return main_fail("internal");
 
-	/* Succeeded: the new key's ID. */
-	(void)snprintf(extra, sizeof(extra), "id=%s", id);
+	/* Succeeded: the new key's ID, transport kind, and sanitized product name (USB). */
+	kind = "usb";
+	raw_name = "";
+	if (message.made_card != 0U) {
+		kind = "nfc";
+	} else if (message.made_index < PK_OS_DEVICES_MAX) {
+		raw_name = main_devices.names[message.made_index];
+	}
+	main_clean_name(raw_name, device_name, sizeof(device_name));
+	if (device_name[0] != '\0') {
+		(void)fido2_hex_encode((const uint8_t *)device_name, strlen(device_name), name_hex, sizeof(name_hex));
+		(void)snprintf(extra, sizeof(extra), "id=%s kind=%s name=%s", id, kind, name_hex);
+	} else {
+		(void)snprintf(extra, sizeof(extra), "id=%s kind=%s", id, kind);
+	}
 	return main_ok(uid, extra);
+}
+
+/* Copies a device product name without ASCII control bytes, cut on a UTF-8 boundary. */
+static void
+main_clean_name(
+	const char *raw,
+	char *out,
+	size_t capacity)
+{
+	size_t used;
+	size_t pos;
+	size_t need;
+	unsigned char byte;
+
+	/* Nothing to write into a zero-sized buffer. */
+	if (capacity == 0U)
+		return;
+	used = 0U;
+	if (raw != NULL) {
+		while (*raw != '\0' && used + 1U < capacity) {
+			byte = (unsigned char)*raw++;
+			if (byte < 0x20U || byte == 0x7fU)
+				continue;
+			out[used++] = (char)byte;
+		}
+	}
+
+	/* Drop any incomplete trailing UTF-8 sequence. */
+	if (used > 0U && ((unsigned char)out[used - 1U] & 0x80U) != 0U) {
+		pos = used - 1U;
+		while (pos > 0U && ((unsigned char)out[pos] & 0xC0U) == 0x80U)
+			pos--;
+		byte = (unsigned char)out[pos];
+		need = 0U;
+		if ((byte & 0xE0U) == 0xC0U)
+			need = 2U;
+		else if ((byte & 0xF0U) == 0xE0U)
+			need = 3U;
+		else if ((byte & 0xF8U) == 0xF0U)
+			need = 4U;
+		if (need == 0U || used - pos < need)
+			used = pos;
+	}
+	out[used] = '\0';
 }
 
 /* Removes one of the account's keys by its ID or its reference (passkey_record_ref, Settings' list). */
@@ -879,6 +991,10 @@ main_run(
 	error = fido2_devices_open(&main_devices);
 	if (error != 0)
 		return error;
+
+	/* Clear the file buffers before starting the helper so no account secrets stay in its address space. */
+	passkey_wipe(main_text, sizeof(main_text));
+	passkey_wipe(main_output, sizeof(main_output));
 
 	/* The helper's answer, the keys given back. */
 	error = fido2_run_helper(&main_devices, job, uid, gid, message);

@@ -85,6 +85,8 @@ struct kl_backend {
 	unsigned session_key_touch;
 	unsigned session_methods;
 	unsigned session_key_removed;
+	unsigned session_key_enrolled_kind;
+	char session_key_enrolled_name[KL_BACKEND_KEY_NAME];
 	struct kl_backend_key_owner session_key_owner;
 	/*
 	 * Lines to the session manager that found no memory, kept to be sent by

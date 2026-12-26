@@ -44,7 +44,7 @@ static int robust_read_head(void *context, uint64_t address, struct kern_robust_
 static int robust_read_link(void *context, uint64_t address, uint64_t *next);
 static int robust_read_word(void *context, uint64_t address, uint32_t *word);
 static int robust_write_word(void *context, uint64_t address, uint32_t word);
-static void robust_wake(void *context, uint64_t address);
+static void robust_wake(void *context, uint64_t address, unsigned wake_all);
 
 /*
  * The accesses of a walk in the calling thread's address space.
@@ -225,11 +225,13 @@ robust_write_word(
 static void
 robust_wake(
 	void *context,
-	uint64_t address)
+	uint64_t address,
+	unsigned wake_all)
 {
 	struct robust_context *walk;
 	struct vm_object *shared_object;
 	uintptr_t key_offset;
+	uint32_t count;
 	int error;
 
 	/* Takes the process from the context the walk was given. */
@@ -239,9 +241,11 @@ robust_wake(
 	if (address > (uint64_t)UINTPTR_MAX)
 		return;
 
+	count = wake_all != 0U ? UINT32_MAX : 1U;
+
 	/* Wakes a waiter of a mutex private to the process. */
 	(void)usync_wake((uintptr_t)address, (uintptr_t)walk->process,
-	    (uintptr_t)address, 1);
+	    (uintptr_t)address, count);
 
 	/* Looks up the object a process-shared mutex's waiters sleep on. */
 	shared_object = NULL;
@@ -253,6 +257,6 @@ robust_wake(
 
 	/* Wakes a waiter of a mutex shared between processes. */
 	(void)usync_wake((uintptr_t)address, (uintptr_t)shared_object,
-	    key_offset, 1);
+	    key_offset, count);
 	vm_object_put(shared_object);
 }
