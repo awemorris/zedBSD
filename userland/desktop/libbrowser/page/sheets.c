@@ -2758,6 +2758,8 @@ page_sheets_fire_links(
 	struct page_link_event *events;
 	struct page_link_event event;
 	size_t count;
+	size_t skip;
+	int loading;
 	int canceled;
 	int error;
 
@@ -2775,20 +2777,28 @@ page_sheets_fire_links(
 	if (count == 0)
 		return 0;
 
+	/* Preload links do not block parsing scripts; defer their events until parsing finishes. */
+	loading = page->window != NULL && strcmp(page->window->ready_state, "loading") == 0;
+
 	/*
 	 * The events that wait now, each taken out of the page just before it is fired: the ones after it stay there, where
 	 * the page keeps their elements alive (a handler may take them out of the document), and the ones a handler's
 	 * styling adds go behind them, for the next time.
 	 */
+	skip = 0;
 	error = 0;
-	while (count > 0 && page->link_events.count > 0 && error == 0) {
+	while (count > 0 && skip < page->link_events.count && error == 0) {
 		struct bind_window *target_window;
 
 		events = page->link_events.items;
-		event = events[0];
-		page->link_events.count--;
-		memmove(events, events + 1, page->link_events.count * sizeof(*events));
+		event = events[skip];
 		count--;
+		if (loading && sheets_is_style_preload(event.element)) {
+			skip++;
+			continue;
+		}
+		page->link_events.count--;
+		memmove(events + skip, events + skip + 1, (page->link_events.count - skip) * sizeof(*events));
 		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
 		    ? event.element->node.document->view : page->window;
 		if (target_window == NULL || target_window->detached)
