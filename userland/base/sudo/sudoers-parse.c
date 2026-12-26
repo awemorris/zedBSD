@@ -210,6 +210,7 @@ parse_logical(
 	int defaults;
 	int quoted;
 	int continued;
+	int differs;
 	int failed;
 
 	/* The line it starts on is the one any trouble of it names. */
@@ -241,7 +242,10 @@ parse_logical(
 					break;
 			}
 			defaults = 0;
-			if (size - blank >= 8U && memcmp(start + blank, "Defaults", 8U) == 0)
+			differs = 1;
+			if (size - blank >= 8U)
+				differs = memcmp(start + blank, "Defaults", 8U);
+			if (differs == 0)
 				defaults = 1;
 		}
 
@@ -460,6 +464,7 @@ parse_host(
 	static const char *const host_message = "the host must be ALL; host names are not supported";
 	const char *word;
 	size_t length;
+	int all;
 
 	/* A host must be there. */
 	if (*parser->cursor == '!')
@@ -473,7 +478,8 @@ parse_host(
 		if (word[length] == ' ' || word[length] == '\t' || word[length] == '=' || word[length] == ',' || word[length] == ':')
 			break;
 	}
-	if (length != 3U || memcmp(word, "ALL", 3U) != 0)
+	all = parse_keyword_is(word, length, "ALL");
+	if (!all)
 		return parse_fail(parser, host_message);
 	parser->cursor += length;
 
