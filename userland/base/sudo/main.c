@@ -14,7 +14,7 @@
  *   sudo ... -i [command [argument ...]]   the target's login shell, in its home
  *   sudo -l [command [argument ...]]       what may be run
  *   sudo -v                                authenticate, and remember it
- *   sudo -k | -K                           forget this session's, or all
+ *   sudo -k | -K                           forget this place's, or all
  *
  * The rules: without /etc/sudoers, root and the members of the group wheel
  * (their primary group, or named in it) may run any command as any user, and
@@ -24,17 +24,21 @@
  * gives the caller's own password, from the terminal (three tries) or with -S
  * from standard input, unless the rule says NOPASSWD:; a locked or expired
  * account is refused.  For a while after, the same session on the same
- * terminal is not asked again (remember.c); the account and the rules are
- * still read every time.  Every refusal and run goes to the system log (auth).
+ * terminal, or without a terminal the same parent process, or with
+ * !tty_tickets the same user, is not asked again (remember.c); the account and
+ * the rules are still read every time.  Every refusal and run goes to the
+ * system log (auth).
  *
  * The order is fixed: sudo makes itself safe, reads the command line, the
  * caller, the target, the rules and the command, then applies the rules,
  * authenticates, writes the log and only then runs the command with the
  * target's IDs and an environment made anew.  A read of the account files that
  * fails refuses.
- * sudo, as root, sees files the caller cannot, so why a command was not taken
- * is said only after the rule allows the caller: someone else is told the same
- * words after the same pause whether the command is there or not.
+ * sudo, as root, sees files the caller cannot.  Under a file of rules a command
+ * that is not there is said so to everyone, as sudo does, and any other reason
+ * a command was not taken only to those the rules allow.  Without the file,
+ * someone not of wheel is told the same words after the same pause whether the
+ * command is there or not.
  *
  * The program is set-user-ID root.  The exit status is the command's, or 1
  * when sudo refuses or fails, 2 for a wrong use.
@@ -105,6 +109,8 @@ struct sudo_run {
 	struct sudoers_answer answer;	/* what they answered */
 	const char *search;		/* the PATH commands are looked for in, and given */
 	uint64_t timeout;		/* how long an authentication is remembered (nanoseconds) */
+	int per_user;			/* !tty_tickets: one memory for the user, not one for each terminal */
+	int missing;			/* the command is not there: told to everyone under a file of rules */
 	int repair;			/* visudo, run while the file of rules is wrong */
 };
 
@@ -125,7 +131,7 @@ static int lookup_path(const char *path, char *result, size_t size);
 static const struct sudoers_lookup sudo_lookup = { lookup_group, lookup_user, lookup_path };
 
 static int forget_alone(const struct sudo_options *options);
-static int memory_key(const struct sudo_caller *caller, struct remember_key *key);
+static int memory_key(const struct sudo_caller *caller, int per_user, struct remember_key *key);
 static int forget_session(const struct sudo_caller *caller);
 static int caller_find(struct sudo_run *run);
 static int target_find(struct sudo_run *run);
@@ -244,7 +250,7 @@ main(
 	if (error != 0)
 		return SUDO_FAILED;
 
-	/* What.  A failure is not said yet: what is there is told only to those the rules allow. */
+	/* What.  A failure is not said yet: the rules say who is told of it. */
 	found = command_resolve(run);
 
 	/* Whether the rules allow it; a wrong file of them leaves only its repair. */
@@ -297,41 +303,72 @@ forget_alone(
 }
 
 /*
- * Makes the key of the memory: the caller, its controlling terminal and its
- * session.  Returns 1, or 0 when either is not known and nothing is remembered.
+ * Makes the key of the memory: the caller, and where the memory holds: the
+ * user's one with per_user, else the controlling terminal and its session, or
+ * without a terminal the parent process.  Returns 1, or 0 when that is not
+ * known and nothing is remembered.
  */
 static int
 memory_key(
 	const struct sudo_caller *caller,
+	int per_user,
 	struct remember_key *key)
 {
-	/* The kernel's own answer about this process, never a descriptor's name. */
-	if (caller->terminal == 0U || caller->session <= 0)
+	/* A kernel that could not be asked says nothing about where the caller is. */
+	if (caller->terminal_error != 0)
 		return 0;
+	memset(key, 0, sizeof(*key));
 	key->uid = (uint32_t)caller->uid;
-	key->terminal = caller->terminal;
-	key->session = (uint32_t)caller->session;
+
+	/* The kernel's own answer about this process, never a descriptor's name. */
+	if (per_user) {
+		key->kind = REMEMBER_USER;
+	} else if (caller->terminal != 0U) {
+		if (caller->session <= 0)
+			return 0;
+		key->kind = REMEMBER_TERMINAL;
+		key->terminal = caller->terminal;
+		key->process = (uint32_t)caller->session;
+	} else {
+		if (caller->parent <= 0)
+			return 0;
+		key->kind = REMEMBER_PARENT;
+		key->process = (uint32_t)caller->parent;
+	}
 
 	/* Succeeded: the key is made. */
 	return 1;
 }
 
-/* -k alone: removes this session's memory, when there is a session to have one. */
+/*
+ * -k alone: removes the memory of this place, the terminal's session or the
+ * parent process, and the user's one, which !tty_tickets keeps: the file of
+ * rules is not read to know which of them holds.  Returns 0 or an errno value.
+ */
 static int
 forget_session(
 	const struct sudo_caller *caller)
 {
 	struct remember_key key;
 	int known;
+	int failed;
 	int error;
 
-	/* Without a terminal there is no memory to remove. */
-	known = memory_key(caller, &key);
-	if (!known)
-		return 0;
-	error = remember_forget(&key);
+	/* This place's. */
+	error = 0;
+	known = memory_key(caller, 0, &key);
+	if (known)
+		error = remember_forget(&key);
 
-	/* Succeeded or not: the failure says. */
+	/* The user's, tried also when the first one failed. */
+	failed = 0;
+	known = memory_key(caller, 1, &key);
+	if (known)
+		failed = remember_forget(&key);
+	if (error == 0)
+		error = failed;
+
+	/* Succeeded or not: the first failure says. */
 	return error;
 }
 
@@ -585,8 +622,10 @@ command_resolve(
 		run->record.path = word;
 		run->record.arguments = run->options.command + 1;
 		error = command_find(word, run->search, &run->command);
-		if (error == ENOENT)
+		if (error == ENOENT) {
+			run->missing = 1;
 			return command_failed(run, "", word, ": command not found");
+		}
 
 		/* The look itself failed. */
 		if (error != 0)
@@ -685,9 +724,9 @@ command_failed(
 }
 
 /*
- * Reads the file of rules, and takes from it the PATH and the time of the
- * memory.  Returns 0, or -1 said when it cannot be looked at and the caller is
- * not root.
+ * Reads the file of rules, and takes from it the PATH, and the time and the
+ * places of the memory.  Returns 0, or -1 said when it cannot be looked at and
+ * the caller is not root.
  */
 static int
 rules_load(
@@ -699,12 +738,14 @@ rules_load(
 	/* What holds without the file. */
 	run->search = ACCOUNT_SECURE_PATH;
 	run->timeout = SUDO_REMEMBER_NANOSECONDS;
+	run->per_user = 0;
 	state = sudoers_load(SUDOERS_PATH, &sudo_rules, &run->rules_error);
 	run->rules_state = state;
 
-	/* A good file says where commands are looked for and how long an authentication holds. */
+	/* A good file says where commands are looked for, and how long and where an authentication holds. */
 	if (state == SUDOERS_GOOD) {
 		run->timeout = sudo_rules.timeout;
+		run->per_user = !sudo_rules.tty_tickets;
 		if (sudo_rules.secure_path_set)
 			run->search = sudo_rules.text + sudo_rules.secure_path;
 		return 0;
@@ -768,9 +809,13 @@ rule_check(
 		return -1;
 	}
 
-	/* A command not found is told to those who may run any; -v and -l ask to be named; a run, to be permitted. */
+	/*
+	 * A command that is not there is told to everyone, another failure to
+	 * those who may run any; -v and -l ask to be named; a run, to be
+	 * permitted.
+	 */
 	if (found != 0)
-		permitted = run->answer.any_all_commands;
+		permitted = run->missing || run->answer.any_all_commands;
 	else if (run->options.validate || run->options.list)
 		permitted = run->answer.listed;
 	else
@@ -975,8 +1020,8 @@ broken_text(
 
 /*
  * Makes sure the caller is who the user ID says: the account, then whether the
- * rule asks for a password, then what this terminal's session remembers, then
- * the password.  Returns 0, or -1 said.
+ * rule asks for a password, then what is remembered for this place, then the
+ * password.  Returns 0, or -1 said.
  */
 static int
 identity_check(
@@ -1017,12 +1062,12 @@ identity_check(
 	}
 
 	/* -k, a setting of 0 and the repair of the rules neither read nor write the memory. */
-	remembering = memory_key(&run->caller, &key);
+	remembering = memory_key(&run->caller, run->per_user, &key);
 	if (run->options.forget || run->timeout == 0U || run->repair)
 		remembering = 0;
 
 	/*
-	 * A memory of this session stands for the password, and lasts from now.
+	 * A memory stands for the password, and lasts from now.
 	 * -S never uses it: the line of standard input it would not read would go
 	 * to the command.
 	 */

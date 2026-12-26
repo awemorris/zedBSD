@@ -136,7 +136,7 @@ process_prepare(
 	if (error != 0)
 		return error;
 
-	/* The terminal and the session, for the log. */
+	/* The terminal, the session and the parent, for the log and the memory. */
 	process_terminal(caller);
 
 	/* Succeeded: sudo may read the command line and the files. */
@@ -400,8 +400,8 @@ process_set_limits(void)
 }
 
 /*
- * Notes the controlling terminal and the session.  Both are 0 when the kernel
- * does not say, and terminal_error says why.
+ * Notes the controlling terminal, the session and the parent.  All are 0 when
+ * the kernel does not say, and terminal_error says why.
  */
 static void
 process_terminal(
@@ -436,7 +436,8 @@ process_terminal(
 		return;
 	}
 
-	/* The terminal (its device number) and the session. */
+	/* The terminal (its device number), the session and the parent. */
 	caller->terminal = info.has_controlling_terminal;
 	caller->session = (pid_t)info.session;
+	caller->parent = (pid_t)info.ppid;
 }

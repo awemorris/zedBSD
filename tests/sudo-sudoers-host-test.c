@@ -42,6 +42,7 @@
 
 /* Whose a file of rules must be. */
 uid_t sudo_test_owner;
+gid_t sudo_test_group;
 
 static int checks;
 static int failures;
@@ -84,6 +85,7 @@ main(int argc, char **argv)
 	}
 	work = argv[1];
 	sudo_test_owner = getuid();
+	sudo_test_group = getgid();
 	test_grammar();
 	test_errors();
 	test_match();
@@ -310,6 +312,22 @@ test_grammar(void)
 		if (rules.timeout != timeouts[index].nanoseconds)
 			printf("  %s gives %llu\n", timeouts[index].written, (unsigned long long)rules.timeout);
 	}
+	/* The switches, and the "!" before them; !timestamp_timeout is a time of 0. */
+	CHECK(parse("kei ALL=ALL\n") == 0 && rules.tty_tickets == 1 && rules.authenticate == 1);
+	CHECK(parse("Defaults !tty_tickets, !authenticate\n") == 0 && rules.tty_tickets == 0 && rules.authenticate == 0);
+	CHECK(parse("Defaults !tty_tickets\nDefaults tty_tickets\n") == 0 && rules.tty_tickets == 1);
+	CHECK(parse("Defaults !!authenticate\n") == 0 && rules.authenticate == 1);
+	CHECK(parse("Defaults !timestamp_timeout\n") == 0 && rules.timeout == 0U);
+	CHECK(parse("Defaults !timestamp_timeout\nDefaults timestamp_timeout=2\n") == 0 &&
+	    rules.timeout == 120U * TEST_SECOND);
+
+	/* !authenticate is NOPASSWD: for a command without a tag, wherever it stands; a tag wins over it. */
+	CHECK(parse("kei ALL=/a, PASSWD: /b, /c, NOPASSWD: /d\nguest ALL=/e\nDefaults !authenticate\n") == 0);
+	CHECK(rules.specs[0].no_password && !rules.specs[1].no_password && !rules.specs[2].no_password &&
+	    rules.specs[3].no_password && rules.specs[4].no_password);
+	CHECK(parse("Defaults !authenticate\nDefaults authenticate\nkei ALL=/a, NOPASSWD: /b\n") == 0);
+	CHECK(!rules.specs[0].no_password && rules.specs[1].no_password);
+
 	CHECK(parse("Defaults secure_path=\"/a:/b/c.d\" # x\n") == 0 && rules.secure_path_set);
 	CHECK_TEXT(rules.text + rules.secure_path, "/a:/b/c.d");
 	CHECK(parse("Defaults secure_path=/opt/bin\n") == 0);
@@ -391,9 +409,13 @@ test_errors(void)
 		{ "Defaults timestamp_timeout=\"\"", "expected a number of minutes for timestamp_timeout" },
 		{ "Defaults timestamp_timeout=", "expected a number of minutes for timestamp_timeout" },
 		{ "Defaults timestamp_timeout", "expected '=' after timestamp_timeout" },
-		{ "Defaults !timestamp_timeout", "!timestamp_timeout is not supported" },
+		{ "Defaults !timestamp_timeout=1", "expected no value for !timestamp_timeout" },
+		{ "Defaults !secure_path", "!secure_path is not supported" },
 		{ "Defaults !env_reset", "!env_reset is not supported" },
-		{ "Defaults !tty_tickets", "!tty_tickets is not supported" },
+		{ "Defaults !!!env_reset", "!env_reset is not supported" },
+		{ "Defaults tty_tickets=1", "expected no value for tty_tickets" },
+		{ "Defaults !authenticate=1", "expected no value for authenticate" },
+		{ "Defaults !lecture", "the Defaults setting lecture is not supported" },
 		{ "Defaults env_reset=1", "expected no value for env_reset" },
 		{ "Defaults env_reset x", "expected ',' or the end of the line" },
 		{ "Defaults", "expected a Defaults setting" },
@@ -753,26 +775,31 @@ test_status(void)
 		int open_error;
 		mode_t mode;
 		int other_owner;
+		int other_group;
 		off_t size;
 		int result;
 	} cases[] = {
-		{ ENOENT, 0, 0, 0, SUDOERS_ABSENT },
-		{ ELOOP, 0, 0, 0, SUDOERS_BROKEN },
-		{ EMFILE, 0, 0, 0, SUDOERS_UNREADABLE },
-		{ ENFILE, 0, 0, 0, SUDOERS_UNREADABLE },
-		{ ENOMEM, 0, 0, 0, SUDOERS_UNREADABLE },
-		{ EIO, 0, 0, 0, SUDOERS_UNREADABLE },
-		{ EACCES, 0, 0, 0, SUDOERS_UNREADABLE },
-		{ ENOTDIR, 0, 0, 0, SUDOERS_UNREADABLE },
-		{ 0, S_IFREG | 0644, 0, 10, SUDOERS_GOOD },
-		{ 0, S_IFREG | 0440, 0, 10, SUDOERS_GOOD },
-		{ 0, S_IFREG | 0664, 0, 10, SUDOERS_BROKEN },
-		{ 0, S_IFREG | 0646, 0, 10, SUDOERS_BROKEN },
-		{ 0, S_IFREG | 0440, 1, 10, SUDOERS_BROKEN },
-		{ 0, S_IFIFO | 0440, 0, 0, SUDOERS_BROKEN },
-		{ 0, S_IFDIR | 0755, 0, 0, SUDOERS_BROKEN },
-		{ 0, S_IFREG | 0440, 0, 65536, SUDOERS_GOOD },
-		{ 0, S_IFREG | 0440, 0, 65537, SUDOERS_BROKEN }
+		{ ENOENT, 0, 0, 0, 0, SUDOERS_ABSENT },
+		{ ELOOP, 0, 0, 0, 0, SUDOERS_BROKEN },
+		{ EMFILE, 0, 0, 0, 0, SUDOERS_UNREADABLE },
+		{ ENFILE, 0, 0, 0, 0, SUDOERS_UNREADABLE },
+		{ ENOMEM, 0, 0, 0, 0, SUDOERS_UNREADABLE },
+		{ EIO, 0, 0, 0, 0, SUDOERS_UNREADABLE },
+		{ EACCES, 0, 0, 0, 0, SUDOERS_UNREADABLE },
+		{ ENOTDIR, 0, 0, 0, 0, SUDOERS_UNREADABLE },
+		{ 0, S_IFREG | 0644, 0, 0, 10, SUDOERS_GOOD },
+		{ 0, S_IFREG | 0440, 0, 0, 10, SUDOERS_GOOD },
+		{ 0, S_IFREG | 0664, 0, 0, 10, SUDOERS_GOOD },
+		{ 0, S_IFREG | 0664, 0, 1, 10, SUDOERS_BROKEN },
+		{ 0, S_IFREG | 0660, 0, 0, 10, SUDOERS_GOOD },
+		{ 0, S_IFREG | 0640, 0, 1, 10, SUDOERS_GOOD },
+		{ 0, S_IFREG | 0646, 0, 0, 10, SUDOERS_BROKEN },
+		{ 0, S_IFREG | 0442, 0, 0, 10, SUDOERS_BROKEN },
+		{ 0, S_IFREG | 0440, 1, 0, 10, SUDOERS_BROKEN },
+		{ 0, S_IFIFO | 0440, 0, 0, 0, SUDOERS_BROKEN },
+		{ 0, S_IFDIR | 0755, 0, 0, 0, SUDOERS_BROKEN },
+		{ 0, S_IFREG | 0440, 0, 0, 65536, SUDOERS_GOOD },
+		{ 0, S_IFREG | 0440, 0, 0, 65537, SUDOERS_BROKEN }
 	};
 	struct sudoers_error error;
 	struct stat status;
@@ -783,6 +810,7 @@ test_status(void)
 		memset(&status, 0, sizeof(status));
 		status.st_mode = cases[index].mode;
 		status.st_uid = sudo_test_owner + (uid_t)cases[index].other_owner;
+		status.st_gid = sudo_test_group + (gid_t)cases[index].other_group;
 		status.st_size = cases[index].size;
 		error.name = "f";
 		result = sudoers_status(cases[index].open_error,
@@ -815,14 +843,40 @@ test_load(void)
 	CHECK_TEXT(error.name, path);
 	write_file(path, good, strlen(good), 0666);
 	CHECK(sudoers_load(path, &rules, &error) == SUDOERS_BROKEN);
-	CHECK_TEXT(error.reason, "others than its owner may write it");
+	CHECK_TEXT(error.reason, "everyone may write it");
 
-	/* A link, a directory and a FIFO. */
+	/* The group may write it only when it is root's (here the test's). */
+	write_file(path, good, strlen(good), 0660);
+	CHECK(sudoers_load(path, &rules, &error) == SUDOERS_GOOD);
+	sudo_test_group++;
+	CHECK(sudoers_load(path, &rules, &error) == SUDOERS_BROKEN);
+	CHECK_TEXT(error.reason, "a group other than root's may write it");
+	write_file(path, good, strlen(good), 0640);
+	CHECK(sudoers_load(path, &rules, &error) == SUDOERS_GOOD);
+	sudo_test_group--;
+
+	/* A link is followed to the file it names, which is checked. */
 	write_file(path, good, strlen(good), 0440);
 	(void)snprintf(link, sizeof(link), "%s/load-link", work);
 	(void)unlink(link);
 	CHECK(symlink(path, link) == 0);
+	CHECK(sudoers_load(link, &rules, &error) == SUDOERS_GOOD && rules.spec_count == 2U);
+	write_file(path, good, strlen(good), 0666);
 	CHECK(sudoers_load(link, &rules, &error) == SUDOERS_BROKEN);
+	CHECK_TEXT(error.reason, "everyone may write it");
+
+	/* A link to nothing is wrong, not no file; so is one that leads round. */
+	CHECK(unlink(path) == 0);
+	CHECK(sudoers_load(link, &rules, &error) == SUDOERS_BROKEN);
+	CHECK_TEXT(error.reason, "it is a link to a file that is not there");
+	CHECK(unlink(link) == 0);
+	CHECK(symlink(link, link) == 0);
+	CHECK(sudoers_load(link, &rules, &error) == SUDOERS_BROKEN);
+	CHECK_TEXT(error.reason, "it has too many symbolic links");
+	CHECK(unlink(link) == 0);
+	write_file(path, good, strlen(good), 0440);
+
+	/* A directory and a FIFO. */
 	CHECK(sudoers_load(work, &rules, &error) == SUDOERS_BROKEN);
 	(void)snprintf(link, sizeof(link), "%s/load-fifo", work);
 	(void)unlink(link);

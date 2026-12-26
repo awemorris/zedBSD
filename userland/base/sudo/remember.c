@@ -8,12 +8,14 @@
 /*
  * The memory of an authentication: for a while after the caller gave the
  * password, sudo does not ask again from the same session on the same
- * controlling terminal.
+ * controlling terminal; without a terminal, from the same parent process; with
+ * !tty_tickets, from anywhere.
  *
- * One file per session, /run/sudo/UID.SESSION, in a directory only root can
- * reach, on the memory file system that every boot makes anew.  It holds no
- * secret: who authenticated, on which terminal, in which session, and when on
- * the monotonic clock.  The password is not in it, and nothing made from it.
+ * One file for each, /run/sudo/UID.t.SESSION, UID.p.PARENT or UID.u.0, in a
+ * directory only root can reach, on the memory file system that every boot
+ * makes anew.  It holds no secret: who authenticated, the kind, the terminal,
+ * the session or the parent, and when on the monotonic clock.  The password is
+ * not in it, and nothing made from it.
  *
  * A record saves a question, so every doubt asks: a directory or a file that
  * is not root's own and private, a link, a size or a field that differs, a
@@ -21,10 +23,11 @@
  * not told; the next run only asks again.  A failure to remove is told to the
  * caller, who takes the record to be gone.
  *
- * A session is told by the process ID of its first process.  Process IDs come
- * again only after INT32_MAX of them; a record that timestamp_timeout keeps
- * long would hold for a later session of the same user that gets the same
- * terminal and the same ID.
+ * A session is told by the process ID of its first process, a parent by its
+ * own.  A process ID comes again only after about INT32_MAX processes have
+ * been made, and the records are gone at a reboot.  Only the same user's
+ * programs could wait for one to come again, and they can already use the
+ * user's terminal, so the process's generation is not kept.
  */
 
 #include "userland/base/sudo/sudo.h"
@@ -48,13 +51,13 @@
 #endif
 
 /* The first word of a record; a change of its layout takes another. */
-#define REMEMBER_MAGIC		0x53554431U
+#define REMEMBER_MAGIC		0x53554432U
 
-/* The bytes of a file name "UID.SESSION". */
+/* The bytes of a file name "UID.K.PROCESS". */
 #define REMEMBER_NAME_MAX	32U
 
 /* The file's layout is its size: any other size is no record. */
-typedef char remember_record_size_check[sizeof(struct remember_record) == 24 ? 1 : -1];
+typedef char remember_record_size_check[sizeof(struct remember_record) == 32 ? 1 : -1];
 
 static int remember_open_directory(int create, int private);
 static int remember_open_record(int directory, const struct remember_key *key, int flags);
@@ -81,12 +84,13 @@ remember_record_good(
 		return 0;
 	memcpy(&record, bytes, sizeof(record));
 
-	/* This layout, this caller, this terminal and this session. */
+	/* This layout, this caller, this kind and this place. */
 	if (record.magic != REMEMBER_MAGIC)
 		return 0;
 	if (record.uid != key->uid ||
+	    record.kind != key->kind ||
 	    record.terminal != key->terminal ||
-	    record.session != key->session)
+	    record.process != key->process)
 		return 0;
 
 	/* A time not after now, and less than the timeout ago. */
@@ -100,7 +104,7 @@ remember_record_good(
 }
 
 /*
- * Tells whether the session's record lets the caller go unasked.  Returns 1,
+ * Tells whether the key's record lets the caller go unasked.  Returns 1,
  * or 0: ask.
  */
 int
@@ -122,7 +126,7 @@ remember_valid(
 	if (directory < 0)
 		return 0;
 
-	/* The session's file, root's own, one name, and no link. */
+	/* The key's file, root's own, one name, and no link. */
 	descriptor = remember_open_record(directory, key, O_RDONLY);
 	(void)close(directory);
 	if (descriptor < 0)
@@ -150,7 +154,7 @@ remember_valid(
 }
 
 /*
- * Writes the session's record, with the time of now.  Without create it only
+ * Writes the key's record, with the time of now.  Without create it only
  * renews one that is there, writing into it: a record removed meanwhile, as by
  * -k, stays removed.
  */
@@ -178,7 +182,7 @@ remember_store(
 	if (directory < 0)
 		return;
 
-	/* The session's file, made when there is none only if create says. */
+	/* The key's file, made when there is none only if create says. */
 	flags = O_WRONLY;
 	if (create)
 		flags |= O_CREAT;
@@ -192,12 +196,13 @@ remember_store(
 		return;
 	}
 
-	/* One record, in one write; two runs of one session differ only in the time. */
+	/* One record, in one write; two runs of one key differ only in the time. */
 	memset(&record, 0, sizeof(record));
 	record.magic = REMEMBER_MAGIC;
 	record.uid = key->uid;
+	record.kind = key->kind;
 	record.terminal = key->terminal;
-	record.session = key->session;
+	record.process = key->process;
 	record.when = now;
 	error = ftruncate(descriptor, (off_t)sizeof(record));
 	if (error == 0)
@@ -206,8 +211,8 @@ remember_store(
 }
 
 /*
- * Removes the session's record.  Returns 0 when there is none left, or an
- * errno value when there may be one that could not be removed.
+ * Removes the key's record.  Returns 0 when there is none left, or an errno
+ * value when there may be one that could not be removed.
  */
 int
 remember_forget(
@@ -229,7 +234,7 @@ remember_forget(
 		return errno;
 	}
 
-	/* The session's file; one not there is as good as removed. */
+	/* The key's file; one not there is as good as removed. */
 	remember_name(key, name, sizeof(name));
 	failure = 0;
 	error = unlinkat(directory, name, 0);
@@ -242,7 +247,7 @@ remember_forget(
 }
 
 /*
- * Removes every record of a user, whatever its session, trying each of them.
+ * Removes every record of a user, of every kind, trying each of them.
  * Returns 0 when none is left, or an errno value when some may be.
  */
 int
@@ -353,7 +358,7 @@ remember_open_directory(
 	return descriptor;
 }
 
-/* Opens the session's file, never through a link, never waiting.  Returns the descriptor, or -1. */
+/* Opens the key's file, never through a link, never waiting.  Returns the descriptor, or -1. */
 static int
 remember_open_record(
 	int directory,
@@ -363,7 +368,7 @@ remember_open_record(
 	char name[REMEMBER_NAME_MAX];
 	int descriptor;
 
-	/* The name says whose and which session's. */
+	/* The name says whose, which kind and which place. */
 	remember_name(key, name, sizeof(name));
 	descriptor = openat(directory, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
 
@@ -393,15 +398,24 @@ remember_file_good(
 	return 1;
 }
 
-/* Writes "UID.SESSION". */
+/* Writes "UID.K.PROCESS", K the kind's letter. */
 static void
 remember_name(
 	const struct remember_key *key,
 	char *name,
 	size_t size)
 {
-	/* Two numbers of 32 bits and a dot always fit. */
-	(void)snprintf(name, size, "%u.%u", (unsigned)key->uid, (unsigned)key->session);
+	char letter;
+
+	/* t: a terminal's session; p: a parent; u: the user. */
+	letter = 'u';
+	if (key->kind == REMEMBER_TERMINAL)
+		letter = 't';
+	else if (key->kind == REMEMBER_PARENT)
+		letter = 'p';
+
+	/* Two numbers of 32 bits, a letter and two dots always fit. */
+	(void)snprintf(name, size, "%u.%c.%u", (unsigned)key->uid, letter, (unsigned)key->process);
 }
 
 /* The monotonic clock in nanoseconds, which no setting of the date moves.  Returns 0, or an errno value. */
@@ -422,7 +436,7 @@ remember_clock(
 	return 0;
 }
 
-/* Tells whether a name is prefix ("UID.") and then digits alone. */
+/* Tells whether a name is prefix ("UID."), a kind's letter, "." and then digits alone. */
 static int
 remember_owned_name(
 	const char *name,
@@ -438,8 +452,13 @@ remember_owned_name(
 	if (differs != 0)
 		return 0;
 
-	/* A session number, and nothing else. */
+	/* A kind of memory. */
 	cursor = name + length;
+	if ((cursor[0] != 't' && cursor[0] != 'p' && cursor[0] != 'u') || cursor[1] != '.')
+		return 0;
+	cursor += 2;
+
+	/* A number, and nothing else. */
 	if (*cursor == '\0')
 		return 0;
 	for (; *cursor != '\0'; cursor++) {

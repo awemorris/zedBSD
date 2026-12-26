@@ -153,6 +153,7 @@ struct sudo_caller {
 	gid_t gid;
 	uint32_t terminal;	/* the controlling terminal's device number, 0 without one */
 	pid_t session;
+	pid_t parent;		/* the parent process, by the same answer of the kernel */
 	int terminal_error;	/* why the terminal is not known (an errno value), 0 when the kernel said */
 	char **environment;	/* the caller's, kept while sudo's own is empty */
 };
@@ -281,36 +282,44 @@ int command_find(const char *word, const char *search, struct sudo_command *comm
  */
 int command_canonical(const char *path, char *result, size_t size);
 
-/* What a memory of authentication is of: the caller, its controlling terminal and its session. */
+/* The kinds of a memory: one record is of one kind, and never stands for another. */
+#define REMEMBER_TERMINAL	1U	/* a controlling terminal and its session */
+#define REMEMBER_PARENT		2U	/* without a terminal, the parent process */
+#define REMEMBER_USER		3U	/* one for the user (!tty_tickets) */
+
+/* What a memory of authentication is of: the caller, and where by its kind. */
 struct remember_key {
 	uint32_t uid;
-	uint32_t terminal;
-	uint32_t session;
+	uint32_t kind;		/* REMEMBER_* */
+	uint32_t terminal;	/* the terminal's device number; 0 for the other kinds */
+	uint32_t process;	/* the session, or the parent; 0 for the user's */
 };
 
-/* The 24 bytes of a record: who authenticated, where, and when (monotonic nanoseconds).  No secret. */
+/* The 32 bytes of a record: who authenticated, where, and when (monotonic nanoseconds).  No secret. */
 struct remember_record {
 	uint32_t magic;
 	uint32_t uid;
+	uint32_t kind;
 	uint32_t terminal;
-	uint32_t session;
+	uint32_t process;
+	uint32_t zero;		/* 0, so that no byte of the file is left unset */
 	uint64_t when;
 };
 
 /* Tells whether size bytes read are a record of key that still holds at now, both in nanoseconds. */
 int remember_record_good(const void *bytes, size_t size, const struct remember_key *key, uint64_t now, uint64_t timeout);
 
-/* Tells whether the session's record lets the caller go unasked.  Returns 1, or 0: ask. */
+/* Tells whether the key's record lets the caller go unasked.  Returns 1, or 0: ask. */
 int remember_valid(const struct remember_key *key, uint64_t timeout);
 
 /*
- * Writes the session's record with the time of now.  Only create, after the
+ * Writes the key's record with the time of now.  Only create, after the
  * password, makes a record that is not there; a failure only means that the
  * next run asks.
  */
 void remember_store(const struct remember_key *key, int create);
 
-/* Removes the session's record.  Returns 0 when there is none left, or an errno value. */
+/* Removes the key's record.  Returns 0 when there is none left, or an errno value. */
 int remember_forget(const struct remember_key *key);
 
 /* Removes every record of a user.  Returns 0 when there is none left, or an errno value. */

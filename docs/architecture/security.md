@@ -16,8 +16,9 @@ of the graphical login. Later sections will cover the other privileged paths.
 - **The administrator proves presence.** A change to the accounts needs the
   administrator's own password at the time of the change. The desktop's
   account changes ask every time; [`sudo`](#sudo) remembers the password for
-  five minutes (or as long as `/etc/sudoers` says) on the terminal it was
-  given at, and a `NOPASSWD:` rule of that file asks for none.
+  five minutes (or as long as `/etc/sudoers` says) on the terminal, or for the
+  parent process, it was given at, and a `NOPASSWD:` rule of that file asks for
+  none.
   A change to a system setting that touches no account (the login screen's
   language, the time zone) needs the administrator's allowance in the
   compositor's own dialog: an admin action with `wheel consent`, which
@@ -722,9 +723,11 @@ user.
 ### The rules
 
 `/etc/sudoers` is read once per run, through the descriptor whose owner, mode
-and type were checked: a regular file of root's that no one else may write, not
-a link, at most 64 KiB. It has user lists, `%group`, run-as lists, `NOPASSWD:`,
-`!` and the settings `timestamp_timeout` and `secure_path`
+and type were checked: a regular file of root's that others may not write, its
+group only when that is group 0, at most 64 KiB. A symbolic link is followed,
+and the file it names is the one checked. It has user lists, `%group`, run-as
+lists, `NOPASSWD:`, `!` and the settings `timestamp_timeout`, `secure_path`,
+`authenticate` and `tty_tickets`
 ([sudoers(5)](../../userland/base/sudo/sudoers.5)); the last matching command
 wins. What it does not support (include files, aliases, host names, wildcards,
 environment lists) is an error, never passed over. The reading has four
@@ -732,7 +735,8 @@ outcomes:
 
 - **Good:** the file decides. root may run anything whatever it says.
 - **Absent:** the built-in rule, root and `wheel`.
-- **Wrong** (owner, mode, type, size or any line): no rule of the file holds,
+- **Wrong** (owner, mode, type, size, a link to a file that is not there, or
+  any line): no rule of the file holds,
   not even its good lines, so that a refusing line cannot vanish while others
   stay. Only a member of `wheel` may run `/usr/sbin/visudo` with no argument,
   as root, after that member's own password, with nothing remembered: without
@@ -745,30 +749,45 @@ A name of a rule that cannot be looked up refuses the run for the same reason.
 A rule does not confine a member of `wheel`, who administers the system, and a
 `!` taken from `ALL` stops nothing.
 
-`-l`, `-v` and a run need a password unless the rules say `NOPASSWD:` (`-l`:
-one of the caller's rules; `-v`: all of them). A command the rules do not allow
-is logged and refused before any password, after a pause.
+`-l`, `-v` and a run need a password unless the rules say `NOPASSWD:`, or
+`!authenticate` for a command without a tag (`-l`: one of the caller's rules;
+`-v`: all of them). A command the rules do not allow is logged and refused
+before any password, after a pause. Under a file, a command that is not found
+is said so to every caller; another reason a command was not taken is told
+only to a caller allowed any command (`ALL`). Without the file, someone not of
+`wheel` is refused the same way whether the command is there or not.
 
 ### The memory of an authentication
 
 For five minutes (or `timestamp_timeout`) after the password, `sudo` does not
-ask again from the same session on the same controlling terminal (both taken from the kernel's record
-of the process, not from standard input). A run that goes by the memory starts
+ask again from the same session on the same controlling terminal; without a
+controlling terminal, from the same parent process; with `!tty_tickets`, from
+anywhere as that user. The terminal, the session and the parent are taken from
+the kernel's record of the process, not from standard input. A run that goes by
+the memory starts
 the time anew, so a memory used often enough does not run out; a run that
 asks nothing because of `NOPASSWD:`, or by root, neither makes a memory nor
 extends one. `-v` asks without running anything, and succeeds also when nothing can be
-remembered. `-k` forgets this session and `-K` every session of the caller. A
+remembered. `-k` forgets the memory of this place (and the one `!tty_tickets`
+keeps) and `-K` every memory of the caller. A
 memory that cannot be removed would still stand for the password, so `-k` and
 `-K` then say why and fail.
 
-- **What is kept.** One file per session, `/run/sudo/UID.SESSION`, root's own,
-  in a directory only root can reach, on the memory file system every boot
-  makes anew. It holds the user ID, the terminal, the session and the time on
-  the monotonic clock, which no setting of the date moves. The password is not
-  in it, and nothing made from it.
+- **What is kept.** One file for each, `/run/sudo/UID.t.SESSION` (a
+  terminal's session), `UID.p.PARENT` or `UID.u.0` (the user's), root's own, in
+  a directory only root can reach, on the memory file system every boot makes
+  anew. It holds the user ID, the kind, the terminal, the session or the
+  parent, and the time on the monotonic clock, which no setting of the date
+  moves. A record of one kind never stands for another. The password is not in
+  it, and nothing made from it.
+- **Process IDs.** A session or a parent is told by its process ID, which
+  comes again only after about `INT32_MAX` processes have been made; the memory
+  is gone at a reboot, and only the same user's programs could wait for that,
+  who can already use the user's terminal. So the process's generation is not
+  kept.
 - **Every doubt asks.** A directory or a file that is not private, a link, a
-  size or a field that differs, a time in the future, no terminal or no clock:
-  the password is asked. A directory that others can reach is also told in the
+  size or a field that differs, a time in the future, a kernel that would not
+  tell the terminal, or no clock: the password is asked. A directory that others can reach is also told in the
   log.
 - **A memory replaces only the password.** The caller's account and the rules
   are checked on every run, so locking or expiring the account, or taking the
@@ -779,7 +798,9 @@ memory that cannot be removed would still stand for the password, so `-k` and
 What it does not protect against: the command shares the caller's terminal,
 so another program of the same user on that terminal can read what is typed
 to it or change the terminal's settings. While the memory lasts, any program
-of the same session on the same terminal can use `sudo` without the password.
+of the same session on the same terminal can use `sudo` without the password;
+without a terminal, any program of the same parent process; with
+`!tty_tickets`, any program of the user.
 A rule that allows a command someone else can rewrite lets that person become
 root.
 

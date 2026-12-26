@@ -11,8 +11,9 @@
  *
  *   line      = [ defaults | rule ] [ "#" comment ]
  *   defaults  = "Defaults" setting { "," setting }
- *   setting   = "timestamp_timeout" "=" minutes
- *             | "secure_path" "=" string | "env_reset" | "tty_tickets"
+ *   setting   = "timestamp_timeout" "=" minutes | "!timestamp_timeout"
+ *             | "secure_path" "=" string | "env_reset"
+ *             | { "!" } "tty_tickets" | { "!" } "authenticate"
  *   rule      = userlist "ALL" "=" spec { "," spec }
  *   userlist  = user { "," user }
  *   user      = { "!" } ( "ALL" | name | "%" name )
@@ -77,7 +78,7 @@ static int parse_host(struct parser *parser);
 static int parse_specs(struct parser *parser, const struct sudoers_range *users);
 static int parse_list(struct parser *parser, int group_list, struct sudoers_range *range);
 static int parse_runas(struct parser *parser, struct sudoers_spec *spec);
-static int parse_tags(struct parser *parser, int *no_password);
+static int parse_tags(struct parser *parser, struct sudoers_spec *spec);
 static int parse_command(struct parser *parser, struct sudoers_spec *spec);
 static int parse_command_check(struct parser *parser, const char *word);
 static int parse_arguments(struct parser *parser, struct sudoers_spec *spec);
@@ -108,9 +109,11 @@ sudoers_parse(
 	struct sudoers *rules,
 	struct sudoers_error *error)
 {
+	struct sudoers_spec *spec;
 	struct parser parser;
 	unsigned long physical;
 	size_t position;
+	size_t index;
 	int failed;
 
 	/* Nothing is wrong yet. */
@@ -124,6 +127,8 @@ sudoers_parse(
 	rules->word_count = 0;
 	rules->text_used = 0;
 	rules->timeout = SUDOERS_TIMEOUT_DEFAULT;
+	rules->tty_tickets = 1;
+	rules->authenticate = 1;
 	rules->secure_path_set = 0;
 	rules->secure_path = 0;
 	parser.rules = rules;
@@ -140,6 +145,13 @@ sudoers_parse(
 		failed = parse_line(&parser);
 		if (failed != 0)
 			return EINVAL;
+	}
+
+	/* A command without a tag goes by the authenticate setting, wherever in the file that stands. */
+	for (index = 0; index < rules->spec_count; index++) {
+		spec = &rules->specs[index];
+		if (!spec->tag_written)
+			spec->no_password = !rules->authenticate;
 	}
 
 	/* Succeeded: the whole file is read. */
@@ -519,7 +531,7 @@ parse_specs(
 			if (failed != 0)
 				return -1;
 		}
-		failed = parse_tags(parser, &current.no_password);
+		failed = parse_tags(parser, &current);
 		if (failed != 0)
 			return -1;
 
@@ -664,7 +676,7 @@ parse_runas(
 static int
 parse_tags(
 	struct parser *parser,
-	int *no_password)
+	struct sudoers_spec *spec)
 {
 	static const char *const digests[] = { "sha224", "sha256", "sha384", "sha512" };
 	const char *word;
@@ -692,11 +704,13 @@ parse_tags(
 			break;
 		matches = parse_keyword_is(word, length, "NOPASSWD");
 		if (matches) {
-			*no_password = 1;
+			spec->tag_written = 1;
+			spec->no_password = 1;
 		} else {
 			matches = parse_keyword_is(word, length, "PASSWD");
 			if (matches) {
-				*no_password = 0;
+				spec->tag_written = 1;
+				spec->no_password = 0;
 			} else {
 				/* A digest of the command, or a tag of other systems. */
 				for (index = 0; index < sizeof(digests) / sizeof(digests[0]); index++) {
@@ -906,15 +920,18 @@ parse_setting(
 	size_t offset;
 	int negated;
 	int matches;
+	int reset;
+	int tickets;
+	int authenticate;
 	int timeout;
 	int path;
 	int failed;
 
-	/* The setting's name, which "!" may stand before. */
+	/* The setting's name; an odd number of "!" before it turns it off. */
 	parse_blanks(parser);
 	negated = 0;
 	while (*parser->cursor == '!') {
-		negated = 1;
+		negated = !negated;
 		parser->cursor++;
 		parse_blanks(parser);
 	}
@@ -925,21 +942,33 @@ parse_setting(
 	parser->cursor += length;
 	parse_blanks(parser);
 
-	/* The two that always hold are accepted and change nothing. */
-	matches = parse_keyword_is(name, length, "env_reset");
-	if (!matches)
-		matches = parse_keyword_is(name, length, "tty_tickets");
-	if (matches) {
-		if (negated)
-			return parse_fail_name(parser, "!%s is not supported", name, length);
+	/* The switches: env_reset always holds, the other two are turned with "!". */
+	reset = parse_keyword_is(name, length, "env_reset");
+	if (reset && negated)
+		return parse_fail_name(parser, "!%s is not supported", name, length);
+	tickets = parse_keyword_is(name, length, "tty_tickets");
+	authenticate = parse_keyword_is(name, length, "authenticate");
+	if (reset || tickets || authenticate) {
 		if (*parser->cursor == '=')
 			return parse_fail_name(parser, "expected no value for %s", name, length);
+		if (tickets)
+			parser->rules->tty_tickets = !negated;
+		if (authenticate)
+			parser->rules->authenticate = !negated;
+		return 0;
+	}
+
+	/* "!timestamp_timeout" is a time of 0: every run asks. */
+	timeout = parse_keyword_is(name, length, "timestamp_timeout");
+	path = parse_keyword_is(name, length, "secure_path");
+	if (timeout && negated) {
+		if (*parser->cursor == '=')
+			return parse_fail_name(parser, "expected no value for !%s", name, length);
+		parser->rules->timeout = 0;
 		return 0;
 	}
 
 	/* The two with a value. */
-	timeout = parse_keyword_is(name, length, "timestamp_timeout");
-	path = parse_keyword_is(name, length, "secure_path");
 	if (timeout || path) {
 		if (negated)
 			return parse_fail_name(parser, "!%s is not supported", name, length);

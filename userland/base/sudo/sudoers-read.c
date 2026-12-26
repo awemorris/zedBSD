@@ -8,13 +8,13 @@
 /*
  * Reading /etc/sudoers.
  *
- * The file is opened without following a link, and what is checked (a regular
- * file of root's that no one else may write, not larger than 64 KiB) is the
- * open descriptor the text is then read from, so it cannot be changed between
- * the check and the read.  Three failures are kept apart: there is no file,
- * the file is wrong, and it could not be looked at.  The last one is never
- * taken for one of the others, since a caller can bring it about by giving
- * sudo too few resources.
+ * A symbolic link is followed, and what is checked (a regular file of root's
+ * that no one but root and root's group may write, not larger than 64 KiB) is
+ * the open descriptor the text is then read from, so it cannot be changed
+ * between the check and the read.  Three failures are kept apart: there is no
+ * file, the file is wrong (a link to no file among them), and it could not be
+ * looked at.  The last one is never taken for one of the others, since a
+ * caller can bring it about by giving sudo too few resources.
  */
 
 #include "userland/base/sudo/sudoers.h"
@@ -24,9 +24,12 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Whose the file must be; a test names its own. */
+/* Whose the file must be, and the one group that may write it; a test names its own. */
 #ifndef SUDOERS_OWNER
 #define SUDOERS_OWNER		0
+#endif
+#ifndef SUDOERS_GROUP
+#define SUDOERS_GROUP		0
 #endif
 
 /*
@@ -36,6 +39,7 @@
  */
 static char sudoers_text[SUDOERS_FILE_MAX + 1U];
 
+static int sudoers_missing(const char *path, struct sudoers_error *error);
 static int sudoers_refuse(struct sudoers_error *error, int result, const char *reason);
 static int sudoers_text_read(int descriptor, size_t *length);
 
@@ -59,10 +63,14 @@ sudoers_load(
 	error->line = 0;
 	error->reason[0] = '\0';
 
-	/* Never through a link, and never waiting on a FIFO. */
-	descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	/* Through a link, never waiting on a FIFO. */
+	descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (descriptor < 0) {
 		reason = errno;
+		if (reason == ENOENT) {
+			result = sudoers_missing(path, error);
+			return result;
+		}
 		result = sudoers_status(reason, NULL, error);
 		return result;
 	}
@@ -125,9 +133,9 @@ sudoers_status(
 	if (open_error == ENOENT)
 		return SUDOERS_ABSENT;
 
-	/* A link is the file's own fault; any other failure to open is not. */
+	/* Links that lead round are the file's own fault; any other failure to open is not. */
 	if (open_error == ELOOP) {
-		result = sudoers_refuse(error, SUDOERS_BROKEN, "it is a symbolic link");
+		result = sudoers_refuse(error, SUDOERS_BROKEN, "it has too many symbolic links");
 		return result;
 	}
 
@@ -149,9 +157,15 @@ sudoers_status(
 		return result;
 	}
 
-	/* That nobody else may write. */
-	if ((status->st_mode & 022) != 0) {
-		result = sudoers_refuse(error, SUDOERS_BROKEN, "others than its owner may write it");
+	/* That not everyone may write. */
+	if ((status->st_mode & 002) != 0) {
+		result = sudoers_refuse(error, SUDOERS_BROKEN, "everyone may write it");
+		return result;
+	}
+
+	/* Nor any group but root's. */
+	if ((status->st_mode & 020) != 0 && status->st_gid != (gid_t)SUDOERS_GROUP) {
+		result = sudoers_refuse(error, SUDOERS_BROKEN, "a group other than root's may write it");
 		return result;
 	}
 
@@ -163,6 +177,34 @@ sudoers_status(
 
 	/* Succeeded: the file is one to read. */
 	return SUDOERS_GOOD;
+}
+
+/*
+ * The open found no file.  A name that is there all the same is a link to
+ * none: the file is wrong then, and the built-in rule does not come back.
+ */
+static int
+sudoers_missing(
+	const char *path,
+	struct sudoers_error *error)
+{
+	struct stat status;
+	int result;
+	int failed;
+
+	/* The name itself. */
+	failed = lstat(path, &status);
+	if (failed != 0 && errno != ENOENT) {
+		result = sudoers_refuse(error, SUDOERS_UNREADABLE, strerror(errno));
+		return result;
+	}
+	if (failed == 0 && S_ISLNK(status.st_mode)) {
+		result = sudoers_refuse(error, SUDOERS_BROKEN, "it is a link to a file that is not there");
+		return result;
+	}
+
+	/* Succeeded: there is no file. */
+	return SUDOERS_ABSENT;
 }
 
 /* Keeps why a file is not used and returns result. */

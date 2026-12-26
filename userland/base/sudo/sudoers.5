@@ -6,7 +6,7 @@ sudoers \- who may run what with sudo
 .SH DESCRIPTION
 The rules of \fBsudo\fR(1). The system comes without the file, and then \fBroot\fR and the members of the group \fBwheel\fR may run any command as any user, and nobody else may. When the file is there, it alone says who may run what; \fBroot\fR may always run anything, without a password.
 .PP
-Edit it with \fBvisudo\fR. It must be a regular file (not a symbolic link), owned by \fBroot\fR, not writable by its group or others, and at most 64 KiB.
+Edit it with \fBvisudo\fR. It must be a regular file, or a symbolic link to one, owned by \fBroot\fR, not writable by others, writable by its group only when that group is group 0 (\fBroot\fR's), and at most 64 KiB. A link to a file that is not there is an error, not the absence of the file.
 .SH FORMAT
 Each line is empty, a setting or a rule. A \fB\e\fR at the end of a line joins the next line to it. \fB#\fR starts a comment up to the end of the line; a comment does not continue on the next line. Spaces and tabs separate words and may stand around \fB= , : ( )\fR.
 .SS Rules
@@ -29,7 +29,7 @@ The list in parentheses says as whom the command may run; it and the tag hold fo
 .PP
 \fIcommand\fR is \fBALL\fR, or an absolute path followed by nothing (any arguments are allowed), by \fB""\fR (no argument is allowed) or by the exact arguments. Paths are compared byte by byte, after the links of their directories are followed on both sides; the last name is taken as it is. With \fB\-s\fR or \fB\-i\fR, the command is the target's shell, with \fB\-c\fR and the line when a command is given.
 .PP
-When several specs match, the last one in the file wins: with \fB!\fR it refuses, and with \fBNOPASSWD:\fR no password is asked. \fB\-E\fR, and \fIVAR\fR=\fIvalue\fR of any name, are allowed only when the spec that wins says \fBALL\fR.
+When several specs match, the last one in the file wins: with \fB!\fR it refuses, and with \fBNOPASSWD:\fR, or without a tag under \fB!authenticate\fR, no password is asked. \fB\-E\fR, and \fIVAR\fR=\fIvalue\fR of any name, are allowed only when the spec that wins says \fBALL\fR.
 .PP
 In a command's path and arguments, write \fB\e\fR before \fB, : = \e\fR, a space and \fB#\fR; in a name, also before \fB! ( )\fR.
 .SS Settings
@@ -38,17 +38,25 @@ In a command's path and arguments, write \fB\e\fR before \fB, : = \e\fR, a space
 Defaults \fIsetting\fR[, \fIsetting\fR...]
 .EE
 .RE
+.PP
+A later value of a setting replaces an earlier one, and a setting holds for the whole file wherever its line stands. An odd number of \fB!\fR before a switch turns it off.
 .TP
-\fBtimestamp_timeout\fR=\fIminutes\fR
-How long \fBsudo\fR does not ask for the password again; 5 by default. A decimal part may be given. With 0, every time asks; a negative value remembers until the next boot.
+\fBtimestamp_timeout\fR=\fIminutes\fR, \fB!timestamp_timeout\fR
+How long \fBsudo\fR does not ask for the password again; 5 by default. A decimal part may be given. With 0, or \fB!timestamp_timeout\fR, every time asks; a negative value remembers until the next boot.
 .TP
 \fBsecure_path\fR="\fIdir\fR[:\fIdir\fR...]"
 Where commands are looked for, and the \fBPATH\fR of the command. Each directory is absolute, without \fB.\fR or \fB..\fR.
 .TP
-\fBenv_reset\fR, \fBtty_tickets\fR
-Accepted; both always hold.
+\fBauthenticate\fR, \fB!authenticate\fR
+With \fB!authenticate\fR, a command without a tag is run without a password, as with \fBNOPASSWD:\fR; \fBPASSWD:\fR still asks. \fBauthenticate\fR is the default.
+.TP
+\fBtty_tickets\fR, \fB!tty_tickets\fR
+By default, the memory of a password is kept for each session on its terminal, and without a terminal for each parent process. With \fB!tty_tickets\fR, one memory holds for the user everywhere.
+.TP
+\fBenv_reset\fR
+Accepted; it always holds.
 .SH "NOT SUPPORTED"
-Include files (\fB#include\fR, \fB@include\fR), aliases, host names, numeric IDs (\fB#\fIid\fR), wildcards and regular expressions, directories as commands, other tags and settings, and environment lists are not supported. Each is an error that names its line, never passed over.
+Include files (\fB#include\fR, \fB@include\fR), aliases, host names, numeric IDs (\fB#\fIid\fR), wildcards and regular expressions, directories as commands, other tags and settings, \fB!env_reset\fR, \fB!secure_path\fR and environment lists are not supported. Each is an error that names its line, never passed over.
 .SH "ERRORS IN THE FILE"
 A file with an error, or one that is not as described above, gives no permission at all: nobody but \fBroot\fR may run anything, and each caller is told the line and the reason. A member of \fBwheel\fR may still run \fB/usr/sbin/visudo\fR, without arguments, with the member's own password, to correct it. A file that cannot be read gives no permission to anyone but \fBroot\fR.
 .SH SECURITY
@@ -58,7 +66,7 @@ Taking commands away from \fBALL\fR with \fB!\fR does not stop a user, who can c
 .PP
 Members of \fBwheel\fR administer the system, so the file does not confine them. To confine a user, take the user out of \fBwheel\fR.
 .PP
-A \fBNOPASSWD:\fR rule lets a locked account, or one without a password, through, as the account of a service; an expired account is always refused.
+A \fBNOPASSWD:\fR rule, or \fB!authenticate\fR, lets a locked account, or one without a password, through, as the account of a service; an expired account is always refused.
 .SH FILES
 .TP
 .I /etc/sudoers

@@ -89,7 +89,8 @@ struct sudoers_spec {
 	int runas_written;		/* 0: no list, so root alone */
 	struct sudoers_range runas_users;
 	struct sudoers_range runas_groups;
-	int no_password;		/* NOPASSWD: */
+	int tag_written;		/* NOPASSWD: or PASSWD: holds for it */
+	int no_password;		/* by that tag, else by the authenticate setting */
 	int negated;			/* an odd number of "!" before the command */
 	int all;			/* the command is ALL */
 	size_t path;			/* the command's path, in the rules' text */
@@ -111,6 +112,8 @@ struct sudoers {
 	char text[SUDOERS_TEXT_MAX];
 	size_t text_used;
 	uint64_t timeout;		/* timestamp_timeout, in nanoseconds */
+	int tty_tickets;		/* 0: one memory for the user, not one for each terminal */
+	int authenticate;		/* 0: a command without a tag asks no password */
 	int secure_path_set;		/* whether secure_path was written */
 	size_t secure_path;		/* where it begins in text */
 };
@@ -144,7 +147,7 @@ struct sudoers_answer {
 	int allowed;		/* the winning spec permits the command */
 	int all_commands;	/* the winning spec's command is ALL (-E, VAR=value) */
 	int no_password;	/* the winning spec is NOPASSWD: */
-	int any_all_commands;	/* one of the caller's specs is ALL: "command not found" may be told */
+	int any_all_commands;	/* one of the caller's specs is ALL: why a command was not taken may be told */
 	int any_no_password;	/* one of the caller's specs is NOPASSWD: (-l) */
 	int every_no_password;	/* all of them are, and there is one (-v) */
 };

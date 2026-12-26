@@ -15,12 +15,13 @@ export TMPDIR
 
 flags="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I."
 
-# The owner of the file of rules is the test's.
+# The owner of the file of rules, and the group that may write it, are the test's.
 cat > "$out/sudoers-stand-ins.h" <<'EOT' || exit 2
 #include <sys/types.h>
 extern uid_t sudo_test_owner;
+extern gid_t sudo_test_group;
 EOT
-defines="-DSUDOERS_OWNER=sudo_test_owner"
+defines="-DSUDOERS_OWNER=sudo_test_owner -DSUDOERS_GROUP=sudo_test_group"
 objects=
 for source in sudoers-read sudoers-parse sudoers-match sudoers-list command; do
 	object=$out/$source.o
