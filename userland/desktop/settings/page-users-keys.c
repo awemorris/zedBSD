@@ -1102,7 +1102,10 @@ keys_result(
 {
 	struct se_keys *keys;
 	char text[SE_MESSAGE];
+	char added_name[KL_SYSTEM_KEY_NAME_MAX + 1U];
 	const char *plural;
+	const char *transport;
+	unsigned added_kind;
 
 	/* No longer asked; the popup may have been closed meanwhile. */
 	keys = &app->keys;
@@ -1161,7 +1164,18 @@ keys_result(
 		return;
 	}
 
-	/* An addition. */
+	/* An addition: show the registered key's product name and transport kind when reported. */
+	if (kl_system_account_key_enrolled(app->system, &added_kind, added_name, sizeof(added_name))) {
+		transport = "USB";
+		if (added_kind == 2U)
+			transport = "NFC";
+		if (added_name[0] != '\0')
+			(void)snprintf(text, sizeof(text), "The security key is added: %s (%s). The login and locked screens take it from now on.", added_name, transport);
+		else
+			(void)snprintf(text, sizeof(text), "The security key is added (%s). The login and locked screens take it from now on.", transport);
+		keys_end_with(app, "Security key", text);
+		return;
+	}
 	keys_end_with(app, "Security key", "The security key is added. The login and locked screens take it from now on.");
 }
 

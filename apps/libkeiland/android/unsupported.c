@@ -1647,6 +1647,23 @@ kl_system_account_key_cancel(
 
 /* Not on Android. */
 int
+kl_system_account_key_enrolled(
+	const struct kl_system *system,
+	unsigned *kind,
+	char *name,
+	size_t size)
+{
+	(void)system;
+	(void)kind;
+	(void)name;
+	(void)size;
+
+	/* No key is ever enrolled here, so there is none to tell of. */
+	return 0;
+}
+
+/* Not on Android. */
+int
 kl_system_account_key_info(
 	struct kl_system *system,
 	uint32_t *request)
@@ -1800,8 +1817,8 @@ kl_system_account_replugged(
 	(void)system;
 	(void)request;
 
-	/* Not on Android. */
-	return ENOTSUP;
+	/* No request ever waits for a key here, so none was put back. */
+	return 0;
 }
 
 /* Not on Android. */

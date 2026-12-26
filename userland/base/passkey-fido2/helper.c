@@ -8,10 +8,10 @@
 /*
  * The device helper (fido2.h; docs/architecture/security.md,
  * "The parts", "The security key").  A child of passkey-fido2: it gives up
- * root for _passkey inside the empty root /var/empty, may start no
- * process, and holds only the keys' descriptors (opened and claimed by
- * passkey-fido2) and its pipe.  It never reads /etc/passkey, does not make
- * the challenge and does not judge the answer.
+ * root for _passkey inside the empty root /var/empty, limits its descriptor
+ * table to the descriptors it holds, and holds only the keys' descriptors
+ * (opened and claimed by passkey-fido2) and its pipe.  It never reads
+ * /etc/passkey, does not make the challenge and does not judge the answer.
  *
  * To log in, it first asks every key, without the user and without the
  * PIN, whether it holds one of the account's credentials; the PIN goes to
@@ -67,8 +67,9 @@ struct helper_key {
 	int cancelled;
 };
 
-/* The helper's pipe to passkey-fido2, whether the touch was asked for (told once), when the helper started, and whether sessiond ended the work (SIGTERM). */
+/* The helper's pipes to and from passkey-fido2, whether the touch was asked for (told once), when the helper started, and whether sessiond ended the work (SIGTERM). */
 static int helper_pipe = -1;
+static int helper_reply_pipe = -1;
 static int helper_touch_told;
 static uint64_t helper_started_ms;
 static volatile sig_atomic_t helper_ended;
@@ -76,7 +77,7 @@ static volatile sig_atomic_t helper_ended;
 /* The longest the reset's look for the credentials the key holds may take (the key takes the reset only a few seconds after it is powered). */
 #define HELPER_RESET_LOOK_MS	1500U
 
-static int helper_sandbox(uid_t uid, gid_t gid);
+static int helper_sandbox(const struct fido2_devices *devices, int pipe_in, int pipe_out, uid_t uid, gid_t gid);
 static int helper_open(struct fido2_devices *devices, size_t index, struct helper_key *key);
 static int helper_open_card(struct fido2_devices *devices, size_t index, struct helper_key *key);
 static int helper_ready(struct helper_key *key);
@@ -93,6 +94,7 @@ static int helper_owner_group(struct helper_key *key, const struct fido2_job *jo
 static void helper_terminated(int signal_number);
 static uint64_t helper_now_ms(void);
 static void helper_assert(struct fido2_devices *devices, const struct fido2_job *job);
+static int helper_probe_ok(const struct pk_assertion_reply *reply);
 static void helper_make(struct fido2_devices *devices, const struct fido2_job *job);
 static int helper_token(struct helper_key *key, const struct fido2_job *job, unsigned permissions, uint8_t *token, size_t *token_size);
 static const char *helper_reason(const struct helper_key *key, int error);
@@ -108,6 +110,7 @@ void
 fido2_helper(
 	struct fido2_devices *devices,
 	const struct fido2_job *job,
+	int pipe_in,
 	int pipe_out,
 	uid_t uid,
 	gid_t gid)
@@ -115,10 +118,11 @@ fido2_helper(
 	struct sigaction ending;
 	int error;
 
-	/* The pipe, the time, and the sandbox. */
+	/* The pipes, the time, and the sandbox. */
+	helper_reply_pipe = pipe_in;
 	helper_pipe = pipe_out;
 	helper_started_ms = helper_now_ms();
-	error = helper_sandbox(uid, gid);
+	error = helper_sandbox(devices, pipe_in, pipe_out, uid, gid);
 	if (error != 0) {
 		helper_fail("internal");
 		_exit(2);
@@ -159,15 +163,23 @@ fido2_helper(
 
 /*
  * Gives up everything but the keys and the pipe: the standard descriptors
- * on /dev/null, no core file, an alarm, the empty root (no program to
- * start in it), and _passkey's group and user.  Returns 0 or an errno value.
+ * on /dev/null, no core file, a descriptor limit matching the descriptors
+ * held, an alarm, the empty root (no program to start in it), and
+ * _passkey's group and user.  Returns 0 or an errno value.
  */
 static int
 helper_sandbox(
+	const struct fido2_devices *devices,
+	int pipe_in,
+	int pipe_out,
 	uid_t uid,
 	gid_t gid)
 {
 	struct rlimit none;
+	struct rlimit files;
+	struct rlimit current;
+	rlim_t used;
+	size_t index;
 	int descriptor;
 	int result;
 
@@ -181,10 +193,37 @@ helper_sandbox(
 	if (descriptor > 2)
 		(void)close(descriptor);
 
-	/* No core file, and an end of its own (the empty root has no program to start). */
+	/* Count the active descriptors: standard descriptors, pipes, and open device nodes. */
+	used = 3U;
+	if (pipe_in > 2)
+		used++;
+	if (pipe_out > 2)
+		used++;
+	for (index = 0U; index < devices->count; index++) {
+		if (devices->handles[index].descriptor > 2)
+			used++;
+	}
+	for (index = 0U; index < devices->card_count; index++) {
+		if (devices->cards[index].descriptor > 2)
+			used++;
+	}
+
+	/* No core file, a descriptor limit matching the active count, and an alarm. */
 	none.rlim_cur = 0;
 	none.rlim_max = 0;
-	(void)setrlimit(RLIMIT_CORE, &none);
+	result = setrlimit(RLIMIT_CORE, &none);
+	if (result != 0)
+		return errno;
+	result = getrlimit(RLIMIT_NOFILE, &current);
+	if (result != 0)
+		return errno;
+	if (used > current.rlim_max)
+		used = current.rlim_max;
+	files.rlim_cur = used;
+	files.rlim_max = used;
+	result = setrlimit(RLIMIT_NOFILE, &files);
+	if (result != 0)
+		return errno;
 	(void)alarm(FIDO2_HELPER_SECONDS);
 
 	/* The empty root. */
@@ -504,7 +543,7 @@ helper_assert(
 			continue;
 		answered = 1;
 		error = pk_ctap2_get_assertion(&key.device, &request, &reply);
-		if (error == 0)
+		if (error == 0 && helper_probe_ok(&reply))
 			found = 1;
 	}
 
@@ -518,7 +557,7 @@ helper_assert(
 			continue;
 		answered = 1;
 		error = pk_ctap2_get_assertion(&key.device, &request, &reply);
-		if (error == 0) {
+		if (error == 0 && helper_probe_ok(&reply)) {
 			found = 1;
 			break;
 		}
@@ -539,7 +578,7 @@ helper_assert(
 			if (error != 0)
 				continue;
 			error = pk_ctap2_get_assertion(&key.device, &request, &reply);
-			if (error == 0) {
+			if (error == 0 && helper_probe_ok(&reply)) {
 				found = 1;
 				break;
 			}
@@ -573,7 +612,7 @@ helper_assert(
 				continue;
 			tapped = 1;
 			error = pk_ctap2_get_assertion(&key.device, &request, &reply);
-			if (error == 0) {
+			if (error == 0 && helper_probe_ok(&reply)) {
 				found = 1;
 				break;
 			}
@@ -623,6 +662,59 @@ helper_assert(
 	helper_send(line);
 }
 
+/* Sends a silent probe answer to the parent and returns 1 when the parent verifies it. */
+static int
+helper_probe_ok(
+	const struct pk_assertion_reply *reply)
+{
+	char line[FIDO2_MESSAGE_MAX];
+	char id[2U * PK_CREDENTIAL_ID_MAX + 1U];
+	char auth_data[2U * PK_AUTH_DATA_MAX + 1U];
+	char signature[2U * PK_SIGNATURE_MAX + 1U];
+	char verdict[16];
+	size_t used;
+	ssize_t got;
+	char *end;
+
+	/* Without a parent verdict pipe, accept the probe answer directly. */
+	if (helper_reply_pipe < 0)
+		return 1;
+
+	/* Send the silent answer to the parent for public-key verification. */
+	(void)fido2_hex_encode(reply->credential_id, reply->credential_id_size, id, sizeof(id));
+	(void)fido2_hex_encode(reply->auth_data, reply->auth_data_size, auth_data, sizeof(auth_data));
+	(void)fido2_hex_encode(reply->signature, reply->signature_size, signature, sizeof(signature));
+	(void)snprintf(line, sizeof(line), "probe %s %s %s", id, auth_data, signature);
+	helper_send(line);
+
+	/* Read the parent's single-line verdict ("ok" or "no"). */
+	used = 0U;
+	for (;;) {
+		if (helper_ended)
+			return 0;
+		end = memchr(verdict, '\n', used);
+		if (end != NULL) {
+			*end = '\0';
+			break;
+		}
+		if (used + 1U >= sizeof(verdict))
+			return 0;
+		got = read(helper_reply_pipe, verdict + used, sizeof(verdict) - 1U - used);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0)
+			return 0;
+		used += (size_t)got;
+	}
+
+	/* Accepted only when the parent replied "ok". */
+	if (strcmp(verdict, "ok") == 0)
+		return 1;
+
+	/* Rejected by the parent. */
+	return 0;
+}
+
 /* Registers: the one key there, its PIN, a new credential with the touch. */
 static void
 helper_make(
@@ -668,9 +760,12 @@ helper_make(
 		return;
 	}
 
-	/* The authenticator data as the key gave it (passkey-fido2 reads it again). */
+	/* The authenticator data as the key gave it, with whether it is a card and its slot or USB index. */
 	(void)fido2_hex_encode(made.auth_data, made.auth_data_size, auth_data, sizeof(auth_data));
-	(void)snprintf(line, sizeof(line), "made %s", auth_data);
+	if (key.card >= 0)
+		(void)snprintf(line, sizeof(line), "made 1,%d %s", key.card, auth_data);
+	else
+		(void)snprintf(line, sizeof(line), "made 0,0 %s", auth_data);
 	helper_send(line);
 }
 

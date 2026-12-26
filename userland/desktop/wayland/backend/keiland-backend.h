@@ -2263,6 +2263,7 @@ int kl_backend_session_key_pin(struct kl_backend *backend, const char *current, 
  */
 int kl_backend_session_key_reset(struct kl_backend *backend, const char *password);
 unsigned kl_backend_session_key_removed(const struct kl_backend *backend);
+int kl_backend_session_key_enrolled(const struct kl_backend *backend, unsigned *kind, char *name, size_t size);
 
 /*
  * Whose the security key there is (KEYOWNER):

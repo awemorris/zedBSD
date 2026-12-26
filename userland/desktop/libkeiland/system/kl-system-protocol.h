@@ -435,7 +435,7 @@
 
 /* The interfaces' names and versions. */
 #define KL_SYSTEM_MANAGER_NAME			"kl_system_manager_v1"
-#define KL_SYSTEM_MANAGER_VERSION 39U
+#define KL_SYSTEM_MANAGER_VERSION 40U
 #define KL_SYSTEM_SETTINGS_NAME			"kl_system_settings_v1"
 
 /* kl_system_manager_v1's requests and event. */
@@ -546,6 +546,9 @@
 
 /* Since when the phone's syncs read the contacts and the calls, and the phone has link_contacts (ws197-p005). */
 #define KL_SYSTEM_SINCE_PHONE_CONTACTS		28U
+
+/* Since when the account reports the transport kind and product name of a newly registered key. */
+#define KL_SYSTEM_SINCE_KEY_ADDED		40U
 
 /* The interfaces' names (WS131 p010). */
 #define KL_SYSTEM_NETWORK_NAME			"kl_system_network_v1"
@@ -1025,6 +1028,7 @@
 #define KL_SYSTEM_ACCOUNT_EVENT_KEYS_CHANGED	8U
 #define KL_SYSTEM_ACCOUNT_EVENT_OPTIONS		9U
 #define KL_SYSTEM_ACCOUNT_EVENT_METHODS		10U
+#define KL_SYSTEM_ACCOUNT_EVENT_ADDED		11U
 #define KL_SYSTEM_KEY_NAME_MAX			63U
 #define KL_SYSTEM_KEY_LABEL_MAX			32U
 #define KL_SYSTEM_KEY_REF_MAX			16U

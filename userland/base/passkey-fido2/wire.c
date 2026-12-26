@@ -271,13 +271,37 @@ fido2_message_parse(
 		return 0;
 	}
 
-	/* made AUTH-DATA. */
+	/* made [CARD,INDEX ]AUTH-DATA. */
 	same = strcmp(words[0], "made") == 0;
 	if (same && count == 2U) {
 		error = wire_hex_decode(words[1], message->auth_data, sizeof(message->auth_data), &message->auth_data_size);
 		if (error != 0)
 			return EINVAL;
 		message->kind = FIDO2_MESSAGE_MADE;
+		return 0;
+	}
+	if (same && count == 3U) {
+		parsed = sscanf(words[1], "%u,%u%c", &message->made_card, &message->made_index, &extra);
+		if (parsed != 2 || message->made_card > 1U)
+			return EINVAL;
+		error = wire_hex_decode(words[2], message->auth_data, sizeof(message->auth_data), &message->auth_data_size);
+		if (error != 0)
+			return EINVAL;
+		message->kind = FIDO2_MESSAGE_MADE;
+		return 0;
+	}
+
+	/* probe ID AUTH-DATA SIGNATURE (silent answer checked by the parent before sending the PIN). */
+	same = strcmp(words[0], "probe") == 0;
+	if (same && count == 4U) {
+		error = wire_hex_decode(words[1], message->id, sizeof(message->id), &message->id_size);
+		if (error == 0)
+			error = wire_hex_decode(words[2], message->auth_data, sizeof(message->auth_data), &message->auth_data_size);
+		if (error == 0)
+			error = wire_hex_decode(words[3], message->signature, sizeof(message->signature), &message->signature_size);
+		if (error != 0)
+			return EINVAL;
+		message->kind = FIDO2_MESSAGE_PROBE;
 		return 0;
 	}
 

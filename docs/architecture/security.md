@@ -397,10 +397,12 @@ device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
   that links the cryptography library a security key needs. It makes the
   challenge, starts the device helper, and checks the key's answer itself.
 - **The device helper** is a child of passkey-fido2. It runs as the
-  `_passkey` account inside an empty root directory, may open no files and
-  start no processes, and holds only the descriptors of the security keys'
-  device nodes, which passkey-fido2 opened, and of its two pipes. It sends
-  the keys their requests and returns the chosen key's answer as bytes. It
+  `_passkey` account inside an empty root directory, cannot open files by name
+  or raise its descriptor limit above the descriptors it already holds, keeps
+  no core file, and holds only the descriptors of the security keys' device
+  nodes, which passkey-fido2 opened, and of its pipe. Before starting it,
+  passkey-fido2 erases the file and password-check buffers it read. The helper
+  sends the keys their requests and returns the chosen key's answer as bytes. It
   does not read `/etc/passkey`, does not choose the challenge and does not
   decide whether the answer is good. It ends when its parent's pipe closes.
 
@@ -538,12 +540,13 @@ chose otherwise (below).
 
 **Choosing the key.** The key's PIN goes to one key only, never to every key
 that is plugged in: a key that does not know the PIN would count it as a
-wrong one, and a rogue device would learn it. passkey-fido2 first asks every
-key present, without user presence or verification, whether it holds one of
-the account's credentials. When one key does, that key is used; when several
-do, the user touches the one to use (the key's selection command). Only then
-does the helper agree a PIN/UV secret with that key, send it the PIN and ask
-for the assertion. A key that holds none of the credentials answers `no-key`
+wrong one, and an unregistered device must not receive it. passkey-fido2 first
+asks each key present, without user presence or verification, whether it holds
+one of the account's credentials, and checks each answer's signature against
+the account's stored public keys before proceeding. When a key's answer
+verifies (the first such key when several registered keys are present), only
+then does the helper agree a PIN/UV secret with that key, send it the PIN and
+ask for the assertion. A key that holds none of the credentials answers `no-key`
 without ever seeing the PIN. A card tapped during the attempt is asked when
 no key had answered before it; a USB key plugged in after the attempt started
 is not asked.
@@ -566,8 +569,11 @@ the same way. `sudo --passkey` is the exception: it takes only a card that
 arrives at a reader while it waits ([sudo](#sudo)).
 
 **Registering.** Registration asks for exactly one security key: with two or
-more present it is refused (`many-keys`), so a rogue device cannot slip in
-its own credential. The settings page shows the key's name before
+more present it is refused (`many-keys`), so a second device cannot slip in
+its own credential. A USB key currently held by another program is not counted;
+if another card is lying on an NFC reader at that time, that card is registered,
+so leave only the intended key connected and clear the reader before adding a
+key. The settings page shows the key's name before
 the user touches it. The key makes a new non-resident ES256 credential with
 user verification. passkey-fido2 reads the key's answer itself: the
 relying-party hash, the user-present, user-verified and attested-data flags,
@@ -582,7 +588,8 @@ Keys page how it signs in (a line of /etc/passkey,
 Sign-in Methods shares; none, several or one that does not read are the
 defaults): the key's PIN and a touch (the default), a touch alone, or
 neither to unlock. The login screen always asks for a touch; only an unlock
-may go without one, and only after the lock screen's swipe. Without the
+may go without one, and the compositor sends `UNLOCK` only after the lock
+screen's swipe (`sessiond` itself does not see pointer or touch input). Without the
 PIN the key does not verify the user, so anyone who holds the key signs in
 with a touch; and a key left plugged in, or lying on an NFC reader (being
 in the field counts as a touch), signs in or unlocks for anyone at the
