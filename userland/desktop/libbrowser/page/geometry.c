@@ -2233,7 +2233,7 @@ page_css_animations(
 
 /*
  * Controls a CSS animation or transition by serial on the page owning document,
- * invalidating layout when its clock or state changes.
+ * asking for a rendering update when its clock or state changes.
  */
 int
 page_css_animation_control(
@@ -2260,9 +2260,8 @@ page_css_animation_control(
 	if (error != 0)
 		return error;
 
-	/* Mutating operations invalidate layout and schedule a rendering update. */
+	/* An operation that changed it marked its element for a new style and layout: a rendering update is asked for. */
 	if (operation != 0) {
-		page->laid_out = 0;
 		page->motions_none = 0;
 		if (page->window != NULL)
 			(void)bind_rendering_request(page->window);
