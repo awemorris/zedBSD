@@ -255,7 +255,8 @@ struct shell_strip {
  * cursor and not part of the text; empty for none.  scroll is the byte
  * offset of the first character shown (on a character boundary): a text
  * wider than the field scrolls so that the cursor stays in sight
- * (ws074-p229, a long URL).
+ * (ws074-p229, a long URL).  given is the text the client gave it: while
+ * the field still has just that, a new one takes its place.
  */
 struct shell_field {
 	struct kwl_object *surface;
@@ -272,6 +273,7 @@ struct shell_field {
 	int32_t box_height;
 	char preedit[KWL_TITLEBAR_TEXT_MAX + 1U];
 	size_t scroll;
+	char given[KWL_TITLEBAR_TEXT_MAX + 1U];
 };
 
 /*
@@ -397,6 +399,8 @@ static void shell_repeat_fired(void *context, struct kwl_timer *timer);
 static unsigned shell_key_modifier(uint32_t key);
 static unsigned shell_key_repeats(uint32_t key);
 static void shell_field_changed(struct kwl_server *server);
+static void shell_field_give(const char *text);
+static void shell_field_follow(struct kwl_server *server, const struct kwl_titlebar_control *control);
 static void shell_field_insert(const char *text, size_t length);
 static void shell_field_erase(int forward);
 static size_t shell_field_step(size_t at, int step);
@@ -838,7 +842,8 @@ kwl_titlebar_key_released(
 /*
  * Stops editing the field with the keyboard when its control has been
  * removed or disabled (the client committed a change, titlebar.c): neither
- * takes typing.
+ * takes typing.  A breadcrumb's path follows the client's text until it is
+ * edited (a new tab's address comes after its field has the keyboard).
  */
 void
 kwl_titlebar_field_check(
@@ -858,8 +863,10 @@ kwl_titlebar_field_check(
 
 	/* Its control, as the window shows it now. */
 	control = kwl_titlebar_control(&model->shown, shell_titlebar.field.id);
-	if (control != NULL && control->enabled != 0U)
+	if (control != NULL && control->enabled != 0U) {
+		shell_field_follow(server, control);
 		return;
+	}
 
 	/* Succeeded: the editing is over. */
 	shell_field_drop(server, control != NULL ? "disabled" : "removed");
@@ -3511,7 +3518,6 @@ shell_focus(
 	unsigned raise)
 {
 	struct shell_field *field;
-	size_t length;
 
 	/* No control or a disabled one, nothing to focus; another field's editing ends first. */
 	if (control == NULL || control->enabled == 0U)
@@ -3524,23 +3530,12 @@ shell_focus(
 	field->surface = surface;
 	field->id = control->id;
 	field->edit = edit;
-	length = 0;
-	if (control->text != NULL)
-		length = strlen(control->text);
-	if (length > KWL_TITLEBAR_TEXT_MAX)
-		length = KWL_TITLEBAR_TEXT_MAX;
-	if (control->text != NULL)
-		memcpy(field->text, control->text, length);
-	field->text[length] = '\0';
-	field->length = length;
-	field->anchor = 0;
-	field->cursor = length;
+	shell_field_give(control->text);
 	field->box_known = 0;
-	field->scroll = 0;
 
 	/* A search given the keyboard to go on editing (KL_FOCUS_EDIT, ws177-p043) has nothing selected, the cursor at its end. */
 	if (edit != 0U && control->role == KWL_CONTROL_SEARCH)
-		field->anchor = length;
+		field->anchor = field->length;
 	field->preedit[0] = '\0';
 	shell_suggest_clear(server);
 
@@ -3948,6 +3943,79 @@ shell_field_changed(
 
 	/* The input method hears the new text (BUG-177). */
 	kwl_ime_field_changed(server);
+}
+
+/* Puts the client's text (NULL for none) in the field, the whole of it selected with the cursor at its end. */
+static void
+shell_field_give(
+	const char *text)
+{
+	struct shell_field *field;
+	size_t length;
+
+	/* As much as the field holds. */
+	length = 0;
+	if (text != NULL)
+		length = strlen(text);
+	if (length > KWL_TITLEBAR_TEXT_MAX)
+		length = KWL_TITLEBAR_TEXT_MAX;
+
+	/* The text, and what the field was given. */
+	field = &shell_titlebar.field;
+	if (length != 0U)
+		memcpy(field->text, text, length);
+	field->text[length] = '\0';
+	memcpy(field->given, field->text, length + 1U);
+
+	/* Succeeded: all of it is selected, from its start. */
+	field->length = length;
+	field->anchor = 0;
+	field->cursor = length;
+	field->scroll = 0;
+}
+
+/*
+ * Puts a breadcrumb's new text in the field that edits its path, when the
+ * user has changed nothing in it: what was typed or is being composed, and
+ * a selection being dragged, stay as they are.
+ */
+static void
+shell_field_follow(
+	struct kwl_server *server,
+	const struct kwl_titlebar_control *control)
+{
+	struct shell_field *field;
+	const char *text;
+	size_t anchor;
+	size_t cursor;
+	size_t length;
+
+	/* Only a breadcrumb's path, not edited yet. */
+	field = &shell_titlebar.field;
+	if (control->role != KWL_CONTROL_BREADCRUMB || shell_titlebar.selecting != 0U || field->preedit[0] != '\0')
+		return;
+	if (strcmp(field->text, field->given) != 0)
+		return;
+
+	/* The same text (a load's progress is a change too) leaves the field alone. */
+	text = control->text;
+	if (text == NULL)
+		text = "";
+	if (strcmp(text, field->given) == 0)
+		return;
+
+	/* The new text: a field whose text was not all selected has its cursor at the end, with nothing selected. */
+	anchor = field->anchor;
+	cursor = field->cursor;
+	length = field->length;
+	shell_field_give(text);
+	if ((anchor != 0U || cursor != length) && (cursor != 0U || anchor != length))
+		field->anchor = field->length;
+
+	/* The suggestions were for the text before; the input method hears the new one. */
+	shell_suggest_clear(server);
+	kwl_ime_field_changed(server);
+	server->dirty = 1;
 }
 
 /* Replaces the field's selection with some bytes, when there is room. */
