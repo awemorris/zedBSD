@@ -66,12 +66,13 @@ static int editor_snapshot(struct editor *editor);
 static void editor_error(struct editor *editor, const char *message);
 static int read_input_lines(struct editor *editor, FILE *stream, size_t position);
 static int print_range(struct editor *editor, size_t first, size_t last, int numbered);
-static int substitute_range(struct editor *editor, struct range range, const char *command, int snapshot);
+static int print_line_number(const struct editor *editor, struct range range);
+static int substitute_range(struct editor *editor, struct range range, const char *command, int snapshot, int in_global);
 static char *delimited_copy(const char **cursor, char delimiter, int is_pattern, int may_end);
 static int builder_append(struct text_builder *builder, const char *text, size_t length);
 static int substitute_line(struct editor *editor, size_t index, regex_t *expression, const char *replacement, int global);
 static int append_replacement(struct text_builder *builder, const char *replacement, const char *source, const regmatch_t matches[10]);
-static int global_command(struct editor *editor, const char *command, int invert);
+static int global_command(struct editor *editor, struct range range, const char *command, int invert);
 static int write_file(struct editor *editor, const char *path, size_t first, size_t last);
 
 /*
@@ -438,35 +439,35 @@ execute_command(
 		/* Returns the computed result. */
 		return function_result;
 	case '=':
-		/* Handles the range condition. */
-		if (range.addressed)
-			printf("%zu\n", range.last + 1);
-		else
-			printf("%zu\n", editor->buffer.count);
+		/* Writes the addressed line number or the last line number. */
+		function_result = print_line_number(editor, range);
+		if (function_result != 0)
+			return function_result;
 
-		/* Computes the function result. */
-		function_result = ferror(stdout) ? -1 : 0;
-
-		/* Returns the computed result. */
-		return function_result;
+		/* Succeeded: the line number was written. */
+		return 0;
 	case 's':
 		/* Obtains the substitute range result. */
-		function_result = substitute_range(editor, range, cursor, 1);
+		function_result = substitute_range(editor, range, cursor, 1, 0);
 
 		/* Returns the computed result. */
 		return function_result;
 	case 'g':
-		/* Obtains the global command result. */
-		function_result = global_command(editor, cursor, 0);
+		/* Runs the global command over the addressed range. */
+		function_result = global_command(editor, range, cursor, 0);
+		if (function_result != 0)
+			return function_result;
 
-		/* Returns the computed result. */
-		return function_result;
+		/* Succeeded: the global command completed. */
+		return 0;
 	case 'v':
-		/* Obtains the global command result. */
-		function_result = global_command(editor, cursor, 1);
+		/* Runs the inverted global command over the addressed range. */
+		function_result = global_command(editor, range, cursor, 1);
+		if (function_result != 0)
+			return function_result;
 
-		/* Returns the computed result. */
-		return function_result;
+		/* Succeeded: the inverted global command completed. */
+		return 0;
 	case 'u':
 
 	/* Handles the editor condition. */
@@ -1093,13 +1094,38 @@ print_range(
 	return 0;
 }
 
+/* Writes the addressed line number, or the last line number when unaddressed. */
+static int
+print_line_number(
+	const struct editor *editor,
+	struct range range)
+{
+	size_t number;
+	int status;
+
+	/* Uses the last line of the buffer when no address was given. */
+	if (range.addressed)
+		number = range.last + 1;
+	else
+		number = editor->buffer.count;
+
+	/* Writes the line number to standard output. */
+	status = printf("%zu\n", number);
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: the line number was written. */
+	return 0;
+}
+
 /* Supports the substitute range operation. */
 static int
 substitute_range(
 	struct editor *editor,
 	struct range range,
 	const char *command,
-	int snapshot)
+	int snapshot,
+	int in_global)
 {
 	char delimiter;
 	char *pattern;
@@ -1175,9 +1201,14 @@ substitute_range(
 	}
 	free(replacement);
 
-	/* Checks the operation status. */
-	if (status < 0 || !changed)
+	/* Reports a substitution error; inside g/v, a non-matching line is skipped. */
+	if (status < 0)
 		return -1;
+	if (!changed) {
+		if (in_global)
+			return 0;
+		return -1;
+	}
 	editor->modified = 1;
 	editor->buffer.current = last_changed;
 
@@ -1467,129 +1498,160 @@ append_replacement(
 	return 0;
 }
 
-/* Supports the global command operation. */
+/* Marks matching lines in range and runs the subcommand on each one. */
 static int
 global_command(
 	struct editor *editor,
+	struct range range,
 	const char *command,
 	int invert)
 {
-	int matched;
+	const char *sub;
 	char delimiter;
+	char subcmd;
 	char *pattern;
 	size_t *selected;
+	size_t start;
+	size_t end;
 	size_t count;
 	size_t index;
+	int matched;
 	int status;
-	struct range range;
+	struct range subrange;
 
 	delimiter = *command++;
 	count = 0;
 
-	/* Handles the delimiter condition. */
-	if (delimiter == '\0')
+	/* Rejects an empty, backslash, or newline delimiter. */
+	if (delimiter == '\0' || delimiter == '\\' || delimiter == '\n')
 		return -1;
-	pattern = delimited_copy(&command, delimiter, 1, 0);
 
-	/* Handles the pattern availability. */
+	/* Extracts and compiles the pattern used to mark matching lines. */
+	pattern = delimited_copy(&command, delimiter, 1, 0);
 	if (pattern == NULL)
 		return -1;
 	status = compile_pattern(editor, pattern);
 	free(pattern);
-
-	/* Checks the operation status. */
 	if (status != 0)
 		return -1;
-	selected = calloc(editor->buffer.count, sizeof(*selected));
 
-	/* Handles the selected availability. */
+	/* Selects the addressed range, or the entire buffer when unaddressed. */
+	if (range.addressed) {
+		if (editor->buffer.count == 0 ||
+		    range.first > range.last ||
+		    range.last >= editor->buffer.count) {
+			errno = EINVAL;
+			return -1;
+		}
+		start = range.first;
+		end = range.last;
+	} else {
+		start = 0;
+		end = editor->buffer.count > 0 ? editor->buffer.count - 1 : 0;
+	}
+
+	/* Allocates the list of marked line indices before running any subcommand. */
+	selected = calloc(editor->buffer.count, sizeof(*selected));
 	if (selected == NULL && editor->buffer.count != 0)
 		return -1;
 
-	/* Process each remaining element. */
-	for (index = 0; index < editor->buffer.count; index++) {
-		matched = regexec(&editor->pattern, editor->buffer.line[index],
-		      0, NULL, 0) == 0;
-
-		/* Handles the matched condition. */
-		if (matched != invert)
-			selected[count++] = index;
+	/* Marks every matching (or non-matching for v) line in the range. */
+	if (editor->buffer.count != 0) {
+		for (index = start; index <= end; index++) {
+			status = regexec(&editor->pattern,
+					 editor->buffer.line[index],
+					 0, NULL, 0);
+			matched = 0;
+			if (status == 0)
+				matched = 1;
+			if (matched != invert)
+				selected[count++] = index;
+		}
 	}
 
-	/* Handles the command condition. */
+	/* Dispatches s, d, or addressed p/n/=/empty over the marked lines. */
 	if (*command == 's') {
-		/* Handles a failed editor snapshot operation. */
-		if (editor_snapshot(editor) != 0) {
-			free(selected);
+		status = editor_snapshot(editor);
+		if (status != 0)
+			goto fail;
 
-			/* Reports operation failure. */
-			return -1;
-		}
-
-		/* Process each remaining element. */
+		/* Runs the substitution on each marked line, skipping non-matches. */
 		for (index = 0; index < count; index++) {
-			range.first = selected[index];
-			range.last = selected[index];
-		range.addressed = 1;
+			editor->buffer.current = selected[index];
+			subrange.first = selected[index];
+			subrange.last = selected[index];
+			subrange.addressed = 1;
 
-			/* Handles a failed substitute range operation. */
-			if (substitute_range(editor, range, command + 1, 0) !=
-			    0) {
-				free(selected);
-
-				/* Reports operation failure. */
-				return -1;
-			}
-		}
-	} else if (strcmp(command, "p") == 0 || *command == '\0') {
-		/* Process each remaining element. */
-		for (index = 0; index < count; index++) {
-			/* Handles a failed print range operation. */
-			if (print_range(editor, selected[index],
-					selected[index], 0) != 0) {
-				free(selected);
-
-				/* Reports operation failure. */
-				return -1;
-			}
+			status = substitute_range(editor, subrange,
+						  command + 1, 0, 1);
+			if (status != 0)
+				goto fail;
 		}
 	} else if (strcmp(command, "d") == 0) {
-		/* Handles a failed editor snapshot operation. */
-		if (editor_snapshot(editor) != 0) {
-			free(selected);
+		status = editor_snapshot(editor);
+		if (status != 0)
+			goto fail;
 
-			/* Reports operation failure. */
-			return -1;
-		}
-
-		/* Process each remaining element. */
+		/* Deletes marked lines from bottom to top so indices stay valid. */
 		index = count;
 		while (index != 0) {
 			index--;
-
-			/* Handles a failed ed buffer delete operation. */
-			if (ed_buffer_delete(&editor->buffer, selected[index],
-					     selected[index]) != 0) {
-				free(selected);
-
-				/* Reports operation failure. */
-				return -1;
-			}
+			status = ed_buffer_delete(&editor->buffer,
+						  selected[index],
+						  selected[index]);
+			if (status != 0)
+				goto fail;
 		}
 
 		/* A command that matched no line leaves earlier changes unsaved. */
 		if (count != 0)
 			editor->modified = 1;
 	} else {
-		free(selected);
+		/* Runs p, n, =, or empty (with optional address) on each marked line. */
+		for (index = 0; index < count; index++) {
+			editor->buffer.current = selected[index];
+			sub = command;
+			status = parse_range(editor, &sub, &subrange);
+			if (status != 0)
+				goto fail;
 
-		/* Reports operation failure. */
-		return -1;
+			if (*sub == '\0')
+				subcmd = 'p';
+			else
+				subcmd = *sub++;
+
+			while (*sub == ' ' || *sub == '\t')
+				sub++;
+			if (*sub != '\0')
+				goto fail;
+
+			/* Executes the single subcommand on its resolved range. */
+			if (subcmd == 'p') {
+				status = print_range(editor, subrange.first,
+						     subrange.last, 0);
+			} else if (subcmd == 'n') {
+				status = print_range(editor, subrange.first,
+						     subrange.last, 1);
+			} else if (subcmd == '=') {
+				status = print_line_number(editor, subrange);
+			} else {
+				status = -1;
+			}
+			if (status != 0)
+				goto fail;
+		}
 	}
+
 	free(selected);
 
-	/* Reports successful completion. */
+	/* Succeeded: all marked lines were processed. */
 	return 0;
+
+fail:
+	free(selected);
+
+	/* Reports a failed global command. */
+	return -1;
 }
 
 /*

@@ -456,6 +456,21 @@ check ed-addr-blank-oob '?' "$(printf '\nQ\n' | run ed -s ea)"
 check ed-addr-empty-comma '?' "$(printf ',p\nQ\n' | run ed -s e3)"
 check ed-addr-empty-search '?' "$(printf '/a/p\nQ\n' | run ed -s e3)"
 
+# Global command range, subcommands with addresses, and non-matching s inside g.
+check ed-global-eq '3
+3' "$(printf 'g/ba/=\nQ\n' | run ed -s ea)"
+check ed-global-dot-eq '2
+3' "$(printf 'g/ba/.=\nQ\n' | run ed -s ea)"
+check ed-global-num "$(printf '2\tbar\n3\tbaz')" "$(printf 'g/ba/n\nQ\n' | run ed -s ea)"
+check ed-global-range 'bar
+baz' "$(printf '2,3g/./p\nQ\n' | run ed -s ea)"
+check ed-global-subrange 'foo
+bar
+baz' "$(printf 'g/foo/.,/baz/p\nQ\n' | run ed -s ea)"
+check ed-global-sub-skip 'foo
+bar
+baQ' "$(printf 'g/./s/z/Q/\n,p\nQ\n' | run ed -s ea)"
+
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 
