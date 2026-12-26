@@ -2552,6 +2552,7 @@ environment_instance(
 	/* A reentrant collection during global publication cannot orphan the newborn wrapper. */
 	root = &(*object)->cell;
 	error = bind_window_global_value(realm, global, vm_value_cell(*object), VM_PROPERTY_CONFIGURABLE, replaceable);
+	*object = (struct vm_object *)(void *)root;
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* Failed publication leaves environment installation incomplete. */
