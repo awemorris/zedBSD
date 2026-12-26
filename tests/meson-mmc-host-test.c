@@ -103,8 +103,9 @@ struct model {
 	uint8_t scr[8];
 	uint8_t memory[CARD_BLOCKS * 512U];
 
-	/* Errors to inject: data CRC errors on the next multiple-block reads, and a card taken out. */
+	/* Errors to inject: data CRC errors on the next multiple-block reads, CMD12 timeouts, and a card taken out. */
 	int crc_errors;
+	int cmd12_timeouts;
 	int removed;
 
 	/* Answers to ACMD41 whose capacity bit arrives flipped; that answer has no CRC. */
@@ -378,8 +379,15 @@ run_command(
 		return;
 	case 7:
 	case 16:
-	case 12:
 	case 13:
+		finish(S_END, reported_status(index));
+		return;
+	case 12:
+		if (card.cmd12_timeouts > 0) {
+			card.cmd12_timeouts--;
+			finish(S_RESP_TIMEOUT, 0);
+			return;
+		}
 		finish(S_END, reported_status(index));
 		return;
 	case 6:
@@ -809,8 +817,9 @@ check_driver(
 	check(error == 0 && same, "a three-block write reaches the card");
 	check(card.sent_count == 3U && card.log[0].index == 25U && (card.log[0].value & C_WRITE) != 0 && card.log[1].index == 12U && card.log[2].index == 13U, "the write sends CMD25 CMD12 CMD13");
 
-	/* A CRC error at high speed: the run is tried again at the default speed. */
+	/* A CRC error at high speed whose recovery CMD12 times out still moves the clock down. */
 	card.crc_errors = 1;
+	card.cmd12_timeouts = 1;
 	card.sent_count = 0;
 	error = submit(disk, BIO_READ, 20, 4, data);
 	same = memcmp(data, card.memory + 20U * 512U, 4U * 512U) == 0;
