@@ -8614,7 +8614,8 @@ page_update_styles(
 	if (page->document->shadow_attached)
 		css_engine_set_shadow_scopes(page->css);
 
-	/* The kept styles the changes reach go. */
+	/* The kept styles the changes reach go, and any meta color-scheme change is applied to the engine. */
+	page_update_color_scheme(page);
 	css_engine_take_changes(page->css, page->document);
 	page->styled_generation = page_generation(page);
 	if (!synced)
