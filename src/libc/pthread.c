@@ -156,6 +156,61 @@ void (*__libc_system_fork_child)(void);
 
 extern void __stdio_fork_child(void) __attribute__((weak));
 
+void __account_fork_lock(void);
+void __account_fork_unlock(void);
+void __utmpx_fork_lock(void);
+void __utmpx_fork_unlock(void);
+void __syslog_fork_lock(void);
+void __syslog_fork_unlock(void);
+
+/*
+ * Defaults for the fork hooks of the objects that own a lock or a state of
+ * their own.  A static program that does not use such an object does not
+ * link it, and then there is nothing to hold.  An object that is linked
+ * replaces the default with its own function.
+ */
+__attribute__((weak)) void
+__account_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__account_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__utmpx_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__utmpx_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__syslog_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__syslog_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
 /*
  * Optional thread-exit cleanup for the dynamic account lookup buffers.
  *
@@ -1092,6 +1147,9 @@ __pthread_fork_prepare(
 	 */
 	atfork_heap_held = __atomic_load_n(&threads_created, __ATOMIC_ACQUIRE);
 	if (atfork_heap_held != 0) {
+		__account_fork_lock();
+		__utmpx_fork_lock();
+		__syslog_fork_lock();
 		word_lock(&environment_lock);
 		word_lock(&heap_lock);
 	}
@@ -1110,6 +1168,9 @@ __pthread_fork_parent(
 	if (atfork_heap_held != 0) {
 		word_unlock(&heap_lock);
 		word_unlock(&environment_lock);
+		__syslog_fork_unlock();
+		__utmpx_fork_unlock();
+		__account_fork_unlock();
 	}
 	word_unlock(&system_lock);
 
@@ -1150,6 +1211,12 @@ __pthread_fork_child(
 	registry_lock = 0;
 	heap_lock = 0;
 	environment_lock = 0;
+	if (atfork_heap_held != 0) {
+		__syslog_fork_unlock();
+		__utmpx_fork_unlock();
+		__account_fork_unlock();
+	}
+	atfork_heap_held = 0;
 	key_lock = 0;
 	detached_lock = 0;
 	detached_generation = 0;

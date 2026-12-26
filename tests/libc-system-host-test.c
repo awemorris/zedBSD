@@ -86,6 +86,8 @@ static volatile uint32_t registry_lock;
 static volatile uint32_t heap_lock;
 static volatile uint32_t environment_lock;
 static volatile uint32_t key_lock;
+static volatile uint32_t threads_created = 1U;
+static uint32_t atfork_heap_held;
 static volatile uint32_t detached_lock;
 static volatile uint32_t detached_generation;
 static unsigned detached_reaper_started;
@@ -93,6 +95,12 @@ static pthread_t detached_reaper_tid;
 static struct pthread_tcb *detached_head;
 static struct pthread_tcb *tcb_list;
 extern void __stdio_fork_child(void) __attribute__((weak));
+static void __account_fork_lock(void) { }
+static void __account_fork_unlock(void) { }
+static void __utmpx_fork_lock(void) { }
+static void __utmpx_fork_unlock(void) { }
+static void __syslog_fork_lock(void) { }
+static void __syslog_fork_unlock(void) { }
 
 #define KERN_SYS_thread_self 0
 #define call(number, a, b, c, d, e, f) 0
