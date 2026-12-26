@@ -9835,7 +9835,7 @@ page_script_has_source(
 	return 0;
 }
 
-/* Recognize exact XHTML script and meta names while rejecting inert, detached and already prepared nodes. */
+/* Recognize the exact names of XHTML script and meta and of SVG script, rejecting inert, detached and already prepared nodes. */
 static int
 page_xhtml_eligible(
 	const struct dom_node *node,
@@ -9844,6 +9844,7 @@ page_xhtml_eligible(
 	const struct dom_node *ancestor;
 	const struct dom_element *element;
 	int same;
+	int html;
 	int connected;
 
 	/* Only an unprepared element belonging to this current Document is a candidate. */
@@ -9856,12 +9857,13 @@ page_xhtml_eligible(
 
 	/* XML preserves local-name case and actual namespace identity. */
 	element = (const struct dom_element *)node;
-	if (element->ns != DOM_NS_HTML)
+	html = element->ns == DOM_NS_HTML;
+	if (!html && element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Uppercase or foreign script-looking tags are not HTML script elements, nor are such metas. */
+	/* Uppercase script-looking tags are not script elements, and only an HTML meta gives a pragma. */
 	same = vm_string_equal_ascii(element->local_name, "script");
-	if (!same)
+	if (!same && html)
 		same = vm_string_equal_ascii(element->local_name, "meta");
 	if (!same)
 		return 0;

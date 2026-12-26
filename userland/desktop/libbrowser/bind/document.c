@@ -602,7 +602,8 @@ document_script_type_module(
  * text starting on line and in column (1-based) of the parser's input.
  * An empty script, or one of another type that is not a module, is given up
  * as the page's parser gives it up: it stops being parser-created, so that a
- * later change can prepare it.
+ * later change can prepare it.  An SVG script reads of its attributes only the
+ * file it names and its type.
  */
 int
 bind_run_inline_script_at(
@@ -616,9 +617,11 @@ bind_run_inline_script_at(
 	struct dom_attribute *lang_attr;
 	struct dom_node *child;
 	struct dom_character_data *data;
+	struct vm_string *source;
 	struct wb_units text;
 	struct bind_script_scope scope;
 	size_t index;
+	int svg;
 	int runs;
 	int module;
 	int nomodule;
@@ -630,19 +633,25 @@ bind_run_inline_script_at(
 	if ((script->node.flags & DOM_NODE_SCRIPT_STARTED) != 0)
 		return 0;
 
-	/* The parser gives an SVG script only when it names a file, which is not this text path's work. */
-	if (script->ns == DOM_NS_SVG) {
+	/* An SVG script that names a file (href or xlink:href) is not run from its text, as one with src is not. */
+	svg = script->ns == DOM_NS_SVG;
+	source = NULL;
+	if (svg)
+		source = dom_script_source(script);
+	if (source != NULL) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
 	}
 
-	/* Inspects src, type, language, and nomodule attributes. */
+	/* Inspects src, type, language, and nomodule attributes (of an SVG script only type). */
 	type_attr = NULL;
 	lang_attr = NULL;
 	nomodule = 0;
 	for (index = 0; index < script->attribute_count; index++) {
 		attribute = &script->attributes[index];
 		if (attribute->ns != DOM_NS_NONE)
+			continue;
+		if (svg && !vm_string_equal_ascii(attribute->name, "type"))
 			continue;
 		if (vm_string_equal_ascii(attribute->name, "src")) {
 			script->node.flags |= DOM_NODE_SCRIPT_STARTED;

@@ -410,12 +410,13 @@ static int script_document_open(void *context, int *replace);
 static int script_document_stream_start(void *context, struct html_parser *parser);
 static int script_document_stream_end(void *context);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
+static int script_element_node(const struct dom_node *node);
 static int script_inert(const struct dom_node *node);
 static void script_deferred_drop(struct page_modules *m);
 static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
-static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
+static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
 static void script_load_resume(struct page *page);
@@ -4673,10 +4674,8 @@ page_run_script_element(
 		return 0;
 	}
 
-	/* Modules wait until parsing ends; classic scripts keep parser order.  An SVG module's file is not supported. */
+	/* Modules wait until parsing ends; classic scripts keep parser order. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-	if (module && svg)
-		return 0;
 	if (module)
 		return page_module_enqueue(page, NULL, script);
 
@@ -4802,6 +4801,7 @@ script_node_inserted(
 	struct bind_window *window;
 	int inert;
 	int known;
+	int script;
 	int error;
 
 	/* A subtree that went into a template's contents is of their inert document until it moves out again. */
@@ -4850,7 +4850,10 @@ script_node_inserted(
 		return 0;
 
 	/* A node inserted into a script element prepares that script first: its children changed. */
-	if (node->parent != NULL && dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_SCRIPT)) {
+	script = 0;
+	if (node->parent != NULL)
+		script = script_element_node(node->parent);
+	if (script) {
 		error = script_prepare_dynamic(page, window, (struct dom_element *)node->parent);
 		if (error != 0)
 			return error;
@@ -5110,15 +5113,19 @@ script_walk_inserted(
 {
 	struct dom_node *child;
 	int script;
+	int connected;
 	int error;
 
 	/* Stops at the parser's maximum nesting. */
 	if (depth > SCRIPT_INSERT_DEPTH)
 		return 0;
 
-	/* The node itself, when it is a script. */
-	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
-	if (script) {
+	/* The node itself, when it is a script still in a document: one before it may have taken it out. */
+	script = script_element_node(node);
+	connected = 0;
+	if (script)
+		connected = dom_is_connected(node);
+	if (connected) {
 		error = script_prepare_dynamic(page, window, (struct dom_element *)node);
 		if (error != 0)
 			return error;
@@ -5145,6 +5152,34 @@ script_walk_inserted(
 
 	/* Succeeded: the subtree's scripts were prepared. */
 	return 0;
+}
+
+/* Tells whether a node is a script element: an HTML or an SVG one. */
+static int
+script_element_node(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	int html;
+	int svg;
+	int named;
+
+	/* An HTML script. */
+	html = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
+	if (html)
+		return 1;
+
+	/* An SVG one, whose name is written in lower case (an SVG element's tag is looked up without case). */
+	svg = dom_element_is(node, DOM_NS_SVG, DOM_TAG_SCRIPT);
+	if (!svg)
+		return 0;
+	element = (const struct dom_element *)node;
+	named = vm_string_equal_ascii(element->local_name, "script");
+	if (!named)
+		return 0;
+
+	/* Succeeded: an SVG script. */
+	return 1;
 }
 
 /*
@@ -5199,7 +5234,7 @@ script_prepare_dynamic(
 	struct bind_window *window,
 	struct dom_element *script)
 {
-	struct dom_attribute *src;
+	struct vm_string *src;
 	struct dom_node *child;
 	const struct dom_character_data *data;
 	struct wb_units text;
@@ -5216,10 +5251,9 @@ script_prepare_dynamic(
 	if ((script->node.flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) != 0)
 		return 0;
 
-	/* Its src, and otherwise its child text: an empty inline script waits for text. */
-	error = script_attribute(page, script, "src", &src);
-	if (error != 0)
-		return error;
+	/* The file it names (src, or an SVG one's href), and otherwise its child text: an empty inline script waits for text. */
+	src = dom_script_source(script);
+	error = 0;
 	wb_units_init(&text);
 	for (child = script->node.first_child; src == NULL && child != NULL && error == 0; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
@@ -5253,8 +5287,8 @@ script_prepare_dynamic(
 		return script_prepare_module(page, window, script, src);
 	}
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL) {
 		wb_units_release(&text);
 		return 0;
 	}
@@ -5262,7 +5296,7 @@ script_prepare_dynamic(
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
 		wb_units_release(&text);
-		return script_prepare_external(page, window, script, src->value, 0);
+		return script_prepare_external(page, window, script, src, 0);
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
@@ -5829,7 +5863,7 @@ script_prepare_module(
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
-	const struct dom_attribute *src)
+	const struct vm_string *src)
 {
 	struct page_script *entry;
 	struct page_script *last;
@@ -5849,7 +5883,7 @@ script_prepare_module(
 
 	/* The root is saved with the page's modules (an empty src fetches nothing and is an error). */
 	error = 0;
-	if (src == NULL || src->value->length != 0)
+	if (src == NULL || src->length != 0)
 		error = page_module_prepare(page, window, script, &entry->location);
 
 	/* A src that names no URL is an error event, not a run. */
@@ -7689,9 +7723,13 @@ script_kind(
 	uint16_t unit;
 	int same;
 
-	/* An empty type, or no type and no or an empty language, is JavaScript. */
+	/* An SVG script has no language attribute: one written on it says nothing. */
 	type = dom_attribute_ascii(script, "type");
-	language = dom_attribute_ascii(script, "language");
+	language = NULL;
+	if (script->ns != DOM_NS_SVG)
+		language = dom_attribute_ascii(script, "language");
+
+	/* An empty type, or no type and no or an empty language, is JavaScript. */
 	if ((type != NULL && type->length == 0) ||
 	    (type == NULL && (language == NULL || language->length == 0)))
 		return SCRIPT_KIND_CLASSIC;
