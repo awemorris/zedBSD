@@ -173,6 +173,7 @@ zc_elf_expand(
 	uint64_t ch_align;
 	int is_64;
 	int big_endian;
+	int power_of_two;
 	int status;
 
 	/* Walks every real section looking for SHF_COMPRESSED with ZLIB. */
@@ -202,6 +203,13 @@ zc_elf_expand(
 		/* Leaves non-zlib compression (such as zstd) untouched for later refusal. */
 		if (ch_type != ZC_ELFCOMPRESS_ZLIB)
 			continue;
+
+		/* The alignment the section takes once expanded is 0 (none) or a power of two, as sh_addralign is. */
+		power_of_two = zc_is_power_of_two(ch_align);
+		if (ch_align != 0 && power_of_two == 0) {
+			zc_error(diag, NULL, "%s(%s): compressed section has an alignment that is not a power of two", name, section->name);
+			return -1;
+		}
 
 		/* Refuses absurdly large uncompressed sizes before allocating. */
 		if (ch_size > ZC_INFLATE_MAX_SIZE) {

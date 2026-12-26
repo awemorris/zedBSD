@@ -2366,6 +2366,20 @@ test_inflate_and_expand(void)
 	CHECK_I64(zc_elf_expand(&obj, "huge.o", &diag), -1);
 	zc_obj_free(&obj);
 
+	/* 11. zc_elf_expand: a ch_addralign that is not a power of two is refused. */
+	zc_obj_init(&obj, &zc_target_x86_64);
+	s_zlib = zc_obj_add_section(&obj, ".debug_align", ZC_SHT_PROGBITS, ZC_SHF_COMPRESSED, 1, 0);
+	memset(chdr, 0, sizeof(chdr));
+	zc_put_le(chdr + 0, ZC_ELFCOMPRESS_ZLIB, 4);
+	zc_put_le(chdr + 8, 12, 8);
+	zc_put_le(chdr + 16, 3, 8);
+	sec = zc_obj_section_at(&obj, s_zlib);
+	zc_buf_append(&sec->data, chdr, sizeof(chdr));
+	zc_buf_append(&sec->data, z_fixed, sizeof(z_fixed));
+	sec->size = sec->data.length;
+	CHECK_I64(zc_elf_expand(&obj, "align.o", &diag), -1);
+	zc_obj_free(&obj);
+
 	fclose(log);
 }
 
