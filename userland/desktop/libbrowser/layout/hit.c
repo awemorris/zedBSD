@@ -26,12 +26,31 @@
  * overflow has its content hit only inside its padding box (its border is
  * the box's own).  A fragment moved by relatively
  * positioned inline boxes is hit where it is painted.
+ *
+ * So that a point is not searched for in every box, each block keeps how far up
+ * and down a point can hit it and what is searched with it (hit_reach_box), and
+ * a search passes over a block whose reach the point is outside.  The reaches
+ * are made only once a tree has been searched more than once as it stands, and
+ * are forgotten whenever a box moves (layout_tree.hit_serial).  A reach may be
+ * wider than it need be: that only makes a search look at more boxes.
  */
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 #include "layout/layout.h"
+#include "userland/desktop/portable.h"
+
+#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+/*
+ * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
+ * serializes the reach serials under a lock.  Clang notes that such an
+ * operation is slower than a lock-free one, which that target accepts.  The
+ * serials stay within this process.
+ */
+#pragma clang diagnostic ignored "-Watomic-alignment"
+#endif
 
 /* What a search looks for: text only, or text and then the topmost block. */
 #define HIT_TEXT	0
@@ -69,6 +88,19 @@ struct hit_band {
 	size_t from;
 	size_t to;
 };
+
+/*
+ * The number of the reaches made last, in the whole process.  A tree takes a new one each time it makes its reaches, so
+ * that a box kept from before a box moved, or carried over from another tree, does not have the number its tree has.  It
+ * only grows; the first number given is 2, as 0 and 1 mean a tree without reaches, and 64 bits are not gone round.
+ */
+static uint64_t hit_reach_serial = 1;
+
+static void hit_reach_keep(const struct layout_tree *tree);
+static void hit_reach_box(struct layout_tree *tree, struct layout_box *box, uint64_t serial, int mapped, int depth, layout_unit *top, layout_unit *bottom);
+static void hit_reach_add(int64_t from, int64_t to, layout_unit *top, layout_unit *bottom);
+static void hit_line_reach(const struct layout_box *box, const struct layout_line *line, layout_unit *low, layout_unit *high);
+static int hit_far(const struct layout_tree *tree, const struct layout_box *box, layout_unit y);
 static int hit_unscale(const struct layout_box *box, layout_unit *x, layout_unit *y);
 static int hit_into(const struct layout_box *box, const struct layout_box *top, layout_unit *x, layout_unit *y);
 static const struct layout_box *hit_box(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
@@ -347,9 +379,15 @@ list_turn(
 	struct hit_band *hint)
 {
 	const struct layout_box *box;
+	int far;
+
+	/* A layer the point is above or below is passed over; where a box above maps it, the point is moved first. */
+	box = turn->box;
+	far = hit_far(tree, box, y);
+	if (far && !box->hit_mapped)
+		return 0;
 
 	/* A layer is searched only inside the clips it is painted in. */
-	box = turn->box;
 	if (!hit_unclipped(box, x, y))
 		return 0;
 
@@ -439,6 +477,7 @@ list_walk(
 	size_t first;
 	size_t high;
 	int status;
+	int far;
 
 	/* What hit_flow_block leaves out. */
 	if (box->anchor_hidden || depth > LAYOUT_DEPTH_MAX)
@@ -463,6 +502,9 @@ list_walk(
 	if (!box->children_inline && hit_is_items(box)) {
 		first = parts[LIST_ATOMIC].count;
 		for (child = box->first_child; child != NULL; child = child->next) {
+			far = hit_far(tree, child, y);
+			if (far)
+				continue;
 			if (layout_is_layered(child))
 				continue;
 			status = wb_vector_push(&parts[LIST_ATOMIC], &child);
@@ -500,6 +542,9 @@ list_walk(
 
 	/* The children in tree order; a float is painted as a whole. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE)
@@ -525,10 +570,14 @@ list_walk_inline(
 {
 	const struct layout_box *child;
 	int status;
+	int far;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (child->out_of_flow || layout_is_layered(child))
 			continue;
 		status = 0;
@@ -873,6 +922,7 @@ hit_box(
 	const struct layout_box *child;
 	const struct layout_box *child_hit;
 	const struct layout_box *found;
+	int far;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -906,6 +956,9 @@ hit_box(
 	/* A block of blocks: the last child with text under the point (a layered one is searched in its own turn). */
 	found = NULL;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (layout_is_layered(child))
 			continue;
 		child_hit = hit_box(tree, child, x, y, depth + 1);
@@ -931,7 +984,6 @@ hit_line_across(
 	layout_unit band;
 	layout_unit low;
 	layout_unit high;
-	layout_unit reach;
 
 	/* The line occupies an x band vertically and a y band horizontally. */
 	if (box->vertical_inline) {
@@ -942,15 +994,32 @@ hit_line_across(
 		band = top + line->y;
 	}
 
-	/* The band widens to where the line's fragments are painted: moved by relatively positioned inline boxes, or reaching past the line by their content areas (a vertical-rl or vertical-lr line paints them mirrored, a sideways one does not). */
-	low = line->relative_low < line->reach_low ? line->relative_low : line->reach_low;
-	high = line->relative_high > line->reach_high ? line->relative_high : line->reach_high;
-	if (box->vertical_inline == 1) {
-		reach = low;
-		low = -high;
-		high = -reach;
-	}
+	/* The band widens to where the line's fragments are painted. */
+	hit_line_reach(box, line, &low, &high);
 	return *across >= band + low && *across < band + line->height + high;
+}
+
+/*
+ * Finds how far before and past a line's own band its fragments are painted: moved by relatively positioned inline boxes,
+ * or reaching past the line by their content areas (a vertical-rl or vertical-lr line paints them mirrored, a sideways one
+ * does not).
+ */
+static void
+hit_line_reach(
+	const struct layout_box *box,
+	const struct layout_line *line,
+	layout_unit *low,
+	layout_unit *high)
+{
+	layout_unit reach;
+
+	*low = line->relative_low < line->reach_low ? line->relative_low : line->reach_low;
+	*high = line->relative_high > line->reach_high ? line->relative_high : line->reach_high;
+	if (box->vertical_inline == 1) {
+		reach = *low;
+		*low = -*high;
+		*high = -reach;
+	}
 }
 
 /* Finds the lines of a block whose bands hold a point (the hint keeps them for the next box in the block). */
@@ -1307,6 +1376,7 @@ hit_flow_block(
 	const struct layout_box *found;
 	int inside;
 	int clipped;
+	int far;
 
 	/* A box position-visibility hides cannot be hit. */
 	if (box->anchor_hidden)
@@ -1352,6 +1422,9 @@ hit_flow_block(
 
 	/* The children in tree order; a layered child is searched by its own layer, and a float as a whole. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
@@ -1377,6 +1450,7 @@ hit_flow_inline(
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
+	int far;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1384,6 +1458,9 @@ hit_flow_inline(
 
 	/* A float or an inline block is searched as a whole; a layered one by its own layer. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (child->out_of_flow || layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
@@ -1522,8 +1599,13 @@ hit_item(
 	int text,
 	const struct layout_box **found)
 {
+	int far;
+
 	/* A layered item is searched in its own turn, not under a block (the layers are searched by the caller). */
 	*found = NULL;
+	far = hit_far(tree, item, y);
+	if (far)
+		return 0;
 	if (layout_is_layered(item))
 		return 0;
 	if (text)
@@ -1645,6 +1727,7 @@ hit_any_flow(
 	const struct layout_box *found;
 	int inside;
 	int clipped;
+	int far;
 
 	/* Stops at the depth the layout stops at, and at boxes that are not blocks. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1691,6 +1774,9 @@ hit_any_flow(
 
 	/* The children in tree order: later siblings overwrite earlier hits in the same painting phase. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
@@ -1719,6 +1805,7 @@ hit_any_inline(
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
+	int far;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1726,6 +1813,9 @@ hit_any_inline(
 
 	/* A float or an inline block as a whole (a layered one is searched in its own turn); an inline box searched through. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (child->out_of_flow || layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
@@ -1767,6 +1857,7 @@ hit_any_items(
 	size_t index;
 	int ordered;
 	int text;
+	int far;
 
 	/* The number of items, and whether any of them is moved by order. */
 	count = 0;
@@ -1805,6 +1896,9 @@ hit_any_items(
 	text = 1;
 	for (index = count; index > 0 && (text || top == NULL); index--) {
 		item = slots[index - 1U].box;
+		far = hit_far(tree, item, y);
+		if (far)
+			continue;
 		if (layout_is_layered(item))
 			continue;
 		if (text && top == NULL)
@@ -1880,8 +1974,12 @@ hit_ordered(
 	size_t count;
 	size_t flow_index;
 	size_t index;
+	int far;
 
 	hint.block = NULL;
+
+	/* The reaches of the boxes, once enough searches without them have been made. */
+	hit_reach_keep(tree);
 
 	/* The positioned boxes in painting order, as the tree keeps it (without them, only the flow is searched). */
 	if (layout_stacking_kept(tree, &order, &count, &flow_index) != 0) {
@@ -1893,6 +1991,11 @@ hit_ordered(
 	found = NULL;
 	for (index = count; found == NULL && index > flow_index; index--) {
 		turn = &order[index - 1U];
+
+		/* A layer the point is above or below is passed over; where a box above maps it, the point is moved first. */
+		far = hit_far(tree, turn->box, y);
+		if (far && !turn->box->hit_mapped)
+			continue;
 		if (hit_unclipped(turn->box, x, y))
 			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
@@ -1902,6 +2005,9 @@ hit_ordered(
 		found = hit_in(tree, tree->root, x, y, what);
 	for (index = flow_index; found == NULL && index > 0; index--) {
 		turn = &order[index - 1U];
+		far = hit_far(tree, turn->box, y);
+		if (far && !turn->box->hit_mapped)
+			continue;
 		if (hit_unclipped(turn->box, x, y))
 			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
@@ -1910,6 +2016,215 @@ hit_ordered(
 	return found;
 }
 
+/* Notes that a point is searched, and makes the reaches of the boxes once searches without them have looked at as many boxes as the making walks. */
+static void
+hit_reach_keep(
+	const struct layout_tree *tree)
+{
+	struct layout_tree *own;
+	layout_unit top;
+	layout_unit bottom;
+	uint64_t serial;
+	int mapped;
+
+	/* The reaches stand. */
+	if (tree->hit_serial >= 2U)
+		return;
+
+	/* The searches take the tree const, and keep what they make of it in it. */
+	own = (struct layout_tree *)tree;
+
+	/* The first search since a box last moved walks the boxes as they are: a tree searched once pays nothing. */
+	if (own->hit_serial == 0U) {
+		own->hit_serial = 1;
+		own->hit_looks = 0;
+		return;
+	}
+
+	/* Making them is worth it only once the searches without them have looked at as many boxes as it walks. */
+	if (own->hit_looks < own->hit_boxes)
+		return;
+
+	/* A root that hangs from another tree has boxes above it that may map it. */
+	mapped = 0;
+	if (own->root->parent != NULL)
+		mapped = 1;
+
+	/* Walks the boxes from the root, counting them, and then gives the tree the number they now have. */
+	serial = portable_atomic_add_fetch(&hit_reach_serial, 1, PORTABLE_RELAXED);
+	own->hit_boxes = 0;
+	hit_reach_box(own, own->root, serial, mapped, 0, &top, &bottom);
+	own->hit_serial = serial;
+}
+
+/* Finds how far up and down a point can hit a box and what is searched with it, and keeps it in the blocks. */
+static void
+hit_reach_box(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	uint64_t serial,
+	int mapped,
+	int depth,
+	layout_unit *top,
+	layout_unit *bottom)
+{
+	struct layout_paint_map map;
+	struct layout_box *child;
+	const struct layout_line *line;
+	layout_unit child_top;
+	layout_unit child_bottom;
+	layout_unit low;
+	layout_unit high;
+	int64_t from;
+	int64_t to;
+	int64_t content;
+	size_t index;
+	unsigned axes;
+	int block;
+	int own_map;
+	int cut;
+	int child_mapped;
+	int top_layer;
+	int layered;
+
+	/* Past the depth the layout stops at nothing is told, and nothing below takes the number. */
+	if (depth > LAYOUT_DEPTH_MAX) {
+		*top = INT32_MIN;
+		*bottom = INT32_MAX;
+		return;
+	}
+
+	/* One of the boxes the making walks; its reach starts empty. */
+	tree->hit_boxes++;
+	*top = INT32_MAX;
+	*bottom = INT32_MIN;
+
+	block = 0;
+	if (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK)
+		block = 1;
+
+	/* A block's border box (the x and y of a box of another kind say nothing). */
+	if (block) {
+		from = box->y;
+		to = from + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		hit_reach_add(from, to, top, bottom);
+	}
+
+	/* A block the painting maps is searched where the map puts its points; only a block maps what is inside it. */
+	own_map = 0;
+	if (block)
+		own_map = layout_paint_map(box, &map);
+
+	/* Content a block clips up and down, with no margin to its clip, is not hit outside its border box. */
+	cut = 0;
+	if (block) {
+		axes = layout_clip_axes(box);
+		if ((axes & LAYOUT_CLIP_Y) != 0U && box->style->clip_margin == 0.0f && box->style->clip_margin_box == CSS_CLIP_PADDING_BOX)
+			cut = 1;
+	}
+
+	/* Every child takes the number; what a point can hit of it here widens this box's reach. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		/* A box in the top layer has no box above it to map it. */
+		child_mapped = 0;
+		if (mapped || own_map)
+			child_mapped = 1;
+		top_layer = layout_in_top_layer(child);
+		if (top_layer)
+			child_mapped = 0;
+		hit_reach_box(tree, child, serial, child_mapped, depth + 1, &child_top, &child_bottom);
+
+		/* A layered box is searched in its own turn, which looks at its own reach. */
+		layered = layout_is_layered(child);
+		if (!cut && !layered)
+			hit_reach_add(child_top, child_bottom, top, bottom);
+	}
+
+	/* The bands of its lines, outside which hit_lines searches nothing; the bands of a vertical line run across. */
+	if (!cut && box->children_inline) {
+		if (box->vertical_inline != 0) {
+			*top = INT32_MIN;
+			*bottom = INT32_MAX;
+		} else {
+			content = (int64_t)box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+			for (index = 0; index < box->line_count; index++) {
+				line = &box->lines[index];
+				hit_line_reach(box, line, &low, &high);
+				from = content + line->y + low;
+				to = content + line->y + line->height + high;
+				hit_reach_add(from, to, top, bottom);
+			}
+		}
+	}
+
+	/* A block the painting maps is hit where no run of its own coordinates tells. */
+	if (own_map) {
+		*top = INT32_MIN;
+		*bottom = INT32_MAX;
+	}
+
+	/* Blocks alone keep their reach; the others only pass theirs up. */
+	if (!block)
+		return;
+	box->hit_top = *top;
+	box->hit_bottom = *bottom;
+	box->hit_mapped = (unsigned char)mapped;
+	box->hit_serial = serial;
+}
+
+/* Widens a reach to take in a run up and down, or to everything when the run goes past what a layout unit counts. */
+static void
+hit_reach_add(
+	int64_t from,
+	int64_t to,
+	layout_unit *top,
+	layout_unit *bottom)
+{
+	/* A search adds in 32 bits, which wraps round past the ends: nothing of such a run can be told. */
+	if (from < INT32_MIN || from > INT32_MAX || to < INT32_MIN || to > INT32_MAX) {
+		*top = INT32_MIN;
+		*bottom = INT32_MAX;
+		return;
+	}
+
+	/* Takes the run in. */
+	if ((layout_unit)from < *top)
+		*top = (layout_unit)from;
+	if ((layout_unit)to > *bottom)
+		*bottom = (layout_unit)to;
+}
+
+/* Tells whether a point is above or below all that is searched with a block (0 when that is not known); a search without the reaches counts the box. */
+static int
+hit_far(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	layout_unit y)
+{
+	struct layout_tree *own;
+
+	/* Without the reaches the search looks at the box, which counts towards making them. */
+	if (tree->hit_serial < 2U) {
+		own = (struct layout_tree *)tree;
+		own->hit_looks++;
+		return 0;
+	}
+
+	/* Only a block whose reach stands tells anything. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+	if (box->hit_serial != tree->hit_serial)
+		return 0;
+
+	/* Above it, or below it (a reach with no lower end takes in the last unit as well). */
+	if (y < box->hit_top)
+		return 1;
+	if (box->hit_bottom != INT32_MAX && y >= box->hit_bottom)
+		return 1;
+
+	/* Inside the reach: the box is searched. */
+	return 0;
+}
 
 /* Searches the floats and the inline blocks among a block's inline content for the text under a point. */
 static const struct layout_box *
@@ -1923,6 +2238,7 @@ hit_inline_floats(
 {
 	const struct layout_box *child;
 	const struct layout_box *found;
+	int far;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1930,6 +2246,9 @@ hit_inline_floats(
 
 	/* A float or an inline block is searched like a block; an inline box is searched through. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		far = hit_far(tree, child, y);
+		if (far)
+			continue;
 		if (child->out_of_flow || layout_is_layered(child))
 			continue;
 		if (child->floating != CSS_FLOAT_NONE || child->atomic) {

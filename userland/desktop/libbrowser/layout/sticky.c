@@ -199,6 +199,9 @@ layout_sticky_apply(
 	tree->sticky_scroll = scroll_y;
 	tree->sticky_scroll_x = scroll_x;
 
+	/* Boxes are about to move: the reaches kept for the searches are forgotten. */
+	tree->hit_serial = 0;
+
 	/* The boxes in tree order, so that the one above a box has its pin before it. */
 	tree->pin_flags &= ~LAYOUT_PIN_NESTED;
 	for (index = 0; index < tree->sticky_count; index++) {

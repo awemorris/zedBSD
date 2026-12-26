@@ -467,9 +467,11 @@ layout_build_reusing(
 {
 	int error;
 
-	/* The boxes the new tree takes leave the previous one, which must not give the painting order it kept for them. */
-	if (previous != NULL)
+	/* The boxes the new tree takes leave the previous one, which must not give the painting order or the reaches it kept for them. */
+	if (previous != NULL) {
 		previous->stack_kept = 0;
+		previous->hit_serial = 0;
+	}
 
 	/* The tree, then the index of the previous one goes. */
 	error = box_build_tree(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
@@ -1021,6 +1023,7 @@ layout_release(
 	tree->stack_count = 0;
 	tree->stack_room = 0;
 	tree->stack_kept = 0;
+	tree->hit_serial = 0;
 }
 
 /* Reads whether a style written late stops the process, once. */
@@ -5936,6 +5939,9 @@ layout_box_patch_paint(
 	int moving;
 	int stacking;
 	int error;
+
+	/* What a point can hit may move: the reaches kept for the searches are forgotten, whatever is patched. */
+	tree->hit_serial = 0;
 
 	/* Room for the functions of a new transform, before anything changes. */
 	style = box->own_style;
