@@ -8435,6 +8435,7 @@ static const char prelude_source_29[] =
 	"    class CSSMarginRule extends CSSRule {\n"
 	"      get name() { return this._kind; }\n"
 	"      get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }\n"
+	"      set style(v) { this.style.cssText = String(v); }\n"
 	"    }\n"
 	"    tag(CSSMarginRule, 'CSSMarginRule');\n"
 	"    class CSSNamespaceRule extends CSSRule {\n"
@@ -8517,9 +8518,9 @@ static const char prelude_source_29[] =
 	"        return NATIVE_DECL_GET_PRIO ? NATIVE_DECL_GET_PRIO(this._st, name) : this._st.getPropertyPriority(name);\n"
 	"      }\n"
 	"      setProperty(name, value, priority = undefined) {\n"
-	"        name = STR_LOWER(SAFE_STRING(name));\n"
-	"        if (!TRY_PROPS_MAP[name]) return;\n";
+	"        name = STR_LOWER(SAFE_STRING(name));\n";
 static const char prelude_source_30[] =
+	"        if (!TRY_PROPS_MAP[name]) return;\n"
 	"        value = trim(SAFE_STRING(value === undefined ? '' : value));\n"
 	"        if (value === '') { this.removeProperty(name); return; }\n"
 	"        priority = priority !== undefined && STR_LOWER(SAFE_STRING(priority)) === 'important' ? 'important' : '';\n"
@@ -8876,11 +8877,11 @@ static const char prelude_source_30[] =
 	"                k !== 'setProperty' && k !== 'removeProperty' && k !== 'item' &&\n"
 	"                !isIndexKey(k) && k !== '__proto__' && !OBJECT_PASSTHROUGH[k]) {\n"
 	"              setProperty(camelToKebab(k), v, '');\n"
-	"              return true;\n"
+	"              return true;\n";
+static const char prelude_source_31[] =
 	"            }\n"
 	"            return true;\n"
-	"          }\n";
-static const char prelude_source_31[] =
+	"          }\n"
 	"        }));\n"
 	"      }\n"
 	"      return rule._descObj;\n"
