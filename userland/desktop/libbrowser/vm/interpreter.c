@@ -4745,11 +4745,13 @@ interpreter_clear_stack(
 	struct vm_heap *heap)
 {
 	volatile uintptr_t below[INTERPRETER_CLEAR_WORDS];
+	volatile uintptr_t *word;
 	size_t index;
 
 	/* The words of this function's own frame, which are those of the frames that ended. */
+	word = below;
 	for (index = 0; index < INTERPRETER_CLEAR_WORDS; index++)
-		below[index] = 0;
+		word[index] = 0;
 
 	/* One clearing less until the next collection, or the next large owner. */
 	heap->stack_stale--;
