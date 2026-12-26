@@ -16,6 +16,7 @@
 #include "base/stats.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,9 @@ enum intern_kind {
 	INTERN_FILTERS,
 	INTERN_SHADOWS,
 	INTERN_TRANSFORMS,
-	INTERN_BACKGROUNDS
+	INTERN_BACKGROUNDS,
+	INTERN_OFFSET_PATH,
+	INTERN_OFFSET_DATA
 };
 
 /* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
@@ -46,6 +49,8 @@ union intern_item {
 	struct css_shadow shadow;
 	struct css_transform_op transform;
 	struct css_background_more background;
+	struct css_offset_path offset_path;
+	char offset_data;
 };
 
 /*
@@ -303,6 +308,57 @@ css_intern_backgrounds(
 }
 
 /*
+ * Finds or adds one computed offset-path descriptor and gives it.
+ */
+int
+css_intern_offset_path(
+	struct css_intern *table,
+	const struct css_offset_path *path,
+	const struct css_offset_path **kept)
+{
+	const void *found;
+	int error;
+
+	/* One offset-path descriptor is one item of the table. */
+	*kept = NULL;
+	error = intern_add(table, INTERN_OFFSET_PATH, path, 1, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the descriptor is in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
+ * Finds or adds a NUL-terminated path() data string of length bytes (excluding NUL).
+ */
+int
+css_intern_offset_data(
+	struct css_intern *table,
+	const char *data,
+	size_t length,
+	const char **kept)
+{
+	const void *found;
+	int error;
+
+	/* Rejects an empty or oversized string that cannot fit in an int item count. */
+	*kept = NULL;
+	if (data == NULL || length >= (size_t)INT_MAX)
+		return EINVAL;
+
+	/* Stores length + 1 bytes including the NUL terminator. */
+	error = intern_add(table, INTERN_OFFSET_DATA, data, (int)(length + 1U), &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the NUL-terminated string is in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
  * Marks the values a style points at as held.
  */
 void
@@ -324,6 +380,13 @@ css_intern_mark_style(
 
 	/* The background's lists an animation mixed (the others are the engine's arena's, which no sweep frees). */
 	intern_mark(table, INTERN_BACKGROUNDS, style->background_more, style->background_more != NULL ? 1 : 0);
+
+	/* The offset-path an animation mixed: mark both descriptor and path() data string (arena values are skipped). */
+	if (style->offset_path != NULL) {
+		intern_mark(table, INTERN_OFFSET_PATH, style->offset_path, 1);
+		if (style->offset_path->kind == CSS_OFFSET_PATH_DATA && style->offset_path->data != NULL)
+			intern_mark(table, INTERN_OFFSET_DATA, style->offset_path->data, (int)(strlen(style->offset_path->data) + 1U));
+	}
 }
 
 /*
@@ -437,6 +500,10 @@ intern_item_bytes(
 		return sizeof(struct css_transform_op);
 	case INTERN_BACKGROUNDS:
 		return sizeof(struct css_background_more);
+	case INTERN_OFFSET_PATH:
+		return sizeof(struct css_offset_path);
+	case INTERN_OFFSET_DATA:
+		return sizeof(char);
 	default:
 		return sizeof(struct css_track);
 	}

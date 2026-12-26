@@ -2258,6 +2258,7 @@ layout_text_lines_begin(
 	lines->room = room;
 	lines->wrap = style->white_space != CSS_WHITE_SPACE_PRE && style->white_space != CSS_WHITE_SPACE_NOWRAP;
 	lines->break_all = style->word_break == CSS_WORD_BREAK_BREAK_ALL;
+	lines->chinese = style->language == CSS_LANGUAGE_CHINESE;
 	lines->anywhere = lines->break_all || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
 	    style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL;
 	lines->next = 0;
@@ -2292,6 +2293,7 @@ layout_text_lines_next(
 	size_t wrap_at;
 	int joined;
 	int space;
+	int can_break;
 	int over;
 	int error;
 
@@ -2328,8 +2330,15 @@ layout_text_lines_next(
 			space = text_is_space(code_point);
 
 			/* A break before this character (spaces stay on the line before it, a mark with its base). */
-			if (index > start && !space && !joined &&
-			    (lines->break_all || text_break_between(previous, code_point))) {
+			can_break = 0;
+			if (index > start && !space && !joined) {
+				if (lines->break_all) {
+					can_break = text_break_letters(previous, code_point, lines->chinese);
+				} else {
+					can_break = text_break_between(previous, code_point, lines->chinese);
+				}
+			}
+			if (can_break) {
 				if (over) {
 					line->end = index;
 					line->soft = 1;

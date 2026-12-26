@@ -165,7 +165,7 @@ uint64_t clock_ticks(void);
 bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency_hz);
 void kern_usleep_range(unsigned min_us, unsigned max_us);
 uint64_t sched_ticks(void);
-void sched_sleep(uint64_t timeout_tick);
+void kern_thread_sleep_until(uint64_t timeout_tick);
 int kthread_create(void (*entry)(void *), void *arg, int priority, struct thread **result);
 void thread_start(struct thread *thread);
 

@@ -24,8 +24,10 @@
 #define HEAP_LARGE_HEADER	32U
 _Static_assert(sizeof(struct vm_large) <= HEAP_LARGE_HEADER, "the header of a large cell fits before it");
 
-/* How many cells the mark stack has room for at first (it doubles when full). */
+/* How many cells the mark stack has room for from the heap's start (it doubles when full); a test program may be built with fewer. */
+#ifndef HEAP_MARK_STACK_MIN
 #define HEAP_MARK_STACK_MIN	1024U
+#endif
 
 /* How the running collection reaches a cell: by value or a stack word (pinned), and precisely (not a stack word's guess). */
 #define HEAP_REACH_PIN		0x1U
@@ -39,6 +41,7 @@ PORTABLE_NOINLINE void heap_scan_stack(struct vm_heap *heap);
 void heap_mark_cell(struct vm_heap *heap, struct vm_cell *cell, unsigned reach);
 
 /* What follows the marks: the cells waiting to be traced, the weak cells, and the index of the ephemerons that wait for their keys. */
+int heap_mark_grow(struct vm_heap *heap, struct vm_cell *cell);
 void heap_drain(struct vm_heap *heap);
 void heap_settle_weak(struct vm_heap *heap);
 size_t heap_ephemeron_bucket(const struct vm_heap *heap, const struct vm_cell *key);
@@ -221,29 +224,23 @@ heap_large_of(
 	return large;
 }
 
-/* Queues a cell that was just marked for tracing. */
+/* Queues a cell that was just marked for tracing (heap_mark_grow keeps one the stack has no room for). */
 static __inline void
 heap_queue_cell(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	struct vm_cell **items;
-	size_t capacity;
+	int grown;
 
 	/* A string without a buffer refers to no cell, so there is nothing to trace. */
 	if (cell->type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_BUFFERED) == 0)
 		return;
 
-	/* Makes room for the cell when the stack is full; a collector without memory cannot go on. */
+	/* Makes room for the cell when the stack is full. */
 	if (heap->mark_count == heap->mark_capacity) {
-		capacity = heap->mark_capacity == 0 ? HEAP_MARK_STACK_MIN : heap->mark_capacity * 2U;
-		items = realloc(heap->mark_items, capacity * sizeof(*items));
-		if (items == NULL) {
-			fprintf(stderr, "browser: out of memory while collecting\n");
-			abort();
-		}
-		heap->mark_items = items;
-		heap->mark_capacity = capacity;
+		grown = heap_mark_grow(heap, cell);
+		if (!grown)
+			return;
 	}
 
 	/* Queues the cell for tracing. */

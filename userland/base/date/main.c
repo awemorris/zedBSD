@@ -32,6 +32,7 @@
 
 #include "userland/base/common/command.h"
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,6 +102,9 @@ main(
 	struct timespec moment;
 	int count;
 	int status;
+
+	/* Uses the locale from the environment for date and time formatting. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads the options; -u puts the time zone at UTC. */
 	count = read_options(argc, argv, &options);

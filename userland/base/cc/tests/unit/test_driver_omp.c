@@ -49,6 +49,8 @@
  *     same ld line, the same -E output of _OPENMP and the same -S output
  *     and diagnostics of a function holding "#pragma omp parallel" and "{
  *     }".
+ * 13. "", -Wno-pragmas, -Wpragmas, both orders, -Wall -Wextra:
+ *     no_warn_pragmas 0, 1, 0, 0, 1, 0, passed to the preprocessor.
  */
 
 #include <stdio.h>
@@ -587,6 +589,9 @@ expect_same_files(
 	zc_buf_free(&two);
 }
 
+/* The no_warn_pragmas that open_with's preprocessor was told. */
+static int passed_no_warn_pragmas;
+
 /* Parses and finishes a command line (the target and a sysroot are given before it), opens the preprocessor over an empty source and returns what it was told in pp_options; the options and the log are freed. */
 static void
 open_with(
@@ -622,6 +627,7 @@ open_with(
 	*openmp = pp_options.openmp;
 	*warn_unknown_pragmas = pp_options.warn_unknown_pragmas;
 	*loop_pragmas = pp_options.loop_pragmas;
+	passed_no_warn_pragmas = pp_options.no_warn_pragmas;
 	if (pp != NULL) {
 		pp_close(pp);
 		pp_options_free(&pp_options);
@@ -677,6 +683,33 @@ test_unknown_pragma_option(void)
 		session_stop(&session);
 		open_with(lines[index], &openmp, &warn, &loop);
 		CHECK_I64(warn, passed[index]);
+	}
+}
+
+/* Case 13: #pragma pack is warned about unless the last of -Wpragmas and -Wno-pragmas says not. */
+static void
+test_pragmas_option(void)
+{
+	static const char *const lines[] = {
+		"", "-Wno-pragmas", "-Wpragmas", "-Wno-pragmas -Wpragmas", "-Wpragmas -Wno-pragmas", "-Wall -Wextra"
+	};
+	static const int expected[] = { 0, 1, 0, 0, 1, 0 };
+	struct session session;
+	size_t index;
+	int openmp;
+	int warn;
+	int loop;
+	int status;
+
+	/* Expected: the warning is on by default; only a last -Wno-pragmas turns it off, and the preprocessor is told. */
+	for (index = 0; index < ZC_COUNTOF(lines); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, lines[index]);
+		CHECK_I64(status, 0);
+		CHECK_I64(session.options.no_warn_pragmas, expected[index]);
+		session_stop(&session);
+		open_with(lines[index], &openmp, &warn, &loop);
+		CHECK_I64(passed_no_warn_pragmas, expected[index]);
 	}
 }
 
@@ -1060,6 +1093,7 @@ main(void)
 	/* The options, and what the stages are told. */
 	test_openmp_option();
 	test_unknown_pragma_option();
+	test_pragmas_option();
 	test_utilities();
 	test_in_effect();
 	test_open_preprocessor();

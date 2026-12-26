@@ -255,6 +255,15 @@ struct layout_line_store {
 #define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
 #define LAYOUT_WRITABLE_LATE	2	/* not found, and written by the layout (counted once) */
 
+/*
+ * A collapsed vertical margin kept as its largest positive and most negative
+ * contributions (pos >= 0, neg <= 0), so further collapsing stays exact.
+ */
+struct layout_margin_collapse {
+	layout_unit pos;
+	layout_unit neg;
+};
+
 /* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
 struct layout_memo_out {
 	layout_unit width;
@@ -262,8 +271,8 @@ struct layout_memo_out {
 	layout_unit margin[4];
 	layout_unit border[4];
 	layout_unit padding[4];
-	layout_unit collapsed_top;
-	layout_unit collapsed_bottom;
+	struct layout_margin_collapse collapsed_top;
+	struct layout_margin_collapse collapsed_bottom;
 	/* The item's first and last baselines below its content box's top, and which of them there are (layout_inner_baselines). */
 	layout_unit first_baseline;
 	layout_unit last_baseline;
@@ -272,6 +281,9 @@ struct layout_memo_out {
 	layout_unit grid_content;
 	layout_unit control_baseline;
 	int has_baseline;
+	/* The heights of a table's captions above and below its rows. */
+	layout_unit table_caption_top;
+	layout_unit table_caption_bottom;
 	/*
 	 * The narrowest width of the content and what it was measured under (layout_box.min_content and after): a layout
 	 * that shrinks the box to fit measures it, and the width an aspect-ratio carries over is floored by it.
@@ -499,7 +511,7 @@ struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
 	unsigned char writable;
-	/* Whether the box's node was an element when the box was made (a tree keeps no node alive: the collector may free it later, and only the pointer is compared then). */
+	/* Whether the box's node was an element when the box was made (a tree keeps no node alive itself: a page does those of its layout, but once a new tree is being made of a previous one, only the pointer of a previous box's node is compared). */
 	unsigned char node_element;
 	/* Whether the box has content-visibility hidden and its content was made anyway (in a tree built to answer a script's question), laid out as a contained box. */
 	unsigned char unskipped;
@@ -527,6 +539,15 @@ struct layout_box {
 	struct layout_box *first_child;
 	struct layout_box *last_child;
 	struct layout_box *next;
+	/*
+	 * How far up and down a point can hit a block or anything searched with it, in the coordinates the block is painted in
+	 * (hit.c): from hit_top to above hit_bottom.  They stand while hit_serial is the tree's; hit_mapped tells that a box
+	 * above maps what is painted in it, so that a point of the page is not in those coordinates.  Blocks alone have them.
+	 */
+	layout_unit hit_top;
+	layout_unit hit_bottom;
+	uint64_t hit_serial;
+	unsigned char hit_mapped;
 	int children_inline;
 	int out_of_flow;
 	int floating;
@@ -555,6 +576,13 @@ struct layout_box {
 	/* The alignment written safe: an overflowing box starts at the area's start instead. */
 	int static_x_safe;
 	int static_y_safe;
+	/* The box is out of the flow and stands right before inline content that follows a block: at the start of its lines. */
+	int static_before_lines;
+	/*
+	 * Height of the horizontal line box supplying an inline static-position rectangle; -1 for a line with nothing on it,
+	 * where the struts of the inline boxes and the block around the box give it.
+	 */
+	layout_unit static_line_height;
 	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
 	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */
@@ -586,8 +614,8 @@ struct layout_box {
 	layout_unit padding[4];
 
 	/* The margins after collapsing with the first and last children. */
-	layout_unit collapsed_top;
-	layout_unit collapsed_bottom;
+	struct layout_margin_collapse collapsed_top;
+	struct layout_margin_collapse collapsed_bottom;
 
 	/* Whether a child in the flow keeps the box's top and bottom margins apart (a child whose margins do not collapse through it). */
 	unsigned char margins_apart;
@@ -663,6 +691,8 @@ struct layout_box {
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
 	size_t marker_length;
+	/* The ::marker pseudo-element style of a list item when specified, or NULL to use the list item's own style. */
+	const struct css_style *marker_style;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
 	int list_end;
 
@@ -850,6 +880,9 @@ struct layout_box {
 	const struct css_style *split_style;
 	/* A flex container gave a table its whole height (captions included), not its grid box's (set while it is laid out). */
 	int table_wrapper_height;
+	/* Total outer height of top and bottom captions placed outside a table's grid box (0 when none). */
+	layout_unit table_caption_top;
+	layout_unit table_caption_bottom;
 	/* A table's column elements (NULL: none). */
 	struct layout_table_columns *table_columns;
 	/* A list box's rows (NULL: the box is not a list box). */
@@ -919,6 +952,8 @@ struct layout_box {
 	/* How far the box's own transform moved its border box from where the layout placed it: the translation. */
 	layout_unit transform_dx;
 	layout_unit transform_dy;
+	/* Motion-path transform state (allocated in tree->arena when offset-path is active; NULL otherwise). */
+	struct layout_motion *motion;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
@@ -1190,6 +1225,7 @@ struct layout_tree {
 	struct layout_counter *counters;
 	size_t counter_count;
 	size_t counter_capacity;
+	size_t counter_floor;
 	int quote_depth;
 	/* The number the list item built last took (its list-item counter's value), for its marker. */
 	int list_value;
@@ -1332,6 +1368,14 @@ struct layout_tree {
 	int stack_kept;
 	/* How many times that order was made: an order asked for again after it was forgotten takes another number. */
 	uint64_t stack_serial;
+	/*
+	 * The reaches hit.c keeps in the boxes: 0 when no point was searched since a box last moved, 1 when one was and there are
+	 * no reaches, else the number of the reaches that stand (layout_box.hit_serial), which no other tree has.
+	 */
+	uint64_t hit_serial;
+	/* How many boxes the searches looked at while hit_serial was 1, and how many the last making of the reaches walked (0: none was made). */
+	uint64_t hit_looks;
+	uint64_t hit_boxes;
 	/* The focused element while the view has its program's focus (NULL: none), which the painting shows (a list box's chosen rows); the page sets it before each painting. */
 	const struct dom_element *focused;
 	/* The slider the main button is held on (NULL: none), which the painting shows pressed; set with focused. */
@@ -1455,6 +1499,20 @@ int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
 struct layout_box *layout_above(const struct layout_box *box);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
+/*
+ * Motion-path state held by a box with an active offset-path (layout/motion.c).
+ */
+struct layout_motion {
+	struct css_matrix matrix;
+	float view_width;
+	float view_height;
+	int set;
+};
+
+struct vec_path;
+int layout_motion_point(const struct vec_path *path, float distance, int percent, int *closed, float *x, float *y, float *angle);
+void layout_motion_place(struct layout_box *box, layout_unit x, layout_unit y);
+
 /* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
 struct layout_paint_map {
 	float a, b, c, d;
@@ -1510,6 +1568,41 @@ layout_containment(
 	    display == CSS_DISPLAY_TABLE_COLUMN)
 		bits &= 8U;
 	return bits;
+}
+
+/*
+ * Tells whether containment on the root element or its first HTML body child
+ * stops propagation of body properties to the viewport, canvas, and initial
+ * containing block (css-contain-2 section 2).
+ */
+static inline int
+layout_propagation_stopped(
+	const struct layout_box *root)
+{
+	const struct layout_box *child;
+
+	if (root == NULL)
+		return 0;
+
+	/* Containment on the root element stops propagation from the body. */
+	if (root->style != NULL &&
+	    (root->style->contain != 0 ||
+	     root->style->container_type != CSS_CONTAINER_NORMAL ||
+	     root->style->content_visibility != 0))
+		return 1;
+
+	/* Containment on the first HTML body child also stops propagation. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
+			continue;
+		if (child->style != NULL &&
+		    (child->style->contain != 0 ||
+		     child->style->container_type != CSS_CONTAINER_NORMAL ||
+		     child->style->content_visibility != 0))
+			return 1;
+		break;
+	}
+	return 0;
 }
 
 /*
@@ -1816,6 +1909,17 @@ struct layout_box *layout_rendered_legend(const struct layout_box *box);
 /* Tells whether a box starts a block formatting context of its own (block.c). */
 int layout_owns_context(const struct layout_box *box);
 
+/* Resolves stretch content sizes against a definite room or height (block.c). */
+layout_unit layout_stretch_width(const struct layout_box *box, layout_unit room);
+layout_unit layout_stretch_height(const struct layout_box *box, layout_unit containing_height);
+
+/* Collapsed vertical margin helpers and empty-block pass-through check (block.c). */
+struct layout_margin_collapse layout_margin_from(layout_unit margin);
+struct layout_margin_collapse layout_margin_zero(void);
+struct layout_margin_collapse layout_margin_combine(struct layout_margin_collapse first, struct layout_margin_collapse second);
+layout_unit layout_margin_value(struct layout_margin_collapse margin);
+int layout_margins_collapse_through(const struct layout_box *box);
+
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
 layout_unit layout_word_spacing(const struct css_style *style);
@@ -1944,6 +2048,10 @@ int layout_flex(struct layout_tree *tree, struct layout_box *box);
 int layout_grid(struct layout_tree *tree, struct layout_box *box);
 /* Finds the height a grid's percentage height limits are of (its parent's height as written, or the containing height): 0 when there is none. */
 int layout_grid_parent_height(const struct layout_tree *tree, const struct layout_box *box, layout_unit *basis);
+
+/* The most tracks a place reaches on a grid's axis: lines and spans past them are held at the last. */
+#define LAYOUT_GRID_TRACKS	10000
+
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
 int layout_physical_mode(const struct layout_box *box);
@@ -1954,7 +2062,7 @@ void layout_sides_physical(const layout_unit logical[4], int mode, layout_unit p
 int position_area_mode(const struct css_style *style);
 int layout_logical_wanted(const struct layout_tree *tree, const struct layout_box *box);
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
-int layout_table(struct layout_tree *tree, struct layout_box *box);
+int layout_table(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
 int layout_table_span(const struct dom_element *element, const char *name);
@@ -1977,6 +2085,7 @@ int layout_inline_split(const struct layout_box *box);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
+layout_unit layout_empty_line_height(const struct layout_tree *tree, const struct layout_box *box);
 layout_unit layout_inline_empty_shift(const struct layout_tree *tree, const struct layout_line *line, const struct layout_box *box, int *edge);
 layout_unit layout_leading_above(layout_unit leading);
 int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
@@ -2158,6 +2267,7 @@ struct layout_text_lines {
 	int wrap;
 	int anywhere;
 	int break_all;
+	int chinese;
 	size_t next;
 	int done;
 };

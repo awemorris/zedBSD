@@ -13,6 +13,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 static int text_split(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -28,7 +29,7 @@ static int text_insert_data(struct vm_realm *realm, vm_value this_value, const v
 static int text_delete_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_replace_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_substring_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int text_replace_checked(struct vm_realm *realm, struct dom_character_data *text, uint32_t offset, uint32_t length, struct vm_string *data);
+static int text_replace_checked(struct vm_realm *realm, const char *operation, struct dom_character_data *text, uint32_t offset, uint32_t length, struct vm_string *data);
 static int text_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int comment_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int text_make(struct vm_realm *realm, int type, const vm_value *args, unsigned count, vm_value *result);
@@ -213,7 +214,12 @@ bind_split_text(
 	/* Current characters determine bounds after the public method's reentrant conversion. */
 	text = (struct dom_character_data *)node;
 	if (offset > text->data.length) {
-		status = bind_throw_dom(realm, "IndexSizeError", "The Text split offset exceeds its length.");
+		char message[160];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'splitText' on 'Text': The offset %u is larger than the Text node's length.",
+		    (unsigned)offset);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
 		text_unroot(realm->heap, roots, 2);
 		return status;
 	}
@@ -678,6 +684,7 @@ bind_character_data_replace(
 static int
 text_replace_checked(
 	struct vm_realm *realm,
+	const char *operation,
 	struct dom_character_data *text,
 	uint32_t offset,
 	uint32_t length,
@@ -689,7 +696,12 @@ text_replace_checked(
 
 	/* Conversions may have changed the node, so the bounds are those of now. */
 	if (offset > text->data.length) {
-		status = bind_throw_dom(realm, "IndexSizeError", "The offset exceeds the length of the data.");
+		char message[160];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute '%s' on 'CharacterData': The offset %u is greater than the node's length (%lu).",
+		    operation, (unsigned)offset, (unsigned long)text->data.length);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
 		return status;
 	}
 
@@ -751,7 +763,7 @@ text_insert_data(
 		return status;
 
 	/* Nothing is deleted, and the string goes in at the offset. */
-	status = text_replace_checked(realm, text, offset, 0, data);
+	status = text_replace_checked(realm, "insertData", text, offset, 0, data);
 	if (status != 0)
 		return status;
 
@@ -792,7 +804,7 @@ text_delete_data(
 		return status;
 
 	/* The interval goes. */
-	status = text_replace_checked(realm, text, offset, length, NULL);
+	status = text_replace_checked(realm, "deleteData", text, offset, length, NULL);
 	if (status != 0)
 		return status;
 
@@ -837,7 +849,7 @@ text_replace_data(
 		return status;
 
 	/* The interval is replaced. */
-	status = text_replace_checked(realm, text, offset, length, data);
+	status = text_replace_checked(realm, "replaceData", text, offset, length, data);
 	if (status != 0)
 		return status;
 
@@ -880,7 +892,12 @@ text_substring_data(
 
 	/* Conversions may have changed the node, so the bounds are those of now. */
 	if (offset > text->data.length) {
-		status = bind_throw_dom(realm, "IndexSizeError", "The offset exceeds the length of the data.");
+		char message[160];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'substringData' on 'CharacterData': The offset %u is greater than the node's length (%lu).",
+		    (unsigned)offset, (unsigned long)text->data.length);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
 		return status;
 	}
 

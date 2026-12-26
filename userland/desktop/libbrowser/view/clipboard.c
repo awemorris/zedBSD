@@ -312,8 +312,8 @@ view_clipboard_hold(
 		return ENOBUFS;
 	}
 
-	/* The release of what was refused goes the same way. */
-	if (!down && clipboard->crowded) {
+	/* The release of what was refused goes the same way (a press given up is carried out whatever was refused). */
+	if (!down && clipboard->crowded && input->kind != VIEW_HELD_CANCEL) {
 		paired = clipboard_pair_held(clipboard, input);
 		if (!paired)
 			return 0;
@@ -936,6 +936,10 @@ clipboard_is_down(
 	if (input->kind == VIEW_HELD_BUTTON && !input->second)
 		return 0;
 
+	/* A press given up. */
+	if (input->kind == VIEW_HELD_CANCEL)
+		return 0;
+
 	/* Anything else. */
 	return 1;
 }
@@ -1108,8 +1112,12 @@ clipboard_carry_out(
 		return 0;
 	}
 
+	/* A press given up forgets the presses that went nowhere. */
+	if (input->kind == VIEW_HELD_CANCEL)
+		clipboard->dropped = 0U;
+
 	/* Text after such a press. */
-	if (clipboard->astray && input->kind != VIEW_HELD_BUTTON && input->kind != VIEW_HELD_TAP)
+	if (clipboard->astray && input->kind != VIEW_HELD_BUTTON && input->kind != VIEW_HELD_TAP && input->kind != VIEW_HELD_CANCEL)
 		return 0;
 
 	/* An input method's text of another session. */
@@ -1158,6 +1166,8 @@ clipboard_carry(
 		return browser_view_compose(view, input->text, input->first, input->second);
 	case VIEW_HELD_COMMIT:
 		return browser_view_commit_text(view, input->text, input->before, input->after);
+	case VIEW_HELD_CANCEL:
+		return browser_view_cancel_press(view);
 	default:
 		break;
 	}

@@ -111,6 +111,9 @@ extern void __pthread_fork_parent(void) __attribute__((weak));
 extern void __pthread_fork_child(void) __attribute__((weak));
 extern void __pthread_run_thread_objects(void) __attribute__((weak));
 extern void __libc_sigev_fork_child(void) __attribute__((weak));
+extern void __stdlib_fork_prepare(void) __attribute__((weak));
+extern void __stdlib_fork_parent(void) __attribute__((weak));
+extern void __stdlib_fork_child(void) __attribute__((weak));
 
 /*
  * The atomic runtime's fork hooks (atomic-runtime.c).  They hold and give
@@ -219,25 +222,14 @@ struct __dir_stream {
 static volatile uint32_t stream_registry_lock;
 static FILE *stream_registry;
 
-static char timezone_standard[16] = "UTC";
-static char timezone_daylight[16] = "UTC";
-char *tzname[2] = {timezone_standard, timezone_daylight};
-static long timezone_east;
-static long timezone_daylight_east;
-static int timezone_has_daylight;
-long timezone;
-int daylight;
-
 enum timezone_rule_kind { TZ_RULE_JULIAN, TZ_RULE_DAY, TZ_RULE_MONTH };
 struct timezone_rule {
 	enum timezone_rule_kind kind;
 	int first, second, third, seconds;
 };
-static struct timezone_rule timezone_start = {TZ_RULE_MONTH, 3, 2, 0, 2 * 3600};
-static struct timezone_rule timezone_end = {TZ_RULE_MONTH, 11, 1, 0, 2 * 3600};
 
 /*
- * The lock of the time zone state above and of the public tzname, timezone
+ * The lock of the time zone state below and of the public tzname, timezone
  * and daylight.  tzset writes them only under it, and the functions that
  * read them take a copy under it (struct timezone_snapshot) and work on the
  * copy.
@@ -300,7 +292,7 @@ struct timezone_file_state {
 };
 static struct timezone_file_state timezone_file;
 
-/* A copy of the time zone state that a reader takes under the lock. */
+/* The time zone state a TZ text parses into; a reader takes a copy of it under the lock. */
 struct timezone_snapshot {
 	long east;
 	long daylight_east;
@@ -318,6 +310,12 @@ struct timezone_snapshot {
 	 */
 	const struct zed_tz_zone *zone;
 };
+
+/* The program's time zone, and the public names of it (its zone member is not used: each reader sets its own copy's). */
+static struct timezone_snapshot timezone_state = {.standard = "UTC", .daylight = "UTC"};
+char *tzname[2] = {timezone_state.standard, timezone_state.daylight};
+long timezone;
+int daylight;
 
 /*
  * How the user heap sizes its mappings and what it gives back.  A
@@ -444,7 +442,7 @@ static const char *timezone_rule_parse(const char *text, struct timezone_rule *r
 static const char *timezone_number(const char *text, int *number);
 static void timezone_acquire(void);
 static void timezone_release(void);
-static void timezone_parse(const char *text);
+static void timezone_parse(const char *text, struct timezone_snapshot *state);
 static int timezone_posix_valid(const char *text);
 static const char *timezone_resolve(const char *text, const struct zed_tz_zone **zone);
 static const struct zed_tz_zone *timezone_find(const char *name);
@@ -3950,6 +3948,10 @@ fork(
 	if (__pthread_fork_prepare != NULL)
 		__pthread_fork_prepare();
 
+	/* Holds the stdlib spin locks after user atfork prepare handlers and before atomic-runtime locks. */
+	if (__stdlib_fork_prepare != NULL)
+		__stdlib_fork_prepare();
+
 	/* Holds the atomic runtime's lock words last, after the handlers that may still use them. */
 	__libc_atomic_fork_prepare();
 
@@ -3959,10 +3961,14 @@ fork(
 	/* Gives the lock words back first, before the handlers that may use them (a failed fork is the parent's). */
 	if (result == 0) {
 		__libc_atomic_fork_child();
+		if (__stdlib_fork_child != NULL)
+			__stdlib_fork_child();
 		alarm_fork_child();
 		__atomic_store_n(&__libc_program_threads, 1U, __ATOMIC_RELEASE);
 	} else {
 		__libc_atomic_fork_parent();
+		if (__stdlib_fork_parent != NULL)
+			__stdlib_fork_parent();
 	}
 
 	/* Checks the operation result. */
@@ -7849,75 +7855,69 @@ gmtime(
 }
 
 /*
- * Parses a TZ text into the time zone state.  The caller holds the lock.
+ * Parses a TZ text into a time zone state (all of it but the zone of the table).
  */
 static void
 timezone_parse(
-	const char *text)
+	const char *text,
+	struct timezone_snapshot *state)
 {
 	const char *next;
 	const char *at;
 
-	at = timezone_name(text, timezone_standard, sizeof(timezone_standard));
+	at = timezone_name(text, state->standard, sizeof(state->standard));
 
 	/* Handles a failed timezone offset operation. */
-	if (at == NULL || (at = timezone_offset(at, &timezone_east)) == NULL) {
-		strcpy(timezone_standard, "UTC");
-		strcpy(timezone_daylight, "UTC");
-		timezone_east = timezone_daylight_east = 0;
-		timezone_has_daylight = 0;
-		timezone = 0;
-		daylight = 0;
+	if (at == NULL || (at = timezone_offset(at, &state->east)) == NULL) {
+		strcpy(state->standard, "UTC");
+		strcpy(state->daylight, "UTC");
+		state->east = state->daylight_east = 0;
+		state->has_daylight = 0;
 
 		/* Returns the computed result. */
 		return;
 	}
-	strcpy(timezone_daylight, timezone_standard);
-	timezone_daylight_east = timezone_east + 3600;
-	timezone_has_daylight = 0;
-	timezone = -timezone_east;
-	daylight = 0;
+	strcpy(state->daylight, state->standard);
+	state->daylight_east = state->east + 3600;
+	state->has_daylight = 0;
 
 	/* Handles the at condition. */
 	if (*at == '\0')
 		return;
-	at = timezone_name(at, timezone_daylight, sizeof(timezone_daylight));
+	at = timezone_name(at, state->daylight, sizeof(state->daylight));
 
 	/* Handles the at availability. */
 	if (at == NULL)
 		return;
-	timezone_has_daylight = 1;
-	daylight = 1;
+	state->has_daylight = 1;
 
 	/* Handles the at condition. */
 	if (*at != ',' && *at != '\0') {
-		next = timezone_offset(at, &timezone_daylight_east);
+		next = timezone_offset(at, &state->daylight_east);
 
 		/* Handles the next availability. */
 		if (next == NULL) {
-			timezone_has_daylight = 0;
-			daylight = 0;
+			state->has_daylight = 0;
 
 			/* Returns the computed result. */
 			return;
 		}
 		at = next;
 	}
-	timezone_start =
+	state->start =
 	    (struct timezone_rule){TZ_RULE_MONTH, 3, 2, 0, 2 * 3600};
-	timezone_end =
+	state->end =
 	    (struct timezone_rule){TZ_RULE_MONTH, 11, 1, 0, 2 * 3600};
 
 	/* Handles the at condition. */
 	if (*at == ',') {
-		at = timezone_rule_parse(at + 1, &timezone_start);
+		at = timezone_rule_parse(at + 1, &state->start);
 
 		/* Handles a failed timezone rule parse operation. */
 		if (at == NULL || *at != ',' ||
-		    (at = timezone_rule_parse(at + 1, &timezone_end)) == NULL ||
+		    (at = timezone_rule_parse(at + 1, &state->end)) == NULL ||
 		    *at != '\0') {
-			timezone_has_daylight = 0;
-			daylight = 0;
+			state->has_daylight = 0;
 		}
 	}
 }
@@ -8294,7 +8294,9 @@ timezone_update_locked(
 	/* A key that is the one already parsed leaves the state alone. */
 	if (key[0] != '\0' && strcmp(key, timezone_cached) == 0)
 		return;
-	timezone_parse(text);
+	timezone_parse(text, &timezone_state);
+	timezone = -timezone_state.east;
+	daylight = timezone_state.has_daylight;
 
 	/* Remembers the key, or forgets the old one when this is too long. */
 	strcpy(timezone_cached, key);
@@ -8333,15 +8335,7 @@ timezone_capture(
 	timezone_prepare(0, key, &text, &zone);
 	timezone_acquire();
 	timezone_update_locked(key, text);
-	snapshot->east = timezone_east;
-	snapshot->daylight_east = timezone_daylight_east;
-	snapshot->has_daylight = timezone_has_daylight;
-	snapshot->start = timezone_start;
-	snapshot->end = timezone_end;
-	memcpy(snapshot->standard, timezone_standard,
-	       sizeof(snapshot->standard));
-	memcpy(snapshot->daylight, timezone_daylight,
-	       sizeof(snapshot->daylight));
+	*snapshot = timezone_state;
 	snapshot->zone = zone;
 	timezone_release();
 }
@@ -8388,6 +8382,34 @@ localtime_r(
 	timezone_capture(&snapshot);
 
 	/* Returns the computed result. */
+	return timezone_localtime(value, result, &snapshot);
+}
+
+/*
+ * Converts a time for a line of the system log: localtime_r, but in a
+ * set-user-ID or set-group-ID program by the system's zone, whatever TZ is.
+ * The program's own time zone state is not touched then.
+ */
+struct tm *
+__libc_timezone_log_localtime(
+	const time_t *value,
+	struct tm *result)
+{
+	char name[TIMEZONE_NAME_MAX + 1];
+	struct timezone_snapshot snapshot;
+
+	/* Any other program logs in its own zone. */
+	if (!secure_execution)
+		return localtime_r(value, result);
+
+	/* Finds the zone the system's file names; there is UTC without one. */
+	timezone_file_check(0, name);
+	snapshot.zone = timezone_find(name);
+	if (snapshot.zone == NULL)
+		return gmtime_r(value, result);
+
+	/* Converts by a state of this call. */
+	timezone_parse(__libc_tz_text + snapshot.zone->rule, &snapshot);
 	return timezone_localtime(value, result, &snapshot);
 }
 
@@ -10168,13 +10190,14 @@ exec_search(
 		/* Returns the computed result. */
 		return function_result;
 	}
-	path = getenv("PATH");
 
-	/* Handles the path availability. */
-	if (path == NULL)
+	/*
+	 * Reads PATH without the environment lock: a child of vfork() shares the
+	 * lock word with its parent, whose unlock would not wake it.
+	 */
+	path = spawn_environment_path(environ);
 
 	/* Process each element required by the operation. */
-		path = "/bin:/usr/bin";
 	for (at = path;;) {
 		colon = strchr(at, ':');
 		directory_length =

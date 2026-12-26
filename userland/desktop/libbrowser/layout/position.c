@@ -176,6 +176,9 @@ static int position_fits(const struct layout_box *box, const struct position_blo
 static int position_aligned(int alignment);
 static int position_physical(int alignment, int rtl);
 static int position_self_aligned(int alignment);
+static int position_static_self_block(const struct layout_box *box, const struct css_style *own);
+static int position_static_self_x(const struct layout_box *box, const struct css_style *own, layout_unit frame, layout_unit area_width, layout_unit *x);
+static int position_static_self_y(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *own, layout_unit *y);
 static layout_unit position_align(int alignment, int safe, int rtl, layout_unit start, layout_unit end, layout_unit margin_start, layout_unit margin_end, layout_unit size, layout_unit low, layout_unit high);
 static int position_auto_margins(const struct css_style *style, struct layout_box *box, int across, layout_unit room, int rtl);
 static uint32_t position_try_key(const struct css_style *style);
@@ -223,7 +226,8 @@ static int position_row_item(struct layout_tree *tree, const struct layout_box *
 static int position_height_carried(const struct layout_box *child, layout_unit *width);
 static layout_unit position_sizing_height(const struct layout_box *box, layout_unit basis);
 static layout_unit position_content_height(const struct layout_box *box, layout_unit basis);
-static layout_unit position_height(const struct css_length *length, layout_unit basis);
+static layout_unit position_ancestor_height(const struct layout_box *box);
+static layout_unit position_height(const struct layout_box *box, const struct css_length *length, layout_unit basis);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static void position_min_content_under(const struct layout_tree *tree, struct layout_box *box);
 static int position_min_content_kept(const struct layout_tree *tree, struct layout_box *box);
@@ -656,9 +660,9 @@ layout_shrink_to_fit(
 		return error;
 	}
 
-	/* A percentage is indefinite while an ancestor's intrinsic width is being measured. */
+	/* A percentage or stretch width is indefinite while an ancestor's intrinsic width is being measured. */
 	width = box->style->width;
-	indefinite_percentage = tree->measuring != 0 && css_length_relative(&width);
+	indefinite_percentage = tree->measuring != 0 && (css_length_relative(&width) || width.unit == CSS_UNIT_STRETCH);
 	if (width.unit != CSS_UNIT_AUTO && !indefinite_percentage) {
 		error = layout_block(tree, box, room);
 		return error;
@@ -758,7 +762,9 @@ layout_shrink_to_fit(
 /*
  * Measures the width an orthogonal grid item takes: its block size, laid out
  * along the inline room its row gives (the row's height when the row has a
- * fixed one, otherwise the viewport's, as a fit-content size).
+ * fixed one, otherwise the viewport's, as a fit-content size).  The width is kept in the box as a max-content width is,
+ * under what this measurement reads: a nest of such items, each measured more than once, would otherwise measure its
+ * innermost one a number of times that is a power of its depth.
  */
 static int
 position_orthogonal_width(
@@ -768,8 +774,16 @@ position_orthogonal_width(
 {
 	struct layout_context context;
 	struct wb_vector floats;
+	struct layout_kept_width held;
+	uint64_t key;
+	uint64_t rest;
 	layout_unit saved_height;
 	int saved_definite;
+	int relative;
+	int relative_padding;
+	int relative_margin;
+	int narrow;
+	int index;
 	int error;
 
 	/* The room the row gives along the item's inline axis. */
@@ -777,6 +791,41 @@ position_orthogonal_width(
 	saved_definite = tree->containing_height_definite;
 	tree->containing_height_definite = box->grid_room >= 0;
 	tree->containing_height = box->grid_room >= 0 ? box->grid_room : 0;
+
+	/*
+	 * Whether the item was measured before under the same sizes, in the same kind of measurement.  One with a frame that
+	 * is a percentage is measured each time: its callers read the frame and the size the measurement leaves.
+	 */
+	relative = 0;
+	for (index = 0; index < 4; index++) {
+		relative_padding = css_length_relative(&box->style->padding[index]);
+		relative_margin = css_length_relative(&box->style->margin[index]);
+		if (relative_padding || relative_margin)
+			relative = 1;
+	}
+
+	/* What it was measured under: the sizes a max-content width reads, the writing mode, and whether no room was given. */
+	key = position_max_content_key(tree, box, &rest);
+	narrow = 0;
+	if (tree->narrowest != 0)
+		narrow = 1;
+	key = layout_trace_fold(key, (uint64_t)tree->logical_mode);
+	key = layout_trace_fold(key, (uint64_t)narrow);
+
+	/* Looks for the width among those kept. */
+	for (index = 0; index < LAYOUT_KEPT_WIDTHS && !relative; index++) {
+		if (!box->max_content[index].known || box->max_content[index].key != key)
+			continue;
+
+		/* It takes that width again, with its frame as the measurement would leave it. */
+		held = box->max_content[index];
+		position_keep_max_content(box, &held, index);
+		layout_box_model(box, 0);
+		tree->containing_height = saved_height;
+		tree->containing_height_definite = saved_definite;
+		*width = held.width;
+		return 0;
+	}
 
 	/* The item laid out in a context of its own. */
 	tree->measuring++;
@@ -789,8 +838,16 @@ position_orthogonal_width(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: its physical width is its block size. */
-	*width = box->width;
+	/* Its physical width is its block size, kept in the place of the one used longest ago. */
+	held.width = box->width;
+	held.known = 1;
+	held.key = key;
+	held.rest = key;
+	if (!relative)
+		position_keep_max_content(box, &held, LAYOUT_KEPT_WIDTHS - 1);
+
+	/* Succeeded: the width is measured. */
+	*width = held.width;
 	return 0;
 }
 
@@ -1167,7 +1224,7 @@ layout_carried_width(
 		return 0;
 
 	/* The height of the box that box-sizing names. */
-	height = position_sizing_height(box, tree->containing_height_definite ? tree->containing_height : -1);
+	height = position_sizing_height(box, (tree->containing_height_definite && (box->style->height.unit != CSS_UNIT_STRETCH || tree->in_columns == 0)) ? tree->containing_height : -1);
 	if (height < 0)
 		return 0;
 
@@ -1223,13 +1280,13 @@ position_carried_limits(
 		return width;
 
 	/* The maximum, then the minimum, which wins. */
-	height = position_height(&style->max_height, basis);
+	height = position_height(box, &style->max_height, basis);
 	if (height >= 0) {
 		limit = position_carry(box, frame, upright, height);
 		if (width > limit)
 			width = limit;
 	}
-	height = position_height(&style->min_height, basis);
+	height = position_height(box, &style->min_height, basis);
 	if (height >= 0) {
 		limit = position_carry(box, frame, upright, height);
 		if (width < limit)
@@ -1622,6 +1679,61 @@ position_content_height(
 	return height;
 }
 
+/* Resolves a box's definite content height through any ancestor percentage heights, or -1 when indefinite. */
+static layout_unit
+position_ancestor_height(
+	const struct layout_box *box)
+{
+	layout_unit basis;
+	layout_unit height;
+	int display;
+
+	/* No ancestor or an indefinite height stops the chain. */
+	if (box == NULL)
+		return -1;
+	if (box->height_indefinite)
+		return -1;
+
+	/* A grid or table container's height is not a direct percentage basis for its children here. */
+	display = box->style->display;
+	if (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID ||
+	    display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE ||
+	    display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP)
+		return -1;
+
+	/* A pixel height resolves without its parent, held within min/max limits. */
+	if (box->style->height.unit == CSS_UNIT_PX) {
+		height = position_sizing_height(box, -1);
+		if (height < 0)
+			return -1;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+			height -= position_upright_frame(box, 1);
+			if (height < 0)
+				height = 0;
+		}
+		return height;
+	}
+
+	/* A percentage or stretch height resolves only against a definite ancestor content height. */
+	if (css_length_relative(&box->style->height) || box->style->height.unit == CSS_UNIT_STRETCH) {
+		basis = position_ancestor_height(box->parent);
+		if (basis < 0)
+			return -1;
+		height = position_sizing_height(box, basis);
+		if (height < 0)
+			return -1;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+			height -= position_upright_frame(box, 1);
+			if (height < 0)
+				height = 0;
+		}
+		return height;
+	}
+
+	/* Any auto or intrinsic height is indefinite here. */
+	return -1;
+}
+
 /* Finds the definite height of the box that box-sizing names, held within its minimum and maximum, or -1; basis is its containing block's definite height, or -1. */
 static layout_unit
 position_sizing_height(
@@ -1634,15 +1746,15 @@ position_sizing_height(
 	/* A height that depends on the content is not definite. */
 	if (box->height_indefinite)
 		return -1;
-	height = position_height(&box->style->height, basis);
+	height = position_height(box, &box->style->height, basis);
 	if (height < 0)
 		return -1;
 
 	/* The maximum, then the minimum, which wins. */
-	limit = position_height(&box->style->max_height, basis);
+	limit = position_height(box, &box->style->max_height, basis);
 	if (limit >= 0 && height > limit)
 		height = limit;
-	limit = position_height(&box->style->min_height, basis);
+	limit = position_height(box, &box->style->min_height, basis);
 	if (limit >= 0 && height < limit)
 		height = limit;
 
@@ -1650,9 +1762,10 @@ position_sizing_height(
 	return height;
 }
 
-/* Finds a height given in pixels, or as a percentage of a definite one (basis, or -1 when there is none); -1 for any other. */
+/* Finds a height given in pixels, or as a percentage or stretch of a definite one (basis, or -1 when there is none); -1 for any other. */
 static layout_unit
 position_height(
+	const struct layout_box *box,
 	const struct css_length *length,
 	layout_unit basis)
 {
@@ -1661,6 +1774,14 @@ position_height(
 	/* Pixels. */
 	if (length->unit == CSS_UNIT_PX) {
 		height = layout_from_px(length->value);
+		return height;
+	}
+
+	/* A stretch height against a definite basis. */
+	if (length->unit == CSS_UNIT_STRETCH && basis >= 0) {
+		height = layout_stretch_height(box, basis);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			height += box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		return height;
 	}
 
@@ -2526,12 +2647,25 @@ position_block_width(
 
 	/* The content: the width the child was given, or measured (unless its ratio gave the width from its height) and limited. */
 	width = child->width;
-	if (child->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&child->style->width)) {
+	if (child->style->width.unit == CSS_UNIT_AUTO ||
+	    css_length_relative(&child->style->width) ||
+	    child->style->width.unit == CSS_UNIT_STRETCH) {
 		carried = position_height_carried(child, &width);
 		if (!carried) {
 			width = position_measured_width(child, narrow, before, depth + 1);
-			width = position_carried_limits(child, position_fixed_frame(child), position_upright_frame(child, 1), child->parent != NULL ? position_content_height(child->parent, -1) : -1, width);
+			width = position_carried_limits(child, position_fixed_frame(child), position_upright_frame(child, 1), position_ancestor_height(child->parent), width);
+		} else if (layout_ratio_floors(child) && !child->min_content_known) {
+			layout_unit floor_width = position_measured_width(child, 1, before, depth + 1);
+			if (width < floor_width)
+				width = floor_width;
 		}
+
+		/* Caps the measured width at the content minimum before pixel limits run so min-width still wins. */
+		if (child->style->max_width.unit == CSS_UNIT_MIN_CONTENT &&
+		    child->min_content_known &&
+		    width > child->min_content)
+			width = child->min_content;
+
 		width = position_limited_width(child, width);
 	}
 
@@ -2566,9 +2700,7 @@ position_height_carried(
 		return 0;
 
 	/* Its height. */
-	basis = -1;
-	if (child->parent != NULL)
-		basis = position_content_height(child->parent, -1);
+	basis = position_ancestor_height(child->parent);
 	height = position_sizing_height(child, basis);
 	if (height < 0)
 		return 0;
@@ -2698,8 +2830,9 @@ position_side_margin(
 		return fixed;
 	}
 
-	/* In a right-to-left box the left margin took the room the box left over: its own value counts. */
-	if (side == CSS_LEFT && box->style->direction == CSS_DIRECTION_RTL && child->floating == CSS_FLOAT_NONE && !child->atomic &&
+	/* In a right-to-left box the left margin took the room the box left over, and in one of a -webkit- alignment either may have: its own value counts. */
+	if ((box->style->text_align_webkit || (side == CSS_LEFT && box->style->direction == CSS_DIRECTION_RTL)) &&
+	    child->floating == CSS_FLOAT_NONE && !child->atomic &&
 	    box->style->display != CSS_DISPLAY_FLEX && box->style->display != CSS_DISPLAY_INLINE_FLEX &&
 	    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID) {
 		fixed = 0;
@@ -2753,10 +2886,13 @@ position_float_border(
 	layout_unit width;
 	layout_unit frame;
 
-	/* A float no percentage of the width being measured sized is as wide as it was laid out. */
+	/* A float no percentage or stretch of the width being measured sized is as wide as it was laid out. */
 	if (!css_length_relative(&child->style->width) &&
 	    !css_length_relative(&child->style->min_width) &&
-	    !css_length_relative(&child->style->max_width)) {
+	    !css_length_relative(&child->style->max_width) &&
+	    child->style->width.unit != CSS_UNIT_STRETCH &&
+	    child->style->min_width.unit != CSS_UNIT_STRETCH &&
+	    child->style->max_width.unit != CSS_UNIT_STRETCH) {
 		width = position_sum(child->width, position_frame(child));
 		return width;
 	}
@@ -3089,6 +3225,7 @@ position_top_static(
 	box->static_x_align_from_right = 0;
 	box->static_y_area_height = 0;
 	box->static_y_align = CSS_ALIGN_AUTO;
+	box->static_line_height = 0;
 	box->static_unsafe = 0;
 	box->static_x_safe = 0;
 	box->static_y_safe = 0;
@@ -3605,8 +3742,11 @@ position_place_once(
 	layout_unit frame_width;
 	layout_unit frame_height;
 	layout_unit bound;
+	layout_unit imcb_height;
+	layout_unit stretch_height;
 	int width_converted;
 	int height_converted;
+	int stretch_height_converted;
 	int saved_sizing;
 	int saved_width_sizing;
 	struct css_length saved_width;
@@ -3765,6 +3905,30 @@ position_place_once(
 		room -= left;
 	if (has_right)
 		room -= right;
+	imcb_height = area_height;
+	if (has_top)
+		imcb_height -= top;
+	if (has_bottom)
+		imcb_height -= bottom;
+
+	/* Both vertical sides auto: available height runs from the static position to the far edge, or symmetrically around a center. */
+	if (!has_top && !has_bottom) {
+		if (box->static_y_align == CSS_ALIGN_END ||
+		    box->static_y_align == CSS_ALIGN_SELF_END) {
+			imcb_height = box->static_y + box->static_y_area_height - area_top;
+		} else if (box->static_y_align == CSS_ALIGN_CENTER) {
+			content = box->static_y + box->static_y_area_height / 2;
+			imcb_height = 2 * (content - area_top);
+			if (imcb_height > 2 * (area_top + area_height - content))
+				imcb_height = 2 * (area_top + area_height - content);
+		} else {
+			imcb_height = area_top + area_height - box->static_y;
+		}
+	}
+
+	/* A static position past the containing block's far vertical side leaves nothing. */
+	if (imcb_height < 0)
+		imcb_height = 0;
 
 	/* Both sides auto: the box has what its containing block leaves from its static position on, away from the side it stands at (or evenly around a center).  static_x_align_from_right says that its alignment puts it against its area's right edge, which it grows to the left of. */
 	if (!has_left && !has_right && (box->static_x_align == CSS_ALIGN_AUTO || box->static_x_align_from_right)) {
@@ -3827,6 +3991,41 @@ position_place_once(
 		aligned_y = has_top && has_bottom && position_self_aligned(own->align_self);
 	}
 
+	/* Vertical stretch sizes resolve against the inset-modified containing block height. */
+	saved_style_height = own->height;
+	saved_orthogonal_height = own->height;
+	saved_sizing = own->box_sizing;
+	saved_min_height = own->min_height;
+	saved_max_height = own->max_height;
+	stretch_height_converted = 0;
+	if (own->height.unit == CSS_UNIT_STRETCH ||
+	    own->min_height.unit == CSS_UNIT_STRETCH ||
+	    own->max_height.unit == CSS_UNIT_STRETCH) {
+		stretch_height_converted = 1;
+		layout_box_model(box, area_width);
+		frame_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		stretch_height = imcb_height - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] - frame_height;
+		if (stretch_height < 0)
+			stretch_height = 0;
+		if (saved_sizing == CSS_BOX_SIZING_BORDER)
+			stretch_height += frame_height;
+		if (own->height.unit == CSS_UNIT_STRETCH) {
+			own->height.unit = CSS_UNIT_PX;
+			own->height.value = layout_to_px(stretch_height);
+			own->height.offset = 0;
+		}
+		if (own->min_height.unit == CSS_UNIT_STRETCH) {
+			own->min_height.unit = CSS_UNIT_PX;
+			own->min_height.value = layout_to_px(stretch_height);
+			own->min_height.offset = 0;
+		}
+		if (own->max_height.unit == CSS_UNIT_STRETCH) {
+			own->max_height.unit = CSS_UNIT_PX;
+			own->max_height.value = layout_to_px(stretch_height);
+			own->max_height.offset = 0;
+		}
+	}
+
 	/* An auto height fills the room between a top and a bottom, unless it is aligned, a picture's, or made by an aspect-ratio from a width that is known. */
 	fills_y = own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !aligned_y &&
 	    (!box->replaced || box->control != DOM_CONTROL_NONE);
@@ -3838,11 +4037,6 @@ position_place_once(
 	 * A box of an auto height between a top and a bottom has a definite height, the room between them (less its
 	 * max-height and more its min-height), for the percentage heights of its children.
 	 */
-	saved_style_height = own->height;
-	saved_orthogonal_height = own->height;
-	saved_sizing = own->box_sizing;
-	saved_min_height = own->min_height;
-	saved_max_height = own->max_height;
 	width_converted = 0;
 	height_converted = 0;
 	if (fills_y &&
@@ -3963,7 +4157,7 @@ position_place_once(
 		own->min_width = saved_box_min_width;
 		own->max_width = saved_box_max_width;
 	}
-	if (height_converted) {
+	if (height_converted || stretch_height_converted) {
 		own->min_height = saved_min_height;
 		own->max_height = saved_max_height;
 	}
@@ -4038,6 +4232,8 @@ position_place_once(
 		x = box->static_x -
 		    (box->static_x_from_right ? box->static_x_area_width : 0) +
 		    box->margin[CSS_LEFT] + free_width / 2;
+	} else if (position_static_self_x(box, own, frame, area_width, &x)) {
+		/* Self-alignment within a block container's static-position rectangle. */
 	} else if (box->static_x_from_right) {
 		/* A Grid inline-start edge needs the width that was just measured. */
 		x = box->static_x - box->margin[CSS_RIGHT] - (box->width + frame);
@@ -4094,6 +4290,8 @@ placed_x:
 		if (free_height < 0 && (!box->static_unsafe || box->static_y_safe))
 			free_height = 0;
 		y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
+	} else if (position_static_self_y(tree, box, own, &y)) {
+		/* Self-alignment within a zero-height block static-position rectangle. */
 	} else {
 		y = box->static_y + box->margin[CSS_TOP];
 	}
@@ -4169,6 +4367,219 @@ position_self_aligned(
 {
 	return alignment != CSS_ALIGN_AUTO && alignment != CSS_ALIGN_NORMAL && alignment != CSS_ALIGN_STRETCH &&
 	    alignment != CSS_ALIGN_ANCHOR_CENTER;
+}
+
+/*
+ * Classifies an auto-inset box's static-position rectangle for self-alignment:
+ * 0 for excluded, 1 for a block container's rectangle, 2 for an inline flow's rectangle.
+ */
+static int
+position_static_self_block(
+	const struct layout_box *box,
+	const struct css_style *own)
+{
+	const struct layout_box *parent;
+	const struct layout_box *block;
+	int in_inline;
+
+	/* Top-layer boxes, originally inline-level boxes and those at the start of lines do not use a block static-position rectangle. */
+	if (layout_in_top_layer(box) || box->static_before_lines)
+		return 0;
+	if (own->display == CSS_DISPLAY_INLINE || own->display == CSS_DISPLAY_INLINE_BLOCK ||
+	    own->display == CSS_DISPLAY_INLINE_TABLE || own->display == CSS_DISPLAY_INLINE_GRID ||
+	    own->display == CSS_DISPLAY_INLINE_FLEX)
+		return 0;
+
+	/* Walks past inline wrappers to inspect the enclosing formatting context container. */
+	in_inline = 0;
+	parent = box->parent;
+	block = parent;
+	while (block != NULL && block->kind == LAYOUT_INLINE) {
+		in_inline = 1;
+		block = block->parent;
+	}
+	if (block != NULL) {
+		if (block->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			return 0;
+		if (block->style->display == CSS_DISPLAY_FLEX || block->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    block->style->display == CSS_DISPLAY_GRID || block->style->display == CSS_DISPLAY_INLINE_GRID)
+			return 0;
+		if (block->children_inline && block->line_count > 0)
+			in_inline = 1;
+	}
+
+	/* Reports whether the box aligns in an inline or block static-position rectangle. */
+	if (in_inline)
+		return 2;
+
+	/* Succeeded: horizontal block static-position rectangle. */
+	return 1;
+}
+
+/* Aligns an auto-inset box horizontally within its static-position rectangle. */
+static int
+position_static_self_x(
+	const struct layout_box *box,
+	const struct css_style *own,
+	layout_unit frame,
+	layout_unit area_width,
+	layout_unit *x)
+{
+	const struct layout_box *parent;
+	layout_unit static_width;
+	layout_unit static_left;
+	layout_unit free_width;
+	int kind;
+	int align;
+	int parent_rtl;
+	int self_rtl;
+	int safe;
+
+	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
+	if (!position_self_aligned(own->justify_self))
+		return 0;
+	kind = position_static_self_block(box, own);
+	if (kind == 0)
+		return 0;
+	parent = box->parent;
+	while (parent != NULL && parent->kind == LAYOUT_INLINE)
+		parent = parent->parent;
+
+	/*
+	 * Resolves logical alignment against the enclosing block's direction (or the box's own for self-start/self-end).  A box
+	 * of a vertical writing mode has its block axis along the line, so vertical-rl starts from the right whatever its
+	 * direction is.
+	 */
+	parent_rtl = parent != NULL && parent->style->direction == CSS_DIRECTION_RTL;
+	self_rtl = own->direction == CSS_DIRECTION_RTL;
+	if (own->writing_mode == CSS_WRITING_VERTICAL_RL)
+		self_rtl = 1;
+	if (own->writing_mode == CSS_WRITING_VERTICAL_LR)
+		self_rtl = 0;
+	if (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END)
+		align = position_physical(own->justify_self, self_rtl);
+	else
+		align = position_physical(own->justify_self, parent_rtl);
+
+	/*
+	 * In a right to left flow, browsers take left and right from the start side,
+	 * and in a line self-start and self-end as well.
+	 */
+	if (parent_rtl && (own->justify_self == CSS_ALIGN_LEFT || own->justify_self == CSS_ALIGN_RIGHT ||
+	    (kind == 2 && (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END))))
+		align = align == CSS_ALIGN_LEFT ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
+
+	/* Uses a zero-width static-position rectangle in inline flow, or the parent block's content width in block flow. */
+	if (kind == 2) {
+		static_width = 0;
+		static_left = box->static_x;
+	} else {
+		static_width = parent != NULL ? parent->width : area_width;
+		static_left = box->static_x - (box->static_x_from_right ? static_width : 0);
+	}
+	free_width = static_width - box->margin[CSS_LEFT] - (box->width + frame) - box->margin[CSS_RIGHT];
+	safe = (own->flex_keywords & 0x1000u) != 0;
+
+	/* Places the box at the center, right, or left of the static-position rectangle. */
+	if (align == CSS_ALIGN_CENTER) {
+		if (free_width < 0 && safe)
+			*x = parent_rtl ? static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame) : static_left + box->margin[CSS_LEFT];
+		else
+			*x = static_left + box->margin[CSS_LEFT] + free_width / 2;
+		return 1;
+	}
+	if (align == CSS_ALIGN_RIGHT) {
+		if (free_width < 0 && safe && !parent_rtl)
+			*x = static_left + box->margin[CSS_LEFT];
+		else
+			*x = static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame);
+		return 1;
+	}
+	if (align == CSS_ALIGN_LEFT) {
+		if (free_width < 0 && safe && parent_rtl)
+			*x = static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame);
+		else
+			*x = static_left + box->margin[CSS_LEFT];
+		return 1;
+	}
+
+	/* Succeeded: alignment does not move the box from its static position. */
+	return 0;
+}
+
+/* Aligns an auto-inset box vertically within its static-position rectangle. */
+static int
+position_static_self_y(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct css_style *own,
+	layout_unit *y)
+{
+	layout_unit static_height;
+	layout_unit outer_height;
+	layout_unit free_height;
+	int kind;
+	int safe;
+	int align_self;
+	int upwards;
+
+	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
+	if (!position_self_aligned(own->align_self))
+		return 0;
+	kind = position_static_self_block(box, own);
+	if (kind == 0)
+		return 0;
+
+	/* Uses the line box height in inline flow, or zero height at static_y in block flow. */
+	static_height = kind == 2 ? box->static_line_height : 0;
+	if (static_height < 0)
+		static_height = layout_empty_line_height(tree, box);
+	outer_height = position_outer_height(box);
+	free_height = static_height - box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
+	safe = (own->flex_keywords & 128u) != 0;
+
+	/*
+	 * A box of a vertical writing mode may run its inline axis upwards: sideways-lr when its direction is ltr, the other
+	 * vertical modes when it is rtl.
+	 */
+	upwards = 0;
+	if (own->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		if (own->writing_sideways == 1)
+			upwards = own->direction == CSS_DIRECTION_LTR;
+		else
+			upwards = own->direction == CSS_DIRECTION_RTL;
+	}
+
+	/* The own start and end of a box that runs upwards are swapped. */
+	align_self = own->align_self;
+	if (upwards) {
+		if (align_self == CSS_ALIGN_SELF_START)
+			align_self = CSS_ALIGN_SELF_END;
+		else if (align_self == CSS_ALIGN_SELF_END)
+			align_self = CSS_ALIGN_SELF_START;
+	}
+
+	/* Places the box centered on, above, or below the static position. */
+	if (align_self == CSS_ALIGN_CENTER) {
+		if (free_height < 0 && safe)
+			free_height = 0;
+		*y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
+		return 1;
+	}
+	if (position_aligned(align_self)) {
+		if (free_height < 0 && safe)
+			*y = box->static_y + box->margin[CSS_TOP];
+		else
+			*y = box->static_y + static_height - box->margin[CSS_BOTTOM] - outer_height;
+		return 1;
+	}
+	if (align_self == CSS_ALIGN_START || align_self == CSS_ALIGN_SELF_START || align_self == CSS_ALIGN_FLEX_START) {
+		*y = box->static_y + box->margin[CSS_TOP];
+		return 1;
+	}
+
+	/* Succeeded: alignment does not move the box from its static position. */
+	return 0;
 }
 
 /*

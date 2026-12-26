@@ -55,7 +55,9 @@ static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
 static int pointer_connected(const struct dom_node *node);
 static int pointer_shown_document(struct page *page, const struct dom_document *document);
 static int pointer_shown(struct page *page, const struct dom_node *node);
-static int pointer_target(struct page *page, const struct page_pointer_state *state, const struct page_pointer *input, int make, struct dom_node **target, int *blank);
+static struct dom_node *pointer_document_root(struct dom_document *document);
+static struct dom_document *pointer_down_document(struct page *page, struct page_pointer_state *state);
+static int pointer_target(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int make, struct dom_node **target, int *blank);
 static double pointer_pressure(unsigned buttons);
 static int pointer_held_button(unsigned buttons);
 static int pointer_send(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
@@ -63,9 +65,13 @@ static int pointer_event(struct page *page, struct page_pointer_state *state, st
 static int pointer_mouse_event(struct page *page, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
 static int pointer_process_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
+static int pointer_cancel(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static size_t pointer_user_chain(struct page *page, struct dom_node *target, struct dom_element **items);
 static void pointer_user_set(struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
+static void pointer_user_sweep(struct page *page, struct page_user_chain *kept, unsigned states);
+static int pointer_top_layer(const struct dom_element *element);
+static size_t pointer_focus_chain(struct dom_element *element, struct dom_element **items);
 static size_t pointer_kept_start(const struct page_pointer_state *state, size_t level);
 static size_t pointer_kept_count(const struct page_pointer_state *state, size_t start);
 static void pointer_keep_chain(struct page_pointer_state *state, size_t level, struct dom_node **chain, size_t count);
@@ -126,6 +132,9 @@ page_pointer_mouse(
 		break;
 	case PAGE_POINTER_LEAVE:
 		error = pointer_leave(page, state, pointer);
+		break;
+	case PAGE_POINTER_CANCEL:
+		error = pointer_cancel(page, state, pointer);
 		break;
 	default:
 		error = EINVAL;
@@ -240,27 +249,97 @@ void
 page_user_sweep(
 	struct page *page)
 {
-	struct page_user_chain *kept;
-	struct dom_element *element;
-	size_t count;
-	size_t at;
-	int shown;
+	/* The mouse's chain, then the focus's. */
+	pointer_user_sweep(page, &page->hover, DOM_USER_HOVER);
+	pointer_user_sweep(page, &page->focus_within, DOM_USER_FOCUS | DOM_USER_FOCUS_VISIBLE | DOM_USER_FOCUS_WITHIN);
+}
 
-	/* The elements the page still shows stay, in their order. */
-	kept = &page->hover;
+/*
+ * Gives the states of the focus to the elements around the focused one (NULL: none), and takes them from the ones that had them:
+ * :focus-within to all of them, :focus to it and the hosts of the shadow trees it is in (whole; not when it only stands for a part
+ * of it), and :focus-visible to it (visible).  While none is focused, the elements around both the one before and the one the
+ * focus goes to (coming, NULL: none) keep :focus-within.
+ */
+void
+page_focus_set(
+	struct page *page,
+	struct dom_element *focused,
+	int whole,
+	int visible,
+	struct dom_element *coming)
+{
+	struct dom_element *items[PAGE_POINTER_CHAIN_MAX];
+	uint8_t wanted[PAGE_POINTER_CHAIN_MAX];
+	struct page_user_chain *kept;
+	struct dom_element *host;
+	unsigned lost;
+	size_t count;
+	size_t listed;
+	size_t at;
+	size_t old;
+
+	/* The elements around the focused one, each of which the focus is within. */
+	kept = &page->focus_within;
 	count = 0;
-	for (at = 0; at < kept->count; at++) {
-		element = kept->items[at];
-		shown = pointer_shown(page, &element->node);
-		if (!shown) {
-			dom_element_set_user_state(element, DOM_USER_HOVER, 0);
-			continue;
-		}
-		kept->items[count] = element;
-		count++;
+	if (focused != NULL) {
+		count = pointer_focus_chain(focused, items);
+		for (at = 0; at < count; at++)
+			wanted[at] = DOM_USER_FOCUS_WITHIN;
 	}
 
-	/* The places past them hold nothing. */
+	/* The focused element itself has the focus, and it alone shows it. */
+	if (focused != NULL && whole) {
+		wanted[0] |= DOM_USER_FOCUS;
+		if (visible)
+			wanted[0] |= DOM_USER_FOCUS_VISIBLE;
+
+		/* So do the hosts of the shadow trees it is in, those of them among the elements around it. */
+		host = dom_shadow_host(dom_tree_root(&focused->node));
+		while (host != NULL) {
+			for (at = 0; at < count; at++) {
+				if (items[at] == host)
+					wanted[at] |= DOM_USER_FOCUS;
+			}
+			host = dom_shadow_host(dom_tree_root(&host->node));
+		}
+	}
+
+	/* On the way to another element, the ones around it that the focus is within already stay so. */
+	if (focused == NULL && coming != NULL) {
+		listed = pointer_focus_chain(coming, items);
+		for (at = 0; at < listed; at++) {
+			/* Looks for the element among the ones that had the focus within. */
+			for (old = 0; old < kept->count; old++) {
+				if (kept->items[old] == items[at])
+					break;
+			}
+			if (old == kept->count)
+				continue;
+			items[count] = items[at];
+			wanted[count] = DOM_USER_FOCUS_WITHIN;
+			count++;
+		}
+	}
+
+	/* The old ones lose what they are to have no more, each in one write. */
+	for (old = 0; old < kept->count; old++) {
+		lost = DOM_USER_FOCUS | DOM_USER_FOCUS_VISIBLE | DOM_USER_FOCUS_WITHIN;
+		for (at = 0; at < count; at++) {
+			if (items[at] == kept->items[old]) {
+				lost &= ~(unsigned)wanted[at];
+				break;
+			}
+		}
+		dom_element_set_user_state(kept->items[old], lost, 0);
+	}
+
+	/* The new ones get what they are to have, each in one write. */
+	for (at = 0; at < count; at++)
+		dom_element_set_user_state(items[at], wanted[at], 1);
+
+	/* The chain is the one the page gave the states to. */
+	for (at = 0; at < count; at++)
+		kept->items[at] = items[at];
 	for (at = count; at < kept->count; at++)
 		kept->items[at] = NULL;
 	kept->count = count;
@@ -316,6 +395,50 @@ pointer_shown(
 	return pointer_connected(node) && pointer_shown_document(page, node->document);
 }
 
+/* Finds the root element (documentElement) of a document, or NULL when it has none. */
+static struct dom_node *
+pointer_document_root(
+	struct dom_document *document)
+{
+	struct dom_node *node;
+
+	/* A missing document has no root element. */
+	if (document == NULL)
+		return NULL;
+
+	/* Walks the document's children to find its element child. */
+	for (node = document->node.first_child; node != NULL; node = node->next) {
+		if (node->type == DOM_ELEMENT)
+			return node;
+	}
+
+	/* Succeeded: the document has no root element. */
+	return NULL;
+}
+
+/* Returns the pressed document while its root element is still connected and shown by the page, clearing stale state otherwise. */
+static struct dom_document *
+pointer_down_document(
+	struct page *page,
+	struct page_pointer_state *state)
+{
+	int shown;
+
+	/* No document is held when no press recorded one. */
+	if (state->down_root == NULL)
+		return NULL;
+
+	/* Clears the held document once its iframe is removed, navigated, or replaced via document.open(). */
+	shown = pointer_shown(page, state->down_root);
+	if (!shown) {
+		state->down_root = NULL;
+		return NULL;
+	}
+
+	/* Succeeded: the pressed document is still live and shown. */
+	return state->down_root->document;
+}
+
 /*
  * Finds the element a pointer's events go to: the one that captures it, or the one under the place.  *blank says the
  * place is in a blank document whose context is not made yet, where nothing listens: the element is its iframe, which
@@ -325,16 +448,29 @@ pointer_shown(
 static int
 pointer_target(
 	struct page *page,
-	const struct page_pointer_state *state,
+	struct page_pointer_state *state,
 	const struct page_pointer *input,
 	int make,
 	struct dom_node **target,
 	int *blank)
 {
-	/* The capturing element, while it is in a document. */
+	struct dom_document *document;
+	int connected;
+
+	/* Explicit setPointerCapture takes precedence while the capturing element stays connected. */
 	*blank = 0;
-	if (state->capture != NULL && pointer_connected(&state->capture->node)) {
-		*target = &state->capture->node;
+	if (state->capture != NULL) {
+		connected = pointer_connected(&state->capture->node);
+		if (connected) {
+			*target = &state->capture->node;
+			return 0;
+		}
+	}
+
+	/* While any mouse button is held, events stay within the first button's pressed document. */
+	document = pointer_down_document(page, state);
+	if (document != NULL) {
+		*target = page_input_target_in_document(page, document, input->x, input->y);
 		return 0;
 	}
 
@@ -600,7 +736,8 @@ pointer_chain(
 
 /*
  * Lists the elements around a node in the flat tree, the node first, going on from a document to the iframe that shows it
- * (in the page's agent); at most PAGE_POINTER_CHAIN_MAX of them, the outer ones left out.  Returns their count.
+ * (in the page's agent); those of a document end at one in the top layer.  At most PAGE_POINTER_CHAIN_MAX of them, the
+ * outer ones left out.  Returns their count.
  */
 static size_t
 pointer_user_chain(
@@ -615,6 +752,7 @@ pointer_user_chain(
 	size_t count;
 	size_t at;
 	int shown;
+	int top;
 
 	/* Each document from the node's up to the page's own. */
 	count = 0;
@@ -628,6 +766,11 @@ pointer_user_chain(
 				continue;
 			items[count] = (struct dom_element *)chain[at];
 			count++;
+
+			/* One in the top layer is the last of its document. */
+			top = pointer_top_layer((const struct dom_element *)chain[at]);
+			if (top)
+				break;
 		}
 
 		/* On to the iframe that shows the document (the page's own has none). */
@@ -688,6 +831,82 @@ pointer_user_set(
 	for (at = count; at < kept->count; at++)
 		kept->items[at] = NULL;
 	kept->count = count;
+}
+
+/* Takes the states of a chain from the elements the page no longer shows, and drops them from it. */
+static void
+pointer_user_sweep(
+	struct page *page,
+	struct page_user_chain *kept,
+	unsigned states)
+{
+	struct dom_element *element;
+	size_t count;
+	size_t at;
+	int shown;
+
+	/* The elements the page still shows stay, in their order. */
+	count = 0;
+	for (at = 0; at < kept->count; at++) {
+		element = kept->items[at];
+		shown = pointer_shown(page, &element->node);
+		if (!shown) {
+			dom_element_set_user_state(element, states, 0);
+			continue;
+		}
+		kept->items[count] = element;
+		count++;
+	}
+
+	/* The places past them hold nothing. */
+	for (at = count; at < kept->count; at++)
+		kept->items[at] = NULL;
+	kept->count = count;
+}
+
+/* Tells whether an element is in the top layer: a shown popover, a modal dialog, or a fullscreen element. */
+static int
+pointer_top_layer(
+	const struct dom_element *element)
+{
+	if (element->popover_open)
+		return 1;
+	if (element->dialog_modal)
+		return 1;
+	if (element->fullscreen)
+		return 1;
+	return 0;
+}
+
+/*
+ * Lists the elements around an element in the flat tree of its document, itself first, up to one in the top layer; at most
+ * PAGE_POINTER_CHAIN_MAX of them, the outer ones left out.  Returns their count.
+ */
+static size_t
+pointer_focus_chain(
+	struct dom_element *element,
+	struct dom_element **items)
+{
+	struct dom_node *node;
+	size_t count;
+	int top;
+
+	/* Each element from this one outward (not the documents). */
+	count = 0;
+	for (node = &element->node; node != NULL && count < PAGE_POINTER_CHAIN_MAX; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		items[count] = (struct dom_element *)node;
+		count++;
+
+		/* One in the top layer ends the chain: what it is placed in does not contain it for the user. */
+		top = pointer_top_layer((const struct dom_element *)node);
+		if (top)
+			break;
+	}
+
+	/* Succeeded: the elements around the element. */
+	return count;
 }
 
 /* Where the kept chain's level begins (counted from the page's own document), or SIZE_MAX when it keeps fewer levels before it. */
@@ -1233,6 +1452,8 @@ pointer_move(
 
 	/* A capture asked for takes hold first, and decides where the events go. */
 	state->buttons = input->buttons;
+	if (state->buttons == 0U)
+		state->down_root = NULL;
 	error = pointer_process_capture(page, state, input, -1);
 	if (error != 0)
 		return error;
@@ -1260,10 +1481,17 @@ pointer_move(
 	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &pointer_canceled);
 	if (error != 0)
 		return error;
+
+	/* Drops the held pressed document if a pointermove handler detached, navigated, or reopened it. */
+	if (state->down_root != NULL && !pointer_shown(page, state->down_root))
+		state->down_root = NULL;
+
 	if (state->prevent_mouse) {
 		*canceled = 1;
 		return 0;
 	}
+	if (!pointer_shown_document(page, target->document))
+		return 0;
 	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, pointer_held_button(state->buttons), state->buttons, NULL, canceled);
 	if (error != 0)
 		return error;
@@ -1298,6 +1526,8 @@ pointer_press(
 	/* The buttons held now; a capture asked for takes hold first.  A press goes into a blank document (its context is made). */
 	before = state->buttons;
 	state->buttons = input->buttons;
+	if (before == 0U)
+		state->down_root = NULL;
 	state->down = NULL;
 	state->click = NULL;
 	state->link = NULL;
@@ -1307,6 +1537,10 @@ pointer_press(
 	error = pointer_target(page, state, input, 1, &target, &blank);
 	if (error != 0 || target == NULL)
 		return error;
+
+	/* The first button's press binds subsequent moves and releases to its document until all buttons are released. */
+	if (before == 0U && !blank)
+		state->down_root = pointer_document_root(target->document);
 
 	/* The press moves the focus to the element it landed on (not one the pointer's capture chose), and its click needs it. */
 	if (state->capture == NULL && !blank)
@@ -1368,6 +1602,10 @@ pointer_press(
 	if (input->button == 0 && !*canceled)
 		state->down_drags = pointer_drags(state->down);
 
+	/* Drops the held pressed document if a press handler detached, navigated, or reopened it. */
+	if (state->down_root != NULL && !pointer_shown(page, state->down_root))
+		state->down_root = NULL;
+
 done:
 	pointer_let_go(page, chain, count);
 	return error;
@@ -1382,12 +1620,16 @@ pointer_release(
 	int *canceled)
 {
 	struct dom_node *target;
+	struct dom_node *natural;
 	struct dom_node *old;
+	struct dom_document *down_document;
 	int pointer_canceled;
 	int captured;
+	int held_in_document;
 	int ended;
 	int held;
 	int blank;
+	int natural_blank;
 	int error;
 
 	/* The buttons held now; a capture asked for takes hold first. */
@@ -1396,11 +1638,24 @@ pointer_release(
 	state->click_captured = 0;
 	state->link = NULL;
 	state->buttons = input->buttons;
+	held_in_document = 0;
 	error = pointer_process_capture(page, state, input, input->button);
-	if (error == 0)
+	if (error == 0) {
+		down_document = NULL;
+		if (state->capture == NULL)
+			down_document = pointer_down_document(page, state);
 		error = pointer_target(page, state, input, 0, &target, &blank);
+		if (error == 0 && down_document != NULL && target != NULL && !blank) {
+			/* Checks whether the release crossed out of the pressed document and was held inside it. */
+			error = page_input_target_at(page, input->x, input->y, 0, &natural, &natural_blank);
+			if (error == 0 && (natural == NULL || natural_blank || natural->document != down_document))
+				held_in_document = 1;
+		}
+	}
 	if (error != 0 || target == NULL || blank) {
 		state->down = NULL;
+		if (state->buttons == 0U)
+			state->down_root = NULL;
 		if (error != 0 || target == NULL)
 			return error;
 	}
@@ -1453,14 +1708,19 @@ pointer_release(
 		state->click = pointer_click_target(page, state->down, target, captured);
 	state->down = NULL;
 
-	/* A captured mouse's click comes wherever the release was, but not when the move was for a drag and drop. */
-	if (captured && state->click != NULL && !state->down_drags)
+	/* A captured mouse's click, or one held in the pressed document across a frame boundary, comes regardless of distance (single-document slop is unchanged). */
+	if ((captured || held_in_document) && state->click != NULL && !state->down_drags)
 		state->click_captured = 1;
 
-	/* The last button up ends the press: the mouse events come again. */
+	/* The last button up ends the press: the mouse events come again and the pressed document is released. */
 	ended = 0;
+	held = 0;
 	if (state->buttons == 0U) {
 		state->prevent_mouse = 0;
+		if (state->down_root != NULL) {
+			state->down_root = NULL;
+			held = 1;
+		}
 		ended = 1;
 	}
 
@@ -1468,7 +1728,8 @@ pointer_release(
 	if (state->capture_thumb && state->pending == NULL)
 		ended = 1;
 	if (ended) {
-		held = state->capture != NULL;
+		if (state->capture != NULL)
+			held = 1;
 		error = pointer_release_capture(page, state, input, input->button);
 		if (error != 0)
 			goto done;
@@ -1507,6 +1768,8 @@ pointer_leave(
 	/* The view lets the buttons go with the pointer. */
 	state->buttons = 0U;
 	state->prevent_mouse = 0;
+	state->down = NULL;
+	state->down_root = NULL;
 
 	/* No release of a slider that is dragged will come: its thumb gives up the mouse, or no longer asks for it, and the drag ends. */
 	if (state->capture_thumb || state->pending_thumb) {
@@ -1917,6 +2180,7 @@ pointer_touch_free(
 	state->pending = NULL;
 	state->pressed = NULL;
 	state->down = NULL;
+	state->down_root = NULL;
 	state->click = NULL;
 	state->link = NULL;
 	state->slider = NULL;
@@ -2001,6 +2265,17 @@ page_pointer_put_away(
 {
 	size_t index;
 
+	/* Clears any active mouse press state so a restored page never retains a stale pressed document. */
+	page->pointers[0].buttons = 0U;
+	page->pointers[0].prevent_mouse = 0;
+	page->pointers[0].pressed = NULL;
+	page->pointers[0].down = NULL;
+	page->pointers[0].down_root = NULL;
+	page->pointers[0].down_drags = 0;
+	page->pointers[0].click = NULL;
+	page->pointers[0].click_captured = 0;
+	page->pointers[0].link = NULL;
+
 	/* Each pointer but the mouse's, which stays. */
 	for (index = 1; index < PAGE_POINTERS_MAX; index++)
 		pointer_touch_free(&page->pointers[index]);
@@ -2028,4 +2303,37 @@ pointer_touch_lifted(
 
 	/* A finger the page did not see lifted. */
 	return NULL;
+}
+
+/*
+ * The press of the mouse is given up with no mouseup: the element it went
+ * down on gets no click, and a capture it held is given up (the element is
+ * told with lostpointercapture, and a slider's drag ends).
+ */
+static int
+pointer_cancel(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input)
+{
+	int error;
+
+	/* No button is held, and no click waits for a release. */
+	state->buttons = 0U;
+	state->prevent_mouse = 0;
+	state->pressed = NULL;
+	state->down = NULL;
+	state->down_root = NULL;
+	state->down_drags = 0;
+	state->click = NULL;
+	state->click_captured = 0;
+	state->link = NULL;
+
+	/* The capture goes, a script's or a slider thumb's. */
+	error = pointer_release_capture(page, state, input, -1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is given up. */
+	return 0;
 }

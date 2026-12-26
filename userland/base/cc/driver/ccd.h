@@ -154,7 +154,7 @@ struct ccd_options {
 	int data_sections;		/* -fdata-sections last (not cancelled by a later -fno-data-sections): each object has a section of its own; 0 by default */
 	int has_frame_limit;		/* -Wframe-larger-than= last (not cancelled by a later -Wno-frame-larger-than); 0 by default */
 	uint64_t frame_limit;		/* its value in bytes, when has_frame_limit */
-	int frame_limit_is_error;	/* -Werror=frame-larger-than= was given and not cancelled by a later -Wno-frame-larger-than; 0 by default */
+	int frame_limit_is_error;	/* -Werror=frame-larger-than= was given and not cancelled by a later -Wno-frame-larger-than or -Wno-error=frame-larger-than; 0 by default */
 	const char *lto_word;		/* the last -flto or -flto=, which the command cannot do and warns about; NULL when none was given or a later -fno-lto took it back */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
@@ -191,6 +191,7 @@ struct ccd_options {
 	int openmp;			/* 1 after the last of -fopenmp and -fno-openmp was -fopenmp; 0 by default.  Passed on to the preprocessor, the front end, the module and the link only when the driver's OpenMP switch is on */
 	int warn_newline_eof;		/* 2 after -Werror=newline-eof, 1 after -Wnewline-eof, -1 after -Wno-newline-eof, the last one winning; 0 when none was given: -pedantic decides */
 	int warn_unknown_pragmas;	/* -1 when neither -Wunknown-pragmas nor -Wno-unknown-pragmas was given (no warning; -Wall does not imply it), 0 after -Wno-unknown-pragmas, 1 after -Wunknown-pragmas, the last one winning; -1 from ccd_options_init once the option is read (until then ccd_options_init leaves it 0 and nothing reads it) */
+	int no_warn_pragmas;		/* 1 after the last of -Wpragmas and -Wno-pragmas was -Wno-pragmas; 0 by default, when #pragma pack is warned about */
 };
 
 /*

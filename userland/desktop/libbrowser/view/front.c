@@ -96,6 +96,7 @@ enum front_kind {
 	FRONT_MOVE,
 	FRONT_BUTTON,
 	FRONT_LEAVE,
+	FRONT_CANCEL_PRESS,
 	FRONT_WHEEL,
 	FRONT_WHEEL_NOTIFY,
 	FRONT_TOUCH,
@@ -113,7 +114,8 @@ enum front_kind {
 	FRONT_AUTHENTICATE,
 	FRONT_OPEN,
 	FRONT_FULLSCREEN,
-	FRONT_CLIPBOARD
+	FRONT_CLIPBOARD,
+	FRONT_VISIBLE
 };
 
 /* What a notification tells the program. */
@@ -338,6 +340,8 @@ struct view_front {
 	uint64_t input_wait_ns;
 	int64_t commit_us;
 	int present_seen;
+	/* The view is not seen (front_show writes it under the lock): no frame is committed, so none is owed to a round. */
+	int hidden;
 	int64_t tick_us;
 	int64_t chance_us;
 	unsigned ticks;
@@ -363,6 +367,7 @@ static void front_loop(struct view_front *front);
 static int front_idle(struct view_front *front);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
+static void front_show(struct view_front *front, int visible);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height, double scale, int *shown);
@@ -791,6 +796,21 @@ view_front_color_scheme(
 	(void)front_push(view, &item);
 }
 
+/* Queues whether the view is seen. */
+void
+view_front_visible(
+	struct browser_view *view,
+	int visible)
+{
+	struct front_item item;
+
+	/* The entry (only a lack of memory loses it). */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_VISIBLE;
+	item.number = visible;
+	(void)front_push(view, &item);
+}
+
 /* Queues the screen's size. */
 void
 view_front_screen(
@@ -970,6 +990,25 @@ view_front_pointer_leave(
 		return error;
 
 	/* Succeeded: the leave is queued. */
+	return 0;
+}
+
+/* Queues the giving up of the press under way. */
+int
+view_front_cancel_press(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_CANCEL_PRESS;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cancel is queued. */
 	return 0;
 }
 
@@ -1919,7 +1958,7 @@ view_front_yield_wanted(
 	wb_mutex_lock(&front->lock);
 
 	wanted = front->items.count != 0;
-	if (front->dirty && (front->present_seen || front->opportunity))
+	if (front->dirty && !front->hidden && (front->present_seen || front->opportunity))
 		wanted = 1;
 
 	wb_mutex_unlock(&front->lock);
@@ -2523,6 +2562,41 @@ front_idle_sweep(
 	}
 }
 
+/*
+ * Tells the view, on the script thread, whether it is seen.  A view seen
+ * again owes a frame at once, which the drawing thread is woken for even
+ * when it draws the same as the frame it drew before the view was hidden.
+ */
+static void
+front_show(
+	struct view_front *front,
+	int visible)
+{
+	int was_hidden;
+
+	/* The view's own call; the front's copy of the state is read by the frames' threads. */
+	was_hidden = view_hidden(front->view);
+	wb_mutex_lock(&front->lock);
+
+	front->hidden = !visible;
+
+	wb_mutex_unlock(&front->lock);
+	browser_view_set_visible(front->view, visible);
+	if (!was_hidden || !visible)
+		return;
+
+	/* A frame is owed and waits for no present. */
+	front->present_seen = 1;
+	front->dirty = 1;
+
+	/* No picture counts as drawn, so the frame wakes the drawing. */
+	wb_mutex_lock(&front->lock);
+
+	front->picture_serial = 0U;
+
+	wb_mutex_unlock(&front->lock);
+}
+
 /* Runs one entry of the mailbox on the script thread (the view's calls run as a view of this thread). */
 static void
 front_execute(
@@ -2575,6 +2649,9 @@ front_execute(
 	case FRONT_FULLSCREEN:
 		browser_view_set_fullscreen(view, (enum browser_fullscreen)item->number);
 		break;
+	case FRONT_VISIBLE:
+		front_show(front, item->number);
+		break;
 	case FRONT_SCREEN:
 		browser_view_set_screen(view, item->width, item->height);
 		break;
@@ -2597,6 +2674,9 @@ front_execute(
 		break;
 	case FRONT_LEAVE:
 		error = browser_view_pointer_leave(view);
+		break;
+	case FRONT_CANCEL_PRESS:
+		error = browser_view_cancel_press(view);
 		break;
 	case FRONT_WHEEL:
 		error = browser_view_wheel(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
@@ -2733,6 +2813,8 @@ front_publish(
 	int shown;
 	int deferred;
 	int waiting;
+	int hidden;
+	int held;
 	int again;
 	int wake;
 	int error;
@@ -2758,9 +2840,15 @@ front_publish(
 	/*
 	 * The document's height and the scroll's range of the page laid out as it is now; but while a frame waits for the
 	 * present an animation frame waits for too, they stay as published: that frame's rendering update lays the page out
-	 * after its callbacks, and a layout now would be made again then.
+	 * after its callbacks, and a layout now would be made again then.  A view that is not seen lays nothing out either.
 	 */
-	if (waiting && front->latest != NULL && !front_commit_allowed(front, &next, started)) {
+	held = 0;
+	hidden = view_hidden(front->view);
+	if (hidden)
+		held = 1;
+	else if (front->latest != NULL && waiting && !front_commit_allowed(front, &next, started))
+		held = 1;
+	if (held) {
 		next.document_height = front->published.document_height;
 		next.largest_x = front->published.largest_x;
 		next.largest_y = front->published.largest_y;
@@ -3142,6 +3230,12 @@ front_commit_allowed(
 {
 	struct view_stats *stats;
 	int64_t navigation;
+	int hidden;
+
+	/* A view that is not seen commits no frame (the frame owed stays owed until it is seen). */
+	hidden = view_hidden(front->view);
+	if (hidden)
+		return 0;
 
 	/* The first frame, and a frame of another size (a resize's present is not delayed). */
 	if (front->latest == NULL)
@@ -3177,6 +3271,12 @@ front_commit_deadline(
 {
 	int64_t now;
 	int64_t wait;
+	int hidden;
+
+	/* A view that is not seen commits no frame, so it has no deadline to wake for. */
+	hidden = view_hidden(front->view);
+	if (hidden)
+		return;
 
 	/* Only a frame that waits for a present has a deadline. */
 	if (!front->dirty || front->present_seen || front->latest == NULL)
@@ -3526,6 +3626,7 @@ front_input_kind(
 	case FRONT_MOVE:
 	case FRONT_BUTTON:
 	case FRONT_LEAVE:
+	case FRONT_CANCEL_PRESS:
 	case FRONT_WHEEL:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:
@@ -4212,6 +4313,9 @@ front_open_copy(
 	}
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
+	copy->popup = request->popup;
+	copy->width = request->width;
+	copy->height = request->height;
 	return copy;
 }
 

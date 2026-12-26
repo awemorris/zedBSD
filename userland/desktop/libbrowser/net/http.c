@@ -51,6 +51,17 @@
 #define NET_HTTP_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
 
 /*
+ * The most room taken at once for bytes that a response only says will come:
+ * this many times the bytes that did come, and this many bytes, so that a
+ * false length does not take much memory.
+ */
+#define HTTP_ROOM_TIMES		8U
+#define HTTP_ROOM_MAX		((size_t)16U * 1024U * 1024U)
+
+/* A buffer with less room than this left is made larger before the next bytes come. */
+#define HTTP_ROOM_LOW		32768U
+
+/*
  * The largest header section of a response, in bytes: the status line, the
  * header lines and the empty line after them.  Other browsers' clients
  * refuse the same (256 KiB, as the field section of an HTTP/2 response).
@@ -168,6 +179,7 @@ static void http_last_token(const char *value, size_t length, struct http_header
 static int http_has_token(const char *value, size_t length, const char *name);
 static int http_headers_end(const unsigned char *raw, size_t length, size_t *scanned, size_t *end);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
+static void http_make_room(struct wb_buffer *buffer, size_t expected, size_t came);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
 static int http_case_differs(const char *text, const char *name, size_t length);
 static void http_hint_store(const struct net_url *url, const char *value, size_t length);
@@ -357,7 +369,10 @@ http_has_header(
 	return 0;
 }
 
-/* Appends the header lines a script gave, but the ones the connection decides itself. */
+/*
+ * Appends the header lines a script gave, but the ones the connection decides itself.  EINVAL when one is not a name
+ * without a space, a colon and a value without a CR, which a server may read as something else.
+ */
 static int
 http_append_script_headers(
 	struct wb_buffer *request,
@@ -368,17 +383,21 @@ http_append_script_headers(
 	const char *end;
 	const char *colon;
 	size_t length;
+	size_t text;
 	size_t index;
 	int skip;
 	int error;
 
-	/* Each line with a name before a colon, that is not forbidden. */
+	/* Each line that is not forbidden. */
 	error = 0;
 	while (error == 0 && lines != NULL && *lines != '\0') {
 		end = strchr(lines, '\n');
 		length = end == NULL ? strlen(lines) : (size_t)(end - lines) + 1U;
-		colon = memchr(lines, ':', length);
-		skip = colon == NULL || colon == lines;
+		text = end != NULL && end != lines && end[-1] == '\r' ? length - 2U : length;
+		colon = lines + strcspn(lines, ": \t\r\n");
+		if (colon == lines || *colon != ':' || memchr(lines, '\r', text) != NULL)
+			return EINVAL;
+		skip = 0;
 		for (index = 0; !skip && forbidden[index] != NULL; index++) {
 			if ((size_t)(colon - lines) == strlen(forbidden[index]) && http_case_differs(lines, forbidden[index], (size_t)(colon - lines)) == 0)
 				skip = 1;
@@ -765,6 +784,8 @@ net_http_request_text_send(
 	const char *target;
 	const char *method;
 	const char *coding;
+	size_t start;
+	size_t index;
 	int reads;
 	int error;
 
@@ -775,9 +796,23 @@ net_http_request_text_send(
 	target = url->path;
 	if (target[0] == '\0')
 		target = "/";
+	start = request->length;
 	error = wb_buffer_printf(request, "%s %s", method, target);
 	if (error == 0 && url->query != NULL)
 		error = wb_buffer_printf(request, "?%s", url->query);
+
+	/* Whoever made the request, nothing in the line but the one space may end a part of it, or the line. */
+	if (method[0] == '\0')
+		error = EINVAL;
+
+	/* Nor may a GET or a HEAD have a body, which a server that expects none reads as the next request. */
+	if (send != NULL && send->body != NULL && ((strlen(method) == 3U && !http_case_differs(method, "get", 3U)) ||
+	    (strlen(method) == 4U && !http_case_differs(method, "head", 4U))))
+		error = EINVAL;
+	for (index = start; error == 0 && index < request->length; index++) {
+		if ((request->data[index] <= 0x20U || request->data[index] == 0x7fU) && index != start + strlen(method))
+			error = EINVAL;
+	}
 	if (error == 0)
 		error = wb_buffer_printf(request, " HTTP/1.1\r\nHost: %s", url->host);
 	if (error == 0 && url->port >= 0)
@@ -1354,6 +1389,11 @@ net_http_frame(
 	/* An answer to HEAD has no body. */
 	if (headless)
 		net_http_framing_headless(framing);
+
+	/* A body of a known length has room made for what is still to come, before the buffer is full. */
+	if (framing->headers_done && !framing->done && !framing->conflict && framing->body_end > raw->length &&
+	    raw->capacity - raw->length < HTTP_ROOM_LOW)
+		http_make_room(raw, framing->body_end, raw->length);
 
 	/* Succeeded: the framing says how far the response goes. */
 	return 0;
@@ -2781,6 +2821,9 @@ http_dechunk(
 	size_t at;
 	int error;
 
+	/* The chunks' bytes are no more than the body with its size lines. */
+	http_make_room(out, length, length);
+
 	/* The walk from the first size line. */
 	net_http_chunks_init(&chunks);
 	at = 0;
@@ -2790,6 +2833,38 @@ http_dechunk(
 
 	/* Succeeded: the body is decoded. */
 	return 0;
+}
+
+/*
+ * Makes a buffer large enough for the length it is expected to reach, so that
+ * it is not grown and copied again and again as the bytes come.  came is how
+ * many bytes have come from the server for it, which bounds what is believed
+ * of the expected length.  Nothing depends on it: without the memory the
+ * buffer grows as usual.
+ */
+static void
+http_make_room(
+	struct wb_buffer *buffer,
+	size_t expected,
+	size_t came)
+{
+	int error;
+
+	/* Within the most taken at once (one byte less, for the NUL after the bytes). */
+	if (came < HTTP_ROOM_MAX / HTTP_ROOM_TIMES && expected > came * HTTP_ROOM_TIMES)
+		expected = came * HTTP_ROOM_TIMES;
+	if (expected > HTTP_ROOM_MAX - 1U)
+		expected = HTTP_ROOM_MAX - 1U;
+
+	/* The buffer is as large already, or is grown as its bytes come. */
+	if (expected <= buffer->length)
+		return;
+	error = wb_buffer_reserve(buffer, expected - buffer->length);
+	if (error != 0)
+		return;
+
+	/* Its bytes, none perhaps, end with the NUL. */
+	buffer->data[buffer->length] = '\0';
 }
 
 /*
@@ -2854,6 +2929,7 @@ http_decode_body(
 	const unsigned char *bytes;
 	size_t length;
 	size_t position;
+	size_t inflated;
 	unsigned flags;
 	int error;
 
@@ -2891,6 +2967,11 @@ http_decode_body(
 			response->undecoded = 1;
 			return 0;
 		}
+
+		/* The trailer's last four bytes say the inflated length. */
+		inflated = (size_t)bytes[length - 4U] | (size_t)bytes[length - 3U] << 8 | (size_t)bytes[length - 2U] << 16 |
+		    (size_t)bytes[length - 1U] << 24;
+		http_make_room(&decoded, inflated, length);
 		error = http_inflate(bytes + position, length - position, -MAX_WBITS, &decoded);
 	} else {
 		error = http_inflate(bytes, length, MAX_WBITS, &decoded);

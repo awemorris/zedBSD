@@ -145,7 +145,7 @@ const struct bind_interface bind_dom_string_map_interface = {
 };
 
 static int query_parse(struct vm_realm *realm, vm_value argument, const char *method, struct css_query **query);
-static int query_engine(struct bind_window *window, struct css_engine **engine);
+static int query_engine(struct bind_window *window, const struct css_query *query, struct css_engine **engine);
 static int query_root(struct vm_realm *realm, vm_value this_value, struct dom_node **root);
 static int query_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int query_find(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int all, vm_value *result);
@@ -153,6 +153,7 @@ static int token_list_element(struct vm_realm *realm, vm_value this_value, struc
 static int token_list_read(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object **tokens);
 static int token_list_write(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object *tokens);
 static int token_list_make(struct vm_realm *realm, vm_value this_value, unsigned kind, vm_value *result);
+static int token_list_element_this(struct vm_realm *realm, vm_value this_value, unsigned kind, struct dom_element **element);
 static int token_list_assign(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, const vm_value *args, unsigned count);
 static int token_list_supported(const struct vm_string *token, const char *name);
 static int token_list_index(const struct vm_object *tokens, const struct vm_string *token, uint32_t *index);
@@ -277,7 +278,7 @@ bind_matches(
 		return status;
 
 	/* The engine to match with. */
-	status = query_engine(window, &engine);
+	status = query_engine(window, query, &engine);
 	if (status != 0) {
 		css_query_destroy(query);
 		return status;
@@ -333,7 +334,7 @@ bind_closest(
 		return status;
 
 	/* The engine to match with. */
-	status = query_engine(window, &engine);
+	status = query_engine(window, query, &engine);
 	if (status != 0) {
 		css_query_destroy(query);
 		return status;
@@ -373,6 +374,69 @@ bind_closest(
 	return 0;
 }
 
+/* Checks that the receiver is an element implementing the interface of the requested DOMTokenList kind. */
+static int
+token_list_element_this(
+	struct vm_realm *realm,
+	vm_value this_value,
+	unsigned kind,
+	struct dom_element **element)
+{
+	struct dom_element *candidate;
+	int status;
+	int allowed;
+
+	/* Must first be a DOM element. */
+	status = query_element_this(realm, this_value, &candidate);
+	if (status != 0)
+		return status;
+
+	/* Checks the element interface for kinds narrower than Element.classList. */
+	allowed = 0;
+	switch (kind) {
+	case TOKEN_LIST_CLASS:
+		allowed = 1;
+		break;
+	case TOKEN_LIST_SANDBOX:
+		if (candidate->ns == DOM_NS_HTML && candidate->tag == DOM_TAG_IFRAME)
+			allowed = 1;
+		break;
+	case TOKEN_LIST_REL_LINK:
+		if (candidate->ns == DOM_NS_HTML && candidate->tag == DOM_TAG_LINK)
+			allowed = 1;
+		break;
+	case TOKEN_LIST_REL_ANCHOR:
+		if (candidate->ns == DOM_NS_HTML &&
+		    (candidate->tag == DOM_TAG_A || candidate->tag == DOM_TAG_AREA || candidate->tag == DOM_TAG_FORM)) {
+			allowed = 1;
+		} else if (candidate->ns == DOM_NS_SVG && candidate->tag == DOM_TAG_A) {
+			allowed = 1;
+		}
+		break;
+	case TOKEN_LIST_HTML_FOR:
+		if (candidate->ns == DOM_NS_HTML && candidate->tag == DOM_TAG_OUTPUT)
+			allowed = 1;
+		break;
+	case TOKEN_LIST_BLOCKING:
+		if (candidate->ns == DOM_NS_HTML &&
+		    (candidate->tag == DOM_TAG_SCRIPT || candidate->tag == DOM_TAG_LINK || candidate->tag == DOM_TAG_STYLE))
+			allowed = 1;
+		break;
+	default:
+		break;
+	}
+
+	/* Rejects elements that do not implement the property's interface. */
+	if (!allowed) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the element implements the interface for this token list kind. */
+	*element = candidate;
+	return 0;
+}
+
 /*
  * Makes the DOMTokenList of a kind over an element: it keeps the element's
  * object and the number of the kind.
@@ -389,9 +453,9 @@ token_list_make(
 	struct vm_object *list;
 	int status;
 
-	/* The element. */
+	/* The element implementing the property's interface. */
 	window = bind_window_of(realm);
-	status = query_element_this(realm, this_value, &element);
+	status = token_list_element_this(realm, this_value, kind, &element);
 	if (status != 0)
 		return status;
 
@@ -470,7 +534,7 @@ bind_class_list_set(
 		struct dom_element *element; \
 		int status; \
 		*result = VM_VALUE_UNDEFINED; \
-		status = query_element_this(realm, this_value, &element); \
+		status = token_list_element_this(realm, this_value, kind, &element); \
 		if (status != 0) \
 			return status; \
 		return token_list_assign(realm, element, &token_list_kinds[kind], args, count); \
@@ -563,7 +627,7 @@ query_find(
 		return status;
 
 	/* The engine to match with. */
-	status = query_engine(window, &engine);
+	status = query_engine(window, query, &engine);
 	if (status != 0) {
 		css_query_destroy(query);
 		return status;
@@ -690,14 +754,22 @@ query_parse(
 
 /*
  * Finds the style engine a script's selectors are matched with, readied
- * for a new query; NULL when the host has none.
+ * for a new query; NULL when the host has none.  A list that asks what
+ * the user is doing has those states brought up to date first.
  */
 static int
 query_engine(
 	struct bind_window *window,
+	const struct css_query *query,
 	struct css_engine **engine)
 {
+	unsigned states;
 	int error;
+
+	/* The states of the elements may be older than the tree: nothing has drawn it since what moved or left it. */
+	states = css_query_user_states(query);
+	if (states != 0U && window->host.user_states_settle != NULL)
+		window->host.user_states_settle(window->host.context);
 
 	/* Initial children use their own selector engine when no page host was installed. */
 	*engine = NULL;

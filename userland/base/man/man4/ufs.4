@@ -78,6 +78,9 @@ can stop taking writes in the same way when the block that a new file takes has
 a bad sector.
 When data of a file that is already on the volume cannot be written there, only
 that file loses it.
+A volume with the tail journal is different: the data of a file goes through its
+journal as the metadata does, so one write of a file's block that cannot be done
+stops the volume.
 .PP
 A write of the volume's metadata, or a flush of the disk's cache, that keeps
 failing also stops the volume.
@@ -88,6 +91,16 @@ until the volume is mounted again.
 A success starts the count over.
 A failure for want of memory or time, or because the medium is gone, does not
 count, and neither does a failed write of a file's data.
+.PP
+A block of a file that cannot be written is tried three times and then given up.
+For a block that the buffer cache holds, tries less than five seconds apart count
+as one.
+.BR fsync (2)
+fails while the block is being tried; once it is given up, each open of the
+file, a later one too, is told of the error once, by its next
+.BR fsync (2).
+The kernel log names the file or the place.
+Except in the cases above, the volume goes on.
 .PP
 On a volume without a journal, because of
 .B nojournal

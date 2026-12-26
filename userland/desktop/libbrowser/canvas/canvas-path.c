@@ -338,6 +338,7 @@ canvas_path_arc_to(
 	double radius)
 {
 	struct canvas_inverse inverse;
+	struct vec_point corner;
 	double current_x;
 	double current_y;
 	double x0;
@@ -364,6 +365,13 @@ canvas_path_arc_to(
 
 	/* A path with no subpath starts at the first point, which makes the arc a line to it. */
 	canvas_ensure_subpath(path, matrix, x1, y1);
+
+	/* Compares the mapped corner against the stored current point to avoid inverse-rounding drift. */
+	corner = canvas_map(matrix, x1, y1);
+	if (corner.x == path->current.x && corner.y == path->current.y) {
+		canvas_path_line_to(path, matrix, x1, y1);
+		return;
+	}
 
 	/* The current point in the user's space; a transform that does not invert has none. */
 	error = canvas_matrix_invert(&inverse, matrix);

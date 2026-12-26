@@ -48,7 +48,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `dirname` | Base | dir | supported | P | installed |
 | `du` | Base | dir | supported | P | installed |
 | `echo` | Base | dir+builtin | supported | H | installed; shell case(s) b49 as expected |
-| `ed` | Base | dir | partial | R | userland/base/ed/main.c: byte counts are written after the reads and writes of the first file, `r` and `w`, and `-s` stops them. The commands `e`, `E`, `G`, `j`, `k`, `l`, `m`, `P`, `t`, `V` and `!` are absent, and so are `!command` as the file of `r` and `w`, and addresses by a regular expression, a mark or an offset. `h` is accepted and writes nothing, a `,` or `;` needs an address on both sides, and `w` of an empty buffer is refused |
+| `ed` | Base | dir | partial | R | userland/base/ed/main.c: byte counts are written after the reads and writes of the first file, `r` and `w`, and `-s` stops them. The commands `e`, `E`, `G`, `j`, `k`, `l`, `m`, `P`, `t`, `V` and `!` are absent, and so are `!command` as the file of `r` and `w`, and addresses by a mark. `h` is accepted and writes nothing, and `w` of an empty buffer is refused |
 | `env` | Base | dir | supported | P | installed |
 | `ex` | UP | dir | partial | P | the package `userland/base/ex` builds `ex` from the sources of `userland/base/vi`; the edit options, `EXINIT`, `.exrc`, `map`, `abbreviate`, `preserve` and `recover` are implemented, but `tag` and `-t` are not (they need `ctags`, which is missing) |
 | `expand` | Base | dir | supported | P | installed |
@@ -189,6 +189,14 @@ Not changed, so still in byte order: `diff -r` (the order of the names in a dire
 `nl`, `csplit` and `compress` (with `uncompress`), and `pgrep` and `pkill`, which the standard does not have, call `setlocale(LC_ALL, "")` at start: the regular expressions of `nl`, `csplit`, `pgrep` and `pkill` match characters of the locale, `nl -d` takes one or two characters of it, and `compress` compares the answer to its question with `YESEXPR` of the locale. Read in the source and run in a host test, not on a target.
 
 `cut` calls `setlocale(LC_CTYPE, "")` too: `-c` counts characters, `-b -n` writes a character whole when its last byte is selected, and `-d` takes one character of several bytes. A byte that is part of no character is a character of its own. Read in the source (userland/base/wc/main.c, userland/base/cut/main.c); run in a host test (tests/text-character-tools-host-test.sh), not on a target.
+
+`fold`, `expand`, `unexpand`, `pr` and `fmt` call `setlocale(LC_ALL, "")` at start and count display columns using the locale (`fold -b` still counts bytes, and `pr` rejects multibyte arguments to `-e`, `-i`, `-n` and `-s`). A byte that is part of no character is kept unchanged and counts as one column. Run in a host test (tests/text-character-tools-host-test.sh), not on a target.
+
+`uniq`, `join` and `paste` call `setlocale(LC_ALL, "")` at start: `uniq -s` and `-w` count characters and `-i` folds case with `towlower`, `join -t` takes one multibyte character, and `paste -d` cycles through multibyte delimiter characters. A byte that is part of no character counts as one character and is kept unchanged. Run in a host test (tests/text-character-tools-host-test.sh), not on a target.
+
+`tr` calls `setlocale(LC_ALL, "")` at start and operates on characters of the locale (code points in UTF-8, with invalid bytes mapped to distinct codes and emitted unchanged), supporting multibyte ranges, repeats, classes (`iswctype`) and paired `[:lower:]`/`[:upper:]` case conversion (`towupper`/`towlower`). Run in a host test (tests/text-character-tools-host-test.sh), not on a target.
+
+`sort` calls `setlocale(LC_ALL, "")` at start: `-t` takes one multibyte character, `-k` character positions count characters of the locale, `-f` folds with `towupper`, `-d` keeps `iswalnum` and ASCII blanks, and `-i` keeps `iswprint` (invalid bytes are ignored by `-d`/`-i` and kept unchanged by `-f`). Run in a host test (tests/text-character-tools-host-test.sh), not on a target.
 
 `awk` calls `setlocale(LC_ALL, "")` at start: `length`, `substr`, `index`, `match` (with `RSTART`, `RLENGTH` and the positions of its array), the width and precision of `printf`, `%c` and an empty `FS` take characters of the locale, and `toupper` and `tolower` change its letters. A byte that is part of no character is a character of its own. Values stay byte strings, and only these functions count characters (userland/base/awk/text.c). Run in a host test (tests/text-regex-tools-host-test.sh), not on a target; the test takes the case mapping of the host, while in `C.UTF-8` without a locale table the C library of zedBSD changes the case of ASCII and Latin-1 letters only (read in src/libc/wide.c).
 

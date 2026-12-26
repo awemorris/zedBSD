@@ -61,6 +61,12 @@ int css_intern_shadows(struct css_intern *table, const struct css_shadow *shadow
 /* Finds or adds the value of the lists of a background's layers (one value), as css_intern_filters does. */
 int css_intern_backgrounds(struct css_intern *table, const struct css_background_more *more, const struct css_background_more **kept);
 
+/* Finds or adds one computed offset-path descriptor (zeroed before filling), as css_intern_backgrounds does. */
+int css_intern_offset_path(struct css_intern *table, const struct css_offset_path *path, const struct css_offset_path **kept);
+
+/* Finds or adds a NUL-terminated path() data string of length bytes (excluding NUL). */
+int css_intern_offset_data(struct css_intern *table, const char *data, size_t length, const char **kept);
+
 /* The sweep: every value starts unmarked, the owners mark theirs, and the unmarked are freed (returns how many). */
 void css_intern_mark_begin(struct css_intern *table);
 void css_intern_mark_style(struct css_intern *table, const struct css_style *style);

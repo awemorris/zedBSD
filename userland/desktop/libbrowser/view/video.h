@@ -75,7 +75,7 @@ struct view_video *view_video_of(const struct browser_view *view);
 
 /* The pages' side: the view's page and its frames' pages, each on its own thread (a layer is used by the page that made it). */
 uint32_t view_video_layer_new(struct view_video *video);
-int view_video_caps(struct view_video *video);
+int view_video_caps(struct view_video *video, int width, int height);
 int view_video_claim(struct view_video *video, uint32_t layer);
 void view_video_unclaim(struct view_video *video, uint32_t layer);
 struct browser_video_picture *view_video_picture_new(struct media_frame *frame);

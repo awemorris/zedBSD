@@ -19,7 +19,8 @@ enum xml_node_type {
 	XML_TEXT,
 	XML_CDATA,
 	XML_COMMENT,
-	XML_PI
+	XML_PI,
+	XML_DOCTYPE
 };
 
 /* One immutable UTF16 view remains valid until the entire owning model is destroyed. */
@@ -80,6 +81,8 @@ struct xml_error {
 
 /* The input was decoded before parsing, so any well-formed declared encoding name is accepted. */
 #define XML_PARSE_DECODED	0x1U
+/* On a non-ENOMEM parse failure, publish the partial tree built so far instead of destroying it. */
+#define XML_PARSE_PARTIAL	0x2U
 
 /* Successful parse publishes one owning model; every failure leaves *document NULL. */
 int xml_document_parse(struct xml_document **document, const unsigned char *bytes, size_t length, struct xml_error *error);

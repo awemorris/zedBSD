@@ -40,6 +40,8 @@
 #include <kern/vm-commit.h>
 
 char *strstr(const char *, const char *);
+void __asan_poison_memory_region(const volatile void *, size_t);
+void __asan_unpoison_memory_region(const volatile void *, size_t);
 
 /* The address of page n of the mappings. */
 #define AT(n)		(BASE + (uintptr_t)(n) * PAGE_SIZE)
@@ -1563,6 +1565,82 @@ run_brk_shrink_middle(
 	CHECK(stats_wired() == 4);
 }
 
+/* Checks that pages [first, past) of the break are there with their mappings, or are all gone. */
+static void
+expect_brk_pages(
+	struct vmspace *vm,
+	unsigned first,
+	unsigned past,
+	int there)
+{
+	uintptr_t address;
+	struct vm_page *page;
+	struct fake_pte *entry;
+	unsigned index;
+
+	for (index = first; index < past; index++) {
+		address = BRK_BASE + (uintptr_t)index * PAGE_SIZE;
+		page = vmspace_find_page(vm->regions, address);
+		entry = pte_find(vm->space, address);
+		CHECK((page != NULL) == there);
+		CHECK((entry != NULL) == there);
+	}
+}
+
+/*
+ * A small shrink of a large break frees the tail alone, without a look at
+ * the pages that stay: one of them cannot be read while the break shrinks.
+ */
+static void
+run_brk_shrink_large(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *low;
+	uintptr_t result;
+	unsigned index;
+
+	/* A break of 200 pages with every page but one of the tail touched. */
+	vm = space_new();
+	CHECK(vmspace_set_brk_start(vm, BRK_BASE, 0) == 0);
+	CHECK(vmspace_brk(vm, BRK_BASE + 200U * PAGE_SIZE, &result) == 0);
+	for (index = 0; index < 200U; index++) {
+		if (index != 197U)
+			fault(vm, BRK_BASE + (uintptr_t)index * PAGE_SIZE,
+			    HAL_SPACE_WRITE);
+	}
+	CHECK(vm->regions->page_index != NULL);
+	CHECK(vm->regions->page_count == 199);
+
+	/* Four pages go; the first page is far from them on the list and in the index. */
+	low = vmspace_find_page(vm->regions, BRK_BASE);
+	CHECK(low != NULL);
+	__asan_poison_memory_region(low, sizeof(*low));
+	CHECK(vmspace_brk(vm, BRK_BASE + 196U * PAGE_SIZE, &result) == 0);
+	__asan_unpoison_memory_region(low, sizeof(*low));
+	CHECK(vm->regions->size == 196U * PAGE_SIZE);
+	CHECK(vm->regions->page_count == 196);
+	CHECK(committed == 196);
+	expect_brk_pages(vm, 0, 196, 1);
+	expect_brk_pages(vm, 196, 200, 0);
+
+	/* A tail larger than what is touched goes by the list. */
+	CHECK(vmspace_brk(vm, BRK_BASE + 1000U * PAGE_SIZE, &result) == 0);
+	fault(vm, BRK_BASE + 999U * PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(vm->regions->page_index != NULL);
+	CHECK(vmspace_brk(vm, BRK_BASE + 100U * PAGE_SIZE, &result) == 0);
+	CHECK(vm->regions->page_count == 100);
+	CHECK(committed == 100);
+	expect_brk_pages(vm, 0, 100, 1);
+	expect_brk_pages(vm, 100, 200, 0);
+	expect_brk_pages(vm, 999, 1000, 0);
+
+	/* The whole break goes with its region. */
+	CHECK(vmspace_brk(vm, BRK_BASE, &result) == 0);
+	CHECK(vm->regions == NULL);
+	CHECK(committed == 0);
+}
+
 /* The end of a space gives back its locked pages before its commit. */
 static void
 run_destroy(
@@ -2182,6 +2260,7 @@ static const struct test_case lock_cases[] = {
 	{ "spare_nomem_unlock", run_spare_nomem_unlock },
 	{ "brk_shrink", run_brk_shrink },
 	{ "brk_shrink_middle", run_brk_shrink_middle },
+	{ "brk_shrink_large", run_brk_shrink_large },
 	{ "destroy", run_destroy },
 	{ "prot_none", run_prot_none },
 	{ "shared_file", run_shared_file },

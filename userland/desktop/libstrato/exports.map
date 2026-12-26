@@ -1,0 +1,14 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/* Only StratoHAL's calls leave the library. */
+{
+	global:
+		hal_*;
+	local:
+		*;
+};

@@ -395,6 +395,16 @@ KERN_SOURCES += \
 KERN_MANPAGES += vf2-ethernet
 endif
 
+# [Moonphaser SoC v1 SD card slot driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_MP1_SDIO)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_MP1_SDIO=1
+KERN_SOURCES += \
+	src/drivers/platform/mp1/mp1-mmc.c \
+	src/drivers/mmc/sd-card.c \
+	src/drivers/mmc/mmc-slot.c
+KERN_MANPAGES += mp1-mmc
+endif
+
 # [PC/AT NE2000-compatible ISA Ethernet driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_NE2000)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_NE2000=1
@@ -1256,11 +1266,26 @@ KERN_REQ_FIRMWARE += powervr-firmware wave511-firmware
 endif
 
 # [GHCI GPU driver]
+# The driver, for a PCI function or a device tree node or both.
+ifneq ($(filter y,$(CONFIG_DRIVER_PCI_GHCI) $(CONFIG_DRIVER_FDT_GHCI)),)
+KERN_SOURCES += \
+	src/drivers/gpu/ghci/ghci.c
+
+# The PCI binding.
 ifneq ($(filter y,$(CONFIG_DRIVER_PCI_GHCI)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_PCI_GHCI=1
 KERN_SOURCES += \
-	src/drivers/gpu/ghci/ghci.c \
-	src/drivers/gpu/ghci/pci-attach.c \
+	src/drivers/gpu/ghci/pci-attach.c
+endif
+
+# The device tree binding.
+ifneq ($(filter y,$(CONFIG_DRIVER_FDT_GHCI)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_FDT_GHCI=1
+KERN_SOURCES += \
+	src/drivers/gpu/ghci/fdt-attach.c
+endif
+
+KERN_SOURCES += \
 	src/drivers/gpu/ghci/cp.c \
 	src/drivers/gpu/ghci/recover.c \
 	src/drivers/gpu/ghci/service.c \

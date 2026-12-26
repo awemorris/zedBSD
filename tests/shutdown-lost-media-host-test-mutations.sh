@@ -89,10 +89,6 @@ mutate sync-forgives "$MOUNT" 's/error = mount_sync_every\(0\);/error = mount_sy
 mutate status-before-sync "$MOUNT" 's/\t\t\tmedia_error = disk_media_status\(snapshot\[index\]->m_disk\);\n//; s/\t\terror = mount_sync\(snapshot\[index\]\);\n/\t\tmedia_error = 0;\n\t\tif (snapshot[index]->m_disk != NULL)\n\t\t\tmedia_error = disk_media_status(snapshot[index]->m_disk);\n\t\terror = mount_sync(snapshot[index]);\n/' lost-in-sync
 # A volume that answers success for a lost medium is not named.
 mutate silent-loss "$MOUNT" 's/if \(final && snapshot\[index\]->m_disk != NULL\)/if (final \&\& error != 0 \&\& snapshot[index]->m_disk != NULL)/' lost-silent
-# The writer's drain forgives nothing.
-mutate drain-strict "$WRITEBACK" 's/(media_error = disk_media_status\(policies\[index\]\.mount->m_disk\);\n\t\t\tif \(media_error )!= 0\)/${1}== -1)/' lost-writeback
-# The writer's drain forgives a volume that is there.
-mutate drain-forgives "$WRITEBACK" 's/(media_error = disk_media_status\(policies\[index\]\.mount->m_disk\);\n\t\t\tif \(media_error )!= 0\)/${1}!= -1)/' failing-drain
 # No worker is kept for the pages of a lost medium.
 mutate never-stranded "$WRITEBACK" 's/stranded = worker_stranded\(&workers\[index\]\);/stranded = worker_stranded(\&workers[index]) * 0;/' lost-writeback
 # A worker is kept for dirty pages whether its medium is there or not.

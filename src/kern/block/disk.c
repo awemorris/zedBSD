@@ -115,6 +115,7 @@ struct bio_async_endpoint {
 
 extern struct thread *thread_current(void) __attribute__((weak));
 extern void shutdown_limit_request(uint64_t, int) __attribute__((weak));
+extern void shutdown_limit_written(uint64_t) __attribute__((weak));
 extern bool hal_irq_disable(void) __attribute__((weak));
 extern void hal_irq_enable(void) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
@@ -2200,6 +2201,10 @@ bio_wait(
 		/* A shutdown counts the time of a failed request; a successful one ends the count so far. */
 		if (shutdown_limit_request != NULL)
 			shutdown_limit_request(bio->b_submitted, error);
+
+		/* What was written is said on the screen when the shutdown lasts. */
+		if (shutdown_limit_written != NULL && error == 0 && bio->b_op == BIO_WRITE)
+			shutdown_limit_written(bio->b_transferred);
 		return error;
 	}
 
@@ -2626,6 +2631,27 @@ disk_failure_next(
 	/* Succeeded: the tries are used up, and the count starts over. */
 	*failures = 0;
 	return 1;
+}
+
+/*
+ * Forgets the cache flushes that failed on a disk, so that the volume that
+ * comes after the one they were counted for starts from none.
+ */
+void
+disk_failures_forget(
+	struct disk *disk)
+{
+	struct disk *leaf;
+	unsigned long irq;
+
+	/* The count is kept on the disk synced, under its leaf's lock. */
+	leaf = disk_leaf(disk);
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	disk->d_flush_failures = 0;
+	disk->d_flush_seen = leaf->d_flush_good;
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
 }
 
 /*

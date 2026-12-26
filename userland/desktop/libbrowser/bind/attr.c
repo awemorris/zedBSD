@@ -252,8 +252,9 @@ bind_get_attribute_node(
 	if (status != 0)
 		return status;
 
-	/* HTML elements match names in lower case. */
-	record = dom_element_find_attribute_qualified(element, name, element->ns == DOM_NS_HTML);
+	/* HTML elements in HTML documents match names in lower case. */
+	record = dom_element_find_attribute_qualified(element, name,
+	    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML);
 
 	/* Its Attr, or null. */
 	status = attr_find_or_null(realm, element, record, result);
@@ -364,7 +365,8 @@ bind_remove_attribute_node(
 
 	/* Only an Attr of this element can be taken off it. */
 	if (attr->owner != element) {
-		status = bind_throw_dom(realm, "NotFoundError", "The attribute is not on this element.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.");
 		return status;
 	}
 
@@ -440,7 +442,7 @@ bind_set_attribute_ns(
 	roots[2] = &value->cell;
 
 	/* The names are checked and split; the local name keeps its case. */
-	status = bind_validate_and_extract(realm, uri, qualified, 1, &prefix, &local);
+	status = bind_validate_and_extract(realm, uri, qualified, 2, &prefix, &local);
 	if (status != 0)
 		goto cleanup;
 	if (prefix != NULL)
@@ -1153,7 +1155,8 @@ map_get_own(
 			return 0;
 
 		/* The first attribute whose qualified name this is (an HTML element folds the key's case). */
-		record = dom_element_find_attribute_qualified(element, name, element->ns == DOM_NS_HTML);
+		record = dom_element_find_attribute_qualified(element, name,
+		    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML);
 		if (record == NULL)
 			return 0;
 
@@ -1204,7 +1207,7 @@ map_own_keys(
 	}
 
 	/* Then each attribute's qualified name. */
-	fold = element->ns == DOM_NS_HTML;
+	fold = element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML;
 	for (index = 0; index < element->attribute_count; index++) {
 		status = attr_qualified(heap, &element->attributes[index], &name);
 		if (status != 0)
@@ -1286,7 +1289,8 @@ map_define(
 	/* A name an attribute answers to has no setter. */
 	element = (struct dom_element *)vm_value_as_cell(object->internal);
 	name = (struct vm_string *)vm_value_as_cell(key);
-	if (dom_element_find_attribute_qualified(element, name, element->ns == DOM_NS_HTML) != NULL)
+	if (dom_element_find_attribute_qualified(element, name,
+	    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML) != NULL)
 		*handled = 1;
 
 	/* Succeeded: the VM tells a refusal from an ordinary definition. */
@@ -1441,8 +1445,9 @@ map_get_named_item(
 	if (status != 0)
 		return status;
 
-	/* HTML elements match names in lower case. */
-	record = dom_element_find_attribute_qualified(element, name, element->ns == DOM_NS_HTML);
+	/* HTML elements in HTML documents match names in lower case. */
+	record = dom_element_find_attribute_qualified(element, name,
+	    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML);
 	status = attr_find_or_null(realm, element, record, result);
 	if (status != 0)
 		return status;
@@ -1545,7 +1550,8 @@ map_remove_named_item(
 		return status;
 
 	/* An attribute the element lacks cannot be removed. */
-	record = dom_element_find_attribute_qualified(element, name, element->ns == DOM_NS_HTML);
+	record = dom_element_find_attribute_qualified(element, name,
+	    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML);
 	if (record == NULL) {
 		status = bind_throw_dom(realm, "NotFoundError", "The attribute was not found.");
 		return status;

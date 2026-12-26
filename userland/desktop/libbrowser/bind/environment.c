@@ -156,6 +156,7 @@ struct environment_visibility {
 struct environment_timeline {
 	struct vm_cell cell;
 	struct wb_vector entries;
+	/* The anchor of the window the timeline measures. */
 	struct vm_object *owner_global;
 	struct vm_object *mark_prototype;
 	struct vm_object *list_prototype;
@@ -1032,15 +1033,15 @@ bind_environment_trace(
 	VM_HEAP_VISIT_FIELD(heap, window->performance_timeline);
 	VM_HEAP_VISIT_FIELD(heap, window->structured_clone);
 
-	/* A layout observer with entries waits for their delivery; one that only watches is kept by its targets. */
+	/* A layout observer with entries waits for their delivery; one that only watches is kept by its targets.  From the last, as the clear of one handed over may put the last one in its place. */
 	pending = window->layout_pending.items;
-	for (index = 0; index < window->layout_pending.count; index++) {
-		observer = (struct environment_layout_observer *)pending[index];
+	for (index = window->layout_pending.count; index > 0; index--) {
+		observer = (struct environment_layout_observer *)pending[index - 1U];
 		if (observer->records.count != 0) {
-			vm_heap_visit(heap, &pending[index]);
+			vm_heap_visit(heap, &pending[index - 1U]);
 		} else {
 			/* The cell may not be marked yet: it may be handed over, as its clear runs before the sweep. */
-			vm_heap_add_weak(heap, pending[index], &environment_layout_weak_part);
+			vm_heap_add_weak(heap, pending[index - 1U], &environment_layout_weak_part);
 		}
 	}
 
@@ -1299,15 +1300,21 @@ bind_environment_attribute_mutation(
 	struct vm_string *old_value)
 {
 	struct bind_window *window;
+	struct bind_window *toggle_window;
 	int handler_type;
 	int existed;
 	int toggled;
 	int exclusive;
+	int linked;
+	int named;
 	int status;
 
 	window = document->view;
 	if (window != NULL && window->detached)
 		window = NULL;
+	toggle_window = bind_document_window(document);
+	if (toggle_window != NULL && toggle_window->detached)
+		toggle_window = NULL;
 
 	/* Whether it is an event handler content attribute, decided before anything allocates. */
 	handler_type = -1;
@@ -1315,9 +1322,20 @@ bind_environment_attribute_mutation(
 		handler_type = bind_handler_attribute_type(element, name);
 	existed = old_value != NULL;
 
+	/* Whether an SVG script's file reference, href or xlink:href, is now set (a new value of one counts). */
+	linked = 0;
+	if ((ns == DOM_NS_NONE || ns == DOM_NS_XLINK) && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SCRIPT) {
+		/* The tag is looked up without case; the script is the one named in lower case. */
+		named = vm_string_equal_ascii(name, "href");
+		if (named)
+			named = vm_string_equal_ascii(element->local_name, "script");
+		if (named && dom_element_find_attribute(element, ns, name) != NULL)
+			linked = 1;
+	}
+
 	/* Whether a details element's open attribute came or went (not a new value of one it had), also decided first. */
 	toggled = 0;
-	if (window != NULL && ns == DOM_NS_NONE &&
+	if (toggle_window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
 	    vm_string_equal_ascii(name, "open"))
 		toggled = existed != (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL);
@@ -1345,6 +1363,19 @@ bind_environment_attribute_mutation(
 	    window->host.image != NULL &&
 	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "srcset") || vm_string_equal_ascii(name, "sizes") ||
 	     vm_string_equal_ascii(name, "crossorigin") || (vm_string_equal_ascii(name, "loading") && !element->image_watched)) &&
+	    !bind_template_inert(&element->node)) {
+		status = bind_image_update_queue(window, element);
+		if (status != 0)
+			return status;
+	}
+
+	/* An SVG <image> whose href or CORS mode changed loads it again, its load or error event to follow. */
+	if (window != NULL &&
+	    element->ns == DOM_NS_SVG &&
+	    element->tag == DOM_TAG_IMAGE &&
+	    window->host.image != NULL &&
+	    ((ns == DOM_NS_NONE && (vm_string_equal_ascii(name, "href") || vm_string_equal_ascii(name, "crossorigin"))) ||
+	     (ns == DOM_NS_XLINK && vm_string_equal_ascii(name, "href"))) &&
 	    !bind_template_inert(&element->node)) {
 		status = bind_image_update_queue(window, element);
 		if (status != 0)
@@ -1389,16 +1420,34 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
-	/* A script element that gains a src is prepared, through the insertion hook. */
-	if (window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
+	/* A script element whose src is set is prepared, through the insertion hook; one in a document without a window is only marked started, by the window the document is of. */
+	if (toggle_window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
-	    window->host.node_inserted != NULL &&
+	    toggle_window->host.node_inserted != NULL &&
 	    vm_string_equal_ascii(name, "src") &&
 	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
-		status = window->host.node_inserted(window->host.context, &element->node);
+		status = toggle_window->host.node_inserted(toggle_window->host.context, &element->node);
 		if (status != 0)
 			return status;
 	}
+
+	/* An SVG script that gains or changes its file reference is prepared the same way. */
+	if (toggle_window != NULL && linked && toggle_window->host.node_inserted != NULL) {
+		status = toggle_window->host.node_inserted(toggle_window->host.context, &element->node);
+		if (status != 0)
+			return status;
+	}
+
+	/* One in a document whose window is gone is marked started. */
+	if (toggle_window == NULL && ns == DOM_NS_NONE &&
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SCRIPT) &&
+	    vm_string_equal_ascii(name, "src") && dom_is_connected(&element->node) &&
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL)
+		element->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
+	/* So is an SVG one there that gained or changed its file reference. */
+	if (toggle_window == NULL && linked && dom_is_connected(&element->node))
+		element->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
 	/* An event handler content attribute's change reaches its handler. */
 	if (handler_type >= 0) {
@@ -1409,7 +1458,7 @@ bind_environment_attribute_mutation(
 
 	/* A details element that opened or closed tells of it in a toggle task (one for all the changes before it runs). */
 	if (toggled) {
-		status = bind_details_queue_toggle(window, element);
+		status = bind_details_queue_toggle(toggle_window, element);
 		if (status != 0)
 			return status;
 	}
@@ -1787,7 +1836,7 @@ environment_install_performance(
 
 	/* Initialize all traced storage before publishing the payload to the rooted wrapper. */
 	wb_vector_init(&timeline->entries, sizeof(vm_value));
-	timeline->owner_global = realm->global;
+	timeline->owner_global = realm->anchor;
 	timeline->mark_prototype = window->prototypes[BIND_PERFORMANCE_MARK];
 	timeline->list_prototype = window->prototypes[BIND_PERFORMANCE_OBSERVER_ENTRY_LIST];
 	wb_vector_init(&timeline->observers, sizeof(vm_value));

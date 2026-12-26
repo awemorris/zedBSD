@@ -229,6 +229,16 @@ kern_ticks_to_ms(
 	return ticks;
 }
 
+int
+kern_log_write_unblocked(
+	const char *bytes,
+	size_t length)
+{
+	(void)bytes;
+	(void)length;
+	return 0;
+}
+
 void
 kern_logf(
 	const char *format,

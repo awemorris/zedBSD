@@ -29,6 +29,36 @@
 /* The deepest element nesting searched for a link (the parser caps nesting too). */
 #define LINK_DEPTH 512
 
+/* A local file's extension, lowercase, and the type it declares. */
+struct link_media_type {
+	const char *extension;
+	const char *type;
+};
+
+/* The extensions of the pictures, sounds and videos the page shows in a document of their own (page_file_mime). */
+static const struct link_media_type link_media_types[] = {
+	{ "png", "image/png" },
+	{ "jpg", "image/jpeg" },
+	{ "jpeg", "image/jpeg" },
+	{ "gif", "image/gif" },
+	{ "webp", "image/webp" },
+	{ "avif", "image/avif" },
+	{ "bmp", "image/bmp" },
+	{ "ico", "image/x-icon" },
+	{ "mp4", "video/mp4" },
+	{ "m4v", "video/mp4" },
+	{ "webm", "video/webm" },
+	{ "mov", "video/quicktime" },
+	{ "mp3", "audio/mpeg" },
+	{ "m4a", "audio/mp4" },
+	{ "aac", "audio/aac" },
+	{ "ogg", "audio/ogg" },
+	{ "oga", "audio/ogg" },
+	{ "opus", "audio/ogg" },
+	{ "flac", "audio/flac" },
+	{ "wav", "audio/wav" },
+};
+
 static int link_resolve(const char *base, const char *href, struct net_url *target);
 static int link_named(const char *scheme, const char *name);
 static int link_base_local(const char *base);
@@ -872,6 +902,13 @@ page_file_mime(
 	if (same == 0)
 		return "text/css";
 
+	/* The pictures, sounds and videos a document of their own shows. */
+	for (index = 0; index < sizeof(link_media_types) / sizeof(link_media_types[0]); index++) {
+		same = strcmp(lower, link_media_types[index].extension);
+		if (same == 0)
+			return link_media_types[index].type;
+	}
+
 	/* Unrecognized local formats cannot silently become HTML or XML documents. */
 	return "application/octet-stream";
 }
@@ -898,8 +935,9 @@ page_image_at(
 	int is_element;
 	int error;
 
-	/* Nothing yet; an unlaid page has no image geometry. */
+	/* Nothing yet; the page as it is now (a listener may have changed it), and an unlaid page has no image geometry. */
 	*bitmap = NULL;
+	(void)page_layout_current(page);
 	if (!page->laid_out || page->layout.root == NULL)
 		return ENOENT;
 

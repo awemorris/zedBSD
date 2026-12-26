@@ -236,6 +236,9 @@ struct page_media {
 	uint64_t quality_decoded;	/* the pictures decoded by the engines closed since the load */
 	uint64_t quality_dropped;	/* the pictures those engines dropped unseen */
 
+	/* While the page is not seen: when to look again for the next picture let go, in milliseconds; 0 when not known. */
+	int let_go_wait;
+
 	/* The video layer: its number in the view's board (0 for none), and how the pictures reach the page (page_media_route). */
 	uint32_t layer_id;
 	int route;
@@ -246,6 +249,8 @@ struct page_media {
 	/* The layer was refused (a picture the compositor cannot show), or the decoder gives no pictures the GPU holds: not asked for again until the next engine. */
 	int layer_refused;
 	int gpu_denied;
+	/* The log was told that the video is larger than the largest layer; once until the next engine. */
+	int layer_too_large;
 	/* The scaler of the pictures in the CPU's memory taken. */
 	struct media_scaler *scaler;
 	/*

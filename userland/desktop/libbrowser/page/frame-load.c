@@ -40,6 +40,8 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* The source is a javascript: URL, which runs in the frame and fetches nothing. */
+	int script;
 	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
 	struct bind_origin initiator;
 	int initiated;
@@ -165,6 +167,8 @@ static int frame_load_send(struct page *page, struct dom_element *element, struc
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
+static int frame_source_script(struct dom_element *element, struct vm_string *source, struct wb_buffer *location, int *script);
+static int frame_load_javascript(struct frame_load *load, int *shown);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
@@ -178,18 +182,17 @@ static int frame_load_secure_above(struct page *page, struct dom_element *elemen
 static int frame_load_mixed(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_hop_rules(struct page *page, struct dom_element *element, struct wb_buffer *rules);
 static int frame_load_form_refused(struct frame_load *load);
-static int frame_load_csp(struct dom_element *element, const char *url, const char *asked, int *allowed);
+static int frame_load_csp(struct dom_element *element, int document, const char *url, const char *asked, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
-static int frame_load_parse(struct frame_load *load, struct dom_document **document);
-static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
-static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent);
+static int frame_load_parse(struct frame_load *load, struct dom_document **document, struct page_document_choice *choice);
+static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
+static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
-static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
 static int frame_load_waiting(struct page *page, const struct frame_load *load, struct bind_window *window);
@@ -476,6 +479,15 @@ frame_load_asks(
 {
 	struct bind_window *child;
 	int blank;
+	int script;
+	int error;
+
+	/* A javascript: URL of an iframe's src runs in the document shown: nothing is left to ask. */
+	if (element->tag == DOM_TAG_IFRAME && target != NULL && dom_attribute_ascii(element, "srcdoc") == NULL) {
+		error = frame_source_script(element, target, NULL, &script);
+		if (error == 0 && script)
+			return 0;
+	}
 
 	/* A frame of another agent. */
 	if (element->frame_remote != NULL)
@@ -1004,6 +1016,47 @@ frame_source_blank(
 }
 
 /*
+ * Tells whether an iframe's source is a javascript: URL, resolving it as
+ * frame_source_blank does; location (NULL: not wanted) is given its
+ * serialization then.  Returns 0, or ENOMEM.
+ */
+static int
+frame_source_script(
+	struct dom_element *element,
+	struct vm_string *source,
+	struct wb_buffer *location,
+	int *script)
+{
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	int error;
+
+	*script = 0;
+	wb_buffer_init(&raw);
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(source, &raw);
+	if (error == 0)
+		error = bind_reflection_base(element->node.document, &base);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+	if (error == 0 && parsed.scheme != NULL && strcmp(parsed.scheme, "javascript") == 0) {
+		*script = 1;
+		if (location != NULL)
+			error = net_url_serialize(&parsed, 0, location);
+	}
+
+	/* Only exhaustion is an error; an unparsable source is no script. */
+	net_url_release(&base);
+	net_url_release(&parsed);
+	wb_buffer_release(&raw);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/*
  * Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an
  * iframe do.  Its browsing context (a realm and a window, and the prelude run in it) is made by a script's first look at
  * it, or by a press in it, not here: an iframe nothing looks into costs no context.  What the context takes from the
@@ -1070,6 +1123,7 @@ frame_iframe_inserted(
 
 		/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
 		child->showing = 1;
+		child->element_loaded = 1;
 	}
 
 	/* Only the element hears the event: the blank document was complete from its start. */
@@ -1550,6 +1604,8 @@ frame_load_send(
 	int remote;
 	int revalidate;
 	int malformed;
+	int script;
+	int blank_loaded;
 	int error;
 
 	/* Whether this load is a reload, taken by it alone. */
@@ -1569,6 +1625,9 @@ frame_load_send(
 		if (error != 0)
 			return 0;
 	}
+
+	/* Whether the insertion had loaded the blank document whose window is not made yet, asked before the attempt moves on. */
+	blank_loaded = bind_frame_blank_waits(element);
 
 	/* Publish attempted source identity before any callback or recursively observed checkpoint. */
 	element->child_source = source;
@@ -1604,10 +1663,28 @@ frame_load_send(
 	memset(&base, 0, sizeof(base));
 	memset(&parsed, 0, sizeof(parsed));
 	error = 0;
-	allowed = blank || srcdoc;
 	permitted = 1;
 	malformed = 0;
-	if (!blank && !srcdoc) {
+
+	/*
+	 * A javascript: URL of the element's own attribute runs in the frame.  Only the attribute's: a navigation a window
+	 * asked of the frame is judged where it was asked.
+	 */
+	script = 0;
+	if (initiator == NULL && element->tag == DOM_TAG_IFRAME && !blank && !srcdoc) {
+		error = frame_source_script(element, source, &location, &script);
+		if (error != 0)
+			goto release_urls;
+	}
+
+	/*
+	 * A javascript: URL brings no new document with it: a blank one the insertion had loaded, whose window is not made
+	 * yet, stays the loaded one, and the window made for it later is loaded too.
+	 */
+	if (script && blank_loaded)
+		element->child_loaded_epoch = element->child_epoch;
+	allowed = blank || srcdoc || script;
+	if (!blank && !srcdoc && !script) {
 		error = vm_string_to_utf8(source, &raw);
 		if (error != 0)
 			goto release_urls;
@@ -1655,7 +1732,7 @@ frame_load_send(
 		 * document.  An object fails instead, one of another origin too.
 		 */
 		if (allowed || element->tag == DOM_TAG_OBJECT) {
-			error = frame_load_csp(element, wb_buffer_string(&location), NULL, &permitted);
+			error = frame_load_csp(element, 0, wb_buffer_string(&location), NULL, &permitted);
 			if (error != 0)
 				goto release_urls;
 			if (!permitted)
@@ -1696,6 +1773,7 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank;
 	load->srcdoc = srcdoc;
+	load->script = script;
 	if (blank && initiator != NULL) {
 		load->initiator = *initiator;
 		load->initiated = 1;
@@ -1731,7 +1809,7 @@ release_urls:
 	}
 
 	/* The response, or what stands for it. */
-	if (blank) {
+	if (blank || script) {
 		load->ready = 1;
 	} else if (malformed || (!permitted && element->tag == DOM_TAG_OBJECT)) {
 		/* Nothing is fetched. */
@@ -2368,12 +2446,14 @@ frame_load_refuse(
 
 /*
  * Asks the policies of the document that embeds an iframe or an object whether it may show a URL (frame-src, else
- * child-src, else default-src; of an object, object-src, else default-src).  asked is the URL first asked for when a
- * redirect led to url (NULL: none did).  A violation is told to that document.
+ * child-src, else default-src; of an object, object-src, else default-src).  document says an object's data turned out
+ * to be a document, which is asked of as an iframe's.  asked is the URL first asked for when a redirect led to url
+ * (NULL: none did).  A violation is told to that document.
  */
 static int
 frame_load_csp(
 	struct dom_element *element,
+	int document,
 	const char *url,
 	const char *asked,
 	int *allowed)
@@ -2388,12 +2468,12 @@ frame_load_csp(
 		return 0;
 
 	/* An object's picture is asked of the policies its load is first judged by (images.c). */
-	if (asked == NULL)
+	if (asked == NULL && !document)
 		page_object_note_policies(element);
 
 	/* The embedding window's policies answer. */
 	memset(&request, 0, sizeof(request));
-	request.kind = element->tag == DOM_TAG_OBJECT ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
+	request.kind = element->tag == DOM_TAG_OBJECT && !document ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
 	request.url = url;
 	request.asked = asked;
 	request.redirected = asked != NULL;
@@ -2687,6 +2767,73 @@ frame_load_object_failed(
 	return 0;
 }
 
+/*
+ * Runs the javascript: URL of an iframe's src in the frame's window.  *shown
+ * says the frame's initial blank document stands, not yet loaded, and the
+ * load goes on as a blank one's; otherwise the load is over.  Returns 0, or
+ * ENOMEM.
+ */
+static int
+frame_load_javascript(
+	struct frame_load *load,
+	int *shown)
+{
+	struct dom_element *element;
+	struct bind_window *parent;
+	struct bind_window *child;
+	struct vm_cell *roots[2];
+	unsigned registered;
+	int current;
+	int string;
+	int ran;
+	int error;
+
+	/* A document of another agent is out of reach, as is a frame no longer shown. */
+	*shown = 0;
+	element = load->element;
+	parent = element->node.document->view;
+	if (element->frame_remote != NULL || parent == NULL || parent->detached)
+		return 0;
+
+	/* The frame's window, its initial about:blank one made now when it has none. */
+	child = bind_frame_child(&element->node);
+	if (child == NULL) {
+		error = bind_frame_initial(parent, element, &child);
+		if (error != 0 || child == NULL)
+			return error;
+	}
+
+	/* Both windows' realms stay while the script runs, which may take the frame or the document away. */
+	roots[0] = &child->realm->cell;
+	roots[1] = parent->realm->managed ? &parent->realm->cell : NULL;
+	error = 0;
+	for (registered = 0; registered < 2U; registered++) {
+		error = vm_heap_add_root(load->page->heap, &roots[registered]);
+		if (error != 0)
+			break;
+	}
+	string = 0;
+	ran = 0;
+	if (error == 0)
+		error = bind_window_javascript_url(parent, child, wb_buffer_string(&load->requested), NULL, &string, &ran);
+
+	/* The frame still waits for this attempt, with the window the script ran in. */
+	current = frame_load_current(load);
+	if (error == 0 && ran && current && !child->detached && bind_frame_child(&element->node) == child) {
+		/* The initial blank document whose load the element has not heard is completed where it is, so that it does. */
+		if (child->document->resource_url == NULL && !child->element_loaded) {
+			load->blank = 1;
+			load->script = 0;
+			*shown = 1;
+		}
+	}
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(load->page->heap, &roots[registered]);
+	}
+	return error;
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -2716,13 +2863,22 @@ frame_load_activate(
 	int told;
 	int nosniff;
 	int attachment;
+	int framed;
 	enum dom_document_content content;
 	struct page_document_choice choice;
 	const char *decided;
 	struct wb_buffer held;
 	const char *kept;
 	int differs;
+	int shown;
 	int error;
+
+	/* A javascript: URL runs first; the load goes on only for a blank document it leaves in place. */
+	if (load->script) {
+		error = frame_load_javascript(load, &shown);
+		if (error != 0 || !shown)
+			return error;
+	}
 
 	/*
 	 * A redirect the rules refused was not followed, so there is nothing to show from it.  One the embedding document's
@@ -2730,7 +2886,7 @@ frame_load_activate(
 	 * first URL does; any other keeps the document the frame has.
 	 */
 	if (load->error != ENOMEM && load->stopped.length != 0) {
-		error = frame_load_csp(load->element, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
+		error = frame_load_csp(load->element, 0, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 		if (error != 0)
 			return error;
 		if (permitted) {
@@ -2793,10 +2949,27 @@ frame_load_activate(
 		/* A redirect's end is asked of the embedding document's policies again (with its path not compared). */
 		permitted = 1;
 		if (strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0) {
-			error = frame_load_csp(load->element, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
+			error = frame_load_csp(load->element, 0, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
 			if (!permitted && load->element->tag == DOM_TAG_OBJECT)
+				return frame_load_object_failed(load);
+		}
+
+		/* An object's data that is a document is asked of the policies on frames too, first where it was asked for and then where a redirect ended. */
+		framed = load->element->tag == DOM_TAG_IFRAME;
+		if (!framed) {
+			error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+			if (error == 0)
+				framed = 1;
+		}
+		if (framed && load->element->tag == DOM_TAG_OBJECT) {
+			error = frame_load_csp(load->element, 1, wb_buffer_string(&load->requested), NULL, &permitted);
+			if (error == 0 && permitted && strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0)
+				error = frame_load_csp(load->element, 1, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
+			if (error != 0)
+				return error;
+			if (!permitted)
 				return frame_load_object_failed(load);
 		}
 
@@ -2813,9 +2986,9 @@ frame_load_activate(
 			return 0;
 		}
 
-		/* Nor is an attachment shown, which would be saved as a file. */
+		/* Nor is a document sent as an attachment shown, which would be saved as a file (an object's picture still is). */
 		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
-		if (load->element->tag != DOM_TAG_OBJECT && attachment) {
+		if (framed && attachment) {
 			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			return 0;
@@ -2936,17 +3109,22 @@ frame_load_activate(
 		window = NULL;
 
 		/* Strict XML projection finishes before realm publication or script execution. */
-		error = frame_load_parse(load, &document);
+		memset(&choice, 0, sizeof(choice));
+		error = frame_load_parse(load, &document, &choice);
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
-				nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
-				page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
-				error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
-				decided = choice.type;
-				if (error == EINVAL)
-					decided = NULL;
+				if (load->element->tag == DOM_TAG_OBJECT) {
+					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
+					error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+					decided = choice.type;
+					if (error == EINVAL)
+						decided = NULL;
+				} else {
+					decided = error == EINVAL ? NULL : choice.type;
+				}
 				frame_load_unshown(load, decided);
 				error = 0;
 				frame_load_drop_handover(load);
@@ -2957,7 +3135,7 @@ frame_load_activate(
 		/* Publishes the parsed Document root before metadata allocates VM strings. */
 		roots[0] = &document->node.cell;
 		if (!load->blank) {
-			error = frame_load_metadata(load, document);
+			error = frame_load_metadata(load, document, choice.shown ? &choice : NULL);
 			if (error != 0)
 				goto release_roots;
 
@@ -3069,9 +3247,9 @@ frame_load_activate(
 				content_type = "text/html;charset=utf-8";
 				content_type_length = strlen(content_type);
 			}
-			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding);
+			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding, choice.shown ? &choice : NULL);
 		} else {
-			error = frame_load_xml_scripts(window);
+			error = page_xml_scripts_run(window, window->document, frame_load_inline, window);
 		}
 
 		/* Once parsed the document is interactive, and its deferred scripts and modules run before its DOMContentLoaded. */
@@ -3440,27 +3618,45 @@ page_remote_navigate(
 	return page_frames_checkpoint(page);
 }
 
-/* Selects HTML or strictly parses the full XML input before publishing any native graph. */
+/* Selects HTML, text, or strictly parses the full XML input before publishing any native graph. */
 static int
 frame_load_parse(
 	struct frame_load *load,
-	struct dom_document **document)
+	struct dom_document **document,
+	struct page_document_choice *choice)
 {
 	struct xml_document *model;
 	struct xml_error failure;
 	enum dom_document_content content;
+	int nosniff;
 	int error;
 
-	/* Missing or unsupported declaration is a real refusal, not content sniffing. */
+	/* Missing or unsupported declaration is a real refusal, not content sniffing for object fallbacks. */
 	*document = NULL;
+	memset(choice, 0, sizeof(*choice));
 	content = DOM_CONTENT_HTML;
-	if (!load->blank) {
-		error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
-		if (error != 0)
-			return error;
+	if (!load->blank && !load->srcdoc) {
+		if (load->element->tag == DOM_TAG_OBJECT) {
+			error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+			if (error != 0)
+				return error;
+		} else {
+			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, choice);
+			if (!choice->shown) {
+				if (choice->type[0] == '\0')
+					return EINVAL;
+				return ENOTSUP;
+			}
+
+			/* A picture, a sound or a video is not text to write out: no document here shows one. */
+			if (choice->kind == PAGE_DOCUMENT_IMAGE || choice->kind == PAGE_DOCUMENT_MEDIA)
+				return ENOTSUP;
+			content = choice->kind == PAGE_DOCUMENT_TEXT ? DOM_CONTENT_HTML : choice->content;
+		}
 	}
 
-	/* HTML owns an initially empty native Document before production parser activation. */
+	/* HTML and text documents own an initially empty native Document before parser activation. */
 	if (content == DOM_CONTENT_HTML) {
 		*document = dom_document_create(load->page->heap);
 		if (*document == NULL)
@@ -3496,11 +3692,12 @@ frame_load_parse(
 	return 0;
 }
 
-/* Stores the actual final URL and lowercase declared MIME essence as traced native metadata. */
+/* Stores the actual final URL and lowercase decided or declared MIME essence as traced native metadata. */
 static int
 frame_load_metadata(
 	struct frame_load *load,
-	struct dom_document *document)
+	struct dom_document *document,
+	const struct page_document_choice *choice)
 {
 	struct wb_buffer essence;
 	const unsigned char *mime;
@@ -3514,6 +3711,14 @@ frame_load_metadata(
 	document->resource_url = vm_string_from_utf8(document->heap, wb_buffer_string(&load->response.url), load->response.url.length);
 	if (document->resource_url == NULL)
 		return ENOMEM;
+
+	/* When page_document_choose decided the type, document.contentType reflects it directly. */
+	if (choice != NULL && choice->shown && choice->type[0] != '\0') {
+		document->resource_mime = vm_string_from_utf8(document->heap, choice->type, strlen(choice->type));
+		if (document->resource_mime == NULL)
+			return ENOMEM;
+		return 0;
+	}
 
 	/* MIME validation already succeeded; retain its exact declared essence rather than an enum alias. */
 	mime = load->response.content_type.data;
@@ -3570,18 +3775,22 @@ frame_load_metadata(
 	return 0;
 }
 
-/* Feeds real HTML input under traced active-parser ownership in the actual child realm. */
+/* Feeds real HTML or plain-text input under traced active-parser ownership in the actual child realm. */
 static int
 frame_load_html(
 	struct bind_window *window,
 	const struct wb_buffer *body,
 	const char *content_type,
 	size_t content_type_length,
-	int parent)
+	int parent,
+	const struct page_document_choice *choice)
 {
 	struct wb_units units;
 	struct html_parser *parser;
 	int encoding;
+	int charset;
+	int json;
+	int text_document;
 	int used;
 	int error;
 	int active;
@@ -3590,9 +3799,18 @@ frame_load_html(
 	wb_units_init(&units);
 	parser = NULL;
 	active = 0;
+	text_document = choice != NULL && choice->kind == PAGE_DOCUMENT_TEXT;
 
 	/* Decodes in the encoding the document is in; a byte order mark wins and is dropped. */
-	encoding = html_encoding_determine(body->data, body->length, content_type, content_type_length, parent);
+	if (text_document) {
+		encoding = html_encoding_determine_text(body->data, body->length, choice->declared, choice->declared_length);
+		charset = wb_encoding_from_content_type(choice->declared, choice->declared_length);
+		json = page_json_type(choice->type);
+		if (json && charset == WB_ENCODING_NONE)
+			encoding = WB_ENCODING_UTF_8;
+	} else {
+		encoding = html_encoding_determine(body->data, body->length, content_type, content_type_length, parent);
+	}
 	error = wb_encoding_decode(encoding, body->data, body->length, &units, &used);
 	if (error != 0)
 		goto release_parser;
@@ -3613,6 +3831,11 @@ frame_load_html(
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 	window->document_parser_depth++;
 	active = 1;
+	if (text_document) {
+		error = html_parser_begin_text(parser);
+		if (error != 0)
+			goto release_parser;
+	}
 	error = html_parser_feed(parser, units.data, units.length);
 	if (error != 0)
 		goto release_parser;
@@ -3778,7 +4001,7 @@ frame_load_inline(
 
 	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
 	source = dom_script_source(script);
-	if (script->ns != DOM_NS_SVG && page_script_module(script) && window->host.context != NULL) {
+	if (page_script_module(script) && window->host.context != NULL) {
 		struct dom_node *child;
 		int empty;
 
@@ -3809,9 +4032,14 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A source that names nothing is not the document's own text: the script does not run. */
+	/* A source that names nothing does not run; queues an element task to fire error. */
 	if (source != NULL && frame_load_blank(source)) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		if (window->host.context != NULL) {
+			error = page_script_prepare_external(window->host.context, window, script, source, 0);
+			if (error == ENOMEM)
+				return error;
+		}
 		return 0;
 	}
 
@@ -3862,81 +4090,6 @@ frame_load_inline(
 		return error;
 
 	/* Succeeded: this inline script completed through the actual interpreter. */
-	return 0;
-}
-
-/*
- * Runs only actual lowercase HTML-namespace classic scripts from the fully validated native XML tree, and gives the window the
- * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
- */
-static int
-frame_load_xml_scripts(
-	struct bind_window *window)
-{
-	struct dom_node *walk;
-	struct dom_element *element;
-	struct vm_cell *root;
-	int script;
-	int meta;
-	int inert;
-	int module;
-	int error;
-
-	/* A saved traversal node remains precise while a preceding script mutates the tree. */
-	root = NULL;
-	error = vm_heap_add_root(window->realm->heap, &root);
-	if (error != 0)
-		return error;
-
-	/* Native namespace and exact local spelling determine eligibility, never test identity or tag folding. */
-	walk = window->document->node.first_child;
-	while (walk != NULL && !window->detached) {
-		root = &walk->cell;
-		script = 0;
-		meta = 0;
-		if (walk->type == DOM_ELEMENT) {
-			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML) {
-				script = vm_string_equal_ascii(element->local_name, "script");
-				meta = vm_string_equal_ascii(element->local_name, "meta");
-
-				/* One an earlier script inserted or moved here has been started already, and does not run again. */
-				if ((walk->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
-					script = 0;
-
-				/* What a template holds is inert: goes on after its last descendant. */
-				inert = vm_string_equal_ascii(element->local_name, "template");
-				while (inert && walk->last_child != NULL)
-					walk = walk->last_child;
-			}
-		}
-
-		/* Compute and retain the following native node before actual script callbacks. */
-		walk = bind_following(walk, &window->document->node);
-		if (walk != NULL)
-			root = &walk->cell;
-
-		/* A script runs as the HTML parser of a frame runs one (which a policy asks), its file or its text; a module does not run here. */
-		module = 0;
-		if (script)
-			module = page_script_module(element);
-		error = 0;
-		if (script && !module) {
-			element->node.flags |= DOM_NODE_PARSER_CREATED;
-			error = frame_load_inline(window, element, 1U, 1U);
-		} else if (meta) {
-			error = bind_csp_meta(window, element);
-		}
-		if (error != 0) {
-			vm_heap_remove_root(window->realm->heap, &root);
-			return error;
-		}
-	}
-
-	/* The active realm root protects the current script; release traversal ownership after callbacks. */
-	vm_heap_remove_root(window->realm->heap, &root);
-
-	/* Succeeded: only validated namespace-eligible classic scripts executed. */
 	return 0;
 }
 
@@ -4006,6 +4159,7 @@ frame_load_finish(
 
 	/* The actual owning parent dispatches the embedding element event after child completion. */
 	parent = load->element->node.document->view;
+	window->element_loaded = 1;
 	error = bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
 	if (error != 0)
 		return error;
@@ -4647,7 +4801,8 @@ frame_cache_current(
  * Gives the layout of the document an <iframe> element shows in a viewport of a size in the frame's own pixels device
  * pixels (zoom is the factor the frame's document is under): a reference the caller lets go (page_child_tree_unref), NULL
  * when the frame has no document or cascade yet.  A transition given is the one the tree is built with; apart makes a tree
- * of the caller's own (for a transition to be measured), out of the page's table.
+ * of the caller's own (for a transition to be measured), out of the page's table.  The engine is held for the whole
+ * call, as the tree given holds it.
  */
 static int
 frame_tree(
@@ -4663,6 +4818,7 @@ frame_tree(
 	struct bind_window *window;
 	struct dom_document *document;
 	struct css_engine *engine;
+	struct bind_style_context *styles;
 	struct page_child_tree *record;
 	double scroll_x;
 	double scroll_y;
@@ -4674,6 +4830,8 @@ frame_tree(
 	double exact_height;
 	int viewport_width;
 	int viewport_height;
+	int current_width;
+	int current_height;
 	int built;
 	int status;
 
@@ -4683,6 +4841,11 @@ frame_tree(
 		return 0;
 	status = bind_window_child_styles(window, &engine, &viewport_width, &viewport_height);
 	if (status != 0 || engine == NULL || window->detached)
+		return 0;
+
+	/* The engine is held for the whole call, as a layout made with it holds it. */
+	styles = bind_window_child_styles_hold(window, engine);
+	if (styles == NULL)
 		return 0;
 
 	/* No size given: the frame's own, in its unzoomed pixels (the real ones, its box's divided by the zoom), under the zoom it has. */
@@ -4719,12 +4882,24 @@ frame_tree(
 			frame_scroll_note(page, &document->node);
 			page_child_tree_unref(record);
 			page->frame_why = PAGE_FRAME_WHY_SCROLL;
+
+			/* The second layout is made with the cascade the window has now, held as the first was. */
+			bind_window_child_styles_discard(styles);
+			status = bind_window_child_styles(window, &engine, &current_width, &current_height);
+			if (status != 0 || engine == NULL || window->detached || window->document != document)
+				return 0;
+			styles = bind_window_child_styles_hold(window, engine);
+			if (styles == NULL)
+				return 0;
+			css_engine_set_base_zoom(engine, zoom);
 			status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)),
 			    layout_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
 		}
 	}
-	if (status != 0)
+	if (status != 0) {
+		bind_window_child_styles_discard(styles);
 		return 0;
+	}
 
 	/* Verifying: a tree made before is compared with a whole one, painted as it is (the focus is set for each painting). */
 	if (!built && transition == NULL && !apart && document->heap == page->heap && page_cache_mode() == PAGE_CACHE_VERIFY) {
@@ -4738,6 +4913,9 @@ frame_tree(
 	if (transition == NULL)
 		frame_scroll_settle(page, &record->tree);
 	page_frame_scrolls_note(page);
+
+	/* The tree holds its engine itself. */
+	bind_window_child_styles_discard(styles);
 	return 0;
 }
 

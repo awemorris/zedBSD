@@ -54,8 +54,8 @@
 #define DISPLAYS_KEY_UP		225U
 #define DISPLAYS_KEY_STEP	5U
 
-/* How long a result waits for the first frame of the output's move (ms) before it is answered as applied (BUG-266). */
-#define DISPLAYS_PENDING_MS	3000U
+/* How long a result waits for the output's move to be proven (ms) before it is answered as applied. */
+#define DISPLAYS_PENDING_MS	5000U
 
 /* The longest output event: seven words, two strings and their lengths. */
 #define DISPLAYS_EVENT_MAX	(7U * 4U + 4U + KL_SYSTEM_DISPLAY_KEY_MAX + 4U + KL_SYSTEM_DISPLAY_LABEL_MAX + 8U)
@@ -264,8 +264,8 @@ kwl_displays_request(
 }
 
 /*
- * Settles the result held back for a move of the output, once the move's
- * first frame was presented or refused: a refused one is FAILED, the
+ * Settles the result held back for a move of the output, once the move
+ * was proven or refused: a refused one is FAILED, the
  * choice not holding.  It is answered once its writing is over too.
  */
 void

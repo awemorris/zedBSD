@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "include/kern/os-name.h"
 
 /* The e_machine values whose objects mark code and data with mapping symbols. */
 #define NM_EM_AARCH64 183U
@@ -67,7 +68,7 @@ main(
 	/* Parse each command-line option. */
 	failed = 0;
 	translate_long_options(argc, argv);
-	while ((ch = getopt(argc, argv, "ADAPglnopSUruvt:")) != -1) {
+	while ((ch = getopt(argc, argv, "ADAPglnopSUruvt:V")) != -1) {
 		/* Dispatch the selected operation case. */
 		switch (ch) {
 		case 'A':
@@ -114,6 +115,12 @@ main(
 			}
 			options.radix = optarg[0];
 			break;
+		case 'V':
+			printf("nm (" ZEDBSD_OS_NAME ") 1.0\n");
+			function_result = command_finish_output(0);
+
+			/* Reports whether the version was written. */
+			return function_result;
 		default:
 			usage();
 
@@ -177,7 +184,8 @@ translate_long_options(
 		{"--dynamic", "-D"},
 		{"--extern-only", "-g"},
 		{"--undefined-only", "-u"},
-		{"--print-size", "-S"}
+		{"--print-size", "-S"},
+		{"--version", "-V"}
 	};
 	size_t entry;
 	int index;

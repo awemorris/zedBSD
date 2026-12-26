@@ -605,12 +605,18 @@ extern const size_t text_orientation_range_count;
 
 int text_orientation(uint32_t code_point);
 
-/* Line breaking (linebreak.c). */
+/*
+ * Line breaking (linebreak.c).
+ *
+ * text_break_previous returns an opaque state value that may carry internal
+ * context flags or sentinel markers rather than a raw Unicode code point;
+ * pass it only to text_break_* and text_justifies_beside.
+ */
 int text_is_space(uint32_t code_point);
-int text_break_between(uint32_t before, uint32_t after);
+int text_break_between(uint32_t before, uint32_t after, int chinese);
 uint32_t text_break_previous(uint32_t before, uint32_t code_point);
-int text_break_keep_all(uint32_t before, uint32_t after);
-int text_break_letters(uint32_t before, uint32_t after);
+int text_break_keep_all(uint32_t before, uint32_t after, int chinese);
+int text_break_letters(uint32_t before, uint32_t after, int chinese);
 int text_justifies_beside(uint32_t code_point);
 
 /*

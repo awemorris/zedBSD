@@ -204,6 +204,53 @@ shell_keys_close(
 }
 
 /*
+ * Answers each operation that runs for a view (NULL: every view) as not
+ * allowed: its window is about to go, or its page is no longer shown.
+ */
+void
+shell_keys_abort(
+	struct shell_keys *keys,
+	const struct browser_view *view)
+{
+	size_t index;
+
+	/* Each operation that runs for it. */
+	for (index = 0U;
+	     index < SHELL_KEYS_MAX;
+	     index++) {
+		if (!keys->requests[index].used)
+			continue;
+
+		/* Another view's stays. */
+		if (view != NULL && keys->requests[index].view != view)
+			continue;
+
+		/* Its page is told it was not allowed. */
+		shell_keys_answer(&keys->requests[index], KL_SECURITY_KEY_ERROR_NOT_ALLOWED);
+	}
+}
+
+/*
+ * Stops the operations of one view, with no answer: the view is going away
+ * and the window stays.
+ */
+void
+shell_keys_drop(
+	struct shell_keys *keys,
+	const struct browser_view *view)
+{
+	size_t index;
+
+	/* Each operation of that view that runs. */
+	for (index = 0U;
+	     index < SHELL_KEYS_MAX;
+	     index++) {
+		if (keys->requests[index].used && keys->requests[index].view == view)
+			shell_keys_release(&keys->requests[index]);
+	}
+}
+
+/*
  * Tells how an operation's end is told to the page: the status of the
  * answer (the DOMException the page gets) for an error of libkeiland's.
  *

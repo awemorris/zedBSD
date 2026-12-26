@@ -52,6 +52,7 @@
 
 #include "css/css.h"
 #include "css/intern.h"
+#include "css/internal.h"
 #include "css/turn-pace.h"
 #include "base/os-time.h"
 
@@ -117,7 +118,8 @@ static const struct motion_length motion_lengths[] = {
 	{ "letter-spacing", "", offsetof(struct css_style, letter_spacing), 0, 0 },
 	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 },
 	{ "shape-margin", "", offsetof(struct css_style, shape_margin), 1, 0 },
-	{ "perspective", "", offsetof(struct css_style, perspective), 1, 0 }
+	{ "perspective", "", offsetof(struct css_style, perspective), 1, 0 },
+	{ "offset-distance", "offset", offsetof(struct css_style, offset_distance), 0, 0 }
 };
 /* The first channel of the other fields (the border, the outline and the others of motion_fields), after the lengths. */
 #define MOTION_FIELD_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
@@ -148,7 +150,14 @@ enum motion_field_kind {
 	MOTION_FIELD_CLIP,
 	MOTION_FIELD_COLUMN_WIDTH,
 	MOTION_FIELD_RADIUS,
+	MOTION_FIELD_LAYER_POS,
+	MOTION_FIELD_LAYER_SIZE,
+	MOTION_FIELD_MASK_REPEAT,
+	MOTION_FIELD_ORIGIN,
+	MOTION_FIELD_OFFSET_ROTATE,
+	MOTION_FIELD_OFFSET_PATH,
 	MOTION_FIELD_VISIBILITY,
+	MOTION_FIELD_CONTENT_VISIBILITY,
 	MOTION_FIELD_KEYWORD,
 	MOTION_FIELD_DISPLAY
 };
@@ -221,12 +230,36 @@ static const struct motion_field motion_fields[] = {
 	{ "border-top-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_RIGHT },
 	{ "border-bottom-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_RIGHT },
 	{ "border-bottom-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_LEFT },
+	{ "-webkit-mask-position-x", "mask mask-position -webkit-mask -webkit-mask-position mask-position-x", MOTION_FIELD_LAYER_POS, 0 },
+	{ "-webkit-mask-position-y", "mask mask-position -webkit-mask -webkit-mask-position mask-position-y", MOTION_FIELD_LAYER_POS, 1 },
+	{ "mask-size", "mask -webkit-mask -webkit-mask-size", MOTION_FIELD_LAYER_SIZE, 0 },
+	{ "mask-repeat", "mask -webkit-mask -webkit-mask-repeat", MOTION_FIELD_MASK_REPEAT, 0 },
+	{ "background-position-x", "background background-position", MOTION_FIELD_LAYER_POS, 2 },
+	{ "background-position-y", "background background-position", MOTION_FIELD_LAYER_POS, 3 },
+	{ "background-size", "background", MOTION_FIELD_LAYER_SIZE, 1 },
+	{ "object-position", "", MOTION_FIELD_ORIGIN, 0 },
+	{ "transform-origin", "", MOTION_FIELD_ORIGIN, 1 },
+	{ "perspective-origin", "", MOTION_FIELD_ORIGIN, 2 },
+	{ "offset-anchor", "offset", MOTION_FIELD_ORIGIN, 3 },
+	{ "offset-position", "offset", MOTION_FIELD_ORIGIN, 4 },
+	{ "offset-rotate", "offset", MOTION_FIELD_OFFSET_ROTATE, 0 },
+	{ "offset-path", "offset", MOTION_FIELD_OFFSET_PATH, 0 },
 	{ "float", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, float_side) },
 	{ "clear", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, clear) },
 	{ "position", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, position) },
 	{ "overflow-x", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_x) },
 	{ "overflow-y", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_y) },
 	{ "visibility", "", MOTION_FIELD_VISIBILITY, (int)offsetof(struct css_style, visibility) },
+	{ "content-visibility", "", MOTION_FIELD_CONTENT_VISIBILITY, 0 },
+	{ "object-fit", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, object_fit) },
+	{ "isolation", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, isolation) },
+	{ "mix-blend-mode", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, mix_blend_mode) },
+	{ "box-sizing", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, box_sizing) },
+	{ "flex-direction", "flex-flow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, flex_direction) },
+	{ "flex-wrap", "flex-flow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, flex_wrap) },
+	{ "text-overflow", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, text_overflow) },
+	{ "table-layout", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, table_layout) },
+	{ "transform-box", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, transform_box) },
 	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
@@ -319,6 +352,8 @@ motion_field_edges(
 	case MOTION_FIELD_CLIP:
 		return 4;
 	case MOTION_FIELD_RADIUS:
+	case MOTION_FIELD_LAYER_SIZE:
+	case MOTION_FIELD_ORIGIN:
 		return 2;
 	default:
 		return 0;
@@ -434,6 +469,8 @@ struct motion_value {
 	size_t item_size;
 	unsigned item_current;
 	struct css_length edges[4];
+	const struct css_offset_path *offset_path_ptr;
+	struct css_offset_path offset_path;
 };
 
 /* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, or the shadows and the filter functions. */
@@ -442,6 +479,7 @@ struct motion_buffer {
 	struct css_track tracks[CSS_TRACKS];
 	struct css_shadow shadows[CSS_SHADOWS];
 	struct css_filter filters[CSS_FILTERS];
+	char *path_data;
 };
 
 /*
@@ -459,8 +497,12 @@ struct motion_run {
 	double start;
 	double duration;
 	double delay;
+	double held;
+	double ahead;
+	uint32_t serial;
 	int pending;
 	int discrete;
+	int cancelled;
 	char timing[MOTION_TIMING];
 };
 
@@ -492,6 +534,7 @@ struct motion_channel {
 struct motion_clock {
 	uint16_t *name;
 	size_t name_length;
+	uint32_t serial;
 	double start;
 	double held;
 	double ahead;
@@ -499,6 +542,14 @@ struct motion_clock {
 	double shown;
 	double still_at;
 	double change;
+	double delay;
+	double duration;
+	double iterations;
+	int forwards;
+	int has_progress;
+	int cancelled;
+	int play_override;
+	int last_css_paused;
 	int begun;
 	int timed;
 	int live;
@@ -794,6 +845,25 @@ motion_keep(
 	to->ops = copy;
 	to->tracks = tracks;
 	to->items = items;
+	to->offset_path_ptr = NULL;
+	if (to->keyword == CSS_OFFSET_PATH_DATA && to->item_size == 1U) {
+		memset(&to->offset_path, 0, sizeof(to->offset_path));
+		to->offset_path.kind = CSS_OFFSET_PATH_DATA;
+		to->offset_path.box = to->set;
+		to->offset_path.data = to->items;
+	} else if (to->keyword == CSS_OFFSET_RAY) {
+		memset(&to->offset_path, 0, sizeof(to->offset_path));
+		to->offset_path.kind = CSS_OFFSET_RAY;
+		to->offset_path.box = to->set;
+		to->offset_path.angle = to->number;
+		to->offset_path.size = to->own;
+		to->offset_path.contain = to->current;
+		to->offset_path.at_given = to->whole != 0.0 ? 1 : 0;
+		if (to->offset_path.at_given) {
+			to->offset_path.at[0] = to->edges[0];
+			to->offset_path.at[1] = to->edges[1];
+		}
+	}
 	return 0;
 }
 
@@ -853,7 +923,8 @@ motion_note(
 	if (channel->run != NULL)
 		record->runs.word[kind / 64] |= bit;
 	else if (error == 0 && !channel->animated && channel->has_last && channel->moved == 0 &&
-	    channel->last.count <= 0 && channel->last.track_count <= 0 && channel->last.item_count <= 0)
+	    channel->last.count <= 0 && channel->last.track_count <= 0 && channel->last.item_count <= 0 &&
+	    motion_field_kind(kind) != MOTION_FIELD_OFFSET_PATH)
 		record->settled.word[kind / 64] |= bit;
 }
 
@@ -1139,15 +1210,143 @@ motion_get(
 				value->edges[0] = style->radius[field->side][0];
 				value->edges[1] = style->radius[field->side][1];
 				break;
+			case MOTION_FIELD_LAYER_POS:
+				/* Multi-layer masks and backgrounds keep their lists in *_more and do not transition here. */
+				if (field->side < 2) {
+					if (style->mask_more != NULL)
+						value->keyword = 1;
+					else
+						value->length = style->mask_position[field->side];
+				} else {
+					if (style->background_more != NULL)
+						value->keyword = 1;
+					else
+						value->length = style->background_position[field->side - 2];
+				}
+				break;
+			case MOTION_FIELD_LAYER_SIZE:
+				/* Single-layer mask-size or background-size (keyword plus width and height); -1 marks multi-layer. */
+				if (field->side == 0) {
+					if (style->mask_more != NULL) {
+						value->keyword = -1;
+					} else {
+						value->keyword = style->mask_size_keyword;
+						value->edges[0] = style->mask_size[0];
+						value->edges[1] = style->mask_size[1];
+					}
+				} else {
+					if (style->background_more != NULL) {
+						value->keyword = -1;
+					} else {
+						value->keyword = style->background_size_keyword;
+						value->edges[0] = style->background_size[0];
+						value->edges[1] = style->background_size[1];
+					}
+				}
+				break;
+			case MOTION_FIELD_MASK_REPEAT:
+				/* Discrete single-layer mask-repeat; multi-layer masks keep repeat in mask_more. */
+				if (style->mask_more != NULL) {
+					value->keyword = -1;
+				} else {
+					value->whole = (double)style->mask_repeat_axes;
+					value->keyword = 1;
+				}
+				break;
+			case MOTION_FIELD_ORIGIN:
+				/* Two-axis position/origin, plus the z offset for transform-origin or keyword for offset-anchor/position. */
+				if (field->side == 0) {
+					value->edges[0] = style->object_position[0];
+					value->edges[1] = style->object_position[1];
+				} else if (field->side == 1) {
+					value->edges[0] = style->transform_origin[0];
+					value->edges[1] = style->transform_origin[1];
+					value->number = style->transform_origin_z;
+				} else if (field->side == 2) {
+					value->edges[0] = style->perspective_origin[0];
+					value->edges[1] = style->perspective_origin[1];
+				} else if (field->side == 3) {
+					if (!style->offset_anchor_set) {
+						value->keyword = 1;
+					} else {
+						value->edges[0] = style->offset_anchor[0];
+						value->edges[1] = style->offset_anchor[1];
+					}
+				} else {
+					if (style->offset_position_kind != 2) {
+						value->keyword = style->offset_position_kind + 1;
+					} else {
+						value->edges[0] = style->offset_position[0];
+						value->edges[1] = style->offset_position[1];
+					}
+				}
+				break;
+			case MOTION_FIELD_OFFSET_ROTATE:
+				value->whole = style->offset_rotate_fixed ? 1.0 : 0.0;
+				value->number = style->offset_rotate;
+				break;
+			case MOTION_FIELD_OFFSET_PATH:
+				if (style->offset_path == NULL) {
+					value->keyword = 0;
+				} else if (style->offset_path->kind == CSS_OFFSET_PATH_DATA && style->offset_path->data != NULL) {
+					value->keyword = CSS_OFFSET_PATH_DATA;
+					value->set = style->offset_path->box;
+					value->items = style->offset_path->data;
+					value->item_count = (int)(strlen(style->offset_path->data) + 1U);
+					value->item_size = 1U;
+					value->offset_path_ptr = style->offset_path;
+					memset(&value->offset_path, 0, sizeof(value->offset_path));
+					value->offset_path.kind = CSS_OFFSET_PATH_DATA;
+					value->offset_path.box = style->offset_path->box;
+					value->offset_path.data = style->offset_path->data;
+				} else if (style->offset_path->kind == CSS_OFFSET_RAY) {
+					value->keyword = CSS_OFFSET_RAY;
+					value->set = style->offset_path->box;
+					value->number = style->offset_path->angle;
+					value->own = style->offset_path->size;
+					value->current = style->offset_path->contain;
+					value->whole = style->offset_path->at_given ? 1.0 : 0.0;
+					value->offset_path_ptr = style->offset_path;
+					memset(&value->offset_path, 0, sizeof(value->offset_path));
+					value->offset_path.kind = CSS_OFFSET_RAY;
+					value->offset_path.box = style->offset_path->box;
+					value->offset_path.angle = style->offset_path->angle;
+					value->offset_path.size = style->offset_path->size;
+					value->offset_path.contain = style->offset_path->contain;
+					value->offset_path.at_given = style->offset_path->at_given;
+					if (style->offset_path->at_given) {
+						value->edges[0] = style->offset_path->at[0];
+						value->edges[1] = style->offset_path->at[1];
+						value->offset_path.at[0] = style->offset_path->at[0];
+						value->offset_path.at[1] = style->offset_path->at[1];
+					}
+				} else {
+					value->keyword = -1;
+				}
+				break;
 			case MOTION_FIELD_KEYWORD:
-			case MOTION_FIELD_VISIBILITY:
-				/*
-				 * A keyword never mixes: it moves only by a transition that allows the discrete values.  visibility moves when one
-				 * of its values is visible (motion_interpolable).
-				 */
+				/* A keyword never mixes: it moves only by a transition that allows the discrete values. */
 				memcpy(&kind, (const char *)style + field->side, sizeof(kind));
 				value->whole = (double)kind;
-				value->keyword = field->kind == MOTION_FIELD_KEYWORD;
+				value->keyword = 1;
+				break;
+			case MOTION_FIELD_VISIBILITY:
+				/*
+				 * visibility moves when one of its values is visible (motion_interpolable).
+				 * collapse is encoded as 2 so it stays distinct from hidden (1) during transitions.
+				 */
+				if (style->visibility == 0)
+					value->whole = 0.0;
+				else if (style->visibility_collapse != 0)
+					value->whole = 2.0;
+				else
+					value->whole = 1.0;
+				value->keyword = 0;
+				break;
+			case MOTION_FIELD_CONTENT_VISIBILITY:
+				/* Moves only with allow-discrete; transitions with hidden (2) hold the non-hidden value across (0, 1). */
+				value->whole = (double)style->content_visibility;
+				value->keyword = 1;
 				break;
 			case MOTION_FIELD_DISPLAY:
 				value->whole = (double)css_style_display(style);
@@ -1230,6 +1429,72 @@ motion_target(
 	default:
 		break;
 	}
+}
+
+/*
+ * Writes an offset-path's value into a style, as a value the engine's shared table keeps (without an intern the style borrows
+ * the value's own); a shape or url() the cascade gave is left.  Returns 0, or ENOMEM, leaving the style as it was.
+ */
+static int
+motion_put_offset_path(
+	struct css_intern *intern,
+	struct css_style *style,
+	const struct motion_value *value)
+{
+	const struct css_offset_path *kept;
+	const char *kept_data;
+	struct css_offset_path path;
+	int error;
+
+	/* Only none, a path() and a ray() are the motions' to write. */
+	if (value->keyword < 0)
+		return 0;
+	if (value->keyword == 0) {
+		style->offset_path = NULL;
+		return 0;
+	}
+
+	/* A style of no table borrows the value's own. */
+	if (intern == NULL) {
+		style->offset_path = &value->offset_path;
+		if (value->offset_path_ptr != NULL)
+			style->offset_path = value->offset_path_ptr;
+		return 0;
+	}
+
+	/* Zeroed first, for the comparison of kept values. */
+	memset(&path, 0, sizeof(path));
+	path.kind = value->keyword;
+	path.box = value->set;
+	if (value->keyword == CSS_OFFSET_PATH_DATA) {
+		/* The text is kept first, as the descriptor points at it. */
+		if (value->items == NULL || value->item_count <= 0)
+			return 0;
+		error = css_intern_offset_data(intern, value->items, (size_t)(value->item_count - 1), &kept_data);
+		if (error != 0)
+			return error;
+		path.data = kept_data;
+	} else if (value->keyword == CSS_OFFSET_RAY) {
+		path.angle = value->number;
+		path.size = value->own;
+		path.contain = value->current;
+		if (value->whole != 0.0) {
+			path.at_given = 1;
+			path.at[0] = value->edges[0];
+			path.at[1] = value->edges[1];
+		}
+	} else {
+		return 0;
+	}
+
+	/* The descriptor is kept in the table. */
+	error = css_intern_offset_path(intern, &path, &kept);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style holds the shared value. */
+	style->offset_path = kept;
+	return 0;
 }
 
 /*
@@ -1449,10 +1714,87 @@ motion_put(
 				style->radius[field->side][0] = value->edges[0];
 				style->radius[field->side][1] = value->edges[1];
 				break;
+			case MOTION_FIELD_LAYER_POS:
+				if (value->keyword != 0)
+					break;
+				if (field->side < 2)
+					style->mask_position[field->side] = value->length;
+				else
+					style->background_position[field->side - 2] = value->length;
+				break;
+			case MOTION_FIELD_LAYER_SIZE:
+				if (value->keyword < 0)
+					break;
+				if (field->side == 0) {
+					style->mask_size_keyword = value->keyword;
+					style->mask_size[0] = value->edges[0];
+					style->mask_size[1] = value->edges[1];
+				} else {
+					style->background_size_keyword = value->keyword;
+					style->background_size[0] = value->edges[0];
+					style->background_size[1] = value->edges[1];
+				}
+				break;
+			case MOTION_FIELD_MASK_REPEAT:
+				if (value->keyword < 0)
+					break;
+				side = (int)value->whole;
+				style->mask_repeat_axes = side;
+				style->mask_repeat = (CSS_REPEAT_AXES_X(side) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+				    (CSS_REPEAT_AXES_Y(side) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
+				break;
+			case MOTION_FIELD_ORIGIN:
+				if (field->side == 0) {
+					style->object_position[0] = value->edges[0];
+					style->object_position[1] = value->edges[1];
+				} else if (field->side == 1) {
+					style->transform_origin[0] = value->edges[0];
+					style->transform_origin[1] = value->edges[1];
+					style->transform_origin_z = value->number;
+				} else if (field->side == 2) {
+					style->perspective_origin[0] = value->edges[0];
+					style->perspective_origin[1] = value->edges[1];
+				} else if (field->side == 3) {
+					if (value->keyword != 0) {
+						style->offset_anchor_set = 0;
+						memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
+					} else {
+						style->offset_anchor_set = 1;
+						style->offset_anchor[0] = value->edges[0];
+						style->offset_anchor[1] = value->edges[1];
+					}
+				} else {
+					if (value->keyword != 0) {
+						style->offset_position_kind = value->keyword - 1;
+						memset(style->offset_position, 0, sizeof(style->offset_position));
+					} else {
+						style->offset_position_kind = 2;
+						style->offset_position[0] = value->edges[0];
+						style->offset_position[1] = value->edges[1];
+					}
+				}
+				break;
+			case MOTION_FIELD_OFFSET_ROTATE:
+				style->offset_rotate_fixed = value->whole != 0.0 ? 1 : 0;
+				style->offset_rotate = value->number;
+				break;
+			case MOTION_FIELD_OFFSET_PATH:
+				error = motion_put_offset_path(intern, style, value);
+				if (error != 0)
+					return error;
+				break;
 			case MOTION_FIELD_KEYWORD:
-			case MOTION_FIELD_VISIBILITY:
 				side = (int)value->whole;
 				memcpy((char *)style + field->side, &side, sizeof(side));
+				break;
+			case MOTION_FIELD_VISIBILITY:
+				side = (int)value->whole;
+				style->visibility = side != 0 ? 1 : 0;
+				style->visibility_collapse = side == 2 ? 1 : 0;
+				break;
+			case MOTION_FIELD_CONTENT_VISIBILITY:
+				style->content_visibility = (int)value->whole;
 				break;
 			case MOTION_FIELD_DISPLAY:
 				side = (int)value->whole;
@@ -1556,12 +1898,42 @@ motion_equal(
 		if (motion_field_edges(channel) > 0) {
 			if (a->keyword != b->keyword)
 				return 0;
+			if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN && a->number != b->number)
+				return 0;
 			for (index = 0; !a->keyword && index < motion_field_edges(channel); index++) {
 				if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
 				    a->edges[index].offset != b->edges[index].offset)
 					return 0;
 			}
 			return 1;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			if (a->keyword != b->keyword)
+				return 0;
+			if (a->keyword <= 0)
+				return 1;
+			if (a->set != b->set)
+				return 0;
+			if (a->keyword == CSS_OFFSET_PATH_DATA)
+				return a->item_count == b->item_count &&
+				    (a->item_count == 0 || memcmp(a->items, b->items, (size_t)a->item_count) == 0);
+			if (a->number != b->number || a->own != b->own || a->current != b->current || a->whole != b->whole)
+				return 0;
+			if (a->whole != 0.0) {
+				for (index = 0; index < 2; index++) {
+					if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
+					    a->edges[index].offset != b->edges[index].offset)
+						return 0;
+				}
+			}
+			return 1;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+			if (a->keyword != b->keyword)
+				return 0;
+			if (a->keyword != 0)
+				return 1;
+			return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
 		}
 		if (channel >= MOTION_FIELD_FIRST)
 			return a->number == b->number && a->whole == b->whole && a->keyword == b->keyword;
@@ -1643,8 +2015,28 @@ motion_interpolable(
 		return 1;
 	}
 	if (channel >= MOTION_FIELD_FIRST) {
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			if (a->keyword != b->keyword || a->keyword <= 0 || a->set != b->set)
+				return 0;
+			if (a->keyword == CSS_OFFSET_PATH_DATA)
+				return css_offset_path_data_compatible(a->items, b->items);
+			if (a->keyword == CSS_OFFSET_RAY) {
+				if (a->own != b->own || a->current != b->current)
+					return 0;
+				for (index = 0; index < 2; index++) {
+					if (a->whole != 0.0 && !motion_mixable_length(&a->edges[index]))
+						return 0;
+					if (b->whole != 0.0 && !motion_mixable_length(&b->edges[index]))
+						return 0;
+				}
+				return 1;
+			}
+			return 0;
+		}
 		if (a->keyword || b->keyword)
 			return 0;
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE)
+			return a->whole == b->whole;
 		/* visibility moves only between visible and another value. */
 		if (motion_field_kind(channel) == MOTION_FIELD_VISIBILITY)
 			return a->whole == MOTION_VISIBLE || b->whole == MOTION_VISIBLE;
@@ -1656,6 +2048,21 @@ motion_interpolable(
 		/* A corner's radii move only between pixels and percentages. */
 		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_RADIUS && index < 2; index++) {
 			if (!motion_track_length(&a->edges[index]) || !motion_track_length(&b->edges[index]))
+				return 0;
+		}
+		/* A single-layer mask or background position axis moves between mixable lengths. */
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS)
+			return motion_mixable_length(&a->length) && motion_mixable_length(&b->length);
+		/* Single-layer mask-size and background-size mix only when both are lengths and matching axes are auto or mixable. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_LAYER_SIZE && index < 2; index++) {
+			if (a->edges[index].unit == CSS_UNIT_AUTO && b->edges[index].unit == CSS_UNIT_AUTO)
+				continue;
+			if (!motion_mixable_length(&a->edges[index]) || !motion_mixable_length(&b->edges[index]))
+				return 0;
+		}
+		/* Origins and object-position move when both axes are mixable lengths. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_ORIGIN && index < 2; index++) {
+			if (!motion_mixable_length(&a->edges[index]) || !motion_mixable_length(&b->edges[index]))
 				return 0;
 		}
 		return 1;
@@ -1778,6 +2185,11 @@ motion_mix_color(
 		value = (value + ((float)((b >> shift) & 0xffU) * alpha_b - value) * t) / alpha;
 		out |= (uint32_t)(fminf(255.0f, fmaxf(0.0f, value)) + 0.5f) << shift;
 	}
+
+	/* Avoids colliding with the currentcolor sentinel on a mixed transparent color. */
+	out = css_color_avoid_sentinel(out);
+
+	/* Reports the mixed color. */
 	return out;
 }
 
@@ -2268,6 +2680,80 @@ motion_mix_filters(
 }
 
 /*
+ * Mixes two offset-path values at t: two path() of the same commands mix their numbers, two ray() their angles and centers;
+ * a path() that does not mix takes the nearer value.
+ */
+static void
+motion_mix_offset_path(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out,
+	struct motion_buffer *buffer)
+{
+	const struct css_length *at_a;
+	const struct css_length *at_b;
+	struct css_length center;
+	char *data;
+	size_t length;
+	int at_given;
+	int index;
+	int error;
+
+	/* Two paths of the same commands mix their numbers into a text the buffer owns. */
+	if (a->keyword == CSS_OFFSET_PATH_DATA) {
+		error = css_offset_path_data_mix(a->items, b->items, t, &data, &length);
+		if (error != 0) {
+			*out = *a;
+			if (t >= 0.5f)
+				*out = *b;
+			out->offset_path_ptr = NULL;
+			return;
+		}
+		free(buffer->path_data);
+		buffer->path_data = data;
+		out->keyword = CSS_OFFSET_PATH_DATA;
+		out->set = a->set;
+		out->items = data;
+		out->item_count = (int)(length + 1U);
+		out->item_size = 1U;
+		return;
+	}
+	if (a->keyword != CSS_OFFSET_RAY)
+		return;
+
+	/* Two rays mix their angles. */
+	out->keyword = CSS_OFFSET_RAY;
+	out->set = a->set;
+	out->own = a->own;
+	out->current = a->current;
+	out->number = motion_lerp(a->number, b->number, t);
+
+	/* The centers; at an end of the time "at" is written only as that end wrote it. */
+	at_given = 0;
+	if (a->whole != 0.0 && t != 1.0f)
+		at_given = 1;
+	if (b->whole != 0.0 && t != 0.0f)
+		at_given = 1;
+	if (!at_given)
+		return;
+	out->whole = 1.0;
+	center.value = 50.0f;
+	center.unit = CSS_UNIT_PERCENT;
+	center.offset = 0.0f;
+	for (index = 0; index < 2; index++) {
+		at_a = &center;
+		if (a->whole != 0.0)
+			at_a = &a->edges[index];
+		at_b = &center;
+		if (b->whole != 0.0)
+			at_b = &b->edges[index];
+		out->edges[index] = motion_mix_length(at_a, at_b, t, holder);
+	}
+}
+
+/*
  * Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform, the tracks, the shadows or the filter
  * functions in buffer).  The color is the element's, which the text shadows of currentcolor take.
  */
@@ -2362,6 +2848,41 @@ motion_mix(
 				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
 					out->edges[index].value = 0.0f;
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+			out->length = motion_mix_length(&a->length, &b->length, t, holder);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_SIZE) {
+			/* Each axis mixes as a nonnegative length, while paired auto axes stay auto. */
+			out->keyword = CSS_BACKGROUND_SIZE_LENGTHS;
+			for (index = 0; index < 2; index++) {
+				if (a->edges[index].unit == CSS_UNIT_AUTO && b->edges[index].unit == CSS_UNIT_AUTO) {
+					out->edges[index] = a->edges[index];
+					continue;
+				}
+				out->edges[index] = motion_mix_length_kept(&a->edges[index], &b->edges[index], t, 1, holder);
+				if (out->edges[index].value < 0.0f &&
+				    (out->edges[index].unit == CSS_UNIT_PX ||
+				     (out->edges[index].unit == CSS_UNIT_PERCENT && out->edges[index].offset == 0.0f)))
+					out->edges[index].value = 0.0f;
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN) {
+			for (index = 0; index < 2; index++)
+				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
+			out->number = motion_lerp(a->number, b->number, t);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE) {
+			out->whole = a->whole;
+			out->number = motion_lerp(a->number, b->number, t);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			motion_mix_offset_path(a, b, t, holder, out, buffer);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -2860,13 +3381,22 @@ motion_run_eased(
 	const struct motion_run *run,
 	double now)
 {
+	double elapsed;
 	double progress;
+
+	/* Elapsed time respects a paused or pending transition. */
+	if (run->held >= 0.0)
+		elapsed = run->held;
+	else if (run->pending)
+		elapsed = run->ahead;
+	else
+		elapsed = now - run->start;
 
 	/* One with no duration shows its first value through its delay, and its second from then. */
 	if (run->duration > 0.0)
-		progress = (now - run->start - run->delay) / run->duration;
+		progress = (elapsed - run->delay) / run->duration;
 	else
-		progress = now - run->start - run->delay < 0.0 ? 0.0 : 1.0;
+		progress = elapsed - run->delay < 0.0 ? 0.0 : 1.0;
 	if (progress < 0.0)
 		progress = 0.0;
 	if (progress > 1.0)
@@ -2901,6 +3431,11 @@ motion_current(
 		else if (channel == MOTION_OVERLAY && (int)run->from.whole == 0)
 			*out = eased > 0.0f ? run->to : run->from;
 		else if (channel == MOTION_OVERLAY && (int)run->to.whole == 0)
+			*out = eased < 1.0f ? run->from : run->to;
+		/* And content-visibility with hidden (2) (https://drafts.csswg.org/css-contain-2/#content-visibility-animation). */
+		else if (motion_field_kind(channel) == MOTION_FIELD_CONTENT_VISIBILITY && (int)run->from.whole == 2)
+			*out = eased > 0.0f ? run->to : run->from;
+		else if (motion_field_kind(channel) == MOTION_FIELD_CONTENT_VISIBILITY && (int)run->to.whole == 2)
 			*out = eased < 1.0f ? run->from : run->to;
 		else
 			*out = eased < 0.5f ? run->from : run->to;
@@ -2967,6 +3502,7 @@ motion_current_color(
  */
 static int
 motion_channel_apply(
+	struct css_motions *motions,
 	struct motion_channel *channel,
 	struct css_calc_holder *holder,
 	int kind,
@@ -2988,6 +3524,7 @@ motion_channel_apply(
 	int smooth;
 	int error;
 
+	buffer.path_data = NULL;
 	motion_get(style, kind, &base);
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
@@ -3070,10 +3607,16 @@ motion_channel_apply(
 			from = channel->last;
 		smooth = motion_interpolable(kind, &from, &base);
 		if (eligible && !ticked && item->duration >= 0.0 && item->duration + item->delay > 0.0 && channel->moved &&
-		    (smooth || item->discrete) && (run == NULL || !motion_equal(kind, &from, &base))) {
+		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
+		     motion_field_kind(kind) != MOTION_FIELD_LAYER_POS &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)))) &&
+		    (run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
-			if (fresh == NULL)
+			if (fresh == NULL) {
+				free(buffer.path_data);
 				return ENOMEM;
+			}
 			error = motion_keep(&fresh->from, &from, holder);
 			if (error == 0)
 				error = motion_keep(&fresh->to, &base, holder);
@@ -3090,10 +3633,18 @@ motion_channel_apply(
 				error = motion_keep(&fresh->back, &from, holder);
 			}
 			if (error != 0) {
+				free(buffer.path_data);
 				motion_run_free(fresh);
 				return error;
 			}
 			fresh->start = now;
+			fresh->held = -1.0;
+			fresh->ahead = 0.0;
+			fresh->cancelled = 0;
+			motions->serial++;
+			if (motions->serial == 0U)
+				motions->serial = 1U;
+			fresh->serial = motions->serial;
 			fresh->pending = 1;
 			fresh->duration = item->duration * fresh->shorten;
 			fresh->delay = item->delay < 0.0 ? item->delay * fresh->shorten : item->delay;
@@ -3107,12 +3658,16 @@ motion_channel_apply(
 			 * runs keeps its time and runs on to the new value.
 			 */
 			error = motion_keep(&run->to, &base, holder);
-			if (error != 0)
+			if (error != 0) {
+				free(buffer.path_data);
 				return error;
+			}
 		} else if (run != NULL) {
 			motion_run_free(run);
 			channel->run = NULL;
 		}
+		free(buffer.path_data);
+		buffer.path_data = NULL;
 	}
 	if (channel->moved) {
 		error = motion_keep(&channel->last, &base, holder);
@@ -3122,15 +3677,28 @@ motion_channel_apply(
 	run = channel->run;
 	if (run == NULL)
 		return 0;
-	if (run->pending)
-		run->start = now;
-	if (now - run->start - run->delay >= run->duration) {
+	if (run->cancelled) {
+		motion_run_free(run);
+		channel->run = NULL;
+		return 0;
+	}
+	if (run->held < 0.0) {
+		if (run->pending)
+			run->start = now - run->ahead;
+		if (now - run->start - run->delay >= run->duration) {
+			motion_run_free(run);
+			channel->run = NULL;
+			return 0;
+		}
+	} else if (run->held - run->delay >= run->duration) {
 		motion_run_free(run);
 		channel->run = NULL;
 		return 0;
 	}
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
-	return motion_put(intern, style, kind, &from);
+	error = motion_put(intern, style, kind, &from);
+	free(buffer.path_data);
+	return error;
 }
 
 /* Whether a number is infinite, or so large that a zoom (up to MOTION_ZOOM_HUGE times another) could make it infinite. */
@@ -3381,6 +3949,28 @@ motion_scale(
 		if (motion_field_edges(channel) > 0) {
 			for (index = 0; !value->keyword && index < motion_field_edges(channel); index++)
 				motion_scale_length(&value->edges[index], ratio, near != NULL && !near->keyword ? &near->edges[index] : NULL, holder);
+			if (motion_field_kind(channel) == MOTION_FIELD_ORIGIN) {
+				value->number *= ratio;
+				if (near != NULL)
+					motion_snap(&value->number, near->number);
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
+			/* Scales ray() at px on zoom change; path() data is scaled by layout, not here. */
+			if (value->keyword == CSS_OFFSET_RAY && value->whole != 0.0) {
+				for (index = 0; index < 2; index++) {
+					motion_scale_length(&value->edges[index], ratio,
+							    near != NULL && near->keyword == CSS_OFFSET_RAY && near->whole != 0.0 ? &near->edges[index] : NULL,
+							    holder);
+					value->offset_path.at[index] = value->edges[index];
+				}
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+			if (!value->keyword)
+				motion_scale_length(&value->length, ratio, near != NULL && !near->keyword ? &near->length : NULL, holder);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -3603,7 +4193,7 @@ css_motions_apply(
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
 		motion_note(record, MOTION_DISPLAY, error);
 		if (error != 0)
 			return error;
@@ -3637,7 +4227,7 @@ css_motions_apply(
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(&record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		motion_note(record, kind, error);
 		if (error != 0)
 			return error;
@@ -3929,6 +4519,8 @@ css_motions_mark(
 		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
 			run = record->channel[kind].run;
 			if (run == NULL)
+				continue;
+			if (run->held >= 0.0)
 				continue;
 			touched = 1;
 			if (now - run->start - run->delay >= run->duration) {
@@ -4582,7 +5174,7 @@ css_motions_running(
 				return 1;
 		}
 		for (kind = motion_mask_next(&record->runs, 0); kind < MOTION_CHANNELS_ALL; kind = motion_mask_next(&record->runs, kind + 1)) {
-			if (record->channel[kind].run != NULL)
+			if (record->channel[kind].run != NULL && record->channel[kind].run->held < 0.0)
 				return 1;
 		}
 		/* A change of a property the script moves waits for a frame to start its transition. */
@@ -4708,6 +5300,10 @@ css_motions_animation_names(
 		made->name_length = names[at]->length;
 		for (index = 0; index < made->name_length; index++)
 			made->name[index] = vm_string_at(names[at], index);
+		motions->serial++;
+		if (motions->serial == 0U)
+			motions->serial = 1U;
+		made->serial = motions->serial;
 		made->start = now;
 		made->held = -1.0;
 		made->pending = 1;
@@ -4752,16 +5348,32 @@ css_motions_animation_progress(
 	double at;
 	int infinite;
 	int ended;
+	int paused;
 	int reverse;
 
 	record = motion_find_pseudo(motions, element, pseudo);
 	clock = motion_clock_at(record, index);
 	if (clock == NULL)
 		return 0;
+	if (clock->cancelled) {
+		clock->timed = 0;
+		clock->live = 0;
+		clock->still = 0;
+		return 0;
+	}
+	if (clock->has_progress && animation->paused != clock->last_css_paused)
+		clock->play_override = 0;
+	clock->last_css_paused = animation->paused;
+	paused = clock->play_override == 1 ? 1 : (clock->play_override == 2 ? 0 : animation->paused);
+	clock->delay = (double)animation->delay;
+	clock->duration = (double)animation->duration;
+	clock->iterations = (double)animation->iterations;
+	clock->forwards = animation->forwards;
+	clock->has_progress = 1;
 	now = motion_now(motions);
 	if (clock->pending && clock->held < 0.0)
 		clock->start = now - clock->ahead;
-	if (animation->paused) {
+	if (paused) {
 		if (clock->held < 0.0)
 			clock->held = now - clock->start;
 	} else if (clock->held >= 0.0) {
@@ -4778,7 +5390,7 @@ css_motions_animation_progress(
 	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)animation->iterations);
 	ended = time >= span - MOTION_SLACK;
 	clock->end = clock->start + (double)animation->delay + span;
-	clock->timed = !animation->paused && !ended;
+	clock->timed = !paused && !ended;
 
 	/* An event of the animation's start may come a rounding before the end of its delay: it has begun then. */
 	if (time < 0.0 && time >= -MOTION_SLACK)
@@ -4858,6 +5470,452 @@ css_motions_animation_elapsed(
 	else
 		*elapsed = motion_now(motions) - clock->start;
 	return 1;
+}
+
+/* Tells whether node lies in the DOM tree rooted at root (without crossing a shadow boundary). */
+static int
+motion_in_tree(
+	const struct dom_node *root,
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+
+	if (root == NULL)
+		return 1;
+	for (walk = node; walk != NULL; walk = walk->parent) {
+		if (walk == root)
+			return 1;
+	}
+	return 0;
+}
+
+/* Compares two nodes in the same DOM tree in document tree order (-1 if a precedes b, 1 if b precedes a, 0 if equal). */
+static int
+motion_node_order(
+	const struct dom_node *a,
+	const struct dom_node *b)
+{
+	const struct dom_node *pa;
+	const struct dom_node *pb;
+	const struct dom_node *sibling;
+	int da;
+	int db;
+
+	if (a == b)
+		return 0;
+
+	/* Measures both depths in the tree. */
+	da = 0;
+	for (pa = a; pa != NULL; pa = pa->parent)
+		da++;
+	db = 0;
+	for (pb = b; pb != NULL; pb = pb->parent)
+		db++;
+
+	/* Brings both pointers to the same depth. */
+	pa = a;
+	pb = b;
+	while (da > db) {
+		pa = pa->parent;
+		da--;
+	}
+	while (db > da) {
+		pb = pb->parent;
+		db--;
+	}
+
+	/* One is an ancestor of the other. */
+	if (pa == pb)
+		return da < db ? -1 : 1;
+
+	/* Walks up to the children of the lowest common ancestor. */
+	while (pa != NULL && pb != NULL && pa->parent != pb->parent) {
+		pa = pa->parent;
+		pb = pb->parent;
+	}
+	if (pa == NULL || pb == NULL)
+		return a < b ? -1 : 1;
+
+	/* Orders siblings by next traversal. */
+	for (sibling = pa->next; sibling != NULL; sibling = sibling->next) {
+		if (sibling == pb)
+			return -1;
+	}
+	return 1;
+}
+
+/* Orders pseudo-elements of the same element: element first, then ::before, ::after, ::backdrop, others. */
+static int
+motion_pseudo_rank(
+	int pseudo)
+{
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE)
+		return 0;
+	if (pseudo == CSS_PSEUDO_ELEMENT_BEFORE)
+		return 1;
+	if (pseudo == CSS_PSEUDO_ELEMENT_AFTER)
+		return 2;
+	if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP)
+		return 3;
+	return 4 + pseudo;
+}
+
+/* Compares two listed animations in composite order: transitions first, then CSS animations in tree order. */
+static int
+motion_listed_compare(
+	const void *left,
+	const void *right)
+{
+	const struct css_motion_listed *a;
+	const struct css_motion_listed *b;
+	int order;
+
+	a = left;
+	b = right;
+	if (a->transition != b->transition)
+		return a->transition ? -1 : 1;
+	if (a->transition) {
+		if (a->start < b->start)
+			return -1;
+		if (a->start > b->start)
+			return 1;
+		order = strcmp(a->property, b->property);
+		if (order != 0)
+			return order;
+		return a->serial < b->serial ? -1 : (a->serial > b->serial ? 1 : 0);
+	}
+	order = motion_node_order(&a->element->node, &b->element->node);
+	if (order != 0)
+		return order;
+	order = motion_pseudo_rank(a->pseudo) - motion_pseudo_rank(b->pseudo);
+	if (order != 0)
+		return order;
+	return a->index - b->index;
+}
+
+/*
+ * Lists the CSS transitions and animations the table currently runs under root (all when root is NULL), in composite order.
+ * Returns 0 on success or ENOMEM.
+ */
+int
+css_motions_list(
+	const struct css_motions *motions,
+	const struct dom_node *root,
+	struct wb_vector *out)
+{
+	const struct motion_record *record;
+	const struct motion_clock *clock;
+	const struct motion_run *run;
+	struct css_motion_listed item;
+	double now;
+	double elapsed;
+	double span;
+	int ended;
+	size_t index;
+	int kind;
+	int error;
+
+	if (motions == NULL)
+		return 0;
+	now = motion_now(motions);
+
+	/* Collects every relevant transition and CSS animation under root. */
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL || record->element == NULL)
+			continue;
+		if (record->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && record->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
+			continue;
+		if (!motion_in_tree(root, &record->element->node))
+			continue;
+
+		/* Running or paused transitions on this record. */
+		if (record->channel != NULL) {
+			for (kind = motion_mask_next(&record->runs, 0);
+			     kind < MOTION_CHANNELS_ALL;
+			     kind = motion_mask_next(&record->runs, kind + 1)) {
+				run = record->channel[kind].run;
+				if (run == NULL || run->cancelled)
+					continue;
+				if (run->held >= 0.0)
+					elapsed = run->held;
+				else if (run->pending)
+					elapsed = run->ahead;
+				else
+					elapsed = now - run->start;
+				if (elapsed >= run->delay + run->duration)
+					continue;
+				memset(&item, 0, sizeof(item));
+				item.element = record->element;
+				item.pseudo = record->pseudo;
+				item.transition = 1;
+				item.index = kind;
+				item.property = motion_name(kind);
+				item.timing = run->timing;
+				item.serial = run->serial;
+				item.start = run->start;
+				item.held = run->held;
+				item.delay = run->delay;
+				item.duration = run->duration;
+				item.elapsed = elapsed;
+				item.paused = run->held >= 0.0;
+				item.finished = 0;
+				item.pending = run->pending;
+				error = wb_vector_push(out, &item);
+				if (error != 0)
+					return error;
+			}
+		}
+
+		/* Active or forwards-filling CSS animations on this record. */
+		for (kind = 0; kind < record->anim_count; kind++) {
+			clock = &record->anim[kind];
+			if (clock->name == NULL || clock->cancelled)
+				continue;
+			if (clock->held >= 0.0)
+				elapsed = clock->held;
+			else if (clock->pending)
+				elapsed = clock->ahead;
+			else
+				elapsed = now - clock->start;
+			span = clock->duration <= 0.0 ? 0.0 : (clock->iterations < 0.0 ? HUGE_VAL : clock->duration * clock->iterations);
+			ended = clock->has_progress && (elapsed - clock->delay >= span - MOTION_SLACK);
+			if (ended && !clock->forwards)
+				continue;
+			memset(&item, 0, sizeof(item));
+			item.element = record->element;
+			item.pseudo = record->pseudo;
+			item.transition = 0;
+			item.index = kind;
+			item.name = clock->name;
+			item.name_length = clock->name_length;
+			item.serial = clock->serial;
+			item.start = clock->start;
+			item.held = clock->held;
+			item.delay = clock->delay;
+			item.duration = clock->duration;
+			item.elapsed = elapsed;
+			item.paused = clock->held >= 0.0;
+			item.finished = ended && clock->held < 0.0;
+			item.pending = clock->pending;
+			error = wb_vector_push(out, &item);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Sorts into composite order. */
+	if (out->count > 1U)
+		qsort(out->items, out->count, sizeof(struct css_motion_listed), motion_listed_compare);
+	return 0;
+}
+
+/*
+ * Controls a CSS animation or transition identified by serial.
+ * operation: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel.
+ * Returns 0 on success, ENOENT when serial is not found, or EINVAL when finishing an infinite animation.
+ */
+int
+css_motions_animation_control(
+	struct css_motions *motions,
+	uint32_t serial,
+	int operation,
+	double time,
+	double *elapsed)
+{
+	struct motion_record *record;
+	struct motion_clock *clock;
+	struct motion_run *run;
+	double now;
+	double span;
+	double total;
+	double current;
+	size_t index;
+	int kind;
+
+	if (motions == NULL || serial == 0U)
+		return ENOENT;
+	now = motion_now(motions);
+
+	/* Searches for the clock or transition with the matching serial. */
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		for (kind = 0; kind < record->anim_count; kind++) {
+			clock = &record->anim[kind];
+			if (clock->name == NULL || clock->serial != serial)
+				continue;
+			if (clock->cancelled && operation == 0)
+				return ENOENT;
+			span = clock->duration <= 0.0 ? 0.0 : (clock->iterations < 0.0 ? HUGE_VAL : clock->duration * clock->iterations);
+			if (operation == 0) {
+				if (clock->held >= 0.0)
+					current = clock->held;
+				else if (clock->pending)
+					current = clock->ahead;
+				else
+					current = now - clock->start;
+				if (elapsed != NULL)
+					*elapsed = current;
+				return 0;
+			}
+			if (operation == 1) {
+				if (clock->held < 0.0)
+					clock->held = clock->pending ? clock->ahead : (now - clock->start);
+				clock->pending = 0;
+				clock->timed = 0;
+				clock->live = 0;
+				clock->still = 0;
+				clock->play_override = 1;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 2) {
+				clock->cancelled = 0;
+				if (clock->held >= 0.0) {
+					clock->ahead = clock->held;
+					clock->start = now - clock->ahead;
+					clock->held = -1.0;
+					clock->pending = 1;
+				} else if (clock->has_progress && (now - clock->start) >= clock->delay + span - MOTION_SLACK) {
+					clock->ahead = 0.0;
+					clock->start = now;
+					clock->held = -1.0;
+					clock->pending = 1;
+				}
+				clock->still = 0;
+				clock->live = 1;
+				clock->timed = 1;
+				clock->play_override = 2;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 3) {
+				clock->cancelled = 0;
+				if (clock->held >= 0.0) {
+					clock->held = time;
+				} else {
+					clock->start = now - time;
+					clock->ahead = time;
+					clock->pending = 0;
+				}
+				clock->still = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 4) {
+				total = clock->delay + span;
+				if (!isfinite(total))
+					return EINVAL;
+				clock->cancelled = 0;
+				if (clock->held >= 0.0) {
+					clock->held = total;
+				} else {
+					clock->start = now - total;
+					clock->ahead = total;
+					clock->pending = 0;
+				}
+				clock->still = 0;
+				clock->timed = 0;
+				clock->live = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 5) {
+				clock->cancelled = 1;
+				clock->timed = 0;
+				clock->live = 0;
+				clock->still = 0;
+				clock->pending = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			return EINVAL;
+		}
+		if (record->channel == NULL)
+			continue;
+		for (kind = motion_mask_next(&record->runs, 0);
+		     kind < MOTION_CHANNELS_ALL;
+		     kind = motion_mask_next(&record->runs, kind + 1)) {
+			run = record->channel[kind].run;
+			if (run == NULL || run->serial != serial)
+				continue;
+			if (run->cancelled && operation == 0)
+				return ENOENT;
+			if (operation == 0) {
+				if (run->held >= 0.0)
+					current = run->held;
+				else if (run->pending)
+					current = run->ahead;
+				else
+					current = now - run->start;
+				if (elapsed != NULL)
+					*elapsed = current;
+				return 0;
+			}
+			if (operation == 1) {
+				if (run->held < 0.0)
+					run->held = run->pending ? run->ahead : (now - run->start);
+				run->pending = 0;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 2) {
+				run->cancelled = 0;
+				if (run->held >= 0.0) {
+					run->ahead = run->held;
+					run->start = now - run->ahead;
+					run->held = -1.0;
+					run->pending = 1;
+				}
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 3) {
+				run->cancelled = 0;
+				if (run->held >= 0.0) {
+					run->held = time;
+				} else {
+					run->start = now - time;
+					run->ahead = time;
+					run->pending = 0;
+				}
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 4) {
+				total = run->delay + run->duration;
+				run->cancelled = 0;
+				if (run->held >= 0.0) {
+					run->held = total;
+				} else {
+					run->start = now - total;
+					run->ahead = total;
+					run->pending = 0;
+				}
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			if (operation == 5) {
+				run->cancelled = 1;
+				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+				dom_changes_mark_layout(&record->element->node);
+				return 0;
+			}
+			return EINVAL;
+		}
+	}
+	return ENOENT;
 }
 
 /*
@@ -5054,7 +6112,8 @@ css_motions_start_pending(
 			run = record->channel[kind].run;
 			if (run != NULL && run->pending) {
 				run->pending = 0;
-				run->start = now;
+				if (run->held < 0.0)
+					run->start = now - run->ahead;
 			}
 		}
 		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {
@@ -5258,11 +6317,15 @@ css_motion_style_mix(
 	struct motion_value left;
 	struct motion_value right;
 	struct motion_value mixed;
+	int error;
 
+	buffer.path_data = NULL;
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);
-	return motion_put(intern, out, channel, &mixed);
+	error = motion_put(intern, out, channel, &mixed);
+	free(buffer.path_data);
+	return error;
 }
 
 /* The sum of two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in offset. */
@@ -5413,6 +6476,12 @@ timing_bezier(
 	float mid;
 	float x;
 	int step;
+
+	/* A curve's ends are its end points exactly, which the bisection only comes near. */
+	if (progress == 0.0f)
+		return 0.0f;
+	if (progress == 1.0f)
+		return 1.0f;
 
 	/* Solves x(t) = progress by bisection; then y(t). */
 	low = 0.0f;

@@ -166,6 +166,42 @@ js_builtin_install_json(
 	return 0;
 }
 
+/*
+ * Reads a text as JSON.parse(text) reads it, with no reviver, whatever a
+ * script has made of JSON.parse.
+ *
+ * Returns 0, VM_THROWN (the SyntaxError or RangeError is the realm's
+ * exception) or an errno value.  Only the caller's slot holds the value: the
+ * caller keeps it before anything else can collect.
+ */
+int
+js_json_parse_units(
+	struct vm_realm *realm,
+	const uint16_t *units,
+	size_t length,
+	vm_value *result)
+{
+	struct vm_string *text;
+	vm_value argument;
+	size_t mark;
+	int status;
+
+	/* The text as a string of the heap, in a slot while it is parsed. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+	text = vm_string_from_units(realm->heap, units, length);
+	if (text == NULL) {
+		vm_pin_leave(realm->heap, mark);
+		return ENOMEM;
+	}
+
+	/* The parser of JSON.parse, given the text alone. */
+	argument = vm_value_cell(text);
+	status = vm_native_run(realm, json_parse, VM_VALUE_UNDEFINED, &argument, 1U, result);
+	vm_pin_leave(realm->heap, mark);
+	return status;
+}
+
 /* Trace all initialized values copied into native vectors while callbacks run. */
 static void
 json_trace_values(

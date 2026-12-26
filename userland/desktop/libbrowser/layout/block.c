@@ -51,12 +51,14 @@ static layout_unit block_resolve(const struct css_length *length, layout_unit co
 static void block_width(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited, layout_unit least);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
 static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
+static layout_unit block_legend_shift(const struct layout_box *box, const struct layout_box *legend);
 static void block_place_legend(struct layout_box *box, struct layout_box *legend);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static void block_rises(struct layout_box *box, layout_unit top);
-static layout_unit block_collapse(layout_unit first, layout_unit second);
 static layout_unit block_outer_height(const struct layout_box *box);
-static int block_content(struct layout_tree *tree, struct layout_box *box);
+static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
+static int block_has_descendant_line(const struct layout_box *box, int depth);
+static layout_unit block_marker_line_height(const struct layout_tree *tree, const struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
 static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *least);
@@ -95,6 +97,111 @@ layout_block(
 }
 
 /*
+ * Turns a single resolved vertical margin into a collapsed-margin pair
+ * holding its positive and negative parts separately.
+ */
+struct layout_margin_collapse
+layout_margin_from(
+	layout_unit margin)
+{
+	struct layout_margin_collapse collapsed;
+
+	/* Splits the margin into its positive or negative component. */
+	collapsed.pos = 0;
+	collapsed.neg = 0;
+	if (margin > 0)
+		collapsed.pos = margin;
+	if (margin < 0)
+		collapsed.neg = margin;
+
+	/* Returns the initialized positive/negative pair. */
+	return collapsed;
+}
+
+/*
+ * Builds an empty collapsed-margin pair with zero positive and negative
+ * contributions.
+ */
+struct layout_margin_collapse
+layout_margin_zero(void)
+{
+	struct layout_margin_collapse collapsed;
+
+	/* Zeroes both components. */
+	collapsed.pos = 0;
+	collapsed.neg = 0;
+
+	/* Returns the zero pair. */
+	return collapsed;
+}
+
+/*
+ * Combines two collapsed-margin pairs by taking the largest positive
+ * margin and the most negative margin from each.
+ */
+struct layout_margin_collapse
+layout_margin_combine(
+	struct layout_margin_collapse first,
+	struct layout_margin_collapse second)
+{
+	struct layout_margin_collapse collapsed;
+
+	/* Keeps the larger positive contribution. */
+	collapsed.pos = first.pos;
+	if (second.pos > collapsed.pos)
+		collapsed.pos = second.pos;
+
+	/* Keeps the more negative contribution. */
+	collapsed.neg = first.neg;
+	if (second.neg < collapsed.neg)
+		collapsed.neg = second.neg;
+
+	/* Returns the combined positive/negative pair. */
+	return collapsed;
+}
+
+/*
+ * Resolves a collapsed-margin pair to its single net offset: the largest
+ * positive margin plus the most negative margin.
+ */
+layout_unit
+layout_margin_value(
+	struct layout_margin_collapse margin)
+{
+	/* Sums the positive and negative contributions. */
+	return margin.pos + margin.neg;
+}
+
+/*
+ * Tells whether a box's own top and bottom margins collapse through it:
+ * it must not start a formatting context, hold in-flow content or line
+ * boxes, or have non-zero height, vertical padding, or vertical border.
+ */
+int
+layout_margins_collapse_through(
+	const struct layout_box *box)
+{
+	int owns;
+
+	/* A formatting context root keeps its margins apart. */
+	owns = layout_owns_context(box);
+	if (owns)
+		return 0;
+
+	/* A child that separates margins, any line box, or any height stops pass-through. */
+	if (box->margins_apart || box->line_count != 0 || box->height != 0)
+		return 0;
+
+	/* Vertical borders or paddings separate the top and bottom margins. */
+	if (box->border[CSS_TOP] != 0 || box->border[CSS_BOTTOM] != 0 ||
+	    box->padding[CSS_TOP] != 0 || box->padding[CSS_BOTTOM] != 0)
+		return 0;
+
+	/* Reports that the box's margins collapse through it. */
+	return 1;
+}
+
+/*
  * Lays out a block box as layout_block does, where floats beside it leave
  * only a room of its containing block's width: percentages are of the
  * containing block, an auto width and auto margins fill the room.
@@ -122,6 +229,8 @@ layout_block_beside(
 	struct css_style *style;
 	struct css_style *written;
 	struct layout_box *legend;
+	layout_unit legend_shift;
+	layout_unit legend_avail;
 	layout_unit ratio_height;
 	layout_unit ratio_least;
 	int ratio_floor;
@@ -130,6 +239,7 @@ layout_block_beside(
 	int own_context;
 	int intrinsic;
 	int height_definite;
+	int stretch_height_definite;
 	int saved_height_definite;
 	int limits_written;
 	int wanted;
@@ -153,7 +263,50 @@ layout_block_beside(
 	/* A box of another writing mode than the system it is laid out in has coordinates of its own. */
 	wanted = layout_logical_wanted(tree, box);
 	if (wanted) {
+		struct css_length saved_margin[4];
+		const struct layout_box *containing;
+		layout_unit margin_basis;
+		int margin_saved;
+		int vertical;
+		int side;
+
+		/*
+		 * Percentage margins resolve against the containing block's inline size, not the child's.  A box out of the
+		 * flow of a vertical containing block is given the room across the lines, which is not that size: its own
+		 * placement resolves its margins.
+		 */
+		margin_saved = 0;
+		margin_basis = containing_width >= LAYOUT_MEASURE_ROOM ? 0 : containing_width;
+		vertical = 0;
+		if (box->out_of_flow) {
+			containing = layout_containing_box(box);
+			vertical = containing != NULL && containing->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		}
+		for (side = 0; side < 4 && !vertical; side++) {
+			if (css_length_relative(&box->style->margin[side])) {
+				margin_saved = 1;
+				break;
+			}
+		}
+		if (margin_saved) {
+			style = layout_style_w(tree, box);
+			if (style == NULL)
+				return ENOMEM;
+			memcpy(saved_margin, style->margin, sizeof(saved_margin));
+			for (side = 0; side < 4; side++) {
+				if (css_length_relative(&style->margin[side])) {
+					style->margin[side].value = layout_to_px(block_resolve(&saved_margin[side], margin_basis));
+					style->margin[side].offset = 0;
+					style->margin[side].unit = CSS_UNIT_PX;
+				}
+			}
+		}
 		error = layout_logical(tree, box, containing_width, room);
+		if (margin_saved) {
+			style = layout_style_w(tree, box);
+			if (style != NULL)
+				memcpy(style->margin, saved_margin, sizeof(saved_margin));
+		}
 		return error;
 	}
 
@@ -204,7 +357,9 @@ layout_block_beside(
 	/* A block-level button of an auto width in a block's flow fits its content, as an inline one does. */
 	if (tree->measuring == 0 && box->style->width.unit == CSS_UNIT_AUTO && !box->replaced && !box->out_of_flow && block_is_button(box) &&
 	    box->parent != NULL && box->parent->kind == LAYOUT_BLOCK && !box->parent->children_inline &&
-	    (box->parent->style->display == CSS_DISPLAY_BLOCK || box->parent->style->display == CSS_DISPLAY_INLINE_BLOCK)) {
+	    (box->parent->style->display == CSS_DISPLAY_BLOCK || box->parent->style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	     box->parent->style->display == CSS_DISPLAY_LIST_ITEM || box->parent->style->display == CSS_DISPLAY_TABLE_CELL ||
+	     box->parent->style->display == CSS_DISPLAY_TABLE_CAPTION)) {
 		style = layout_style_w(tree, box);
 		if (style == NULL)
 			return ENOMEM;
@@ -221,8 +376,8 @@ layout_block_beside(
 	if (box->replaced) {
 		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
-		box->collapsed_top = box->margin[CSS_TOP];
-		box->collapsed_bottom = box->margin[CSS_BOTTOM];
+		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
+		box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
 
 		/* Recorded too: a later tree may take the box (and the picture it shows) while nothing changed under its element, and size it again. */
 		layout_reuse_record(tree, box, containing_width, room, layout_owns_context(box), floats_before);
@@ -237,14 +392,18 @@ layout_block_beside(
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
-	/* A pixel height is definite; a percentage is definite only when its containing block's height is. */
+	/* A pixel height is definite; a percentage or stretch is definite only when its containing block's height is. */
 	height_definite = 0;
 	specified_height = 0;
+	stretch_height_definite = tree->containing_height_definite && tree->in_columns == 0;
 	if (box->style->height.unit == CSS_UNIT_PX) {
 		specified_height = layout_from_px(box->style->height.value);
 		height_definite = 1;
 	} else if (css_length_relative(&box->style->height) && tree->containing_height_definite) {
 		specified_height = layout_length_percent(tree->containing_height, &box->style->height);
+		height_definite = 1;
+	} else if (box->style->height.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		specified_height = layout_stretch_height(box, tree->containing_height) + sizing;
 		height_definite = 1;
 	}
 
@@ -257,11 +416,15 @@ layout_block_beside(
 	ratio_floor = 0;
 	if (!height_definite && box->style->aspect_ratio > 0.0f && box->style->height.unit != CSS_UNIT_PX) {
 		layout_unit frame_x;
+		layout_unit frame_y;
 
 		frame_x = 0;
-		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		frame_y = 0;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - sizing;
+			frame_y = sizing;
+		}
+		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
 		if (ratio_height < 0)
 			ratio_height = 0;
 		ratio_floor = block_ratio_floor(tree, box);
@@ -280,6 +443,8 @@ layout_block_beside(
 			bound = layout_from_px(box->style->max_height.value);
 		else if (css_length_relative(&box->style->max_height) && tree->containing_height_definite)
 			bound = layout_length_percent(tree->containing_height, &box->style->max_height);
+		else if (box->style->max_height.unit == CSS_UNIT_STRETCH && stretch_height_definite)
+			bound = layout_stretch_height(box, tree->containing_height) + sizing;
 		if (bound >= 0 && specified_height > bound)
 			specified_height = bound;
 		bound = -1;
@@ -287,6 +452,8 @@ layout_block_beside(
 			bound = layout_from_px(box->style->min_height.value);
 		else if (css_length_relative(&box->style->min_height) && tree->containing_height_definite)
 			bound = layout_length_percent(tree->containing_height, &box->style->min_height);
+		else if (box->style->min_height.unit == CSS_UNIT_STRETCH && stretch_height_definite)
+			bound = layout_stretch_height(box, tree->containing_height) + sizing;
 		if (bound >= 0 && specified_height < bound)
 			specified_height = bound;
 		height = specified_height - sizing;
@@ -314,9 +481,16 @@ layout_block_beside(
 	    (box->style->flex_wrap == CSS_FLEX_NOWRAP || box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE))
 		limits_written = 1;
 	if (height_definite || !tree->containing_height_definite ||
-	    (!css_length_relative(&box->style->min_height) && !css_length_relative(&box->style->max_height)))
+	    (!css_length_relative(&box->style->min_height) &&
+	     !css_length_relative(&box->style->max_height) &&
+	     !(stretch_height_definite &&
+	       (box->style->min_height.unit == CSS_UNIT_STRETCH || box->style->max_height.unit == CSS_UNIT_STRETCH))))
 		limits_written = 0;
-	if (css_length_relative(&box->style->height) || limits_written) {
+	if (!height_definite && stretch_height_definite &&
+	    (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    box->style->min_height.unit == CSS_UNIT_STRETCH)
+		limits_written = 1;
+	if (css_length_relative(&box->style->height) || box->style->height.unit == CSS_UNIT_STRETCH || limits_written) {
 		written = layout_style_w(tree, box);
 		if (written == NULL)
 			return ENOMEM;
@@ -331,29 +505,37 @@ layout_block_beside(
 		tree->containing_height_definite = height_definite && !box->height_indefinite;
 	}
 
-	/* Descendants see a resolved percentage as pixels, or an indefinite percentage as auto. */
+	/* Descendants see a resolved percentage or stretch height as pixels, or an indefinite one as auto. */
 	saved_style_height = box->style->height;
-	if (height_definite && css_length_relative(&saved_style_height)) {
+	if (height_definite && (css_length_relative(&saved_style_height) || saved_style_height.unit == CSS_UNIT_STRETCH)) {
 		written->height.unit = CSS_UNIT_PX;
 		written->height.value = layout_to_px(specified_height + sizing);
 		written->height.offset = 0;
-	} else if (!height_definite && css_length_relative(&saved_style_height)) {
+	} else if (!height_definite && (css_length_relative(&saved_style_height) || saved_style_height.unit == CSS_UNIT_STRETCH)) {
 		written->height.unit = CSS_UNIT_AUTO;
 		written->height.value = 0;
 		written->height.offset = 0;
 	}
 
-	/* So do those of a flex or grid container of an auto height. */
+	/* So do those of a flex, grid or table container of an auto height. */
 	saved_style_minimum = box->style->min_height;
 	saved_style_maximum = box->style->max_height;
 	if (limits_written && css_length_relative(&saved_style_minimum)) {
 		written->min_height.unit = CSS_UNIT_PX;
 		written->min_height.value = layout_to_px(block_resolve(&saved_style_minimum, saved_containing_height));
 		written->min_height.offset = 0;
+	} else if (limits_written && saved_style_minimum.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		written->min_height.unit = CSS_UNIT_PX;
+		written->min_height.value = layout_to_px(layout_stretch_height(box, saved_containing_height) + sizing);
+		written->min_height.offset = 0;
 	}
 	if (limits_written && css_length_relative(&saved_style_maximum)) {
 		written->max_height.unit = CSS_UNIT_PX;
 		written->max_height.value = layout_to_px(block_resolve(&saved_style_maximum, saved_containing_height));
+		written->max_height.offset = 0;
+	} else if (limits_written && saved_style_maximum.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		written->max_height.unit = CSS_UNIT_PX;
+		written->max_height.value = layout_to_px(layout_stretch_height(box, saved_containing_height) + sizing);
 		written->max_height.offset = 0;
 	}
 
@@ -370,15 +552,60 @@ layout_block_beside(
 
 	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
 	error = 0;
+	legend_shift = 0;
 	legend = layout_rendered_legend(box);
 	if (legend != NULL) {
 		error = block_layout_legend(tree, box, legend);
 		legend->out_of_flow = 1;
 	}
 
+	/* What the legend takes below the top border leaves less content height for the fieldset's inner box. */
+	if (error == 0 && legend != NULL) {
+		legend_shift = block_legend_shift(box, legend);
+		if (legend_shift > 0 && height_definite) {
+			legend_avail = specified_height - legend_shift;
+			if (legend_avail < 0)
+				legend_avail = 0;
+			if (tree->containing_height_definite)
+				tree->containing_height = legend_avail;
+			if (written == NULL) {
+				written = layout_style_w(tree, box);
+				if (written == NULL)
+					error = ENOMEM;
+			}
+			if (error == 0) {
+				written->height.unit = CSS_UNIT_PX;
+				written->height.value = layout_to_px(legend_avail + sizing);
+				written->height.offset = 0;
+			}
+		} else if (legend_shift > 0 && !height_definite &&
+		    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)) {
+			if (written == NULL) {
+				written = layout_style_w(tree, box);
+				if (written == NULL)
+					error = ENOMEM;
+			}
+			if (error == 0) {
+				limits_written = 1;
+				if (written->min_height.unit == CSS_UNIT_PX) {
+					legend_avail = layout_from_px(written->min_height.value) - legend_shift;
+					if (legend_avail < sizing)
+						legend_avail = sizing;
+					written->min_height.value = layout_to_px(legend_avail);
+				}
+				if (written->max_height.unit == CSS_UNIT_PX) {
+					legend_avail = layout_from_px(written->max_height.value) - legend_shift;
+					if (legend_avail < sizing)
+						legend_avail = sizing;
+					written->max_height.value = layout_to_px(legend_avail);
+				}
+			}
+		}
+	}
+
 	/* The content; a formatting context of its own holds its floats too. */
 	if (error == 0)
-		error = block_content(tree, box);
+		error = block_content(tree, box, containing_width);
 	if (legend != NULL)
 		legend->out_of_flow = 0;
 
@@ -415,6 +642,17 @@ layout_block_beside(
 	if ((layout_containment(box) & 1U) != 0 && !height_definite && !box->replaced)
 		box->height = layout_contained_size(box, 1);
 
+	/* An outside-marker list item with no laid-out lines takes at least one line height so consecutive markers do not overlap. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM &&
+	    box->style->list_style != CSS_LIST_NONE &&
+	    !box->style->list_style_inside &&
+	    (layout_containment(box) & 1U) == 0 &&
+	    !block_has_descendant_line(box, 0)) {
+		height = block_marker_line_height(tree, box);
+		if (height > box->height)
+			box->height = height;
+	}
+
 	/* An explicit height replaces the content's. */
 	content_height = box->height;
 	if (height_definite) {
@@ -441,6 +679,10 @@ layout_block_beside(
 			height = 0;
 		if (box->height > height)
 			box->height = height;
+	} else if (box->style->max_height.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		height = layout_stretch_height(box, saved_containing_height);
+		if (box->height > height)
+			box->height = height;
 	}
 
 	/* min-height raises a shorter box, including one lowered by a smaller max-height. */
@@ -450,6 +692,10 @@ layout_block_beside(
 		if (css_length_relative(&box->style->min_height))
 			basis = saved_containing_height;
 		height = block_resolve(&box->style->min_height, basis) - sizing;
+		if (box->height < height)
+			box->height = height;
+	} else if (box->style->min_height.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		height = layout_stretch_height(box, saved_containing_height);
 		if (box->height < height)
 			box->height = height;
 	}
@@ -532,6 +778,29 @@ block_layout_legend(
 	return 0;
 }
 
+/* Reports how far a fieldset's rendered legend extends below the fieldset's top border. */
+static layout_unit
+block_legend_shift(
+	const struct layout_box *box,
+	const struct layout_box *legend)
+{
+	layout_unit border;
+	layout_unit height;
+	layout_unit top;
+	layout_unit shift;
+
+	/* The legend is centered on a taller border, or starts at the top of a shorter one. */
+	border = box->border[CSS_TOP];
+	height = block_outer_height(legend);
+	top = border > height ? (border - height) / 2 : 0;
+	shift = top + height + legend->margin[CSS_BOTTOM] - border;
+	if (shift < 0)
+		shift = 0;
+
+	/* Succeeded: reports the vertical overhang into the fieldset's content area. */
+	return shift;
+}
+
 /*
  * Puts a fieldset's rendered legend on its top border: its border box is
  * centered on a border that is taller, and starts with one that is not.
@@ -556,7 +825,7 @@ block_place_legend(
 	legend->y = top - border - box->padding[CSS_TOP];
 
 	/* What the legend takes below the border moves the content down. */
-	shift = top + height + legend->margin[CSS_BOTTOM] - border;
+	shift = block_legend_shift(box, legend);
 	if (shift <= 0)
 		return;
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -1088,6 +1357,7 @@ layout_auto_margins(
 	layout_unit room;
 	int left_auto;
 	int right_auto;
+	int aligned;
 	int across;
 	int rtl;
 
@@ -1106,6 +1376,22 @@ layout_auto_margins(
 		right_auto = 0;
 	}
 
+	/* A -webkit- alignment on the parent aligns the boxes of its flow (not a flex or grid container's items). */
+	aligned = 0;
+	if (box->parent != NULL && box->parent->style->text_align_webkit &&
+	    box->parent->style->display != CSS_DISPLAY_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_GRID &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
+	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow)
+		aligned = 1;
+
+	/* What such an alignment gave its margins before (a table's are shared again when its width changes) is not theirs. */
+	if (aligned && box->style->margin[CSS_LEFT].unit == CSS_UNIT_PX)
+		box->margin[CSS_LEFT] = layout_from_px(box->style->margin[CSS_LEFT].value);
+	if (aligned && box->style->margin[CSS_RIGHT].unit == CSS_UNIT_PX)
+		box->margin[CSS_RIGHT] = layout_from_px(box->style->margin[CSS_RIGHT].value);
+
 	/* The room the sized box and its other margin leave, which the auto margins share: none when it is wider. */
 	if (left_auto)
 		box->margin[CSS_LEFT] = 0;
@@ -1121,6 +1407,17 @@ layout_auto_margins(
 		room = 0;
 		left_auto = 0;
 		right_auto = 0;
+	}
+
+	/* A -webkit- alignment on the parent places a box that has no auto margin of its own. */
+	if (aligned && !left_auto && !right_auto) {
+		if (box->parent->style->text_align == CSS_TEXT_ALIGN_CENTER) {
+			box->margin[CSS_LEFT] += room / 2;
+			box->margin[CSS_RIGHT] += room - room / 2;
+		} else if (box->parent->style->text_align == CSS_TEXT_ALIGN_RIGHT) {
+			box->margin[CSS_LEFT] += room;
+		}
+		return;
 	}
 
 	/*
@@ -1157,7 +1454,8 @@ layout_auto_margins(
 static int
 block_content(
 	struct layout_tree *tree,
-	struct layout_box *box)
+	struct layout_box *box,
+	layout_unit containing_width)
 {
 	struct layout_clamp clamp;
 	struct layout_clamp *outer;
@@ -1165,8 +1463,8 @@ block_content(
 	int error;
 
 	/* The margins the content may collapse with. */
-	box->collapsed_top = box->margin[CSS_TOP];
-	box->collapsed_bottom = box->margin[CSS_BOTTOM];
+	box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
+	box->collapsed_bottom = layout_margin_from(box->margin[CSS_BOTTOM]);
 	box->margins_apart = 0;
 
 	/* What a line clamp cut before is shown again unless this layout cuts it. */
@@ -1195,7 +1493,7 @@ block_content(
 	} else if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		error = layout_grid(tree, box);
 	} else if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) {
-		error = layout_table(tree, box);
+		error = layout_table(tree, box, containing_width);
 	} else if (layout_multicol_wanted(box)) {
 		error = block_columns(tree, box);
 	} else if (box->children_inline) {
@@ -1213,6 +1511,57 @@ block_content(
 
 	/* Succeeded: the content is laid out. */
 	return 0;
+}
+
+/* Reports whether a box or any of its in-flow descendants holds at least one laid-out line. */
+static int
+block_has_descendant_line(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	int found;
+
+	/* Guards against deep trees. */
+	if (depth >= 64)
+		return 0;
+
+	/* Counts the box's own lines. */
+	if (box->line_count != 0)
+		return 1;
+
+	/* Searches in-flow children in document order. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+			continue;
+		found = block_has_descendant_line(child, depth + 1);
+		if (found != 0)
+			return 1;
+	}
+
+	/* Reports that no laid-out line exists in this subtree. */
+	return 0;
+}
+
+/* Computes the one-line strut height of a list item's own style for an outside marker on a lineless item. */
+static layout_unit
+block_marker_line_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit total;
+
+	/* Reads the strut extent from the list item's own font and line-height. */
+	layout_strut(tree, box->style, &ascent, &descent, &above);
+	total = above + (above - ascent) + descent;
+	if (total < 0)
+		total = 0;
+
+	/* Reports the strut height. */
+	return total;
 }
 
 /* Lays out the content of a box with columns: as a flow one column wide, which is then cut into the columns. */
@@ -1247,6 +1596,72 @@ block_columns(
 	if (error != 0)
 		return error;
 	return layout_multicol_cut(tree, box, width, columns, column, gap);
+}
+
+/*
+ * Resolves a stretch content width within a definite available room.
+ *
+ * Margins, borders and paddings are subtracted regardless of box-sizing, and
+ * the resulting content width is clamped to zero.
+ */
+layout_unit
+layout_stretch_width(
+	const struct layout_box *box,
+	layout_unit room)
+{
+	layout_unit frame;
+	layout_unit width;
+
+	/* Subtracts the horizontal frame and margins from the available room. */
+	frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
+	if (width < 0)
+		width = 0;
+
+	/* Succeeded: reports the non-negative content width. */
+	return width;
+}
+
+/*
+ * Resolves a stretch content height within a definite containing height.
+ *
+ * Vertical margins that collapse through a non-BFC parent's borderless,
+ * paddingless edge are not subtracted from the containing height.
+ */
+layout_unit
+layout_stretch_height(
+	const struct layout_box *box,
+	layout_unit containing_height)
+{
+	layout_unit margin_top;
+	layout_unit margin_bottom;
+	layout_unit frame;
+	layout_unit height;
+	int parent_bfc;
+
+	/* Starts from the box's resolved vertical margins. */
+	margin_top = box->margin[CSS_TOP];
+	margin_bottom = box->margin[CSS_BOTTOM];
+
+	/* Excludes vertical margins that collapse with a non-BFC parent's edges. */
+	if (!box->out_of_flow && box->floating == CSS_FLOAT_NONE && !box->atomic && box->parent != NULL) {
+		parent_bfc = layout_owns_context(box->parent);
+		if (!parent_bfc) {
+			if (box->parent->border[CSS_TOP] == 0 && box->parent->padding[CSS_TOP] == 0)
+				margin_top = 0;
+			if (box->parent->border[CSS_BOTTOM] == 0 && box->parent->padding[CSS_BOTTOM] == 0)
+				margin_bottom = 0;
+		}
+	}
+
+	/* Subtracts the vertical frame and remaining margins, clamping at zero. */
+	frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	height = containing_height - margin_top - margin_bottom - frame;
+	if (height < 0)
+		height = 0;
+
+	/* Succeeded: reports the non-negative content height. */
+	return height;
 }
 
 /*
@@ -1421,15 +1836,29 @@ block_width(
 
 	/* An auto width fills the containing block, unless an aspect-ratio makes it from a definite height. */
 	carried = 0;
-	if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width)))
+	if (box->style->width.unit == CSS_UNIT_AUTO ||
+	    (cyclic && (css_length_relative(&box->style->width) || box->style->width.unit == CSS_UNIT_STRETCH)))
 		carried = layout_carried_width(tree, box, &width);
 	if (carried) {
 		/* The ratio's width of the content, raised to the content's narrowest. */
 		if (width < least)
 			width = least;
 	} else if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
-		width = (layout_unit)((float)layout_from_px(box->style->height.value) * box->style->aspect_ratio) - sizing;
-	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
+		layout_unit ratio_height;
+
+		ratio_height = layout_from_px(box->style->height.value);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && box->style->aspect_auto) {
+			ratio_height -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+			if (ratio_height < 0)
+				ratio_height = 0;
+			width = (layout_unit)((float)ratio_height * box->style->aspect_ratio);
+		} else {
+			width = (layout_unit)((float)ratio_height * box->style->aspect_ratio) - sizing;
+		}
+	} else if (box->style->width.unit == CSS_UNIT_STRETCH && !cyclic) {
+		width = layout_stretch_width(box, room);
+	} else if (box->style->width.unit == CSS_UNIT_AUTO ||
+	    (cyclic && (css_length_relative(&box->style->width) || box->style->width.unit == CSS_UNIT_STRETCH))) {
 		width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
 	} else {
 		width = block_resolve(&box->style->width, containing_width) - sizing;
@@ -1440,10 +1869,18 @@ block_width(
 		limit = block_resolve(&box->style->max_width, containing_width) - sizing;
 		if (width > limit)
 			width = limit;
+	} else if (!unlimited && box->style->max_width.unit == CSS_UNIT_STRETCH && !cyclic) {
+		limit = layout_stretch_width(box, room);
+		if (width > limit)
+			width = limit;
 	}
 
 	/* min-width wins over max-width, and no width is negative. */
-	limit = block_resolve(&box->style->min_width, cyclic ? 0 : containing_width) - sizing;
+	if (box->style->min_width.unit == CSS_UNIT_STRETCH) {
+		limit = cyclic ? 0 : layout_stretch_width(box, room);
+	} else {
+		limit = block_resolve(&box->style->min_width, cyclic ? 0 : containing_width) - sizing;
+	}
 	if (width < limit)
 		width = limit;
 	if (width < 0)
@@ -1804,9 +2241,12 @@ block_children(
 {
 	struct layout_box *child;
 	layout_unit cursor;
-	layout_unit pending;
-	layout_unit child_top;
-	layout_unit child_bottom;
+	struct layout_margin_collapse pending;
+	struct layout_margin_collapse child_top;
+	struct layout_margin_collapse child_bottom;
+	struct layout_margin_collapse combined;
+	struct layout_margin_collapse own_top;
+	layout_unit resolved_top;
 	layout_unit origin_x;
 	layout_unit origin_y;
 	layout_unit estimate;
@@ -1841,7 +2281,7 @@ block_children(
 
 	/* Stacks the children, carrying the margin that has not been placed yet. */
 	cursor = 0;
-	pending = 0;
+	pending = layout_margin_zero();
 	first = 1;
 	origin_x = tree->origin_x;
 	origin_y = tree->origin_y;
@@ -1854,7 +2294,7 @@ block_children(
 		/* A box out of the flow takes no room; its static position is where the next block would start. */
 		if (child->out_of_flow) {
 			child->static_x = 0;
-			child->static_y = cursor + pending;
+			child->static_y = cursor + layout_margin_value(pending);
 			child->static_x_from_right = 0;
 			if (box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 				/* In a right to left block the box would have started at the right edge. */
@@ -1875,7 +2315,7 @@ block_children(
 
 		/* A float shrinks to fit and goes to its side, no higher than where the next block would start (margins that are the box's own put it no lower). */
 		if (child->floating != CSS_FLOAT_NONE) {
-			estimate = cursor + pending;
+			estimate = cursor + layout_margin_value(pending);
 			if (first && collapse_top)
 				estimate = cursor;
 			block_rises(box, estimate);
@@ -1895,7 +2335,9 @@ block_children(
 		child->clamp_after = (unsigned char)reached;
 
 		/* The child's border box starts about here (before its margin collapses with its first child's). */
-		estimate = cursor + block_collapse(pending, block_resolve(&child->style->margin[CSS_TOP], box->width));
+		resolved_top = block_resolve(&child->style->margin[CSS_TOP], box->width);
+		combined = layout_margin_combine(pending, layout_margin_from(resolved_top));
+		estimate = cursor + layout_margin_value(combined);
 		if (first && collapse_top)
 			estimate = 0;
 		block_rises(box, estimate);
@@ -1928,13 +2370,9 @@ block_children(
 
 		/*
 		 * An empty block's margins collapse through it into the margin carried on; the root of a formatting context
-		 * keeps its margins apart, as one with content does, and so does a block with such a child.
+		 * keeps its margins apart, as one with content or a line box does, and so does a block with such a child.
 		 */
-		empty = 0;
-		if (!own_context && !child->margins_apart && child->height == 0 &&
-		    child->border[CSS_TOP] == 0 && child->border[CSS_BOTTOM] == 0 &&
-		    child->padding[CSS_TOP] == 0 && child->padding[CSS_BOTTOM] == 0)
-			empty = 1;
+		empty = layout_margins_collapse_through(child);
 
 		/* The child a line clamp cut in ends the box's content, however short it is. */
 		here = 0;
@@ -1944,7 +2382,8 @@ block_children(
 		}
 
 		/* An empty block that clears floats is pushed below them, and its margins no longer collapse through (a clearfix). */
-		collapsed_y = cursor + block_collapse(pending, child_top);
+		combined = layout_margin_combine(pending, child_top);
+		collapsed_y = cursor + layout_margin_value(combined);
 		block_rises(box, collapsed_y);
 		if (empty && collapsed_y < clearance)
 			empty = 0;
@@ -1956,27 +2395,29 @@ block_children(
 			if (first && collapse_top) {
 				child->y = 0;
 			} else {
-				child->y = cursor + block_collapse(pending, child_top);
+				child->y = collapsed_y;
 			}
 
 			/* All of its margins join the margin carried on. */
-			pending = block_collapse(pending, block_collapse(child_top, child_bottom));
+			pending = layout_margin_combine(combined, child_bottom);
 			continue;
 		}
 
 		/* The first child's top margin joins the box's own when they meet; otherwise it joins the carried one. */
 		if (first && collapse_top) {
-			box->collapsed_top = block_collapse(box->collapsed_top, block_collapse(pending, child_top));
+			box->collapsed_top = layout_margin_combine(box->collapsed_top, combined);
 			child->y = 0;
 		} else {
-			child->y = cursor + block_collapse(pending, child_top);
+			child->y = collapsed_y;
 		}
 
 		/* A child that clears floats starts below them (its margin is then not the box's, but those of the empty blocks before it still are). */
 		if (child->y < clearance) {
 			child->y = clearance;
-			if (first && collapse_top)
-				box->collapsed_top = block_collapse(box->margin[CSS_TOP], pending);
+			if (first && collapse_top) {
+				own_top = layout_margin_from(box->margin[CSS_TOP]);
+				box->collapsed_top = layout_margin_combine(own_top, pending);
+			}
 		}
 
 		/* The box's content ends at the end of the child a clamp cut in; what comes after stacks under it and is not counted. */
@@ -2003,17 +2444,17 @@ block_children(
 
 	/* The last margin joins the box's own bottom margin, or stays inside the box unless it is the top one's (below). */
 	if (collapse_bottom) {
-		box->collapsed_bottom = block_collapse(box->collapsed_bottom, pending);
+		box->collapsed_bottom = layout_margin_combine(box->collapsed_bottom, pending);
 		box->height = cursor;
 	} else if (first && collapse_top) {
 		box->height = cursor;
 	} else {
-		box->height = cursor + pending;
+		box->height = cursor + layout_margin_value(pending);
 	}
 
 	/* The margins of a box's children that were all empty are its own top margin's. */
 	if (first && collapse_top)
-		box->collapsed_top = block_collapse(box->collapsed_top, pending);
+		box->collapsed_top = layout_margin_combine(box->collapsed_top, pending);
 	box->margins_apart = (unsigned char)!first;
 
 	/* Succeeded: the children are placed. */
@@ -2031,33 +2472,6 @@ block_rises(
 	rise = -(box->border[CSS_TOP] + box->padding[CSS_TOP] + top);
 	if (rise > box->rise)
 		box->rise = rise;
-}
-
-/* Collapses two margins: the largest positive plus the most negative. */
-static layout_unit
-block_collapse(
-	layout_unit first,
-	layout_unit second)
-{
-	layout_unit positive;
-	layout_unit negative;
-
-	/* The largest of the positive ones. */
-	positive = 0;
-	if (first > positive)
-		positive = first;
-	if (second > positive)
-		positive = second;
-
-	/* The most negative of the negative ones. */
-	negative = 0;
-	if (first < negative)
-		negative = first;
-	if (second < negative)
-		negative = second;
-
-	/* Their sum is the collapsed margin. */
-	return positive + negative;
 }
 
 /* Reports a box's border-box height. */

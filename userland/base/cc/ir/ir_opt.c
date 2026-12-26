@@ -382,7 +382,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes of -O2, which -Os runs too. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH;
 
 	/* -Os also copies less and leaves out the padding before a function. */
 	if (size != 0)
@@ -423,6 +423,9 @@ ir_opt_run(
 	struct ir_symbol *symbol;
 	uint32_t symbol_count;
 	uint32_t symbol_number;
+	unsigned divide_changes;
+	unsigned cleanup_changes;
+	unsigned cleanup_round;
 	int optimizes;
 
 	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
@@ -454,6 +457,20 @@ ir_opt_run(
 
 		if (optimizes != 0)
 			optimize_function(symbol->func, module);
+
+		if ((symbol->func->passes & IR_PASS_CONST_ARITH) != 0) {
+			divide_changes = ir_divide_function(module, symbol->func);
+			if (divide_changes != 0) {
+				/* Collapses shared quotient chains (such as x / d alongside x % d). */
+				for (cleanup_round = 0; cleanup_round < 8U; cleanup_round++) {
+					cleanup_changes = ir_opt_cse(symbol->func);
+					cleanup_changes += ir_opt_copy_propagate(symbol->func);
+					cleanup_changes += ir_opt_dead_code(symbol->func);
+					if (cleanup_changes == 0)
+						break;
+				}
+			}
+		}
 
 		if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
 			avoid_float_registers(module, symbol->func);
@@ -1564,6 +1581,8 @@ position_allows(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_ICMP:
 		return index < 2;
 
@@ -2077,6 +2096,8 @@ inst_has_side_effect(
 	case IR_ASHR:
 	case IR_NEG:
 	case IR_NOT:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:
@@ -3105,6 +3126,20 @@ int_binary_value(
 	int is_signed;
 	int divides;
 
+	/* Computes the upper 64 bits of a 64x64->128 product. */
+	if (op == IR_MULHU || op == IR_MULHS) {
+		if (type != IR_I64)
+			return 0;
+
+		is_signed = 0;
+		if (op == IR_MULHS)
+			is_signed = 1;
+
+		result = ir_mulh64(left, right, is_signed);
+		*value = result;
+		return 1;
+	}
+
 	/* Chooses the arithmetic operation and whether the operands are read as signed. */
 	is_signed = 0;
 	divides = 0;
@@ -3324,6 +3359,8 @@ fold_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 		have_left = operand_constant(&inst->a[0], inst->type, known, is_known, &left);
 		have_right = operand_constant(&inst->a[1], inst->type, known, is_known, &right);
 		if (!have_left || !have_right)
@@ -3564,8 +3601,8 @@ fold_float_inst(
 		if (value.kind == ZC_FP_NAN)
 			return 0;
 
-		/* Rounds the value to the result's format. */
-		status = zc_fp_round(&value, type_format(inst->type));
+		/* Converts the value to the result's format. */
+		status = zc_fp_convert(&value, type_format(inst->from_type), type_format(inst->type));
 		if ((status & ZC_FP_INVALID) != 0 || value.kind == ZC_FP_NAN)
 			return 0;
 
@@ -3892,6 +3929,8 @@ canonicalize_commutative(
 	switch (inst->op) {
 	case IR_ADD:
 	case IR_MUL:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_AND:
 	case IR_OR:
 	case IR_XOR:
@@ -4405,6 +4444,8 @@ cse_is_candidate(
 	case IR_ASHR:
 	case IR_NEG:
 	case IR_NOT:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:

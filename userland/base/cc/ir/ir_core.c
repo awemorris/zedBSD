@@ -68,6 +68,7 @@ static const char *const op_names[] = {
 	"copy", "const", "slotaddr", "globaladdr",
 	"add", "sub", "mul", "sdiv", "udiv", "srem", "urem",
 	"and", "or", "xor", "shl", "lshr", "ashr", "neg", "not",
+	"mulhu", "mulhs",
 	"fadd", "fsub", "fmul", "fdiv", "fneg",
 	"icmp", "fcmp",
 	"sext", "zext", "trunc",
@@ -2088,6 +2089,55 @@ ir_emit_trap(
 	/* Emits the marker with the trap flag; the block is closed by it. */
 	inst = builder_append(builder, IR_UNREACHABLE, IR_VOID);
 	inst->flags |= IR_FLAG_TRAP;
+}
+
+/*
+ * Computes the upper 64 bits of the 128-bit product of left and right.
+ *
+ * Splits each 64-bit operand into 32-bit halves so the calculation uses only
+ * portable 64-bit unsigned arithmetic, then applies the two's-complement sign
+ * correction when is_signed is nonzero.
+ */
+uint64_t
+ir_mulh64(
+	uint64_t left,
+	uint64_t right,
+	int is_signed)
+{
+	uint64_t left_low;
+	uint64_t left_high;
+	uint64_t right_low;
+	uint64_t right_high;
+	uint64_t low_low;
+	uint64_t low_high;
+	uint64_t high_low;
+	uint64_t high_high;
+	uint64_t middle;
+	uint64_t high;
+
+	/* Computes the four 32x32->64 partial products and sums their carries into the upper 64 bits. */
+	left_low = left & (uint64_t)0xffffffffUL;
+	left_high = left >> 32;
+	right_low = right & (uint64_t)0xffffffffUL;
+	right_high = right >> 32;
+	low_low = left_low * right_low;
+	low_high = left_low * right_high;
+	high_low = left_high * right_low;
+	high_high = left_high * right_high;
+	middle = (low_low >> 32) + (low_high & (uint64_t)0xffffffffUL) + (high_low & (uint64_t)0xffffffffUL);
+	high = high_high + (low_high >> 32) + (high_low >> 32) + (middle >> 32);
+
+	/* Adjusts the unsigned high product into the signed two's-complement high product. */
+	if (is_signed != 0) {
+		if ((left >> 63) != 0)
+			high -= right;
+
+		if ((right >> 63) != 0)
+			high -= left;
+	}
+
+	/* Succeeded: the upper 64 bits of the 128-bit product. */
+	return high;
 }
 
 /* Makes a block with no instructions; the caller gives it its place in the function. */

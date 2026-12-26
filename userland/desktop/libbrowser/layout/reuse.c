@@ -42,10 +42,13 @@
  * boxes the new tree builds are searched for the ones they hold.
  *
  * An element of a box in the previous tree may have been freed by the collector
- * since that tree was made: the index only compares its address and never reads
- * it.  An element made later at the same address that finds such a box does not
- * take it: an element that entered the document carries a change bit, and an
- * element with no style held has its layout bit set when its style is computed.
+ * since that tree was made (a page keeps the nodes of its layout and of a whole
+ * previous one, not those a previous tree some boxes were taken from still
+ * names, and not every tree is a page's): the index only compares its address
+ * and never reads it.  An element made later at the same address that finds
+ * such a box does not take it: an element that entered the document carries a
+ * change bit, and an element with no style held has its layout bit set when its
+ * style is computed.
  * This is an invariant to keep: no code may read the node of a box of the
  * previous tree.
  */
@@ -92,6 +95,7 @@ static void reuse_note_children(struct layout_reuse *reuse, const struct layout_
 static int reuse_local_ok(const struct layout_box *box);
 static int reuse_plain_below(const struct layout_box *box, int depth);
 static int reuse_sealed_local(const struct layout_box *box);
+static int reuse_refers_elsewhere(const struct css_style *style);
 static int reuse_sealed_below(const struct layout_box *box, int depth, int placed_later, int *escape, int *oof);
 static int reuse_whole(const struct layout_box *box);
 static void reuse_auto_take(struct layout_tree *tree, struct layout_tree *previous);
@@ -304,7 +308,7 @@ layout_reuse_replayable(
 
 /*
  * Enters a box of the previous tree in the index (the box of an element; a second one of the same element makes it ambiguous).
- * The box's element is not read: it may have been freed since the previous tree was made.
+ * The box's element is not read: not every previous tree has its nodes kept alive (see the head of this file).
  */
 static int
 reuse_note(
@@ -520,6 +524,18 @@ layout_reuse_list_rows(
 	return box->list_rows;
 }
 
+/*
+ * Tells whether a box's place is made from an element elsewhere in the
+ * tree (an offset-path url()), which a layout kept from before would not
+ * follow.
+ */
+static int
+reuse_refers_elsewhere(
+	const struct css_style *style)
+{
+	return style->offset_path != NULL && style->offset_path->kind == CSS_OFFSET_URL;
+}
+
 /* Tells whether a box, on its own, is plain flow whose layout and final position need nothing from outside it. */
 static int
 reuse_local_ok(
@@ -568,6 +584,8 @@ reuse_local_ok(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->transform_set != 0 || box->style->transform_own != 0 || box->style->shape_outside != NULL)
 		return 0;
 	if (box->style->content_visibility != 0 || box->style->container_type != 0 || box->style->contain != 0U || box->style->column_count != 0)
+		return 0;
+	if (reuse_refers_elsewhere(box->style))
 		return 0;
 	if (layout_multicol_wanted(box))
 		return 0;
@@ -792,6 +810,8 @@ reuse_sealed_local(
 	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0)
 		return 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
+		return 0;
+	if (reuse_refers_elsewhere(box->style))
 		return 0;
 	if (box->control != 0)
 		return 0;

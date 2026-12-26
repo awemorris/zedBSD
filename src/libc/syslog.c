@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "syslog-internal.h"
+#include "timezone-internal.h"
 
 static char identity[64];
 static int options, facility = LOG_USER, mask = LOG_UPTO(LOG_DEBUG),
@@ -156,7 +157,7 @@ vsyslog(int priority, const char *format, va_list arguments)
 		free(expanded);
 
 	now = time(NULL);
-	if (localtime_r(&now, &broken) != NULL)
+	if (__libc_timezone_log_localtime(&now, &broken) != NULL)
 		(void)strftime(timestamp, sizeof(timestamp), "%b %e %T",
 			       &broken);
 	else

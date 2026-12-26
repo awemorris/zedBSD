@@ -180,6 +180,8 @@
 #define FDT_PCI_SPACE_MEMORY64		3U
 #define FDT_PCI_PREFETCHABLE		0x40000000U
 #define FDT_PCI_ADDRESS_CELLS		3U
+#define FDT_ADDRESS_CELLS_MAX		4U
+#define FDT_INTERRUPT_CELLS_MAX		8U
 #define FDT_PCI_ADDRESS_LOW_CELL	1U
 
 /* What devices behind the host reach with DMA: memory below 4 GiB. */
@@ -635,9 +637,12 @@ describe_interrupts(
 {
 	const uint8_t *value;
 	uint32_t length;
+	uint32_t cell_count;
 	uint32_t devfn_mask;
 	uint32_t pin_mask;
+	uint32_t interrupt_cells;
 	uint32_t child_cells;
+	uint32_t entry_cells;
 	uint32_t position;
 	uint32_t phandle;
 	uint32_t controller;
@@ -666,20 +671,27 @@ describe_interrupts(
 	 * Walks the entries: the child key, the controller's phandle, the
 	 * controller's unit address and its one-cell specifier.
 	 */
-	child_cells = FDT_PCI_ADDRESS_CELLS + drv_fdt_node_cells(fdt, node, "#interrupt-cells", 1U);
+	interrupt_cells = drv_fdt_node_cells(fdt, node, "#interrupt-cells", 1U);
+	if (interrupt_cells == 0 || interrupt_cells > FDT_INTERRUPT_CELLS_MAX)
+		return EINVAL;
+	child_cells = FDT_PCI_ADDRESS_CELLS + interrupt_cells;
+	cell_count = length / 4U;
 	position = 0;
-	while ((position + child_cells + 1U) * 4U <= length) {
+	while (child_cells + 1U <= cell_count - position) {
 		/* Finds the controller the entry names. */
 		phandle = (uint32_t)drv_fdt_cells_value(value, position + child_cells, 1U);
 		error = drv_fdt_find_phandle(fdt, phandle, &controller);
 		if (error != 0)
 			return error;
-		/* Refuses a controller whose specifier is not one cell, or an entry that runs off the map. */
+		/* Refuses an out-of-range cell count, a non-one-cell specifier, or an entry that runs off the map. */
 		controller_address_cells = drv_fdt_node_cells(fdt, controller, "#address-cells", 0);
 		controller_interrupt_cells = drv_fdt_node_cells(fdt, controller, "#interrupt-cells", 0);
+		if (controller_address_cells > FDT_ADDRESS_CELLS_MAX)
+			return EINVAL;
 		if (controller_interrupt_cells != 1U)
 			return ENOTSUP;
-		if ((position + child_cells + 1U + controller_address_cells + 1U) * 4U > length)
+		entry_cells = child_cells + 1U + controller_address_cells + 1U;
+		if (entry_cells > cell_count - position)
 			return EINVAL;
 
 		/* Decodes the key and the host's number for the pin. */
@@ -694,7 +706,7 @@ describe_interrupts(
 			config->intx_vector[pin - 1U] = vector;
 
 		/* Moves to the next entry. */
-		position += child_cells + 1U + controller_address_cells + 1U;
+		position += entry_cells;
 	}
 
 	/* Succeeded: the pins the map routes are recorded. */

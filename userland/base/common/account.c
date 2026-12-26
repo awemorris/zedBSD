@@ -6,8 +6,7 @@
  */
 
 /*
- * The accounts' shared core (ws160-p001; the 2026-10-05 user request "su,
- * sudoを実装してください。" and "passwd を実装する").
+ * The accounts' shared core.
  *
  * A new password is at least ACCOUNT_PASSWORD_MIN characters when a user
  * chooses it (root setting one for an account may choose any that is not
@@ -18,7 +17,7 @@
  *
  * /etc/shadow is replaced, never written in place: under the lock (an
  * exclusive flock on the lock file, which the kernel gives back when its
- * holder exits or dies; ws196-p002), the whole file is read, the user's
+ * holder exits or dies), the whole file is read, the user's
  * line gets the new hash and today's day in its third field (every other
  * byte is kept), the result is written to a new file in /etc with the
  * shadow's mode (0400) and synced, and renamed over /etc/shadow; then /etc
@@ -31,9 +30,9 @@
  *
  * The environment of a command run as another user keeps only the
  * terminal's and the locale's variables of the caller (TERM, COLORTERM,
- * LANG, LC_*, TZ) and sets HOME, SHELL, USER, LOGNAME and the secure PATH,
- * with SUDO_USER, SUDO_UID, SUDO_GID and SUDO_COMMAND for sudo.  Nothing
- * else of the caller's comes along (LD_*, IFS, ENV and the rest).
+ * LANG, LC_*, TZ) and sets HOME, SHELL, USER, LOGNAME and the secure PATH.
+ * Nothing else of the caller's comes along (LD_*, IFS, ENV and the rest).
+ * sudo makes its own environment, with its own rules.
  */
 
 #include "userland/base/common/account.h"
@@ -434,7 +433,6 @@ account_environment(
 	char **variables,
 	size_t capacity)
 {
-	char number[24];
 	size_t used;
 	size_t count;
 	size_t length;
@@ -478,21 +476,6 @@ account_environment(
 		error = account_append(storage, storage_size, &used, variables, capacity, &count, "PATH", ACCOUNT_SECURE_PATH);
 	if (error != 0)
 		return 0;
-
-	/* sudo's own. */
-	if (input->sudo_user != NULL) {
-		error = account_append(storage, storage_size, &used, variables, capacity, &count, "SUDO_USER", input->sudo_user);
-		(void)snprintf(number, sizeof(number), "%u", (unsigned)input->sudo_uid);
-		if (error == 0)
-			error = account_append(storage, storage_size, &used, variables, capacity, &count, "SUDO_UID", number);
-		(void)snprintf(number, sizeof(number), "%u", (unsigned)input->sudo_gid);
-		if (error == 0)
-			error = account_append(storage, storage_size, &used, variables, capacity, &count, "SUDO_GID", number);
-		if (error == 0 && input->sudo_command != NULL)
-			error = account_append(storage, storage_size, &used, variables, capacity, &count, "SUDO_COMMAND", input->sudo_command);
-		if (error != 0)
-			return 0;
-	}
 
 	/* Succeeded: the list, ended. */
 	variables[count] = NULL;

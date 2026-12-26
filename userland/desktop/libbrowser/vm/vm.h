@@ -543,7 +543,9 @@ typedef int (*vm_reactions)(struct vm_realm *realm, void *context, int deferred)
  * keys, before the sweep frees them.  A collection that moved cells then
  * calls update, which visits every key and value the cell still holds
  * (vm_heap_visit_value), so that a moved one is found at its new address.
- * None of them may allocate in the heap.
+ * None of them may allocate in the heap.  Without memory for a list of the
+ * cells handed over, the heap has the traces and the tracers hand them over
+ * again and again, and calls visit or clear within vm_heap_add_weak.
  */
 struct vm_weak_type {
 	void (*visit)(struct vm_heap *heap, struct vm_cell *cell);
@@ -882,14 +884,19 @@ struct vm_stack_frame {
  * realm it runs in, innermost first): the function, its this value, and the
  * run of the interpreter and the frame in it that were running when it was
  * called, so a captured call stack puts the native frame above that frame.
+ * The realm's visit keeps what a frame holds (vm_natives_trace).
  */
 struct vm_native_frame {
-	const struct vm_native_frame *outer;
+	struct vm_native_frame *outer;
 	struct vm_function *function;
 	vm_value this_value;
 	const struct interpreter *run;
 	uint32_t base;
 	uint32_t flags;
+	/* The arguments and the result, slots of the caller's. */
+	const vm_value *args;
+	unsigned count;
+	vm_value *result;
 };
 
 /* vm_stack_capture: a skip function that is not on the stack keeps every frame (Error.captureStackTrace's own frame, when it was called from C). */
@@ -1041,6 +1048,10 @@ struct vm_realm {
 	vm_tracer host_trace;
 	void (*host_release)(void *context);
 	struct vm_object *global;
+	/* The cell scripts are given as this realm's global: the global itself until vm_realm_give_over. */
+	struct vm_object *shown;
+	/* An object no script sees that names the realm, by which records kept for this window find it. */
+	struct vm_object *anchor;
 	struct vm_object *object_prototype;
 	struct vm_object *function_prototype;
 	struct vm_object *array_prototype;
@@ -1084,7 +1095,7 @@ struct vm_realm {
 	/* While a native of this realm runs: the realm that called it (NULL when none did), for the natives that act for their caller. */
 	struct vm_realm *caller;
 	/* The native functions that run in this realm, innermost first (NULL when none does). */
-	const struct vm_native_frame *natives;
+	struct vm_native_frame *natives;
 	/* Set while the language's built-ins are made: their native functions show a frame in a call stack. */
 	int builtin_frames;
 	vm_value *stack;
@@ -1165,6 +1176,7 @@ void vm_heap_destroy(struct vm_heap *heap);
 void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
 int vm_stack_check(struct vm_realm *realm);
+void vm_stack_settle(struct vm_heap *heap);
 void *vm_heap_alloc(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 void *vm_heap_alloc_old(struct vm_heap *heap, const struct vm_cell_type *type, size_t size);
 int vm_heap_is_young(const struct vm_heap *heap, const void *cell);
@@ -1397,6 +1409,19 @@ int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const v
  * stale after it, and so is the value the caller gave.
  */
 int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+/*
+ * Adds a property by the shape that names it when its slot is there already:
+ * 1 when it added it, 0 when it has no room and left the object as it was.
+ * It is not a status, and it never collects.
+ */
+int vm_object_add_in_room(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+/*
+ * Adds a named property that the object lacks to an object that takes a new
+ * one (the caller makes sure of both), in slots the collector knows.  0, or
+ * ENOMEM with the object as it was.  It may collect: the caller takes the
+ * object out of its slot again.
+ */
+int vm_object_add_named(struct vm_heap *heap, const vm_value *object, vm_value key, const vm_value *value, uint32_t attributes);
 /* Gives a property's new attributes (vm_object_map_attributes), from its key and its attributes now. */
 typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attributes);
 /*
@@ -1450,6 +1475,8 @@ void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 struct vm_shape *vm_shape_root(struct vm_heap *heap);
 struct vm_shape *vm_shape_add(struct vm_heap *heap, struct vm_shape *shape, vm_value key, uint32_t attributes);
 int vm_shape_find(struct vm_shape *shape, vm_value key, uint32_t *slot, uint32_t *attributes);
+/* The shape made before from a shape by adding a key with attributes, or NULL; it makes nothing. */
+struct vm_shape *vm_shape_next(const struct vm_shape *shape, vm_value key, uint32_t attributes);
 /* The properties of a shape, and the slots it lays out (more when the path has deleted keys). */
 uint32_t vm_shape_count(const struct vm_shape *shape);
 uint32_t vm_shape_slot_count(const struct vm_shape *shape);
@@ -1937,14 +1964,11 @@ vm_heap_barrier(
  * collector of them.
  */
 
-/* Calls and constructions (function.c, spread.c). */
-int vm_call(struct vm_realm *realm, vm_value callee, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
+/* A call with an array of arguments (spread.c). */
 int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 
-/* Promises and functions (promise.c, function.c). */
+/* Promises (promise.c). */
 int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
-struct vm_function *vm_function_create_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native);
 
 /* Strings (string.c, atom.c). */
 struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);

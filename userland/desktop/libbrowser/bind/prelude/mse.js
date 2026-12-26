@@ -30,12 +30,10 @@
       hidden(this, '_n', 0);
     }
     get length() { return this._items.length; }
-    item(index) {
-      var i = Number(index) >>> 0;
-      return i < this._items.length ? this._items[i] : null;
-    }
   }
   handlerAttributes(SourceBufferList, ['addsourcebuffer', 'removesourcebuffer']);
+  delete SourceBufferList.prototype.constructor;
+  OBJECT_DEFINE_PROPERTY(SourceBufferList.prototype, 'constructor', { __proto__: null, value: SourceBufferList, writable: true, enumerable: false, configurable: true });
   tag(SourceBufferList, 'SourceBufferList');
   function mseListAdd(list, sb) {
     list._items.push(sb);

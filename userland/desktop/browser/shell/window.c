@@ -234,6 +234,42 @@ shell_window_take(
 }
 
 /*
+ * Takes the input method's texts out of the queued inputs, which were for a
+ * field the window no longer shows; the other inputs keep their order.
+ */
+void
+shell_window_drop_text(
+	struct shell_window *window)
+{
+	const struct shell_event *event;
+	unsigned kept;
+	unsigned index;
+	unsigned from;
+	unsigned to;
+
+	/* Each input, moved up over the texts taken out before it. */
+	kept = 0U;
+	for (index = 0U; index < window->event_count; index++) {
+		/* A text is left out. */
+		from = (window->event_first + index) % SHELL_WINDOW_EVENTS;
+		event = &window->events[from];
+		if (event->type == SHELL_EVENT_TEXT_COMMIT || event->type == SHELL_EVENT_TEXT_PREEDIT || event->type == SHELL_EVENT_TEXT_DELETE)
+			continue;
+
+		/* Another input moves to its new place. */
+		to = (window->event_first + kept) % SHELL_WINDOW_EVENTS;
+		if (to != from)
+			window->events[to] = *event;
+
+		/* Kept. */
+		kept++;
+	}
+
+	/* The queue holds the inputs kept. */
+	window->event_count = kept;
+}
+
+/*
  * Changes the title the compositor shows.
  */
 void
@@ -259,13 +295,14 @@ shell_window_drop(
 		kl_window_close(window->kui);
 	window->kui = NULL;
 
-	/* What it queued, its size and the titlebar that heard it. */
+	/* What it queued, its size and the titlebar and the menu that heard it. */
 	window->width = 0U;
 	window->height = 0U;
 	window->resized = 0;
 	window->closed = 0;
 	window->modifiers = 0U;
 	window->titlebar = NULL;
+	window->menu = NULL;
 	window->event_first = 0U;
 	window->event_count = 0U;
 	window->touch_count = 0U;
@@ -371,6 +408,11 @@ window_event(
 		if (input->code == SHELL_POST_ACK && window->render != NULL)
 			shell_render_ack(window->render);
 		break;
+	case KL_WINDOW_PASTE:
+		/* A paste a read of the view's asked for is over: the view is answered. */
+		if (window->clipboard != NULL)
+			shell_clipboard_paste(window->clipboard, window->kui, input->id, (int)input->code);
+		break;
 	case KL_WINDOW_VIDEO_CAPS:
 		/* What the compositor can show under the window changed: the view is told. */
 		if (window->video != NULL)
@@ -378,7 +420,14 @@ window_event(
 		break;
 	case KL_WINDOW_ACTION:
 	case KL_WINDOW_CONTROL_DONE:
-		/* A titlebar's control, for the main loop (titlebar.c). */
+		/* What was chosen in the menu, for the main loop (menu.c): the menu's own actions are above the titlebar's. */
+		if (input->kind == KL_WINDOW_ACTION && input->code >= SHELL_MENU_ACTION) {
+			if (window->menu != NULL)
+				shell_menu_post(window->menu, input);
+			break;
+		}
+
+		/* A titlebar's control, or an item of the menu that shares its action, for the main loop (titlebar.c). */
 		if (window->titlebar != NULL)
 			shell_titlebar_post(window->titlebar, input);
 		break;

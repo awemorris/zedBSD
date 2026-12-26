@@ -12,6 +12,7 @@
  */
 
 #include "vm/jit/opt.h"
+#include "vm/jit/feedback.h"
 #include "vm/jit/typed.h"
 #include "vm/interpreter-run.h"
 #include "vm/internal.h"
@@ -22,6 +23,7 @@
 static vm_value opt_leave_value(const struct interpreter *run, const vm_value *registers,
 				const struct vm_jit_opt_value *value, const uint64_t *locals);
 static vm_value opt_leave_box(uint32_t operation, uint64_t bits);
+static void opt_leave_note(const struct interpreter *run, const struct vm_jit_opt_exit *record);
 
 /*
  * Restores the frame of a run that leaves a version at one of its exits: every
@@ -62,6 +64,9 @@ vm_jit_leave(
 
 	/* The interpreter does the instruction. */
 	run->pc = record->pc;
+
+	/* What the step cannot see of why the code left goes into the type record. */
+	opt_leave_note(run, record);
 
 	/* What the exit does to the version and its unit (opt-run.c). */
 	vm_jit_opt_left(run, version, exit);
@@ -131,4 +136,31 @@ opt_leave_box(
 
 	/* Gives the boxed value. */
 	return (vm_value)result;
+}
+
+/*
+ * Records in the unit's type feedback what an exit saw that the step cannot:
+ * the operands of an operation are int32s and its result is not.  An exit that
+ * was forced, by the stress or by a test, saw nothing, and a version with no
+ * unit state has no record.
+ */
+static void
+opt_leave_note(
+	const struct interpreter *run,
+	const struct vm_jit_opt_exit *record)
+{
+	/* Only a result that was no int32 is for the record. */
+	if (record->note != VM_JIT_TYPED_NOTE_RESULT_DOUBLE)
+		return;
+
+	/* A forced exit is no failure of the operation. */
+	if (record->forced != 0U)
+		return;
+
+	/* A unit the compilers hold no state of. */
+	if (run->code->jit == NULL)
+		return;
+
+	/* A version given up writes it too: the record is the unit's, not the version's. */
+	vm_jit_feedback_result(run->code->jit->feedback, record->pc);
 }

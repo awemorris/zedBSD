@@ -14,7 +14,11 @@ of the graphical login. Later sections will cover the other privileged paths.
   format, checks the caller and the request, does the work and exits. There
   is no general command channel and no shell.
 - **The administrator proves presence.** A change to the accounts needs the
-  administrator's own password at the time of the change, the same as `sudo`.
+  administrator's own password at the time of the change. The desktop's
+  account changes ask every time; [`sudo`](#sudo) remembers the password for
+  five minutes (or as long as `/etc/sudoers` says) on the terminal, or for the
+  parent process, it was given at, and a `NOPASSWD:` rule of that file asks for
+  none.
   A change to a system setting that touches no account (the login screen's
   language, the time zone) needs the administrator's allowance in the
   compositor's own dialog: an admin action with `wheel consent`, which
@@ -210,7 +214,8 @@ language.
    - has a shadow line whose hash is not empty and does not start with `!`
      or `*`;
    - has an account that has not expired (the shadow's expiry field is
-     empty, 0, or a later day).
+     empty, 0, negative, or a later day; anything that is not a number is
+     expired).
 
    root does not count. It is always in `wheel`, but its password is locked
    in a release build, so the machine must keep an administrator who can log
@@ -284,6 +289,19 @@ Only after every check passes does the tool change anything.
   account named by `/etc/keiland/autologin` when its shadow line is
   missing, its password is locked (`!` or `*` in front of the hash), or the
   account has expired. It shows the login screen instead.
+- **Expired accounts:** from the day in the shadow line's expiry field on, an
+  account is refused by `login`, `su`, `sudo`, `passwd`, `account-admin`,
+  `passkey` and `sshd` (with a password or a key), root's too. The password
+  checks share `login_verify` and the expiry rule `login_expired`
+  (`userland/base/login/verify.c`). Who gave a password is told the same as for a
+  wrong password, after the same work; only the system log says that the account
+  has expired. `sudo` refuses its caller's expired account before it asks
+  anything, and a locked one too unless a `NOPASSWD:` rule lets it through. A PIN or a key is answered as for a locked account. An empty
+  field, 0 or a negative number is no expiry. A field that is not a number is
+  read by the C library as a day long past, and the line is kept: a skipped line
+  would look like an account without a shadow entry. Running programs are not
+  stopped, cron and `at` jobs still start, and root can still use `su` to an
+  expired account.
 
 ### Robustness
 
@@ -318,6 +336,9 @@ separate design.
 
 ## Login authentication
 
+The programs, their rules and which of them a new program uses are summed up in
+[Security keys and account sign-in](passkey.md).
+
 ### What it covers
 
 The graphical login screen and the lock screen accept three kinds of
@@ -325,13 +346,16 @@ credential, called styles:
 
 - **password**: the account's password, as everywhere else;
 - **pin**: a PIN of four to six digits; a person's new account has the PIN
-  0000, which the user changes in Settings > Users;
-- **fido2**: a FIDO2 security key the user registers in Settings > Users,
-  touched (or tapped on an NFC reader) and unlocked with the key's own PIN.
+  0000, which the user changes on Settings' Security Keys page;
+- **fido2**: a FIDO2 security key the user registers on the same page,
+  touched (or tapped on an NFC reader) and unlocked with the key's own PIN,
+  unless the account chose otherwise.
 
 The PIN and the security key are conveniences for the person at the machine.
-They are never accepted by `login` on the console, `su`, `sudo`, `passwd` or
-SSH, which take the password only. They are offered only for the people's
+`login` on the console, `su`, `passwd` and SSH do not take them now, and
+always take the password; [`sudo`](#sudo) takes the password, and a security
+key of the account in its place only when it is given `--passkey`. They are
+offered only for the people's
 accounts (user ID 1000 and up), never for root or a system account, and only
 while the account's password is neither locked nor expired.
 
@@ -342,8 +366,9 @@ greeter / lock screen (no privilege)
         |  one request per line on its socket pair
         v
 sessiond (root, resident)  -- chooses the style, counts failures, delays
-        |  request on stdin, answer on stdout
-        v
+        |                                  sudo --passkey (set-user-ID root)
+        |  request on stdin, answer on stdout      |  "enrolled", "auth-fido2"
+        v                                          v
 /usr/sbin/passkey (root, short-lived)  -- password and PIN; /etc/passkey
         |  the same request format
         v
@@ -359,7 +384,8 @@ device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
   own loop keeps serving the session (the answer is a descriptor it polls,
   not a wait). It keeps the failure counts and applies the delays. The
   account it names is the one the greeter chose for a login, and always the
-  session's own user for an unlock or a change.
+  session's own user for an unlock or a change. The other caller of passkey
+  is [`sudo --passkey`](#sudo), for its own caller's account.
 - **`/usr/sbin/passkey`** is a base program, mode 0500, owned by root and not
   set-user-ID. It refuses to run unless its real user ID is 0. It reads one
   bounded request (4 KiB), does that one thing and exits. Nothing comes from
@@ -386,44 +412,54 @@ NUL or another control character. Anything else is answered `bad-request`.
 
 ```text
 <operation>
-<account name>
-<style>             (auth only)
-<secret>            (auth: the password, the PIN, or the key's PIN;
-                     the other operations but styles and enrolled: the user's current password)
-<arguments>
+<account name>      (key-owner: or -)
+<arguments>         (as the operation's row says)
 ```
 
-| Operation | Arguments |
+| Operation | Fields after the account name |
 | --- | --- |
-| `auth` | none |
-| `styles` | none (and no secret): the styles the account has enrolled and may use now |
-| `enrolled` | none (and no secret): the account's PIN and keys, without secrets: `pin=0|1 fido2=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
-| `enroll-pin` | the new PIN |
-| `remove-pin` | none |
-| `enroll-fido2` | a label, the key's PIN |
-| `remove-fido2` | the credential's ID, or its reference |
+| `auth` | the style; the password, the PIN, or the key's PIN |
+| `auth-fido2` | `login`, `unlock` or `sudo`; the key's PIN (empty when the account asks none) |
+| `styles` | none: the styles the account has enrolled and may use now |
+| `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
+| `enroll-pin` | the current password; the new PIN |
+| `remove-pin` | the current password |
+| `enroll-fido2` | the current password; a label; the key's PIN |
+| `remove-fido2` | the current password; the credential's ID, or its reference |
+| `set-options` | the current password; `key-pin` 0 or 1; `key-touch` 0 or 1 |
+| `set-methods` | the current password; the methods, separated by commas |
+| `key-info` | none |
+| `key-set-pin` | the key's new PIN |
+| `key-change-pin` | the key's PIN; its new one |
+| `key-reset` | the current password |
+| `key-owner` | none |
 
-The answer is zero or more `status touch` lines (the user should touch or
-tap the key), then `ok uid=<user ID>` (with `id=<credential ID>` after
-`enroll-fido2`) or `fail <reason>`. A key's reference is the 64-bit FNV-1a hash
-of its credential ID's base64url text in 16 hexadecimal digits: a short name
-for one of an account's few keys, not a secret. sessiond compares the user ID with the
-account it asked about. The reasons are fixed words: `bad-secret`,
-`no-such-user`, `not-enrolled`, `locked-account`, `pin-off`, `no-key`,
-`many-keys`, `key-locked`, `timeout`, `device`, `cloned`, `bad-request`,
-`busy` and `internal`. The exit status is 0 for `ok`, 1 for `fail` and 2 for
-an internal error. sessiond tells a passkey that ends without an answer as
-`internal` (it logs how it ended), and refuses at once with `internal`,
-without counting an attempt, when `/usr/sbin/passkey` is not there; `timeout` is
-only an attempt sessiond stopped. Every image with sessiond has passkey,
-because the sessiond package requires it.
+The answer is zero or more `status touch` lines (the user should touch or tap
+the key), then `ok uid=<user ID>` (with `id=<credential ID>` after
+`enroll-fido2`) or `fail <reason>`. A key's reference is the 64-bit FNV-1a
+hash of its credential ID's base64url text in 16 hexadecimal digits: a short
+name for one of an account's few keys, not a secret. sessiond compares the
+user ID with the account it asked about. The reasons are fixed words:
+`bad-secret`, `no-such-user`, `not-enrolled`, `locked-account`, `style-off`,
+`no-key`, `many-keys`, `timeout`, `canceled`, `device`, `cloned`,
+`bad-request`, `busy` and `internal`; for a key also `bad-key-pin`,
+`key-locked`, `key-replug`, `no-pin`, `pin-required`, `pin-policy`, `pin-set`
+and `not-allowed`, and for `key-owner` `none` and `many-owners`. `pin-off` is
+sessiond's own answer while it has turned the PIN off. The exit status is 0
+for `ok`, 1 for `fail` and 2 for an internal error. sessiond tells a passkey
+that ends without an answer as `internal` (it logs how it ended), and refuses
+at once with `internal`, without counting an attempt, when `/usr/sbin/passkey`
+is not there; `timeout` is only an attempt sessiond stopped. Every image with
+sessiond has passkey, because the sessiond package requires it.
 
-passkey keeps its own deadline: 5 seconds for a password or a PIN, 30
-seconds for the user to touch a key. sessiond allows 5 seconds more, then
-sends the process group `SIGTERM`, and `SIGKILL` 2 seconds later. passkey
+passkey-fido2 waits 30 seconds for the user to touch a key. sessiond gives
+passkey 10 seconds for a password, a PIN, `key-info` or `key-owner`, 35
+seconds for any other work with a key and 75 for a reset, then sends the
+process group `SIGTERM`, and `SIGKILL` 2 seconds later (`sudo --passkey`
+does the same with 10 seconds for `enrolled` and 35 for the key). passkey
 holds its signals while it rewrites `/etc/passkey`. The greeter and the lock
-screen can stop a security key attempt with `CANCEL`; passkey then cancels
-the key's request and answers `fail timeout`.
+screen can stop a security key attempt with `CANCEL`; the key's request is
+then cancelled, and the screen is told `timeout`.
 
 ### Failure counts and delays
 
@@ -495,9 +531,10 @@ file of wrong attempts that a restart does not clear, not the hash.
 ### The security key
 
 The relying party is `zedbsd.login`, a name that cannot collide with a web
-site's. Only ES256 credentials (COSE algorithm -7, P-256) are used, always
-with the key's own user verification (its PIN, or its built-in
-verification). A key without a PIN of its own cannot be registered or used.
+site's. Only ES256 credentials (COSE algorithm -7, P-256) are used. A
+registration verifies the user with the key's own PIN, so a key without one
+cannot be registered. A login or an unlock does the same unless the account
+chose otherwise (below).
 
 **Choosing the key.** The key's PIN goes to one key only, never to every key
 that is plugged in: a key that does not know the PIN would count it as a
@@ -507,8 +544,9 @@ the account's credentials. When one key does, that key is used; when several
 do, the user touches the one to use (the key's selection command). Only then
 does the helper agree a PIN/UV secret with that key, send it the PIN and ask
 for the assertion. A key that holds none of the credentials answers `no-key`
-without ever seeing the PIN. Keys plugged in or tapped during the attempt are
-asked too.
+without ever seeing the PIN. A card tapped during the attempt is asked when
+no key had answered before it; a USB key plugged in after the attempt started
+is not asked.
 
 **A key held to an NFC reader.** passkey-fido2 also opens every smart card
 slot (`/dev/smartcardN`) and hands them to the helper, which powers a card
@@ -524,11 +562,12 @@ key that is touched: with the key's PIN not required, anyone at the machine
 signs in or unlocks with it, which Settings says when that choice is made.
 Registering counts a card already on the reader as the one key (two keys, USB
 or NFC, are refused), and with no key at all waits for one to be held there
-the same way.
+the same way. `sudo --passkey` is the exception: it takes only a card that
+arrives at a reader while it waits ([sudo](#sudo)).
 
 **Registering.** Registration asks for exactly one security key: with two or
 more present it is refused (`many-keys`), so a rogue device cannot slip in
-its own credential. The settings page shows the key's name and place before
+its own credential. The settings page shows the key's name before
 the user touches it. The key makes a new non-resident ES256 credential with
 user verification. passkey-fido2 reads the key's answer itself: the
 relying-party hash, the user-present, user-verified and attested-data flags,
@@ -551,7 +590,10 @@ machine. Settings says so, and asks the password, before a weaker choice.
 sessiond sends a key's login as `auth-fido2 NAME login PIN` and an unlock
 as `... unlock PIN`, and passkey-fido2 reads the account's line: an empty
 PIN only when the PIN is not asked, no touch only for an unlock when the
-touch is not asked, and the flags it checks in the answer follow. A key's
+touch is not asked, and the flags it checks in the answer follow.
+`sudo --passkey` sends `auth-fido2 NAME sudo PIN`, which always asks for a
+touch, whatever `key-touch` says, and takes no card that already lay on a
+reader. A key's
 login or unlock counts as a wrong attempt only when the key's PIN was wrong,
 the key is a clone or its answer does not verify; a key that was not there,
 not touched or taken away is not counted and is answered at once (the key
@@ -571,9 +613,10 @@ without the password unless the account has a key. passkey answers `styles`
 with the methods that take effect, and refuses `auth` in a method the account
 turned off with `style-off` before it looks at the secret (passkey-fido2 does
 the same for a key, and leaves such an account out of a key's owners). The
-console, `su`, `sudo`, `passwd` and SSH do not ask passkey and always take the
-password, which is how a user who turned the password off and lost the key
-gets back in. `enrolled` tells the methods as bits after `key-touch=`
+console, `su`, `passwd` and SSH do not ask passkey and always take the
+password; `sudo` asks it only with `--passkey`, and takes the password
+whenever the key does not sign the caller in. That is how a user who turned
+the password off and lost the key gets back in. `enrolled` tells the methods as bits after `key-touch=`
 (`methods=N`: 1 the password, 2 the PIN, 4 a key).
 
 **The key's owner.** When a key is plugged in or held to a reader while the
@@ -647,6 +690,205 @@ request the user's touch would answer. They are never given to the login
 screen. On an NFC reader only the contactless slot is used, and a slot
 another program holds is left alone.
 
+## sudo
+
+`/usr/bin/sudo` (`userland/base/sudo/`) is set-user-ID root. It authenticates
+the caller and then executes the command itself; no parent stays behind. Who
+may run what is in [`/etc/sudoers`](#the-rules), which the system does not
+ship; without it, root and the members of `wheel` may run any command as any
+user.
+
+- **A safe start.** Before it reads anything of the caller's it opens the
+  descriptors 0 to 2, records the caller, becomes root in all of its user IDs
+  (so the caller can neither signal nor trace it), keeps the environment aside
+  and empties it, closes every other descriptor, stops the timers, sets every
+  signal to its default, and raises the limits a root command needs. A step
+  that fails refuses the run. The limits are not lowered again for the
+  command; the caller's umask, with writing by group and others not allowed,
+  default signals and only the descriptors 0 to 2 are what the command gets.
+- **The identity.** The caller's own account is read from the shadow file
+  before anything is asked: an expired entry refuses the caller, a locked or
+  missing one too unless a `NOPASSWD:` rule asks for no password, and a file
+  that cannot be read refuses. root is not asked. The target's groups are
+  built from `/etc/group`; the groups only the caller's session holds are not
+  passed on.
+- **The environment** is built from nothing: the terminal's and the locale's
+  variables whose values name no file, the target's `HOME`, `SHELL`, `USER`
+  and `LOGNAME`, a fixed `PATH` (or the file's `secure_path`), the variables
+  given on the command line and `SUDO_*`. A caller allowed any command (`ALL`)
+  may keep the rest too with `-E`
+  (which leaves out `LD_*`, `IFS`, a shell's start-up variables and exported
+  functions, and keeps the caller's `HOME` and `SHELL`) and may set any
+  variable by name; that caller can run `env` as root all the same. Another
+  caller's variable that is not allowed, or an environment that does not fit,
+  refuses the run.
+- **The command** is looked for only in that `PATH`, and the path run is the
+  one that was looked at, with its directory made canonical; a rule's path is
+  made canonical the same way.
+- **The log** has one line per run and per refusal, written before the pause a
+  refusal costs; a command that cannot be found or taken is logged as a
+  refusal too. Names, paths and arguments have their control characters,
+  spaces and backslashes escaped, so that no word of the caller's can look like
+  another field or another line.
+
+### The rules
+
+`/etc/sudoers` is read once per run, through the descriptor whose owner, mode
+and type were checked: a regular file of root's that others may not write, its
+group only when that is group 0, at most 64 KiB. A symbolic link is followed,
+and the file it names is the one checked. It has user lists, `%group`, run-as
+lists, `NOPASSWD:`, `!` and the settings `timestamp_timeout`, `secure_path`,
+`authenticate` and `tty_tickets`
+([sudoers(5)](../../userland/base/sudo/sudoers.5)); the last matching command
+wins. What it does not support (include files, aliases, host names, wildcards,
+environment lists) is an error, never passed over. The reading has four
+outcomes:
+
+- **Good:** the file decides. root may run anything whatever it says.
+- **Absent:** the built-in rule, root and `wheel`.
+- **Wrong** (owner, mode, type, size, a name that leads to no file to read
+  such as a link to none or a socket, or any line): no rule of the file holds,
+  not even its good lines, so that a refusing line cannot vanish while others
+  stay. Only a member of `wheel` may run `/usr/sbin/visudo` with no argument,
+  as root, after that member's own password, with nothing remembered: without
+  it a system whose root password is locked could not be repaired.
+- **Unreadable** (no memory, no descriptor, an I/O error): everyone but root is
+  refused, the repair too. Were it taken for a wrong file, a caller could open
+  the repair by starving `sudo` of resources.
+
+A name of a rule that cannot be looked up refuses the run for the same reason.
+A rule does not confine a member of `wheel`, who administers the system, and a
+`!` taken from `ALL` stops nothing.
+
+`-l`, `-v` and a run need a password unless the rules say `NOPASSWD:`, or
+`!authenticate` for a command without a tag (`-l`: one of the caller's rules;
+`-v`: all of them). A command the rules do not allow is logged and refused
+before any password, after a pause. Under a file, a command that is not found
+is said so to every caller, and logged like a refusal (`command not found`); another reason a command was not taken is told
+only to a caller allowed any command (`ALL`). Without the file, someone not of
+`wheel` is refused the same way whether the command is there or not.
+
+### The memory of an authentication
+
+For five minutes (or `timestamp_timeout`) after the password, or the security
+key of `--passkey`, `sudo` does not
+ask again from the same session on the same controlling terminal; without a
+controlling terminal, from the same parent process; with `!tty_tickets`, from
+anywhere as that user. The terminal, the session and the parent are taken from
+the kernel's record of the process, not from standard input. A run that goes by
+the memory starts
+the time anew, so a memory used often enough does not run out; a run that
+asks nothing because of `NOPASSWD:`, or by root, neither makes a memory nor
+extends one. `-v` asks without running anything, and succeeds also when nothing can be
+remembered. `-k` forgets the memory of this place (and the one `!tty_tickets`
+keeps) and `-K` every memory of the caller. A
+memory that cannot be removed would still stand for the password, so `-k` and
+`-K` then say why and fail.
+
+- **What is kept.** One file for each, `/run/sudo/UID.t.SESSION` (a
+  terminal's session), `UID.p.PARENT` or `UID.u.0` (the user's), root's own, in
+  a directory only root can reach, on the memory file system every boot makes
+  anew. It holds the user ID, the kind, the terminal, the session or the
+  parent, and the time on the monotonic clock, which no setting of the date
+  moves. A record of one kind never stands for another. The password is not in
+  it, and nothing made from it.
+- **Process IDs.** A session or a parent is told by its process ID, which
+  comes again only after about `INT32_MAX` processes have been made; the memory
+  is gone at a reboot, and only the same user's programs could wait for that,
+  who can already use the user's terminal. So the process's generation is not
+  kept.
+- **Every doubt asks.** A directory or a file that is not private, a link, a
+  size or a field that differs, a time in the future, a kernel that would not
+  tell the terminal, or no clock: the password is asked. A directory that others can reach is also told in the
+  log.
+- **A memory replaces only the password.** The caller's account and the rules
+  are checked on every run, so locking or expiring the account, or taking the
+  permission away, ends it at once. The log says `METHOD=remembered`.
+- **`-S` never uses it**: the password line it would leave unread would reach
+  the command. `-k` with a command neither reads nor writes it.
+
+What it does not protect against: the command shares the caller's terminal,
+so another program of the same user on that terminal can read what is typed
+to it or change the terminal's settings. While the memory lasts, any program
+of the same session on the same terminal can use `sudo` without the password;
+without a terminal, any program of the same parent process; with
+`!tty_tickets`, any program of the user.
+A rule that allows a command someone else can rewrite lets that person become
+root.
+
+### The security key
+
+`sudo --passkey` knows the caller by a security key registered for the account
+in place of the password (`userland/base/sudo/passkey.c`). It is used only
+where a password would be asked: not for root, not under `NOPASSWD:`, not while
+a memory stands, and not with `-n`, which fails first. It is a usage error with
+`-S` (the PIN is read from the controlling terminal alone, so a password line
+can never reach a key, nor a PIN the password check), with `-K` and with `-k`
+alone. A locked or expired account is refused as without it.
+
+The order, each step falling back to the password when it cannot go on:
+
+1. the caller's user ID is 1000 or more and `/usr/sbin/passkey` can be run;
+2. there is a controlling terminal, and `sudo` is in its foreground;
+3. `enrolled` answers for the caller, with a security key registered and the
+   security key among the account's sign-in methods;
+4. the key's PIN is asked at that terminal, unless the account's `key-pin` is
+   0 (the choice is made in one place, `passkey_pin_needed`); an empty PIN
+   asks for the password;
+5. `auth-fido2 NAME sudo PIN` asks the key. It always takes a touch. A USB
+   key of the account is used at once. Otherwise the touch is asked for, and
+   only an NFC card or key that arrives after a reader was empty for 800 ms or
+   more is powered and asked: one lying there from before is not
+   (`fido2_tap_step` in passkey-fido2; the reader driver looks every 500 ms,
+   so a person lifts the card for a second). With no USB key and no reader the
+   answer is `no-key` at once.
+
+The caller is signed in only when the whole answer is `ok uid=` with the
+caller's user ID, nothing follows it and passkey ends with status 0. The
+memory is then written as after a password, and the log says
+`METHOD=security-key`. Anything else says why in one line, logs passkey's word
+as `passkey: WORD`, and asks for the password; a PIN prompt that is given up
+ends `sudo`, as the password's prompt does. A wrong PIN is not asked again (the
+key counts its own wrong PINs).
+
+passkey is run in a session of its own, root in every ID, in `/`, with the
+descriptors 0 to 2 alone (2 on `/dev/null`), default signals and an empty
+environment: with the real and effective IDs the same, the kernel would not
+keep `LD_*` from the run-time linker. While the key is waited for, the
+terminal's echo is off and Enter gives the key up; `SIGINT`, `SIGQUIT`,
+`SIGHUP` and `SIGTERM` end passkey, put the terminal back and then end `sudo`,
+and `SIGTSTP` is held off.
+
+The keys are those of the machine `sudo` runs on, whatever the session: over
+SSH the key that lights is that machine's, not one at the side of the person
+who logged in. What it does not protect against:
+
+- A key that waits does not say why. A `sudo --passkey` that another program
+  started (left in the background with a terminal of its own, or in a session
+  over SSH) is let through by a person at the machine who touches the key for
+  another purpose, when the account does not ask for the key's PIN.
+- Another program of the same user can show a false `sudo` and take the PIN or
+  the password typed to it, with or without `--passkey`.
+- A reader that answers so late that one missed look lasts more than 800 ms can
+  count a card left lying on it as new; only an account with `key-pin` 0 whose
+  owner leaves the card there is exposed. A program of the same user that may
+  use the reader can also make a card left on it go unseen once, so that it
+  counts as new; where the key's PIN is asked, as by default, this gains
+  nothing.
+
+### visudo
+
+`/usr/sbin/visudo` (`userland/base/sudo/visudo.c`) is not set-user-ID: the
+caller's own permissions decide what it may read and write. It edits a private
+copy and installs the very bytes it checked, as a new file renamed over the old
+one, so a half-written `/etc/sudoers` is never read. The new `/etc/sudoers` is
+root's, group 0, mode 0440; another file named with `-f` keeps its owner, group
+and mode. A symbolic link is followed and stays. The file itself is locked
+while it is edited, and checked after the lock to be still the one at its
+name; a file that was not there is linked to its name, so that one made
+meanwhile is not replaced. Root's copy is in `/run/sudo`, which only root
+reaches ([visudo(8)](../../userland/base/sudo/visudo.8)).
+
 ## Security keys for applications
 
 Applications sign in and register with a security key (WebAuthn) through the
@@ -691,14 +933,16 @@ account rules (`userland/base/common/account.c`):
   the result is written to a new file in `/etc` with the original's mode,
   synced, and renamed over the original. Then `/etc` is synced.
 - **The lock:** an exclusive `flock` on `/etc/shadow.lock`. `passwd`, `su`,
-  `sudo`, `account-admin`, `passkey` and `passkey-fido2` take it before they
-  change an account file or `/etc/passkey`. They try for 5 seconds and then
-  answer that the files are busy. The kernel releases the lock when its
-  holder exits or dies, so a crashed tool never leaves it held, and a live
-  holder's lock is never taken over. The lock file is never removed.
-  Removing it would let a waiter lock a file that nobody else sees.
+  `account-admin`, `passkey` and `passkey-fido2` take it before they change
+  an account file or `/etc/passkey`. Each of these programs tries for 5
+  seconds and then answers that the files are busy. The kernel releases the
+  lock when its holder exits or dies, so a crashed tool never leaves it held,
+  and a live holder's lock is never taken over. The lock file is never
+  removed. Removing it would let a waiter lock a file that nobody else sees.
+  `sudo` changes none of these files and takes no lock.
 - **wheel:** a user is in `wheel` when it is the primary group or the group
   names the user.
-- **Environment:** a command run as another user keeps only the terminal and
-  locale variables of the caller and sets `HOME`, `SHELL`, `USER`, `LOGNAME`
-  and a fixed `PATH`. `LD_*`, `IFS`, `ENV` and the rest never pass through.
+- **Environment:** a command run by `su` as another user keeps only the
+  terminal and locale variables of the caller and sets `HOME`, `SHELL`,
+  `USER`, `LOGNAME` and a fixed `PATH`. `LD_*`, `IFS`, `ENV` and the rest
+  never pass through. `sudo` makes its own environment ([sudo](#sudo)).

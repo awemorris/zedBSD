@@ -350,8 +350,11 @@ struct page_cache_counts {
  * is called before the focus moves to something in the page, for the frame to
  * take the focus from the other frames.
  * focus_visible says the
- * keyboard moved it there, so its ring is drawn while window_focused says
- * the view has the focus of its program.  focus_generation counts the
+ * focused element shows the focus (:focus-visible), so its ring is drawn while
+ * window_focused says the view has the focus of its program: a control that
+ * takes text or a select always does, one the keyboard reached too, one the
+ * mouse pressed does not, and one a script focused does unless the mouse was
+ * the last to move the focus.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
  * list was made, so a change paints the page again without a new layout.
  *
@@ -507,6 +510,8 @@ struct page_pointer_state {
 	struct dom_node *pressed;
 	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */
 	struct dom_node *down;
+	/* The root element (documentElement) of the document the first button's press landed in, which holds moves and releases in that document until every button is let go (NULL for none). */
+	struct dom_node *down_root;
 	struct dom_node *click;
 	/* Whether that click is a captured mouse's, which comes however far from its press the release was. */
 	int click_captured;
@@ -598,7 +603,9 @@ struct frame_laid {
  * is not in the table.  stamp is the dom_detach_serial at which all its nodes were last known to be alive, and
  * readable says a hit test may read it (the document kept what was taken out of it since).  The pictures its boxes show
  * stay while it is kept (page_child_tree_mark_images).  index is the index of its boxes (index_capacity slots, as
- * box_index), made when a reader first asks; used is the page's child_tree_clock when it was last lent.
+ * box_index), made when a reader first asks; used is the page's child_tree_clock when it was last lent.  styles holds
+ * the cascade whose engine the tree was made with, as long as the tree is (NULL without one): the boxes' styles point
+ * into that engine.
  */
 struct page_child_tree {
 	unsigned refs;
@@ -606,6 +613,7 @@ struct page_child_tree {
 	int on;
 	struct dom_document *document;
 	struct layout_tree tree;
+	struct bind_style_context *styles;
 	struct frame_laid laid;
 	/* The styles of the document were made current before the tree was made: the marks since then tell all that changed. */
 	int restyled;
@@ -725,6 +733,52 @@ struct page_selecting {
 	int last_y;
 };
 
+/* What a drag in a text control takes at a time. */
+enum page_text_unit {
+	PAGE_TEXT_CHARACTER,
+	PAGE_TEXT_WORD,
+	PAGE_TEXT_LINE
+};
+
+/*
+ * The drag of a selection in a text control by the main button or a tap
+ * (form.c), from the press until its release, or until the pointer leaves
+ * the view.  element is the control, a root of the heap (NULL: no drag);
+ * unit is what the drag takes at a time, start and end what the press took
+ * (it stays selected while the drag turns around it), selected whether what
+ * the drag last selected was not empty (which its release tells), x and y
+ * the pointer's last place in the document and client_x and client_y in the
+ * viewport (a release there did not move, whatever the page scrolled),
+ * caret and anchor the selection the drag last left (another one is a
+ * script's, which ends the drag), and due when a drag held outside the
+ * control goes on (the page's time; 0: it does not).
+ */
+struct page_text_drag {
+	struct dom_element *element;
+	enum page_text_unit unit;
+	size_t start;
+	size_t end;
+	int selected;
+	int x;
+	int y;
+	int client_x;
+	int client_y;
+	size_t caret;
+	size_t anchor;
+	double due;
+};
+
+/* How often a drag held outside its text control goes on (milliseconds). */
+#define PAGE_TEXT_SCROLL_MS	50.0
+
+/*
+ * The levels of boxes the collector's walk of a layout holds a place for.  An element's level (LAYOUT_DEPTH_MAX of them) has
+ * at most the boxes of an svg and of a foreignObject in it, each with up to 14 boxes without an element before the next
+ * element's: the wrapper of a details' content, a table, a row, a cell, an anonymous block, a part of a cut inline box and an
+ * item of text, each at most twice.
+ */
+#define PAGE_TRACE_DEPTH	((LAYOUT_DEPTH_MAX + 1) * 32)
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -803,6 +857,15 @@ struct page {
 	int frames_presented;
 	uint64_t frames;
 	char *base;
+	/*
+	 * The bytes of the response a document made around a picture or a media was given, and the location they are of
+	 * (its element asks for it): the element takes them once, in place of a fetch.  The page owns both; only the page's
+	 * thread reads them.  Empty and NULL when there is none.  media_document is set for a document made around a sound
+	 * or a video, whose bytes only a media element takes.
+	 */
+	struct wb_buffer given;
+	char *given_location;
+	int media_document;
 	/* The document's origin, fixed when it is loaded (a script changing its URL does not change it); its headers' sandbox without allow-same-origin gives it an opaque one. */
 	struct bind_origin origin;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
@@ -975,8 +1038,13 @@ struct page {
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;
+	/* The last state of live iframe windows and sheet generations scanned for pending iframe link events. */
+	uint64_t frame_links_stamp;
+	int frame_links_scanned;
 	/* The number the last external sheet of the table was given (a frame's cascade names the sheets it waits for by theirs). */
 	uint32_t sheet_numbers;
+	/* page_sheets_fetch_deferred is walking the table (it does not walk it inside itself). */
+	int sheets_reading;
 	uint32_t styled_sheets;
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
@@ -1057,6 +1125,8 @@ struct page {
 	int closing;
 	/* The document's page is showing: set by its pageshow, cleared by its pagehide (HTML's page showing). */
 	int showing;
+	/* The page's view is not seen (page_set_visible): its documents are hidden, its timers run less often and no frame is drawn. */
+	int background;
 	/*
 	 * The page is put away for Back and Forward: what its scripts' requests bring is held, held_bytes of it, for when
 	 * it is shown again; held_over, when that grew too large, makes it one not to be shown again as it was left.
@@ -1071,6 +1141,8 @@ struct page {
 	int scripts_running;
 	/* How many of its external scripts came and are being prepared on a parse thread, to run once they are (page_scripts_prepared). */
 	unsigned scripts_preparing;
+	/* How many dynamically inserted module scripts wait for their own event-loop task turn (page_set_time). */
+	unsigned scripts_queued;
 	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
 	int ignore_writes;
 	/* A script-created parser of the document was opened while the window's load was being dispatched. */
@@ -1107,9 +1179,14 @@ struct page {
 	/* The program's clipboard (NULL: the page has none), with its context. */
 	const struct page_clipboard_host *clipboard;
 	void *clipboard_context;
-	/* The document a paste under way is for, and the control a cut under way is of (NULL: none), roots of the heap while they are set. */
+	/* The document a paste under way is for, and the control or editing host a cut under way is of (NULL: none), roots of the heap while they are set. */
 	struct dom_document *clipboard_document;
 	struct dom_element *clipboard_cut;
+	/* The selection endpoints when an editing-host cut began (NULL: form control or none), roots while set. */
+	struct dom_node *clipboard_cut_start;
+	struct dom_node *clipboard_cut_end;
+	uint32_t clipboard_cut_start_offset;
+	uint32_t clipboard_cut_end_offset;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
 	/* Whether the program can make its window fullscreen for the page's requests. */
@@ -1124,6 +1201,7 @@ struct page {
 	struct page_editing editing;
 	/* What the pointer selects now. */
 	struct page_selecting selecting;
+	struct page_text_drag text_drag;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1145,6 +1223,13 @@ struct page {
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
+	/* The elements around the focused one, itself first, which :focus-within matches (the states of the focus are given to them). */
+	struct page_user_chain focus_within;
+	/* The element the focus is on its way to while the one before hears that it lost it (a root of the heap; NULL: none). */
+	struct dom_element *focus_coming;
+	/* The focus_generation, and the generation of the focused element's document, focus_within was made of. */
+	uint32_t focus_told;
+	uint32_t focus_told_tree;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
 	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
@@ -1175,10 +1260,18 @@ struct page {
 	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
+	/* Whether a script's focus() shows no ring: a press of the mouse that moves the focus sets it from focus_by_mouse, a key that is no shortcut clears it. */
+	int focus_from_mouse;
+	/* Whether an element last got the focus from the mouse (a press or a label's click) rather than from Tab; 0 before either. */
+	int focus_by_mouse;
+	/* Whether the focused element got the focus with focus({focusVisible: false}), so that a key does not show its ring. */
+	int focus_ring_off;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
 	int press_fixed;
+	/* The editing host a press with shift is moving the focus to, while it moves (NULL otherwise; only compared with, never followed). */
+	const struct dom_node *press_extending;
 	int window_focused;
 	int focus_quiet;
 	int focus_enter;
@@ -1190,6 +1283,8 @@ struct page {
 	uint32_t painted_focus;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
+	/* When a media of the page was last heard (microseconds, monotonic), 0 before any was. */
+	int64_t media_sounded_us;
 	/* The document's shape_generation at the last walk for new media, which met no iframe (media_walked: it still holds while the two agree). */
 	uint32_t media_walked_shape;
 	int media_walked;
@@ -1272,9 +1367,11 @@ struct page {
 	 * unskipped_holder is the box of the page's layout whose content alone the tree has (its root stands for the box, and
 	 * goes up into the page's layout: the tree goes whenever the page's layout may change), NULL when the tree is of the
 	 * whole document.  unskipped_failed tells that the last one could not be made, for what the fields say (unskipped_on is
-	 * 0 then): it is not made again for them.
+	 * 0 then): it is not made again for them.  unskipped_css is the engine the tree was made with, which the page keeps
+	 * as long as the tree (NULL without one): the boxes' styles point into it.
 	 */
 	struct layout_tree unskipped_tree;
+	struct css_engine *unskipped_css;
 	int unskipped_on;
 	int unskipped_failed;
 	const struct layout_box *unskipped_holder;
@@ -1319,6 +1416,10 @@ struct page {
 	int vt_type_count;
 	/* The plans of the transition events (page.c). */
 	struct page_transition_cache *transition_cache;
+	/* The document's shape_generation as the work that made the layout began: while it is the document's, every node of the layout is in the document. */
+	uint32_t laid_out_shape;
+	/* The boxes still to visit as the collector walks a layout (page_trace_boxes), here for the walk to need no memory. */
+	const struct layout_box *trace_pending[PAGE_TRACE_DEPTH];
 };
 
 /*
@@ -1349,6 +1450,7 @@ struct page_pointer {
 #define PAGE_POINTER_PRESS 1
 #define PAGE_POINTER_RELEASE 2
 #define PAGE_POINTER_LEAVE 3
+#define PAGE_POINTER_CANCEL 4
 
 /* What a finger did, for page_pointer_touch (the numbers of BROWSER_TOUCH_*, which the view passes on). */
 #define PAGE_TOUCH_DOWN 0
@@ -1375,6 +1477,7 @@ int page_create(struct page **page, const void *stack_base);
 int page_create_in(struct page **page, const void *stack_base, struct page_heap *shared);
 struct page *page_of_document(struct page *page, const struct dom_document *document);
 void page_destroy(struct page *page);
+void page_given_release(struct page *page);
 int page_load_html(struct page *page, const unsigned char *bytes, size_t length);
 /*
  * Loads the viewer of a PDF into the page (created and empty) for a URL.  body is taken over when the reader takes it;
@@ -1400,6 +1503,8 @@ void page_pdf_resume(struct page *page);
 int page_pdf_lost(const struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
+/* Runs the scripts and meta pragmas of an XML document of a window in document order, each script through the hook (context is the hook's). */
+int page_xml_scripts_run(struct bind_window *window, struct dom_document *document, html_script_hook hook, void *context);
 /* Tells whether the path of an about: URL is about:blank's. */
 int page_path_blank(const char *path);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
@@ -1407,7 +1512,7 @@ int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
 int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
-int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole);
+int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole, struct css_engine **engine);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, struct layout_tree *previous, int cached, uint64_t *serial,
     int *took);
@@ -1522,6 +1627,8 @@ int page_integrity_matches(const char *metadata, const unsigned char *data, size
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
+/* Queues an external classic script on the page's script queue (script.c). */
+int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 /* Runs a window's deferred scripts and parser-inserted modules, in document order, once its document is parsed (script.c). */
 int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
@@ -1544,6 +1651,8 @@ void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
+/* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */
+int page_sheets_import_state(void *context, struct dom_element *element, const char *base, const char *url, struct bind_link_state *state, struct wb_buffer *href);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
@@ -1661,6 +1770,13 @@ void page_pointer_put_away(struct page *page);
 void page_hover_set(struct page *page, struct dom_node *target);
 /* Drops the elements the page no longer shows from its chains, and their states. */
 void page_user_sweep(struct page *page);
+/*
+ * Gives the states of the focus to the elements around the focused one (NULL: none), and takes them from the ones that had them:
+ * :focus-within to all of them, :focus to it and the hosts of the shadow trees it is in (whole; not when it only stands for a part
+ * of it), and :focus-visible to it (visible).  While none is focused, the elements around both the one before and the one the
+ * focus goes to (coming, NULL: none) keep :focus-within.
+ */
+void page_focus_set(struct page *page, struct dom_element *focused, int whole, int visible, struct dom_element *coming);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 int page_touch_actions_find(const struct layout_tree *tree);
@@ -1673,6 +1789,11 @@ struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep
  * makes that context first.  Returns 0, or ENOMEM.
  */
 int page_input_target_at(struct page *page, int x, int y, int make, struct dom_node **target, int *blank);
+/*
+ * The element under a point within one shown document, without entering its iframes; outside the document's box, or
+ * where no box is under the point, the document's root element (NULL when it has none).
+ */
+struct dom_node *page_input_target_in_document(struct page *page, struct dom_document *document, int x, int y);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 /* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
@@ -1709,6 +1830,9 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+/* Before the styles are looked at: the states of the focus follow what left the page or moved in it since they were given. */
+void page_focus_settle(struct page *page);
+void page_focus_node_removed(struct page *page, struct dom_node *node);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
@@ -1720,19 +1844,20 @@ void page_autofocus_release(struct page *page);
 int page_autofocus_flush(struct page *page, int *moved);
 void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context, struct dom_document *document);
+int page_press_extends(void *context, const struct dom_node *node);
 struct dom_element *page_focused_element(struct page *page);
 struct dom_document *page_focused_document(struct page *page);
 struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
+int page_set_visible(struct page *page, int visible);
+void page_start_hidden(struct page *page);
 int page_unload(struct page *page);
 int page_close(struct page *page);
 int page_activate_focused(struct page *page, int space, struct wb_buffer *href, int *found);
 int page_space_press(struct page *page);
 int page_space_release(struct page *page);
-int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
-int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);
@@ -1747,8 +1872,13 @@ int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_editing_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
-int page_place_caret(struct page *page, int x, int y);
+int page_text_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer);
+int page_text_drag(struct page *page, const struct page_pointer *pointer);
+int page_text_scroll(struct page *page);
+int page_text_release(struct page *page, const struct page_pointer *pointer);
+void page_text_forget(struct page *page);
 int page_caret_to_end(struct page *page);
+int page_text_enter(struct page *page);
 int page_paint_caret(struct page *page);
 int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
@@ -1788,6 +1918,12 @@ int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
 int page_editing_press_ends(struct page *page, int x, int y);
 struct dom_element *page_editing_host_of_node(const struct dom_node *node);
+int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
+int page_editing_cut(struct page *page, struct dom_element *host, int script);
+struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
+int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
+int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);
+int page_editing_exec_insert_html(struct page *page, struct dom_element *host, const struct wb_units *html, int *done);
 
 /* Selecting with the pointer (selecting.c). */
 int page_selecting_press(struct page *page, const struct page_pointer *pointer, const struct dom_element *focus);
@@ -1805,6 +1941,7 @@ int page_box_seen(const struct layout_box *box);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
+void page_word_around(const struct wb_units *units, size_t offset, size_t *start, size_t *end);
 size_t page_word_before(const struct wb_units *units, size_t offset);
 
 /* Links (link.c). */
@@ -1895,6 +2032,7 @@ void page_set_scroll(struct page *page, double x, double y, int user);
 
 /* The geometry and the selectors of scripts (geometry.c). */
 struct css_engine *page_selector_engine(void *context);
+void page_user_states_settle(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_scroll_box(void *context, struct dom_node *node, struct bind_box *box);
@@ -1972,6 +2110,8 @@ int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);
 double page_animation_time(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
+int page_css_animations(void *context, const struct dom_node *root, struct wb_vector *out);
+int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
@@ -1988,6 +2128,7 @@ void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 const struct layout_box *page_first_box(struct page *page, const struct dom_node *node);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
@@ -2113,6 +2254,9 @@ void page_press_mark_free(struct page *page, struct page_press_mark *mark);
 int page_control_selection(struct dom_element *element, struct wb_units *units, int *kept);
 int page_control_select_all(struct page *page, struct dom_element *element);
 int page_control_cut(struct page *page, struct dom_element *element, int script);
+int page_control_delete(struct page *page, struct dom_element *element, int forward, int *done);
+int page_control_insert_text(struct page *page, struct dom_element *element, const struct wb_units *text, int *done);
+int page_control_insert_html(struct page *page, struct dom_element *element, const struct wb_units *html, int *done);
 int page_control_paste(struct page *page, const struct dom_document *document, const struct wb_units *text);
 struct dom_element *page_focused_text(struct page *page);
 int page_control_types(const struct dom_element *element);
@@ -2415,6 +2559,8 @@ int page_media_timeout(const struct page *page);
 int page_media_opening(const struct page *page);
 int page_media_in_frames(const struct page *page);
 void page_media_process(struct page *page);
+/* The window's call for whether a media of the page plays sound (bind_host.sounding; context: the page). */
+int page_media_sounding(void *context);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
@@ -2458,7 +2604,10 @@ int page_script_mime_javascript(const char *essence, size_t length);
 enum page_document_kind {
 	PAGE_DOCUMENT_HTML,
 	PAGE_DOCUMENT_XML,
-	PAGE_DOCUMENT_TEXT
+	PAGE_DOCUMENT_TEXT,
+	/* A picture, or a sound or a video, opened by itself: a document the page makes around it. */
+	PAGE_DOCUMENT_IMAGE,
+	PAGE_DOCUMENT_MEDIA
 };
 
 /*
@@ -2485,5 +2634,7 @@ const char *page_file_mime(const char *path);
 
 /* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
 void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
+/* Tells whether a type, lowercase and with no parameter, is one of JSON. */
+int page_json_type(const char *type);
 
 #endif

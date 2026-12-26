@@ -197,7 +197,8 @@ struct vm_jit_opt_exit {
 	uint32_t count;
 	uint8_t why;		/* VM_JIT_OPT_WHY_* */
 	uint8_t forced;		/* 1 when the code always takes it */
-	uint16_t note;		/* VM_JIT_TYPED_NOTE_*: what the type feedback of pc gets */
+	uint8_t note;		/* VM_JIT_TYPED_NOTE_*: what the type feedback of pc gets */
+	uint8_t seen;		/* BROWSER_JIT_VERIFY_IR: what the record of pc had when the version was made */
 };
 
 /*
@@ -277,12 +278,14 @@ struct vm_jit_opt {
 	uint32_t entry;			/* the offset where the version's frame is made */
 	uint32_t unwind;		/* where the code ends and its unwind data begin (vm_masm_unwind) */
 	vm_jit_entry enter;		/* code as the entry's function */
+	const void *target;		/* where the version's frame is made: code + entry */
 	uint64_t *consts;		/* the table the code reads (vm_jit_opt_free frees it) */
 	uint32_t pc;			/* the instruction it is entered at */
 	uint32_t deopts;		/* the exits of operations that would not take their operands */
 	uint32_t stress_deopts;		/* and those the stress forced */
 	uint8_t stress;			/* the stress forced some of its exits */
 	uint8_t sealed;			/* the dispatcher saw the code sealed */
+	uint8_t linked;			/* the code goes into it by itself: a loop's head jumps, or a call's entrance does */
 	struct vm_jit_opt *next;	/* the unit's versions (vm_jit_versions' all) */
 };
 
@@ -300,6 +303,7 @@ struct vm_jit_opt_entry {
 	uint8_t rebuilds;		/* times it was made again for its exits */
 	uint8_t stress_builds;		/* and for the stress */
 	uint8_t shortages;		/* compiles in a row that found no memory or no place */
+	uint8_t plain;			/* its versions are made without types, the rebuilds being spent */
 	int64_t left;			/* VM_JIT_OPT_COUNTING: what is still to be counted before its compile */
 	struct vm_jit_opt *version;	/* VM_JIT_OPT_READY: the one that is entered */
 };
@@ -315,6 +319,7 @@ struct vm_jit_versions {
 	int32_t given;			/* the budget the unit was given last */
 	struct vm_jit_opt_entry entries[VM_JIT_OPT_ENTRIES_MAX];	/* the instructions that were hot, in the order they came */
 	struct vm_jit_opt *all;		/* every version made of the region's generation */
+	struct vm_jit_opt *called;	/* the sealed version of the first instruction, which a call's entrance goes into, or NULL */
 };
 
 /* The numbers the states' steps go by (vm_jit_opt_rules_make). */
@@ -322,6 +327,7 @@ struct vm_jit_opt_rules {
 	int64_t base;			/* BROWSER_JIT_OPT times the loop weight, at most INT32_MAX - 1 */
 	int32_t weight;			/* what a function's entry takes from a budget */
 	uint32_t deopt_max;		/* BROWSER_JIT_DEOPT_MAX */
+	int stressed;			/* BROWSER_JIT_STRESS_EXIT is on: no loop's head is linked to a version */
 };
 
 /* How the making of a version ended (vm_jit_opt_built). */
@@ -341,7 +347,7 @@ enum vm_jit_opt_outcome {
 	VM_JIT_OPT_EXIT_OLD,		/* a version its row no longer enters: the statistics alone */
 	VM_JIT_OPT_EXIT_COUNTED,	/* counted in the version */
 	VM_JIT_OPT_EXIT_REBUILD,	/* the version is given up and its instruction counted again */
-	VM_JIT_OPT_EXIT_REFUSED		/* the version is given up and no other is made */
+	VM_JIT_OPT_EXIT_REFUSED		/* the version without types is given up too and no other is made */
 };
 
 /*

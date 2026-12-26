@@ -2262,6 +2262,8 @@ interp_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 		stopped = exec_int_binary(interp, frame, inst);
 		break;
 
@@ -2457,6 +2459,19 @@ exec_int_binary(
 	unsigned width;
 	int is_signed;
 	int divides;
+
+	/* Computes the upper 64 bits of a 64x64->128 product. */
+	if (inst->op == IR_MULHU || inst->op == IR_MULHS) {
+		left = get_int(interp, frame, &inst->a[0], IR_I64);
+		right = get_int(interp, frame, &inst->a[1], IR_I64);
+		is_signed = 0;
+		if (inst->op == IR_MULHS)
+			is_signed = 1;
+
+		value = ir_mulh64(left, right, is_signed);
+		frame_set_int(frame, inst->result, IR_I64, value);
+		return 0;
+	}
 
 	/* Chooses the arithmetic operation and whether the operands are read as signed. */
 	is_signed = 0;
@@ -2818,9 +2833,9 @@ exec_convert(
 		break;
 
 	default:
-		/* IR_FPEXT and IR_FPTRUNC: the value is rounded to the result's format. */
+		/* IR_FPEXT and IR_FPTRUNC: the value is converted to the result's format. */
 		operand_fvalue(frame, &inst->a[0], &converted);
-		zc_fp_round(&converted, type_format(inst->type));
+		zc_fp_convert(&converted, type_format(inst->from_type), type_format(inst->type));
 		frame_set_float(frame, inst->result, &converted);
 		break;
 	}
@@ -4891,9 +4906,9 @@ helper_float(
 		break;
 
 	default:
-		/* HELPER_FPEXT and HELPER_FPTRUNC: the value is rounded to the result's format. */
+		/* HELPER_FPEXT and HELPER_FPTRUNC: the value is converted to the result's format. */
 		*fvalue = fargs[0];
-		zc_fp_round(fvalue, format);
+		zc_fp_convert(fvalue, type_format(helper->left), format);
 		break;
 	}
 }

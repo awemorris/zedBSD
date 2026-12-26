@@ -56,6 +56,7 @@ static const struct control_type control_types[] = {
 
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
+static void control_normalize_newlines(struct wb_units *units);
 static int control_selected_by(struct dom_element *element);
 static int control_validity(struct dom_element *element);
 
@@ -183,17 +184,23 @@ dom_control_value(
 		if (error != 0)
 			return error;
 
+		/* A textarea's API value normalizes CRLF and standalone CR to LF. */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
+			control_normalize_newlines(out);
+
 		/* Succeeded: the caller receives the control's owned dirty value. */
 		return 0;
 	}
 
-	/* A textarea's default value is its text. */
+	/* A textarea's default value is its text, normalized for the API value. */
 	if (element->tag == DOM_TAG_TEXTAREA) {
 		error = control_text_of(&element->node, out);
 		if (error != 0)
 			return error;
+		if (element->ns == DOM_NS_HTML)
+			control_normalize_newlines(out);
 
-		/* Succeeded: the caller receives the textarea's ordinary default text. */
+		/* Succeeded: the caller receives the textarea's normalized default text. */
 		return 0;
 	}
 
@@ -215,6 +222,53 @@ dom_control_value(
 
 	/* Succeeded: the attribute's value is written. */
 	return 0;
+}
+
+/*
+ * Computes a textarea's API value length in UTF-16 code units without copying
+ * its text storage.
+ *
+ * Dirty textareas keep LF-normalized owned storage, so their length is read
+ * directly; clean textareas count direct Text children while collapsing CRLF
+ * pairs across node boundaries.
+ */
+size_t
+dom_textarea_text_length(
+	const struct dom_element *element)
+{
+	const struct dom_character_data *text;
+	const struct dom_node *child;
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	int prev_cr;
+
+	/* Dirty storage is already LF-normalized for HTML textareas. */
+	if (element->control != NULL && element->control->dirty)
+		return element->control->value.length;
+
+	/* Counts direct Text children without allocating, collapsing CRLF pairs. */
+	length = 0;
+	prev_cr = 0;
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT)
+			continue;
+		text = (const struct dom_character_data *)child;
+		for (index = 0; index < text->data.length; index++) {
+			unit = text->data.data[index];
+			if (prev_cr && unit == '\n') {
+				prev_cr = 0;
+				continue;
+			}
+			prev_cr = 0;
+			if (unit == '\r')
+				prev_cr = 1;
+			length++;
+		}
+	}
+
+	/* Reports the normalized UTF-16 code unit count. */
+	return length;
 }
 
 /*
@@ -294,22 +348,27 @@ dom_control_set_value(
 	if (error != 0)
 		return error;
 
+	/* Keeps dirty textarea storage LF-normalized so its length matches the API value. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
+		control_normalize_newlines(&control->value);
+
 	/*
 	 * dirty tells the submission and the painting that the value is the
 	 * control's own now, whatever the value attribute says.
 	 */
 	control->dirty = 1;
 	control->user_edited = 1;
-	dom_control_collapse(control, length);
+	dom_control_collapse(control, control->value.length);
 
 	/*
 	 * The styles are computed again only when a selector that reads the
 	 * value can answer otherwise now: most keys change none, and the caller
-	 * paints the new text without a layout.  A validity that is not known
-	 * may be another one.
+	 * paints the new text without a layout.  A control with dir may change
+	 * its auto directionality, and a validity that is not known may be
+	 * another one.
 	 */
 	now = control_validity(element);
-	if (control_selected_by(element) != selected)
+	if (control_selected_by(element) != selected || dom_attribute_ascii(element, "dir") != NULL)
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 	else if (now != validity || now < 0)
 		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
@@ -398,6 +457,10 @@ dom_control_select(
 		control->caret = end;
 	}
 	control->backward = backward;
+
+	/* A new selection starts over: where the caret shows at a wrap, and the column the arrows up and down keep. */
+	control->line_end = 0;
+	control->goal_set = 0;
 }
 
 /* Puts a control's caret at an offset with nothing selected. */
@@ -798,6 +861,10 @@ dom_input_set_value(
 		return status;
 	}
 
+	/* A textarea keeps its own value with LF line endings so offsets match its API value. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
+		control_normalize_newlines(&prepared);
+
 	/* A value equal to the current one keeps the selection; only a new value puts the caret after it. */
 	wb_units_init(&previous);
 	status = dom_control_value(element, &previous);
@@ -806,7 +873,7 @@ dom_input_set_value(
 		wb_units_release(&prepared);
 		return status;
 	}
-	same = previous.length == length && (length == 0 || memcmp(previous.data, units, length * sizeof(uint16_t)) == 0);
+	same = previous.length == prepared.length && (prepared.length == 0 || memcmp(previous.data, prepared.data, prepared.length * sizeof(uint16_t)) == 0);
 	wb_units_release(&previous);
 
 	/* The element publishes new owned state only after all required storage exists. */
@@ -822,7 +889,7 @@ dom_input_set_value(
 	control->dirty = 1;
 	control->user_edited = 0;
 	if (!same)
-		dom_control_collapse(control, length);
+		dom_control_collapse(control, control->value.length);
 	wb_units_release(&previous);
 
 	/*
@@ -844,41 +911,42 @@ dom_input_set_value(
 }
 
 /*
- * Copies an input's dirty value into independent native clone storage.
+ * Copies a dirty input or textarea value into independent native clone storage.
  */
 int
 dom_input_clone_value(
 	struct dom_element *destination,
 	const struct dom_element *source)
 {
-	int input;
+	int matched;
 	int status;
 
-	/* Other elements retain their established clone semantics. */
-	if (source->ns != DOM_NS_HTML || source->tag != DOM_TAG_INPUT)
+	/* Only HTML input and textarea elements carry dirty text control values across cloning. */
+	if (source->ns != DOM_NS_HTML)
 		return 0;
 
-	/* Exact input identity excludes folded XML spellings from this clone behavior. */
-	input = vm_string_equal_ascii(source->local_name, "input");
-	if (!input)
+	/* Exact local-name identity excludes folded XML spellings from this clone behavior. */
+	matched = 0;
+	if (source->tag == DOM_TAG_INPUT)
+		matched = vm_string_equal_ascii(source->local_name, "input");
+	else if (source->tag == DOM_TAG_TEXTAREA)
+		matched = vm_string_equal_ascii(source->local_name, "textarea");
+	if (!matched)
 		return 0;
 
-	/* Clean inputs follow copied content attributes without allocating dirty state. */
+	/* Clean controls follow copied attributes or child text without allocating dirty state. */
 	if (source->control == NULL || !source->control->dirty)
 		return 0;
 
-	/* Prepares independent replacement storage under the established input setter contract. */
+	/* Prepares independent replacement storage; on allocation failure destination remains untouched. */
 	status = dom_input_set_value(destination, source->control->value.data, source->control->value.length);
 	if (status != 0)
 		return status;
 
-	/* The selection is offsets into owned text, never a copied display coordinate. */
-	destination->control->caret = source->control->caret;
-	destination->control->anchor = source->control->anchor;
-	destination->control->backward = source->control->backward;
-	dom_control_clamp(destination->control, destination->control->value.length);
+	/* Cloning resets the selection to the start of the value per the HTML cloning steps. */
+	dom_control_collapse(destination->control, 0);
 
-	/* Succeeded: the clone owns an independent dirty value buffer. */
+	/* Succeeded: the clone owns an independent dirty value buffer with selection at (0, 0). */
 	return 0;
 }
 
@@ -938,4 +1006,27 @@ control_text_of(
 
 	/* Succeeded: the text is appended. */
 	return 0;
+}
+
+/* Normalizes CRLF and standalone CR line endings in a textarea value to LF in place. */
+static void
+control_normalize_newlines(
+	struct wb_units *units)
+{
+	size_t read;
+	size_t write;
+	uint16_t unit;
+
+	/* Collapses each CR LF pair and turns every remaining CR into LF. */
+	write = 0;
+	for (read = 0; read < units->length; read++) {
+		unit = units->data[read];
+		if (unit == '\r') {
+			if (read + 1 < units->length && units->data[read + 1] == '\n')
+				read++;
+			unit = '\n';
+		}
+		units->data[write++] = unit;
+	}
+	units->length = write;
 }

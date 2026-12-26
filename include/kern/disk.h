@@ -213,6 +213,9 @@ struct disk {
 	uint64_t d_media_epoch;
 	/* Irreversible for this object; old references remain releasable. */
 	volatile unsigned d_media_revoked;
+	/* Dirty lines given up with the medium, and whether the loss was said; both under the cache's dirty index lock. */
+	uint64_t d_lost_lines;
+	unsigned d_lost_said;
 	/* Whether its going (and its partitions') was posted to the system's events (disk_media_gone); registry lock. */
 	unsigned d_media_gone_posted;
 	uint64_t d_stable_epoch;
@@ -454,6 +457,7 @@ int disk_media_status(const struct disk *disk);
 /* Counting of failed writes and flushes; kernel only. */
 int disk_failure_counts(const struct disk *disk, int error);
 int disk_failure_next(unsigned *failures, uint64_t *failed_at, uint64_t started);
+void disk_failures_forget(struct disk *disk);
 int disk_sync_counted(struct disk *disk, struct disk_tries *tries);
 #endif
 #ifndef KERN_HEADER_DRIVER_ONLY

@@ -37,12 +37,19 @@
  */
 
 #include "userland/base/common/command.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <locale.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <wchar.h>
+#include <wctype.h>
 #include "include/kern/os-name.h"
 
 /* The ordering modifiers of a key (and the global ones). */
@@ -123,7 +130,9 @@ struct sort {
 	int unique;
 	int stable;		/* -s: no last-resort comparison */
 	int delimiter;		/* the end of a line: newline, or NUL (-z) */
-	int separator;		/* -t, or -1 for blanks */
+	char separator[MB_LEN_MAX];	/* -t byte sequence */
+	size_t separator_length;	/* 0 for blanks */
+	int multibyte;		/* nonzero when MB_CUR_MAX > 1 */
 	int flags;		/* the global modifiers */
 	const char *output;
 	struct key *keys;
@@ -146,6 +155,27 @@ static struct sort *sorting;
 static char *text_buffer[2];
 static size_t text_capacity[2];
 
+/* Signals that remove an active temporary output file before termination. */
+static const int temp_signals[] = {SIGINT, SIGTERM, SIGHUP};
+
+/*
+ * Saved dispositions for temp_signals while a temporary output file is active.
+ *
+ * temp_signals_installed is nonzero only between install_temp_signals and
+ * restore_temp_signals; each slot holds the prior action of the matching
+ * entry in temp_signals.
+ */
+static struct sigaction saved_temp_actions[3];
+static int temp_signals_installed;
+
+/*
+ * Path of the active temporary output file for async-signal-safe cleanup.
+ *
+ * Set while a temporary output file exists prior to rename or unlink, and
+ * cleared in restore_temp_signals before the path buffer is freed.
+ */
+static const char *volatile active_temp_path;
+
 static int read_options(int argc, char **argv, struct sort *sort);
 static void apply_option(struct sort *sort, int code, const char *value);
 static void apply_separator(struct sort *sort, const char *value);
@@ -162,9 +192,12 @@ static int compare_whole(const struct line *left, const struct line *right);
 static struct span key_span(const struct sort *sort, const struct key *key, const struct line *line);
 static size_t field_start(const struct sort *sort, const struct line *line, unsigned long field);
 static size_t field_end(const struct sort *sort, const struct line *line, size_t start);
+static size_t advance_chars(const struct sort *sort, const struct line *line, size_t position, unsigned long count);
 static size_t skip_blanks(const struct line *line, size_t position, size_t end);
 static int compare_spans(struct span left, struct span right, int flags);
 static int compare_text(struct span left, struct span right, int flags);
+static void ensure_text_room(int which, size_t needed);
+static size_t counted_text_multibyte(struct span span, int flags, int which, size_t index, size_t count);
 static size_t counted_text(struct span span, int flags, int which);
 static int collate_bytes(const char *left, size_t left_length, const char *right, size_t right_length);
 static int compare_version(struct span left, struct span right);
@@ -187,7 +220,13 @@ static int ignored(unsigned char value, int flags);
 static int fold(unsigned char value, int flags);
 static int is_blank(char value);
 static int check_order(struct sort *sort, const char *name);
-static void write_output(struct sort *sort);
+static FILE *open_output(const char *path, char **target_path, char **temp_path);
+static int match_temp_attributes(int fd, const struct stat *info);
+static void install_temp_signals(const char *path);
+static void restore_temp_signals(void);
+static void temp_signal_handler(int signal_number);
+static char *make_temp_template(const char *target);
+static int write_output(struct sort *sort);
 static void *allocate(void *memory, size_t size);
 static void usage(void);
 
@@ -207,15 +246,21 @@ main(
 	int index;
 	int compare;
 	int status;
+	int write_status;
 	int output_status;
+	int read_failed;
+	int failed;
+	int saved_errno;
 
 	/* The locale, whose collating sequence orders the text. */
 	(void)setlocale(LC_ALL, "");
 
 	/* The options; the comparison reads them through sorting. */
 	memset(&sort, 0, sizeof(sort));
-	sort.separator = -1;
+	sort.separator_length = 0;
 	sort.delimiter = '\n';
+	if ((size_t)MB_CUR_MAX > 1U)
+		sort.multibyte = 1;
 	count = read_options(argc, argv, &sort);
 	first = 1;
 	argc = first + count;
@@ -223,8 +268,17 @@ main(
 
 	/* Every input, whole; standard input when there is none. */
 	name = "-";
-	if (count == 0)
+	read_failed = 0;
+	if (count == 0) {
 		read_input(&sort, stdin);
+		saved_errno = errno;
+		failed = ferror(stdin);
+		if (failed) {
+			fprintf(stderr, "sort: read failed: -: %s\n",
+				strerror(saved_errno));
+			read_failed = 1;
+		}
+	}
 	for (index = first; index < argc; index++) {
 		name = argv[index];
 		stream = stdin;
@@ -239,23 +293,36 @@ main(
 
 		/* The lines of the file. */
 		read_input(&sort, stream);
+		saved_errno = errno;
+		failed = ferror(stream);
+		if (failed) {
+			fprintf(stderr, "sort: read failed: %s: %s\n", name,
+				strerror(saved_errno));
+			read_failed = 1;
+		}
 		if (stream != stdin)
 			fclose(stream);
 	}
 
 	/* -c and -C check the order instead of sorting. */
 	if (sort.check) {
+		if (read_failed)
+			return 2;
 		status = check_order(&sort, name);
 		return status;
 	}
 
-	/* Succeeded: sorted and written. */
+	/* Leaves the -o file alone, which may be an input, when an input was not read whole. */
+	if (read_failed && sort.output != NULL)
+		return 2;
+
+	/* Sorts the lines and writes them to standard output or the -o file. */
 	qsort(sort.lines, sort.line_count, sizeof(*sort.lines), compare_lines);
-	write_output(&sort);
+	write_status = write_output(&sort);
 
 	/* Output that could not be written is an error, which sort reports as 2. */
 	output_status = command_finish_output(0);
-	if (output_status != 0)
+	if (write_status != 0 || output_status != 0 || read_failed)
 		return 2;
 
 	/* Succeeded. */
@@ -373,14 +440,38 @@ apply_separator(
 	struct sort *sort,
 	const char *value)
 {
-	/* One character only. */
-	if (value[0] == '\0' || value[1] != '\0') {
+	size_t length;
+	size_t next;
+
+	/* Rejects an empty separator. */
+	length = strlen(value);
+	if (length == 0) {
 		fprintf(stderr, "sort: multi-character tab '%s'\n", value);
 		exit(2);
 	}
 
-	/* The separator. */
-	sort->separator = (unsigned char)value[0];
+	/* In a single-byte locale, accepts exactly one byte. */
+	if (!sort->multibyte) {
+		if (length != 1U) {
+			fprintf(stderr, "sort: multi-character tab '%s'\n",
+				value);
+			exit(2);
+		}
+		sort->separator[0] = value[0];
+		sort->separator_length = 1U;
+		return;
+	}
+
+	/* In a multibyte locale, accepts exactly one character or invalid byte. */
+	next = multibyte_next(value, length, 0, NULL);
+	if (next != length) {
+		fprintf(stderr, "sort: multi-character tab '%s'\n", value);
+		exit(2);
+	}
+
+	/* Stores the separator byte sequence. */
+	memcpy(sort->separator, value, next);
+	sort->separator_length = next;
 }
 
 /* Applies --sort=WORD, another name for a type. */
@@ -774,9 +865,7 @@ key_span(
 				       key->flags == 0 && !key->end_blanks);
 	if (blanks)
 		start = skip_blanks(line, start, line->length);
-	start += key->start_char - 1U;
-	if (start > line->length)
-		start = line->length;
+	start = advance_chars(sort, line, start, key->start_char - 1UL);
 
 	/* The end: the end of the line, of the field, or a character in it. */
 	end = line->length;
@@ -790,7 +879,8 @@ key_span(
 			     !key->start_blanks);
 			if (blanks)
 				end_field_start = skip_blanks(line, end_field_start, line->length);
-			end = end_field_start + key->end_char;
+			end = advance_chars(sort, line, end_field_start,
+					    key->end_char);
 		}
 	}
 
@@ -828,8 +918,8 @@ field_start(
 			return line->length;
 
 		/* With -t, past the separator. */
-		if (sort->separator >= 0)
-			position++;
+		if (sort->separator_length > 0)
+			position += sort->separator_length;
 	}
 
 	/* Succeeded. */
@@ -844,15 +934,28 @@ field_end(
 	size_t start)
 {
 	size_t position;
+	size_t sep_length;
 	int blank;
+	int matched;
 
 	/* With -t: up to the separator. */
 	position = start;
-	if (sort->separator >= 0) {
+	sep_length = sort->separator_length;
+	if (sep_length == 1U) {
 		while (position < line->length &&
-		       (unsigned char)line->text[position] != sort->separator)
+		       line->text[position] != sort->separator[0])
 			position++;
 		return position;
+	}
+	if (sep_length > 1U) {
+		while (position + sep_length <= line->length) {
+			matched = memcmp(line->text + position, sort->separator,
+					 sep_length);
+			if (matched == 0)
+				return position;
+			position++;
+		}
+		return line->length;
 	}
 
 	/* Without: the blanks, then the non-blanks. */
@@ -861,6 +964,39 @@ field_end(
 		blank = is_blank(line->text[position]);
 		if (blank)
 			break;
+	}
+
+	/* Succeeded. */
+	return position;
+}
+
+/* Advances position by count characters of the locale, clamped to line->length. */
+static size_t
+advance_chars(
+	const struct sort *sort,
+	const struct line *line,
+	size_t position,
+	unsigned long count)
+{
+	/* Nothing to skip. */
+	if (count == 0 || position >= line->length)
+		return position;
+
+	/* Single-byte locale keeps direct byte arithmetic. */
+	if (!sort->multibyte) {
+		if (count > line->length - position)
+			return line->length;
+		return position + (size_t)count;
+	}
+
+	/* Multibyte locale steps by ASCII shortcut or multibyte_next. */
+	while (count > 0 && position < line->length) {
+		if ((unsigned char)line->text[position] < 0x80U)
+			position++;
+		else
+			position = multibyte_next(line->text, line->length,
+						  position, NULL);
+		count--;
 	}
 
 	/* Succeeded. */
@@ -939,6 +1075,134 @@ compare_text(
 	return result;
 }
 
+/* Ensures text_buffer[which] can hold at least needed bytes. */
+static void
+ensure_text_room(
+	int which,
+	size_t needed)
+{
+	size_t capacity;
+
+	/* Already large enough. */
+	if (text_capacity[which] >= needed)
+		return;
+
+	/* Grows the buffer geometrically to avoid repeated reallocations. */
+	capacity = text_capacity[which] * 2U;
+	if (capacity < needed)
+		capacity = needed;
+	text_capacity[which] = capacity;
+	text_buffer[which] = allocate(text_buffer[which], capacity);
+}
+
+/*
+ * Copies the remaining characters of a multibyte span starting at index into
+ * text_buffer[which] at count and terminates it with a NUL.
+ */
+static size_t
+counted_text_multibyte(
+	struct span span,
+	int flags,
+	int which,
+	size_t index,
+	size_t count)
+{
+	mbstate_t state;
+	char encoded[MB_LEN_MAX];
+	wchar_t wide;
+	wint_t folded;
+	size_t next;
+	size_t out_len;
+	size_t unit_len;
+	unsigned char byte;
+	int skip;
+	int alnum;
+	int printable;
+
+	/* Decodes each remaining character and grows the buffer as needed. */
+	while (index < span.length) {
+		byte = (unsigned char)span.text[index];
+		if (byte < 0x80U) {
+			skip = ignored(byte, flags);
+			if (!skip) {
+				if (text_capacity[which] < count + 2U)
+					ensure_text_room(which, count + 2U);
+				text_buffer[which][count] = (char)fold(byte, flags);
+				count++;
+			}
+			index++;
+			continue;
+		}
+
+		/* Decodes a non-ASCII character or an invalid byte. */
+		next = multibyte_next(span.text, span.length, index, &wide);
+		if (wide == 0) {
+			/* Invalid bytes are ignored by -d/-i and kept unchanged by -f. */
+			if ((flags & (KEY_DICTIONARY | KEY_PRINTABLE)) == 0) {
+				if (text_capacity[which] < count + 2U)
+					ensure_text_room(which, count + 2U);
+				text_buffer[which][count] = span.text[index];
+				count++;
+			}
+			index = next;
+			continue;
+		}
+
+		/* -d: keeps only wide alphanumerics and ASCII blanks. */
+		if ((flags & KEY_DICTIONARY) != 0) {
+			alnum = iswalnum((wint_t)wide);
+			if (!alnum && wide != (wchar_t)' ' &&
+			    wide != (wchar_t)'\t') {
+				index = next;
+				continue;
+			}
+		}
+
+		/* -i: keeps only printable wide characters. */
+		if ((flags & KEY_PRINTABLE) != 0) {
+			printable = iswprint((wint_t)wide);
+			if (!printable) {
+				index = next;
+				continue;
+			}
+		}
+
+		/* -f: folds to upper case, re-encoding when the character changes. */
+		if ((flags & KEY_FOLD) != 0) {
+			folded = towupper((wint_t)wide);
+			if (folded != (wint_t)wide) {
+				memset(&state, 0, sizeof(state));
+				out_len = wcrtomb(encoded, (wchar_t)folded,
+						  &state);
+				if (out_len != (size_t)-1 && out_len > 0) {
+					ensure_text_room(which,
+							 count + out_len + 1U);
+					memcpy(text_buffer[which] + count,
+					       encoded, out_len);
+					count += out_len;
+					index = next;
+					continue;
+				}
+			}
+		}
+
+		/* Copies the original character bytes unchanged. */
+		unit_len = next - index;
+		ensure_text_room(which, count + unit_len + 1U);
+		memcpy(text_buffer[which] + count, span.text + index, unit_len);
+		count += unit_len;
+		index = next;
+	}
+
+	/* Terminates the filtered key string. */
+	if (text_capacity[which] < count + 1U)
+		ensure_text_room(which, count + 1U);
+	text_buffer[which][count] = '\0';
+
+	/* Succeeded. */
+	return count;
+}
+
 /*
  * Copies the characters of a span that count into a buffer (0 or 1) that
  * ends with a NUL; returns how many.
@@ -949,30 +1213,88 @@ counted_text(
 	int flags,
 	int which)
 {
+	char *out;
 	size_t index;
 	size_t count;
+	unsigned char byte;
+	int text_flags;
 	int skip;
 
-	/* Room for every character and the NUL. */
-	if (text_capacity[which] < span.length + 1U) {
-		text_capacity[which] = span.length + 1U;
-		text_buffer[which] = allocate(text_buffer[which],
-					      text_capacity[which]);
+	/* Initial room for the span and its terminating NUL. */
+	if (text_capacity[which] < span.length + 1U)
+		ensure_text_room(which, span.length + 1U);
+	out = text_buffer[which];
+
+	/* Without -d, -f or -i, copies the span directly. */
+	text_flags = flags & (KEY_DICTIONARY | KEY_FOLD | KEY_PRINTABLE);
+	if (text_flags == 0) {
+		if (span.length > 0)
+			memcpy(out, span.text, span.length);
+		out[span.length] = '\0';
+		return span.length;
 	}
 
-	/* The characters that count. */
+	/* In a single-byte locale, applies ASCII filtering and folding directly. */
+	if (!sorting->multibyte) {
+		count = 0;
+		for (index = 0; index < span.length; index++) {
+			skip = ignored((unsigned char)span.text[index], flags);
+			if (skip)
+				continue;
+			out[count] = (char)fold(
+			    (unsigned char)span.text[index], flags);
+			count++;
+		}
+		out[count] = '\0';
+		return count;
+	}
+
+	/* Fast path for ASCII prefix: each ASCII byte produces at most one byte. */
 	count = 0;
-	for (index = 0; index < span.length; index++) {
-		skip = ignored((unsigned char)span.text[index], flags);
-		if (skip)
-			continue;
-		text_buffer[which][count] = (char)fold(
-		    (unsigned char)span.text[index], flags);
-		count++;
+	if (text_flags == KEY_FOLD) {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			if (byte >= 'a' && byte <= 'z')
+				byte = (unsigned char)(byte - 'a' + 'A');
+			out[count] = (char)byte;
+			count++;
+		}
+	} else if (text_flags == KEY_PRINTABLE) {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			if (byte >= 0x20U && byte < 0x7fU) {
+				out[count] = (char)byte;
+				count++;
+			}
+		}
+	} else {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			skip = ignored(byte, flags);
+			if (skip)
+				continue;
+			out[count] = (char)fold(byte, flags);
+			count++;
+		}
 	}
 
-	/* The end of the string. */
-	text_buffer[which][count] = '\0';
+	/* Terminates the filtered key string. */
+	out[count] = '\0';
 
 	/* Succeeded. */
 	return count;
@@ -1725,24 +2047,272 @@ check_order(
 	return 0;
 }
 
-/* Writes the sorted lines, the first of equal keys only with -u. */
+/*
+ * Opens the -o output file.
+ *
+ * When path names an existing, writable regular file with a single link in a
+ * writable directory, opens a temporary file in the same directory as the
+ * resolved target (following symbolic links) with the same permission bits so
+ * the caller can rename it into place only after all writes succeed.
+ * Otherwise opens path directly.
+ */
+static FILE *
+open_output(
+	const char *path,
+	char **target_path,
+	char **temp_path)
+{
+	struct stat info;
+	FILE *stream;
+	char *resolved;
+	char *template_path;
+	int stat_result;
+	int writable;
+	int fd;
+	int attr_status;
+	int saved_errno;
+
+	/* No temporary replacement unless the target qualifies. */
+	*target_path = NULL;
+	*temp_path = NULL;
+
+	/* Checks whether the destination is an existing single-link regular file. */
+	stat_result = stat(path, &info);
+	if (stat_result == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1) {
+		/* Resolves symbolic links so the target file is replaced, not the link. */
+		resolved = realpath(path, NULL);
+		if (resolved != NULL) {
+			/* Falls back to direct open if the file itself is not writable. */
+			writable = access(resolved, W_OK);
+			if (writable == 0) {
+				/* Creates a temporary file in the target's directory. */
+				template_path = make_temp_template(resolved);
+				fd = mkstemp(template_path);
+				if (fd >= 0) {
+					/* Matches owner, group, and mode, falling back to direct open on failure. */
+					attr_status = match_temp_attributes(fd, &info);
+					if (attr_status != 0) {
+						close(fd);
+						unlink(template_path);
+						free(template_path);
+						free(resolved);
+						goto direct_open;
+					}
+
+					/* Wraps the temporary descriptor as a stdio stream. */
+					stream = fdopen(fd, "w");
+					if (stream == NULL) {
+						saved_errno = errno;
+						close(fd);
+						unlink(template_path);
+						free(template_path);
+						free(resolved);
+						fprintf(stderr, "sort: cannot create %s: %s\n",
+							path, strerror(saved_errno));
+						return NULL;
+					}
+
+					/* Installs cleanup handlers while the temporary file exists. */
+					install_temp_signals(template_path);
+
+					/* Succeeded: caller will rename template_path onto resolved. */
+					*target_path = resolved;
+					*temp_path = template_path;
+					return stream;
+				}
+
+				/* Falls back to direct open when the directory is not writable. */
+				saved_errno = errno;
+				free(template_path);
+				if (saved_errno != EACCES &&
+				    saved_errno != EPERM &&
+				    saved_errno != EROFS) {
+					free(resolved);
+					fprintf(stderr, "sort: cannot create %s: %s\n",
+						path, strerror(saved_errno));
+					return NULL;
+				}
+			}
+			free(resolved);
+		}
+	}
+
+direct_open:
+	/* Opens the output path directly for new, special, hard-linked, or read-only-dir files. */
+	stream = fopen(path, "w");
+	if (stream == NULL) {
+		fprintf(stderr, "sort: cannot create %s: %s\n",
+			path, strerror(errno));
+		return NULL;
+	}
+
+	/* Succeeded: writing directly to path. */
+	return stream;
+}
+
+/* Matches the temporary file's owner, group, and permission bits to info. */
+static int
+match_temp_attributes(
+	int fd,
+	const struct stat *info)
+{
+	struct stat temp_info;
+	mode_t mode;
+	int status;
+
+	/* Reads the ownership of the freshly created temporary file. */
+	status = fstat(fd, &temp_info);
+	if (status != 0)
+		return -1;
+
+	/* Restores owner and group when they differ from the destination file. */
+	if (temp_info.st_uid != info->st_uid || temp_info.st_gid != info->st_gid) {
+		status = fchown(fd, info->st_uid, info->st_gid);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Restores permission bits after any ownership change. */
+	mode = info->st_mode & (mode_t)0777;
+	status = fchmod(fd, mode);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: temporary file attributes match the destination. */
+	return 0;
+}
+
+/* Installs signal handlers to unlink path if sort is terminated mid-write. */
 static void
+install_temp_signals(
+	const char *path)
+{
+	struct sigaction action;
+	size_t index;
+
+	/* Publishes the temporary path before enabling the handlers. */
+	active_temp_path = path;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = temp_signal_handler;
+	sigemptyset(&action.sa_mask);
+
+	/* Hooks each termination signal unless the caller left it ignored. */
+	for (index = 0;
+	     index < sizeof(temp_signals) / sizeof(temp_signals[0]);
+	     index++) {
+		(void)sigaction(temp_signals[index], NULL,
+				&saved_temp_actions[index]);
+		if (saved_temp_actions[index].sa_handler != SIG_IGN)
+			(void)sigaction(temp_signals[index], &action, NULL);
+	}
+	temp_signals_installed = 1;
+}
+
+/* Restores signal dispositions after the temporary output file is gone. */
+static void
+restore_temp_signals(
+	void)
+{
+	size_t index;
+
+	/* Stops the handler from unlinking a path that is about to be freed. */
+	active_temp_path = NULL;
+	if (!temp_signals_installed)
+		return;
+
+	/* Restores each signal that was not originally ignored. */
+	for (index = 0;
+	     index < sizeof(temp_signals) / sizeof(temp_signals[0]);
+	     index++) {
+		if (saved_temp_actions[index].sa_handler != SIG_IGN) {
+			(void)sigaction(temp_signals[index],
+					&saved_temp_actions[index], NULL);
+		}
+	}
+	temp_signals_installed = 0;
+}
+
+/* Unlinks the active temporary output file and re-raises the signal. */
+static void
+temp_signal_handler(
+	int signal_number)
+{
+	const char *path;
+	struct sigaction action;
+
+	/* Removes the temporary file using only async-signal-safe calls. */
+	path = active_temp_path;
+	if (path != NULL) {
+		active_temp_path = NULL;
+		(void)unlink(path);
+	}
+
+	/* Terminates with the signal's default disposition. */
+	action.sa_handler = SIG_DFL;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+	(void)sigaction(signal_number, &action, NULL);
+	(void)raise(signal_number);
+}
+
+/* Builds a mkstemp template in the same directory as target. */
+static char *
+make_temp_template(
+	const char *target)
+{
+	const char *slash;
+	const char *suffix;
+	size_t dir_length;
+	size_t suffix_length;
+	char *template_path;
+
+	/* Locates the directory prefix of target. */
+	suffix = ".sort.XXXXXX";
+	suffix_length = strlen(suffix);
+	slash = strrchr(target, '/');
+
+	/* Uses the current directory when target has no slash. */
+	if (slash == NULL) {
+		template_path = allocate(NULL, suffix_length + 1U);
+		memcpy(template_path, suffix, suffix_length + 1U);
+
+		/* Succeeded: template in the current directory. */
+		return template_path;
+	}
+
+	/* Preserves the trailing slash of the directory component. */
+	dir_length = (size_t)(slash - target) + 1U;
+	template_path = allocate(NULL, dir_length + suffix_length + 1U);
+	memcpy(template_path, target, dir_length);
+	memcpy(template_path + dir_length, suffix, suffix_length + 1U);
+
+	/* Succeeded: template in target's directory. */
+	return template_path;
+}
+
+/* Writes the sorted lines, the first of equal keys only with -u. */
+static int
 write_output(
 	struct sort *sort)
 {
 	FILE *stream;
+	char *target_path;
+	char *temp_path;
 	size_t index;
 	int result;
+	int failed;
+	int status;
+	int renamed;
+	int saved_errno;
 
 	/* The output: standard output, or the -o file. */
 	stream = stdout;
+	target_path = NULL;
+	temp_path = NULL;
 	if (sort->output != NULL) {
-		stream = fopen(sort->output, "w");
-		if (stream == NULL) {
-			fprintf(stderr, "sort: cannot create %s: %s\n",
-				sort->output, strerror(errno));
-			exit(2);
-		}
+		stream = open_output(sort->output, &target_path, &temp_path);
+		if (stream == NULL)
+			return 1;
 	}
 
 	/* Each line, to the output. */
@@ -1759,11 +2329,47 @@ write_output(
 		fwrite(sort->lines[index].text, 1, sort->lines[index].length,
 		       stream);
 		putc(sort->delimiter, stream);
+
+		/* Stops early on a write error such as a full disk. */
+		failed = ferror(stream);
+		if (failed != 0)
+			break;
 	}
 
-	/* The output is done with. */
-	if (stream != stdout)
-		fclose(stream);
+	/* Flushes and closes the named output file, removing any temporary file on failure. */
+	if (stream != stdout) {
+		status = command_finish_stream(stream, sort->output, 0);
+		if (status != 0) {
+			if (temp_path != NULL) {
+				unlink(temp_path);
+				restore_temp_signals();
+			}
+			free(temp_path);
+			free(target_path);
+			return status;
+		}
+	}
+
+	/* Atomically replaces the destination file once the temporary file is closed. */
+	if (temp_path != NULL) {
+		renamed = rename(temp_path, target_path);
+		if (renamed != 0) {
+			saved_errno = errno;
+			unlink(temp_path);
+			restore_temp_signals();
+			fprintf(stderr, "sort: %s: %s\n",
+				sort->output, strerror(saved_errno));
+			free(temp_path);
+			free(target_path);
+			return 1;
+		}
+		restore_temp_signals();
+		free(temp_path);
+		free(target_path);
+	}
+
+	/* Succeeded: all sorted lines were written. */
+	return 0;
 }
 
 /* Allocates or resizes memory, ending sort when there is none. */

@@ -53,9 +53,13 @@ static VkResult present_targets(struct shell_present *present);
 static void present_targets_free(struct shell_present *present);
 static VkResult present_commands(struct shell_present *present);
 static VkResult present_wait(struct shell_present *present);
-static VkResult present_overlay(struct shell_present *present, const struct shell_overlay *overlay, VkImage image);
-static VkResult present_overlay_fit(struct shell_present *present, VkDeviceSize size);
-static void present_overlay_free(struct shell_present *present);
+static VkResult present_pictures(struct shell_present *present, const struct shell_overlay *strip, const struct shell_overlay *overlay,
+    VkImage image);
+static VkResult present_copy_fill(struct shell_present *present, struct shell_present_copy *copy, const struct shell_overlay *picture,
+    const struct kl_rect *place);
+static void present_copy_record(struct shell_present *present, const struct shell_present_copy *copy, const struct kl_rect *place, VkImage image);
+static VkResult present_copy_fit(struct shell_present *present, struct shell_present_copy *copy, VkDeviceSize size);
+static void present_copy_free(struct shell_present *present, struct shell_present_copy *copy);
 static int present_instance_extensions(const char *const *base, uint32_t base_count, const char **names, uint32_t *count);
 static int present_device_fences(struct shell_present *present);
 static void present_fences_free(struct shell_present *present);
@@ -176,6 +180,62 @@ shell_present_open(
 }
 
 /*
+ * Takes the device back from a view that is no longer shown (its drawing
+ * thread stopped): once nothing runs, the view's framebuffers over the
+ * swapchain's images and its renderer go.  The swapchain stays for the view
+ * shown next.
+ */
+void
+shell_present_detach(
+	struct shell_present *present,
+	struct browser_view *view)
+{
+	/* A presenter that never got a device lent nothing. */
+	if (present->device == VK_NULL_HANDLE)
+		return;
+
+	/* Nothing may still use what the view made. */
+	(void)vkDeviceWaitIdle(present->device);
+	present->in_flight = 0;
+
+	/* The view's framebuffers and renderer. */
+	browser_view_release_targets(view);
+	browser_view_set_gpu(view, NULL);
+}
+
+/*
+ * Lends the device to a view that is shown from now on, and makes its
+ * renderer for the swapchain's images (as shell_present_open does for the
+ * first).
+ */
+VkResult
+shell_present_attach(
+	struct shell_present *present,
+	struct browser_view *view)
+{
+	struct browser_gpu gpu;
+	VkResult error;
+	int status;
+
+	/* The view draws with the device from now on. */
+	gpu.instance = present->instance;
+	gpu.physical = present->physical;
+	gpu.device = present->device;
+	gpu.queue_family = present->family;
+	browser_view_set_gpu(view, &gpu);
+
+	/* Its renderer, made before the first frame. */
+	status = browser_view_prepare_gpu(view, present->format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	if (status != 0) {
+		error = present_view_error(present, view, status, "browser_view_prepare_gpu");
+		return error;
+	}
+
+	/* Succeeded: the view can be drawn. */
+	return VK_SUCCESS;
+}
+
+/*
  * Whether a result says the memory ran out (the device's, the host's or
  * the pool's): a swapchain that could not be made for that is made again
  * later, once memory is back, and the window is not given up for it.
@@ -291,6 +351,9 @@ shell_present_drop(
  * submitted and the image presented; *serial is the number of the frame
  * drawn (for browser_view_presented).
  *
+ * The row of tabs (strip) goes along the image's top, the view drawing
+ * below it, and the card (overlay) in its middle.
+ *
  * Returns VK_ERROR_OUT_OF_DATE_KHR when the swapchain no longer matches
  * the window (the caller resizes and draws again), and VK_TIMEOUT or
  * VK_NOT_READY when the compositor gave no image back in a tenth of a
@@ -300,6 +363,7 @@ VkResult
 shell_present_frame(
 	struct shell_present *present,
 	struct browser_view *view,
+	const struct shell_overlay *strip,
 	const struct shell_overlay *overlay,
 	struct shell_video *video,
 	uint64_t *serial)
@@ -363,6 +427,11 @@ shell_present_frame(
 	target.new_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 	target.width = present->extent.width;
 	target.height = present->extent.height;
+	target.offset_y = 0U;
+	if (strip != NULL && strip->width != 0U && present->copy && strip->height < present->extent.height)
+		target.offset_y = strip->height;
+
+	/* The images are drawn into, and copied into where the row is. */
 	target.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	if (present->copy)
 		target.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -383,13 +452,14 @@ shell_present_frame(
 	/* The video under the window, placed before the present whose commit shows the hole it fills; a fence tells when that commit was sent. */
 	slot = -1;
 	if (video != NULL) {
+		video->top = (int)target.offset_y;
 		wanted = shell_video_gpu_layers(video);
 		if (wanted)
 			slot = shell_present_fence_take(present);
 	}
 
-	/* The picture over the page (the question's card), copied into the image's middle when there is one. */
-	error = present_overlay(present, overlay, target.image);
+	/* The row of tabs, when the page was drawn below it, and the picture over the page (the question's card), copied into the image. */
+	error = present_pictures(present, target.offset_y != 0U ? strip : NULL, overlay, target.image);
 	if (error != VK_SUCCESS) {
 		browser_view_submitted(view, 0);
 		return error;
@@ -489,8 +559,9 @@ shell_present_close(
 		browser_view_set_gpu(view, NULL);
 		present_targets_free(present);
 
-		/* The picture's memory. */
-		present_overlay_free(present);
+		/* The pictures' memory. */
+		present_copy_free(present, &present->card);
+		present_copy_free(present, &present->row);
 
 		/* The frame's commands and fence. */
 		if (present->pool != VK_NULL_HANDLE)
@@ -986,55 +1057,72 @@ present_wait(
 }
 
 /*
- * Records the copy of a picture into the middle of an image the view drew
- * (left ready to present, and left so): the picture in host memory, the
- * image made a copy's destination, the copy, and the image ready to
- * present again.  Nothing without a picture, or where the images take no
- * copies (the picture then does not show).  For the drawing thread, the
- * last frame's work finished.
+ * Records the copies of the row of tabs along the top and of a picture into
+ * the middle of an image the view drew (left ready to present, and left so):
+ * the pictures in host memory, the image made a copy's destination, the
+ * copies, and the image ready to present again.  Nothing without a picture,
+ * or where the images take no copies (the pictures then do not show).  For
+ * the drawing thread, the last frame's work finished.
  */
 static VkResult
-present_overlay(
+present_pictures(
 	struct shell_present *present,
+	const struct shell_overlay *strip,
 	const struct shell_overlay *overlay,
 	VkImage image)
 {
 	VkImageMemoryBarrier barrier;
-	VkBufferImageCopy region;
+	VkMemoryBarrier between;
+	struct kl_rect row_place;
 	struct kl_rect place;
-	uint32_t *words;
-	uint32_t pixel;
 	VkResult error;
-	size_t count;
-	size_t index;
-	int row;
-	int column;
 
-	/* No picture, or images that take no copies. */
-	if (overlay == NULL || overlay->width == 0U || !present->copy)
+	/* Images that take no copies. */
+	if (!present->copy)
 		return VK_SUCCESS;
-	shell_render_place_overlay(overlay, present->extent.width, present->extent.height, &place);
+
+	/* Where the row goes: along the top, cut to the image. */
+	memset(&row_place, 0, sizeof(row_place));
+	if (strip != NULL && strip->width != 0U) {
+		row_place.width = (int)strip->width;
+		if (row_place.width > (int)present->extent.width)
+			row_place.width = (int)present->extent.width;
+
+		/* Its rows, no more than the window's. */
+		row_place.height = (int)strip->height;
+		if (row_place.height > (int)present->extent.height)
+			row_place.height = (int)present->extent.height;
+	}
+
+	/* Where the card goes: in the middle. */
+	memset(&place, 0, sizeof(place));
+	if (overlay != NULL && overlay->width != 0U)
+		shell_render_place_overlay(overlay, present->extent.width, present->extent.height, &place);
+
+	/* A place without room is none. */
 	if (place.width <= 0 || place.height <= 0)
+		place.width = 0;
+
+	/* The row's likewise. */
+	if (row_place.width <= 0 || row_place.height <= 0)
+		row_place.width = 0;
+
+	/* Nothing to copy. */
+	if (row_place.width == 0 && place.width == 0)
 		return VK_SUCCESS;
 
-	/* Host memory for the part that fits. */
-	count = (size_t)place.width * (size_t)place.height;
-	error = present_overlay_fit(present, (VkDeviceSize)(count * sizeof(uint32_t)));
-	if (error != VK_SUCCESS)
-		return error;
+	/* Each one's words in its host memory. */
+	if (row_place.width != 0) {
+		error = present_copy_fill(present, &present->row, strip, &row_place);
+		if (error != VK_SUCCESS)
+			return error;
+	}
 
-	/* Each row of the part, in the image's order of bytes (blue first as the words are, or red first), and opaque (the card is not a hole under which a video shows). */
-	words = present->overlay_mapped;
-	for (row = 0; row < place.height; row++) {
-		for (column = 0; column < place.width; column++) {
-			pixel = overlay->pixels[(size_t)row * overlay->width + (size_t)column] | 0xff000000U;
-			index = (size_t)row * (size_t)place.width + (size_t)column;
-			if (present->format == VK_FORMAT_R8G8B8A8_UNORM) {
-				words[index] = (pixel & 0xff00ff00U) | ((pixel >> 16) & 0xffU) | ((pixel & 0xffU) << 16);
-			} else {
-				words[index] = pixel;
-			}
-		}
+	/* The card's. */
+	if (place.width != 0) {
+		error = present_copy_fill(present, &present->card, overlay, &place);
+		if (error != VK_SUCCESS)
+			return error;
 	}
 
 	/* The image, from ready to present to a copy's destination, after the view's drawing. */
@@ -1053,17 +1141,23 @@ present_overlay(
 	vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL,
 	    0U, NULL, 1U, &barrier);
 
-	/* The copy into the middle. */
-	memset(&region, 0, sizeof(region));
-	region.bufferRowLength = (uint32_t)place.width;
-	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	region.imageSubresource.layerCount = 1U;
-	region.imageOffset.x = place.x;
-	region.imageOffset.y = place.y;
-	region.imageExtent.width = (uint32_t)place.width;
-	region.imageExtent.height = (uint32_t)place.height;
-	region.imageExtent.depth = 1U;
-	vkCmdCopyBufferToImage(present->command, present->overlay, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &region);
+	/* The row, then the card over it (which may cover a part of it: one copy after the other). */
+	if (row_place.width != 0)
+		present_copy_record(present, &present->row, &row_place, image);
+
+	/* The row's write ends before the card's begins. */
+	if (row_place.width != 0 && place.width != 0) {
+		memset(&between, 0, sizeof(between));
+		between.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		between.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+		vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &between,
+		    0U, NULL, 0U, NULL);
+	}
+
+	/* The card over the row. */
+	if (place.width != 0)
+		present_copy_record(present, &present->card, &place, image);
 
 	/* The image ready to present again. */
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1073,14 +1167,82 @@ present_overlay(
 	vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0U, 0U, NULL, 0U, NULL,
 	    1U, &barrier);
 
-	/* Succeeded: the copy is recorded. */
+	/* Succeeded: the copies are recorded. */
 	return VK_SUCCESS;
 }
 
-/* Makes the picture's host memory hold so many bytes (a buffer the copies read, mapped for good); the last frame's work finished. */
+/*
+ * Writes the part of a picture that goes to a place into a host memory, in
+ * the image's order of bytes (blue first as the words are, or red first),
+ * and opaque (neither is a hole under which a video shows).
+ */
 static VkResult
-present_overlay_fit(
+present_copy_fill(
 	struct shell_present *present,
+	struct shell_present_copy *copy,
+	const struct shell_overlay *picture,
+	const struct kl_rect *place)
+{
+	uint32_t *words;
+	uint32_t pixel;
+	VkResult error;
+	size_t count;
+	size_t index;
+	int row;
+	int column;
+
+	/* Host memory for the part that fits. */
+	count = (size_t)place->width * (size_t)place->height;
+	error = present_copy_fit(present, copy, (VkDeviceSize)(count * sizeof(uint32_t)));
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Each row of the part. */
+	words = copy->mapped;
+	for (row = 0; row < place->height; row++) {
+		for (column = 0; column < place->width; column++) {
+			pixel = picture->pixels[(size_t)row * picture->width + (size_t)column] | 0xff000000U;
+			index = (size_t)row * (size_t)place->width + (size_t)column;
+			if (present->format == VK_FORMAT_R8G8B8A8_UNORM) {
+				words[index] = (pixel & 0xff00ff00U) | ((pixel >> 16) & 0xffU) | ((pixel & 0xffU) << 16);
+			} else {
+				words[index] = pixel;
+			}
+		}
+	}
+
+	/* Succeeded: the words are in the memory. */
+	return VK_SUCCESS;
+}
+
+/* Records the copy of a host memory's words to a place of the image, a copy's destination now. */
+static void
+present_copy_record(
+	struct shell_present *present,
+	const struct shell_present_copy *copy,
+	const struct kl_rect *place,
+	VkImage image)
+{
+	VkBufferImageCopy region;
+
+	/* The place, its rows as wide as the copy. */
+	memset(&region, 0, sizeof(region));
+	region.bufferRowLength = (uint32_t)place->width;
+	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.imageSubresource.layerCount = 1U;
+	region.imageOffset.x = place->x;
+	region.imageOffset.y = place->y;
+	region.imageExtent.width = (uint32_t)place->width;
+	region.imageExtent.height = (uint32_t)place->height;
+	region.imageExtent.depth = 1U;
+	vkCmdCopyBufferToImage(present->command, copy->buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &region);
+}
+
+/* Makes a picture's host memory hold a size (nothing runs that reads it). */
+static VkResult
+present_copy_fit(
+	struct shell_present *present,
+	struct shell_present_copy *copy,
 	VkDeviceSize size)
 {
 	VkPhysicalDeviceMemoryProperties properties;
@@ -1092,9 +1254,11 @@ present_overlay_fit(
 	VkResult error;
 
 	/* Room enough already. */
-	if (present->overlay != VK_NULL_HANDLE && present->overlay_size >= size)
+	if (copy->buffer != VK_NULL_HANDLE && copy->size >= size)
 		return VK_SUCCESS;
-	present_overlay_free(present);
+
+	/* A smaller one goes first. */
+	present_copy_free(present, copy);
 
 	/* The buffer the copies read. */
 	memset(&buffer, 0, sizeof(buffer));
@@ -1103,12 +1267,12 @@ present_overlay_fit(
 	buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 	buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	present->operation = "vkCreateBuffer";
-	error = vkCreateBuffer(present->device, &buffer, NULL, &present->overlay);
+	error = vkCreateBuffer(present->device, &buffer, NULL, &copy->buffer);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* Host memory the CPU writes and the GPU sees without flushes. */
-	vkGetBufferMemoryRequirements(present->device, present->overlay, &requirements);
+	vkGetBufferMemoryRequirements(present->device, copy->buffer, &requirements);
 	vkGetPhysicalDeviceMemoryProperties(present->physical, &properties);
 	wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	for (type = 0U; type < properties.memoryTypeCount; type++) {
@@ -1126,37 +1290,42 @@ present_overlay_fit(
 	allocate.allocationSize = requirements.size;
 	allocate.memoryTypeIndex = type;
 	present->operation = "vkAllocateMemory";
-	error = vkAllocateMemory(present->device, &allocate, NULL, &present->overlay_memory);
+	error = vkAllocateMemory(present->device, &allocate, NULL, &copy->memory);
 	if (error != VK_SUCCESS)
 		return error;
 	present->operation = "vkBindBufferMemory";
-	error = vkBindBufferMemory(present->device, present->overlay, present->overlay_memory, 0U);
+	error = vkBindBufferMemory(present->device, copy->buffer, copy->memory, 0U);
 	if (error != VK_SUCCESS)
 		return error;
 	present->operation = "vkMapMemory";
-	error = vkMapMemory(present->device, present->overlay_memory, 0U, VK_WHOLE_SIZE, 0U, &present->overlay_mapped);
+	error = vkMapMemory(present->device, copy->memory, 0U, VK_WHOLE_SIZE, 0U, &copy->mapped);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* Succeeded: the memory holds the size. */
-	present->overlay_size = size;
+	copy->size = size;
 	return VK_SUCCESS;
 }
 
-/* Releases the picture's host memory (nothing runs that reads it). */
+/* Releases a picture's host memory (nothing runs that reads it). */
 static void
-present_overlay_free(
-	struct shell_present *present)
+present_copy_free(
+	struct shell_present *present,
+	struct shell_present_copy *copy)
 {
 	/* The buffer and its memory, where made (unmapped with it). */
-	if (present->overlay != VK_NULL_HANDLE)
-		vkDestroyBuffer(present->device, present->overlay, NULL);
-	if (present->overlay_memory != VK_NULL_HANDLE)
-		vkFreeMemory(present->device, present->overlay_memory, NULL);
-	present->overlay = VK_NULL_HANDLE;
-	present->overlay_memory = VK_NULL_HANDLE;
-	present->overlay_mapped = NULL;
-	present->overlay_size = 0U;
+	if (copy->buffer != VK_NULL_HANDLE)
+		vkDestroyBuffer(present->device, copy->buffer, NULL);
+
+	/* The memory, where allocated. */
+	if (copy->memory != VK_NULL_HANDLE)
+		vkFreeMemory(present->device, copy->memory, NULL);
+
+	/* Nothing is held now. */
+	copy->buffer = VK_NULL_HANDLE;
+	copy->memory = VK_NULL_HANDLE;
+	copy->mapped = NULL;
+	copy->size = 0U;
 }
 
 /*

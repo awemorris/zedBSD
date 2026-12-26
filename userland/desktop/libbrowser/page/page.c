@@ -9,6 +9,11 @@
  * Loading a page: bytes to text, text to a DOM (running the scripts as the
  * parser reaches them), the DOM's <style> elements to the style engine;
  * and the text dumps the tests read.
+ *
+ * A picture, a sound or a video opened by itself is shown by a document the
+ * page makes around it: markup of the page's own with an <img> or a <video>
+ * of the response's URL, which takes the bytes of that response once in place
+ * of fetching them again.
  */
 
 #include "page/page.h"
@@ -70,6 +75,20 @@
 
 /* The longest side a canvas may record its drawing at, which a drawing side can take as one target. */
 #define PAGE_CANVAS_RECORD_EDGE	4096U
+
+/*
+ * The markup of the document made around a picture or a media, before the title's text, after it, and around the
+ * element: it stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
+ * style-src to govern inline styles here, this markup (as a text document's <pre style>) would be left out of it.
+ */
+static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
+static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
+    "display:grid;place-content:center;justify-items:center\">";
+static const char page_media_image_open[] = "<img src=\"";
+static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
+static const char page_media_video_open[] = "<video controls autoplay src=\"";
+static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
+    "<p hidden>This file cannot be played: ";
 
 /* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
@@ -199,6 +218,7 @@ static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t 
 static void page_small_code(struct vm_heap *heap);
 static void page_heap_pressure(void *context);
 static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
+static void page_trace_boxes(struct vm_heap *heap, const struct layout_box **pending, const struct layout_box *box, unsigned depth);
 static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
@@ -232,6 +252,8 @@ static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
 static int page_mask_owners(const struct layout_tree *tree, struct wb_vector *owners);
+static int page_offset_owners(const struct layout_box *root, struct wb_vector *owners);
+static int page_owner_push(const struct layout_box *box, struct wb_vector *owners);
 static int page_mask_owner(const struct wb_vector *owners, const struct dom_node *node);
 static int page_mask_owner_order(const void *first, const void *second);
 static int page_family_drawn(const void *family);
@@ -276,6 +298,8 @@ static int page_img_patchable(struct page *page, struct layout_tree *tree, const
 static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static int page_svg_paint_def_kind(const struct dom_element *element);
+static void page_svg_paint_def_changed(struct dom_element *element);
 static int page_tree_work(void *argument);
 static void page_lend_told(struct page *page, vm_lend_work work, int64_t from_us, int64_t boxes, int64_t styles, int64_t build_us);
 static int64_t page_styles_computed(void);
@@ -297,15 +321,20 @@ static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
-static int page_xhtml_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
+static int page_script_has_source(const struct dom_element *script);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_media_url(const struct page *page, struct wb_buffer *url);
+static int page_media_name(const char *url, struct wb_buffer *name);
+static int page_media_markup(const char *url, const struct page_document_choice *choice, int player, int shown, int width, int height, struct wb_buffer *markup);
+static int page_markup_escape(struct wb_buffer *markup, const unsigned char *text, size_t length);
+static int page_given_keep(struct page *page, const char *location, const unsigned char *bytes, size_t length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
-static int page_json_type(const char *type);
 static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
@@ -641,7 +670,44 @@ page_trace_slot(
 		vm_heap_visit(heap, slot);
 }
 
-/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out and the elements whose sheet's event waits. */
+/*
+ * Marks the nodes of a box, the boxes after it and all below them; by value, so none of them moves.  pending holds the boxes
+ * to go on with, depth of them from the callers.  A box's parent is not followed: one taken by a newer tree names a box there.
+ */
+static void
+page_trace_boxes(
+	struct vm_heap *heap,
+	const struct layout_box **pending,
+	const struct layout_box *box,
+	unsigned depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *next;
+	unsigned base;
+
+	/* Each box's node, then the boxes in it, then the ones after it. */
+	base = depth;
+	while (box != NULL) {
+		if (box->node != NULL)
+			vm_heap_mark(heap, &box->node->cell);
+		child = box->first_child;
+		next = box->next;
+		if (child != NULL && next != NULL) {
+			if (depth < PAGE_TRACE_DEPTH) {
+				pending[depth++] = next;
+			} else {
+				/* Deeper than any layout is known to be: the stack takes the rest, and no box is left out. */
+				page_trace_boxes(heap, pending, child, depth);
+				child = NULL;
+			}
+		}
+		box = child != NULL ? child : next;
+		if (box == NULL && depth > base)
+			box = pending[--depth];
+	}
+}
+
+/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out, the elements whose sheet's event waits and the layout's nodes. */
 static void
 page_trace(
 	struct vm_heap *heap,
@@ -659,9 +725,11 @@ page_trace(
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_coming);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
+	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -673,9 +741,11 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
-	/* The elements the mouse's :hover was given to. */
-	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
 		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+		page_trace_slot(heap, (struct vm_cell **)&page->focus_within.items[chain]);
+	}
 
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
@@ -685,6 +755,7 @@ page_trace(
 		page_trace_slot(heap, (struct vm_cell **)&pointer->pending);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->pressed);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->down);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->down_root);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->click);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->link);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->slider);
@@ -702,6 +773,17 @@ page_trace(
 	events = page->link_events.items;
 	for (index = 0; index < page->link_events.count; index++)
 		page_trace_slot(heap, (struct vm_cell **)&events[index].element);
+
+	/*
+	 * The nodes of the page's layout, and of the one before it while a new one is made: the input and the caret look for
+	 * places in the tree that stands also after a script took nodes out of the document, until the next layout.  While
+	 * the document has the shape the layout was made of, it holds them all itself.  (A previous tree some boxes were taken
+	 * from has not all of its own any more: it is not read again, and goes even when the new layout fails.)
+	 */
+	if (page->laid_out && page->laid_out_shape != page->document->shape_generation)
+		page_trace_boxes(heap, page->trace_pending, page->layout.root, 0U);
+	if (page->previous_laid_out)
+		page_trace_boxes(heap, page->trace_pending, page->previous_layout.root, 0U);
 }
 
 /*
@@ -751,6 +833,7 @@ page_destroy(
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
+	page_given_release(page);
 
 	/* Frees the display list, the layout, the fonts and the style engine, then every cell with the heap. */
 	if (page->painted)
@@ -1178,6 +1261,14 @@ page_parse_html(
 	int pieces;
 	int error;
 
+	/* A picture, a sound or a video opened by itself is shown by a document the page makes around it. */
+	if (choice->kind == PAGE_DOCUMENT_IMAGE || choice->kind == PAGE_DOCUMENT_MEDIA) {
+		error = page_parse_media(page, bytes, length, choice);
+		if (error != 0)
+			page_load_abort(page);
+		return error;
+	}
+
 	/* The parse in one piece: it starts, takes all the bytes and ends. */
 	error = page_parse_start(page, bytes, length, choice, &pieces);
 	if (error == 0)
@@ -1185,6 +1276,308 @@ page_parse_html(
 	if (error != 0)
 		page_load_abort(page);
 	return error;
+}
+
+/*
+ * Makes the document of a picture, a sound or a video opened by itself and parses it, the bytes of the response kept for
+ * its element (page->given) so that nothing is fetched again (a local file of a media is read by the element itself).  A
+ * picture whose header gives no size is not shown, and a media with no byte to play has no element: a line of text says so.
+ */
+static int
+page_parse_media(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	const struct page_document_choice *choice)
+{
+	static const char declared[] = "text/html; charset=utf-8";
+	struct page_document_choice markup_choice;
+	struct wb_buffer url;
+	struct wb_buffer location;
+	struct wb_buffer markup;
+	int width;
+	int height;
+	int probe;
+	int shown;
+	int media;
+	int local;
+	int player;
+	int keep;
+	int pieces;
+	int error;
+
+	/* What the element is, and whether the page's location is a local file's path. */
+	media = 0;
+	if (choice->kind == PAGE_DOCUMENT_MEDIA)
+		media = 1;
+	page->media_document = media;
+	local = wb_os_path_is_absolute(page->base);
+
+	/* A size in the header says a picture can be shown, and names it in the title. */
+	width = 0;
+	height = 0;
+	shown = 0;
+	if (!media) {
+		probe = img_probe(bytes, length, &width, &height);
+		if (probe == 0 && width > 0 && height > 0)
+			shown = 1;
+	}
+
+	/* A media gets an element unless the response had no byte of it: the element would ask for it again. */
+	player = media;
+	if (!local && length == 0U)
+		player = 0;
+
+	/* The bytes are kept for a picture that can be shown, and for a media that is not read from its file. */
+	keep = shown;
+	if (player && !local)
+		keep = 1;
+
+	/* The markup around the URL the document is at. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&location);
+	wb_buffer_init(&markup);
+	error = page_media_url(page, &url);
+	if (error == 0)
+		error = page_media_markup(wb_buffer_string(&url), choice, player, shown, width, height, &markup);
+
+	/* The location the element will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
+	if (error == 0)
+		error = page_resolve_href(page, wb_buffer_string(&url), &location);
+	page_given_release(page);
+	if (error == 0 && keep)
+		error = page_given_keep(page, wb_buffer_string(&location), bytes, length);
+	wb_buffer_release(&url);
+	wb_buffer_release(&location);
+
+	/* Reads the markup, as HTML in UTF-8. */
+	if (error == 0) {
+		page_document_choose(declared, sizeof(declared) - 1U, 0, markup.data, markup.length, &markup_choice);
+		error = page_parse_start(page, markup.data, markup.length, &markup_choice, &pieces);
+	}
+	if (error == 0)
+		error = page_parse_end(page, markup.data, markup.length);
+	wb_buffer_release(&markup);
+
+	/*
+	 * A picture's bytes the parser did not take are not kept: they stand for a fetch only while the page's own markup is
+	 * read.  A media's element takes its own when it selects its source, after the parse.
+	 */
+	if (!media || error != 0)
+		page_given_release(page);
+	if (error != 0)
+		return error;
+
+	/* The type of the response is the document's contentType, and the markup, which has no DOCTYPE, is not quirks. */
+	page->document->resource_mime = vm_string_from_utf8(page->heap, choice->type, strlen(choice->type));
+	if (page->document->resource_mime == NULL)
+		return ENOMEM;
+	dom_node_barrier(&page->document->node, page->document->resource_mime);
+	page->document->quirks = DOM_NO_QUIRKS;
+
+	/* Succeeded: the document holds the element. */
+	return 0;
+}
+
+/* Writes the URL a document made around a picture names: the page's location, or a file's path as its file: URL. */
+static int
+page_media_url(
+	const struct page *page,
+	struct wb_buffer *url)
+{
+	int absolute;
+	int error;
+
+	/* A local file's location is its path. */
+	absolute = wb_os_path_is_absolute(page->base);
+	if (absolute)
+		error = net_url_from_file_path(page->base, url);
+	else
+		error = wb_buffer_append_string(url, page->base);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/* Writes the name a picture's title gives it: the last segment of its URL's path, percent-decoded, or else its host. */
+static int
+page_media_name(
+	const char *url,
+	struct wb_buffer *name)
+{
+	struct net_url parsed;
+	const char *segment;
+	const char *slash;
+	int error;
+
+	/* What does not parse as a URL names nothing. */
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* A path that is not one of segments (a data: URL's) names nothing either. */
+	error = 0;
+	if (!parsed.opaque_path && parsed.path != NULL) {
+		segment = parsed.path;
+		slash = strrchr(parsed.path, '/');
+		if (slash != NULL)
+			segment = slash + 1;
+		error = net_percent_decode(segment, strlen(segment), name);
+	}
+
+	/* A path that ends in a slash, or none, leaves the host. */
+	if (error == 0 && name->length == 0 && parsed.host != NULL)
+		error = wb_buffer_append_string(name, parsed.host);
+	net_url_release(&parsed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the name is written, or none. */
+	return 0;
+}
+
+/*
+ * Writes the markup of the document made around a picture or a media.  The URL, the name and the type are the only text
+ * from outside that goes into it, and each is escaped.
+ */
+static int
+page_media_markup(
+	const char *url,
+	const struct page_document_choice *choice,
+	int player,
+	int shown,
+	int width,
+	int height,
+	struct wb_buffer *markup)
+{
+	struct wb_buffer name;
+	char size[64];
+	const char *space;
+	int error;
+
+	/* The name the title and the message give. */
+	wb_buffer_init(&name);
+	error = page_media_name(url, &name);
+
+	/* The head: the title, with the picture's size when it is shown. */
+	if (error == 0)
+		error = wb_buffer_append_string(markup, page_media_head);
+	if (error == 0)
+		error = page_markup_escape(markup, name.data, name.length);
+	if (error == 0 && shown) {
+		space = "";
+		if (name.length != 0)
+			space = " ";
+		snprintf(size, sizeof(size), "%s(%d\xc3\x97%d)", space, width, height);
+		error = wb_buffer_append_string(markup, size);
+	}
+	if (error == 0)
+		error = wb_buffer_append_string(markup, page_media_body);
+
+	/* The element, or without one the start of the line that says so. */
+	if (error == 0 && player) {
+		error = wb_buffer_append_string(markup, page_media_video_open);
+		if (error == 0)
+			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
+		if (error == 0)
+			error = wb_buffer_append_string(markup, page_media_video_close);
+	} else if (error == 0 && shown) {
+		error = wb_buffer_append_string(markup, page_media_image_open);
+		if (error == 0)
+			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
+		if (error == 0)
+			error = wb_buffer_append_string(markup, page_media_image_close);
+	} else if (error == 0 && choice->kind == PAGE_DOCUMENT_MEDIA) {
+		error = wb_buffer_append_string(markup, "<p>This file cannot be played: ");
+	} else if (error == 0) {
+		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
+	}
+
+	/* The end of a message's line: a media's is hidden until it fails, a shown picture has none. */
+	if (error == 0 && !shown) {
+		error = page_markup_escape(markup, name.data, name.length);
+		if (error == 0)
+			error = wb_buffer_append_string(markup, " (");
+		if (error == 0)
+			error = page_markup_escape(markup, (const unsigned char *)choice->type, strlen(choice->type));
+		if (error == 0)
+			error = wb_buffer_append_string(markup, ")</p>");
+	}
+	wb_buffer_release(&name);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the markup is written. */
+	return 0;
+}
+
+/* Appends text to markup with what would end a text or a quoted attribute value written as character references. */
+static int
+page_markup_escape(
+	struct wb_buffer *markup,
+	const unsigned char *text,
+	size_t length)
+{
+	size_t index;
+	int error;
+
+	/* Byte by byte: the bytes of a UTF-8 sequence are none of those written otherwise. */
+	for (index = 0; index < length; index++) {
+		switch (text[index]) {
+		case '&':
+			error = wb_buffer_append_string(markup, "&amp;");
+			break;
+		case '<':
+			error = wb_buffer_append_string(markup, "&lt;");
+			break;
+		case '>':
+			error = wb_buffer_append_string(markup, "&gt;");
+			break;
+		case '"':
+			error = wb_buffer_append_string(markup, "&quot;");
+			break;
+		default:
+			error = wb_buffer_append_byte(markup, text[index]);
+			break;
+		}
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is appended. */
+	return 0;
+}
+
+/* Keeps a copy of the bytes a document made around a picture or a media was given, for the element that asks for their location. */
+static int
+page_given_keep(
+	struct page *page,
+	const char *location,
+	const unsigned char *bytes,
+	size_t length)
+{
+	/* Where they are of. */
+	page->given_location = strdup(location);
+	if (page->given_location == NULL)
+		return ENOMEM;
+
+	/* The bytes, in storage of just their size (a media keeps it while it plays), with the NUL a buffer has after them. */
+	page->given.data = malloc(length + 1U);
+	if (page->given.data == NULL) {
+		page_given_release(page);
+		return ENOMEM;
+	}
+	memcpy(page->given.data, bytes, length);
+	page->given.data[length] = '\0';
+	page->given.length = length;
+	page->given.capacity = length + 1U;
+
+	/* Succeeded: the element can take them. */
+	return 0;
 }
 
 /*
@@ -1289,7 +1682,7 @@ page_parse_text(
 }
 
 /* Tells whether a type, lowercase and with no parameter, is one of JSON. */
-static int
+int
 page_json_type(
 	const char *type)
 {
@@ -1456,10 +1849,10 @@ page_load_start(
 	struct page_document_choice choice;
 	int error;
 
-	/* An XML document is loaded whole. */
+	/* An XML document, and the document made around a picture or a media, are loaded whole. */
 	*pieces = 0;
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
-	if (choice.kind == PAGE_DOCUMENT_XML)
+	if (choice.kind == PAGE_DOCUMENT_XML || choice.kind == PAGE_DOCUMENT_IMAGE || choice.kind == PAGE_DOCUMENT_MEDIA)
 		return EINVAL;
 
 	/* The location. */
@@ -1596,6 +1989,17 @@ page_load_abort(
 		page->parser = NULL;
 	}
 	wb_buffer_release(&page->parse_source);
+}
+
+/* Lets go of the bytes kept for the element of a document made around them, if any. */
+void
+page_given_release(
+	struct page *page)
+{
+	/* The bytes and where they are of. */
+	wb_buffer_release(&page->given);
+	free(page->given_location);
+	page->given_location = NULL;
 }
 
 /*
@@ -1847,8 +2251,8 @@ page_load_begin(
 
 /*
  * Loads the document of a local file.  The extension of its name says what it is, as a Content-Type would; a file with
- * no extension, or one that is not known, is read by its first bytes, and only one that starts as HTML is a document:
- * any other, one that starts as XML too, is a text.
+ * no extension, or one that is not known, is read by its first bytes: it is markup only if it starts as HTML, and one
+ * that starts as XML too is a text.  A picture, a sound or a video gets a document the page makes around it.
  */
 int
 page_load_file(
@@ -1882,12 +2286,16 @@ page_load_file(
 	if (error != 0)
 		return error;
 
-	/* Reads the file. */
+	/* Reads the file, but for a sound's or a video's (told by its name alone), which its element reads as it plays. */
 	memset(&timing, 0, sizeof(timing));
 	timing.begun_us = wb_stats_now_us();
 	timing.protocol = 1;
 	wb_buffer_init(&buffer);
-	error = wb_file_read(path, &buffer);
+	mime = page_file_mime(path);
+	page_file_choose(mime, NULL, 0, &choice);
+	error = 0;
+	if (choice.kind != PAGE_DOCUMENT_MEDIA)
+		error = wb_file_read(path, &buffer);
 	if (error != 0) {
 		wb_buffer_release(&buffer);
 		return error;
@@ -1897,7 +2305,6 @@ page_load_file(
 	timing.finished_us = wb_stats_now_us();
 
 	/* What the file is as a document. */
-	mime = page_file_mime(path);
 	page_file_choose(mime, buffer.data, buffer.length, &choice);
 	if (choice.pdf)
 		choice.pdf = page_local_pdf(path, 0, buffer.data, buffer.length);
@@ -2050,6 +2457,193 @@ page_load_location(
 		return error;
 
 	/* Succeeded: the page is loaded. */
+	return 0;
+}
+
+/*
+ * Runs the classic scripts, inline and external, of an XML document of a
+ * window, and gives the window the pragmas of its meta elements, in the
+ * document's order as a parser would: a policy governs the scripts after it.
+ * The hook runs one script as the window's HTML parser would.
+ *
+ * Every script is marked as the parser's before the first one runs: only its
+ * turn prepares it.  A module, which an XML document never runs, is marked
+ * already started.  Goes by a stable snapshot, so that self-removal, later
+ * removal and collection cannot corrupt the traversal.
+ */
+int
+page_xml_scripts_run(
+	struct bind_window *window,
+	struct dom_document *document,
+	html_script_hook hook,
+	void *context)
+{
+	struct wb_vector scripts;
+	struct dom_node *walk;
+	struct dom_node **entry;
+	struct dom_element *element;
+	struct vm_cell **roots;
+	struct vm_heap *heap;
+	unsigned char *ready;
+	size_t index;
+	size_t registered;
+	size_t total;
+	int eligible;
+	int meta;
+	int module;
+	int classic;
+	int source;
+	int connected;
+	int inert;
+	int error;
+
+	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
+	wb_vector_init(&scripts, sizeof(struct dom_node *));
+	walk = document->node.first_child;
+	error = 0;
+	while (walk != NULL) {
+		eligible = page_xhtml_eligible(walk, document);
+		if (eligible) {
+			error = wb_vector_push(&scripts, &walk);
+			if (error != 0)
+				break;
+		}
+
+		/* No callbacks run until every original candidate can be rooted. */
+		walk = bind_following(walk, &document->node);
+	}
+
+	/* Native snapshot failure never starts even the first script. */
+	if (error != 0) {
+		wb_vector_release(&scripts);
+		return error;
+	}
+
+	/* Script-free documents retain the old load path without any new root allocation. */
+	if (scripts.count == 0U) {
+		wb_vector_release(&scripts);
+		return 0;
+	}
+
+	/* calloc rejects any slot-table multiplication overflow before publication. */
+	total = scripts.count;
+	roots = calloc(total, sizeof(*roots));
+	ready = calloc(total, sizeof(*ready));
+	if (roots == NULL || ready == NULL) {
+		free(roots);
+		free(ready);
+		wb_vector_release(&scripts);
+		return ENOMEM;
+	}
+
+	/* A removed original candidate remains alive until the last earlier callback has finished. */
+	heap = window->realm->heap;
+	for (index = 0; index < scripts.count; index++) {
+		entry = wb_vector_at(&scripts, index);
+		roots[index] = &(*entry)->cell;
+	}
+
+	/* Each successful registration becomes an obligation for the shared cleanup path. */
+	registered = 0;
+	for (index = 0; index < total; index++) {
+		error = vm_heap_add_root(heap, &roots[index]);
+		if (error != 0)
+			break;
+		registered++;
+	}
+
+	/* Marks every script as the parser's before any of them runs. */
+	for (index = 0; error == 0 && index < scripts.count; index++) {
+		/* A meta is not a script. */
+		entry = wb_vector_at(&scripts, index);
+		meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+		if (meta)
+			continue;
+		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+
+		/* A module is marked started: an XML document never runs one. */
+		element = (struct dom_element *)*entry;
+		module = page_script_module(element);
+		if (module)
+			(*entry)->flags |= DOM_NODE_SCRIPT_STARTED;
+
+		/* Notes a classic one that has a file or text to run as the document is read. */
+		classic = page_script_classic(element);
+		source = page_script_has_source(element);
+		ready[index] = (unsigned char)(classic && source);
+	}
+
+	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
+	if (error == 0) {
+		for (index = 0; index < scripts.count; index++) {
+			/* A script that retired this owner cannot trigger further old-document execution. */
+			if (window->detached)
+				break;
+
+			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
+			entry = wb_vector_at(&scripts, index);
+			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			eligible = page_xhtml_eligible(*entry, document);
+			if (!eligible) {
+				/*
+				 * One that its turn finds in no tree may be prepared when it is put back, as the HTML parser's.
+				 * One in another document or in a template's contents stays the parser's, and so does every one
+				 * under a policy.
+				 */
+				if (meta || window->csp_count != 0U)
+					continue;
+				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
+					continue;
+				connected = dom_is_connected(*entry);
+				if (connected)
+					continue;
+				inert = bind_template_inert(*entry);
+				if (!inert)
+					(*entry)->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+				continue;
+			}
+
+			/* A meta gives its pragma, if it has one. */
+			if (meta) {
+				error = bind_csp_meta(window, (struct dom_element *)*entry);
+				if (error != 0)
+					break;
+				continue;
+			}
+
+			/* An XML document runs no module. */
+			element = (struct dom_element *)*entry;
+			module = page_script_module(element);
+			if (module) {
+				(*entry)->flags |= DOM_NODE_SCRIPT_STARTED;
+				continue;
+			}
+
+			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
+			error = hook(context, element, 1U, 1U);
+			if (error != 0)
+				break;
+
+			/* Under a policy, one that had something to run as the document was read remains the parser's. */
+			if (window->csp_count != 0U && ready[index] != 0U && ((*entry)->flags & DOM_NODE_SCRIPT_STARTED) == 0U)
+				(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+		}
+	}
+
+	/* Drop every successfully registered slot before releasing its native table. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+
+	/* Temporary ownership ends after execution or any root/evaluation failure. */
+	free(roots);
+	free(ready);
+	wb_vector_release(&scripts);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: only still-connected supported original inline candidates were prepared once. */
 	return 0;
 }
 
@@ -2601,6 +3195,7 @@ page_layout_run(
 	int error;
 	uint32_t old_laid_out_images;
 	uint32_t old_laid_out_auto;
+	uint32_t old_laid_out_fonts;
 	uint32_t old_gathered;
 	uint32_t old_generation;
 	uint64_t old_frames;
@@ -2612,10 +3207,13 @@ page_layout_run(
 	int patched;
 	int gated;
 	int frames_moved;
+	uint32_t shape;
 
-	/* A failed rebuild must leave the generations of the prior complete layout's images and judged elements intact. */
+	/* A failed rebuild must leave what the prior complete layout was made with intact: its images, judged elements, styles and web fonts. */
 	old_laid_out_images = page->laid_out_images;
 	old_laid_out_auto = page->laid_out_auto;
+	old_gathered = page->laid_out_gathered;
+	old_laid_out_fonts = page->laid_out_fonts;
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
@@ -2684,6 +3282,10 @@ page_layout_run(
 			goto cleanup;
 	}
 
+	/* Marks referencing SVGs and masked boxes when restyling changed a paint definition's style. */
+	if (page->document != NULL)
+		page_svg_references_mark(page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
+
 	/*
 	 * Nothing the boxes are made of changed since the last layout: the
 	 * tree it made is the one this layout would make, so it stays (with
@@ -2716,7 +3318,6 @@ page_layout_run(
 			page->fonts_ready_due = 1;
 
 		/* What the page was laid out with, kept for a verify that fails. */
-		old_gathered = page->laid_out_gathered;
 		old_generation = page->laid_out_generation;
 		old_frames = page->laid_out_frames;
 		old_iframes = page->laid_out_iframes;
@@ -2826,6 +3427,7 @@ page_layout_run(
 
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	page->motions_none = 0;
+	shape = page->document->shape_generation;
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
@@ -2848,15 +3450,18 @@ page_layout_run(
 	page_child_tree_settle(page);
 
 	/* Only a complete layout advances observable generation and geometry caches. */
+	page->laid_out_shape = shape;
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
+
+	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
+	page->layout_serial++;
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
-	page->layout_serial++;
 
 	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
 	page->auto_count = 0;
@@ -2915,9 +3520,11 @@ cleanup:
 	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
 	wb_vector_release(&page->containers);
 
-	/* Failed layout attempts consume neither a new image generation nor the judgements of content-visibility auto. */
+	/* Failed layout attempts consume no new image generation, gathering of styles, web font or judgement of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
 	page->laid_out_auto = old_laid_out_auto;
+	page->laid_out_gathered = old_gathered;
+	page->laid_out_fonts = old_laid_out_fonts;
 	return error;
 }
 
@@ -3358,24 +3965,27 @@ page_lend_layout(
 /*
  * Lays the document out into a tree of the caller's with the content of the boxes whose content-visibility is hidden made
  * too, at the page's viewport and scroll, with an engine that kept nothing (made apart: page->css stays what it was, and
- * nothing the page's engine calls back on is told of the styles the hidden content gets).  The tree answers what a script
+ * nothing the page's engine calls back on is told of the styles the hidden content gets).  The tree's styles point into
+ * that engine, given in *engine, which the caller destroys after the tree.  The tree answers what a script
  * asks of a node in skipped content; it is not painted.  With a holder (a box of the page's layout whose content is
  * skipped), the tree has only holder's content when it can be laid out apart (layout_build_unskipped_within): its root
  * goes up into the page's layout, which must stay as it is while the tree is kept; *whole tells whether the whole
- * document was laid out instead.  Reports 0 or the error (nothing is left then).
+ * document was laid out instead.  Reports 0 or the error (nothing is left then, *engine NULL).
  */
 int
 page_lend_layout_unskipped(
 	struct page *page,
 	struct layout_tree *tree,
 	const struct layout_box *holder,
-	int *whole)
+	int *whole,
+	struct css_engine **engine)
 {
 	struct page_tree_args args;
 	struct css_engine *fresh;
 	int error;
 
 	/* The engine that kept nothing, which stands for the page's while the tree is made (in the work, so what the lend does after it is done with the page's own). */
+	*engine = NULL;
 	fresh = NULL;
 	error = page_engine_fresh(page, &fresh);
 	if (error != 0) {
@@ -3396,11 +4006,18 @@ page_lend_layout_unskipped(
 	args.whole = 1;
 	error = page_lend(page, page_unskip_work, &args);
 	page_images_engine_moved(page, fresh, page->css);
-	if (error != 0)
-		layout_release(tree);
-	css_engine_destroy(fresh);
 	*whole = args.whole;
-	return error;
+
+	/* A failure leaves nothing: the tree goes, then the engine it was made with. */
+	if (error != 0) {
+		layout_release(tree);
+		css_engine_destroy(fresh);
+		return error;
+	}
+
+	/* Succeeded: the engine stays with the tree. */
+	*engine = fresh;
+	return 0;
 }
 
 /* Paints a laid out tree into a list of the caller's, on the style thread; reports 0 or paint_build's error. */
@@ -3869,8 +4486,9 @@ page_layout_previous(
  * svg the paint mark cannot tell of (in a shadow tree, or with a
  * foreignObject) is marked for a new layout instead.
  *
- * An element whose box the tree lists for its mask is marked for a new layout too: the <mask> element the mask names may
- * have come, gone or changed.  The tree is the document's last one, whose boxes may stand or be taken (NULL: none).
+ * An element whose box the tree lists for its mask, or whose box has an offset-path url(), is marked for a new layout
+ * too: the element the url() names may have come, gone or changed.  The tree is the document's last one, whose boxes may
+ * stand or be taken (NULL: none).
  */
 void
 page_svg_references_mark(
@@ -3889,7 +4507,7 @@ page_svg_references_mark(
 	if (document->svg_reference_generation == *seen)
 		return;
 
-	/* The elements of the boxes listed for their masks; without them the marking is left for the next time. */
+	/* The elements of the boxes that find an element by id (masks, offset paths); without them the marking is left for the next time. */
 	wb_vector_init(&masked, sizeof(const struct dom_node *));
 	error = page_mask_owners(tree, &masked);
 	if (error != 0) {
@@ -3911,7 +4529,7 @@ page_svg_references_mark(
 		if (svg && page_svg_has_references(element))
 			dom_changes_mark_paint(walk);
 
-		/* The box finds its mask anew. */
+		/* The box finds what it names anew. */
 		owns = page_mask_owner(&masked, walk);
 		if (owns)
 			dom_changes_mark_layout(walk);
@@ -3920,8 +4538,10 @@ page_svg_references_mark(
 }
 
 /*
- * Collects the elements of the boxes a tree lists for their masks, sorted by address (a pseudo-element's box has its
- * element's).  A tree keeps no node alive, so the addresses are only compared with those of nodes of the document.
+ * Collects the elements of the boxes of a tree that find an element by id:
+ * those it lists for their masks and those with an offset-path url(),
+ * sorted by address (a pseudo-element's box has its element's).  The
+ * addresses are only compared with those of nodes of the document.
  */
 static int
 page_mask_owners(
@@ -3929,8 +4549,6 @@ page_mask_owners(
 	struct wb_vector *owners)
 {
 	const struct layout_mask_box *listed;
-	const struct layout_box *box;
-	const struct dom_node *node;
 	int error;
 
 	/* No tree, no boxes. */
@@ -3939,19 +4557,15 @@ page_mask_owners(
 
 	/* Each listed box's element. */
 	for (listed = tree->mask_first; listed != NULL; listed = listed->next) {
-		/* The box's element, or the nearest one's for a box that has none. */
-		box = listed->box;
-		while (box != NULL && !box->node_element)
-			box = box->parent;
-		if (box == NULL)
-			continue;
-
-		/* Its address is collected. */
-		node = box->node;
-		error = wb_vector_push(owners, &node);
+		error = page_owner_push(listed->box, owners);
 		if (error != 0)
 			return error;
 	}
+
+	/* And each element of a box with an offset-path url(). */
+	error = page_offset_owners(tree->root, owners);
+	if (error != 0)
+		return error;
 
 	/* Sorted for the search (an empty list has no array). */
 	if (owners->count != 0)
@@ -3959,6 +4573,56 @@ page_mask_owners(
 
 	/* Succeeded: the elements, sorted. */
 	return 0;
+}
+
+/* Adds the elements of the boxes under a box (and its own) whose offset-path is a url() to the owners. */
+static int
+page_offset_owners(
+	const struct layout_box *root,
+	struct wb_vector *owners)
+{
+	const struct layout_box *box;
+	const struct css_offset_path *path;
+	int error;
+
+	for (box = root; box != NULL; ) {
+		path = box->style->offset_path;
+		if (path != NULL && path->kind == CSS_OFFSET_URL) {
+			error = page_owner_push(box, owners);
+			if (error != 0)
+				return error;
+		}
+
+		/* The next box in tree order within the root. */
+		if (box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != root && box->next == NULL)
+			box = box->parent;
+		box = box == root ? NULL : box->next;
+	}
+
+	/* Succeeded: the elements are added. */
+	return 0;
+}
+
+/* Adds a box's element, or the nearest one's for a box that has none, to the owners. */
+static int
+page_owner_push(
+	const struct layout_box *box,
+	struct wb_vector *owners)
+{
+	const struct dom_node *node;
+
+	while (box != NULL && !box->node_element)
+		box = box->parent;
+	if (box == NULL)
+		return 0;
+
+	/* Its address is collected. */
+	node = box->node;
+	return wb_vector_push(owners, &node);
 }
 
 /* Tells whether a node is one of the elements page_mask_owners collected. */
@@ -4702,7 +5366,7 @@ page_animations_name(
 	sent = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		if (animation.name == NULL || animation.duration <= 0.0f || !css_engine_has_keyframes(page->css, animation.name))
+		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(page->css, animation.name))
 			continue;
 		bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
@@ -7330,8 +7994,8 @@ page_containers_moved(
 		if (box == NULL)
 			return 1;
 
-		/* Its width moved, or its height when the styles may ask for it (a container of the inline size alone gives none). */
-		difference = layout_to_px(box->width) - width;
+		/* Its width or its height moved, where the styles may ask for it (a container of the inline size alone gives one of the two). */
+		difference = width < 0.0f ? 0.0f : layout_to_px(box->width) - width;
 		if (difference > 0.5f || difference < -0.5f)
 			return 1;
 		if (height < 0.0f)
@@ -7891,8 +8555,9 @@ page_update_styles(
 	int pending;
 	int error;
 
-	/* What left the page loses the states of the user's doings before anything reads them. */
+	/* What left the page loses the states of the user's doings before anything reads them, and the focus's follow what moved. */
 	page_user_sweep(page);
+	page_focus_settle(page);
 
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
@@ -8012,6 +8677,63 @@ page_styles_settle(
 	page->retired_css = NULL;
 }
 
+/* Reports whether an SVG element is inside a mask, gradient, pattern (1) or clipPath (2) definition. */
+static int
+page_svg_paint_def_kind(
+	const struct dom_element *element)
+{
+	const struct dom_node *up;
+	const struct dom_element *current;
+	int depth;
+
+	/* Only elements inside an inline <svg> can belong to a referenced SVG definition. */
+	if (element->ns != DOM_NS_SVG || element->tag == DOM_TAG_SVG)
+		return 0;
+
+	/* Climbs SVG ancestors until the enclosing <svg> root or a paint definition container. */
+	up = &element->node;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX && up != NULL && up->type == DOM_ELEMENT; depth++) {
+		current = (const struct dom_element *)up;
+		if (current->ns != DOM_NS_SVG || current->tag == DOM_TAG_SVG)
+			return 0;
+		if (current->local_name != NULL) {
+			if (vm_string_equal_ascii(current->local_name, "clipPath"))
+				return 2;
+			if (vm_string_equal_ascii(current->local_name, "mask") ||
+			    vm_string_equal_ascii(current->local_name, "linearGradient") ||
+			    vm_string_equal_ascii(current->local_name, "radialGradient") ||
+			    vm_string_equal_ascii(current->local_name, "pattern"))
+				return 1;
+		}
+		up = up->parent;
+	}
+
+	/* Not inside a referenced paint definition container. */
+	return 0;
+}
+
+/* Notifies SVG reference consumers when a styled element inside a paint definition changed. */
+static void
+page_svg_paint_def_changed(
+	struct dom_element *element)
+{
+	int kind;
+
+	/* Checks whether the element belongs to a mask, clipPath, gradient, or pattern. */
+	if (element->ns != DOM_NS_SVG || element->node.document == NULL)
+		return;
+	kind = page_svg_paint_def_kind(element);
+	if (kind == 0)
+		return;
+
+	/* Advances svg_reference_generation so referencing SVGs and masked boxes refresh. */
+	element->node.document->svg_reference_generation++;
+
+	/* An animated clipPath also updates HTML clip-path geometry during layout. */
+	if (kind == 2)
+		dom_changes_mark_layout(&element->node.document->node);
+}
+
 /* Marks an element whose style came out different (or new) for a new layout of its box. */
 static void
 page_style_changed(
@@ -8022,6 +8744,7 @@ page_style_changed(
 
 	page = context;
 	dom_changes_mark_layout(&element->node);
+	page_svg_paint_def_changed(element);
 	(void)page;
 }
 
@@ -8035,6 +8758,7 @@ page_style_painted(
 
 	page = context;
 	dom_changes_mark_paint(&element->node);
+	page_svg_paint_def_changed(element);
 	(void)page;
 }
 
@@ -8979,6 +9703,18 @@ page_paint_color_patchable(
 	if (box->first_line_style != NULL || box->fragmented)
 		return 0;
 
+	/* A marker has the color of its list item (or of its ::marker), which is not the box's when the box only carries it. */
+	if (box->marker_style != NULL)
+		return 0;
+	if (box->marker_length != 0 && element_box->style->display != CSS_DISPLAY_LIST_ITEM)
+		return 0;
+
+	/* A list item of blocks may have its marker in the lines of one below it, which the walk of its own lines does not reach. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style != CSS_LIST_NONE &&
+	    !box->children_inline && box->marker_length == 0 &&
+	    (box->first_child == NULL || box->first_child->marker_length == 0 || box->first_child->kind != LAYOUT_ANONYMOUS_BLOCK))
+		return 0;
+
 	/* The lines its text is in, and the anonymous blocks in it. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
@@ -9235,10 +9971,6 @@ page_transitions_drop_tree(
 			element->animation_left = 1U;
 			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 
-			/* An element that leaves the document leaves the top layer, with no event. */
-			element->popover_open = 0;
-			element->dialog_modal = 0;
-			element->fullscreen = 0;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);
 		}
@@ -9463,7 +10195,7 @@ page_load_xml(
 		return error;
 
 	/* Validated connected classic scripts run as an HTML parser would run them, before document completion events. */
-	error = page_xhtml_scripts(page);
+	error = page_xml_scripts_run(page->window, page->document, page_run_script_element, page);
 	if (error != 0)
 		return error;
 
@@ -9541,132 +10273,34 @@ page_svg_fallback(
 	return 0;
 }
 
-/*
- * Runs the classic scripts, inline and external, and gives the window the pragmas of the meta elements, in the
- * document's order as a parser would: a policy governs the scripts after it.  Goes by a stable snapshot, so that
- * self-removal, later removal and collection cannot corrupt the traversal.
- */
+/* Tells whether a script element has something to run: a file it names, or text. */
 static int
-page_xhtml_scripts(
-	struct page *page)
+page_script_has_source(
+	const struct dom_element *script)
 {
-	struct wb_vector scripts;
-	struct dom_node *walk;
-	struct dom_node **entry;
-	struct vm_cell **roots;
-	struct bind_window *window;
-	size_t index;
-	size_t registered;
-	size_t total;
-	int eligible;
-	int meta;
-	int module;
-	int error;
+	const struct dom_node *child;
+	const struct dom_character_data *data;
+	const struct vm_string *source;
 
-	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
-	wb_vector_init(&scripts, sizeof(struct dom_node *));
-	walk = page->document->node.first_child;
-	error = 0;
-	while (walk != NULL) {
-		eligible = page_xhtml_eligible(walk, page->document);
-		if (eligible) {
-			error = wb_vector_push(&scripts, &walk);
-			if (error != 0)
-				break;
-		}
+	/* A file it names is something to run. */
+	source = dom_script_source(script);
+	if (source != NULL)
+		return 1;
 
-		/* No callbacks run until every original candidate can be rooted. */
-		walk = bind_following(walk, &page->document->node);
+	/* So is any text child that is not empty. */
+	for (child = script->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		data = (const struct dom_character_data *)child;
+		if (data->data.length != 0)
+			return 1;
 	}
 
-	/* Native snapshot failure never starts even the first script. */
-	if (error != 0) {
-		wb_vector_release(&scripts);
-		return error;
-	}
-
-	/* Script-free documents retain the old load path without any new root allocation. */
-	if (scripts.count == 0U) {
-		wb_vector_release(&scripts);
-		return 0;
-	}
-
-	/* calloc rejects any slot-table multiplication overflow before publication. */
-	total = scripts.count;
-	roots = calloc(total, sizeof(*roots));
-	if (roots == NULL) {
-		wb_vector_release(&scripts);
-		return ENOMEM;
-	}
-
-	/* A removed original candidate remains alive until the last earlier callback has finished. */
-	window = page->window;
-	for (index = 0; index < scripts.count; index++) {
-		entry = wb_vector_at(&scripts, index);
-		roots[index] = &(*entry)->cell;
-	}
-
-	/* Each successful registration becomes an obligation for the shared cleanup path. */
-	registered = 0;
-	for (index = 0; index < total; index++) {
-		error = vm_heap_add_root(page->heap, &roots[index]);
-		if (error != 0)
-			break;
-		registered++;
-	}
-
-	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
-	if (error == 0) {
-		for (index = 0; index < scripts.count; index++) {
-			/* A script that retired this owner cannot trigger further old-document execution. */
-			if (window->detached)
-				break;
-
-			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
-			entry = wb_vector_at(&scripts, index);
-			eligible = page_xhtml_eligible(*entry, page->document);
-			if (!eligible)
-				continue;
-
-			/* A meta gives its pragma, if it has one. */
-			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
-			if (meta) {
-				error = bind_csp_meta(window, (struct dom_element *)*entry);
-				if (error != 0)
-					break;
-				continue;
-			}
-
-			/* A sandbox without allow-scripts runs and fetches none; a module is not run in an XML document. */
-			module = page_script_module((struct dom_element *)*entry);
-			if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0 || module)
-				continue;
-
-			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
-			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
-			error = page_run_script_element(page, (struct dom_element *)*entry, 1U, 1U);
-			if (error != 0)
-				break;
-		}
-	}
-
-	/* Drop every successfully registered slot before releasing its native table. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(page->heap, &roots[registered]);
-	}
-
-	/* Temporary ownership ends after execution or any root/evaluation failure. */
-	free(roots);
-	wb_vector_release(&scripts);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: only still-connected supported original inline candidates were prepared once. */
+	/* Nothing to run. */
 	return 0;
 }
 
-/* Recognize exact XHTML script and meta names while rejecting inert, detached and already prepared nodes. */
+/* Recognize the exact names of XHTML script and meta and of SVG script, rejecting inert, detached and already prepared nodes. */
 static int
 page_xhtml_eligible(
 	const struct dom_node *node,
@@ -9675,6 +10309,7 @@ page_xhtml_eligible(
 	const struct dom_node *ancestor;
 	const struct dom_element *element;
 	int same;
+	int html;
 	int connected;
 
 	/* Only an unprepared element belonging to this current Document is a candidate. */
@@ -9687,12 +10322,13 @@ page_xhtml_eligible(
 
 	/* XML preserves local-name case and actual namespace identity. */
 	element = (const struct dom_element *)node;
-	if (element->ns != DOM_NS_HTML)
+	html = element->ns == DOM_NS_HTML;
+	if (!html && element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Uppercase or foreign script-looking tags are not HTML script elements, nor are such metas. */
+	/* Uppercase script-looking tags are not script elements, and only an HTML meta gives a pragma. */
 	same = vm_string_equal_ascii(element->local_name, "script");
-	if (!same)
+	if (!same && html)
 		same = vm_string_equal_ascii(element->local_name, "meta");
 	if (!same)
 		return 0;
@@ -10155,20 +10791,31 @@ page_dump_style_line(
 {
 	static const char *const displays[] = {
 		"inline", "block", "inline-block", "list-item", "none", "table", "table-row", "table-cell", "flex", "contents", "grid",
-		"table-row-group", "table-caption", "inline-table", "table-column"
+		"table-row-group", "table-caption", "inline-table", "table-column", "inline-grid", "inline-flex"
 	};
+	const char *display;
 	int side;
 	int error;
 
-	/* Appends the element name and main computed properties. */
+	/* A display added to enum css_display needs its name here. */
+	_Static_assert(sizeof(displays) / sizeof(displays[0]) == CSS_DISPLAYS, "each display has its name");
+
+	/* Appends the element name. */
 	error = page_indent(out, depth);
 	if (error != 0)
 		return error;
 	error = page_append_string(out, element->local_name);
 	if (error != 0)
 		return error;
+
+	/* The display's name; a number that is no display's is told as such. */
+	display = "?";
+	if (style->display >= 0 && style->display < CSS_DISPLAYS)
+		display = displays[style->display];
+
+	/* The name and the main computed properties. */
 	error = wb_buffer_printf(out, " display=%s font-size=%.2f weight=%g italic=%d color=#%08x background=#%08x",
-	    displays[style->display], (double)style->font_size, (double)style->font_weight, style->font_italic,
+	    display, (double)style->font_size, (double)style->font_weight, style->font_italic,
 	    (unsigned)style->color, (unsigned)style->background_color);
 	if (error != 0)
 		return error;

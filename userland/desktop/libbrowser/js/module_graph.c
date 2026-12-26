@@ -19,6 +19,7 @@ struct js_module_graph_entry {
 	char *url;
 	/* Whether the module is a JSON module (its URL fetched as JSON and exported as default). */
 	int json;
+	/* NULL in the list only for a JSON text that was refused (load_state is -1). */
 	struct js_module *module;
 	struct js_module_graph_entry **dependencies;
 	size_t dependency_count;
@@ -48,7 +49,7 @@ static struct js_module_graph_entry *module_graph_find(struct js_module_graph *g
 	const char *url, int json);
 static int module_graph_get(struct js_module_graph *graph, const char *url, int json,
 	struct js_module_graph_entry **entry, struct js_syntax_error *error);
-static int module_graph_json_source(struct wb_units *source);
+static int module_graph_json(struct js_module_graph *graph, const struct wb_units *text, struct js_module **module, struct js_syntax_error *error);
 static int module_graph_load(struct js_module_graph *graph,
 	struct js_module_graph_entry *entry, struct js_syntax_error *error);
 static int module_graph_link(struct js_module_graph *graph,
@@ -171,7 +172,11 @@ module_graph_find(
 	return NULL;
 }
 
-/* Fetches and instantiates a URL once; a failed entry retains its error. */
+/*
+ * Fetches and instantiates a URL once.  A JSON text that is refused stays in
+ * the graph with its exception, which each later importer gets again; a URL
+ * that could not be fetched is asked for again.
+ */
 static int
 module_graph_get(
 	struct js_module_graph *graph,
@@ -184,6 +189,7 @@ module_graph_get(
 	struct wb_units source;
 	vm_value metadata;
 	struct vm_object *meta_object;
+	int refused;
 	int status;
 
 	*entry = NULL;
@@ -207,6 +213,7 @@ module_graph_get(
 
 	/* A module the host already fetched and parsed is used as it is. */
 	status = 0;
+	refused = 0;
 	if (!json && graph->take != NULL)
 		status = graph->take(graph->context, url, &found->module);
 	if (status == 0 && found->module == NULL) {
@@ -216,11 +223,13 @@ module_graph_get(
 			status = graph->fetch_json(graph->context, url, &source);
 		else
 			status = graph->fetch(graph->context, url, &source);
-		if (status == 0 && json)
-			status = module_graph_json_source(&source);
-		if (status == 0)
+		if (status == 0 && json) {
+			status = module_graph_json(graph, &source, &found->module, error);
+			refused = status == VM_THROWN;
+		} else if (status == 0) {
 			status = js_module_create(graph->realm, source.data, source.length,
 			    &found->module, error);
+		}
 	}
 	wb_units_release(&source);
 
@@ -246,6 +255,16 @@ module_graph_get(
 			found->module = NULL;
 		}
 	}
+
+	/* A refused JSON text is kept, without a module, with the exception it threw. */
+	if (refused) {
+		found->load_state = -1;
+		found->next = graph->entries;
+		graph->entries = found;
+		return module_graph_fail(graph, found, status);
+	}
+
+	/* Any other failure leaves nothing, so the URL is asked for again. */
 	if (status != 0) {
 		free(found->url);
 		free(found);
@@ -444,35 +463,72 @@ module_graph_failure(
 	return entry->failure;
 }
 
-/* Wraps a JSON text as a module: export default <the text>; */
+/*
+ * Makes the module of a JSON text.  The text is read by the JSON parser and
+ * is never compiled: the module's code is one fixed statement that exports
+ * import.meta.value, and the parsed value is put there before the module
+ * runs (no script sees this import.meta).  On a failure *module is NULL.
+ *
+ * What keeps the value alive: the module is made, and value defined on its
+ * import.meta, before the text is read; the parser's tracers hold what it
+ * makes; only the pinned local holds the value it returns, and it is written
+ * to the property at once, a write that allocates nothing (the property is
+ * there with the same attributes).  From then on the module's environment, a
+ * root, holds import.meta, which holds the value, and after the run the
+ * default export holds it too.  The address of import.meta is asked again
+ * after the text is read.
+ */
 static int
-module_graph_json_source(
-	struct wb_units *source)
+module_graph_json(
+	struct js_module_graph *graph,
+	const struct wb_units *text,
+	struct js_module **module,
+	struct js_syntax_error *error)
 {
-	static const char prefix[] = "export default ";
-	struct wb_units wrapped;
-	uint16_t unit;
-	size_t index;
+	static const char code[] = "export default import.meta.value;";
+	struct wb_units source;
+	struct vm_heap *heap;
+	struct vm_object *meta;
+	vm_value value;
+	vm_value key;
+	size_t mark;
 	int status;
 
-	/* The prefix, the text, the end. */
-	wb_units_init(&wrapped);
-	status = 0;
-	for (index = 0; index + 1U < sizeof(prefix) && status == 0; index++) {
-		unit = (uint16_t)prefix[index];
-		status = wb_units_append(&wrapped, &unit, 1U);
-	}
+	/* The module of the fixed statement. */
+	*module = NULL;
+	wb_units_init(&source);
+	status = wb_utf8_to_units((const unsigned char *)code, sizeof(code) - 1U, &source);
 	if (status == 0)
-		status = wb_units_append(&wrapped, source->data, source->length);
-	if (status == 0) {
-		unit = ';';
-		status = wb_units_append(&wrapped, &unit, 1U);
-	}
-	if (status == 0) {
-		wb_units_release(source);
-		*source = wrapped;
-	} else {
-		wb_units_release(&wrapped);
+		status = js_module_create(graph->realm, source.data, source.length, module, error);
+	wb_units_release(&source);
+	if (status != 0)
+		return status;
+
+	/* The property the statement reads, made before there is a value. */
+	heap = graph->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &value);
+	key = vm_key_from_ascii(heap, "value");
+	if (key == VM_VALUE_EMPTY)
+		status = ENOMEM;
+	if (status == 0)
+		status = js_module_meta_object(*module, &meta);
+	if (status == 0)
+		status = vm_object_define(heap, meta, key, VM_VALUE_UNDEFINED, VM_PROPERTY_DEFAULT);
+
+	/* The text's value, written to that property before anything else is allocated. */
+	if (status == 0)
+		status = js_json_parse_units(graph->realm, text->data, text->length, &value);
+	if (status == 0)
+		status = js_module_meta_object(*module, &meta);
+	if (status == 0)
+		status = vm_object_define(heap, meta, key, value, VM_PROPERTY_DEFAULT);
+	vm_pin_leave(heap, mark);
+
+	/* A module without its value is not given out. */
+	if (status != 0) {
+		js_module_release(*module);
+		*module = NULL;
 	}
 	return status;
 }

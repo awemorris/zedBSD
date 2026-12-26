@@ -207,6 +207,33 @@
 #define SD_BUS_WIDTH_4_ARGUMENT		2U
 
 /*
+ * The error bits of the card status that fail a read or a write.
+ *
+ * Values referenced: Linux v7.2 include/linux/mmc/mmc.h (R1_OUT_OF_RANGE,
+ * R1_ADDRESS_ERROR, R1_BLOCK_LEN_ERROR, R1_WP_VIOLATION,
+ * R1_CARD_ECC_FAILED, R1_CC_ERROR, R1_ERROR) and drivers/mmc/core/block.c
+ * (CMD_ERRORS: which of them a transfer looks at).
+ *
+ * A CRC error of the command or an illegal command (0x00800000 and
+ * 0x00400000) tells of the command before this one, and a card with no
+ * transfer to stop sets the latter at the CMD12 of a recovery; neither
+ * fails a transfer.  A locked card and the erase and CSD bits are not of a
+ * transfer either.
+ *
+ * Unlike the source, which never looks at the out-of-range bit of a run
+ * without a length told in advance, a run is failed for it unless the run
+ * ends at the end of the card: there it only tells of the block after.
+ */
+#define SD_CARD_OUT_OF_RANGE		0x80000000U
+#define SD_CARD_ERRORS			(SD_CARD_OUT_OF_RANGE | 0x40000000U | 0x20000000U | \
+					 0x04000000U | 0x00200000U | 0x00100000U | 0x00080000U)
+
+/* The card's state in the status, and the transfer state. */
+#define SD_CARD_STATE_SHIFT		9U
+#define SD_CARD_STATE_MASK		0xfU
+#define SD_CARD_STATE_TRANSFER		4U
+
+/*
  * The interface condition the driver asks: the supply voltage is in the
  * range bit 8 stands for, and the pattern the card echoes back.
  *
@@ -427,7 +454,8 @@ static int select_card(struct meson_mmc_unit *unit);
 static int configure_bus(struct meson_mmc_unit *unit);
 static int read_scr(struct meson_mmc_unit *unit, uint32_t *specification, uint32_t *bus_widths);
 static int switch_high_speed(struct meson_mmc_unit *unit, int *switched);
-static int wait_card_ready(struct meson_mmc_unit *unit);
+static int wait_card_ready(struct meson_mmc_unit *unit, uint32_t *errors);
+static int check_card_status(struct meson_mmc_unit *unit, uint32_t status, uint32_t ignored);
 static int transfer_run(struct meson_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_recovering(struct meson_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int transfer_run_tries(struct meson_mmc_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
@@ -1529,6 +1557,7 @@ decode_csd(
 	uint32_t multiplier;
 	uint32_t length_shift;
 	uint64_t bytes;
+	int by_block;
 
 	/* Reads the CSD's version and the card's command classes. */
 	structure = response_bits(csd, SD_CSD_VERSION_BIT, 2U);
@@ -1554,6 +1583,19 @@ decode_csd(
 
 	/* Refuses a card without capacity. */
 	if (unit->card.block_count == 0)
+		return EIO;
+
+	/*
+	 * Refuses a card whose CSD does not confirm how it is addressed.  A
+	 * version 1 CSD belongs to a card addressed by byte and a version 2
+	 * CSD to one addressed by block.  The operating conditions say the
+	 * same, but arrive without a CRC, and a wrong choice would write
+	 * every block to another place on the card.
+	 */
+	by_block = 0;
+	if (structure != 0)
+		by_block = 1;
+	if (unit->card.high_capacity != by_block)
 		return EIO;
 
 	/* Succeeded: the capacity is known. */
@@ -1811,8 +1853,12 @@ switch_high_speed(
 }
 
 /*
- * Asks the card for its status until it is ready for data, which a write
- * reaches once the card has programmed the blocks.
+ * Asks the card for its status until it is back in the transfer state and
+ * ready for data, which a write reaches once the card has programmed the
+ * blocks.
+ *
+ * The error bits of every answer are gathered in errors, since the card
+ * reports each once.
  *
  * Procedure referenced: OpenBSD sys/dev/sdmmc/sdmmc_mem.c, master
  * 859883f17cb8e20088fece5398547e4264ad30b3 (sdmmc_mem_read_block_subr,
@@ -1820,19 +1866,24 @@ switch_high_speed(
  */
 static int
 wait_card_ready(
-	struct meson_mmc_unit *unit)
+	struct meson_mmc_unit *unit,
+	uint32_t *errors)
 {
 	struct meson_mmc_command command;
 	uint64_t deadline;
+	uint32_t state;
 	int passed;
 	int error;
+
+	/* No answer has reported an error yet. */
+	*errors = 0;
 
 	/* Sets how long the card may take to program the blocks. */
 	error = start_deadline(MESON_MMC_BUSY_WAIT_US, &deadline);
 	if (error != 0)
 		return error;
 
-	/* Repeats the status query until the card is ready for data. */
+	/* Repeats the status query until the card is ready for data in the transfer state. */
 	for (;;) {
 		/* Asks the card for its status. */
 		prepare_command(&command, SD_SEND_STATUS, unit->card.rca << 16, MESON_MMC_RESPONSE_SHORT);
@@ -1840,8 +1891,12 @@ wait_card_ready(
 		if (error != 0)
 			return error;
 
-		/* A card ready for data has finished the last command's work. */
-		if ((command.response[0] & SD_CARD_READY_FOR_DATA) != 0)
+		/* Keeps what this answer reports; the card clears the bits it has told. */
+		*errors |= command.response[0] & SD_CARD_ERRORS;
+
+		/* A card ready for data in the transfer state has finished the last command's work. */
+		state = (command.response[0] >> SD_CARD_STATE_SHIFT) & SD_CARD_STATE_MASK;
+		if ((command.response[0] & SD_CARD_READY_FOR_DATA) != 0 && state == SD_CARD_STATE_TRANSFER)
 			break;
 
 		/* A card that stays busy is given up on. */
@@ -1855,8 +1910,41 @@ wait_card_ready(
 }
 
 /*
+ * Fails a transfer when a card status reports an error of it, other than
+ * the bits the caller passes over.
+ *
+ * The card clears a bit once it has reported it, so an answer that is not
+ * looked at loses the error.  last_status, the controller's status of the
+ * last failure, is cleared: nothing was wrong on the bus, and a stale value
+ * would have the next step slow the bus for it.
+ */
+static int
+check_card_status(
+	struct meson_mmc_unit *unit,
+	uint32_t status,
+	uint32_t ignored)
+{
+	uint32_t errors;
+
+	/* Keeps the error bits that count for this answer. */
+	errors = status & SD_CARD_ERRORS & ~ignored;
+	if (errors == 0)
+		return 0;
+
+	/* Says what the card reported. */
+	unit->last_status = 0;
+	kern_logf("meson-mmc: the card reported an error (card status %08x)\n", status);
+
+	/* Failed: the card could not do what was asked. */
+	return EIO;
+}
+
+/*
  * Moves one run of blocks with one command: CMD17 or CMD24 for a single
  * block, CMD18 or CMD25 followed by its stop command for more.
+ *
+ * The card's answers are looked at for the errors it reports: the
+ * command's, the stop's, and after a write every status query's.
  */
 static int
 transfer_run(
@@ -1870,6 +1958,8 @@ transfer_run(
 	struct meson_mmc_command stop;
 	uint64_t address;
 	uint32_t index;
+	uint32_t ignored;
+	uint32_t errors;
 	int error;
 
 	/* A high-capacity card is addressed by block, an older card by byte. */
@@ -1904,17 +1994,33 @@ transfer_run(
 	if (error != 0)
 		return error;
 
+	/* The card's answer to the command says when it refused it. */
+	error = check_card_status(unit, command.response[0], 0);
+	if (error != 0)
+		return error;
+
 	/* Ends a multiple-block command; the card may hold the line busy while it does. */
+	ignored = 0;
 	if (count > 1U) {
 		prepare_command(&stop, SD_STOP_TRANSMISSION, 0, MESON_MMC_RESPONSE_BUSY);
 		error = send_command(unit, &stop);
 		if (error != 0)
 			return error;
+
+		/* A run that ends at the end of the card may report the block after it. */
+		if (block + count == unit->card.block_count)
+			ignored = SD_CARD_OUT_OF_RANGE;
+		error = check_card_status(unit, stop.response[0], ignored);
+		if (error != 0)
+			return error;
 	}
 
-	/* A write is done once the card has programmed the blocks. */
+	/* A write is done once the card has programmed the blocks without reporting an error. */
 	if (write) {
-		error = wait_card_ready(unit);
+		error = wait_card_ready(unit, &errors);
+		if (error != 0)
+			return error;
+		error = check_card_status(unit, errors, ignored);
 		if (error != 0)
 			return error;
 	}
@@ -2090,6 +2196,7 @@ recover_card(
 	struct meson_mmc_unit *unit)
 {
 	struct meson_mmc_command command;
+	uint32_t errors;
 	int error;
 
 	/* Stops whatever the controller still runs and clears its status. */
@@ -2102,9 +2209,12 @@ recover_card(
 	(void)send_command(unit, &command);
 
 	/* Waits until the card is ready for data again. */
-	error = wait_card_ready(unit);
+	error = wait_card_ready(unit, &errors);
 	if (error != 0)
 		return error;
+
+	/* The errors the answers report belong to the failed command and are dropped. */
+	(void)errors;
 
 	/* Succeeded: the card is back in the transfer state. */
 	return 0;
@@ -2186,15 +2296,15 @@ publish_disk(
 	struct disk *disk;
 	int error;
 
-	/* Allocates the disk. */
-	disk = disk_alloc();
-	if (disk == NULL)
-		return ENOMEM;
-
 	/* Prepares the lock that serializes the commands. */
 	error = mutex_init(&unit->lock, LOCK_RANK_DISK, "meson-mmc");
 	if (error != 0)
 		return error;
+
+	/* Allocates the disk. */
+	disk = disk_alloc();
+	if (disk == NULL)
+		return ENOMEM;
 
 	/* Names the disk mmcblk<unit>; the unit number is one digit. */
 	disk->d_name[0] = 'm';
@@ -2217,10 +2327,12 @@ publish_disk(
 	/* hw.diskstats lists the card as an SD/MMC disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_SDMMC);
 
-	/* Publishes the disk. */
+	/* Publishes the disk; a disk that could not be published is given back. */
 	error = disk_create(disk);
-	if (error != 0)
+	if (error != 0) {
+		(void)disk_destroy(disk);
 		return error;
+	}
 
 	/* Succeeded: the card is a published disk. */
 	unit->disk = disk;

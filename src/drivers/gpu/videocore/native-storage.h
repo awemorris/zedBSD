@@ -12,7 +12,7 @@
 #include "drivers/gpu/videocore/v3d-memory.h"
 #include "drivers/gpu/videocore/compiler/shader.h"
 
-/* The registered renderer keeps up to this many bytes of idle upload views mapped for reuse. */
+/* The registered renderer keeps up to this many bytes of idle upload views mapped for reuse (less on a machine with little RAM). */
 #define BCM2711_NATIVE_CACHE_BYTES (96ULL * 1024U * 1024U)
 
 /* One unpublished or prepared job owns this complete cached allocation through its independent native mapping reference. */
@@ -36,7 +36,7 @@ struct bcm2711_native_storage {
 	bool clean;
 };
 
-/* The registered renderer keeps up to this many bytes of converted texture snapshots. */
+/* The registered renderer keeps up to this many bytes of converted texture snapshots (less on a machine with little RAM). */
 #define BCM2711_NATIVE_SNAPSHOT_BYTES (128ULL * 1024U * 1024U)
 
 /*

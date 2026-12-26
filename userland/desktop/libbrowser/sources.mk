@@ -78,6 +78,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/ir-mode.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-type.c \
 	$(LIBBROWSER_DIR)/vm/jit/typed.c \
+	$(LIBBROWSER_DIR)/vm/jit/typed-direct.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-slots.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-leave.c \
 	$(LIBBROWSER_DIR)/vm/jit/opt-lower.c \
@@ -335,6 +336,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/presenter.c \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
+	$(LIBBROWSER_DIR)/image/mip.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-log.c \
@@ -352,6 +354,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/webp.c \
 	$(LIBBROWSER_DIR)/text/font.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
+	$(LIBBROWSER_DIR)/text/linebreak-table.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
 	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/shape.c \
@@ -382,6 +385,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/text-transform.c \
 	$(LIBBROWSER_DIR)/layout/float.c \
 	$(LIBBROWSER_DIR)/layout/shape.c \
+	$(LIBBROWSER_DIR)/layout/motion.c \
 	$(LIBBROWSER_DIR)/layout/position.c \
 	$(LIBBROWSER_DIR)/layout/scroll.c \
 	$(LIBBROWSER_DIR)/layout/snap.c \

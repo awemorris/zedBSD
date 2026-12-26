@@ -304,13 +304,7 @@ fm_action_confirm(
 	struct fm_app *app,
 	int confirmed)
 {
-	char trash[FM_PATH_MAX];
-	char path[2 * FM_PATH_MAX + 32];
-	const char *name;
-	size_t index;
 	unsigned dialog;
-	int trash_error;
-	int error;
 
 	/* A question about a taken name: Enter merges two folders or keeps both (ws035-p115), Esc stops the operation. */
 	if (app->dialog == FM_DIALOG_COLLISION) {
@@ -344,26 +338,9 @@ fm_action_confirm(
 	app->dirty = 1;
 	fm_log("DIALOG answer=%d", confirmed);
 
-	/* Confirmed: a delete task over the paths. */
-	if (confirmed != 0 && dialog != FM_DIALOG_NONE) {
-		error = actions_start(app, FM_TASK_DELETE, app->dialog_paths, app->dialog_count, NULL, 0);
-
-		/*
-		 * Items deleted from a trash (the home trash or a volume's,
-		 * ws127-p003) take their records with them (the records are
-		 * small, removed at once).
-		 */
-		for (index = 0; error == 0 && index < app->dialog_count; index++) {
-			trash_error = fm_trash_of(app->dialog_paths[index], trash, sizeof(trash));
-			if (trash_error != 0)
-				continue;
-
-			/* The record of the item by its name in the trash's files (the trash has a slash before it). */
-			name = strrchr(app->dialog_paths[index], '/') + 1;
-			snprintf(path, sizeof(path), "%s/info/%s.trashinfo", trash, name);
-			(void)unlink(path);
-		}
-	}
+	/* Confirmed: a delete task over the paths (each trashed item's record goes once its contents are gone). */
+	if (confirmed != 0 && dialog != FM_DIALOG_NONE)
+		(void)actions_start(app, FM_TASK_DELETE, app->dialog_paths, app->dialog_count, NULL, 0);
 
 	/* The paths asked about are let go. */
 	fm_paths_free(app->dialog_paths, app->dialog_count);
@@ -479,12 +456,16 @@ fm_action_rename_begin(
 	dot = strrchr(entry->name, '.');
 	if (dot != NULL && dot != entry->name && entry->folder == 0)
 		stem = (size_t)(dot - entry->name);
+	/* Checks that the path fits before opening the rename field. */
+	if (fm_path_copy(app->rename_path, sizeof(app->rename_path), entry->path) != 0) {
+		fm_ui_message(app, "Path is too long");
+		return;
+	}
 	error = fm_rename_start(app, entry->name, stem);
 	if (error != 0) {
 		fm_ui_message(app, "Out of memory");
 		return;
 	}
-	snprintf(app->rename_path, sizeof(app->rename_path), "%s", entry->path);
 	fm_select_only(tab, index);
 	app->focus = FM_FOCUS_RENAME;
 	app->dirty = 1;
@@ -511,7 +492,6 @@ fm_action_rename_end(
 	int same;
 	int dot;
 	int dots;
-	int root;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
@@ -542,13 +522,16 @@ fm_action_rename_end(
 		return;
 	}
 
-	/* The new path, which must be free. */
-	actions_parent(app->rename_path, parent, sizeof(parent));
-	root = strcmp(parent, "/");
-	if (root == 0)
-		snprintf(target, sizeof(target), "/%s", app->rename.text);
-	else
-		snprintf(target, sizeof(target), "%s/%s", parent, app->rename.text);
+	/* Refuses a name longer than 255 bytes or a target path that does not fit. */
+	if (strlen(app->rename.text) >= FM_NAME_MAX) {
+		fm_ui_message(app, "Name is too long");
+		return;
+	}
+	if (fm_path_parent(app->rename_path, parent, sizeof(parent)) != 0 ||
+	    fm_path_join(target, FM_PATH_MAX, parent, app->rename.text) != 0) {
+		fm_ui_message(app, "Path is too long");
+		return;
+	}
 	taken = lstat(target, &status);
 	if (taken == 0) {
 		fm_ui_message_typed(app, "An item named \"", app->rename.text, "\" already exists");
@@ -782,8 +765,13 @@ actions_start(
 	}
 
 	/* The task. */
+	errno = 0;
 	task = fm_task_new(kind, sources, count, destination);
 	if (task == NULL) {
+		if (errno == ENAMETOOLONG) {
+			fm_ui_message(app, "Path is too long");
+			return ENAMETOOLONG;
+		}
 		fm_ui_message(app, "Out of memory");
 		return ENOMEM;
 	}
@@ -956,12 +944,18 @@ actions_record(
 	char **from;
 	char **to;
 	char **replaced;
+	char **part_from;
+	char **part_to;
+	size_t capacity;
 	size_t count;
+	size_t part_count;
+	size_t part_at;
 	size_t index;
 	unsigned kind;
 	int replacing;
 	int done;
 	int stayed;
+	int error;
 
 	/* An undo is not recorded again, nor a delete (it cannot be undone). */
 	if (task->undoing == 1 || task->kind == FM_TASK_DELETE)
@@ -976,15 +970,37 @@ actions_record(
 	else if (task->kind == FM_TASK_RESTORE)
 		kind = FM_UNDO_RESTORE;
 
-	/* The pairs of the sources carried out to their end, with where the items they replaced went. */
-	from = calloc(task->source_count + 1U, sizeof(char *));
-	to = calloc(task->source_count + 1U, sizeof(char *));
-	replaced = calloc(task->source_count + 1U, sizeof(char *));
+	/* Room for every source plus any individually-moved items of a partial failure. */
+	capacity = task->source_count + task->step_count + 1U;
+	from = calloc(capacity, sizeof(char *));
+	to = calloc(capacity, sizeof(char *));
+	replaced = calloc(capacity, sizeof(char *));
 	count = 0;
 	replacing = 0;
 	for (index = 0; from != NULL && to != NULL && replaced != NULL && index < task->source_count; index++) {
 		done = fm_task_done(task, index);
-		if (done == 0 || task->results[index] == NULL)
+		if (done == 0) {
+			/* Records the items of a partially-failed cross-device move or trash that actually moved. */
+			error = fm_task_moved(task, index, &part_from, &part_to, &part_count);
+			if (error != 0 || part_count == 0U)
+				continue;
+			if (task->kind == FM_TASK_TRASH) {
+				fm_undo_push(&app->undo, FM_UNDO_MOVE, part_count, part_from, part_to);
+			} else {
+				for (part_at = 0U; part_at < part_count && count < capacity; part_at++) {
+					from[count] = part_from[part_at];
+					to[count] = part_to[part_at];
+					replaced[count] = NULL;
+					count++;
+				}
+			}
+
+			free(part_from);
+			free(part_to);
+			continue;
+		}
+
+		if (task->results[index] == NULL)
 			continue;
 
 		/* An item already where it was asked to go changed nothing. */
@@ -1070,7 +1086,9 @@ actions_undo_item(
 {
 	char trash[FM_PATH_MAX];
 	char parent[FM_PATH_MAX];
-	char *one[1];
+	char **exdev_from;
+	char **exdev_to;
+	size_t exdev_count;
 	size_t index;
 	size_t order;
 	int status;
@@ -1097,7 +1115,10 @@ actions_undo_item(
 			break;
 		}
 
-		/* Each item back (or forward) by a rename, the newest first going back. */
+		/* Each item back (or forward) by a rename, the newest first going back; EXDEV items batch into one move task. */
+		exdev_from = calloc(item->count + 1U, sizeof(char *));
+		exdev_to = calloc(item->count + 1U, sizeof(char *));
+		exdev_count = 0U;
 		for (order = 0; order < item->count; order++) {
 			index = order;
 			if (redo == 0)
@@ -1131,18 +1152,26 @@ actions_undo_item(
 				continue;
 			}
 
-			/* Across file systems a rename cannot do it: a move task. */
-			if (redo != 0) {
-				actions_parent(item->to[index], parent, sizeof(parent));
-				one[0] = item->from[index];
-			} else {
-				actions_parent(item->from[index], parent, sizeof(parent));
-				one[0] = item->to[index];
+			/* Across file systems a rename cannot do it: collected for one batched move task. */
+			if (exdev_from == NULL || exdev_to == NULL) {
+				fm_ui_message(app, "Out of memory");
+				continue;
 			}
-
-			/* The task, not recorded again. */
-			(void)actions_start(app, FM_TASK_MOVE, one, 1, parent, 1);
+			if (redo != 0) {
+				exdev_from[exdev_count] = item->from[index];
+				exdev_to[exdev_count] = item->to[index];
+			} else {
+				exdev_from[exdev_count] = item->to[index];
+				exdev_to[exdev_count] = item->from[index];
+			}
+			exdev_count++;
 		}
+
+		/* Starts one move task for every cross-device item, regardless of FM_TASKS. */
+		if (exdev_count != 0U)
+			actions_redo_pairs(app, FM_TASK_MOVE, exdev_from, exdev_to, exdev_count);
+		free(exdev_from);
+		free(exdev_to);
 
 		/* The items the move replaced come back from the trash to their names. */
 		if (redo == 0 && item->replaced != NULL)
@@ -1294,22 +1323,8 @@ actions_parent(
 	char *parent,
 	size_t size)
 {
-	const char *slash;
-	size_t length;
-
-	/* Up to the last slash. */
-	slash = strrchr(path, '/');
-	if (slash == NULL || slash == path) {
-		snprintf(parent, size, "/");
-		return;
-	}
-
-	/* The path up to it. */
-	length = (size_t)(slash - path);
-	if (length >= size)
-		length = size - 1U;
-	memcpy(parent, path, length);
-	parent[length] = '\0';
+	/* Delegates to the shared parent helper. */
+	(void)fm_path_parent(path, parent, size);
 }
 
 /* Tells a failure in the status pill: what failed, where, and why. */

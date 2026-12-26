@@ -1123,6 +1123,66 @@ check "file: a file that cannot be read" \
 $(file <.)
 all: ; @:
 EOF
+check "file: read open error other than ENOENT" \
+    "Makefile:2: *** open: f/x: Not a directory.  Stop." <<'EOF'
+$(file >f,x)
+$(file <f/x)
+all: ; @:
+EOF
+check "file: missing file reads as empty" "[]" <<'EOF'
+$(info [$(file <no_such_file)])
+all: ; @:
+EOF
+check "file: write, append and read round-trip" "[hello
+world]" <<'EOF'
+$(file >rt,hello)
+$(file >>rt,world)
+$(info [$(file <rt)])
+all: ; @:
+EOF
+check "unknown function: expands silently to empty" "[]" <<'EOF'
+$(info [$(no_such_func a b)])
+all: ; @:
+EOF
+
+# Write failure under a 512-byte file size limit reports a write error and stops.
+wfail_dir=$(mktemp -d "$WORK/file-wfail.XXXXXX") || exit 2
+cat >"$wfail_dir/Makefile" <<'EOF'
+BIG := $(shell awk 'BEGIN { for (i = 0; i < 2048; i++) printf "x" }')
+$(file >big,$(BIG))
+all: ; @:
+EOF
+wfail_out=$( (cd "$wfail_dir" && trap '' XFSZ && ulimit -f 1 && "$MAKE" -f Makefile 2>&1) )
+wfail_rc=$?
+case "$wfail_rc:$wfail_out" in
+2:*"write: big:"*)
+	echo "PASS: file: write failure under ulimit -f"
+	;;
+*)
+	echo "FAIL: file: write failure under ulimit -f"
+	echo "  rc=$wfail_rc out=[$wfail_out]"
+	FAILED=$((FAILED + 1))
+	;;
+esac
+
+# Repeated reads must close their streams so descriptors do not leak.
+rfd_dir=$(mktemp -d "$WORK/file-rfd.XXXXXX") || exit 2
+cat >"$rfd_dir/Makefile" <<'EOF'
+$(file >one,ok)
+LIST := 1 2 3 4 5 6 7 8 9 10
+TEN := $(foreach a,$(LIST),$(foreach b,$(LIST),$(file <one)))
+$(info $(words $(TEN)))
+all: ; @:
+EOF
+rfd_out=$( (cd "$rfd_dir" && ulimit -n 32 && "$MAKE" -f Makefile 2>&1) )
+rfd_rc=$?
+if [ "$rfd_rc" -eq 0 ] && [ "$rfd_out" = "100" ]; then
+	echo "PASS: file: repeated reads do not leak file descriptors"
+else
+	echo "FAIL: file: repeated reads do not leak file descriptors"
+	echo "  rc=$rfd_rc out=[$rfd_out]"
+	FAILED=$((FAILED + 1))
+fi
 
 # repeat COUNT TEXT: the text that many times, without a newline.
 repeat() {

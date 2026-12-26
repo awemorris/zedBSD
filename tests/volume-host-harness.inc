@@ -131,11 +131,38 @@ static unsigned flushes;
 static unsigned during_flush_number;
 static void (*during_flush)(void);
 
+/* The one flush, by its number, that fails with EIO (0: none). */
+static unsigned flush_fails_number;
+
 /* What happens while the next write is under way (NULL: nothing). */
 static void (*during_write)(void);
 
+/* What happens while the next wait is under way (NULL: nothing), which is to end that wait. */
+static void (*during_wait)(void);
+
 /* What happens while a sync writes the volume's pages the next time (NULL: nothing). */
 static void (*in_pages)(void);
+static int pages_stay;		/* runs it in every page phase, not once */
+static int pages_error;		/* what the page phase answers */
+
+/* The bytes a failed write says it moved, and the last line that asks for the power to stay on. */
+static size_t fail_bytes;
+static char shutdown_said[512];
+
+/* The last line that says a disk could not be flushed, and whether the screen was shown for it. */
+static char flush_said[256];
+static unsigned flush_said_shown;
+
+/* The last line about blocks a removed medium took, how many such lines, and the screen then. */
+static char lost_said[256];
+static unsigned lost_lines_said;
+static unsigned lost_said_shown;
+
+/* What runs once when the cache next frees the data of a line. */
+static void (*during_release)(void);
+
+/* How many times the screen was taken back from a quiet start. */
+static unsigned screen_reveals;
 
 /* Whether a sync is to run while the next line about a stop is logged. */
 static int sync_in_log;
@@ -159,6 +186,9 @@ static void *hook_argument;
 static void (*thread_entry)(void *);
 static void *thread_argument;
 
+/* Set while a shutdown's measurement starts, whose thread is refused. */
+static int limit_beginning;
+
 /* The flusher's thread, and where one pass of it is left from. */
 static void (*flusher_entry)(void *);
 static void *flusher_leave[5];
@@ -179,8 +209,9 @@ static uint64_t ticks;
 static char path_buffer[KERN_PATH_BUFFER_BYTES];
 
 /*
- * The bad sectors, by their block on volume_disk; the errno a request for
- * one gets; whether a read of one fails as well; and how many ticks a failed
+ * The bad sectors, by their block on volume_disk, 1 for one bad for ever and
+ * more for one that fails that number of requests less one; the errno a request
+ * for one gets; whether a read of one fails as well; and how many ticks a failed
  * write takes.
  */
 static uint8_t bad_sectors[TEST_BAD_SECTORS];
@@ -195,6 +226,13 @@ static uint64_t fail_cost;
 static uint64_t nomem_from;
 static uint64_t nomem_end;
 static unsigned nomem_left;
+
+/* The errno a read gets (0: it works), and how many reads there were. */
+static int read_error;
+static unsigned read_requests;
+
+/* How many ticks a write that works takes. */
+static uint64_t write_cost;
 
 /* How many writes there were, and the first block of each of the last ones. */
 static unsigned write_requests;
@@ -234,6 +272,8 @@ static uint32_t partition_shift;
 static int run_scenarios(const struct scenario *table, unsigned count, int argc, char **argv);
 static void setup(const char *path);
 int __wrap_buf_flusher_hook(void (*function)(void *), void *argument, int add);
+void __real_shutdown_limit_begin(uint64_t limit);
+void __wrap_shutdown_limit_begin(uint64_t limit);
 static int image_submit(struct disk *disk, struct bio *bio);
 static int touches_bad(const struct bio *bio);
 static void transfer_data(struct bio *bio);
@@ -373,8 +413,16 @@ touches_bad(
 	/* Looks at each of the request's sectors the table covers. */
 	for (index = 0; index < bio->b_block_count; index++) {
 		sector = bio->b_mapped_block - partition_shift + index;
-		if (sector < TEST_BAD_SECTORS && bad_sectors[sector] != 0)
-			return 1;
+		if (sector >= TEST_BAD_SECTORS || bad_sectors[sector] == 0)
+			continue;
+
+		/* The first one met counts the request, if it is bad only so often. */
+		if (bad_sectors[sector] > 1) {
+			bad_sectors[sector]--;
+			if (bad_sectors[sector] == 1)
+				bad_sectors[sector] = 0;
+		}
+		return 1;
 	}
 
 	/* None of them. */
@@ -466,6 +514,10 @@ image_submit(
 			claimed_written = 1;
 	}
 
+	/* Counts the reads. */
+	if (bio->b_op == BIO_READ)
+		read_requests++;
+
 	/* Works out what the request answers. */
 	(void)disk;
 	bytes = 0;
@@ -474,6 +526,8 @@ image_submit(
 		error = EROFS;
 	} else if (bio->b_op == BIO_FLUSH) {
 		error = flush_error;
+		if (flush_fails_number != 0 && flushes == flush_fails_number)
+			error = EIO;
 		if (error != 0 && refuse_after_flush)
 			refused = 1;
 	} else if (bio->b_op == BIO_WRITE) {
@@ -493,6 +547,10 @@ image_submit(
 		}
 		if (error != 0)
 			ticks += fail_cost;
+		else
+			ticks += write_cost;
+	} else if (read_error != 0) {
+		error = read_error;
 	} else if (bad_reads && touches_bad(bio)) {
 		error = bad_errno;
 	}
@@ -502,6 +560,10 @@ image_submit(
 		bytes = (size_t)bio->b_block_count * TEST_SECTOR;
 		transfer_data(bio);
 	}
+
+	/* A failed write may have moved a part. */
+	if (error != 0 && bio->b_op == BIO_WRITE)
+		bytes = fail_bytes;
 
 	/* Ends the request. */
 	bio_complete(bio, error, bytes);
@@ -551,14 +613,16 @@ vm_object_sync_mount_buffer(
 	run = in_pages;
 	if (mountp != volume || run == NULL)
 		return 0;
-	in_pages = NULL;
+	if (!pages_stay)
+		in_pages = NULL;
 	run();
-	return 0;
+	return pages_error;
 }
 
 /*
  * Makes a thread, which this program never runs beside itself: the journal's
- * worker runs when its end is waited for, and the flusher never does.
+ * worker runs when its end is waited for, and the flusher never does.  A
+ * shutdown gets no thread to say on the screen that it lasts.
  */
 int
 kthread_create(
@@ -570,10 +634,22 @@ kthread_create(
 	static struct thread made;
 
 	(void)priority;
+	if (limit_beginning)
+		return ENOMEM;
 	thread_entry = entry;
 	thread_argument = argument;
 	*result = &made;
 	return 0;
+}
+
+/* Starts a shutdown's measurement, without the thread it asks for. */
+void
+__wrap_shutdown_limit_begin(
+	uint64_t limit)
+{
+	limit_beginning = 1;
+	__real_shutdown_limit_begin(limit);
+	limit_beginning = 0;
 }
 
 /* Takes the journal's interval commit down, for a scenario to call. */
@@ -625,11 +701,21 @@ waitq_sleep(
 	uint64_t deadline,
 	unsigned flags)
 {
+	void (*run)(void);
+
 	(void)queue;
 	(void)lock;
 	(void)observed;
 	(void)deadline;
 	(void)flags;
+
+	/* The scenario's own holder ends this wait, once. */
+	run = during_wait;
+	if (run != NULL) {
+		during_wait = NULL;
+		run();
+		return 0;
+	}
 	CHECK(!"a wait with nobody to end it");
 	return EIO;
 }
@@ -735,6 +821,30 @@ kern_logf(
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
 	__builtin_va_end(arguments);
+
+	/* Keeps the last line of a shutdown that asks for the power to stay on. */
+	if (strstr(format, "do not turn") != NULL) {
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(shutdown_said, sizeof(shutdown_said), format, arguments);
+		__builtin_va_end(arguments);
+	}
+
+	/* Keeps the last line of a disk that could not be flushed. */
+	if (strstr(format, "could not be flushed") != NULL) {
+		flush_said_shown = screen_reveals;
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(flush_said, sizeof(flush_said), format, arguments);
+		__builtin_va_end(arguments);
+	}
+
+	/* Keeps the last line of a removed medium, and counts them. */
+	if (strstr(format, "blocks of its cache lost") != NULL) {
+		lost_lines_said++;
+		lost_said_shown = screen_reveals;
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(lost_said, sizeof(lost_said), format, arguments);
+		__builtin_va_end(arguments);
+	}
 
 	/* Counts the lines about a stop, and reads the error of the read-only one. */
 	if (strstr(format, "after the volume stopped") != NULL)
@@ -857,7 +967,21 @@ int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t 
 int cache_memory_reserve(enum cache_memory_kind kind, size_t bytes, int optional) { (void)kind; (void)bytes; (void)optional; return 0; }
 void cache_memory_commit(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
 void cache_memory_cancel(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
-void cache_memory_release(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
+void
+cache_memory_release(
+	enum cache_memory_kind kind,
+	size_t bytes)
+{
+	void (*run)(void);
+
+	/* Runs what a scenario wants to happen while a line is being freed, once. */
+	(void)bytes;
+	run = during_release;
+	if (run != NULL && kind == CACHE_MEMORY_BUF_DATA) {
+		during_release = NULL;
+		run();
+	}
+}
 void *kern_boot_handoff(const char *name) { (void)name; return NULL; }
 int kern_boot_parameters_token_present(const char *text, const char *token) { (void)text; (void)token; return 0; }
 bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency) { (void)counter; (void)frequency; return false; }
@@ -904,6 +1028,9 @@ flusher_pass(void)
 }
 struct thread *thread_current(void) { return &test_thread; }
 void thread_start(struct thread *thread) { (void)thread; }
+void kern_thread_start_detached(struct thread *thread) { (void)thread; CHECK(!"a thread was started"); }
+void kern_thread_sleep_until(uint64_t deadline) { (void)deadline; CHECK(!"a thread slept"); }
+void kern_text_reveal(void) { screen_reveals++; }
 void spin_init(struct spinlock *lock, enum lock_rank rank, const char *name) { (void)lock; (void)rank; (void)name; }
 unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)lock; (void)enabled; }

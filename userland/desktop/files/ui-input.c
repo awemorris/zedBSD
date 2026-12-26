@@ -767,7 +767,10 @@ input_middle(
 	/* The folder, in a tab of its own. */
 	memset(&location, 0, sizeof(location));
 	location.kind = FM_LOCATION_FOLDER;
-	snprintf(location.path, sizeof(location.path), "%s", entry->path);
+	if (fm_path_copy(location.path, sizeof(location.path), entry->path) != 0) {
+		fm_ui_message(app, "Path is too long");
+		return;
+	}
 	fm_tabs_new(app, &location);
 }
 
@@ -1174,15 +1177,20 @@ fm_input_location_go(
 	struct stat status;
 	size_t length;
 	int folder;
+	int written;
 	int error;
 
 	/* The path, with a leading ~ for the home folder. */
 	memset(&location, 0, sizeof(location));
 	location.kind = FM_LOCATION_FOLDER;
 	if (app->location.text[0] == '~')
-		snprintf(location.path, sizeof(location.path), "%s%s", app->home, app->location.text + 1);
+		written = snprintf(location.path, sizeof(location.path), "%s%s", app->home, app->location.text + 1);
 	else
-		snprintf(location.path, sizeof(location.path), "%s", app->location.text);
+		written = snprintf(location.path, sizeof(location.path), "%s", app->location.text);
+	if (written < 0 || (size_t)written >= sizeof(location.path)) {
+		fm_ui_message(app, "Path is too long");
+		return;
+	}
 
 	/* A slash at the end (a chosen suggestion's) is dropped, but not the root's. */
 	length = strlen(location.path);
@@ -1728,7 +1736,11 @@ input_suggest(
 		fm_log("LOCATION suggest text=%s count=0", said);
 		return;
 	}
-	(void)snprintf(typed_folder, sizeof(typed_folder), "%.*s", (int)(slash - app->location.text + 1), app->location.text);
+	written = snprintf(typed_folder, sizeof(typed_folder), "%.*s", (int)(slash - app->location.text + 1), app->location.text);
+	if (written < 0 || (size_t)written >= sizeof(typed_folder)) {
+		fm_log("LOCATION suggest text=%s count=0", said);
+		return;
+	}
 	prefix = slash + 1;
 	prefix_length = strlen(prefix);
 

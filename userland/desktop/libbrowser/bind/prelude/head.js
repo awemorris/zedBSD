@@ -82,8 +82,11 @@
   // The receiver check of Navigator's host getters, kept before a page can replace anything (it throws Illegal invocation for a non-Navigator this).
   var NAVIGATOR_CHECK = g.Navigator ? UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get) : function () {};
   // The timers and animation frames the prelude's own tasks are queued with: their own, with numbers a page's clearTimeout and
-  // cancelAnimationFrame do not reach (the natives do not read their this either).
+  // cancelAnimationFrame do not reach (the natives do not read their this either).  SET_PAGE_TIMEOUT queues what is a page's
+  // work after a time the page chose (the events of animations and transitions, a signal's time limit, an idle callback):
+  // while the window is not seen it is put off as the page's own timers are.
   var SET_TIMEOUT = native.setOwnTimer, CLEAR_TIMEOUT = native.clearOwnTimer, REQUEST_ANIMATION_FRAME = native.setOwnAnimationFrame;
+  var SET_PAGE_TIMEOUT = native.setOwnPageTimer;
   // The microtask queue and the clock of the prelude's own tasks (natives that do not read their this either).
   var QUEUE_MICROTASK = g.queueMicrotask, PERFORMANCE_NOW = g.performance ? g.performance.now : null;
   // The promises the prelude makes, settles and waits for, the listeners it adds and the events it fires, the observers it
@@ -110,11 +113,27 @@
   // RegExp.prototype.test looks up the expression's exec, which a page may replace; the built-in exec is called directly.
   function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
   var STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
-  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);
+  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase), STRING_TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
+  var STRING_REPEAT = UNCURRY(String.prototype.repeat);
+  // Each match of a global expression replaced with what by gives for it.  The expression runs by the built-in exec, so that no
+  // text is handed to a method a page may replace.
+  function substitute(re, s, by) {
+    var out = '', from = 0, m;
+    while ((m = REGEXP_EXEC(re, s)) !== null) {
+      out += STRING_SLICE(s, from, m.index) + by(m[0]);
+      from = re.lastIndex;
+    }
+    return out + STRING_SLICE(s, from);
+  }
+  function blank() { return ' '; }
   // What the loader of import() uses (a page may replace these globals while a script of it is running).
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
   // What the prelude's own interfaces construct their objects and round their numbers with (a page may replace these globals).
   var REFLECT_CONSTRUCT = Reflect.construct, OBJECT_SET_PROTOTYPE_OF = Object.setPrototypeOf, MATH_ROUND = Math.round;
+  // An empty array for the prelude's own lists of nodes, which use nothing of the page's.
+  function nodeArray() { return OBJECT_SET_PROTOTYPE_OF([], null); }
+  // createElement as the engine has it, for the elements editing makes: they are the platform's own.
+  var NATIVE_CREATE_ELEMENT = g.Document ? UNCURRY(g.Document.prototype.createElement) : null;
   // A TypeError of a call of the platform as Blink throws one: its message starts with what failed (the context), and the first line of
   // its stack does not (the stack keeps the message the error was made with; the context is put on the message after, enumerable).
   function contextTypeError(context, message) {
@@ -130,7 +149,7 @@
   }
   // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether
   // a script paused one of the transition's own animations.
-  var vtAnimationsHook = null, vtPausedHook = null;
+  var vtAnimationsHook = null, vtPausedHook = null, cssAnimLifecycleHook = null;
   // The members of a set as an array, neither through the set's iterator nor through a setter a page may put on Array.prototype.
   function setValues(s) {
     var a = [], n = 0;

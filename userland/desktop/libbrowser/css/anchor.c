@@ -337,10 +337,14 @@ anchor_atom_read(
 		sum->expr.rlh = length.rlh;
 		sum->expr.vw = length.vw;
 		sum->expr.vh = length.vh;
+		sum->expr.vi = length.vi;
+		sum->expr.vb = length.vb;
 		sum->expr.vmin = length.vmin;
 		sum->expr.vmax = length.vmax;
 		sum->expr.cqw = length.cqw;
 		sum->expr.cqh = length.cqh;
+		sum->expr.cqi = length.cqi;
+		sum->expr.cqb = length.cqb;
 		sum->expr.cqmin = length.cqmin;
 		sum->expr.cqmax = length.cqmax;
 		reader->at++;
@@ -711,10 +715,14 @@ anchor_scale(
 	sum->expr.rlh *= factor;
 	sum->expr.vw *= factor;
 	sum->expr.vh *= factor;
+	sum->expr.vi *= factor;
+	sum->expr.vb *= factor;
 	sum->expr.vmin *= factor;
 	sum->expr.vmax *= factor;
 	sum->expr.cqw *= factor;
 	sum->expr.cqh *= factor;
+	sum->expr.cqi *= factor;
+	sum->expr.cqb *= factor;
 	sum->expr.cqmin *= factor;
 	sum->expr.cqmax *= factor;
 	sum->expr.percent *= factor;
@@ -748,10 +756,14 @@ anchor_add(
 	sum->expr.rlh += sign * other->expr.rlh;
 	sum->expr.vw += sign * other->expr.vw;
 	sum->expr.vh += sign * other->expr.vh;
+	sum->expr.vi += sign * other->expr.vi;
+	sum->expr.vb += sign * other->expr.vb;
 	sum->expr.vmin += sign * other->expr.vmin;
 	sum->expr.vmax += sign * other->expr.vmax;
 	sum->expr.cqw += sign * other->expr.cqw;
 	sum->expr.cqh += sign * other->expr.cqh;
+	sum->expr.cqi += sign * other->expr.cqi;
+	sum->expr.cqb += sign * other->expr.cqb;
 	sum->expr.cqmin += sign * other->expr.cqmin;
 	sum->expr.cqmax += sign * other->expr.cqmax;
 	sum->expr.percent += sign * other->expr.percent;
@@ -774,7 +786,8 @@ anchor_relative(
 	const struct css_anchor_expr *expr)
 {
 	return expr->ex != 0.0f || expr->lh != 0.0f || expr->rlh != 0.0f || expr->vw != 0.0f || expr->vh != 0.0f ||
-	    expr->vmin != 0.0f || expr->vmax != 0.0f || expr->cqw != 0.0f || expr->cqh != 0.0f ||
+	    expr->vi != 0.0f || expr->vb != 0.0f || expr->vmin != 0.0f || expr->vmax != 0.0f ||
+	    expr->cqw != 0.0f || expr->cqh != 0.0f || expr->cqi != 0.0f || expr->cqb != 0.0f ||
 	    expr->cqmin != 0.0f || expr->cqmax != 0.0f;
 }
 

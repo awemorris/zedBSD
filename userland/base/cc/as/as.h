@@ -108,6 +108,8 @@ struct as_target_ops {
 	int may_relax;
 	/* Like fill_code, but sees the assembly (the CPU's mode, for example); when not NULL it is used instead of fill_code. */
 	int (*fill_code_at)(struct as_ctx *ctx, unsigned char *out, size_t size);
+	/* Returns 1 when a relocation of type requires its target symbol to have type STT_TLS, 0 otherwise. */
+	int (*is_tls_reloc)(uint32_t type);
 };
 
 /*

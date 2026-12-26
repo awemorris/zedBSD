@@ -7,6 +7,9 @@
 
 /*
  * Owns traced inline CSS sources independently of primary or managed-child C engines.
+ *
+ * The sheet of an @import rule is made here too: a child of the sheet that holds the rule, with a rule model of its own, so
+ * that reading and writing it is decided by its own clean flag (the host's answer for the document that asks).
  */
 
 #include "bind/internal.h"
@@ -24,6 +27,10 @@ static void sheet_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int sheet_link_state(struct dom_element *element, struct bind_link_state *state);
 static int sheet_link_href(struct dom_element *element, struct vm_string **out);
 static int sheet_link_get(struct dom_element *element, struct bind_style_sheet **sheet);
+static int sheet_model_of_state(struct vm_heap *heap, const struct bind_link_state *state, struct css_rule_model **model, char **location);
+static struct bind_style_sheet *sheet_import_find(const struct bind_style_sheet *parent, uint32_t rule);
+static int sheet_import_ask(struct dom_document *document, struct bind_style_sheet *parent, uint32_t rule, const char *url, struct bind_style_sheet **sheet);
+static int sheet_import_build(struct dom_document *document, struct bind_style_sheet *parent, uint32_t rule, const struct bind_link_state *state, const struct wb_buffer *href, struct bind_style_sheet **sheet);
 
 /* This descriptor owns traced state storage without registering a permanent root; <style> and <link> sheets share it. */
 static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize, VM_CELL_FIXED };
@@ -98,6 +105,9 @@ bind_style_sheet_get(
 
 	/* Complete native ownership before publishing the current association. */
 	made->owner = element;
+	made->parent = NULL;
+	made->parent_rule = 0;
+	wb_vector_init(&made->imports, sizeof(struct bind_style_sheet *));
 	made->model = model;
 	made->original = units;
 
@@ -190,6 +200,13 @@ bind_style_sheet_note(
 	struct dom_node *top;
 	int connected;
 
+	/* The sheet of an @import reaches the page through the sheets that hold its rule, while they still list the rule. */
+	while (sheet->parent != NULL) {
+		if (!css_rule_model_present(sheet->parent->model, sheet->parent_rule))
+			return;
+		sheet = sheet->parent;
+	}
+
 	/* A saved old model can change independently without changing the owner's current association. */
 	owner = sheet->owner;
 	if (owner->style_sheet != &sheet->cell)
@@ -260,10 +277,21 @@ sheet_trace(
 	struct vm_cell *cell)
 {
 	struct bind_style_sheet *sheet;
+	struct bind_style_sheet *child;
+	size_t index;
 
-	/* The actual owner keeps its Document, binding realm and native identity graph reachable. */
+	/* The actual owner keeps its Document, binding realm and native identity graph reachable (an @import's sheet has none). */
 	sheet = (struct bind_style_sheet *)cell;
-	vm_heap_mark(heap, &sheet->owner->node.cell);
+	if (sheet->owner != NULL)
+		vm_heap_mark(heap, &sheet->owner->node.cell);
+
+	/* An @import's sheet keeps the sheet that holds its rule, and that one keeps the sheets of its rules. */
+	if (sheet->parent != NULL)
+		vm_heap_mark(heap, &sheet->parent->cell);
+	for (index = 0; index < sheet->imports.count; index++) {
+		child = *(struct bind_style_sheet **)wb_vector_at(&sheet->imports, index);
+		vm_heap_mark(heap, &child->cell);
+	}
 	if (sheet->href != NULL)
 		vm_heap_mark(heap, &sheet->href->cell);
 	if (sheet->media_text != NULL)
@@ -297,6 +325,7 @@ sheet_finalize(
 	sheet = (struct bind_style_sheet *)cell;
 	css_rule_model_destroy(sheet->model);
 	wb_units_release(&sheet->original);
+	wb_vector_release(&sheet->imports);
 	free(sheet->location);
 
 	/* Succeeded: no native source model or original Text buffer remains allocated. */
@@ -381,7 +410,6 @@ sheet_link_get(
 	struct bind_style_sheet *current;
 	struct bind_style_sheet *made;
 	struct css_rule_model *model;
-	struct wb_units units;
 	struct vm_heap *heap;
 	struct vm_cell *root;
 	struct vm_string *href;
@@ -421,21 +449,8 @@ sheet_link_get(
 		return error;
 
 	/* The sheet's text (a failed one has none) parsed into a model. */
-	wb_units_init(&units);
-	if (state.status == BIND_LINK_LOADED)
-		error = wb_utf8_to_units(state.bytes, state.length, &units);
-	model = NULL;
-	if (error == 0)
-		error = css_rule_model_create(&model, heap, units.data, units.length);
-	wb_units_release(&units);
-	location = NULL;
-	if (error == 0) {
-		location = strdup(state.location);
-		if (location == NULL)
-			error = ENOMEM;
-	}
+	error = sheet_model_of_state(heap, &state, &model, &location);
 	if (error != 0) {
-		css_rule_model_destroy(model);
 		vm_heap_remove_root(heap, &root);
 		return error;
 	}
@@ -452,6 +467,7 @@ sheet_link_get(
 	made->owner = element;
 	made->model = model;
 	wb_units_init(&made->original);
+	wb_vector_init(&made->imports, sizeof(struct bind_style_sheet *));
 	made->link = 1;
 	made->clean = state.clean;
 	made->location = location;
@@ -467,6 +483,172 @@ sheet_link_get(
 	vm_heap_remove_root(heap, &root);
 	if (error != 0)
 		return error;
+	*sheet = made;
+	return 0;
+}
+
+/* Parses the host's sheet (a failed one has no text) into a rule model and copies its location; on failure both are NULL. */
+static int
+sheet_model_of_state(
+	struct vm_heap *heap,
+	const struct bind_link_state *state,
+	struct css_rule_model **model,
+	char **location)
+{
+	struct wb_units units;
+	int error;
+
+	/* The text, then its rules. */
+	*model = NULL;
+	*location = NULL;
+	error = 0;
+	wb_units_init(&units);
+	if (state->status == BIND_LINK_LOADED)
+		error = wb_utf8_to_units(state->bytes, state->length, &units);
+	if (error == 0)
+		error = css_rule_model_create(model, heap, units.data, units.length);
+	wb_units_release(&units);
+
+	/* The key of the sheet in the host's table. */
+	if (error == 0) {
+		*location = strdup(state->location);
+		if (*location == NULL)
+			error = ENOMEM;
+	}
+	if (error != 0) {
+		css_rule_model_destroy(*model);
+		*model = NULL;
+		return error;
+	}
+
+	/* Succeeded: the caller owns both. */
+	return 0;
+}
+
+/* Finds the sheet made for a rule of a sheet, or NULL. */
+static struct bind_style_sheet *
+sheet_import_find(
+	const struct bind_style_sheet *parent,
+	uint32_t rule)
+{
+	struct bind_style_sheet *child;
+	size_t index;
+
+	/* One sheet at most for each rule. */
+	for (index = 0; index < parent->imports.count; index++) {
+		child = *(struct bind_style_sheet **)wb_vector_at(&parent->imports, index);
+		if (child->parent_rule == rule)
+			return child;
+	}
+
+	/* None made yet. */
+	return NULL;
+}
+
+/* Asks the host what the URL of an @import rule names and makes the sheet of what came; parent is rooted by the caller. */
+static int
+sheet_import_ask(
+	struct dom_document *document,
+	struct bind_style_sheet *parent,
+	uint32_t rule,
+	const char *url,
+	struct bind_style_sheet **sheet)
+{
+	const struct bind_style_sheet *top;
+	struct dom_element *element;
+	struct bind_window *window;
+	struct bind_link_state state;
+	struct wb_buffer href;
+	int error;
+
+	/* The element whose sheets these are, which must still be of this document, in a live window. */
+	top = parent;
+	while (top->parent != NULL)
+		top = top->parent;
+	element = top->owner;
+	window = document->view;
+	if (window == NULL || window->detached || window->host.import_sheet_state == NULL)
+		return 0;
+	if (element == NULL || element->node.document != document)
+		return 0;
+
+	/* What the host says; nothing to show until the sheet is there. */
+	memset(&state, 0, sizeof(state));
+	state.status = BIND_LINK_NONE;
+	wb_buffer_init(&href);
+	error = window->host.import_sheet_state(window->host.context, element, parent->location, url, &state, &href);
+	if (error == 0 && (state.status == BIND_LINK_LOADED || state.status == BIND_LINK_FAILED))
+		error = sheet_import_build(document, parent, rule, &state, &href, sheet);
+	wb_buffer_release(&href);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *sheet is the new sheet, or NULL. */
+	return 0;
+}
+
+/* Makes the sheet of an @import rule from the host's sheet and keeps it in the sheet that holds the rule (which is rooted). */
+static int
+sheet_import_build(
+	struct dom_document *document,
+	struct bind_style_sheet *parent,
+	uint32_t rule,
+	const struct bind_link_state *state,
+	const struct wb_buffer *href,
+	struct bind_style_sheet **sheet)
+{
+	const struct bind_style_sheet *above;
+	struct bind_style_sheet *made;
+	struct css_rule_model *model;
+	struct vm_heap *heap;
+	struct vm_string *string;
+	char *location;
+	int error;
+
+	/* A sheet that imports itself, straight or through others, has no sheet for that rule. */
+	for (above = parent; above != NULL; above = above->parent) {
+		if (above->location != NULL && strcmp(above->location, state->location) == 0)
+			return 0;
+	}
+
+	/* The rules of the sheet (a failed one has none). */
+	heap = document->heap;
+	error = sheet_model_of_state(heap, state, &model, &location);
+	if (error != 0)
+		return error;
+
+	/* Traced storage only after the fallible native work; nothing is allocated in the heap before the parent holds it. */
+	made = vm_heap_alloc(heap, &sheet_type, sizeof(*made));
+	if (made == NULL) {
+		css_rule_model_destroy(model);
+		free(location);
+		return ENOMEM;
+	}
+	memset((char *)made + sizeof(made->cell), 0, sizeof(*made) - sizeof(made->cell));
+	made->parent = parent;
+	made->parent_rule = rule;
+	wb_vector_init(&made->imports, sizeof(struct bind_style_sheet *));
+	wb_units_init(&made->original);
+	made->model = model;
+	made->location = location;
+
+	/* Whether the document may read the rules is the host's answer alone. */
+	made->clean = state->clean;
+
+	/* The parent keeps it (a failed push leaves it to the collector, which frees its model and location). */
+	error = wb_vector_push(&parent->imports, &made);
+	if (error != 0)
+		return ENOMEM;
+	vm_heap_barrier(heap, &parent->cell, made);
+
+	/* The href's string, made after the sheet is reachable, as it may collect. */
+	string = vm_string_from_utf8(heap, wb_buffer_string(href), href->length);
+	if (string == NULL)
+		return ENOMEM;
+	made->href = string;
+	vm_heap_barrier(heap, &made->cell, string);
+
+	/* Succeeded: the rule's sheet. */
 	*sheet = made;
 	return 0;
 }
@@ -529,15 +711,18 @@ bind_link_sheet_use(
 	struct dom_element *element,
 	const char *location,
 	struct wb_units *units,
-	enum bind_sheet_use *use)
+	enum bind_sheet_use *use,
+	struct bind_style_sheet **found)
 {
 	struct bind_style_sheet *sheet;
 
 	/* A link without a CSSOM sheet of that location is used as fetched. */
 	*use = BIND_SHEET_ORIGINAL;
+	*found = NULL;
 	sheet = (struct bind_style_sheet *)element->style_sheet;
 	if (sheet == NULL || !sheet->link || sheet->location == NULL || strcmp(sheet->location, location) != 0)
 		return 0;
+	*found = sheet;
 	if (sheet->disabled) {
 		*use = BIND_SHEET_DISABLED;
 		return 0;
@@ -548,6 +733,112 @@ bind_link_sheet_use(
 	return css_rule_model_text(sheet->model, units);
 }
 
+/*
+ * Tells how the cascade uses the sheet of one @import rule of parent's sheet: the rule that begins at start in the text the
+ * sheet is parsed from and whose import is at location.  A rule with no sheet made yet, or one made for another location, is
+ * used as fetched.
+ */
+int
+bind_import_sheet_use(
+	struct bind_style_sheet *parent,
+	size_t start,
+	const char *location,
+	struct wb_units *units,
+	enum bind_sheet_use *use,
+	struct bind_style_sheet **found)
+{
+	struct bind_style_sheet *sheet;
+	uint32_t rule;
+	int error;
+
+	/* A sheet with no sheets of its own rules has nothing to say. */
+	*use = BIND_SHEET_ORIGINAL;
+	*found = NULL;
+	if (parent == NULL || parent->imports.count == 0)
+		return 0;
+
+	/* The rule the cascade is at, and its sheet. */
+	rule = css_rule_model_import_at(parent->model, parent->changed, start);
+	if (rule == 0)
+		return 0;
+	sheet = sheet_import_find(parent, rule);
+	if (sheet == NULL || sheet->location == NULL || strcmp(sheet->location, location) != 0)
+		return 0;
+	*found = sheet;
+	if (sheet->disabled) {
+		*use = BIND_SHEET_DISABLED;
+		return 0;
+	}
+	if (!sheet->changed)
+		return 0;
+
+	/* The text the CSSOM left. */
+	*use = BIND_SHEET_EDITED;
+	error = css_rule_model_text(sheet->model, units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: units has the edited text. */
+	return 0;
+}
+
+/*
+ * Obtains the sheet of one @import rule of parent's model (rule is its identity there): the same object each time, made when
+ * first asked from what the host has for the URL the rule names.
+ */
+int
+bind_import_sheet_get(
+	struct dom_document *document,
+	struct bind_style_sheet *parent,
+	uint32_t rule,
+	struct bind_style_sheet **sheet)
+{
+	struct bind_style_sheet *child;
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	const uint16_t *source;
+	struct wb_buffer url;
+	size_t length;
+	int type;
+	int present;
+	int named;
+	int error;
+
+	/* A sheet made for the rule before is the rule's. */
+	*sheet = NULL;
+	child = sheet_import_find(parent, rule);
+	if (child != NULL) {
+		*sheet = child;
+		return 0;
+	}
+
+	/* Only an @import rule has one; a deleted rule keeps its source, so its sheet can still be made. */
+	error = css_rule_model_source(parent->model, rule, &source, &length, &type, &present);
+	if (error != 0 || type != 3)
+		return 0;
+
+	/* The sheet that holds the rule stays reachable while the URL is read and the sheet made. */
+	heap = document->heap;
+	root = &parent->cell;
+	error = vm_heap_add_root(heap, &root);
+	if (error != 0)
+		return error;
+
+	/* The URL as the sheet parser reads it, then what the host has for it. */
+	wb_buffer_init(&url);
+	named = 0;
+	error = css_rule_import_url(heap, source, length, &url, &named);
+	if (error == 0 && named)
+		error = sheet_import_ask(document, parent, rule, wb_buffer_string(&url), sheet);
+	wb_buffer_release(&url);
+	vm_heap_remove_root(heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *sheet is the rule's sheet, or NULL. */
+	return 0;
+}
+
 /* The media text that applies to a sheet now: what the CSSOM set, until the media attribute changes. */
 struct vm_string *
 bind_style_sheet_media_now(
@@ -555,6 +846,9 @@ bind_style_sheet_media_now(
 {
 	struct vm_string *attribute;
 
+	/* The sheet of an @import has no element, and no media of its own (the rule's media is its rule's). */
+	if (sheet->owner == NULL)
+		return NULL;
 	attribute = dom_attribute_ascii(sheet->owner, "media");
 	if (sheet->media_text != NULL && attribute == sheet->media_attribute)
 		return sheet->media_text;

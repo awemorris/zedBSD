@@ -2111,6 +2111,7 @@ test_v25_inline_asm_riscv64(void)
 	struct fixture f;
 	struct ir_asm *inline_asm;
 	static const char *const bad_clobbers[] = { "rax", "xmm0", "x10", "sp", "zero", "tp" };
+	static const char bad_i386_letters[] = "xfA";
 	unsigned index;
 	ir_vreg wide;
 	ir_vreg single;
@@ -2183,7 +2184,7 @@ test_v25_inline_asm_riscv64(void)
 	CHECK(strstr(f.text, "unknown letter 'f'") != NULL);
 	fixture_close(&f);
 
-	/* The letter Q is one of x86_64 alone: i386 does not have it. */
+	/* The letter Q (a register of a, b, c or d) is a letter of x86_64 and of i386. */
 	fixture_open_default(&f);
 	inline_asm = emit_simple_asm(&f, "nop", 0);
 	inline_asm->operands[0].letter = 'Q';
@@ -2195,9 +2196,19 @@ test_v25_inline_asm_riscv64(void)
 	inline_asm = emit_simple_asm(&f, "nop", 0);
 	inline_asm->operands[0].letter = 'Q';
 	finish(&f);
-	CHECK(has_rule(&f, "V25"));
-	CHECK(strstr(f.text, "unknown letter 'Q'") != NULL);
+	CHECK(is_clean(&f));
 	fixture_close(&f);
+
+	/* The letters i386 does not take: x of x86_64's vector registers, f and A of the other targets. */
+	for (index = 0; index < sizeof(bad_i386_letters) - 1; index++) {
+		fixture_open(&f, &zc_target_i386, IR_I32, 0);
+		inline_asm = emit_simple_asm(&f, "nop", 0);
+		inline_asm->operands[0].letter = bad_i386_letters[index];
+		finish(&f);
+		CHECK(has_rule(&f, "V25"));
+		CHECK(strstr(f.text, "unknown letter") != NULL);
+		fixture_close(&f);
+	}
 
 	/* A clobber of another target, a spelling that is not canonical and a register the compiler keeps. */
 	for (index = 0; index < sizeof(bad_clobbers) / sizeof(bad_clobbers[0]); index++) {

@@ -216,8 +216,10 @@ static void append_mark(struct xbuf *out, unsigned char mark);
 static char *buffer_string(const struct xbuf *in, unsigned char **quoted);
 static void buffer_free(struct xbuf *buffer);
 static void split_fields(struct expander *x, const struct xbuf *in, struct sh_field_list *fields);
-static int split_class(const char *ifs, const struct xbuf *in, size_t index);
-static size_t skip_split_white(const char *ifs, const struct xbuf *in, size_t index);
+static int ifs_is_ascii(const char *ifs);
+static int ifs_contains(const char *ifs, size_t ifs_length, const char *character, size_t step);
+static int split_class(const char *ifs, size_t ifs_length, int ascii_ifs, const struct xbuf *in, size_t index, size_t *step_out);
+static size_t skip_split_white(const char *ifs, size_t ifs_length, int ascii_ifs, const struct xbuf *in, size_t index);
 static void field_add(struct sh_field_list *fields, const struct xbuf *in);
 static int positional_null(struct expander *x);
 static const char *lookup(struct expander *x, const char *name);
@@ -3020,15 +3022,22 @@ append_list(
 	struct xbuf *out)
 {
 	const char *ifs;
+	size_t separator_length;
+	size_t byte;
 	int index;
 
-	/* "$*": one field, joined. */
+	/* "$*": one field, joined by the first character of IFS. */
 	if (quoted && which == '*') {
 		ifs = ifs_value(x);
+		separator_length = 0;
+		if (ifs[0] != '\0')
+			separator_length = sh_character_length(ifs, strlen(ifs));
 		append_mark(out, X_KEEP);
 		for (index = 0; index < count; index++) {
-			if (index > 0 && ifs[0] != '\0')
-				append_char(out, ifs[0], X_QUOTED);
+			if (index > 0) {
+				for (byte = 0; byte < separator_length; byte++)
+					append_char(out, ifs[byte], X_QUOTED);
+			}
 			append_value(out, values[index], 1);
 		}
 
@@ -3060,8 +3069,12 @@ split_fields(
 {
 	struct xbuf field;
 	const char *ifs;
+	size_t ifs_length;
 	size_t index;
 	size_t scan;
+	size_t step;
+	size_t byte;
+	int ascii_ifs;
 	int have;
 	int class;
 	int white;
@@ -3069,6 +3082,8 @@ split_fields(
 	/* Walks the expanded text, cutting fields at IFS characters that no quote protects. */
 	memset(&field, 0, sizeof(field));
 	ifs = ifs_value(x);
+	ifs_length = strlen(ifs);
+	ascii_ifs = ifs_is_ascii(ifs);
 	have = 0;
 	index = 0;
 	while (index < in->length) {
@@ -3090,11 +3105,14 @@ split_fields(
 		}
 
 		/* A character of the field. */
-		class = split_class(ifs, in, index);
+		step = 1U;
+		class = split_class(ifs, ifs_length, ascii_ifs, in, index, &step);
 		if (class == SPLIT_NONE) {
-			append_char(&field, in->data[index], in->attr[index]);
+			for (byte = 0; byte < step; byte++)
+				append_char(&field, in->data[index + byte],
+					    in->attr[index + byte]);
 			have = 1;
-			index++;
+			index += step;
 			continue;
 		}
 
@@ -3102,12 +3120,14 @@ split_fields(
 		 * A separator: white space, then at most one other IFS
 		 * character and the white space after it.
 		 */
-		scan = skip_split_white(ifs, in, index);
+		scan = skip_split_white(ifs, ifs_length, ascii_ifs, in, index);
 		white = 1;
-		class = split_class(ifs, in, scan);
+		step = 1U;
+		class = split_class(ifs, ifs_length, ascii_ifs, in, scan, &step);
 		if (class == SPLIT_OTHER) {
 			white = 0;
-			scan = skip_split_white(ifs, in, scan + 1U);
+			scan = skip_split_white(ifs, ifs_length, ascii_ifs, in,
+						scan + step);
 		}
 
 		/* It ends a field; one of white space alone needs a field. */
@@ -3124,32 +3144,114 @@ split_fields(
 	buffer_free(&field);
 }
 
+/* Reports whether every byte of IFS is ASCII, allowing single-byte matching. */
+static int
+ifs_is_ascii(
+	const char *ifs)
+{
+	const unsigned char *cursor;
+
+	/* Any byte with the high bit set needs character-level matching. */
+	for (cursor = (const unsigned char *)ifs; *cursor != '\0'; cursor++) {
+		if (*cursor >= 0x80U)
+			return 0;
+	}
+
+	/* Succeeded: all bytes are ASCII. */
+	return 1;
+}
+
+/* Reports whether the character of step bytes appears as a character in IFS. */
+static int
+ifs_contains(
+	const char *ifs,
+	size_t ifs_length,
+	const char *character,
+	size_t step)
+{
+	size_t position;
+	size_t item_step;
+	int different;
+
+	/* Walks IFS character by character, stepping broken sequences one byte at a time. */
+	position = 0;
+	while (position < ifs_length) {
+		item_step = sh_character_length(ifs + position,
+						ifs_length - position);
+		if (item_step == step) {
+			different = memcmp(ifs + position, character, step);
+			if (different == 0)
+				return 1;
+		}
+		position += item_step;
+	}
+
+	/* Not present in IFS. */
+	return 0;
+}
+
 /* Classifies an entry of the buffer for field splitting. */
 static int
 split_class(
 	const char *ifs,
+	size_t ifs_length,
+	int ascii_ifs,
 	const struct xbuf *in,
-	size_t index)
+	size_t index,
+	size_t *step_out)
 {
 	const char *found;
+	size_t step;
+	size_t offset;
 	char value;
+	int present;
+
+	/* Defaults to a single byte step. */
+	*step_out = 1U;
 
 	/* Only characters of unquoted expansions are split. */
 	if (index >= in->length)
 		return SPLIT_NONE;
 	if ((in->attr[index] & X_SPLIT) == 0)
 		return SPLIT_NONE;
-
-	/* At the characters of IFS. */
-	value = in->data[index];
-	if (value == '\0' || ifs[0] == '\0')
+	if (ifs_length == 0)
 		return SPLIT_NONE;
-	found = strchr(ifs, value);
-	if (found == NULL)
+
+	/* Fast path when IFS holds ASCII bytes only. */
+	value = in->data[index];
+	if (ascii_ifs) {
+		if (value == '\0' || (unsigned char)value >= 0x80U)
+			return SPLIT_NONE;
+		found = strchr(ifs, value);
+		if (found == NULL)
+			return SPLIT_NONE;
+		if (value == ' ' || value == '\t' || value == '\n')
+			return SPLIT_WHITE;
+		return SPLIT_OTHER;
+	}
+
+	/* Decodes one character (broken byte sequences step one byte at a time). */
+	if (value == '\0')
+		return SPLIT_NONE;
+	step = sh_character_length(in->data + index, in->length - index);
+
+	/* Keeps the step within unquoted bytes without crossing marks. */
+	for (offset = 1U; offset < step; offset++) {
+		if ((in->attr[index + offset] & (X_BREAK | X_KEEP)) != 0 ||
+		    (in->attr[index + offset] & X_SPLIT) == 0) {
+			step = offset;
+			break;
+		}
+	}
+	*step_out = step;
+
+	/* Checks whether this character is in IFS. */
+	present = ifs_contains(ifs, ifs_length, in->data + index, step);
+	if (!present)
 		return SPLIT_NONE;
 
 	/* White space, or another separator. */
-	if (value == ' ' || value == '\t' || value == '\n')
+	if (step == 1U && (value == ' ' || value == '\t' || value == '\n'))
 		return SPLIT_WHITE;
 	return SPLIT_OTHER;
 }
@@ -3158,17 +3260,21 @@ split_class(
 static size_t
 skip_split_white(
 	const char *ifs,
+	size_t ifs_length,
+	int ascii_ifs,
 	const struct xbuf *in,
 	size_t index)
 {
+	size_t step;
 	int class;
 
 	/* Each one. */
 	for (;;) {
-		class = split_class(ifs, in, index);
+		step = 1U;
+		class = split_class(ifs, ifs_length, ascii_ifs, in, index, &step);
 		if (class != SPLIT_WHITE)
 			break;
-		index++;
+		index += step;
 	}
 
 	/* Succeeded: the first other entry. */

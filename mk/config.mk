@@ -202,6 +202,9 @@ CONFIG_DRIVER_RPI5_ETHERNET       ?= n
 #  - Depends: CONFIG_KERN_NET_ETHERNET
 CONFIG_DRIVER_VF2_ETHERNET        ?= n
 
+# [Moonphaser SoC v1 SD card slot driver]
+CONFIG_DRIVER_MP1_SDIO            ?= n
+
 # [PC/AT NE2000-compatible ISA Ethernet driver]
 #  - Depends: CONFIG_KERN_NET
 #  - Depends: CONFIG_KERN_NET_ETHERNET
@@ -310,6 +313,10 @@ CONFIG_DRIVER_VF2_GPU_VPU         ?= n
 #  - Depends: CONFIG_DRIVER_GPU
 #  - Depends: CONFIG_DRIVER_PCI
 CONFIG_DRIVER_PCI_GHCI            ?= n
+
+# [GHCI GPU driver on a device tree node]
+#  - Depends: CONFIG_DRIVER_GPU
+CONFIG_DRIVER_FDT_GHCI            ?= n
 
 # [Venus GPU Driver]
 #  - Depends: CONFIG_DRIVER_GPU

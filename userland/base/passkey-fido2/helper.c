@@ -6,7 +6,7 @@
  */
 
 /*
- * The device helper (fido2.h; ws172-p003; docs/architecture/security.md,
+ * The device helper (fido2.h; docs/architecture/security.md,
  * "The parts", "The security key").  A child of passkey-fido2: it gives up
  * root for _passkey inside the empty root /var/empty, may start no
  * process, and holds only the keys' descriptors (opened and claimed by
@@ -19,17 +19,22 @@
  * register, exactly one key must be there; it makes a new credential with
  * the PIN, and the authenticator data goes back as the key gave it.
  *
- * A key may also be held to an NFC reader (ws199-p001 section 5, BUG-286):
+ * A key may also be held to an NFC reader:
  * passkey-fido2 attached the readers' slots, and the helper powers a card
  * and selects its FIDO applet (pk_os_card_select), a slot whose card does
  * not answer (a reader's SAM slot, a card that is not a key) being let go.
- * A card on the reader is the user's presence for the key (the user's
- * decision of 2026-10-10: a card left on the reader counts as a touch), so
- * to log in the cards already there are asked after the USB keys; when no
- * key answers at all, the helper says "touch" (touch the key, or hold it
- * to the reader) and waits for a card to come until the touch's time is
- * nearly out.  To register, a card already there counts as the one key,
- * and with no key at all the helper waits for one the same way.
+ * A card on the reader is the user's presence for the key (a card left on
+ * the reader counts as a touch), so to log in the cards already there are
+ * asked after the USB keys; when no key answers at all, the helper says
+ * "touch" (touch the key, or hold it to the reader) and waits for a card to
+ * come until the touch's time is nearly out.  To register, a card already
+ * there counts as the one key, and with no key at all the helper waits for
+ * one the same way.
+ *
+ * sudo's request (the job's fresh_card) takes no card that was lying on a
+ * reader: after the USB keys, unless one of them holds one of the
+ * credentials, the helper says "touch" and waits for a card to be put on a
+ * reader (tap.c), asking each new one and letting a wrong one go.
  */
 
 #include "fido2.h"
@@ -77,6 +82,7 @@ static int helper_open_card(struct fido2_devices *devices, size_t index, struct 
 static int helper_ready(struct helper_key *key);
 static void helper_release(struct fido2_devices *devices, struct helper_key *key);
 static int helper_wait_card(struct fido2_devices *devices, size_t *index);
+static int helper_wait_fresh_card(struct fido2_devices *devices, struct fido2_tap *taps, size_t *index);
 static void helper_touch(void);
 static int helper_one(struct fido2_devices *devices, struct helper_key *key, int wait);
 static void helper_info(struct fido2_devices *devices);
@@ -118,7 +124,7 @@ fido2_helper(
 		_exit(2);
 	}
 
-	/* sessiond's end of the work: the key's command under way is cancelled, and the job ends with the key's answer (ws199-p001). */
+	/* sessiond's end of the work: the key's command under way is cancelled, and the job ends with the key's answer. */
 	memset(&ending, 0, sizeof(ending));
 	ending.sa_handler = helper_terminated;
 	sigemptyset(&ending.sa_mask);
@@ -368,6 +374,74 @@ helper_wait_card(
 	}
 }
 
+/*
+ * Waits, until the touch's time is nearly out, for a card to be put on one
+ * of the slots: one that was lying there is not taken.  taps holds what was
+ * seen of each slot, kept from one wait to the next.  Returns 0 with its
+ * slot in *index, ETIMEDOUT, ENODEV when no slot is left, or ECANCELED.
+ */
+static int
+helper_wait_fresh_card(
+	struct fido2_devices *devices,
+	struct fido2_tap *taps,
+	size_t *index)
+{
+	uint64_t deadline;
+	uint64_t now;
+	size_t count;
+	size_t slot;
+	int present;
+	int fresh;
+	int error;
+
+	/* The time left for it, the same as the wait for any card. */
+	deadline = helper_started_ms + FIDO2_TOUCH_MS - HELPER_TAP_SPARE_MS;
+	for (;;) {
+		/* One look at each slot still there. */
+		count = 0U;
+		for (slot = 0U; slot < devices->card_count; slot++) {
+			if (devices->cards[slot].descriptor < 0)
+				continue;
+
+			/* What the reader says now; a reader that went is looked at no more. */
+			error = pk_os_card_present(&devices->cards[slot], &present);
+			if (error == ENODEV) {
+				devices->cards[slot].descriptor = -1;
+				continue;
+			}
+
+			/* Any other failure says nothing: not "empty", and the count starts anew. */
+			count++;
+			if (error != 0) {
+				memset(&taps[slot], 0, sizeof(taps[slot]));
+				continue;
+			}
+
+			/* A card put on the reader just now is the one. */
+			now = helper_now_ms();
+			fresh = fido2_tap_step(&taps[slot], present, now);
+			if (fresh) {
+				*index = slot;
+				return 0;
+			}
+		}
+
+		/* None left to wait on. */
+		if (count == 0U)
+			return ENODEV;
+
+		/* The time of the touch is over. */
+		now = helper_now_ms();
+		if (now >= deadline)
+			return ETIMEDOUT;
+
+		/* The next look, a little later; the end of the work stops the wait. */
+		(void)poll(NULL, 0, (int)FIDO2_TAP_STEP_MS);
+		if (helper_ended)
+			return ECANCELED;
+	}
+}
+
 /* Tells passkey-fido2, once, that the user is to touch the key (or hold it to the reader). */
 static void
 helper_touch(void)
@@ -397,6 +471,7 @@ helper_assert(
 	const struct fido2_job *job)
 {
 	static struct helper_key key;
+	static struct fido2_tap taps[PK_OS_DEVICES_MAX];
 	struct pk_assertion_request request;
 	struct pk_assertion_reply reply;
 	char line[FIDO2_MESSAGE_MAX];
@@ -411,6 +486,7 @@ helper_assert(
 	int present;
 	int tapped;
 	int found;
+	int waited;
 	int error;
 
 	/* The silent question: which key holds one of the credentials (without the user, without the PIN). */
@@ -432,8 +508,8 @@ helper_assert(
 			found = 1;
 	}
 
-	/* The cards on a reader now, asked the same; one that holds none is let go. */
-	for (slot = 0U; slot < devices->card_count && !found; slot++) {
+	/* The cards on a reader now, asked the same (not for sudo's request); one that holds none is let go. */
+	for (slot = 0U; slot < devices->card_count && !found && !job->fresh_card; slot++) {
 		error = pk_os_card_present(&devices->cards[slot], &present);
 		if (error != 0 || !present)
 			continue;
@@ -449,6 +525,39 @@ helper_assert(
 
 		/* Not this account's key: let go. */
 		helper_release(devices, &key);
+	}
+
+	/* sudo's request: a card put on a reader from now on, each new one asked the same, whatever the USB keys answered. */
+	waited = 0;
+	if (!found && job->fresh_card && devices->card_count != 0U) {
+		helper_touch();
+		for (;;) {
+			waited = helper_wait_fresh_card(devices, taps, &slot);
+			if (waited != 0)
+				break;
+			error = helper_open_card(devices, slot, &key);
+			if (error != 0)
+				continue;
+			error = pk_ctap2_get_assertion(&key.device, &request, &reply);
+			if (error == 0) {
+				found = 1;
+				break;
+			}
+
+			/* Not this account's key: let go. */
+			helper_release(devices, &key);
+		}
+	}
+
+	/* How the wait for a new card ended is the answer: the time, the end of the work, or no reader left. */
+	if (!found && job->fresh_card) {
+		if (waited == ETIMEDOUT)
+			helper_fail("timeout");
+		else if (waited == ECANCELED)
+			helper_fail("canceled");
+		else
+			helper_fail("no-key");
+		return;
 	}
 
 	/* No key answered at all: one held to a reader during the attempt, each that comes asked the same. */
@@ -486,7 +595,7 @@ helper_assert(
 		return;
 	}
 
-	/* The PIN to that key alone, when one is asked (ws199-p001: the account's key may sign in without it). */
+	/* The PIN to that key alone, when one is asked (the account's key may sign in without it). */
 	token_size = 0U;
 	if (job->pin[0] != '\0') {
 		error = helper_token(&key, job, PK_PERMISSION_GET_ASSERTION, token, &token_size);
@@ -703,8 +812,7 @@ helper_one(
 }
 
 /*
- * Tells what the keys there are (Settings' wizards, ws199-p001 section
- * 4.1): how many, and for one key whether it has a PIN, its retries and
+ * Tells what the keys there are (for Settings' wizards): how many, and for one key whether it has a PIN, its retries and
  * its PIN's fewest characters; the PIN is never sent.
  */
 static void
@@ -849,7 +957,7 @@ helper_pin(
 }
 
 /*
- * Resets the one key (ws199-p001 section 4.5): passkey-fido2 saw it come
+ * Resets the one key: passkey-fido2 saw it come
  * back a moment ago, so the key still takes the reset.  First, within a
  * short time, which of the job's credentials the key holds (each asked
  * alone, without the user); then authenticatorReset with the touch; the
@@ -912,7 +1020,7 @@ helper_reset(
 }
 
 /*
- * Tells whose the one key there is (ws199-p001 section 4.2): which of the
+ * Tells whose the one key there is: which of the
  * job's groups (the accounts, in order) it holds a credential of, each
  * asked silently (without the user, without the PIN), the allow list cut
  * to what the key takes at once; and the first group's answer, which
@@ -1127,7 +1235,7 @@ helper_reason(
 {
 	uint8_t status;
 
-	/* The work ended by sessiond, a PIN the library refused before the key saw it, and the key's own answers (ws199-p001 section 4.6). */
+	/* The work ended by sessiond, a PIN the library refused before the key saw it, and the key's own answers. */
 	if (error == ECANCELED)
 		return "canceled";
 	if (error == EINVAL)

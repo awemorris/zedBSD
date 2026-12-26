@@ -83,6 +83,9 @@ struct canvas_glyphs {
 	struct vec_coverage cover;
 };
 
+static int canvas_glyph_embolden_radius(struct text_system *system, const struct text_font *font, int face, unsigned index, int bold, const float linear[4]);
+static void canvas_glyph_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
+static int canvas_glyph_embolden(struct canvas_glyph_image *image, int radius);
 static int canvas_glyph_draw(struct canvas_glyphs *glyphs, struct text_system *system, const struct text_font *font, uint32_t code_point, const struct canvas_glyph_key *key, const float linear[4], struct canvas_glyph_image *image, int *cacheable);
 static int canvas_glyph_fits(const struct truetype_glyph_outline *outline, double scale, const float linear[4]);
 static int canvas_glyph_mask(struct canvas_glyphs *glyphs, struct canvas_glyph_image *image);
@@ -291,14 +294,151 @@ canvas_glyph_draw(
 		from = outline.contour_ends[contour] + 1U;
 	}
 
-	/* The path's coverage, made into the mask. */
+	/* The path's coverage, made into the mask, then synthetically emboldened when bold without a bold face. */
 	error = canvas_glyph_mask(glyphs, image);
 	if (error == ENOMEM)
 		return ENOMEM;
 	if (error != 0)
 		*cacheable = 0;
+	if (error == 0 && image->mask != NULL) {
+		int radius;
+
+		radius = canvas_glyph_embolden_radius(system, font, face, key->index, key->bold, linear);
+		if (radius > 0) {
+			error = canvas_glyph_embolden(image, radius);
+			if (error == ENOMEM)
+				return ENOMEM;
+			if (error != 0)
+				*cacheable = 0;
+		}
+	}
 
 	/* Succeeded: the image of the glyph, which may have no ink. */
+	return 0;
+}
+
+/*
+ * Computes the synthetic emboldening radius in 1/256 pixels for a bold glyph
+ * whose face has no bold companion, matching the text system's emboldening.
+ */
+static int
+canvas_glyph_embolden_radius(
+	struct text_system *system,
+	const struct text_font *font,
+	int face,
+	unsigned index,
+	int bold,
+	const float linear[4])
+{
+	double sx;
+	double sy;
+	double drawn;
+	double ratio;
+
+	if (!bold || face < 0 || face >= TEXT_FACES || system->faces[face].face == NULL)
+		return 0;
+	if (truetype_glyph_bold_face(system->faces[face].face, index))
+		return 0;
+	sx = hypot((double)linear[0], (double)linear[1]);
+	sy = hypot((double)linear[2], (double)linear[3]);
+	drawn = (double)font->size * 0.5 * (sx + sy);
+	if (drawn <= 0.0)
+		return 0;
+	ratio = 1.0 / 24.0;
+	if (drawn >= 36.0)
+		ratio = 1.0 / 32.0;
+	else if (drawn > 9.0)
+		ratio = 1.0 / 24.0 + (drawn - 9.0) * (1.0 / 32.0 - 1.0 / 24.0) / 27.0;
+	return (int)(drawn * ratio * 128.0 + 0.5);
+}
+
+/* Dilates one row or column of coverage bytes by radius (in 1/256 pixels). */
+static void
+canvas_glyph_spread(
+	uint8_t *line,
+	size_t step,
+	int count,
+	int radius,
+	uint8_t *copy)
+{
+	int whole;
+	int value;
+	int next;
+	int k;
+	int x;
+
+	for (x = 0; x < count; x++)
+		copy[x] = line[(size_t)x * step];
+	whole = radius >> 8;
+	for (x = 0; x < count; x++) {
+		value = 0;
+		for (k = x - whole; k <= x + whole; k++) {
+			if (k >= 0 && k < count && copy[k] > value)
+				value = copy[k];
+		}
+		next = 0;
+		k = x - whole - 1;
+		if (k >= 0)
+			next = copy[k];
+		k = x + whole + 1;
+		if (k < count && copy[k] > next)
+			next = copy[k];
+		if (next > value)
+			value += ((next - value) * (radius & 255) + 128) >> 8;
+		line[(size_t)x * step] = (uint8_t)value;
+	}
+}
+
+/* Replaces image->mask with a padded, synthetically emboldened copy. */
+static int
+canvas_glyph_embolden(
+	struct canvas_glyph_image *image,
+	int radius)
+{
+	struct canvas_mask *old_mask;
+	struct canvas_mask *grown;
+	uint8_t *copy;
+	int margin;
+	int width;
+	int height;
+	int y;
+	int x;
+
+	old_mask = image->mask;
+	margin = (radius + 255) >> 8;
+	if (margin <= 0)
+		return 0;
+	width = old_mask->width + 2 * margin;
+	height = old_mask->height + 2 * margin;
+	if (width > CANVAS_GLYPH_SIDE_MAX || height > CANVAS_GLYPH_SIDE_MAX) {
+		canvas_mask_release(old_mask);
+		image->mask = NULL;
+		image->large = 1;
+		return 0;
+	}
+	grown = canvas_mask_create(width, height);
+	if (grown == NULL)
+		return ENOMEM;
+	grown->kept = 1;
+	for (y = 0; y < old_mask->height; y++) {
+		memcpy(grown->alpha + (size_t)(y + margin) * (size_t)width + (size_t)margin,
+		    old_mask->alpha + (size_t)y * (size_t)old_mask->width,
+		    (size_t)old_mask->width);
+	}
+	copy = malloc((size_t)(width > height ? width : height));
+	if (copy == NULL) {
+		canvas_mask_release(grown);
+		return ENOMEM;
+	}
+	for (y = 0; y < height; y++)
+		canvas_glyph_spread(grown->alpha + (size_t)y * (size_t)width, 1U, width, radius, copy);
+	for (x = 0; x < width; x++)
+		canvas_glyph_spread(grown->alpha + (size_t)x, (size_t)width, height, radius, copy);
+	free(copy);
+	canvas_mask_release(old_mask);
+	image->mask = grown;
+	image->left -= margin;
+	image->top -= margin;
 	return 0;
 }
 

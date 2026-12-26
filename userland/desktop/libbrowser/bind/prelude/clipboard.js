@@ -8,7 +8,7 @@
   // emptied and stays so.  Nothing here asks for the clipboard's text: the natives have no call that gives it.
   if (g.navigator && typeof g.Document === 'function') (function () {
     var OWN = 0, WRITE = 1, READ = 2, GONE = 3;      // what a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over
-    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3;
+    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7;
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
 
@@ -24,12 +24,14 @@
       if (type === 'text') return 'text/plain';
       return type === 'url' ? 'text/uri-list' : type;
     }
-    function find(s, type) { for (var i = 0; i < s.entries.length; i++) if (s.entries[i].type === type) return i; return -1; }
+    function isFile(v) { return typeof g.File === 'function' && v instanceof g.File; }
+    function find(s, type) { for (var i = 0; i < s.entries.length; i++) if (s.entries[i].kind === 'string' && s.entries[i].type === type) return i; return -1; }
     function writable(s) { return s.mode === OWN || s.mode === WRITE; }
-    // The entries changed: the types are made again, and the list's numbered items are the entries of now.
+    // The entries changed: the types and files are made again, and the list's numbered items are the entries of now.
     function changed(s) {
       var i, list = s.list;
       s.types = null;
+      s.files = null;
       if (!list) return;
       for (i = 0; i < s.entries.length; i++) REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: itemOf(s, s.entries[i]), writable: false, enumerable: true, configurable: true });
       for (; i < s.shown; i++) REFLECT_DELETE_PROPERTY(list, i);   // a list the page froze keeps its old items, which answer nothing
@@ -38,7 +40,7 @@
     function put(s, type, text) {
       var i = find(s, type);
       if (i >= 0) SPLICE(s.entries, i, 1);
-      push(s.entries, { type: type, text: text, item: null });
+      push(s.entries, { kind: 'string', type: type, text: text, file: null, item: null });
       changed(s);
     }
     function create(mode) {
@@ -67,16 +69,39 @@
       return s.list;
     }, undefined);
     accessor(DataTransfer, 'types', function () {
-      var s = of(TRANSFERS, this), i, a;
-      if (!s.types) { a = []; for (i = 0; i < s.entries.length; i++) push(a, s.entries[i].type); s.types = FREEZE(a); }
+      var s = of(TRANSFERS, this), i, a, hasFile = false;
+      if (!s.types) {
+        a = [];
+        for (i = 0; i < s.entries.length; i++) {
+          if (s.entries[i].kind === 'file') hasFile = true;
+          else push(a, s.entries[i].type);
+        }
+        if (hasFile) push(a, 'Files');
+        s.types = FREEZE(a);
+      }
       return s.types;
     }, undefined);
-    accessor(DataTransfer, 'files', function () { var s = of(TRANSFERS, this); if (!s.files) s.files = FREEZE([]); return s.files; }, undefined);
+    accessor(DataTransfer, 'files', function () {
+      var s = of(TRANSFERS, this), i, a;
+      if (!s.files) {
+        a = [];
+        for (i = 0; i < s.entries.length; i++) {
+          if (s.entries[i].kind === 'file') push(a, s.entries[i].file);
+        }
+        s.files = FREEZE(a);
+      }
+      return s.files;
+    }, undefined);
     def(DataTransfer.prototype, 'clearData', function clearData(format = undefined) {
-      var s = of(TRANSFERS, this), i;
+      var s = of(TRANSFERS, this), i, kept;
       if (!writable(s)) return;
-      if (format === undefined) s.entries = [];
-      else if ((i = find(s, kind(format))) >= 0) SPLICE(s.entries, i, 1);
+      if (format === undefined) {
+        kept = [];
+        for (i = 0; i < s.entries.length; i++) if (s.entries[i].kind === 'file') push(kept, s.entries[i]);
+        s.entries = kept;
+      } else if ((i = find(s, kind(format))) >= 0) {
+        SPLICE(s.entries, i, 1);
+      }
       changed(s);
     });
     def(DataTransfer.prototype, 'getData', function getData(format) {
@@ -103,13 +128,13 @@
     }
     // An item answers while its entry is in the list of an event that lasts.
     function live(self) { var it = of(ITEMS, self), i; for (i = 0; i < it.of.entries.length; i++) if (it.of.entries[i] === it.entry) return it.entry; return null; }
-    accessor(DataTransferItem, 'kind', function () { return live(this) ? 'string' : ''; }, undefined);
+    accessor(DataTransferItem, 'kind', function () { var e = live(this); return e ? e.kind : ''; }, undefined);
     accessor(DataTransferItem, 'type', function () { var e = live(this); return e ? e.type : ''; }, undefined);
-    def(DataTransferItem.prototype, 'getAsFile', function getAsFile() { of(ITEMS, this); return null; });
+    def(DataTransferItem.prototype, 'getAsFile', function getAsFile() { var e = live(this); return e && e.kind === 'file' ? e.file : null; });
     def(DataTransferItem.prototype, 'getAsString', function getAsString(callback) {
       var e = live(this), text;
       need(arguments, 1, 'getAsString', 'DataTransferItem');
-      if (typeof callback !== 'function' || !e) return;
+      if (typeof callback !== 'function' || !e || e.kind !== 'string') return;
       text = e.text;
       SET_TIMEOUT(function () { callback(text); }, 0);
     });
@@ -121,6 +146,13 @@
     accessor(DataTransferItemList, 'length', function () { return of(LISTS, this).entries.length; }, undefined);
     def(DataTransferItemList.prototype, 'add', function add(data, type) {
       var s = of(LISTS, this);
+      if (arguments.length === 1) {
+        if (!isFile(data)) throw new SAFE_TYPE_ERROR("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.");
+        if (!writable(s)) return null;
+        push(s.entries, { kind: 'file', type: STRING_TO_LOWER_CASE(`${data.type}`), text: '', file: data, item: null });
+        changed(s);
+        return itemOf(s, s.entries[s.entries.length - 1]);
+      }
       need(arguments, 2, 'add', 'DataTransferItemList');
       data = `${data}`;
       type = STRING_TO_LOWER_CASE(`${type}`);
@@ -162,16 +194,19 @@
     // looking at what a page put in the way of the interfaces; the end of the event, which empties the DataTransfer and gives the plain
     // text a listener of a copy left there (null: none); and the selection's text.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6;
+    // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
+    var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     native.setClipboardHook(function (step, value, data) {
       var n, dt, s, i, e;
       if (step === TARGET) {
         n = SELECTION.focus(g.document);
-        if (n && n.nodeType !== 1) n = n.parentNode;
-        return n && n.nodeType === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
+        if (n && NODE_KIND(n) !== 1) n = NODE_PARENT(n);
+        if (n && SHADOW_HOST && NODE_KIND(n) === 11) n = SHADOW_HOST(n);
+        return n && NODE_KIND(n) === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
       }
       if (step === TRANSFER) {
         dt = create(value === undefined ? WRITE : READ);
-        if (typeof value === 'string') push(WEAK_MAP_GET(TRANSFERS, dt).entries, { type: 'text/plain', text: value, item: null });
+        if (typeof value === 'string') push(WEAK_MAP_GET(TRANSFERS, dt).entries, { kind: 'string', type: 'text/plain', text: value, file: null, item: null });
         return dt;
       }
       if (step === EVENT) {
@@ -224,17 +259,18 @@
       configurable: true, enumerable: true
     });
 
-    // execCommand and its queries, of the clipboard's commands and selectAll (a script cannot paste).
-    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL }, running = false;
+    // execCommand and its queries, of the clipboard's commands, selectAll and editing commands (a script cannot paste).
+    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML }, running = false;
     function command(name) { return COMMANDS[STRING_TO_LOWER_CASE(`${name}`)]; }
     function method(name, f) { if (!(name in g.Document.prototype)) def(g.Document.prototype, name, f); }
     method('execCommand', { execCommand(name) {
-      var c, done = false;
+      var c, v, done = false;
       need(arguments, 1, 'execCommand', 'Document');
       c = command(name);
       if (c === undefined || this !== g.document || running) return false;
+      v = arguments.length >= 3 && arguments[2] !== undefined ? `${arguments[2]}` : '';
       running = true;
-      try { done = native.clipboardCommand(c); } finally { running = false; }
+      try { done = native.clipboardCommand(c, v); } finally { running = false; }
       return done;
     } }.execCommand);
     method('queryCommandSupported', { queryCommandSupported(name) { need(arguments, 1, 'queryCommandSupported', 'Document'); return command(name) !== undefined; } }.queryCommandSupported);
@@ -244,7 +280,7 @@
       c = command(name);
       if (c === undefined || this !== g.document) return false;
       if (c === SELECT_ALL) return true;
-      selected = native.clipboardSelected(c === CUT);   // null: the script may copy nothing from here
-      return selected !== null && (selected || (c === COPY && SELECTION.text(g.document) !== ''));
+      selected = native.clipboardSelected(c);
+      return selected === true;
     } }.queryCommandEnabled);
   })();

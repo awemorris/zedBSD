@@ -16,11 +16,16 @@
  * it for the life of the kernel.  buffer.c asks the kernel's allocator first
  * and takes from here only when that has no run.  The pool is cut in units of
  * 64 KiB, first fit.
+ *
+ * With the pool the driver has the kernel set its reserve for large
+ * allocations aside (kern_memory_reserve()), since the shader compiler's
+ * tables are kernel memory and need long runs too.
  */
 
 #include <drivers/kapi/atomic.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
 #include <drivers/kapi/sysctl.h>
 #include <uapi/errno.h>
@@ -45,6 +50,13 @@
 /* How far a refused size is cut, and the smallest pool worth keeping. */
 #define POOL_STEP (32ULL * POOL_MIB)
 #define POOL_BYTES_MIN (64ULL * POOL_MIB)
+
+/*
+ * The kernel's reserve for large allocations, which the shader compiler's
+ * tables come from once RAM has broken up.  The browser's largest shader
+ * holds about 2.4 MiB at once, in runs of up to 780 KiB.
+ */
+#define POOL_KERNEL_RESERVE (8U * 1024U * 1024U)
 
 /*
  * The pool's size by the machine's RAM: the first row whose bound holds the
@@ -107,6 +119,11 @@ bcm2711_buffer_pool_start(
 
 	/* Lets hw.gpu.v3d.pool report the pool, which reads as empty until it is published below. */
 	kern_gpu_pool_set(pool_text);
+
+	/* Sets kernel memory aside for the shader compiler, which works as far as the RAM allows without it. */
+	error = kern_memory_reserve(POOL_KERNEL_RESERVE);
+	if (error != 0)
+		kern_logf("v3d: no kernel memory reserve (%d)\n", error);
 
 	/* Takes the run, cutting the size while the first GiB has no run that long. */
 	bytes = pool_wanted();

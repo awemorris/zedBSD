@@ -28,11 +28,12 @@
  *
  * A call, a construction, a return and a loop's head that moved the run to
  * another frame or place report INTERPRETER_AGAIN.  The machine code then
- * asks jit_bl_enter where to go on and jumps straight into that unit's code,
- * without going back to the loop; only a frame with no code to enter goes
- * back.  So every unit's native frame has the same shape (the entry of the
- * first unit is undone by the exit of the last), and the dispatcher's answer
- * (jit_bl_at) has no effect, so that whoever acts on it counts it once.
+ * asks jit_bl_enter where to go on and jumps straight into that unit's code
+ * (or a call's version), without going back to the loop; only a frame with no
+ * code to enter goes back.  So every unit's native frame has the same shape
+ * (the entry of the first unit is undone by the exit of the last), and the
+ * dispatcher's answer (jit_bl_at) has no effect, so that whoever acts on it
+ * counts it once.
  *
  * On a machine with no macro assembler the compiler refuses every unit and
  * the interpreter runs every frame.
@@ -70,10 +71,6 @@
 /* The bits of the double 1.0. */
 #define JIT_BL_ONE_BITS			0x3FF0000000000000ULL
 
-/*
- * What a frame's pc has for the dispatcher.  Nothing is counted or changed
- * when it is asked: who asks counts what it does with the answer.
- */
 /* The machine code the dispatcher enters at the frame's pc: a version's, or the unit's baseline code. */
 struct jit_bl_target {
 	const void *code;			/* where to go on */
@@ -82,6 +79,10 @@ struct jit_bl_target {
 	struct vm_jit_opt *version;		/* the version entered, or NULL for the baseline code */
 };
 
+/*
+ * What a frame's pc has for the dispatcher.  Nothing is counted or changed
+ * when it is asked: who asks counts what it does with the answer.
+ */
 enum jit_bl_at {
 	JIT_BL_AT_NOTHING,	/* no machine code of this generation: the interpreter's */
 	JIT_BL_AT_DROPPED,	/* it went with a flush */
@@ -145,6 +146,7 @@ static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_
 static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why, uint32_t pc);
 static enum jit_bl_at jit_bl_at(const struct interpreter *run, struct jit_bl_target *target);
 static void jit_bl_entered(struct interpreter *run, struct vm_jit_heap *jit, const struct jit_bl_target *target);
+static const void *jit_bl_enter_short(const struct interpreter *run, struct vm_jit_heap *jit, const uint64_t **consts);
 static const void *VM_JIT_ABI jit_bl_enter(struct interpreter *run, uint64_t *out);
 
 /*
@@ -221,9 +223,12 @@ vm_jit_baseline_compile(
 	made->word_count = bl.word_count;
 	made->consts = bl.consts;
 	made->const_count = bl.const_count;
+	made->loops = bl.loops;
+	made->loop_count = bl.loop_count;
 	made->islands = bl.islands;
 	bl.pcmap = NULL;
 	bl.consts = NULL;
+	bl.loops = NULL;
 
 	/* The calls to link when the code is placed. */
 	made->sites = bl.masm.sites;
@@ -794,6 +799,58 @@ jit_bl_entered(
 }
 
 /*
+ * The entrance's short way for a call and a return: a unit with sealed
+ * baseline code of this generation goes on in the version of its first
+ * instruction at pc 0, else in its baseline code at the pc (a loop's head
+ * there jumps into its version itself).  It counts the entry as
+ * jit_bl_entered does.  Anything else (a flush, an instruction that is only
+ * the step's, the stress) is left to jit_bl_at.  Gives where to go on, with
+ * the constant table in *consts, or NULL.
+ */
+static const void *
+jit_bl_enter_short(
+	const struct interpreter *run,
+	struct vm_jit_heap *jit,
+	const uint64_t **consts)
+{
+	const struct vm_jit_code *state;
+	const struct vm_jit_baseline *baseline;
+	const struct vm_jit_opt *called;
+	uint32_t entry;
+
+	/* Machine code of this generation, sealed, and no stress that would refuse the entry. */
+	state = run->code->jit;
+	if (state == NULL || state->tier == VM_JIT_TIER_NONE || (state->flags & VM_JIT_DROPPED) != 0U)
+		return NULL;
+	if (state->generation != jit->region.generation || jit->config.stress_exit != 0U)
+		return NULL;
+	baseline = state->baseline;
+	if (baseline->sealed == 0U)
+		return NULL;
+
+	/* The version of the first instruction, which the dispatcher would enter. */
+	if (run->pc == 0U && state->versions != NULL && state->versions->called != NULL) {
+		called = state->versions->called;
+		jit->counts.opt_enter++;
+		jit->counts.enter++;
+		jit->counts.dirty = 1;
+		*consts = called->consts;
+		return called->target;
+	}
+
+	/* The baseline code of the instruction, unless it is only the step's. */
+	entry = 0;
+	if (run->pc < baseline->word_count)
+		entry = baseline->pcmap[run->pc];
+	if (entry == 0U || (entry & VM_JIT_PC_STEP) != 0U)
+		return NULL;
+	jit->counts.enter++;
+	jit->counts.dirty = 1;
+	*consts = baseline->consts;
+	return baseline->code + (entry >> VM_JIT_PC_SHIFT);
+}
+
+/*
  * The entrance the machine code calls after a frame or place it moved the
  * run to: gives the code to jump to, with the frame's registers in out[0] and
  * the unit's constant table in out[1], or NULL when the loop is to look at
@@ -810,22 +867,31 @@ jit_bl_enter(
 {
 	struct vm_jit_heap *jit;
 	struct jit_bl_target target;
+	const uint64_t *consts;
+	const void *code;
 	enum jit_bl_at answer;
 
-	/* Only machine code is gone on in. */
-	memset(&target, 0, sizeof(target));
-	answer = jit_bl_at(run, &target);
-	if (answer != JIT_BL_AT_CODE)
-		return NULL;
-
-	/* The counts of an entry, as the dispatcher makes them. */
+	/* Most calls and returns go on in code that is already sealed. */
 	jit = &run->realm->heap->jit;
-	jit_bl_entered(run, jit, &target);
+	consts = NULL;
+	code = jit_bl_enter_short(run, jit, &consts);
+	if (code == NULL) {
+		/* Only machine code is gone on in. */
+		memset(&target, 0, sizeof(target));
+		answer = jit_bl_at(run, &target);
+		if (answer != JIT_BL_AT_CODE)
+			return NULL;
+
+		/* The counts of an entry, as the dispatcher makes them. */
+		jit_bl_entered(run, jit, &target);
+		code = target.code;
+		consts = target.consts;
+	}
 
 	/* What the code holds in its registers. */
 	out[0] = (uint64_t)(uintptr_t)&run->realm->stack[run->base + FRAME_HEADER];
-	out[1] = (uint64_t)(uintptr_t)target.consts;
-	return target.code;
+	out[1] = (uint64_t)(uintptr_t)consts;
+	return code;
 }
 
 /* Tells whether the compiler never takes a unit: 0 when it may, or the error of the refusal. */
@@ -935,6 +1001,7 @@ vm_jit_bl_release(
 	free(bl->pcmap);
 	free(bl->consts);
 	free(bl->slows);
+	free(bl->loops);
 }
 
 /* Makes a label at every instruction's head: 0, ENOMEM, or ENOTSUP for words that are no instructions (the unit was checked when it was made). */
@@ -1967,7 +2034,6 @@ jit_bl_installed(
 	}
 
 	/* In mode 2 the unit's versions go on from here; in mode 1 the unit is as high as it goes. */
-	rows = state->versions != NULL && state->versions->count != 0U;
 	if (jit->mode == VM_JIT_MODE_OPT)
 		vm_jit_opt_hot(heap, code, state, why, pc);
 	else
@@ -1975,7 +2041,12 @@ jit_bl_installed(
 	if (why != VM_JIT_HOT_LOOP)
 		return VM_JIT_HOT_GO_ON;
 
-	/* The loop's head goes on in the machine code. */
+	/*
+	 * The loop's head goes on in the machine code.  A unit with no row of
+	 * versions moves into the machine code for the first time (a unit with
+	 * rows did before, and goes on in it at each hot).
+	 */
+	rows = state->versions != NULL && state->versions->count != 0U;
 	if (!rows) {
 		jit->counts.osr++;
 		jit->counts.dirty = 1;
@@ -2038,6 +2109,33 @@ vm_jit_run(
 #endif
 
 /*
+ * Links the head of the loop at pc of a unit's baseline code to a version
+ * of the optimizing compiler, or unlinks it with NULL: the head reads its
+ * entry of the constant table each time round.  A unit with no baseline code
+ * or no head of that kind at pc is left alone.
+ */
+void
+vm_jit_baseline_link(
+	struct vm_jit_baseline *baseline,
+	uint32_t pc,
+	const struct vm_jit_opt *version)
+{
+	uint32_t index;
+
+	/* A unit whose baseline code is gone has no head to write. */
+	if (baseline == NULL)
+		return;
+
+	/* The head's entry of the table, the one at pc. */
+	for (index = 0; index < baseline->loop_count; index++) {
+		if (baseline->loops[index].pc == pc) {
+			baseline->consts[baseline->loops[index].index] = (uint64_t)(uintptr_t)version;
+			return;
+		}
+	}
+}
+
+/*
  * Frees what runs a unit's baseline machine code (NULL for none).  The code
  * itself stays in the region, which gives its bytes back whole.
  */
@@ -2049,9 +2147,10 @@ vm_jit_baseline_free(
 	if (baseline == NULL)
 		return;
 
-	/* The map, the constant table and the calls, then the record. */
+	/* The map, the constant table, the loops' heads and the calls, then the record. */
 	free(baseline->pcmap);
 	free(baseline->consts);
+	free(baseline->loops);
 	free(baseline->sites);
 	free(baseline);
 }

@@ -333,7 +333,9 @@ record_read_regex(
 			continue;
 
 		/* A match that is not empty and ends before the last byte read. */
-		result = regexec(regex, buffer->data, 1, &match, flags | REG_NOTEOL);
+		match.rm_so = 0;
+		match.rm_eo = (regoff_t)buffer->length;
+		result = regexec(regex, buffer->data, 1, &match, flags | REG_STARTEND | REG_NOTEOL);
 		if (result != 0)
 			continue;
 		start = (size_t)match.rm_so;
@@ -359,7 +361,9 @@ record_read_regex(
 	 * A match ends the last record too.  It can end before the bytes read
 	 * do, when those end inside a character.
 	 */
-	result = regexec(regex, buffer->data, 1, &match, flags);
+	match.rm_so = 0;
+	match.rm_eo = (regoff_t)buffer->length;
+	result = regexec(regex, buffer->data, 1, &match, flags | REG_STARTEND);
 	if (result == 0 && match.rm_eo > match.rm_so) {
 		start = (size_t)match.rm_so;
 		end = (size_t)match.rm_eo;
@@ -474,8 +478,11 @@ int
 input_next(
 	struct buffer *buffer)
 {
+	const char *name;
 	int opened;
 	int read;
+	int failed;
+	int saved_errno;
 
 	/* A record from the file being read, or from the next one. */
 	for (;;) {
@@ -493,6 +500,21 @@ input_next(
 		read = record_read(awk.input, buffer, &awk.input_reader);
 		if (read)
 			break;
+
+		/* Reports a read failure before closing the stream. */
+		saved_errno = errno;
+		failed = ferror(awk.input);
+		if (failed) {
+			name = "standard input";
+			if (!awk.input_is_stdin &&
+			    awk.specials[SPECIAL_FILENAME] != NULL &&
+			    awk.specials[SPECIAL_FILENAME]->cell.value.text != NULL)
+				name = awk.specials[SPECIAL_FILENAME]->cell.value.text;
+			fprintf(stderr, "awk: error reading %s: %s\n", name,
+				strerror(saved_errno));
+			if (awk.exit_status == 0)
+				awk.exit_status = 2;
+		}
 		input_skip_file();
 	}
 

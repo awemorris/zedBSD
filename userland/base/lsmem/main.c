@@ -15,6 +15,7 @@
  * to lsmem_read_ranges and nothing else changes.
  */
 
+#include "userland/base/common/command.h"
 #include "userland/base/common/lstable.h"
 
 #include <errno.h>
@@ -140,6 +141,7 @@ main(
 	uint64_t total;
 	uint64_t online;
 	int error;
+	int status;
 	int print_table;
 	int print_summary;
 
@@ -170,6 +172,13 @@ main(
 	if (parsed == LSMEM_OPTIONS_HELP) {
 		lsmem_usage(stdout, table);
 		lstable_destroy(table);
+
+		/* Writes out standard output, reporting a write failure. */
+		status = command_finish_output(EXIT_SUCCESS);
+		if (status != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+
+		/* Succeeded: the help text was written. */
 		return EXIT_SUCCESS;
 	}
 
@@ -248,6 +257,11 @@ main(
 
 	/* Releases the table. */
 	lstable_destroy(table);
+
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(EXIT_SUCCESS);
+	if (status != EXIT_SUCCESS)
+		return EXIT_FAILURE;
 
 	/* Succeeded: everything asked for was written. */
 	return EXIT_SUCCESS;

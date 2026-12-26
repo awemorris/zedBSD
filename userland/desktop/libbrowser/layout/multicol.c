@@ -75,6 +75,7 @@ static int multicol_forced(int value);
 static int multicol_splittable(const struct layout_box *box);
 static int multicol_avoids(int value);
 static int multicol_in_flow(const struct layout_box *box);
+static int multicol_span_float(const struct layout_box *container, const struct layout_box *child);
 static layout_unit multicol_outer(const struct layout_box *box);
 static int multicol_collect_child(struct layout_box *child, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
 static int multicol_collect(struct layout_box *box, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
@@ -219,6 +220,41 @@ multicol_in_flow(
 	const struct layout_box *box)
 {
 	return !box->out_of_flow && box->floating == CSS_FLOAT_NONE && !box->continuation;
+}
+
+/* Tells whether a direct float child stands alone in a segment before a column-span: all sibling. */
+static int
+multicol_span_float(
+	const struct layout_box *container,
+	const struct layout_box *child)
+{
+	const struct layout_box *walk;
+	int has_span;
+
+	if (child->out_of_flow || child->floating == CSS_FLOAT_NONE || child->continuation)
+		return 0;
+
+	/* Only when a column-span: all sibling follows in the same container without non-float in-flow siblings in this segment. */
+	has_span = 0;
+	for (walk = child->next; walk != NULL; walk = walk->next) {
+		if (!multicol_in_flow(walk))
+			continue;
+		if (walk->style->multicol_span == 1) {
+			has_span = 1;
+			break;
+		}
+		return 0;
+	}
+	if (!has_span)
+		return 0;
+	for (walk = container->first_child; walk != NULL && walk != child; walk = walk->next) {
+		if (!multicol_in_flow(walk))
+			continue;
+		if (walk->style->multicol_span == 1)
+			continue;
+		return 0;
+	}
+	return 1;
 }
 
 /* Adds the leaves of one child block of a container (flow coordinates are from the container's content box). */
@@ -692,7 +728,7 @@ multicol_apply(
 		return;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!multicol_in_flow(child))
+		if (!multicol_in_flow(child) && !(container && multicol_span_float(box, child)))
 			continue;
 		if (container && child->style->multicol_span == 1)
 			continue;
@@ -842,7 +878,7 @@ layout_multicol_cut(
 			error = wb_vector_push(&segments, &segment);
 	} else {
 		for (child = box->first_child; child != NULL && error == 0; child = child->next) {
-			if (!multicol_in_flow(child))
+			if (!multicol_in_flow(child) && !multicol_span_float(box, child))
 				continue;
 			if (child->style->multicol_span == 1) {
 				error = wb_vector_push(&segments, &segment);
@@ -920,7 +956,7 @@ layout_multicol_cut(
 				if (error != 0)
 					goto done;
 				child->x = child->margin[CSS_LEFT];
-				child->y = cursor + (original_y - flow_bottom);
+				child->y = cursor + (original_y > flow_bottom ? original_y - flow_bottom : 0);
 				cursor = child->y + multicol_outer(child);
 				((struct multicol_segment *)wb_vector_at(&segments, index + 1U))->flow_top = original_y + original_outer;
 				break;

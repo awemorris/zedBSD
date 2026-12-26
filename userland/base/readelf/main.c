@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "include/kern/os-name.h"
 
 /*
  * The parts of a file the command can write, the bits of selected_parts.
@@ -64,6 +65,12 @@ struct flag_letter {
  * once from the command line and read by every file.
  */
 static unsigned selected_parts;
+
+/*
+ * Whether --version was requested on the command line.  It is set by
+ * parse_long_option and checked in main before requiring input files.
+ */
+static int show_version;
 
 /*
  * The letters of the flags column of the section table.
@@ -137,6 +144,18 @@ main(
 
 		/* Refuses an option the command does not have. */
 		return 2;
+	}
+
+	/* Writes the version line and exits when --version was requested. */
+	if (show_version) {
+		printf("readelf (" ZEDBSD_OS_NAME ") 1.0\n");
+		if (fflush(stdout) != 0 || ferror(stdout) != 0) {
+			fprintf(stderr, "readelf: cannot write the standard output\n");
+			return 1;
+		}
+
+		/* Succeeded: wrote the version line. */
+		return 0;
 	}
 
 	/* A command without an option or without a file has nothing to do. */
@@ -253,6 +272,8 @@ parse_long_option(
 		selected_parts |= PART_ALL;
 	} else if (strcmp(word, "wide") == 0) {
 		/* Every row is already written on one line, so the option changes nothing. */
+	} else if (strcmp(word, "version") == 0) {
+		show_version = 1;
 	} else {
 		/* Refuses a word that is no option. */
 		return 1;

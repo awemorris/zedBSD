@@ -2556,7 +2556,7 @@ layer_record_composite(
 	scissor.offset.y = job->scissor[1] / scale;
 	scissor.extent.width = (uint32_t)((job->scissor[2] + scale - 1) / scale - scissor.offset.x);
 	scissor.extent.height = (uint32_t)((job->scissor[3] + scale - 1) / scale - scissor.offset.y);
-	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+	paint_gpu_scissor(gpu, commands, &scissor);
 
 	/* A blend: plus-lighter adds the picture; another mode reads the copy under it, its texel 0 at a place of the parent's pixels. */
 	pipeline = layers->composite;
@@ -2580,7 +2580,7 @@ layer_record_composite(
 	scissor.offset.y = 0;
 	scissor.extent.width = extent.width / layers->target_scale;
 	scissor.extent.height = extent.height / layers->target_scale;
-	vkCmdSetScissor(commands, 0U, 1U, &scissor);
+	paint_gpu_scissor(gpu, commands, &scissor);
 }
 
 /*
@@ -2945,7 +2945,7 @@ layer_record_backdrop(
 	copy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	copy.srcSubresource.layerCount = 1U;
 	copy.srcOffset.x = job->grab[0];
-	copy.srcOffset.y = job->grab[1];
+	copy.srcOffset.y = job->grab[1] + (int32_t)gpu->origin_y;
 	copy.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	copy.dstSubresource.layerCount = 1U;
 	copy.extent.width = (uint32_t)job->grab[2];

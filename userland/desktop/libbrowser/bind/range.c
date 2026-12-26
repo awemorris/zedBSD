@@ -2211,7 +2211,19 @@ range_apply(
 	/* Validate the requested offset against the current native container length. */
 	length = range_length(node);
 	if ((size_t)offset > length) {
-		status = bind_throw_dom(realm, "IndexSizeError", "The range offset exceeds the current node length.");
+		char message[160];
+
+		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION ||
+		    node->type == DOM_COMMENT || node->type == DOM_PROCESSING_INSTRUCTION)
+			snprintf(message, sizeof(message),
+			    "Failed to execute '%s' on 'Range': The offset %u is larger than the node's length (%lu).",
+			    action == RANGE_START ? "setStart" : "setEnd",
+			    (unsigned)offset, (unsigned long)length);
+		else
+			snprintf(message, sizeof(message),
+			    "Failed to execute '%s' on 'Range': There is no child at offset %u.",
+			    action == RANGE_START ? "setStart" : "setEnd", (unsigned)offset);
+		status = bind_throw_dom(realm, "IndexSizeError", message);
 		return status;
 	}
 

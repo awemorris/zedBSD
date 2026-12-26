@@ -108,6 +108,10 @@ builtin_install_lazy(
 	if (!vm_value_is_cell(realm->global->internal))
 		realm->global->internal = vm_value_cell(realm);
 	vm_heap_barrier_value(realm->heap, &realm->global->cell, realm->global->internal);
+
+	/* The anchor names the realm too, whether or not the global already did. */
+	realm->anchor->internal = vm_value_cell(realm);
+	vm_heap_barrier(realm->heap, &realm->anchor->cell, realm);
 	realm->global->flags |= VM_OBJECT_LAZY_SLOTS;
 	realm->lazy_make = js_builtin_lazy_make;
 

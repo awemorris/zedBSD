@@ -14,14 +14,17 @@
  *
  * A press on a text field empties the document's selection; one on another
  * control, an iframe, a link (one in an editing host excepted), an image, a
- * canvas, a video or another draggable element, in a shadow tree, or on text
- * kept from being selected (user-select none, outside the editing hosts)
- * leaves it.  A press
+ * canvas, a video or another draggable element, or on text kept from being
+ * selected (user-select none, outside the editing hosts) leaves it.  A press
  * inside the selection waits: the pointer moving from it begins a new one
  * there, and a release empties the selection (or puts the caret there in an
  * editing host).  A drag that began in an editing host stays in it; one that
  * began outside stops before a host it reaches.  The pointer outside the view
  * counts as at its edge.
+ *
+ * A second press of the mouse selects the word there and a third the
+ * paragraph, which a drag then extends by; a press with shift extends from
+ * where the selection started; text of user-select all is taken whole.
  */
 
 #include "page/page.h"
@@ -41,7 +44,6 @@ enum selecting_press {
 };
 
 static int selecting_press_on(struct page *page, struct dom_node *hit, enum selecting_press *what);
-static int selecting_in_document(const struct dom_node *node);
 static int selecting_none(struct page *page, struct dom_node *hit, int *none);
 static int selecting_begin(struct page *page, int how);
 static int selecting_extend(struct page *page, int x, int y);
@@ -70,6 +72,7 @@ page_selecting_press(
 	int offset_y;
 	int found;
 	int error;
+	int how;
 
 	/* A drag whose release never came is over. */
 	page_selecting_forget(page);
@@ -115,8 +118,21 @@ page_selecting_press(
 	page->selecting.last_x = pointer->x;
 	page->selecting.last_y = pointer->y;
 
-	/* The selection begins where the press landed, unless it landed inside it. */
-	error = selecting_begin(page, BIND_SELECT_START | BIND_SELECT_KEEP);
+	/* The mouse's shift extends, its second press takes the word and its third the paragraph. */
+	how = BIND_SELECT_START;
+	if (pointer->contact == 0U) {
+		if ((pointer->modifiers & BIND_MOD_SHIFT) != 0U)
+			how |= BIND_SELECT_EXTEND;
+		if (pointer->clicks == 2)
+			how |= BIND_SELECT_WORD;
+		if (pointer->clicks >= 3)
+			how |= BIND_SELECT_PARAGRAPH;
+	}
+
+	/* The selection begins where the press landed; a plain press inside it keeps it. */
+	if (how == BIND_SELECT_START)
+		how |= BIND_SELECT_KEEP;
+	error = selecting_begin(page, how);
 	if (error != 0)
 		return error;
 
@@ -140,6 +156,14 @@ page_selecting_drag(
 	int x;
 	int y;
 	int error;
+
+	/* A drag in a text control is the control's own (form.c). */
+	if (page->text_drag.element != NULL) {
+		error = page_text_drag(page, pointer);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* Only while a press drags. */
 	if (page->selecting.node == NULL)
@@ -201,6 +225,14 @@ page_selecting_release(
 	int y;
 	int error;
 
+	/* A drag in a text control ends itself. */
+	if (page->text_drag.element != NULL) {
+		error = page_text_release(page, pointer);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* Only a press that drags has something to end. */
 	if (page->selecting.node == NULL)
 		return 0;
@@ -232,8 +264,9 @@ void
 page_selecting_forget(
 	struct page *page)
 {
-	/* Nothing is pressed. */
+	/* Nothing is pressed, in the page or in a text control. */
 	memset(&page->selecting, 0, sizeof(page->selecting));
+	page_text_forget(page);
 }
 
 /* Tells what a press on a node may do with the selection. */
@@ -257,9 +290,9 @@ selecting_press_on(
 	int none;
 	int error;
 
-	/* A shadow tree is not selected in. */
+	/* A node taken out of the document is not selected. */
 	*what = SELECTING_LEAVE;
-	in_document = selecting_in_document(hit);
+	in_document = dom_is_connected(hit);
 	if (!in_document)
 		return 0;
 
@@ -316,23 +349,6 @@ selecting_press_on(
 	/* Succeeded: the press selects. */
 	*what = SELECTING_START;
 	return 0;
-}
-
-/* Tells whether a node is in its document's tree, not in a shadow tree. */
-static int
-selecting_in_document(
-	const struct dom_node *node)
-{
-	const struct dom_node *walk;
-
-	/* The root of its tree. */
-	for (walk = node; walk->parent != NULL; walk = walk->parent)
-		continue;
-	if (walk->type != DOM_DOCUMENT)
-		return 0;
-
-	/* A node of the document's tree. */
-	return 1;
 }
 
 /* Tells whether a press on a node is on text kept from being selected: the computed user-select is none, and it is not edited. */

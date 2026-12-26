@@ -298,6 +298,13 @@ callback asks (`BROWSER_CLIPBOARD_READ`, `WRITE`, `CANCEL`) and
 [browser.h](../../include/libc/browser/browser.h). Without the callback the
 keys of the clipboard do nothing and scripts are refused.
 
+The Browser App's callback is
+[shell/clipboard.c](../../userland/desktop/browser/shell/clipboard.c). It
+answers a write from inside the callback with what `kl_window_copy_items`
+returns, and answers a read when the paste's `KL_WINDOW_PASTE` input comes.
+A read the view cancels, and every read of a window that closes, lets its
+paste go without an answer.
+
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
@@ -312,6 +319,13 @@ keys of the clipboard do nothing and scripts are refused.
 - **A script writes** (`writeText`, `execCommand("copy")` and `"cut"`) only
   with the person's activation and the focus, and not from a frame of another
   origin's agent or a sandboxed opaque one.
+- **The title bar's field keeps the window's menu.** While a field of the
+  window's title bar is edited (the location), a Cut, Copy or Paste of the
+  window's menu (or of its shortcut) is not sent to the window: its program
+  would give it to the page, whose script could read what was meant for the
+  field. The compositor does this
+  ([menu-shell.c](../../userland/desktop/wayland/menu-shell.c)), and
+  libkeiland on Windows. Nothing happens in the field itself.
 - **Only the document with the focus** hears of a copy, a cut or a paste; its
   parents and its other frames learn nothing, not even that there was one. A
   paste whose document lost the focus before the answer is dropped.
@@ -341,7 +355,7 @@ it, canceling `mousemove` does not.
   under a point of the page.
 - **Where nothing begins**, the existing selection is kept: on a link, a
   draggable element, an image, a canvas, a video, a control, an iframe's frame,
-  in a shadow tree, and on text whose own computed `user-select` is `none` outside an editing
+  and on text whose own computed `user-select` is `none` outside an editing
   host. A press on a text field empties the document's selection; the field
   has its own. An editing host whose focus the page's listeners took away gets
   no caret.
@@ -351,7 +365,9 @@ it, canceling `mousemove` does not.
   outside the view is taken to the view's edge.
 - **Boundaries**: a selection stays in the document it began in. One that began
   in an editing host ends at the host's edge; one that began outside stops
-  before or after a host or a shadow host it would end in. An island (an
+  before or after a host or a shadow host it would end in; one that began in a
+  shadow tree stays in that tree, and a drag that leaves it stops at the
+  tree's (or the edited host's) start or end. An island (an
   element not edited inside the edited content, as a chip or a mention) is
   taken whole or not at all: a drag from the content stops before or after it,
   and one that began in it stops at its start or end.
@@ -359,6 +375,35 @@ it, canceling `mousemove` does not.
   selection (there is no drag and drop of text), and a release without moving
   empties it, or puts the caret there in an editing host. A click handler that
   selects something else keeps what it selected.
+- **Units**: a second press of the mouse selects the word at the point and a
+  third the paragraph, at once even inside the selection; a drag then extends
+  by the same unit and what it started with stays selected. A press with shift
+  extends from where the selection started (the unit of the press or drag that
+  made it, else its anchor, as a caret); where it focuses an editing host, the
+  focus does not put the caret at the host's start, so the start is not lost.
+  Text of `user-select: all`, outside
+  the editing hosts, is taken whole by a press on it, not by a drag into it.
+  The words are those of `Selection.modify` and the keys that move by words
+  ([selection-modify.js](../../userland/desktop/libbrowser/bind/prelude/selection-modify.js)):
+  letters and digits (marks apart from them), Japanese by kind of character,
+  other marks one at a time, white space as a run. A word also stops at a
+  drawn image or input field and at a button's edge. A paragraph is a block's
+  text, cut at `<br>` and the line breaks of pre-formatted text; the selection
+  ends at its last character, without the line break after it. Right of a
+  line's end a second press takes the last word. A finger's tap counts one
+  press.
+- **Shadow trees**: a document has one selection, whose two ends are always in
+  one tree of it (the document's or a shadow tree's), so pointer, keys, IME,
+  copy and painting work in a shadow tree as in the document. What a script
+  sees depends on the tree it asks: `document.getSelection()` shows a selection
+  in a shadow tree as collapsed before the shadow host (its `type` and
+  `toString()` are those of the selection; a node or place of a shadow tree is
+  never given, a script's own included); `shadowRoot.getSelection()` shows the
+  selection in its tree and in the shadow trees inside it (retargeted there),
+  and nothing outside it; `getComposedRanges({shadowRoots})` gives the ends in
+  the roots named, the others moved to their hosts. `InputEvent.getTargetRanges()`
+  gives its range only during the dispatch and only to a listener that may see
+  where the range starts.
 - **Cost**: without a press held, a move adds no work; a view on its own
   threads merges the moves that wait, so a drag changes the selection once for
   them.
@@ -716,6 +761,18 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: a picture, a sound or a video opened by itself
+
+A response of an image, audio or video type (`page/resource.c`) is not read
+as markup: the page makes its own small document with an `<img>`, or a
+`<video controls>` for a sound or a video, of the response's URL
+(`page/page.c`). The element takes the response's bytes once in place of a
+fetch, and only that read is outside the page's `img-src`: another URL, a
+frame and a CORS request are fetched and judged as usual. A local sound or
+video file is read by the media element, not by the page.
+A response with no byte of a sound or a video gets a line of text alone, with no
+element that would ask for it again.
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
@@ -847,6 +904,42 @@ no compiler. The second compiles them with the Raspberry Pi's shader compiler
 only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
+
+## The Browser App's tabs and the views behind
+
+A window of the Browser App holds up to 32 pages in tabs, each with its own
+view and threads ([shell/shell.c](../../userland/desktop/browser/shell/shell.c)).
+The row of tabs is drawn by the shell itself
+([shell/tabs.c](../../userland/desktop/browser/shell/tabs.c)) above the page,
+under the compositor's titlebar with the location, so that one code gives it on
+every system; it shows with two tabs or more, and not in fullscreen.
+
+Only the tab in front is visible and has the window's GPU, video, fingers,
+text input and titlebar.  A view behind is hidden
+(`browser_view_set_visible`): its page runs its scripts and sound, timers at
+most once a second, and commits no frame.  A request from a page behind is
+refused (fullscreen, the clipboard, a security key); a sign-in code is offered
+to the front tab's page only, and the question about a page that does not
+respond is asked for the front one only.
+
+A switch is made on the window's thread: the page shown lets go of what is
+held on it (fullscreen ended, a security key's request answered as not
+allowed, keys, buttons, fingers, composed text), the drawing thread stops, and
+the view gives back the video, the GPU and the keyboard and is hidden; then the
+new view is given the window's size, screen, colors and fullscreen, the GPU,
+and is made visible, which commits a frame, and the drawing starts again.
+Events the stop takes meanwhile may ask for another switch or a close; they
+are carried out after it.  Closing the front tab shows its neighbor (the right
+one, else the left) before the view is destroyed; the last tab closes the
+window.
+
+A page asks to open another through the view's `open_window` callback, which
+only queues a copy of the request; the main loop carries it out after the
+views have run: a tab of the window that asked, or, for `window.open` asking for
+a popup (or when that window is gone), a window of its own at the size asked
+(at least 200x150, at most the screen).  A URL handed over by a later start
+of the program opens in a new tab of the window it is handed to, or in a window
+of its own when that window holds its 32 tabs or is closing.
 
 ## libbrowser: dedicated workers
 
@@ -1041,6 +1134,7 @@ behaves like the desktop. sessiond starts it like this:
    | `READY` | `GO` once nothing else holds the display |
    | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
    | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
+   | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
    | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
 
@@ -1063,9 +1157,23 @@ behaves like the desktop. sessiond starts it like this:
 
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`
-   is always the secret, never a request. The reasons of `FAIL` are
-   `bad-secret`, `locked`, `pin-off`, `no-key`, `timeout`, `device` and
-   `busy`.
+   is always the secret, never a request.
+
+The reason of a `FAIL` to `AUTH`, and to the lock screen's `UNLOCK`, is made
+from passkey's own ([the request](security.md#the-request)):
+
+| `FAIL` | passkey's reason |
+| --- | --- |
+| `bad-secret` | `bad-secret`, `no-such-user`, `not-enrolled`, `bad-key-pin`, `pin-policy`, and any word not in this table |
+| `locked` | `locked-account`, `key-locked`, `key-replug` |
+| `device` | `device`, `no-pin`, `not-allowed`, `pin-set` |
+| `timeout` | `timeout`, `canceled`; or none, when sessiond stopped passkey |
+| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request` | the same word |
+| `internal` | `internal`; or none, when passkey ended by itself or is not there |
+| `pin-off` | none: sessiond has turned the PIN off and does not ask passkey |
+
+The session's other requests about the PIN and the keys (below) are told
+passkey's own word.
 
 The greeter has no privilege. It cannot read `/etc/shadow`, `/etc/passkey` or
 any user's home directory, and it is not given the security keys' device
@@ -1100,15 +1208,23 @@ screen ("Starting session") until the new compositor says `READY`; then
 sessiond has the greeter give the display back and end. The text console is
 never shown in between.
 
-The session compositor uses its control socket for a few requests:
+The session compositor uses its control socket for its requests. Those about
+signing in, and two others:
 
 | Request | Meaning |
 | --- | --- |
 | `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
+| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
+| `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
-| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings > Users). |
+| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Security Keys pages). |
 | `ENROLL pin` / `ENROLL fido2 label`, then the current password and the new PIN or the key's PIN on the next lines | Set the PIN or register a security key for the session user. |
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
+| `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
+| `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
+| `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
+| `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
+| `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
 | `LOGOUT` | End the session and hand the display to a new greeter. |
 | `SERVICE name on\|off\|status` | A system service the Sharing page controls (sshd only; root or wheel). |
 
@@ -1119,10 +1235,10 @@ socket that another process could connect to exists.
 
 The lock screen is drawn by the user's own compositor, which runs as the user.
 It sends what the user typed to sessiond with `UNLOCK`, so the compositor
-never sees a password hash, a PIN hash or a key's stored public key. Settings
-> Users sets the PIN and registers security keys through the compositor's
-system extension, which passes the request to sessiond on the same control
-socket.
+never sees a password hash, a PIN hash or a key's stored public key. Settings'
+Security Keys page sets the PIN and registers security keys through the
+compositor's system extension, which passes the request to sessiond on the same
+control socket.
 
 ## Related documents
 

@@ -522,6 +522,81 @@ signal_fatal_pending(
 }
 
 /*
+ * Reports whether an unblocked signal that terminates the process is pending
+ * for the thread or its process.
+ *
+ * Counts SIGKILL (unmaskable) and any unblocked, unclaimed signal whose
+ * disposition is SIG_DFL and whose default action terminates.  Signals with
+ * handlers, ignored dispositions, stop signals, blocked signals, and
+ * process-directed signals claimed by another thread's sigtimedwait() do not
+ * count.
+ */
+int
+signal_terminating_pending(
+	const struct thread *thread)
+{
+	struct process *process;
+	const struct signal_action *action;
+	sigset_t claims;
+	sigset_t pending;
+	unsigned long irq;
+	int signo;
+	int ignored;
+	int stopped;
+	int terminating;
+
+	/* No thread has no signals. */
+	if (thread == NULL)
+		return 0;
+
+	/* A thread without a process has no signals. */
+	process = thread->proc;
+	if (process == NULL)
+		return 0;
+
+	/* Samples the pending sets, mask, and dispositions under the process lock. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	claims = signal_wait_claims_locked(process);
+	pending = (thread->signal_pending |
+	    (process->signal_pending & ~claims)) & ~thread->signal_mask;
+	pending |= (thread->signal_pending | process->signal_pending) &
+	    SIGNAL_BIT(SIGKILL);
+
+	/* Finds any pending kill or default-action terminating signal. */
+	terminating = 0;
+	for (signo = 1; pending != 0 && signo < NSIG; signo++) {
+		if ((pending & SIGNAL_BIT(signo)) == 0)
+			continue;
+		if (signo == SIGKILL) {
+			terminating = 1;
+			break;
+		}
+
+		action = &process->signal_actions[signo];
+		if (action->handler != (uintptr_t)SIG_DFL)
+			continue;
+		ignored = signal_ignored_default(signo);
+		if (ignored != 0)
+			continue;
+		stopped = signal_stop(signo);
+		if (stopped != 0)
+			continue;
+		terminating = 1;
+		break;
+	}
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Reports a pending terminating signal. */
+	if (terminating != 0)
+		return 1;
+
+	/* Succeeded: no terminating signal is pending. */
+	return 0;
+}
+
+/*
  * Reports whether a SIGKILL is pending for the process as a whole.
  */
 int

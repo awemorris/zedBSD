@@ -30,7 +30,8 @@
 /* HAL */
 #include <strato/strato.h>	/* Public Interface */
 
-void hal_poll_sound(void);
+/* The PC-98 port's function to call between the steps of a long job. */
+extern void (*pc98_long_job_hook)(void);
 #include "stdfile.h"		/* Standard C File Implementation */
 
 /* Standard C */
@@ -176,9 +177,11 @@ gdc_flip(void)
 		if (y >= game_height)
 			break;
 
-		/* Let the sound buffer be refilled while we convert the screen. */
-		if ((y & 31) == 0)
-			hal_poll_sound();
+#if defined(HAL_TARGET_PC98)
+		/* The whole screen is slow to convert; sound must not wait. */
+		if (pc98_long_job_hook != NULL)
+			pc98_long_job_hook();
+#endif
 
 		for (x = 0; x < LINE_BYTES; x++) {
 			unsigned char pb = 0;

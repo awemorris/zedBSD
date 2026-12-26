@@ -6,19 +6,24 @@
  */
 
 /*
- * wl_shm, the secondary path for client images (WS035 compositing design,
- * D2), and the compositor's own cursor image (D8).
+ * wl_shm, the secondary path for client images, and the compositor's own
+ * cursor image.
  *
- * A pool is the client's anonymous shared memory, mapped read-only once at
- * creation and again at resize.  A surface showing a wl_shm buffer has a
- * linear, host-visible Vulkan image of the buffer's size that window mode
- * samples; after a commit the rows the client damaged are copied into it
- * with the CPU, once no drawing given still copies that image's staging
- * (a drawing's completion wakes the event loop to try again), and the
- * buffer is then released at once: the client can draw its next frame
- * without waiting for the GPU.  An image made anew (a new size) waits for
- * nothing in flight, as it uses the queue.  The GPU path
- * (kl_gpu_buffer_v1) is not touched by any of this.
+ * A pool is the client's shared memory file, mapped read-only at creation and
+ * again at resize.  A surface showing a wl_shm buffer has a linear,
+ * host-visible Vulkan image of the buffer's size that window mode samples;
+ * after a commit the rows the client damaged are copied into it with the CPU,
+ * once no drawing given still copies that image's staging (a drawing's
+ * completion wakes the event loop to try again), and the buffer is then
+ * released at once: the client can draw its next frame without waiting for
+ * the GPU.  An image made anew (a new size) waits for nothing in flight, as
+ * it uses the queue.  The GPU path (kl_gpu_buffer_v1) is not touched by any
+ * of this.
+ *
+ * A file that does not hold the rows to show is that client's error: the
+ * size is looked at before each copy, and a fault of the mapping while the
+ * rows are copied is answered (kwl_shm_guard_open) so that the copy ends and
+ * reports it.
  *
  * A new image there is no memory for is not the client's fault: the buffer
  * stays with the compositor and the image is tried again later, at waits
@@ -27,17 +32,35 @@
 
 #include "compose.h"
 #include "extras.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#if defined(__linux__)
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
 
 /* The compositor's arrow: its size and hotspot. */
 #define ARROW_WIDTH	12U
 #define ARROW_HEIGHT	19U
+
+/* The widest buffer a surface shows when the device gives no bound of its images, or a wider one. */
+#define SHM_WIDTH_MOST		65536U
+
+#if !defined(__linux__)
+/* The names tried for the stand-in object, when earlier ones are taken. */
+#define SHM_NAME_TRIES		16
+#endif
 
 /* The waits between tries of an image there is no memory for: the first, doubled up to the longest (ms). */
 #define SHM_RETRY_FIRST_MS	100U
@@ -50,7 +73,49 @@
  */
 static struct kwl_timer shm_retry_timer;
 
+/*
+ * The stand-in pages a fault of a pool's mapping is answered with: a shared
+ * object of zeros as long as the widest row and two pages, made at the start
+ * and held for the run.  -1 when there is none, and then no fault is
+ * answered.  A shared object, so that putting it in place takes no memory from
+ * the system.
+ */
+static int shm_spare_fd = -1;
+
+/* The bytes of the stand-in object, a whole number of pages. */
+static size_t shm_spare_size;
+
+/* The size of a page, set with the stand-in object. */
+static size_t shm_page_size;
+
+/*
+ * The widest wl_shm buffer a surface shows, set once at the start from the
+ * device's largest image.  0 until then: nothing bounds it, and nothing is
+ * copied without a device either.
+ */
+static uint32_t shm_width_most;
+
+/* The thread that copies (the main thread), recorded once at the start. */
+static pthread_t shm_guard_thread;
+
+/* The actions the faults had before, which take what the handler does not answer. */
+static struct sigaction shm_previous_bus;
+static struct sigaction shm_previous_segv;
+
+/*
+ * The one range the fault handler answers for: the pages of the row being
+ * copied.  Armed for each row and disarmed after the last, on the copying
+ * thread, so one record is enough and no lock is needed.  faulted is set by
+ * the handler, which answers one fault in a copy.
+ */
+static volatile uintptr_t shm_guard_start;
+static volatile size_t shm_guard_length;
+static volatile sig_atomic_t shm_guard_armed;
+static volatile sig_atomic_t shm_guard_faulted;
+
 static int pool_create(struct kwl_object *shm, const unsigned char *bytes, size_t size);
+static int pool_file_check(int descriptor);
+static int pool_copy_rows(const struct kwl_shm_buffer *shm, int32_t first, int32_t last, unsigned char *target, size_t row_pitch);
 static int pool_buffer(struct kwl_object *pool, const unsigned char *bytes, size_t size);
 static int pool_resize(struct kwl_object *pool, const unsigned char *bytes, size_t size);
 static int surface_upload(struct kwl_server *server, struct kwl_object *surface);
@@ -62,6 +127,11 @@ static VkResult image_layout_record(VkCommandBuffer command, VkImage image, VkIm
 static void image_copy_record(VkCommandBuffer command, const struct kwl_list_copy *copy);
 static void image_release(struct kwl_compose *compose, struct kwl_import *import);
 static void image_unlink(struct kwl_compose *compose, struct kwl_import *import);
+static int shm_spare_object(size_t size);
+static void shm_guard_fault(int number, siginfo_t *information, void *context);
+static void shm_guard_begin(void);
+static int shm_guard_row(const unsigned char *source, size_t row);
+static int shm_guard_end(void);
 static uint32_t word(const unsigned char *bytes, size_t offset);
 static uint32_t kwl_row_sum(const unsigned char *row, uint32_t width);
 
@@ -131,7 +201,8 @@ kwl_shm_request(
 }
 
 /*
- * Drops a reference to a pool's memory; the last one unmaps it.
+ * Drops a reference to a pool's memory; the last one unmaps it and closes its
+ * file.
  */
 void
 kwl_pool_put(
@@ -194,6 +265,9 @@ kwl_shm_upload(
 				(void)kwl_error(client, surface->id, "wl_shm image could not be copied");
 				surface->shm_upload = 0;
 				surface->shm_retries = 0U;
+
+				/* The client is ending: its other surfaces are not copied. */
+				break;
 			}
 
 			/* A try still to come; one whose time has passed waits for a drawing's completion. */
@@ -213,6 +287,90 @@ kwl_shm_upload(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Prepares the copying of clients' pools: the widest row a surface shows
+ * (width_most, the device's largest image; 0 or more than SHM_WIDTH_MOST is
+ * taken as that), stand-in pages for a row a pool's mapping can no longer
+ * give, and the handler that puts them in place while a row is copied.  The
+ * main thread calls it once, at the start, before any client can connect.
+ * Without the stand-in pages the faults keep their former actions, and one
+ * line says so.
+ */
+void
+kwl_shm_guard_open(
+	uint32_t width_most)
+{
+	struct sigaction action;
+	sigset_t faults;
+	size_t size;
+	long page;
+	int descriptor;
+	int status;
+
+	/* The widest buffer shown. */
+	if (width_most == 0U || width_most > SHM_WIDTH_MOST)
+		width_most = SHM_WIDTH_MOST;
+
+	/* surface_upload refuses a wider one. */
+	shm_width_most = width_most;
+
+	/* The size of a page. */
+	page = sysconf(_SC_PAGESIZE);
+	if (page <= 0) {
+		printf("KWL SHM_GUARD unavailable errno=%d\n", errno);
+		return;
+	}
+
+	/* One row of the widest buffer, on the pages it lies across. */
+	size = ((size_t)width_most * 4U + 3U * (size_t)page - 1U) & ~((size_t)page - 1U);
+
+	/* The pages that stand in. */
+	descriptor = shm_spare_object(size);
+	if (descriptor < 0) {
+		printf("KWL SHM_GUARD unavailable errno=%d\n", errno);
+		return;
+	}
+	shm_page_size = (size_t)page;
+	shm_spare_size = size;
+	shm_guard_thread = pthread_self();
+
+	/* The one handler of both faults; one of the file's end is SIGBUS, a lack of memory may be SIGSEGV. */
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = shm_guard_fault;
+	action.sa_flags = SA_SIGINFO;
+	(void)sigemptyset(&action.sa_mask);
+	status = sigaction(SIGBUS, &action, &shm_previous_bus);
+	if (status != 0) {
+		printf("KWL SHM_GUARD unavailable errno=%d\n", errno);
+		close(descriptor);
+		return;
+	}
+	status = sigaction(SIGSEGV, &action, &shm_previous_segv);
+	if (status != 0) {
+		printf("KWL SHM_GUARD unavailable errno=%d\n", errno);
+		(void)sigaction(SIGBUS, &shm_previous_bus, NULL);
+		close(descriptor);
+		return;
+	}
+
+	/* An ignored fault would take the same instruction for ever: what is put back is the default. */
+	if ((shm_previous_bus.sa_flags & SA_SIGINFO) == 0 && shm_previous_bus.sa_handler == SIG_IGN)
+		shm_previous_bus.sa_handler = SIG_DFL;
+
+	/* The same for the other fault. */
+	if ((shm_previous_segv.sa_flags & SA_SIGINFO) == 0 && shm_previous_segv.sa_handler == SIG_IGN)
+		shm_previous_segv.sa_handler = SIG_DFL;
+
+	/* A blocked fault is not taken by a handler. */
+	(void)sigemptyset(&faults);
+	(void)sigaddset(&faults, SIGBUS);
+	(void)sigaddset(&faults, SIGSEGV);
+	(void)pthread_sigmask(SIG_UNBLOCK, &faults, NULL);
+
+	/* The copies are guarded from now on. */
+	shm_spare_fd = descriptor;
 }
 
 /*
@@ -663,6 +821,7 @@ pool_create(
 	uint32_t id;
 	int32_t length;
 	int descriptor;
+	int error;
 
 	/* new_id and size on the wire; the fd travels beside them. */
 	if (size != 8U)
@@ -675,7 +834,14 @@ pool_create(
 	if (descriptor < 0)
 		return EAGAIN;
 
-	/* The memory, read-only. */
+	/* Only a regular file that may be read is taken. */
+	error = pool_file_check(descriptor);
+	if (error != 0) {
+		close(descriptor);
+		return error;
+	}
+
+	/* The memory. */
 	pool = calloc(1, sizeof(*pool));
 	if (pool == NULL) {
 		close(descriptor);
@@ -709,6 +875,133 @@ pool_create(
 	return 0;
 }
 
+/*
+ * Takes only a regular file that may be read: its mapping is read on the event
+ * loop, which no other kind of descriptor may hold up.  Returns 0, or EPROTO.
+ */
+static int
+pool_file_check(
+	int descriptor)
+{
+	struct stat status;
+#if defined(__linux__)
+	struct statfs filesystem;
+#endif
+	int result;
+	int flags;
+	int regular;
+
+	/* What kind of thing the descriptor names. */
+	result = fstat(descriptor, &status);
+	if (result != 0)
+		return EPROTO;
+
+	/* Only a regular file. */
+	regular = S_ISREG(status.st_mode);
+	if (!regular)
+		return EPROTO;
+
+	/* How it was opened. */
+	flags = fcntl(descriptor, F_GETFL);
+	if (flags < 0)
+		return EPROTO;
+
+	/* A descriptor that cannot be read is of no use. */
+	if ((flags & O_ACCMODE) == O_WRONLY)
+		return EPROTO;
+
+#if defined(__linux__)
+	/* Which file system holds it. */
+	result = fstatfs(descriptor, &filesystem);
+	if (result != 0)
+		return EPROTO;
+
+	/* A file of huge pages is not taken: the stand-in pages cannot be put in the middle of one. */
+	if ((uint32_t)filesystem.f_type == (uint32_t)HUGETLBFS_MAGIC)
+		return EPROTO;
+#endif
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Copies rows first to last (excluded) of a buffer from its pool's mapping
+ * into an image whose rows are row_pitch bytes apart.  Returns 0, or EIO when
+ * the file does not hold the rows or a row is too long to be guarded.  A
+ * fault while copying marks the pool unusable.
+ */
+static int
+pool_copy_rows(
+	const struct kwl_shm_buffer *shm,
+	int32_t first,
+	int32_t last,
+	unsigned char *target,
+	size_t row_pitch)
+{
+	struct stat status;
+	const unsigned char *source;
+	const unsigned char *line;
+	uint64_t end;
+	size_t row;
+	int32_t y;
+	int result;
+	int faulted;
+	int error;
+
+	/* Nothing to copy. */
+	if (first >= last)
+		return 0;
+
+	/* The last byte the copy reads is in the file now (the padding after it is not read). */
+	row = (size_t)shm->width * 4U;
+	end = (uint64_t)shm->offset + (uint64_t)(last - 1) * (uint64_t)shm->stride + (uint64_t)row;
+	result = fstat(shm->pool->fd, &status);
+	if (result != 0)
+		return EIO;
+	if ((uint64_t)status.st_size < end)
+		return EIO;
+
+	/*
+	 * Only here is the mapping read.  A system call given an address in it
+	 * would answer EFAULT, which would be the same error.
+	 */
+	source = (const unsigned char *)shm->pool->map + shm->offset;
+
+	/* The rows, one at a time, each under its own range, so that a fault stops the copy at once. */
+	shm_guard_begin();
+	error = 0;
+	for (y = first; y < last; y++) {
+		/* The row's range is armed before any read of it. */
+		line = source + (size_t)y * shm->stride;
+		error = shm_guard_row(line, row);
+		if (error != 0)
+			break;
+
+		/* The row, into the image's. */
+		memcpy(target + (size_t)y * row_pitch, line, row);
+		portable_atomic_signal_fence(PORTABLE_SEQ_CST);
+
+		/* An answered fault ends the copy here. */
+		if (shm_guard_faulted != 0)
+			break;
+	}
+	faulted = shm_guard_end();
+
+	/* A copy that was answered holds the stand-in pages' zeros: it is not shown, nor the pool used again. */
+	if (faulted) {
+		shm->pool->broken = 1U;
+		return EIO;
+	}
+
+	/* A row that was not guarded was not read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Makes a wl_buffer of part of a pool (wl_shm_pool.create_buffer). */
 static int
 pool_buffer(
@@ -737,7 +1030,13 @@ pool_buffer(
 	/* A known format, a positive size, rows of whole pixels, inside the pool. */
 	if (format != KWL_SHM_ARGB8888 && format != KWL_SHM_XRGB8888)
 		return EPROTO;
-	if (offset < 0 || width <= 0 || height <= 0 || stride < width * 4)
+	if (offset < 0 || width <= 0 || height <= 0 || stride <= 0)
+		return EPROTO;
+
+	/* The width is bounded first, so that four bytes of each pixel do not overflow. */
+	if (width > INT32_MAX / 4)
+		return EPROTO;
+	if (stride < width * 4)
 		return EPROTO;
 	end = (uint64_t)offset + (uint64_t)stride * (uint64_t)(height - 1) + (uint64_t)width * 4U;
 	if (end > pool->pool->size)
@@ -786,7 +1085,7 @@ pool_resize(
 	if (length <= 0 || (size_t)length < memory->size)
 		return EPROTO;
 
-	/* The new mapping replaces the old one. */
+	/* The new mapping replaces the old one (an unusable pool stays so). */
 	map = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, memory->fd, 0);
 	if (map == MAP_FAILED)
 		return EPROTO;
@@ -812,7 +1111,6 @@ surface_upload(
 	struct kwl_object *buffer;
 	struct kwl_import *image;
 	struct kwl_import *made;
-	const unsigned char *source;
 	unsigned char *target;
 	uint64_t mark;
 	uint64_t now;
@@ -835,6 +1133,14 @@ surface_upload(
 
 	/* Its pool's place. */
 	shm = buffer->shm;
+
+	/* A pool that could not be copied from once is not read again. */
+	if (shm->pool->broken != 0U)
+		return EIO;
+
+	/* A buffer wider than any image cannot be shown: the error of an image that cannot be made. */
+	if (shm_width_most != 0U && shm->width > shm_width_most)
+		return EIO;
 
 	/*
 	 * Whether the copy may go now: an image of another size is made again
@@ -923,10 +1229,13 @@ surface_upload(
 
 	/* The rows, from the pool into the image (same byte order: B, G, R, A). */
 	mark = kwl_cycles();
-	source = (const unsigned char *)shm->pool->map + shm->offset;
 	target = image->map;
-	for (y = first; y < last; y++)
-		memcpy(target + (size_t)y * image->row_pitch, source + (size_t)y * shm->stride, (size_t)shm->width * 4U);
+	error = pool_copy_rows(shm, first, last, target, (size_t)image->row_pitch);
+	if (error != 0) {
+		/* No half-written picture is kept; the caller ends the client. */
+		shm_image_drop(server, surface);
+		return error;
+	}
 	kwl_host_image_written_rows(image, (uint32_t)first, (uint32_t)last);
 	server->perf.shm_copies++;
 	server->perf.shm_copy_cycles += kwl_cycles() - mark;
@@ -1438,4 +1747,265 @@ image_copy_record(
 	barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 	barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 	vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barriers[1]);
+}
+
+/*
+ * Makes the pages that stand in for lost ones of a pool: a shared object of
+ * size bytes of zeros whose memory is taken now, so that mapping it later
+ * takes none.  Returns its descriptor, closed on exec, or -1 with errno.
+ */
+static int
+shm_spare_object(
+	size_t size)
+{
+#if !defined(__linux__)
+	char name[64];
+	int attempt;
+#endif
+	unsigned char *zeros;
+	void *trial;
+	ssize_t written;
+	int descriptor;
+	int status;
+	int error;
+
+	/* The object, with no name left behind. */
+#if defined(__linux__)
+	descriptor = memfd_create("kwl-shm-page", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+#else
+	/* A name that is already taken is left alone, and the next number tried. */
+	descriptor = -1;
+	for (attempt = 0; attempt < SHM_NAME_TRIES; attempt++) {
+		/* A name of this process. */
+		(void)snprintf(name, sizeof(name), "/kwl-shm-page-%ld-%d", (long)getpid(), attempt);
+		descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+		if (descriptor >= 0 || errno != EEXIST)
+			break;
+	}
+
+	/* The object made keeps no name. */
+	if (descriptor >= 0)
+		(void)shm_unlink(name);
+#endif
+	if (descriptor < 0)
+		return -1;
+
+	/* Its size. */
+	status = ftruncate(descriptor, (off_t)size);
+	if (status != 0) {
+		error = errno;
+		close(descriptor);
+		errno = error;
+		return -1;
+	}
+
+	/* The zeros. */
+	zeros = calloc(1, size);
+	if (zeros == NULL) {
+		close(descriptor);
+		errno = ENOMEM;
+		return -1;
+	}
+
+	/* Written whole, so that its memory is held from now on. */
+	written = write(descriptor, zeros, size);
+	error = errno;
+	free(zeros);
+
+	/* A write that stopped short tells no error of its own: there is no room. */
+	if (written >= 0 && written != (ssize_t)size)
+		error = ENOSPC;
+
+	/* The object is of no use unless it is whole. */
+	if (written != (ssize_t)size) {
+		close(descriptor);
+		errno = error;
+		return -1;
+	}
+
+#if defined(__linux__)
+	/* No size or byte of it changes again. */
+	status = fcntl(descriptor, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+	if (status != 0) {
+		error = errno;
+		close(descriptor);
+		errno = error;
+		return -1;
+	}
+#endif
+
+	/* It can be mapped as the handler will map it. */
+	trial = mmap(NULL, size, PROT_READ, MAP_SHARED, descriptor, 0);
+	if (trial == MAP_FAILED) {
+		error = errno;
+		close(descriptor);
+		errno = error;
+		return -1;
+	}
+	(void)munmap(trial, size);
+
+	/* Succeeded. */
+	return descriptor;
+}
+
+/*
+ * The handler of SIGBUS and SIGSEGV.  A fault of reading the armed row, on
+ * the copying thread, puts the stand-in pages where the row's pages were, all
+ * of them at once, and the read goes on; the copy sees the mark and gives up.
+ * Any other fault, a second one in a copy, and any signal sent to the program
+ * go to the action set before.  It only calls pthread_self, pthread_equal,
+ * mmap, sigaction and raise, and it walks no list and takes no lock.
+ */
+static void
+shm_guard_fault(
+	int number,
+	siginfo_t *information,
+	void *context)
+{
+	const struct sigaction *previous;
+	uintptr_t address;
+	void *mapped;
+	pthread_t self;
+	int code;
+	int named;
+	int ours;
+	int fault;
+	int same;
+	int saved;
+
+	/* The interrupted code keeps its errno. */
+	(void)context;
+	saved = errno;
+	code = information->si_code;
+
+	/* A read that the mapping can no longer give: Linux, FreeBSD and zedBSD name it so. */
+	named = 0;
+	if (number == SIGBUS && code == BUS_ADRERR)
+		named = 1;
+
+#ifdef BUS_OBJERR
+	/* The other name such a read may have. */
+	if (number == SIGBUS && code == BUS_OBJERR)
+		named = 1;
+#endif
+
+	/* A page that could not be had may be told as no mapping at all. */
+	if (number == SIGSEGV && code == SEGV_MAPERR)
+		named = 1;
+
+	/* Only in the armed pages, on the copying thread, and once in a copy. */
+	ours = 0;
+	address = (uintptr_t)information->si_addr;
+	if (named && shm_guard_armed != 0 && shm_guard_faulted == 0) {
+		self = pthread_self();
+		same = pthread_equal(self, shm_guard_thread);
+		if (same && address - shm_guard_start < shm_guard_length)
+			ours = 1;
+	}
+
+	/* The stand-in pages take the place of the row's. */
+	if (ours) {
+		mapped = mmap((void *)shm_guard_start, shm_guard_length, PROT_READ, MAP_SHARED | MAP_FIXED, shm_spare_fd, 0);
+		if (mapped != MAP_FAILED) {
+			shm_guard_faulted = 1;
+			errno = saved;
+			return;
+		}
+	}
+
+	/* Not answered: the former action is put back. */
+	previous = &shm_previous_bus;
+	if (number == SIGSEGV)
+		previous = &shm_previous_segv;
+
+	/* Put back before the signal comes again. */
+	(void)sigaction(number, previous, NULL);
+
+	/* Whether an instruction raised it. */
+	fault = 0;
+	if (number == SIGBUS && (code == BUS_ADRALN || code == BUS_ADRERR))
+		fault = 1;
+
+#ifdef BUS_OBJERR
+	/* The other name a lost page may have. */
+	if (number == SIGBUS && code == BUS_OBJERR)
+		fault = 1;
+#endif
+
+	/* The faults of an address that cannot be reached. */
+	if (number == SIGSEGV && (code == SEGV_MAPERR || code == SEGV_ACCERR))
+		fault = 1;
+
+	/* A fault comes again from the same instruction; a sent signal is sent again. */
+	if (!fault)
+		(void)raise(number);
+	errno = saved;
+}
+
+/* Starts a copy's guard: no fault has been answered and no row is armed. */
+static void
+shm_guard_begin(
+	void)
+{
+	shm_guard_armed = 0;
+	shm_guard_faulted = 0;
+	portable_atomic_signal_fence(PORTABLE_SEQ_CST);
+}
+
+/*
+ * Arms the fault handler for the pages a row of row bytes at source lies on,
+ * before the row is read.  memcpy may read the end of a row before its start,
+ * so a fault anywhere in them is answered for all of them.  Returns 0, or EIO
+ * for a row the stand-in object cannot cover, which is then not to be read.
+ * Without the stand-in object nothing is armed, and 0 is returned.
+ */
+static int
+shm_guard_row(
+	const unsigned char *source,
+	size_t row)
+{
+	uintptr_t start;
+	uintptr_t end;
+
+	/* No stand-in pages. */
+	if (shm_spare_fd < 0)
+		return 0;
+
+	/* The pages the row lies on, which are in the pool's mapping as the row is. */
+	start = (uintptr_t)source & ~(uintptr_t)(shm_page_size - 1U);
+	end = ((uintptr_t)source + row + shm_page_size - 1U) & ~(uintptr_t)(shm_page_size - 1U);
+
+	/* The former row's range goes first. */
+	shm_guard_armed = 0;
+	if (end - start > shm_spare_size)
+		return EIO;
+
+	/* The range, armed last and before any read of the row. */
+	shm_guard_start = start;
+	shm_guard_length = end - start;
+	shm_guard_armed = 1;
+	portable_atomic_signal_fence(PORTABLE_SEQ_CST);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Disarms the fault handler after a copy's last read; returns whether a fault was answered. */
+static int
+shm_guard_end(
+	void)
+{
+	int faulted;
+
+	/* The reads of the copy are over before the range goes. */
+	portable_atomic_signal_fence(PORTABLE_SEQ_CST);
+	shm_guard_armed = 0;
+
+	/* What the handler marked. */
+	faulted = 0;
+	if (shm_guard_faulted != 0)
+		faulted = 1;
+
+	/* Whether the copy was answered. */
+	return faulted;
 }

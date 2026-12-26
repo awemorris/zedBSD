@@ -698,6 +698,22 @@ scroll_lines_overflow(
 	origin_y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	for (index = 0; index < box->line_count; index++) {
 		line = &box->lines[index];
+
+		/* An empty line box (such as a preserved newline or <br>) still occupies its line height in the scrolling area. */
+		if (unmoved && line->height > 0) {
+			if (box->vertical_inline) {
+				x0 = origin_x + line->y;
+				y0 = origin_y + line->left;
+				x1 = x0 + line->height;
+				y1 = y0;
+			} else {
+				x0 = origin_x + line->left;
+				y0 = origin_y + line->y;
+				x1 = x0;
+				y1 = y0 + line->height;
+			}
+			scroll_widen(x0, y0, x1, y1, left, top, right, bottom);
+		}
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
 			if (fragment->width <= 0)
@@ -1067,10 +1083,11 @@ scroll_inflow(
 	layout_unit dy;
 	layout_unit margin_left;
 	layout_unit margin_bottom;
+	struct layout_margin_collapse combined;
 	int flip_x;
 	int flip_y;
 	int items;
-	int owns;
+	int through;
 	int columns;
 
 	/* The lines it holds itself. */
@@ -1107,12 +1124,13 @@ scroll_inflow(
 		margin_bottom = child->margin[CSS_BOTTOM];
 		if (!items && !columns && !child->fragmented && child->floating == CSS_FLOAT_NONE &&
 		    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-			margin_bottom = child->collapsed_bottom;
+			margin_bottom = layout_margin_value(child->collapsed_bottom);
 
 			/* A box its margins collapse through has the top one in its place already. */
-			owns = layout_owns_context(child);
-			if (y1 == y0 && !owns && !child->margins_apart) {
-				margin_bottom = child->collapsed_bottom - child->collapsed_top;
+			through = layout_margins_collapse_through(child);
+			if (through) {
+				combined = layout_margin_combine(child->collapsed_top, child->collapsed_bottom);
+				margin_bottom = layout_margin_value(combined) - layout_margin_value(child->collapsed_top);
 				if (margin_bottom < 0)
 					margin_bottom = 0;
 			}
@@ -1193,7 +1211,13 @@ scroll_overflow_below(
 	layout_unit y0;
 	layout_unit x1;
 	layout_unit y1;
+	unsigned contain;
 	unsigned axes;
+
+	/* Overflow of a layout-contained box is ink overflow and does not enlarge an ancestor's scrollable area. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
+		return;
 
 	/* Nothing cuts it. */
 	axes = layout_clip_area(box, &area);

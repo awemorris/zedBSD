@@ -105,7 +105,7 @@ static int task_plan_removals(struct fm_task *task, size_t first);
 static int task_plan_syncs(struct fm_task *task, size_t first);
 static void task_plan_record(struct fm_task *task);
 static void task_sync_folder(struct fm_task *task, const struct fm_step *step);
-static void task_remove_moved(struct fm_task *task, const struct fm_step *step);
+static void task_remove_moved(struct fm_task *task, struct fm_step *step);
 static int task_unchanged(const struct fm_step *copy, const char *path, const struct stat *status);
 static void task_fail_changed(struct fm_task *task, size_t owner, const char *path);
 static int task_walk_finish(struct fm_task *task, int error);
@@ -124,12 +124,13 @@ static void task_fail(struct fm_task *task, size_t owner, int error, const char 
 static char *task_join(const char *folder, const char *name);
 static const char *task_base(const char *path);
 static int task_nameless(const char *path);
-static void task_parent(const char *path, char *parent, size_t size);
+static int task_parent(const char *path, char *parent, size_t size);
 static int task_same_folder(const char *left, const char *right);
 static int task_inside(const char *folder, const struct stat *item);
 static int task_holds_source(const struct fm_task *task, const char *target, const struct stat *item);
 static int task_mixed(const struct fm_task *task);
 static void task_trash_base(const char *path, char *base, size_t size);
+static int task_trash_record(const char *trash, const char *name, char *path, size_t size);
 static void task_put_back(struct fm_task *task);
 static void task_drop_empty_records(const struct fm_task *task);
 static int task_step_reached(const struct fm_task *task, size_t owner, const char *path);
@@ -145,9 +146,121 @@ static int task_plan_merged(struct fm_task *task);
 static int task_merge_tables(const char *source, const char *target, char *const *names, size_t count, char ***items, char ***folders);
 
 /*
+ * Copies a path into a fixed buffer without truncating.
+ *
+ * Returns 0 on success, or ENAMETOOLONG with dst cleared when src does not fit.
+ */
+int
+fm_path_copy(
+	char *dst,
+	size_t size,
+	const char *src)
+{
+	size_t length;
+
+	/* Refuses a missing buffer or empty size. */
+	if (dst == NULL || size == 0U)
+		return ENAMETOOLONG;
+
+	/* Treats NULL as an empty path. */
+	if (src == NULL) {
+		dst[0] = '\0';
+		return 0;
+	}
+
+	/* Refuses a path that does not fit with its terminator. */
+	length = strlen(src);
+	if (length >= size) {
+		dst[0] = '\0';
+		return ENAMETOOLONG;
+	}
+
+	/* Copies the path and its terminator. */
+	memcpy(dst, src, length + 1U);
+	return 0;
+}
+
+/*
+ * Joins a folder and a name into a fixed buffer without truncating.
+ *
+ * Returns 0 on success, or ENAMETOOLONG with dst cleared when the result does not fit.
+ */
+int
+fm_path_join(
+	char *dst,
+	size_t size,
+	const char *folder,
+	const char *name)
+{
+	int root;
+	int written;
+
+	/* Refuses a missing buffer or empty size. */
+	if (dst == NULL || size == 0U)
+		return ENAMETOOLONG;
+
+	/* Formats the joined path, avoiding a double slash after root. */
+	root = strcmp(folder, "/");
+	if (root == 0)
+		written = snprintf(dst, size, "/%s", name);
+	else
+		written = snprintf(dst, size, "%s/%s", folder, name);
+	if (written < 0 || (size_t)written >= size) {
+		dst[0] = '\0';
+		return ENAMETOOLONG;
+	}
+
+	/* Succeeded: the joined path fits. */
+	return 0;
+}
+
+/*
+ * Writes the parent directory of a path into a fixed buffer without truncating.
+ *
+ * Returns 0 on success, or ENAMETOOLONG with parent cleared when the parent does not fit.
+ */
+int
+fm_path_parent(
+	const char *path,
+	char *parent,
+	size_t size)
+{
+	const char *slash;
+	size_t length;
+
+	/* Refuses a missing buffer or empty size. */
+	if (parent == NULL || size < 2U) {
+		if (parent != NULL && size > 0U)
+			parent[0] = '\0';
+		return ENAMETOOLONG;
+	}
+
+	/* Items at or without a leading slash live under root. */
+	slash = strrchr(path, '/');
+	if (slash == NULL || slash == path) {
+		parent[0] = '/';
+		parent[1] = '\0';
+		return 0;
+	}
+
+	/* Refuses a parent prefix that does not fit. */
+	length = (size_t)(slash - path);
+	if (length >= size) {
+		parent[0] = '\0';
+		return ENAMETOOLONG;
+	}
+
+	/* Copies the parent prefix. */
+	memcpy(parent, path, length);
+	parent[length] = '\0';
+	return 0;
+}
+
+/*
  * Makes a task of a kind over sources (absolute paths, copied) into a
  * destination folder (the trash for a move to the trash; unused for a put
- * back or a delete); NULL when memory runs out.
+ * back or a delete); NULL when memory runs out or a pre-detectable path
+ * exceeds FM_OPS_PATH_MAX (with errno set to ENAMETOOLONG).
  */
 struct fm_task *
 fm_task_new(
@@ -157,20 +270,69 @@ fm_task_new(
 	const char *destination)
 {
 	struct fm_task *task;
+	const char *base;
+	size_t dest_length;
+	size_t src_length;
+	size_t base_length;
 	size_t index;
+	int needs_dest_join;
+	int error;
+
+	/* Validates pre-detectable path lengths before creating the task. */
+	dest_length = 0U;
+	if (destination != NULL) {
+		dest_length = strlen(destination);
+		if (dest_length >= FM_OPS_PATH_MAX) {
+			errno = ENAMETOOLONG;
+			return NULL;
+		}
+	}
+
+	needs_dest_join = 0;
+	if (kind == FM_TASK_COPY || kind == FM_TASK_MOVE || kind == FM_TASK_DUPLICATE || kind == FM_TASK_LINK)
+		needs_dest_join = 1;
+	if (kind == FM_TASK_TRASH && dest_length > 0U && dest_length + 18U >= FM_OPS_PATH_MAX) {
+		errno = ENAMETOOLONG;
+		return NULL;
+	}
+
+	/* Checks each top-level source and its destination path before starting. */
+	for (index = 0; index < count; index++) {
+		src_length = strlen(sources[index]);
+		if (src_length >= FM_OPS_PATH_MAX) {
+			errno = ENAMETOOLONG;
+			return NULL;
+		}
+		if (needs_dest_join != 0 && dest_length > 0U) {
+			base = task_base(sources[index]);
+			base_length = strlen(base);
+			if (base_length >= 256U || dest_length + 1U + base_length >= FM_OPS_PATH_MAX) {
+				errno = ENAMETOOLONG;
+				return NULL;
+			}
+		}
+	}
 
 	/* The task, planning. */
 	task = calloc(1, sizeof(*task));
-	if (task == NULL)
+	if (task == NULL) {
+		errno = ENOMEM;
 		return NULL;
+	}
 	task->id = task_next_id;
 	task_next_id++;
 	task->kind = kind;
 	task->state = FM_TASK_PLANNING;
 	task->copy_in = -1;
 	task->copy_out = -1;
-	if (destination != NULL)
-		snprintf(task->destination, sizeof(task->destination), "%s", destination);
+	if (destination != NULL) {
+		error = fm_path_copy(task->destination, sizeof(task->destination), destination);
+		if (error != 0) {
+			fm_task_free(task);
+			errno = error;
+			return NULL;
+		}
+	}
 
 	/* The tables of sources, results and failures. */
 	task->sources = calloc(count + 1U, sizeof(task->sources[0]));
@@ -369,6 +531,99 @@ fm_task_done(
 
 	/* The source is finished. */
 	return 1;
+}
+
+/*
+ * Lists the items of a partially-moved source that were copied and removed
+ * from the source, as (from, to) tables of pointers into task->steps (the
+ * caller frees the tables, not the strings).  A removed folder stands for
+ * its contents.  Returns 0, or ENOMEM.
+ */
+int
+fm_task_moved(
+	const struct fm_task *task,
+	size_t index,
+	char ***from,
+	char ***to,
+	size_t *count)
+{
+	const struct fm_step *step;
+	const struct fm_step *copy;
+	const char *source;
+	const char *last_dir;
+	char **sources;
+	char **targets;
+	size_t at;
+	size_t kept;
+	size_t last_dir_len;
+	int done;
+	int cmp;
+
+	*from = NULL;
+	*to = NULL;
+	*count = 0U;
+
+	/* Only a partially-failed move or trash task has individually-moved items to collect. */
+	if (index >= task->source_count || (task->kind != FM_TASK_MOVE && task->kind != FM_TASK_TRASH))
+		return 0;
+
+	/* A finished source is recorded whole by its caller, and an empty plan moved nothing. */
+	done = fm_task_done(task, index);
+	if (done != 0 || task->step_count == 0U)
+		return 0;
+
+	/* Allocates pointer tables for the moved pairs. */
+	sources = calloc(task->step_count + 1U, sizeof(char *));
+	targets = calloc(task->step_count + 1U, sizeof(char *));
+	if (sources == NULL || targets == NULL) {
+		free(sources);
+		free(targets);
+		return ENOMEM;
+	}
+
+	/*
+	 * Walks removal steps in reverse.  Because task_plan_walk plans in
+	 * depth-first LIFO order, a removed RMDIR folder is immediately
+	 * followed in reverse by all of its descendants, so comparing only
+	 * against the last kept RMDIR folder is O(N).  A file covers nothing
+	 * and never updates last_dir.
+	 */
+	kept = 0U;
+	last_dir = NULL;
+	last_dir_len = 0U;
+	for (at = task->step_count; at > 0U; at--) {
+		step = &task->steps[at - 1U];
+		if (step->owner != index || step->copied == 0U || step->done == 0)
+			continue;
+		copy = &task->steps[step->copied - 1U];
+		source = copy->link_source != NULL ? copy->link_source : copy->source;
+		if (source == NULL || copy->target == NULL)
+			continue;
+		if (last_dir != NULL) {
+			cmp = strncmp(source, last_dir, last_dir_len);
+			if (cmp == 0 && source[last_dir_len] == '/')
+				continue;
+		}
+		sources[kept] = (char *)source;
+		targets[kept] = copy->target;
+		kept++;
+		if (step->kind == FM_STEP_RMDIR) {
+			last_dir = source;
+			last_dir_len = strlen(source);
+		}
+	}
+
+	/* Nothing from this source was both copied and removed. */
+	if (kept == 0U) {
+		free(sources);
+		free(targets);
+		return 0;
+	}
+
+	*from = sources;
+	*to = targets;
+	*count = kept;
+	return 0;
 }
 
 /*
@@ -964,6 +1219,8 @@ task_plan_source(
 	int same_folder;
 	int nameless;
 	int error;
+	int trash_error;
+	int record_error;
 
 	/* The source and the folder it goes into (a copy's or a move's); its steps are its own. */
 	owner = task->source_index;
@@ -978,10 +1235,31 @@ task_plan_source(
 		return -1;
 	}
 
-	/* What the source is. */
+	/* What the source is (a deleted trash item whose record alone was left cleans up that record). */
 	error = lstat(source, &status);
 	if (error != 0) {
-		task_fail(task, owner, errno, source);
+		error = errno;
+		if (error == ENOENT && task->kind == FM_TASK_DELETE) {
+			trash_error = fm_trash_of(source, trash, sizeof(trash));
+			if (trash_error == 0) {
+				task_trash_record(trash, task_base(source), target, sizeof(target));
+				record_error = lstat(target, &target_status);
+				if (record_error == 0) {
+					task->results[owner] = strdup(source);
+					task->record = strdup(target);
+					task->record_owner = owner;
+					if (task->record == NULL) {
+						task_fail(task, owner, ENOMEM, target);
+						return -1;
+					}
+
+					/* Succeeded: only the leftover record remains to remove. */
+					return 0;
+				}
+			}
+		}
+
+		task_fail(task, owner, error, source);
 		return -1;
 	}
 
@@ -1067,10 +1345,11 @@ task_plan_source(
 		 */
 		error = fm_trash_for(source, trash, sizeof(trash));
 		if (error != 0)
-			snprintf(trash, sizeof(trash), "%s", task->destination);
+			error = fm_path_copy(trash, sizeof(trash), task->destination);
 
 		/* The item into that trash, with the record of where it was. */
-		error = task_plan_trash(task, trash, source, &status, target, sizeof(target));
+		if (error == 0)
+			error = task_plan_trash(task, trash, source, &status, target, sizeof(target));
 		if (error == 0)
 			task->results[owner] = strdup(target);
 
@@ -1080,7 +1359,11 @@ task_plan_source(
 		/* The trash the item is in (a volume's, ws127-p003), else the destination. */
 		error = fm_trash_of(source, trash, sizeof(trash));
 		if (error != 0)
-			snprintf(trash, sizeof(trash), "%s", task->destination);
+			error = fm_path_copy(trash, sizeof(trash), task->destination);
+		if (error != 0) {
+			task_fail(task, owner, error, source);
+			return -1;
+		}
 
 		/* Where the item was, from its record in that trash. */
 		error = fm_trash_info_read(trash, task_base(source), original, sizeof(original), &deleted);
@@ -1090,7 +1373,11 @@ task_plan_source(
 		}
 
 		/* A free name in the folder it was in (made again if it is gone). */
-		task_parent(original, parent, sizeof(parent));
+		error = task_parent(original, parent, sizeof(parent));
+		if (error != 0) {
+			task_fail(task, owner, error, source);
+			return -1;
+		}
 		(void)task_mkdir_parents(parent);
 		error = task_unique_name(task, parent, task_base(original), NULL, target, sizeof(target));
 		if (error != 0) {
@@ -1116,16 +1403,34 @@ task_plan_source(
 		}
 
 		/* The record goes once the item is back, after every step of it (a folder's contents are planned later). */
-		snprintf(target, sizeof(target), "%s/info/%s.trashinfo", trash, task_base(source));
-		task->record = strdup(target);
-		task->record_owner = owner;
-		if (task->record == NULL)
-			error = ENOMEM;
+		if (error == 0)
+			error = task_trash_record(trash, task_base(source), target, sizeof(target));
+		if (error == 0) {
+			task->record = strdup(target);
+			task->record_owner = owner;
+			if (task->record == NULL)
+				error = ENOMEM;
+		}
 		break;
 	case FM_TASK_DELETE:
-		/* The tree, children before their folders. */
+		/* The tree, children before their folders; a trashed item's record goes once all of it is gone. */
 		task->results[owner] = strdup(source);
 		error = task_plan_delete(task, source, &status);
+		if (error == 0) {
+			trash_error = fm_trash_of(source, trash, sizeof(trash));
+			if (trash_error == 0) {
+				trash_error = task_trash_record(trash, task_base(source), target, sizeof(target));
+				if (trash_error == 0) {
+					record_error = lstat(target, &target_status);
+					if (record_error == 0) {
+						task->record = strdup(target);
+						task->record_owner = owner;
+						if (task->record == NULL)
+							error = ENOMEM;
+					}
+				}
+			}
+		}
 		break;
 	case FM_TASK_LINK:
 		/* A symbolic link to the source under a free name. */
@@ -1365,6 +1670,15 @@ task_plan_walk(
 		}
 	}
 
+	/* Rejects a child whose source or destination path exceeds the path limit without stopping siblings. */
+	if (strlen(source) >= FM_OPS_PATH_MAX || (target != NULL && strlen(target) >= FM_OPS_PATH_MAX)) {
+		walk->had_error = 1;
+		task_fail(task, owner, ENAMETOOLONG, source);
+		free(source);
+		free(target);
+		return ENAMETOOLONG;
+	}
+
 	/* What the entry is, and its steps (a folder's contents are walked next, which may move the walks). */
 	error = lstat(source, &status);
 	if (error != 0)
@@ -1375,8 +1689,10 @@ task_plan_walk(
 		error = task_plan_copy(task, source, target, &status);
 
 	/* A failed entry is recorded: it stays, and so do the folders above it. */
-	if (error != 0)
+	if (error != 0) {
+		task->walks[task->walk_count - 1U].had_error = 1;
 		task_fail(task, owner, error, source);
+	}
 
 	/* The paths are not needed any more. */
 	free(source);
@@ -1405,14 +1721,18 @@ task_walk_finish(
 		closedir(walk->directory);
 	walk->directory = NULL;
 
-	/* A folder whose contents were removed is removed itself. */
-	if (walk->post_order != 0 && error == 0) {
+	/* A folder whose contents were removed is removed itself, unless a child failed inside it. */
+	if (walk->post_order != 0 && error == 0 && walk->had_error == 0) {
 		step = task_add(task, FM_STEP_RMDIR, walk->source, NULL);
 		if (step == NULL) {
 			error = ENOMEM;
 			task_fail(task, walk->owner, error, walk->source);
 		}
 	}
+
+	/* Propagates a child failure upward so parent folders are not scheduled for rmdir either. */
+	if ((error != 0 || walk->had_error != 0) && task->walk_count > 1U)
+		task->walks[task->walk_count - 2U].had_error = 1;
 
 	/* The walk goes off the stack. */
 	free(walk->source);
@@ -1709,14 +2029,20 @@ task_plan_trash(
 		return EINVAL;
 
 	/* A name in the trash nothing has, nor an earlier source of the task takes. */
-	snprintf(files, sizeof(files), "%s/files", trash);
+	written = snprintf(files, sizeof(files), "%s/files", trash);
+	if (written < 0 || (size_t)written >= sizeof(files))
+		return ENAMETOOLONG;
 	task_trash_base(source, base, sizeof(base));
-	snprintf(wanted, sizeof(wanted), "%s", base);
+	error = fm_path_copy(wanted, sizeof(wanted), base);
+	if (error != 0)
+		return error;
 	for (number = 2U; ; number++) {
 		error = fm_trash_name(trash, wanted, name, sizeof(name));
 		if (error != 0)
 			return error;
-		snprintf(trashed, size, "%s/%s", files, name);
+		written = snprintf(trashed, size, "%s/%s", files, name);
+		if (written < 0 || (size_t)written >= size || (size_t)written >= FM_OPS_PATH_MAX)
+			return ENAMETOOLONG;
 		taken = task_taken(task, trashed);
 		if (taken == 0)
 			break;
@@ -1730,7 +2056,9 @@ task_plan_trash(
 	}
 
 	/* The record of where the item was. */
-	snprintf(record, sizeof(record), "%s/info/%s.trashinfo", trash, name);
+	written = snprintf(record, sizeof(record), "%s/info/%s.trashinfo", trash, name);
+	if (written < 0 || (size_t)written >= sizeof(record) || (size_t)written >= FM_OPS_PATH_MAX)
+		return ENAMETOOLONG;
 	step = task_add(task, FM_STEP_TRASHINFO, source, record);
 	if (step == NULL)
 		return ENOMEM;
@@ -1869,10 +2197,14 @@ task_run(
 			return 1;
 		task->step_index++;
 
-		/* The time is up: the rest in the next slice. */
+		/* The time is up: the rest in the next slice, except a trash record right after its item. */
 		now = fm_ops_clock();
-		if (now >= deadline)
+		if (now >= deadline) {
+			if (task->step_index < task->step_count &&
+			    task->steps[task->step_index].kind == FM_STEP_UNTRASHINFO)
+				continue;
 			return task->step_index < task->step_count;
+		}
 	}
 
 	/* Every step is done. */
@@ -2081,7 +2413,7 @@ task_sync_folder(
 static void
 task_remove_moved(
 	struct fm_task *task,
-	const struct fm_step *step)
+	struct fm_step *step)
 {
 	const struct fm_step *copy;
 	struct stat status;
@@ -2096,8 +2428,10 @@ task_remove_moved(
 	/* A folder, once empty. */
 	if (step->kind == FM_STEP_RMDIR) {
 		error = rmdir(step->source);
-		if (error == 0)
+		if (error == 0) {
+			step->done = 1;
 			return;
+		}
 		error = errno;
 
 		/* Left holding what failed, or else what came after the copy. */
@@ -2130,6 +2464,7 @@ task_remove_moved(
 	}
 
 	/* One more item is done. */
+	step->done = 1;
 	task->files_done++;
 }
 
@@ -2491,6 +2826,8 @@ task_fail(
 	int error,
 	const char *path)
 {
+	size_t length;
+
 	/* The source failed (a block stays). */
 	if (owner < task->source_count && task->failed[owner] == 0)
 		task->failed[owner] = 1;
@@ -2502,7 +2839,16 @@ task_fail(
 	task->error = error;
 	if (task->error == 0)
 		task->error = EIO;
-	snprintf(task->error_path, sizeof(task->error_path), "%s", path);
+
+	/* Copies the path for display, never splitting a UTF-8 sequence at the buffer limit. */
+	length = strlen(path);
+	if (length >= sizeof(task->error_path)) {
+		length = sizeof(task->error_path) - 1U;
+		while (length > 0U && ((unsigned char)path[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+	memcpy(task->error_path, path, length);
+	task->error_path[length] = '\0';
 }
 
 /* Joins a folder and a name into an allocated path. */
@@ -2573,31 +2919,22 @@ task_nameless(
 	return 0;
 }
 
-/* Writes the folder a path is in ("/" for the root's items). */
-static void
+/* Writes the folder a path is in ("/" for the root's items); returns ENAMETOOLONG if truncated. */
+static int
 task_parent(
 	const char *path,
 	char *parent,
 	size_t size)
 {
-	const char *slash;
-	size_t length;
+	int error;
 
-	/* Up to the last slash. */
-	slash = strrchr(path, '/');
-	if (slash == NULL || slash == path) {
-		snprintf(parent, size, "/");
-		return;
-	}
+	/* Delegates to the shared parent helper. */
+	error = fm_path_parent(path, parent, size);
+	if (error != 0)
+		return error;
 
-	/* The path up to it. */
-	length = (size_t)(slash - path);
-	if (length >= size)
-		length = size - 1U;
-
-	/* Reports that part. */
-	memcpy(parent, path, length);
-	parent[length] = '\0';
+	/* Succeeded: parent directory written. */
+	return 0;
 }
 
 /* Tells whether two paths lead to one folder (through links too); 0 also when one leads nowhere. */
@@ -2782,7 +3119,8 @@ task_unique_name(
 		return ENAMETOOLONG;
 	memcpy(base, name, length);
 	base[length] = '\0';
-	snprintf(extension, sizeof(extension), "%s", dot);
+	if (fm_path_copy(extension, sizeof(extension), dot) != 0)
+		return ENAMETOOLONG;
 	if (suffix == NULL)
 		suffix = "";
 
@@ -2792,7 +3130,9 @@ task_unique_name(
 			written = snprintf(path, size, "%s/%s%s%s", folder, base, suffix, extension);
 		else
 			written = snprintf(path, size, "%s/%s%s %u%s", folder, base, suffix, number, extension);
-		if (written < 0 || (size_t)written >= size)
+		if (written < 0 || (size_t)written >= size || (size_t)written >= FM_OPS_PATH_MAX)
+			return ENAMETOOLONG;
+		if (strlen(task_base(path)) >= 256U)
 			return ENAMETOOLONG;
 
 		/* A path something is at is not free. */
@@ -2868,6 +3208,28 @@ task_trash_base(
 	base[length] = '\0';
 }
 
+/* Formats the .trashinfo record path for a named item in a trash directory. */
+static int
+task_trash_record(
+	const char *trash,
+	const char *name,
+	char *path,
+	size_t size)
+{
+	int written;
+
+	/* Formats the record path and refuses truncation. */
+	written = snprintf(path, size, "%s/info/%s.trashinfo", trash, name);
+	if (written < 0 || (size_t)written >= size || (size_t)written >= FM_OPS_PATH_MAX) {
+		if (size > 0U)
+			path[0] = '\0';
+		return ENAMETOOLONG;
+	}
+
+	/* Succeeded: record path fits. */
+	return 0;
+}
+
 /*
  * Puts back each item a source replaced when that source did not arrive and
  * the item's place is free.  Only an item this task moved into a trash is
@@ -2912,10 +3274,10 @@ task_put_back(
 		}
 
 		/* Its record in the trash goes with it. */
-		task_parent(task->replaced[index], files, sizeof(files));
-		task_parent(files, trash, sizeof(trash));
-		snprintf(record, sizeof(record), "%s/info/%s.trashinfo", trash, task_base(task->replaced[index]));
-		(void)unlink(record);
+		if (task_parent(task->replaced[index], files, sizeof(files)) == 0 &&
+		    task_parent(files, trash, sizeof(trash)) == 0 &&
+		    task_trash_record(trash, task_base(task->replaced[index]), record, sizeof(record)) == 0)
+			(void)unlink(record);
 
 		/* Nothing is replaced for this source now. */
 		free(task->replaced[index]);
@@ -2959,9 +3321,13 @@ task_drop_empty_records(
 		length = strlen(name);
 		if (length <= suffix)
 			continue;
-		task_parent(step->target, info, sizeof(info));
-		task_parent(info, trash, sizeof(trash));
-		snprintf(item, sizeof(item), "%s/files/%.*s", trash, (int)(length - suffix), name);
+		if (task_parent(step->target, info, sizeof(info)) != 0)
+			continue;
+		if (task_parent(info, trash, sizeof(trash)) != 0)
+			continue;
+		error = snprintf(item, sizeof(item), "%s/files/%.*s", trash, (int)(length - suffix), name);
+		if (error < 0 || (size_t)error >= sizeof(item))
+			continue;
 
 		/* A record of nothing goes. */
 		error = lstat(item, &status);
@@ -3062,10 +3428,15 @@ task_mkdir_parents(
 {
 	char partial[FM_OPS_PATH_MAX];
 	size_t index;
+	int error;
 	int status;
 
+	/* Refuses a path that does not fit before creating any parent folder. */
+	error = fm_path_copy(partial, sizeof(partial), path);
+	if (error != 0)
+		return error;
+
 	/* Each prefix that ends at a slash, and the whole path. */
-	snprintf(partial, sizeof(partial), "%s", path);
 	for (index = 1; partial[index] != '\0'; index++) {
 		if (partial[index] != '/')
 			continue;

@@ -1,0 +1,296 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of the choice between GPT and legacy MBR.
+ *
+ * The real pcat.c, gpt.c and mbr.c read disks held in memory.  Each disk has
+ * 32768 blocks of 512 bytes: the GPT is made of a protective MBR, the header
+ * at block 1, its 128 entries from block 2 and the backup at the end.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <drivers/disklabel/disklabel.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/partition.h>
+#include <uapi/errno.h>
+
+#define BLOCK 512U
+#define BLOCKS 32768U
+#define ENTRIES 128U
+#define ENTRY_SIZE 128U
+#define TABLE_BLOCKS 32U
+#define CAPACITY 16U
+
+/* The one disk of a case, and the block that cannot be read, if any. */
+static uint8_t image[(size_t)BLOCKS * BLOCK];
+static uint64_t unreadable;
+static unsigned failures;
+
+/* The kernel's block read, from the disk of the case. */
+int
+disk_read(
+	struct disk *disk,
+	uint64_t lba,
+	uint32_t count,
+	void *buffer)
+{
+	(void)disk;
+
+	/* Refuses the block the case marks, and any block past the end. */
+	if (lba + count > BLOCKS || (unreadable >= lba && unreadable < lba + count))
+		return -1;
+
+	/* Gives the blocks. */
+	memcpy(buffer, image + lba * BLOCK, (size_t)count * BLOCK);
+	return 0;
+}
+
+/* The kernel's memory, from the host. */
+void *
+kern_malloc(
+	size_t bytes)
+{
+	return malloc(bytes);
+}
+
+/* The same, cleared. */
+void *
+kern_calloc(
+	size_t count,
+	size_t size)
+{
+	return calloc(count, size);
+}
+
+/* Gives the memory back. */
+void
+kern_free(
+	void *memory)
+{
+	free(memory);
+}
+
+/* The readers' messages are not looked at. */
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	(void)format;
+}
+
+/* Stores a little-endian 32-bit value. */
+static void
+put32(
+	uint8_t *bytes,
+	uint32_t value)
+{
+	unsigned index;
+
+	for (index = 0U; index < 4U; index++)
+		bytes[index] = (uint8_t)(value >> (8U * index));
+}
+
+/* Stores a little-endian 64-bit value. */
+static void
+put64(
+	uint8_t *bytes,
+	uint64_t value)
+{
+	put32(bytes, (uint32_t)value);
+	put32(bytes + 4U, (uint32_t)(value >> 32));
+}
+
+/* The reflected CRC-32 of the GPT. */
+static uint32_t
+checksum(
+	const uint8_t *bytes,
+	size_t size)
+{
+	uint32_t crc = 0xffffffffU;
+	unsigned bit;
+
+	while (size-- != 0U) {
+		crc ^= *bytes++;
+		for (bit = 0U; bit < 8U; bit++)
+			crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
+	}
+
+	return ~crc;
+}
+
+/* Writes one MBR entry. */
+static void
+mbr_entry(
+	unsigned slot,
+	uint8_t type,
+	uint32_t start,
+	uint32_t count)
+{
+	uint8_t *entry = image + 446U + 16U * slot;
+
+	memset(entry, 0, 16U);
+	entry[4] = type;
+	put32(entry + 8U, start);
+	put32(entry + 12U, count);
+	image[510] = 0x55U;
+	image[511] = 0xaaU;
+}
+
+/* Writes one of the two GPT headers. */
+static void
+gpt_header(
+	uint64_t at,
+	uint64_t alternate,
+	uint64_t table)
+{
+	uint8_t *header = image + at * BLOCK;
+
+	memset(header, 0, BLOCK);
+	memcpy(header, "EFI PART", 8U);
+	put32(header + 8U, 0x00010000U);
+	put32(header + 12U, 92U);
+	put64(header + 24U, at);
+	put64(header + 32U, alternate);
+	put64(header + 40U, 2U + TABLE_BLOCKS);
+	put64(header + 48U, BLOCKS - TABLE_BLOCKS - 2U);
+	memset(header + 56U, 0x5a, 16U);
+	put64(header + 72U, table);
+	put32(header + 80U, ENTRIES);
+	put32(header + 84U, ENTRY_SIZE);
+	put32(header + 88U, checksum(image + table * BLOCK, (size_t)ENTRIES * ENTRY_SIZE));
+	put32(header + 16U, checksum(header, 92U));
+}
+
+/* Makes a GPT disk with one partition, blocks 2048 to 6143. */
+static void
+make_gpt(void)
+{
+	uint8_t *entry = image + 2U * BLOCK;
+
+	memset(image, 0, sizeof(image));
+	unreadable = UINT64_MAX;
+	mbr_entry(0U, 0xeeU, 1U, BLOCKS - 1U);
+	memset(entry, 0x11, 16U);
+	memset(entry + 16U, 0x22, 16U);
+	put64(entry + 32U, 2048U);
+	put64(entry + 40U, 6143U);
+	memcpy(image + (size_t)(BLOCKS - 1U - TABLE_BLOCKS) * BLOCK, entry, (size_t)ENTRIES * ENTRY_SIZE);
+	gpt_header(1U, BLOCKS - 1U, 2U);
+	gpt_header(BLOCKS - 1U, 1U, BLOCKS - 1U - TABLE_BLOCKS);
+}
+
+/* Writes an MBR with two partitions over the start of the disk. */
+static void
+make_mbr(void)
+{
+	/* What a new image writes: blocks 0 to 33 are its own, here zero. */
+	memset(image, 0, (size_t)(2U + TABLE_BLOCKS) * BLOCK);
+	unreadable = UINT64_MAX;
+	mbr_entry(0U, 0x0cU, 2048U, 4096U);
+	mbr_entry(1U, 0x83U, 6144U, 2048U);
+}
+
+/*
+ * Scans the disk and compares the result and the partitions with blocks, to
+ * "start count start count ..." of the entries that hold blocks.
+ */
+static void
+expect(
+	const char *name,
+	int result,
+	const char *blocks)
+{
+	struct partition entries[CAPACITY];
+	struct disk disk;
+	char found[512];
+	size_t length = 0U;
+	unsigned index;
+	int count;
+
+	memset(&disk, 0, sizeof(disk));
+	disk.d_block_size = BLOCK;
+	disk.d_block_count = BLOCKS;
+	memset(entries, 0, sizeof(entries));
+	found[0] = '\0';
+
+	count = drv_partition_scheme_pcat_auto.scan(&drv_partition_scheme_pcat_auto, &disk, entries, CAPACITY);
+	for (index = 0U; count > 0 && index < (unsigned)count; index++) {
+		if (entries[index].p_block_count == 0U)
+			continue;
+		length += (size_t)snprintf(found + length, sizeof(found) - length, "%s%llu %llu",
+		    length == 0U ? "" : " ", (unsigned long long)entries[index].p_start_block,
+		    (unsigned long long)entries[index].p_block_count);
+	}
+
+	if (count != result || strcmp(found, blocks) != 0) {
+		printf("FAIL %s: result %d \"%s\", not %d \"%s\"\n", name, count, found, result, blocks);
+		failures++;
+		return;
+	}
+
+	printf("ok %s\n", name);
+}
+
+/* Runs the cases and reports the failures. */
+int
+main(void)
+{
+	/* The MBR reader reports its four entries; two of them hold blocks. */
+	const char *mbr_blocks = "2048 4096 6144 2048";
+
+	/* A disk that held a GPT: its backup header is still in the last block. */
+	make_gpt();
+	make_mbr();
+	expect("MBR over an old GPT", 4, mbr_blocks);
+
+	/* The last block of an MBR disk cannot be read. */
+	memset(image, 0, sizeof(image));
+	make_mbr();
+	unreadable = BLOCKS - 1U;
+	expect("MBR with an unreadable last block", 4, mbr_blocks);
+
+	/* A plain MBR disk. */
+	memset(image, 0, sizeof(image));
+	make_mbr();
+	expect("MBR", 4, mbr_blocks);
+
+	/* A plain GPT disk. */
+	make_gpt();
+	expect("GPT", 1, "2048 4096");
+
+	/* A damaged primary header behind the EE entry: the backup is used. */
+	make_gpt();
+	image[BLOCK + 40U] ^= 0xffU;
+	expect("GPT with a damaged primary header", 1, "2048 4096");
+
+	/* The same when the primary header cannot be read. */
+	make_gpt();
+	unreadable = 1U;
+	expect("GPT with an unreadable primary header", 1, "2048 4096");
+
+	/* A new MBR in block 0 alone: the old header and entries stay behind it. */
+	make_gpt();
+	memset(image, 0, BLOCK);
+	mbr_entry(0U, 0x0cU, 2048U, 4096U);
+	mbr_entry(1U, 0x83U, 6144U, 2048U);
+	expect("MBR over an old GPT header at block 1", 4, mbr_blocks);
+
+	if (failures != 0U) {
+		printf("disklabel-pcat: FAIL (%u)\n", failures);
+		return 1;
+	}
+
+	printf("disklabel-pcat: PASS\n");
+	return 0;
+}

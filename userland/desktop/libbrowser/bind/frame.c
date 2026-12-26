@@ -84,6 +84,7 @@ static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root, int connected);
 static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
+static void frame_mark_background(struct bind_window *window, int background, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
 static int frame_remote_relative(struct bind_window *asker, struct bind_window *root, int top, vm_value *result);
 
@@ -202,7 +203,7 @@ bind_window_view(
 	/* Nothing is shown unless a rule below shows it: the target's own global goes only to a window that may reach it. */
 	*result = VM_VALUE_NULL;
 	if (viewer == target) {
-		*result = vm_value_cell(target->realm->global);
+		*result = vm_value_cell(target->realm->shown);
 		return 0;
 	}
 
@@ -217,6 +218,13 @@ bind_window_view(
 	owner = target->frame != NULL ? target->frame->node.document->view : NULL;
 	if (owner != NULL && !owner->detached && owner->frame_proxy_maker != NULL && bind_window_reachable(viewer, owner) &&
 	    !bind_window_reachable(owner, target)) {
+		/* A window the element's scripts kept goes on following the frame. */
+		if (target->frame->frame_window != NULL) {
+			*result = vm_value_cell(target->frame->frame_window);
+			return 0;
+		}
+
+		/* Else the element's one proxy, once it is made. */
 		if (target->frame->frame_proxy != NULL) {
 			*result = vm_value_cell(target->frame->frame_proxy);
 			return 0;
@@ -247,13 +255,13 @@ bind_window_view(
 
 	/* A window of another origin (or of an opaque one) is seen only through a restricted view. */
 	if (bind_window_reachable(viewer, target)) {
-		*result = vm_value_cell(target->realm->global);
+		*result = vm_value_cell(target->realm->shown);
 		return 0;
 	}
 	if (viewer->window_wrapper == NULL)
 		return frame_view_refused(realm);
 	call_realm = viewer->realm;
-	argument = vm_value_cell(target->realm->global);
+	argument = vm_value_cell(target->realm->shown);
 	status = vm_call(call_realm, vm_value_cell(viewer->window_wrapper), VM_VALUE_UNDEFINED, &argument, 1, result);
 	if (status == VM_THROWN) {
 		call_realm->exception = VM_VALUE_UNDEFINED;
@@ -275,7 +283,7 @@ frame_view_valid(
 	vm_value value,
 	struct bind_window *target)
 {
-	return vm_value_is_object(value) && value != vm_value_cell(target->realm->global);
+	return vm_value_is_object(value) && value != vm_value_cell(target->realm->shown);
 }
 
 /* Throws what a script sees when its window may not be shown the other (in the realm of the script that asked). */
@@ -1235,7 +1243,7 @@ bind_frame_self(
 	status = frame_window_this(realm, this_value, &window);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(window->realm->global);
+	*result = vm_value_cell(window->realm->shown);
 
 	/* Succeeded: the receiver's frames identity is reported. */
 	return 0;
@@ -1764,6 +1772,7 @@ frame_create(
 	if (loaded) {
 		bind_window_set_load_ended(*window);
 		(*window)->showing = 1;
+		(*window)->element_loaded = 1;
 	}
 
 	/* Succeeded: the actual initial blank pair is owned by the iframe. */
@@ -1964,6 +1973,8 @@ bind_window_unload_frames(
 #define FRAME_APPLY_SHOW	1
 #define FRAME_APPLY_HIDDEN	2
 #define FRAME_APPLY_VISIBLE	3
+#define FRAME_APPLY_BACKGROUND	4
+#define FRAME_APPLY_FOREGROUND	5
 
 /*
  * Fires pageshow (show) or pagehide, persisted as asked, at the windows of
@@ -1996,6 +2007,35 @@ bind_window_frames_set_hidden(
 	return frame_windows_apply(window, hidden ? FRAME_APPLY_HIDDEN : FRAME_APPLY_VISIBLE, 0);
 }
 
+/*
+ * Records at the documents of the frames below a window's document, each
+ * before its own frames', that their view is not seen (background nonzero)
+ * or is seen again, firing visibilitychange at those whose state changes,
+ * each followed by its microtasks.  An error at one does not stop the
+ * others; the first is reported.
+ */
+int
+bind_window_frames_set_background(
+	struct bind_window *window,
+	int background)
+{
+	return frame_windows_apply(window, background ? FRAME_APPLY_BACKGROUND : FRAME_APPLY_FOREGROUND, 0);
+}
+
+/*
+ * Writes at a window and at the windows of the frames below its document
+ * that their view is not seen (background nonzero) or is seen again,
+ * without an event: what runs, and when, goes by this from now on, whatever
+ * becomes of the listeners told afterwards.  It cannot fail.
+ */
+void
+bind_window_mark_background(
+	struct bind_window *window,
+	int background)
+{
+	frame_mark_background(window, background != 0, 0U);
+}
+
 /* Does what is asked (FRAME_APPLY_*) at the windows of the frames below a window's document, parents before children. */
 static int
 frame_windows_apply(
@@ -2011,6 +2051,9 @@ frame_windows_apply(
 	size_t capacity;
 	size_t index;
 	size_t registered;
+	int visibility;
+	int first;
+	int error;
 	int status;
 
 	/* A window already retired has no frames. */
@@ -2042,7 +2085,9 @@ frame_windows_apply(
 			registered++;
 	}
 
-	/* Each window that is still there. */
+	/* Each window that is still there: whether its view is seen is told to all of them, whatever one's listeners did. */
+	visibility = what == FRAME_APPLY_BACKGROUND || what == FRAME_APPLY_FOREGROUND;
+	first = 0;
 	for (index = 0; index < count && status == 0; index++) {
 		each = list[index];
 		if (each->detached || each->unloading)
@@ -2057,12 +2102,28 @@ frame_windows_apply(
 				continue;
 			each->showing = 1;
 			status = bind_fire_page_transition(each, "pageshow", persisted);
+		} else if (visibility) {
+			status = bind_window_set_background(each, what == FRAME_APPLY_BACKGROUND);
 		} else {
 			status = bind_window_set_hidden(each, what == FRAME_APPLY_HIDDEN);
 		}
-		if (status == 0)
-			status = bind_checkpoint(each);
+
+		/* The microtasks follow, after a failed event too where every window is told. */
+		if (status == 0 || visibility) {
+			error = bind_checkpoint(each);
+			if (status == 0)
+				status = error;
+		}
+
+		/* Kept, and the next window is told all the same. */
+		if (visibility && status != 0) {
+			if (first == 0)
+				first = status;
+			status = 0;
+		}
 	}
+	if (status == 0)
+		status = first;
 
 	/* The root slots go in the reverse order. */
 	while (registered != 0) {
@@ -2144,6 +2205,37 @@ bind_frames_ask(
 	return answer;
 }
 
+/* Writes the background flag at a window and at the windows of the frames below its document, as deep as they go. */
+static void
+frame_mark_background(
+	struct bind_window *window,
+	int background,
+	unsigned depth)
+{
+	struct bind_window *child;
+	struct dom_node *root;
+	struct dom_node *walk;
+
+	/* A window that is gone shows nothing. */
+	if (window == NULL || window->detached)
+		return;
+	window->background = background;
+
+	/* Nested documents go only so deep. */
+	if (depth > FRAME_MAX_DEPTH)
+		return;
+
+	/* The frames, in the order the events reach them. */
+	root = &window->document->node;
+	walk = root->first_child;
+	while (walk != NULL) {
+		child = bind_frame_child(walk);
+		if (child != NULL)
+			frame_mark_background(child, background, depth + 1U);
+		walk = dom_shadow_following(walk, root);
+	}
+}
+
 /* Adds the windows of the frames in a subtree (the root itself or not), each before its own frames', to a list. */
 static int
 frame_unload_gather(
@@ -2205,15 +2297,19 @@ frame_removed(
 	struct dom_document *document,
 	struct dom_node *node)
 {
+	struct bind_window *owner;
 	int connected;
-
-	UNUSED_PARAMETER(document);
 
 	/* Whether the node goes out of the document, rather than out of a parent that was never in it. */
 	connected = dom_is_connected(node);
 
 	/* Every iframe below a removed ancestor loses its connected context. */
 	frame_remove_subtree(node, connected);
+
+	/* Notifies the host so focus and composition state clear before DOM unlinks the subtree. */
+	owner = document != NULL ? document->view : NULL;
+	if (connected && owner != NULL && owner->host.node_removed != NULL)
+		owner->host.node_removed(owner->host.context, node);
 
 	/* Succeeded: DOM may now unlink without retaining active child contexts. */
 	return;
@@ -2259,6 +2355,7 @@ frame_remove_subtree(
 			element->frame_listeners = NULL;
 			element->frame_listeners_origin = NULL;
 			element->frame_proxy = NULL;
+			element->frame_window = NULL;
 			element->frame_refused = 0;
 			element->frame_name = NULL;
 			element->frame_named = 0;

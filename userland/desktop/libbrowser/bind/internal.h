@@ -271,6 +271,8 @@ struct bind_timer {
 	struct vm_realm *incumbent;
 	/* A timer of the browser's own scripts: its numbers are its own, and the page's clear functions do not see it. */
 	int own;
+	/* A timer a page's script made (setTimeout or setInterval), which a page that is not seen runs less often. */
+	int script;
 };
 
 /* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
@@ -425,6 +427,8 @@ struct bind_window {
 	/* How many of a frame's scripts that run after its parse are running: a write of theirs has no insertion point and is ignored. */
 	int ignore_writes;
 	struct vm_object *prototypes[BIND_INTERFACES];
+	/* The accessor behind the "stack" property of every exception the engine throws in the window, or NULL until the first (exception.c makes it). */
+	struct vm_accessor *stack_accessor;
 	struct vm_object *console;
 	struct vm_cell *listeners;
 	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */
@@ -551,15 +555,24 @@ struct bind_window {
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
+	/* Set once a frame's element is told of the load of this window's document. */
+	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
-	/* Set while the window's document is hidden (visibilityState "hidden"): from its page's pagehide until it is shown again. */
+	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
 	int hidden;
+	/* Set from the page's pagehide until it is shown again (the document is left or kept for the history). */
+	int page_hidden;
+	/* Set while the view that shows the page is not seen (browser_view_set_visible): no animation frame runs and script timers are slowed. */
+	int background;
 	/* Set while a frame's document's page is showing: from its pageshow, or its completion in place, to its pagehide. */
 	int showing;
 	struct dom_node *current_script;
 	struct vm_object *location;
 	double time_origin;
+	/* The live lists of the names that several elements have, by name and without a prototype, for the window's and the document's named properties (NULL until the first). */
+	struct vm_object *named_lists;
+	struct vm_object *document_lists;
 	struct vm_object *local_storage;
 	struct vm_object *session_storage;
 	/* window.status, which holds what the page sets (NULL: the empty string). */
@@ -815,10 +828,24 @@ struct bind_window {
 /* A Content-Security-Policy a window is under (csp.c). */
 struct bind_csp_policy;
 
-/* One traced inline source owns its C model and original DOM Text until its final GC release. */
+/*
+ * One traced inline source owns its C model and original DOM Text until its
+ * final GC release.  The sheet of an @import rule is one too: it has no owner
+ * element, but the sheet that holds the rule (parent) and that rule's identity
+ * in it; the parent keeps it and it keeps the parent.
+ */
 struct bind_style_sheet {
 	struct vm_cell cell;
+	/* The element of a <style>'s or <link>'s sheet; NULL for the sheet of an @import rule. */
 	struct dom_element *owner;
+	/* The sheet of an @import: the sheet that holds its rule, and the rule's identity there.  NULL and 0 for an element's sheet. */
+	struct bind_style_sheet *parent;
+	uint32_t parent_rule;
+	/*
+	 * The sheets made for this sheet's @import rules (struct bind_style_sheet *, one a rule).  The trace marks each by value,
+	 * which pins the cell where it is, so the array of pointers needs no rewriting; a push is followed by the write barrier.
+	 */
+	struct wb_vector imports;
 	struct css_rule_model *model;
 	struct wb_units original;
 	/* A genuine model edit selects current rule sources instead of untouched original DOM Text. */
@@ -861,6 +888,8 @@ struct bind_listener {
 	/* The option passive: 0 for false, 1 for true (a passive listener's preventDefault does nothing); a call that gave none has the DOM's default (bind_default_passive). */
 	int passive;
 	uint32_t generation;
+	/* Monotonic sequence assigned when this listener was added to its list. */
+	uint64_t sequence;
 	struct vm_realm *incumbent;
 	/* The signal of the option signal, whose abort takes the listener away (NULL for none). */
 	struct bind_abort *signal;
@@ -917,6 +946,8 @@ struct bind_listeners {
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;
+	/* Next monotonic sequence stamped on a listener added to this list. */
+	uint64_t next_sequence;
 };
 
 /* How many values of the members of the surface table's interfaces an event holds (surface-event.c); EVENT_SLOTS of gen-surface.py. */
@@ -993,8 +1024,9 @@ struct bind_event {
 	 */
 	uint32_t surface_interface;
 	vm_value surface_value[BIND_EVENT_SURFACE_SLOTS];
-	/* An InputEvent's range of the edit (getTargetRanges), NULL for none. */
+	/* An InputEvent's range of the edit (getTargetRanges), NULL for none, and the root of the tree it was in when the event was made. */
 	struct vm_cell *target_range;
+	struct vm_cell *target_root;
 	/* While the event is dispatched: its path (the invocation targets, the target first), and for each item its closed-tree bits (EVENT_PATH_CLOSED_*), NULL when no item has any; NULL otherwise. */
 	struct vm_object *path;
 	struct vm_object *path_closed;
@@ -1286,6 +1318,12 @@ int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct 
 /* The origin a postMessage target origin other than '*' names (the sender's for '/'); a SyntaxError for text that is not a URL or names an opaque origin. */
 int bind_window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
+/* The judgement and the run of a javascript: URL, shared by the preludes' natives and by an iframe's source (prelude.c). */
+int bind_javascript_url_allowed(struct bind_window *window, const uint16_t *text, size_t length, int *allowed);
+int bind_javascript_url_run(struct bind_window *window, const uint16_t *source, size_t length, struct wb_units *made, int *string);
+int bind_window_javascript_url(struct bind_window *source, struct bind_window *target, const char *url, struct wb_units *made, int *string, int *ran);
+/* bind_run_script_source for an inline script of the document that also gives the string it ended with (made: NULL when not wanted). */
+int bind_run_script_made(struct bind_window *window, const uint16_t *source, size_t length, const char *name, struct wb_units *made, int *string);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
     struct bind_window **window);
@@ -1323,6 +1361,7 @@ int bind_window_frame_view(struct vm_realm *realm, struct bind_window *viewer, s
 /* The first iframe of a window's document whose browsing context has the name (NULL: none; a frame of another agent counts). */
 struct dom_element *bind_window_frame_named(struct bind_window *window, const struct vm_string *name);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
+int bind_remote_child_own(struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 int bind_remote_parent_of(struct bind_window *asker, struct bind_window *root, vm_value *result);
 /* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
@@ -1358,6 +1397,8 @@ void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
+/* Reads a message's tape into a window's heap: the value and the ports, held by a root slot of the caller's (left empty when the message is dropped, as anything failing on that side drops it). */
+int bind_remote_read(struct bind_window *window, const struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1501,6 +1542,14 @@ int bind_cssom_disabled_get(struct vm_realm *realm, vm_value receiver, const vm_
 int bind_cssom_disabled_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_cssom_rule_info(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_cssom_rule_replace(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_parent(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_import_sheet(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_cssom_import_rewrite(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The sheet of one @import rule of parent (by the rule's identity), made when first asked and the same object after.
+ * *sheet is NULL while there is none to show (not there yet, no URL, a sheet that imports itself).
+ */
+int bind_import_sheet_get(struct dom_document *document, struct bind_style_sheet *parent, uint32_t rule, struct bind_style_sheet **sheet);
 
 /* Inline source association stays native before public CSSOM wrapper construction. */
 int bind_style_sheet_get(struct dom_element *element, struct bind_style_sheet **sheet);
@@ -1826,6 +1875,8 @@ int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const 
 int bind_string(struct vm_realm *realm, const char *ascii, vm_value *value);
 int bind_define_operation(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native method);
 int bind_install_prelude(struct bind_window *window);
+/* The node a StaticRange of an editing host's edit (bind_editing_target and the like) starts at, into *start (NULL: none). */
+int bind_editing_range_start(struct bind_window *window, struct dom_node *host, struct vm_cell *range, struct dom_node **start);
 /* Gives the function a script group's source evaluates to (bind/surface-js/<name>.js), compiled once for the heap (0, ENOENT for no such group, or an error number). */
 int bind_prelude_group(struct vm_realm *realm, const char *name, vm_value *function);
 /* Gives the top-level window of a frame's window (NULL: none; see bind/prelude.c). */
@@ -1889,6 +1940,9 @@ int bind_set_attribute_node(struct vm_realm *realm, vm_value this_value, const v
 int bind_remove_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* What a name of a window stands for among its document's elements, frames aside (collection.c): 1 and *value, 0, or a negative errno. */
+int bind_window_named_items(struct bind_window *window, vm_value key, vm_value *value);
 
 /* A legacy platform object's indices and names (collection.c). */
 int bind_legacy_index_key(vm_value key, uint32_t *index);
@@ -2135,6 +2189,7 @@ int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_own_page_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_own_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_request_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_own_animation_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

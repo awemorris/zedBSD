@@ -11,7 +11,10 @@
  * on, opens the output again, or ends the compositor.
  *
  * An output whose display went (VK_ERROR_SURFACE_LOST_KHR or
- * VK_ERROR_OUT_OF_DATE_KHR) is opened again.  So is one whose display
+ * VK_ERROR_OUT_OF_DATE_KHR) is opened again, at once the first time; a
+ * display that loses every frame would be opened without end, so a loss
+ * after another within KWL_OUTPUT_WINDOW_MS waits a few refreshes, twice as
+ * long each time, at most KWL_OUTPUT_LOSS_WAIT_MS.  So is one whose display
  * refused a frame as in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR: the output
  * could not record the frame), but that one may refuse every frame, so the
  * refusals are counted over a window of time (a present queued after an
@@ -39,6 +42,9 @@
 #define KWL_OUTPUT_WAIT_FRAMES	4U
 #define KWL_OUTPUT_DEFAULT_MHZ	60000U
 
+/* The longest wait before opening again after a loss (ms). */
+#define KWL_OUTPUT_LOSS_WAIT_MS	1000U
+
 /* What the output does after a result. */
 enum kwl_output_next {
 	KWL_OUTPUT_GOES_ON,
@@ -48,13 +54,16 @@ enum kwl_output_next {
 
 /*
  * The refusals as in use of late, the newest first (refused of them are
- * set, at most one fewer than end the compositor), and the earliest time
- * the output is opened again (kwl_milliseconds' clock).  All zero at the
- * start.
+ * set, at most one fewer than end the compositor), the losses of the display
+ * in a run (losses of them, the last at lost_ms, the run broken by a window
+ * without one), and the earliest time the output is opened again
+ * (kwl_milliseconds' clock).  All zero at the start.
  */
 struct kwl_output_fault {
 	uint64_t refused_ms[KWL_OUTPUT_REFUSALS - 1U];
 	unsigned refused;
+	uint64_t lost_ms;
+	unsigned losses;
 	uint64_t reopen_at_ms;
 };
 

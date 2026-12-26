@@ -166,8 +166,11 @@ enum vm_commit_actor_class {
  *
  * t_limit bounds anon + pinned and p_limit bounds pinned.  A user request
  * stays root_t and root_p short of them, so that the superuser can still
- * log in and kill when ordinary users have used everything else.  wmin is
- * the memory kept for anonymous pages and the cache.
+ * log in and kill when ordinary users have used everything else.  A user's
+ * anonymous memory and large pinned requests stay kernel_share further
+ * short of t_limit, which leaves room for the kernel's small allocations
+ * made on a user's behalf.  wmin is the memory kept for anonymous pages and
+ * the cache.
  */
 struct vm_commit_limits {
 	uint64_t t_limit;
@@ -175,7 +178,15 @@ struct vm_commit_limits {
 	uint64_t wmin;
 	uint64_t root_t;
 	uint64_t root_p;
+	uint64_t kernel_share;
 };
+
+/*
+ * The most pages a pin may have and still draw on the kernel's share of T:
+ * the 16 pages of a request of 64 KiB, the size of the largest command a
+ * GPU driver copies in, and the page that the allocator's header adds.
+ */
+#define VM_COMMIT_SMALL_PIN_PAGES	17U
 
 /* The answer of a limit check. */
 enum vm_commit_check {
@@ -244,11 +255,14 @@ struct vm_kmalloc_charge vm_kmalloc_charge_pages(uint64_t size, uint64_t header,
 /* Gives Wmin: the larger of a sixteenth of the RAM and 32 MiB, at most half of what is left after the reserve. */
 uint64_t vm_commit_wmin(uint64_t ram_pages, uint64_t r0_pages, uint64_t rres_pages);
 
-/* Gives T and P, Wmin and the reserve for the superuser, from the sizes of the machine and the reserve. */
+/* Gives T and P, Wmin, the reserve for the superuser and the kernel's share, from the sizes of the machine and the reserve. */
 struct vm_commit_limits vm_commit_limits_from_reserve(uint64_t r0_pages, uint64_t rres_pages, uint64_t swap_pages, uint64_t ram_pages);
 
-/* Decides whether adding anon and pinned pages stays inside the limits for this kind of requester. */
-enum vm_commit_check vm_commit_limit_check(enum vm_commit_actor_class actor, const struct vm_commit_limits *limits, uint64_t anon, uint64_t pinned, uint64_t add_anon, uint64_t add_pinned, unsigned *user_refused);
+/* Gives the part of the kernel's share that a pin of this many pages must leave free: none for a small one. */
+uint64_t vm_commit_pin_share(const struct vm_commit_limits *limits, uint64_t pages);
+
+/* Decides whether adding anon and pinned pages stays inside the limits for this kind of requester; share is what a request that only pins must leave of T for the kernel's small allocations. */
+enum vm_commit_check vm_commit_limit_check(enum vm_commit_actor_class actor, const struct vm_commit_limits *limits, uint64_t anon, uint64_t pinned, uint64_t add_anon, uint64_t add_pinned, uint64_t share, unsigned *user_refused);
 
 /* Tells whether the books fit a new T limit, as a swap shrink must ask. */
 unsigned vm_commit_total_fits(uint64_t anon, uint64_t pinned, uint64_t t_limit);

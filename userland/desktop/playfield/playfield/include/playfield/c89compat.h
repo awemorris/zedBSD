@@ -183,7 +183,18 @@ extern "C" {
  * | Macro              | Description             |
  * |--------------------|-------------------------|
  * | PF_TARGET_POSIX    | POSIX compliant systems |
+ *
+ * zedBSD defines PF_TARGET_ZEDBSD and PF_TARGET_POSIX.  It is decided from
+ * the same names as StratoHAL's c89compat.h: __ZEDBSD__ or HAL_TARGET_ZEDBSD.
  */
+
+/* zedBSD */
+#if defined(__ZEDBSD__) || defined(HAL_TARGET_ZEDBSD)
+#define PF_TARGET_ZEDBSD
+#ifndef PF_TARGET_POSIX
+#define PF_TARGET_POSIX
+#endif
+#endif
 
 /* Windows */
 #if defined(_WIN32) && !defined(PF_TARGET_UNITY)
@@ -204,8 +215,8 @@ extern "C" {
 #endif
 #endif
 
-/* Linux */
-#if defined(__linux) && \
+/* Linux, but not a host build of the zedBSD target. */
+#if defined(__linux) && !defined(PF_TARGET_ZEDBSD) && \
     !defined(__ANDROID__) && \
     !defined(PF_TARGET_OPENHARMONY) && \
     !defined(PF_TARGET_UNITY)
@@ -301,7 +312,8 @@ extern "C" {
     !defined(PF_TARGET_BEOS) &&                 \
     !defined(PF_TARGET_UNITY) &&                \
     !defined(PF_TARGET_PCAT) &&                 \
-    !defined(PF_TARGET_PC98)
+    !defined(PF_TARGET_PC98) &&                 \
+    !defined(PF_TARGET_ZEDBSD)
 #error "No target detected."
 #endif
 

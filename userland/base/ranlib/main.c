@@ -23,6 +23,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "include/kern/os-name.h"
 
 /*
  * The name that diagnostics start with.
@@ -51,6 +52,23 @@ main(
 	int status;
 	int deterministic;
 	int touch_only;
+	int different;
+
+	/* Handles --version before short-option parsing. */
+	for (index = 1; index < argc; index++) {
+		different = strcmp(argv[index], "--");
+		if (different == 0)
+			break;
+		different = strcmp(argv[index], "--version");
+		if (different == 0) {
+			printf("ranlib (" ZEDBSD_OS_NAME ") 1.0\n");
+			if (fflush(stdout) != 0 || ferror(stdout) != 0)
+				return 1;
+
+			/* Succeeded: wrote the version line. */
+			return 0;
+		}
+	}
 
 	/* Reads the options; the last of -D and -U decides the member values. */
 	deterministic = 1;

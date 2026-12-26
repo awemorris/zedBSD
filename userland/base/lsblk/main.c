@@ -14,6 +14,7 @@
 
 #include <sys/ioctl.h>
 
+#include "userland/base/common/command.h"
 #include "userland/base/common/lstable.h"
 #include "userland/base/lsblk/collect.h"
 
@@ -183,6 +184,13 @@ main(
 		fprintf(stdout, "\nColumns:\n");
 		lstable_list_columns(table, stdout);
 		lstable_destroy(table);
+
+		/* Writes out standard output, reporting a write failure. */
+		status = command_finish_output(EXIT_SUCCESS);
+		if (status != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+
+		/* Succeeded: the help text was written. */
 		return EXIT_SUCCESS;
 	}
 	if (scan != LSBLK_OPTIONS_OK) {
@@ -279,8 +287,13 @@ main(
 	lsblk_list_free(&list);
 	lstable_destroy(table);
 
-	/* Reports whether every device was found and shown. */
-	return status;
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(status);
+	if (status != EXIT_SUCCESS)
+		return EXIT_FAILURE;
+
+	/* Succeeded: every chosen device was found and written. */
+	return EXIT_SUCCESS;
 }
 
 /*

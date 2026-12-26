@@ -32,6 +32,8 @@
 #include <ctype.h>
 #include <assert.h>
 
+#if !defined(HAL_USE_OWN_FONT)
+
 /*
  * FreeType2 headers
  */
@@ -106,6 +108,14 @@ static void draw_glyph_dim_func(
 	int image_x,
 	int image_y,
 	hal_pixel_t color);
+
+#else
+
+#include <string.h>
+
+#endif /* !defined(HAL_USE_OWN_FONT) */
+
+#if !defined(HAL_USE_OWN_FONT)
 
 /*
  * Initialize the font render.
@@ -204,6 +214,79 @@ hal_destroy_glyph_data(
 		file_content[index] = NULL;
 	}
 }
+
+#else
+
+/*
+ * The tree's own font renderer is not joined yet: no font is loaded and no
+ * glyph is drawn.
+ */
+bool
+hal_init_glyph(void)
+{
+	return true;
+}
+
+void
+hal_cleanup_glyph(void)
+{
+}
+
+bool
+hal_load_glyph_data(
+	int index,
+	const uint8_t *data,
+	size_t len)
+{
+	UNUSED_PARAMETER(index);
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(len);
+
+	hal_log_error("Fonts are not supported yet.");
+	return false;
+}
+
+void
+hal_destroy_glyph_data(
+	int index)
+{
+	UNUSED_PARAMETER(index);
+}
+
+bool
+hal_draw_glyph(
+	struct hal_image *img,
+	int font_index,
+	int font_size,
+	int base_font_size,
+	int outline_size,
+	int x,
+	int y,
+	hal_pixel_t color,
+	hal_pixel_t outline_color,
+	uint32_t codepoint,
+	int *ret_w,
+	int *ret_h,
+	bool is_dim)
+{
+	UNUSED_PARAMETER(img);
+	UNUSED_PARAMETER(font_index);
+	UNUSED_PARAMETER(font_size);
+	UNUSED_PARAMETER(base_font_size);
+	UNUSED_PARAMETER(outline_size);
+	UNUSED_PARAMETER(x);
+	UNUSED_PARAMETER(y);
+	UNUSED_PARAMETER(color);
+	UNUSED_PARAMETER(outline_color);
+	UNUSED_PARAMETER(codepoint);
+	UNUSED_PARAMETER(is_dim);
+
+	*ret_w = 0;
+	*ret_h = 0;
+	return false;
+}
+
+#endif /* !defined(HAL_USE_OWN_FONT) */
 
 /*
  * Get a top character of a utf-8 string as a utf-32.
@@ -499,6 +582,8 @@ hal_get_string_width_and_height(
  * Drawing
  */
 
+#if !defined(HAL_USE_OWN_FONT)
+
 /*
  * Draw a glyph.
  */
@@ -766,6 +851,8 @@ draw_glyph_without_outline(
 	return true;
 }
 
+#endif /* !defined(HAL_USE_OWN_FONT) */
+
 /* Check if a supported alphabet. */
 bool
 hal_isgraph_extended(
@@ -802,6 +889,8 @@ hal_isgraph_extended(
 	/* Other language. */
 	return false;
 }
+
+#if !defined(HAL_USE_OWN_FONT)
 
 /* Draw a glyph to an image. */
 static void
@@ -861,9 +950,9 @@ draw_glyph_func(
 		font_real_height -= (image_real_y + font_real_height) - image_height;
 
 	/* Draw. */
-	color_r = hal_get_pixel_c1(color);
-	color_g = hal_get_pixel_c2(color);
-	color_b = hal_get_pixel_c3(color);
+	color_r = (color >> 16) & 0xff;
+	color_g = (color >> 8) & 0xff;
+	color_b = color & 0xff;
 	dst_ptr = image + image_real_y * image_width + image_real_x;
 	src_ptr = font + font_real_y * font_width + font_real_x;
 	for (py = font_real_y; py < font_real_y + font_real_height; py++) {
@@ -876,10 +965,10 @@ draw_glyph_func(
 			src_g = color_g;
 			src_b = color_b;
 
-			dst_a = hal_get_pixel_a(dst_pix);
-			dst_r = hal_get_pixel_c1(dst_pix);
-			dst_g = hal_get_pixel_c2(dst_pix);
-			dst_b = hal_get_pixel_c3(dst_pix);
+			dst_a = dst_pix >> 24;
+			dst_r = (dst_pix >> 16) & 0xff;
+			dst_g = (dst_pix >> 8) & 0xff;
+			dst_b = dst_pix & 0xff;
 
 			if (src_a == 0) {
 				pix_a = dst_a;
@@ -913,7 +1002,11 @@ draw_glyph_func(
 					);
 			}
 
-			*dst_ptr++ = hal_make_pixel_fast(pix_a, pix_r, pix_g, pix_b);
+			*dst_ptr++ =
+				((pix_a & 0xff) << 24) |
+				((pix_r & 0xff) << 16) |
+				((pix_g & 0xff) << 8) |
+				(pix_b & 0xff);
 		}
 		dst_ptr += image_width - font_real_width;
 		src_ptr += font_width - font_real_width;
@@ -990,3 +1083,5 @@ draw_glyph_dim_func(
 		src_ptr += font_width - font_real_width;
 	}
 }
+
+#endif /* !defined(HAL_USE_OWN_FONT) */

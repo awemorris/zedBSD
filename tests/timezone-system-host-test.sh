@@ -20,8 +20,8 @@ WORK=$(cd "$WORK" && pwd)
 SRC=$(cd "$(dirname -- "$SRC")" && pwd)/$(basename -- "$SRC")
 TABLE=$(cd "$(dirname -- "$TABLE")" && pwd)/$(basename -- "$TABLE")
 
-# Cuts the state of the zone (from timezone_standard to the end of
-# struct timezone_snapshot), the forward declarations the cut functions
+# Cuts the state of the zone (from enum timezone_rule_kind to the public
+# daylight after struct timezone_snapshot), the forward declarations the cut functions
 # need and the functions themselves, out of SRC.  A function is found by its
 # name on a line of its own, the line before it being its type.
 NAMES='floor_div civil_from_days days_from_civil calendar_leap_year
@@ -30,12 +30,11 @@ timezone_name timezone_offset timezone_parse timezone_posix_valid
 timezone_resolve timezone_name_valid timezone_file_read timezone_file_check
 timezone_prepare timezone_update_locked tzset timezone_capture
 timezone_localtime localtime_r gmtime_r timezone_acquire timezone_release
-timezone_find timezone_offset_at timezone_kind_note timezone_instant_of mktime
+timezone_find __libc_timezone_log_localtime timezone_offset_at timezone_kind_note timezone_instant_of mktime
 strftime_l strftime strftime_append strftime_number iso_week iso_weeks_in_year'
 awk '
-	/^static char timezone_standard/ { state = 1 }
-	state { print; if ($0 == "};" && seen_snapshot) state = 0 }
-	state && /^struct timezone_snapshot/ { seen_snapshot = 1 }
+	/^enum timezone_rule_kind/ { state = 1 }
+	state { print; if ($0 == "int daylight;") state = 0 }
 	' "$SRC" > "$WORK/state.inc"
 awk -v names="$NAMES" '
 	BEGIN { n = split(names, list, " "); for (i = 1; i <= n; i++) want[list[i]] = 1 }
@@ -66,6 +65,15 @@ test -s "$WORK/state.inc" && test -s "$WORK/functions.inc" || { echo "cut failed
 # that it is the host's localtime_r and tzset that it calls.
 cc -Wall -Wextra -Werror -O1 -g -c "$ROOT/tests/timezone-system-host-ref.c" -o "$WORK/ref.o"
 
+# The log's client, SYSLOG names the one to test: its lines carry the time the test reads.
+SYSLOG=${SYSLOG:-$ROOT/src/libc/syslog.c}
+for file in "$SYSLOG" "$ROOT/src/libc/syslog-expand.c"; do
+	cc -Wall -Wextra -Werror -D_GNU_SOURCE -include stdarg.h -O1 -g \
+		-Dsyslog=zed_syslog -Dvsyslog=zed_vsyslog -Dopenlog=zed_openlog -Dcloselog=zed_closelog -Dsetlogmask=zed_setlogmask \
+		-Dlocaltime_r=zed_localtime_r -Dstrftime=zed_strftime \
+		-I"$ROOT/src/libc" -c "$file" -o "$WORK/$(basename "$file" .c).o"
+done
+
 cc -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-format-truncation -O1 -g \
 	-Dlocaltime_r=zed_localtime_r -Dgmtime_r=zed_gmtime_r -Dtzset=zed_tzset \
 	-Dmktime=zed_mktime -Dstrftime=zed_strftime -Dstrftime_l=zed_strftime_l -Dgetenv=ref_getenv \
@@ -74,6 +82,6 @@ cc -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-variable -Wno-unused-b
 	-DTIMEZONE_CUT_INC="\"$WORK/cut.inc\"" \
 	-I"$ROOT/src/libc" \
 	"$ROOT/tests/timezone-system-host-test.c" "$TABLE" \
-	"$WORK/ref.o" -pthread -o "$WORK/timezone-system-host-test"
+	"$WORK/ref.o" "$WORK/$(basename "$SYSLOG" .c).o" "$WORK/syslog-expand.o" -pthread -o "$WORK/timezone-system-host-test"
 cd "$WORK"
 timeout 600 ./timezone-system-host-test

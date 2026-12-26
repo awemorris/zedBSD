@@ -121,6 +121,7 @@ static struct kwl_titlebar_control *titlebar_find_control(struct kwl_titlebar_st
 static struct kwl_titlebar_tab *titlebar_find_tab(struct kwl_titlebar_state *state, uint32_t id, unsigned *index);
 static int titlebar_replace(char **field, const char *text);
 static int titlebar_state_copy(struct kwl_titlebar_state *target, const struct kwl_titlebar_state *source);
+static int titlebar_state_whole(const struct kwl_titlebar_state *copy, const struct kwl_titlebar_state *source);
 static void titlebar_state_free(struct kwl_titlebar_state *state);
 static void titlebar_control_free(struct kwl_titlebar_control *control);
 static char *titlebar_text_copy(const char *text);
@@ -1417,16 +1418,52 @@ titlebar_state_copy(
 		target->tabs[index].title = titlebar_text_copy(source->tabs[index].title);
 
 	/* A copy that ran out of memory is not kept (a NULL where the source has a string). */
-	for (index = 0; index < target->control_count; index++) {
-		control = &target->controls[index];
-		if (control->label == NULL) {
-			titlebar_state_free(target);
-			return ENOMEM;
-		}
+	if (!titlebar_state_whole(target, source)) {
+		titlebar_state_free(target);
+		return ENOMEM;
 	}
 
 	/* Succeeded: the target is a whole copy. */
 	return 0;
+}
+
+/* Tells whether a copy has every string its source has (a string there was no memory for is NULL). */
+static int
+titlebar_state_whole(
+	const struct kwl_titlebar_state *copy,
+	const struct kwl_titlebar_state *source)
+{
+	const struct kwl_titlebar_control *made;
+	const struct kwl_titlebar_control *from;
+	unsigned index;
+	unsigned part;
+
+	/* Each control's strings. */
+	for (index = 0; index < source->control_count; index++) {
+		made = &copy->controls[index];
+		from = &source->controls[index];
+		if (from->label != NULL && made->label == NULL)
+			return 0;
+		if (from->text != NULL && made->text == NULL)
+			return 0;
+		if (from->placeholder != NULL && made->placeholder == NULL)
+			return 0;
+
+		/* The breadcrumb's parts. */
+		for (part = 0; part < from->segment_count; part++) {
+			if (from->segments[part] != NULL && made->segments[part] == NULL)
+				return 0;
+		}
+	}
+
+	/* Each tab's title. */
+	for (index = 0; index < source->tab_count; index++) {
+		if (source->tabs[index].title != NULL && copy->tabs[index].title == NULL)
+			return 0;
+	}
+
+	/* Every string was copied. */
+	return 1;
 }
 
 /* Frees a state's strings and leaves it empty. */

@@ -24,11 +24,14 @@
  */
 
 #include "userland/base/common/command.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wctype.h>
 #include "include/kern/os-name.h"
 
 /* The codes of the long options that have no letter. */
@@ -81,6 +84,8 @@ static int read_options(int argc, char **argv, struct options *options);
 static unsigned long parse_number(const char *text);
 static int read_line(FILE *stream, struct line *line, int end);
 static int same_bytes(const char *left, const char *right, size_t length, int ignore_case);
+static size_t advance_chars(const char *text, size_t length, size_t position, unsigned long count);
+static int same_chars_folded(const char *left, size_t left_length, const char *right, size_t right_length, int limited, unsigned long limit);
 static size_t compared_part(const struct options *options, const struct line *line);
 static int same_lines(const struct options *options, const struct line *left, const struct line *right);
 static void write_group(const struct options *options, FILE *output, const struct line *line, unsigned long size);
@@ -102,12 +107,19 @@ main(
 	unsigned long size;
 	FILE *input;
 	FILE *output;
+	const char *input_name;
+	const char *output_name;
 	int count;
 	int first;
 	int read;
 	int same;
 	int compare;
 	int status;
+	int failed;
+	int saved_errno;
+
+	/* Sets the locale so character counts and case folding follow LC_CTYPE. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The options and at most two operands, which follow argv[0]. */
 	memset(&options, 0, sizeof(options));
@@ -120,10 +132,13 @@ main(
 
 	/* The input: standard input, - or a file. */
 	input = stdin;
+	input_name = "standard input";
 	if (first < argc) {
 		compare = strcmp(argv[first], "-");
-		if (compare != 0)
+		if (compare != 0) {
+			input_name = argv[first];
 			input = fopen(argv[first], "r");
+		}
 		if (input == NULL) {
 			fprintf(stderr, "uniq: %s: %s\n", argv[first],
 				strerror(errno));
@@ -133,10 +148,12 @@ main(
 
 	/* The output: standard output, or a file. */
 	output = stdout;
+	output_name = NULL;
 	if (first + 1 < argc) {
-		output = fopen(argv[first + 1], "w");
+		output_name = argv[first + 1];
+		output = fopen(output_name, "w");
 		if (output == NULL) {
-			fprintf(stderr, "uniq: %s: %s\n", argv[first + 1],
+			fprintf(stderr, "uniq: %s: %s\n", output_name,
 				strerror(errno));
 			return 1;
 		}
@@ -164,17 +181,33 @@ main(
 		size = 1;
 	}
 
-	/* The buffers and the output file are done with. */
+	/* Reports a read failure on the input stream. */
+	saved_errno = errno;
+	status = 0;
+	failed = ferror(input);
+	if (failed) {
+		fprintf(stderr, "uniq: %s: %s\n", input_name,
+			strerror(saved_errno));
+		status = 1;
+	}
+
+	/* The buffers and the files are done with. */
 	free(previous.data);
 	free(current.data);
+	if (input != stdin)
+		fclose(input);
 	if (output != stdout)
-		fclose(output);
+		status = command_finish_stream(output, output_name, status);
 
 	/* Writes standard output out, reporting output that could not be written. */
-	status = command_finish_output(0);
+	status = command_finish_output(status);
 
-	/* Reports whether the output was written. */
-	return status;
+	/* Reports a read or write failure. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the input was read and the output was written. */
+	return 0;
 }
 
 /*
@@ -338,11 +371,41 @@ compared_part(
 	}
 
 	/* The skipped characters. */
-	if (options->characters > line->length - position)
-		return line->length;
+	if ((size_t)MB_CUR_MAX == 1U) {
+		if (options->characters > line->length - position)
+			return line->length;
+
+		/* Succeeded in a single-byte locale. */
+		return position + (size_t)options->characters;
+	}
+
+	/* Advances by characters of the locale. */
+	position = advance_chars(line->data, line->length, position,
+				 options->characters);
 
 	/* Succeeded. */
-	return position + options->characters;
+	return position;
+}
+
+/* Advances position by at most count characters of the locale. */
+static size_t
+advance_chars(
+	const char *text,
+	size_t length,
+	size_t position,
+	unsigned long count)
+{
+	unsigned long skipped;
+
+	/* Steps one locale character or invalid byte at a time. */
+	skipped = 0;
+	while (skipped < count && position < length) {
+		position = multibyte_next(text, length, position, NULL);
+		skipped++;
+	}
+
+	/* Reports the resulting byte offset. */
+	return position;
 }
 
 /* Reports whether two lines compare equal after -f and -s. */
@@ -356,28 +419,150 @@ same_lines(
 	size_t b;
 	size_t left_length;
 	size_t right_length;
+	size_t left_end;
+	size_t right_end;
+	size_t cur_max;
 	int result;
 
-	/* The compared parts, at most -w's characters of each. */
+	/* Locates the compared part of each line after -f and -s. */
 	a = compared_part(options, left);
 	b = compared_part(options, right);
 	left_length = left->length - a;
 	right_length = right->length - b;
-	if (options->limited && left_length > options->check)
-		left_length = (size_t)options->check;
-	if (options->limited && right_length > options->check)
-		right_length = (size_t)options->check;
 
-	/* Of the same length and bytes (case aside with -i). */
+	/* In a single-byte locale, compares bytes directly as before. */
+	cur_max = (size_t)MB_CUR_MAX;
+	if (cur_max == 1U) {
+		if (options->limited && left_length > options->check)
+			left_length = (size_t)options->check;
+		if (options->limited && right_length > options->check)
+			right_length = (size_t)options->check;
+		if (left_length != right_length)
+			return 0;
+		result = same_bytes(left->data + a, right->data + b,
+				    left_length, options->ignore_case);
+		if (!result)
+			return 0;
+
+		/* Succeeded: the compared byte slices match. */
+		return 1;
+	}
+
+	/* Case-folded multibyte comparison compares decoded characters directly. */
+	if (options->ignore_case) {
+		result = same_chars_folded(left->data + a, left_length,
+					   right->data + b, right_length,
+					   options->limited, options->check);
+		if (!result)
+			return 0;
+
+		/* Succeeded: the folded characters match. */
+		return 1;
+	}
+
+	/* Limits each side to -w characters of the locale when requested. */
+	if (options->limited) {
+		left_end = advance_chars(left->data + a, left_length, 0,
+					 options->check);
+		right_end = advance_chars(right->data + b, right_length, 0,
+					  options->check);
+		left_length = left_end;
+		right_length = right_end;
+	}
+
+	/* Without -i, two locale sequences match iff their bytes match. */
 	if (left_length != right_length)
 		return 0;
-	result = same_bytes(left->data + a, right->data + b, left_length,
-			    options->ignore_case);
-	if (!result)
-		return 0;
+	if (left_length > 0) {
+		result = memcmp(left->data + a, right->data + b, left_length);
+		if (result != 0)
+			return 0;
+	}
 
 	/* Succeeded: the same. */
 	return 1;
+}
+
+/* Compares two multibyte runs ignoring case, up to limit characters when limited. */
+static int
+same_chars_folded(
+	const char *left,
+	size_t left_length,
+	const char *right,
+	size_t right_length,
+	int limited,
+	unsigned long limit)
+{
+	size_t pos_a;
+	size_t pos_b;
+	size_t next_a;
+	size_t next_b;
+	unsigned long compared;
+	unsigned char byte_a;
+	unsigned char byte_b;
+	wchar_t wide_a;
+	wchar_t wide_b;
+	wint_t lower_a;
+	wint_t lower_b;
+	int valid_a;
+	int valid_b;
+
+	/* Walks both strings one character or invalid byte at a time. */
+	pos_a = 0;
+	pos_b = 0;
+	compared = 0;
+	for (;;) {
+		if (limited && compared >= limit)
+			return 1;
+		if (pos_a >= left_length && pos_b >= right_length)
+			return 1;
+		if (pos_a >= left_length || pos_b >= right_length)
+			return 0;
+
+		/* Decodes the next unit on the left side. */
+		byte_a = (unsigned char)left[pos_a];
+		if (byte_a < 0x80U) {
+			next_a = pos_a + 1U;
+			wide_a = (wchar_t)byte_a;
+			valid_a = 1;
+		} else {
+			next_a = multibyte_next(left, left_length, pos_a, &wide_a);
+			valid_a = 0;
+			if (wide_a != 0)
+				valid_a = 1;
+		}
+
+		/* Decodes the next unit on the right side. */
+		byte_b = (unsigned char)right[pos_b];
+		if (byte_b < 0x80U) {
+			next_b = pos_b + 1U;
+			wide_b = (wchar_t)byte_b;
+			valid_b = 1;
+		} else {
+			next_b = multibyte_next(right, right_length, pos_b, &wide_b);
+			valid_b = 0;
+			if (wide_b != 0)
+				valid_b = 1;
+		}
+
+		/* Invalid bytes compare only against identical invalid bytes. */
+		if (valid_a != valid_b)
+			return 0;
+		if (!valid_a) {
+			if (byte_a != byte_b)
+				return 0;
+		} else {
+			lower_a = towlower((wint_t)wide_a);
+			lower_b = towlower((wint_t)wide_b);
+			if (lower_a != lower_b)
+				return 0;
+		}
+
+		/* Advances both cursors to the next character. */
+		pos_a = next_a;
+		pos_b = next_b;
+		compared++;
+	}
 }
 
 /* Reports whether two runs of bytes are the same, ignoring case when asked. */

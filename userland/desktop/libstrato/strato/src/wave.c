@@ -33,6 +33,7 @@
 #include <string.h>
 #include <assert.h>
 
+#if !defined(HAL_USE_OWN_VORBIS)
 
 #include <tremor/ivorbiscodec.h>
 #include <tremor/ivorbisfile.h>
@@ -489,3 +490,63 @@ skip_if_needed(
 	w->do_skip = false;
 	w->consumed_bytes = (long)w->loop_start * sample_bytes;
 }
+
+#else
+
+/*
+ * The tree's own Vorbis decoder is not joined yet: no sound file is opened,
+ * so there is never a stream to read.
+ */
+bool
+hal_create_wave_from_file(
+	const char *fname,
+	bool loop,
+	struct hal_wave **w)
+{
+	UNUSED_PARAMETER(fname);
+	UNUSED_PARAMETER(loop);
+
+	*w = NULL;
+	hal_log_error("Ogg Vorbis is not supported yet.");
+	return false;
+}
+
+void
+hal_set_wave_repeat_times(
+	struct hal_wave *w,
+	int n)
+{
+	UNUSED_PARAMETER(w);
+	UNUSED_PARAMETER(n);
+}
+
+void
+hal_destroy_wave(
+	struct hal_wave *w)
+{
+	UNUSED_PARAMETER(w);
+}
+
+bool
+hal_is_wave_eos(
+	struct hal_wave *w)
+{
+	UNUSED_PARAMETER(w);
+
+	return true;
+}
+
+int
+hal_get_wave_samples(
+	struct hal_wave *w,
+	uint32_t *buf,
+	int samples)
+{
+	UNUSED_PARAMETER(w);
+	UNUSED_PARAMETER(buf);
+	UNUSED_PARAMETER(samples);
+
+	return 0;
+}
+
+#endif /* !defined(HAL_USE_OWN_VORBIS) */

@@ -99,6 +99,12 @@ struct vm_commit_stats {
 	uint64_t root_reserve_t_pages;
 	uint64_t root_reserve_p_pages;
 
+	/*
+	 * Of T, the pages an ordinary user's anonymous memory and large pins
+	 * leave free for the kernel's small allocations.
+	 */
+	uint64_t kernel_share_pages;
+
 	uint64_t stalls;
 	uint64_t meta_overrun;
 	uint64_t forced_after_init;

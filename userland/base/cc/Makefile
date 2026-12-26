@@ -18,6 +18,7 @@ cc_SRCS := \
 	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -61,6 +62,7 @@ cc_SRCS := \
 	ir/ir_lower.c \
 	ir/ir_wide.c \
 	ir/ir_opt.c \
+	ir/ir_divide.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -155,6 +157,7 @@ c89_SRCS := \
 	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -198,6 +201,7 @@ c89_SRCS := \
 	ir/ir_lower.c \
 	ir/ir_wide.c \
 	ir/ir_opt.c \
+	ir/ir_divide.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -292,6 +296,7 @@ c99_SRCS := \
 	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -335,6 +340,7 @@ c99_SRCS := \
 	ir/ir_lower.c \
 	ir/ir_wide.c \
 	ir/ir_opt.c \
+	ir/ir_divide.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -429,6 +435,7 @@ c17_SRCS := \
 	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -472,6 +479,7 @@ c17_SRCS := \
 	ir/ir_lower.c \
 	ir/ir_wide.c \
 	ir/ir_opt.c \
+	ir/ir_divide.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -566,6 +574,7 @@ c11_SRCS := \
 	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -609,6 +618,7 @@ c11_SRCS := \
 	ir/ir_lower.c \
 	ir/ir_wide.c \
 	ir/ir_opt.c \
+	ir/ir_divide.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -703,6 +713,7 @@ c23_SRCS := \
 	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -746,6 +757,7 @@ c23_SRCS := \
 	ir/ir_lower.c \
 	ir/ir_wide.c \
 	ir/ir_opt.c \
+	ir/ir_divide.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -839,6 +851,7 @@ cpp_SRCS := \
 	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -858,8 +871,10 @@ cpp_SRCS := \
 	cpp/pp_main.c
 
 as_SRCS := \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \
@@ -889,6 +904,7 @@ as_SRCS := \
 ld_SRCS := \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
+	lib/zc_inflate.c \
 	lib/zc_elfw.c \
 	lib/zc_file.c \
 	lib/zc_float.c \

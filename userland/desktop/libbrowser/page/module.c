@@ -480,9 +480,9 @@ module_add(
 	struct wb_buffer href;
 	struct wb_buffer base_text;
 	struct wb_buffer rules;
+	struct vm_string *source;
 	const char *base;
 	const char *fragment;
-	size_t index;
 	size_t integrity;
 	int blank;
 	int status;
@@ -508,98 +508,96 @@ module_add(
 	wb_buffer_init(&url);
 	status = 0;
 
-	/* An external root is the resolved src, which the graph fetches when it runs. */
-	for (index = 0; index < script->attribute_count; index++) {
-		if (script->attributes[index].ns == DOM_NS_NONE &&
-		    vm_string_equal_ascii(script->attributes[index].name, "src")) {
-			wb_buffer_init(&href);
-			status = vm_string_to_utf8(script->attributes[index].value, &href);
-			blank = status == 0 && page_url_blank(wb_buffer_string(&href));
+	/* An external root is the resolved src (an SVG script's href), which the graph fetches when it runs. */
+	source = dom_script_source(script);
+	if (source != NULL) {
+		wb_buffer_init(&href);
+		status = vm_string_to_utf8(source, &href);
+		blank = status == 0 && page_url_blank(wb_buffer_string(&href));
+		if (status == 0 && !blank)
+			status = page_resolve_location(base, wb_buffer_string(&href), &url);
+		wb_buffer_release(&href);
+		if (status == 0) {
+			entry->url = strdup(blank ? "" : wb_buffer_string(&url));
+			entry->external = 1;
+
+			/* An inserted script's entry in the page's script table keeps its element alive, not this one. */
+			if (!dynamic)
+				entry->element = script;
+			if (entry->url == NULL)
+				status = ENOMEM;
+
+			/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
 			if (status == 0 && !blank)
-				status = page_resolve_location(base, wb_buffer_string(&href), &url);
-			wb_buffer_release(&href);
-			if (status == 0) {
-				entry->url = strdup(blank ? "" : wb_buffer_string(&url));
-				entry->external = 1;
+				status = module_csp_check(m, script, entry->url, NULL, &entry->trusted);
 
-				/* An inserted script's entry in the page's script table keeps its element alive, not this one. */
-				if (!dynamic)
-					entry->element = script;
-				if (entry->url == NULL)
-					status = ENOMEM;
-
-				/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
-				if (status == 0 && !blank)
-					status = module_csp_check(m, script, entry->url, NULL, &entry->trusted);
-
-				/* What its redirects are asked of, as the policies are when it is named. */
-				if (status == 0 && !blank) {
-					wb_buffer_init(&rules);
-					status = bind_csp_script_rules(modules_window(m), script, &rules);
-					if (status == 0 && rules.length != 0) {
-						entry->rules = strdup(wb_buffer_string(&rules));
-						if (entry->rules == NULL)
-							status = ENOMEM;
-					}
-					wb_buffer_release(&rules);
-				}
-			}
-			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
-				if (script->attributes[integrity].ns != DOM_NS_NONE ||
-				    !vm_string_equal_ascii(script->attributes[integrity].name, "integrity"))
-					continue;
-				wb_buffer_init(&href);
-				status = vm_string_to_utf8(script->attributes[integrity].value, &href);
-				if (status == 0) {
-					entry->integrity = strdup(wb_buffer_string(&href));
-					if (entry->integrity == NULL)
+			/* What its redirects are asked of, as the policies are when it is named. */
+			if (status == 0 && !blank) {
+				wb_buffer_init(&rules);
+				status = bind_csp_script_rules(modules_window(m), script, &rules);
+				if (status == 0 && rules.length != 0) {
+					entry->rules = strdup(wb_buffer_string(&rules));
+					if (entry->rules == NULL)
 						status = ENOMEM;
 				}
-				wb_buffer_release(&href);
+				wb_buffer_release(&rules);
 			}
-			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
-				if (script->attributes[integrity].ns != DOM_NS_NONE ||
-				    !vm_string_equal_ascii(script->attributes[integrity].name, "crossorigin"))
-					continue;
-				wb_buffer_init(&href);
-				status = vm_string_to_utf8(script->attributes[integrity].value, &href);
-				if (status == 0)
-					entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
-				wb_buffer_release(&href);
-			}
-			if (status == 0 && copy != NULL) {
-				*copy = strdup(entry->url);
-				if (*copy == NULL)
+		}
+		for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
+			if (script->attributes[integrity].ns != DOM_NS_NONE ||
+			    !vm_string_equal_ascii(script->attributes[integrity].name, "integrity"))
+				continue;
+			wb_buffer_init(&href);
+			status = vm_string_to_utf8(script->attributes[integrity].value, &href);
+			if (status == 0) {
+				entry->integrity = strdup(wb_buffer_string(&href));
+				if (entry->integrity == NULL)
 					status = ENOMEM;
 			}
-
-			/* The script element is kept for the load or error it will hear; the entry is a separate allocation, so its slot stays put. */
-			if (status == 0 && entry->element != NULL)
-				status = vm_heap_add_root(m->page->heap, (struct vm_cell **)&entry->element);
-			if (status == 0) {
-				status = wb_vector_push(&m->scripts, &entry);
-				if (status != 0 && entry->element != NULL)
-					vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
-			}
-			wb_buffer_release(&url);
-			wb_buffer_release(&base_text);
-			if (status != 0) {
-				if (copy != NULL) {
-					free(*copy);
-					*copy = NULL;
-				}
-				wb_units_release(&entry->source);
-				free(entry->url);
-				free(entry->integrity);
-				free(entry->rules);
-				free(entry);
-			}
-
-			/* A src that does not resolve is no module to run. */
-			if (status == EINVAL || status == ENOENT || status == EACCES)
-				return 0;
-			return status;
+			wb_buffer_release(&href);
 		}
+		for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
+			if (script->attributes[integrity].ns != DOM_NS_NONE ||
+			    !vm_string_equal_ascii(script->attributes[integrity].name, "crossorigin"))
+				continue;
+			wb_buffer_init(&href);
+			status = vm_string_to_utf8(script->attributes[integrity].value, &href);
+			if (status == 0)
+				entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
+			wb_buffer_release(&href);
+		}
+		if (status == 0 && copy != NULL) {
+			*copy = strdup(entry->url);
+			if (*copy == NULL)
+				status = ENOMEM;
+		}
+
+		/* The script element is kept for the load or error it will hear; the entry is a separate allocation, so its slot stays put. */
+		if (status == 0 && entry->element != NULL)
+			status = vm_heap_add_root(m->page->heap, (struct vm_cell **)&entry->element);
+		if (status == 0) {
+			status = wb_vector_push(&m->scripts, &entry);
+			if (status != 0 && entry->element != NULL)
+				vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
+		}
+		wb_buffer_release(&url);
+		wb_buffer_release(&base_text);
+		if (status != 0) {
+			if (copy != NULL) {
+				free(*copy);
+				*copy = NULL;
+			}
+			wb_units_release(&entry->source);
+			free(entry->url);
+			free(entry->integrity);
+			free(entry->rules);
+			free(entry);
+		}
+
+		/* A src that does not resolve is no module to run. */
+		if (status == EINVAL || status == ENOENT || status == EACCES)
+			return 0;
+		return status;
 	}
 	for (child = script->node.first_child; child != NULL && status == 0; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
@@ -642,8 +640,15 @@ module_add(
 		if (*copy == NULL)
 			status = ENOMEM;
 	}
-	if (status == 0)
+	if (status == 0) {
+		entry->element = script;
+		status = vm_heap_add_root(m->page->heap, (struct vm_cell **)&entry->element);
+	}
+	if (status == 0) {
 		status = wb_vector_push(&m->scripts, &entry);
+		if (status != 0)
+			vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
+	}
 	wb_buffer_release(&url);
 	wb_buffer_release(&base_text);
 	if (status != 0) {
@@ -1009,6 +1014,7 @@ module_run_root(
 	struct page_inline_module *found;
 	struct page_module_ahead *ahead;
 	struct js_syntax_error syntax;
+	struct dom_element *target;
 	struct bind_window *window;
 	const char *event_type;
 	size_t index;
@@ -1016,14 +1022,20 @@ module_run_root(
 	int canceled;
 	int blank;
 	int own;
+	int is_external;
+	int parsed_or_ran;
 	int status;
+
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs no module, whatever asked for it. */
+	window = modules_window(m);
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
 
 	status = module_graph_ensure(m);
 	if (status != 0)
 		return status;
 
 	/* The graph is not released while a script it runs removes its own frame. */
-	window = modules_window(m);
 	m->busy++;
 
 	/* What the graph loads is trusted when the policies let this root in by a nonce or 'strict-dynamic'. */
@@ -1066,7 +1078,14 @@ module_run_root(
 	m->loading_trusted = saved;
 	if (status != 0 && status != ENOMEM && !blank)
 		module_report(m, url, status, &syntax);
-	event_type = status == 0 || status == VM_THROWN ? "load" : "error";
+	is_external = found != NULL ? found->external : (element != NULL);
+	target = element != NULL ? element : (found != NULL ? found->element : NULL);
+	parsed_or_ran = status == 0 || status == VM_THROWN ||
+	    (status == EINVAL && syntax.message[0] != '\0');
+	if (is_external)
+		event_type = parsed_or_ran ? "load" : "error";
+	else
+		event_type = parsed_or_ran ? NULL : "error";
 
 	/* The microtasks run before the script's element hears of it. */
 	if (status != ENOMEM)
@@ -1075,11 +1094,15 @@ module_run_root(
 	if (own)
 		m->page->ignore_writes--;
 
-	/* A script with a src hears load when its graph fetched (even if it threw), else error; one that took its own frame away has no window to hear it. */
-	if (status == 0 && element != NULL && !window->detached) {
-		status = bind_fire_event(window, &element->node, event_type, 0, &canceled);
+	/* An external module hears load when its graph fetched (even on syntax or runtime error), else error; an inline one hears only error when a dependency fetch failed. */
+	if (status == 0 && event_type != NULL && target != NULL && !window->detached) {
+		status = bind_fire_event(window, &target->node, event_type, 0, &canceled);
 		if (status != ENOMEM)
 			status = bind_checkpoint(window);
+	}
+	if (found != NULL && found->dynamic && found->element != NULL) {
+		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&found->element);
+		found->element = NULL;
 	}
 
 	/* The graph may go with its frame from here on. */
@@ -1128,6 +1151,13 @@ page_import_module(
 		wb_buffer_release(&key);
 		return status;
 	}
+
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts loads none: import()'s promise takes on this one, which never settles. */
+	if ((modules_window(m)->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
+		wb_buffer_release(&key);
+		return vm_promise_new(modules_realm(m), NULL, namespace_object);
+	}
+
 	m->busy++;
 
 	/* import() is trusted as the script that called it is: it was let in by a nonce or 'strict-dynamic'. */
@@ -1551,7 +1581,7 @@ module_fetch_json(
 	return status;
 }
 
-/* Recognizes a JSON MIME type: application/json, or any type that ends in +json. */
+/* Recognizes a JSON MIME type: application/json, text/json, or any type that ends in +json. */
 static int
 module_json_mime(
 	const struct wb_buffer *type)
@@ -1582,7 +1612,7 @@ module_json_mime(
 		lower[index] = (char)unit;
 	}
 	lower[end - start] = '\0';
-	if (strcmp(lower, "application/json") == 0)
+	if (strcmp(lower, "application/json") == 0 || strcmp(lower, "text/json") == 0)
 		return 1;
 	if (end - start > 5U && strcmp(lower + (end - start) - 5U, "+json") == 0)
 		return 1;
@@ -1797,13 +1827,17 @@ module_refused(
 	const char *url,
 	const char *origin)
 {
+	struct bind_window *window;
 	struct wb_buffer message;
 
-	wb_buffer_init(&message);
-	if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
-	    url, origin) == 0)
-		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
-	wb_buffer_release(&message);
+	window = modules_window(m);
+	if (window != NULL) {
+		wb_buffer_init(&message);
+		if (wb_buffer_printf(&message, "Access to the module script at %s from origin %s was blocked: the response does not allow it (Access-Control-Allow-Origin)",
+		    url, origin) == 0)
+			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
 	return EACCES;
 }
 
@@ -2058,6 +2092,11 @@ module_report(
 
 	window = modules_window(m);
 	realm = modules_realm(m);
+	if (window == NULL) {
+		if (status == VM_THROWN && realm != NULL)
+			realm->exception = VM_VALUE_UNDEFINED;
+		return;
+	}
 	if (status == VM_THROWN) {
 		bind_report_exception_at(window, realm->exception, 1U, 1U);
 		realm->exception = VM_VALUE_UNDEFINED;

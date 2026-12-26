@@ -78,6 +78,7 @@ static uint64_t output_members(const struct fixture *fixture, const char *name);
 static void test_unused_code(void);
 static void test_roots(void);
 static void test_references(void);
+static void test_retain_same_name(void);
 static void test_groups(void);
 static void test_bounds(void);
 static void test_exports(void);
@@ -91,6 +92,7 @@ static void print_link(struct fixture *fixture, struct zc_obj **objects, size_t 
 static void link_printing(struct zc_obj **objects, int print, char *printed, size_t size);
 static void test_output(void);
 static void test_hidden_from_library(void);
+static void test_progbits_arrays(void);
 
 int
 main(
@@ -113,6 +115,7 @@ main(
 	test_unused_code();
 	test_roots();
 	test_references();
+	test_retain_same_name();
 	test_groups();
 	test_bounds();
 	test_exports();
@@ -124,6 +127,7 @@ main(
 	test_script_checks();
 	test_output();
 	test_hidden_from_library();
+	test_progbits_arrays();
 
 	/* The summary line the runner reads. */
 	status = check_report("test_ld_gc");
@@ -676,6 +680,56 @@ test_references(
 	CHECK_I64(removed(&fixture, 2, noted), 1);
 	stop(&fixture);
 	free_objects(objects, 2);
+}
+
+/* Two sections of one name, one retained and one not: only the retained one stays by itself; a __start_ reference and KEEP hold both. */
+static void
+test_retain_same_name(
+	void)
+{
+	static const char script[] =
+		"ENTRY(_start)\n"
+		"SECTIONS {\n"
+		" .text 0x1000 : { *(.text.*) }\n"
+		" vec : { KEEP(*(vec)) }\n"
+		"}\n";
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	uint32_t entry;
+	uint32_t retained;
+	uint32_t plain;
+
+	/* _start and the two sections vec, which nothing refers to. */
+	objects[0] = new_object();
+	entry = add_code(objects[0], ".text._start", "_start");
+	retained = add_section(objects[0], "vec", ZC_SHT_PROGBITS, DATA | RETAIN, 4, 4);
+	plain = add_section(objects[0], "vec", ZC_SHT_PROGBITS, DATA, 4, 4);
+
+	/* The flag keeps its own section, not the other of the name. */
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, retained), 0);
+	CHECK_I64(removed(&fixture, 1, plain), 1);
+	CHECK_U64(output_members(&fixture, "vec"), 1);
+	stop(&fixture);
+
+	/* KEEP holds every section of the name. */
+	start(&fixture, LK_OUTPUT_EXEC, script);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, retained), 0);
+	CHECK_I64(removed(&fixture, 1, plain), 0);
+	CHECK_U64(output_members(&fixture, "vec"), 2);
+	stop(&fixture);
+
+	/* A reference to the start of the name holds both, which become one output section. */
+	add_address(objects[0], entry, 8, "__start_vec");
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, retained), 0);
+	CHECK_I64(removed(&fixture, 1, plain), 0);
+	CHECK_U64(output_members(&fixture, "vec"), 2);
+	stop(&fixture);
+	free_objects(objects, 1);
 }
 
 /* One member of a group brings the others, but not the debugging information in it. */
@@ -1274,5 +1328,96 @@ test_hidden_from_library(
 		CHECK_I64(link_all(&fixture, objects, 1, shared_path), -1);
 		stop(&fixture);
 	}
+	free_objects(objects, 1);
+}
+
+/* PROGBITS .init_array / .init_array.N / .fini_array / .preinit_array are classified as arrays and kept by --gc-sections. */
+static void
+test_progbits_arrays(
+	void)
+{
+	struct fixture fixture;
+	struct zc_obj *objects[1];
+	struct lk_file *file;
+	uint32_t s_init;
+	uint32_t s_init_101;
+	uint32_t s_init_200;
+	uint32_t s_fini;
+	uint32_t s_preinit;
+	uint32_t s_ctor1;
+	uint32_t s_ctor2;
+	uint32_t s_dtor;
+	uint32_t s_pre;
+	uint32_t s_prefix_guard;
+	uint32_t s_nobits_guard;
+	uint32_t s_unused_data;
+	uint64_t off_101;
+	uint64_t off_200;
+	uint64_t off_plain;
+
+	/* Builds an object with PROGBITS array sections and three negative guard sections. */
+	objects[0] = new_object();
+	add_code(objects[0], ".text._start", "_start");
+	s_ctor1 = add_code(objects[0], ".text.ctor1", "ctor1");
+	s_ctor2 = add_code(objects[0], ".text.ctor2", "ctor2");
+	s_dtor = add_code(objects[0], ".text.dtor", "dtor");
+	s_pre = add_code(objects[0], ".text.pre", "pre");
+
+	s_init = add_section(objects[0], ".init_array", ZC_SHT_PROGBITS, DATA, 8, 8);
+	s_init_200 = add_section(objects[0], ".init_array.200", ZC_SHT_PROGBITS, DATA, 8, 8);
+	s_init_101 = add_section(objects[0], ".init_array.101", ZC_SHT_PROGBITS, DATA, 8, 8);
+	s_fini = add_section(objects[0], ".fini_array", ZC_SHT_PROGBITS, DATA, 8, 8);
+	s_preinit = add_section(objects[0], ".preinit_array", ZC_SHT_PROGBITS, DATA, 8, 8);
+
+	add_address(objects[0], s_init_101, 0, "ctor1");
+	add_address(objects[0], s_init_200, 0, "ctor2");
+	add_address(objects[0], s_fini, 0, "dtor");
+	add_address(objects[0], s_preinit, 0, "pre");
+
+	/* Negative guards: wrong suffix, NOBITS type, and ordinary unreferenced .data. */
+	s_prefix_guard = add_section(objects[0], ".init_array_custom", ZC_SHT_PROGBITS, DATA, 8, 8);
+	s_nobits_guard = add_section(objects[0], ".init_array", ZC_SHT_NOBITS, DATA, 8, 8);
+	s_unused_data = add_section(objects[0], ".data.unused", ZC_SHT_PROGBITS, DATA, 8, 8);
+
+	/* Under --gc-sections: array sections and their targets stay, priority-ordered; guards are removed. */
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_I64(removed(&fixture, 1, s_init), 0);
+	CHECK_I64(removed(&fixture, 1, s_init_101), 0);
+	CHECK_I64(removed(&fixture, 1, s_init_200), 0);
+	CHECK_I64(removed(&fixture, 1, s_fini), 0);
+	CHECK_I64(removed(&fixture, 1, s_preinit), 0);
+	CHECK_I64(removed(&fixture, 1, s_ctor1), 0);
+	CHECK_I64(removed(&fixture, 1, s_ctor2), 0);
+	CHECK_I64(removed(&fixture, 1, s_dtor), 0);
+	CHECK_I64(removed(&fixture, 1, s_pre), 0);
+	CHECK_I64(has_output(&fixture, ".init_array"), 1);
+	CHECK_I64(has_output(&fixture, ".fini_array"), 1);
+	CHECK_I64(has_output(&fixture, ".preinit_array"), 1);
+	CHECK_U64(output_members(&fixture, ".init_array"), 3);
+
+	/* Verifies priority sorting: .init_array.101 < .init_array.200 < .init_array. */
+	file = *(struct lk_file **)zc_vec_at(&fixture.ctx.files, 1);
+	off_101 = file->sections[s_init_101].offset;
+	off_200 = file->sections[s_init_200].offset;
+	off_plain = file->sections[s_init].offset;
+	CHECK(off_101 < off_200);
+	CHECK(off_200 < off_plain);
+
+	/* Negative guards must be removed by --gc-sections. */
+	CHECK_I64(removed(&fixture, 1, s_prefix_guard), 1);
+	CHECK_I64(removed(&fixture, 1, s_nobits_guard), 1);
+	CHECK_I64(removed(&fixture, 1, s_unused_data), 1);
+	stop(&fixture);
+
+	/* Without --gc-sections: guard sections do not land in .init_array. */
+	start(&fixture, LK_OUTPUT_EXEC, NULL);
+	fixture.options.gc_sections = 0;
+	CHECK_I64(run(&fixture, objects, 1), 0);
+	CHECK_U64(output_members(&fixture, ".init_array"), 3);
+	CHECK_I64(has_output(&fixture, ".data"), 1);
+	CHECK_I64(has_output(&fixture, ".bss"), 1);
+	stop(&fixture);
+
 	free_objects(objects, 1);
 }

@@ -87,7 +87,7 @@
 #define LOGIN_KEYS_IDS		6
 
 static void login_dummy_crypt(char *password);
-static int login_lookup(const char *user, struct passwd *account, char *buffer, size_t size, char *hash, size_t hash_size, int *have_hash);
+static int login_lookup(const char *user, struct passwd *account, char *buffer, size_t size, char *hash, size_t hash_size, int *have_hash, int *expired);
 static int login_tty_number(const char *tty, const char **number);
 static int login_append(char *out, size_t capacity, size_t *used, const char *text, size_t size);
 static int login_keys_verdict(const struct passwd *account, int status, size_t size);
@@ -106,12 +106,12 @@ static void login_log_text(const char *text, char *out, size_t size);
 /*
  * Checks that user may log in at all with method (SSH_AUTH_PUBLICKEY or
  * SSH_AUTH_PASSWORD of ssh-auth.h): the account exists (getpwnam_r into
- * account, its strings in buffer of size bytes), is not locked, has a
- * shell other than /sbin/nologin, and is root only as PermitRootLogin
- * allows for the method.
+ * account, its strings in buffer of size bytes), is not locked, has not
+ * expired, has a shell other than /sbin/nologin, and is root only as
+ * PermitRootLogin allows for the method.
  *
- * As root the shadow entry is read for the lock; without root it is not
- * readable, and only the account sshd runs as is served.
+ * As root the shadow entry is read for the lock and the expiry; without
+ * root it is not readable, and only the account sshd runs as is served.
  */
 int
 sshd_account_allowed(
@@ -127,6 +127,7 @@ sshd_account_allowed(
 	const char *shadow_hash;
 	uid_t self;
 	int have_hash;
+	int expired;
 	int privileged;
 	int found;
 	int allowed;
@@ -145,7 +146,7 @@ sshd_account_allowed(
 		privileged = 1;
 
 	/* Finds the account in passwd, and in shadow when sshd can read it. */
-	found = login_lookup(user, account, buffer, size, hash, sizeof(hash), &have_hash);
+	found = login_lookup(user, account, buffer, size, hash, sizeof(hash), &have_hash, &expired);
 	if (found != 0) {
 		/* Logs the name as the log may show it. */
 		login_log_text(user, shown, sizeof(shown));
@@ -165,6 +166,13 @@ sshd_account_allowed(
 		/* Logs the name as the log may show it. */
 		login_log_text(user, shown, sizeof(shown));
 		syslog(LOG_AUTH | LOG_NOTICE, "user %.64s not allowed", shown);
+		return EACCES;
+	}
+
+	/* As root, an expired account logs in with nothing either, not even a key. */
+	if (privileged && expired) {
+		login_log_text(user, shown, sizeof(shown));
+		syslog(LOG_AUTH | LOG_NOTICE, "user %.64s not allowed: the account has expired", shown);
 		return EACCES;
 	}
 
@@ -367,6 +375,7 @@ sshd_password_ok(
 	size_t length;
 	uid_t self;
 	int have_hash;
+	int expired;
 	int found;
 	int verified;
 
@@ -397,7 +406,7 @@ sshd_password_ok(
 	}
 
 	/* Finds whether the account exists and is unlocked; one that is not gets the same work. */
-	found = login_lookup(user, &account, buffer, sizeof(buffer), hash, sizeof(hash), &have_hash);
+	found = login_lookup(user, &account, buffer, sizeof(buffer), hash, sizeof(hash), &have_hash, &expired);
 	if (found != 0 ||
 	    !have_hash ||
 	    hash[0] == '!' ||
@@ -646,8 +655,9 @@ login_dummy_crypt(
 
 /*
  * Finds user in passwd (into account, its strings in buffer) and, when
- * readable, its shadow hash (copied into hash; *have_hash 1).  Returns 0,
- * or ENOENT when passwd has no such user.
+ * readable, its shadow hash (copied into hash; *have_hash 1) and whether
+ * it has expired (*expired).  Returns 0, or ENOENT when passwd has no such
+ * user.
  */
 static int
 login_lookup(
@@ -657,7 +667,8 @@ login_lookup(
 	size_t size,
 	char *hash,
 	size_t hash_size,
-	int *have_hash)
+	int *have_hash,
+	int *expired)
 {
 	struct passwd *found;
 	struct spwd shadow;
@@ -667,8 +678,9 @@ login_lookup(
 	size_t hash_length;
 	int error;
 
-	/* Starts with no hash. */
+	/* Starts with no hash and no expiry. */
 	*have_hash = 0;
+	*expired = 0;
 	hash[0] = '\0';
 
 	/* Refuses a name that cannot be an account's. */
@@ -690,6 +702,7 @@ login_lookup(
 		if (hash_length < hash_size) {
 			memcpy(hash, shadow.sp_pwdp, hash_length + 1U);
 			*have_hash = 1;
+			*expired = login_expired(&shadow);
 		}
 	}
 

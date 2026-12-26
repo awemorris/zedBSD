@@ -147,8 +147,8 @@ bind_traversal_install(
 			goto cleanup;
 	}
 
-	/* Publishes the complete namespace as an ordinary replaceable global binding. */
-	status = js_builtin_value(realm, realm->global, "NodeFilter", vm_value_cell(namespace), VM_PROPERTY_DEFAULT);
+	/* Publishes the complete namespace as a non-enumerable replaceable global binding. */
+	status = js_builtin_value(realm, realm->global, "NodeFilter", vm_value_cell(namespace), VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 
 cleanup:
 	/* The published global retains the namespace after temporary ownership ends. */

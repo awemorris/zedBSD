@@ -88,6 +88,7 @@ static void escape_forward(struct mx_draft *draft, char command, const char *arg
 static void escape_command(char command, const char *arguments);
 static void read_stream_into_body(struct mx_draft *draft, FILE *stream, size_t *lines, size_t *bytes);
 static void joined_addresses(const struct mx_list *list, struct mx_buf *out);
+static enum line_action ask_subject(struct mx_draft *draft);
 static enum line_action ask_copies(const char *label, struct mx_list *list);
 static void prompt_for_list(const char *label, struct mx_list *list);
 static char *read_answer(const char *prompt);
@@ -111,7 +112,6 @@ mx_collect(
 	struct sigaction old_action;
 	enum line_action what;
 	char *line;
-	char *answer;
 	size_t capacity;
 	ssize_t got;
 	size_t bytes;
@@ -139,28 +139,25 @@ mx_collect(
 		return MX_COLLECT_SEND;
 	}
 
-	/* Asks for the subject when none was given and the variable asks for it. */
-	collect_input = input;
-	wanted = (mx_var_get("asksub") != NULL);
-	if (draft->subject == NULL && wanted) {
-		answer = read_answer("Subject: ");
-		if (answer != NULL)
-			draft->subject = answer;
-	}
-
 	/* Takes the interrupt key, without restarting the read it cuts short. */
+	collect_input = input;
 	memset(&action, 0, sizeof(action));
 	action.sa_handler = interrupt_handler;
 	sigemptyset(&action.sa_mask);
 	sigaction(SIGINT, &action, &old_action);
 	interrupted = 0;
 
+	/* Asks for the subject when none was given and the variable asks for it. */
+	what = LINE_CONTINUE;
+	wanted = (mx_var_get("asksub") != NULL);
+	if (draft->subject == NULL && wanted)
+		what = ask_subject(draft);
+
 	/* Reads lines until the message ends. */
 	line = NULL;
 	capacity = 0;
 	interrupt_seen = 0;
 	eof_count = 0;
-	what = LINE_CONTINUE;
 	while (what == LINE_CONTINUE) {
 		got = getline(&line, &capacity, input);
 
@@ -1062,6 +1059,55 @@ joined_addresses(
 		/* Writes one address. */
 		mx_buf_addstr(out, list->item[index]);
 	}
+}
+
+/*
+ * Asks for the subject before the body is read.
+ *
+ * The interrupt key does here what it does in the text and at the copy
+ * questions: with ignore set the question is asked again, and otherwise a
+ * second interrupt with no answer between them gives the message up.  Gives
+ * LINE_CONTINUE or LINE_ABORT_SAVE.
+ */
+static enum line_action
+ask_subject(
+	struct mx_draft *draft)
+{
+	char *answer;
+	int interrupt_seen;
+	int ignoring;
+
+	/* Asks until an interrupt does not cut the question short. */
+	interrupt_seen = 0;
+	answer = read_answer("Subject: ");
+	while (interrupted) {
+		/* The interrupt is handled here, and is not seen again by what reads next. */
+		interrupted = 0;
+		free(answer);
+
+		/* A second interrupt gives the message up. */
+		ignoring = (mx_var_get("ignore") != NULL);
+		if (interrupt_seen && !ignoring)
+			return LINE_ABORT_SAVE;
+
+		/* With ignore set, drops the answer being typed; otherwise asks for another interrupt. */
+		if (ignoring) {
+			fputs("@\n", stdout);
+		} else {
+			fputs("(Interrupt -- one more to kill letter)\n", stdout);
+			interrupt_seen = 1;
+		}
+
+		/* Asks again. */
+		answer = read_answer("Subject: ");
+	}
+
+	/* Keeps the subject when one was given. */
+	if (answer != NULL)
+		draft->subject = answer;
+
+	/* Succeeded: the question was answered, or left with an end of file. */
+	return LINE_CONTINUE;
 }
 
 /*

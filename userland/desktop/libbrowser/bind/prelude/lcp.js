@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // Captured getComputedStyle shared across prelude modules (updated by animation.js when it wraps g.getComputedStyle).
+  var GET_COMPUTED_STYLE = g.getComputedStyle;
+
   // ---- Largest Contentful Paint: after each frame that follows a change, the largest text or image painted so far
   // (its visible area, an image's scaled down to its natural one) becomes an entry for the observers of the type.
   (function () {
@@ -16,14 +19,29 @@
     // The callback of each observer: { f: the function, t: native.incumbent() of the script that made the observer }, the
     // realm of that script being the incumbent while f runs (HTML's callback context).
     var CALLBACKS = new SAFE_WEAK_MAP();
+    var ENTRY_FIELDS = new SAFE_WEAK_MAP();
+    if (Entry) {
+      var entryProps = ['name', 'entryType', 'startTime', 'duration'];
+      for (var ep = 0; ep < entryProps.length; ep++) (function (prop) {
+        var desc = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(Entry.prototype, prop);
+        var orig = desc && desc.get;
+        if (!orig) return;
+        OBJECT_DEFINE_PROPERTY(Entry.prototype, prop, {
+          __proto__: null,
+          get: function () {
+            var f = WEAK_MAP_GET(ENTRY_FIELDS, this);
+            if (f !== undefined) return f[prop];
+            return REFLECT_APPLY(orig, this, []);
+          },
+          enumerable: true, configurable: true
+        });
+      })(entryProps[ep]);
+    }
     class LargestContentfulPaint {
       constructor(key = undefined) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
-      get name() { return ''; }
-      get entryType() { return TYPE; }
-      get startTime() { return this._t; }
-      get duration() { return 0; }
       get renderTime() { return this._t; }
       get paintTime() { return this._t; }
+      get presentationTime() { return this._t; }
       get loadTime() { return this._l; }
       get size() { return this._s; }
       get id() { return this._i; }
@@ -34,18 +52,16 @@
           renderTime: this.renderTime, loadTime: this.loadTime, size: this.size, id: this.id, url: this.url };
       }
     }
-    if (Entry) Object.setPrototypeOf(LargestContentfulPaint.prototype, Entry.prototype);
+    if (Entry) OBJECT_SET_PROTOTYPE_OF(LargestContentfulPaint.prototype, Entry.prototype);
     tag(LargestContentfulPaint, 'LargestContentfulPaint');
     // Paint Timing: first-paint and first-contentful-paint, both at the frame that first shows content (the first candidate of the LCP).
     class PerformancePaintTiming {
       constructor(key = undefined) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
-      get name() { return this._n; }
-      get entryType() { return 'paint'; }
-      get startTime() { return this._t; }
-      get duration() { return 0; }
+      get paintTime() { return this._t; }
+      get presentationTime() { return this._t; }
       toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
     }
-    if (Entry) Object.setPrototypeOf(PerformancePaintTiming.prototype, Entry.prototype);
+    if (Entry) OBJECT_SET_PROTOTYPE_OF(PerformancePaintTiming.prototype, Entry.prototype);
     tag(PerformancePaintTiming, 'PerformancePaintTiming');
     var paints = [];
     function list(entries) {
@@ -77,7 +93,7 @@
     var values = null, paintedOnes = null;
     function css(element, name) {
       var v = MAP_GET(values, element);
-      if (!v) { v = { __proto__: null, s: getComputedStyle(element) }; MAP_SET(values, element, v); }
+      if (!v) { v = { __proto__: null, s: GET_COMPUTED_STYLE(element) }; MAP_SET(values, element, v); }
       return name in v ? v[name] : (v[name] = v.s[name]);
     }
     function painted(element) {
@@ -205,13 +221,13 @@
         }
         var hb = holder(element), seenb = reported.get(hb);
         if (seenb && seenb.indexOf('#text') >= 0) continue;
-        var before = getComputedStyle(element, '::before').content;
+        var before = GET_COMPUTED_STYLE(element, '::before').content;
         if (before && before !== 'none' && before !== 'normal' && /^["']|attr\(/.test(before) && shown(element)) {
           var rb = visible(element) || visible(hb);
           if (rb) {
             // The generated text's own width (about 0.55 em a character), not its block's.
             var made = /^["']/.test(before) ? before.slice(1, -1) : (element.getAttribute(before.slice(5, -1)) || ''),
-              em = parseFloat(getComputedStyle(element, '::before').fontSize) || 16;
+              em = parseFloat(GET_COMPUTED_STYLE(element, '::before').fontSize) || 16;
             rb = [rb[0], rb[1], Math.min(rb[2], rb[0] + made.length * em * 0.55), rb[3]];
           }
           if (rb && !texts.has(hb)) texts.set(hb, rb);
@@ -244,6 +260,7 @@
         ['first-paint', 'first-contentful-paint'].forEach(function (n) {
           var pe = new PerformancePaintTiming(KEY);
           hidden(pe, '_n', n); hidden(pe, '_t', now);
+          WEAK_MAP_SET(ENTRY_FIELDS, pe, { __proto__: null, name: n, entryType: 'paint', startTime: now, duration: 0 });
           paints.push(pe);
           SET_FOR_EACH(observers, function (o) { if (o._paintWanted) { o._lcpPending.push(pe); deliver(o); } });
         });
@@ -254,6 +271,7 @@
         hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');
         hidden(e, '_u', best.url); hidden(e, '_e', best.element);
         hidden(e, '_l', best.url ? Math.min(loads.get(best.element) || now, now) : 0);
+        WEAK_MAP_SET(ENTRY_FIELDS, e, { __proto__: null, name: '', entryType: TYPE, startTime: now, duration: 0 });
         if (buffer.length < 150) buffer.push(e);
         SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { o._lcpPending.push(e); deliver(o); } });
       }

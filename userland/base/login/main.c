@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -34,6 +35,7 @@
 #define LOGIN_PATH_ROOT	LOGIN_PATH_USER ":/usr/local/sbin"
 
 static int read_line(char *buffer, size_t size, int echo);
+static void drop_controls(char *name);
 static void utmp_fill(struct utmpx *entry, int type, pid_t pid, const char *user, const char *line);
 
 /*
@@ -67,6 +69,9 @@ main(
 		return 1;
 	}
 
+	/* The refusals of the password check are logged under login's name. */
+	openlog("login", LOG_PID, LOG_AUTH);
+
 	/* Handles a failed ttyname r operation. */
 	if (ttyname_r(STDIN_FILENO, tty, sizeof(tty)) != 0)
 		strcpy(tty, "/dev/console");
@@ -76,12 +81,16 @@ main(
 		strncpy(name, argv[1], sizeof(name) - 1U);
 		name[sizeof(name) - 1U] = '\0';
 	} else {
-		printf("login: ");
-		fflush(stdout);
+		/* Asks until a name is given; an empty line only asks again. */
+		do {
+			printf("login: ");
+			fflush(stdout);
 
-		/* Handles a failed read line operation. */
-		if (read_line(name, sizeof(name), 1) != 0 || name[0] == '\0')
-			return 1;
+			/* Handles the end of the terminal. */
+			if (read_line(name, sizeof(name), 1) != 0)
+				return 1;
+			drop_controls(name);
+		} while (name[0] == '\0');
 	}
 
 	printf("Password: ");
@@ -231,6 +240,24 @@ read_line(
 
 	/* Returns the computed result. */
 	return completed || used != 0 ? 0 : -1;
+}
+
+/* Takes the control characters, such as Ctrl+L, out of a typed name; no name has any. */
+static void
+drop_controls(
+	char *name)
+{
+	const char *from;
+	char *to;
+
+	to = name;
+
+	/* Keeps the other bytes in their order. */
+	for (from = name; *from != '\0'; from++) {
+		if ((unsigned char)*from >= 0x20 && *from != 0x7f)
+			*to++ = *from;
+	}
+	*to = '\0';
 }
 
 /* Supports the utmp fill operation. */

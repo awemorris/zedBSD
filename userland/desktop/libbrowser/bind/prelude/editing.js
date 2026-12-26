@@ -8,7 +8,7 @@
   // the page ran.
   // What the parts that split and join blocks (editing-blocks) and this part give each other; this part is read first, so they
   // look up each name when they call it.  The separator is the element a new paragraph is made of where no block gives one.
-  var EDITING = { paragraph: null, lineBreak: null, separator: 'div' };
+  var EDITING = { paragraph: null, lineBreak: null, staticRange: null, separator: 'div' };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, R = g.Range.prototype, AR = g.AbstractRange.prototype, D = g.Document.prototype, CD = g.CharacterData.prototype;
@@ -16,21 +16,24 @@
         NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling'), OWNER = getter(N, 'ownerDocument');
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
-    var NAME = getter(g.Element.prototype, 'localName');
-    var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = UNCURRY(D.createElement), CREATE_RANGE = UNCURRY(D.createRange),
+    var NAME = getter(g.Element.prototype, 'localName'), HAS_ATTR = UNCURRY(g.Element.prototype.hasAttribute);
+    var SET_INNER_HTML = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'innerHTML').set);
+    var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = NATIVE_CREATE_ELEMENT, CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
         END_OFFSET = getter(AR, 'endOffset'), RANGE_TEXT = UNCURRY(R.toString), TEXT_CONTENT = getter(N, 'textContent');
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
-    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;
-    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;
+    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, LEFT = 0, RIGHT = 1, HOME = 2;
+    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
     var TABLE = 1, UNIT = 2;
     // The displays of the blocks: a deletion at one's edge joins the lines.
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
+    // Block-level HTML tag names recognized on detached parsed fragments.
+    var BLOCK_TAGS = { __proto__: null, p: 1, div: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, ul: 1, ol: 1, li: 1, blockquote: 1, pre: 1, table: 1, hr: 1, section: 1, article: 1, header: 1, footer: 1, nav: 1, aside: 1, main: 1, figure: 1, figcaption: 1, dl: 1, dt: 1, dd: 1, address: 1, form: 1, fieldset: 1, details: 1, summary: 1 };
     // The elements deleted whole, as one character is.
     var UNITS = { __proto__: null, 'br': 1, 'img': 1, 'input': 1, 'textarea': 1, 'select': 1, 'button': 1, 'video': 1, 'audio': 1, 'canvas': 1, 'iframe': 1, 'svg': 1, 'progress': 1, 'meter': 1, 'hr': 1 };
     // The elements a deletion that emptied them leaves in place, as they hold the shape of a table.
@@ -82,6 +85,8 @@
       WEAK_MAP_SET(ENDS, r, t);
       return r;
     }
+    // What getComposedRanges() (selection.js) makes its ranges with.
+    EDITING.staticRange = staticRange;
 
     // The only three functions of an edit that change the DOM, so that a record of the changes is kept here.  A node with a parent
     // given to put is first taken out through pull.
@@ -368,6 +373,7 @@
       var points = SELECTION.points(g.document), at;
       // A focused host with no selection takes the edit at its start.
       if (!points) {
+        if (kind === CUT) return null;
         at = canonical(host, host, 0);
         SELECTION.put(g.document, at[0], at[1]);
         points = SELECTION.points(g.document);
@@ -375,6 +381,7 @@
       }
       if (!editableAt(host, points[0]) || !editableAt(host, points[2])) return null;
       if (points[0] !== points[2] || points[1] !== points[3]) return whole(deep(points));
+      if (kind === CUT) return null;
       at = canonical(host, points[0], points[1]);
       // A caret in the middle of a surrogate pair goes after it, and one in a run of white space where the run is drawn.
       if (isText(at[0])) {
@@ -554,6 +561,28 @@
         write(node, end, 1, '');
       }
     }
+    // Moves a typing boundary out of an <a href> when it sits at the link's edge (or in one emptied at the block's start).
+    function isLink(node) { return isElement(node) && NAME(node) === 'a' && HAS_ATTR(node, 'href'); }
+    function exitLink(host, node, offset, collapsed) {
+      var start, end, cur, parent, link = null, after = false;
+      if (isText(node)) { start = offset === 0; end = offset === length(node); }
+      else if (isElement(node)) { start = !shownFrom(childAt(node, offset - 1), false); end = !shownFrom(childAt(node, offset), true); }
+      else return [node, offset];
+      if (!start && !end) return [node, offset];
+      for (cur = node; cur && cur !== host; cur = parent) {
+        if (isBlock(cur)) break;
+        if (isLink(cur)) { link = cur; after = !start; }
+        parent = PARENT(cur);
+        if (!parent || parent === host) break;
+        if (start && shownFrom(PREVIOUS(cur), false)) start = false;
+        if (end && shownFrom(NEXT(cur), true)) end = false;
+        if (!start && !end) break;
+      }
+      if (!link) return [node, offset];
+      if (collapsed) return [PARENT(link), index(link) + (after ? 1 : 0)];
+      if (!filled(link) && nothing(host, PARENT(link), index(link), false)) return prune(host, node) || [PARENT(link), index(link)];
+      return [node, offset];
+    }
     // Puts text at a boundary of the host, in a text there when there is one; gives the boundary after it.
     function insert(host, node, offset, text) {
       var at = textAt(host, node, offset), end, t, open;
@@ -568,25 +597,27 @@
       if (open) release(host, node, end);
       return [node, end];
     }
+    // What a range a deletion takes is (TABLE, UNIT or 0), its fifth place; 0 for a range of the four ends alone.
+    function taken(t) { return t.length > 4 ? t[4] : 0; }
     // Takes a range out of the host and joins the line after it to the line before it: what stays around it keeps the white
     // space it showed, and what it emptied goes.  The range's start moves to where an edit goes on; joined says that what is
     // left of the text after it is drawn beside other space now.
     function erase(host, t, joined) {
-      var last, end, a, b, cells, front, keep, up, display;
+      var last, end, a, b, cells, front, keep, up, display, what = taken(t);
       squeeze(host, t, 2);
       squeeze(host, t, 0);
       last = t[2];
       // What is looked at before anything goes: the blocks of the two ends and which of them is to stay.
       a = EDITING.blockOf(host, t[0]);
       b = EDITING.blockOf(host, t[2]);
-      cells = t[4] === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
+      cells = what === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
       front = nothing(host, t[0], t[1], false);
       keep = !within(a, b) && !within(b, a) && !EDITING.marked(host, a, b) && EDITING.marked(host, b, a);
       display = style(a).display;
-      if (t[4] === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
+      if (what === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
       end = EDITING.clear(host, t);
       // A thing taken whole joins nothing.
-      if (t[4] === UNIT) {
+      if (what === UNIT) {
         clearEnd(host, t[0], t[5]);
         return;
       }
@@ -603,7 +634,7 @@
       }
       // Where the range began at its line's start and the line it ended in has something left, one block may stay whole.
       end = held(host, end[0], end[1]);
-      if (end && front && t[4] !== TABLE && !nothing(host, end[0], end[1], true)) {
+      if (end && front && what !== TABLE && !nothing(host, end[0], end[1], true)) {
         // A block that holds the other, or that has something of its own before the range, is not taken apart.
         if (within(a, b) || filled(a) || holds(a)) prune(host, t[0]);
         else if (keep) {
@@ -634,10 +665,117 @@
       at = holdLine(host, at[0], at[1]);
       return canonical(host, at[0], at[1]);
     }
+    // Removes <style> elements from a detached parsed fragment so inserted markup cannot inject style rules.
+    function stripStyle(node) {
+      var c = FIRST(node), next;
+      while (c) {
+        next = NEXT(c);
+        if (isElement(c)) {
+          if (NAME(c) === 'style') pull(c);
+          else stripStyle(c);
+        }
+        c = next;
+      }
+    }
+    // Tells whether a detached container holds any block-level HTML element among its direct children.
+    function hasBlock(container) {
+      var c;
+      for (c = FIRST(container); c; c = NEXT(c)) {
+        if (isElement(c) && BLOCK_TAGS[NAME(c)] === 1) return true;
+      }
+      return false;
+    }
+    // Finds the caret boundary right after the last inserted node.
+    function caretAfter(host, last) {
+      var cur = last, tail;
+      if (!last || !within(host, last)) return null;
+      while (cur && isElement(cur) && !isUnit(cur) && NAME(cur) !== 'script') {
+        tail = LAST(cur);
+        if (!tail) break;
+        cur = tail;
+      }
+      if (isText(cur)) return [cur, length(cur)];
+      if (PARENT(cur)) return [PARENT(cur), index(cur) + 1];
+      return null;
+    }
+    // Parses HTML markup in a detached container (scripts stay marked already-started) and inserts it at the selection.
+    function insertHtml(host, html) {
+      var t = plan(host, INSERT), collapsed, box, txt, at, node, offset, parent, before, tail, block, d, child, last = null, caret;
+      placed = null;
+      if (!t) return false;
+      collapsed = t[0] === t[2] && t[1] === t[3];
+      box = CREATE_ELEMENT(OWNER(host), 'div');
+      SET_INNER_HTML(box, html);
+      stripStyle(box);
+      if (EDITING.plain && EDITING.plain(host)) {
+        txt = TEXT_CONTENT(box);
+        if (!collapsed) erase(host, t, txt === '');
+        at = held(host, t[0], t[1]);
+        if (!at) return true;
+        if (txt !== '') at = insert(host, at[0], at[1], txt);
+        else if (!collapsed) at = tidy(host, at[0], at[1]);
+        if (at) SELECTION.put(g.document, at[0], at[1]);
+        return true;
+      }
+      if (!collapsed) erase(host, t, !FIRST(box));
+      at = held(host, t[0], t[1]);
+      if (!at) return true;
+      if (!FIRST(box)) {
+        if (!collapsed) at = tidy(host, at[0], at[1]);
+        if (at) SELECTION.put(g.document, at[0], at[1]);
+        return true;
+      }
+      node = at[0];
+      offset = at[1];
+      block = EDITING.blockOf(host, node);
+      if (hasBlock(box) && block !== host && within(host, block) && PARENT(block)) {
+        d = EDITING.divide(host, block, node, offset, function (e) { return EDITING.shell(e, true); });
+        if (d && PARENT(d.line)) {
+          parent = PARENT(d.line);
+          before = d.line;
+          while ((child = FIRST(box))) {
+            if (!put(parent, child, before)) break;
+            last = child;
+          }
+          if (within(host, block) && !filled(block)) pull(block);
+          if (within(host, d.line) && !filled(d.line)) pull(d.line);
+          caret = caretAfter(host, last);
+          if (caret) SELECTION.put(g.document, caret[0], caret[1]);
+          return true;
+        }
+      }
+      if (isText(node)) {
+        if (offset === 0) {
+          parent = PARENT(node);
+          before = node;
+        } else if (offset >= length(node)) {
+          parent = PARENT(node);
+          before = NEXT(node);
+        } else {
+          tail = CREATE_TEXT(OWNER(host), STRING_SLICE(DATA(node), offset));
+          write(node, offset, length(node) - offset, '');
+          put(PARENT(node), tail, NEXT(node));
+          parent = PARENT(node);
+          before = tail;
+        }
+      } else {
+        parent = node;
+        before = childAt(node, offset);
+      }
+      while ((child = FIRST(box))) {
+        if (!put(parent, child, before)) break;
+        last = child;
+      }
+      caret = caretAfter(host, last);
+      if (caret) SELECTION.put(g.document, caret[0], caret[1]);
+      return true;
+    }
     // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
     // there, keeps the line and places the caret; false when nothing changed.
     function apply(host, kind, text) {
-      var t = plan(host, kind), at, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
+      var t, at, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
+      if (kind === INSERT_HTML) return insertHtml(host, text);
+      t = plan(host, kind);
       placed = null;
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
@@ -647,8 +785,9 @@
         return at !== undefined;
       }
       if (collapsed && kind !== INSERT && !split) return false;
-      if (!collapsed) erase(host, t, kind !== INSERT);
-      if (!collapsed && t[4] === UNIT) {
+      if (collapsed && kind === INSERT && text === '') return false;
+      if (!collapsed) erase(host, t, kind !== INSERT || text === '');
+      if (!collapsed && taken(t) === UNIT) {
         // The caret stays where it was before the thing taken whole, which may have stood before it in its parent.
         at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
@@ -660,8 +799,12 @@
         // A line emptied by taking out the selection gets its line break before it is split.
         if (!collapsed) at = tidy(host, at[0], at[1]);
         if (at) at = kind === PARAGRAPH ? EDITING.paragraph(host, at[0], at[1]) : EDITING.lineBreak(host, at[0], at[1]);
-      } else if (kind === INSERT) placed = at = insert(host, at[0], at[1], text);
-      else at = tidy(host, at[0], at[1]);
+      } else if (kind === INSERT && text === '') {
+        at = tidy(host, at[0], at[1]);
+      } else if (kind === INSERT) {
+        at = exitLink(host, at[0], at[1], collapsed);
+        placed = at = insert(host, at[0], at[1], text);
+      } else at = tidy(host, at[0], at[1]);
       if (at) SELECTION.put(g.document, at[0], at[1]);
       return true;
     }
@@ -855,9 +998,11 @@
           kind === LEFT || kind === RIGHT ? 'character' : 'lineboundary');
       return true;
     }
-    // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around).
+    // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around),
+    // and the start node of a range it gave (_range_start).
     native.setEditingHook(function (what, host, kind, data, extra) {
       var t, a;
+      if (what === RANGE_START) { t = WEAK_MAP_GET(ENDS, data); return t ? t[0] : null; }
       // What is asked only outside a composition lets go of one the page ended, which is still kept here.
       if (what === TARGET || what === APPLY || what === MOVE || ((what === AROUND_TARGET || what === AROUND) && !extra)) composition = null;
       if (what === APPLY) return apply(host, kind, data);

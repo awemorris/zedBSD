@@ -1,0 +1,27 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+# The Linux build for the host tests of StratoHAL on libkeiland (libstrato)
+# and of what stands on it; the zedBSD build is in the packages' Makefiles.
+# The host's compiler builds them for zedBSD's branches (HAL_TARGET_ZEDBSD)
+# over the Linux build of libkeiland.  It is not in KEILAND_LINUX_PACKAGES:
+# build it with the libraries it stands on,
+#   make -f apps/keiland/linux/Makefile KEILAND_LINUX_BUILD=<dir> \
+#        KEILAND_LINUX_PACKAGES="userland/base/libz/Makefile.linux userland/desktop/libpng/Makefile.linux \
+#        userland/desktop/libjpeg/Makefile.linux apps/keiland/linux/compat/Makefile.linux \
+#        userland/desktop/libwayland/Makefile.linux userland/desktop/libtruetype/Makefile.linux \
+#        apps/libvulkan/Makefile.linux userland/desktop/libkeiland/Makefile.linux \
+#        userland/desktop/suika3/Makefile.linux" <dir>/lib/libstrato.so
+
+include userland/desktop/libwebp/sources.mk
+include userland/desktop/libstrato/sources.mk
+
+$(eval $(call KEILAND_LINUX_LIBRARY,webp,libwebp.so,$(LIBWEBP_SOURCES),,-lm,userland/desktop/libwebp/exports.map))
+
+# Every part of the program takes the same target, or the pixels would be laid out differently.
+KEILAND_LINUX_CPPFLAGS_userland_desktop_libstrato_strato_src_ := -DHAL_TARGET_ZEDBSD \
+	-I$(LIBSTRATO_DIR)/include $(LIBSTRATO_DEFINES)
+
+$(eval $(call KEILAND_LINUX_LIBRARY,strato,libstrato.so,$(LIBSTRATO_SOURCES),libkeiland.so libwayland-client.so libvulkan.so.1 libtruetype.so libpng.so libz.so libjpeg.so libwebp.so,-lm,userland/desktop/libstrato/exports.map))

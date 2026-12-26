@@ -143,6 +143,37 @@ struct kwl_cursor_set {
  */
 #define KWL_SOON_MS	10U
 
+/*
+ * How long work refused for want of memory waits before it is tried again
+ * (a client's connection, an input device), in milliseconds, and how long
+ * the event loop rests when its own wait is refused.
+ */
+#define KWL_RETRY_MS	20U
+#define KWL_REST_MS	10U
+
+/*
+ * The places the compositor puts work off, or turns a connection away, for
+ * want of memory instead of ending: each is counted, so that a log says
+ * whether the way round was taken (memory-short.c).
+ */
+enum kwl_memory_short {
+	/* A drawing fence's reset, done before the slot's next submission instead. */
+	KWL_SHORT_RESET = 0,
+	/* A client's events, kept queued. */
+	KWL_SHORT_SEND,
+	/* A client's requests, left in the socket. */
+	KWL_SHORT_RECEIVE,
+	/* The event loop's wait, or the set it waits on. */
+	KWL_SHORT_POLL,
+	/* A new connection, turned away. */
+	KWL_SHORT_ACCEPT,
+	/* An input device's events, left in the device. */
+	KWL_SHORT_INPUT,
+	/* A line to the session manager, sent again later. */
+	KWL_SHORT_SESSION,
+	KWL_SHORT_KINDS
+};
+
 /* How long after the wall clock's minute turns the clock's timer fires (kwl_clock_follow), in milliseconds. */
 #define KWL_MINUTE_LATE_MS	20U
 
@@ -418,13 +449,15 @@ enum kwl_contact_source {
 /*
  * A wl_shm_pool's memory: the client's fd, mapped read-only once at
  * creation and again at resize.  The pool object and each buffer made from
- * it hold a reference; the mapping goes with the last.
+ * it hold a reference; the mapping goes with the last.  broken is set once a
+ * fault came while rows were copied from it, and the pool is not read again.
  */
 struct kwl_pool {
 	int fd;
 	void *map;
 	size_t size;
 	unsigned references;
+	unsigned broken;
 };
 
 /* Where a wl_shm buffer's pixels are in its pool. */
@@ -1078,6 +1111,14 @@ struct kwl_client {
 	struct kwl_packet *output_head;
 	struct kwl_packet *output_tail;
 	size_t output_bytes;
+	/*
+	 * A send or a receive refused for want of memory (wire.c): the loop does
+	 * not wait on the connection before retry_ms (0 or passed: as usual).
+	 * io_errno is the error of the last send or receive that ended the
+	 * connection, for its line.
+	 */
+	uint64_t retry_ms;
+	int io_errno;
 	/*
 	 * The ping (toplevel.c): the serial of the ping waiting for its answer
 	 * (0 for none) and when it was sent, and whether the client has left a
@@ -2550,6 +2591,25 @@ struct kwl_server {
 	unsigned time_up;
 
 	/*
+	 * The work put off for want of memory, by enum kwl_memory_short.
+	 * short_count counts it (the render and the input threads raise theirs
+	 * atomically); the rest is memory-short.c's, on the main thread:
+	 * short_taken the count it has looked at, short_secret the part counted
+	 * while a secret was typed (left out of what the log says) and
+	 * short_next the number the next line waits for, and short_was_secret
+	 * whether a secret was typed at its last look.  retry_timer wakes the
+	 * loop when a connection or the listener held back is tried again, and
+	 * accept_retry_ms is when the listener is waited on again (main.c).
+	 */
+	uint32_t short_count[KWL_SHORT_KINDS];
+	uint32_t short_taken[KWL_SHORT_KINDS];
+	uint32_t short_secret[KWL_SHORT_KINDS];
+	uint32_t short_next[KWL_SHORT_KINDS];
+	unsigned short_was_secret;
+	struct kwl_timer retry_timer;
+	uint64_t accept_retry_ms;
+
+	/*
 	 * The timer of the pings (toplevel.c): armed while a ping waits for its
 	 * answer, for the earliest end of a ping's time.
 	 */
@@ -2766,6 +2826,8 @@ uint64_t kwl_microseconds(void);
 uint64_t kwl_log_us(void);
 void kwl_request_stop(void);
 void kwl_fatal(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void kwl_memory_short_report(struct kwl_server *server);
+void kwl_memory_short_total(struct kwl_server *server);
 int kwl_greeter_open(struct kwl_server *server);
 int kwl_greeter_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_greeter_key(struct kwl_server *server, uint32_t key, uint32_t state);
@@ -2992,6 +3054,7 @@ void kwl_shm_image_destroy(struct kwl_server *server, struct kwl_object *surface
 void kwl_pool_put(struct kwl_pool *pool);
 int kwl_shm_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 int kwl_shm_bind(struct kwl_object *shm);
+void kwl_shm_guard_open(uint32_t width_most);
 void kwl_cursor_default(struct kwl_server *server);
 int kwl_cursor_client_shown(struct kwl_server *server);
 

@@ -464,7 +464,7 @@ msg	Start over to choose again, or close the installer and keep using the deskto
 # userland/desktop/installer/screens.c:2219
 msg	{1} is installed.	{1} ist installiert.
 # userland/desktop/installer/screens.c:2224
-msg	{1} was added to the firmware's boot menu, at the end of its boot order. Restart; if another system starts first, choose {1} in the firmware's boot menu.	{1} wurde dem UEFI-Startmenü hinzugefügt. Starten Sie neu und wählen Sie ggf. {1} im Startmenü.
+msg	{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu.	{1} wurde dem UEFI-Startmenü als erster Eintrag hinzugefügt. Starten Sie neu, um {1} zu starten; andere Systeme wählen Sie im Startmenü.
 # userland/desktop/installer/screens.c:2228
 msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	Der Datenträger hatte bereits einen Bootloader, der behalten wurde. Neustart und {1} wählen (\\EFI\\ZEDBSD\\BOOTX64.EFI).
 # userland/desktop/installer/screens.c:2232

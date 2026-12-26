@@ -314,6 +314,7 @@ static void x64_fill_memory(struct x64_isel *isel, const struct cg_operand *dst,
 static void x64_copy_value(struct x64_isel *isel, enum ir_type type, cg_reg dst, const struct cg_operand *source);
 static int x64_branch_fused(const struct x64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void x64_lower_multiply(struct x64_isel *isel, const struct ir_inst *inst);
+static void x64_lower_mulh(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_unary(struct x64_isel *isel, const struct ir_inst *inst);
 static cg_reg x64_asm_fixed_register(char letter);
 static cg_reg x64_asm_clobber_register(const char *name);
@@ -540,6 +541,16 @@ x64_operand_info(
 		info->flags[0] = CG_USE | CG_DEF;
 		info->fixed[0] = X64_RAX;
 		info->flags[1] = CG_USE | CG_DEF;
+		info->fixed[1] = X64_RDX;
+		info->flags[2] = CG_USE;
+		break;
+
+	case X64_MUL1:
+	case X64_IMUL1:
+		/* Multiplies rax by op[2] into rdx:rax; rdx receives the upper 64 bits. */
+		info->flags[0] = CG_USE | CG_DEF;
+		info->fixed[0] = X64_RAX;
+		info->flags[1] = CG_DEF;
 		info->fixed[1] = X64_RDX;
 		info->flags[2] = CG_USE;
 		break;
@@ -1311,6 +1322,11 @@ x64_lower_inst(
 
 	case IR_MUL:
 		x64_lower_multiply(isel, inst);
+		break;
+
+	case IR_MULHU:
+	case IR_MULHS:
+		x64_lower_mulh(isel, inst);
 		break;
 
 	case IR_SDIV:
@@ -2451,6 +2467,36 @@ x64_lower_division(
 		answer = X64_RDX;
 
 	x64_emit2(isel, X64_MOV, cg_opd_reg(result, size), cg_opd_reg(answer, size));
+}
+
+/* Lowers 64-bit high-half multiplication via one-operand mulq or imulq. */
+static void
+x64_lower_mulh(
+	struct x64_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand left;
+	struct cg_operand right;
+	cg_reg result;
+	uint32_t opcode;
+
+	/* Evaluates operands before moving left into rax. */
+	result = isel->vreg_map[inst->result];
+	left = x64_value(isel, &inst->a[0], IR_I64);
+	right = x64_register_value(isel, &inst->a[1], IR_I64);
+
+	if (left.kind == CG_OPD_IMM)
+		x64_move_constant(isel, X64_RAX, (uint64_t)left.u.imm, 8);
+	else
+		x64_emit2(isel, X64_MOV, cg_opd_reg(X64_RAX, 8), left);
+
+	opcode = X64_MUL1;
+	if (inst->op == IR_MULHS)
+		opcode = X64_IMUL1;
+
+	/* Computes the 128-bit product in rdx:rax and moves the upper 64 bits from rdx. */
+	x64_emit3(isel, opcode, cg_opd_reg(X64_RAX, 8), cg_opd_reg(X64_RDX, 8), right);
+	x64_emit2(isel, X64_MOV, cg_opd_reg(result, 8), cg_opd_reg(X64_RDX, 8));
 }
 
 /* Lowers a shift with its count in cl or an immediate. */

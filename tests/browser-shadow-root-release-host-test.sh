@@ -1,8 +1,10 @@
 #!/bin/sh
 # Checks, on the Linux host, how the page's custom elements keep shadow
 # roots (bind/prelude/custom-elements.js): a page that defines no custom
-# element makes and drops 200 and 2000 hosts with a shadow root, and the
-# script's live bytes must not grow with their number; and a shadow root
+# element makes and drops 2000 and 8000 hosts with a shadow root, and the
+# script's live bytes must not grow with their number (the bytes are those
+# after the last collection, so both pages must be large enough that the
+# collector runs); and a shadow root
 # attached before the first definition, wherever it was then, has its custom
 # elements upgraded, connected and disconnected as the standard says.
 # Last line: browser-shadow-root-release-host-test: PASS or FAIL.
@@ -47,11 +49,11 @@ PAGE
 	tr ' ' '\n' < "$work/drop-$1.err" | sed -n 's/^js\.live\.bytes=//p' | tail -1
 }
 
-few=$(live 200) || few=
-many=$(live 2000) || many=
-echo "live bytes: 200 hosts ${few:-none}, 2000 hosts ${many:-none}"
+few=$(live 2000) || few=
+many=$(live 8000) || many=
+echo "live bytes: 2000 hosts ${few:-none}, 8000 hosts ${many:-none}"
 if [ -z "$few" ] || [ -z "$many" ]; then
-	echo "FAIL: a page did not finish"
+	echo "FAIL: a page did not finish, or the collector did not run in it"
 	failed=1
 elif [ "$many" -gt $((few + few / 2 + 4194304)) ]; then
 	echo "FAIL: the live bytes grow with the shadow roots dropped"

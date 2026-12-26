@@ -123,12 +123,12 @@
     // copy of the node's block, the innermost copy and the boundary on the side before; null when the page's own code took
     // unit away while it was copied.
     function divide(host, unit, node, offset, make) {
-      var block = blockOf(host, node), b = boundary(node, offset), e, c, i, j, stop = null, outer = [];
-      var levels = [], moves = [], list, copies = [], top, inner, line, place;
+      var block = blockOf(host, node), b = boundary(node, offset), e, c, i, j, stop = null, outer = nodeArray();
+      var levels = nodeArray(), moves = nodeArray(), list, copies = nodeArray(), top, inner, line, place;
       // The levels from the innermost up, and what follows the boundary (the branch) at each.
       c = b.next;
       for (e = b.parent; e !== host; e = PARENT(e)) {
-        list = [];
+        list = nodeArray();
         for (; c; c = NEXT(c)) list[list.length] = c;
         levels[levels.length] = e;
         moves[moves.length] = list;
@@ -216,7 +216,7 @@
     // Takes an empty item out of its list, to a new item after its parent item, or to a paragraph after the list; the items that
     // follow it go into a list of their own after it.
     function leaveList(host, li) {
-      var list = PARENT(li), parent = PARENT(list), rest = [], c, nested, made, br, copy, i;
+      var list = PARENT(li), parent = PARENT(list), rest = nodeArray(), c, nested, made, br, copy, i;
       for (c = NEXT(li); c; c = NEXT(c)) rest[rest.length] = c;
       nested = NAME(parent) === 'li';
       for (c = NEXT(list); nested && c; c = NEXT(c)) if (shows(c)) nested = false;
@@ -255,7 +255,7 @@
     // Puts an empty paragraph before a boundary at the start of a paragraph: a copy of unit and of the elements inside it
     // before it, or in the host itself a new paragraph before the boundary's child.  Gives where the caret stays, or goes.
     function openBefore(host, unit, node, offset) {
-      var block = blockOf(host, node), path = [], e, i, named, made, place, br, empty, child, old, more;
+      var block = blockOf(host, node), path = nodeArray(), e, i, named, made, place, br, empty, child, old, more;
       br = CREATE_ELEMENT(OWNER(host), 'br');
       if (unit !== host) {
         for (e = isText(node) ? PARENT(node) : node; e && e !== unit; e = PARENT(e)) path[path.length] = e;
@@ -361,9 +361,13 @@
       }
       return false;
     }
+    // Snapshot of the un-deepened selection end before clear() mutates the DOM.
+    var lastClearOrig = null;
     // Takes out what a range covers, the start staying where it is: gives where the end is left.
     function clear(host, t) {
-      var from = t[0], to = t[2], path = [], chain = [], nodes = [], common, c, e, first, stop, mark = null, i, k;
+      var from = t[0], to = t[2], path = nodeArray(), chain = nodeArray(), nodes = nodeArray(), common, c, e, first, stop, mark = null, i, k, orig;
+      orig = SELECTION.points(g.document);
+      lastClearOrig = orig && isElement(orig[2]) ? { __proto__: null, endNode: orig[2], afterEnd: childAt(orig[2], orig[3]) } : null;
       if (from === to && isText(from)) {
         write(from, t[1], t[3] - t[1], '');
         return [from, t[1]];
@@ -388,7 +392,14 @@
       // The ends' texts lose what is in the range, then the nodes go.
       if (isText(from) && t[1] < length(from)) write(from, t[1], length(from) - t[1], '');
       if (isText(to) && t[3] > 0) write(to, 0, t[3], '');
-      for (i = 0; i < nodes.length; i++) if (within(host, nodes[i])) pull(nodes[i]);
+      for (i = 0; i < nodes.length; i++) {
+        if (!within(host, nodes[i])) continue;
+        if (isElement(nodes[i]) && CELLS[style(nodes[i]).display] === 1) {
+          while (FIRST(nodes[i])) pull(FIRST(nodes[i]));
+        } else {
+          pull(nodes[i]);
+        }
+      }
       if (isText(to)) return [to, 0];
       if (mark && PARENT(mark) === to) return [to, index(mark)];
       for (c = FIRST(to), k = 0; c; c = NEXT(c)) k++;
@@ -506,8 +517,10 @@
     }
     // Moves the first line of the block b into the block a, where the caret t stays; last is the node the range ended in.
     function join(host, t, a, b, last) {
-      var e, c, cut = null, at, top = null, start, from, stop, moves = [], before, prior, i, first, prev, size;
-      var inside = within(a, b);
+      var e, c, cut = null, at, top = null, start, from, stop, moves = nodeArray(), before, prior, i, first, prev, size;
+      var inside = within(a, b), orig = lastClearOrig;
+      var endedAfterB = !!(orig && orig.endNode !== b && within(orig.endNode, b));
+      lastClearOrig = null;
       // The line starts at b's start, or after the part of b that holds a.
       if (within(b, a)) {
         for (e = a; PARENT(e) !== b; e = PARENT(e));
@@ -557,8 +570,32 @@
       if (!within(host, t[0])) return;
       clearEnd(host, within(host, last) ? last : b, t[0]);
       clearEnd(host, b, t[0]);
+      var movedShown = false;
+      for (i = 0; i < moves.length; i++) if (shows(moves[i])) { movedShown = true; break; }
+      // When the original selection ended at a block boundary after an emptied b, join what follows b into a.
+      if (!within(host, b) && !movedShown && endedAfterB && orig.afterEnd && within(host, orig.afterEnd)) {
+        if (inside) {
+          if (isText(t[0]) && NEXT(t[0]) === orig.afterEnd && isText(orig.afterEnd)) {
+            size = length(t[0]);
+            write(t[0], size, 0, DATA(orig.afterEnd));
+            pull(orig.afterEnd);
+            rebalance(host, t[0], size, size);
+          }
+          return;
+        }
+        var nextBlock = isBlock(orig.afterEnd) ? orig.afterEnd : PARENT(orig.afterEnd);
+        if (nextBlock && within(host, nextBlock) && nextBlock !== a) {
+          join(host, t, a, nextBlock, orig.afterEnd);
+          return;
+        }
+      }
+      // When the original selection ended at the end of an emptied block b itself (not after it), preserve a line break in a.
+      if (!within(host, b) && !movedShown && !inside && orig && orig.endNode === b && PARENT(a) && adjacent(host, PARENT(a), index(a) + 1, true, true) !== null) {
+        put(a, CREATE_ELEMENT(OWNER(host), 'br'), null);
+        return;
+      }
       // What was on a line of its own because b stood before it keeps that line.
-      if (inside && !within(host, b)) {
+      if (inside && !within(host, b) && !endedAfterB) {
         c = moves.length ? moves[moves.length - 1] : prior;
         at = c && PARENT(c) === a ? index(c) + 1 : 0;
         if (adjacent(host, a, at, true, true) !== null) put(a, CREATE_ELEMENT(OWNER(host), 'br'), childAt(a, at));

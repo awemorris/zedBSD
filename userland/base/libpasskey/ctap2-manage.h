@@ -21,6 +21,8 @@
  * the device's last_status), EBADMSG for an answer that is not well formed,
  * EINVAL for the caller's own mistake, or the transport's error.  What a
  * function that failed put in its outputs is not to be used.
+ *
+ * The security keys' programs and this library: docs/architecture/passkey.md.
  */
 
 #ifndef LIBPASSKEY_CTAP2_MANAGE_H

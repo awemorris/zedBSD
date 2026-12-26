@@ -1,7 +1,7 @@
 # The browser's JavaScript JIT
 
-Status: design. The baseline compiler and the intermediate code exist. No
-machine code is generated from the intermediate code.
+Status: the baseline compiler is on by default on x86_64, arm64 and
+riscv64 zedBSD and on x86_64 Linux. The optimizing compiler exists and is off by default.
 
 This document is for anyone about to change the just-in-time compiler of the
 browser engine. It says how a function comes to run as machine code, how that
@@ -46,14 +46,20 @@ frame and writes them back into the interpreter's frame where it leaves.
 
 ## Turning it on
 
-The compiler is **off** unless the environment variable `BROWSER_JIT` says
-otherwise.
+The environment variable `BROWSER_JIT` chooses the compilers. When it is not
+set, x86_64, arm64 and riscv64 zedBSD and x86_64 Linux run with `1`, and every
+other target (Windows among them) with `0` (`VM_JIT_MODE_DEFAULT` in `vm/jit/jit.h`).
+
+To choose for a browser started from the desktop, put a line `jit=0`, `jit=1`
+or `jit=2` into `~/.config/keiland/browser.conf` and start the browser again.
+The environment variable wins over the file. On Windows only the variable is
+read.
 
 | `BROWSER_JIT` | Effect |
 |---|---|
-| unset or `0` | The interpreter only. |
+| `0` | The interpreter only. |
 | `1` | Units that run often get baseline code. |
-| `2` | As `1`, and hot functions and loops get optimized versions. No type record is read yet, so a version has typed code only with `BROWSER_JIT_OPT_ASSUME`. |
+| `2` | As `1`, and hot functions and loops get optimized versions, typed by what the unit's numbers were seen to be (see [Specialization by the types of numbers](#specialization-by-the-types-of-numbers)). |
 
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
@@ -82,8 +88,8 @@ heap's configuration directly with `vm_jit_heap_set_config`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BROWSER_JIT_BASELINE` | 8 | Calls of a function before it is compiled. |
-| `BROWSER_JIT_LOOP_WEIGHT` | 100 | Loop iterations that count as one call. |
+| `BROWSER_JIT_BASELINE` | 100 | Calls of a function before it is compiled. |
+| `BROWSER_JIT_LOOP_WEIGHT` | 8 | Loop iterations that count as one call. |
 | `BROWSER_JIT_MAX_WORDS` | `20000,4000` | Largest unit, in bytecode words: baseline, then the optimizing compiler's graphs. |
 | `BROWSER_JIT_CODE_MAX` | 16 MiB; 8 MiB on machines with 2 GiB or less | Code memory of a heap. Takes `K` and `M` suffixes. |
 | `BROWSER_JIT_SEAL_BYTES` | 16384 | Written code that is enough to seal it. |
@@ -107,9 +113,10 @@ point has one version.
 | `BROWSER_JIT_STRESS_EXIT=N[,seed]` | Compile about one instruction in N as an exit to the interpreter, and refuse one entry into machine code in N. In a version, force about one typed operation in N to leave; a version given up for these exits is made again with other ones, and the ninth has none. |
 | `BROWSER_JIT_OPT_ASSUME=0\|1\|2` | For a number's instruction with no type record, assume nothing (0, the default), int32 operands and results (1) or numbers (2). |
 | `BROWSER_JIT_CALL_FAR=1` | Emit the far form of calls of C functions. |
+| `BROWSER_JIT_OPT_C=all\|name,...` | In a version, do the typed operations named (all of them) by their C functions, not by machine code. The names are those of the intermediate code's dump (`add_int32`); an unknown or empty name leaves the set empty. |
 | `BROWSER_JIT_IR_ONLY=1` | Build the intermediate code of hot units; make no machine code. |
 | `BROWSER_JIT_IR_ONLY=2` | Make no machine code; at each loop head, overwrite the registers the liveness analysis calls dead with a poison value. |
-| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built. |
+| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built; in mode 2, also count an exit of an operation that added nothing to the type record. |
 | `BROWSER_JIT_DUMP=dir` | Write the machine code of each unit, with a text listing and a `perf` map, into `dir`; with `BROWSER_JIT_IR_ONLY=1`, the intermediate code as text. |
 | `BROWSER_JIT_MEASURE=1` | Only count what the compilers would be offered; compile nothing. |
 | `BROWSER_JIT_STEP_HIST=1` | Count, per opcode, the exits to the interpreter and the calls of instruction functions; printed to standard error when the heap is released. |
@@ -142,6 +149,7 @@ names that begin with `js.jit.`.
 | `vm/jit/ir-mode.c` | The modes of `BROWSER_JIT_IR_ONLY`. |
 | `vm/jit/ir-dump.c` | A flow and a graph as text. |
 | `vm/jit/typed.c`, `typed.h` | The typed operations: a table and a C function for each. The specialization and the verifier read the operands and the result of each from the table. |
+| `vm/jit/typed-direct.c` | The typed operations as machine code, which a version has in place of the call of the C function. |
 | `vm/jit/opt.h`, `opt-slots.c` | Where a specialized graph's values are held in machine code, and the plan of every move and exit. |
 | `vm/jit/opt-lower.c` | The machine code of a version, from a graph and its plan. |
 | `vm/jit/opt-leave.c` | `vm_jit_leave`, where a version's values go back into the frame. |
@@ -155,10 +163,10 @@ names that begin with `js.jit.`.
 **The budget.** Each unit has a countdown, `jit_budget`. A call of the
 function takes the loop weight from it (`interpreter_push`); each loop head
 (the `VM_OP_LOOP_HINT` instruction) takes one. When it goes below zero, the
-interpreter calls `vm_jit_hot`. With the defaults that is the eighth call;
-loop iterations count against the same budget, so a single long call gets
-there after about 700 of them. With the compiler off the budget is set out of
-reach.
+interpreter calls `vm_jit_hot`. With the defaults that is the hundredth
+call; loop iterations count against the same budget, so a single long call
+gets there after about 800 of them. With the compiler off the budget is set
+out of reach.
 
 **Compiling.** `vm_jit_baseline_hot` compiles the unit, places the code in
 the heap's code region and links its calls. A unit is left to the interpreter
@@ -333,14 +341,18 @@ run their functions. A function that pushes the frame of a bytecode function
 of the same realm, or returns to a caller's frame, reports
 `INTERPRETER_AGAIN`, and so does a loop head's when the compilers say to look
 at the frame again. The unit's way out for a status then goes, not back to the
-loop, but to its `enter` sequence. That asks `jit_bl_enter`, which asks
-`jit_bl_at` about the frame now running. When there is code to run,
-`vm_masm_enter_unit` loads `REGS` and `CONSTS` of that frame's unit (`RUN` and
-`TAG` are the same for all) and jumps to the machine code of `run->pc`. The
-native stack does not grow: whichever unit leaves last returns from the call
-`vm_jit_run` made into the first. Otherwise the code returns `0`, and the loop
-reads the frame and asks `vm_jit_run`, which gets the same answer and acts on
-it.
+loop, but to its `enter` sequence. That asks `jit_bl_enter` about the frame
+now running. Its short way, which most calls and returns take, is a unit whose
+baseline code is sealed and of the region's generation, with no stress: the
+version of the unit's first instruction at `run->pc` 0 (kept in the versions'
+`called` field, as a loop head's link is kept in its table), else the baseline
+code of `run->pc`, whose loop head jumps into its own version. Anything else is
+left to `jit_bl_at`. When there is code to run, `vm_masm_enter_unit` loads
+`REGS` and `CONSTS` of that code (`RUN` and `TAG` are the same for all) and
+jumps to it. The native stack does not grow: whichever unit leaves last returns
+from the call `vm_jit_run` made into the first. Otherwise the code returns `0`,
+and the loop reads the frame and asks `vm_jit_run`, which gets the same answer
+and acts on it.
 
 So the code goes on directly only where the table above says "code to run"; a
 flush and a disabled heap both move the generation on. A callee compiled by
@@ -366,7 +378,9 @@ budget. If a termination is asked for, or the budget would run out, it calls
 the instruction's function, which goes through `interpreter_loop_head`: that
 polls for termination and offers the unit to `vm_jit_hot`. A loop in machine
 code can therefore be stopped, like one in the interpreter; so can calls that
-stay in machine code, since `interpreter_push` polls for termination.
+stay in machine code, since `interpreter_push` polls for termination. In mode 2
+the head also has the jump into a version of the loop (below), taken after the
+request is looked at and before the budget.
 
 ## Templates and the macro assembler
 
@@ -498,9 +512,26 @@ instructions (direct `eval`, scope lookup by name and the like) are refused.
 to be (`struct vm_jit_ir_types`): for each instruction the bits of
 `enum vm_jit_ir_seen` (an operand was an int32, another number or no number;
 a result of int32s was no int32), and what to assume of an instruction with
-no record. **No type record is read yet**: the versions give the builder the
-assumption alone (`BROWSER_JIT_OPT_ASSUME`), and `ir-mode.c` passes `NULL`,
-so with the default assumption no specialized graph is made.
+no record. The versions give the builder a copy of the unit's type feedback
+(`feedback.c`), taken when the graph is built, so that one graph is made from
+one reading of the record; the assumption (`BROWSER_JIT_OPT_ASSUME`, nothing by
+default) only counts for an instruction whose record is empty. `ir-mode.c`
+passes `NULL`, so the graphs of `BROWSER_JIT_IR_ONLY=1` are not specialized.
+
+The record is a byte for each kind, written by the baseline code and the
+instructions' functions of a unit in mode 2, by the step for an instruction the
+code left to it, and by the exit of a version when an operation of int32s gave
+no int32 (which the step, seeing only the operands, cannot). Bytes are only
+ever set. So an operation that exits without being forced adds to the record a
+kind the version's copy lacked, and the version made again differs: one
+instruction goes from int32 operations to double operations to the generic form
+and stops there, which bounds how often a version can be made and given up for
+it. An entry point also has a limit of its own on rebuilds, for a version has
+many instructions and they may widen at different times; once it is spent, one
+more version is made without types (see [The optimizing
+compiler](#the-optimizing-compiler)). With `BROWSER_JIT_VERIFY_IR=1`, an exit of
+an operation that added nothing to the record is counted
+(`js.jit.opt.exit.stale.count`).
 
 With a record, `ir-type.c` turns an arithmetic, bit, comparison or equality
 instruction on numbers alone, and `!` of its results, into **typed
@@ -512,8 +543,15 @@ double, other mixes stay boxed, and a check on a typed phi is folded away or
 becomes a conversion. A typed node that nothing needs is taken out, but never
 a check of a boxed value for being unused: leaving there lets the interpreter
 run the value's conversion (`valueOf` and the like). Each typed operation has
-a C function in `typed.c` that says what it means, and which a version's code
-calls.
+a C function in `typed.c` that says what it means. A version's code has some of
+them as machine code in its place (`typed-direct.c`): the checks of an int32
+and of a boolean, the sum and the difference of two int32s, their `<`, `<=`
+and `===`, the other truth, and the boxing of an int32 and of a truth; it
+calls the function for every other one. Either way the operands come from the
+frame or the plan's slots, or are constants, and the result goes to its slot,
+only past the exit of an operation that left. The machine code gives the
+function's answer for every input; `BROWSER_JIT_OPT_C` keeps an operation on
+its function.
 
 ### The verifier
 
@@ -542,14 +580,43 @@ that entry, specialized, its plan (`opt-slots.c`) and its machine code
 (`opt-lower.c`), placed in the same code region as the baseline code.
 
 The dispatcher enters a row's version once it is sealed, at calls, loop heads
-and returns alike; every other instruction runs in the baseline code.
+and returns alike; every other instruction runs in the baseline code. A
+version that waits for its seal is looked after when its unit's budget runs
+out again: at a loop head the region is sealed at once, at a call it counts as
+a miss of unsealed code, as the dispatcher counts one for baseline code, so
+that `BROWSER_JIT_SEAL_MISSES` of them seal the region. The same look makes the
+machine code's own ways into the version (the link below, and the short way of
+`jit_bl_enter`); between the seal and that look, a call from machine code goes
+into the baseline code.
+
+**The link of a loop head.** A loop head of the baseline code goes into the
+loop's version by itself, so that neither the dispatcher nor a hot unit is
+needed each time round. In mode 2, the head's template has an entry of the
+unit's constant table that is 0 until a version of that loop is sealed and then
+points to the version (`vm_jit_baseline_link`, in `baseline.c`). When it is not
+0 the code counts the entry, puts the registers and the version's constants
+into the two scratch slots and jumps to the version's address, in the frame the
+baseline code has (every unit builds the same one). It does not write
+`run->pc`: a version never reads it, and writes it itself before each call that
+may look at it and at each exit.
+A version of the first instruction is not linked into code but kept in the
+unit's `called` field, which the entrance of a call reads. A version given up
+is unlinked (0 again, or `called` NULL) before anything else is done with it,
+and a flush throws away the code, the versions and the table together. The
+stress (`BROWSER_JIT_STRESS_EXIT`) links nothing, for it refuses entries at the
+dispatcher that a jump from the code would go around.
 
 **Leaving.** Where a typed operation cannot take its operands (or at a loop
 head, when the script is to stop), a version calls `vm_jit_leave`, which
 writes its values back into the frame and returns `INTERPRETER_STEP`: the
-interpreter runs that instruction. After `BROWSER_JIT_DEOPT_MAX` such exits a
+interpreter runs that instruction. When the operation gave a number that no
+int32 holds, the exit also writes that into the type feedback (not an exit the
+stress or a test forced); the operands the dispatcher records before the step.
+After `BROWSER_JIT_DEOPT_MAX` such exits a
 version is given up, and the entry point counts again, twice as long each
-time; after the third rebuild it gets no more. A unit the compiler does not
+time; after the third rebuild it gets one more version made without types,
+which no operation leaves (and after that one, were it ever given up, no
+other). A unit the compiler does not
 take (handlers, a generator, too long) is never looked at again, an entry
 whose graph is too large is refused, and a shortage of memory only makes the
 row wait longer.
@@ -559,13 +626,31 @@ further out may still be in it (a getter can run the same function again). Its
 code and tables stay until the code region drops its contents (a flush) or the
 unit dies.
 
-**Progress.** Every budget a unit with versions is given is at least 1. An exit
-leaves the interpreter at the instruction; a loop head with a budget of 1 runs
-through it before it can count out again, so a version that keeps leaving at
-its first loop head (a script being asked to stop) still lets the script go on.
+**Budgets.** A unit keeps a row's budget even with a version at a loop head: the
+head's link moves a run of the loop in the baseline code into it, and the
+budget is left to count the unit's other rows. A version leaves at a call that
+runs in a frame of its own (a native function's goes on in the version); the
+call returns to the baseline code, whose next loop head jumps into the loop's
+version again; neither that nor a counted exit spends the budget. Only under the
+stress, which links nothing, a unit with a sealed version at a loop head has a
+budget of 1, so that the next head is where the dispatcher enters it.
 
-The counters `js.jit.opt.*` say what the versions did; with them,
-`js.jit.hot.count` and `js.jit.osr.count` count only units with no rows.
+**Progress.** Every budget the hot gives a unit with versions is at least 1.
+An exit leaves the interpreter at the instruction, which runs before the next
+loop head, so a version that keeps leaving at its first loop head (a script
+being asked to stop) still lets the script go on. A head looks at the request
+before it jumps into a version, so a script asked to stop does not go round
+through the link.
+
+The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
+the machine code of every version placed, `js.jit.opt.held.bytes` that of the
+versions held now, those given up and not yet freed among them;
+`js.jit.opt.link.count` the entries a loop head made by itself, which
+`js.jit.opt.enter.count` and `js.jit.enter.count` include, so that a return to a
+linked loop head adds 2 to `js.jit.enter.count`: the baseline code's entry and
+the version's); with them,
+`js.jit.hot.count` and `js.jit.osr.count` count only units with no rows (for
+`osr`, none after the hot that moves the unit's loop into the machine code).
 
 ## Rules to keep
 
@@ -582,7 +667,8 @@ those machine code calls.
   the code or in the constant table. A script's constants are read from
   `code->constants` when the instruction runs.
 - **No template stores into a cell today.** Templates write only frame
-  registers, `run->pc` and the unit's budget, so machine code has no write
+  registers, `run->pc`, the unit's budget, the frame's scratch slots and a
+  count of the heap's (the loop head's link), so machine code has no write
   barrier. A template that stores into a cell must apply the barrier, and the
   barrier sequence, with its test for values that are not cells, must be one
   function that all such templates use.
@@ -663,7 +749,7 @@ Correct means the same output, exceptions and side effects as with
 | with `BROWSER_JIT_CALL_FAR=1` | The far form of calls. |
 | `BROWSER_JIT_IR_ONLY=1 BROWSER_JIT_VERIFY_IR=1` | Flows and unspecialized graphs against the verifier. |
 | `BROWSER_JIT_IR_ONLY=2` | That no register called dead at a loop head is read. |
-| `BROWSER_JIT=2 BROWSER_JIT_BASELINE=1 BROWSER_JIT_OPT=3 BROWSER_JIT_LOOP_WEIGHT=1 BROWSER_JIT_SEAL_BYTES=0 BROWSER_JIT_VERIFY_IR=1` | Versions made at once, their graphs checked; add `BROWSER_JIT_OPT_ASSUME=1` or `2` for typed code and its exits, and `BROWSER_JIT_STRESS_EXIT=7` for forced ones. |
+| `BROWSER_JIT=2 BROWSER_JIT_BASELINE=1 BROWSER_JIT_OPT=3 BROWSER_JIT_LOOP_WEIGHT=1 BROWSER_JIT_SEAL_BYTES=0 BROWSER_JIT_VERIFY_IR=1` | Versions made at once, their graphs checked; `BROWSER_JIT_OPT_ASSUME=1` or `2` types instructions that never ran as well, and `BROWSER_JIT_STRESS_EXIT=7` forces exits. |
 
 Combine them with the collector's stress variables (`VM_GC_MOVE`,
 `VM_GC_VERIFY` and their relatives) when a change touches values or objects.

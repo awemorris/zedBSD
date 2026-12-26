@@ -90,6 +90,7 @@ shell_stats_open(
 int
 shell_stats_round(
 	struct shell_stats *stats,
+	struct shell_marks *marks,
 	struct browser_view *view,
 	struct shell_render *render,
 	uint64_t now_us)
@@ -109,7 +110,7 @@ shell_stats_round(
 		return (int)(stats->period_us / 1000U);
 
 	/* The marks the navigation reached since the last round. */
-	stats_marks_write(stdout, &stats->read, &stats->marks_nav, stats->marks_written);
+	stats_marks_write(stdout, &stats->read, &marks->nav, marks->written);
 
 	/* The STATS line, once a period. */
 	since = now_us - stats->last_line_us;

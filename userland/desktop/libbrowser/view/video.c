@@ -331,11 +331,17 @@ view_video_layer_new(
 }
 
 /*
- * Tells what the program can show: VIEW_VIDEO_CAPS_*.
+ * Tells what the program can show of a video of a width and height (zero
+ * or less while the size is not known): VIEW_VIDEO_CAPS_*.  A video wider
+ * or higher than the largest the program told it can show has none: its
+ * pictures would only be composed, and the GPU's memory they are held in is
+ * taken for nothing.  A largest of zero is one the program did not tell.
  */
 int
 view_video_caps(
-	struct view_video *video)
+	struct view_video *video,
+	int width,
+	int height)
 {
 	int caps;
 
@@ -347,6 +353,12 @@ view_video_caps(
 		caps = VIEW_VIDEO_CAPS_OTHER;
 		if ((video->caps.formats & BROWSER_VIDEO_NV12) != 0U && (video->caps.flags & BROWSER_VIDEO_BELOW) != 0U)
 			caps = VIEW_VIDEO_CAPS_NV12_BELOW;
+
+		/* A video larger than what can be shown. */
+		if (width > 0 && video->caps.max_src_width != 0U && (uint32_t)width > video->caps.max_src_width)
+			caps = VIEW_VIDEO_CAPS_NONE;
+		if (height > 0 && video->caps.max_src_height != 0U && (uint32_t)height > video->caps.max_src_height)
+			caps = VIEW_VIDEO_CAPS_NONE;
 	}
 
 	wb_mutex_unlock(&video->lock);

@@ -136,6 +136,9 @@
 /* The times diskpart, mkfs and mkswap are tried when a partition was busy for a moment. */
 #define SESSION_TRIES		3U
 
+/* How often an unmount that is refused for the moment is tried, half a second apart. */
+#define SESSION_UNMOUNT_TRIES	6U
+
 /* The steps of an installation. */
 #define SESSION_STEPS		11U
 
@@ -235,6 +238,7 @@ static int session_install_records(struct session_installation *installation);
 static int session_install_boot_files(struct session_installation *installation);
 static int session_install_settings(struct session_installation *installation);
 static int session_install_swapfile(struct session_installation *installation);
+static int session_unmount(const char *path);
 static int session_install_release_root(struct session_installation *installation);
 static int session_install_esp(struct session_installation *installation);
 static int session_install_release_esp(struct session_installation *installation);
@@ -3240,6 +3244,44 @@ session_install_swapfile(
 	return 0;
 }
 
+/*
+ * Unmounts a filesystem the installation wrote.  Only a refusal because of a
+ * file still in use is tried again.  Any other failure may be, or may hide, a
+ * write that was lost: the kernel tells it once, and the next unmount would
+ * succeed.
+ * Returns 0 or an errno value.
+ */
+static int
+session_unmount(
+	const char *path)
+{
+	struct timespec pause;
+	unsigned tries;
+	int status;
+	int error;
+
+	/* Half a second between two tries. */
+	pause.tv_sec = 0;
+	pause.tv_nsec = 500000000L;
+
+	/* Tries until it is unmounted, or fails for good. */
+	for (tries = 1;; tries++) {
+		status = unmount(path, 0);
+		if (status == 0)
+			break;
+		error = errno;
+		if (error != EBUSY)
+			return error;
+		if (tries >= SESSION_UNMOUNT_TRIES)
+			return error;
+		syslog(LOG_NOTICE, "%s is still in use, the unmount is tried again", path);
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Succeeded: everything is on the disk. */
+	return 0;
+}
+
 /* Step 9: the root written out and unmounted (an unmount ends the journal clean). */
 static int
 session_install_release_root(
@@ -3248,13 +3290,17 @@ session_install_release_root(
 	int canceled;
 	int error;
 
-	/* The root's descriptor closed, everything written, the unmount. */
+	/*
+	 * The root's descriptor closed, and the unmount, which writes
+	 * everything out.  No sync() goes before it: the kernel tells a write
+	 * that was lost once, to whichever of the two asks first, and here
+	 * only the unmount's answer stops the installation.
+	 */
 	close(installation->root_fd);
 	installation->root_fd = -1;
-	sync();
-	error = unmount(SESSION_TARGET, 0);
+	error = session_unmount(SESSION_TARGET);
 	if (error != 0)
-		return errno;
+		return error;
 	installation->root_mounted = 0;
 	sync();
 
@@ -3388,11 +3434,10 @@ session_install_release_esp(
 {
 	int error;
 
-	/* Everything written, the unmount. */
-	sync();
-	error = unmount(SESSION_ESP, 0);
+	/* The unmount, which writes everything out and tells a write that was lost; see session_install_release_root(). */
+	error = session_unmount(SESSION_ESP);
 	if (error != 0)
-		return errno;
+		return error;
 	installation->esp_mounted = 0;
 	sync();
 
@@ -3402,20 +3447,22 @@ session_install_release_esp(
 
 /*
  * Makes the firmware's boot entry, named after the system, for the loader
- * on the ESP, at the end of the boot order (efiboot uses an entry with
- * the same device path again).  Says "STATE boot-entry XXXX" with its
- * number, or "STATE boot-entry none" when the firmware's variables could
- * not be written: a BIOS boot, or a firmware that refused.  Then the last
- * page says to choose the disk in the firmware's boot menu.  With the
- * entry made, the entries of the same name whose partition no disk has
- * any more (left by earlier installations) are deleted; a failure there
- * leaves them and does not touch the installation.
+ * on the ESP, at the front of the boot order, before the entries of other
+ * systems, which stay (efiboot uses an entry with the same device path
+ * again).  Says "STATE boot-entry XXXX" with its number, or "STATE
+ * boot-entry none" when the firmware's variables could not be written: a
+ * BIOS boot, a firmware that refused, or an order that could not be
+ * written.  Then the last page says to choose the disk in the firmware's
+ * boot menu.  With the entry made, the entries of the same name whose
+ * partition no disk has any more (left by earlier installations) are
+ * deleted; a failure there leaves them and does not touch the
+ * installation.
  */
 static void
 session_install_boot_entry(
 	struct session_installation *installation)
 {
-	char *argument[8];
+	char *argument[9];
 	char disk[SESSION_PATH_MAX];
 	char slot[16];
 	char loader[SESSION_PATH_MAX + 1U];
@@ -3426,18 +3473,19 @@ session_install_boot_entry(
 	int status;
 	int error;
 
-	/* The command line: efiboot create, the label, the disk, the ESP's slot and the loader's path. */
+	/* The command line: efiboot create, first in the order, the label, the disk, the ESP's slot and the loader's path. */
 	snprintf(disk, sizeof(disk), "/dev/%s", installation->request->disk.name);
 	snprintf(slot, sizeof(slot), "%u", installation->esp_slot);
 	snprintf(loader, sizeof(loader), "/%s", installation->loader_place);
 	argument[0] = SESSION_EFIBOOT;
 	argument[1] = "create";
-	argument[2] = "-l";
-	argument[3] = ZEDBSD_OS_NAME;
-	argument[4] = disk;
-	argument[5] = slot;
-	argument[6] = loader;
-	argument[7] = NULL;
+	argument[2] = "-p";
+	argument[3] = "-l";
+	argument[4] = ZEDBSD_OS_NAME;
+	argument[5] = disk;
+	argument[6] = slot;
+	argument[7] = loader;
+	argument[8] = NULL;
 
 	/* Runs it, keeping the line that names the entry. */
 	number[0] = '\0';

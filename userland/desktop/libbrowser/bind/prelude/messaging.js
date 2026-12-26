@@ -246,8 +246,9 @@
         if (timeout !== undefined) +timeout;
       }
       // The callback's number is one of the idle callbacks' own (not a timer's), and the timer it waits on is the browser's own.
+      // It is a page's work: while the window is not seen, it waits as the page's timers do.
       var t = native.incumbent(), id = idleNext++;
-      MAP_SET(idleTimers, id, native.setOwnTimer(function () {
+      MAP_SET(idleTimers, id, SET_PAGE_TIMEOUT(function () {
         MAP_DELETE(idleTimers, id);
         native.callAs(t, f, undefined, new IdleDeadline(KEY, idleNow() + 10, false));
       }, 1));

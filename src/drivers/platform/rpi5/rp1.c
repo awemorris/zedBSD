@@ -754,10 +754,11 @@ read_window(
 	child_cells = drv_fdt_node_cells(&rp1.fdt, rp1.rp1_node, "#address-cells", 2U);
 	parent_cells = drv_fdt_node_cells(&rp1.fdt, rp1.pcie_node, "#address-cells", PCI_ADDRESS_CELLS);
 	size_cells = drv_fdt_node_cells(&rp1.fdt, rp1.rp1_node, "#size-cells", 1U);
-	if (child_cells == 0 || child_cells > 2U || size_cells == 0 || size_cells > 2U)
+	if (child_cells == 0 || child_cells > 2U || parent_cells != PCI_ADDRESS_CELLS ||
+	    size_cells == 0 || size_cells > 2U)
 		return ERANGE;
 	entry_cells = child_cells + parent_cells + size_cells;
-	if (entry_cells * 4U > length)
+	if (entry_cells > length / 4U)
 		return ERANGE;
 
 	/*

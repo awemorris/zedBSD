@@ -565,6 +565,14 @@ collection_fill(
 	if (status != 0)
 		return status;
 	for (;;) {
+		/* The step before keeps nothing alive while this one runs a script. */
+		item = VM_VALUE_UNDEFINED;
+		pair[0] = VM_VALUE_UNDEFINED;
+		pair[1] = VM_VALUE_UNDEFINED;
+		ignored = VM_VALUE_UNDEFINED;
+		vm_stack_settle(realm->heap);
+
+		/* The next item. */
 		status = vm_iter_next(realm, iterator, &item, &done);
 		if (status != 0 || done)
 			return status;

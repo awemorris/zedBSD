@@ -49,14 +49,19 @@
 /* The nanoseconds in the finest step a script reads of the time: a tenth of a millisecond. */
 #define WINDOW_CLOCK_GRAIN_NS	100000U
 
+static int window_visibility_update(struct bind_window *window, int leaving);
 static struct bind_window *window_top(struct bind_window *window);
+static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int window_message_transfer(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *list);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
+static int window_message_write(struct vm_realm *realm, struct bind_window *sender, const vm_value *args, unsigned count, struct bind_tape *tape);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int window_named_hidden(const struct vm_object *global, vm_value key);
 static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_frame_named_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -66,7 +71,7 @@ static int window_prevent_extensions(struct vm_object *object, int *allowed);
 static int window_make_replaceable(struct vm_realm *realm, const char *name);
 
 /*
- * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
+ * Window's frames by index and the named elements and frames of the document (unenumerable) are virtual own properties; as the WindowProxy
  * does, the window refuses to define any array index, to delete the index of a frame it has and to prevent extensions.
  */
 static const struct vm_native_operations window_named_native = {
@@ -327,7 +332,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_image_bitmap_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
+    struct wb_units *made, int *string);
+static int window_script_classic(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
 static int window_checkpoint_run(struct bind_window *window);
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
@@ -862,6 +869,45 @@ bind_window_follow_page_clock(
 		window->clock_origin = bind_epoch_milliseconds() - now;
 }
 
+/*
+ * Brings the visibility state of the window's document up to what its page
+ * and its view say (it is hidden when either says so) and, when it changed,
+ * records it and fires visibilitychange at the document (bubbling, not
+ * cancelable).  With leaving, the document is hidden because it is unloaded,
+ * after its pagehide, so it opens no new stream (document.open, or a write
+ * that would open one) while it hears that.  Its performance entry is made
+ * before the event, which comes even when the entry cannot be made.  Returns
+ * what firing the event returns (0 when nothing changed).
+ */
+static int
+window_visibility_update(
+	struct bind_window *window,
+	int leaving)
+{
+	int canceled;
+	int hidden;
+	int status;
+
+	/* Hidden by either reason. */
+	hidden = 0;
+	if (window->page_hidden || window->background)
+		hidden = 1;
+
+	/* Nothing changes: no event. */
+	if (window->hidden == hidden)
+		return 0;
+
+	/* The state changes, and the document hears it. */
+	window->hidden = hidden;
+	(void)bind_performance_visibility(window, hidden);
+	if (hidden && leaving)
+		window->unload_depth++;
+	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
+	if (hidden && leaving)
+		window->unload_depth--;
+	return status;
+}
+
 /* Reports the top-level window of a window's frames (the window itself when it is not a frame's), within the depth the frames go to. */
 static struct bind_window *
 window_top(
@@ -969,40 +1015,58 @@ bind_window_set_unloading(
 }
 
 /*
- * Sets the visibility state of the window's document and fires
- * visibilitychange at it when the state changes.  Returns what firing the
- * event returns (0 when nothing changed).
+ * Records that the window's page is left (hidden nonzero) or shown again,
+ * and fires visibilitychange at its document when its visibility state
+ * changes.  Returns what firing the event returns (0 when nothing changed).
  */
 int
 bind_window_set_hidden(
 	struct bind_window *window,
 	int hidden)
 {
-	int canceled;
 	int status;
 
 	/* The flag is 0 or 1. */
-	hidden = hidden != 0;
+	window->page_hidden = hidden != 0;
 
-	/* Nothing changes: no event. */
-	if (window->hidden == hidden)
-		return 0;
-
-	/*
-	 * The state changes, and the document hears it (bubbling, not
-	 * cancelable).  A document is hidden only as it is unloaded, after its
-	 * pagehide, so it opens no new stream (document.open, or a write that
-	 * would open one) while it hears that.  Its performance entry is made
-	 * before the event, which comes even when the entry cannot be made.
-	 */
-	window->hidden = hidden;
-	(void)bind_performance_visibility(window, hidden);
-	if (hidden)
-		window->unload_depth++;
-	status = bind_fire_event(window, &window->document->node, "visibilitychange", BIND_EVENT_BUBBLES, &canceled);
-	if (hidden)
-		window->unload_depth--;
+	/* A page that is left opens no new stream while its document hears of it. */
+	status = window_visibility_update(window, window->page_hidden);
 	return status;
+}
+
+/*
+ * Records that the view showing the window's page is not seen (background
+ * nonzero) or is seen again, and fires visibilitychange at its document when
+ * its visibility state changes.  Returns what firing the event returns (0
+ * when nothing changed).
+ */
+int
+bind_window_set_background(
+	struct bind_window *window,
+	int background)
+{
+	int status;
+
+	/* The flag is 0 or 1. */
+	window->background = background != 0;
+
+	/* The page is not left: its document may open a new stream while it hears of it. */
+	status = window_visibility_update(window, 0);
+	return status;
+}
+
+/*
+ * Records that a window just made shows a page that is not seen: its
+ * document is born hidden.  No event fires, as nothing has heard of the
+ * other state.
+ */
+void
+bind_window_start_background(
+	struct bind_window *window)
+{
+	/* Both flags from the start. */
+	window->background = 1;
+	window->hidden = 1;
 }
 
 /*
@@ -1260,6 +1324,11 @@ bind_fire_window_load(
 	int status;
 	int loaded;
 
+	/* The document's svg elements hear theirs first; a window their listeners closed has none to hear. */
+	status = window_fire_svg_loads(window);
+	if (status != 0 || window->detached)
+		return status;
+
 	/* The dispatch between its two moments. */
 	bind_performance_moment(window, BIND_MOMENT_LOAD_START);
 	status = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
@@ -1271,6 +1340,56 @@ bind_fire_window_load(
 
 	/* Succeeded when the entry could be told too. */
 	return loaded;
+}
+
+/* Fires load, which does not bubble, at each outermost svg element of the window's document (one in no SVG content but a foreignObject's), in tree order. */
+static int
+window_fire_svg_loads(
+	struct bind_window *window)
+{
+	const struct bind_listeners *listeners;
+	struct dom_document *document;
+	struct dom_node *node;
+	struct dom_node *above;
+	struct vm_object *found;
+	size_t index;
+	int canceled;
+	int heard;
+	int status;
+
+	/* The elements are gathered before any listener changes the tree; the array keeps them. */
+	document = window->document;
+	found = NULL;
+	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&found);
+	if (status != 0)
+		return status;
+	for (node = document->node.first_child; status == 0 && node != NULL; node = dom_shadow_following(node, &document->node)) {
+		above = node->parent;
+		if (!dom_element_is(node, DOM_NS_SVG, DOM_TAG_SVG) || (above->type == DOM_ELEMENT &&
+		    ((struct dom_element *)above)->ns == DOM_NS_SVG && ((struct dom_element *)above)->tag != DOM_TAG_FOREIGNOBJECT))
+			continue;
+
+		/* Only one that something hears: a handler still in its attribute, a listener of its own, or a capturing one above. */
+		heard = dom_attribute_ascii((struct dom_element *)node, "onload") != NULL;
+		for (above = node; !heard && above != NULL; above = above->parent) {
+			listeners = (const struct bind_listeners *)above->listeners;
+			for (index = 0; !heard && listeners != NULL && index < listeners->count; index++)
+				heard = (above == node || listeners->items[index].capture) && vm_string_equal_ascii(listeners->items[index].type, "load");
+		}
+		if (heard && found == NULL)
+			found = vm_array_create(window->realm->heap, window->realm->array_prototype);
+		if (heard)
+			status = found == NULL ? ENOMEM : bind_array_push_node(window, found, node);
+	}
+
+	/* Each hears it, unless a listener before took it or the document away. */
+	for (index = 0; status == 0 && found != NULL && index < found->length && !window->detached && window->document == document; index++) {
+		node = bind_node_of(found->elements[index]);
+		if (dom_is_connected(node) && node->document == document)
+			status = bind_fire_event(window, node, "load", 0, &canceled);
+	}
+	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&found);
+	return status;
 }
 
 /*
@@ -1392,6 +1511,46 @@ bind_run_script_at(
 	uint32_t line,
 	uint32_t column)
 {
+	int status;
+
+	/* Its completion value is not wanted. */
+	status = window_script_classic(window, source, length, name, known_inline, trusted, line, column, NULL, NULL);
+	return status;
+}
+
+/*
+ * Runs an inline script of the document that also gives the string it ended
+ * with (a javascript: URL's), appended to made with *string set.
+ */
+int
+bind_run_script_made(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	struct wb_units *made,
+	int *string)
+{
+	int status;
+
+	status = window_script_classic(window, source, length, name, 1, 0, 1U, 1U, made, string);
+	return status;
+}
+
+/* Carries out bind_run_script_at and bind_run_script_made: the sandbox's check, then the script and its checkpoint in a unit. */
+static int
+window_script_classic(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline,
+	int trusted,
+	uint32_t line,
+	uint32_t column,
+	struct wb_units *made,
+	int *string)
+{
 	void *unit;
 	int kind;
 	int status;
@@ -1407,7 +1566,7 @@ bind_run_script_at(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column);
+	status = window_script_run(window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column, made, string);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1517,7 +1676,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U);
+	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1552,7 +1711,7 @@ bind_run_script_prepared(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U);
+	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1575,7 +1734,9 @@ window_script_run(
 	int trusted,
 	int disclosure,
 	uint32_t line,
-	uint32_t column)
+	uint32_t column,
+	struct wb_units *made,
+	int *string)
 {
 	vm_value completion;
 	int64_t started;
@@ -1584,6 +1745,12 @@ window_script_run(
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
 	status = window_run_source(window, source, length, prepared, kind, name, trusted, disclosure, line, column, &completion);
+
+	/* A string the script ended with is copied at once, before anything can collect it. */
+	if (status == 0 && made != NULL && vm_value_is_string(completion)) {
+		*string = 1;
+		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(completion), made);
+	}
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -2855,6 +3022,8 @@ bind_window_install(
 	/* The global object can find its owning realm during live named lookup. */
 	window->realm->global->internal = vm_value_cell(window->realm);
 	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->realm);
+	window->realm->anchor->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &window->realm->anchor->cell, window->realm);
 	window->realm->global->native_operations = &window_named_native;
 	/* A string name finds a stored property of the window before it asks the document. */
 	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;
@@ -2880,8 +3049,9 @@ bind_window_install(
 
 /*
  * Exposes the index-th frame of the document as a getter that keeps the index (making the frame's window can run the
- * prelude, which this may not), and a unique connected id of an element of any namespace (as browsers do) without hiding
- * an ordinary Window property.
+ * prelude, which this may not), and the names of the window's named access: a frame of the name, then the elements
+ * that have it as an id or a name (bind_window_named_items).  No name hides a property of the window or of a
+ * prototype of it.
  */
 static int
 window_named_get_own(
@@ -2891,22 +3061,33 @@ window_named_get_own(
 {
 	struct vm_realm *realm;
 	struct bind_window *window;
-	struct dom_node *walk;
-	struct dom_node *match;
-	struct dom_element *named;
 	struct vm_string *name;
-	struct vm_string *id;
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	int found;
+	int hidden;
 	int status;
 
 	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
 		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 		window = bind_window_of(realm);
-		if (window == NULL || (unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window))
+		if (window == NULL || window->detached || window->document == NULL)
 			return 0;
+
+		/* An index past the frames may be the id or the name of an element: its property is as a name's is. */
+		if ((unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window)) {
+			found = bind_window_named_items(window, key, &property->temporary);
+			if (found <= 0)
+				return found;
+			hidden = window_named_hidden(object, key);
+			if (hidden)
+				return 0;
+			property->holder = object;
+			property->value = &property->temporary;
+			property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
+			return 1;
+		}
 
 		/* The stack the collector scans keeps the new cells until the caller's property does. */
 		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &getter);
@@ -2935,10 +3116,13 @@ window_named_get_own(
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
-	match = NULL;
 
-	/* A frame of the name comes before an element of the id; it is an accessor, for the frame's window may take a context made now. */
+	/* A frame of the name comes before an element of it; it is an accessor, for the frame's window may take a context made now. */
 	if (bind_window_frame_named(window, name) != NULL) {
+		hidden = window_named_hidden(object, key);
+		if (hidden)
+			return 0;
+
 		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &getter);
 		if (status != 0)
 			return -status;
@@ -2957,40 +3141,40 @@ window_named_get_own(
 		return 1;
 	}
 
-	/* The document's table of ids answers while it can be made; otherwise the tree is walked. */
-	status = dom_document_named_id(window->document, name, &named);
-	if (status == 0) {
-		if (named == NULL)
-			return 0;
-		match = &named->node;
-	} else {
-		for (walk = bind_following(&window->document->node, &window->document->node);
-		     walk != NULL;
-		     walk = bind_following(walk, &window->document->node)) {
-			struct dom_element *element;
+	/* The elements that have the name, as an element or a list of several. */
+	found = bind_window_named_items(window, key, &property->temporary);
+	if (found <= 0)
+		return found;
+	hidden = window_named_hidden(object, key);
+	if (hidden)
+		return 0;
 
-			if (walk->type != DOM_ELEMENT)
-				continue;
-			element = (struct dom_element *)walk;
-			id = dom_attribute_ascii(element, "id");
-			if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
-				continue;
-			if (match != NULL)
-				return 0;
-			match = walk;
-		}
-		if (match == NULL)
-			return 0;
-	}
-
-	/* The existing DOM wrapper keeps identity across global and document access. */
-	status = bind_wrap(window, match, &property->temporary);
-	if (status != 0)
-		return -status;
+	/* Succeeded: the window holds it as a property a page may write over. */
 	property->holder = object;
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
 	return 1;
+}
+
+/* Tells whether a prototype of the window has a property of the key; nothing of the page runs. */
+static int
+window_named_hidden(
+	const struct vm_object *global,
+	vm_value key)
+{
+	struct vm_object *holder;
+	struct vm_property own;
+	int found;
+
+	/* Each object above the window, by its stored properties only. */
+	for (holder = global->prototype; holder != NULL; holder = holder->prototype) {
+		found = vm_object_get_own_ordinary(holder, key, &own);
+		if (found != 0)
+			return 1;
+	}
+
+	/* Succeeded: no prototype has it. */
+	return 0;
 }
 
 /* Lists the indices of the document's frames first among the window's own keys. */
@@ -3840,10 +4024,41 @@ window_queue_microtask(
 }
 
 /*
- * Makes the array of the objects a postMessage call transfers: the list of its second argument (when it is not a
- * target origin string), or the transfer option of its options.  The objects are kept as they are (a transferred
- * port stays usable in both windows); an empty array when there are none.  The list is read in the realm of the script
- * that asked, and the array is made in the home realm (the receiver's: the receiver must not get an object of the sender's realm).
+ * Reads the transfer list of a postMessage call: the list of its third argument, or the transfer option of its options;
+ * undefined when there is none.  The options are read in the realm of the script that asked.
+ */
+static int
+window_message_transfer(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	vm_value *list)
+{
+	int present;
+	int status;
+
+	/* The list given by itself, else the one of the options. */
+	*list = VM_VALUE_UNDEFINED;
+	if (count >= 3U && vm_value_is_object(js_argument(args, count, 2))) {
+		*list = js_argument(args, count, 2);
+	} else if (count >= 2U && vm_value_is_object(js_argument(args, count, 1))) {
+		/* The options overload: the transfer option, or (the second argument itself being the list) an array. */
+		status = bind_get_option(realm, js_argument(args, count, 1), "transfer", &present, list);
+		if (status != 0)
+			return status;
+		if (!present)
+			*list = VM_VALUE_UNDEFINED;
+	}
+
+	/* Succeeded: the list, or none. */
+	return 0;
+}
+
+/*
+ * Makes the array of the objects a postMessage call transfers to a window of the sender's own origin.  The objects are
+ * kept as they are (a transferred port stays usable in both windows); an empty array when there are none.  The list is
+ * read in the realm of the script that asked, and the array is made in the home realm (the receiver's: the receiver must
+ * not get an object of the sender's realm).
  */
 static int
 window_message_ports(
@@ -3860,20 +4075,12 @@ window_message_ports(
 	double length;
 	size_t used;
 	size_t index;
-	int present;
 	int status;
 
-	list = VM_VALUE_UNDEFINED;
-	if (count >= 3U && vm_value_is_object(js_argument(args, count, 2))) {
-		list = js_argument(args, count, 2);
-	} else if (count >= 2U && vm_value_is_object(js_argument(args, count, 1))) {
-		/* The options overload: the transfer option, or (the second argument itself being the list) an array. */
-		status = bind_get_option(realm, js_argument(args, count, 1), "transfer", &present, &list);
-		if (status != 0)
-			return status;
-		if (!present)
-			list = VM_VALUE_UNDEFINED;
-	}
+	/* The list the call gave, then its items. */
+	status = window_message_transfer(realm, args, count, &list);
+	if (status != 0)
+		return status;
 	used = 0;
 	if (vm_value_is_object(list)) {
 		status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
@@ -3890,6 +4097,51 @@ window_message_ports(
 		}
 	}
 	return js_builtin_array(home, used != 0 ? items : NULL, used, ports);
+}
+
+/*
+ * Writes a message for a window of another origin into a tape: the value and the transfer list are written by the
+ * sender's remote prelude, as a message to a window of another agent is.  A value that cannot be cloned throws, and
+ * so does a sender whose prelude cannot run.  Nothing of the receiver is run here.
+ */
+static int
+window_message_write(
+	struct vm_realm *realm,
+	struct bind_window *sender,
+	const vm_value *args,
+	unsigned count,
+	struct bind_tape *tape)
+{
+	struct vm_cell *root;
+	vm_value pass[2];
+	int list_cell;
+	int status;
+
+	/* The sender's prelude runs before anything of the message is looked at. */
+	status = bind_remote_ready(sender);
+	if (status != 0) {
+		if (status != VM_TERMINATED)
+			status = bind_throw_dom(realm, "DataCloneError", "Failed to execute 'postMessage' on 'Window': the message could not be cloned.");
+		return status;
+	}
+
+	/* The value and the transfer list the call gave; a list read from the options is kept while it is written. */
+	pass[0] = js_argument(args, count, 0);
+	status = window_message_transfer(realm, args, count, &pass[1]);
+	if (status != 0)
+		return status;
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	list_cell = vm_value_is_cell(pass[1]);
+	if (list_cell)
+		root = vm_value_as_cell(pass[1]);
+
+	/* The writer is the sender's: what it throws is thrown in the realm that handles the call. */
+	status = bind_remote_write(realm, sender, pass, 2U, tape);
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
 }
 
 /*
@@ -3916,7 +4168,8 @@ window_post_message(
 
 /*
  * Queues a message for the target Window, which the sender posts: the event, the timer and the origin are the
- * target's, the options and the ports are read in the realm given (the one whose script asked).
+ * target's, the options and the ports are read in the realm given (the one whose script asked).  Unless the sender,
+ * the window of that realm and the target are of one origin, the value and the ports are copied into the target's heap.
  */
 int
 bind_window_post(
@@ -3932,8 +4185,11 @@ bind_window_post(
 	struct vm_string *type;
 	struct vm_string *target_origin;
 	struct vm_string *origin;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[6];
 	struct bind_origin wanted;
+	struct bind_tape tape;
+	vm_value message;
+	vm_value message_ports;
 	vm_value option;
 	vm_value event_value;
 	vm_value source;
@@ -3941,38 +4197,43 @@ bind_window_post(
 	int is_object;
 	int option_cell;
 	int allowed;
+	int copied;
 	int status;
 	unsigned registered;
 	unsigned index;
 
-	/* The optional target origin is a string, or the field of the options overload. */
+	/*
+	 * The options value, origin, event, delivery function and copied message survive allocations until the timer owns
+	 * them.  The target's window is freed with a managed realm, which the page's code below can cut off from its frame.
+	 */
 	window = target;
+	for (index = 0; index < 6U; index++)
+		roots[index] = NULL;
+	if (window->realm->managed)
+		roots[5] = &window->realm->cell;
+	bind_tape_init(&tape);
+	registered = 0;
+	for (index = 0; index < 6U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The optional target origin is a string, or the field of the options overload. */
 	option = js_argument(args, count, 1);
 	target_origin = NULL;
 	is_object = vm_value_is_object(option);
 	if (count >= 2U && option != VM_VALUE_UNDEFINED && is_object) {
 		status = bind_get_option(realm, option, "targetOrigin", &present, &option);
 		if (status != 0)
-			return status;
+			goto cleanup;
 		if (!present)
 			option = VM_VALUE_UNDEFINED;
 	}
-
-	/* The options value, origin, event and delivery function survive allocations until the timer owns them. */
-	roots[0] = NULL;
 	option_cell = vm_value_is_cell(option);
 	if (option_cell)
 		roots[0] = vm_value_as_cell(option);
-	roots[1] = NULL;
-	roots[2] = NULL;
-	roots[3] = NULL;
-	registered = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
 
 	/* The string overload and the options field use the same origin syntax. */
 	if (option != VM_VALUE_UNDEFINED) {
@@ -3990,7 +4251,31 @@ bind_window_post(
 			goto cleanup;
 		allowed = bind_origin_same(&wanted, &window->origin);
 	}
-	if (!allowed) {
+
+	/*
+	 * Unless the sender, the window of the realm that handles the call and the target are all of one origin, the target
+	 * gets a copy made of its own objects.  A value that cannot be cloned throws whatever the target origin is, and the
+	 * ports and buffers of the transfer list leave the sender before the origin is judged.
+	 */
+	message = js_argument(args, count, 0);
+	message_ports = VM_VALUE_UNDEFINED;
+	copied = !bind_origin_same(&sender->origin, &window->origin) || !bind_origin_same(&bind_window_of(realm)->origin, &window->origin);
+	if (copied) {
+		status = window_message_write(realm, sender, args, count, &tape);
+		if (status != 0)
+			goto cleanup;
+
+		/* The writer ran the page's code, which may have taken the target away; a sender gone meanwhile still posted. */
+		if (window->detached || !allowed) {
+			bind_port_drop(sender, &tape);
+			goto cleanup;
+		}
+
+		/* Read at once, into the target's realm: what fails there drops the message and is not the sender's to hear of. */
+		status = bind_remote_read(window, &tape, &roots[4], &message, &message_ports);
+		if (status != 0 || roots[4] == NULL)
+			goto cleanup;
+	} else if (!allowed) {
 		status = 0;
 		goto cleanup;
 	}
@@ -4013,7 +4298,7 @@ bind_window_post(
 	if (status != 0)
 		goto cleanup;
 	roots[2] = vm_value_as_cell(event_value);
-	event->detail = js_argument(args, count, 0);
+	event->detail = message;
 	vm_heap_barrier_value(realm->heap, &event->cell, event->detail);
 
 	/* The event names the sender's origin and its global. */
@@ -4035,7 +4320,11 @@ bind_window_post(
 	event->trusted = 1;
 
 	/* The ports transferred with the message (the second argument's transfer list, or the options' transfer). */
-	status = window_message_ports(realm, window->realm, args, count, &event->ports);
+	if (copied) {
+		event->ports = message_ports;
+	} else {
+		status = window_message_ports(realm, window->realm, args, count, &event->ports);
+	}
 	vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
 	if (status != 0)
 		goto cleanup;
@@ -4054,17 +4343,18 @@ bind_window_post(
 	status = bind_timer_start(window->realm, vm_value_cell(deliver), 0.0, 0U);
 
 cleanup:
-	/* Release exactly the temporary roots registered by this call. */
+	/* Release exactly the temporary roots registered by this call, and the copy's tape. */
 	while (registered > 0U) {
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+	bind_tape_release(&tape);
 
 	/* Return any error after releasing every temporary root. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the message is waiting in the task queue. */
+	/* Succeeded: the message is waiting in the task queue (or was dropped). */
 	return 0;
 }
 
@@ -4323,6 +4613,9 @@ window_trace(
 		VM_HEAP_VISIT_FIELD(heap, window->prototypes[index]);
 	}
 
+	/* The accessor the window's thrown exceptions share. */
+	VM_HEAP_VISIT_FIELD(heap, window->stack_accessor);
+
 	/* The console, the location, the hyperlink follower, the listeners and the timers. */
 	VM_HEAP_VISIT_FIELD(heap, window->console);
 	VM_HEAP_VISIT_FIELD(heap, window->location);
@@ -4354,6 +4647,10 @@ window_trace(
 	bind_remote_trace(heap, window);
 	vm_heap_visit(heap, &window->listeners);
 	bind_timers_trace(heap, window);
+
+	/* The lists kept for the named properties. */
+	VM_HEAP_VISIT_FIELD(heap, window->named_lists);
+	VM_HEAP_VISIT_FIELD(heap, window->document_lists);
 
 	/* The storage objects made so far. */
 	VM_HEAP_VISIT_FIELD(heap, window->local_storage);

@@ -79,15 +79,18 @@ static void draw_page(struct pv_app *app, struct pv_canvas *canvas, size_t index
 static void draw_around(struct pv_canvas *canvas, int outer_x, int outer_y, int outer_width, int outer_height, int x, int y, int width, int height, uint32_t color);
 static void draw_scroll(struct pv_app *app, struct pv_canvas *canvas);
 static void draw_single(struct pv_app *app, struct pv_canvas *canvas);
-static void draw_empty(struct pv_app *app, struct pv_canvas *canvas);
-static void draw_indicator(struct pv_app *app, struct pv_canvas *canvas);
-static void draw_notice(struct pv_app *app, struct pv_canvas *canvas);
-static void draw_message(struct pv_app *app, struct pv_canvas *canvas);
-static void draw_centred(struct pv_app *app, struct pv_canvas *canvas, int baseline, const char *text, unsigned pixels, uint32_t color);
+static void draw_empty(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl);
+static void draw_indicator(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl);
+static void draw_notice(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl);
+static void draw_message(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl);
+static void draw_centred(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl, int baseline, const char *text, unsigned pixels, uint32_t color);
 static void draw_sidebar(struct pv_app *app, struct pv_canvas *canvas, int width);
-static void draw_thumbnail(struct pv_app *app, struct pv_canvas *canvas, size_t index, size_t current);
-static void draw_password(struct pv_app *app, struct pv_canvas *canvas);
-static void draw_button(struct pv_app *app, struct pv_canvas *canvas, int x, int y, const char *label, int is_default);
+static void draw_thumbnail(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl, size_t index, size_t current);
+static void draw_password(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl);
+static void draw_button(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl, int x, int y, const char *label, int is_default);
+static int draw_text_width(struct pv_app *app, const char *text, unsigned pixels);
+static void draw_text(struct pv_app *app, struct kl_canvas *kl, int x, int baseline, const char *text, unsigned pixels, uint32_t color);
+static void draw_text_fit(struct pv_app *app, struct kl_canvas *kl, int x, int baseline, const char *text, unsigned pixels, int max_width, uint32_t color);
 
 /*
  * Draws the frame.
@@ -98,7 +101,12 @@ pv_draw(
 	struct pv_canvas *canvas)
 {
 	struct pv_canvas pages;
+	struct kl_canvas pages_kl;
+	struct kl_canvas *pages_target;
+	struct kl_canvas frame_kl;
+	struct kl_canvas *frame_target;
 	int sidebar;
+	int kl_error;
 
 	/* The ground; the pages drawn gather their flags anew. */
 	pv_canvas_fill(canvas, 0, 0, canvas->width, canvas->height, DRAW_BACKGROUND);
@@ -117,9 +125,17 @@ pv_draw(
 	pages.width = canvas->width - sidebar;
 	pages.height = canvas->height;
 
+	/* Wraps the pages' canvas for text drawing once per frame. */
+	pages_target = NULL;
+	if (pages.width > 0 && pages.height > 0) {
+		kl_error = kl_canvas_init(&pages_kl, pages.pixels, pages.stride, pages.width, pages.height);
+		if (kl_error == 0)
+			pages_target = &pages_kl;
+	}
+
 	/* The pages, by the mode, or the empty window's hint. */
 	if (!app->has_document) {
-		draw_empty(app, &pages);
+		draw_empty(app, &pages, pages_target);
 	} else if (app->mode == PV_MODE_SCROLL) {
 		draw_scroll(app, &pages);
 	} else {
@@ -128,14 +144,25 @@ pv_draw(
 
 	/* The page indicator, the notice and the message over the pages. */
 	if (app->has_document && app->indicator_until != 0)
-		draw_indicator(app, &pages);
-	draw_notice(app, &pages);
+		draw_indicator(app, &pages, pages_target);
+	draw_notice(app, &pages, pages_target);
 	if (app->message[0] != '\0')
-		draw_message(app, &pages);
+		draw_message(app, &pages, pages_target);
+
+	/* Releases the pages' text canvas wrapper when initialized. */
+	if (pages_target != NULL)
+		kl_canvas_release(pages_target);
 
 	/* The password card over everything. */
-	if (app->asking_password)
-		draw_password(app, canvas);
+	if (app->asking_password) {
+		frame_target = NULL;
+		kl_error = kl_canvas_init(&frame_kl, canvas->pixels, canvas->stride, canvas->width, canvas->height);
+		if (kl_error == 0)
+			frame_target = &frame_kl;
+		draw_password(app, canvas, frame_target);
+		if (frame_target != NULL)
+			kl_canvas_release(frame_target);
+	}
 	app->dirty = 0;
 }
 
@@ -395,21 +422,23 @@ draw_single(
 static void
 draw_empty(
 	struct pv_app *app,
-	struct pv_canvas *canvas)
+	struct pv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	int middle;
 
 	/* Two lines in the middle. */
 	middle = canvas->height / 2;
-	draw_centred(app, canvas, middle - 8, "No document is open", DRAW_TEXT_LARGE, DRAW_TITLE);
-	draw_centred(app, canvas, middle + 22, "Open a PDF with Ctrl+O, or from Files", DRAW_TEXT, DRAW_HINT);
+	draw_centred(app, canvas, kl, middle - 8, "No document is open", DRAW_TEXT_LARGE, DRAW_TITLE);
+	draw_centred(app, canvas, kl, middle + 22, "Open a PDF with Ctrl+O, or from Files", DRAW_TEXT, DRAW_HINT);
 }
 
 /* Draws the page indicator at the bottom: "Page 3 of 10". */
 static void
 draw_indicator(
 	struct pv_app *app,
-	struct pv_canvas *canvas)
+	struct pv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	char text[64];
 	size_t page;
@@ -436,12 +465,12 @@ draw_indicator(
 
 	/* A dark pill with the text. */
 	snprintf(text, sizeof(text), "Page %lu of %lu", (unsigned long)(page + 1), (unsigned long)app->document.count);
-	width = pv_text_width(app->text, text, DRAW_TEXT) + 28;
+	width = draw_text_width(app, text, DRAW_TEXT) + 28;
 	height = 30;
 	x = (canvas->width - width) / 2;
 	y = canvas->height - height - 20;
 	pv_canvas_round(canvas, x, y, width, height, height / 2, DRAW_PILL);
-	pv_text_draw(app->text, canvas, x + 14, y + 20, text, DRAW_TEXT, DRAW_PILL_TEXT);
+	draw_text(app, kl, x + 14, y + 20, text, DRAW_TEXT, DRAW_PILL_TEXT);
 }
 
 /*
@@ -452,7 +481,8 @@ draw_indicator(
 static void
 draw_notice(
 	struct pv_app *app,
-	struct pv_canvas *canvas)
+	struct pv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	int wanted;
 	int width;
@@ -482,7 +512,7 @@ draw_notice(
 		return;
 
 	/* A light pill with an amber mark and the words, clear of the page indicator in the middle. */
-	width = pv_text_width(app->text, DRAW_NOTICE_WORDS, 13U) + 40;
+	width = draw_text_width(app, DRAW_NOTICE_WORDS, 13U) + 40;
 	height = 28;
 	x = 16;
 	y = canvas->height - height - 21;
@@ -490,14 +520,15 @@ draw_notice(
 	pv_canvas_round(canvas, x - 1, y - 1, width + 2, height + 2, height / 2 + 1, DRAW_EDGE);
 	pv_canvas_round(canvas, x, y, width, height, height / 2, DRAW_NOTICE);
 	pv_canvas_round(canvas, x + 12, y + 10, 8, 8, 4, DRAW_NOTICE_MARK);
-	pv_text_draw(app->text, canvas, x + 28, y + 19, DRAW_NOTICE_WORDS, 13U, DRAW_NOTICE_TEXT);
+	draw_text(app, kl, x + 28, y + 19, DRAW_NOTICE_WORDS, 13U, DRAW_NOTICE_TEXT);
 }
 
 /* Draws the message in a card at the top (in the middle for an empty window). */
 static void
 draw_message(
 	struct pv_app *app,
-	struct pv_canvas *canvas)
+	struct pv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	int width;
 	int height;
@@ -505,7 +536,7 @@ draw_message(
 	int y;
 
 	/* A card as wide as the text, within the window. */
-	width = pv_text_width(app->text, app->message, DRAW_TEXT) + 32;
+	width = draw_text_width(app, app->message, DRAW_TEXT) + 32;
 	if (width > canvas->width - 32)
 		width = canvas->width - 32;
 	height = 40;
@@ -515,7 +546,7 @@ draw_message(
 		y = canvas->height / 2 + 48;
 	pv_canvas_round(canvas, x + 1, y + 2, width, height, 10, DRAW_SHADOW);
 	pv_canvas_round(canvas, x, y, width, height, 10, DRAW_MESSAGE);
-	pv_text_draw(app->text, canvas, x + 16, y + 26, app->message, DRAW_TEXT, DRAW_MESSAGE_TEXT);
+	draw_text(app, kl, x + 16, y + 26, app->message, DRAW_TEXT, DRAW_MESSAGE_TEXT);
 }
 
 /*
@@ -530,10 +561,13 @@ draw_sidebar(
 	int width)
 {
 	struct pv_canvas panel;
+	struct kl_canvas panel_kl;
+	struct kl_canvas *panel_target;
 	size_t first;
 	size_t last;
 	size_t index;
 	size_t current;
+	int kl_error;
 
 	/* The sidebar's own canvas, so that nothing drawn in it spills onto the pages. */
 	panel.pixels = canvas->pixels;
@@ -549,9 +583,21 @@ draw_sidebar(
 	pv_thumbnail_range(app, &first, &last);
 	if (last < first)
 		return;
+
+	/* Wraps the sidebar panel for page-number text drawing. */
+	panel_target = NULL;
+	kl_error = kl_canvas_init(&panel_kl, panel.pixels, panel.stride, panel.width, panel.height);
+	if (kl_error == 0)
+		panel_target = &panel_kl;
+
+	/* Draws each visible thumbnail slot and its page number. */
 	current = pv_app_current_page(app);
 	for (index = first; index <= last; index++)
-		draw_thumbnail(app, &panel, index, current);
+		draw_thumbnail(app, &panel, panel_target, index, current);
+
+	/* Releases the sidebar text canvas wrapper when initialized. */
+	if (panel_target != NULL)
+		kl_canvas_release(panel_target);
 
 	/* The thumbnails far from the view may go when they take too much memory. */
 	if (first > 16) {
@@ -573,6 +619,7 @@ static void
 draw_thumbnail(
 	struct pv_app *app,
 	struct pv_canvas *canvas,
+	struct kl_canvas *kl,
 	size_t index,
 	size_t current)
 {
@@ -609,8 +656,8 @@ draw_thumbnail(
 
 	/* The page's number, centred under it. */
 	snprintf(number, sizeof(number), "%lu", (unsigned long)(index + 1));
-	label_width = pv_text_width(app->text, number, 13U);
-	pv_text_draw(app->text, canvas, (canvas->width - label_width) / 2, baseline, number, 13U, DRAW_TITLE);
+	label_width = draw_text_width(app, number, 13U);
+	draw_text(app, kl, (canvas->width - label_width) / 2, baseline, number, 13U, DRAW_TITLE);
 }
 
 /*
@@ -621,7 +668,8 @@ draw_thumbnail(
 static void
 draw_password(
 	struct pv_app *app,
-	struct pv_canvas *canvas)
+	struct pv_canvas *canvas,
+	struct kl_canvas *kl)
 {
 	char dots[3 * PV_PASSWORD_MAX + 1];
 	char line[PV_PATH_MAX + 64];
@@ -656,9 +704,9 @@ draw_password(
 	}
 
 	/* The title beside the padlock, and the file's name under it. */
-	pv_text_draw(app->text, canvas, x + 56, y + 38, "This document is protected", DRAW_TEXT_LARGE, DRAW_TITLE);
+	draw_text(app, kl, x + 56, y + 38, "This document is protected", DRAW_TEXT_LARGE, DRAW_TITLE);
 	snprintf(line, sizeof(line), "Enter the password to open %s.", name);
-	pv_text_draw(app->text, canvas, x + 24, y + 78, line, 14U, DRAW_HINT);
+	draw_text_fit(app, kl, x + 24, y + 78, line, 14U, width - 48, DRAW_HINT);
 
 	/* The field: a dot for each character typed, and the caret after them. */
 	field_y = y + 94;
@@ -667,21 +715,21 @@ draw_password(
 	dots[0] = '\0';
 	for (index = 0; index < app->password_length; index++)
 		strcat(dots, "\xe2\x80\xa2");
-	dots_width = pv_text_width(app->text, dots, 16U);
+	dots_width = draw_text_width(app, dots, 16U);
 	if (dots_width > width - 72)
 		dots_width = width - 72;
-	pv_text_draw(app->text, canvas, x + 36, field_y + 24, dots, 16U, DRAW_TITLE);
+	draw_text(app, kl, x + 36, field_y + 24, dots, 16U, DRAW_TITLE);
 	pv_canvas_fill(canvas, x + 38 + dots_width, field_y + 9, 2, 19, DRAW_CURRENT_EDGE);
 
 	/* The refusal of the last password, in red under the field. */
 	if (app->password_wrong)
-		pv_text_draw(app->text, canvas, x + 24, field_y + 58, "The password is not correct.", 14U, DRAW_WRONG);
+		draw_text(app, kl, x + 24, field_y + 58, "The password is not correct.", 14U, DRAW_WRONG);
 
 	/* Cancel, and Open, the default, in the bottom right corner. */
 	open_x = x + width - PV_PASSWORD_BUTTON_INSET - PV_PASSWORD_BUTTON_WIDTH;
 	buttons_y = y + height - PV_PASSWORD_BUTTON_INSET - PV_PASSWORD_BUTTON_HEIGHT;
-	draw_button(app, canvas, open_x - 12 - PV_PASSWORD_BUTTON_WIDTH, buttons_y, "Cancel", 0);
-	draw_button(app, canvas, open_x, buttons_y, "Open", 1);
+	draw_button(app, canvas, kl, open_x - 12 - PV_PASSWORD_BUTTON_WIDTH, buttons_y, "Cancel", 0);
+	draw_button(app, canvas, kl, open_x, buttons_y, "Open", 1);
 }
 
 /* Draws a button of the password card with its label centred; the default button is blue with white words. */
@@ -689,6 +737,7 @@ static void
 draw_button(
 	struct pv_app *app,
 	struct pv_canvas *canvas,
+	struct kl_canvas *kl,
 	int x,
 	int y,
 	const char *label,
@@ -708,8 +757,8 @@ draw_button(
 
 	/* The button and its label. */
 	pv_canvas_round(canvas, x, y, PV_PASSWORD_BUTTON_WIDTH, PV_PASSWORD_BUTTON_HEIGHT, 9, fill);
-	label_width = pv_text_width(app->text, label, DRAW_TEXT);
-	pv_text_draw(app->text, canvas, x + (PV_PASSWORD_BUTTON_WIDTH - label_width) / 2, y + 23, label, DRAW_TEXT, ink);
+	label_width = draw_text_width(app, label, DRAW_TEXT);
+	draw_text(app, kl, x + (PV_PASSWORD_BUTTON_WIDTH - label_width) / 2, y + 23, label, DRAW_TEXT, ink);
 }
 
 /* Draws a line of text centred across the frame. */
@@ -717,6 +766,7 @@ static void
 draw_centred(
 	struct pv_app *app,
 	struct pv_canvas *canvas,
+	struct kl_canvas *kl,
 	int baseline,
 	const char *text,
 	unsigned pixels,
@@ -725,8 +775,67 @@ draw_centred(
 	int width;
 
 	/* Its width decides where it starts. */
-	width = pv_text_width(app->text, text, pixels);
-	pv_text_draw(app->text, canvas, (canvas->width - width) / 2, baseline, text, pixels, color);
+	width = draw_text_width(app, text, pixels);
+	draw_text(app, kl, (canvas->width - width) / 2, baseline, text, pixels, color);
+}
+
+/* Reports how wide a UTF-8 string is in the viewer's font at a pixel size. */
+static int
+draw_text_width(
+	struct pv_app *app,
+	const char *text,
+	unsigned pixels)
+{
+	int width;
+
+	/* Nothing to measure without a font. */
+	if (app->text == NULL)
+		return 0;
+
+	/* Measures the full UTF-8 string with the regular face. */
+	width = kl_text_width(app->text, text, strlen(text), pixels, 0);
+
+	/* Reports the measured width in pixels. */
+	return width;
+}
+
+/* Draws a UTF-8 string onto a frame sub-canvas. */
+static void
+draw_text(
+	struct pv_app *app,
+	struct kl_canvas *kl,
+	int x,
+	int baseline,
+	const char *text,
+	unsigned pixels,
+	uint32_t color)
+{
+	/* Nothing to draw without a font or a canvas wrapper. */
+	if (app->text == NULL || kl == NULL)
+		return;
+
+	/* Draws the string in the regular face using the given ARGB colour. */
+	(void)kl_text_draw(app->text, kl, x, baseline, text, strlen(text), pixels, 0, color);
+}
+
+/* Draws a UTF-8 string fitted within a maximum width onto a frame sub-canvas. */
+static void
+draw_text_fit(
+	struct pv_app *app,
+	struct kl_canvas *kl,
+	int x,
+	int baseline,
+	const char *text,
+	unsigned pixels,
+	int max_width,
+	uint32_t color)
+{
+	/* Nothing to draw without a font, a canvas wrapper, or room. */
+	if (app->text == NULL || kl == NULL || max_width <= 0)
+		return;
+
+	/* Draws as much of the string as fits, with an ellipsis when cut. */
+	(void)kl_text_draw_fit(app->text, kl, x, baseline, text, pixels, 0, max_width, color);
 }
 
 /*

@@ -1,6 +1,6 @@
 .TH KERN_MALLOC 9
 .SH NAME
-kern_malloc, kern_calloc, kern_free, kern_memory_get_stats \- kernel memory allocation
+kern_malloc, kern_calloc, kern_free, kern_memory_reserve, kern_memory_get_stats \- kernel memory allocation
 .SH SYNOPSIS
 .nf
 .B #include <kern/kmem.h>
@@ -8,6 +8,7 @@ kern_malloc, kern_calloc, kern_free, kern_memory_get_stats \- kernel memory allo
 .BI "void *kern_malloc(size_t " size ");"
 .BI "void *kern_calloc(size_t " count ", size_t " size ");"
 .BI "void kern_free(void *" pointer ");"
+.BI "int kern_memory_reserve(size_t " size ");"
 .PP
 .B struct kern_memory_stats {
 .B "	size_t heap_fixed;"
@@ -28,7 +29,9 @@ the C library is not linked into it (see
 .BR kcrt (9)).
 .PP
 A failure to allocate is reported by a null pointer: there is no other
-error value.
+error value
+.RB ( kern_memory_reserve
+returns an error number).
 Memory is not cleared by
 .BR kern_malloc .
 A block is aligned to 16 bytes.
@@ -50,6 +53,13 @@ header in front of it that records it for
 .BR kern_free .
 A large block is therefore rounded up to whole pages, and it can fail when
 physical memory is short or fragmented even if the fixed heap has room.
+.IP
+A request of two pages or more that finds no free run of physical memory
+long enough is served from the reserve, on a machine where
+.B kern_memory_reserve
+has set one aside.
+The kernel logs the first block that comes from the reserve, and the first
+request the reserve had no room for, once each.
 .TP
 .B kern_calloc
 Returns a block for an array of
@@ -74,8 +84,33 @@ A null
 .I pointer
 is ignored.
 A pointer that is neither inside the fixed heap nor the start of a block
-taken from pages is a fatal error: the kernel prints the address and the
-address the call came from, and stops.
+taken from pages or from the reserve is a fatal error: the kernel prints the
+address and the address the call came from, and stops.
+Releasing a block of the reserve twice is the same error.
+.TP
+.B kern_memory_reserve
+Sets
+.I size
+bytes of physical memory, at least two pages, aside as the reserve for the
+large allocations of the kernel.
+A driver whose work needs long runs of memory late, on a machine whose
+memory may be broken up by then, calls it once at its start, with no spin
+lock held.
+The reserve is kept for as long as the kernel runs.
+It is not the caller's own: any large allocation may take from it, one that
+is kept for long too.
+On a machine where nothing calls it there is no reserve.
+.IP
+It returns 0, or
+.B EINVAL
+for a
+.I size
+below two pages,
+.B ENOMEM
+if there is no free run of that size, or
+.B EBUSY
+if there is a reserve already.
+On an error nothing is set aside.
 .TP
 .B kern_memory_get_stats
 Fills in
@@ -93,7 +128,7 @@ The size of the fixed heap.
 .TP
 .I heap_current
 The bytes of the fixed heap now handed out, counted as the sizes requested.
-Blocks taken from whole pages are not counted.
+Blocks taken from whole pages or from the reserve are not counted.
 .TP
 .I heap_peak
 The highest value

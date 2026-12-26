@@ -30,7 +30,8 @@
 #include <strato/strato.h>
 
 #if defined(HAL_TARGET_PC98)
-void hal_poll_sound(void);
+/* The PC-98 port's function to call between the steps of a long job. */
+extern void (*pc98_long_job_hook)(void);
 #endif
 
 #include <stdio.h>
@@ -47,8 +48,16 @@ void hal_poll_sound(void);
 /* 512-bit alignment */
 #define ALIGN_BYTES	(64)
 
-/* Scanline max  */
+/*
+ * Scanline max.  The 3D functions draw no line below it.  The PC-98 and PC/AT
+ * screens are 640x400 and 640x480, so 1024 lines cover them, and the classic
+ * Mac keeps that size too; 4320 covers 4K.
+ */
+#if defined(HAL_TARGET_PC98) || defined(HAL_TARGET_PCAT) || defined(HAL_TARGET_MACOS7)
 #define SC_LINES	(1024)
+#else
+#define SC_LINES	(4320)
+#endif
 
 /* Texture ID */
 static int id_top;
@@ -289,9 +298,9 @@ hal_clear_image_rect(
 	pixels = img->pixels;
 	for (i = y; i < y + h; i++) {
 #if defined(HAL_TARGET_PC98)
-		/* Let the sound buffer be refilled while we clear the screen. */
-		if ((i & 31) == 0)
-			hal_poll_sound();
+		/* Clearing a large image can outlast the sound buffer. */
+		if (pc98_long_job_hook != NULL)
+			pc98_long_job_hook();
 #endif
 		for (j = x; j < x + w; j++)
 			pixels[img->width * i + j] = color;
@@ -1074,6 +1083,7 @@ static INLINE int lroundf(float x)
 static inline void
 scanline_edge(
 	struct scbuf *scbuf,
+	int lines,
         float x1,
 	float y1,
 	float tx1,
@@ -1088,7 +1098,7 @@ scanline_edge(
 	/* Horizontal edge. */
 	if (fp32_eq(y1, y2)) {
 		iy = (int)lroundf(y1);
-		if (iy < 0 || iy >= SC_LINES)
+		if (iy < 0 || iy >= lines)
 			return;
 
 		if (x1 < x2) {
@@ -1134,7 +1144,7 @@ scanline_edge(
 
 			if (iy < 0)
 				continue;
-			if (iy >= SC_LINES)
+			if (iy >= lines)
 				break;
 
 			t = ((float)iy - y1) / (y2 - y1);
@@ -1167,7 +1177,7 @@ scanline_edge(
 
 		if (iy < 0)
 			continue;
-		if (iy >= SC_LINES)
+		if (iy >= lines)
 			break;
 
 		t = ((float)iy - y1) / (y2 - y1);
@@ -1197,6 +1207,7 @@ scanline_edge(
 static inline void
 scanline_conversion_body(
 	struct scbuf *scbuf,
+	int lines,
         float x1,
         float y1,
         float tx1,
@@ -1216,8 +1227,8 @@ scanline_conversion_body(
 {
 	int y;
 
-	/* Initialize scanline buffers. */
-	for (y = 0; y < SC_LINES; y++) {
+	/* Initialize the scanline buffers of the lines to be drawn. */
+	for (y = 0; y < lines; y++) {
 		scbuf[y].sc_min_x  = INT_MAX;
 		scbuf[y].sc_max_x  = INT_MIN;
 		scbuf[y].sc_min_tx = 0.0f;
@@ -1227,11 +1238,11 @@ scanline_conversion_body(
 	}
 
 	/* Scan-convert the four edges of the quad */
-	scanline_edge(scbuf, x1, y1, tx1, ty1, x2, y2, tx2, ty2);
-	scanline_edge(scbuf, x2, y2, tx2, ty2, x3, y3, tx3, ty3);
-	scanline_edge(scbuf, x3, y3, tx3, ty3, x1, y1, tx1, ty1);
-	scanline_edge(scbuf, x3, y3, tx3, ty3, x4, y4, tx4, ty4);
-	scanline_edge(scbuf, x4, y4, tx4, ty4, x2, y2, tx2, ty2);
+	scanline_edge(scbuf, lines, x1, y1, tx1, ty1, x2, y2, tx2, ty2);
+	scanline_edge(scbuf, lines, x2, y2, tx2, ty2, x3, y3, tx3, ty3);
+	scanline_edge(scbuf, lines, x3, y3, tx3, ty3, x1, y1, tx1, ty1);
+	scanline_edge(scbuf, lines, x3, y3, tx3, ty3, x4, y4, tx4, ty4);
+	scanline_edge(scbuf, lines, x4, y4, tx4, ty4, x2, y2, tx2, ty2);
 }
 
 void
@@ -1251,9 +1262,10 @@ scanline_conversion(
         float x4,
         float y4,
         float tx4,
-        float ty4)
+        float ty4,
+        int lines)
 {
-	scanline_conversion_body(scbuf1, x1, y1, tx1, ty1, x2, y2, tx2, ty2, x3, y3, tx3, ty3, x4, y4, tx4, ty4);
+	scanline_conversion_body(scbuf1, lines, x1, y1, tx1, ty1, x2, y2, tx2, ty2, x3, y3, tx3, ty3, x4, y4, tx4, ty4);
 }
 
 void
@@ -1273,9 +1285,10 @@ scanline_conversion_2(
         float x4,
         float y4,
         float tx4,
-        float ty4)
+        float ty4,
+        int lines)
 {
-	scanline_conversion_body(scbuf2, x1, y1, tx1, ty1, x2, y2, tx2, ty2, x3, y3, tx3, ty3, x4, y4, tx4, ty4);
+	scanline_conversion_body(scbuf2, lines, x1, y1, tx1, ty1, x2, y2, tx2, ty2, x3, y3, tx3, ty3, x4, y4, tx4, ty4);
 }
 
 /*
@@ -1483,6 +1496,40 @@ wrap_aligned_free(
 /*
  * PNG
  */
+
+#if defined(HAL_USE_OWN_PNG)
+
+/*
+ * The tree's own PNG reader and writer are not joined yet: no image is read
+ * and none is written.
+ */
+bool
+hal_create_image_with_png(
+	const uint8_t *data,
+	size_t size,
+	struct hal_image **img)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(size);
+
+	*img = NULL;
+	hal_log_error("PNG is not supported yet.");
+	return false;
+}
+
+bool
+hal_write_image(
+	struct hal_image *image,
+	struct hal_wfile *wf)
+{
+	UNUSED_PARAMETER(image);
+	UNUSED_PARAMETER(wf);
+
+	hal_log_error("Writing PNG is not supported yet.");
+	return false;
+}
+
+#else
 
 #define PNG_DEBUG 3
 #if defined(HAL_TARGET_WASM) || \
@@ -1769,6 +1816,8 @@ png_user_flush_data(
 	UNUSED_PARAMETER(png_ptr);
 }
 	
+#endif /* defined(HAL_USE_OWN_PNG) */
+
 /*
  * JPEG
  */
@@ -1778,7 +1827,8 @@ png_user_flush_data(
 #if defined(HAL_TARGET_WASM) || \
     (defined(HAL_TARGET_MACOS) && defined(HAL_USE_EXTDLL)) || \
     (defined(HAL_TARGET_POSIX) && defined(HAL_USE_EXTDLL)) || \
-    defined(HAL_USE_QT)
+    defined(HAL_USE_QT) || \
+    defined(HAL_USE_OWN_JPEG)
 #include <jpeglib.h>
 #else
 #include <jpeg/jpeglib.h>

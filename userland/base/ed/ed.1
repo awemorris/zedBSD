@@ -10,6 +10,7 @@ When a file has been read, at the start or by \fBr\fR, and when \fBw\fR has writ
 It counts bytes, not characters, and includes the newlines.
 If the last line of a file that is read has no newline, the count is that of the file, without the newline that \fBw\fR will add.
 Nothing is counted for a read or a write that fails.
+Lines may contain NUL bytes, which are kept when read, printed, matched, substituted, and written.
 .PP
 \fBw\fR writes into the file itself: an existing file is truncated and keeps its owner, mode and links, and a new one gets the mode that the \fBumask\fR allows.
 A file that cannot be opened for writing is not changed.
@@ -28,6 +29,37 @@ Use \fIstring\fR as the prompt.
 .TP
 \fB\-s\fR
 Do not write the byte counts. The operand \fB\-\fR, before \fIfile\fR, means the same.
+.SH ADDRESSES
+Commands may be preceded by zero, one, or more line addresses separated by \fB,\fR or \fB;\fR.
+If more than two addresses are given, they are evaluated in order and the last two are used.
+With \fB;\fR, the current line is set to the preceding address before evaluating the next address.
+.PP
+Each address consists of an optional base followed by zero or more offsets:
+.TP
+\fB.\fR
+The current line.
+.TP
+\fB$\fR
+The last line in the buffer.
+.TP
+\fIn\fR
+The \fIn\fRth line in the buffer (1 through \fB$\fR).
+.TP
+\fB/\fIre\fB/\fR, \fB?\fIre\fB?\fR
+The next (forward) or previous (backward) line matching the basic regular expression \fIre\fR, wrapping around the end or beginning of the buffer and checking the current line last.
+An empty pattern reuses the last regular expression compiled by a search, \fBs\fR, \fBg\fR, or \fBv\fR.
+The closing delimiter may be omitted at the end of a line.
+A backslash before the delimiter escapes it.
+.TP
+\fB+\fR[\fIn\fR], \fB\-\fR[\fIn\fR], \fIblank\fR \fIn\fR
+Add or subtract \fIn\fR (default 1) from the preceding base address, or from \fB.\fR if no base was given.
+.PP
+An omitted address before \fB,\fR defaults to \fB1\fR, and before \fB;\fR defaults to \fB.\fR; an omitted address after a separator defaults to the preceding address if one was given, or \fB$\fR otherwise.
+Thus \fB,\fR and \fB%\fR address \fB1,$\fR, and \fB;\fR addresses \fB.,$\fR.
+An address with no command prints the addressed lines; an empty line prints \fB.+1\fR.
+.PP
+\fBg\fR and \fBv\fR default to \fB1,$\fR and run \fBp\fR, \fBn\fR, \fB=\fR, empty (print), \fBd\fR, or \fBs\fR on each marked line.
+Inside \fBg\fR or \fBv\fR, an \fBs\fR command that does not match a marked line is skipped rather than treated as an error.
 .SH ENVIRONMENT
 .TP
 .BR LANG ", " LC_ALL ", " LC_CTYPE

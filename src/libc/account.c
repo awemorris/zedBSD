@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,7 @@ static int group_lookup(const char *name, gid_t gid, int by_name, struct group *
 static int group_parse(const char *line, struct group *entry, char *buffer, size_t size);
 static int shadow_parse(const char *line, struct spwd *entry, char *buffer, size_t size);
 static long shadow_number(const char *s, unsigned long empty);
+static long shadow_expire(const char *text);
 
 /*
  * Implements the getpwnam r operation.
@@ -479,9 +481,11 @@ getspnam_r(
 			continue;
 		error = shadow_parse(line, entry, buffer, size);
 
-		/* Handles an operation failure. */
-		if (error == EINVAL)
+		/* Skips a line that is no entry: it is not a failure of the lookup. */
+		if (error == EINVAL) {
+			error = 0;
 			continue;
+		}
 
 		/* Handles an operation failure. */
 		if (error || !strcmp(entry->sp_namp, name)) {
@@ -618,9 +622,11 @@ passwd_lookup(
 			continue;
 		error = passwd_parse(line, entry, buffer, size);
 
-		/* Handles an operation failure. */
-		if (error == EINVAL)
+		/* Skips a line that is no entry: it is not a failure of the lookup. */
+		if (error == EINVAL) {
+			error = 0;
 			continue;
+		}
 
 		/* Handles an operation failure. */
 		if (error != 0)
@@ -773,9 +779,11 @@ group_lookup(
 			continue;
 		error = group_parse(line, entry, buffer, size);
 
-		/* Handles an operation failure. */
-		if (error == EINVAL)
+		/* Skips a line that is no entry: it is not a failure of the lookup. */
+		if (error == EINVAL) {
+			error = 0;
 			continue;
+		}
 
 		/* Handles an operation failure. */
 		if (error != 0)
@@ -809,7 +817,7 @@ group_parse(
 	unsigned index;
 	char *field[4], *cursor;
 	char **members;
-	size_t length, strings, aligned, slots;
+	size_t length, strings, misaligned, aligned, slots;
 	uint32_t gid;
 
 	length = strlen(line) + 1U;
@@ -834,8 +842,13 @@ group_parse(
 	/* Handles the field condition. */
 	if (field[3][0] == '\0')
 		slots = 0;
+
+	/* The member pointers follow the line at the next address that suits a pointer; the caller's buffer may start at any. */
 	strings = length;
-	aligned = (strings + sizeof(char *) - 1U) & ~(sizeof(char *) - 1U);
+	misaligned = (size_t)(((uintptr_t)buffer + strings) & (sizeof(char *) - 1U));
+	aligned = strings;
+	if (misaligned != 0U)
+		aligned += sizeof(char *) - misaligned;
 
 	/* Handles the aligned condition. */
 	if (aligned > size || (slots + 1U) > (size - aligned) / sizeof(char *))
@@ -897,7 +910,7 @@ shadow_parse(
 	entry->sp_max = shadow_number(field[4], (unsigned long)-1L);
 	entry->sp_warn = shadow_number(field[5], (unsigned long)-1L);
 	entry->sp_inact = shadow_number(field[6], (unsigned long)-1L);
-	entry->sp_expire = shadow_number(field[7], (unsigned long)-1L);
+	entry->sp_expire = shadow_expire(field[7]);
 	entry->sp_flag = (unsigned long)shadow_number(field[8], ~0UL);
 
 	/* Reports successful completion. */
@@ -921,4 +934,39 @@ shadow_number(
 
 	/* Returns the computed result. */
 	return errno || *end ? -1L : value;
+}
+
+/*
+ * Reads the day an account expires: -1 for an empty field, else the
+ * number.  A field that is not a decimal number (a date such as 2026-12-25,
+ * a number with a blank after it) was meant to end the account, so it reads
+ * as day 1, a day long past, and never as "no expiry".  The line is kept
+ * rather than skipped: a skipped line would make the account look like one
+ * without a shadow entry, or let a later line of the same name answer.  A
+ * number too large for a long is a day that never comes (or, below zero, no
+ * expiry), which is what strtol() makes of it.
+ */
+static long
+shadow_expire(
+	const char *text)
+{
+	const char *digits;
+	size_t count;
+	long day;
+
+	/* No expiry. */
+	if (text[0] == '\0')
+		return -1L;
+
+	/* Digits to the end, after at most one minus sign. */
+	digits = text;
+	if (digits[0] == '-')
+		digits++;
+	count = strspn(digits, "0123456789");
+	if (count == 0U || digits[count] != '\0')
+		return 1L;
+
+	/* Succeeded: the day. */
+	day = strtol(text, NULL, 10);
+	return day;
 }

@@ -21,6 +21,7 @@
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/opt.h"
+#include "vm/jit/typed.h"
 #include "vm/jit/masm.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
@@ -34,10 +35,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The defaults of the environment's values. */
-#define JIT_DEFAULT_BASELINE		8U
+/*
+ * The defaults of the environment's values.  Most functions of a page run a
+ * few times only, and their code would cost more memory and time than it
+ * saves, so a function is compiled at its hundredth call.  A loop's
+ * iterations count for more than their share of it: one call that stays in a
+ * loop is compiled after about 800 of them.
+ */
+#define JIT_DEFAULT_BASELINE		100U
 #define JIT_DEFAULT_OPT			1000U
-#define JIT_DEFAULT_LOOP_WEIGHT		100U
+#define JIT_DEFAULT_LOOP_WEIGHT		8U
 #define JIT_DEFAULT_MAX_WORDS		20000U
 #define JIT_DEFAULT_OPT_MAX_WORDS	4000U
 #define JIT_DEFAULT_VERSIONS		2U
@@ -68,6 +75,9 @@
 #define JIT_FAILS			9U
 #define JIT_ASSUMES			3U
 
+/* Every typed operation's bit (BROWSER_JIT_OPT_C=all). */
+#define JIT_OPERATIONS_ALL		(UINT64_MAX >> (64U - VM_JIT_TYPED_COUNT))
+
 /* The nanoseconds of a millisecond. */
 #define JIT_NS_PER_MS			1000000U
 
@@ -97,6 +107,7 @@ static void jit_parse_range(const char *text, uint32_t low, uint32_t high, uint3
 static void jit_parse_pair(const char *text, uint32_t low, uint32_t high, uint32_t *first, uint32_t *second);
 static void jit_parse_size(const char *text, size_t *field);
 static void jit_parse_dump(const char *text, char *field);
+static void jit_parse_operations(const char *text, uint64_t *operations);
 static uint32_t jit_clamp(uint64_t number, uint32_t low, uint32_t high);
 static void jit_heap_configure(struct vm_jit_heap *jit, const struct vm_jit_config *config);
 static int32_t jit_initial_budget(const struct vm_jit_heap *jit);
@@ -155,11 +166,11 @@ void
 vm_jit_config_default(
 	struct vm_jit_config *config)
 {
-	/* Nothing on, no directory to dump into. */
+	/* No switch on, no directory to dump into. */
 	memset(config, 0, sizeof(*config));
 
 	/* When the compilers look at a unit. */
-	config->mode = VM_JIT_MODE_OFF;
+	config->mode = VM_JIT_MODE_DEFAULT;
 	config->baseline_calls = JIT_DEFAULT_BASELINE;
 	config->opt_calls = JIT_DEFAULT_OPT;
 	config->loop_weight = JIT_DEFAULT_LOOP_WEIGHT;
@@ -243,6 +254,8 @@ vm_jit_config_parse(
 	jit_parse_choice(value, JIT_SWITCH, &config->time);
 	value = lookup("BROWSER_JIT_CALL_FAR", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->call_far);
+	value = lookup("BROWSER_JIT_OPT_C", context);
+	jit_parse_operations(value, &config->opt_c);
 
 	/* When written code is sealed, and how often a full region is flushed. */
 	value = lookup("BROWSER_JIT_SEAL_BYTES", context);
@@ -597,9 +610,9 @@ vm_jit_flush_stats(
 	struct vm_jit_counts *counts;
 	unsigned index;
 
-	/* Nothing was added since the last time. */
+	/* Nothing was added since the last time (machine code counts its links without marking dirty). */
 	counts = &heap->jit.counts;
-	if (counts->dirty == 0)
+	if (counts->dirty == 0 && counts->opt_link == 0U)
 		return;
 
 	/* The compilers and the code region. */
@@ -623,8 +636,8 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_M_CODES_COUNT, counts->m_codes);
 	jit_stats_add(WB_STAT_JS_JIT_M_LOST_COUNT, counts->m_lost);
 
-	/* The machine code's runs. */
-	jit_stats_add(WB_STAT_JS_JIT_ENTER_COUNT, counts->enter);
+	/* The machine code's runs, the loops' heads that went into their versions by themselves among the entries. */
+	jit_stats_add(WB_STAT_JS_JIT_ENTER_COUNT, counts->enter + counts->opt_link);
 	jit_stats_add(WB_STAT_JS_JIT_STEP_COUNT, counts->steps);
 	jit_stats_add(WB_STAT_JS_JIT_OSR_COUNT, counts->osr);
 	jit_stats_add(WB_STAT_JS_JIT_UNSEALED_COUNT, counts->unsealed);
@@ -666,7 +679,8 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOKS_COUNT, counts->opt_looks);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_COUNT, counts->opt_version);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_STRESS_COUNT, counts->opt_version_stress);
-	jit_stats_add(WB_STAT_JS_JIT_OPT_ENTER_COUNT, counts->opt_enter);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_ENTER_COUNT, counts->opt_enter + counts->opt_link);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_LINK_COUNT, counts->opt_link);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_COUNT, counts->opt_deopt);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_STRESS_COUNT, counts->opt_deopt_stress);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOP_EXIT_COUNT, counts->opt_loop_exit);
@@ -677,6 +691,9 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT, counts->opt_refuse_bug);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT, counts->opt_refuse_exits);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_RETRY_COUNT, counts->opt_retry);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_EXIT_STALE_COUNT, counts->opt_stale);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_FAULT_BYTES_COUNT, counts->opt_fault_bytes);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_BYTES, counts->opt_bytes);
 
 	/* The most of one graph is a largest value, not a sum. */
 	if (counts->ir_unwalked_max != 0U)
@@ -917,6 +934,71 @@ jit_parse_dump(
 
 	/* Succeeded: the directory. */
 	memcpy(field, text, length + 1U);
+}
+
+/*
+ * Sets the typed operations done by their C functions from a value that is
+ * "all" or names of operations with commas between them; an empty or unknown
+ * name leaves the set as it was.
+ */
+static void
+jit_parse_operations(
+	const char *text,
+	uint64_t *operations)
+{
+	const struct vm_jit_typed *typed;
+	const char *name;
+	const char *comma;
+	uint64_t chosen;
+	size_t length;
+	size_t known;
+	uint32_t index;
+	int comparison;
+
+	/* No value. */
+	if (text == NULL)
+		return;
+
+	/* Every operation. */
+	comparison = strcmp(text, "all");
+	if (comparison == 0) {
+		*operations = JIT_OPERATIONS_ALL;
+		return;
+	}
+
+	/* Each name of the list is an operation's, or the value leaves the set. */
+	chosen = 0;
+	name = text;
+	for (;;) {
+		/* The length of the name before the next comma, if there is one. */
+		comma = strchr(name, ',');
+		if (comma != NULL)
+			length = (size_t)(comma - name);
+		else
+			length = strlen(name);
+
+		/* The operation of that name. */
+		for (index = 0; index < VM_JIT_TYPED_COUNT; index++) {
+			typed = vm_jit_typed_op((uint32_t)VM_JIT_IR_CHECK_INT32 + index);
+			known = strlen(typed->name);
+			if (known != length)
+				continue;
+			comparison = memcmp(typed->name, name, length);
+			if (comparison == 0)
+				break;
+		}
+		if (index == VM_JIT_TYPED_COUNT)
+			return;
+		chosen |= (uint64_t)1 << index;
+
+		/* The next name, or the end of the list. */
+		if (comma == NULL)
+			break;
+		name = comma + 1;
+	}
+
+	/* Succeeded: the operations of the list. */
+	*operations = chosen;
 }
 
 /* Brings a number into [low, high]. */

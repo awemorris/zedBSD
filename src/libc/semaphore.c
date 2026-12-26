@@ -24,11 +24,14 @@
 #include <unistd.h>
 
 #define SEM_MAGIC 0x5a53454dU
+#define SEM_WAITERS_BIT 0x80000000U
+#define SEM_COUNT_MASK 0x7fffffffU
+
+_Static_assert(SEM_VALUE_MAX == SEM_COUNT_MASK, "SEM_VALUE_MAX must match the lower 31 bits of sem->value");
+
 extern void __pthread_cancel_point(void) __attribute__((weak));
 extern int __pthread_cancel_enabled(void) __attribute__((weak));
 
-static void sem_lock(sem_t *sem);
-static void sem_unlock(sem_t *sem);
 static int sem_wait_common(sem_t *sem, clockid_t clock, const struct timespec *absolute);
 static void cancel_point(void);
 static int sem_usync_wait(sem_t *sem, const struct timespec *timeout, clockid_t clock);
@@ -63,54 +66,71 @@ sem_init(
 }
 
 /*
- * Implements the sem destroy operation.
+ * Destroys an initialized semaphore when no threads are waiting on it.
  */
 int
 sem_destroy(
 	sem_t *sem)
 {
-	/* Handles the sem availability. */
-	if (sem == NULL || sem->magic != SEM_MAGIC || sem->waiters != 0) {
-		errno = sem != NULL && sem->waiters != 0 ? EBUSY : EINVAL;
-
-		/* Reports operation failure. */
+	/* Rejects a null or uninitialized semaphore. */
+	if (sem == NULL || __atomic_load_n(&sem->magic, __ATOMIC_ACQUIRE) != SEM_MAGIC) {
+		errno = EINVAL;
 		return -1;
 	}
+
+	/* Refuses to destroy a semaphore with active waiters. */
+	if (__atomic_load_n(&sem->waiters, __ATOMIC_ACQUIRE) != 0) {
+		errno = EBUSY;
+		return -1;
+	}
+
+	/* Marks the semaphore destroyed. */
 	sem->magic = 0;
 
-	/* Reports successful completion. */
+	/* Succeeded: the semaphore has been destroyed. */
 	return 0;
 }
 
 /*
- * Implements the sem trywait operation.
+ * Attempts to decrement a semaphore count without blocking.
  */
 int
 sem_trywait(
 	sem_t *sem)
 {
-	/* Handles the sem availability. */
-	if (sem == NULL || sem->magic != SEM_MAGIC) {
-		errno = EINVAL;
+	uint32_t word;
+	uint32_t count;
+	uint32_t next;
+	int swapped;
 
-		/* Reports operation failure. */
+	/* Rejects a null or uninitialized semaphore. */
+	if (sem == NULL || __atomic_load_n(&sem->magic, __ATOMIC_ACQUIRE) != SEM_MAGIC) {
+		errno = EINVAL;
 		return -1;
 	}
-	sem_lock(sem);
 
-	/* Handles the sem condition. */
-	if (sem->value != 0) {
-		sem->value--;
-		sem_unlock(sem);
+	/* Decrements the count while preserving the sticky waiter bit. */
+	word = __atomic_load_n(&sem->value, __ATOMIC_RELAXED);
+	for (;;) {
+		count = word & SEM_COUNT_MASK;
+		if (count == 0) {
+			errno = EAGAIN;
+			return -1;
+		}
 
-		/* Reports successful completion. */
-		return 0;
+		next = (word & SEM_WAITERS_BIT) | (count - 1U);
+		swapped = __atomic_compare_exchange_n(&sem->value,
+						      &word,
+						      next,
+						      0,
+						      __ATOMIC_ACQUIRE,
+						      __ATOMIC_RELAXED);
+		if (swapped != 0)
+			break;
 	}
-	sem_unlock(sem);
-	errno = EAGAIN;
 
-	/* Reports operation failure. */
-	return -1;
+	/* Succeeded: one count has been acquired. */
+	return 0;
 }
 
 /*
@@ -181,67 +201,87 @@ sem_clockwait(
 }
 
 /*
- * Implements the sem post operation.
+ * Increments a semaphore count and wakes one waiter if sleepers may exist.
+ *
+ * This function is async-signal-safe: it updates sem->value with a lock-free
+ * compare-and-exchange and never reads sem_t fields after the count becomes
+ * visible to waiters.
  */
 int
 sem_post(
 	sem_t *sem)
 {
-	uint32_t waiters;
+	uint32_t word;
+	uint32_t count;
+	uint32_t next;
 	int pshared;
+	int swapped;
 
-	/* Handles the sem availability. */
-	if (sem == NULL || sem->magic != SEM_MAGIC) {
+	/* Rejects a null or uninitialized semaphore. */
+	if (sem == NULL || __atomic_load_n(&sem->magic, __ATOMIC_ACQUIRE) != SEM_MAGIC) {
 		errno = EINVAL;
-
-		/* Reports operation failure. */
 		return -1;
 	}
-	sem_lock(sem);
 
-	/* Handles the sem condition. */
-	if (sem->value >= SEM_VALUE_MAX) {
-		sem_unlock(sem);
-		errno = EOVERFLOW;
+	/* Reads the sharing flag before publishing the incremented count. */
+	pshared = 0;
+	if (sem->pshared != 0)
+		pshared = 1;
 
-		/* Reports operation failure. */
-		return -1;
+	/* Atomically increments the count while preserving the sticky waiter bit. */
+	word = __atomic_load_n(&sem->value, __ATOMIC_RELAXED);
+	for (;;) {
+		count = word & SEM_COUNT_MASK;
+		if (count >= SEM_VALUE_MAX) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+
+		next = (word & SEM_WAITERS_BIT) | (count + 1U);
+		swapped = __atomic_compare_exchange_n(&sem->value,
+						      &word,
+						      next,
+						      0,
+						      __ATOMIC_RELEASE,
+						      __ATOMIC_RELAXED);
+		if (swapped != 0)
+			break;
 	}
-	sem->value++;
 
 	/*
-	 * Looks for waiters before the guard is free: another thread may then
-	 * take the semaphore and destroy it.  The fence pairs with the one of a
-	 * waiter: either it sees the new value or it is seen here.
+	 * Inspects only the old value from the CAS to decide whether to wake.
+	 * Once the CAS succeeds, a waiter may immediately acquire, destroy, and
+	 * unmap the semaphore, so no field of sem may be read afterward.
 	 */
-	__atomic_thread_fence(__ATOMIC_SEQ_CST);
-	waiters = __atomic_load_n(&sem->waiters, __ATOMIC_RELAXED);
-	pshared = sem->pshared != 0;
-	sem_unlock(sem);
-	if (waiters != 0)
+	if ((word & SEM_WAITERS_BIT) != 0)
 		sem_usync_wake(sem, pshared);
 
-	/* Reports successful completion. */
+	/* Succeeded: the semaphore count has been incremented. */
 	return 0;
 }
 
 /*
- * Implements the sem getvalue operation.
+ * Reports the current semaphore count without the sticky waiter bit.
  */
 int
 sem_getvalue(
 	sem_t *sem,
 	int *result)
 {
-	/* Handles the sem availability. */
-	if (sem == NULL || result == NULL || sem->magic != SEM_MAGIC) {
-		errno = EINVAL;
+	uint32_t word;
 
-		/* Reports operation failure. */
+	/* Rejects a null pointer or uninitialized semaphore. */
+	if (sem == NULL || result == NULL ||
+	    __atomic_load_n(&sem->magic, __ATOMIC_ACQUIRE) != SEM_MAGIC) {
+		errno = EINVAL;
 		return -1;
 	}
-	*result = (int)__atomic_load_n(&sem->value, __ATOMIC_ACQUIRE);
-	/* Reports successful completion. */
+
+	/* Masks out the sticky waiter bit to expose only the count. */
+	word = __atomic_load_n(&sem->value, __ATOMIC_ACQUIRE);
+	*result = (int)(word & SEM_COUNT_MASK);
+
+	/* Succeeded: the current semaphore count has been stored. */
 	return 0;
 }
 
@@ -385,67 +425,30 @@ sem_unlink(
 	return function_result;
 }
 
-/* Supports the sem lock operation. */
-static void
-sem_lock(
-	sem_t *sem)
-{
-	uint32_t expected;
-
-	/*
-	 * Takes a free guard as held (1); otherwise marks it waited on (2) and
-	 * sleeps, so that an unlock enters the kernel only for a sleeper.
-	 */
-	expected = 0;
-	if (__atomic_compare_exchange_n(&sem->guard, &expected, 1, 0,
-					__ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-		return;
-	while (__atomic_exchange_n(&sem->guard, 2, __ATOMIC_ACQUIRE) != 0) {
-		(void)__syscall6(KERN_SYS_usync, (uintptr_t)&sem->guard,
-				 KERN_USYNC_WAIT, 2, 0, 0,
-				 sem->pshared ? 0 : KERN_USYNC_PRIVATE);
-	}
-}
-
-/* Supports the sem unlock operation. */
-static void
-sem_unlock(
-	sem_t *sem)
-{
-	int pshared;
-
-	/* Frees the guard, waking one sleeper only when one may wait. */
-	pshared = sem->pshared != 0;
-	if (__atomic_exchange_n(&sem->guard, 0, __ATOMIC_RELEASE) == 2)
-		(void)__syscall6(KERN_SYS_usync, (uintptr_t)&sem->guard,
-				 KERN_USYNC_WAKE, 0, 0, 1,
-				 pshared ? 0 : KERN_USYNC_PRIVATE);
-}
-
-/* Supports the sem wait common operation. */
+/* Waits until a semaphore count is acquired or the wait fails. */
 static int
 sem_wait_common(
 	sem_t *sem,
 	clockid_t clock,
 	const struct timespec *absolute)
 {
-	uint32_t value;
+	uint32_t word;
+	uint32_t expected;
 	int saved_errno;
 	int pshared;
 	int taken;
+	int marked;
 
 	cancel_point();
 
-	/* Handles the absolute availability. */
+	/* Rejects an unsupported clock when an absolute deadline is supplied. */
 	if (absolute != NULL &&
 	    (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC)) {
 		errno = EINVAL;
-
-		/* Reports operation failure. */
 		return -1;
 	}
 
-	/* Continue until the operation reaches a terminal state. */
+	/* Loops until a count is acquired or a terminal wait error occurs. */
 	for (;;) {
 		/*
 		 * Takes a count.  A cancel request that arrives from here on waits
@@ -455,26 +458,44 @@ sem_wait_common(
 		if (taken == 0)
 			return 0;
 
-		/* Handles the reported system error. */
+		/* Propagates any error other than an empty semaphore. */
 		if (errno != EAGAIN)
 			return -1;
 
-		/* Read before this thread is counted, which keeps the semaphore alive. */
-		pshared = sem->pshared != 0;
-		__atomic_add_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
-		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+		/*
+		 * Reads pshared and registers this waiter before setting the sticky
+		 * waiter bit, keeping sem_destroy from reclaiming the semaphore.
+		 */
+		pshared = 0;
+		if (sem->pshared != 0)
+			pshared = 1;
 
-		/* Handles a failed sem usync wait operation. */
+		(void)__atomic_add_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
+
+		/*
+		 * Transitions an empty word from 0 to SEM_WAITERS_BIT so subsequent
+		 * posts wake sleepers.  If a count arrived concurrently, rolls back
+		 * waiter accounting and retries acquisition immediately.
+		 */
+		expected = 0;
+		marked = __atomic_compare_exchange_n(&sem->value,
+						     &expected,
+						     SEM_WAITERS_BIT,
+						     0,
+						     __ATOMIC_RELAXED,
+						     __ATOMIC_RELAXED);
+		if (marked == 0 && expected != SEM_WAITERS_BIT) {
+			(void)__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
+			continue;
+		}
+
+		/* Sleeps while sem->value holds only SEM_WAITERS_BIT (count == 0). */
 		if (sem_usync_wait(sem, absolute, clock) != 0) {
 			saved_errno = errno;
 
-			/* Handles the saved errno condition. */
+			/* Retries immediately if sem->value changed before sleeping. */
 			if (saved_errno == EAGAIN) {
-				/*
-				 * The value changed between sem_trywait and the
-				 * kernel comparison: retry the predicate.
-				 */
-				__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
+				(void)__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
 				continue;
 			}
 
@@ -484,10 +505,11 @@ sem_wait_common(
 			 * still counted, which keeps the semaphore from being
 			 * destroyed.
 			 */
-			value = __atomic_load_n(&sem->value, __ATOMIC_ACQUIRE);
-			if (value != 0)
+			word = __atomic_load_n(&sem->value, __ATOMIC_ACQUIRE);
+			if ((word & SEM_COUNT_MASK) != 0)
 				sem_usync_wake(sem, pshared);
-			__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
+
+			(void)__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
 
 			/*
 			 * A cancellation request must be acted on only after
@@ -496,14 +518,13 @@ sem_wait_common(
 			 */
 			if (saved_errno == EINTR)
 				cancel_point();
-			errno = saved_errno;
 
-			/* Reports operation failure. */
+			errno = saved_errno;
 			return -1;
 		}
 
 		/* Looks again; a request is acted on where the next wait reports it. */
-		__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
+		(void)__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
 	}
 }
 
@@ -539,7 +560,7 @@ sem_usync_wait(
 	}
 	result = syscall_result(
 	    __syscall6(KERN_SYS_usync, (uintptr_t)&sem->value,
-		       KERN_USYNC_WAIT, 0, (uintptr_t)timeout, 0,
+		       KERN_USYNC_WAIT, SEM_WAITERS_BIT, (uintptr_t)timeout, 0,
 		       (sem->pshared ? 0 : KERN_USYNC_PRIVATE) |
 			   cancelable_flag() | timeout_flags));
 

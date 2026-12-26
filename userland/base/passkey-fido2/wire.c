@@ -6,7 +6,7 @@
  */
 
 /*
- * passkey-fido2's pure parts (fido2.h; ws172-p003): base64url (RFC 4648
+ * passkey-fido2's pure parts (fido2.h): base64url (RFC 4648
  * section 5, without padding) for /etc/passkey, hexadecimal for the
  * helper's messages, the messages read back, a key's line of /etc/passkey
  * made and taken apart, and the hashes the login computes.  Nothing here
@@ -209,14 +209,14 @@ fido2_message_parse(
 		return 0;
 	}
 
-	/* done (a key's PIN set or changed, ws199-p001). */
+	/* done (a key's PIN set or changed). */
 	same = strcmp(words[0], "done") == 0;
 	if (same && count == 1U) {
 		message->kind = FIDO2_MESSAGE_DONE;
 		return 0;
 	}
 
-	/* info COUNT,CARD,INDEX,PIN,RETRIES,MIN (what the one key is, ws199-p001). */
+	/* info COUNT,CARD,INDEX,PIN,RETRIES,MIN (what the one key is). */
 	same = strcmp(words[0], "info") == 0;
 	if (same && count == 2U) {
 		parsed = sscanf(words[1], "%u,%u,%u,%u,%u,%u%c", &message->info_count, &message->info_card, &message->info_index,
@@ -227,7 +227,7 @@ fido2_message_parse(
 		return 0;
 	}
 
-	/* reset MASK (the credentials the reset key held, by their places in the job, ws199-p001). */
+	/* reset MASK (the credentials the reset key held, by their places in the job). */
 	same = strcmp(words[0], "reset") == 0;
 	if (same && count == 2U) {
 		parsed = sscanf(words[1], "%x%c", &message->held, &extra);
@@ -239,7 +239,7 @@ fido2_message_parse(
 
 	/*
 	 * owner MASK,CARD (no group held), or owner MASK,CARD ID AUTH-DATA
-	 * SIGNATURE (the first group's silent answer, ws199-p001).
+	 * SIGNATURE (the first group's silent answer).
 	 */
 	same = strcmp(words[0], "owner") == 0;
 	if (same && (count == 2U || count == 5U)) {
@@ -486,9 +486,9 @@ fido2_client_data_hash(
 }
 
 /*
- * Decides what a login or an unlock with a key asks and checks
- * (auth-fido2, ws199-p002): the user verified when a PIN is given, the
- * touch except to unlock with key_touch 0.  An empty PIN is taken only
+ * Decides what a login, an unlock or sudo's request with a key asks and
+ * checks (auth-fido2): the user verified when a PIN is given, the touch
+ * except to unlock with key_touch 0.  An empty PIN is taken only
  * when the account does not ask for the key's PIN (key_pin 0).  Returns 0
  * with the flags the assertion must carry and whether the key is asked
  * for the touch, or EINVAL for an empty PIN the account asks for.

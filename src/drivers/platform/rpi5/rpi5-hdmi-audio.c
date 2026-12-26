@@ -77,6 +77,9 @@
 /* How much of the device tree blob the driver may read. */
 #define HDMI_AUDIO_FDT_READ_LIMIT	(2U * 1024U * 1024U)
 
+/* The largest specifier width accepted for a phandle list entry. */
+#define HDMI_AUDIO_CELLS_MAX		8U
+
 /* The BCM2712's HDMI ports. */
 #define HDMI_AUDIO_PORTS		2U
 
@@ -777,9 +780,11 @@ find_entry(
 		if (error != 0)
 			return error;
 		argument_cells = drv_fdt_node_cells(fdt, *provider, cells, 0U);
+		if (argument_cells > HDMI_AUDIO_CELLS_MAX)
+			return EINVAL;
 
 		/* Refuses an entry that runs past the list. */
-		if (cell + 1U + argument_cells > count)
+		if (1U + argument_cells > count - cell)
 			return EINVAL;
 
 		/* Takes the wanted entry's first argument. */

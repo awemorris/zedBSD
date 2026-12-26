@@ -116,7 +116,9 @@ gawk_match_groups(
 	array_clear(array);
 
 	/* The groups of the leftmost match; nothing when there is none. */
-	result = regexec(regex, text, MATCH_GROUPS, matches, 0);
+	matches[0].rm_so = 0;
+	matches[0].rm_eo = (regoff_t)text_length;
+	result = regexec(regex, text, MATCH_GROUPS, matches, REG_STARTEND);
 	if (result != 0)
 		return;
 

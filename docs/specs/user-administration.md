@@ -69,6 +69,28 @@ At least one option is required.
 the user ID (`-u`) or home (`-d`, `-m`), and expiry (`-e`, `-f`). `passwd NAME`
 replaces the whole hash and so also unlocks a locked password.
 
+An expiry day written in `/etc/shadow` by hand is honored: from that day on the
+account cannot log in, by any program or method, and cannot use `sudo`. Its cron
+and `at` jobs still start. None of these commands changes the field; emptying it
+lets the account in again. An empty field, 0 or a negative number is no expiry.
+A field that is not a decimal number (a date, or a number with a blank after it)
+counts as expired.
+
+When the only administrator has expired, nobody can use `sudo` to empty the
+field. Empty it, or make another user an administrator, before the day. After
+it, use one of these:
+
+- Start from the installation medium and, in a terminal as root, mount the
+  installed system's root partition (`mount -t ufs PARTITION DIRECTORY`) and
+  empty the eighth field of the user's line in its `etc/shadow`.
+- Add the line `init=/bin/sh` to `zedbsd.cfg` on the boot partition from any
+  computer (on a Raspberry Pi, add the word to the line in `cmdline.txt`). The
+  machine starts a root shell with the root file system mounted. Empty the field
+  in `/etc/shadow`, take `init=/bin/sh` out again, run `sync`, and switch the
+  power off and on. `reboot` needs `init`, which does not run there.
+
+`shadow(5)` has the commands.
+
 ## userdel
 
 ```text

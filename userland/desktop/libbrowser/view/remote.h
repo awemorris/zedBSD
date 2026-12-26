@@ -72,7 +72,7 @@ struct paint_scene *view_remotes_scene(void *context, uint64_t frame, layout_uni
 /*
  * Hands a pointer's or a key's input to a frame (its viewport's place for
  * a pointer), on the page's own thread: type is the DOM's event type
- * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), "leave" when the mouse leaves the frame, or "wheeltold"
+ * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), "leave" when the mouse leaves the frame, "cancel" when a press is given up, or "wheeltold"
  * for a wheel the program has scrolled the page for (the frame hears of it and scrolls nothing).
  * A wheel the frame's page does not stop scrolls the frame, or what is around it when nothing in it can move.
  * A press (mousedown, or a tap's below) that was handed over makes the frame the
@@ -165,6 +165,7 @@ uint64_t view_remotes_frame(void *context, const struct dom_element *element, in
 
 /* Tells the frames the size of the screen in CSS pixels (from the view's script thread). */
 void view_remotes_set_screen(struct view_remotes *remotes, int width, int height);
+void view_remotes_set_visible(struct view_remotes *remotes, int visible);
 void view_remotes_before_unload(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 const struct bind_remote_calls *view_remotes_parent_calls(void);
 extern const struct bind_remote_calls view_remote_parent_calls;

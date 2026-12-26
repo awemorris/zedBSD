@@ -6,19 +6,19 @@
  */
 
 /*
- * The host check of what a process's threads wait for: the sum the system
- * device makes over the threads of a process (include/kern/wait-summary.h),
+ * The host check of what a process's threads wait for: what the system device
+ * counts a thread as (src/kern/dev/system-device.c, built by
+ * ps-state-wait-class.c), the sum it makes over the threads of a process
+ * (include/kern/wait-summary.h),
  * and the state letter and WCHAN text ps writes from it
  * (userland/base/ps/state.c).  The expected values are worked out from the
  * rule -- a process shows R while a thread can run, D when none can and one
  * sleeps where a signal does not end the wait, S when none can run and all
- * sleep where a signal ends the wait; a thread that has ended is not counted;
+ * sleep where a signal ends the wait; a thread that is idle, not started yet
+ * or ended is not counted;
  * the address is the first sleeping thread's -- not taken from the code.
  *
- * cc -std=c99 -O1 -Wall -Wextra -Werror -Iinclude \
- *    -fsanitize=address,undefined -fno-sanitize-recover=all \
- *    tests/ps-state-wait-host-test.c userland/base/ps/state.c \
- *    -o <out> && <out>
+ * sh tests/ps-state-wait-host-test.sh [WORKDIR]
  *
  * The last line is "ps-state-wait-host-test: PASS".
  */
@@ -50,6 +50,9 @@ static void check_text(const char *what, const char *actual, const char *expecte
 static void check_letter(const char *what, uint32_t state, uint32_t threads, uint32_t sleeping, uint32_t uninterruptible, int kernel, char expected);
 static void check_wchan(const char *what, uint64_t pc, const char *expected);
 
+/* In ps-state-wait-class.c. */
+unsigned thread_class_of(unsigned which);
+
 /*
  * Runs the checks and reports PASS or FAIL.
  */
@@ -60,6 +63,14 @@ main(
 	struct wait_summary summary;
 	char name[WAIT_NAME_MAX];
 	char wide[WAIT_NAME_MAX + 8U];
+
+	/* Which threads count: an idle one and ones not started or ended do not. */
+	check_number("class: idle", thread_class_of(0U), WAIT_THREAD_GONE);
+	check_number("class: new", thread_class_of(1U), WAIT_THREAD_GONE);
+	check_number("class: runnable", thread_class_of(2U), WAIT_THREAD_RUNS);
+	check_number("class: running", thread_class_of(3U), WAIT_THREAD_RUNS);
+	check_number("class: sleeping", thread_class_of(4U), WAIT_THREAD_SLEEPS);
+	check_number("class: zombie", thread_class_of(5U), WAIT_THREAD_GONE);
 
 	/* A summary starts empty. */
 	wait_summary_init(&summary);

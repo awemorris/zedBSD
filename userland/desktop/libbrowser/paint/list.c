@@ -145,12 +145,15 @@
  */
 #define LIST_PLACEHOLDER_COLOR	0xff757575U
 
-/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill and mark, and a list's rows. */
+/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill, mark, disabled variants, and a list's rows. */
 struct list_control_colors {
 	uint32_t frame;
 	uint32_t field;
 	uint32_t checked;
 	uint32_t mark;
+	uint32_t disabled_frame;
+	uint32_t disabled_field;
+	uint32_t disabled_checked;
 	uint32_t row_chosen;
 	uint32_t row_chosen_text;
 	uint32_t row_disabled_text;
@@ -160,10 +163,12 @@ struct list_control_colors {
 
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
-	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
+	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
+	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
-	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
+	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
+	0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
 
 /*
@@ -479,6 +484,7 @@ static void list_inset_shadow(struct list_walk *walk, const struct list_shape *p
 static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const struct paint_shadow *source, float scale_x, float scale_y);
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
+static const struct layout_box *list_table_grid(const struct layout_box *box, struct layout_box *grid);
 static float list_inline_opacity(const struct layout_box *box, const struct layout_box *top);
 static float list_inline_own_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
@@ -490,6 +496,7 @@ static void list_unclips(struct list_walk *walk, int count);
 struct list_clipset;
 static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set, const struct layout_box *block, const struct layout_box *from);
 static int list_inline_paints(const struct layout_box *box, int outline);
+static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
@@ -505,6 +512,9 @@ static void list_gradient_scale(const struct css_gradient *gradient, float facto
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_floats(struct list_walk *walk, const struct layout_box *block, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, size_t from, size_t to);
+static int list_marker_baseline(const struct layout_box *box, int vertical, int depth, layout_unit *baseline);
+static layout_unit list_marker_relative_shift(const struct layout_box *box, int vertical);
+static void list_block_marker(struct list_walk *walk, const struct layout_box *box);
 static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
 static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
@@ -2016,6 +2026,10 @@ list_canvas(
 		return tree->root;
 	}
 
+	/* Containment on the root or body stops background propagation from the body. */
+	if (layout_propagation_stopped(tree->root))
+		return NULL;
+
 	/* Otherwise the body's, when the root's first block is the body. */
 	body = tree->root->first_child;
 	while (body != NULL && body->node == NULL)
@@ -3297,6 +3311,8 @@ list_box_own(
 	int depth,
 	int part)
 {
+	struct layout_box grid;
+	const struct layout_box *paint_box;
 	struct list_shape shape;
 	int rounded;
 	int imaged;
@@ -3328,43 +3344,46 @@ list_box_own(
 		return;
 	}
 
+	/* A table with captions paints its border, background, shadow and radius on the grid box alone. */
+	paint_box = list_table_grid(box, &grid);
+
 	/* The shadows go under the box. */
 	if (own)
-		list_shadows(walk, box, 0);
+		list_shadows(walk, paint_box, 0);
 
 	/* The backdrop filter works on what is drawn so far, under the box's own background (one whose filter makes a group drew it before the group). */
 	before = list_backdrop_before(box);
 	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL && !before)
-		list_backdrop(walk, box);
+		list_backdrop(walk, paint_box);
 
 	/* The background fills the area its background-clip leaves of the border box, rounded as that is, unless it went to the canvas. */
-	rounded = list_border_shape(box, &shape);
+	rounded = list_border_shape(paint_box, &shape);
 	/* A box painted by its background color alone, under a mask, paints the mask's shape in that color. */
 	if (own && !themed && box != walk->canvas_box && list_mask_solid(box)) {
-		list_mask(walk, box);
+		list_mask(walk, paint_box);
 		return;
 	}
 	if (own && !themed && box != walk->canvas_box) {
 		list_fill_begin(walk, box);
-		list_background_color(walk, box);
+		list_background_color(walk, paint_box);
 
 		/* The background image over the color, unless it went to the canvas. */
-		list_box_background(walk, box);
+		list_box_background(walk, paint_box);
 		walk->fill_owner = NULL;
 	}
 
 	/* The inset shadows go over the background, under the borders. */
 	if (own)
-		list_inset_shadows(walk, box, 0);
+		list_inset_shadows(walk, paint_box, 0);
 
 	/* The borders go over the background, or the border image in their place (it is not cut by rounded corners). */
 	imaged = 0;
 	if (own && !themed && box->collapsed == NULL)
-		imaged = list_border_image(walk, box);
+		imaged = list_border_image(walk, paint_box);
 	if (own && !themed && !imaged && rounded && box->collapsed == NULL) {
-		list_round_borders(walk, box, &shape);
+		list_round_borders(walk, paint_box, &shape);
 	} else if (own && !themed && !imaged) {
-		list_borders(walk, box);
+		list_borders(walk, paint_box);
 	}
 
 	/* The theme draws the progress bar. */
@@ -3394,6 +3413,14 @@ list_box_own(
 	clip_at = walk->list->items.count;
 	if (clips)
 		list_clip(walk, box);
+
+	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
+	if (box->marker_length != 0 &&
+	    box->line_count == 0 &&
+	    !box->style->list_style_inside &&
+	    walk->inline_turn == NULL &&
+	    (part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE))
+		list_block_marker(walk, box);
 
 	/* One phase of a block of a flow paints that phase of its content. */
 	if (part == LIST_FLOW_BLOCKS || part == LIST_FLOW_FLOATS || part == LIST_FLOW_INLINE) {
@@ -4075,6 +4102,7 @@ list_collapsed_borders(
 	int side;
 	int other;
 	int swap;
+	int style;
 
 	/* What lies outside the border box. */
 	for (side = 0; side < 4; side++)
@@ -4109,11 +4137,80 @@ list_collapsed_borders(
 			edges.style[swap] = CSS_BORDER_NONE;
 			edges.color[swap] = 0;
 		}
+		/* In the collapsing border model, inset renders as ridge and outset as groove. */
+		style = resolved->from->style->border_style[resolved->from_side];
+		if (style == CSS_BORDER_INSET)
+			style = CSS_BORDER_RIDGE;
+		else if (style == CSS_BORDER_OUTSET)
+			style = CSS_BORDER_GROOVE;
 		edges.side[side] = resolved->width;
-		edges.style[side] = resolved->from->style->border_style[resolved->from_side];
+		edges.style[side] = style;
 		edges.color[side] = resolved->from->style->border_color[resolved->from_side];
 		list_edges(walk, &edges);
 	}
+}
+
+/*
+ * Finds the color a side of a box's border is painted from.  As Chromium
+ * does, a side with two shades whose color was left to currentcolor is
+ * shaded from a light gray, not from the text's color, but for a table's
+ * and a cell's (the default <hr>'s and <fieldset>'s lines are so).
+ */
+static uint32_t
+list_side_color(
+	const struct layout_box *box,
+	int side)
+{
+	const struct css_style *style;
+
+	/* A color of its own, and one of a table or a cell. */
+	style = box->style;
+	if ((style->current_colors & (1U << side)) == 0U)
+		return style->border_color[side];
+	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE || style->display == CSS_DISPLAY_TABLE_CELL)
+		return style->border_color[side];
+
+	/* The styles of two shades. */
+	switch (style->border_style[side]) {
+	case CSS_BORDER_INSET:
+	case CSS_BORDER_OUTSET:
+	case CSS_BORDER_GROOVE:
+	case CSS_BORDER_RIDGE:
+		return 0xffeeeeeeU;
+	default:
+		return style->border_color[side];
+	}
+}
+
+/*
+ * Returns a copy of a table box trimmed to exclude its top and bottom captions
+ * so that borders, backgrounds, shadows and rounded corners paint only around
+ * the table grid box; returns the box itself otherwise.
+ */
+static const struct layout_box *
+list_table_grid(
+	const struct layout_box *box,
+	struct layout_box *grid)
+{
+	layout_unit trim;
+
+	/* Only a table or inline-table with at least one caption needs trimming. */
+	if (box->style->display != CSS_DISPLAY_TABLE && box->style->display != CSS_DISPLAY_INLINE_TABLE)
+		return box;
+	if (box->table_caption_top == 0 && box->table_caption_bottom == 0)
+		return box;
+
+	/* Copies the box and shifts its top and height to exclude the captions. */
+	*grid = *box;
+	grid->y += box->table_caption_top;
+	trim = box->table_caption_top + box->table_caption_bottom;
+	if (grid->height > trim)
+		grid->height -= trim;
+	else
+		grid->height = 0;
+
+	/* Succeeded: reports the trimmed table grid box. */
+	return grid;
 }
 
 /* Adds a box's borders around its border box, each side in its style. */
@@ -4145,7 +4242,7 @@ list_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_edges(walk, &edges);
 }
@@ -5172,6 +5269,244 @@ list_block_turn(
 	const struct layout_box *block)
 {
 	return block == walk->inline_block ? walk->inline_turn : NULL;
+}
+
+/* Computes a box's own relative-positioning shift along the block axis so an outside marker stays at the unshifted flow baseline. */
+static layout_unit
+list_marker_relative_shift(
+	const struct layout_box *box,
+	int vertical)
+{
+	const struct css_length *offset;
+	const struct layout_box *parent;
+	layout_unit basis;
+	int definite;
+
+	/* Only a relatively positioned box shifts from its normal-flow position. */
+	if (box->style->position != CSS_POSITION_RELATIVE)
+		return 0;
+	offset = box->style->offset;
+	parent = box->parent;
+
+	/* In vertical writing modes the block axis is horizontal (left/right). */
+	if (vertical != 0) {
+		basis = parent != NULL ? parent->width : 0;
+		if (offset[CSS_LEFT].unit == CSS_UNIT_PX)
+			return layout_from_px(offset[CSS_LEFT].value);
+		if (css_length_relative(&offset[CSS_LEFT]))
+			return layout_length_percent(basis, &offset[CSS_LEFT]);
+		if (offset[CSS_RIGHT].unit == CSS_UNIT_PX)
+			return -layout_from_px(offset[CSS_RIGHT].value);
+		if (css_length_relative(&offset[CSS_RIGHT]))
+			return -layout_length_percent(basis, &offset[CSS_RIGHT]);
+		return 0;
+	}
+
+	/* In horizontal writing modes the block axis is vertical (top/bottom). */
+	basis = 0;
+	definite = 0;
+	if (parent != NULL) {
+		basis = parent->height;
+		definite = parent->style->height.unit == CSS_UNIT_PX || css_length_relative(&parent->style->height);
+	}
+	if (offset[CSS_TOP].unit == CSS_UNIT_PX)
+		return layout_from_px(offset[CSS_TOP].value);
+	if (css_length_relative(&offset[CSS_TOP]) && definite)
+		return layout_length_percent(basis, &offset[CSS_TOP]);
+	if (offset[CSS_BOTTOM].unit == CSS_UNIT_PX)
+		return -layout_from_px(offset[CSS_BOTTOM].value);
+	if (css_length_relative(&offset[CSS_BOTTOM]) && definite)
+		return -layout_length_percent(basis, &offset[CSS_BOTTOM]);
+
+	/* Reports no relative shift along the block axis. */
+	return 0;
+}
+
+/* Finds the baseline coordinate of the first in-flow line or replaced block inside a list item, for placing its outside marker. */
+static int
+list_marker_baseline(
+	const struct layout_box *box,
+	int vertical,
+	int depth,
+	layout_unit *baseline)
+{
+	const struct layout_box *child;
+	const struct layout_line *line;
+	layout_unit content_left;
+	layout_unit content_top;
+	layout_unit shift;
+	int found;
+
+	/* Guards against deep trees. */
+	if (depth >= 64)
+		return 0;
+
+	/* Searches in-flow children in document order. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+			continue;
+
+		/* Skips leading list-item pseudo-elements so the host item aligns to its own content. */
+		if (child->pseudo != CSS_PSEUDO_ELEMENT_NONE && child->style->display == CSS_DISPLAY_LIST_ITEM)
+			continue;
+
+		/* Tracks any relative shift on this child so the marker remains at its unshifted flow baseline. */
+		shift = list_marker_relative_shift(child, vertical);
+
+		/* Uses the first line's baseline when the child has laid out lines. */
+		if (child->line_count != 0) {
+			line = &child->lines[0];
+			if (vertical == 2) {
+				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
+				*baseline = content_left + line->y + line->baseline - shift;
+			} else if (vertical != 0) {
+				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
+				*baseline = content_left + line->y + line->height - line->baseline - shift;
+			} else {
+				content_top = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP];
+				*baseline = content_top + line->y + line->baseline - shift;
+			}
+
+			/* Reports the baseline found on this child's first line. */
+			return 1;
+		}
+
+		/* Uses a replaced block's or control's baseline when no line precedes it. */
+		if (child->replaced || child->control != DOM_CONTROL_NONE) {
+			if (vertical != 0) {
+				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
+				*baseline = content_left + child->width / 2 - shift;
+			} else {
+				content_top = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP];
+				if (child->has_baseline)
+					*baseline = content_top + child->control_baseline - shift;
+				else
+					*baseline = content_top + child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM] - shift;
+			}
+
+			/* Reports 1 for a control with a text baseline, 2 for a replaced box using its bottom edge. */
+			if (child->has_baseline)
+				return 1;
+			return 2;
+		}
+
+		/* Recurses into block descendants. */
+		found = list_marker_baseline(child, vertical, depth + 1, baseline);
+		if (found != 0) {
+			*baseline -= shift;
+			return found;
+		}
+	}
+
+	/* Reports that no descendant line or replaced block was found. */
+	return 0;
+}
+
+/* Paints an outside marker stored on a list item that has no lines of its own, aligned to its first descendant baseline. */
+static void
+list_block_marker(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_box *owner;
+	const struct css_style *marker_style;
+	struct layout_fragment fragment;
+	struct text_font font;
+	struct text_glyph glyph;
+	struct text_metrics metrics;
+	layout_unit content_left;
+	layout_unit content_top;
+	layout_unit baseline;
+	layout_unit strut_ascent;
+	layout_unit strut_descent;
+	layout_unit strut_above;
+	layout_unit marker_x;
+	layout_unit marker_y;
+	layout_unit width;
+	layout_unit gap;
+	size_t index;
+	int vertical;
+	int found;
+	int error;
+
+	/* Resolves the owning list item and its ::marker style when present. */
+	owner = box;
+	while (owner != NULL && owner->style->display != CSS_DISPLAY_LIST_ITEM)
+		owner = owner->parent;
+	if (owner == NULL)
+		owner = box;
+	marker_style = owner->marker_style != NULL ? owner->marker_style : owner->style;
+
+	/* Selects the marker's font and measures its glyph advances. */
+	list_style_font(walk, marker_style, &font);
+	width = 0;
+	for (index = 0; index < box->marker_length; index++) {
+		error = text_glyph(walk->text, &font, box->marker[index], 0, &glyph);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		width += glyph.advance_units;
+	}
+
+	/* Measures the space separating the outside marker from the content edge. */
+	error = text_glyph(walk->text, &font, 0x20U, 0, &glyph);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	gap = glyph.advance_units;
+
+	/* Reads the font metrics for the marker fragment and empty-item fallback. */
+	error = text_font_metrics(walk->text, &font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+
+	/* Builds the marker fragment from the list item's marker buffer and style. */
+	memset(&fragment, 0, sizeof(fragment));
+	fragment.box = (struct layout_box *)box;
+	fragment.text = box->marker;
+	fragment.length = box->marker_length;
+	fragment.font = font;
+	fragment.color = marker_style->text_fill_set ? marker_style->text_fill_color : marker_style->paint_color;
+	fragment.width = width;
+	fragment.ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	fragment.descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+
+	/* Computes the box's content origin and finds the first descendant baseline. */
+	content_left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	content_top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	vertical = box->vertical_inline;
+	layout_strut(walk->source != NULL ? walk->source : walk->tree, owner->style, &strut_ascent, &strut_descent, &strut_above);
+	found = list_marker_baseline(box, vertical, 0, &baseline);
+	if (found == 0) {
+		if (vertical != 0)
+			baseline = content_left + box->width / 2;
+		else
+			baseline = content_top + strut_above;
+	} else if (found == 2 && vertical == 0 && baseline < content_top + strut_above) {
+		/* Keeps a short replaced child (such as a 10px block image) from pulling the marker above the item's strut baseline. */
+		baseline = content_top + strut_above;
+	}
+
+	/* Places the marker outside the start edge in the active writing mode. */
+	if (vertical == 2) {
+		marker_y = content_top + box->height + width + gap;
+		list_fragment(walk, &fragment, baseline, marker_y, 2);
+	} else if (vertical != 0) {
+		marker_y = content_top - (width + gap);
+		list_fragment(walk, &fragment, baseline, marker_y, 1);
+	} else if (owner->physical_style == NULL &&
+		   owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		   owner->style->direction == CSS_DIRECTION_RTL) {
+		marker_x = content_left + box->width + gap;
+		list_fragment(walk, &fragment, marker_x, baseline, 0);
+	} else {
+		marker_x = content_left - (width + gap);
+		list_fragment(walk, &fragment, marker_x, baseline, 0);
+	}
 }
 
 /* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
@@ -7558,6 +7893,7 @@ list_control(
 	struct list_shape shape;
 	struct list_area painting;
 	struct list_area area;
+	struct paint_item clip;
 	layout_unit width;
 	layout_unit height;
 	layout_unit pixel;
@@ -7567,6 +7903,9 @@ list_control(
 	layout_unit bottom;
 	int native;
 	int rounded;
+	int clipped;
+	int has_radii;
+	int error;
 
 	/* The border box. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -7591,15 +7930,20 @@ list_control(
 		height = bottom - top;
 	}
 
+	/* Outer box shadows go under the control box. */
+	list_shadows(walk, box, 0);
+
 	/* A checkbox or a radio button is drawn as the platform draws one. */
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
 		list_check(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
 	/* So is a slider, in place of its own background and borders. */
 	if (box->control == DOM_CONTROL_RANGE && box->style->appearance != CSS_APPEARANCE_NONE) {
 		list_range_clipped(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
@@ -7624,6 +7968,9 @@ list_control(
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	list_background_image(walk, box, &area, &painting, NULL);
 
+	/* Inset box shadows go over the background and under the borders and text. */
+	list_inset_shadows(walk, box, 0);
+
 	/* The platform's one pixel frame, or the style's borders. */
 	native = list_control_native(box);
 	if (rounded && !native) {
@@ -7644,8 +7991,30 @@ list_control(
 		return;
 	}
 
+	/* Clips control text to the rounded padding box so glyphs never bleed outside rounded corners. */
+	clipped = 0;
+	if (rounded && walk->error == 0 && area.width > 0 && area.height > 0) {
+		memset(&clip, 0, sizeof(clip));
+		has_radii = layout_padding_radii(box, clip.radius);
+		if (has_radii != 0) {
+			clip.kind = PAINT_CLIP;
+			clip.x = area.x;
+			clip.y = area.y;
+			clip.width = area.width;
+			clip.height = area.height;
+			clip.rounded = 1;
+			error = wb_vector_push(&walk->list->items, &clip);
+			if (error != 0)
+				walk->error = error;
+			else
+				clipped = 1;
+		}
+	}
+
 	/* The text in the content box. */
 	list_control_text(walk, box);
+	if (clipped)
+		list_unclip(walk);
 }
 
 /* Tells whether a control keeps the user agent's look: all four borders inset (a field) or outset (a button). */
@@ -7670,7 +8039,8 @@ list_control_native(
 /*
  * Draws a checkbox or a radio button in the middle of its border box, as
  * large as the shorter side: a white square with a gray frame, filled with
- * blue and marked in white when it is checked, as Chromium's look.
+ * blue and marked in white when checked or indeterminate (a horizontal bar
+ * that overrides checked on checkboxes), and muted gray when disabled.
  */
 static void
 list_check(
@@ -7683,33 +8053,51 @@ list_check(
 	const struct dom_element *element;
 	uint32_t accent;
 	uint32_t fill;
+	uint32_t frame;
+	uint32_t field;
 	layout_unit pixel;
 	layout_unit side;
 	layout_unit mark;
+	layout_unit bar_width;
+	layout_unit bar_height;
 	layout_unit x;
 	layout_unit y;
 	int checked;
+	int indeterminate;
+	int filled;
 	int disabled;
 	int dark;
 
-	/* Whether it is checked. */
+	/* Reads the control's checked, indeterminate and disabled states. */
 	checked = 0;
+	indeterminate = 0;
 	disabled = 0;
 	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)box->node;
 		checked = dom_control_checked(element);
+		if (box->control == DOM_CONTROL_CHECKBOX && element->control != NULL)
+			indeterminate = element->control->indeterminate;
 		disabled = dom_element_disabled(element);
 	}
+	filled = checked || indeterminate;
 
-	/* The colors of the control's color scheme; accent-color fills a checked one that is not disabled, in the scheme whose mark shows on it. */
+	/* Picks the palette for the color scheme, disabled state, and accent-color. */
 	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
-	fill = colors->checked;
-	if (checked && !disabled && box->style->accent_set) {
-		dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
-		colors = &list_control_light;
-		if (dark)
-			colors = &list_control_dark;
-		fill = accent;
+	if (disabled) {
+		fill = colors->disabled_checked;
+		frame = colors->disabled_frame;
+		field = colors->disabled_field;
+	} else {
+		fill = colors->checked;
+		frame = colors->frame;
+		field = colors->field;
+		if (filled && box->style->accent_set) {
+			dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
+			colors = &list_control_light;
+			if (dark)
+				colors = &list_control_dark;
+			fill = accent;
+		}
 	}
 
 	/* The square, however the box was stretched. */
@@ -7717,17 +8105,25 @@ list_check(
 	x = box->x + (width - side) / 2;
 	y = box->y + (height - side) / 2;
 
-	/* The frame and the inside: gray around white, or blue all over when checked. */
+	/* The frame and the inside: gray around field, or filled when checked or indeterminate. */
 	pixel = LAYOUT_UNIT;
-	if (checked) {
+	if (filled) {
 		list_rect(walk, x, y, side, side, fill);
 	} else {
-		list_rect(walk, x, y, side, side, colors->frame);
-		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, colors->field);
+		list_rect(walk, x, y, side, side, frame);
+		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, field);
 	}
 
-	/* A checked control's white mark in its middle, a third of its size. */
-	if (checked) {
+	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a centered square. */
+	if (indeterminate) {
+		bar_width = (side * 3) / 5;
+		bar_height = side / 6;
+		if (bar_height < 2 * pixel && side >= 6 * pixel)
+			bar_height = 2 * pixel;
+		if (bar_height < pixel)
+			bar_height = pixel;
+		list_rect(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, colors->mark);
+	} else if (checked) {
 		mark = side / 3;
 		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}
@@ -8369,6 +8765,7 @@ list_control_text(
 	struct dom_element *element;
 	struct dom_control *control;
 	struct list_area content;
+	struct list_area clip;
 	struct text_font font;
 	struct layout_shown shown;
 	struct layout_units_line ordered;
@@ -8549,9 +8946,12 @@ list_control_text(
 	if (control->scroll_x > most)
 		control->scroll_x = most;
 
-	/* The text, scrolled and clipped to the content box, with what an input method composes underlined. */
+	/* The text, scrolled and clipped horizontally to the content box and vertically to the padding box, with what an input method composes underlined. */
 	left = content.x + lead - control->scroll_x;
-	list_clip_rect(walk, &content);
+	clip = content;
+	clip.y -= box->padding[CSS_TOP];
+	clip.height += box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
+	list_clip_rect(walk, &clip);
 	list_units_line(walk, &ordered, color, left, top + ascent);
 	if (composing)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
@@ -8717,6 +9117,7 @@ list_textarea(
 	int found;
 	int rtl;
 	int on;
+	int placed;
 	int error;
 
 	/* The state that the caret is kept in, and the value. */
@@ -8785,6 +9186,7 @@ list_textarea(
 	caret_top = content->y - shift_y;
 	list_clip_rect(walk, content);
 	y = content->y - shift_y;
+	placed = 0;
 	layout_text_lines_begin(&lines, walk->source != NULL ? walk->source : walk->tree, box->style, content->width, shown.text.data, shown.text.length);
 	while (walk->error == 0) {
 		error = layout_text_lines_next(&lines, &row, &found);
@@ -8811,9 +9213,12 @@ list_textarea(
 		lead = layout_control_row_lead(box->style, &ordered, content->width, row.soft, lines.wrap);
 		left = content->x - shift_x + lead;
 
-		/* The caret is on this line when it falls within it (at a wrap, on the line after). */
-		on = caret >= row.start && (caret < row.end || (caret == row.end && !row.soft));
+		/* The caret is on one line, the first it falls within (at a wrap, the line after, or the line before when it shows at that one's end). */
+		on = 0;
+		if (!placed && caret >= row.start && (caret < row.end || (caret == row.end && (!row.soft || control->line_end))))
+			on = 1;
 		if (on) {
+			placed = 1;
 			error = layout_units_line_x(&ordered, caret, &place);
 			if (error != 0)
 				walk->error = error;
@@ -8954,7 +9359,9 @@ list_select(
 	layout_control_select_inset(box->style, &start, &end);
 	inner = *content;
 	inner.x = content->x + start;
+	inner.y = content->y - box->padding[CSS_TOP];
 	inner.width = content->width - start - end;
+	inner.height = content->height + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
@@ -9024,9 +9431,11 @@ list_list_box(
 	/* The rows' colors are those of the box's color scheme. */
 	rows = box->style->scheme_dark ? &list_control_dark : &list_control_light;
 
-	/* The rows are drawn inside the content box less the room of the scroll bar. */
+	/* The rows are drawn clipped horizontally to the content box less the scroll bar and vertically to the padding box. */
 	inner = *content;
+	inner.y = content->y - box->padding[CSS_TOP];
 	inner.width = content->width - layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
+	inner.height = content->height + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
@@ -9043,9 +9452,9 @@ list_list_box(
 		if (entry == NULL)
 			continue;
 		top = start + entry->y;
-		if (top >= content->y + content->height)
+		if (top >= inner.y + inner.height)
 			break;
-		if (top + entry->height <= content->y)
+		if (top + entry->height <= inner.y)
 			continue;
 		width = inner.width - entry->x - entry->inset;
 		if (width < 0)
@@ -12330,7 +12739,7 @@ list_round_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_round_edges(walk, &edges, outer);
 }

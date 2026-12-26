@@ -27,6 +27,8 @@
  * status), ENOTSUP for a channel whose key has no U2F, ETIMEDOUT, ECANCELED
  * for a wait cancelled, EBADMSG for an answer that is not well formed,
  * EINVAL for an argument that cannot be sent, or the transport's error.
+ *
+ * The security keys' programs and this library: docs/architecture/passkey.md.
  */
 
 #ifndef LIBPASSKEY_U2F_H

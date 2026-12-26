@@ -48,6 +48,8 @@
 enum media_feature {
 	MEDIA_FEATURE_WIDTH,
 	MEDIA_FEATURE_HEIGHT,
+	MEDIA_FEATURE_INLINE_SIZE,
+	MEDIA_FEATURE_BLOCK_SIZE,
 	MEDIA_FEATURE_ASPECT_RATIO,
 	MEDIA_FEATURE_ORIENTATION,
 	MEDIA_FEATURE_RESOLUTION,
@@ -155,12 +157,12 @@ static const struct media_name media_names[] = {
     {"height", MEDIA_FEATURE_HEIGHT, MEDIA_EQUAL, MEDIA_BOTH},
     {"min-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_LEAST, MEDIA_BOTH},
     {"max-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_MOST, MEDIA_BOTH},
-    {"inline-size", MEDIA_FEATURE_WIDTH, MEDIA_EQUAL, CSS_MEDIA_FEATURES_CONTAINER},
-    {"min-inline-size", MEDIA_FEATURE_WIDTH, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_CONTAINER},
-    {"max-inline-size", MEDIA_FEATURE_WIDTH, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_CONTAINER},
-    {"block-size", MEDIA_FEATURE_HEIGHT, MEDIA_EQUAL, CSS_MEDIA_FEATURES_CONTAINER},
-    {"min-block-size", MEDIA_FEATURE_HEIGHT, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_CONTAINER},
-    {"max-block-size", MEDIA_FEATURE_HEIGHT, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"inline-size", MEDIA_FEATURE_INLINE_SIZE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_CONTAINER},
+    {"min-inline-size", MEDIA_FEATURE_INLINE_SIZE, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"max-inline-size", MEDIA_FEATURE_INLINE_SIZE, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"block-size", MEDIA_FEATURE_BLOCK_SIZE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_CONTAINER},
+    {"min-block-size", MEDIA_FEATURE_BLOCK_SIZE, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"max-block-size", MEDIA_FEATURE_BLOCK_SIZE, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_CONTAINER},
     {"aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_EQUAL, MEDIA_BOTH},
     {"min-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_LEAST, MEDIA_BOTH},
     {"max-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_MOST, MEDIA_BOTH},
@@ -1410,12 +1412,16 @@ static unsigned
 media_feature_axes(
 	int feature)
 {
-	/* The width is the inline size, the height the block size; a shape needs both. */
+	/* The width and height are physical, inline-size and block-size the container's own axes; a shape needs both. */
 	switch (feature) {
 	case MEDIA_FEATURE_WIDTH:
 		return CSS_CONTAINER_AXIS_INLINE;
 	case MEDIA_FEATURE_HEIGHT:
 		return CSS_CONTAINER_AXIS_BLOCK;
+	case MEDIA_FEATURE_INLINE_SIZE:
+		return CSS_CONTAINER_AXIS_OWN_INLINE;
+	case MEDIA_FEATURE_BLOCK_SIZE:
+		return CSS_CONTAINER_AXIS_OWN_BLOCK;
 	default:
 		return CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
 	}
@@ -1776,6 +1782,8 @@ media_kind_of(
 	switch (feature) {
 	case MEDIA_FEATURE_WIDTH:
 	case MEDIA_FEATURE_HEIGHT:
+	case MEDIA_FEATURE_INLINE_SIZE:
+	case MEDIA_FEATURE_BLOCK_SIZE:
 	case MEDIA_FEATURE_DEVICE_WIDTH:
 	case MEDIA_FEATURE_DEVICE_HEIGHT:
 		return MEDIA_VALUE_LENGTH;
@@ -1804,7 +1812,7 @@ static int
 media_font_unit(
 	const struct css_token *token)
 {
-	static const char *const units[] = {"em", "rem", "ex", "ch", "rch", "cap", "ic", "lh", "rlh"};
+	static const char *const units[] = {"em", "rem", "ex", "ch", "rex", "rch", "cap", "rcap", "ic", "lh", "rlh"};
 	size_t index;
 	int same;
 
@@ -2184,6 +2192,12 @@ media_test_holds(
 	case MEDIA_FEATURE_HEIGHT:
 		actual = height;
 		break;
+	case MEDIA_FEATURE_INLINE_SIZE:
+		actual = env->vertical ? height : width;
+		break;
+	case MEDIA_FEATURE_BLOCK_SIZE:
+		actual = env->vertical ? width : height;
+		break;
 	case MEDIA_FEATURE_ASPECT_RATIO:
 		if (height > 0)
 			actual = width / height;
@@ -2387,15 +2401,19 @@ media_length_unit(
 		return 0;
 	}
 	if (css_ident_equal(token, "ex") || css_ident_equal(token, "ch")) {
-		*value = number * em * 0.5f;
+		*value = number * em * CSS_FONT_EX_RATIO;
 		return 0;
 	}
-	if (css_ident_equal(token, "rch")) {
-		*value = number * rem * 0.5f;
+	if (css_ident_equal(token, "rex") || css_ident_equal(token, "rch")) {
+		*value = number * rem * CSS_FONT_EX_RATIO;
 		return 0;
 	}
 	if (css_ident_equal(token, "cap")) {
-		*value = number * em * 0.66f;
+		*value = number * em * CSS_FONT_CAP_RATIO;
+		return 0;
+	}
+	if (css_ident_equal(token, "rcap")) {
+		*value = number * rem * CSS_FONT_CAP_RATIO;
 		return 0;
 	}
 	if (css_ident_equal(token, "ic")) {

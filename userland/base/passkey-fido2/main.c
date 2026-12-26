@@ -6,16 +6,19 @@
  */
 
 /*
- * /usr/libexec/passkey-fido2 (fido2.h; ws172-p003): the security key
+ * /usr/libexec/passkey-fido2 (fido2.h): the security key
  * style of /usr/sbin/passkey, which starts it with the same request on its
  * standard input; its answer goes to passkey's standard output.
  *
  *   auth NAME fido2 KEY-PIN                   the login with a key (its PIN and touch)
- *   auth-fido2 NAME login|unlock KEY-PIN      the login or unlock with a key as the
- *                                             account's options ask (ws199-p001)
+ *   auth-fido2 NAME login|unlock|sudo KEY-PIN
+ *                                             the login, the unlock or sudo's
+ *                                             request with a key as the account's
+ *                                             options ask; sudo's always takes a
+ *                                             touch, and no card left on a reader
  *   enroll-fido2 NAME PASSWORD LABEL KEY-PIN  a new key for the account
  *   remove-fido2 NAME PASSWORD ID-OR-REF      one of the account's keys goes
- *   key-info NAME                             what the key there is (ws199-p001)
+ *   key-info NAME                             what the key there is
  *   key-set-pin NAME NEW-PIN                  the key's first PIN
  *   key-change-pin NAME KEY-PIN NEW-PIN       the key's PIN changed
  *   key-reset NAME PASSWORD                   the key reset after it is plugged
@@ -74,7 +77,7 @@ struct main_keys {
 	size_t count;
 };
 
-/* Every account's key lines (a reset removes the lines of every account the key held, ws199-p001). */
+/* Every account's key lines (a reset removes the lines of every account the key held). */
 struct main_all_keys {
 	char lines[FIDO2_IDS_MAX][MAIN_LINE_MAX];
 	char names[FIDO2_IDS_MAX][64];
@@ -83,7 +86,7 @@ struct main_all_keys {
 };
 
 /*
- * The accounts an owner's question looks for (ws199-p001 section 4.2):
+ * The accounts an owner's question looks for:
  * each group's name and user ID, and for each credential asked its line
  * in main_all and its group.
  */
@@ -116,7 +119,7 @@ static int main_usable(const char *name, uid_t uid);
 static int main_file(size_t *length, int need_private);
 static int main_keys(const char *name, uid_t uid, struct main_keys *keys);
 static int main_helper_account(uid_t *uid, gid_t *gid);
-static int main_auth(const char *name, uid_t uid, char *pin, int unlock, int optional);
+static int main_auth(const char *name, uid_t uid, char *pin, int unlock, int optional, int fresh_card);
 static int main_enroll(const char *name, uid_t uid, const char *label, char *pin);
 static int main_remove(const char *name, uid_t uid, const char *id);
 static int main_change(const char *name, const char *field, const char *added);
@@ -151,6 +154,7 @@ main(void)
 	int is_auth;
 	int is_key;
 	int unlock;
+	int fresh_card;
 	int same;
 
 	/* Root alone, a clean environment, no core file. */
@@ -170,7 +174,7 @@ main(void)
 		return main_fail("bad-request");
 	}
 
-	/* Whose the key there is: no secret and, for the login screen (-), no account (ws199-p001). */
+	/* Whose the key there is: no secret and, for the login screen (-), no account. */
 	if (request.operation == PASSKEY_OP_KEY_OWNER) {
 		status = main_key_owner(request.fields[1]);
 		passkey_wipe(buffer, sizeof(buffer));
@@ -182,17 +186,24 @@ main(void)
 	if (request.operation == PASSKEY_OP_AUTH)
 		is_auth = strcmp(request.fields[2], "fido2") == 0;
 	unlock = 0;
+	fresh_card = 0;
 	if (request.operation == PASSKEY_OP_AUTH_FIDO2) {
 		is_auth = 1;
 		unlock = strcmp(request.fields[2], "unlock") == 0;
 		same = strcmp(request.fields[2], "login") == 0;
-		if (!unlock && !same) {
+
+		/* sudo's request takes no card left on a reader. */
+		if (strcmp(request.fields[2], "sudo") == 0)
+			fresh_card = 1;
+
+		/* Any other word is no request. */
+		if (!unlock && !same && !fresh_card) {
 			passkey_wipe(buffer, sizeof(buffer));
 			return main_fail("bad-request");
 		}
 	}
 
-	/* A key's own operation (ws199-p001): the info, its PIN or its reset. */
+	/* A key's own operation: the info, its PIN or its reset. */
 	is_key = 0;
 	if (request.operation >= PASSKEY_OP_KEY_INFO && request.operation <= PASSKEY_OP_KEY_RESET)
 		is_key = 1;
@@ -203,7 +214,7 @@ main(void)
 		return main_fail("bad-request");
 	}
 
-	/* A key's own operation: the account is there; only a reset needs its password (ws199-p001). */
+	/* A key's own operation: the account is there; only a reset needs its password. */
 	if (is_key && request.operation != PASSKEY_OP_KEY_RESET) {
 		found = main_account(request.fields[1], &account, strings, sizeof(strings));
 		if (!found) {
@@ -230,7 +241,8 @@ main(void)
 		}
 
 		/* The login, and nothing secret stays. */
-		status = main_auth(request.fields[1], account.pw_uid, request.fields[3], unlock, request.operation == PASSKEY_OP_AUTH_FIDO2);
+		status = main_auth(request.fields[1], account.pw_uid, request.fields[3], unlock, request.operation == PASSKEY_OP_AUTH_FIDO2,
+		    fresh_card);
 		passkey_wipe(buffer, sizeof(buffer));
 		return status;
 	}
@@ -381,7 +393,7 @@ main_usable(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
-	long today;
+	int expired;
 	int usable;
 	int error;
 
@@ -399,8 +411,8 @@ main_usable(
 	usable = 1;
 	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
 		usable = 0;
-	today = (long)(time(NULL) / 86400);
-	if (shadow.sp_expire > 0 && today >= shadow.sp_expire)
+	expired = login_expired(&shadow);
+	if (expired != 0)
 		usable = 0;
 	passkey_wipe(buffer, sizeof(buffer));
 	return usable;
@@ -498,10 +510,11 @@ main_helper_account(
 /*
  * Logs in (or unlocks) with a key: the account's keys, a new challenge,
  * the helper's answer checked against the account's own public key, and a
- * larger count kept.  With optional (auth-fido2, ws199-p001) the account's
- * options decide: an empty PIN only when the key's PIN is not asked
- * (then the user is not verified), and no touch only to unlock when the
- * touch is not asked; the flags checked follow.
+ * larger count kept.  With optional (auth-fido2) the account's options
+ * decide: an empty PIN only when the key's PIN is not asked (then the user
+ * is not verified), and no touch only to unlock when the touch is not
+ * asked; the flags checked follow.  fresh_card (sudo's request) takes no
+ * card left on a reader.
  */
 static int
 main_auth(
@@ -509,7 +522,8 @@ main_auth(
 	uid_t uid,
 	char *pin,
 	int unlock,
-	int optional)
+	int optional,
+	int fresh_card)
 {
 	struct passkey_options options;
 	size_t length;
@@ -546,7 +560,7 @@ main_auth(
 		return main_fail("not-enrolled");
 	}
 
-	/* A security key the account turned off for the screens is refused (WS200). */
+	/* A security key the account turned off for the screens is refused. */
 	usable = main_key_method_on(name, uid);
 	if (!usable) {
 		passkey_wipe(pin, strlen(pin));
@@ -582,6 +596,7 @@ main_auth(
 
 	/* The helper's job: the credentials allowed and the key's PIN. */
 	job.kind = FIDO2_JOB_ASSERT;
+	job.fresh_card = fresh_card;
 	(void)snprintf(job.pin, sizeof(job.pin), "%s", pin);
 	passkey_wipe(pin, strlen(pin));
 	for (index = 0U; index < keys->count; index++) {
@@ -786,7 +801,7 @@ main_remove(
 	if (!found)
 		return main_fail("not-enrolled");
 
-	/* Its line goes, under the lock; with the last key the key's options go back to the defaults (ws199-p001). */
+	/* Its line goes, under the lock; with the last key the key's options go back to the defaults. */
 	error = main_change(name, keys->records[chosen].id_text, NULL);
 	if (error != 0)
 		return main_fail("internal");
@@ -876,8 +891,7 @@ main_run(
 }
 
 /*
- * Tells what the key there is (Settings' wizards, ws199-p001 section
- * 4.1): "ok uid=N count=N" and, for one key, "name=HEX pin=0|1
+ * Tells what the key there is (for Settings' wizards): "ok uid=N count=N" and, for one key, "name=HEX pin=0|1
  * retries=N min=N" (the name hexadecimal, as the device gives it).
  */
 static int
@@ -954,7 +968,7 @@ main_key_pin(
 }
 
 /*
- * Resets the key (ws199-p001 section 4.5): the key is to be plugged in
+ * Resets the key: the key is to be plugged in
  * again (or held to the reader again), then at once the helper looks for
  * the credentials of every account it holds and resets it with the touch;
  * the lines of those it held are removed.  "ok uid=N removed=N".
@@ -1071,7 +1085,7 @@ main_all_keys(
 }
 
 /*
- * Tells whose the key there is (ws199-p001 section 4.2): the accounts
+ * Tells whose the key there is: the accounts
  * looked for are the one named, or with "-" every person's account that
  * may log in; the key is asked silently which of them it holds, and the
  * answer of the one it holds is checked against that account's own public
@@ -1294,7 +1308,7 @@ main_owner_group(
 	if (!usable || owners->group_count >= FIDO2_IDS_MAX)
 		return -1;
 
-	/* An account that turned its keys off for the screens owns none there (WS200). */
+	/* An account that turned its keys off for the screens owns none there. */
 	usable = main_key_method_on(name, account.pw_uid);
 	if (!usable)
 		return -1;
@@ -1440,7 +1454,7 @@ main_job_failed(
 
 /*
  * Sets the account's key's PIN and touch back to asked, under the account
- * files' lock (its last key went): the line keeps WS200's methods, or goes
+ * files' lock (its last key went): the line keeps the sign-in methods, or goes
  * when it is all defaults.  Returns 0 or an errno value.
  */
 static int
@@ -1528,7 +1542,7 @@ main_verify_reason(
 
 /*
  * Tells whether the account takes a security key on the login and locked
- * screens (WS200): fido2 among the methods of its options line (every
+ * screens: fido2 among the methods of its options line (every
  * method without one, or when the file does not read).
  */
 static int

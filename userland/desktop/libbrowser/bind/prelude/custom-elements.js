@@ -334,15 +334,25 @@
     var registry = OBJECT_CREATE(CustomElementRegistry.prototype);
     WEAK_MAP_SET(REGISTRY, registry, { __proto__: null, customElements: operations });
     windowValue('customElements', registry);
+    // Validates the nullable CustomElementRegistry member of a dictionary argument (ShadowRootInit / ElementCreationOptions).
+    function checkRegistryOption(options, method, iface, dict) {
+      var value;
+      if (options === null || options === undefined || (typeof options !== 'object' && typeof options !== 'function')) return;
+      value = options.customElementRegistry;
+      if (value !== undefined && value !== null && operationsOf(value) === null)
+        throw new SAFE_TYPE_ERROR("Failed to execute '" + method + "' on '" + iface + "': Failed to read the 'customElementRegistry' property from '" + dict + "': Failed to convert value to 'CustomElementRegistry'.");
+    }
     // createElement and createElementNS of this document build a defined custom element as they make it.  They stay operations of
     // Document.prototype, as the platform's are, and not members of the document itself.
     var createElementOriginal = createElement, createElementNSOriginal = createElementNS;
     def(g.Document.prototype, 'createElement', function createElement(localName) {
+      if (arguments.length >= 2) checkRegistryOption(arguments[1], 'createElement', 'Document', 'ElementCreationOptions');
       var element = REFLECT_APPLY(createElementOriginal, this, arguments);
       if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS && !element._ce) return make(element, 'createElement');
       return element;
     });
     def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {
+      if (arguments.length >= 3) checkRegistryOption(arguments[2], 'createElementNS', 'Document', 'ElementCreationOptions');
       var element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
       if (this === document && element && ns === NS && byName.has(element.localName) && !element._ce) return make(element, 'createElementNS');
       return element;
@@ -418,6 +428,11 @@
     } }.insertAdjacentHTML);
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;
-    if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow(init) { var root = REFLECT_APPLY(attach, this, arguments); watch(root); return root; });
+    if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow(init) {
+      checkRegistryOption(init, 'attachShadow', 'Element', 'ShadowRootInit');
+      var root = REFLECT_APPLY(attach, this, arguments);
+      watch(root);
+      return root;
+    });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { if (byName.size) upgradeTree(document); });
   })();

@@ -12,7 +12,8 @@
  * and a run that fails is recovered (CMD13, CMD12) and moved again one block
  * at a time.  It also checks the clock divisor a controller older than
  * version 3.00 is limited to, and the card size the driver takes from the
- * CSD of either version, with an unknown version left without a size.
+ * CSD of either version, with an unknown version left without a size, and
+ * that the CSD confirms whether the card is addressed by block or by byte.
  *
  * The build copies the driver with its include lines removed, and this file
  * includes that copy after the driver's own header and the few kernel types
@@ -58,9 +59,15 @@
 /* The most commands one test records. */
 #define LOG_MAX 512U
 
-/* The interrupt status bits the fake sets for a command and a data time-out. */
+/* The interrupt status bits the fake sets for command and data errors. */
 #define FAKE_COMMAND_TIMEOUT_ERROR 0x00010000U
+#define FAKE_COMMAND_CRC_ERROR 0x00020000U
 #define FAKE_DATA_TIMEOUT_ERROR 0x00100000U
+#define FAKE_DATA_CRC_ERROR 0x00200000U
+
+/* The R1 status bits the fake checks for a refused or corrupted ACMD6. */
+#define FAKE_R1_COM_CRC_ERROR 0x00800000U
+#define FAKE_R1_ILLEGAL_COMMAND 0x00400000U
 
 /* The kinds of request the driver serves. */
 enum bio_op {
@@ -157,6 +164,33 @@ static uint32_t card_address;
  */
 static uint32_t response_leftover;
 
+/*
+ * Whether the card is a high-capacity one, addressed by block, and how many
+ * of its next answers to ACMD41 say the opposite, as a bit does that was
+ * changed on the way: that answer has no CRC.
+ */
+static int card_high_capacity = 1;
+static unsigned card_flipped_answers;
+
+/*
+ * Errors the card reports in its status: the command whose answer carries
+ * them (12 for the automatic CMD12), the bits, how many answers to that
+ * command come before without them, and how many carry them.
+ */
+static uint32_t report_index;
+static uint32_t report_bits;
+static unsigned report_after;
+static unsigned report_remaining;
+
+/* Whether the card is still programming when a write's data has crossed the bus. */
+static int card_programs;
+
+/* Whether a card that programs goes on until it is reset; each question then takes a second. */
+static int card_never_programs;
+
+/* Whether the controller leaves the answer to the automatic CMD12 out of its registers. */
+static int stop_answer_lost;
+
 /* The request the driver is serving, or NULL. */
 static struct bio *served_bio;
 
@@ -183,6 +217,20 @@ static unsigned fault_remaining;
 /* A command the card fails to answer, and how many more times it does. */
 static uint32_t refuse_index;
 static unsigned refuse_remaining;
+
+/* The bus width the fake card is configured for (1 after CMD0, 4 after ACMD6). */
+static unsigned card_bus_width = 1U;
+
+/* A command whose response is corrupted on the bus after the card executed it. */
+static uint32_t corrupt_response_index;
+static unsigned corrupt_response_remaining;
+
+/* A command the controller leaves without any completion or error interrupt (ETIMEDOUT). */
+static uint32_t stall_index;
+static unsigned stall_remaining;
+
+/* Whether the fake card received a valid CMD8 since power-up or the last CMD0. */
+static int card_saw_cmd8;
 
 /* How many times each command was sent since the last clear, answered or not. */
 static unsigned issued_count[64];
@@ -239,6 +287,7 @@ static void fake_command(uint32_t index, uint32_t argument);
 static int card_answers(uint32_t index, uint32_t argument);
 static void insert_card(uint32_t serial, uint32_t maker);
 static void leave_card_working(void);
+static uint32_t reported_errors(uint32_t index);
 static void fake_next_block(void);
 static void fake_block_done(void);
 static void fake_buffer_write(uint32_t value);
@@ -269,6 +318,12 @@ static void test_check_answers(void);
 static void test_check_gone(void);
 static void test_reinitialize_errors(void);
 static void test_quiet_reattach(void);
+static void test_flipped_capacity(void);
+static void test_standard_capacity(void);
+static void test_reported_errors(void);
+static void test_acmd6_response_drop(void);
+static void test_reinit_cmd8_drop(void);
+static void report(uint32_t index, uint32_t bits, unsigned after, unsigned count);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
 static void make_csd_v2(uint32_t device_size, uint32_t response[CSD_WORDS]);
@@ -355,6 +410,19 @@ main(
 	test_check_gone();
 	test_reinitialize_errors();
 	test_quiet_reattach();
+
+	/* Runs the tests of how the card is addressed. */
+	test_flipped_capacity();
+	test_standard_capacity();
+
+	/* Runs the tests of the errors the card reports in its status. */
+	test_reported_errors();
+
+	/* Runs the tests of ACMD6 response drops and refusals. */
+	test_acmd6_response_drop();
+
+	/* Runs the tests of CMD8 drops, quiet single-try and ETIMEDOUT. */
+	test_reinit_cmd8_drop();
 
 	/* Reports the failed checks. */
 	if (failures != 0) {
@@ -641,10 +709,12 @@ kern_mmio_write32(
 		fake_command((value >> 24) & 0x3fU, fake_registers[REG_ARGUMENT / 4U]);
 		return;
 	case REG_CLOCK_CONTROL:
-		/* A reset of the data line ends the data phase; the reset ends at once. */
+		/* A reset of the data line ends the data phase; a full reset clears the host width. */
 		reset = (uint8_t)(value >> 24);
 		if ((reset & (SOFTWARE_RESET_DATA | SOFTWARE_RESET_ALL)) != 0)
 			data_active = 0;
+		if ((reset & SOFTWARE_RESET_ALL) != 0)
+			fake_registers[REG_HOST_CONTROL / 4U] &= ~(uint32_t)HOST_CONTROL_FOUR_BIT;
 		fake_registers[offset / 4U] = value & 0x00ffffffU;
 		return;
 	default:
@@ -664,8 +734,12 @@ fake_command(
 	int application;
 	int answered;
 
-	/* Counts the command, and fails one the test made the card refuse. */
+	/* Counts the command, and stalls or fails one the test injected a fault on. */
 	issued_count[index & 63U]++;
+	if (index == stall_index && stall_remaining != 0) {
+		stall_remaining--;
+		return;
+	}
 	if (index == refuse_index && refuse_remaining != 0) {
 		refuse_remaining--;
 		fake_status |= INT_ERROR | FAKE_COMMAND_TIMEOUT_ERROR;
@@ -693,14 +767,55 @@ fake_command(
 		response = 0x00000120U;
 		break;
 	case 41U:
-		/* ACMD41: powered up, high capacity. */
-		if (application)
-			response = 0xc0ff8000U;
+		/* ACMD41: a high-capacity card does not answer until it has seen a valid CMD8. */
+		if (application) {
+			if (card_high_capacity && !card_saw_cmd8) {
+				fake_status |= INT_ERROR | FAKE_COMMAND_TIMEOUT_ERROR;
+				return;
+			}
+			response = 0x80ff8000U;
+			if (card_high_capacity)
+				response |= OCR_HIGH_CAPACITY;
+			if (card_flipped_answers != 0) {
+				card_flipped_answers--;
+				response ^= OCR_HIGH_CAPACITY;
+			}
+		}
 		break;
 	case 0U:
-		/* CMD0 takes the card back to the idle state, without an address. */
+		/* CMD0 takes the card back to the idle state, without an address and on one line. */
 		card_address = 0;
 		card_state = 0;
+		card_bus_width = 1U;
+		card_saw_cmd8 = 0;
+		break;
+	case 8U:
+		/* CMD8: a high-capacity card echoes the voltage and check pattern; v1.x stays silent. */
+		if (card_high_capacity && argument == CMD8_ARGUMENT) {
+			card_saw_cmd8 = 1;
+			response = argument;
+		} else {
+			fake_status |= INT_ERROR | FAKE_COMMAND_TIMEOUT_ERROR;
+			return;
+		}
+		break;
+	case 6U:
+		/* ACMD6: switches the card's bus width unless R1 reports a refusal or error. */
+		if (application) {
+			response = 0x00000900U | reported_errors(6U);
+			if ((response & (CARD_ERRORS | FAKE_R1_COM_CRC_ERROR | FAKE_R1_ILLEGAL_COMMAND)) == 0) {
+				if ((argument & 3U) == ACMD6_FOUR_BIT) {
+					card_bus_width = 4U;
+				} else if ((argument & 3U) == 0U) {
+					card_bus_width = 1U;
+				}
+			}
+			if (index == corrupt_response_index && corrupt_response_remaining != 0) {
+				corrupt_response_remaining--;
+				fake_status |= INT_ERROR | FAKE_COMMAND_CRC_ERROR;
+				return;
+			}
+		}
 		break;
 	case 2U:
 		/* CMD2: the identity fills all four response words. */
@@ -727,8 +842,11 @@ fake_command(
 	case 13U:
 		/* CMD13: the state, and a card still programming finishes now. */
 		response = (card_state << CARD_STATE_SHIFT) | CARD_READY_FOR_DATA;
-		if (card_state == CARD_STATE_PROGRAM)
+		response |= reported_errors(13U);
+		if (card_state == CARD_STATE_PROGRAM && !card_never_programs)
 			card_state = CARD_STATE_TRANSFER;
+		if (card_never_programs)
+			host_time += 1000000U;
 		break;
 	case 12U:
 		/* CMD12 sent by the driver: the card stops and programs what it took. */
@@ -743,6 +861,8 @@ fake_command(
 		data_active = 1;
 		data_write = index == 24U || index == 25U;
 		data_block = argument;
+		if (!card_high_capacity)
+			data_block = argument / 512U;
 		data_count = 1;
 		if (index == 18U || index == 25U)
 			data_count = count;
@@ -755,7 +875,7 @@ fake_command(
 			card_state = CARD_STATE_RECEIVE;
 		fake_status |= INT_CMD_COMPLETE;
 		fake_next_block();
-		fake_registers[REG_RESPONSE0 / 4U] = 0x00000900U;
+		fake_registers[REG_RESPONSE0 / 4U] = 0x00000900U | reported_errors(index);
 		return;
 	default:
 		break;
@@ -806,6 +926,8 @@ insert_card(
 	card_address = 0;
 	card_state = 0;
 	card_app_command = 0;
+	card_bus_width = 1U;
+	card_saw_cmd8 = 0;
 	data_active = 0;
 }
 
@@ -819,9 +941,29 @@ leave_card_working(
 	/* Puts the card back and initializes it again. */
 	insert_card(1U, 3U);
 	sdhci_units[0].failed = 0;
-	error = controller_init(&sdhci_units[0]);
+	error = controller_init(&sdhci_units[0], 1);
 	check(error == 0, "the card the attach brought up is initialized again");
 	gone_count = 0;
+}
+
+/* Gives the error bits the next answer to a command carries, which a card reports once. */
+static uint32_t
+reported_errors(
+	uint32_t index)
+{
+	/* The errors belong to another command, or have all been reported. */
+	if (index != report_index || report_remaining == 0)
+		return 0;
+
+	/* Some answers come before the one with the errors. */
+	if (report_after != 0) {
+		report_after--;
+		return 0;
+	}
+
+	/* Reports the errors. */
+	report_remaining--;
+	return report_bits;
 }
 
 /* Readies the buffer for the next block of the run, or injects the fault. */
@@ -829,6 +971,20 @@ static void
 fake_next_block(
 	void)
 {
+	uint32_t host_control;
+	unsigned host_width;
+
+	/* A mismatched bus width between host and card fails every data block with a CRC error. */
+	host_control = (fake_registers[REG_HOST_CONTROL / 4U] >> (8U * (REG_HOST_CONTROL % 4U))) & 0xffU;
+	host_width = 1U;
+	if ((host_control & HOST_CONTROL_FOUR_BIT) != 0)
+		host_width = 4U;
+	if (host_width != card_bus_width) {
+		data_active = 0;
+		fake_status |= INT_ERROR | FAKE_DATA_CRC_ERROR;
+		return;
+	}
+
 	/* A fault aimed at this block of this command ends the data phase with an error. */
 	if (fault_remaining != 0 &&
 	    (data_command == fault_command || data_command == fault_command_other) &&
@@ -869,9 +1025,18 @@ fake_block_done(
 
 	/* The run is over; the controller stops it with CMD12 when told to. */
 	data_active = 0;
-	if (data_auto_stop)
+	if (data_auto_stop) {
 		log_command(12U, 0, 0, 0, 1);
+		if (!stop_answer_lost) {
+			fake_registers[REG_RESPONSE0 / 4U + 3U] =
+				(card_state << CARD_STATE_SHIFT) | CARD_READY_FOR_DATA | reported_errors(12U);
+		}
+	}
+
+	/* A written card may go on programming until it has been asked once. */
 	card_state = CARD_STATE_TRANSFER;
+	if (data_write && card_programs)
+		card_state = CARD_STATE_PROGRAM;
 	fake_status |= INT_TRANSFER_COMPLETE;
 }
 
@@ -1007,6 +1172,139 @@ submit(
 	return bio->error;
 }
 
+/* Has the card report errors in the answers to a command, and forgets the last test's commands. */
+static void
+report(
+	uint32_t index,
+	uint32_t bits,
+	unsigned after,
+	unsigned count)
+{
+	report_index = index;
+	report_bits = bits;
+	report_after = after;
+	report_remaining = count;
+	reset_log();
+}
+
+/*
+ * An error the card reports in its status fails the write that caused it,
+ * whichever answer carries it, and the write is tried again; what is not an
+ * error of the transfer changes nothing.
+ */
+static void
+test_reported_errors(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct bio bio;
+	int error;
+
+	leave_card_working();
+	fill_pattern(data, 4U, 31U);
+
+	/* A single write: the error in the status asked after it, and in the command's own answer. */
+	report(13U, 0x00080000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 2U, "reported: a block the card could not write is written again");
+	report(24U, 0x40000000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 2U, "reported: a refused write command is sent again");
+
+	/* An error that never goes away fails the request, and the card is kept. */
+	report(13U, 0x00200000U, 0, 1000U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	report_remaining = 0;
+	check(error != 0 && bio.transferred == 0, "reported: a block that is never written fails the request");
+	check(issued_count[24] == SD_TRANSFER_ATTEMPTS && sdhci_units[0].failed == 0,
+	      "reported: after its tries, with the card kept");
+
+	/* A run: the error in the answer to the automatic CMD12. */
+	report(12U, 0x00080000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 4U,
+	      "reported: a run whose stop reports an error is written a block at a time");
+	report(12U, 0x04000000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	check(error == 0 && issued_count[24] == 4U, "reported: so is a run that met a protected block");
+
+	/* A card still programming: the error comes with the answer after the programming. */
+	card_programs = 1;
+	report(13U, 0x00080000U, 1U, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	card_programs = 0;
+	check(error == 0 && issued_count[24] == 2U, "reported: an error after the programming is not missed");
+
+	/* The error comes with the answer given while the card still programs. */
+	card_programs = 1;
+	report(13U, 0x00080000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	card_programs = 0;
+	check(error == 0 && issued_count[24] == 2U, "reported: an error during the programming is not missed");
+
+	/* A card that never finishes programming is given up on, each try after its wait. */
+	card_programs = 1;
+	card_never_programs = 1;
+	report(0, 0, 0, 0);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	card_programs = 0;
+	card_never_programs = 0;
+	check(error == ETIMEDOUT && bio.transferred == 0 && issued_count[24] == SD_TRANSFER_ATTEMPTS,
+	      "reported: a card that never finishes programming fails the write");
+	leave_card_working();
+
+	/* The bits about the previous command are no error of the write. */
+	report(13U, 0x00c00000U, 0, 1U);
+	error = submit(BIO_WRITE, 40U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 1U, "reported: the bits of an earlier command do not fail a write");
+
+	/* A read that ends at the end of the card may report the block after it. */
+	report(12U, 0x80000000U, 0, 1U);
+	error = submit(BIO_READ, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[18] == 1U && issued_count[17] == 0,
+	      "reported: a read of the last blocks is not failed for reading ahead");
+
+	/* So may a write that ends there, in the answer to the stop or in the status after it. */
+	report(12U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: a write of the last blocks is not failed for the block after them");
+	report(13U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: nor when the status after the write tells of it");
+
+	/* Another error there still fails the run, and so does the bit anywhere else. */
+	report(12U, 0x80080000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 4U, 4U, data, &bio);
+	check(error == 0 && issued_count[24] == 4U, "reported: another error at the end is not missed");
+	report(12U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 5U, 4U, data, &bio);
+	check(error == 0 && issued_count[24] == 4U, "reported: the bit before the end fails the run");
+	report(13U, 0x80000000U, 0, 1U);
+	error = submit(BIO_WRITE, CARD_BLOCKS - 1U, 1U, data, &bio);
+	check(error == 0 && issued_count[24] == 2U, "reported: the bit fails a single block, which has no block after it in the run");
+
+	/* A controller that does not keep the stop's answer leaves older bits, which are not taken for one. */
+	report(0, 0, 0, 0);
+	leave_card_working();
+	reset_log();
+	stop_answer_lost = 1;
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	stop_answer_lost = 0;
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: a stop without an answer does not fail the run");
+
+	/* Nor is another value left in that register taken for one: its state is programming, under error bits. */
+	report(0, 0, 0, 0);
+	stop_answer_lost = 1;
+	fake_registers[REG_RESPONSE0 / 4U + 3U] = 0xffff0e00U;
+	error = submit(BIO_WRITE, 40U, 4U, data, &bio);
+	stop_answer_lost = 0;
+	check(error == 0 && issued_count[25] == 1U && issued_count[24] == 0,
+	      "reported: a register that holds no answer does not fail the run");
+}
+
 /* A 128-block write is one CMD25 with the count and the automatic CMD12. */
 static void
 test_write_run(
@@ -1024,7 +1322,7 @@ test_write_run(
 	check(bio.transferred == sizeof(data), "write run: every byte is reported moved");
 
 	/* The commands: CMD25 for the whole run, then the controller's CMD12. */
-	check(command_count == 2U, "write run: two commands");
+	check(command_count == 3U, "write run: three commands");
 	check(command_log[0].index == 25U, "write run: CMD25");
 	check(command_log[0].argument == 100U, "write run: at block 100");
 	check(command_log[0].count == 128U, "write run: block count 128");
@@ -1032,6 +1330,7 @@ test_write_run(
 	      "write run: multiple blocks, counted, stopped by the automatic CMD12");
 	check(command_log[1].index == 12U && command_log[1].automatic,
 	      "write run: the controller's CMD12 ends it");
+	check(command_log[2].index == 13U, "write run: the card's status is asked");
 
 	/* The card holds what was written. */
 	check(memcmp(card_data + 100U * 512U, data, sizeof(data)) == 0,
@@ -1083,7 +1382,7 @@ test_single_block(
 	reset_log();
 	error = submit(BIO_WRITE, 5U, 1U, data, &bio);
 	check(error == 0, "single write: the request succeeds");
-	check(command_count == 1U, "single write: one command");
+	check(command_count == 2U && command_log[1].index == 13U, "single write: one command and the status");
 	check(command_log[0].index == 24U, "single write: CMD24");
 	check(command_log[0].mode == 0, "single write: no multiple-block bits");
 
@@ -1119,12 +1418,12 @@ test_long_request(
 	check(error == 0, "long write: the request succeeds");
 
 	/* The runs: 128 blocks, then the 72 left. */
-	check(command_count == 4U, "long write: two runs, each with its CMD12");
+	check(command_count == 6U, "long write: two runs, each with its CMD12 and the status");
 	check(command_log[0].index == 25U && command_log[0].argument == 400U &&
 	      command_log[0].count == 128U,
 	      "long write: the first run is 128 blocks at block 400");
-	check(command_log[2].index == 25U && command_log[2].argument == 528U &&
-	      command_log[2].count == 72U,
+	check(command_log[3].index == 25U && command_log[3].argument == 528U &&
+	      command_log[3].count == 72U,
 	      "long write: the second run is 72 blocks at block 528");
 	check(memcmp(card_data + 400U * 512U, data, sizeof(data)) == 0,
 	      "long write: the card holds the data");
@@ -1673,6 +1972,125 @@ test_quiet_reattach(
 }
 
 /*
+ * A capacity bit that arrives flipped while the card is initialized again
+ * must not change where a write lands: the CSD does not confirm it, so the
+ * card is initialized once more, or given up when it never agrees.
+ */
+static void
+test_flipped_capacity(
+	void)
+{
+	static uint8_t data[512U];
+	static uint8_t before[512U];
+	struct disk *disk;
+	struct bio bio;
+	unsigned index;
+	int error;
+
+	/* Brings up a high-capacity card, and takes its address away. */
+	insert_card(1U, 3U);
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "flipped capacity: the card comes up");
+	insert_card(1U, 3U);
+
+	/* One flipped answer in the recovery: the block still lands in its place, and nowhere else. */
+	fill_pattern(data, 1U, 21U);
+	memcpy(before, card_data + 512U * 512U, sizeof(before));
+	reset_log();
+	card_flipped_answers = 1U;
+	error = submit(BIO_WRITE, 1U, 1U, data, &bio);
+	check(card_flipped_answers == 0, "flipped capacity: the flipped answer was given");
+	check(error == 0, "flipped capacity: the write succeeds after another initialization");
+	check(memcmp(card_data + 1U * 512U, data, sizeof(data)) == 0,
+	      "flipped capacity: the block is in its place");
+	check(memcmp(card_data + 512U * 512U, before, sizeof(before)) == 0,
+	      "flipped capacity: the block at the byte address is untouched");
+	for (index = 0; index < command_count; index++) {
+		if (command_log[index].index == 24U && command_log[index].argument != 1U)
+			check(0, "flipped capacity: no write goes to another address");
+	}
+
+	/* Answers that never agree with the CSD give the card up without a write. */
+	insert_card(1U, 3U);
+	reset_log();
+	card_flipped_answers = 1000U;
+	error = submit(BIO_WRITE, 1U, 1U, data, &bio);
+	card_flipped_answers = 0;
+	check(error != 0 && sdhci_units[0].failed != 0, "flipped capacity: a card that never agrees is given up");
+	check(memcmp(card_data + 512U * 512U, before, sizeof(before)) == 0,
+	      "flipped capacity: a card given up is not written");
+	leave_card_working();
+
+	/* A new card whose answer is flipped once or twice comes up at the same look. */
+	card_flipped_answers = 1U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "flipped capacity: a new card comes up after one flipped answer");
+	leave_card_working();
+	card_flipped_answers = 2U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "flipped capacity: and after two");
+	leave_card_working();
+
+	/* One that is flipped at every try of a look is refused, and comes up at the next look. */
+	card_flipped_answers = 3U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == EIO && disk == NULL && card_flipped_answers == 0, "flipped capacity: a new card is refused after three");
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "flipped capacity: and comes up at the next look");
+}
+
+/*
+ * A standard-capacity card has a version 1 CSD and is addressed by byte; an
+ * answer that calls it a high-capacity card is refused, and so is a block
+ * whose byte address does not fit in the argument.
+ */
+static void
+test_standard_capacity(
+	void)
+{
+	static uint8_t data[512U];
+	uint32_t saved_csd[CSD_WORDS];
+	struct disk *disk;
+	struct bio bio;
+	int error;
+
+	/* Puts in a 2 GiB standard-capacity card. */
+	memcpy(saved_csd, card_csd, sizeof(saved_csd));
+	make_csd_v1(4095U, 7U, 10U, card_csd);
+	card_high_capacity = 0;
+	insert_card(5U, 3U);
+
+	/* A flipped answer is refused. */
+	card_flipped_answers = 3U;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == EIO && disk == NULL, "standard capacity: a flipped answer at every try is refused");
+
+	/* The card's own answer brings it up. */
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "standard capacity: the card comes up");
+	check(fake_disk.d_block_count == 4194304U, "standard capacity: with the size of its CSD");
+	fill_pattern(data, 1U, 22U);
+	reset_log();
+	error = submit(BIO_WRITE, 3U, 1U, data, &bio);
+	check(error == 0 && command_log[0].index == 24U && command_log[0].argument == 3U * 512U,
+	      "standard capacity: a write names the byte");
+	check(memcmp(card_data + 3U * 512U, data, sizeof(data)) == 0,
+	      "standard capacity: the block is in its place");
+
+	/* The block 4 GiB and 512 bytes in would wrap around to block 1. */
+	reset_log();
+	error = submit(BIO_WRITE, 0x800001U, 1U, data, &bio);
+	check(error != 0 && issued_count[24] == 0, "standard capacity: an address past 4 GiB is refused");
+
+	/* Puts the first card back. */
+	memcpy(card_csd, saved_csd, sizeof(saved_csd));
+	card_high_capacity = 1;
+	insert_card(1U, 3U);
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "standard capacity: the high-capacity card comes up again");
+}
+
+/*
  * A controller older than version 3.00 holds the clock divisor in eight
  * bits: a slow target stops at 128, encoded in bits 15:8 with bits 7:6
  * clear, where a version 3.00 controller goes on to 512.
@@ -1835,4 +2253,246 @@ make_csd_v2(
 
 	/* Hands the CSD over as the controller would. */
 	pack_csd(csd, response);
+}
+
+/*
+ * Checks that ACMD6 response drops are retried, fall back through CMD0 and
+ * ultimately bring the card up on one line, and that only an explicit R1
+ * refusal stays on one line immediately.
+ */
+static void
+test_acmd6_response_drop(
+	void)
+{
+	static uint8_t write_data[512U];
+	static uint8_t read_data[512U];
+	struct disk *disk;
+	struct bio bio;
+	int error;
+
+	/* 1x dropped ACMD6 response: retried within the same init and succeeds on four lines. */
+	insert_card(1U, 3U);
+	corrupt_response_index = 6U;
+	corrupt_response_remaining = 1U;
+	reset_log();
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "acmd6 drop 1x: attach succeeds");
+	check(issued_count[0] == 1U && issued_count[6] == 2U,
+	      "acmd6 drop 1x: CMD0 sent once and ACMD6 retried once");
+	check(sdhci_units[0].card.bus_width == 4U && card_bus_width == 4U,
+	      "acmd6 drop 1x: host and card both on four lines");
+	fill_pattern(write_data, 1U, 31U);
+	error = submit(BIO_WRITE, 10U, 1U, write_data, &bio);
+	check(error == 0 && sdhci_units[0].failed == 0, "acmd6 drop 1x: write succeeds");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 10U, 1U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "acmd6 drop 1x: read succeeds with matching data");
+
+	/* 2x dropped ACMD6 response: retried twice within the same init and succeeds on four lines. */
+	insert_card(1U, 3U);
+	corrupt_response_index = 6U;
+	corrupt_response_remaining = 2U;
+	reset_log();
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "acmd6 drop 2x: attach succeeds");
+	check(issued_count[0] == 1U && issued_count[6] == 3U,
+	      "acmd6 drop 2x: CMD0 sent once and ACMD6 retried twice");
+	check(sdhci_units[0].card.bus_width == 4U && card_bus_width == 4U,
+	      "acmd6 drop 2x: host and card both on four lines");
+	fill_pattern(write_data, 1U, 32U);
+	error = submit(BIO_WRITE, 11U, 1U, write_data, &bio);
+	check(error == 0 && sdhci_units[0].failed == 0, "acmd6 drop 2x: write succeeds");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 11U, 1U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "acmd6 drop 2x: read succeeds with matching data");
+
+	/* 3x dropped ACMD6 response: first init fails with EIO, CMD0 reinit succeeds on four lines. */
+	insert_card(1U, 3U);
+	corrupt_response_index = 6U;
+	corrupt_response_remaining = 3U;
+	reset_log();
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "acmd6 drop 3x: attach succeeds after CMD0 reinit");
+	check(issued_count[0] == 2U && issued_count[6] == 4U,
+	      "acmd6 drop 3x: CMD0 sent twice and ACMD6 sent four times");
+	check(sdhci_units[0].card.bus_width == 4U && card_bus_width == 4U,
+	      "acmd6 drop 3x: host and card both on four lines");
+	fill_pattern(write_data, 1U, 33U);
+	error = submit(BIO_WRITE, 12U, 1U, write_data, &bio);
+	check(error == 0 && sdhci_units[0].failed == 0, "acmd6 drop 3x: write succeeds");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 12U, 1U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "acmd6 drop 3x: read succeeds with matching data");
+
+	/* ACMD6 drops every time: final init attempt skips ACMD6 and brings the card up on one line. */
+	insert_card(1U, 3U);
+	corrupt_response_index = 6U;
+	corrupt_response_remaining = 100U;
+	reset_log();
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "acmd6 drop always: attach succeeds on final 1-bit attempt");
+	check(issued_count[0] == 3U && issued_count[6] == 6U,
+	      "acmd6 drop always: three CMD0s and six ACMD6s before 1-bit fallback");
+	check(sdhci_units[0].card.bus_width == 1U && card_bus_width == 1U,
+	      "acmd6 drop always: host and card both on one line");
+	fill_pattern(write_data, 1U, 34U);
+	error = submit(BIO_WRITE, 13U, 1U, write_data, &bio);
+	check(error == 0 && sdhci_units[0].failed == 0, "acmd6 drop always: write succeeds in 1-bit mode");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 13U, 1U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "acmd6 drop always: read succeeds in 1-bit mode");
+
+	/* Reinitialization during I/O when ACMD6 drops every time also falls back to one line. */
+	corrupt_response_remaining = 0;
+	leave_card_working();
+	insert_card(1U, 3U);
+	corrupt_response_index = 6U;
+	corrupt_response_remaining = 100U;
+	reset_log();
+	fill_pattern(write_data, 1U, 35U);
+	error = submit(BIO_WRITE, 14U, 1U, write_data, &bio);
+	check(error == 0 && sdhci_units[0].failed == 0, "acmd6 reinit always: write succeeds in 1-bit mode");
+	check(issued_count[0] == 3U && issued_count[6] == 6U,
+	      "acmd6 reinit always: three CMD0s and six ACMD6s before 1-bit fallback");
+	check(sdhci_units[0].card.bus_width == 1U && card_bus_width == 1U,
+	      "acmd6 reinit always: host and card both on one line");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 14U, 1U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "acmd6 reinit always: read succeeds in 1-bit mode");
+	corrupt_response_remaining = 0;
+
+	/* Explicit R1 refusal (ILLEGAL_COMMAND): stays on one line immediately without retries. */
+	insert_card(1U, 3U);
+	report(6U, FAKE_R1_ILLEGAL_COMMAND, 0U, 1U);
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0, "acmd6 r1 refuse: attach succeeds");
+	check(issued_count[0] == 1U && issued_count[6] == 1U,
+	      "acmd6 r1 refuse: CMD0 sent once and ACMD6 sent once");
+	check(sdhci_units[0].card.bus_width == 1U && card_bus_width == 1U,
+	      "acmd6 r1 refuse: host and card both on one line");
+	fill_pattern(write_data, 1U, 36U);
+	error = submit(BIO_WRITE, 15U, 1U, write_data, &bio);
+	check(error == 0 && sdhci_units[0].failed == 0, "acmd6 r1 refuse: write succeeds in 1-bit mode");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 15U, 1U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "acmd6 r1 refuse: read succeeds in 1-bit mode");
+	report_remaining = 0;
+
+	leave_card_working();
+}
+
+/*
+ * Checks that CMD8 is retried up to three times on bus errors, sent only once
+ * when quiet, never retried on ETIMEDOUT, and never skips ACMD41.
+ */
+static void
+test_reinit_cmd8_drop(
+	void)
+{
+	static uint8_t write_data[4U * 512U];
+	static uint8_t read_data[4U * 512U];
+	struct disk *disk;
+	struct bio bio;
+	int error;
+
+	/* 1x dropped CMD8 during reinit: retried once and card recovers with I/O working. */
+	leave_card_working();
+	insert_card(1U, 3U);
+	fill_pattern(write_data, 4U, 41U);
+	reset_log();
+	refuse_index = 8U;
+	refuse_remaining = 1U;
+	gone_count = 0;
+	error = submit(BIO_WRITE, 700U, 4U, write_data, &bio);
+	check(error == 0 && gone_count == 0 && sdhci_units[0].failed == 0,
+	      "cmd8 drop 1x: write recovers instead of losing the card");
+	check(issued_count[8] == 2U, "cmd8 drop 1x: CMD8 sent twice");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 700U, 4U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "cmd8 drop 1x: subsequent read succeeds with matching data");
+	refuse_remaining = 0;
+
+	/* 2x dropped CMD8 during reinit: retried twice and card recovers with I/O working. */
+	leave_card_working();
+	insert_card(1U, 3U);
+	fill_pattern(write_data, 4U, 42U);
+	reset_log();
+	refuse_index = 8U;
+	refuse_remaining = 2U;
+	gone_count = 0;
+	error = submit(BIO_WRITE, 704U, 4U, write_data, &bio);
+	check(error == 0 && gone_count == 0 && sdhci_units[0].failed == 0,
+	      "cmd8 drop 2x: write recovers on third CMD8");
+	check(issued_count[8] == 3U, "cmd8 drop 2x: CMD8 sent three times");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 704U, 4U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "cmd8 drop 2x: subsequent read succeeds with matching data");
+	refuse_remaining = 0;
+
+	/* 3x dropped CMD8 during reinit: stops after three CMD8s, still tries ACMD41, then fails. */
+	leave_card_working();
+	insert_card(1U, 3U);
+	fill_pattern(write_data, 4U, 43U);
+	reset_log();
+	refuse_index = 8U;
+	refuse_remaining = 3U;
+	gone_count = 0;
+	error = submit(BIO_WRITE, 708U, 4U, write_data, &bio);
+	check(error != 0 && gone_count != 0 && sdhci_units[0].failed != 0,
+	      "cmd8 drop 3x: write fails after three dropped CMD8s");
+	check(issued_count[8] == 3U, "cmd8 drop 3x: CMD8 sent three times");
+	check(issued_count[41] >= 1U, "cmd8 drop 3x: ACMD41 is not skipped");
+	error = submit(BIO_READ, 708U, 4U, read_data, &bio);
+	check(error != 0, "cmd8 drop 3x: subsequent read fails on failed unit");
+	refuse_remaining = 0;
+
+	/* Quiet reattach with 1x dropped CMD8: sends CMD8 only once and does not skip ACMD41. */
+	insert_card(1U, 3U);
+	reset_log();
+	refuse_index = 8U;
+	refuse_remaining = 1U;
+	disk = &fake_disk;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error != 0 && disk == NULL, "cmd8 quiet 1x: quiet reattach fails after single CMD8 drop");
+	check(issued_count[8] == 1U, "cmd8 quiet 1x: CMD8 sent only once when quiet");
+	check(issued_count[41] >= 1U, "cmd8 quiet 1x: ACMD41 is not skipped");
+	refuse_remaining = 0;
+
+	/* Next quiet reattach without a fault succeeds and I/O works. */
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "cmd8 quiet 1x: next reattach succeeds");
+	fill_pattern(write_data, 4U, 44U);
+	error = submit(BIO_WRITE, 712U, 4U, write_data, &bio);
+	check(error == 0, "cmd8 quiet 1x: write succeeds after recovery");
+	memset(read_data, 0, sizeof(read_data));
+	error = submit(BIO_READ, 712U, 4U, read_data, &bio);
+	check(error == 0 && memcmp(read_data, write_data, sizeof(read_data)) == 0,
+	      "cmd8 quiet 1x: read succeeds after recovery");
+
+	/* CMD8 ETIMEDOUT: not retried, does not skip ACMD41, and fails the transfer. */
+	leave_card_working();
+	insert_card(1U, 3U);
+	fill_pattern(write_data, 4U, 45U);
+	reset_log();
+	stall_index = 8U;
+	stall_remaining = 1U;
+	gone_count = 0;
+	error = submit(BIO_WRITE, 716U, 4U, write_data, &bio);
+	check(error != 0 && gone_count != 0 && sdhci_units[0].failed != 0,
+	      "cmd8 etimedout: write fails without retrying CMD8");
+	check(issued_count[8] == 1U, "cmd8 etimedout: CMD8 sent only once");
+	check(issued_count[41] >= 1U, "cmd8 etimedout: ACMD41 is not skipped");
+	error = submit(BIO_READ, 716U, 4U, read_data, &bio);
+	check(error != 0, "cmd8 etimedout: subsequent read fails on failed unit");
+	stall_remaining = 0;
+
+	leave_card_working();
 }

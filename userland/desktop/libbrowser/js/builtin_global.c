@@ -232,11 +232,13 @@ js_builtin_evaluate_part(
 }
 
 /*
- * Evaluates source text made at run time (eval, the Function constructor) as
+ * Evaluates source text made at run time (the Function constructor) as
  * js_builtin_evaluate does, and gives the code the metadata of the script that
  * is running: its URL and whether its errors are muted, marked as made at run
  * time.  When the running script has none (the browser's own code), the new
- * code is marked as made at run time and has no URL and no trust.
+ * code is marked as made at run time and has no URL and no trust.  The caller
+ * has asked the host's policy (realm->compile_strings) already, so that one
+ * string is asked about, and reported, once.
  */
 int
 js_builtin_evaluate_dynamic(
@@ -250,13 +252,6 @@ js_builtin_evaluate_dynamic(
 	struct vm_cell *root;
 	vm_value metadata;
 	int status;
-
-	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
-	if (realm->compile_strings != NULL) {
-		status = realm->compile_strings(realm, source);
-		if (status != 0)
-			return status;
-	}
 
 	/* The script that is running, which the code made here belongs to (none: it has no URL and no trust). */
 	parent = vm_script_source_of(vm_running_source(realm));
@@ -683,7 +678,7 @@ global_eval(
 
 	/* The string as global code, with the global object as this. */
 	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source), NULL, VM_VALUE_UNDEFINED,
-	    vm_value_cell(realm->global), NULL, result);
+	    vm_value_cell(realm->shown), NULL, result);
 	if (status != 0)
 		return status;
 

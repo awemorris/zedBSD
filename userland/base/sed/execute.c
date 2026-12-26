@@ -31,6 +31,7 @@
  */
 
 #include "userland/base/sed/sed.h"
+#include "userland/base/common/command.h"
 #include "userland/base/common/multibyte.h"
 
 #include <errno.h>
@@ -110,6 +111,9 @@ struct state {
 	char *edit_target;
 	char *edit_temporary;
 
+	/* Set when the file being edited could not be read whole. */
+	int edit_read_failed;
+
 	/* The pattern space (and whether its last line had a newline). */
 	struct buffer space;
 	int space_newline;
@@ -143,7 +147,7 @@ static int command_selected(struct state *state, struct sed_command *command);
 static int range_selected(struct state *state, struct sed_command *command);
 static int address_matches(struct state *state, const struct sed_address *address);
 static int step_matches(unsigned long line, const struct sed_address *address);
-static int regex_match(struct state *state, regex_t *regex, const char *text, regmatch_t *matches, int flags);
+static int regex_match(struct state *state, regex_t *regex, const char *text, size_t groups, regmatch_t *matches, int flags);
 static void substitute(struct state *state, struct sed_command *command);
 static void add_replacement(struct buffer *out, const char *replacement, const char *text, const regmatch_t *matches);
 static void add_converted(struct buffer *out, const char *text, size_t length, struct case_state *conversion);
@@ -247,12 +251,27 @@ sed_execute(
 			break;
 	}
 
-	/* Succeeded: the file being edited replaced, the outputs flushed. */
+	/* Finishes any in-place edit and closes every named output file. */
 	finish_edit(&state);
 	close_outputs(&state);
-	if (state.quit_requested)
-		return state.exit_status;
-	return state.status;
+
+	/* Reports a quit status, preserving a write failure over a zero status. */
+	if (state.quit_requested) {
+		if (state.exit_status != 0)
+			return state.exit_status;
+		if (state.status != 0)
+			return state.status;
+
+		/* Succeeded: quit requested with status zero and no write failure. */
+		return 0;
+	}
+
+	/* Reports any read or write failure. */
+	if (state.status != 0)
+		return state.status;
+
+	/* Succeeded: the script completed without error. */
+	return 0;
 }
 
 /* Runs the script once over the pattern space; returns what to do next. */
@@ -645,6 +664,7 @@ address_matches(
 	struct state *state,
 	const struct sed_address *address)
 {
+	regmatch_t match;
 	int matched;
 
 	/* The address of its kind. */
@@ -658,7 +678,9 @@ address_matches(
 		matched = is_last(state);
 		break;
 	case SED_ADDRESS_REGEX:
-		matched = regex_match(state, address->regex, state->space.data, NULL, 0);
+		match.rm_so = 0;
+		match.rm_eo = (regoff_t)state->space.length;
+		matched = regex_match(state, address->regex, state->space.data, 1, &match, REG_STARTEND);
 		break;
 	case SED_ADDRESS_STEP:
 		matched = step_matches(state->line, address);
@@ -701,18 +723,18 @@ step_matches(
 
 /*
  * Matches a regex (NULL for the last one used) against text; matches, when
- * given, receives the groups.
+ * given, receives up to groups entries.
  */
 static int
 regex_match(
 	struct state *state,
 	regex_t *regex,
 	const char *text,
+	size_t groups,
 	regmatch_t *matches,
 	int flags)
 {
 	int result;
-	size_t groups;
 
 	/* The empty regex is the last one used. */
 	if (regex == NULL)
@@ -722,9 +744,6 @@ regex_match(
 	state->last_regex = regex;
 
 	/* Succeeded: whether it matched. */
-	groups = 0;
-	if (matches != NULL)
-		groups = MATCH_GROUPS;
 	result = regexec(regex, text, groups, matches, flags);
 	if (result != 0)
 		return 0;
@@ -779,7 +798,7 @@ substitute(
 			flags |= REG_NOTBOL;
 		matches[0].rm_so = (regoff_t)start;
 		matches[0].rm_eo = (regoff_t)length;
-		matched = regex_match(state, s->regex, text, matches, flags);
+		matched = regex_match(state, s->regex, text, MATCH_GROUPS, matches, flags);
 		if (!matched)
 			break;
 		match_start = (size_t)matches[0].rm_so;
@@ -1305,7 +1324,11 @@ static void
 fill_ahead(
 	struct state *state)
 {
+	const char *name;
 	int read;
+	int failed;
+	int saved_errno;
+	int compare;
 
 	/* A line read ahead already. */
 	if (state->have_ahead)
@@ -1322,6 +1345,20 @@ fill_ahead(
 		if (read) {
 			state->have_ahead = 1;
 			return;
+		}
+
+		/* Reports a read failure before closing the stream. */
+		saved_errno = errno;
+		failed = ferror(state->stream);
+		if (failed) {
+			name = state->stream_name;
+			compare = strcmp(name, "-");
+			if (compare == 0)
+				name = "standard input";
+			fprintf(stderr, "sed: couldn't read %s: %s\n", name,
+				strerror(saved_errno));
+			state->status = 2;
+			state->edit_read_failed = 1;
 		}
 
 		/* At its end, the next file. */
@@ -1531,32 +1568,49 @@ start_edit(
 	state->out.missing_newline = 0;
 	state->edit_target = target;
 	state->edit_temporary = temporary;
+	state->edit_read_failed = 0;
 	return 1;
 }
 
 /*
  * Finishes editing a file (-i): the original is renamed to the backup name
- * when -i has a suffix, and the temporary file takes its place.
+ * when -i has a suffix, and the temporary file takes its place.  An input
+ * that was not read whole, or an output that was not written whole, is
+ * dropped, and the original stays.
  */
 static void
 finish_edit(
 	struct state *state)
 {
 	char *backup;
+	int write_failed;
 	int result;
 
 	/* Nothing is being edited. */
 	if (state->edit_target == NULL)
 		return;
 
-	/* The output is complete. */
+	/* The output is complete; an earlier write that failed counts too. */
+	write_failed = ferror(state->out.stream);
 	result = fclose(state->out.stream);
+	if (write_failed && result == 0)
+		result = EOF;
 	state->out.stream = stdout;
 	state->out.missing_newline = 0;
 	if (result != 0) {
 		fprintf(stderr, "sed: couldn't write %s: %s\n",
 			state->edit_temporary, strerror(errno));
 		state->status = STATUS_PANIC;
+	}
+
+	/* An edit that is not whole is dropped, and the original stays. */
+	if (result != 0 || state->edit_read_failed) {
+		unlink(state->edit_temporary);
+		free(state->edit_target);
+		free(state->edit_temporary);
+		state->edit_target = NULL;
+		state->edit_temporary = NULL;
+		return;
 	}
 
 	/* The original kept under the backup name. */
@@ -1831,18 +1885,24 @@ buffer_reserve(
 		buffer->data[0] = '\0';
 }
 
-/* Flushes standard output and closes the files of w. */
+/* Closes every file of w, reporting write failures without closing standard streams. */
 static void
 close_outputs(
 	struct state *state)
 {
 	struct sed_output *output;
 
-	/* Standard output, then each file. */
-	fflush(stdout);
+	/*
+	 * Closes each named output file without closing stdout or stderr twice.
+	 * Standard output is flushed and checked by command_finish_output in main.
+	 * A failure on one file does not stop the rest from being closed.
+	 */
 	for (output = state->program->outputs; output != NULL;
 	     output = output->next) {
-		if (output->stream != stdout && output->stream != stderr)
-			fclose(output->stream);
+		if (output->stream != stdout && output->stream != stderr) {
+			state->status = command_finish_stream(output->stream,
+							      output->name,
+							      state->status);
+		}
 	}
 }

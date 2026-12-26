@@ -9,3 +9,5 @@ msg	Wait	待つ
 msg	Stop script	スクリプトを止める
 # userland/desktop/locale/browser.keys:8
 msg	this page	このページ
+# userland/desktop/browser/shell/tabs.c:470
+msg	New Tab	新しいタブ

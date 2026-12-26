@@ -524,10 +524,31 @@ struct cascade_hints {
 	struct wb_arena arena;
 };
 
+/*
+ * Pre-animation layer image counts and per-list written masks for stacked
+ * background and mask animations on one element.
+ */
+struct cascade_animation_layers {
+	int bg_images;
+	int mask_images;
+	unsigned int bg_written;
+	unsigned int mask_written;
+};
+
+/*
+ * One keyframe's offset and original index while grouping CSS keyframes
+ * that share an offset, timing function, and composition mode.
+ */
+struct cascade_keyframe_slot {
+	float offset;
+	size_t index;
+};
+
 /* The kinds of the texts kept parsed: one presentational hint's declaration, and a style attribute's. */
 enum cascade_hint_kind {
 	CASCADE_HINT_PRESENTATIONAL,
 	CASCADE_HINT_STYLE,
+	CASCADE_HINT_STYLE_QUIRKS,
 	CASCADE_HINT_KINDS
 };
 
@@ -543,6 +564,8 @@ struct cascade_work {
 	/* The zoom of the element being styled: the product through its ancestors, and its own factor. */
 	float zoom_eff;
 	float zoom_rel;
+	/* Whether the element being styled has a vertical writing mode (for cqi/cqb and vi/vb). */
+	int vertical;
 	struct wb_vector class_keys;
 	struct wb_vector candidates;
 	/* The candidates in rule order (cascade_merge_runs). */
@@ -632,11 +655,14 @@ struct cascade_work {
 	const struct dom_node *apply_tree;
 	/* While the animations are applied: the properties an !important declaration sets, by cascade_animation_key (NULL: none). */
 	const unsigned char *animation_held;
+	/* While the animations are applied: the sorted matches of the element being styled, for revert in keyframes. */
+	const struct cascade_match *animation_matches;
+	size_t animation_match_count;
 	/* The custom property declarations the animations of the element being styled show now (the cascade is computed again with them), and whether that second computation runs. */
 	const struct css_declaration *anim_customs[CASCADE_ANIM_CUSTOMS];
 	int anim_custom_count;
 	int anim_custom_again;
-	/* The values the animations mix of registered custom properties, as declarations anim_customs points at (by the same place). */
+	/* The declarations anim_customs points at, by the same place: a mix of a registered custom property's values, or a copy of a keyframe's. */
 	struct css_declaration anim_mixed[CASCADE_ANIM_CUSTOMS];
 	struct css_token anim_mixed_tokens[CASCADE_ANIM_CUSTOMS][CASCADE_ANIM_MIXED_TOKENS];
 	/*
@@ -1145,11 +1171,35 @@ static const struct cascade_hint_keyword cascade_table_align[] = {
 	{ NULL, NULL }
 };
 
+static const struct cascade_hint_keyword cascade_hr_align[] = {
+	{ "left", "margin-left:0;margin-right:auto;" },
+	{ "right", "margin-left:auto;margin-right:0;" },
+	{ "center", "margin-left:auto;margin-right:auto;" },
+	{ "middle", "margin-left:auto;margin-right:auto;" },
+	{ NULL, NULL }
+};
+
 static const struct cascade_hint_keyword cascade_text_align[] = {
-	{ "left", "text-align:left;" },
-	{ "right", "text-align:right;" },
-	{ "center", "text-align:center;" },
-	{ "justify", "text-align:justify;" },
+	{ "left", "text-align:-webkit-left;" },
+	{ "right", "text-align:-webkit-right;" },
+	{ "center", "text-align:-webkit-center;" },
+	{ "middle", "text-align:-webkit-center;" },
+	{ NULL, NULL }
+};
+
+/* The align words of a part of a table, which has one more. */
+static const struct cascade_hint_keyword cascade_part_align[] = {
+	{ "left", "text-align:-webkit-left;" },
+	{ "right", "text-align:-webkit-right;" },
+	{ "center", "text-align:-webkit-center;" },
+	{ "middle", "text-align:-webkit-center;" },
+	{ "absmiddle", "text-align:center;" },
+	{ NULL, NULL }
+};
+
+/* The align word of the other elements that is not a value of text-align. */
+static const struct cascade_hint_keyword cascade_plain_align[] = {
+	{ "middle", "text-align:center;" },
 	{ NULL, NULL }
 };
 
@@ -1177,6 +1227,31 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
+/* A <ul>'s legacy type attribute. */
+static const struct cascade_hint_keyword cascade_ul_type[] = {
+	{ "disc", "list-style-type:disc;" },
+	{ "circle", "list-style-type:circle;" },
+	{ "square", "list-style-type:square;" },
+	{ "none", "list-style-type:none;" },
+	{ NULL, NULL }
+};
+
+/* An <ol>'s legacy type attribute (only decimal is supported here). */
+static const struct cascade_hint_keyword cascade_ol_type[] = {
+	{ "1", "list-style-type:decimal;" },
+	{ NULL, NULL }
+};
+
+/* An <li>'s legacy type attribute. */
+static const struct cascade_hint_keyword cascade_li_type[] = {
+	{ "1", "list-style-type:decimal;" },
+	{ "disc", "list-style-type:disc;" },
+	{ "circle", "list-style-type:circle;" },
+	{ "square", "list-style-type:square;" },
+	{ "none", "list-style-type:none;" },
+	{ NULL, NULL }
+};
+
 /* How the bare numbers of an SVG presentation attribute are read: as the CSS parser reads them, as one length in pixels, or as transform-origin's lengths in pixels. */
 #define CASCADE_SVG_VALUE	0
 #define CASCADE_SVG_LENGTH	1
@@ -1196,10 +1271,12 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
 	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
-	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
+	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("stroke-dashoffset", 0), CASCADE_SVG_HINT("stroke-dasharray", 0),
+	CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("clip-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
-	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
+	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN),
+	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1224,19 +1301,43 @@ static int cascade_collect_entry(struct css_engine *engine, struct dom_element *
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
 static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
+static const struct css_style *cascade_quirks_color(struct css_engine *engine, const struct dom_element *element);
+static const struct dom_element *cascade_document_body(struct css_engine *engine, const struct dom_element *element);
+static int cascade_quirks_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_input_is_image(const struct dom_element *element);
+static int cascade_picture_type_supported(const struct vm_string *value);
+static const struct dom_element *cascade_picture_source(struct css_engine *engine, const struct dom_element *element);
+static int cascade_dimension_number(const struct vm_string *value, size_t *first_out, size_t *last_out);
+static int cascade_hint_aspect_ratio(struct wb_units *units, const struct vm_string *width_value, const struct vm_string *height_value);
+static int cascade_hint_pixel_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_cellspacing(struct wb_units *units, const struct vm_string *value);
+static int cascade_parse_table_border(const struct vm_string *value);
+static int cascade_table_has_bordercolor(const struct dom_element *table);
+static int cascade_table_rules(const struct dom_element *table);
+static int cascade_table_frame(const struct dom_element *table);
+static int cascade_hint_uint(struct wb_units *units, const char *property, unsigned int number);
+static int cascade_hint_font_size(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_hr_size(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_pixels(const struct vm_string *value);
+static int cascade_hint_body_margin(struct wb_units *units, const struct dom_element *element, const char *first, const char *second, const char *before, const char *after);
+static const struct dom_element *cascade_cell_table(const struct dom_element *element);
 static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
 static int cascade_svg_transform_has_units(const char *text);
+static int cascade_hint_hex_digit(uint16_t unit);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_url(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_size(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_white(uint16_t unit);
 static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
 static int cascade_svg_hint_of(const struct vm_string *name);
-static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
+static int cascade_hint_add(struct css_engine *engine, struct dom_element *element, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
+static int cascade_inline_quirks(const struct dom_element *element);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
 static int cascade_names_urls(const struct css_declaration *declarations, size_t count);
 static void cascade_hints_init(struct cascade_hints *hints);
@@ -1318,6 +1419,9 @@ static int cascade_write_token(struct wb_units *out, const struct css_token *tok
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
+static float cascade_zoom_factor(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, int *has_pending);
+static void cascade_zoom_scale_inherited(struct css_style *style, float factor);
+static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
 static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
@@ -1332,6 +1436,8 @@ static struct css_length cascade_calc_top(struct css_engine *engine, const struc
 static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
 static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
 static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
+static int cascade_container_has_axes(const struct css_style *style, unsigned axes);
+static void cascade_container_hide_axis(const struct css_style *style, float *width, float *height);
 static int cascade_container_named(const struct vm_string *names, const struct vm_string *name);
 static void cascade_container_note(struct css_engine *engine, int found);
 static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
@@ -1407,6 +1513,7 @@ static int cascade_required(const struct dom_element *element, int *required);
 static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_gauge_size(const struct dom_element *element, struct css_style *style, const struct cascade_match *matches, size_t count);
+static int cascade_auto_direction_control(const struct dom_element *element);
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
@@ -1429,7 +1536,7 @@ static int cascade_paint_color(struct css_engine *engine, struct dom_element *el
 static int cascade_is_link(const struct css_engine *engine, const struct dom_element *element);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
-static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
+static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
 static int cascade_names_exact(const struct dom_element *element);
@@ -1464,7 +1571,7 @@ static unsigned cascade_name_finish(struct css_engine *engine, struct dom_elemen
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static int cascade_state_scope(struct css_engine *engine, struct dom_element *element, unsigned features, unsigned *scope);
 static int cascade_pseudos_scope(struct css_engine *engine, struct dom_element *element, uint64_t pseudos, unsigned features, unsigned *scope);
-static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
+static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_attribute_reaches(const struct dom_element *element, const struct vm_string *attribute);
 static uint64_t cascade_attribute_pseudos(const struct vm_string *attribute);
 static int cascade_folded_atom(struct css_engine *engine, const struct vm_string *string, struct vm_string **atom);
@@ -1504,6 +1611,7 @@ static int cascade_host_matches(struct css_engine *engine, struct dom_element *e
 static struct dom_element *cascade_previous_element(struct dom_element *element);
 static struct dom_element *cascade_next_element(struct dom_element *element);
 static void cascade_apply(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
+static void cascade_svg_side_taken(struct css_style *style, int property);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
@@ -1515,6 +1623,7 @@ static struct css_length cascade_length_unheld(struct css_engine *engine, const 
 static struct css_length cascade_length_resolve(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
 static struct css_length cascade_length_limit(struct css_length length);
 static struct css_length cascade_nonnegative(struct css_length length);
+static float cascade_snap_line_width(float width);
 static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
 static void cascade_shape_edges(int edges, struct css_length *inset);
@@ -1530,6 +1639,7 @@ static const struct css_subgrid_names *cascade_subgrid_names(struct css_engine *
 static const char *cascade_declared(struct css_engine *engine, const struct css_style *style, const struct css_value *value);
 static void cascade_text_shadow(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_align(struct css_style *style, unsigned bit, int *field, int keyword);
+static void cascade_stroke_dasharray(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_tracks_copy(struct css_track *copy, const struct css_track *tracks, int count);
 static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_track **tracks, int *count, struct css_track_repeat *repeat);
 static const struct css_line_names *cascade_line_names(struct css_engine *engine, const struct css_value *value);
@@ -1581,12 +1691,30 @@ static void cascade_animation_flush(struct css_engine *engine, struct css_style 
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
+static void cascade_offset_path_add(struct css_engine *engine, const struct css_offset_path *under, struct css_style *value);
+static int cascade_offset_path_mix(struct css_intern *intern, struct css_calc_holder *holder, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
+static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
+static int cascade_keyframe_slot_cmp(const void *left, const void *right);
+static int cascade_keyframe_timing_equal(const struct vm_string *a, const struct vm_string *b);
+static void cascade_keyframe_meta(const struct css_keyframe *frame, const struct css_animation *animation, const struct vm_string **timing_out, int *composite_out);
+static int cascade_keyframes_written_later(const struct css_keyframes_rule *rule, size_t place, const struct css_declaration *declaration);
+static const struct css_keyframes_rule *cascade_keyframes_merged(const struct css_keyframes_rule *rule, const struct css_animation *animation, struct wb_arena *arena);
 static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
+static void cascade_animation_apply_decl(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
+static int cascade_length_mix(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
+static int cascade_animation_layer_size(struct css_calc_holder *holder, int from_keyword, const struct css_length *from_width, const struct css_length *from_height, int to_keyword, const struct css_length *to_width, const struct css_length *to_height, float share, int *out_keyword, struct css_length *out_width, struct css_length *out_height);
+static int cascade_animation_mask_entry(struct css_calc_holder *holder, const struct css_mask_more *from, int a, const struct css_mask_more *to, int b, int group, float share, struct css_mask_more *out, int slot);
+static void cascade_animation_mask_take(struct css_mask_more *to, int to_slot, const struct css_mask_more *from, int from_slot, int group, int count);
+static void cascade_animation_mask_add(struct css_calc_holder *holder, const struct css_mask_more *under, int group, struct css_mask_more *value);
+static void cascade_animation_mask_mix(struct css_calc_holder *holder, const struct css_mask_more *from, const struct css_mask_more *to, const struct css_mask_more *under, int sum_from, int sum_to, int group, float share, struct css_mask_more *out);
+static void cascade_animation_mask_under(const struct css_mask_more *own, int image_count, unsigned int written, struct css_mask_more *under);
+static void cascade_animation_mask_frame(struct css_engine *engine, struct css_style *work, const struct css_style *parent, const struct css_keyframe *frame, int group, const struct css_mask_more *own, struct css_mask_more *out);
+static void cascade_animation_mask_keep(struct css_engine *engine, struct css_style *style, const struct css_mask_more *more);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
 static int cascade_painted_reads_same(const struct css_style *kept, const struct css_style *style);
@@ -1661,6 +1789,7 @@ cascade_work_init(
 	wb_vector_init(&work->filter_chain, sizeof(struct dom_element *));
 	cascade_hints_init(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_init(&work->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_init(&work->hints[CASCADE_HINT_STYLE_QUIRKS]);
 }
 
 /* Frees what the state of a cascade holds: its buffers, the ancestor filter, the memo of @scope roots and the memo of custom property names. */
@@ -1690,6 +1819,7 @@ cascade_work_release(
 	work->custom_memo = NULL;
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE_QUIRKS]);
 }
 
 /* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
@@ -1813,6 +1943,7 @@ css_engine_create(
 	wb_arena_init(&created->arena, 0);
 	cascade_hints_init(&created->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_init(&created->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_init(&created->hints[CASCADE_HINT_STYLE_QUIRKS]);
 	wb_units_init(&created->hint_pending);
 	wb_vector_init(&created->hint_pending_texts, sizeof(struct cascade_hint_pending));
 	created->atom_id = css_atom_from_ascii(heap, "id");
@@ -1881,6 +2012,7 @@ css_engine_destroy(
 	free(engine->home->class_table);
 	cascade_hints_release(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&engine->home->hints[CASCADE_HINT_STYLE]);
+	cascade_hints_release(&engine->home->hints[CASCADE_HINT_STYLE_QUIRKS]);
 	wb_units_release(&engine->home->hint_pending);
 	wb_vector_release(&engine->home->hint_pending_texts);
 	free(engine->has_entries);
@@ -2434,6 +2566,8 @@ cascade_registration_holds(
 	size_t index;
 
 	entry = wb_vector_at(&engine->sheets, registration->sheet);
+	if (entry->scope != NULL)
+		return 0;
 	if (entry->media_count == 0 && registration->rule->media == NULL)
 		return 1;
 	cascade_media_env(engine, &env);
@@ -3203,6 +3337,7 @@ cascade_media_env(
 	env->rem = CSS_MEDIA_EM_PIXELS;
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
+	env->vertical = 0;
 }
 
 /*
@@ -3390,7 +3525,8 @@ css_engine_container_unkept(
  * kept styles, the stale ones too (their values are what a recomputed style
  * is compared with), and the styles moved aside for what a change starts
  * from, are the only owners it marks; the layout trees keep copies of their
- * own.
+ * own of these values (a box's effects and its offset-path), and hold the
+ * engine for the others.
  */
 size_t
 css_engine_sweep_values(
@@ -3557,8 +3693,8 @@ css_engine_arena_bytes(
 	const struct css_engine *engine)
 {
 	return engine->home->stat_arena + engine->home->held_idle_bytes + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots) +
-	    wb_arena_bytes(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE].arena) +
-	    (engine->home->hints[CASCADE_HINT_PRESENTATIONAL].capacity + engine->home->hints[CASCADE_HINT_STYLE].capacity) * sizeof(struct cascade_hint);
+	    wb_arena_bytes(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE_QUIRKS].arena) +
+	    (engine->home->hints[CASCADE_HINT_PRESENTATIONAL].capacity + engine->home->hints[CASCADE_HINT_STYLE].capacity + engine->home->hints[CASCADE_HINT_STYLE_QUIRKS].capacity) * sizeof(struct cascade_hint);
 }
 
 /*
@@ -4907,7 +5043,9 @@ css_style_makes_context(
 	/* The effects that paint the box and its content as one. */
 	masked = css_style_masked(style);
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
-	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 ||
+	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 ||
+	    style->offset_path != NULL ||
+	    style->isolation != 0 || style->mix_blend_mode != 0 ||
 	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
 	    masked)
 		return 1;
@@ -5005,6 +5143,7 @@ css_style_paint_only(
 	mixed.outline_width = kept->outline_width;
 	mixed.outline_width_cascaded = kept->outline_width_cascaded;
 	mixed.outline_style = kept->outline_style;
+	mixed.outline_style_auto = kept->outline_style_auto;
 	mixed.outline_style_declared = kept->outline_style_declared;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
@@ -5051,6 +5190,7 @@ css_style_paint_only(
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 		mixed.transform_origin_z = kept->transform_origin_z;
+		memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -5255,6 +5395,8 @@ css_style_svg_paint_take(
 	style->stroke_linecap = from->stroke_linecap;
 	style->stroke_linejoin = from->stroke_linejoin;
 	style->fill_rule = from->fill_rule;
+	style->clip_rule = from->clip_rule;
+	style->mask_type = from->mask_type;
 	style->text_anchor = from->text_anchor;
 	style->dominant_baseline = from->dominant_baseline;
 	style->fill_url = from->fill_url;
@@ -5274,6 +5416,8 @@ css_style_svg_paint_same(
 	    style->stroke_kind == from->stroke_kind && style->fill_opacity == from->fill_opacity && style->stroke_opacity == from->stroke_opacity &&
 	    memcmp(&style->stroke_width, &from->stroke_width, sizeof(style->stroke_width)) == 0 && style->stroke_miterlimit == from->stroke_miterlimit &&
 	    style->stroke_linecap == from->stroke_linecap && style->stroke_linejoin == from->stroke_linejoin && style->fill_rule == from->fill_rule &&
+	    style->clip_rule == from->clip_rule &&
+	    style->mask_type == from->mask_type &&
 	    style->text_anchor == from->text_anchor && style->dominant_baseline == from->dominant_baseline && style->fill_url == from->fill_url &&
 	    style->stroke_url == from->stroke_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
 	    style->stroke_url_fallback == from->stroke_url_fallback;
@@ -5464,10 +5608,12 @@ cascade_img_shown(
 {
 	struct css_style shown;
 
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL || kept->visibility == style->visibility)
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL ||
+	    (kept->visibility == style->visibility && kept->visibility_collapse == style->visibility_collapse))
 		return 0;
 	memcpy(&shown, style, sizeof(shown));
 	shown.visibility = kept->visibility;
+	shown.visibility_collapse = kept->visibility_collapse;
 	return css_style_paint_only(kept, &shown, root, pseudo_takes);
 }
 
@@ -6461,6 +6607,104 @@ cascade_author_decorates(
 	return 0;
 }
 
+/* Computes the winning zoom factor from the cascade list, honoring CSS-wide keywords and reverts. */
+static float
+cascade_zoom_factor(
+	struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_style *parent,
+	const struct cascade_match *matches,
+	size_t count,
+	int *has_pending)
+{
+	const struct cascade_match *applied;
+	struct css_length zoom_ratio;
+	float basis_zoom;
+	float zoom_factor;
+	float zoom_rel;
+	size_t index;
+	int kind;
+
+	/* Walks the cascade list in order so later declarations override earlier ones. */
+	zoom_rel = 1.0f;
+	for (index = 0; index < count; index++) {
+		if (matches[index].declaration->property == CSS_PROP_PENDING) {
+			if (has_pending != NULL)
+				*has_pending = 1;
+			continue;
+		}
+		if (matches[index].declaration->property != CSS_PROP_ZOOM)
+			continue;
+
+		/* Resolves revert and revert-layer before inspecting the value. */
+		applied = cascade_reverted(style, matches, index);
+		kind = applied->declaration->value.kind;
+		if (kind == CSS_VALUE_INHERIT) {
+			zoom_rel = parent != NULL ? parent->zoom : 1.0f;
+		} else if (kind == CSS_VALUE_INITIAL ||
+		    kind == CSS_VALUE_UNSET ||
+		    cascade_reverts(applied)) {
+			zoom_rel = 1.0f;
+		} else if (kind == CSS_VALUE_LENGTH &&
+		    applied->declaration->value.unit == CSS_DUNIT_CALC &&
+		    applied->declaration->value.calc != NULL) {
+			basis_zoom = parent != NULL ? parent->zoom_eff : engine->base_zoom;
+			engine->work.zoom_eff = basis_zoom;
+			zoom_ratio = cascade_calc_top(engine, applied->declaration->value.calc, style->font_size, 0.0f);
+			zoom_factor = basis_zoom != 0.0f ? zoom_ratio.value / basis_zoom : zoom_ratio.value;
+			if (!isnan(zoom_factor) && zoom_factor > 0.0f) {
+				zoom_rel = zoom_factor;
+			} else {
+				zoom_rel = 1.0f;
+			}
+		} else if (applied->declaration->value.number > 0.0f) {
+			zoom_rel = applied->declaration->value.number;
+		}
+	}
+
+	/* Reports the winning relative zoom factor. */
+	return zoom_rel;
+}
+
+/* Scales inherited pixel lengths from the parent's zoom space into the element's own zoom space. */
+static void
+cascade_zoom_scale_inherited(
+	struct css_style *style,
+	float factor)
+{
+	int shadow;
+
+	/* Scales each inherited pixel-valued property by the relative zoom change. */
+	style->font_size *= factor;
+	if (style->line_height.unit == CSS_UNIT_PX)
+		style->line_height.value *= factor;
+	if (style->text_indent.unit == CSS_UNIT_PX)
+		style->text_indent.value *= factor;
+	if (style->letter_spacing.unit == CSS_UNIT_PX)
+		style->letter_spacing.value *= factor;
+	if (style->word_spacing.unit == CSS_UNIT_PX)
+		style->word_spacing.value *= factor;
+	if (style->text_underline_offset.unit == CSS_UNIT_PX)
+		style->text_underline_offset.value *= factor;
+	if (style->text_target.line_height.unit == CSS_UNIT_PX)
+		style->text_target.line_height.value *= factor;
+	if (style->text_target.text_indent.unit == CSS_UNIT_PX)
+		style->text_target.text_indent.value *= factor;
+	if (style->text_target.letter_spacing.unit == CSS_UNIT_PX)
+		style->text_target.letter_spacing.value *= factor;
+	if (style->text_target.word_spacing.unit == CSS_UNIT_PX)
+		style->text_target.word_spacing.value *= factor;
+	if (style->tab_size.unit == CSS_UNIT_PX)
+		style->tab_size.value *= factor;
+	style->border_spacing[0] *= factor;
+	style->border_spacing[1] *= factor;
+	for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
+		style->text_shadows[shadow].x *= factor;
+		style->text_shadows[shadow].y *= factor;
+		style->text_shadows[shadow].blur *= factor;
+	}
+}
+
 /* Computes the style of an element, or of one of its pseudo-elements, in the cascade. */
 static int
 cascade_compute(
@@ -6491,19 +6735,23 @@ cascade_compute(
 	float font_target;
 	float font_start;
 	int font_keyword;
+	int font_scaled;
 	int font_compared;
 	float root_font;
 	float root_zoom;
 	float root_line;
 	float root_line_had;
+	const struct css_style *body;
+	float resolved_zoom;
+	float zoom_scale;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
 	int is_root;
+	int has_pending;
 	int error;
 	int side;
 	int kind;
-	int shadow;
 
 	/* The whole cascade and its parts are timed when the engine was told where to add the times. */
 	mark = cascade_clock(engine);
@@ -6547,6 +6795,15 @@ cascade_compute(
 		style->color = parent->color;
 		style->color_target = parent->color_target;
 		style->paint_color = parent->paint_color;
+		if (pseudo == CSS_PSEUDO_ELEMENT_NONE) {
+			/* A table of a quirks-mode document has the body's color. */
+			body = cascade_quirks_color(engine, element);
+			if (body != NULL) {
+				style->color = body->color;
+				style->color_target = body->color_target;
+				style->paint_color = body->paint_color;
+			}
+		}
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
 		style->stroke_color = parent->stroke_color;
@@ -6559,10 +6816,14 @@ cascade_compute(
 		style->stroke_opacity = parent->stroke_opacity;
 		style->stroke_width = parent->stroke_width;
 		style->stroke_miterlimit = parent->stroke_miterlimit;
+		style->stroke_dashoffset = parent->stroke_dashoffset;
+		style->stroke_dashes = parent->stroke_dashes;
+		style->stroke_dash_count = parent->stroke_dash_count;
 		style->svg_target = parent->svg_target;
 		style->stroke_linecap = parent->stroke_linecap;
 		style->stroke_linejoin = parent->stroke_linejoin;
 		style->fill_rule = parent->fill_rule;
+		style->clip_rule = parent->clip_rule;
 		style->text_anchor = parent->text_anchor;
 		style->dominant_baseline = parent->dominant_baseline;
 		/* A pseudo-element runs no transition of its own: it shows the size of what its element shows. */
@@ -6572,6 +6833,12 @@ cascade_compute(
 		style->font_italic = parent->font_italic;
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
+		style->font_variant_caps = parent->font_variant_caps;
+		style->font_stretch = parent->font_stretch;
+		style->font_non_shorthand = parent->font_non_shorthand;
+		style->font_feature_settings = parent->font_feature_settings;
+		style->font_variation_settings = parent->font_variation_settings;
+		style->font_size_adjust = parent->font_size_adjust;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -6579,6 +6846,13 @@ cascade_compute(
 		style->language = parent->language;
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
+		style->text_align_webkit = parent->text_align_webkit;
+		if (pseudo == CSS_PSEUDO_ELEMENT_NONE &&
+		    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE) &&
+		    parent->text_align_webkit) {
+			style->text_align = CSS_TEXT_ALIGN_START;
+			style->text_align_webkit = 0;
+		}
 		style->text_indent = parent->text_indent;
 		style->letter_spacing = parent->letter_spacing;
 		style->word_spacing = parent->word_spacing;
@@ -6587,6 +6861,7 @@ cascade_compute(
 		style->direction = parent->direction;
 		style->writing_mode = parent->writing_mode;
 		style->writing_sideways = parent->writing_sideways;
+		engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->text_orientation = parent->text_orientation;
 		style->border_spacing[0] = parent->border_spacing[0];
 		style->border_spacing[1] = parent->border_spacing[1];
@@ -6616,8 +6891,13 @@ cascade_compute(
 		style->orphans_target = parent->orphans_target;
 		style->widows_target = parent->widows_target;
 		style->visibility = parent->visibility;
+		style->visibility_collapse = parent->visibility_collapse;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
+		if ((parent->flex_keywords & 0x4000000u) != 0U) {
+			style->justify_items = parent->justify_items;
+			style->flex_keywords |= 0x4000000u;
+		}
 		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_underline_offset = parent->text_underline_offset;
@@ -6681,59 +6961,27 @@ cascade_compute(
 	}
 
 	/* The zoom: the winning declaration's factor, and the product with the ancestors'. */
-	engine->work.zoom_rel = 1.0f;
-	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property == CSS_PROP_ZOOM &&
-		    matches[index].declaration->value.kind != CSS_VALUE_INHERIT && matches[index].declaration->value.number > 0.0f)
-			engine->work.zoom_rel = matches[index].declaration->value.number;
-	}
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	has_pending = 0;
+	engine->work.zoom_rel = cascade_zoom_factor(engine, style, parent, matches, list.count, &has_pending);
 	engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
 	style->zoom_eff = engine->work.zoom_eff;
 	style->zoom_base = engine->base_zoom;
 
-	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom. */
+	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom and snap to device pixels. */
 	if (style->zoom_eff != 1.0f) {
 		for (side = 0; side < 4; side++) {
-			style->border_width[side] = 3.0f * style->zoom_eff;
+			style->border_width[side] = cascade_snap_line_width(3.0f * style->zoom_eff);
 			style->border_width_cascaded[side] = style->border_width[side];
 		}
-		style->outline_width = 3.0f * style->zoom_eff;
+		style->outline_width = cascade_snap_line_width(3.0f * style->zoom_eff);
 		style->outline_width_cascaded = style->outline_width;
-		style->column_rule_width = 3.0f * style->zoom_eff;
+		style->column_rule_width = cascade_snap_line_width(3.0f * style->zoom_eff);
 	}
 	if ((engine->work.zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
 		style->font_size *= engine->work.zoom_rel * engine->base_zoom;
-	if (engine->work.zoom_rel != 1.0f && parent != NULL) {
-		/* What the element inherits is in the parent's zoom: it is scaled to its own. */
-		style->font_size *= engine->work.zoom_rel;
-		if (style->line_height.unit == CSS_UNIT_PX)
-			style->line_height.value *= engine->work.zoom_rel;
-		if (style->text_indent.unit == CSS_UNIT_PX)
-			style->text_indent.value *= engine->work.zoom_rel;
-		if (style->letter_spacing.unit == CSS_UNIT_PX)
-			style->letter_spacing.value *= engine->work.zoom_rel;
-		if (style->word_spacing.unit == CSS_UNIT_PX)
-			style->word_spacing.value *= engine->work.zoom_rel;
-		if (style->text_underline_offset.unit == CSS_UNIT_PX)
-			style->text_underline_offset.value *= engine->work.zoom_rel;
-		if (style->text_target.line_height.unit == CSS_UNIT_PX)
-			style->text_target.line_height.value *= engine->work.zoom_rel;
-		if (style->text_target.text_indent.unit == CSS_UNIT_PX)
-			style->text_target.text_indent.value *= engine->work.zoom_rel;
-		if (style->text_target.letter_spacing.unit == CSS_UNIT_PX)
-			style->text_target.letter_spacing.value *= engine->work.zoom_rel;
-		if (style->text_target.word_spacing.unit == CSS_UNIT_PX)
-			style->text_target.word_spacing.value *= engine->work.zoom_rel;
-		if (style->tab_size.unit == CSS_UNIT_PX)
-			style->tab_size.value *= engine->work.zoom_rel;
-		style->border_spacing[0] *= engine->work.zoom_rel;
-		style->border_spacing[1] *= engine->work.zoom_rel;
-		for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
-			style->text_shadows[shadow].x *= engine->work.zoom_rel;
-			style->text_shadows[shadow].y *= engine->work.zoom_rel;
-			style->text_shadows[shadow].blur *= engine->work.zoom_rel;
-		}
-	}
+	if (engine->work.zoom_rel != 1.0f && parent != NULL)
+		cascade_zoom_scale_inherited(style, engine->work.zoom_rel);
 
 	engine->work.line_px = cascade_line_pixels(style);
 
@@ -6742,6 +6990,8 @@ cascade_compute(
 	error = cascade_customs(engine, style, matches, list.count);
 	if (error == 0)
 		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
+	if (error == 0)
+		error = cascade_svg_sides(engine, style, matches, list.count, &scratch);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -6757,6 +7007,46 @@ cascade_compute(
 
 	/* The list may have been rebuilt. */
 	matches = list.items;
+
+	/* Re-evaluates the zoom factor when a var() declaration resolved to zoom. */
+	if (has_pending != 0) {
+		resolved_zoom = cascade_zoom_factor(engine, style, parent, matches, list.count, NULL);
+		if (resolved_zoom != engine->work.zoom_rel) {
+			zoom_scale = resolved_zoom / engine->work.zoom_rel;
+			engine->work.zoom_rel = resolved_zoom;
+			engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
+			style->zoom_eff = engine->work.zoom_eff;
+			for (side = 0; side < 4; side++) {
+				style->border_width[side] = style->zoom_eff != 1.0f ? cascade_snap_line_width(3.0f * style->zoom_eff) : 3.0f;
+				style->border_width_cascaded[side] = style->border_width[side];
+			}
+			style->outline_width = style->zoom_eff != 1.0f ? cascade_snap_line_width(3.0f * style->zoom_eff) : 3.0f;
+			style->outline_width_cascaded = style->outline_width;
+			style->column_rule_width = style->zoom_eff != 1.0f ? cascade_snap_line_width(3.0f * style->zoom_eff) : 3.0f;
+			if (parent == NULL) {
+				style->font_size *= zoom_scale;
+			} else {
+				cascade_zoom_scale_inherited(style, zoom_scale);
+			}
+			engine->work.line_px = cascade_line_pixels(style);
+		}
+	}
+
+	/*
+	 * The final inherited flow determines which physical edge every logical margin uses, and the axes of
+	 * the lengths in cqi, cqb, vi and vb (the font size's too).  The user agent's sheet sets it only for
+	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
+	 */
+	for (index = 0; index < list.count; index++) {
+		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
+		    matches[index].declaration->property != CSS_PROP_DIRECTION)
+			continue;
+		applied = &matches[index];
+		if (applied->declaration->value.keyword != 1)
+			applied = cascade_reverted(style, matches, index);
+		cascade_apply(engine, style, parent, applied->declaration);
+	}
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 
 	/*
 	 * The font size and family come first: the other lengths in em depend on
@@ -6779,6 +7069,12 @@ cascade_compute(
 			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
 
+	/* A size written as a keyword or initial is on the keyword scale, whatever size it is measured from. */
+	font_scaled = 0;
+	if (font_size != NULL &&
+	    (font_size->value.kind == CSS_VALUE_INITIAL || font_size->value.unit == CSS_DUNIT_FONT_KEYWORD))
+		font_scaled = 1;
+
 	/*
 	 * While the parent shows another font size than the one it goes to (a transition of its runs), the size the element shows is
 	 * measured from the one the parent shows, by the same declarations (the family applied twice is the same).
@@ -6794,7 +7090,10 @@ cascade_compute(
 			cascade_apply(engine, style, parent, font_size);
 		if (font_family != NULL)
 			cascade_apply(engine, style, parent, font_family);
-		cascade_monospace_size(style, parent, font_size);
+
+		/* The size the parent shows is on no scale: only a keyword declared here has one. */
+		if (font_scaled)
+			cascade_monospace_size(style, parent, font_size);
 		engine->work.font_parent_shown = 0;
 		font_shown = style->font_size;
 		style->font_size = font_target;
@@ -6811,8 +7110,15 @@ cascade_compute(
 	if (font_family != NULL)
 		cascade_apply(engine, style, parent, font_family);
 
-	/* Rescales a keyword-scale size for a change to or from the monospace family. */
-	cascade_monospace_size(style, parent, font_size);
+	/*
+	 * Rescales a keyword-scale size for a change to or from the monospace family.  A pseudo-element's size measured from the
+	 * size its element shows on its way is on no scale, unless a keyword is declared here.
+	 */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE ||
+	    parent == NULL ||
+	    parent->font_size == parent->font_size_target ||
+	    font_scaled)
+		cascade_monospace_size(style, parent, font_size);
 
 	/*
 	 * The size the other lengths are measured from: the one the element shows when the cascade is made again for it (the
@@ -6875,20 +7181,6 @@ cascade_compute(
 		return error;
 	}
 
-	/*
-	 * The final inherited flow determines which physical edge every logical margin uses.  The user agent's sheet sets it only for
-	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
-	 */
-	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
-		    matches[index].declaration->property != CSS_PROP_DIRECTION)
-			continue;
-		applied = &matches[index];
-		if (applied->declaration->value.keyword != 1)
-			applied = cascade_reverted(style, matches, index);
-		cascade_apply(engine, style, parent, applied->declaration);
-	}
-
 	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
 	memset(held, 0, sizeof(held));
 	any_held = 0;
@@ -6925,6 +7217,14 @@ cascade_compute(
 		engine->work.apply_tree = applied->tree;
 		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
+
+		/* A presentational hint that gives the width or the height a length holds that side until a later value takes it. */
+		if (applied->context == 0U && applied->declaration->value.kind == CSS_VALUE_LENGTH) {
+			if (applied->declaration->property == CSS_PROP_WIDTH)
+				style->svg_side_hinted |= 1;
+			if (applied->declaration->property == CSS_PROP_HEIGHT)
+				style->svg_side_hinted |= 2;
+		}
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
 		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
@@ -6963,18 +7263,16 @@ cascade_compute(
 	if (((1 << pseudo) & CASCADE_PSEUDO_VALUE) != 0)
 		cascade_gauge_size(element, style, matches, list.count);
 
-	/* The lists are no longer needed. */
-	wb_vector_release(&list);
-	wb_arena_release(&scratch);
-
 	/* A side of no style (none or hidden) has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
+		style->border_width[side] = cascade_snap_line_width(style->border_width[side]);
 		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
 
 	/* An outline of no style has no width, but inherit passes on the cascaded one. */
+	style->outline_width = cascade_snap_line_width(style->outline_width);
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
@@ -6985,6 +7283,8 @@ cascade_compute(
 	/* The opacity and filters an @keyframes animation gives; the style keeps which properties the animations leave. */
 	memcpy(style->animation_held, held, sizeof(held));
 	engine->work.animation_held = any_held ? held : NULL;
+	engine->work.animation_matches = matches;
+	engine->work.animation_match_count = list.count;
 
 	/*
 	 * The animations start from the size the element shows without them (when the cascade is made again, the one the motions left)
@@ -6999,6 +7299,12 @@ cascade_compute(
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.font_parent_shown = 0;
 	engine->work.animation_held = NULL;
+	engine->work.animation_matches = NULL;
+	engine->work.animation_match_count = 0U;
+
+	/* The match list and scratch arena are no longer needed. */
+	wb_vector_release(&list);
+	wb_arena_release(&scratch);
 
 	/*
 	 * A size an animation gives is the one shown and the one the transitions compare (it follows the size the parent shows); without
@@ -7103,6 +7409,32 @@ cascade_compute(
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_CONTENTS)
 			style->display = CSS_DISPLAY_NONE;
+	}
+
+	/* A form control with native appearance computes inline and table-internal displays to inline-block and list-item to block (not a file or an image input, nor a ruby). */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
+	    style->appearance != CSS_APPEARANCE_NONE && style->ruby == CSS_RUBY_NONE &&
+	    (element->tag == DOM_TAG_BUTTON ||
+	     (element->tag == DOM_TAG_INPUT && dom_input_type(element) != DOM_INPUT_FILE && dom_input_type(element) != DOM_INPUT_IMAGE) ||
+	     element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA)) {
+		if (style->display == CSS_DISPLAY_INLINE ||
+		    style->display == CSS_DISPLAY_INLINE_TABLE ||
+		    style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
+		    style->display == CSS_DISPLAY_TABLE_ROW ||
+		    style->display == CSS_DISPLAY_TABLE_CELL ||
+		    style->display == CSS_DISPLAY_TABLE_COLUMN ||
+		    style->display == CSS_DISPLAY_TABLE_CAPTION)
+			style->display = CSS_DISPLAY_INLINE_BLOCK;
+		else if (style->display == CSS_DISPLAY_LIST_ITEM)
+			style->display = CSS_DISPLAY_BLOCK;
+	}
+
+	/* A textarea's visible overflow computes to auto on each axis. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA) {
+		if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
+			style->overflow_x = CSS_OVERFLOW_AUTO;
+		if (style->overflow_y == CSS_OVERFLOW_VISIBLE)
+			style->overflow_y = CSS_OVERFLOW_AUTO;
 	}
 
 	/* A horizontal cell of a vertical table is not laid out in a flow of its own (the table lays its cells out in its own). */
@@ -7448,6 +7780,8 @@ css_initial_style(
 	style->stroke_width.value = 1.0f;
 	style->stroke_width.unit = CSS_UNIT_PX;
 	style->stroke_miterlimit = 4.0f;
+	style->stroke_dashoffset.value = 0.0f;
+	style->stroke_dashoffset.unit = CSS_UNIT_PX;
 	cascade_svg_target_own(style, &style->svg_target);
 	style->stop_color = 0xff000000U;
 	style->stop_opacity = 1.0f;
@@ -7461,6 +7795,7 @@ css_initial_style(
 	style->animation_more = NULL;
 	style->background_density = 1.0f;
 	style->background_repeat = CSS_REPEAT_BOTH;
+	style->font_stretch = 100.0f;
 	style->background_attachment = CSS_BACKGROUND_SCROLL;
 	style->translate_own[0].unit = CSS_UNIT_PX;
 	style->translate_own[1].unit = CSS_UNIT_PX;
@@ -7478,6 +7813,8 @@ css_initial_style(
 	style->transform_origin[0].value = 50.0f;
 	style->transform_origin[0].offset = 0;
 	style->transform_origin[1] = style->transform_origin[0];
+	style->perspective_origin[0] = style->transform_origin[0];
+	style->perspective_origin[1] = style->transform_origin[0];
 	style->aspect_ratio = 0.0f;
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
@@ -7499,7 +7836,7 @@ css_initial_style(
 	style->mask_size[1].unit = CSS_UNIT_AUTO;
 	style->font_size = CASCADE_DEFAULT_FONT_SIZE;
 	style->font_size_target = CASCADE_DEFAULT_FONT_SIZE;
-	style->font_size_keyword = 1;
+	style->font_size_keyword = 4;
 	style->font_weight = 400;
 	style->generic_family = CSS_FAMILY_SERIF;
 	style->line_height.unit = CSS_UNIT_NORMAL;
@@ -7569,8 +7906,10 @@ css_style_contains_fixed(
 	int root,
 	int contained)
 {
-	/* A transform or a perspective, or a will-change that names a property that makes one. */
-	if (style->transform_set || style->transform_own != 0 || style->perspective.unit != CSS_UNIT_NONE ||
+	/* A transform, active offset-path, perspective, or will-change naming a property that makes one. */
+	if (style->transform_set || style->transform_own != 0 ||
+	    style->offset_path != NULL ||
+	    style->perspective.unit != CSS_UNIT_NONE ||
 	    (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
@@ -8122,9 +8461,12 @@ cascade_collect(
 	int ordered;
 	int error;
 
-	/* The user agent's rule for an svg, and HTML's presentational hints, which precede the author's sheets at specificity zero. */
+	/* The user agent's rules for an svg and a quirks-mode table, and HTML's presentational hints, which precede the author's sheets at specificity zero. */
 	if (engine->work.pseudo_wanted == CSS_PSEUDO_ELEMENT_NONE) {
 		error = cascade_svg_default(engine, element, matches, scratch);
+		if (error != 0)
+			return error;
+		error = cascade_quirks_default(engine, element, matches, scratch);
 		if (error != 0)
 			return error;
 		error = cascade_presentational(engine, element, matches, scratch);
@@ -8204,14 +8546,14 @@ cascade_collect(
 
 	/* Parses the attribute's declarations, each text once for the engine. */
 	if (error == 0)
-		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_STYLE, units.data, units.length, &parsed, &declaration_count);
+		error = cascade_hint_parse(engine, scratch, cascade_inline_quirks(element) ? CASCADE_HINT_STYLE_QUIRKS : CASCADE_HINT_STYLE, units.data, units.length, &parsed, &declaration_count);
 
 	/*
 	 * The URLs it names are resolved against the base URL of the element's own (a frame's document has another than the
 	 * page's), and of the time its source was set: in declarations of the element's own, parsed again into the scratch arena.
 	 */
 	if (error == 0 && (engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(parsed, declaration_count)) {
-		error = css_parse_declarations(engine->heap, scratch, units.data, units.length, &declarations, &declaration_count);
+		error = css_parse_declarations_quirks(engine->heap, scratch, units.data, units.length, cascade_inline_quirks(element), &declarations, &declaration_count);
 		if (error == 0)
 			error = cascade_resolve_urls(engine, element, declarations, declaration_count);
 		if (error == 0)
@@ -8440,9 +8782,44 @@ cascade_text_direction(
 	return CASCADE_DIR_NONE;
 }
 
+/* Tells whether an element is an auto-directionality form-associated element. */
+static int
+cascade_auto_direction_control(
+	const struct dom_element *element)
+{
+	int type;
+
+	/* Only HTML textarea and specific input states determine auto direction from their value. */
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_TEXTAREA)
+		return 1;
+	if (element->tag != DOM_TAG_INPUT)
+		return 0;
+
+	/* Checks whether the input state belongs to the HTML auto-directionality list. */
+	type = dom_input_type(element);
+	switch (type) {
+	case DOM_INPUT_HIDDEN:
+	case DOM_INPUT_TEXT:
+	case DOM_INPUT_SEARCH:
+	case DOM_INPUT_TEL:
+	case DOM_INPUT_URL:
+	case DOM_INPUT_EMAIL:
+	case DOM_INPUT_PASSWORD:
+	case DOM_INPUT_SUBMIT:
+	case DOM_INPUT_RESET:
+	case DOM_INPUT_BUTTON:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 /*
- * The direction an element with an auto direction takes: that of the first strong character of its text, the text of the elements
- * with a direction of their own and of the script, style and textarea elements left out; left to right when there is none.
+ * The direction an element with an auto direction takes: the current value of an auto-directionality form-associated element,
+ * or otherwise the first strong character of its text, the text of the elements with a direction of their own and of the
+ * script, style and textarea elements left out; left to right when there is none.
  */
 static int
 cascade_auto_direction(
@@ -8450,7 +8827,26 @@ cascade_auto_direction(
 {
 	const struct dom_node *root;
 	const struct dom_node *node;
+	struct wb_units value;
+	int is_control;
+	int error;
 	int direction;
+
+	/* Reads the control's current value for auto-directionality form-associated elements. */
+	is_control = cascade_auto_direction_control(element);
+	if (is_control) {
+		wb_units_init(&value);
+		error = dom_control_value((struct dom_element *)element, &value);
+		direction = CASCADE_DIR_NONE;
+		if (error == 0 && value.length != 0)
+			direction = cascade_text_direction(&value);
+		wb_units_release(&value);
+		if (direction != CASCADE_DIR_NONE)
+			return direction;
+
+		/* Empty values and values with no strong characters default to left to right. */
+		return CASCADE_DIR_LTR;
+	}
 
 	root = &element->node;
 	node = root->first_child;
@@ -8653,6 +9049,172 @@ cascade_svg_default(
 }
 
 /*
+ * Gives the style whose color a table of a quirks-mode document takes in
+ * place of its parent's: the body's, or NULL for any other element, for a
+ * table outside a body and for one whose body has no style kept.
+ */
+static const struct css_style *
+cascade_quirks_color(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct cascade_cached *cached;
+	const struct dom_node *up;
+
+	/* Only an HTML table in a quirks-mode document. */
+	if (element->node.document == NULL || element->node.document->quirks != DOM_QUIRKS)
+		return NULL;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE))
+		return NULL;
+
+	/* The body it is in. */
+	for (up = element->node.parent; up != NULL; up = up->parent) {
+		if (dom_element_is(up, DOM_NS_HTML, DOM_TAG_BODY))
+			break;
+	}
+	if (up == NULL || engine->style_capacity == 0)
+		return NULL;
+
+	/* The style kept for it. */
+	cached = cascade_style_slot(engine, (const struct dom_element *)up);
+	if (cached->element == NULL)
+		return NULL;
+	return cached->style;
+}
+
+/* Finds the document's HTML body element for document-level presentational hints, or NULL if none. */
+static const struct dom_element *
+cascade_document_body(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_document *document;
+	const struct dom_node *root;
+	const struct dom_node *child;
+
+	/* Document-level body hints apply only inside the light tree of a document. */
+	document = element->node.document;
+	if (document == NULL)
+		return NULL;
+	if (engine->shadow_scopes && cascade_tree_scope(element) != NULL)
+		return NULL;
+
+	/* Finds the document element, which must be an HTML html element. */
+	root = NULL;
+	for (child = document->node.first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT) {
+			root = child;
+			break;
+		}
+	}
+	if (root == NULL || !dom_element_is(root, DOM_NS_HTML, DOM_TAG_HTML))
+		return NULL;
+
+	/* Returns the first body child of html unless a frameset comes first. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_BODY))
+			return (const struct dom_element *)child;
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_FRAMESET))
+			return NULL;
+	}
+
+	/* Reports that the document has no HTML body element. */
+	return NULL;
+}
+
+/*
+ * Adds the user agent's quirks-mode declarations of an HTML table, resetting
+ * the inherited text and font properties to their initial values (its color
+ * is the body's: cascade_quirks_color).
+ */
+static int
+cascade_quirks_default(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	struct wb_vector *matches,
+	struct wb_arena *scratch)
+{
+	static const char table_reset[] =
+	    "font-weight:initial;font-style:initial;font-size:initial;"
+	    "line-height:initial;white-space:initial;text-align:initial;";
+	const struct css_declaration *declarations;
+	struct wb_units units;
+	size_t count;
+	int error;
+
+	/* Only an HTML table in a quirks-mode document resets these properties. */
+	if (element->node.document == NULL || element->node.document->quirks != DOM_QUIRKS)
+		return 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE))
+		return 0;
+
+	/* Parses the reset declarations once for the engine. */
+	wb_units_init(&units);
+	error = cascade_hint_ascii(&units, table_reset);
+	if (error == 0)
+		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
+	wb_units_release(&units);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* They rank with the user agent's sheet, under every rule and attribute of the author's. */
+	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the table has its quirks-mode resets. */
+	return 0;
+}
+
+/*
+ * Adds what an element's align makes of its text's alignment.  A <div>'s and
+ * a table part's words align the boxes in it too (the -webkit- values); any
+ * other word, and the align of any other element, is a value of text-align.
+ * The elements whose align means something else, or nothing, are left alone.
+ */
+static int
+cascade_hint_align(
+	struct wb_units *units,
+	const struct dom_element *element,
+	const struct vm_string *value,
+	int part)
+{
+	const struct cascade_hint_keyword *keywords;
+	size_t length;
+	int error;
+
+	/* These have an align of another meaning, or none. */
+	switch (element->tag) {
+	case DOM_TAG_CAPTION:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_HR:
+	case DOM_TAG_IFRAME:
+	case DOM_TAG_IMG:
+	case DOM_TAG_INPUT:
+	case DOM_TAG_OBJECT:
+		return 0;
+	default:
+		break;
+	}
+
+	/* The words of its own. */
+	keywords = cascade_plain_align;
+	if (part)
+		keywords = cascade_part_align;
+	else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIV))
+		keywords = cascade_text_align;
+	length = units->length;
+	error = cascade_hint_keywords(units, value, keywords);
+	if (error != 0 || units->length != length)
+		return error;
+
+	/* Any other is the property's value as it is written. */
+	return cascade_hint_value(units, "text-align", value);
+}
+
+/*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
  * to an author's rule, including a universal selector later in the source.
@@ -8665,13 +9227,31 @@ cascade_presentational(
 	struct wb_arena *scratch)
 {
 	const struct vm_string *value;
+	const struct vm_string *width_value;
+	const struct vm_string *height_value;
+	const struct vm_string *source_width;
+	const struct vm_string *source_height;
+	const struct dom_element *owner_table;
+	const struct dom_element *doc_body;
+	const struct dom_element *picture_source;
 	struct wb_units units;
+	int body;
+	int hr;
 	int table;
 	int cell;
 	int row;
 	int row_group;
-	int text_align;
+	int col_group;
 	int font;
+	int img;
+	int video;
+	int input_image;
+	int canvas;
+	int border_w;
+	int has_color;
+	int rules;
+	int frame;
+	int visited;
 	const struct vm_string *svg_values[CASCADE_SVG_HINT_COUNT];
 	size_t index;
 	int dimension;
@@ -8679,6 +9259,8 @@ cascade_presentational(
 	int error;
 
 	/* Classifies the elements that accept each old HTML attribute. */
+	body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
+	hr = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_HR);
 	table = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE);
 	cell = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TH);
@@ -8686,76 +9268,269 @@ cascade_presentational(
 	row_group = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_THEAD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TBODY) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TFOOT);
-	text_align = cell || row ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIV) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_P) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H1) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H2) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H3) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H4) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H5) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_H6);
+	col_group = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
+	img = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+	video = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO);
+	input_image = cascade_input_is_image(element);
+	canvas = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_CANVAS);
 
 	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
-	dimension = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO) ||
+	dimension = img ||
+	    video ||
+	    input_image ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT);
 
-	/* Width applies to tables, cells and embedded content. */
+	/* Resolves any matching <source> element for an <img> inside a <picture>. */
+	picture_source = NULL;
+	if (img)
+		picture_source = cascade_picture_source(engine, element);
+
+	/* Picks the width and height attributes; when a matching <picture> <source> specifies either, both come from it. */
+	width_value = NULL;
+	height_value = NULL;
+	source_width = NULL;
+	source_height = NULL;
+	if (picture_source != NULL) {
+		source_width = dom_attribute_ascii(picture_source, "width");
+		source_height = dom_attribute_ascii(picture_source, "height");
+	}
+	if (source_width != NULL || source_height != NULL) {
+		width_value = source_width;
+		height_value = source_height;
+	} else {
+		if (table || cell || dimension || hr || canvas)
+			width_value = dom_attribute_ascii(element, "width");
+		if (table || cell || row || dimension || canvas)
+			height_value = dom_attribute_ascii(element, "height");
+	}
+
+	/* Width applies to tables, cells, thematic breaks and embedded content. */
 	wb_units_init(&units);
 	error = 0;
-	if (table || cell || dimension) {
-		value = dom_attribute_ascii(element, "width");
-		if (value != NULL)
-			error = cascade_hint_length(&units, "width", value);
-	}
+	if ((table || cell || dimension || hr) && width_value != NULL)
+		error = cascade_hint_length(&units, "width", width_value);
 
 	/* Height applies to tables, rows, cells and embedded content. */
-	if (error == 0 && (table || cell || row || dimension)) {
-		value = dom_attribute_ascii(element, "height");
-		if (value != NULL)
-			error = cascade_hint_length(&units, "height", value);
-	}
+	if (error == 0 && (table || cell || row || dimension) && height_value != NULL)
+		error = cascade_hint_length(&units, "height", height_value);
 
-	/* cellspacing becomes the table's border spacing. */
+	/* Aspect ratio maps from width and height attributes on img, video, input[type=image] and canvas. */
+	if (error == 0 && (img || video || input_image || canvas) && width_value != NULL && height_value != NULL)
+		error = cascade_hint_aspect_ratio(&units, width_value, height_value);
+
+	/* cellspacing becomes the table's border spacing when it parses as a non-negative integer. */
 	if (error == 0 && table) {
 		value = dom_attribute_ascii(element, "cellspacing");
 		if (value != NULL)
-			error = cascade_hint_length(&units, "border-spacing", value);
+			error = cascade_hint_cellspacing(&units, value);
 	}
 
-	/* border is the width of the table's border: a pixel when it gives no number. */
+	/* bordercolor on a table sets its border color and switches legacy borders to solid. */
 	if (error == 0 && table) {
-		value = dom_attribute_ascii(element, "border");
-		if (value != NULL) {
-			error = cascade_hint_ascii(&units, "border-width:1px;");
-			if (error == 0)
-				error = cascade_hint_length(&units, "border-width", value);
+		value = dom_attribute_ascii(element, "bordercolor");
+		if (value != NULL && value->length > 0U)
+			error = cascade_hint_color(&units, "border-color", value);
+	}
+
+	/* cellpadding, rules and border on a table map onto its own cells, not those of nested tables. */
+	if (error == 0 && cell) {
+		owner_table = cascade_cell_table(element);
+		if (owner_table != NULL) {
+			value = dom_attribute_ascii(owner_table, "cellpadding");
+			if (value != NULL)
+				error = cascade_hint_pixel_length(&units, "padding", value);
+			if (error == 0) {
+				rules = cascade_table_rules(owner_table);
+				if (rules == 3) {
+					error = cascade_hint_ascii(&units, "border-top-width:1px;border-bottom-width:1px;border-top-style:solid;border-bottom-style:solid;border-color:inherit;");
+				} else if (rules == 4) {
+					error = cascade_hint_ascii(&units, "border-left-width:1px;border-right-width:1px;border-left-style:solid;border-right-style:solid;border-color:inherit;");
+				} else if (rules == 5) {
+					error = cascade_hint_ascii(&units, "border-width:1px;border-style:solid;border-color:inherit;");
+				} else if (rules == 0) {
+					border_w = cascade_parse_table_border(dom_attribute_ascii(owner_table, "border"));
+					if (border_w > 0) {
+						has_color = cascade_table_has_bordercolor(owner_table);
+						if (has_color)
+							error = cascade_hint_ascii(&units, "border-width:1px;border-style:solid;border-color:inherit;");
+						else
+							error = cascade_hint_ascii(&units, "border-width:1px;border-style:inset;border-color:inherit;");
+					}
+				}
+			}
 		}
 	}
 
-	/* A table's align moves the table; the other old align attributes align text. */
+	/* rules=groups on a table puts horizontal rules on row groups and vertical rules on column groups. */
+	if (error == 0 && (row_group || col_group) &&
+	    element->node.parent != NULL &&
+	    dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_TABLE)) {
+		owner_table = (const struct dom_element *)element->node.parent;
+		if (cascade_table_rules(owner_table) == 2) {
+			if (row_group)
+				error = cascade_hint_ascii(&units, "border-top-width:1px;border-bottom-width:1px;border-top-style:solid;border-bottom-style:solid;");
+			else
+				error = cascade_hint_ascii(&units, "border-left-width:1px;border-right-width:1px;border-left-style:solid;border-right-style:solid;");
+		}
+	}
+
+	/* border, rules and frame on a table decide its border collapse, border widths and outer border styles. */
+	if (error == 0 && table) {
+		border_w = cascade_parse_table_border(dom_attribute_ascii(element, "border"));
+		rules = cascade_table_rules(element);
+		frame = cascade_table_frame(element);
+		if (rules != 0)
+			error = cascade_hint_ascii(&units, "border-collapse:collapse;");
+		if (error == 0 && frame != 0) {
+			/* Valid frame values override the table's outer border widths and styles. */
+			if (frame == 1)
+				error = cascade_hint_ascii(&units, "border-style:hidden;");
+			else if (frame == 2)
+				error = cascade_hint_ascii(&units, "border-style:solid hidden hidden hidden;border-top-width:1px;");
+			else if (frame == 3)
+				error = cascade_hint_ascii(&units, "border-style:hidden hidden solid hidden;border-bottom-width:1px;");
+			else if (frame == 4)
+				error = cascade_hint_ascii(&units, "border-style:solid hidden;border-top-width:1px;border-bottom-width:1px;");
+			else if (frame == 5)
+				error = cascade_hint_ascii(&units, "border-style:hidden solid;border-left-width:1px;border-right-width:1px;");
+			else if (frame == 6)
+				error = cascade_hint_ascii(&units, "border-style:hidden hidden hidden solid;border-left-width:1px;");
+			else if (frame == 7)
+				error = cascade_hint_ascii(&units, "border-style:hidden solid hidden hidden;border-right-width:1px;");
+			else if (frame == 8)
+				error = cascade_hint_ascii(&units, "border-style:solid;border-width:1px;");
+		} else if (error == 0 && border_w > 0) {
+			has_color = cascade_table_has_bordercolor(element);
+			error = cascade_hint_uint(&units, "border-width", (unsigned int)border_w);
+			if (error == 0) {
+				if (has_color)
+					error = cascade_hint_ascii(&units, "border-style:solid;");
+				else
+					error = cascade_hint_ascii(&units, "border-style:outset;");
+			}
+		} else if (error == 0 && rules != 0) {
+			error = cascade_hint_ascii(&units, "border-style:hidden;");
+		} else if (error == 0 && border_w == 0) {
+			error = cascade_hint_ascii(&units, "border-width:0px;");
+		}
+	}
+
+	/* border on an img sets solid borders with the parsed pixel width (0px when empty or invalid). */
+	if (error == 0 && img) {
+		value = dom_attribute_ascii(element, "border");
+		if (value != NULL) {
+			error = cascade_hint_ascii(&units, "border-width:0px;border-style:solid;");
+			if (error == 0)
+				error = cascade_hint_pixel_length(&units, "border-width", value);
+		}
+	}
+
+	/* A table's align moves the table, an hr's aligns its margins, and other align attributes align text. */
 	value = cascade_html_attribute(element, "align");
 	if (error == 0 && table && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_table_align);
-	else if (error == 0 && text_align && value != NULL)
-		error = cascade_hint_keywords(&units, value, cascade_text_align);
+	else if (error == 0 && hr && value != NULL)
+		error = cascade_hint_keywords(&units, value, cascade_hr_align);
+	else if (error == 0 && value != NULL)
+		error = cascade_hint_align(&units, element, value, cell || row || row_group);
+
+	/* Thematic break size, noshade, and color attributes map to border, height, and background-color. */
+	if (error == 0 && hr) {
+		value = dom_attribute_ascii(element, "size");
+		if (value != NULL)
+			error = cascade_hint_hr_size(&units, value);
+		if (error == 0 && dom_attribute_ascii(element, "noshade") != NULL)
+			error = cascade_hint_ascii(&units, "border-style:solid;border-color:gray;background-color:gray;");
+		value = dom_attribute_ascii(element, "color");
+		if (error == 0 && value != NULL) {
+			error = cascade_hint_ascii(&units, "border-style:solid;");
+			if (error == 0)
+				error = cascade_hint_color(&units, "border-color", value);
+			if (error == 0)
+				error = cascade_hint_color(&units, "background-color", value);
+		}
+	}
 
 	/* Table groups, rows and cells accept their legacy vertical alignment. */
 	value = cascade_html_attribute(element, "valign");
 	if (error == 0 && (cell || row || row_group) && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_vertical_align);
 
-	/* Legacy table colors and font colors are still used by simple pages. */
+	/* Legacy table colors, body colors/margins/background, and font colors are still used by simple pages. */
 	value = cascade_html_attribute(element, "bgcolor");
-	if (error == 0 && (table || cell || row || row_group) && value != NULL)
+	if (error == 0 && (body || table || cell || row || row_group) && value != NULL)
 		error = cascade_hint_color(&units, "background-color", value);
+	if (error == 0 && body) {
+		value = dom_attribute_ascii(element, "text");
+		if (value != NULL)
+			error = cascade_hint_color(&units, "color", value);
+		value = dom_attribute_ascii(element, "background");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_url(&units, "background-image", value);
+		if (error == 0)
+			error = cascade_hint_body_margin(&units, element, "topmargin", "marginheight", "margin-top", "margin-bottom");
+		if (error == 0)
+			error = cascade_hint_body_margin(&units, element, "leftmargin", "marginwidth", "margin-left", "margin-right");
+	}
+
+	/* Document body link, vlink, and alink attributes color hyperlinks while keeping :visited out of the script-visible pass. */
+	if (error == 0 && cascade_is_link(engine, element)) {
+		doc_body = cascade_document_body(engine, element);
+		if (doc_body != NULL) {
+			if (!engine->work.visited_pass) {
+				if (dom_attribute_ascii(doc_body, "vlink") != NULL)
+					engine->work.visited_looked = 1;
+				value = dom_attribute_ascii(doc_body, "link");
+				if (value != NULL)
+					error = cascade_hint_color(&units, "color", value);
+			} else {
+				visited = 0;
+				if (engine->work.ahead) {
+					if (engine->work.visited_read == NULL ||
+					    engine->work.visited_read(engine->work.visited_read_context, element, &visited) != 0) {
+						cascade_stop(engine, CSS_STOP_VISITED);
+						visited = 0;
+					}
+				} else {
+					visited = engine->visited_lookup(engine->visited_context, element);
+				}
+				value = dom_attribute_ascii(doc_body, visited ? "vlink" : "link");
+				if (value != NULL)
+					error = cascade_hint_color(&units, "color", value);
+			}
+			if (error == 0 && (element->user_state & css_index_user_state(CSS_PSEUDO_ACTIVE)) != 0U) {
+				value = dom_attribute_ascii(doc_body, "alink");
+				if (value != NULL)
+					error = cascade_hint_color(&units, "color", value);
+			}
+		}
+	}
+
 	value = cascade_html_attribute(element, "color");
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
+
+	/* Legacy font size and face map to font-size and font-family. */
+	value = cascade_html_attribute(element, "size");
+	if (error == 0 && font && value != NULL)
+		error = cascade_hint_font_size(&units, value);
+	value = cascade_html_attribute(element, "face");
+	if (error == 0 && font && value != NULL)
+		error = cascade_hint_value(&units, "font-family", value);
+
+	/* Legacy list type attributes map to list-style-type. */
+	value = cascade_html_attribute(element, "type");
+	if (error == 0 && value != NULL) {
+		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_UL))
+			error = cascade_hint_keywords(&units, value, cascade_ul_type);
+		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OL))
+			error = cascade_hint_keywords(&units, value, cascade_ol_type);
+		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI))
+			error = cascade_hint_keywords(&units, value, cascade_li_type);
+	}
 
 	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor, stop and overflow attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
@@ -8783,10 +9558,10 @@ cascade_presentational(
 	if (error == 0 && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 		value = dom_attribute_ascii(element, "width");
 		if (value != NULL)
-			error = cascade_hint_svg_length(&units, "width", value);
+			error = cascade_hint_svg_size(&units, "width", value);
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
-			error = cascade_hint_svg_length(&units, "height", value);
+			error = cascade_hint_svg_size(&units, "height", value);
 	}
 
 	/* The transform attribute is one too, its own syntax written as the transform property's. */
@@ -8861,7 +9636,7 @@ cascade_presentational(
 	}
 
 	/* The sanitized declarations, each parsed once for the engine. */
-	error = cascade_hint_add(engine, scratch, &units, matches);
+	error = cascade_hint_add(engine, element, scratch, &units, matches);
 	wb_units_release(&units);
 	return error;
 }
@@ -8874,11 +9649,13 @@ cascade_presentational(
 static int
 cascade_hint_add(
 	struct css_engine *engine,
+	struct dom_element *element,
 	struct wb_arena *scratch,
 	const struct wb_units *units,
 	struct wb_vector *matches)
 {
 	const struct css_declaration *declarations;
+	struct css_declaration *resolved;
 	size_t count;
 	size_t start;
 	size_t end;
@@ -8898,6 +9675,19 @@ cascade_hint_add(
 			return error;
 		if (error != 0)
 			continue;
+
+		/* Resolves hint URLs against the element's base URL in a scratch copy so the cached hint table stays immutable. */
+		if ((engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(declarations, count)) {
+			error = css_parse_declarations(engine->heap, scratch, units->data + start, end - start, &resolved, &count);
+			if (error == ENOMEM)
+				return error;
+			if (error != 0)
+				continue;
+			error = cascade_resolve_urls(engine, element, resolved, count);
+			if (error == ENOMEM)
+				return error;
+			declarations = resolved;
+		}
 		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL, 0U);
 		if (error != 0)
 			return error;
@@ -8905,6 +9695,19 @@ cascade_hint_add(
 	}
 
 	/* Succeeded. */
+	return 0;
+}
+
+/* Tells whether an element's inline style attribute is parsed in quirks mode. */
+static int
+cascade_inline_quirks(
+	const struct dom_element *element)
+{
+	/* SVG and MathML inline style attributes accept unitless lengths and hashless colors. */
+	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
+		return 1;
+
+	/* HTML and unknown namespaces use standard mode. */
 	return 0;
 }
 
@@ -8956,7 +9759,7 @@ cascade_hint_parse(
 	if (kept == NULL) {
 		if (scratch == NULL)
 			return ENOENT;
-		error = css_parse_declarations(engine->heap, scratch, text, length, &parsed, count);
+		error = css_parse_declarations_quirks(engine->heap, scratch, text, length, kind == CASCADE_HINT_STYLE_QUIRKS, &parsed, count);
 		*declarations = parsed;
 		return error;
 	}
@@ -9035,7 +9838,7 @@ cascade_hints_keep(
 	int error;
 
 	/* A table full for its kind takes no more. */
-	if (kind == CASCADE_HINT_STYLE ? hints->count >= CASCADE_STYLE_TEXT_MAX || hints->units + length > CASCADE_STYLE_TEXT_UNITS :
+	if (kind != CASCADE_HINT_PRESENTATIONAL ? hints->count >= CASCADE_STYLE_TEXT_MAX || hints->units + length > CASCADE_STYLE_TEXT_UNITS :
 	    hints->count >= CASCADE_HINT_MAX || hints->units + length > CASCADE_HINT_UNITS)
 		return ENOSPC;
 
@@ -9059,7 +9862,7 @@ cascade_hints_keep(
 	}
 
 	/* Parses the text into the table's arena, which keeps a copy of the text too. */
-	error = css_parse_declarations(heap, &hints->arena, text, length, &parsed, &count);
+	error = css_parse_declarations_quirks(heap, &hints->arena, text, length, kind == CASCADE_HINT_STYLE_QUIRKS, &parsed, &count);
 	if (error != 0)
 		return error;
 	copy = wb_arena_alloc(&hints->arena, length * sizeof(*copy));
@@ -9119,7 +9922,8 @@ cascade_hints_give(
 	unsigned kind;
 
 	/* A state that kept nothing has nothing to give. */
-	if (engine->work.hints[CASCADE_HINT_PRESENTATIONAL].count == 0 && engine->work.hints[CASCADE_HINT_STYLE].count == 0)
+	if (engine->work.hints[CASCADE_HINT_PRESENTATIONAL].count == 0 && engine->work.hints[CASCADE_HINT_STYLE].count == 0 &&
+	    engine->work.hints[CASCADE_HINT_STYLE_QUIRKS].count == 0)
 		return;
 
 	/* Each kept text after the ones before it, with its length and kind. */
@@ -9268,9 +10072,283 @@ cascade_hint_length(
 	return error;
 }
 
-/* Appends a legacy named or hexadecimal color, excluding CSS punctuation. */
+/* Reports whether an HTML element is an <input type="image">. */
 static int
-cascade_hint_color(
+cascade_input_is_image(
+	const struct dom_element *element)
+{
+	const struct vm_string *type;
+	static const char target[] = "image";
+	size_t index;
+	uint16_t unit;
+
+	/* Checks that the element is an HTML input with a 5-character type attribute. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_INPUT))
+		return 0;
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL || type->length != 5U)
+		return 0;
+
+	/* Matches "image" ASCII case-insensitively. */
+	for (index = 0; index < 5U; index++) {
+		unit = vm_string_at(type, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		if (unit != (uint16_t)target[index])
+			return 0;
+	}
+
+	/* Reports a matching image input. */
+	return 1;
+}
+
+/* Reports whether a <picture> <source> MIME type attribute is a supported image type. */
+static int
+cascade_picture_type_supported(
+	const struct vm_string *value)
+{
+	static const char *const supported[] = {
+		"image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"
+	};
+	size_t start;
+	size_t end;
+	size_t index;
+	size_t at;
+	size_t target_length;
+	uint16_t unit;
+
+	/* Strips leading whitespace and any MIME parameters after a semicolon. */
+	start = 0;
+	while (start < value->length) {
+		unit = vm_string_at(value, start);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		start++;
+	}
+	end = start;
+	while (end < value->length && vm_string_at(value, end) != ';')
+		end++;
+	while (end > start) {
+		unit = vm_string_at(value, end - 1U);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		end--;
+	}
+	if (end == start)
+		return 1;
+
+	/* Compares the trimmed MIME essence against the supported image types. */
+	for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
+		target_length = strlen(supported[index]);
+		if (end - start != target_length)
+			continue;
+		for (at = 0; at < target_length; at++) {
+			unit = vm_string_at(value, start + at);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + ('a' - 'A'));
+			if (unit != (uint16_t)supported[index][at])
+				break;
+		}
+		if (at == target_length)
+			return 1;
+	}
+
+	/* Reports an unsupported image type. */
+	return 0;
+}
+
+/* Finds the first matching preceding <source> sibling for an <img> inside a <picture>, or NULL if none matches. */
+static const struct dom_element *
+cascade_picture_source(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+	const struct dom_node *child;
+	const struct dom_element *source;
+	const struct vm_string *srcset;
+	const struct vm_string *media;
+	const struct vm_string *type;
+	struct css_media_env env;
+	struct wb_units media_units;
+	size_t index;
+	int matches;
+	int supported;
+	int error;
+
+	/* Only applies to an <img> whose direct parent is an HTML <picture>. */
+	parent = element->node.parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_PICTURE))
+		return NULL;
+
+	/* Prepares the media environment once for evaluating any media attributes. */
+	cascade_media_env(engine, &env);
+
+	/* Scans preceding <source> siblings in document order. */
+	for (child = parent->first_child; child != NULL && child != &element->node; child = child->next) {
+		if (!dom_element_is(child, DOM_NS_HTML, DOM_TAG_SOURCE))
+			continue;
+		source = (const struct dom_element *)child;
+
+		/* A <source> without a non-empty srcset cannot be selected. */
+		srcset = dom_attribute_ascii(source, "srcset");
+		if (srcset == NULL || srcset->length == 0U)
+			continue;
+
+		/* Evaluates the optional media query attribute. */
+		media = dom_attribute_ascii(source, "media");
+		if (media != NULL && media->length != 0U) {
+			wb_units_init(&media_units);
+			error = 0;
+			for (index = 0; index < media->length && error == 0; index++)
+				error = wb_units_append_code_point(&media_units, vm_string_at(media, index));
+			matches = 0;
+			if (error == 0)
+				error = css_media_text_matches(media_units.data, media_units.length, &env, &matches);
+			wb_units_release(&media_units);
+			if (error != 0 || matches == 0)
+				continue;
+		}
+
+		/* Checks the optional MIME type attribute. */
+		type = dom_attribute_ascii(source, "type");
+		if (type != NULL && type->length != 0U) {
+			supported = cascade_picture_type_supported(type);
+			if (supported == 0)
+				continue;
+		}
+
+		/* Returns the first matching <source> element. */
+		return source;
+	}
+
+	/* Reports that no preceding <source> matched. */
+	return NULL;
+}
+
+/* Extracts the numeric span of a non-percentage HTML dimension attribute, returning 1 on success and 0 otherwise. */
+static int
+cascade_dimension_number(
+	const struct vm_string *value,
+	size_t *first_out,
+	size_t *last_out)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		index++;
+	}
+
+	/* Takes the run of decimal digits. */
+	first = index;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		index++;
+	}
+
+	/* Rejects values without leading digits. */
+	last = index;
+	if (last == first)
+		return 0;
+
+	/* Takes an optional fractional part when digits follow the decimal point. */
+	if (index < value->length && vm_string_at(value, index) == '.') {
+		index++;
+		while (index < value->length) {
+			unit = vm_string_at(value, index);
+			if (unit < '0' || unit > '9')
+				break;
+			index++;
+		}
+		if (index > last + 1U)
+			last = index;
+	}
+
+	/* Percentages do not map to aspect-ratio hints. */
+	if (index < value->length && vm_string_at(value, index) == '%')
+		return 0;
+
+	/* Reports the numeric span. */
+	*first_out = first;
+	*last_out = last;
+	return 1;
+}
+
+/* Appends an aspect-ratio: auto W / H presentational hint when both width and height parse as non-percentage HTML dimensions. */
+static int
+cascade_hint_aspect_ratio(
+	struct wb_units *units,
+	const struct vm_string *width_value,
+	const struct vm_string *height_value)
+{
+	size_t width_first;
+	size_t width_last;
+	size_t height_first;
+	size_t height_last;
+	size_t index;
+	int ok;
+	int error;
+
+	/* Parses both dimension attributes and rejects percentages or invalid values. */
+	ok = cascade_dimension_number(width_value, &width_first, &width_last);
+	if (ok == 0)
+		return 0;
+	ok = cascade_dimension_number(height_value, &height_first, &height_last);
+	if (ok == 0)
+		return 0;
+
+	/* Emits aspect-ratio:auto W/H; into the presentational hint buffer. */
+	error = cascade_hint_ascii(units, "aspect-ratio:auto ");
+	for (index = width_first; index < width_last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(width_value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "/");
+	for (index = height_first; index < height_last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(height_value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
+
+	/* Reports whether the hint was appended. */
+	return error;
+}
+
+/* Finds the HTML table that directly owns a td or th cell, or NULL if none. */
+static const struct dom_element *
+cascade_cell_table(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+
+	/* A cell belongs to a table through its parent row and an optional row group. */
+	parent = element->node.parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TR))
+		return NULL;
+	parent = parent->parent;
+	if (parent != NULL &&
+	    (dom_element_is(parent, DOM_NS_HTML, DOM_TAG_THEAD) ||
+	     dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TBODY) ||
+	     dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TFOOT)))
+		parent = parent->parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_TABLE))
+		return NULL;
+
+	/* Returns the owning table element. */
+	return (const struct dom_element *)parent;
+}
+
+/* Appends an HTML pixel-length attribute such as cellpadding; an empty value makes none, one without a number is 0px, and what follows the integer is ignored. */
+static int
+cascade_hint_pixel_length(
 	struct wb_units *units,
 	const char *property,
 	const struct vm_string *value)
@@ -9279,48 +10357,731 @@ cascade_hint_color(
 	size_t last;
 	size_t index;
 	uint16_t unit;
-	int allowed;
 	int error;
 
-	/* Trims spaces around the color. */
-	first = 0;
-	while (first < value->length) {
-		unit = vm_string_at(value, first);
-		if (unit != ' ')
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
 			break;
-		first++;
+		index++;
 	}
 
-	/* Trims the trailing spaces. */
-	last = value->length;
-	while (last > first) {
-		unit = vm_string_at(value, last - 1U);
-		if (unit != ' ')
-			break;
-		last--;
-	}
-
-	/* An empty value is not a color hint. */
-	if (first == last)
+	if (index == value->length)
 		return 0;
 
-	/* Rejects punctuation which could add another declaration. */
-	for (index = first; index < last; index++) {
+	/* Collects the leading decimal digits, after a plus sign. */
+	if (vm_string_at(value, index) == '+')
+		index++;
+	first = index;
+	while (index < value->length) {
 		unit = vm_string_at(value, index);
-		allowed = unit == '#' || (unit >= '0' && unit <= '9') ||
-		    (unit >= 'A' && unit <= 'Z') || (unit >= 'a' && unit <= 'z');
-		if (!allowed)
-			return 0;
+		if (unit < '0' || unit > '9')
+			break;
+		index++;
 	}
+	last = index;
 
-	/* Writes the safe color declaration. */
+	/* Writes the declaration in pixels, using 0px when no leading digits were present. */
 	error = cascade_hint_ascii(units, property);
 	if (error == 0)
 		error = cascade_hint_ascii(units, ":");
+	if (error == 0 && last == first) {
+		error = cascade_hint_ascii(units, "0px;");
+		return error;
+	}
 	for (index = first; index < last && error == 0; index++)
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
 	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Appends a pixel-length declaration from a non-negative integer value. */
+static int
+cascade_hint_uint(
+	struct wb_units *units,
+	const char *property,
+	unsigned int number)
+{
+	char digits[32];
+	size_t count;
+	int error;
+
+	/* Formats the integer into base-ten ASCII digits. */
+	count = 0;
+	do {
+		digits[count] = (char)('0' + (number % 10U));
+		number /= 10U;
+		count++;
+	} while (number > 0U && count < sizeof(digits));
+
+	/* Emits the property name, digits in big-endian order, and px unit. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	while (count > 0U && error == 0) {
+		count--;
+		error = wb_units_append_code_point(units, (uint16_t)digits[count]);
+	}
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/*
+ * Appends border-spacing from a table's cellspacing attribute: accepts only
+ * optional ASCII whitespace around base-ten digits (no sign, fraction, or unit).
+ */
+static int
+cascade_hint_cellspacing(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (!cascade_hint_white(unit))
+			break;
+		index++;
+	}
+
+	/* Collects base-ten digits; rejects empty or signed values. */
+	first = index;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		index++;
+	}
+	last = index;
+	if (last == first)
+		return 0;
+
+	/* Rejects trailing non-whitespace characters such as decimals or units. */
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (!cascade_hint_white(unit))
+			return 0;
+		index++;
+	}
+
+	/* Writes the border-spacing declaration in pixels. */
+	error = cascade_hint_ascii(units, "border-spacing:");
+	for (index = first; index < last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "px;");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/*
+ * Parses a table's border attribute as an HTML non-negative pixel integer:
+ * returns -1 when absent, 1 when present without leading digits (empty,
+ * negative, or non-numeric), and the parsed non-negative integer otherwise.
+ */
+static int
+cascade_parse_table_border(
+	const struct vm_string *value)
+{
+	size_t index;
+	uint16_t unit;
+	unsigned int number;
+	int digits;
+
+	/* Absent attribute produces no border hint. */
+	if (value == NULL)
+		return -1;
+
+	/* Skips leading ASCII whitespace and an optional plus sign. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (!cascade_hint_white(unit))
+			break;
+		index++;
+	}
+	if (index < value->length && vm_string_at(value, index) == '+')
+		index++;
+
+	/* Collects leading base-ten digits, saturating at a safe pixel bound. */
+	number = 0;
+	digits = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < 1000000U)
+			number = number * 10U + (unsigned int)(unit - '0');
+		index++;
+	}
+
+	/* Present without digits defaults to 1px. */
+	if (!digits)
+		return 1;
+
+	/* Succeeded: reports the parsed pixel width. */
+	return (int)number;
+}
+
+/* Reports whether a table carries a non-empty bordercolor attribute. */
+static int
+cascade_table_has_bordercolor(
+	const struct dom_element *table)
+{
+	const struct vm_string *value;
+
+	/* Reads the bordercolor attribute; empty values do not activate solid borders. */
+	value = dom_attribute_ascii(table, "bordercolor");
+	if (value == NULL || value->length == 0U)
+		return 0;
+
+	/* Succeeded: non-empty bordercolor is present. */
+	return 1;
+}
+
+/*
+ * Classifies a table's rules attribute case-insensitively:
+ * 0 unset/invalid, 1 none, 2 groups, 3 rows, 4 cols, 5 all.
+ */
+static int
+cascade_table_rules(
+	const struct dom_element *table)
+{
+	const struct vm_string *value;
+
+	/* Reads the rules attribute; absent values produce no rules hint. */
+	value = dom_attribute_ascii(table, "rules");
+	if (value == NULL)
+		return 0;
+
+	/* Matches recognized HTML rules keywords case-insensitively. */
+	if (cascade_hint_equal(value, "none"))
+		return 1;
+	if (cascade_hint_equal(value, "groups"))
+		return 2;
+	if (cascade_hint_equal(value, "rows"))
+		return 3;
+	if (cascade_hint_equal(value, "cols"))
+		return 4;
+	if (cascade_hint_equal(value, "all"))
+		return 5;
+
+	/* Unrecognized value is ignored. */
+	return 0;
+}
+
+/*
+ * Classifies a table's frame attribute case-insensitively:
+ * 0 unset/invalid, 1 void, 2 above, 3 below, 4 hsides, 5 vsides,
+ * 6 lhs, 7 rhs, 8 box/border.
+ */
+static int
+cascade_table_frame(
+	const struct dom_element *table)
+{
+	const struct vm_string *value;
+
+	/* Reads the frame attribute; absent values produce no frame hint. */
+	value = dom_attribute_ascii(table, "frame");
+	if (value == NULL)
+		return 0;
+
+	/* Matches recognized HTML frame keywords case-insensitively. */
+	if (cascade_hint_equal(value, "void"))
+		return 1;
+	if (cascade_hint_equal(value, "above"))
+		return 2;
+	if (cascade_hint_equal(value, "below"))
+		return 3;
+	if (cascade_hint_equal(value, "hsides"))
+		return 4;
+	if (cascade_hint_equal(value, "vsides"))
+		return 5;
+	if (cascade_hint_equal(value, "lhs"))
+		return 6;
+	if (cascade_hint_equal(value, "rhs"))
+		return 7;
+	if (cascade_hint_equal(value, "box") || cascade_hint_equal(value, "border"))
+		return 8;
+
+	/* Unrecognized value is ignored. */
+	return 0;
+}
+
+/* Appends a font-size keyword declaration parsed from a legacy <font size> attribute. */
+static int
+cascade_hint_font_size(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	static const char *const sizes[7] = {
+		"font-size:x-small;",
+		"font-size:small;",
+		"font-size:medium;",
+		"font-size:large;",
+		"font-size:x-large;",
+		"font-size:xx-large;",
+		"font-size:xxx-large;"
+	};
+	size_t index;
+	uint16_t unit;
+	int mode;
+	int number;
+	int digits;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		index++;
+	}
+	if (index == value->length)
+		return 0;
+
+	/* Reads an optional relative sign. */
+	mode = 0;
+	unit = vm_string_at(value, index);
+	if (unit == '+') {
+		mode = 1;
+		index++;
+	} else if (unit == '-') {
+		mode = -1;
+		index++;
+	}
+
+	/* Reads the leading decimal digits; missing digits produce no hint. */
+	number = 0;
+	digits = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < 100)
+			number = number * 10 + (int)(unit - '0');
+		index++;
+	}
+	if (!digits)
+		return 0;
+
+	/* Applies relative offsets to the base size 3 and clamps to the 1..7 scale. */
+	if (mode > 0)
+		number = 3 + number;
+	else if (mode < 0)
+		number = 3 - number;
+	if (number < 1)
+		number = 1;
+	if (number > 7)
+		number = 7;
+
+	/* Writes the mapped CSS absolute font-size keyword. */
+	error = cascade_hint_ascii(units, sizes[number - 1]);
+	return error;
+}
+
+/* Reads the integer an attribute's value starts with, as pixels: -1 when there is none, the value is missing or it is negative. */
+static int
+cascade_hint_pixels(
+	const struct vm_string *value)
+{
+	size_t index;
+	uint16_t unit;
+	int number;
+
+	/* The white space and the plus sign before it. */
+	if (value == NULL)
+		return -1;
+	index = 0;
+	while (index < value->length && cascade_hint_white(vm_string_at(value, index)))
+		index++;
+	if (index < value->length && vm_string_at(value, index) == '+')
+		index++;
+
+	/* The digits; what follows them is ignored. */
+	number = -1;
+	for (; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		if (number < 0)
+			number = 0;
+		if (number < 1000000)
+			number = number * 10 + (int)(unit - '0');
+	}
+	return number;
+}
+
+/* Appends the two margins of a <body> along one axis, which the last written of the two attributes that name them gives. */
+static int
+cascade_hint_body_margin(
+	struct wb_units *units,
+	const struct dom_element *element,
+	const char *first,
+	const char *second,
+	const char *before,
+	const char *after)
+{
+	char declaration[80];
+	const struct dom_attribute *attribute;
+	size_t index;
+	int margin;
+	int value;
+	int error;
+
+	/* The attributes, in their order; one without a number leaves what another has given. */
+	margin = -1;
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE ||
+		    (!vm_string_equal_ascii(attribute->name, first) &&
+		     !vm_string_equal_ascii(attribute->name, second)))
+			continue;
+		value = cascade_hint_pixels(attribute->value);
+		if (value >= 0)
+			margin = value;
+	}
+	if (margin < 0)
+		return 0;
+
+	/* Both sides. */
+	snprintf(declaration, sizeof(declaration), "%s:%dpx;%s:%dpx;", before, margin, after, margin);
+	error = cascade_hint_ascii(units, declaration);
+	return error;
+}
+
+/* Appends a height or border-bottom-width declaration parsed from an <hr size> attribute. */
+static int
+cascade_hint_hr_size(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	char declaration[32];
+	size_t index;
+	uint16_t unit;
+	int negative;
+	int digits;
+	int number;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length && cascade_hint_white(vm_string_at(value, index)))
+		index++;
+
+	/* Reads an optional sign. */
+	negative = 0;
+	if (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit == '-') {
+			negative = 1;
+			index++;
+		} else if (unit == '+') {
+			index++;
+		}
+	}
+
+	/* Reads leading decimal digits as an integer thickness in pixels. */
+	digits = 0;
+	number = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < 1000000)
+			number = number * 10 + (int)(unit - '0');
+		index++;
+	}
+
+	/* Missing, negative, zero, or 1px sizes collapse the bottom border to leave a 1px rule. */
+	if (!digits || negative || number <= 1) {
+		error = cascade_hint_ascii(units, "border-bottom-width:0px;");
+		return error;
+	}
+
+	/* Larger sizes set content height to size minus the two 1px vertical borders. */
+	snprintf(declaration, sizeof(declaration), "height:%dpx;", number - 2);
+	error = cascade_hint_ascii(units, declaration);
+	return error;
+}
+
+/* Returns the numeric value of an ASCII hex digit, or -1 otherwise. */
+static int
+cascade_hint_hex_digit(
+	uint16_t unit)
+{
+	if (unit >= '0' && unit <= '9')
+		return (int)(unit - '0');
+	if (unit >= 'a' && unit <= 'f')
+		return (int)(unit - 'a' + 10);
+	if (unit >= 'A' && unit <= 'F')
+		return (int)(unit - 'A' + 10);
+	return -1;
+}
+
+/* Appends a legacy HTML color parsed according to the legacy colour value rules. */
+static int
+cascade_hint_color(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	static const char hex_digits[] = "0123456789abcdef";
+	static const char transparent_word[] = "transparent";
+	uint16_t trimmed[128];
+	char digits[132];
+	char formatted[8];
+	uint32_t rgb;
+	size_t first;
+	size_t last;
+	size_t len;
+	size_t index;
+	size_t comp_len;
+	size_t r_off;
+	size_t g_off;
+	size_t b_off;
+	uint16_t unit;
+	int is_transparent;
+	int r0;
+	int r1;
+	int g0;
+	int g1;
+	int b0;
+	int b1;
+	int error;
+
+	/* Rejects an empty attribute value. */
+	if (value->length == 0)
+		return 0;
+
+	/* Strips leading and trailing ASCII whitespace. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (!cascade_hint_white(unit))
+			break;
+		first++;
+	}
+	last = value->length;
+	while (last > first) {
+		unit = vm_string_at(value, last - 1U);
+		if (!cascade_hint_white(unit))
+			break;
+		last--;
+	}
+	if (first == last)
+		return 0;
+
+	/* Rejects the transparent keyword. */
+	len = last - first;
+	if (len == 11U) {
+		is_transparent = 1;
+		for (index = 0; index < 11U; index++) {
+			unit = vm_string_at(value, first + index);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit - 'A' + 'a');
+			if (unit != (uint16_t)(unsigned char)transparent_word[index]) {
+				is_transparent = 0;
+				break;
+			}
+		}
+		if (is_transparent)
+			return 0;
+	}
+
+	/* Matches a CSS named color before applying legacy hex recovery. */
+	if (len <= 128U) {
+		for (index = 0; index < len; index++)
+			trimmed[index] = vm_string_at(value, first + index);
+		if (css_named_color_rgb(trimmed, len, &rgb) == 0) {
+			formatted[0] = '#';
+			formatted[1] = hex_digits[(rgb >> 20) & 0xfU];
+			formatted[2] = hex_digits[(rgb >> 16) & 0xfU];
+			formatted[3] = hex_digits[(rgb >> 12) & 0xfU];
+			formatted[4] = hex_digits[(rgb >> 8) & 0xfU];
+			formatted[5] = hex_digits[(rgb >> 4) & 0xfU];
+			formatted[6] = hex_digits[rgb & 0xfU];
+			formatted[7] = '\0';
+			error = cascade_hint_ascii(units, property);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ":");
+			if (error == 0)
+				error = cascade_hint_ascii(units, formatted);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ";");
+			return error;
+		}
+	}
+
+	/* Expands a 4-character #RGB shorthand directly. */
+	if (len == 4U && vm_string_at(value, first) == '#') {
+		r0 = cascade_hint_hex_digit(vm_string_at(value, first + 1U));
+		g0 = cascade_hint_hex_digit(vm_string_at(value, first + 2U));
+		b0 = cascade_hint_hex_digit(vm_string_at(value, first + 3U));
+		if (r0 >= 0 && g0 >= 0 && b0 >= 0) {
+			formatted[0] = '#';
+			formatted[1] = hex_digits[r0];
+			formatted[2] = hex_digits[r0];
+			formatted[3] = hex_digits[g0];
+			formatted[4] = hex_digits[g0];
+			formatted[5] = hex_digits[b0];
+			formatted[6] = hex_digits[b0];
+			formatted[7] = '\0';
+			error = cascade_hint_ascii(units, property);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ":");
+			if (error == 0)
+				error = cascade_hint_ascii(units, formatted);
+			if (error == 0)
+				error = cascade_hint_ascii(units, ";");
+			return error;
+		}
+	}
+
+	/* Truncates to 128 code units, drops a leading #, and replaces non-hex units with 0. */
+	if (len > 128U)
+		len = 128U;
+	index = 0;
+	if (vm_string_at(value, first) == '#') {
+		first++;
+		len--;
+	}
+	for (index = 0; index < len; index++) {
+		unit = vm_string_at(value, first + index);
+		if (cascade_hint_hex_digit(unit) >= 0)
+			digits[index] = (char)unit;
+		else
+			digits[index] = '0';
+	}
+
+	/* Pads with trailing zeros to a nonzero multiple of three. */
+	while (len == 0 || (len % 3U) != 0U) {
+		digits[len] = '0';
+		len++;
+	}
+
+	/* Splits into three equal components and trims leading characters as specified. */
+	comp_len = len / 3U;
+	r_off = 0;
+	g_off = comp_len;
+	b_off = comp_len * 2U;
+	if (comp_len > 8U) {
+		r_off += comp_len - 8U;
+		g_off += comp_len - 8U;
+		b_off += comp_len - 8U;
+		comp_len = 8U;
+	}
+	while (comp_len > 2U && digits[r_off] == '0' && digits[g_off] == '0' && digits[b_off] == '0') {
+		r_off++;
+		g_off++;
+		b_off++;
+		comp_len--;
+	}
+
+	/* Extracts the two hex digits for each channel (a 1-digit component has a leading zero). */
+	if (comp_len == 1U) {
+		r0 = 0;
+		r1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[r_off]);
+		g0 = 0;
+		g1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[g_off]);
+		b0 = 0;
+		b1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[b_off]);
+	} else {
+		r0 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[r_off]);
+		r1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[r_off + 1U]);
+		g0 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[g_off]);
+		g1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[g_off + 1U]);
+		b0 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[b_off]);
+		b1 = cascade_hint_hex_digit((uint16_t)(unsigned char)digits[b_off + 1U]);
+	}
+
+	/* Writes the normalized hex color declaration. */
+	formatted[0] = '#';
+	formatted[1] = hex_digits[r0];
+	formatted[2] = hex_digits[r1];
+	formatted[3] = hex_digits[g0];
+	formatted[4] = hex_digits[g1];
+	formatted[5] = hex_digits[b0];
+	formatted[6] = hex_digits[b1];
+	formatted[7] = '\0';
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":");
+	if (error == 0)
+		error = cascade_hint_ascii(units, formatted);
+	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
+
+	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Appends a quoted CSS url() declaration for a legacy URL attribute such as body background. */
+static int
+cascade_hint_url(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Strips leading and trailing ASCII whitespace; an empty value makes no hint. */
+	first = 0;
+	while (first < value->length && cascade_hint_white(vm_string_at(value, first)))
+		first++;
+	last = value->length;
+	while (last > first && cascade_hint_white(vm_string_at(value, last - 1U)))
+		last--;
+	if (first == last)
+		return 0;
+
+	/* Writes property:url("...") with CSS string escaping so semicolons and quotes stay inside the URL. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":url(\"");
+	for (index = first; index < last && error == 0; index++) {
+		unit = vm_string_at(value, index);
+		if (unit == '"' || unit == '\\') {
+			error = wb_units_append_code_point(units, '\\');
+			if (error == 0)
+				error = wb_units_append_code_point(units, unit);
+		} else if (unit == ';') {
+			error = cascade_hint_ascii(units, "\\3b ");
+		} else if (unit == '\n') {
+			error = cascade_hint_ascii(units, "\\a ");
+		} else if (unit == '\r') {
+			error = cascade_hint_ascii(units, "\\d ");
+		} else if (unit == '\f') {
+			error = cascade_hint_ascii(units, "\\c ");
+		} else {
+			error = wb_units_append_code_point(units, unit);
+		}
+	}
+	if (error == 0)
+		error = cascade_hint_ascii(units, "\");");
 
 	/* Reports whether the declaration was written. */
 	return error;
@@ -9509,6 +11270,42 @@ cascade_svg_transform_has_units(
 
 	/* Succeeded: no unit. */
 	return 0;
+}
+
+/* Appends an svg element's width or height attribute: invalid or auto values fall back to 100%, while negative lengths/percentages are left to normal validation. */
+static int
+cascade_hint_svg_size(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	size_t first;
+	uint16_t unit;
+	int error;
+
+	/* Skips leading ASCII whitespace. */
+	first = 0;
+	while (first < value->length) {
+		unit = vm_string_at(value, first);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		first++;
+	}
+
+	/* A negative length or percentage does not fall back to 100%. */
+	if (first + 1U < value->length && vm_string_at(value, first) == '-') {
+		unit = vm_string_at(value, first + 1U);
+		if ((unit >= '0' && unit <= '9') || unit == '.')
+			return cascade_hint_svg_length(units, property, value);
+	}
+
+	/* Emits the 100% fallback first; a valid non-auto SVG length overrides it. */
+	error = cascade_hint_ascii(units, property);
+	if (error == 0)
+		error = cascade_hint_ascii(units, ":100%;");
+	if (error != 0 || cascade_hint_equal(value, "auto"))
+		return error;
+	return cascade_hint_svg_length(units, property, value);
 }
 
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
@@ -10992,6 +12789,7 @@ cascade_custom_metrics(
 	metrics->line_height = engine->work.line_px / zoom;
 	metrics->viewport_width = engine->viewport_width;
 	metrics->viewport_height = engine->viewport_height;
+	metrics->vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 }
 
 /* Tells whether two values have the same tokens by what they stand for: kind, number, delimiter and text (not where they were written). */
@@ -12316,9 +14114,9 @@ css_custom_value(
 }
 
 /*
- * Writes tokens as CSS text: leading and trailing spaces dropped, a run of
- * them one space, and a comment between two tokens that would read as one
- * token when written side by side.
+ * Writes tokens as CSS text: leading and trailing spaces and comments dropped,
+ * internal comments preserved, a run of spaces one space, and an empty comment
+ * between two tokens that would read as one token when written side by side.
  */
 static int
 cascade_write_tokens(
@@ -12327,14 +14125,50 @@ cascade_write_tokens(
 	struct wb_units *out)
 {
 	const struct css_token *previous;
+	size_t first;
+	size_t last;
 	size_t index;
 	int space;
+	int had_comment;
 	int error;
 
-	/* Each token. */
+	/* Finds the first and last meaningful tokens so leading and trailing whitespace and comments are trimmed. */
+	first = count;
+	last = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE ||
+		    tokens[index].type == CSS_TOKEN_EOF ||
+		    tokens[index].type == CSS_TOKEN_BAD_STRING ||
+		    tokens[index].type == CSS_TOKEN_BAD_URL)
+			continue;
+		if (first == count)
+			first = index;
+		last = index;
+	}
+
+	/* Nothing to write when no meaningful token exists. */
+	if (first == count)
+		return 0;
+
+	/* Writes every token from first through last, keeping internal comments. */
 	previous = NULL;
 	space = 0;
-	for (index = 0; index < count; index++) {
+	had_comment = 0;
+	for (index = first; index <= last; index++) {
+		/* Internal comments skipped before this token appear after any pending space. */
+		if (index > first && tokens[index].leading_comments != NULL && tokens[index].leading_comments_length != 0) {
+			if (space) {
+				error = cascade_write_ascii(out, " ");
+				if (error != 0)
+					return error;
+				space = 0;
+			}
+			error = wb_units_append(out, tokens[index].leading_comments, tokens[index].leading_comments_length);
+			if (error != 0)
+				return error;
+			had_comment = 1;
+		}
+
 		/* A space is written only when something follows it, and not first. */
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
 			space = previous != NULL;
@@ -12350,7 +14184,7 @@ cascade_write_tokens(
 			error = cascade_write_ascii(out, " ");
 			if (error != 0)
 				return error;
-		} else if (previous != NULL && cascade_comment_between(previous, &tokens[index])) {
+		} else if (!had_comment && previous != NULL && cascade_comment_between(previous, &tokens[index])) {
 			error = cascade_write_ascii(out, "/**/");
 			if (error != 0)
 				return error;
@@ -12362,6 +14196,7 @@ cascade_write_tokens(
 			return error;
 		previous = &tokens[index];
 		space = 0;
+		had_comment = 0;
 	}
 
 	/* Succeeded: the tokens are written. */
@@ -12696,15 +14531,22 @@ cascade_keep_tokens(
 		return ENOMEM;
 	memcpy(copy, tokens, count * sizeof(*copy));
 
-	/* Each token's text, which may live in an arena that ends sooner. */
+	/* Each token's text and leading comments, which may live in an arena that ends sooner. */
 	for (index = 0; index < count; index++) {
-		if (copy[index].text == NULL || copy[index].length == 0)
-			continue;
-		text = cascade_arena_take(engine, copy[index].length * sizeof(uint16_t));
-		if (text == NULL)
-			return ENOMEM;
-		memcpy(text, copy[index].text, copy[index].length * sizeof(uint16_t));
-		copy[index].text = text;
+		if (copy[index].text != NULL && copy[index].length != 0) {
+			text = cascade_arena_take(engine, copy[index].length * sizeof(uint16_t));
+			if (text == NULL)
+				return ENOMEM;
+			memcpy(text, copy[index].text, copy[index].length * sizeof(uint16_t));
+			copy[index].text = text;
+		}
+		if (copy[index].leading_comments != NULL && copy[index].leading_comments_length != 0) {
+			text = cascade_arena_take(engine, copy[index].leading_comments_length * sizeof(uint16_t));
+			if (text == NULL)
+				return ENOMEM;
+			memcpy(text, copy[index].leading_comments, copy[index].leading_comments_length * sizeof(uint16_t));
+			copy[index].leading_comments = text;
+		}
 	}
 
 	/* Succeeded: the tokens live as long as the engine. */
@@ -12882,6 +14724,7 @@ cascade_color_scheme_early(
 			/* The value with the element's custom properties; one that is invalid then is unset (inherited). */
 			parse.heap = engine->heap;
 			parse.arena = scratch;
+			parse.quirks = 0;
 			wb_vector_init(&tokens, sizeof(struct css_token));
 			made = 0;
 			error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
@@ -13003,6 +14846,119 @@ cascade_scheme_tokens(
 }
 
 /*
+ * Keeps the pixels an element's width and height attribute hints give through var(), from a unitless number or a length in
+ * px: for an <svg> they are its natural size, whatever the CSS widths say.  A side whose var() gives anything else is marked.
+ */
+static int
+cascade_svg_sides(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count,
+	struct wb_arena *scratch)
+{
+	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	const struct css_declaration *declaration;
+	struct css_parse parse;
+	struct wb_vector tokens;
+	size_t index;
+	size_t made;
+	int side;
+	int error;
+	float pixels;
+
+	/* No side waits for var() until a hint says so. */
+	style->svg_side[0] = 0.0f;
+	style->svg_side[1] = 0.0f;
+	style->svg_side_hinted = 0;
+
+	/* The value parser's context: the heap's names, calculations in the scratch arena. */
+	parse.heap = engine->heap;
+	parse.arena = scratch;
+	parse.quirks = 0;
+
+	/* Reads each width and height hint that waits for var(), in cascade order, so the later one of a side wins. */
+	wb_vector_init(&tokens, sizeof(struct css_token));
+	error = 0;
+	for (index = 0; index < count; index++) {
+		/* Only a presentational hint. */
+		if (matches[index].context != 0U)
+			continue;
+		declaration = matches[index].declaration;
+		if (declaration->property != CSS_PROP_PENDING)
+			continue;
+
+		/* Only of a width or a height. */
+		if (declaration->pending_property == CSS_PROP_WIDTH)
+			side = 0;
+		else if (declaration->pending_property == CSS_PROP_HEIGHT)
+			side = 1;
+		else
+			continue;
+
+		/* A side that waits for var() has nothing until its value turns out to be a number or a length. */
+		style->svg_side[side] = -1.0f;
+
+		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
+		wb_vector_clear(&tokens);
+		made = 0;
+		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
+		if (error == ENOMEM)
+			break;
+
+		/* A reference that cannot be substituted gives the side nothing. */
+		if (error != 0) {
+			error = 0;
+			continue;
+		}
+		error = css_parse_property(&parse, CSS_PROP_FLEX_GROW, tokens.items, tokens.count, expanded, &made);
+		if (error == ENOMEM)
+			break;
+
+		/* A number is the pixels. */
+		pixels = 0.0f;
+		if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_NUMBER) {
+			pixels = expanded[0].value.number;
+		} else {
+			/* A value that is no number is read as a length, of which one in pixels counts. */
+			made = 0;
+			error = css_parse_property(&parse, CSS_PROP_WIDTH, tokens.items, tokens.count, expanded, &made);
+			if (error == ENOMEM)
+				break;
+			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX)
+				pixels = expanded[0].value.number;
+		}
+
+		/* Anything else, and a size that is not above nothing, leaves the side marked as given nothing. */
+		if (pixels > 0.0f)
+			style->svg_side[side] = pixels;
+		error = 0;
+	}
+
+	/* The substituted tokens are no longer needed. */
+	wb_vector_release(&tokens);
+
+	/* Reports that there was no memory. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sides hold the pixels the hints gave. */
+	return 0;
+}
+
+/* Takes the width or the height (a physical property) from the presentational hint that held it: a later value sets it. */
+static void
+cascade_svg_side_taken(
+	struct css_style *style,
+	int property)
+{
+	if (property == CSS_PROP_WIDTH)
+		style->svg_side_hinted &= ~1;
+	if (property == CSS_PROP_HEIGHT)
+		style->svg_side_hinted &= ~2;
+}
+
+/*
  * Replaces each declaration that waits for var() in a sorted list of
  * matches by the declarations its value makes once the element's custom
  * properties are substituted (in the scratch arena), in the same place of
@@ -13046,6 +15002,7 @@ cascade_resolve_pending(
 	/* The value parser's context: the heap's names, calculations in the scratch arena. */
 	parse.heap = engine->heap;
 	parse.arena = scratch;
+	parse.quirks = 0;
 	memset(&unset, 0, sizeof(unset));
 	unset.type = CSS_TOKEN_IDENT;
 	unset.text = unset_text;
@@ -13067,16 +15024,21 @@ cascade_resolve_pending(
 		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &tokens);
 		if (error == 0)
 			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
-		if (error == 0)
+		if (error == 0) {
+			parse.quirks = 0;
 			error = cascade_dynamic_math(engine, style, &parse, &tokens);
-		if (error == 0)
+		}
+		if (error == 0) {
+			parse.quirks = matches[index].declaration->quirks;
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, tokens.items, tokens.count, expanded, &made);
+		}
 		if (error == ENOMEM)
 			break;
 
 		/* A value invalid at computed-value time is unset. */
 		if (error != 0 || made == 0) {
 			made = 0;
+			parse.quirks = 0;
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, &unset, 1, expanded, &made);
 			if (error != 0)
 				break;
@@ -13270,11 +15232,13 @@ cascade_calc_sum_pixels(
 	/* A unit the sum lacks adds nothing, even where its scale is not finite. */
 	viewport = cascade_calc_term(sum->vw, engine->viewport_width / 100.0f) +
 		   cascade_calc_term(sum->vh, engine->viewport_height / 100.0f) +
+		   cascade_calc_term(sum->vi, (engine->work.vertical ? engine->viewport_height : engine->viewport_width) / 100.0f) +
+		   cascade_calc_term(sum->vb, (engine->work.vertical ? engine->viewport_width : engine->viewport_height) / 100.0f) +
 		   cascade_calc_term(sum->vmin, vmin / 100.0f) +
 		   cascade_calc_term(sum->vmax, vmax / 100.0f);
 	pixels = cascade_calc_term(sum->px, engine->work.zoom_eff) +
 		 cascade_calc_term(sum->em, font_size) +
-		 cascade_calc_term(sum->ex, font_size * 0.5f) +
+		 cascade_calc_term(sum->ex, font_size * CSS_FONT_EX_RATIO) +
 		 cascade_calc_term(sum->rem, engine->root_font_size / engine->root_zoom * engine->work.zoom_eff) +
 		 cascade_calc_term(sum->lh, engine->work.line_px) +
 		 cascade_calc_term(sum->rlh, engine->root_line_px / engine->root_zoom * engine->work.zoom_eff) +
@@ -13282,9 +15246,9 @@ cascade_calc_sum_pixels(
 
 	/* Resolves container-relative terms only when the expression needs them. */
 	axes = 0U;
-	if (sum->cqw != 0)
+	if (sum->cqw != 0 || (engine->work.vertical ? sum->cqb != 0 : sum->cqi != 0))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
-	if (sum->cqh != 0)
+	if (sum->cqh != 0 || (engine->work.vertical ? sum->cqi != 0 : sum->cqb != 0))
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
 	if (sum->cqmin != 0 || sum->cqmax != 0)
 		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
@@ -13292,6 +15256,8 @@ cascade_calc_sum_pixels(
 		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
 			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqi, (engine->work.vertical ? container_height : container_width) / 100.0f) +
+			  cascade_calc_term(sum->cqb, (engine->work.vertical ? container_width : container_height) / 100.0f) +
 			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
 			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
@@ -13487,6 +15453,8 @@ cascade_container(
 	struct dom_element *container;
 	float found_width;
 	float found_height;
+	float container_zoom;
+	float scale;
 	unsigned axis;
 	int known;
 
@@ -13516,10 +15484,15 @@ cascade_container(
 		known = cascade_container_size(engine, cached, container, &found_width, &found_height);
 		if (!known)
 			continue;
-		if (axis == CSS_CONTAINER_AXIS_INLINE)
-			*width = found_width;
-		else
-			*height = found_height;
+
+		/* Converts the container's zoomed layout size into the element's own zoom space. */
+		container_zoom = cached->style->zoom_eff > 0.0f ? cached->style->zoom_eff : 1.0f;
+		scale = engine->work.zoom_eff / container_zoom;
+		if (axis == CSS_CONTAINER_AXIS_INLINE) {
+			*width = found_width * scale;
+		} else {
+			*height = found_height * scale;
+		}
 	}
 }
 
@@ -13544,6 +15517,7 @@ cascade_container_seek(
 	struct dom_node *node;
 	uint32_t passed;
 	int matches;
+	int has_axes;
 
 	/* A pseudo-element's container may be its element; the element's is above it. */
 	node = &engine->work.current->node;
@@ -13559,10 +15533,11 @@ cascade_container_seek(
 		if (cached->element == NULL)
 			continue;
 
-		/* The type the axes need: any size for the inline axis, both sizes for the block axis. */
-		if ((axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE)
-			continue;
-		if (axes != 0U && cached->style->container_type == CSS_CONTAINER_NORMAL)
+		/* The container has to have every axis asked (any type when none is). */
+		has_axes = 1;
+		if (axes != 0U)
+			has_axes = cascade_container_has_axes(cached->style, axes);
+		if (!has_axes)
 			continue;
 		if (sized && !cascade_container_sized(engine, node, cached->style))
 			continue;
@@ -13689,10 +15664,57 @@ cascade_container_sized(
 	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
+/* Tells whether a container has every axis asked (CSS_CONTAINER_AXIS_*). */
+static int
+cascade_container_has_axes(
+	const struct css_style *style,
+	unsigned axes)
+{
+	unsigned provided;
+
+	/* No type has none of them and a size container all of them. */
+	if (style->container_type == CSS_CONTAINER_NORMAL)
+		return 0;
+	if (style->container_type == CSS_CONTAINER_SIZE)
+		return 1;
+
+	/* An inline-size container has its own inline axis, which is physically the height when vertical. */
+	provided = CSS_CONTAINER_AXIS_OWN_INLINE;
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		provided |= CSS_CONTAINER_AXIS_BLOCK;
+	else
+		provided |= CSS_CONTAINER_AXIS_INLINE;
+
+	/* Any other axis asked is one it lacks. */
+	if ((axes & ~provided) != 0U)
+		return 0;
+
+	/* Succeeded: the container has all of them. */
+	return 1;
+}
+
+/* Sets the axis a container does not have to -1 (none for a size container). */
+static void
+cascade_container_hide_axis(
+	const struct css_style *style,
+	float *width,
+	float *height)
+{
+	/* A size container has both. */
+	if (style->container_type == CSS_CONTAINER_SIZE)
+		return;
+
+	/* Only the container's own inline axis is exposed. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		*width = -1.0f;
+	else
+		*height = -1.0f;
+}
+
 /*
  * Gives a query container's content box as the page's lookup knows it (the
- * height -1 for a container of the inline size only), and remembers it for
- * the page.  Returns 0, counting a miss, when the lookup does not know it.
+ * axis it does not have -1), and remembers it for the page.  Returns 0,
+ * counting a miss, when the lookup does not know it.
  */
 static int
 cascade_container_size(
@@ -13716,9 +15738,8 @@ cascade_container_size(
 		return 0;
 	}
 
-	/* The height is one of its own only for a container of both sizes. */
-	if (cached->style->container_type != CSS_CONTAINER_SIZE)
-		*height = -1.0f;
+	/* An inline-size container exposes only its own inline physical axis. */
+	cascade_container_hide_axis(cached->style, width, height);
 
 	/* The size used is remembered (once for a container used again in a row). */
 	use.element = container;
@@ -13812,10 +15833,19 @@ cascade_container_layer_holds(
 		if (cached->style->zoom_eff > 0.0f)
 			zoom = cached->style->zoom_eff;
 		memset(&env, 0, sizeof(env));
-		env.width = width / zoom;
+
+		/* An axis the container does not have stays -1. */
+		env.width = width;
+		if (width >= 0.0f)
+			env.width = width / zoom;
 		env.height = height;
 		if (height >= 0.0f)
 			env.height = height / zoom;
+
+		/* The inline-size and block-size features follow the container's writing mode. */
+		if (cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			env.vertical = 1;
+
 		env.viewport_width = engine->viewport_width;
 		env.viewport_height = engine->viewport_height;
 		env.dark = engine->dark;
@@ -13837,9 +15867,9 @@ cascade_container_layer_holds(
 /*
  * Folds the query containers among an element's ancestors into a key, as far
  * as its style's questions looked (reach elements; UINT32_MAX for all):
- * each one's type, names and, for a container of a size, the size the lookup
- * gives, and the font size, line height and zoom its font units are measured
- * from.  A style is computed again when the key differs.
+ * each one's type, whether its writing mode is vertical, its names and, for a
+ * container of a size, the size the lookup gives, and the font size, line
+ * height and zoom its font units are measured from.  A style is computed again when the key differs.
  */
 static uint64_t
 cascade_container_key(
@@ -13862,6 +15892,7 @@ cascade_container_key(
 	float height;
 	float line;
 	int known;
+	unsigned vertical;
 
 	/* The FNV-1a offset. */
 	hash = 0xcbf29ce484222325ULL;
@@ -13884,8 +15915,7 @@ cascade_container_key(
 				height = -1.0f;
 			}
 		}
-		if (cached->style->container_type != CSS_CONTAINER_SIZE)
-			height = -1.0f;
+		cascade_container_hide_axis(cached->style, &width, &height);
 
 		/* The font units of a condition on one that has a size are measured in its font, which is not part of its size. */
 		font_bits = 0U;
@@ -13902,7 +15932,8 @@ cascade_container_key(
 		memcpy(&width_bits, &width, sizeof(width_bits));
 		memcpy(&height_bits, &height, sizeof(height_bits));
 		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)node);
-		hash = cascade_container_mix(hash, (uint64_t)cached->style->container_type);
+		vertical = cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		hash = cascade_container_mix(hash, ((uint64_t)vertical << 32) | (uint64_t)cached->style->container_type);
 		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->container_name);
 		hash = cascade_container_mix(hash, ((uint64_t)width_bits << 32) | height_bits);
 		hash = cascade_container_mix(hash, ((uint64_t)font_bits << 32) | line_bits);
@@ -14060,9 +16091,8 @@ cascade_candidate_matches(
 		return matches;
 	}
 
-	/* Only the element's own styling looks at the others, to see which pseudo-elements it has (a marker makes no box). */
-	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
-	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
+	/* Only the element's own styling looks at the others, to see which pseudo-elements it has. */
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
 		return 0;
 
 	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
@@ -14299,6 +16329,11 @@ cascade_compound_matches(
 		scope = cascade_tree_scope(element);
 		if (scope != engine->work.sheet_scope && (engine->work.sheet_scope == NULL || dom_shadow_host(engine->work.sheet_scope) != element))
 			return 0;
+
+		/* A bare pseudo-element without :host does not match the featureless shadow host. */
+		if (engine->work.sheet_scope != NULL && dom_shadow_host(engine->work.sheet_scope) == element &&
+		    compound->count > 0 && compound->simples[0].kind == CSS_SIMPLE_PSEUDO_ELEMENT)
+			return 0;
 	}
 
 	/* Every simple selector must match. */
@@ -14365,12 +16400,13 @@ cascade_simple_matches(
 	int html_type;
 	int error;
 
-	/* The host of the sheet's tree is featureless: only :host, :scope and the lists that hold them can match it. */
+	/* The host of the sheet's tree is featureless: only :host, :scope, the lists that hold them, and their pseudo-elements can match it. */
 	if (!engine->work.scope_any && engine->work.sheet_scope != NULL && element != engine->work.scope_bypass &&
 	    dom_shadow_host(engine->work.sheet_scope) == element) {
-		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS)
+		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS && simple->kind != CSS_SIMPLE_PSEUDO_ELEMENT)
 			return 0;
-		if (simple->pseudo != CSS_PSEUDO_HOST && simple->pseudo != CSS_PSEUDO_HOST_FN && simple->pseudo != CSS_PSEUDO_HOST_CONTEXT &&
+		if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
+		    simple->pseudo != CSS_PSEUDO_HOST && simple->pseudo != CSS_PSEUDO_HOST_FN && simple->pseudo != CSS_PSEUDO_HOST_CONTEXT &&
 		    simple->pseudo != CSS_PSEUDO_SCOPE && simple->pseudo != CSS_PSEUDO_SCOPE_NEST && simple->pseudo != CSS_PSEUDO_IS)
 			return 0;
 	}
@@ -14434,7 +16470,7 @@ cascade_simple_matches(
 		insensitive = simple->case_insensitive;
 		if (!simple->case_sensitive && html_type)
 			insensitive = 1;
-		return cascade_attribute_matches(attribute->value, simple, insensitive, html_type);
+		return cascade_attribute_matches(attribute->value, simple, insensitive);
 	case CSS_SIMPLE_PSEUDO_CLASS:
 		matches = cascade_pseudo_class(engine, element, simple);
 		return matches;
@@ -14504,16 +16540,22 @@ cascade_language_declared(
 	return NULL;
 }
 
-/* Tells which css_language a declared language is, by its primary subtag (ASCII folded). */
+/*
+ * Tells which css_language a declared language is, by its primary subtag (ASCII folded): ja, ko, and zh or zho, which may
+ * also end at an underscore.
+ */
 static int
 cascade_language_kind(
 	const struct vm_string *language)
 {
 	uint16_t first;
 	uint16_t second;
+	uint16_t third;
+	uint16_t boundary;
+	size_t end;
 
-	/* Only a two-letter primary subtag names one of the languages that choose the kanji's forms. */
-	if (language->length < 2 || (language->length > 2 && vm_string_at(language, 2) != '-'))
+	/* Only these two- and three-letter primary subtags name a language that matters here. */
+	if (language->length < 2)
 		return CSS_LANGUAGE_DEFAULT;
 	first = vm_string_at(language, 0);
 	second = vm_string_at(language, 1);
@@ -14522,11 +16564,32 @@ cascade_language_kind(
 	if (second >= 'A' && second <= 'Z')
 		second += 'a' - 'A';
 
-	/* Japanese, or Chinese and Korean. */
+	/* Chinese: zh or zho, up to the end, a hyphen or an underscore. */
+	if (first == 'z' && second == 'h') {
+		end = 2;
+		if (language->length > 2) {
+			third = vm_string_at(language, 2);
+			if (third == 'o' || third == 'O')
+				end = 3;
+		}
+		if (language->length > end) {
+			boundary = vm_string_at(language, end);
+			if (boundary != '-' && boundary != '_')
+				return CSS_LANGUAGE_DEFAULT;
+		}
+		return CSS_LANGUAGE_CHINESE;
+	}
+
+	/* Japanese and Korean: the two letters, up to the end or a hyphen. */
+	if (language->length > 2) {
+		boundary = vm_string_at(language, 2);
+		if (boundary != '-')
+			return CSS_LANGUAGE_DEFAULT;
+	}
 	if (first == 'j' && second == 'a')
 		return CSS_LANGUAGE_JAPANESE;
-	if ((first == 'z' && second == 'h') || (first == 'k' && second == 'o'))
-		return CSS_LANGUAGE_OTHER_HAN;
+	if (first == 'k' && second == 'o')
+		return CSS_LANGUAGE_KOREAN;
 	return CSS_LANGUAGE_DEFAULT;
 }
 
@@ -14719,12 +16782,12 @@ cascade_pseudo_class(
 		if (element == engine->work.copy_root)
 			return 1;
 		cascade_children_note(engine, element, DOM_NODE_PLACE_FIRST);
-		return cascade_previous_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
+		return cascade_previous_element(element) == NULL;
 	case CSS_PSEUDO_LAST_CHILD:
 		if (element == engine->work.copy_root)
 			return 1;
 		cascade_children_note(engine, element, DOM_NODE_PLACE_LAST);
-		return cascade_next_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
+		return cascade_next_element(element) == NULL;
 	case CSS_PSEUDO_ONLY_CHILD:
 		cascade_children_note(engine, element, DOM_NODE_PLACE_FIRST | DOM_NODE_PLACE_LAST);
 		return element == engine->work.copy_root || (cascade_previous_element(element) == NULL && cascade_next_element(element) == NULL);
@@ -15323,10 +17386,6 @@ cascade_nth(
 	else if (element->node.parent != NULL)
 		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_FROM_END);
 
-	/* The root element, or an element in no tree, is not counted among siblings; one at the top of a shadow tree or of a fragment is. */
-	if (element->node.parent == NULL || element->node.parent->type == DOM_DOCUMENT)
-		return 0;
-
 	/* An "of" selector list counts only the elements it matches, and the element must be one of them. */
 	of_selector = simple->arguments != NULL && simple->argument_count > 0 &&
 	    (simple->pseudo == CSS_PSEUDO_NTH_CHILD || simple->pseudo == CSS_PSEUDO_NTH_LAST_CHILD);
@@ -15469,8 +17528,7 @@ static int
 cascade_attribute_matches(
 	const struct vm_string *value,
 	const struct css_simple *simple,
-	int insensitive,
-	int html_type)
+	int insensitive)
 {
 	const struct vm_string *wanted;
 	size_t start;
@@ -15484,14 +17542,30 @@ cascade_attribute_matches(
 		return 1;
 	wanted = simple->value;
 
-	/* Keep existing list matching for other attributes outside this HTML type change. */
-	if (simple->match == CSS_MATCH_INCLUDES && !html_type)
+	/* Case-sensitive list matching uses the fast class-list walker. */
+	if (simple->match == CSS_MATCH_INCLUDES && !insensitive)
 		return cascade_has_class(value, wanted);
 
 	/* Compares at the place the kind of match asks for. */
 	length = wanted->length;
-	if (simple->match == CSS_MATCH_INCLUDES && length == 0)
+
+	/* Substring attribute selectors with an empty value never match anything. */
+	if (length == 0 &&
+	    (simple->match == CSS_MATCH_PREFIX ||
+	     simple->match == CSS_MATCH_SUFFIX ||
+	     simple->match == CSS_MATCH_SUBSTRING))
 		return 0;
+
+	/* A word-list match rejects an empty value or one containing CSS whitespace. */
+	if (simple->match == CSS_MATCH_INCLUDES) {
+		if (length == 0)
+			return 0;
+		for (index = 0; index < length; index++) {
+			b = vm_string_at(wanted, index);
+			if (b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r')
+				return 0;
+		}
+	}
 	if (simple->match == CSS_MATCH_EQUAL && value->length != length)
 		return 0;
 	if (value->length < length)
@@ -16342,6 +18416,11 @@ css_engine_change_scope(
 		else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
 		    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
 			cascade_auto_direction_mark((struct dom_element *)element->node.parent, dirsub);
+		else if (cascade_auto_direction_control(element) && cascade_dir_state(element) == CASCADE_DIR_AUTO &&
+		    (kind == DOM_CHANGE_STATE ||
+		     (kind == DOM_CHANGE_ATTRIBUTE &&
+		      (attribute == NULL || vm_string_equal_ascii(attribute, "value") || vm_string_equal_ascii(attribute, "type")))))
+			dom_changes_mark_style(&element->node, dirsub ? DOM_CHANGED_STYLE_SUBTREE : DOM_CHANGED_STYLE);
 	}
 
 	/* Told before anything else is, so that no early answer leaves it out. */
@@ -16525,6 +18604,7 @@ cascade_user_change(
 	struct dom_element *element,
 	unsigned features)
 {
+	const struct dom_element *doc_body;
 	unsigned changing;
 	unsigned scope;
 	int marked;
@@ -16553,6 +18633,13 @@ cascade_user_change(
 
 	/* What the selectors that name them reach. */
 	scope |= cascade_user_scope(engine, element, features);
+
+	/* A hyperlink whose document body sets alink changes color on :active even without an author :active rule. */
+	if ((changing & css_index_user_state(CSS_PSEUDO_ACTIVE)) != 0U && cascade_is_link(engine, element)) {
+		doc_body = cascade_document_body(engine, element);
+		if (doc_body != NULL && dom_attribute_ascii(doc_body, "alink") != NULL)
+			scope |= CSS_RESTYLE_SELF;
+	}
 	return scope;
 }
 
@@ -18089,7 +20176,7 @@ cascade_has_lead_may_match(
 			if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->match != CSS_MATCH_EQUAL || simple->any_namespace)
 				continue;
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
-			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1, 0))
+			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1))
 				matches = 0;
 		}
 		if (matches)
@@ -18889,7 +20976,12 @@ cascade_share_hint_named(
 	const struct dom_element *element,
 	const struct dom_attribute *attribute)
 {
-	static const char *const names[] = { "width", "height", "border", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const names[] = {
+		"width", "height", "border", "bordercolor", "rules", "frame", "cellspacing", "cellpadding", "align", "valign",
+		"bgcolor", "color", "clear", "nowrap", "size", "face", "type", "noshade",
+		"text", "background", "link", "vlink", "alink",
+		"topmargin", "leftmargin", "marginwidth", "marginheight"
+	};
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
@@ -18950,7 +21042,7 @@ cascade_share_inline(
 	wb_units_init(&units);
 	error = vm_string_append_units(source, &units);
 	if (error == 0 && units.length != 0)
-		error = cascade_hint_parse(engine, NULL, CASCADE_HINT_STYLE, units.data, units.length, declarations, count);
+		error = cascade_hint_parse(engine, NULL, cascade_inline_quirks(element) ? CASCADE_HINT_STYLE_QUIRKS : CASCADE_HINT_STYLE, units.data, units.length, declarations, count);
 	wb_units_release(&units);
 	if (error != 0) {
 		*declarations = NULL;
@@ -18983,6 +21075,8 @@ cascade_share_begin(
 	const struct css_style *parent,
 	struct cascade_share *share)
 {
+	const struct css_style *body;
+	const struct dom_element *doc_body;
 	const struct cascade_cached *slot;
 	struct dom_element *above;
 	struct dom_attribute *attribute;
@@ -19033,6 +21127,11 @@ cascade_share_begin(
 	    element->tag == DOM_TAG_BUTTON))
 		share->refused = 1;
 
+	/* An <img> inside a <picture> reads dimension hints from preceding <source> siblings, which the share key does not hold. */
+	if (!share->refused && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG &&
+	    above->ns == DOM_NS_HTML && above->tag == DOM_TAG_PICTURE)
+		share->refused = 1;
+
 	/* Its own language. */
 	if (!share->refused && cascade_language_declared(element) != NULL)
 		share->refused = 1;
@@ -19040,6 +21139,17 @@ cascade_share_begin(
 	/* Its direction follows its text, which no key holds. */
 	if (!share->refused && cascade_dir_state(element) == CASCADE_DIR_AUTO)
 		share->refused = 1;
+
+	/* A body background URL resolves against the element's base URL, and a link with body alink reads :active state. */
+	if (!share->refused && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BODY &&
+	    (engine->url_resolve != NULL || engine->element_url_resolve != NULL) &&
+	    dom_attribute_ascii(element, "background") != NULL)
+		share->refused = 1;
+	if (!share->refused && cascade_is_link(engine, element)) {
+		doc_body = cascade_document_body(engine, element);
+		if (doc_body != NULL && dom_attribute_ascii(doc_body, "alink") != NULL)
+			share->refused = 1;
+	}
 
 	/*
 	 * A parent that shows another font size than the one it goes to: the element's size is measured from both (css_engine_commit
@@ -19071,6 +21181,11 @@ cascade_share_begin(
 	/* Whether it is an option its hint indents below a group of a list box (what tells it is two elements above). */
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)cascade_option_indented(element));
+
+	/* The body's color, which a table of a quirks-mode document takes. */
+	body = cascade_quirks_color(engine, element);
+	if (ok && body != NULL)
+		ok = cascade_share_put(&share->key, (uint64_t)body->color << 32 | body->paint_color);
 
 	/* The declarations of its style attribute, by their count and address (an empty set by its count alone: its address tells nothing). */
 	if (ok)
@@ -19478,6 +21593,10 @@ cascade_share_change_reaches(
 	/* The class and the id are in a key; so are the attributes the selectors read (the string's hash is a cache, which asking changes). */
 	if (vm_string_equal(attribute, engine->atom_class) || vm_string_equal(attribute, engine->atom_id))
 		return 1;
+	if (element->tag == DOM_TAG_BODY &&
+	    (vm_string_equal_ascii(attribute, "link") || vm_string_equal_ascii(attribute, "vlink") ||
+	     vm_string_equal_ascii(attribute, "alink") || vm_string_equal_ascii(attribute, "text")))
+		return 1;
 	return cascade_share_read(engine, (struct vm_string *)attribute);
 }
 
@@ -19588,7 +21707,7 @@ cascade_attribute_folded(
 			continue;
 
 		/* A foreign element's values keep their case unless the i flag says otherwise. */
-		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive, 0))
+		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive))
 			return 1;
 	}
 
@@ -19629,7 +21748,7 @@ cascade_attribute_any(
 		insensitive = simple->case_insensitive;
 		if (!simple->case_sensitive && html_type)
 			insensitive = 1;
-		if (cascade_attribute_matches(attribute->value, simple, insensitive, html_type))
+		if (cascade_attribute_matches(attribute->value, simple, insensitive))
 			return 1;
 	}
 
@@ -20309,6 +22428,7 @@ cascade_apply(
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+	cascade_svg_side_taken(style, property);
 
 	/* An outline-style the declarations set, other than a revert or a revert-layer that nothing below answers, replaces the focus ring. */
 	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword != 0))
@@ -20326,13 +22446,17 @@ cascade_apply(
 		    property == CSS_PROP_STROKE_LINECAP ||
 		    property == CSS_PROP_STROKE_LINEJOIN ||
 		    property == CSS_PROP_STROKE_MITERLIMIT ||
+		    property == CSS_PROP_STROKE_DASHOFFSET ||
+		    property == CSS_PROP_STROKE_DASHARRAY ||
 		    property == CSS_PROP_FILL_RULE ||
+		    property == CSS_PROP_CLIP_RULE ||
 		    property == CSS_PROP_TEXT_ANCHOR ||
 		    property == CSS_PROP_DOMINANT_BASELINE ||
 		    property == CSS_PROP_FONT_SIZE ||
 		    property == CSS_PROP_FONT_WEIGHT ||
 		    property == CSS_PROP_FONT_STYLE ||
 		    property == CSS_PROP_FONT_FAMILY ||
+		    (property >= CSS_PROP_FONT_VARIANT_CAPS && property <= CSS_PROP_FONT_LANGUAGE_OVERRIDE) ||
 		    property == CSS_PROP_LINE_HEIGHT ||
 		    property == CSS_PROP_TEXT_ALIGN ||
 		    property == CSS_PROP_TEXT_INDENT ||
@@ -20407,6 +22531,15 @@ cascade_apply(
 					style->width.value *= engine->work.zoom_rel;
 				if (property == CSS_PROP_HEIGHT && style->height.unit == CSS_UNIT_PX)
 					style->height.value *= engine->work.zoom_rel;
+				if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
+					style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] * engine->work.zoom_rel);
+				if (property == CSS_PROP_OUTLINE_WIDTH)
+					style->outline_width = cascade_snap_line_width(style->outline_width * engine->work.zoom_rel);
+				if (property == CSS_PROP_COLUMN_RULE_WIDTH) {
+					style->column_rule_width = cascade_snap_line_width(style->column_rule_width * engine->work.zoom_rel);
+					if (style->column_rule_width > 65535.0f)
+						style->column_rule_width = 65535.0f;
+				}
 			}
 			return;
 		}
@@ -20429,11 +22562,11 @@ cascade_apply(
 
 		/* The initial medium widths of the borders and the outline are lengths in the element's zoom too. */
 		if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
-			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->work.zoom_eff;
+			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 		if (property == CSS_PROP_OUTLINE_WIDTH)
-			style->outline_width = 3.0f * engine->work.zoom_eff;
+			style->outline_width = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
-			style->column_rule_width = 3.0f * engine->work.zoom_eff;
+			style->column_rule_width = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 
 		/* The initial appearance is none: that of a control is the user agent's, which only a revert brings back. */
 		if (property == CSS_PROP_APPEARANCE && value->keyword == 0)
@@ -20501,7 +22634,7 @@ cascade_apply(
 		style->view_transition_class = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_ZOOM:
-		style->zoom = value->number;
+		style->zoom = value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC ? engine->work.zoom_rel : value->number;
 		break;
 	case CSS_PROP_ANIMATION_NAME:
 	case CSS_PROP_ANIMATION_DURATION:
@@ -20566,7 +22699,8 @@ cascade_apply(
 		style->overflow_y = value->keyword;
 		break;
 	case CSS_PROP_VISIBILITY:
-		style->visibility = value->keyword;
+		style->visibility = value->keyword != 0;
+		style->visibility_collapse = value->keyword == 2;
 		break;
 	case CSS_PROP_WIDTH:
 		style->width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
@@ -20616,7 +22750,7 @@ cascade_apply(
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
 	case CSS_PROP_BORDER_LEFT_WIDTH:
-		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
@@ -20680,9 +22814,9 @@ cascade_apply(
 		cascade_border_image(engine, style, property, value);
 		break;
 	case CSS_PROP_FONT_SIZE:
-		/* The root measures against the default size, on the keyword scale. */
+		/* The root measures against the default size, on the keyword scale (medium). */
 		parent_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
-		parent_keyword = 1;
+		parent_keyword = 4;
 		if (parent != NULL) {
 			parent_size = cascade_parent_font(engine, parent);
 			parent_keyword = parent->font_size_keyword;
@@ -20714,6 +22848,39 @@ cascade_apply(
 	case CSS_PROP_FONT_STYLE:
 		cascade_font_style(style, value);
 		break;
+	case CSS_PROP_FONT_VARIANT_CAPS:
+		style->font_variant_caps = (uint8_t)value->keyword;
+		break;
+	case CSS_PROP_FONT_STRETCH:
+		style->font_stretch = value->number;
+		break;
+	case CSS_PROP_FONT_KERNING:
+	case CSS_PROP_FONT_VARIANT_LIGATURES:
+	case CSS_PROP_FONT_VARIANT_NUMERIC:
+	case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+	case CSS_PROP_FONT_VARIANT_ALTERNATES:
+	case CSS_PROP_FONT_VARIANT_POSITION:
+	case CSS_PROP_FONT_VARIANT_EMOJI:
+	case CSS_PROP_FONT_OPTICAL_SIZING:
+	case CSS_PROP_FONT_VARIATION_SETTINGS:
+	case CSS_PROP_FONT_FEATURE_SETTINGS:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
+		uint16_t bit;
+
+		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
+		if (value->keyword != 0)
+			style->font_non_shorthand |= bit;
+		else
+			style->font_non_shorthand &= (uint16_t)~bit;
+		if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
+			style->font_feature_settings = value->ident;
+		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
+			style->font_variation_settings = value->ident;
+		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
+			style->font_size_adjust = value->ident;
+		break;
+	}
 	case CSS_PROP_FONT_FAMILY:
 		cascade_families(style, value);
 		break;
@@ -20721,6 +22888,10 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_NUMBER) {
 			style->line_height.unit = CSS_UNIT_NUMBER;
 			style->line_height.value = value->number;
+			if (!isfinite(style->line_height.value))
+				style->line_height.value = style->line_height.value < 0.0f ? 0.0f : FLT_MAX;
+			else if (style->line_height.value < 0.0f)
+				style->line_height.value = 0.0f;
 		} else {
 			/*
 			 * The root's rlh is the line height of the initial font (in the root's zoom, which rlh is divided by), not
@@ -20744,7 +22915,19 @@ cascade_apply(
 
 		break;
 	case CSS_PROP_TEXT_ALIGN:
-		style->text_align = value->keyword;
+		style->text_align_webkit = 0;
+		if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_LEFT) {
+			style->text_align = CSS_TEXT_ALIGN_LEFT;
+			style->text_align_webkit = 1;
+		} else if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_RIGHT) {
+			style->text_align = CSS_TEXT_ALIGN_RIGHT;
+			style->text_align_webkit = 1;
+		} else if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_CENTER) {
+			style->text_align = CSS_TEXT_ALIGN_CENTER;
+			style->text_align_webkit = 1;
+		} else {
+			style->text_align = value->keyword;
+		}
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = cascade_length(engine, value, style->font_size);
@@ -20823,6 +23006,10 @@ cascade_apply(
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_Z:
 		/* Only a length in pixels sets the depth. */
@@ -21107,7 +23294,21 @@ cascade_apply(
 		cascade_align(style, 1u, &style->justify_content, value->keyword);
 		break;
 	case CSS_PROP_JUSTIFY_ITEMS:
-		cascade_align(style, 0x200u, &style->justify_items, value->keyword);
+		if (value->keyword == (CSS_ALIGN_NORMAL | 0x8000)) {
+			style->flex_keywords &= ~0x6002200u;
+			if (parent != NULL && (parent->flex_keywords & 0x4000000u) != 0U) {
+				style->justify_items = parent->justify_items;
+				style->flex_keywords |= 0x4000000u;
+			} else {
+				style->justify_items = CSS_ALIGN_NORMAL;
+			}
+		} else if ((value->keyword & 0x8000) != 0) {
+			style->justify_items = value->keyword & ~0x8000;
+			style->flex_keywords = (style->flex_keywords & ~0x6002200u) | 0x4000000u;
+		} else {
+			style->flex_keywords &= ~0x4000000u;
+			cascade_align(style, 0x200u, &style->justify_items, value->keyword);
+		}
 		break;
 	case CSS_PROP_ALIGN_ITEMS:
 		cascade_align(style, 4u, &style->align_items, value->keyword);
@@ -21160,7 +23361,7 @@ cascade_apply(
 		    cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_OPACITY:
-		style->opacity = value->number;
+		style->opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
 		cascade_filters(engine, style, value, &style->backdrop_filters, &style->backdrop_filter_count);
@@ -21220,10 +23421,10 @@ cascade_apply(
 		}
 		break;
 	case CSS_PROP_FILL_OPACITY:
-		style->fill_opacity = value->number;
+		style->fill_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_STROKE_OPACITY:
-		style->stroke_opacity = value->number;
+		style->stroke_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->stroke_miterlimit = value->number;
@@ -21232,19 +23433,25 @@ cascade_apply(
 		style->stop_color = value->color;
 		break;
 	case CSS_PROP_STOP_OPACITY:
-		style->stop_opacity = value->number;
+		style->stop_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_FLOOD_COLOR:
 		style->flood_color = value->color;
 		break;
 	case CSS_PROP_FLOOD_OPACITY:
-		style->flood_opacity = value->number;
+		style->flood_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_LIGHTING_COLOR:
 		style->lighting_color = value->color;
 		break;
 	case CSS_PROP_STROKE_WIDTH:
 		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
+	case CSS_PROP_STROKE_DASHOFFSET:
+		style->stroke_dashoffset = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_STROKE_DASHARRAY:
+		cascade_stroke_dasharray(engine, style, value);
 		break;
 	case CSS_PROP_STROKE_LINECAP:
 		style->stroke_linecap = value->keyword;
@@ -21254,6 +23461,12 @@ cascade_apply(
 		break;
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = value->keyword;
+		break;
+	case CSS_PROP_CLIP_RULE:
+		style->clip_rule = value->keyword;
+		break;
+	case CSS_PROP_MASK_TYPE:
+		style->mask_type = value->keyword;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = value->keyword;
@@ -21268,7 +23481,7 @@ cascade_apply(
 		cascade_text_shadow(engine, style, value);
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
-		style->outline_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->outline_width = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size)).value;
@@ -21293,7 +23506,8 @@ cascade_apply(
 		}
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
-		style->outline_style = value->keyword;
+		style->outline_style = value->keyword == 10 ? CSS_BORDER_SOLID : value->keyword;
+		style->outline_style_auto = value->keyword == 10;
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = value->color;
@@ -21326,7 +23540,7 @@ cascade_apply(
 			style->shape_outside = cascade_shape(engine, value->shape, style->font_size);
 		break;
 	case CSS_PROP_SHAPE_MARGIN:
-		style->shape_margin = cascade_length(engine, value, style->font_size);
+		style->shape_margin = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_SCROLL_MARGIN_TOP:
 	case CSS_PROP_SCROLL_MARGIN_RIGHT:
@@ -21343,8 +23557,8 @@ cascade_apply(
 		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
-		/* The width with the zoom applied is held to 65535, as a border's is by other browsers; a none style does not zero it. */
-		style->column_rule_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
+		style->column_rule_width = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		if (style->column_rule_width > 65535.0f)
 			style->column_rule_width = 65535.0f;
 		break;
@@ -21566,6 +23780,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_VISIBILITY:
 		style->visibility = parent->visibility;
+		style->visibility_collapse = parent->visibility_collapse;
 		break;
 	case CSS_PROP_BOX_SIZING:
 		style->box_sizing = parent->box_sizing;
@@ -21600,29 +23815,29 @@ cascade_inherit(
 		break;
 	case CSS_PROP_JUSTIFY_CONTENT:
 		style->justify_content = parent->justify_content;
-		style->flex_keywords = (style->flex_keywords & ~1u) | (parent->flex_keywords & 1u);
+		style->flex_keywords = (style->flex_keywords & ~0x10011u) | (parent->flex_keywords & 0x10011u);
 		break;
 	case CSS_PROP_JUSTIFY_ITEMS:
 		style->justify_items = parent->justify_items;
-		style->flex_keywords = (style->flex_keywords & ~0u) | (parent->flex_keywords & 0u);
+		style->flex_keywords = (style->flex_keywords & ~0x6002200u) | (parent->flex_keywords & 0x6002200u);
 		break;
 	case CSS_PROP_ALIGN_ITEMS:
 		style->align_items = parent->align_items;
-		style->flex_keywords = (style->flex_keywords & ~4u) | (parent->flex_keywords & 4u);
+		style->flex_keywords = (style->flex_keywords & ~0x40044u) | (parent->flex_keywords & 0x40044u);
 		style->last_baselines = (style->last_baselines & ~4u) | (parent->last_baselines & 4u);
 		break;
 	case CSS_PROP_ALIGN_CONTENT:
 		style->align_content = parent->align_content;
-		style->flex_keywords = (style->flex_keywords & ~2u) | (parent->flex_keywords & 2u);
+		style->flex_keywords = (style->flex_keywords & ~0x20022u) | (parent->flex_keywords & 0x20022u);
 		break;
 	case CSS_PROP_ALIGN_SELF:
 		style->align_self = parent->align_self;
-		style->flex_keywords = (style->flex_keywords & ~8u) | (parent->flex_keywords & 8u);
+		style->flex_keywords = (style->flex_keywords & ~0x80088u) | (parent->flex_keywords & 0x80088u);
 		style->last_baselines = (style->last_baselines & ~8u) | (parent->last_baselines & 8u);
 		break;
 	case CSS_PROP_JUSTIFY_SELF:
 		style->justify_self = parent->justify_self;
-		style->flex_keywords = (style->flex_keywords & ~0u) | (parent->flex_keywords & 0u);
+		style->flex_keywords = (style->flex_keywords & ~0x1001100u) | (parent->flex_keywords & 0x1001100u);
 		style->last_baselines = (style->last_baselines & ~0x100u) | (parent->last_baselines & 0x100u);
 		break;
 	case CSS_PROP_ROW_GAP:
@@ -21693,6 +23908,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = parent->outline_style;
+		style->outline_style_auto = parent->outline_style_auto;
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = (parent->current_colors & (1U << 5)) != 0U ? CSS_CURRENT_COLOR : parent->outline_color;
@@ -21969,6 +24185,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
 		style->background_repeat = parent->background_repeat;
+		style->background_repeat_axes = parent->background_repeat_axes;
 		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
@@ -22001,6 +24218,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_MASK_REPEAT:
 		style->mask_repeat = parent->mask_repeat;
+		style->mask_repeat_axes = parent->mask_repeat_axes;
 		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MASK_POSITION_X:
@@ -22044,6 +24262,36 @@ cascade_inherit(
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
 		break;
+	case CSS_PROP_FONT_VARIANT_CAPS:
+		style->font_variant_caps = parent->font_variant_caps;
+		break;
+	case CSS_PROP_FONT_STRETCH:
+		style->font_stretch = parent->font_stretch;
+		break;
+	case CSS_PROP_FONT_KERNING:
+	case CSS_PROP_FONT_VARIANT_LIGATURES:
+	case CSS_PROP_FONT_VARIANT_NUMERIC:
+	case CSS_PROP_FONT_VARIANT_EAST_ASIAN:
+	case CSS_PROP_FONT_VARIANT_ALTERNATES:
+	case CSS_PROP_FONT_VARIANT_POSITION:
+	case CSS_PROP_FONT_VARIANT_EMOJI:
+	case CSS_PROP_FONT_OPTICAL_SIZING:
+	case CSS_PROP_FONT_VARIATION_SETTINGS:
+	case CSS_PROP_FONT_FEATURE_SETTINGS:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
+		uint16_t bit;
+
+		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
+		style->font_non_shorthand = (uint16_t)((style->font_non_shorthand & ~bit) | (parent->font_non_shorthand & bit));
+		if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
+			style->font_feature_settings = parent->font_feature_settings;
+		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
+			style->font_variation_settings = parent->font_variation_settings;
+		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
+			style->font_size_adjust = parent->font_size_adjust;
+		break;
+	}
 	case CSS_PROP_FONT_FAMILY:
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
@@ -22056,6 +24304,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_ALIGN:
 		style->text_align = parent->text_align;
+		style->text_align_webkit = parent->text_align_webkit;
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = parent->text_indent;
@@ -22114,6 +24363,10 @@ cascade_inherit(
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = parent->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X];
+		break;
+	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
+	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
+		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = parent->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X];
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_Z:
 		style->transform_origin_z = parent->transform_origin_z;
@@ -22378,6 +24631,13 @@ cascade_inherit(
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->stroke_miterlimit = parent->stroke_miterlimit;
 		break;
+	case CSS_PROP_STROKE_DASHOFFSET:
+		style->stroke_dashoffset = parent->stroke_dashoffset;
+		break;
+	case CSS_PROP_STROKE_DASHARRAY:
+		style->stroke_dashes = parent->stroke_dashes;
+		style->stroke_dash_count = parent->stroke_dash_count;
+		break;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = (parent->current_colors & (1U << 6)) != 0U ? CSS_CURRENT_COLOR : parent->stop_color;
 		break;
@@ -22396,6 +24656,12 @@ cascade_inherit(
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = parent->fill_rule;
 		break;
+	case CSS_PROP_CLIP_RULE:
+		style->clip_rule = parent->clip_rule;
+		break;
+	case CSS_PROP_MASK_TYPE:
+		style->mask_type = parent->mask_type;
+		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = parent->text_anchor;
 		break;
@@ -22408,6 +24674,32 @@ cascade_inherit(
 	cascade_svg_target(style, parent, property);
 }
 
+/* Resolves a declared stroke-dasharray list into computed lengths kept on the engine. */
+static void
+cascade_stroke_dasharray(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_value *value)
+{
+	struct css_length dashes[64];
+	size_t count;
+	size_t index;
+
+	style->stroke_dashes = NULL;
+	style->stroke_dash_count = 0U;
+	if (value->kind != CSS_VALUE_LAYERS || value->layers == NULL || value->layers->count == 0U)
+		return;
+
+	count = value->layers->count;
+	if (count > sizeof(dashes) / sizeof(dashes[0]))
+		count = sizeof(dashes) / sizeof(dashes[0]);
+	for (index = 0U; index < count; index++)
+		dashes[index] = cascade_nonnegative(cascade_length(engine, &value->layers->items[index], style->font_size));
+	style->stroke_dashes = cascade_keep(engine, dashes, count * sizeof(*dashes));
+	if (style->stroke_dashes != NULL)
+		style->stroke_dash_count = (unsigned)count;
+}
+
 /* Stores an alignment keyword; flex-start and flex-end are start and end that remember how they were written. */
 static void
 cascade_align(
@@ -22416,11 +24708,15 @@ cascade_align(
 	int *field,
 	int keyword)
 {
-	style->flex_keywords &= ~(bit | (bit << 4));
+	style->flex_keywords &= ~(bit | (bit << 4) | (bit << 16));
 	style->last_baselines &= ~bit;
 	if ((keyword & 0x1000) != 0) {
 		keyword &= ~0x1000;
 		style->flex_keywords |= bit << 4;
+	}
+	if ((keyword & 0x4000) != 0) {
+		keyword &= ~0x4000;
+		style->flex_keywords |= bit << 16;
 	}
 	if ((keyword & 0x2000) != 0) {
 		keyword &= ~0x2000;
@@ -22669,6 +24965,7 @@ cascade_try_styles(
 				wb_vector_init(&tokens, sizeof(struct css_token));
 				parse.heap = engine->heap;
 				parse.arena = &scratch;
+				parse.quirks = 0;
 				made = 0;
 				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &scratch, &tokens) == 0 &&
 				    cascade_scheme_tokens(style, declaration, &scratch, &tokens) == 0 &&
@@ -23087,6 +25384,7 @@ cascade_animation_opacity(
 {
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
+	const struct css_keyframe *to_frame;
 	float from;
 	float to;
 	float from_offset;
@@ -23102,23 +25400,31 @@ cascade_animation_opacity(
 	from_offset = 0.0f;
 	to_offset = 1.0f;
 	from_frame = NULL;
+	to_frame = NULL;
+
+	/* The interval begins at the last keyframe before the progress and ends at the first after it; a keyframe's later value wins. */
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
 		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
 			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, style, CSS_PROP_OPACITY))
 				continue;
 			given = 1;
-			*scratch = *style;
-			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+			if (frame->declarations[declaration].value.kind == CSS_VALUE_NUMBER) {
+				scratch->opacity = frame->declarations[declaration].value.number;
+			} else {
+				*scratch = *style;
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
+			}
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
-			if (frame->offset <= progress && frame->offset >= from_offset) {
+			if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
 				from_offset = frame->offset;
 				from_frame = frame;
 				from = scratch->opacity;
 			}
-			if (frame->offset >= progress && frame->offset <= to_offset) {
+			if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset || frame == to_frame)) {
 				to_offset = frame->offset;
+				to_frame = frame;
 				to = scratch->opacity;
 			}
 		}
@@ -23229,7 +25535,7 @@ cascade_animation_frame(
 		if (!has)
 			*out = *style;
 		has = 1;
-		cascade_apply(engine, out, parent, &frame->declarations[declaration]);
+		cascade_animation_apply_decl(engine, out, parent, &frame->declarations[declaration]);
 	}
 	composite = has ? cascade_animation_composite(animation, frame) : 0;
 	if (composite != 0 && channel < 0)
@@ -23463,6 +25769,13 @@ static const struct {
 	{ CSS_PROP_PADDING_RIGHT, "padding-right" },
 	{ CSS_PROP_PADDING_BOTTOM, "padding-bottom" },
 	{ CSS_PROP_PADDING_LEFT, "padding-left" },
+	{ CSS_PROP_OFFSET_PATH, "offset-path" },
+	{ CSS_PROP_OFFSET_DISTANCE, "offset-distance" },
+	{ CSS_PROP_OFFSET_ROTATE, "offset-rotate" },
+	{ CSS_PROP_OFFSET_ANCHOR_X, "offset-anchor" },
+	{ CSS_PROP_OFFSET_ANCHOR_Y, "offset-anchor" },
+	{ CSS_PROP_OFFSET_POSITION_X, "offset-position" },
+	{ CSS_PROP_OFFSET_POSITION_Y, "offset-position" },
 	{ CSS_PROP_TOP, "top" },
 	{ CSS_PROP_RIGHT, "right" },
 	{ CSS_PROP_BOTTOM, "bottom" },
@@ -23791,6 +26104,7 @@ css_engine_animated_properties(
 	wb_arena_init(&arena, 0);
 	parse.heap = engine->heap;
 	parse.arena = &arena;
+	parse.quirks = 0;
 	memset(&unset, 0, sizeof(unset));
 	unset.type = CSS_TOKEN_IDENT;
 	unset.text = unset_text;
@@ -23875,9 +26189,58 @@ cascade_animation_group(
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
 		/* background-size is one value of a width and a height. */
 		return CSS_PROP_BACKGROUND_SIZE_WIDTH;
+	case CSS_PROP_MASK_SIZE_HEIGHT:
+		/* mask-size is one value of a width and a height. */
+		return CSS_PROP_MASK_SIZE_WIDTH;
+	case CSS_PROP_OFFSET_ANCHOR_Y:
+		/* offset-anchor is one value of an x and a y position. */
+		return CSS_PROP_OFFSET_ANCHOR_X;
+	case CSS_PROP_OFFSET_POSITION_Y:
+		/* offset-position is one value of an x and a y position. */
+		return CSS_PROP_OFFSET_POSITION_X;
 	default:
 		return property;
 	}
+}
+
+/* Applies one keyframe declaration, resolving revert to the user-agent origin and revert-layer to the underlying style. */
+static void
+cascade_animation_apply_decl(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_declaration *declaration)
+{
+	const struct cascade_match *matches;
+	size_t count;
+	size_t index;
+	int target;
+	int property;
+
+	/* revert-layer rolls back the animation origin to the underlying cascaded style already in style. */
+	if (declaration->value.kind == CSS_VALUE_UNSET && declaration->value.keyword == 2)
+		return;
+
+	/* revert rolls back both animation and author origins to the user-agent origin (or unset when none applies). */
+	if (declaration->value.kind == CSS_VALUE_UNSET && declaration->value.keyword == 1) {
+		cascade_apply(engine, style, parent, declaration);
+		matches = engine->work.animation_matches;
+		count = engine->work.animation_match_count;
+		if (matches == NULL || count == 0U)
+			return;
+		target = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		for (index = 0U; index < count; index++) {
+			if (matches[index].rank != RANK_USER_AGENT)
+				continue;
+			property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+			if (property == target)
+				cascade_apply(engine, style, parent, matches[index].declaration);
+		}
+		return;
+	}
+
+	/* Ordinary declaration or unset applies directly. */
+	cascade_apply(engine, style, parent, declaration);
 }
 
 /* Whether a keyframe sets a group of cascade_animation_others; with apply, applies its declarations of it to a style. */
@@ -23900,7 +26263,7 @@ cascade_animation_group_frame(
 		has = 1;
 		if (!apply)
 			return 1;
-		cascade_apply(engine, style, parent, &frame->declarations[declaration]);
+		cascade_animation_apply_decl(engine, style, parent, &frame->declarations[declaration]);
 	}
 	return has;
 }
@@ -23936,6 +26299,11 @@ cascade_color_mix(
 			value = 255.0f;
 		out |= (uint32_t)(value + 0.5f) << shift;
 	}
+
+	/* Avoids colliding with the currentcolor sentinel on a mixed transparent color. */
+	out = css_color_avoid_sentinel(out);
+
+	/* Reports the mixed color. */
 	return out;
 }
 
@@ -24042,6 +26410,9 @@ cascade_animation_length(
 		return &style->shape_margin;
 	case CSS_PROP_PERSPECTIVE:
 		return &style->perspective;
+	case CSS_PROP_OFFSET_DISTANCE:
+		*nonnegative = 0;
+		return &style->offset_distance;
 	default:
 		return NULL;
 	}
@@ -24352,6 +26723,28 @@ cascade_animation_compose(
 				(void)cascade_length_add(&engine->home->calc_holder, &under->clip_edges[index], &value->clip_edges[index]);
 		}
 		return;
+	case CSS_PROP_OFFSET_ROTATE:
+		/* Adds angles only when both values share auto vs fixed. */
+		if (under->offset_rotate_fixed == value->offset_rotate_fixed)
+			value->offset_rotate += under->offset_rotate;
+		return;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+		/* Adds x and y when both values are explicit positions (not auto). */
+		if (under->offset_anchor_set && value->offset_anchor_set) {
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_anchor[0], &value->offset_anchor[0]);
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_anchor[1], &value->offset_anchor[1]);
+		}
+		return;
+	case CSS_PROP_OFFSET_POSITION_X:
+		/* Adds x and y when both values are explicit positions (not auto/normal). */
+		if (under->offset_position_kind == 2 && value->offset_position_kind == 2) {
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_position[0], &value->offset_position[0]);
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_position[1], &value->offset_position[1]);
+		}
+		return;
+	case CSS_PROP_OFFSET_PATH:
+		cascade_offset_path_add(engine, under->offset_path, value);
+		return;
 	default:
 		break;
 	}
@@ -24371,6 +26764,225 @@ cascade_animation_compose(
 	if (length == NULL || !cascade_animation_lengths(under, group) || !cascade_animation_lengths(value, group))
 		return;
 	(void)cascade_length_add(&engine->home->calc_holder, below, length);
+}
+
+/*
+ * Adds an offset-path under another's: two ray() values of one size add their angles and, where either wrote "at", their
+ * centers (a missing one is 50% 50%); two basic shapes of one reference box add their lengths.  A path() replaces.
+ */
+static void
+cascade_offset_path_add(
+	struct css_engine *engine,
+	const struct css_offset_path *under,
+	struct css_style *value)
+{
+	const struct css_offset_path *path;
+	const struct css_offset_path *kept;
+	const struct css_shape *shape;
+	struct css_offset_path added;
+	struct css_length center;
+	struct css_length below;
+	int error;
+	int index;
+
+	/* Only two of one kind and reference box compose. */
+	path = value->offset_path;
+	if (under == NULL || path == NULL)
+		return;
+	if (under->kind != path->kind || under->box != path->box)
+		return;
+
+	/* Two basic shapes add as their lengths do, into one the engine keeps. */
+	if (path->kind == CSS_OFFSET_SHAPE) {
+		shape = cascade_animation_shape(engine, under->shape, path->shape, 1.0f, 1);
+		if (shape == NULL)
+			return;
+		memset(&added, 0, sizeof(added));
+		added.kind = CSS_OFFSET_SHAPE;
+		added.box = path->box;
+		added.shape = shape;
+		kept = cascade_keep(engine, &added, sizeof(added));
+		if (kept != NULL)
+			value->offset_path = kept;
+		return;
+	}
+
+	/* Only rays of one size and containment add further. */
+	if (path->kind != CSS_OFFSET_RAY)
+		return;
+	if (under->size != path->size || under->contain != path->contain)
+		return;
+
+	/* The sum of the angles; zeroed first, for the comparison of kept values. */
+	memset(&added, 0, sizeof(added));
+	added.kind = CSS_OFFSET_RAY;
+	added.box = path->box;
+	added.size = path->size;
+	added.contain = path->contain;
+	added.angle = path->angle + under->angle;
+
+	/* The centers, when either ray wrote one. */
+	added.at_given = path->at_given;
+	if (under->at_given)
+		added.at_given = 1;
+	center.value = 50.0f;
+	center.unit = CSS_UNIT_PERCENT;
+	center.offset = 0.0f;
+	for (index = 0; added.at_given && index < 2; index++) {
+		added.at[index] = center;
+		if (path->at_given)
+			added.at[index] = path->at[index];
+		below = center;
+		if (under->at_given)
+			below = under->at[index];
+		(void)cascade_length_add(&engine->home->calc_holder, &below, &added.at[index]);
+	}
+
+	/* The sum is one the shared table keeps; with no memory for it the value stays as it is. */
+	cascade_lock_enter(engine);
+	error = css_intern_offset_path(engine->intern, &added, &kept);
+	cascade_lock_leave(engine);
+	if (error == 0)
+		value->offset_path = kept;
+}
+
+/*
+ * Mixes two path() or two ray() values of one reference box into the style, as a value the shared table keeps.  Returns 0
+ * for values that do not mix.  The caller holds the engine's lock.
+ */
+static int
+cascade_offset_path_mix(
+	struct css_intern *intern,
+	struct css_calc_holder *holder,
+	const struct css_offset_path *from,
+	const struct css_offset_path *to,
+	float share,
+	struct css_style *style)
+{
+	const struct css_offset_path *kept;
+	const struct css_length *at_from;
+	const struct css_length *at_to;
+	const char *kept_data;
+	struct css_offset_path mixed;
+	struct css_length center;
+	char *data;
+	size_t length;
+	int at_given;
+	int index;
+	int error;
+
+	/* Only two of one kind and reference box mix. */
+	if (from == NULL || to == NULL)
+		return 0;
+	if (from->kind != to->kind || from->box != to->box)
+		return 0;
+
+	/* Zeroed first, for the comparison of kept values. */
+	memset(&mixed, 0, sizeof(mixed));
+	mixed.kind = from->kind;
+	mixed.box = from->box;
+	if (from->kind == CSS_OFFSET_PATH_DATA) {
+		/* Two paths of the same commands mix their numbers; with no memory the style keeps its own. */
+		error = css_offset_path_data_mix(from->data, to->data, share, &data, &length);
+		if (error == EINVAL)
+			return 0;
+		if (error != 0)
+			return 1;
+		error = css_intern_offset_data(intern, data, length, &kept_data);
+		free(data);
+		if (error != 0)
+			return 1;
+		mixed.data = kept_data;
+	} else if (from->kind == CSS_OFFSET_RAY) {
+		/* Two rays of one size and containment mix their angles. */
+		if (from->size != to->size || from->contain != to->contain)
+			return 0;
+		mixed.size = from->size;
+		mixed.contain = from->contain;
+		mixed.angle = from->angle + (to->angle - from->angle) * share;
+
+		/* The centers; at an end of the interval "at" is written only as that end wrote it. */
+		if (share == 0.0f) {
+			at_given = from->at_given;
+		} else if (share == 1.0f) {
+			at_given = to->at_given;
+		} else {
+			at_given = from->at_given;
+			if (to->at_given)
+				at_given = 1;
+		}
+		center.value = 50.0f;
+		center.unit = CSS_UNIT_PERCENT;
+		center.offset = 0.0f;
+		for (index = 0; at_given && index < 2; index++) {
+			at_from = &center;
+			if (from->at_given)
+				at_from = &from->at[index];
+			at_to = &center;
+			if (to->at_given)
+				at_to = &to->at[index];
+			if (!cascade_length_mix(holder, at_from, at_to, share, 0, &mixed.at[index]))
+				return 0;
+		}
+		mixed.at_given = at_given;
+	} else {
+		return 0;
+	}
+
+	/* The mixed value; with no memory for it the style keeps its own. */
+	error = css_intern_offset_path(intern, &mixed, &kept);
+	if (error == 0)
+		style->offset_path = kept;
+	return 1;
+}
+
+/* Mixes two basic shapes of offset-path into one the engine keeps for the style.  Returns 0 for values that do not mix. */
+static int
+cascade_offset_shape_mix(
+	struct css_engine *engine,
+	const struct css_offset_path *from,
+	const struct css_offset_path *to,
+	float share,
+	struct css_style *style)
+{
+	const struct css_offset_path *kept;
+	const struct css_shape *shape;
+	const struct css_shape *end;
+	struct css_shape ended;
+	struct css_offset_path mixed;
+
+	/* Only two shapes of one reference box mix. */
+	if (from == NULL || to == NULL)
+		return 0;
+	if (from->kind != CSS_OFFSET_SHAPE || to->kind != CSS_OFFSET_SHAPE || from->box != to->box)
+		return 0;
+	shape = cascade_animation_shape(engine, from->shape, to->shape, share, 0);
+	if (shape == NULL)
+		return 0;
+
+	/* At an end of the interval "at" is written only as that end wrote it (the copy keeps the padding zero). */
+	end = NULL;
+	if (share == 0.0f)
+		end = from->shape;
+	else if (share == 1.0f)
+		end = to->shape;
+	if (end != NULL && end->at_given != shape->at_given) {
+		memcpy(&ended, shape, sizeof(ended));
+		ended.at_given = end->at_given;
+		shape = cascade_keep(engine, &ended, sizeof(ended));
+		if (shape == NULL)
+			return 1;
+	}
+
+	/* Zeroed first, for the comparison of kept values; with no memory for it the style keeps its own. */
+	memset(&mixed, 0, sizeof(mixed));
+	mixed.kind = CSS_OFFSET_SHAPE;
+	mixed.box = from->box;
+	mixed.shape = shape;
+	kept = cascade_keep(engine, &mixed, sizeof(mixed));
+	if (kept != NULL)
+		style->offset_path = kept;
+	return 1;
 }
 
 /* Adds a length under another to it (pixels, percentages and kept calculations; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
@@ -24620,6 +27232,7 @@ cascade_animation_mix(
 		if (from->visibility != 0 && to->visibility != 0)
 			return 0;
 		style->visibility = share <= 0.0f ? from->visibility : share >= 1.0f ? to->visibility : 0;
+		style->visibility_collapse = share <= 0.0f ? from->visibility_collapse : share >= 1.0f ? to->visibility_collapse : 0;
 		return 1;
 	case CSS_PROP_COLOR:
 		style->color = cascade_color_mix(from->color, to->color, share);
@@ -24735,6 +27348,38 @@ cascade_animation_mix(
 		if (turns_a || turns_b)
 			style->transform_own |= CSS_OWN_ROTATE;
 		return 1;
+	case CSS_PROP_OFFSET_ROTATE:
+		/* Mixes angles when both values share auto vs fixed. */
+		if (from->offset_rotate_fixed != to->offset_rotate_fixed)
+			return 0;
+		style->offset_rotate_fixed = from->offset_rotate_fixed;
+		style->offset_rotate = from->offset_rotate + (to->offset_rotate - from->offset_rotate) * share;
+		return 1;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+		/* Mixes x and y when both values are explicit positions (not auto). */
+		if (!from->offset_anchor_set || !to->offset_anchor_set)
+			return 0;
+		if (!cascade_length_mix(holder, &from->offset_anchor[0], &to->offset_anchor[0], share, 0, &edges[0]) ||
+		    !cascade_length_mix(holder, &from->offset_anchor[1], &to->offset_anchor[1], share, 0, &edges[1]))
+			return 0;
+		style->offset_anchor_set = 1;
+		style->offset_anchor[0] = edges[0];
+		style->offset_anchor[1] = edges[1];
+		return 1;
+	case CSS_PROP_OFFSET_POSITION_X:
+		/* Mixes x and y when both values are explicit positions (not normal/auto). */
+		if (from->offset_position_kind != 2 || to->offset_position_kind != 2)
+			return 0;
+		if (!cascade_length_mix(holder, &from->offset_position[0], &to->offset_position[0], share, 0, &edges[0]) ||
+		    !cascade_length_mix(holder, &from->offset_position[1], &to->offset_position[1], share, 0, &edges[1]))
+			return 0;
+		style->offset_position_kind = 2;
+		style->offset_position[0] = edges[0];
+		style->offset_position[1] = edges[1];
+		return 1;
+	case CSS_PROP_OFFSET_PATH:
+		/* Two path() or two ray() values mix into one the shared table keeps. */
+		return cascade_offset_path_mix(intern, holder, from->offset_path, to->offset_path, share, style);
 	default:
 		break;
 	}
@@ -24818,6 +27463,89 @@ cascade_animation_background_size(
 	return cascade_length_mix(holder, a, b, share, 1, out);
 }
 
+/* Mixes one layer's size pair (keyword plus width and height) at a share.  Returns 0 when the pair does not mix. */
+static int
+cascade_animation_layer_size(
+	struct css_calc_holder *holder,
+	int from_keyword,
+	const struct css_length *from_width,
+	const struct css_length *from_height,
+	int to_keyword,
+	const struct css_length *to_width,
+	const struct css_length *to_height,
+	float share,
+	int *out_keyword,
+	struct css_length *out_width,
+	struct css_length *out_height)
+{
+	int width_ok;
+	int height_ok;
+
+	/* contain and cover mix only with the same keyword. */
+	if (from_keyword != to_keyword)
+		return 0;
+
+	/* Matching non-length keywords copy unchanged. */
+	*out_keyword = from_keyword;
+	if (from_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
+		*out_width = *from_width;
+		*out_height = *from_height;
+
+		/* Succeeded: both layers share the same size keyword. */
+		return 1;
+	}
+
+	/* Mixes the width component. */
+	width_ok = cascade_animation_background_size(holder, from_width, to_width, share, out_width);
+	if (!width_ok)
+		return 0;
+
+	/* Mixes the height component. */
+	height_ok = cascade_animation_background_size(holder, from_height, to_height, share, out_height);
+	if (!height_ok)
+		return 0;
+
+	/* Succeeded: both dimensions mixed. */
+	return 1;
+}
+
+/* Adds one layer's underlying size to a keyframe's, an axis that is auto in both staying auto.  Returns 0 when the two do not add. */
+static int
+cascade_animation_layer_size_add(
+	struct css_calc_holder *holder,
+	int below_keyword,
+	const struct css_length *below_width,
+	const struct css_length *below_height,
+	int keyword,
+	struct css_length *width,
+	struct css_length *height)
+{
+	int added;
+
+	/* contain and cover add only to the same keyword, which stays. */
+	if (below_keyword != keyword)
+		return 0;
+	if (keyword != CSS_BACKGROUND_SIZE_LENGTHS)
+		return 1;
+
+	/* Adds the width component. */
+	if (below_width->unit != CSS_UNIT_AUTO || width->unit != CSS_UNIT_AUTO) {
+		added = cascade_length_add(holder, below_width, width);
+		if (!added)
+			return 0;
+	}
+
+	/* Adds the height component. */
+	if (below_height->unit != CSS_UNIT_AUTO || height->unit != CSS_UNIT_AUTO) {
+		added = cascade_length_add(holder, below_height, height);
+		if (!added)
+			return 0;
+	}
+
+	/* Succeeded: both dimensions added. */
+	return 1;
+}
+
 /*
  * Mixes an entry of a background longhand's list in two sets of lists (slot a of one, slot b of the other) at a share into a slot
  * of lists.  Returns 0 for a pair that does not mix (and for the longhands that change only at once: image, repeat, attachment, clip).
@@ -24843,16 +27571,17 @@ cascade_animation_background_entry(
 		return cascade_length_mix(holder, &from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
 		/* The width and the height together; contain and cover only with the same keyword. */
-		if (from->size_keyword[a] != to->size_keyword[b])
-			return 0;
-		out->size_keyword[slot] = from->size_keyword[a];
-		if (from->size_keyword[a] != CSS_BACKGROUND_SIZE_LENGTHS) {
-			out->size[0][slot] = from->size[0][a];
-			out->size[1][slot] = from->size[1][a];
-			return 1;
-		}
-		return cascade_animation_background_size(holder, &from->size[0][a], &to->size[0][b], share, &out->size[0][slot]) &&
-		    cascade_animation_background_size(holder, &from->size[1][a], &to->size[1][b], share, &out->size[1][slot]);
+		return cascade_animation_layer_size(holder,
+						    from->size_keyword[a],
+						    &from->size[0][a],
+						    &from->size[1][a],
+						    to->size_keyword[b],
+						    &to->size[0][b],
+						    &to->size[1][b],
+						    share,
+						    &out->size_keyword[slot],
+						    &out->size[0][slot],
+						    &out->size[1][slot]);
 	default:
 		return 0;
 	}
@@ -24893,7 +27622,7 @@ cascade_animation_background_take(
 
 /*
  * Adds a group's list of the background layers under another to it (animation-composition): each list repeated as for mixing, and each
- * entry of a position, or of a size of lengths, added; an entry that does not add, and the longhands that change only at once, are replaced.
+ * entry of a position or a size added; a list with an entry that does not add, and the longhands that change only at once, are replaced.
  */
 static void
 cascade_animation_background_add(
@@ -24922,10 +27651,11 @@ cascade_animation_background_add(
 			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
 			continue;
 		}
-		if (added.size_keyword[index] != CSS_BACKGROUND_SIZE_LENGTHS || under->size_keyword[below] != CSS_BACKGROUND_SIZE_LENGTHS)
-			continue;
-		(void)cascade_length_add(holder, &under->size[0][below], &added.size[0][index]);
-		(void)cascade_length_add(holder, &under->size[1][below], &added.size[1][index]);
+
+		/* A layer whose size does not add leaves the keyframe's whole list as written. */
+		if (!cascade_animation_layer_size_add(holder, under->size_keyword[below], &under->size[0][below], &under->size[1][below],
+						      added.size_keyword[index], &added.size[0][index], &added.size[1][index]))
+			return;
 	}
 	*value = added;
 }
@@ -24971,7 +27701,7 @@ cascade_animation_background_mix(
 	for (index = 0; mixes && index < count; index++)
 		mixes = cascade_animation_background_entry(holder, &from_sum, index % from_sum.count[list], &to_sum, index % to_sum.count[list], group, share, &mixed, index);
 	if (!mixes) {
-		nearer = share < 0.5f ? from : to;
+		nearer = share < 0.5f ? &from_sum : &to_sum;
 		for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
 			cascade_animation_background_take(out, index, nearer, index, group, nearer->count[list]);
 		return;
@@ -24982,6 +27712,24 @@ cascade_animation_background_mix(
 	if (group == CSS_PROP_BACKGROUND_SIZE_WIDTH)
 		mixed.count[CSS_BG_LIST_SIZE_HEIGHT] = count;
 	*out = mixed;
+}
+
+/* Gives the lists of the background's layers a style has under an animation: unwritten lists are clipped to the pre-animation image count, while lists written by an earlier animation keep their length. */
+static void
+cascade_animation_background_under(
+	const struct css_background_more *own,
+	int image_count,
+	unsigned int written,
+	struct css_background_more *under)
+{
+	int list;
+
+	/* Unwritten lists longer than the original images keep only the image count. */
+	*under = *own;
+	for (list = 0; list < CSS_BG_LISTS; list++) {
+		if ((written & (1U << list)) == 0U && under->count[list] > image_count)
+			under->count[list] = image_count;
+	}
 }
 
 /*
@@ -25009,6 +27757,14 @@ cascade_animation_background_frame(
 		engine->work.bg_pending = 0;
 		return;
 	}
+
+	/* Takes the lists the style keeps when the declaration left them alone (revert-layer). */
+	if (work->background_more != NULL) {
+		*out = *work->background_more;
+		return;
+	}
+
+	/* Otherwise its own fields are the only layer. */
 	cascade_background_fields(work, out);
 }
 
@@ -25046,6 +27802,7 @@ cascade_animation_background_keep(
 	style->background_density = more->density[0];
 	style->background_gradient = more->gradient[0];
 	style->background_repeat = more->repeat[0];
+	style->background_repeat_axes = more->repeat_axes[0];
 	style->background_clip = more->clip[0];
 	style->background_attachment = more->attachment[0];
 	style->background_position[0] = more->position[0][0];
@@ -25053,6 +27810,299 @@ cascade_animation_background_keep(
 	style->background_size_keyword = more->size_keyword[0];
 	style->background_size[0] = more->size[0][0];
 	style->background_size[1] = more->size[1][0];
+}
+
+/* Mixes one entry of a mask longhand's list at a share; returns 0 for pairs or longhands that flip discretely. */
+static int
+cascade_animation_mask_entry(
+	struct css_calc_holder *holder,
+	const struct css_mask_more *from,
+	int a,
+	const struct css_mask_more *to,
+	int b,
+	int group,
+	float share,
+	struct css_mask_more *out,
+	int slot)
+{
+	int axis;
+	int mixed;
+
+	/* Selects the mask longhand that supports interpolation. */
+	switch (group) {
+	case CSS_PROP_MASK_POSITION_X:
+	case CSS_PROP_MASK_POSITION_Y:
+		axis = group - CSS_PROP_MASK_POSITION_X;
+
+		/* Mixes one position axis length. */
+		mixed = cascade_length_mix(holder, &from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
+		if (!mixed)
+			return 0;
+
+		/* Succeeded: position axis mixed. */
+		return 1;
+	case CSS_PROP_MASK_SIZE_WIDTH:
+		/* Mixes width and height together via the shared layer-size helper. */
+		mixed = cascade_animation_layer_size(holder,
+						     from->size_keyword[a],
+						     &from->size[0][a],
+						     &from->size[1][a],
+						     to->size_keyword[b],
+						     &to->size[0][b],
+						     &to->size[1][b],
+						     share,
+						     &out->size_keyword[slot],
+						     &out->size[0][slot],
+						     &out->size[1][slot]);
+		if (!mixed)
+			return 0;
+
+		/* Succeeded: mask size pair mixed. */
+		return 1;
+	default:
+		break;
+	}
+
+	/* All other mask longhands switch discretely at 50%. */
+	return 0;
+}
+
+/* Copies one mask longhand's entry (and both size axes for mask-size) and sets its list count. */
+static void
+cascade_animation_mask_take(
+	struct css_mask_more *to,
+	int to_slot,
+	const struct css_mask_more *from,
+	int from_slot,
+	int group,
+	int count)
+{
+	/* Copies the primary longhand slot and records the resulting count. */
+	cascade_mask_copy(to, to_slot, from, from_slot, group);
+	to->count[cascade_mask_list(group)] = count;
+
+	/* mask-size also owns the height list. */
+	if (group != CSS_PROP_MASK_SIZE_WIDTH)
+		return;
+
+	/* Copies the paired height slot and records its count. */
+	cascade_mask_copy(to, to_slot, from, from_slot, CSS_PROP_MASK_SIZE_HEIGHT);
+	to->count[CSS_MASK_LIST_SIZE_HEIGHT] = count;
+}
+
+/* Adds the underlying mask layer list onto a keyframe's list for animation-composition: add. */
+static void
+cascade_animation_mask_add(
+	struct css_calc_holder *holder,
+	const struct css_mask_more *under,
+	int group,
+	struct css_mask_more *value)
+{
+	struct css_mask_more added;
+	int list;
+	int count;
+	int index;
+	int axis;
+	int below;
+
+	/* Only mask-position and mask-size support additive composition. */
+	if (group != CSS_PROP_MASK_POSITION_X &&
+	    group != CSS_PROP_MASK_POSITION_Y &&
+	    group != CSS_PROP_MASK_SIZE_WIDTH)
+		return;
+
+	/* Expands both lists to their repeated common layer count. */
+	list = cascade_mask_list(group);
+	count = cascade_animation_background_count(under->count[list], value->count[list]);
+	added = *value;
+
+	/* Adds each underlying layer entry onto the corresponding keyframe layer. */
+	for (index = 0; index < count; index++) {
+		cascade_animation_mask_take(&added, index, value, index % value->count[list], group, count);
+		below = index % under->count[list];
+		if (group != CSS_PROP_MASK_SIZE_WIDTH) {
+			axis = group - CSS_PROP_MASK_POSITION_X;
+			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
+			continue;
+		}
+
+		/* A layer whose size does not add leaves the keyframe's whole list as written. */
+		if (!cascade_animation_layer_size_add(holder,
+						      under->size_keyword[below],
+						      &under->size[0][below],
+						      &under->size[1][below],
+						      added.size_keyword[index],
+						      &added.size[0][index],
+						      &added.size[1][index]))
+			return;
+	}
+
+	/* Publishes the composed mask list. */
+	*value = added;
+}
+
+/* Mixes one mask longhand's layer list between two keyframes at a share, falling back discretely on mismatch. */
+static void
+cascade_animation_mask_mix(
+	struct css_calc_holder *holder,
+	const struct css_mask_more *from,
+	const struct css_mask_more *to,
+	const struct css_mask_more *under,
+	int sum_from,
+	int sum_to,
+	int group,
+	float share,
+	struct css_mask_more *out)
+{
+	static const struct css_mask_more none;
+	struct css_mask_more mixed;
+	struct css_mask_more from_sum;
+	struct css_mask_more to_sum;
+	const struct css_mask_more *nearer;
+	int list;
+	int count;
+	int index;
+	int mixes;
+
+	/* Composes additive keyframes onto the underlying mask layers first. */
+	from_sum = *from;
+	to_sum = *to;
+	if (sum_from)
+		cascade_animation_mask_add(holder, under, group, &from_sum);
+	if (sum_to)
+		cascade_animation_mask_add(holder, under, group, &to_sum);
+
+	/* Repeats both lists to their common layer count and mixes each slot. */
+	list = cascade_mask_list(group);
+	count = cascade_animation_background_count(from_sum.count[list], to_sum.count[list]);
+	mixed = *out;
+	mixes = 1;
+	for (index = 0; mixes && index < count; index++) {
+		mixes = cascade_animation_mask_entry(holder,
+						     &from_sum,
+						     index % from_sum.count[list],
+						     &to_sum,
+						     index % to_sum.count[list],
+						     group,
+						     share,
+						     &mixed,
+						     index);
+	}
+
+	/* Falls back to the nearer keyframe's list when any layer pair cannot interpolate. */
+	if (!mixes) {
+		nearer = share < 0.5f ? &from_sum : &to_sum;
+		for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
+			cascade_animation_mask_take(out, index, nearer, index, group, nearer->count[list]);
+		return;
+	}
+
+	/* Zeroes trailing slots past the mixed layer count so byte comparisons stay canonical. */
+	for (index = count; index < CSS_BACKGROUND_LAYERS; index++)
+		cascade_animation_mask_take(&mixed, index, &none, 0, group, count);
+
+	/* Records the mixed counts and publishes the result. */
+	mixed.count[list] = count;
+	if (group == CSS_PROP_MASK_SIZE_WIDTH)
+		mixed.count[CSS_MASK_LIST_SIZE_HEIGHT] = count;
+	*out = mixed;
+}
+
+/* Gives the lists of the mask's layers a style has under an animation: unwritten lists are clipped to the pre-animation image count, while lists written by an earlier animation keep their length. */
+static void
+cascade_animation_mask_under(
+	const struct css_mask_more *own,
+	int image_count,
+	unsigned int written,
+	struct css_mask_more *under)
+{
+	int list;
+
+	/* Unwritten lists longer than the original images keep only the image count. */
+	*under = *own;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if ((written & (1U << list)) == 0U && under->count[list] > image_count)
+			under->count[list] = image_count;
+	}
+}
+
+/* Evaluates a mask longhand's layer list for one keyframe without leaking pending work state. */
+static void
+cascade_animation_mask_frame(
+	struct css_engine *engine,
+	struct css_style *work,
+	const struct css_style *parent,
+	const struct css_keyframe *frame,
+	int group,
+	const struct css_mask_more *own,
+	struct css_mask_more *out)
+{
+	/* A missing endpoint reuses the underlying style's mask layers. */
+	if (frame == NULL) {
+		*out = *own;
+		return;
+	}
+
+	/* Applies the keyframe's declarations for this mask group onto the scratch style. */
+	(void)cascade_animation_group_frame(engine, work, parent, frame, group, 1);
+
+	/* Takes the pending multi-layer work buffer when the declaration touched it. */
+	if (engine->work.mask_pending) {
+		memcpy(out, &engine->work.mask_work, sizeof(*out));
+		engine->work.mask_pending = 0;
+		return;
+	}
+
+	/* Takes the lists the style keeps when the declaration left them alone (revert-layer). */
+	if (work->mask_more != NULL) {
+		*out = *work->mask_more;
+		return;
+	}
+
+	/* Otherwise builds a single-layer list from the scratch style's direct fields. */
+	cascade_mask_fields(work, out);
+}
+
+/* Stores the animation's mixed mask layers back into the style without mutating any shared mask_more. */
+static void
+cascade_animation_mask_keep(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_mask_more *more)
+{
+	const struct css_mask_more *kept;
+	int list;
+	int plain;
+
+	/* Checks whether the style's direct fields represent the entire mask state. */
+	plain = 1;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if (more->count[list] > 1)
+			plain = 0;
+	}
+	if (more->origin[0] != 0 || more->clip[0] != 0 || more->composite[0] != 0 || more->mode[0] != 0)
+		plain = 0;
+
+	/* Interns a shared copy when any extra layers or non-initial listed fields exist. */
+	kept = NULL;
+	if (!plain) {
+		kept = cascade_keep(engine, more, sizeof(*more));
+		if (kept == NULL)
+			return;
+	}
+
+	/* Publishes the first layer's direct fields and the shared multi-layer pointer. */
+	style->mask_more = kept;
+	style->mask_image = more->image[0];
+	style->mask_density = more->density[0];
+	style->mask_gradient = more->gradient[0];
+	style->mask_repeat = more->repeat[0];
+	style->mask_repeat_axes = more->repeat_axes[0];
+	style->mask_position[0] = more->position[0][0];
+	style->mask_position[1] = more->position[1][0];
+	style->mask_size_keyword = more->size_keyword[0];
+	style->mask_size[0] = more->size[0][0];
+	style->mask_size[1] = more->size[1][0];
 }
 
 /* Whether an @keyframes rule sets a property cascade_animation_others mixes. */
@@ -25086,13 +28136,19 @@ cascade_animation_others(
 	const struct css_keyframes_rule *rule,
 	const struct css_animation *animation,
 	struct css_style *work,
+	struct cascade_animation_layers *anim_layers,
 	float progress,
 	int colors)
 {
 	unsigned char seen[(CSS_PROP_COUNT + 7) / 8];
 	struct css_background_more layers;
+	struct css_background_more under_layers;
 	struct css_background_more from_layers;
 	struct css_background_more to_layers;
+	struct css_mask_more mask_layers;
+	struct css_mask_more mask_under;
+	struct css_mask_more from_mask;
+	struct css_mask_more to_mask;
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
@@ -25106,10 +28162,17 @@ cascade_animation_others(
 	size_t declaration;
 	int group;
 	int mixed;
+	int composite;
 	int layered;
+	int mask_layered;
+	unsigned int bg_touched;
+	unsigned int mask_touched;
 
 	memset(seen, 0, sizeof(seen));
 	layered = 0;
+	mask_layered = 0;
+	bg_touched = 0U;
+	mask_touched = 0U;
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
@@ -25131,23 +28194,44 @@ cascade_animation_others(
 					from_offset = frame->offset;
 					from_frame = frame;
 				}
-				if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset)) {
+				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
 					to_offset = frame->offset;
 					to_frame = frame;
 				}
 			}
+
+			/* An interval of no width, at the end, is the last keyframe's value alone, in its own units. */
+			if (from_frame != NULL && to_offset <= from_offset)
+				to_frame = from_frame;
 			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
 			share = cascade_animation_ease(animation, from_frame, share);
 			work[0] = *style;
 			work[1] = *style;
 
-			/* A mask's longhands do not mix: the nearer keyframe's value is applied to the style itself, whose lists take it at once. */
+			/* A mask longhand mixes its list of layers into the lists the animation ends with, which the style takes at the end. */
 			if (cascade_mask_property(group)) {
-				chosen = share < 0.5f ? from_frame : to_frame;
-				if (chosen != NULL) {
-					(void)cascade_animation_group_frame(engine, style, parent, chosen, group, 1);
-					cascade_mask_flush(engine, style);
+				if (!mask_layered) {
+					if (style->mask_more != NULL)
+						mask_layers = *style->mask_more;
+					else
+						cascade_mask_fields(style, &mask_layers);
+					cascade_animation_mask_under(&mask_layers, anim_layers->mask_images, anim_layers->mask_written, &mask_under);
+					mask_layered = 1;
 				}
+				cascade_animation_mask_frame(engine, &work[0], parent, from_frame, group, &mask_under, &from_mask);
+				cascade_animation_mask_frame(engine, &work[1], parent, to_frame, group, &mask_under, &to_mask);
+				cascade_animation_mask_mix(&engine->home->calc_holder,
+							   &from_mask,
+							   &to_mask,
+							   &mask_under,
+							   from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
+							   to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0,
+							   group,
+							   share,
+							   &mask_layers);
+				mask_touched |= 1U << cascade_mask_list(group);
+				if (group == CSS_PROP_MASK_SIZE_WIDTH)
+					mask_touched |= 1U << CSS_MASK_LIST_SIZE_HEIGHT;
 				continue;
 			}
 
@@ -25158,12 +28242,16 @@ cascade_animation_others(
 						layers = *style->background_more;
 					else
 						cascade_background_fields(style, &layers);
+					cascade_animation_background_under(&layers, anim_layers->bg_images, anim_layers->bg_written, &under_layers);
 					layered = 1;
 				}
-				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &layers, &from_layers);
-				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &layers, &to_layers);
-				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
+				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &under_layers, &from_layers);
+				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &under_layers, &to_layers);
+				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &under_layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
 				    to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0, group, share, &layers);
+				bg_touched |= 1U << cascade_background_list(group);
+				if (group == CSS_PROP_BACKGROUND_SIZE_WIDTH)
+					bg_touched |= 1U << CSS_BG_LIST_SIZE_HEIGHT;
 				continue;
 			}
 			if (from_frame != NULL) {
@@ -25187,6 +28275,8 @@ cascade_animation_others(
 				style->shape_outside = shape;
 				continue;
 			}
+			if (group == CSS_PROP_OFFSET_PATH && cascade_offset_shape_mix(engine, work[0].offset_path, work[1].offset_path, share, style))
+				continue;
 
 			/* Mixing may add a list of shadows to the shared table of values, so it is done under the engine's lock. */
 			cascade_lock_enter(engine);
@@ -25194,17 +28284,33 @@ cascade_animation_others(
 			cascade_lock_leave(engine);
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
+				cascade_svg_side_taken(style, cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways));
 				continue;
 			}
 
-			/* A value that does not mix is the nearer keyframe's. */
+			/* A value that does not mix is the nearer keyframe's, composed when additive. */
 			chosen = share < 0.5f ? from_frame : to_frame;
-			if (chosen != NULL)
+			if (chosen != NULL) {
+				work[0] = *style;
 				(void)cascade_animation_group_frame(engine, style, parent, chosen, group, 1);
+
+				/* Composes the chosen keyframe onto the underlying style when additive. */
+				composite = cascade_animation_composite(animation, chosen);
+				if (composite != 0) {
+					cascade_animation_compose(engine, group, &work[0], style);
+					cascade_svg_target(style, NULL, group);
+				}
+			}
 		}
 	}
-	if (layered)
+	if (layered) {
 		cascade_animation_background_keep(engine, style, &layers);
+		anim_layers->bg_written |= bg_touched;
+	}
+	if (mask_layered) {
+		cascade_animation_mask_keep(engine, style, &mask_layers);
+		anim_layers->mask_written |= mask_touched;
+	}
 }
 
 /*
@@ -25345,7 +28451,7 @@ cascade_animation_one(
 				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
-				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
 					from_offset = frame->offset;
 					found_from = 1;
@@ -25405,7 +28511,7 @@ cascade_animation_one(
 				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
-				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
 				from_tracks = pass == 0 ? scratch->columns : scratch->rows;
 				to_tracks = from_tracks;
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
@@ -25797,7 +28903,7 @@ cascade_animation_customs(
 					from_offset = frame->offset;
 					from_frame = frame;
 				}
-				if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset)) {
+				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
 					to_offset = frame->offset;
 					to_frame = frame;
 				}
@@ -25831,7 +28937,10 @@ cascade_animation_customs(
 			shown = cascade_keyframe_custom(chosen, declaration->custom_name);
 			if (slot == engine->work.anim_custom_count)
 				engine->work.anim_custom_count++;
-			engine->work.anim_customs[slot] = shown;
+
+			/* The place holds the declaration by value, as a mix does; the cascade reads it when it is computed again. */
+			engine->work.anim_mixed[slot] = *shown;
+			engine->work.anim_customs[slot] = &engine->work.anim_mixed[slot];
 		}
 	}
 }
@@ -25901,6 +29010,378 @@ cascade_keyframes_resolved(
 	return copy;
 }
 
+/* Compares two keyframe slots by offset, preserving original index order on ties. */
+static int
+cascade_keyframe_slot_cmp(
+	const void *left,
+	const void *right)
+{
+	const struct cascade_keyframe_slot *a;
+	const struct cascade_keyframe_slot *b;
+
+	a = left;
+	b = right;
+	if (a->offset < b->offset)
+		return -1;
+	if (a->offset > b->offset)
+		return 1;
+	if (a->index < b->index)
+		return -1;
+	if (a->index > b->index)
+		return 1;
+
+	/* Equal slots preserve original order. */
+	return 0;
+}
+
+/* Reports whether two effective keyframe timing functions match (NULL is the default ease). */
+static int
+cascade_keyframe_timing_equal(
+	const struct vm_string *a,
+	const struct vm_string *b)
+{
+	if (a == b)
+		return 1;
+	if (a == NULL)
+		return vm_string_equal_ascii(b, "ease");
+	if (b == NULL)
+		return vm_string_equal_ascii(a, "ease");
+
+	/* Both pointers are non-NULL strings; compare their contents. */
+	return vm_string_equal(a, b);
+}
+
+/* Extracts a keyframe's effective timing function and explicit composition (-1 if unspecified). */
+static void
+cascade_keyframe_meta(
+	const struct css_keyframe *frame,
+	const struct css_animation *animation,
+	const struct vm_string **timing_out,
+	int *composite_out)
+{
+	const struct css_declaration *declaration;
+	const struct vm_string *timing;
+	size_t index;
+	int composite;
+
+	/* Unspecified timing inherits the animation's; unspecified composition stays distinct from replace. */
+	timing = animation->timing;
+	composite = -1;
+	for (index = 0; index < frame->declaration_count; index++) {
+		declaration = &frame->declarations[index];
+		if (declaration->property == CSS_PROP_ANIMATION_TIMING_FUNCTION && declaration->value.kind == CSS_VALUE_KEYWORD)
+			timing = declaration->value.keyword == 2 ? declaration->value.ident : NULL;
+		if (declaration->property == CSS_PROP_ANIMATION_COMPOSITION && declaration->value.kind == CSS_VALUE_KEYWORD)
+			composite = cascade_composite_item(declaration->value.keyword == 2 ? declaration->value.ident : NULL, 0);
+	}
+	*timing_out = timing;
+	*composite_out = composite;
+}
+
+/* Tells whether a keyframe written after the one at a place, at the same offset, writes a declaration's property (a custom property's by its name). */
+static int
+cascade_keyframes_written_later(
+	const struct css_keyframes_rule *rule,
+	size_t place,
+	const struct css_declaration *declaration)
+{
+	const struct css_declaration *later;
+	size_t index;
+	size_t at;
+
+	/* Every later keyframe of the offset counts, whatever its timing and composition. */
+	for (index = place + 1U; index < rule->frame_count; index++) {
+		if (rule->frames[index].offset != rule->frames[place].offset)
+			continue;
+		for (at = 0; at < rule->frames[index].declaration_count; at++) {
+			later = &rule->frames[index].declarations[at];
+			if (later->property != declaration->property)
+				continue;
+			if (declaration->property != CSS_PROP_CUSTOM)
+				return 1;
+			if (vm_string_equal(later->custom_name, declaration->custom_name))
+				return 1;
+		}
+	}
+
+	/* Succeeded: no later keyframe of the offset writes it. */
+	return 0;
+}
+
+/*
+ * Merges CSS keyframes in rule that share the same offset, effective timing
+ * function, and explicit composition into one keyframe placed at the last
+ * member's position.  A declaration of an earlier member gives way to any
+ * later keyframe of the offset that writes its property, except one that
+ * waits for var().  Returns rule unchanged when nothing merges or on OOM.
+ */
+static const struct css_keyframes_rule *
+cascade_keyframes_merged(
+	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
+	struct wb_arena *arena)
+{
+	struct cascade_keyframe_slot slots_buf[256];
+	size_t target_buf[256];
+	size_t head_buf[256];
+	size_t next_buf[256];
+	const struct vm_string *timing_buf[256];
+	int comp_buf[256];
+	unsigned char grouped_buf[256];
+	struct cascade_keyframe_slot *slots;
+	size_t *target;
+	size_t *head;
+	size_t *next;
+	const struct vm_string **timings;
+	int *comps;
+	unsigned char *grouped;
+	struct css_keyframes_rule *copy;
+	struct css_keyframe *frames;
+	struct css_declaration *declarations;
+	unsigned char seen_prop[(CSS_PROP_COUNT + 7) / 8];
+	size_t n;
+	size_t i;
+	size_t run_start;
+	size_t run_end;
+	size_t a;
+	size_t b;
+	size_t tail;
+	size_t merged_count;
+	size_t out;
+	size_t cur;
+	size_t total_decls;
+	size_t d;
+	size_t e;
+	size_t kept;
+	int strictly_increasing;
+	int non_decreasing;
+	int heap_alloc;
+	int dup;
+	int prop;
+
+	/* Fewer than two keyframes cannot have duplicate offsets. */
+	if (rule == NULL || rule->frame_count < 2U)
+		return rule;
+
+	/* Fast path: strictly increasing offsets have no duplicates to merge. */
+	n = rule->frame_count;
+	strictly_increasing = 1;
+	non_decreasing = 1;
+	for (i = 1U; i < n; i++) {
+		if (rule->frames[i].offset <= rule->frames[i - 1U].offset)
+			strictly_increasing = 0;
+		if (rule->frames[i].offset < rule->frames[i - 1U].offset)
+			non_decreasing = 0;
+	}
+	if (strictly_increasing)
+		return rule;
+
+	/* Uses stack scratch for typical rules and falls back to heap for large rules. */
+	heap_alloc = n > 256U;
+	if (!heap_alloc) {
+		slots = slots_buf;
+		target = target_buf;
+		head = head_buf;
+		next = next_buf;
+		timings = timing_buf;
+		comps = comp_buf;
+		grouped = grouped_buf;
+	} else {
+		slots = malloc(n * sizeof(*slots));
+		target = malloc(n * sizeof(*target));
+		head = malloc(n * sizeof(*head));
+		next = malloc(n * sizeof(*next));
+		timings = malloc(n * sizeof(*timings));
+		comps = malloc(n * sizeof(*comps));
+		grouped = malloc(n * sizeof(*grouped));
+		if (slots == NULL || target == NULL || head == NULL || next == NULL ||
+		    timings == NULL || comps == NULL || grouped == NULL) {
+			free(slots);
+			free(target);
+			free(head);
+			free(next);
+			free(timings);
+			free(comps);
+			free(grouped);
+			return rule;
+		}
+	}
+
+	/* Initializes per-frame grouping links and sorts slots by offset when out of order. */
+	for (i = 0U; i < n; i++) {
+		slots[i].offset = rule->frames[i].offset;
+		slots[i].index = i;
+		target[i] = i;
+		head[i] = i;
+		next[i] = n;
+		grouped[i] = 0;
+	}
+	if (!non_decreasing)
+		qsort(slots, n, sizeof(*slots), cascade_keyframe_slot_cmp);
+
+	/* Groups contiguous same-offset keyframes that share timing and explicit composition. */
+	merged_count = 0U;
+	for (run_start = 0U; run_start < n; run_start = run_end) {
+		run_end = run_start + 1U;
+		while (run_end < n && slots[run_end].offset == slots[run_start].offset)
+			run_end++;
+		if (run_end - run_start < 2U)
+			continue;
+
+		for (a = run_start; a < run_end; a++)
+			cascade_keyframe_meta(&rule->frames[slots[a].index], animation, &timings[a], &comps[a]);
+
+		for (a = run_start; a < run_end; a++) {
+			if (grouped[a])
+				continue;
+			tail = slots[a].index;
+			for (b = a + 1U; b < run_end; b++) {
+				if (grouped[b] || comps[b] != comps[a])
+					continue;
+				if (!cascade_keyframe_timing_equal(timings[a], timings[b]))
+					continue;
+				next[tail] = slots[b].index;
+				tail = slots[b].index;
+				grouped[b] = 1;
+				merged_count++;
+			}
+			if (tail != slots[a].index) {
+				head[tail] = slots[a].index;
+				for (cur = slots[a].index; cur != tail; cur = next[cur])
+					target[cur] = tail;
+			}
+		}
+	}
+
+	/* Returns the original rule when no keyframes actually merged. */
+	if (merged_count == 0U) {
+		if (heap_alloc) {
+			free(slots);
+			free(target);
+			free(head);
+			free(next);
+			free(timings);
+			free(comps);
+			free(grouped);
+		}
+		return rule;
+	}
+
+	/* Allocates the merged rule and frame array in the temporary cascade arena. */
+	copy = wb_arena_alloc(arena, sizeof(*copy));
+	frames = wb_arena_alloc(arena, (n - merged_count) * sizeof(*frames));
+	if (copy == NULL || frames == NULL) {
+		if (heap_alloc) {
+			free(slots);
+			free(target);
+			free(head);
+			free(next);
+			free(timings);
+			free(comps);
+			free(grouped);
+		}
+		return rule;
+	}
+
+	/* Emits surviving keyframes in order, merging declarations for grouped survivors. */
+	out = 0U;
+	for (i = 0U; i < n; i++) {
+		if (target[i] != i)
+			continue;
+		if (head[i] == i) {
+			frames[out++] = rule->frames[i];
+			continue;
+		}
+		total_decls = 0U;
+		for (cur = head[i]; cur != n; cur = next[cur])
+			total_decls += rule->frames[cur].declaration_count;
+		declarations = wb_arena_alloc(arena, total_decls * sizeof(*declarations) + 1U);
+		if (declarations == NULL) {
+			if (heap_alloc) {
+				free(slots);
+				free(target);
+				free(head);
+				free(next);
+				free(timings);
+				free(comps);
+				free(grouped);
+			}
+			return rule;
+		}
+		/* Copies the group's declarations in order, leaving out an earlier member's that a later keyframe of the offset writes. */
+		d = 0U;
+		for (cur = head[i]; cur != n; cur = next[cur]) {
+			for (a = 0U; a < rule->frames[cur].declaration_count; a++) {
+				prop = rule->frames[cur].declarations[a].property;
+				dup = 0;
+				if (cur != i && prop != CSS_PROP_PENDING)
+					dup = cascade_keyframes_written_later(rule, cur, &rule->frames[cur].declarations[a]);
+				if (!dup)
+					declarations[d++] = rule->frames[cur].declarations[a];
+			}
+		}
+		total_decls = d;
+
+		/* Drops earlier declarations of the same property except custom and pending ones. */
+		if (total_decls <= 8U) {
+			kept = 0U;
+			for (d = 0U; d < total_decls; d++) {
+				prop = declarations[d].property;
+				dup = 0;
+				if (prop != CSS_PROP_CUSTOM && prop != CSS_PROP_PENDING) {
+					for (e = d + 1U; e < total_decls; e++) {
+						if (declarations[e].property == prop) {
+							dup = 1;
+							break;
+						}
+					}
+				}
+				if (!dup)
+					declarations[kept++] = declarations[d];
+			}
+		} else {
+			memset(seen_prop, 0, sizeof(seen_prop));
+			for (d = total_decls; d > 0U; d--) {
+				prop = declarations[d - 1U].property;
+				if (prop == CSS_PROP_CUSTOM || prop == CSS_PROP_PENDING)
+					continue;
+				if (prop >= 0 && prop < CSS_PROP_COUNT) {
+					if ((seen_prop[prop / 8] & (1U << (prop % 8))) != 0)
+						declarations[d - 1U].property = CSS_PROP_COUNT;
+					else
+						seen_prop[prop / 8] |= (unsigned char)(1U << (prop % 8));
+				}
+			}
+			kept = 0U;
+			for (d = 0U; d < total_decls; d++) {
+				if (declarations[d].property != CSS_PROP_COUNT)
+					declarations[kept++] = declarations[d];
+			}
+		}
+
+		frames[out] = rule->frames[i];
+		frames[out].declarations = declarations;
+		frames[out].declaration_count = kept;
+		out++;
+	}
+
+	if (heap_alloc) {
+		free(slots);
+		free(target);
+		free(head);
+		free(next);
+		free(timings);
+		free(comps);
+		free(grouped);
+	}
+
+	/* Publishes the merged copy without modifying the original CSSOM rule. */
+	*copy = *rule;
+	copy->frames = frames;
+	copy->frame_count = out;
+	return copy;
+}
+
 /*
  * Applies the @keyframes animations of a style, each by the clock of the page's motions where it has them (the last of them over
  * the ones before it: each begins from the style the animations before it made), then the animations a script gave the element
@@ -25923,6 +29404,7 @@ cascade_animation(
 	int clock_of[CSS_ANIMATIONS + CSS_SCRIPTED];
 	const struct css_sheet *sheet;
 	struct css_style *others;
+	struct cascade_animation_layers anim_layers;
 	struct wb_arena resolved;
 	int count;
 	int total;
@@ -25988,8 +29470,16 @@ cascade_animation(
 	wb_arena_init(&resolved, 0);
 	for (index = 0; index < count; index++) {
 		given[index] = rules[index];
-		if (rules[index] != NULL)
+		if (rules[index] != NULL) {
 			rules[index] = cascade_keyframes_resolved(engine, style, rules[index], &resolved);
+			if (rules[index] == given[index]) {
+				rules[index] = cascade_keyframes_merged(rules[index], &animations[index], &resolved);
+				given[index] = rules[index];
+			} else {
+				rules[index] = cascade_keyframes_merged(rules[index], &animations[index], &resolved);
+				given[index] = cascade_keyframes_merged(given[index], &animations[index], &resolved);
+			}
+		}
 	}
 	for (index = count; index < total; index++)
 		given[index] = rules[index];
@@ -26004,7 +29494,14 @@ cascade_animation(
 	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, pseudo, names, count) != 0)
 		clocks = 0;
 
+	/* Records pre-animation layer image counts before any animation modifies the style. */
+	anim_layers.bg_images = style->background_more != NULL ? style->background_more->count[CSS_BG_LIST_IMAGE] : 1;
+	anim_layers.mask_images = style->mask_more != NULL ? style->mask_more->count[CSS_MASK_LIST_IMAGE] : 1;
+	anim_layers.bg_written = 0U;
+	anim_layers.mask_written = 0U;
+
 	/* The animations mix the widths of the borders and the outline as the cascade gave them. */
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	for (side = 0; side < 4; side++)
 		style->border_width[side] = style->border_width_cascaded[side];
 	style->outline_width = style->outline_width_cascaded;
@@ -26040,18 +29537,20 @@ cascade_animation(
 				failed = 1;
 				break;
 			}
-			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, progress[index], pass == 0);
+			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, &anim_layers, progress[index], pass == 0);
 		}
 	}
 	free(others);
 	wb_arena_release(&resolved);
 
-	/* A side or an outline of no style has no width again. */
+	/* A side or an outline of no style has no width again, and animated widths snap to device pixels. */
 	for (side = 0; side < 4; side++) {
+		style->border_width[side] = cascade_snap_line_width(style->border_width[side]);
 		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
+	style->outline_width = cascade_snap_line_width(style->outline_width);
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
@@ -26482,7 +29981,12 @@ cascade_shape(
 			cascade_shape_edges(declared->edges, made->inset);
 	}
 
-	/* The polygon's vertices, kept apart from the shape (a shape that cannot keep them is none). */
+	/* The polygon's optional corner rounding and vertices, kept apart from the shape (a shape that cannot keep them is none). */
+	if (declared->kind == CSS_SHAPE_POLYGON && declared->rounded) {
+		made->round[0][0] = cascade_length(engine, &declared->round[0][0], font_size);
+		if (made->round[0][0].unit == CSS_UNIT_PX && made->round[0][0].value <= 0.0f && made->round[0][0].offset == 0.0f)
+			made->rounded = 0;
+	}
 	if (declared->point_count != 0) {
 		points = calloc(declared->point_count, sizeof(*points));
 		if (points == NULL)
@@ -26497,9 +30001,16 @@ cascade_shape(
 			return NULL;
 	}
 
+	/* The fill rule (polygon, path and shape) and any path() data string. */
+	made->evenodd = declared->evenodd;
+	if (declared->path_data != NULL) {
+		made->path_data = cascade_keep(engine, declared->path_data, strlen(declared->path_data) + 1U);
+		if (made->path_data == NULL)
+			return NULL;
+	}
+
 	/* The path of shape(): its start and its commands, kept apart from the shape (a shape that cannot keep them is none). */
 	if (declared->kind == CSS_SHAPE_PATH) {
-		made->evenodd = declared->evenodd;
 		made->from[0] = cascade_length(engine, &declared->from[0], font_size);
 		made->from[1] = cascade_length(engine, &declared->from[1], font_size);
 		made->command_count = declared->command_count;
@@ -26575,7 +30086,10 @@ cascade_background_item(
 			style->background_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
-		style->background_repeat = value->keyword;
+		style->background_repeat_axes = value->keyword;
+		style->background_repeat = (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		style->background_clip = value->keyword;
@@ -26655,6 +30169,7 @@ cascade_background_fields(
 	more->density[0] = style->background_density;
 	more->gradient[0] = style->background_gradient;
 	more->repeat[0] = style->background_repeat;
+	more->repeat_axes[0] = style->background_repeat_axes;
 	more->clip[0] = style->background_clip;
 	more->attachment[0] = style->background_attachment;
 	more->position[0][0] = style->background_position[0];
@@ -26685,6 +30200,7 @@ cascade_background_copy(
 		break;
 	case CSS_PROP_BACKGROUND_REPEAT:
 		to->repeat[to_slot] = from->repeat[from_slot];
+		to->repeat_axes[to_slot] = from->repeat_axes[from_slot];
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		to->clip[to_slot] = from->clip[from_slot];
@@ -26888,7 +30404,10 @@ cascade_mask_item(
 			style->mask_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_MASK_REPEAT:
-		style->mask_repeat = value->keyword;
+		style->mask_repeat_axes = value->keyword;
+		style->mask_repeat = (CSS_REPEAT_AXES_X(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT) ?
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_BOTH : CSS_REPEAT_X) :
+		    (CSS_REPEAT_AXES_Y(value->keyword) != CSS_REPEAT_AXIS_NO_REPEAT ? CSS_REPEAT_Y : CSS_REPEAT_NONE);
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 	case CSS_PROP_MASK_POSITION_Y:
@@ -27031,6 +30550,7 @@ cascade_mask_fields(
 	more->density[0] = style->mask_density;
 	more->gradient[0] = style->mask_gradient;
 	more->repeat[0] = style->mask_repeat;
+	more->repeat_axes[0] = style->mask_repeat_axes;
 	more->position[0][0] = style->mask_position[0];
 	more->position[1][0] = style->mask_position[1];
 	more->size_keyword[0] = style->mask_size_keyword;
@@ -27119,6 +30639,7 @@ cascade_mask_copy(
 		break;
 	case CSS_PROP_MASK_REPEAT:
 		to->repeat[to_slot] = from->repeat[from_slot];
+		to->repeat_axes[to_slot] = from->repeat_axes[from_slot];
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 		to->position[0][to_slot] = from->position[0][from_slot];
@@ -27586,6 +31107,7 @@ css_background_layer(
 		layer->density = style->background_density;
 		layer->gradient = style->background_gradient;
 		layer->repeat = style->background_repeat;
+		layer->repeat_axes = style->background_repeat_axes;
 		layer->clip = style->background_clip;
 		layer->attachment = style->background_attachment;
 		layer->position[0] = style->background_position[0];
@@ -27604,6 +31126,7 @@ css_background_layer(
 
 	/* The other lists, each cycled over its own length. */
 	layer->repeat = more->repeat[index % more->count[CSS_BG_LIST_REPEAT]];
+	layer->repeat_axes = more->repeat_axes[index % more->count[CSS_BG_LIST_REPEAT]];
 	layer->clip = more->clip[index % more->count[CSS_BG_LIST_CLIP]];
 	layer->attachment = more->attachment[index % more->count[CSS_BG_LIST_ATTACHMENT]];
 	layer->position[0] = more->position[0][index % more->count[CSS_BG_LIST_POSITION_X]];
@@ -27646,6 +31169,7 @@ css_mask_layer(
 		layer->base.density = style->mask_density;
 		layer->base.gradient = style->mask_gradient;
 		layer->base.repeat = style->mask_repeat;
+		layer->base.repeat_axes = style->mask_repeat_axes;
 		layer->base.position[0] = style->mask_position[0];
 		layer->base.position[1] = style->mask_position[1];
 		layer->base.size_keyword = style->mask_size_keyword;
@@ -27662,6 +31186,7 @@ css_mask_layer(
 
 	/* The other lists, each cycled over its own length. */
 	layer->base.repeat = more->repeat[index % more->count[CSS_MASK_LIST_REPEAT]];
+	layer->base.repeat_axes = more->repeat_axes[index % more->count[CSS_MASK_LIST_REPEAT]];
 	layer->base.position[0] = more->position[0][index % more->count[CSS_MASK_LIST_POSITION_X]];
 	layer->base.position[1] = more->position[1][index % more->count[CSS_MASK_LIST_POSITION_Y]];
 	slot = index % more->count[CSS_MASK_LIST_SIZE_WIDTH];
@@ -27818,7 +31343,7 @@ cascade_border_image(
 				image.width[side].offset = 0.0f;
 				image.width[side].unit = CSS_UNIT_NUMBER;
 			} else {
-				image.width[side] = cascade_length(engine, side_value, style->font_size);
+				image.width[side] = cascade_nonnegative(cascade_length(engine, side_value, style->font_size));
 			}
 		}
 		break;
@@ -27833,7 +31358,7 @@ cascade_border_image(
 				image.outset[side].offset = 0.0f;
 				image.outset[side].unit = CSS_UNIT_NUMBER;
 			} else {
-				image.outset[side] = cascade_length(engine, side_value, style->font_size);
+				image.outset[side] = cascade_nonnegative(cascade_length(engine, side_value, style->font_size));
 			}
 		}
 		break;
@@ -28518,13 +32043,16 @@ cascade_anchor_resolve(
 	vmax = engine->viewport_width > engine->viewport_height ? engine->viewport_width : engine->viewport_height;
 
 	memset(&resolved, 0, sizeof(resolved));
-	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * 0.5f + expr->rem * rem +
+	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * CSS_FONT_EX_RATIO + expr->rem * rem +
 	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
-	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height + expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
+	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height +
+	     expr->vi * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_height : engine->viewport_width) +
+	     expr->vb * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_width : engine->viewport_height) +
+	     expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
 	axes = 0U;
-	if (expr->cqw != 0.0f)
+	if (expr->cqw != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqb != 0.0f : expr->cqi != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
-	if (expr->cqh != 0.0f)
+	if (expr->cqh != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqi != 0.0f : expr->cqb != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
 	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
 		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
@@ -28532,6 +32060,8 @@ cascade_anchor_resolve(
 		cascade_container(engine, axes, &container_width, &container_height);
 		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
 				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqi, style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? container_height : container_width) +
+				cascade_calc_term(expr->cqb, style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? container_width : container_height) +
 				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
 				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
@@ -28848,12 +32378,12 @@ cascade_filters(
 			length = cascade_length_unheld(engine, &declared->shadow.lengths[1], style->font_size);
 			built[index].dy = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			length = cascade_length_unheld(engine, &declared->shadow.lengths[2], style->font_size);
-			built[index].blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].blur = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 			built[index].color = declared->shadow.color;
 		}
 		if (declared->kind == CSS_FILTER_BLUR) {
 			length = cascade_length(engine, &declared->amount, style->font_size);
-			built[index].amount = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+			built[index].amount = length.unit == CSS_UNIT_PX && length.value > 0.0f ? length.value : 0.0f;
 		}
 		made++;
 	}
@@ -28950,7 +32480,26 @@ cascade_nonnegative(
 
 	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
 		length.value = 0.0f;
+	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f && length.value < 0.0f)
+		length.value = 0.0f;
 	return length;
+}
+
+/* Snaps a zoomed border, outline, or column-rule width to device pixels. */
+static float
+cascade_snap_line_width(
+	float width)
+{
+	/* Zero and negative widths stay zero. */
+	if (width <= 0.0f)
+		return 0.0f;
+
+	/* Positive subpixel widths round up to one device pixel. */
+	if (width < 1.0f)
+		return 1.0f;
+
+	/* Widths of at least one device pixel truncate toward zero. */
+	return floorf(width);
 }
 
 /* Converts a declared length to a computed one: pixels, a percentage or a keyword. */
@@ -29052,7 +32601,16 @@ cascade_length_resolve(
 		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_EX:
-		length.value = value->number * font_size * 0.5f;
+		length.value = value->number * font_size * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_REX:
+		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CAP:
+		length.value = value->number * font_size * CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_DUNIT_RCAP:
+		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_CAP_RATIO;
 		break;
 	case CSS_DUNIT_LH:
 		length.value = value->number * engine->work.line_px;
@@ -29093,6 +32651,14 @@ cascade_length_resolve(
 		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
 		break;
+	case CSS_DUNIT_CQI:
+		cascade_container(engine, engine->work.vertical ? CSS_CONTAINER_AXIS_BLOCK : CSS_CONTAINER_AXIS_INLINE, &container_width, &container_height);
+		length.value = value->number * (engine->work.vertical ? container_height : container_width) / 100.0f;
+		break;
+	case CSS_DUNIT_CQB:
+		cascade_container(engine, engine->work.vertical ? CSS_CONTAINER_AXIS_INLINE : CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (engine->work.vertical ? container_width : container_height) / 100.0f;
+		break;
 	case CSS_DUNIT_CQMIN:
 		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
@@ -29105,10 +32671,10 @@ cascade_length_resolve(
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VI:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->work.zoom_eff;
+		length.value = value->number * (engine->work.vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VB:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->work.zoom_eff;
+		length.value = value->number * (engine->work.vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VMIN:
 		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
@@ -29292,21 +32858,42 @@ cascade_families(
 		style->families[index] = value->families[index];
 }
 
-/* Tells whether a declared font size keeps a size on the keyword scale. */
+/*
+ * Reports how a declared font size tracks the keyword scale: 1..8 for the
+ * absolute-size keywords xx-small..xxx-large, 9 for an em or percentage
+ * derived from a keyword scale, and 0 for an absolute size.
+ */
 static int
 cascade_font_size_keyword(
 	const struct css_value *value,
 	int parent_keyword)
 {
-	/* A keyword is on the scale by definition. */
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_KEYWORD)
-		return 1;
+	/* An absolute-size keyword maps directly to its table slot (1..8). */
+	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_KEYWORD) {
+		if (value->number <= 9.5f)
+			return 1;
+		if (value->number <= 10.5f)
+			return 2;
+		if (value->number <= 13.5f)
+			return 3;
+		if (value->number <= 16.5f)
+			return 4;
+		if (value->number <= 18.5f)
+			return 5;
+		if (value->number <= 24.5f)
+			return 6;
+		if (value->number <= 32.5f)
+			return 7;
+		return 8;
+	}
 
-	/* An em or a percentage keeps the parent's scale. */
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_EM)
-		return parent_keyword;
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PERCENT)
-		return parent_keyword;
+	/* An em or percentage (including smaller/larger) scales a keyword-based parent. */
+	if (value->kind == CSS_VALUE_LENGTH &&
+	    (value->unit == CSS_DUNIT_EM || value->unit == CSS_DUNIT_PERCENT)) {
+		if (parent_keyword != 0)
+			return 9;
+		return 0;
+	}
 
 	/* Any other length is absolute. */
 	return 0;
@@ -29492,11 +33079,18 @@ cascade_monospace_size(
 	const struct css_style *parent,
 	const struct css_declaration *font_size)
 {
+	static const float default_sizes[8] = {
+		9.0f, 10.0f, 13.0f, 16.0f, 18.0f, 24.0f, 32.0f, 48.0f
+	};
+	static const float mono_sizes[8] = {
+		9.0f, 10.0f, 12.0f, 13.0f, 16.0f, 20.0f, 26.0f, 39.0f
+	};
 	int reference_monospace;
 	int monospace;
+	float mapped;
 
 	/* An absolute size is not rescaled. */
-	if (!style->font_size_keyword)
+	if (style->font_size_keyword == 0)
 		return;
 
 	/* The family the size was measured for: the parent's, or the others' for a keyword (or initial, which is medium) declared here. */
@@ -29515,8 +33109,14 @@ cascade_monospace_size(
 	if (monospace == reference_monospace)
 		return;
 
-	/* Scales the size by the ratio of the two defaults. */
-	if (monospace) {
+	/* Direct keyword slots look up the target family's absolute-size table; relative sizes scale by the medium ratio. */
+	if (style->font_size_keyword >= 1 && style->font_size_keyword <= 8) {
+		if (monospace)
+			mapped = mono_sizes[style->font_size_keyword - 1];
+		else
+			mapped = default_sizes[style->font_size_keyword - 1];
+		style->font_size = mapped * style->zoom_eff;
+	} else if (monospace) {
 		style->font_size = style->font_size * CASCADE_MONOSPACE_FONT_SIZE / CASCADE_DEFAULT_FONT_SIZE;
 	} else {
 		style->font_size = style->font_size * CASCADE_DEFAULT_FONT_SIZE / CASCADE_MONOSPACE_FONT_SIZE;
@@ -29778,6 +33378,7 @@ cascade_style_passes_same(
 	mixed.outline_width = kept->outline_width;
 	mixed.outline_width_cascaded = kept->outline_width_cascaded;
 	mixed.outline_style = kept->outline_style;
+	mixed.outline_style_auto = kept->outline_style_auto;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
 	mixed.outline_style_declared = kept->outline_style_declared;
@@ -29789,6 +33390,8 @@ cascade_style_passes_same(
 	mixed.background_density = kept->background_density;
 	mixed.background_gradient = kept->background_gradient;
 	mixed.background_repeat = kept->background_repeat;
+	mixed.background_repeat_axes = kept->background_repeat_axes;
+	mixed.mask_repeat_axes = kept->mask_repeat_axes;
 	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
 	mixed.background_size_keyword = kept->background_size_keyword;
 	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
@@ -29815,6 +33418,7 @@ cascade_style_passes_same(
 	mixed.transform_op_count = kept->transform_op_count;
 	memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 	mixed.transform_origin_z = kept->transform_origin_z;
+	memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 	mixed.transform_set = kept->transform_set;
 	memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 	mixed.translate_own_z = kept->translate_own_z;
@@ -30193,12 +33797,12 @@ cascade_name_scope(
 			for (sense = 0; sense < 2; sense++) {
 				/* Its answer before (none: the attribute was not there). */
 				before = 0;
-				if (old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense, 0))
+				if (old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense))
 					before = 1;
 
 				/* Its answer after (none: the attribute is not there). */
 				now = 0;
-				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense, 0))
+				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense))
 					now = 1;
 
 				/* An answer that changed counts at its position. */
@@ -30317,7 +33921,6 @@ cascade_attribute_scope(
 	size_t index;
 	int deep;
 	int sense;
-	int html_type;
 	int changed;
 
 	/* What reaches other elements than by their selectors. */
@@ -30375,10 +33978,9 @@ cascade_attribute_scope(
 		for (at = 0; bucket != NULL && at < bucket->count; at++) {
 			test = &entry->sheet->positions.tests[bucket->start + at];
 			changed = old_value == NULL;
-			for (sense = 0; !changed && sense < 4; sense++) {
-				html_type = sense >> 1;
-				if (cascade_attribute_value_matches(old_value, test->simple, sense & 1, html_type) !=
-				    cascade_attribute_value_matches(now_value, test->simple, sense & 1, html_type))
+			for (sense = 0; !changed && sense < 2; sense++) {
+				if (cascade_attribute_value_matches(old_value, test->simple, sense) !=
+				    cascade_attribute_value_matches(now_value, test->simple, sense))
 					changed = 1;
 			}
 			if (changed)
@@ -30635,12 +34237,11 @@ static int
 cascade_attribute_value_matches(
 	const struct vm_string *value,
 	const struct css_simple *simple,
-	int insensitive,
-	int html_type)
+	int insensitive)
 {
 	if (value == NULL || value == dom_attribute_absent)
 		return 0;
-	return cascade_attribute_matches(value, simple, insensitive, html_type);
+	return cascade_attribute_matches(value, simple, insensitive);
 }
 
 /*
@@ -30664,7 +34265,21 @@ cascade_attribute_reaches(
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
 		return 1;
+	if (element->tag == DOM_TAG_TABLE &&
+	    (vm_string_equal_ascii(attribute, "cellpadding") ||
+	     vm_string_equal_ascii(attribute, "border") ||
+	     vm_string_equal_ascii(attribute, "bordercolor") ||
+	     vm_string_equal_ascii(attribute, "rules") ||
+	     vm_string_equal_ascii(attribute, "frame")))
+		return 1;
 	if (element->tag == DOM_TAG_SELECT && (vm_string_equal_ascii(attribute, "size") || vm_string_equal_ascii(attribute, "multiple")))
+		return 1;
+	if (element->tag == DOM_TAG_BODY &&
+	    (vm_string_equal_ascii(attribute, "link") || vm_string_equal_ascii(attribute, "vlink") ||
+	     vm_string_equal_ascii(attribute, "alink")))
+		return 1;
+	if (element->tag == DOM_TAG_BODY && element->node.document != NULL &&
+	    element->node.document->quirks == DOM_QUIRKS && vm_string_equal_ascii(attribute, "text"))
 		return 1;
 	return 0;
 }
@@ -30700,6 +34315,7 @@ cascade_attribute_pseudos(
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_DIR) |
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
 		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
 		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },

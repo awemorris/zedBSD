@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		11
+#define BROWSER_API_VERSION		12
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -616,6 +616,15 @@ struct browser_authenticator_result {
  *   copy of the asking view's sessionStorage of opener_origin (the options'
  *   session_source and session_origin), as a window with an opener is born
  *   with one.
+ * - popup: nonzero when window.open's features ask for a popup window, as
+ *   HTML's check for one reads them (noopener and noreferrer, taken out
+ *   first, ask for none); 0 for a link or a form.  A program that shows more
+ *   than one page in a window shows such a window in one of its own.
+ * - width, height: the size of the page the features ask for (width or
+ *   innerWidth, height or innerHeight), in CSS pixels; 0 where they ask for
+ *   none.  They are the page's own words, up to 1000000: the program keeps
+ *   the window within the screen.
+ * (BROWSER_API_VERSION 12: the request gained popup, width and height.)
  */
 struct browser_open_request {
 	const char *url;
@@ -628,6 +637,9 @@ struct browser_open_request {
 	const char *content_type;
 	unsigned sandbox;
 	int noopener;
+	int popup;
+	unsigned width;
+	unsigned height;
 };
 
 /* What the clipboard callback is asked (struct browser_clipboard_request's operation). */
@@ -789,6 +801,16 @@ struct browser_gpu {
  * backdrop-filter is drawn on the GPU when the image can be copied out of
  * (VK_IMAGE_USAGE_TRANSFER_SRC_BIT), and by the CPU when it cannot.
  * (BROWSER_API_VERSION 8: the target gained usage.)
+ *
+ * width and height are the whole image's.  The page is drawn below its top
+ * offset_y rows, in the height - offset_y rows left (the size the program
+ * gives the view), and those offset_y rows are only cleared with the page's
+ * background, for the program to paint over.  0 draws the page over the
+ * whole image; offset_y must be less than height (EINVAL).  The places the
+ * view tells of (the caret, a video's hole, a picture's place) and those it
+ * is given (the pointer) stay the page's, from its top left: the program
+ * adds or takes away offset_y.  (BROWSER_API_VERSION 12: the target gained
+ * offset_y.)
  */
 struct browser_target {
 	VkImage image;
@@ -798,6 +820,7 @@ struct browser_target {
 	uint32_t width;
 	uint32_t height;
 	VkImageUsageFlags usage;
+	uint32_t offset_y;
 };
 
 /* Why a Vulkan call of the engine failed: the call (or the step) and what it returned. */
@@ -967,8 +990,8 @@ void browser_view_presented(struct browser_view *view, uint64_t serial);
  *
  * browser_view_video_layers, called by the drawing thread after each
  * browser_view_render or _render_pixels, tells what the frame drew: one
- * entry per hole, shown 1, its place in the frame's pixels (x, y, width,
- * height) and the part of the picture it shows as shares of the picture's
+ * entry per hole, shown 1, its place in pixels from the page's top left
+ * (x, y, width, height) and the part of the picture it shows as shares of the picture's
  * size (src_x and src_y from the top left, src_width and src_height, each
  * 0 to 1), and one entry with shown 0 for each layer that was shown by
  * the frame before and has no hole now.  picture is a picture the caller
@@ -1270,6 +1293,24 @@ enum browser_color_scheme {
 void browser_view_set_color_scheme(struct browser_view *view, enum browser_color_scheme scheme);
 
 /*
+ * Tells the view whether its page can be seen: a view is visible when it
+ * is made.  A hidden view (a tab behind another, say) goes on loading,
+ * running its scripts and playing sound, and still calls the title, URL
+ * and load callbacks; it commits no new frame, its document.visibilityState
+ * is "hidden", it runs no animation frame, and, unless its media is heard,
+ * its scripts' timers run at most once a second (and so do its idle
+ * callbacks and the events of its animations and transitions).  Shown
+ * again it commits a frame at once.  The same value again does nothing.  A
+ * program that calls browser_view_settle or browser_view_draw_pixels on a
+ * hidden view still gets a frame of the page as it is, except for the
+ * frames of other origins in it: those are not committed anew while the view
+ * is hidden, and show what they showed last (nothing, when they were loaded
+ * hidden).  The view's options and BROWSER_API_VERSION are unchanged (a call
+ * added).
+ */
+void browser_view_set_visible(struct browser_view *view, int visible);
+
+/*
  * The size of the screen the view is on, in CSS pixels, which the pages'
  * screen object and their device-width and device-height media queries
  * see: the program tells it when it knows it and again when it changes;
@@ -1385,6 +1426,16 @@ int browser_view_wheel(struct browser_view *view, float x, float y, float delta_
 int browser_view_wheel_notify(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers);
 int browser_view_key(struct browser_view *view, const char *key, const char *code, const char *text, int pressed, int repeat, uint32_t modifiers);
 int browser_view_focus(struct browser_view *view, int focused);
+
+/*
+ * Gives up the press under way of the mouse, or of Space, without a click:
+ * the page hears no mouseup and no keyup, a capture and a drag in the page
+ * (a slider, a list box, a selection) end, and no button is held.  For a
+ * program that takes the input away, such as one that hides the view while
+ * a button is held.  Reports 0, or an errno value as the calls above do.
+ * The view's options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+int browser_view_cancel_press(struct browser_view *view);
 
 /*
  * A finger on the view, apart from the pointer: the finger the program calls contact (a number it gives each

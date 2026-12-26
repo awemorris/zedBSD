@@ -727,6 +727,398 @@ page_box_seen(
 	return 1;
 }
 
+/*
+ * Reads the non-collapsed editable selection within an editing host.
+ *
+ * Appends the selected text to text when non-NULL and stores the endpoints
+ * when their output pointers are non-NULL.  Leaves text empty and endpoints
+ * NULL when the selection is absent, collapsed, or outside editable content
+ * of host.
+ */
+int
+page_editing_selection(
+	struct page *page,
+	struct dom_element *host,
+	struct wb_units *text,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset)
+{
+	struct dom_node *sel_start;
+	struct dom_node *sel_end;
+	uint32_t sel_start_offset;
+	uint32_t sel_end_offset;
+	struct dom_element *start_host;
+	struct dom_element *end_host;
+	struct bind_window *window;
+	int backward;
+	int found;
+	int error;
+
+	/* Clears output pointers up front. */
+	if (start != NULL)
+		*start = NULL;
+	if (start_offset != NULL)
+		*start_offset = 0U;
+	if (end != NULL)
+		*end = NULL;
+	if (end_offset != NULL)
+		*end_offset = 0U;
+
+	/* Queries the document selection for non-collapsed endpoints. */
+	window = page_input_window(page, &host->node);
+	found = bind_selection_points(window, &sel_start, &sel_start_offset, &sel_end, &sel_end_offset, &backward);
+	if (!found)
+		return 0;
+	if (sel_start == sel_end && sel_start_offset == sel_end_offset)
+		return 0;
+
+	/* Confirms both endpoints belong to editable content of host. */
+	start_host = page_editing_host_of_node(sel_start);
+	if (start_host != host)
+		return 0;
+	end_host = page_editing_host_of_node(sel_end);
+	if (end_host != host)
+		return 0;
+
+	/* Publishes the verified endpoints. */
+	if (start != NULL)
+		*start = sel_start;
+	if (start_offset != NULL)
+		*start_offset = sel_start_offset;
+	if (end != NULL)
+		*end = sel_end;
+	if (end_offset != NULL)
+		*end_offset = sel_end_offset;
+
+	/* Reads the selected text when requested by the caller. */
+	if (text != NULL) {
+		error = bind_selection_text(window, text);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: host selection was read. */
+	return 0;
+}
+
+/*
+ * Deletes the selected range of an editing host for a cut.
+ *
+ * A user-initiated cut (script == 0) fires a cancelable beforeinput event
+ * with inputType "deleteByCut" before deleting; a script-initiated cut
+ * (execCommand) skips beforeinput and fires only input after deleting.
+ */
+int
+page_editing_cut(
+	struct page *page,
+	struct dom_element *host,
+	int script)
+{
+	struct vm_cell *range;
+	int canceled;
+	int takes;
+	int error;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Verifies that host still accepts editing after compositionend. */
+	takes = editing_takes(page, host);
+	if (!takes)
+		return 0;
+
+	/* Fires cancelable beforeinput for user-initiated cut only. */
+	if (!script) {
+		range = NULL;
+		error = vm_heap_add_root(page->heap, &range);
+		if (error != 0)
+			return error;
+		error = editing_target(page, host, BIND_EDIT_CUT, &range);
+
+		canceled = 1;
+		if (error == 0 && range != NULL)
+			error = editing_before(page, host, BIND_EDIT_CUT, NULL, 0, range, &canceled);
+		vm_heap_remove_root(page->heap, &range);
+		if (error != 0)
+			return error;
+		if (canceled)
+			return 0;
+
+		/* Re-checks host ownership after beforeinput listeners ran. */
+		takes = editing_takes(page, host);
+		if (!takes)
+			return 0;
+	}
+
+	/* Deletes the selected range and fires input with deleteByCut. */
+	error = editing_change(page, host, BIND_EDIT_CUT, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cut deletion completed. */
+	return 0;
+}
+
+/*
+ * Finds the editing host in document that holds the current editable selection.
+ *
+ * Returns the host only when the document has an active selection whose start
+ * and end both lie inside editable content of the same editing host; returns
+ * NULL otherwise.
+ */
+struct dom_element *
+page_editing_target_host(
+	struct page *page,
+	const struct dom_document *document)
+{
+	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	struct dom_element *start_host;
+	struct dom_element *end_host;
+	int backward;
+	int found;
+
+	/* Resolves the window that holds document's selection. */
+	window = page->window;
+	if (document != page->document)
+		window = document->view;
+	if (window == NULL)
+		return NULL;
+
+	/* Requires an active selection inside document. */
+	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+	if (!found)
+		return NULL;
+
+	/* Confirms both selection endpoints belong to the same editing host in document. */
+	start_host = page_editing_host_of_node(start);
+	if (start_host == NULL || start_host->node.document != document)
+		return NULL;
+	end_host = page_editing_host_of_node(end);
+	if (end_host != start_host)
+		return NULL;
+
+	/* Reports the resolved editing host. */
+	return start_host;
+}
+
+/*
+ * Executes a script-initiated backward or forward deletion in an editing host.
+ *
+ * Ends any active IME composition first, skips beforeinput, applies the edit,
+ * and fires input only when the DOM changed.  Sets *done to 1 when the host
+ * remains editable with a selection inside it even if nothing was deleted.
+ */
+int
+page_editing_exec_delete(
+	struct page *page,
+	struct dom_element *host,
+	int edit,
+	int *done)
+{
+	struct dom_element *target;
+	int connected;
+	int error;
+
+	/* Clears the completion flag up front. */
+	*done = 0;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Re-verifies that host is still connected and owns the editable selection. */
+	connected = dom_is_connected(&host->node);
+	if (!connected)
+		return 0;
+	target = page_editing_target_host(page, host->node.document);
+	if (target != host)
+		return 0;
+
+	/* Applies the deletion and fires input if the DOM changed. */
+	*done = 1;
+	error = editing_change(page, host, edit, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the script deletion completed. */
+	return 0;
+}
+
+/*
+ * Executes a script-initiated insertText command in an editing host.
+ *
+ * Ends any active IME composition first, skips beforeinput, splits multi-line
+ * text on CR/LF/CRLF into text inserts and paragraph splits, and fires input
+ * for each step that mutates the DOM.  Re-verifies host connectivity before
+ * every step so a listener that removes the host stops further mutation.
+ */
+int
+page_editing_exec_insert_text(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *text,
+	int *done)
+{
+	struct bind_window *window;
+	struct dom_element *target;
+	size_t index;
+	size_t segment_start;
+	size_t segment_length;
+	int connected;
+	int changed;
+	int error;
+
+	/* Clears the completion flag up front. */
+	*done = 0;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Re-verifies that host is still connected and owns the editable selection. */
+	connected = dom_is_connected(&host->node);
+	if (!connected)
+		return 0;
+	target = page_editing_target_host(page, host->node.document);
+	if (target != host)
+		return 0;
+
+	/* Marks the command as handled for this editing host. */
+	*done = 1;
+	window = page_input_window(page, &host->node);
+
+	/* Handles an empty value: deletes any non-collapsed selection and fires input with empty string data. */
+	if (text == NULL || text->length == 0) {
+		error = bind_editing_apply(window, &host->node, BIND_EDIT_INSERT, editing_empty, 0, &changed);
+		if (error != 0)
+			return error;
+		if (changed) {
+			error = editing_input(page, host, BIND_EDIT_INSERT, editing_empty, 0, 0);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	/* Inserts each text segment and splits a paragraph for each CR, LF, or CRLF line break. */
+	index = 0;
+	while (index < text->length) {
+		connected = dom_is_connected(&host->node);
+		if (!connected)
+			return 0;
+		target = page_editing_target_host(page, host->node.document);
+		if (target != host)
+			return 0;
+
+		/* Scans a contiguous run of non-newline UTF-16 units. */
+		segment_start = index;
+		while (index < text->length && text->data[index] != 0x0aU && text->data[index] != 0x0dU)
+			index++;
+		segment_length = index - segment_start;
+		if (segment_length > 0) {
+			error = bind_editing_apply(window, &host->node, BIND_EDIT_INSERT, text->data + segment_start, segment_length, &changed);
+			if (error != 0)
+				return error;
+			if (changed) {
+				error = editing_input(page, host, BIND_EDIT_INSERT, text->data + segment_start, segment_length, 0);
+				if (error != 0)
+					return error;
+			}
+			continue;
+		}
+
+		/* Consumes one line break (CRLF counts as one) and splits the paragraph. */
+		if (text->data[index] == 0x0dU && index + 1U < text->length && text->data[index + 1U] == 0x0aU)
+			index += 2U;
+		else
+			index++;
+		error = bind_editing_apply(window, &host->node, BIND_EDIT_PARAGRAPH, NULL, 0, &changed);
+		if (error != 0)
+			return error;
+		if (changed) {
+			error = editing_input(page, host, BIND_EDIT_INSERT, NULL, 0, 0);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the script text insertion completed. */
+	return 0;
+}
+
+/*
+ * Executes a script-initiated insertHTML command in an editing host.
+ *
+ * Ends any active IME composition first, skips beforeinput, parses and inserts
+ * the HTML fragment through the editing hook (keeping <script> elements marked
+ * already-started and stripping <style>), and fires input with empty inputType
+ * and NULL data.
+ */
+int
+page_editing_exec_insert_html(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *html,
+	int *done)
+{
+	struct bind_window *window;
+	struct dom_element *target;
+	const uint16_t *data;
+	size_t length;
+	int connected;
+	int changed;
+	int error;
+
+	/* Clears the completion flag up front. */
+	*done = 0;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Re-verifies that host is still connected and owns the editable selection. */
+	connected = dom_is_connected(&host->node);
+	if (!connected)
+		return 0;
+	target = page_editing_target_host(page, host->node.document);
+	if (target != host)
+		return 0;
+
+	/* Applies the HTML insertion through the editing hook. */
+	*done = 1;
+	data = editing_empty;
+	length = 0;
+	if (html != NULL && html->length > 0) {
+		data = html->data;
+		length = html->length;
+	}
+	window = page_input_window(page, &host->node);
+	error = bind_editing_apply(window, &host->node, BIND_EDIT_INSERT_HTML, data, length, &changed);
+	if (error != 0)
+		return error;
+	if (!changed)
+		return 0;
+
+	/* Fires input with empty inputType and NULL data. */
+	error = editing_input(page, host, BIND_EDIT_INSERT_HTML, NULL, 0, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the HTML insertion completed. */
+	return 0;
+}
+
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(
@@ -1870,17 +2262,23 @@ editing_input_type(
 	int edit,
 	int composing)
 {
-	/* A deletion by its direction. */
+	/* A deletion by its direction or cut. */
 	if (edit == BIND_EDIT_BACKWARD)
 		return "deleteContentBackward";
 	if (edit == BIND_EDIT_FORWARD)
 		return "deleteContentForward";
+	if (edit == BIND_EDIT_CUT)
+		return "deleteByCut";
 
 	/* A break of the paragraph or of the line. */
 	if (edit == BIND_EDIT_PARAGRAPH)
 		return "insertParagraph";
 	if (edit == BIND_EDIT_LINE_BREAK)
 		return "insertLineBreak";
+
+	/* insertHTML reports an empty inputType. */
+	if (edit == BIND_EDIT_INSERT_HTML)
+		return "";
 
 	/* A text, typed or composed. */
 	if (composing)

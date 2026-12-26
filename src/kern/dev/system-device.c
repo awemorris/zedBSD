@@ -62,6 +62,7 @@
 #include "kern/pmem.h"
 #include <kern/kcrt.h>
 #include <kern/lock.h>
+#include <kern/shutdown-limit.h>
 #include <kern/system-event.h>
 #include <kern/thermal.h>
 #include <uapi/fcntl.h>
@@ -1031,8 +1032,11 @@ system_get_commit(
 	output.swappable_limit = cs.limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.swappable_used =
 	    (anonymous + cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
+
+	/* What a user can still map: the superuser's reserve and the kernel's share are both out of reach. */
 	output.swappable_available =
-	    vm_commit_available_pages(cs.limit_pages, cs.root_reserve_t_pages,
+	    vm_commit_available_pages(cs.limit_pages,
+	    cs.root_reserve_t_pages + cs.kernel_share_pages,
 	    anonymous, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
 	output.pinned_limit = cs.pinned_limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.pinned_used = cs.pinned_used_pages * VM_COMMIT_PAGE_SIZE;
@@ -1146,10 +1150,11 @@ system_get_vmstat(
 	output.vm_commit_limit = cs.limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.vm_commit_used = cs.used_pages * VM_COMMIT_PAGE_SIZE;
 
-	/* The room left does not count the locked anonymous pages twice. */
+	/* The room a user has left: it leaves the reserve and the kernel's share out, and counts the locked anonymous pages once. */
 	anonymous = cs.used_pages - cs.lock_anon_pages;
 	output.vm_commit_available =
-	    vm_commit_available_pages(cs.limit_pages, cs.root_reserve_t_pages,
+	    vm_commit_available_pages(cs.limit_pages,
+	    cs.root_reserve_t_pages + cs.kernel_share_pages,
 	    anonymous, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
 
 	/* Copies the report to the caller. */
@@ -1261,9 +1266,8 @@ system_thread_class(
 	/* Reads the state once. */
 	state = atomic_raw_load_acquire((volatile unsigned *)&thread->state);
 
-	/* Ready, running or being made: the thread can run. */
-	if (state == THREAD_NEW ||
-	    state == THREAD_RUNNABLE ||
+	/* Ready or running: the thread can run. */
+	if (state == THREAD_RUNNABLE ||
 	    state == THREAD_RUNNING)
 		return WAIT_THREAD_RUNS;
 
@@ -1271,7 +1275,7 @@ system_thread_class(
 	if (state == THREAD_SLEEPING)
 		return WAIT_THREAD_SLEEPS;
 
-	/* Ended, joined or not, or on the way out: gone. */
+	/* Not started yet, ended, joined or not, or on the way out: not counted. */
 	return WAIT_THREAD_GONE;
 }
 
@@ -1453,6 +1457,7 @@ system_stop(
 
 		/* Says why the request was not taken. */
 		kern_logf("system: the %s was not taken: the shutdown preparation failed (error %d)\n", what, error);
+		shutdown_limit_retry();
 		return error;
 	}
 

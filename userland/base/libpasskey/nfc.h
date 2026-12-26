@@ -20,6 +20,8 @@
  * answer longer than one response comes in parts, each "61xx" asking for
  * GET RESPONSE; while the key waits for the user it answers "9100" with
  * its keepalive status, and NFCCTAP_GETRESPONSE asks again.
+ *
+ * The security keys' programs and this library: docs/architecture/passkey.md.
  */
 
 #ifndef LIBPASSKEY_NFC_H

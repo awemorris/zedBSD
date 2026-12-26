@@ -33,6 +33,7 @@
 
 /* The font used unless told otherwise. */
 #define MAIN_FONT		KEILAND_DATADIR "/fonts/keiland.ttf"
+#define MAIN_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
 /* How many frames in a row may find the swapchain out of date before the program gives up. */
 #define MAIN_STALE_LIMIT	8U
@@ -81,7 +82,7 @@ static struct iv_present main_present;
 static struct iv_app main_app;
 
 /* The font the canvas's words are drawn in, open for the whole run (without it the canvas has no words). */
-static struct iv_text main_text;
+static struct kl_text main_text;
 
 /*
  * The window's menus in the compositor, opened with the window and closed
@@ -176,7 +177,7 @@ main(
 	}
 
 	/* The font; without it the viewer shows the images and no words of its own. */
-	error = iv_text_open(&main_text, options.font);
+	error = kl_text_open(&main_text, options.font, MAIN_FALLBACK_FONT);
 	if (error != 0)
 		iv_log("FONT missing path=%s error=%d", options.font, error);
 	main_font = options.font;
@@ -188,7 +189,7 @@ main(
 	main_kl = kl_app_open(&app_options);
 	if (main_kl == NULL) {
 		fprintf(stderr, "IMAGEVIEW FAILED operation=app error=%d\n", errno);
-		iv_text_close(&main_text);
+		kl_text_close(&main_text);
 		return 1;
 	}
 
@@ -202,7 +203,7 @@ main(
 	if (main_window.kui == NULL) {
 		fprintf(stderr, "IMAGEVIEW FAILED operation=window error=%d\n", errno);
 		kl_app_close(main_kl);
-		iv_text_close(&main_text);
+		kl_text_close(&main_text);
 		return 1;
 	}
 
@@ -216,7 +217,7 @@ main(
 		iv_present_close(&main_present);
 		kl_window_close(main_window.kui);
 		kl_app_close(main_kl);
-		iv_text_close(&main_text);
+		kl_text_close(&main_text);
 		return 1;
 	}
 
@@ -269,7 +270,7 @@ main(
 	iv_present_close(&main_present);
 	kl_window_close(main_window.kui);
 	kl_app_close(main_kl);
-	iv_text_close(&main_text);
+	kl_text_close(&main_text);
 
 	/* Reports how the run ended. */
 	if (status != 0)

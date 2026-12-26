@@ -449,12 +449,24 @@ canvas_font_size(
 		*size = (float)((double)relative * token->number);
 		return 0;
 	}
-	if (canvas_text_is(token, "ex")) {
-		*size = (float)((double)relative * token->number / 2.0);
+	if (canvas_text_is(token, "ex") || canvas_text_is(token, "ch")) {
+		*size = (float)((double)relative * token->number * (double)CSS_FONT_EX_RATIO);
 		return 0;
 	}
 	if (canvas_text_is(token, "rem")) {
 		*size = (float)((double)root * token->number);
+		return 0;
+	}
+	if (canvas_text_is(token, "rex") || canvas_text_is(token, "rch")) {
+		*size = (float)((double)root * token->number * (double)CSS_FONT_EX_RATIO);
+		return 0;
+	}
+	if (canvas_text_is(token, "cap")) {
+		*size = (float)((double)relative * token->number * (double)CSS_FONT_CAP_RATIO);
+		return 0;
+	}
+	if (canvas_text_is(token, "rcap")) {
+		*size = (float)((double)root * token->number * (double)CSS_FONT_CAP_RATIO);
 		return 0;
 	}
 
@@ -869,7 +881,16 @@ canvas_filter_pixels(
 		unit = (double)rem;
 		break;
 	case CSS_DUNIT_EX:
-		unit = (double)em / 2.0;
+		unit = (double)em * (double)CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_REX:
+		unit = (double)rem * (double)CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CAP:
+		unit = (double)em * (double)CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_DUNIT_RCAP:
+		unit = (double)rem * (double)CSS_FONT_CAP_RATIO;
 		break;
 	default:
 		unit = 0.0;

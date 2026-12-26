@@ -218,6 +218,9 @@ uas_command(
 		if (lost) {
 			kern_logf("usb-uas: %s: the device lost a write it had taken (sense=%02x/%02x/%02x): the disk refuses writes until its medium is published again\n",
 				  owner->disk->d_name, decoded.key, decoded.asc, decoded.ascq);
+
+			/* The last flush no longer stands for what was written before it. */
+			disk_persistence_forget(owner->disk);
 		}
 	}
 

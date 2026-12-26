@@ -100,6 +100,13 @@ A name not in the list is skipped.
 The boot volumes, seen at
 .IR /boot/boot0 ,
 and so on.
+A volume that no disk has stops the boot only when an overlay file or a swap
+file is on it.
+Otherwise the kernel log says so and the volume is not mounted; an empty
+directory
+.I /boot/boot0
+of an earlier boot may then remain on the root file system, and a file copied
+into it does not reach the boot volume.
 .TP
 .B rootpart
 The root partition.

@@ -407,6 +407,11 @@ struct dom_control {
 	size_t caret;
 	size_t anchor;
 	int backward;
+	/* Whether the caret, which is where a line wraps, shows at the end of the line before the wrap (else at the start of the one after). */
+	int line_end;
+	/* Where the arrows up and down keep the caret on lines of other lengths, from the lines' start (goal_set: whether they do). */
+	int32_t goal_x;
+	int goal_set;
 	int checked;
 	int checked_dirty;
 	/* Group unchecking can establish current state without changing the dirty flag. */
@@ -642,6 +647,11 @@ struct dom_element {
 	int child_load_seen;
 	/* The window proxy a frame element gives for a document its parent cannot reach, kept until the element leaves its document. */
 	struct vm_cell *frame_proxy;
+	/*
+	 * The window the element's scripts were given that follows the frame, given again while the parent cannot reach
+	 * the frame's document, and kept until the element leaves its document (NULL: none).
+	 */
+	struct vm_cell *frame_window;
 	/*
 	 * The thread an iframe's browsing context runs its tasks on, the
 	 * embedder's (NULL: its document's thread), and whether the embedder
@@ -1202,7 +1212,7 @@ void dom_removal_release(struct dom_document *document);
 /* The lookups the tree's shape allows to remember (lookup.c). */
 struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
-int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **element);
+int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **first, unsigned *count);
 /* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id, an element a document answers to by a name. */
 #define DOM_LOOKUP_EMBEDDER	0x1U
 #define DOM_LOOKUP_ID		0x2U
@@ -1554,6 +1564,7 @@ double dom_meter_position(const struct dom_element *element, int *range);
 int dom_control_kind(const struct dom_element *element);
 struct dom_control *dom_control_of(struct dom_element *element);
 int dom_control_value(struct dom_element *element, struct wb_units *out);
+size_t dom_textarea_text_length(const struct dom_element *element);
 
 /* Native input text prepares owned storage before changing dirty value state. */
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);

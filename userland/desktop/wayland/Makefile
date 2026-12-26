@@ -22,6 +22,7 @@ endif
 KEILAND_SOURCES := \
 	userland/desktop/wayland/main.c \
 	userland/desktop/wayland/wire.c \
+	userland/desktop/wayland/memory-short.c \
 	userland/desktop/wayland/objects.c \
 	userland/desktop/wayland/protocol.c \
 	userland/desktop/wayland/display.c \

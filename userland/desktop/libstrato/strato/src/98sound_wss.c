@@ -556,9 +556,17 @@ wss_cleanup_sound(void)
 void
 wss_sound_poll(void)
 {
+	static int refilling;
 	int half;
 
 	if (!wss_ok)
+		return;
+
+	/*
+	 * A refill reads the sound file, and a long read calls in here again
+	 * (pc98_long_job_hook); the buffer is being filled already.
+	 */
+	if (refilling)
 		return;
 
 	if (!fill_pending)
@@ -569,7 +577,9 @@ wss_sound_poll(void)
 	fill_pending = 0;
 	_enable();
 
+	refilling = 1;
 	fill_half_buffer(half);
+	refilling = 0;
 }
 
 /*

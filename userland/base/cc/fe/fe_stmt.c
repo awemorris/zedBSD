@@ -2696,9 +2696,16 @@ case_value(
 {
 	struct fe_const constant;
 	uint64_t size;
+	uint64_t unsigned_max;
+	int64_t signed_min;
+	int64_t signed_max;
+	int64_t signed_val;
+	unsigned width;
 	int status;
+	int src_signed;
 	int is_signed;
 	int is_negative;
+	int overflowed;
 
 	/* The syntax-only mode knows the integer literals only. */
 	if (ctx->options->syntax_only != 0) {
@@ -2719,20 +2726,46 @@ case_value(
 		return 0;
 
 	/* A 128-bit value that no 64-bit type holds is changed by the conversion below, which its author may not expect. */
-	is_signed = fe_type_is_signed(ctx, constant.type);
+	src_signed = fe_type_is_signed(ctx, constant.type);
 	is_negative = 0;
-	if (is_signed != 0 &&
+	if (src_signed != 0 &&
 	    constant.bits_high == ~(uint64_t)0 &&
 	    (int64_t)constant.bits < 0)
 		is_negative = 1;
 
+	overflowed = 0;
 	if (constant.bits_high != 0 && is_negative == 0)
+		overflowed = 1;
+
+	/* The value is converted to the type the controlling expression was promoted to, which has at most 64 bits. */
+	size = fe_type_size(ctx, info->control_type, &expr->loc);
+	width = (unsigned)(size * 8);
+	is_signed = fe_type_is_signed(ctx, info->control_type);
+
+	/* Checks whether a 64-bit constant overflows a narrower controlling type. */
+	if (overflowed == 0 && width < 64) {
+		unsigned_max = ((uint64_t)1 << width) - 1;
+		signed_max = (int64_t)(((uint64_t)1 << (width - 1)) - 1);
+		signed_min = -signed_max - 1;
+		if (src_signed != 0) {
+			signed_val = (int64_t)constant.bits;
+			if (is_signed != 0) {
+				if (signed_val < signed_min || signed_val > signed_max)
+					overflowed = 1;
+			} else {
+				if (signed_val < signed_min || (signed_val > 0 && (uint64_t)signed_val > unsigned_max))
+					overflowed = 1;
+			}
+		} else {
+			if (constant.bits > unsigned_max)
+				overflowed = 1;
+		}
+	}
+
+	if (overflowed != 0)
 		zc_warning(ctx->diag, &expr->loc, "case label value does not fit the type of the controlling expression and is converted");
 
-	/* The value is converted to the type the controlling expression was promoted to, which has at most 64 bits, so the upper half drops out. */
-	size = fe_type_size(ctx, info->control_type, &expr->loc);
-	is_signed = fe_type_is_signed(ctx, info->control_type);
-	*value = zc_int_wrap(constant.bits, (unsigned)(size * 8), is_signed);
+	*value = zc_int_wrap(constant.bits, width, is_signed);
 
 	/* Succeeded: the converted value. */
 	return 1;

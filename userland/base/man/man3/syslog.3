@@ -42,7 +42,10 @@ where
 .I pid
 is present only with
 .BR LOG_PID ,
-the time is the local time, without a year, and
+the time is the local time, without a year (in a set-user-ID or set-group-ID
+program that of the system's time zone, whatever
+.B TZ
+says), and
 .I ident
 is
 .I zedbsd

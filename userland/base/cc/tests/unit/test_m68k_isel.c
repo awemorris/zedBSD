@@ -4444,6 +4444,8 @@ test_every_ir_opcode_covered(void)
 		case IR_FPTOUI:
 		case IR_FPEXT:
 		case IR_FPTRUNC:
+		case IR_MULHU:
+		case IR_MULHS:
 			excluded = 1;
 			break;
 

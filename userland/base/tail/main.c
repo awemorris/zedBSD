@@ -549,8 +549,11 @@ follow(
 	struct stat status;
 	char chunk[8192];
 	size_t count;
+	size_t written;
 	int error;
 	int regular;
+	int flushed;
+	int failed;
 
 	/* Only a regular file grows in a way that can be followed. */
 	error = fstat(fileno(stream), &status);
@@ -560,17 +563,23 @@ follow(
 	if (!regular)
 		return;
 
-	/* What was written before comes out first. */
-	fflush(stdout);
+	/* What was written before comes out first; stop following if output failed. */
+	flushed = fflush(stdout);
+	failed = ferror(stdout);
+	if (flushed != 0 || failed != 0)
+		return;
 
-	/* Until tail is killed. */
+	/* Until tail is killed or standard output fails. */
 	for (;;) {
 		/* What is there now, then a pause. */
 		clearerr(stream);
 		count = fread(chunk, 1, sizeof(chunk), stream);
 		if (count > 0) {
-			fwrite(chunk, 1, count, stdout);
-			fflush(stdout);
+			written = fwrite(chunk, 1, count, stdout);
+			flushed = fflush(stdout);
+			failed = ferror(stdout);
+			if (written < count || flushed != 0 || failed != 0)
+				return;
 			continue;
 		}
 

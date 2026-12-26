@@ -695,6 +695,18 @@ test_tag_redefinition_mismatch(void)
 	check_errors("struct s { struct { int x; }; };\nstruct s { struct { int y; }; };\n", FE_STD_C23, 1);
 	check_errors("struct s { struct { int x; }; };\nstruct s { union { int x; }; };\n", FE_STD_C23, 1);
 
+	/* The qualifiers of an unnamed member are part of its type: one side only, another one, one written after the specifier, and nested. */
+	check_errors("struct s { const struct { int a; }; int b; };\nstruct s { struct { int a; }; int b; };\n", FE_STD_C23, 1);
+	check_errors("struct s { struct { int a; }; };\nstruct s { volatile struct { int a; }; };\n", FE_STD_C23, 1);
+	check_errors("struct s { struct { int a; } const; };\nstruct s { struct { int a; }; };\n", FE_STD_C23, 1);
+	check_errors("union s { const union { int a; }; };\nunion s { volatile union { int a; }; };\n", FE_STD_C23, 1);
+	check_errors("struct s { struct { const struct { int a; }; }; };\nstruct s { struct { struct { int a; }; }; };\n", FE_STD_C23, 1);
+
+	/* The same qualifiers, before or after the specifier, are the same type. */
+	check_errors("struct s { const struct { int a; }; };\nstruct s { const struct { int a; }; };\n", FE_STD_C23, 0);
+	check_errors("struct s { const volatile struct { int a; }; };\nstruct s { struct { int a; } volatile const; };\n", FE_STD_C23, 0);
+	check_errors("struct s { struct { volatile union { int a; }; }; };\nstruct s { struct { volatile union { int a; }; }; };\n", FE_STD_C23, 0);
+
 	/* A negative value is not representable in bool: no second definition rescues it. */
 	check_errors("enum B : bool { X = -1 };\nenum B : bool { X = -1 };\n", FE_STD_C23, 2);
 }
@@ -741,6 +753,12 @@ test_tag_compatible_across_scopes(void)
 
 	/* An unnamed member counts as a regular member of the struct that holds it. */
 	check_warnings("struct P { struct { int x; }; int y; } *g;\nvoid f(void) { struct P { struct { int x; }; int y; } *l = g; }\n", FE_STD_C23, 0, 0);
+
+	/* The qualifiers of an unnamed member are part of it, in _Generic and in an assignment. */
+	check_run("struct P { const struct { int a; }; } *g;\nint main(void) { struct P { struct { int a; }; } *l; return _Generic(g, typeof(l): 1, default: 2); }\n", 2);
+	check_run("struct P { struct { struct { int a; }; }; } *g;\nint main(void) { struct P { struct { volatile struct { int a; }; }; } *l; return _Generic(g, typeof(l): 1, default: 2); }\n", 2);
+	check_run("struct P { struct { int a; } const; } *g;\nint main(void) { struct P { const struct { int a; }; } *l; return _Generic(g, typeof(l): 1, default: 2); }\n", 1);
+	check_warnings("struct P { struct { int a; }; } *g;\nvoid f(void) { struct P { const struct { int a; }; } *l = g; }\n", FE_STD_C23, 0, 1);
 
 	/* The widths of bit-fields are part of the content. */
 	check_warnings("struct P { int x : 3; } *g;\nvoid f(void) { struct P { int x : 4; } *l = g; }\n", FE_STD_C23, 0, 1);

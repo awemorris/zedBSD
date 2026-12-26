@@ -785,24 +785,31 @@ writeback_mount_set(
 }
 
 /*
- * Closes optional admission and drains every enabled mount before device teardown.
+ * Closes optional admission and pauses every writer before device teardown;
+ * the shutdown writes the volumes itself.
  *
  * A failure leaves the boundary closed, so that the caller can still write the
  * volumes itself; the caller then opens it with writeback_shutdown_finish(0).
+ *
+ * Reports EBUSY without waiting while the policy is held.  An unmount holds it
+ * while it writes its volume, which takes minutes on a failing disk, and the
+ * caller writes the other volumes meanwhile.
  */
 int
 writeback_shutdown_begin(
 	void)
 {
 	unsigned index;
+	int acquired;
 	int error;
-	int media_error;
 
 	/* Serializes the boundary against policy construction and unmount tokens. */
 	error = policy_initialize();
 	if (error != 0)
 		return error;
-	mutex_lock(&policy_control);
+	acquired = mutex_trylock(&policy_control);
+	if (!acquired)
+		return EBUSY;
 
 	if (atomic_load_acquire(&policy_shutdown) != 0) {
 		mutex_unlock(&policy_control);
@@ -818,7 +825,7 @@ writeback_shutdown_begin(
 
 	atomic_store_release(&policy_shutdown, 1);
 
-	/* Joins each worker before lending its reserved payload to the final drain. */
+	/* Joins each worker, so that none writes beside the shutdown's own writes. */
 	for (index = 0; index < WRITEBACK_DEVICE_MAX; index++) {
 		if (workers[index].state != WB_LIVE)
 			continue;
@@ -831,30 +838,7 @@ writeback_shutdown_begin(
 
 	mutex_unlock(&policy_control);
 
-	/* The shutdown gate retains the policy table without holding locks over I/O. */
-	for (index = 0; index < MOUNT_MAX; index++) {
-		if (policies[index].mount == NULL)
-			continue;
-
-		/* What the shutdown charges the volume for failing starts here. */
-		shutdown_limit_volume(policies[index].mount);
-		error = worker_sync_mount(policies[index].mount,
-		    policies[index].worker->memory.vaddr);
-
-		/* A medium that is gone takes nothing at a retry either; the last sync names it. */
-		if (error != 0) {
-			media_error = disk_media_status(policies[index].mount->m_disk);
-			if (media_error != 0)
-				error = 0;
-		}
-
-		/* A volume that is there and could not be drained holds the shutdown while it has time. */
-		error = shutdown_limit_settle(policies[index].mount, error);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: every volume with a writer is drained or given up. */
+	/* Succeeded: no writer runs any more. */
 	return 0;
 }
 
@@ -912,15 +896,16 @@ writeback_shutdown_finish(
 	int stranded;
 	int error;
 
-	/* Only a successful begin owns the in-progress shutdown boundary. */
+	/*
+	 * Only a successful begin owns the in-progress shutdown boundary.  It
+	 * is looked at before the lock, which an unmount may hold for minutes
+	 * when the begin found it held; only the caller's own begin sets it.
+	 */
 	if (atomic_load_acquire(&policy_initialized) != 2)
 		return;
-	mutex_lock(&policy_control);
-
-	if (atomic_load_acquire(&policy_shutdown) != 1) {
-		mutex_unlock(&policy_control);
+	if (atomic_load_acquire(&policy_shutdown) != 1)
 		return;
-	}
+	mutex_lock(&policy_control);
 
 	if (!committed) {
 		for (index = 0; index < WRITEBACK_DEVICE_MAX; index++) {

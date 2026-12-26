@@ -127,7 +127,10 @@ fm_ui_context_action(
 		tab = fm_ui_tab(app);
 		if (item < 0 || tab->listing.entries[item].folder == 0)
 			return 1;
-		snprintf(app->new_window_folder, sizeof(app->new_window_folder), "%s", tab->listing.entries[item].path);
+		if (fm_path_copy(app->new_window_folder, sizeof(app->new_window_folder), tab->listing.entries[item].path) != 0) {
+			fm_ui_message(app, "Path is too long");
+			return 1;
+		}
 		fm_log("CONTEXT new-window path=%s", app->new_window_folder);
 		app->request = FM_REQUEST_NEW_WINDOW;
 		return 1;
@@ -141,7 +144,10 @@ fm_ui_context_action(
 			return 1;
 		memset(&location, 0, sizeof(location));
 		location.kind = FM_LOCATION_FOLDER;
-		snprintf(location.path, sizeof(location.path), "%s", tab->listing.entries[item].path);
+		if (fm_path_copy(location.path, sizeof(location.path), tab->listing.entries[item].path) != 0) {
+			fm_ui_message(app, "Path is too long");
+			return 1;
+		}
 		fm_tabs_new(app, &location);
 		return 1;
 	}

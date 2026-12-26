@@ -197,6 +197,7 @@ int view_front_go(struct browser_view *view, int steps);
 void view_front_stop(struct browser_view *view);
 int view_front_resize(struct browser_view *view, unsigned width, unsigned height, double scale);
 void view_front_color_scheme(struct browser_view *view, int scheme);
+void view_front_visible(struct browser_view *view, int visible);
 void view_front_fullscreen(struct browser_view *view, int state);
 void view_front_screen(struct browser_view *view, unsigned width, unsigned height);
 int view_front_scroll_to(struct browser_view *view, double x, double y);
@@ -205,6 +206,7 @@ int view_front_overscroll(struct browser_view *view, double dx, double dy);
 int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_t modifiers);
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 int view_front_pointer_leave(struct browser_view *view);
+int view_front_cancel_press(struct browser_view *view);
 int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers, int notify);
 int view_front_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
@@ -288,6 +290,7 @@ int view_commit_scene(struct browser_view *view, struct paint_scene **scene, str
 int view_picture_held(const struct browser_view *view);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);
+int view_hidden(const struct browser_view *view);
 /* Answers for a frame of another agent that did not say in time whether it scrolls for the program's scroll gesture (whether an answer was kept since the last time), and bounds the script thread's wait by that time. */
 int view_scroll_settle(struct browser_view *view);
 void view_scroll_deadline(const struct browser_view *view, int *timeout);

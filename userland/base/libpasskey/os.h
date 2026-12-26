@@ -34,6 +34,8 @@
  * The report descriptor's reading is a pure function (descriptor.c), so the
  * host tests try it alone.  Each system's file is built only for its own
  * system.
+ *
+ * The security keys' programs and this library: docs/architecture/passkey.md.
  */
 
 #ifndef LIBPASSKEY_OS_H

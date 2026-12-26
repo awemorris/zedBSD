@@ -166,6 +166,7 @@ struct pp_options {
 	int dump_includes;		/* -dI: pp_write_text writes each #include line before the text of the file; for pp_write_text only */
 	int warn_newline_eof;		/* about a file of the user's whose last line has no new-line: 2 is an error (-Werror=newline-eof), 1 warns (-Wnewline-eof), -1 does neither (-Wno-newline-eof), 0 (the default) warns when pedantic is set */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once, the options pragmas); 0 by default; never for a line in a system header */
+	int no_warn_pragmas;		/* -Wno-pragmas: no warning for a #pragma pack line, whose packing is not carried out; 0 by default, when it is warned about in every file, system headers included */
 };
 
 struct pp_state;
@@ -518,6 +519,7 @@ struct pp_state {
 	int text_output;		/* pp_write_text is reading: a quote left open on a text line is a warning, the line is written as it stands */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	unsigned long lookahead_breaks;	/* directive lines carried out and included files left: a macro's name and its '(' have none between them */
+	unsigned marker_warnings;	/* count of mismatched line-marker warnings emitted so far */
 	int ended;			/* END was returned */
 	int forced_done;		/* the first pp_next opened the first -include file */
 	size_t forced_next;		/* index of the next -include file to open */
@@ -525,6 +527,7 @@ struct pp_state {
 	int opening_macro_include;	/* open_include is opening an -imacros file: its source drops its text */
 	const char *name_defined;	/* interned "defined" */
 	const char *name_pragma_once;	/* interned "once" */
+	const char *name_pack;		/* interned "pack": #pragma pack, warned about */
 	const char *name_va_args;	/* interned "__VA_ARGS__" (C99 6.10.3): allowed only in the replacement list of a variadic macro */
 	const char *name_pragma_operator;	/* interned "_Pragma" (C99 6.10.9): an operator in C99 and C17, an ordinary identifier in C89 */
 	const char *name_va_opt;	/* interned "__VA_OPT__" (C23 6.10.5.1): allowed only in the replacement list of a variadic macro in C23 */

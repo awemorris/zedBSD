@@ -7741,6 +7741,14 @@ ufs_data_map(
 	if (ms == NULL || !ms->page_io)
 		return EOPNOTSUPP;
 
+	/*
+	 * A volume that takes no write refuses the page cache's write-backs and
+	 * allocations too, and says so before it says its maps are refused.
+	 */
+	if (!ms->writable &&
+	    (how == INODE_DATA_ALLOCATE || how == INODE_DATA_WRITEBACK))
+		return EROFS;
+
 	/* A volume whose journal was discarded after a stop maps nothing (j3_discard). */
 	if (ms->j3.read_poisoned)
 		return EIO;
@@ -7755,12 +7763,9 @@ ufs_data_map(
 		return 0;
 	}
 
+	/* Refuses a kind of mapping nothing here knows. */
 	if (how != INODE_DATA_READ && how != INODE_DATA_WRITEBACK)
 		return EOPNOTSUPP;
-
-	/* Refuses to write back to a volume that takes no write. */
-	if (how == INODE_DATA_WRITEBACK && !ms->writable)
-		return EROFS;
 
 	/* Rejects a run that is not a regular file's, or not on a sector, or past the end. */
 	if (extent == NULL || inode->i_type != INODE_REG || offset < 0 ||
@@ -30533,6 +30538,18 @@ j3_close(
 	j3_gate_close(ms);
 	if (commit && !j3_writable(ms))
 		stopped = 1;
+
+	/*
+	 * A journal that goes without a commit takes its changes with it: a
+	 * line let go here would be written by whoever writes the disk next,
+	 * though nothing committed it.
+	 */
+	if (!commit && j3->active && j3->ranges != NULL) {
+		mutex_lock(&j3->lock);
+		if (j3->range_count != 0 || j3->closed_count != 0)
+			stopped = 1;
+		mutex_unlock(&j3->lock);
+	}
 
 	/* A stopped volume discards both transactions, the commit's unmount failing while lines stay in use. */
 	if (stopped && j3->active && j3->ranges != NULL) {

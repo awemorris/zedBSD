@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // Captured HTMLDialogElement.prototype.close for dialog form submission (set by dialog.js).
+  var SUBMIT_DIALOG_CLOSE = null;
+
   // ---- Session history: History, Location's navigation and the Navigation API
   // (https://html.spec.whatwg.org/multipage/nav-history-apis.html).  Every entry is of this document: a navigation to
   // another document fires its navigate event and, unless a listener intercepts it, is not carried out here.
@@ -132,7 +135,11 @@
       while (hi < entries.length - 1 && shown(entries[hi + 1], own)) hi++;
       return [lo, hi];
     }
-    function apiIndex(e) { var i = entries.indexOf(e), r = shownRange(); return i < r[0] || i > r[1] ? -1 : i - r[0]; }
+    // The records of the entries are this document's own: a method of Array.prototype, or a setter a page puts on one of its
+    // indexes, must not be handed one.  An element is added by defining it, and an entry is looked for by index.
+    function listAdd(a, v) { OBJECT_DEFINE_PROPERTY(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
+    function entryIndex(e) { var i; for (i = 0; i < entries.length; i++) if (entries[i] === e) return i; return -1; }
+    function apiIndex(e) { var i = entryIndex(e), r = shownRange(); return i < r[0] || i > r[1] ? -1 : i - r[0]; }
     function findShown(key) { var e = findEntry(key); return e && apiIndex(e) >= 0 ? e : null; }
     // The first entry follows the document's URL until it is left (the URL is set after this runs).
     var loadedURL = null;
@@ -248,7 +255,7 @@
         if (!(init.destination instanceof NavigationDestination)) {
           throw new TypeError("Failed to construct 'NavigateEvent': required member destination is not a NavigationDestination.");
         }
-        if (!(init.signal instanceof AbortSignal)) throw new TypeError("Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.");
+        if (!IS_SIGNAL(init.signal)) throw new TypeError("Failed to construct 'NavigateEvent': required member signal is not an AbortSignal.");
         super(type, init);
         this.#i = {
           navigationType: init.navigationType === undefined ? 'push' : enumValue(init.navigationType, TYPES, 'NavigationType'),
@@ -445,17 +452,17 @@
     }
     function isTopLevel() { return !framed; }
     function putEntry(entry, handling) {
-      var disposed = [], removed, i;
+      var disposed = [], i;
       if (handling === 'push') {
         jointRecord(entries[current].h, entry.h);
-        removed = entries.splice(current + 1);
-        for (i = 0; i < removed.length; i++) if (removed[i].nhe) disposed.push(removed[i].nhe);
-        entries.push(entry);
+        for (i = current + 1; i < entries.length; i++) if (entries[i].nhe) listAdd(disposed, entries[i].nhe);
+        entries.length = current + 1;
+        listAdd(entries, entry);
         current = entries.length - 1;
         noteHistory(true);
       } else {
         entry.key = entries[current].key;
-        if (entries[current].nhe) disposed.push(entries[current].nhe);
+        if (entries[current].nhe) listAdd(disposed, entries[current].nhe);
         entries[current] = entry;
       }
       return disposed;
@@ -502,7 +509,7 @@
     function commitTraverse(entry) {
       var old = entries[current], from = nhe(old), oldURL = docURL();
       leave(old);
-      current = entries.indexOf(entry);
+      current = entryIndex(entry);
       jointSync();
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
@@ -547,7 +554,7 @@
     // document that loads.  Gives the handle of the entry a push makes (or 1), 0 when nothing was handed.
     function leaveFor(type, navState, target) {
       var list = [], i;
-      for (i = 0; i < entries.length; i++) list[i] = writeEntry(entries[i]);
+      for (i = 0; i < entries.length; i++) listAdd(list, writeEntry(entries[i]));
       return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
     function leaveForDocument(o) {
@@ -614,7 +621,8 @@
     // An entry this document's URL cannot become without a load is another document's.
     function adoptSession(h) {
       var i, e, url = docURL(), own, fromEntry = null, list = h[2], type = h[0], lo, hi;
-      for (i = 0; i < list.length; i++) entries[i] = viewEntry(list[i]);
+      // The entries are empty here (its callers have just made them so).
+      for (i = 0; i < list.length; i++) listAdd(entries, viewEntry(list[i]));
       current = h[1];
       own = entries[current].origin;
       docId = entries[current].docId;
@@ -628,7 +636,7 @@
         for (i = 0; i < entries.length; i++) if (entries[i].h === h[3] && !entries[i].hidden) fromEntry = entries[i];
         // An entry it lists is the activation's only while no entry of another origin lies between it and the current one.
         if (fromEntry) {
-          lo = entries.indexOf(fromEntry);
+          lo = entryIndex(fromEntry);
           hi = current;
           if (lo > hi) { hi = lo; lo = current; }
           for (i = lo; i <= hi; i++) if (!shown(entries[i], own)) fromEntry = null;
@@ -983,7 +991,13 @@
         }
         return REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, arguments);
       }
-      entries() { var r; if (!native.fullyActive() || native.isOpaque()) return []; r = shownRange(); return entries.slice(r[0], r[1] + 1).map(nhe); }
+      entries() {
+        var out = [], r, i;
+        if (!native.fullyActive() || native.isOpaque()) return out;
+        r = shownRange();
+        for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
+        return out;
+      }
       get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
@@ -1174,7 +1188,7 @@
       current = 0;
       try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
       if (!entries.length) {
-        entries.push(makeEntry(null, null, null, null));
+        listAdd(entries, makeEntry(null, null, null, null));
         activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
       }
       activation = activated;
@@ -1541,6 +1555,14 @@
       native.animationCatchUp();
       native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }), type);
     }
+    // The frame that sends an animation's end also shows its element without it before the next task runs, so what a later task changes
+    // starts its transitions from the value under the animation; a timer sends it here, in no frame, so an element with a transition is
+    // laid out in a task of its own right after the event (a change its listeners made is in that layout, and starts none).
+    var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
+    function settle(element) {
+      var duration = STYLE_VALUE(COMPUTED_STYLE(element), 'transition-duration');
+      if (duration !== '' && duration !== '0s') native.nodeRect(element);
+    }
     // Stops an animation that has not ended, in its delay too: its timers go, and it is cancelled at the time it has run (the event comes
     // after the layout, as the others do).
     function stop(element, state) {
@@ -1552,13 +1574,16 @@
       MAP_DELETE(state.own.states, state.key);
       state.own.count--;
       if (state.own.count === 0 && MAP_GET(active, element) === state.own) MAP_DELETE(active, element);
-      if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      if (!state.ended) {
+        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
+        SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      }
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
     function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
     function elapsed(state) { return state.held >= 0 ? state.held : now() - state.origin; }
     // The time of all its iterations (none for an infinite count), and the iteration it is in at a time it has run (0 before its delay).
-    function span(state) { return state.iterations >= 0 ? state.duration * state.iterations : Infinity; }
+    function span(state) { return state.duration === 0 ? 0 : (state.iterations >= 0 ? state.duration * state.iterations : Infinity); }
     function iteration(state, at) { return at > state.delay && state.duration > 0 ? FLOOR((at - state.delay) / state.duration) : 0; }
     // Sets the timer of the next iteration a started animation begins while it runs: the one after the last told, or at once the one it is
     // in when its time went past more than one (one event for them).
@@ -1574,7 +1599,7 @@
       if (state.iterations >= 0 && next >= state.iterations)
         return;
       at = state.delay + state.duration * next - at;
-      state.iteration = SET_TIMEOUT(function () {
+      state.iteration = SET_PAGE_TIMEOUT(function () {
         state.iter = next;
         fire(element, 'animationiteration', state.name, state.duration * next / 1000);
         iterate(element, state);
@@ -1592,7 +1617,7 @@
       if (!state.started) {
         wait = state.delay - at;
         if (!state.paused || wait <= 0)
-          state.start = SET_TIMEOUT(function () {
+          state.start = SET_PAGE_TIMEOUT(function () {
             var seconds = state.delay < 0 ? (-state.delay < span(state) ? -state.delay : span(state)) / 1000 : 0;
             if (state.again) seconds = span(state) / 1000;
             state.started = true;
@@ -1604,9 +1629,12 @@
       }
       if (!state.paused && !state.ended && span(state) < Infinity) {
         wait = state.delay + span(state) - at;
-        state.end = SET_TIMEOUT(function () {
+        state.end = SET_PAGE_TIMEOUT(function () {
           state.ended = true;
           CLEAR_TIMEOUT(state.iteration);
+          // Asked for before the event, so that it comes before any task its listeners ask for.
+          SET_TIMEOUT(function () { settle(element); }, 0);
+          if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
           fire(element, 'animationend', state.name, span(state) / 1000);
         }, wait > 0 ? wait : 0);
       }
@@ -1679,7 +1707,7 @@
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state, holder, key, n, paused = op >= 8;
+      var state, holder, key, n, flag, paused = op >= 8;
       if (paused) op -= 8;
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
@@ -1719,7 +1747,9 @@
           // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
           // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
           if (state.paused !== paused || state.delay !== delay || state.duration !== duration || state.iterations !== iterations) {
+            flag = undefined;
             if (state.paused !== paused) {
+              flag = paused;
               if (paused) state.held = now() - state.origin;
               else { state.origin = now() - state.held; state.held = -1; }
               state.paused = paused;
@@ -1729,6 +1759,7 @@
             state.iterations = iterations;
             if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
             arm(element, state);
+            if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'sync', flag, state.name);
           }
           return;
         }
@@ -1781,25 +1812,41 @@
       if (MAP_SIZE(properties) === 0) MAP_DELETE(running, element);
       if (runningCount === 0) setLive();
     }
+    // The elapsedTime of transitionrun and transitionstart: min(max(-delay, 0), duration), in seconds.
+    function initialElapsed(delay, duration) {
+      var active = delay < 0 ? -delay : 0;
+      if (active > duration) active = duration;
+      return active / 1000;
+    }
+    // The elapsedTime of transitioncancel: active time elapsed since the end of delay, clamped to [0, duration], in seconds.
+    function cancelElapsed(state) {
+      var now = PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0;
+      var active = now - state.origin - state.delay;
+      if (active < 0) active = 0;
+      if (active > state.duration) active = state.duration;
+      return active / 1000;
+    }
     // Stops a transition that runs: its timers go, and it is cancelled.
     function stop(element, number, state) {
+      var seconds = cancelElapsed(state);
       CLEAR_TIMEOUT(state.run);
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
       state.run = state.start = state.end = state.wait = 0;
       remove(element, number);
-      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
+      if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
+      SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, seconds); }, 0);
     }
     // It runs at once.  Begun in a frame's rendering update, its start and end are timed from that frame's time, which its style starts
     // at; begun in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it sends it) and
     // again from the next frame's time, which its style starts at (its time is pending until then).
     function begin(element, name, number, delay, duration) {
-      var properties = MAP_GET(running, element), state = { name: name, run: 0, start: 0, end: 0, wait: 0 }, token, frame;
+      var properties = MAP_GET(running, element), state = { name: name, delay: delay, duration: duration, origin: 0, run: 0, start: 0, end: 0, wait: 0 }, token, frame, initial = initialElapsed(delay, duration);
       if (!properties) { properties = new SAFE_MAP(); MAP_SET(running, element, properties); }
       MAP_SET(properties, number, state);
       runningCount++;
       if (runningCount === 1) setLive();
-      state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, 0); }, 0);
+      state.run = SET_TIMEOUT(function () { fire(element, 'transitionrun', name, initial); }, 0);
       frame = native.frameTime();
       if (frame >= 0) {
         arm(element, name, number, state, delay, duration, PERFORMANCE_NOW ? PERFORMANCE_NOW() - frame : 0);
@@ -1816,18 +1863,21 @@
     // Sets the timers of a transition's start and end for the time it has run (past), the ones that have not come (-1 is one that has):
     // a start with no delay is kept where it was set first.
     function arm(element, name, number, state, delay, duration, past) {
+      var now = PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0, initial = initialElapsed(delay, duration);
+      state.origin = now - past;
       if (state.start === 0 || (state.start !== -1 && delay > 0)) {
         CLEAR_TIMEOUT(state.start);
-        state.start = SET_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);
+        state.start = SET_PAGE_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, initial); }, delay - past > 0 ? delay - past : 0);
       }
       if (state.end === -1)
         return;
       CLEAR_TIMEOUT(state.end);
       // When it ends, by the script's clock.
-      state.due = (PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0) + delay + duration - past;
-      state.end = SET_TIMEOUT(function () {
+      state.due = now + delay + duration - past;
+      state.end = SET_PAGE_TIMEOUT(function () {
         state.end = -1;
         remove(element, number);
+        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 1, name);
         fire(element, 'transitionend', name, duration / 1000);
       }, delay + duration - past > 0 ? delay + duration - past : 0);
     }
@@ -1862,10 +1912,11 @@
     // acts on the other only through the natives, which give back primitives and objects of this window.
     // Whether k is the index of one of the frames of the window w.
     function viewIndex(w, k) { return typeof k === 'string' && String(+k >>> 0) === k && +k < native.windowFrame(w); }
-    function viewShown(w, k) {
-      return viewIndex(w, k) || k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
+    function viewNamed(k) {
+      return k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
         k === 'focus' || k === 'blur' || k === 'close' || k === 'location';
     }
+    function viewShown(w, k) { return viewIndex(w, k) || viewNamed(k); }
     function viewBlocked() { return new SAFE_DOM_EXCEPTION('A frame may not reach into a cross-origin frame.', 'SecurityError'); }
     function viewNoop() {}
     // Location's navigation of the window w, as the window whose script asked (what names the setter or the method for the error).
@@ -1930,12 +1981,29 @@
     }
     // The window an <iframe> element gives when its document is of another origin, or of an opaque one (contentWindow, and the source of the
     // messages its document posts), is one proxy that follows the element's current document and shows postMessage and little else.
-    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.
+    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.  Once the element has
+    // given the proxy as the frame's window, it goes on following the frame when the frame is of another agent too.
     (function () {
-      native.setFrameProxyMaker(function (element) {
-        var proxy, last = null, boundWindow = null, bound = null, post, locWindow = null, locView = null;
-        // The window of the element's document now; after the frame is removed, the last one it had (a window kept by a script goes on).
-        function current() { var w = native.frameGlobal(element); if (w !== null) last = w; return w !== null ? w : last; }
+      // shown is the window that already stands for the frame in scripts (none: the proxy made here).
+      native.setFrameProxyMaker(function (element, shown) {
+        var proxy, me, far = null, boundWindow = null, bound = null, post, locWindow = null, locView = null;
+        // The window of this heap the frame shows now, or null; far is then its proxy of another agent's window, or null.
+        function current() {
+          var r, w = null;
+          far = null;
+          // False once the element left its document, was put back, or the parent's document ended.
+          if (native.frameHolds(element, me)) {
+            r = native.frameRemote(element);
+            if (r !== undefined) far = r;
+            else w = native.frameGlobal(element);
+          }
+          // What was kept for a window the frame no longer shows here is let go.
+          if (w === null) {
+            boundWindow = bound = null;
+            if (locWindow !== null) locWindow = locView = null;
+          }
+          return w;
+        }
         // Whether the element's window now (w) is out of this window's reach: a frame that is gone shows the same as one of another origin.
         function outside(w) { return w === null || native.windowOutOfReach(w); }
         // A method of the window, bound to it (the same function each time while the window stays the frame's).
@@ -1948,32 +2016,56 @@
           if (!b) { b = function () { return REFLECT_APPLY(v, w, arguments); }; MAP_SET(bound, v, b); }
           return b;
         }
-        // The location of a window it may not reach (the same while the window stays the frame's).
-        function location(w) { if (locWindow !== w) { locWindow = w; locView = viewLocation(w); } return locView; }
+        // The location of a window it may not reach, or of none (w is null): the same while the window stays the frame's.
+        function location(w) { if (locView === null || locWindow !== w) { locWindow = w; locView = viewLocation(w); } return locView; }
         // The postMessage this window gives for a window it may not reach: it posts to whichever window the element shows when it is called.
         post = function postMessage(message, options) {
-          var w = current();
-          if (w !== null) native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined);
+          var w = current(), r = far;
+          if (r !== null) REFLECT_APPLY(REFLECT_GET(r, 'postMessage'), r, arguments);
+          else if (w !== null) native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined);
         };
+        // What a frame that shows no window here gives: what a closed window does, and postMessage that does nothing.
+        function absent(k) {
+          if (k === 'closed') return !native.frameHolds(element, me);
+          if (k === 'postMessage') return post;
+          if (k === 'window' || k === 'self' || k === 'frames') return me;
+          if (k === 'length') return 0;
+          if (k === 'parent' || k === 'top' || k === 'opener') return null;
+          if (k === 'location') return location(null);
+          if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;
+          if (k === 'then') return undefined;
+          if (k === SYMBOL_TO_STRING_TAG) return 'Window';
+          throw viewBlocked();
+        }
+        // Each trap asks for the window first; a proxy of another agent's window is copied at once, as later reads may run script.
         proxy = new SAFE_PROXY(OBJECT_CREATE(null), {
           __proto__: null,
           get: function (t, k) {
-            var w = current();
-            if (w === null) return k === 'closed' ? true : (k === 'postMessage' ? post : ((k === 'parent' || k === 'top') ? null : undefined));
-            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post, location);
-            if (k === 'window' || k === 'self' || k === 'frames') return proxy;
+            var w = current(), r = far;
+            if (r !== null) return (k === 'window' || k === 'self' || k === 'frames') ? me : REFLECT_GET(r, k);
+            if (w === null) return absent(k);
+            if (native.windowOutOfReach(w)) return viewGet(w, k, me, post, location);
+            if (k === 'window' || k === 'self' || k === 'frames') return me;
             return method(w, REFLECT_GET(w, k));
           },
           set: function (t, k, v) {
-            var w = current();
-            if (w === null) return true;
+            var w = current(), r = far;
+            if (r !== null) return REFLECT_SET(r, k, v);
+            // With no window, only a location is taken, and only read as text.
+            if (w === null) { if (k !== 'location') throw viewBlocked(); `${v}`; return true; }
             if (native.windowOutOfReach(w)) return viewSet(w, k, v);
             return REFLECT_SET(w, k, v);
           },
-          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k); },
+          has: function (t, k) {
+            var w = current(), r = far;
+            if (r !== null) return REFLECT_HAS(r, k);
+            if (w === null) return viewNamed(k);
+            return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k);
+          },
           ownKeys: function () { var w = current(); return outside(w) ? [] : REFLECT_OWN_KEYS(w); },
           getOwnPropertyDescriptor: function (t, k) {
             var w = current(), d;
+            if (far !== null) throw viewBlocked();
             if (outside(w)) return undefined;
             d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(w, k);
             if (d) d.configurable = true;
@@ -1986,6 +2078,7 @@
           preventExtensions: function () { return false; },
           isExtensible: function () { return true; }
         });
+        me = shown || proxy;
         return proxy;
       });
     })();
@@ -1993,6 +2086,7 @@
     // a restricted view: postMessage, closed and the window's own names.  The same view is the event source of the messages one sends the other.
     (function () {
       var views = new SAFE_WEAK_MAP();
+      // w itself is only given to the natives; none of its properties is read here.
       function wrap(w) {
         var view = WEAK_MAP_GET(views, w), post, loc = null;
         if (view) return view;
@@ -2048,6 +2142,10 @@
     var SUBMIT_UNCURRY = Function.prototype.bind.bind(Function.prototype.call);
     var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);
     var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
+    var SUBMIT_PARENT_NODE = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get);
+    var SUBMIT_NODE_TYPE = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get);
+    var SUBMIT_LOCAL_NAME = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Element.prototype, 'localName').get);
+    var SUBMIT_NAMESPACE_URI = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI').get);
     var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
     var SUBMIT_REPLACE = SUBMIT_UNCURRY(String.prototype.replace);
     var SUBMIT_INDEX_OF = SUBMIT_UNCURRY(String.prototype.indexOf), SUBMIT_SLICE = SUBMIT_UNCURRY(String.prototype.slice);
@@ -2095,7 +2193,20 @@
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
       target = native.elementTarget(form, submitter);
-      if (!SUBMIT_IS_CONNECTED(form) || method === 'dialog') return;
+      if (!SUBMIT_IS_CONNECTED(form)) return;
+      if (method === 'dialog') {
+        var dialog = SUBMIT_PARENT_NODE(form);
+        while (dialog) {
+          if (SUBMIT_NODE_TYPE(dialog) === 1 && SUBMIT_LOCAL_NAME(dialog) === 'dialog' && SUBMIT_NAMESPACE_URI(dialog) === 'http://www.w3.org/1999/xhtml') break;
+          dialog = SUBMIT_PARENT_NODE(dialog);
+        }
+        if (!dialog || !SUBMIT_HAS_ATTRIBUTE(dialog, 'open') || !SUBMIT_DIALOG_CLOSE) return;
+        if (submitter && SUBMIT_HAS_ATTRIBUTE(submitter, 'value'))
+          SUBMIT_DIALOG_CLOSE(dialog, SUBMIT_GET_ATTRIBUTE(submitter, 'value'));
+        else
+          SUBMIT_DIALOG_CLOSE(dialog);
+        return;
+      }
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
       if (native.sandboxFlags() & SANDBOX_FORMS) {
@@ -2136,7 +2247,11 @@
       }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
-    native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
+    // Without a form it is a clicked button's, whose popover is shown or hidden.
+    native.setFormSubmitter(function (form, submitter, user) {
+      if (form === null) activateInvoker(submitter);
+      else submitForm(form, submitter, user);
+    });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter = undefined) {
@@ -2188,7 +2303,7 @@
       if (session[4]) jointRecord(session[4][0], session[4][1]);
     }
     if (!entries.length) {
-      entries.push(makeEntry(null, null, null, null));
+      listAdd(entries, makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
     noteHistory(false);

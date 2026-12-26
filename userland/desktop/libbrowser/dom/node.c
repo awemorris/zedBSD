@@ -51,7 +51,9 @@ static const struct vm_cell_type doctype_type = { "document-type", doctype_trace
 /* An Attr, which also refers to its owner element and its names and value. */
 static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL_PRETENURE };
 
+static int node_is_style_element(const struct dom_node *node);
 static void node_style_reset(struct dom_node *node);
+static void node_style_text_changed(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root);
 static void node_note_text(struct dom_node *node, size_t old_length);
 static struct dom_node *node_alloc(struct dom_document *document, const struct vm_cell_type *type, size_t size, int node_type);
@@ -139,18 +141,18 @@ dom_element_create(
 	element->created = document->generation;
 	element->url_epoch = document->url_epoch;
 
-	/* Finds the tag number from the name folded to lower case (SVG names keep their case). */
+	/* Finds the tag number (HTML tags require exact lowercase; SVG names like foreignObject fold). */
 	wb_units_init(&lower);
 	error = wb_units_reserve(&lower, local_name->length);
 	if (error == 0) {
 		for (index = 0; index < local_name->length; index++) {
 			unit = vm_string_at(local_name, index);
-			if (unit >= 'A' && unit <= 'Z')
+			if (ns != DOM_NS_HTML && unit >= 'A' && unit <= 'Z')
 				unit = (uint16_t)(unit + 0x20U);
 			lower.data[index] = unit;
 		}
 
-		/* The folded name is complete; its tag number is looked up. */
+		/* The name is complete; its tag number is looked up. */
 		lower.length = local_name->length;
 		element->tag = (uint16_t)dom_tag_lookup(lower.data, lower.length);
 	}
@@ -753,9 +755,8 @@ dom_text_append(
 	/* Appending preserves equal endpoints while shifting only points beyond the replaced interval. */
 	dom_data_notify(node->document, node, previous_length, 0, length);
 
-	/* Text changes retire the current source association and invalidate document layout. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData changes retire a parent style element's sheet and invalidate layout. */
+	node_style_text_changed(node);
 	node_note_text(node, previous_length);
 
 	/* Succeeded: the node holds the characters. */
@@ -1302,9 +1303,35 @@ dom_text_set(
 	struct wb_units previous;
 	size_t previous_length;
 	int error;
+	int same;
+	int diff;
+	int style_parent;
+
+	/* Checks whether the replacement matches the existing characters. */
+	text = (struct dom_character_data *)node;
+	same = 0;
+	if (text->data.length == length) {
+		if (length == 0) {
+			same = 1;
+		} else {
+			diff = memcmp(text->data.data, units, length * sizeof(uint16_t));
+			if (diff == 0)
+				same = 1;
+		}
+	}
+
+	/* Skips buffer swap and layout invalidation when text is unchanged outside a style element. */
+	if (same) {
+		style_parent = node_is_style_element(node->parent);
+		if (!style_parent) {
+			dom_data_notify(node->document, node, 0, length, length);
+
+			/* Succeeded: observers and live ranges were notified without dirtying layout. */
+			return 0;
+		}
+	}
 
 	/* Prepare an independent buffer so failed or aliased input cannot discard the old characters. */
-	text = (struct dom_character_data *)node;
 	wb_units_init(&replacement);
 	error = wb_units_append(&replacement, units, length);
 	if (error != 0) {
@@ -1319,9 +1346,8 @@ dom_text_set(
 	dom_data_notify(node->document, node, 0, previous_length, length);
 	wb_units_release(&previous);
 
-	/* Text changes retire the current source association and invalidate document layout. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData changes retire a parent style element's sheet and invalidate layout. */
+	node_style_text_changed(node);
 	node_note_text(node, previous_length);
 
 	/* Succeeded: the node holds the new text. */
@@ -1355,9 +1381,8 @@ dom_text_truncate(
 	text->data.length = length;
 	dom_data_notify(node->document, node, length, previous_length - length, 0);
 
-	/* Text data replacement runs the actual parent's style child-change lifecycle. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData replacement runs the actual parent's style child-change lifecycle. */
+	node_style_text_changed(node);
 	node_note_text(node, previous_length);
 
 	/* Succeeded: the original buffer retains its prefix and all live offsets are repaired. */
@@ -1384,6 +1409,9 @@ dom_text_replace(
 	size_t suffix;
 	size_t total;
 	int character_data;
+	int same;
+	int diff;
+	int style_parent;
 
 	/* Invalid native kinds cannot expose or modify CharacterData storage. */
 	character_data = dom_is_character_data(node);
@@ -1406,6 +1434,29 @@ dom_text_replace(
 	suffix = retained - count;
 	retained = text->data.length - count;
 
+	/* Checks whether the replaced interval matches the existing characters. */
+	same = 0;
+	if (count == length) {
+		if (length == 0) {
+			same = 1;
+		} else {
+			diff = memcmp(text->data.data + offset, units, length * sizeof(uint16_t));
+			if (diff == 0)
+				same = 1;
+		}
+	}
+
+	/* Skips buffer swap and layout invalidation when text is unchanged outside a style element. */
+	if (same) {
+		style_parent = node_is_style_element(node->parent);
+		if (!style_parent) {
+			dom_data_notify(node->document, node, offset, count, length);
+
+			/* Succeeded: observers and live ranges were notified without dirtying layout. */
+			return 0;
+		}
+	}
+
 	/* Replacement size overflow cannot read the supplied input or change the old data. */
 	if (length > SIZE_MAX - retained)
 		return ENOMEM;
@@ -1424,9 +1475,8 @@ dom_text_replace(
 		text->data.length = total;
 		dom_data_notify(node->document, node, offset, count, 0);
 
-		/* Text data replacement runs the actual parent's style child-change lifecycle. */
-		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-			node_style_reset(node->parent);
+		/* CharacterData replacement runs the actual parent's style child-change lifecycle. */
+		node_style_text_changed(node);
 		node_note_text(node, retained + count);
 
 		/* Succeeded: prefix and shifted suffix remain in the original owned buffer. */
@@ -1467,9 +1517,8 @@ dom_text_replace(
 	dom_data_notify(node->document, node, offset, count, length);
 	wb_units_release(&previous);
 
-	/* Text data replacement runs the actual parent's style child-change lifecycle. */
-	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
-		node_style_reset(node->parent);
+	/* CharacterData replacement runs the actual parent's style child-change lifecycle. */
+	node_style_text_changed(node);
 	node_note_text(node, retained + count);
 
 	/* Succeeded: the new owned buffer contains prefix, replacement and retained suffix. */
@@ -1568,24 +1617,58 @@ node_note_text(
 	document->text_changing = NULL;
 }
 
+/* Tells whether a node is an HTML or SVG style element that owns an inline sheet. */
+static int
+node_is_style_element(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* A null parent or non-element cannot own an inline sheet. */
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	element = (const struct dom_element *)node;
+
+	/* Only HTML and SVG style elements own an inline sheet. */
+	if ((element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE)
+		return 1;
+
+	/* Any other element is not an inline style owner. */
+	return 0;
+}
+
 /* Clears only the opaque current source identity of a genuine HTML style element. */
 static void
 node_style_reset(
 	struct dom_node *node)
 {
 	struct dom_element *element;
+	int style_element;
 
-	/* A null parent or non-element cannot own an inline sheet. */
-	if (node == NULL || node->type != DOM_ELEMENT)
+	/* Only HTML and SVG style elements own an inline sheet. */
+	style_element = node_is_style_element(node);
+	if (!style_element)
 		return;
-	element = (struct dom_element *)node;
 
 	/* DOM owns no CSS model storage and therefore never finalizes a retired binding state. */
-	if ((element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE)
-		element->style_sheet = NULL;
+	element = (struct dom_element *)node;
+	element->style_sheet = NULL;
 
 	/* Succeeded: any current inline source can be rebuilt without affecting saved old handles. */
 	return;
+}
+
+/* Retires a parent style element's inline sheet when any direct CharacterData child changes. */
+static void
+node_style_text_changed(
+	struct dom_node *node)
+{
+	if (!node_is_style_element(node->parent))
+		return;
+	node_style_reset(node->parent);
+	if (node->type == DOM_COMMENT)
+		dom_note_change(node->parent, DOM_CHANGE_CHILDREN, node, NULL);
 }
 
 /* Retires style identities across a changed connected subtree without allocation or recursion. */
@@ -1788,6 +1871,8 @@ element_trace(
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
 		VM_HEAP_TRACE_FIELD(heap, element->frame_proxy);
+	if (element->frame_window != NULL)
+		VM_HEAP_TRACE_FIELD(heap, element->frame_window);
 
 	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)

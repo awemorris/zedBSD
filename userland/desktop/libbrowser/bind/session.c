@@ -39,6 +39,9 @@
 #define SESSION_MAX		0xffffU
 #define SESSION_KEY_MAX		128U
 
+/* What the console is told when a history state cannot be copied, and so is gone. */
+#define SESSION_STATE_LOST	"A history state could not be copied and is lost"
+
 struct session_entry {
 	uint32_t handle;
 	/* The document the entry belongs to (entries of one document share it). */
@@ -493,8 +496,12 @@ session_tape_of(
 	if (!vm_value_is_object(value))
 		return 0;
 	status = bind_remote_ready(window);
-	if (status != 0)
-		return status == ENOMEM ? status : 0;
+	if (status != 0) {
+		if (status == ENOMEM)
+			return status;
+		bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
+		return 0;
+	}
 	bind_tape_init(tape);
 	status = bind_remote_write(realm, window, &value, 1, tape);
 	head = tape->items.count == 0 ? NULL : wb_vector_at(&tape->items, 0);
@@ -506,7 +513,10 @@ session_tape_of(
 		bind_tape_release(tape);
 		if (status == VM_THROWN)
 			realm->exception = VM_VALUE_UNDEFINED;
-		return status == ENOMEM ? status : 0;
+		if (status == ENOMEM)
+			return status;
+		bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
+		return 0;
 	}
 	*has = 1;
 	return 0;
@@ -547,6 +557,7 @@ session_value_of(
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		*value = VM_VALUE_NULL;
+		bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
 		status = 0;
 	}
 	return status;

@@ -131,6 +131,8 @@ static int software_filter_colors(float *pixels, float *alpha, int width, int he
 static void software_filter_outset(const struct css_filter *filters, int filter_count, int *left, int *top, int *right, int *bottom);
 static float software_sigma(float length);
 static int software_blur_boxes(float sigma, int boxes[3][2]);
+static int software_blur_gaussian(float sigma, float weights[7], int *radius);
+static int software_blur_small(float *data, int channels, int width, int height, const float *weights, int radius, int mirror);
 static int software_blur(float *data, int channels, int width, int height, float sigma, int mirror);
 static int software_blur_cover(const uint32_t *pixels, float *alpha, int width, int height, float sigma);
 static void software_box_row(const float *in, float *out, float *ext, int count, int channels, int left, int right, int mirror);
@@ -847,6 +849,123 @@ software_blur_boxes(
 	return size;
 }
 
+/* Computes normalized 1D Gaussian weights of radius ceil(3*sigma) (capped at 3); returns 0 when sigma leaves only the center weight. */
+static int
+software_blur_gaussian(
+	float sigma,
+	float weights[7],
+	int *radius)
+{
+	double raw[7];
+	double total;
+	double ratio;
+	int r;
+	int k;
+	int count;
+
+	/* Non-positive sigma does not blur. */
+	*radius = 0;
+	if (!(sigma > 0.0f))
+		return 0;
+
+	/* Computes the kernel radius capped at 3 pixels. */
+	r = (int)ceilf(3.0f * sigma);
+	if (r > 3)
+		r = 3;
+	if (r <= 0)
+		return 0;
+
+	/* Evaluates the unnormalized Gaussian samples and their sum. */
+	total = 0.0;
+	for (k = -r; k <= r; k++) {
+		ratio = (double)k / (double)sigma;
+		raw[k + r] = exp(-0.5 * ratio * ratio);
+		total += raw[k + r];
+	}
+
+	/* Normalizes weights into floats. */
+	count = 2 * r + 1;
+	for (k = 0; k < count; k++)
+		weights[k] = (float)(raw[k] / total);
+
+	/* Treats a kernel whose off-center weights all underflowed to zero as a no-op. */
+	if (weights[r] >= 1.0f)
+		return 0;
+
+	/* Succeeded: kernel has nonzero off-center weights. */
+	*radius = r;
+	return 1;
+}
+
+/* Applies a small separable 1D Gaussian kernel horizontally then vertically, with transparent or mirrored edges. */
+static int
+software_blur_small(
+	float *data,
+	int channels,
+	int width,
+	int height,
+	const float *weights,
+	int radius,
+	int mirror)
+{
+	float *spare;
+	float sum;
+	int x;
+	int y;
+	int c;
+	int k;
+	int sample;
+
+	/* Allocates an intermediate buffer for the horizontal pass. */
+	spare = malloc((size_t)width * (size_t)height * (size_t)channels * sizeof(float));
+	if (spare == NULL)
+		return ENOMEM;
+
+	/* Horizontal pass from data into spare. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			for (c = 0; c < channels; c++) {
+				sum = 0.0f;
+				for (k = -radius; k <= radius; k++) {
+					sample = x + k;
+					if (sample < 0 || sample >= width) {
+						if (!mirror)
+							continue;
+						sample = software_mirror(sample, width);
+					}
+					sum += weights[k + radius] * data[((size_t)y * (size_t)width + (size_t)sample) * (size_t)channels + (size_t)c];
+				}
+				spare[((size_t)y * (size_t)width + (size_t)x) * (size_t)channels + (size_t)c] = sum;
+			}
+		}
+	}
+
+	/* Vertical pass from spare back into data. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			for (c = 0; c < channels; c++) {
+				sum = 0.0f;
+				for (k = -radius; k <= radius; k++) {
+					sample = y + k;
+					if (sample < 0 || sample >= height) {
+						if (!mirror)
+							continue;
+						sample = software_mirror(sample, height);
+					}
+					sum += weights[k + radius] * spare[((size_t)sample * (size_t)width + (size_t)x) * (size_t)channels + (size_t)c];
+				}
+				data[((size_t)y * (size_t)width + (size_t)x) * (size_t)channels + (size_t)c] = sum;
+			}
+		}
+	}
+
+	/* Releases the intermediate buffer. */
+	free(spare);
+
+	/* Succeeded: both separable passes completed. */
+	return 0;
+}
+
 /*
  * Blurs a rectangle of pixels (channels floats a pixel, row after row) by a Gaussian of a standard deviation, as the
  * filter effects module allows: three box blurs a way, rows then columns, each kept as a running sum, so the time does
@@ -869,16 +988,35 @@ software_blur(
 	float *strip_spare;
 	double *sums;
 	size_t row_bytes;
+	float weights[7];
 	int boxes[3][2];
 	int size;
+	int radius;
+	int has_kernel;
 	int strip_width;
 	int first;
 	int count;
 	int y;
+	int error;
 
-	size = software_blur_boxes(sigma, boxes);
-	if (size < 2 || width <= 0 || height <= 0)
+	/* Ignores empty images. */
+	if (width <= 0 || height <= 0)
 		return 0;
+
+	/* Uses a direct normalized Gaussian kernel when the three-box size is below 2. */
+	size = software_blur_boxes(sigma, boxes);
+	if (size < 2) {
+		has_kernel = software_blur_gaussian(sigma, weights, &radius);
+		if (!has_kernel)
+			return 0;
+
+		error = software_blur_small(data, channels, width, height, weights, radius, mirror);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: blurred with the small-sigma Gaussian kernel. */
+		return 0;
+	}
 
 	/* A row and its spare, a row with the edges around it, a strip of columns and its spare, and the strip's sums. */
 	strip_width = width < SOFTWARE_BLUR_STRIP ? width : SOFTWARE_BLUR_STRIP;
@@ -949,17 +1087,36 @@ software_blur_cover(
 	uint32_t *line;
 	uint32_t sum;
 	double scale;
+	float weights[7];
 	int boxes[3][2];
 	int size;
+	int radius;
+	int has_kernel;
 	int pass;
 	int at;
 	int x;
 	int y;
+	int error;
 
+	/* Ignores empty images. */
+	if (width <= 0 || height <= 0)
+		return 0;
+
+	/* Uses a direct normalized Gaussian kernel when the three-box size is below 2. */
 	size = software_blur_boxes(sigma, boxes);
 	if (size < 2) {
 		for (at = 0; at < width * height; at++)
 			alpha[at] = (float)(pixels[at] & 0xffU) / 255.0f;
+
+		has_kernel = software_blur_gaussian(sigma, weights, &radius);
+		if (!has_kernel)
+			return 0;
+
+		error = software_blur_small(alpha, 1, width, height, weights, radius, 0);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: blurred coverage with the small-sigma Gaussian kernel. */
 		return 0;
 	}
 	data = malloc((size_t)width * (size_t)height * sizeof(uint32_t));
@@ -3524,17 +3681,30 @@ software_image(
 	const struct paint_clip *clip)
 {
 	const struct img_bitmap *image;
+	const struct img_mip *mip;
 	struct img_bitmap shown;
 	const struct software_texel_axis *place;
 	struct software_texel_axis *columns;
 	struct software_texel_axis across;
 	struct software_texel_axis down;
+	struct img_area_span stack_xspans[256];
+	uint32_t stack_area_row[256];
+	struct img_area_span *xspans;
+	struct img_area_span yspan;
+	uint32_t *area_row;
+	const uint32_t *sample_pixels;
 	const uint32_t *row0;
 	const uint32_t *row1;
+	size_t sample_stride;
 	float origin_x;
 	float origin_y;
+	float box_width;
+	float box_height;
 	float scale_x;
 	float scale_y;
+	float sample_scale_x;
+	float sample_scale_y;
+	float min_scale;
 	float left;
 	float top;
 	float right;
@@ -3544,17 +3714,30 @@ software_image(
 	float coverage;
 	float plain_from;
 	float plain_to;
+	double area_low_x;
+	double area_high_x;
+	double area_low_y;
+	double area_high_y;
 	uint32_t texel;
 	uint32_t fade;
 	int texel_x;
 	int texel_y;
 	int texel_width;
 	int texel_height;
+	int sample_x;
+	int sample_y;
+	int sample_w;
+	int sample_h;
 	int first_x;
 	int last_x;
 	int first_y;
 	int last_y;
+	int col_count;
 	int direct;
+	int partial;
+	int mip_level;
+	int eligible;
+	int use_area;
 	int error;
 	int run_from;
 	int run_to;
@@ -3597,8 +3780,10 @@ software_image(
 	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
 	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
-	scale_x = right > origin_x ? (float)texel_width / (right - origin_x) : 0.0f;
-	scale_y = bottom > origin_y ? (float)texel_height / (bottom - origin_y) : 0.0f;
+	box_width = right - origin_x;
+	box_height = bottom - origin_y;
+	scale_x = box_width > 0.0f ? (float)texel_width / box_width : 0.0f;
+	scale_y = box_height > 0.0f ? (float)texel_height / box_height : 0.0f;
 
 	/* The rectangle in pixels, scrolled, and cut to the clip. */
 	left = origin_x;
@@ -3628,13 +3813,81 @@ software_image(
 	if (last_y > bitmap->height)
 		last_y = bitmap->height;
 
-	/* A scaled image's columns of texels, found once for its rows (each found per pixel if there is no room). */
+	/* Selects a cached mip level or local area averaging when downscaling smoothly. */
 	direct = scale_x == 1.0f && scale_y == 1.0f;
+	sample_pixels = image->pixels;
+	sample_stride = (size_t)image->width;
+	sample_x = texel_x;
+	sample_y = texel_y;
+	sample_w = texel_width;
+	sample_h = texel_height;
+	sample_scale_x = scale_x;
+	sample_scale_y = scale_y;
+	use_area = 0;
+	if (!direct && !item->nearest && (scale_x >= 2.0f || scale_y >= 2.0f)) {
+		partial = 0;
+		if (texel_x != 0 || texel_y != 0 || texel_width != image->width || texel_height != image->height)
+			partial = 1;
+		if (partial != 0) {
+			use_area = 1;
+		} else {
+			min_scale = scale_x < scale_y ? scale_x : scale_y;
+			mip_level = img_mip_level((double)min_scale);
+			mip = NULL;
+			if (mip_level > 0) {
+				mip = img_bitmap_mip(image, mip_level);
+				if (mip != NULL) {
+					sample_pixels = mip->pixels;
+					sample_stride = (size_t)mip->width;
+					sample_x = 0;
+					sample_y = 0;
+					sample_w = mip->width;
+					sample_h = mip->height;
+					sample_scale_x = box_width > 0.0f ? (float)mip->width / box_width : 0.0f;
+					sample_scale_y = box_height > 0.0f ? (float)mip->height / box_height : 0.0f;
+				} else {
+					eligible = img_bitmap_mip_eligible(image);
+					if (eligible == 0)
+						use_area = 1;
+				}
+			}
+			if ((sample_scale_x >= 2.0f || sample_scale_y >= 2.0f) && (mip_level == 0 || mip != NULL))
+				use_area = 1;
+		}
+	}
+
+	/* A scaled image's columns of texels or precomputed area spans, found once for its rows. */
+	col_count = last_x - first_x;
 	columns = NULL;
-	if (!direct && !item->nearest && last_x > first_x) {
-		columns = malloc((size_t)(last_x - first_x) * sizeof(*columns));
+	xspans = NULL;
+	area_row = NULL;
+	if (!direct && !item->nearest && use_area == 0 && col_count > 0) {
+		columns = malloc((size_t)col_count * sizeof(*columns));
 		for (x = first_x; columns != NULL && x < last_x; x++)
-			software_texel_axis(((float)x + 0.5f - origin_x) * scale_x, texel_width, &columns[x - first_x]);
+			software_texel_axis(((float)x + 0.5f - origin_x) * sample_scale_x, sample_w, &columns[x - first_x]);
+	}
+	if (!direct && !item->nearest && use_area != 0 && col_count > 0) {
+		if (col_count <= 256) {
+			xspans = stack_xspans;
+			area_row = stack_area_row;
+		} else {
+			xspans = malloc((size_t)col_count * sizeof(*xspans));
+			area_row = malloc((size_t)col_count * sizeof(*area_row));
+		}
+		if (xspans != NULL && area_row != NULL) {
+			for (x = first_x; x < last_x; x++) {
+				area_low_x = (double)sample_x + ((double)x - (double)origin_x) * (double)sample_scale_x;
+				area_high_x = (double)sample_x + ((double)(x + 1) - (double)origin_x) * (double)sample_scale_x;
+				img_area_span_init(&xspans[x - first_x], sample_x, sample_x + sample_w, area_low_x, area_high_x);
+			}
+		} else {
+			if (xspans != stack_xspans)
+				free(xspans);
+			if (area_row != stack_area_row)
+				free(area_row);
+			xspans = NULL;
+			area_row = NULL;
+		}
 	}
 
 	/* Each pixel: the image under its centre, by the share of its square covered.  An image drawn at its own size (on whole pixels) has a texel's centre under each pixel's, which it takes as it is. */
@@ -3647,10 +3900,15 @@ software_image(
 		if (v > texel_height - 1)
 			v = texel_height - 1;
 		v += texel_y;
-		if (!direct && !item->nearest) {
-			software_texel_axis(((float)y + 0.5f - origin_y) * scale_y, texel_height, &down);
-			row0 = image->pixels + (size_t)(texel_y + down.first) * (size_t)image->width + (size_t)texel_x;
-			row1 = image->pixels + (size_t)(texel_y + down.second) * (size_t)image->width + (size_t)texel_x;
+		if (!direct && !item->nearest && use_area == 0) {
+			software_texel_axis(((float)y + 0.5f - origin_y) * sample_scale_y, sample_h, &down);
+			row0 = sample_pixels + (size_t)(sample_y + down.first) * sample_stride + (size_t)sample_x;
+			row1 = sample_pixels + (size_t)(sample_y + down.second) * sample_stride + (size_t)sample_x;
+		} else if (!direct && !item->nearest && use_area != 0 && xspans != NULL && area_row != NULL) {
+			area_low_y = (double)sample_y + ((double)y - (double)origin_y) * (double)sample_scale_y;
+			area_high_y = (double)sample_y + ((double)(y + 1) - (double)origin_y) * (double)sample_scale_y;
+			img_area_span_init(&yspan, sample_y, sample_y + sample_h, area_low_y, area_high_y);
+			img_area_row(sample_pixels, sample_stride, xspans, col_count, &yspan, area_row);
 		}
 
 		/* A row an image at its own size covers wholly takes the texels in a run where the clip leaves the pixels whole. */
@@ -3683,10 +3941,29 @@ software_image(
 					u = texel_width - 1;
 				u += texel_x;
 				texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
+			} else if (use_area != 0) {
+				if (area_row != NULL) {
+					texel = area_row[x - first_x];
+				} else {
+					area_low_x = (double)sample_x + ((double)x - (double)origin_x) * (double)sample_scale_x;
+					area_high_x = (double)sample_x + ((double)(x + 1) - (double)origin_x) * (double)sample_scale_x;
+					area_low_y = (double)sample_y + ((double)y - (double)origin_y) * (double)sample_scale_y;
+					area_high_y = (double)sample_y + ((double)(y + 1) - (double)origin_y) * (double)sample_scale_y;
+					texel = img_sample_area(sample_pixels,
+								sample_stride,
+								sample_x,
+								sample_y,
+								sample_x + sample_w,
+								sample_y + sample_h,
+								area_low_x,
+								area_high_x,
+								area_low_y,
+								area_high_y);
+				}
 			} else {
 				place = columns != NULL ? &columns[x - first_x] : &across;
 				if (columns == NULL)
-					software_texel_axis(((float)x + 0.5f - origin_x) * scale_x, texel_width, &across);
+					software_texel_axis(((float)x + 0.5f - origin_x) * sample_scale_x, sample_w, &across);
 				texel = software_bilinear(row0, row1, place, &down);
 			}
 			if (item->tint)
@@ -3705,6 +3982,10 @@ software_image(
 		}
 	}
 	free(columns);
+	if (xspans != stack_xspans)
+		free(xspans);
+	if (area_row != stack_area_row)
+		free(area_row);
 }
 
 /*

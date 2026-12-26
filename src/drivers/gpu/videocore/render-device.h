@@ -18,6 +18,17 @@ struct bcm2711_render_device;
 struct bcm2711_vulkan_session;
 struct bcm2711_vulkan_native_job;
 
+/* The longest command frame a session's reserve carries. */
+#define BCM2711_RENDER_SPARE_BYTES 16384U
+
+/* One immutable CPU frame of the Vulkan transport, kept until the worker disposes it. */
+struct bcm2711_render_command {
+	/* The session whose reserve holds the frame; NULL for a frame of its own allocation. */
+	struct bcm2711_render_session *reserve;
+	uint32_t bytes;
+	uint8_t wire[1];
+};
+
 /* A retained session owns its descriptor list until the common core retires all pins. */
 struct bcm2711_render_session {
 	/* The controller retains a closed descriptor while uncertain prepared Vulkan owners still borrow it. */
@@ -64,6 +75,16 @@ struct bcm2711_render_session {
 
 	/* Nonzero and never given to another session of the controller; it marks the storage this session's work may leave bytes in. */
 	uint64_t owner;
+
+	/*
+	 * Storage for one command frame of up to BCM2711_RENDER_SPARE_BYTES,
+	 * taken at open, so that a submit which finds no memory is still carried.
+	 * spare_busy holds from the frame's claim to its disposal; the native IRQ
+	 * guard protects it, and a submit waiting for it sleeps on the worker's
+	 * retired queue.
+	 */
+	struct bcm2711_render_command *spare;
+	bool spare_busy;
 };
 
 /* One descriptor owns a native VA view; jobs hold independent mapped references. */

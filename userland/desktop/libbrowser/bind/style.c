@@ -100,7 +100,8 @@ enum style_family {
 	STYLE_FAMILY_SCROLL_PADDING,
 	STYLE_FAMILY_COLUMN_RULE,
 	STYLE_FAMILY_INTRINSIC,
-	STYLE_FAMILY_EMPHASIS
+	STYLE_FAMILY_EMPHASIS,
+	STYLE_FAMILY_CONTAINER
 };
 
 /*
@@ -130,6 +131,7 @@ struct style_previous {
 struct style_memo_entry {
 	uint16_t length;
 	uint8_t valid;
+	uint8_t quirks;
 	uint16_t units[STYLE_MEMO_UNITS];
 };
 
@@ -265,15 +267,17 @@ const struct bind_interface bind_css_style_declaration_interface = {
 
 static int style_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int style_read(struct vm_realm *realm, struct dom_element *element, struct style_list *list, int change, int *exact, vm_value *key);
-static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, struct style_list *list, int *clean);
+static int style_element_quirks(const struct dom_element *element);
+static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, int quirks, struct style_list *list, int *clean);
 static int style_cache_store(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, vm_value key, int exact, const struct style_starts *starts);
 static int style_round_trips(const struct vm_string *text, int name);
 static int style_value_close(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
-static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, struct style_list *list);
+static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, int quirks, struct style_list *list);
 static int style_line_break(const uint16_t *units, size_t start, size_t end);
 static int style_value_suspect(const uint16_t *units, size_t start, size_t end);
 static int style_name_decode(const uint16_t *units, size_t start, size_t end, struct wb_units *out, int *ok);
 static void style_trim(const uint16_t *units, size_t *start, size_t *end);
+static void style_trim_comments(const uint16_t *units, size_t *start, size_t *end);
 static int style_strip_important(const uint16_t *units, size_t start, size_t *end);
 static int style_write(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, const struct style_previous *previous, struct style_starts *starts, struct vm_string **written, int *readback);
 static int style_serialize(struct vm_realm *realm, const struct style_list *list, int canonical, struct wb_units *units, int *lossy, const struct style_previous *previous, struct style_starts *starts);
@@ -293,11 +297,16 @@ static const struct style_whole *style_whole_of(const struct vm_string *name);
 static int style_whole_covers(const struct vm_string *shorthand, const struct vm_string *name);
 static int style_all_covers(const struct vm_string *name);
 static int style_take_covered(struct vm_realm *realm, struct style_list *list, struct vm_string *name, int *changed);
-static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
-static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
+static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int quirks, int *valid);
+static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int quirks, int *valid);
+static int style_canonical_quirks(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_misc(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_contain(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shape(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_offset(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -310,7 +319,7 @@ static int style_canonical_grid_placement(struct vm_realm *realm, const struct v
 static int style_canonical_flex(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_wide_keyword(const struct vm_string *value);
 static int style_canonical_overflow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
-static int style_canonical_comments(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
+static int style_canonical_comments(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_space(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_substitutes(const struct wb_units *source);
 static int style_space_plain(const struct vm_string *value);
@@ -324,6 +333,7 @@ static int style_expansion_member(const struct style_expansion *expansion, const
 static int style_expansion_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_expansion_important(const struct style_list *list, const struct vm_string *name);
 static int style_canonical_whole(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_list_style(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_whole_longhand(const struct vm_string *name);
 static int style_engine_reads(struct vm_realm *realm, const struct vm_string *name, int *known);
 static uint32_t style_whole_find(const struct style_list *list, const struct vm_string *name, uint32_t before);
@@ -338,6 +348,7 @@ static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, 
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int style_standard_name(struct wb_units *name);
 static int style_mask_standard(struct vm_realm *realm, struct vm_string **name, struct vm_string **value);
+static int style_webkit_column_break_standard(struct vm_realm *realm, struct vm_string **name, struct vm_string **value, int *mapped);
 static int style_name_settable(const struct vm_string *name);
 static int style_accessor(struct vm_realm *realm, const char *name, struct vm_string *property, vm_value *value);
 static int style_accessor_key(struct vm_heap *heap, void *context, uint32_t index, vm_value *key);
@@ -716,7 +727,7 @@ style_css_supports(
 			vm_heap_remove_root(realm->heap, &name_root);
 			return status;
 		}
-		status = style_valid(realm, name, value, &valid);
+		status = style_valid(realm, name, value, 0, &valid);
 		vm_heap_remove_root(realm->heap, &name_root);
 		if (status != 0)
 			return status;
@@ -910,7 +921,7 @@ style_read(
 		wb_units_init(&units);
 		status = vm_string_append_units(source, &units);
 		if (status == 0)
-			status = style_parse(realm, units.data, units.length, list, &clean);
+			status = style_parse(realm, units.data, units.length, style_element_quirks(element), list, &clean);
 		wb_units_release(&units);
 		if (status != 0) {
 			style_list_release(realm, list);
@@ -1386,6 +1397,19 @@ style_value_close(
 	return status;
 }
 
+/* Tells whether an element's inline style declarations are parsed in quirks mode. */
+static int
+style_element_quirks(
+	const struct dom_element *element)
+{
+	/* SVG and MathML inline style attributes accept unitless lengths and hashless colors. */
+	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
+		return 1;
+
+	/* HTML and unknown namespaces use standard mode. */
+	return 0;
+}
+
 /*
  * Cuts a declaration block's text into declarations at the semicolons
  * outside blocks, strings and comments, as the style sheet parser cuts it.
@@ -1395,6 +1419,7 @@ style_parse(
 	struct vm_realm *realm,
 	const uint16_t *units,
 	size_t length,
+	int quirks,
 	struct style_list *list,
 	int *clean)
 {
@@ -1416,7 +1441,7 @@ style_parse(
 		step = style_scan_step(&scan, units[at], next, &plain);
 		stray = plain && units[at] == '\\';
 		if (plain && units[at] == ';' && scan.depth == 0) {
-			status = style_parse_one(realm, units, start, at, 0, list);
+			status = style_parse_one(realm, units, start, at, 0, quirks, list);
 			if (status != 0)
 				return status;
 			start = at + 1U;
@@ -1425,7 +1450,7 @@ style_parse(
 
 	/* The last one up to the end, maybe cut in the open (a backslash at the end would escape what is written after it). */
 	*clean = scan.quote == 0 && !scan.comment && scan.depth == 0 && !stray;
-	status = style_parse_one(realm, units, start, length, !*clean, list);
+	status = style_parse_one(realm, units, start, length, !*clean, quirks, list);
 	if (status != 0)
 		return status;
 
@@ -1453,6 +1478,7 @@ style_parse_one(
 	size_t start,
 	size_t end,
 	int open,
+	int quirks,
 	struct style_list *list)
 {
 	struct vm_string *name;
@@ -1519,8 +1545,10 @@ style_parse_one(
 	custom = 0;
 	if (lower.length >= 2U &&
 	    lower.data[0] == '-' &&
-	    lower.data[1] == '-')
+	    lower.data[1] == '-') {
 		custom = 1;
+		style_trim_comments(units, &value_start, &end);
+	}
 	if (end == value_start && !custom) {
 		wb_units_release(&lower);
 		return 0;
@@ -1590,9 +1618,16 @@ style_parse_one(
 	 */
 	valid = style_name_settable(name);
 	if (status == 0 && valid && (!custom || open || style_value_suspect(units, value_start, end)))
-		status = style_valid(realm, name, value, &valid);
+		status = style_valid(realm, name, value, quirks, &valid);
+	if (status == 0 && valid && quirks) {
+		status = style_canonical_quirks(realm, name, value, &value);
+		if (status == 0)
+			value_root = &value->cell;
+	}
 	if (status == 0 && valid)
 		status = style_mask_standard(realm, &name, &value);
+	if (status == 0 && valid)
+		status = style_webkit_column_break_standard(realm, &name, &value, NULL);
 	if (status == 0 && valid) {
 		name_root = &name->cell;
 		value_root = &value->cell;
@@ -1773,6 +1808,44 @@ style_trim(
 			break;
 		(*end)--;
 	}
+}
+
+/* Moves *start past leading and *end before trailing whitespace and CSS comments. */
+static void
+style_trim_comments(
+	const uint16_t *units,
+	size_t *start,
+	size_t *end)
+{
+	struct style_scan scan;
+	size_t at;
+	size_t step;
+	size_t first;
+	size_t last;
+	int was_comment;
+	int plain;
+
+	/* Scans forward so strings, escapes and unquoted URLs are never mistaken for comments. */
+	memset(&scan, 0, sizeof(scan));
+	first = *end;
+	last = *start;
+	for (at = *start; at < *end; at += step) {
+		was_comment = scan.comment;
+		step = style_scan_step(&scan, units[at], at + 1U < *end ? (int32_t)units[at + 1U] : -1, &plain);
+		if (was_comment || scan.comment)
+			continue;
+		if (plain && style_is_space(units[at]))
+			continue;
+		if (first == *end)
+			first = at;
+		last = at + step;
+	}
+	if (first == *end) {
+		*end = *start;
+		return;
+	}
+	*start = first;
+	*end = last;
 }
 
 /*
@@ -2239,6 +2312,7 @@ style_set(
 	int untouched;
 	int kept;
 	int valid;
+	int quirks;
 	int whole;
 	int merged;
 	int changed;
@@ -2257,15 +2331,22 @@ style_set(
 	}
 
 	/* A value that is not one declaration's, or that the engine does not read, changes nothing. */
+	quirks = style_element_quirks(element);
 	status = style_value_close(realm, value, &value);
 	if (status != 0 || value == NULL)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
-	status = style_valid(realm, name, value, &valid);
+	status = style_valid(realm, name, value, quirks, &valid);
 	if (status != 0)
 		goto roots_cleanup;
 	if (!valid)
 		goto roots_cleanup;
+	if (quirks) {
+		status = style_canonical_quirks(realm, name, value, &value);
+		if (status != 0)
+			goto roots_cleanup;
+		roots[1] = &value->cell;
+	}
 	status = style_mask_standard(realm, &name, &value);
 	if (status != 0)
 		goto roots_cleanup;
@@ -2275,9 +2356,14 @@ style_set(
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
-	status = style_canonical_comments(realm, value, &value);
+	status = style_canonical_comments(realm, name, value, &value);
 	if (status != 0)
 		goto roots_cleanup;
+	roots[1] = &value->cell;
+	status = style_webkit_column_break_standard(realm, &name, &value, NULL);
+	if (status != 0)
+		goto roots_cleanup;
+	roots[0] = &name->cell;
 	roots[1] = &value->cell;
 
 	/* A value of whitespace or comments alone is empty, which only a custom property's can be. */
@@ -2499,6 +2585,7 @@ style_remove(
 	int found;
 	int valid;
 	int removed;
+	int legacy_break;
 	int exact;
 	int old_registered;
 	int readback;
@@ -2506,6 +2593,10 @@ style_remove(
 
 	/* A -webkit- mask longhand's declarations are under the standard name. */
 	status = style_mask_standard(realm, &name, NULL);
+	if (status != 0)
+		return status;
+	legacy_break = 0;
+	status = style_webkit_column_break_standard(realm, &name, NULL, &legacy_break);
 	if (status != 0)
 		return status;
 
@@ -2570,12 +2661,14 @@ style_remove(
 		if (!present)
 			break;
 		/* The returned old value uses the same canonical view as its getter. */
-		value = (struct vm_string *)vm_value_as_cell(list.values->elements[index]);
-		status = style_canonical_factor(realm, name, value, &value);
-		if (status != 0)
-			goto cleanup;
-		*old_value = vm_value_cell(value);
-		old_root = &value->cell;
+		if (!legacy_break) {
+			value = (struct vm_string *)vm_value_as_cell(list.values->elements[index]);
+			status = style_canonical_factor(realm, name, value, &value);
+			if (status != 0)
+				goto cleanup;
+			*old_value = vm_value_cell(value);
+			old_root = &value->cell;
+		}
 		status = style_list_remove_at(realm, &list, index);
 		if (status != 0)
 			goto cleanup;
@@ -2928,6 +3021,7 @@ style_valid(
 	struct vm_realm *realm,
 	const struct vm_string *name,
 	const struct vm_string *value,
+	int quirks,
 	int *valid)
 {
 	static const uint16_t colon = ':';
@@ -2942,7 +3036,7 @@ style_valid(
 	if (status == 0)
 		status = vm_string_append_units(value, &text);
 	if (status == 0)
-		status = style_valid_text(realm, text.data, text.length, valid);
+		status = style_valid_text(realm, text.data, text.length, quirks, valid);
 	wb_units_release(&text);
 	if (status != 0)
 		return status;
@@ -2957,42 +3051,89 @@ style_valid_text(
 	struct vm_realm *realm,
 	const uint16_t *text,
 	size_t length,
+	int quirks,
 	int *valid)
 {
 	struct bind_window *window;
 	struct style_memo_entry *entry;
 	uint32_t hash;
 	size_t at;
+	int mode;
 	int status;
 
-	/* The answer the window's memo has for this declaration, or the engine's. */
+	/* The answer the window's memo has for this declaration and mode, or the engine's. */
+	mode = quirks != 0;
 	window = bind_window_of(realm);
 	entry = NULL;
 	if (window != NULL && length <= STYLE_MEMO_UNITS) {
 		if (window->style_memo == NULL)
 			window->style_memo = calloc(1, sizeof(*window->style_memo));
 		if (window->style_memo != NULL) {
-			hash = 2166136261U;
+			hash = (2166136261U ^ (uint32_t)mode) * 16777619U;
 			for (at = 0; at < length; at++)
 				hash = (hash ^ text[at]) * 16777619U;
 			entry = &window->style_memo->entries[hash & (STYLE_MEMO_ENTRIES - 1U)];
 			if (entry->length == length && entry->length != 0 &&
+			    entry->quirks == (uint8_t)mode &&
 			    memcmp(entry->units, text, length * sizeof(uint16_t)) == 0) {
 				*valid = entry->valid;
 				return 0;
 			}
 		}
 	}
-	status = css_declaration_valid(realm->heap, text, length, valid);
+	status = css_declaration_valid_quirks(realm->heap, text, length, mode, valid);
 	if (status == 0 && entry != NULL) {
 		entry->length = (uint16_t)length;
 		entry->valid = (uint8_t)(*valid != 0);
+		entry->quirks = (uint8_t)mode;
 		memcpy(entry->units, text, length * sizeof(uint16_t));
 	}
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the answer is in *valid. */
+	return 0;
+}
+
+/* Normalizes quirks-mode unitless lengths and hashless colors into standard CSSOM text. */
+static int
+style_canonical_quirks(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units property;
+	struct wb_units source;
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	/* A custom property's value is kept as written. */
+	*out = value;
+	if (style_name_starts(name, "--"))
+		return 0;
+	wb_units_init(&property);
+	wb_units_init(&source);
+	wb_units_init(&canonical);
+	handled = 0;
+	status = vm_string_append_units(name, &property);
+	if (status == 0)
+		status = vm_string_append_units(value, &source);
+	if (status == 0)
+		status = css_quirks_value_serialize(property.data, property.length, source.data, source.length, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	wb_units_release(&source);
+	wb_units_release(&property);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: *out holds the normalized value or the original untouched value. */
 	return 0;
 }
 
@@ -3327,6 +3468,109 @@ cleanup:
 	return 0;
 }
 
+/* Converts a percentage value on an opacity property to its canonical number form. */
+static int
+style_canonical_opacity(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	char text[64];
+	char formatted[64];
+	char *end;
+	double number;
+	size_t index;
+	uint16_t unit;
+
+	/* Only the five alpha-value opacity properties with a trailing '%'. */
+	*out = value;
+	if (!vm_string_equal_ascii(name, "opacity") &&
+	    !vm_string_equal_ascii(name, "fill-opacity") &&
+	    !vm_string_equal_ascii(name, "stroke-opacity") &&
+	    !vm_string_equal_ascii(name, "stop-opacity") &&
+	    !vm_string_equal_ascii(name, "flood-opacity"))
+		return 0;
+	if (value->length < 2U || value->length >= sizeof(text) || vm_string_at(value, value->length - 1U) != '%')
+		return 0;
+
+	/* Copies the numeric prefix before '%' and parses it as a finite number. */
+	for (index = 0; index + 1U < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 0x80U)
+			return 0;
+		text[index] = (char)unit;
+	}
+	text[index] = '\0';
+	end = NULL;
+	number = strtod(text, &end);
+	if (end == NULL || *end != '\0' || number != number || number - number != 0.0)
+		return 0;
+
+	/* Converts percentage to number without clamping; avoids -0. */
+	number /= 100.0;
+	if (number == 0.0)
+		number = 0.0;
+	snprintf(formatted, sizeof(formatted), "%g", number);
+	*out = vm_atom_from_ascii(realm->heap, formatted);
+	if (*out == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/* Reorders "<side> legacy" on justify-items into canonical "legacy <side>". */
+static int
+style_canonical_legacy(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	const char *canonical;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "justify-items"))
+		return 0;
+	canonical = NULL;
+	if (vm_string_equal_ascii(value, "center legacy"))
+		canonical = "legacy center";
+	else if (vm_string_equal_ascii(value, "left legacy"))
+		canonical = "legacy left";
+	else if (vm_string_equal_ascii(value, "right legacy"))
+		canonical = "legacy right";
+	if (canonical == NULL)
+		return 0;
+	*out = vm_atom_from_ascii(realm->heap, canonical);
+	if (*out == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/* Canonicalizes timing-function steps(), rotate axis shorthands, and font-family quoting. */
+static int
+style_canonical_misc(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	wb_units_init(&canonical);
+	handled = 0;
+	status = css_value_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
 /*
  * Puts a value in the canonical form the style engine gives the
  * properties it writes so (another property's value, and a custom
@@ -3350,6 +3594,7 @@ style_canonical_value(
 		style_canonical_flex,
 		style_canonical_anchor,
 		style_canonical_filter,
+		style_canonical_contain,
 		style_canonical_shadow,
 		style_canonical_offset,
 		style_canonical_shape,
@@ -3357,6 +3602,10 @@ style_canonical_value(
 		style_canonical_case,
 		style_canonical_size,
 		style_canonical_whole,
+		style_canonical_list_style,
+		style_canonical_opacity,
+		style_canonical_legacy,
+		style_canonical_misc,
 	};
 	struct vm_cell *root;
 	size_t index;
@@ -4185,15 +4434,17 @@ style_canonical_display(
 	return 0;
 }
 
-/* Takes the comments out of a value (and the space around it), unless it holds a string. */
+/* Takes the comments out of a value (for a custom property, only leading and trailing comments and whitespace). */
 static int
 style_canonical_comments(
 	struct vm_realm *realm,
+	const struct vm_string *name,
 	struct vm_string *value,
 	struct vm_string **out)
 {
 	struct wb_units source;
 	struct wb_units canonical;
+	size_t start;
 	size_t index;
 	size_t end;
 	int changed;
@@ -4204,6 +4455,20 @@ style_canonical_comments(
 	wb_units_init(&source);
 	status = vm_string_append_units(value, &source);
 	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+
+	/* A custom property strips only leading and trailing whitespace and comments, preserving interior ones. */
+	if (style_name_starts(name, "--")) {
+		start = 0;
+		end = source.length;
+		style_trim_comments(source.data, &start, &end);
+		if (start != 0 || end != source.length) {
+			*out = vm_string_from_units(realm->heap, source.data + start, end - start);
+			if (*out == NULL)
+				status = ENOMEM;
+		}
 		wb_units_release(&source);
 		return status;
 	}
@@ -4288,6 +4553,34 @@ style_canonical_anchor(
 	/* The canonical text. */
 	wb_units_init(&canonical);
 	status = css_anchor_canonical(realm->heap, name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
+/* Puts a contain keyword list in its canonical order (another property's value as it is). */
+static int
+style_canonical_contain(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "contain"))
+		return 0;
+	if (style_wide_keyword(value))
+		return 0;
+	wb_units_init(&canonical);
+	status = css_contain_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
 		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
@@ -4395,8 +4688,8 @@ style_canonical_offset(
 	int status;
 
 	*out = value;
-	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-position") &&
-	    !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
+	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-rotate") &&
+	    !vm_string_equal_ascii(name, "offset-position") && !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
 	    !vm_string_equal_ascii(name, "transform-origin") && !vm_string_equal_ascii(name, "-webkit-transform-origin") &&
 	    !vm_string_equal_ascii(name, "background-position") && !vm_string_equal_ascii(name, "mask-position") &&
 	    !vm_string_equal_ascii(name, "-webkit-mask-position")) ||
@@ -4485,7 +4778,8 @@ enum style_kind {
 	STYLE_KIND_POSITION_TRY,	/* order and fallbacks */
 	STYLE_KIND_OFFSET,	/* position, path, distance, rotate and anchor */
 	STYLE_KIND_INTRINSIC,	/* the width and the height, each of them with auto before it or not */
-	STYLE_KIND_EMPHASIS	/* the style of text-emphasis and its color */
+	STYLE_KIND_EMPHASIS,	/* the style of text-emphasis and its color */
+	STYLE_KIND_CONTAINER	/* container-name and optional / container-type */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -4583,6 +4877,8 @@ static const struct style_expansion style_expansions[] = {
 	{ "offset", 6, STYLE_KIND_OFFSET, STYLE_FAMILY_OFFSET, 5, {
 	    STYLE_LONGHAND("offset-position"), STYLE_LONGHAND("offset-path"), STYLE_LONGHAND("offset-distance"),
 	    STYLE_LONGHAND("offset-rotate"), STYLE_LONGHAND("offset-anchor") } },
+	{ "container", 9, STYLE_KIND_CONTAINER, STYLE_FAMILY_CONTAINER, 2, {
+	    STYLE_LONGHAND("container-name"), STYLE_LONGHAND("container-type") } },
 };
 
 #define STYLE_EXPANSION_COUNT	(sizeof(style_expansions) / sizeof(style_expansions[0]))
@@ -4607,6 +4903,7 @@ struct style_view;
 /* The sharing out and the putting together of text-emphasis. */
 static int style_plan_emphasis(const struct style_piece *part, size_t count, struct style_piece *out);
 static int style_join_emphasis(const struct style_view *part, struct wb_units *out, size_t base, int *ok, int *omitted);
+static int style_plan_container(const uint16_t *units, size_t length, struct style_piece *out);
 
 /* A name's characters, to tell quickly which longhand it is (a name of wide characters is none). */
 struct style_probe {
@@ -4731,6 +5028,8 @@ style_name_family(
 			return STYLE_FAMILY_GAP;
 		if (STYLE_BYTES_ARE(bytes, length, "column-width") || STYLE_BYTES_ARE(bytes, length, "column-count"))
 			return STYLE_FAMILY_COLUMNS;
+		if (STYLE_BYTES_ARE(bytes, length, "container-name") || STYLE_BYTES_ARE(bytes, length, "container-type"))
+			return STYLE_FAMILY_CONTAINER;
 		return STYLE_FAMILY_NONE;
 	case 'f':
 		return STYLE_BYTES_START(bytes, length, "flex-") ? STYLE_FAMILY_FLEX : STYLE_FAMILY_NONE;
@@ -4863,7 +5162,6 @@ static const char *const style_mask_position_longhands[] = { "-webkit-mask-posit
 static const char *const style_border_image_longhands[] = {
 	"border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", NULL
 };
-static const char *const style_container_longhands[] = { "container-name", "container-type", NULL };
 static const char *const style_text_stroke_longhands[] = { "-webkit-text-stroke-width", "-webkit-text-stroke-color", NULL };
 static const char *const style_border_spacing_longhands[] = {
 	"-webkit-border-horizontal-spacing", "-webkit-border-vertical-spacing", NULL
@@ -4883,7 +5181,6 @@ static const struct style_whole style_wholes[] = {
 	{ "mask", style_mask_longhands },
 	{ "mask-position", style_mask_position_longhands },
 	{ "border-image", style_border_image_longhands },
-	{ "container", style_container_longhands },
 	{ "-webkit-text-stroke", style_text_stroke_longhands },
 	{ "border-spacing", style_border_spacing_longhands },
 };
@@ -5315,6 +5612,79 @@ style_plan_decoration(
 	return 1;
 }
 
+/* Shares out a container shorthand value into container-name and container-type. */
+static int
+style_plan_container(
+	const uint16_t *units,
+	size_t length,
+	struct style_piece *out)
+{
+	size_t index;
+	size_t slash;
+	int slashes;
+	size_t name_start;
+	size_t name_end;
+	size_t type_start;
+	size_t type_end;
+
+	/* Finds a single slash separating container-name from container-type. */
+	slash = length;
+	slashes = 0;
+	for (index = 0; index < length; index++) {
+		if (units[index] == '/') {
+			slash = index;
+			slashes++;
+		}
+	}
+	if (slashes > 1)
+		return 0;
+
+	/* Trims the container-name portion before the slash (or the entire value). */
+	name_start = 0;
+	name_end = slash;
+	while (name_start < name_end && style_is_space(units[name_start]))
+		name_start++;
+	while (name_end > name_start && style_is_space(units[name_end - 1U]))
+		name_end--;
+	if (name_start == name_end)
+		return 0;
+
+	/* Records container-name. */
+	out[0].units = units + name_start;
+	out[0].length = name_end - name_start;
+	out[0].units2 = NULL;
+	out[0].length2 = 0;
+	out[0].literal = NULL;
+
+	/* Without a slash, container-type defaults to normal. */
+	if (slashes == 0) {
+		out[1].units = NULL;
+		out[1].length = 0;
+		out[1].units2 = NULL;
+		out[1].length2 = 0;
+		out[1].literal = "normal";
+		return 1;
+	}
+
+	/* Trims the container-type portion after the slash. */
+	type_start = slash + 1U;
+	type_end = length;
+	while (type_start < type_end && style_is_space(units[type_start]))
+		type_start++;
+	while (type_end > type_start && style_is_space(units[type_end - 1U]))
+		type_end--;
+	if (type_start == type_end)
+		return 0;
+
+	/* Records container-type. */
+	out[1].units = units + type_start;
+	out[1].length = type_end - type_start;
+	out[1].units2 = NULL;
+	out[1].length2 = 0;
+	out[1].literal = NULL;
+	return 1;
+}
+
 /* Shares out text-emphasis: a style (a string, or its words in a row) and a color, each at most once and in either order. */
 static int
 style_plan_emphasis(
@@ -5368,7 +5738,8 @@ style_place_words(
 	const struct style_piece *part)
 {
 	if (style_units_is(part->units, part->length, "safe") || style_units_is(part->units, part->length, "unsafe") ||
-	    style_units_is(part->units, part->length, "first") || style_units_is(part->units, part->length, "last"))
+	    style_units_is(part->units, part->length, "first") || style_units_is(part->units, part->length, "last") ||
+	    style_units_is(part->units, part->length, "legacy"))
 		return 2;
 	return 1;
 }
@@ -5641,6 +6012,10 @@ style_expand_plan(
 		return 1;
 	}
 
+	/* Container splits on an optional slash into container-name and container-type. */
+	if (expansion->kind == STYLE_KIND_CONTAINER)
+		return style_plan_container(units, length, out);
+
 	/* The shorthands whose values are cut by the style engine are not planned here. */
 	if (style_kind_engine(expansion->kind))
 		return 0;
@@ -5811,7 +6186,7 @@ style_split_check(
 
 	*ok = 0;
 	for (at = 0; at < expansion->count; at++) {
-		status = style_valid(realm, style_split_name(split, at), style_split_value(split, at), &valid);
+		status = style_valid(realm, style_split_name(split, at), style_split_value(split, at), 0, &valid);
 		if (status != 0) {
 			style_split_release(realm, split);
 			return status;
@@ -6685,6 +7060,7 @@ style_join_offset(
 	static const uint16_t normal_units[6] = { 'n', 'o', 'r', 'm', 'a', 'l' };
 	static const struct style_view normal_view = { normal_units, 6U };
 	int distance_initial;
+	int rotate_initial;
 	int status;
 
 	status = 0;
@@ -6693,13 +7069,16 @@ style_join_offset(
 	else if (!style_view_is_exactly(&part[0], "normal"))
 		*omitted = 1;
 	distance_initial = style_view_is(&part[2], "0px") || style_view_is(&part[2], "0");
-	if (status == 0 && (!style_view_is(&part[1], "none") || !distance_initial || !style_view_is(&part[3], "auto"))) {
+	rotate_initial = style_view_is(&part[3], "auto") || style_view_is(&part[3], "auto 0deg") ||
+	    style_view_is(&part[3], "auto 0rad") || style_view_is(&part[3], "auto 0grad") ||
+	    style_view_is(&part[3], "auto 0turn");
+	if (status == 0 && (!style_view_is(&part[1], "none") || !distance_initial || !rotate_initial)) {
 		status = style_append_part(out, base, &part[1]);
 		if (status == 0 && !distance_initial)
 			status = style_append_part(out, base, &part[2]);
 		else if (!style_view_is_exactly(&part[2], "0px"))
 			*omitted = 1;
-		if (status == 0 && !style_view_is(&part[3], "auto"))
+		if (status == 0 && !rotate_initial)
 			status = style_append_part(out, base, &part[3]);
 		else if (!style_view_is_exactly(&part[3], "auto"))
 			*omitted = 1;
@@ -6773,6 +7152,18 @@ style_join_more(
 		return style_join_decoration(part, out, base, ok, omitted);
 	case STYLE_KIND_EMPHASIS:
 		return style_join_emphasis(part, out, base, ok, omitted);
+	case STYLE_KIND_CONTAINER:
+		/* container-name, followed by / container-type unless container-type is normal. */
+		status = style_append_part(out, base, &part[0]);
+		if (status == 0 && !style_view_is(&part[1], "normal")) {
+			status = style_append_part(out, base, &style_slash_view);
+			if (status == 0)
+				status = style_append_part(out, base, &part[1]);
+		} else if (!style_view_is_exactly(&part[1], "normal")) {
+			*omitted = 1;
+		}
+		*ok = status == 0;
+		break;
 	case STYLE_KIND_GRID_LINE:
 		/* The end is left out when it is what the start implies. */
 		status = style_append_part(out, base, &part[0]);
@@ -7174,7 +7565,7 @@ style_expansion_make(
 		return status;
 	valid = 1;
 	if (*ok && check)
-		status = style_valid_text(realm, out->data + start, out->length - start, &valid);
+		status = style_valid_text(realm, out->data + start, out->length - start, 0, &valid);
 	if (status != 0)
 		return status;
 	if (*ok && !valid) {
@@ -7502,10 +7893,145 @@ style_canonical_whole(
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	status = style_valid(realm, name, made, &valid);
+	status = style_valid(realm, name, made, 0, &valid);
 	vm_heap_remove_root(realm->heap, &root);
 	if (status == 0 && valid)
 		*out = made;
+	return status;
+}
+
+/* Tells whether a list-style component is an image value rather than a position or type. */
+static int
+style_list_style_is_image(
+	const uint16_t *units,
+	size_t length)
+{
+	size_t at;
+
+	/* A string is a type, whatever it holds. */
+	if (length != 0U && (units[0] == '"' || units[0] == '\''))
+		return 0;
+
+	/* Only function-like values other than symbols() are images here. */
+	if (length >= 8U && style_units_is(units, 8U, "symbols("))
+		return 0;
+	for (at = 0; at < length; at++) {
+		if (units[at] == '(')
+			return 1;
+	}
+	return 0;
+}
+
+/* Reorders a list-style shorthand into canonical position, image, type order. */
+static int
+style_canonical_list_style(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units source;
+	struct wb_units canonical;
+	size_t starts[3];
+	size_t ends[3];
+	size_t count;
+	size_t at;
+	size_t len;
+	int slot_pos;
+	int slot_img;
+	int slot_type;
+	int none_slots[2];
+	int none_count;
+	int order[3];
+	int first;
+	int status;
+	uint16_t space;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "list-style") || style_wide_keyword(value))
+		return 0;
+
+	/* Splits the value into top-level whitespace-separated components. */
+	wb_units_init(&source);
+	wb_units_init(&canonical);
+	status = vm_string_append_units(value, &source);
+	if (status != 0)
+		goto done;
+	if (source.length == 0U || style_units_dynamic(source.data, source.length))
+		goto done;
+	count = style_units_parts(source.data, source.length, 3U, starts, ends, 0);
+	if (count < 2U || count > 3U)
+		goto done;
+
+	/* Classifies each component into position, image, type, or pending none. */
+	slot_pos = -1;
+	slot_img = -1;
+	slot_type = -1;
+	none_count = 0;
+	for (at = 0; at < count; at++) {
+		len = ends[at] - starts[at];
+		if (style_units_wide(source.data + starts[at], len))
+			goto done;
+		if (style_units_is(source.data + starts[at], len, "inside") ||
+		    style_units_is(source.data + starts[at], len, "outside")) {
+			if (slot_pos >= 0)
+				goto done;
+			slot_pos = (int)at;
+		} else if (style_units_is(source.data + starts[at], len, "none")) {
+			if (none_count >= 2)
+				goto done;
+			none_slots[none_count] = (int)at;
+			none_count++;
+		} else if (style_list_style_is_image(source.data + starts[at], len)) {
+			if (slot_img >= 0)
+				goto done;
+			slot_img = (int)at;
+		} else {
+			if (slot_type >= 0)
+				goto done;
+			slot_type = (int)at;
+		}
+	}
+
+	/* Assigns any none tokens to whichever of image and type were not specified. */
+	if (none_count == 1) {
+		if (slot_img < 0 && slot_type >= 0)
+			slot_img = none_slots[0];
+		else if (slot_type < 0)
+			slot_type = none_slots[0];
+		else
+			goto done;
+	} else if (none_count == 2) {
+		if (slot_img >= 0 || slot_type >= 0)
+			goto done;
+		slot_img = none_slots[0];
+		slot_type = none_slots[1];
+	}
+
+	/* Serializes the present components in canonical position, image, type order. */
+	order[0] = slot_pos;
+	order[1] = slot_img;
+	order[2] = slot_type;
+	first = 1;
+	space = ' ';
+	for (at = 0; at < 3U && status == 0; at++) {
+		if (order[at] < 0)
+			continue;
+		if (!first)
+			status = wb_units_append(&canonical, &space, 1U);
+		first = 0;
+		if (status == 0)
+			status = wb_units_append(&canonical, source.data + starts[order[at]], ends[order[at]] - starts[order[at]]);
+	}
+	if (status == 0 && canonical.length != 0U) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+
+done:
+	wb_units_release(&canonical);
+	wb_units_release(&source);
 	return status;
 }
 
@@ -7533,7 +8059,7 @@ style_engine_reads(
 	if (status == 0)
 		status = style_append_ascii(&text, ":initial");
 	if (status == 0)
-		status = style_valid_text(realm, text.data, text.length, known);
+		status = style_valid_text(realm, text.data, text.length, 0, known);
 	wb_units_release(&text);
 	return status;
 }
@@ -7620,7 +8146,7 @@ style_whole_merge(
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	status = style_valid(realm, shorthand, made, &valid);
+	status = style_valid(realm, shorthand, made, 0, &valid);
 	if (status == 0 && valid) {
 		list->values->elements[index] = vm_value_cell(made);
 		vm_heap_barrier(realm->heap, &list->values->cell, made);
@@ -7786,7 +8312,7 @@ style_whole_break(
 			break;
 		}
 		roots[3] = &value->cell;
-		status = style_valid(realm, longhand, value, &valid);
+		status = style_valid(realm, longhand, value, 0, &valid);
 		if (status != 0 || !valid)
 			continue;
 		status = style_list_append(realm, list, longhand, value, important);
@@ -8214,6 +8740,68 @@ style_mask_standard(
 	return 0;
 }
 
+/* Maps legacy -webkit-column-break-* shorthands to their standard break-* names and keywords. */
+static int
+style_webkit_column_break_standard(
+	struct vm_realm *realm,
+	struct vm_string **name,
+	struct vm_string **value,
+	int *mapped)
+{
+	const char *standard;
+	const uint16_t *wide;
+	const unsigned char *narrow;
+	struct vm_string *atom;
+	struct vm_string *made;
+	uint16_t unit;
+	int inside;
+	size_t index;
+	static const char always_word[] = "always";
+
+	/* Recognizes the three legacy column-break shorthand names. */
+	standard = NULL;
+	inside = 0;
+	if (vm_string_equal_ascii(*name, "-webkit-column-break-before")) {
+		standard = "break-before";
+	} else if (vm_string_equal_ascii(*name, "-webkit-column-break-after")) {
+		standard = "break-after";
+	} else if (vm_string_equal_ascii(*name, "-webkit-column-break-inside")) {
+		standard = "break-inside";
+		inside = 1;
+	}
+	if (standard == NULL) {
+		if (mapped != NULL)
+			*mapped = 0;
+		return 0;
+	}
+
+	/* Replaces the legacy name with the standard break-* atom. */
+	atom = vm_atom_from_ascii(realm->heap, standard);
+	if (atom == NULL)
+		return ENOMEM;
+	*name = atom;
+	if (mapped != NULL)
+		*mapped = 1;
+	if (value == NULL || inside || (*value)->length != 6U)
+		return 0;
+
+	/* Maps the legacy always keyword to column on break-before and break-after. */
+	wide = ((*value)->flags & VM_STRING_WIDE) != 0 ? vm_string_units(*value) : NULL;
+	narrow = wide == NULL ? vm_string_latin1(*value) : NULL;
+	for (index = 0U; index < 6U; index++) {
+		unit = wide != NULL ? wide[index] : narrow[index];
+		if ((unit | 0x20U) != (uint16_t)(unsigned char)always_word[index])
+			return 0;
+	}
+	made = vm_atom_from_ascii(realm->heap, "column");
+	if (made == NULL)
+		return ENOMEM;
+	*value = made;
+
+	/* Reports a completed legacy column-break rewrite. */
+	return 0;
+}
+
 /*
  * Tells whether a name is read back as itself: a custom property's of
  * name characters after "--", or another of lower-case letters, digits and
@@ -8501,7 +9089,7 @@ style_css_text_set(
 	vm_heap_remove_root(realm->heap, &text_root);
 	text_live = 0;
 	if (status == 0)
-		status = style_parse(realm, units.data, units.length, &given, &clean);
+		status = style_parse(realm, units.data, units.length, style_element_quirks(element), &given, &clean);
 	wb_units_release(&units);
 	if (status != 0)
 		goto cleanup;
@@ -8515,7 +9103,7 @@ style_css_text_set(
 		name = (struct vm_string *)vm_value_as_cell(given.names->elements[index]);
 		value = (struct vm_string *)vm_value_as_cell(given.values->elements[index]);
 		important = vm_to_boolean(given.priorities->elements[index]);
-		status = style_valid(realm, name, value, &valid);
+		status = style_valid(realm, name, value, style_element_quirks(element), &valid);
 		if (status != 0)
 			goto cleanup;
 		if (!valid)
@@ -8778,6 +9366,9 @@ style_get_property_priority(
 	if (status != 0)
 		return status;
 	status = style_mask_standard(realm, &name, NULL);
+	if (status != 0)
+		return status;
+	status = style_webkit_column_break_standard(realm, &name, NULL, NULL);
 	if (status != 0)
 		return status;
 	name_root = &name->cell;

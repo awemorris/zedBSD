@@ -73,7 +73,7 @@
  * How long a stopping process is given: a service after SIGTERM and after
  * SIGKILL, and the processes no service owns after each of the two.  A
  * process stuck in the kernel is left behind after these, so the shutdown
- * still reaches its sync.
+ * still reaches its final action.
  */
 #define STOP_GRACE_MS 5000U
 #define STOP_POLL_MS 100U
@@ -101,11 +101,24 @@
  * it does while the volumes cannot be written out.  The first retries come
  * every few seconds; after them a warning says what is wrong, and the
  * retries go on at a slower pace in case the storage recovers.  The machine
- * is never reset or halted with the data unwritten.
+ * is not reset or halted while the kernel refuses the action; how long a
+ * volume whose writes keep failing may hold it is the kernel's own limit.
  */
 #define ACTION_QUICK_RETRIES 12U
 #define ACTION_QUICK_RETRY_SECONDS 5U
 #define ACTION_SLOW_RETRY_SECONDS 60U
+
+/* A service that ran this long was up: its end does not count with the ones before. */
+#define SERVICE_STEADY_MS 60000U
+
+/* An exit with 127 this soon after the start is a program that could not be run. */
+#define SERVICE_UNRUNNABLE_MS 1000U
+
+/* The ends in a row after which a service is given up, or a respawn one is started more slowly. */
+#define SERVICE_QUICK_ENDS_MAX 5U
+
+/* The seconds before each of those slower starts. */
+#define SERVICE_SLOW_PAUSE_SECONDS 5U
 
 enum service_type { SERVICE_DAEMON, SERVICE_ONESHOT, SERVICE_RESPAWN };
 
@@ -142,7 +155,11 @@ struct service {
 	int restart_failure;
 	int notify_fd3;
 	unsigned notify_timeout;
+	/* The ends in a row that came soon after a start; see note_service_ended(). */
 	unsigned failures;
+	/* When it was last up, and whether its program could not be run at all. */
+	uint64_t up_since;
+	int unrunnable;
 	/*
 	 * The service this one stands in for (replaces=): while
 	 * this one is enabled the other is not started; when this one ends and
@@ -307,7 +324,7 @@ static int start_already_done(const struct deferred_request *deferred);
 static int wait_for_notification(struct service *service, int descriptor);
 static uint64_t monotonic_milliseconds(void);
 static int valid_failure_record(const char *record);
-static void note_service_ended(struct service *service, int success);
+static int note_service_ended(struct service *service, int status);
 static void collect_other_child(pid_t child, int status, void *context);
 static void reap_children(void);
 static void settle_ended_service(struct service *service, int success);
@@ -1537,6 +1554,7 @@ spawn_service(
 	if (service->type != SERVICE_ONESHOT) {
 		service->state = SERVICE_RUNNING;
 		service->starts++;
+		service->up_since = monotonic_milliseconds();
 		printf("init: started %s pid %ld\n", service->name,
 		       (long)child);
 		timeline_record("running", service->name);
@@ -2006,14 +2024,32 @@ valid_failure_record(
 	return 1;
 }
 
-/* Writes down that a service's process ended: it runs no more, and how it ended. */
-static void
+/*
+ * Writes down that a service's process ended: it runs no more, and how it
+ * ended.  The end of one that ran for a good while starts the count of the
+ * quick ends anew.  Reports whether the end was a success.
+ */
+static int
 note_service_ended(
 	struct service *service,
-	int success)
+	int status)
 {
+	uint64_t lived;
+	int success;
+
+	success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
 	service->pid = 0;
 	service->state = success ? SERVICE_STOPPED : SERVICE_FAILED;
+
+	lived = monotonic_milliseconds() - service->up_since;
+	if (lived >= SERVICE_STEADY_MS)
+		service->failures = 0;
+
+	/* A shell can also end with 127, but not at once: a login comes before it. */
+	service->unrunnable = WIFEXITED(status) && WEXITSTATUS(status) == 127 &&
+	    lived < SERVICE_UNRUNNABLE_MS;
+
+	return success;
 }
 
 /*
@@ -2041,8 +2077,7 @@ collect_other_child(
 		if (services[index].pid != child)
 			continue;
 
-		success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-		note_service_ended(&services[index], success);
+		success = note_service_ended(&services[index], status);
 
 		/* Leaves the restart, and the service stood in for, to reap_children. */
 		services[index].end_undecided = 1;
@@ -2072,8 +2107,7 @@ reap_children(
 			if (service->pid != child)
 				continue;
 
-			success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-			note_service_ended(service, success);
+			success = note_service_ended(service, status);
 
 #if 0
 
@@ -2113,22 +2147,36 @@ reap_children(
  * again after a pause when its restart says so, or else the service it stands
  * in for is started (replaces=).  Nothing is started once a halt, power-off or
  * reboot was asked for.
+ *
+ * A service that keeps ending soon after its start is given up.  A respawn one,
+ * such as the getty of the console, is not: its ends are what people do at the
+ * terminal, so it is only started more slowly, unless its program cannot be run.
  */
 static void
 settle_ended_service(
 	struct service *service,
 	int success)
 {
+	unsigned pause_left;
+	int given_up;
+
+	given_up = service->failures >= SERVICE_QUICK_ENDS_MAX &&
+	    (service->type != SERVICE_RESPAWN || service->unrunnable);
+
 	/* Starts it again after a pause, unless a halt, power-off or reboot was asked for. */
 	if (action_requested == 0 &&
-	    service->enabled && service->failures < 5 &&
+	    service->enabled && !given_up &&
 	    (service->restart_always ||
 	     (service->restart_failure && !success))) {
+		pause_left = service->failures < SERVICE_QUICK_ENDS_MAX ? 1U : SERVICE_SLOW_PAUSE_SECONDS;
 		service->failures++;
-		sleep(1);
 
 		/* A request that came in the pause is not held behind the restarts. */
-		serve_while_waiting();
+		while (pause_left > 0 && action_requested == 0) {
+			sleep(1);
+			serve_while_waiting();
+			pause_left--;
+		}
 		(void)spawn_service(service);
 	} else {
 		/* Not started again: the service it stands in for starts now (replaces=). */
@@ -2140,10 +2188,11 @@ settle_ended_service(
  * Stops the system and asks the kernel for the final action.
  *
  * The services are stopped in reverse order, then every other process,
- * so nothing writes after the sync.  The kernel writes the volumes out
- * once more before it acts, and refuses the action while that fails;
- * the action is then retried, so data that can still be written is not
- * lost to a reset.
+ * so nothing writes after that.  The kernel writes the volumes out before
+ * it acts, and refuses the action while that fails; the action is then
+ * retried, so data that can still be written is not lost to a reset.  Only
+ * when the system's device does not open, so that the kernel cannot be
+ * asked, does init ask for the write-out itself with sync().
  */
 static void
 shutdown_system(
@@ -2170,9 +2219,6 @@ shutdown_system(
 
 	/* Stops what no service owns: login shells, their children, orphans. */
 	stop_other_processes();
-
-	/* Writes the volumes out before the kernel is asked to act. */
-	sync();
 
 	/* A thermal emergency that came during the shutdown makes it a power-off. */
 	note_emergency();
@@ -2228,9 +2274,12 @@ shutdown_system(
 		if (system_descriptor >= 0)
 			(void)close(system_descriptor);
 
-		/* Writes the volumes out again before the next try. */
+		/* Waits before the next try. */
 		(void)sleep(retry_seconds);
-		sync();
+
+		/* A device that did not open asked the kernel nothing: the volumes are written out here instead. */
+		if (system_descriptor < 0)
+			sync();
 
 		/* A thermal emergency that came meanwhile asks for the power-off again. */
 		note_emergency();
@@ -2250,7 +2299,7 @@ shutdown_system(
  *
  * A process that does not exit even after SIGKILL is stuck in the kernel;
  * it is reported and left behind rather than waited for, so the shutdown
- * still reaches its sync.
+ * still reaches its final action.
  */
 static int
 stop_service(
@@ -2340,7 +2389,8 @@ wait_for_exit(
  * Stops every process that no service owns.
  *
  * A login shell, a program it started, or an orphan would otherwise keep
- * writing after the sync, and what it wrote would be lost to the reset.
+ * writing after the kernel wrote the volumes out, and what it wrote would
+ * be lost to the reset.
  * Each is sent SIGTERM, then SIGKILL after a grace period.
  * Init itself is never signalled.
  */

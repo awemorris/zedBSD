@@ -13,6 +13,7 @@
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/sysctl.h>
 #include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 #include <uapi/gpu-allocation.h>
 #include <uapi/sysctl.h>
@@ -42,6 +43,11 @@
 /* How many of those lines a machine without a counter prints at all. */
 #define RENDER_REFUSAL_UNTIMED 32U
 
+/* A machine with less RAM than this keeps the smaller amounts of idle upload views and texture snapshots. */
+#define RENDER_SMALL_RAM_BELOW (3072ULL * 1024U * 1024U)
+#define RENDER_SMALL_CACHE_BYTES (32ULL * 1024U * 1024U)
+#define RENDER_SMALL_SNAPSHOT_BYTES (64ULL * 1024U * 1024U)
+
 /* The node, operation tables and native VA owner persist for the kernel lifetime. */
 static struct bcm2711_render_device render_controller;
 
@@ -70,6 +76,7 @@ static int import_buffer(struct bcm2711_render_device *controller, struct bcm271
 static void blob_refused(struct bcm2711_render_device *controller, const struct bcm2711_render_session *session, const struct gpu_blob_create *request, const char *stage, int error);
 static bool render_ready(struct bcm2711_render_device *controller);
 static bool session_ready(struct bcm2711_render_session *session);
+static void limit_storage(struct bcm2711_render_device *controller);
 static void bind_render(struct bcm2711_render_device *controller);
 static int render_telemetry(void *context, struct gpu_telemetry_entry *entry);
 
@@ -89,8 +96,7 @@ bcm2711_render_register(
 	if (controller->registered || controller->space.native != NULL)
 		return EBUSY;
 	controller->space.native = engine;
-	controller->space.cache_limit = BCM2711_NATIVE_CACHE_BYTES;
-	controller->space.snapshot_limit = BCM2711_NATIVE_SNAPSHOT_BYTES;
+	limit_storage(controller);
 	ready = render_ready(controller);
 	if (!ready) {
 		controller->space.native = NULL;
@@ -259,10 +265,20 @@ render_open(
 		return ENOMEM;
 	}
 
+	/* The reserve for a command frame is taken now, while the open can still be refused. */
+	session->spare = kern_malloc(sizeof(*session->spare) + BCM2711_RENDER_SPARE_BYTES);
+	if (session->spare == NULL) {
+		kern_free(session);
+		bcm2711_render_worker_session_close(controller);
+		mutex_unlock(&controller->mutex);
+		return ENOMEM;
+	}
+
 	/* Every accepted open owns its complete typed namespace before any common client sees it. */
 	session->device = controller;
 	error = bcm2711_vulkan_session_open(session, &session->vulkan);
 	if (error != 0) {
+		kern_free(session->spare);
 		kern_free(session);
 		bcm2711_render_worker_session_close(controller);
 		mutex_unlock(&controller->mutex);
@@ -303,10 +319,15 @@ render_close(
 	    session->resources != NULL ||
 	    session->count != 0 ||
 	    session->pending != 0 ||
+	    session->spare_busy ||
 	    controller->sessions == 0)
 		__builtin_trap();
 	controller->sessions--;
 	bcm2711_render_worker_session_close(controller);
+
+	/* The drain disposed every frame, so the reserve is idle whether or not the descriptor is retained. */
+	kern_free(session->spare);
+	session->spare = NULL;
 
 	/* Pending Vulkan owners withdraw public identities but retain this exact renderer through uncertain DMA retirement. */
 	error = bcm2711_vulkan_session_close(&session->vulkan);
@@ -1052,6 +1073,28 @@ render_ready(
 
 	/* Succeeded: the caller sees the current native allocation admission state. */
 	return ready;
+}
+
+/* Sets how many bytes of idle upload views and texture snapshots this machine's RAM lets the renderer keep. */
+static void
+limit_storage(
+	struct bcm2711_render_device *controller)
+{
+	struct kern_memstat memory;
+
+	/* Reads how much RAM the machine has. */
+	kern_memstat(&memory);
+
+	/* Little RAM is better left to the rest of the system. */
+	if ((uint64_t)memory.physical_total < RENDER_SMALL_RAM_BELOW) {
+		controller->space.cache_limit = RENDER_SMALL_CACHE_BYTES;
+		controller->space.snapshot_limit = RENDER_SMALL_SNAPSHOT_BYTES;
+		return;
+	}
+
+	/* An ample machine keeps the full amounts. */
+	controller->space.cache_limit = BCM2711_NATIVE_CACHE_BYTES;
+	controller->space.snapshot_limit = BCM2711_NATIVE_SNAPSHOT_BYTES;
 }
 
 /* Binds complete allocation, mapping, sharing and checked recovery operations before publication. */

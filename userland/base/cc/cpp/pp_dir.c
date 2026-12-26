@@ -56,13 +56,15 @@
 /*
  * What a #pragma line (or the text of a _Pragma operator) is to the
  * preprocessor: #pragma once, an OpenMP directive, a loop pragma or an
- * options pragma that goes to the front end, or any other line.
+ * options pragma that goes to the front end, a #pragma pack line, which is
+ * warned about because packing is not carried out, or any other line.
  */
 enum pragma_class {
 	PRAGMA_ONCE,
 	PRAGMA_OMP,
 	PRAGMA_LOOP,
 	PRAGMA_OPTIONS,
+	PRAGMA_PACK,
 	PRAGMA_OTHER
 };
 
@@ -211,6 +213,7 @@ static const char *const pp_common_predefines[] = {
 	"__SIZEOF_FLOAT__=4",
 	"__SIZEOF_DOUBLE__=8",
 	"__SIZEOF_WCHAR_T__=4",
+	"__SIZEOF_WINT_T__=4",
 	"__ORDER_LITTLE_ENDIAN__=1234",
 	"__ORDER_BIG_ENDIAN__=4321",
 	"__INT8_TYPE__=signed char",
@@ -251,14 +254,44 @@ static const char *const pp_common_predefines[] = {
 	"__UINT_FAST8_MAX__=255",
 	"__UINT_FAST16_MAX__=65535",
 	"__UINT_FAST32_MAX__=4294967295U",
+	"__SIG_ATOMIC_TYPE__=int",
 	"__SIG_ATOMIC_MAX__=2147483647",
 	"__SIG_ATOMIC_MIN__=(-2147483647-1)",
+	"__SIG_ATOMIC_WIDTH__=32",
+	"__WINT_TYPE__=unsigned int",
+	"__WINT_MAX__=4294967295U",
+	"__WINT_MIN__=0U",
+	"__WINT_WIDTH__=32",
+	"__SCHAR_MAX__=127",
+	"__SHRT_MAX__=32767",
+	"__INT_MAX__=2147483647",
+	"__LONG_LONG_MAX__=9223372036854775807LL",
+	"__SCHAR_WIDTH__=8",
+	"__SHRT_WIDTH__=16",
+	"__INT_WIDTH__=32",
+	"__LONG_LONG_WIDTH__=64",
+	"__INT_LEAST8_WIDTH__=8",
+	"__INT_LEAST16_WIDTH__=16",
+	"__INT_LEAST32_WIDTH__=32",
+	"__INT_LEAST64_WIDTH__=64",
+	"__INT_FAST8_WIDTH__=8",
+	"__INT_FAST16_WIDTH__=16",
+	"__INT_FAST32_WIDTH__=32",
+	"__INT_FAST64_WIDTH__=64",
+	"__INTMAX_WIDTH__=64",
+	"__WCHAR_WIDTH__=32",
 	"__INT8_C_SUFFIX__=",
 	"__INT16_C_SUFFIX__=",
 	"__INT32_C_SUFFIX__=",
 	"__UINT8_C_SUFFIX__=",
 	"__UINT16_C_SUFFIX__=",
 	"__UINT32_C_SUFFIX__=U",
+	"__INT8_C(c)=c",
+	"__INT16_C(c)=c",
+	"__INT32_C(c)=c",
+	"__UINT8_C(c)=c",
+	"__UINT16_C(c)=c",
+	"__UINT32_C(c)=c ## U",
 	"__FLT_EVAL_METHOD__=0",
 	"__ATOMIC_RELAXED=0",
 	"__ATOMIC_CONSUME=1",
@@ -320,6 +353,14 @@ static const char *const pp_lp64_predefines[] = {
 	"__UINT64_C_SUFFIX__=UL",
 	"__INTMAX_C_SUFFIX__=L",
 	"__UINTMAX_C_SUFFIX__=UL",
+	"__INT64_C(c)=c ## L",
+	"__UINT64_C(c)=c ## UL",
+	"__INTMAX_C(c)=c ## L",
+	"__UINTMAX_C(c)=c ## UL",
+	"__LONG_WIDTH__=64",
+	"__INTPTR_WIDTH__=64",
+	"__PTRDIFF_WIDTH__=64",
+	"__SIZE_WIDTH__=64",
 	NULL
 };
 
@@ -364,6 +405,14 @@ static const char *const pp_ilp32_predefines[] = {
 	"__UINT64_C_SUFFIX__=ULL",
 	"__INTMAX_C_SUFFIX__=LL",
 	"__UINTMAX_C_SUFFIX__=ULL",
+	"__INT64_C(c)=c ## LL",
+	"__UINT64_C(c)=c ## ULL",
+	"__INTMAX_C(c)=c ## LL",
+	"__UINTMAX_C(c)=c ## ULL",
+	"__LONG_WIDTH__=32",
+	"__INTPTR_WIDTH__=32",
+	"__PTRDIFF_WIDTH__=32",
+	"__SIZE_WIDTH__=32",
 	NULL
 };
 
@@ -625,6 +674,7 @@ static int apply_pragma_operator_body(struct pp_state *pp, const struct pp_token
 static enum pragma_class classify_pragma(const struct pp_state *pp, const struct pp_token *tokens, size_t count);
 static void push_pragma_tokens(struct pp_state *pp, const struct pp_token *name, const struct zc_loc *loc, unsigned depth, int system, const struct pp_token *tokens, size_t count, int no_expand, int relocate);
 static void warn_unknown_pragma(struct pp_state *pp, const struct zc_loc *loc, int system);
+static void warn_pack_pragma(struct pp_state *pp, const struct zc_loc *loc);
 static int read_operand(struct pp_state *pp, struct pp_token *token);
 static void install_predefines(struct pp_state *pp);
 static void install_builtins(struct pp_state *pp);
@@ -885,6 +935,7 @@ pp_open_memory(
 	/* Interns the names the directives compare against. */
 	pp->name_defined = pp_intern(pp, "defined", 7);
 	pp->name_pragma_once = pp_intern(pp, "once", 4);
+	pp->name_pack = pp_intern(pp, "pack", 4);
 	pp->name_va_args = pp_intern(pp, "__VA_ARGS__", 11);
 	pp->name_pragma_operator = pp_intern(pp, "_Pragma", 7);
 	pp->name_va_opt = pp_intern(pp, "__VA_OPT__", 10);
@@ -2152,17 +2203,28 @@ directive_line(
 			zc_error(pp->diag, &tokens[0].loc, "\"%s\" after #line is not a positive integer", spelling);
 	}
 
-	/* The number must be positive and fit what a later reader keeps. */
+	/* Out-of-range line numbers are only diagnosed under -pedantic (warning, or error with -pedantic-errors). */
 	number = 0;
 	if (valid != 0) {
 		status = zc_int_parse(tokens[0].spelling, tokens[0].length, 10, &number);
 		if (status != 0 || number > 2147483647UL || (number == 0 && from_marker == 0)) {
-			zc_error(pp->diag, &tokens[0].loc, "line number out of range");
-			valid = 0;
+			if (pp->options->pedantic != 0 && source->system == 0) {
+				if (pp->options->pedantic_errors != 0)
+					zc_error(pp->diag, &tokens[0].loc, "line number out of range");
+				else
+					zc_warning(pp->diag, &tokens[0].loc, "line number out of range");
+			}
+
+			if (status != 0 || number > 2147483647UL)
+				number = 2147483647UL;
 		} else if (number > 32767UL &&
 		           pp->options->pedantic != 0 &&
-		           pp->options->standard == PP_STD_C89) {
-			zc_warning(pp->diag, &tokens[0].loc, "line number out of range for C90");
+		           pp->options->standard == PP_STD_C89 &&
+		           source->system == 0) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, &tokens[0].loc, "line number out of range for C90");
+			else
+				zc_warning(pp->diag, &tokens[0].loc, "line number out of range for C90");
 		}
 	}
 
@@ -2309,8 +2371,10 @@ leave_marker_file(
 
 	/* A marker that does not nest says nothing that can be relied on; a system header's is not the program's to mend. */
 	if (nested == 0) {
-		if (source->system == 0)
+		if (source->system == 0 && pp->marker_warnings < 10) {
 			zc_warning(pp->diag, loc, "file \"%s\" linemarker ignored due to incorrect nesting", name);
+			pp->marker_warnings++;
+		}
 		return -1;
 	}
 
@@ -2404,6 +2468,10 @@ directive_pragma(
 		append_tokens(&text, line.items, line.count);
 		keep_line(pp, loc, &text);
 		zc_buf_free(&text);
+	} else if (class == PRAGMA_PACK) {
+		/* Drops the line, warning that the layout it asks for is not made. */
+		warn_pack_pragma(pp, loc);
+		warn_unknown_pragma(pp, loc, source->system);
 	} else if (class == PRAGMA_OTHER) {
 		/* Drops the line, saying so when asked to. */
 		warn_unknown_pragma(pp, loc, source->system);
@@ -2500,12 +2568,13 @@ directive_ident(
 /*
  * Tells which kind of pragma a line of tokens (after "#pragma", unexpanded) is.
  *
- * A first token "once" is #pragma once.  With openmp, "omp" makes an OpenMP
- * directive.  With loop_pragmas, ivdep, vector, novector and simd, and GCC
- * followed by ivdep, unroll or novector, make a loop pragma.  GCC followed
- * by target, push_options, pop_options, reset_options or visibility makes an
- * options pragma.  Everything else, including omp without openmp and a loop pragma without
- * loop_pragmas, is another line.
+ * A first token "once" is #pragma once, and "pack" is #pragma pack.  With
+ * openmp, "omp" makes an OpenMP directive.  With loop_pragmas, ivdep,
+ * vector, novector and simd, and GCC followed by ivdep, unroll or novector,
+ * make a loop pragma.  GCC followed by target, push_options, pop_options,
+ * reset_options or visibility makes an options pragma.  Everything else,
+ * including omp without openmp and a loop pragma without loop_pragmas, is
+ * another line.
  *
  * Procedure referenced: [OMP52] 3.1 (the pragma name omp starts a directive).
  */
@@ -2526,6 +2595,10 @@ classify_pragma(
 	/* once is understood by the preprocessor itself. */
 	if (first == pp->name_pragma_once)
 		return PRAGMA_ONCE;
+
+	/* Every form of pack: the packing is not carried out. */
+	if (first == pp->name_pack)
+		return PRAGMA_PACK;
 
 	/* An OpenMP directive. */
 	if (pp->options->openmp != 0 && first == pp->name_omp)
@@ -2632,6 +2705,22 @@ warn_unknown_pragma(
 
 	if (pp->options->warn_unknown_pragmas != 0)
 		zc_warning(pp->diag, loc, "unknown pragma ignored");
+}
+
+/*
+ * Warns that a #pragma pack line is not carried out, unless -Wno-pragmas
+ * stopped it.
+ *
+ * A line in a system header is warned about too: the layout of the
+ * structures declared there changes as silently as anywhere else.
+ */
+static void
+warn_pack_pragma(
+	struct pp_state *pp,
+	const struct zc_loc *loc)
+{
+	if (pp->options->no_warn_pragmas == 0)
+		zc_warning(pp->diag, loc, "#pragma pack ignored: the layout of structures and unions is not packed");
 }
 
 /*
@@ -3164,7 +3253,10 @@ pop_source(
 	struct pp_state *pp)
 {
 	struct pp_source *source;
+	struct pp_file_change *change;
+	const char *const *includer_slot;
 	const char **slot;
+	size_t marker_index;
 	int dropped;
 
 	source = pp->source;
@@ -3179,8 +3271,21 @@ pop_source(
 		zc_hash_put(&pp->guard_macros, source->path, strlen(source->path), slot);
 	}
 
-	/* Returns to the file that included it, which ends the search for the '(' of a macro named in the file left; leaving a file whose text is dropped is no change of the output's file. */
+	/* Unwinds any unclosed flag-1 line markers opened inside this file before leaving it. */
 	dropped = source->drop_text;
+	if (pp->keep_file_changes != 0 && dropped == 0 && source->marker_includers.count > 0) {
+		for (marker_index = source->marker_includers.count; marker_index > 0; marker_index--) {
+			includer_slot = zc_vec_at(&source->marker_includers, marker_index - 1);
+			change = zc_vec_push(&pp->file_changes);
+			change->file = *includer_slot;
+			change->line = 1;
+			change->depth = source->depth;
+			change->entered = 0;
+			change->system = source->system;
+		}
+	}
+
+	/* Returns to the file that included it, which ends the search for the '(' of a macro named in the file left; leaving a file whose text is dropped is no change of the output's file. */
 	pp->source = source->parent;
 	pp_source_free(source);
 	pp->lookahead_breaks++;
@@ -3481,6 +3586,10 @@ apply_pragma_operator_body(
 		pragma.depth = name->depth;
 		pp_unread(pp, &pragma, 1);
 		zc_buf_free(&text);
+	} else if (class == PRAGMA_PACK) {
+		/* Drops the pragma, warning that the layout it asks for is not made. */
+		warn_pack_pragma(pp, &name->loc);
+		warn_unknown_pragma(pp, &name->loc, system);
 	} else if (class == PRAGMA_OTHER) {
 		/* Drops the pragma, saying so when asked to. */
 		warn_unknown_pragma(pp, &name->loc, system);
@@ -3551,7 +3660,7 @@ install_predefines(
 			continue;
 		pp_define_option(pp, define->text, define->undefine);
 		if (define->undefine == 0) {
-			length = strcspn(define->text, "=");
+			length = strcspn(define->text, "=(");
 			macro = zc_hash_get(&pp->macros, define->text, length);
 			long_long = strstr(define->text, "long long");
 			if (long_long == NULL)

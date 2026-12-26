@@ -194,6 +194,13 @@ void kl_backend_tick(struct kl_backend *backend, uint64_t now_ms);
 int kl_backend_wait(const struct kl_backend *backend, uint64_t *due_ms);
 
 /*
+ * How many times a line to the session's manager found no memory and was
+ * kept to be sent again by kl_backend_tick (kl_backend_wait then names the
+ * time), since the backend opened.
+ */
+uint32_t kl_backend_session_deferred(const struct kl_backend *backend);
+
+/*
  * Tells whether every area of the backend wakes the host when it has
  * something (its threads write the wake descriptor, its descriptors are in
  * the poll), so that the host may wait for events alone: 1, or 0 when some

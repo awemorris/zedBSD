@@ -329,13 +329,12 @@ struct gpu_session {
 	void *backend;
 
 	/*
-	 * The kernel copy of a command stream (GPU_COMMAND, GPU_JOB_SUBMIT) up
-	 * to GPU_STREAM_KEPT_BYTES, kept from one stream to the next (stream_bytes
-	 * its size, 0 before the first); admission lets one stream use it at a
-	 * time, and no backend keeps it after its callback.
+	 * The kernel copy of a command stream (GPU_COMMAND, GPU_COMMAND_SUBMIT,
+	 * GPU_JOB_SUBMIT) up to GPU_STREAM_KEPT_BYTES, taken at open so that a
+	 * lack of memory does not refuse such a stream; admission lets one stream
+	 * use it at a time, and no backend keeps it after its callback.
 	 */
 	uint8_t *stream;
-	uint32_t stream_bytes;
 	struct gpu_resource *resources;
 	uint32_t resource_count;
 	uint64_t next_mapping_offset;
@@ -470,7 +469,7 @@ static struct spinlock gpu_registry_lock = {
 #define GPU_IOCTL_TIMING 0
 #endif
 
-/* The longest command stream whose kernel copy an open keeps for the next one. */
+/* The longest command stream that goes into the kernel copy an open keeps. */
 #define GPU_STREAM_KEPT_BYTES	16384U
 
 /*
@@ -2052,6 +2051,13 @@ gpu_open(
 	if (session == NULL)
 		return ENOMEM;
 
+	/* Short command streams are copied into storage taken now, so a later shortage cannot refuse them. */
+	session->stream = kern_malloc(GPU_STREAM_KEPT_BYTES);
+	if (session->stream == NULL) {
+		kern_free(session);
+		return ENOMEM;
+	}
+
 	/* Initializes both independent wait channels before publishing the open. */
 	waitq_init(&session->admission_waitq, "GPU session admission");
 	waitq_init(&session->completion_waitq, "GPU command completion");
@@ -2085,6 +2091,7 @@ gpu_open(
 
 	/* A failed admission has never entered the backend. */
 	if (error != 0) {
+		kern_free(session->stream);
 		kern_free(session);
 		return error;
 	}
@@ -5499,9 +5506,8 @@ gpu_transfer_ioctl(
 
 /*
  * Gives the kernel copy of a stream of bytes: the open's kept buffer when
- * the stream fits GPU_STREAM_KEPT_BYTES (made, or grown, at its first such
- * stream), else one of its own.  The caller is inside the open's
- * admission.  Returns 0 or ENOMEM.
+ * the stream fits GPU_STREAM_KEPT_BYTES, else one of its own.  The caller
+ * is inside the open's admission.  Returns 0 or ENOMEM.
  */
 static int
 gpu_stream_take(
@@ -5509,26 +5515,12 @@ gpu_stream_take(
 	uint32_t bytes,
 	void **buffer)
 {
-	uint8_t *grown;
-	uint32_t size;
-
 	/* A long stream gets storage of its own. */
 	if (bytes > GPU_STREAM_KEPT_BYTES) {
 		*buffer = kern_malloc(bytes);
 		if (*buffer == NULL)
 			return ENOMEM;
 		return 0;
-	}
-
-	/* The kept buffer, grown in whole kibibytes when the stream does not fit it. */
-	if (session->stream == NULL || session->stream_bytes < bytes) {
-		size = (bytes + 1023U) & ~1023U;
-		grown = kern_malloc(size);
-		if (grown == NULL)
-			return ENOMEM;
-		kern_free(session->stream);
-		session->stream = grown;
-		session->stream_bytes = size;
 	}
 
 	/* Succeeded: the stream goes into the kept buffer. */
@@ -5542,8 +5534,8 @@ gpu_stream_give(
 	struct gpu_session *session,
 	void *buffer)
 {
-	/* The kept buffer stays for the next stream. */
-	if (buffer == session->stream)
+	/* The kept buffer stays for the next stream; a stream without bytes has none. */
+	if (buffer == NULL || buffer == session->stream)
 		return;
 
 	/* Succeeded: storage of its own is freed. */
@@ -8881,14 +8873,14 @@ gpu_submit_ioctl(
 			return error;
 
 		/* The backend never receives a mutable userspace command address. */
-		command = kern_malloc(request.bytes);
-		if (command == NULL)
-			return ENOMEM;
+		error = gpu_stream_take(session, request.bytes, &command);
+		if (error != 0)
+			return error;
 
 		/* Copies the entire bounded stream before publishing any work. */
 		error = copyin(pointer, command, request.bytes);
 		if (error != 0) {
-			kern_free(command);
+			gpu_stream_give(session, command);
 			return error;
 		}
 	}
@@ -8896,14 +8888,14 @@ gpu_submit_ioctl(
 	/* Global identities prevent a foreign open's sequence from aliasing this one. */
 	error = gpu_handle_allocate(&request.sequence);
 	if (error != 0) {
-		kern_free(command);
+		gpu_stream_give(session, command);
 		return error;
 	}
 
 	/* Bounded embedded records retain their open through final backend drain. */
 	error = gpu_completion_reserve(session, request.sequence, &completion);
 	if (error != 0) {
-		kern_free(command);
+		gpu_stream_give(session, command);
 		return error;
 	}
 
@@ -8926,7 +8918,7 @@ gpu_submit_ioctl(
 			gpu_completion_observer_leave(completion, 0U, 0U);
 
 		/* No native owner received the staged command bytes. */
-		kern_free(command);
+		gpu_stream_give(session, command);
 		return error;
 	}
 
@@ -8953,7 +8945,7 @@ gpu_submit_ioctl(
 			gpu_completion_observer_leave(completion, 0U, 0U);
 
 		/* No native owner received the staged command bytes. */
-		kern_free(command);
+		gpu_stream_give(session, command);
 		return error;
 	}
 
@@ -8966,7 +8958,7 @@ gpu_submit_ioctl(
 		request.flags,
 		request.timeline,
 		completion);
-	kern_free(command);
+	gpu_stream_give(session, command);
 
 	/* Local stop waits until the native submission callback has returned. */
 	irq = spin_lock_irqsave(&gpu_registry_lock);

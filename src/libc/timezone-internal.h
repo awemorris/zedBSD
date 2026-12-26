@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 /*
  * Brings the time zone up to date with TZ and copies the names of the
@@ -22,6 +23,12 @@
  * tzset of another thread.
  */
 void __libc_timezone_names(char *standard, char *daylight, size_t size);
+
+/*
+ * Converts a time for a line of the system log: as localtime_r does, but a
+ * set-user-ID or set-group-ID program gets the system's zone whatever TZ is.
+ */
+struct tm *__libc_timezone_log_localtime(const time_t *value, struct tm *result);
 
 /*
  * One kind of local time a zone has had: the offset east of UTC, the

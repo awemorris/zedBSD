@@ -199,6 +199,17 @@ KEILAND_LINUX_CPPFLAGS_userland_desktop_browser_ := -Iuserland/desktop/browser
 KEILAND_LINUX_CPPFLAGS_userland_desktop_browser_shell_ := -Iuserland/desktop/browser
 $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.o,$(MIKUSCAPE_LINUX_PROGRAM_SOURCES)): | $(MIKUSCAPE_LINUX_HEADER_COPIES)
 
+# The commit the About card says (shell/about.c): only about.o takes it, and it is compiled again when the commit changes.
+MIKUSCAPE_LINUX_COMMIT := $(or $(ZEDBSD_GIT_COMMIT),$(shell git rev-parse --short=10 HEAD 2>/dev/null),unknown)
+MIKUSCAPE_LINUX_ABOUT_OBJECT := $(MIKUSCAPE_LINUX_BUILD)/obj/$(KEILAND_BROWSER_DIR)/shell/about.o
+.PHONY: MIKUSCAPE_LINUX_FORCE
+$(MIKUSCAPE_LINUX_BUILD)/build-commit: MIKUSCAPE_LINUX_FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(MIKUSCAPE_LINUX_COMMIT)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+$(MIKUSCAPE_LINUX_ABOUT_OBJECT): $(MIKUSCAPE_LINUX_BUILD)/build-commit
+$(MIKUSCAPE_LINUX_ABOUT_OBJECT): private KEILAND_LINUX_CPPFLAGS += -DSHELL_BUILD_COMMIT=\"$(MIKUSCAPE_LINUX_COMMIT)\"
+
 $(eval $(call KEILAND_LINUX_DATA,share/browser/start.html,$(KEILAND_BROWSER_DIR)/data/start.html))
 $(eval $(call KEILAND_LINUX_DATA,share/browser/about.html,$(KEILAND_BROWSER_DIR)/data/about.html))
 $(eval $(call KEILAND_LINUX_DATA,share/browser/text.html,$(KEILAND_BROWSER_DIR)/data/text.html))

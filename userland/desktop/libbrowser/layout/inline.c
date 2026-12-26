@@ -350,9 +350,11 @@ static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *b
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
 static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
+static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
-static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
+static int inline_hides_baseline(const struct layout_box *box);
+static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed, int atomic);
 static layout_unit inline_child_top(const struct layout_box *child, int placed);
 static int inline_border_baseline(const struct layout_box *box, layout_unit *baseline, int last, int placed);
 static void inline_reorder(struct layout_line *line, size_t count, const struct inline_bidi_context *bidi, size_t piece_start, size_t piece_end);
@@ -1713,6 +1715,7 @@ inline_cut_text(
 	int tab;
 	int apart;
 	int class;
+	int chinese;
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
@@ -1725,6 +1728,7 @@ inline_cut_text(
 	wrap_lines = 1;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
 		wrap_lines = 0;
+	chinese = box->style->language == CSS_LANGUAGE_CHINESE;
 
 	/* A new box or font ends the word before it (pieces have one font). */
 	font_changed = memcmp(&font, &cutter->font, sizeof(font));
@@ -1799,9 +1803,9 @@ inline_cut_text(
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
 		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-			opportunity = text_break_keep_all(cutter->previous, code_point);
+			opportunity = text_break_keep_all(cutter->previous, code_point, chinese);
 		else
-			opportunity = text_break_between(cutter->previous, code_point);
+			opportunity = text_break_between(cutter->previous, code_point, chinese);
 		inside = offset < ligature_end;
 		if (continues || inside)
 			opportunity = 0;
@@ -1969,11 +1973,12 @@ inline_add_atomic(
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		/* An inline flex or grid container stands on its first baseline instead. */
-		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID)
+		/* An inline flex, grid, or table container stands on its first baseline instead. */
+		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
+		    box->style->display == CSS_DISPLAY_INLINE_TABLE)
 			found = inline_first_baseline(box, &baseline, 0, 0);
 		else
-			found = inline_last_baseline(box, &baseline, 0, 0);
+			found = inline_last_baseline(box, &baseline, 0, 0, 1);
 		if (found) {
 			box->has_baseline = 1;
 			box->control_baseline = baseline;
@@ -2024,26 +2029,60 @@ inline_is_legend(
 }
 
 /*
+ * Tells whether layout containment keeps a box's baseline from the outside.
+ * A container type isolates the layout of its content too, but the baseline
+ * is still the content's.
+ */
+static int
+inline_hides_baseline(
+	const struct layout_box *box)
+{
+	unsigned contain;
+
+	/* A box without layout containment shows its baseline. */
+	contain = layout_containment(box);
+	if ((contain & 2U) == 0U)
+		return 0;
+
+	/* So does one that has it only as a query container. */
+	if (box->style->container_type != CSS_CONTAINER_NORMAL && (box->style->contain & 2U) == 0U &&
+	    box->style->content_visibility == 0 && !box->unskipped && !box->auto_skipped)
+		return 0;
+
+	/* The box is contained: it has no baseline for the others. */
+	return 1;
+}
+
+/*
  * Finds the baseline of a laid out block's last line in the normal flow,
  * searching its last blocks that have one, as a distance below the top of
  * its content box.  placed is 1 for a block inside one that kept the layout of
- * an earlier tree (inline_child_top).  Reports whether there is one.
+ * an earlier tree (inline_child_top).  atomic is 1 for the baseline an inline
+ * block stands on its line with, which a table in it has no part in.  Reports
+ * whether there is one.
  */
 static int
 inline_last_baseline(
 	const struct layout_box *box,
 	layout_unit *baseline,
 	int depth,
-	int placed)
+	int placed,
+	int atomic)
 {
 	const struct layout_box *child;
 	const struct layout_line *line;
 	layout_unit inner;
+	int contained;
 	int found;
 	int any;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* A box with layout containment exports no baseline. */
+	contained = inline_hides_baseline(box);
+	if (contained)
 		return 0;
 
 	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
@@ -2074,10 +2113,12 @@ inline_last_baseline(
 			return found;
 	}
 
-	/* A table row's baseline is the one its cells are aligned on: their first lines'. */
+	/* A table row's baseline is the one its baseline-aligned cells are aligned on: their first lines'. */
 	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
+			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
+				continue;
+			if (inline_cell_unaligned(child))
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
@@ -2115,9 +2156,11 @@ inline_last_baseline(
 			continue;
 		if (inline_is_legend(box, child))
 			continue;
+		if (atomic && child->style->display == CSS_DISPLAY_TABLE)
+			continue;
 
 		/* The child's own last baseline, moved into this box's content box. */
-		found = inline_last_baseline(child, &inner, depth + 1, placed);
+		found = inline_last_baseline(child, &inner, depth + 1, placed, atomic);
 		if (found) {
 			inner += inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP];
 			if (!any || !layout_multicol_wanted(box) || inner > *baseline)
@@ -2378,10 +2421,14 @@ inline_wrap_before(
 	int continues)
 {
 	int opportunity;
+	int chinese;
 
 	/* A line starts with the first piece, whatever comes before it. */
 	if (cutter->previous_box == NULL)
 		return 0;
+
+	/* The language of the text before the place decides which marks may begin a line. */
+	chinese = cutter->previous_box->style->language == CSS_LANGUAGE_CHINESE;
 
 	/* A space breaks where its own box lets lines wrap. */
 	if (cutter->space_box != NULL)
@@ -2399,9 +2446,9 @@ inline_wrap_before(
 	if (atomic || cutter->previous_atomic)
 		opportunity = 1;
 	else if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-		opportunity = text_break_keep_all(cutter->previous, first);
+		opportunity = text_break_keep_all(cutter->previous, first, chinese);
 	else
-		opportunity = text_break_between(cutter->previous, first);
+		opportunity = text_break_between(cutter->previous, first, chinese);
 	if (!opportunity)
 		return 0;
 
@@ -2952,7 +2999,7 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
-		if (!letters || offset >= piece->length || text_break_letters(last, code_point)) {
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point, piece->box->style->language == CSS_LANGUAGE_CHINESE)) {
 			fit = offset;
 			fit_width = whole;
 		}
@@ -3162,14 +3209,18 @@ inline_build_lines(
 			continue;
 		}
 
-		/* A line that starts inside boxes that repeat their borders and padding starts with their start sides. */
+		/*
+		 * A line that starts inside boxes that repeat their borders and padding starts with their start sides; their end
+		 * sides count against the room only where a word is cut between any two letters.
+		 */
 		close = 0;
 		if (clones) {
 			if (!opened) {
 				x += inline_clone_width(pieces, start, 1);
 				opened = 1;
 			}
-			close = inline_clone_width(pieces, index, 2);
+			if (inline_breaks_all(tree, &pieces[index]))
+				close = inline_clone_width(pieces, index, 2);
 		}
 
 		/* A preserved tab reaches the next tab stop. */
@@ -3340,7 +3391,7 @@ inline_build_lines(
 		wraps = 0;
 		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
 			wraps = pieces[index].wrap_before;
-		if (wraps && !pieces[index].space && clones)
+		if (wraps && clones && inline_breaks_all(tree, &pieces[index]))
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
 		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
@@ -3387,6 +3438,21 @@ inline_build_lines(
 		if (!pieces[index].space && (pieces[index].edge == 0 || pieces[index].edge == LAYOUT_EDGE_RUBY))
 			line_content = 1;
 		index++;
+	}
+
+	/* An empty block with an inside list marker still makes a line for the marker. */
+	if (lines.count == 0 && box->marker_length != 0 && box->style->list_style_inside) {
+		error = inline_place_floats(tree, box, floats, &walk, floats->count, cursor);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+		inline_room(tree, box, cursor, 0, 1, &line_left, &line_width, &line_room);
+		error = inline_finish_line(tree, box, pieces, 0, 0, 0, 0, lone, bidi, &cursor, &lines, 1, line_left, line_width, clones, 0);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
 	}
 
 	/* The floats left (those that waited, and those after the last piece) go below the last line. */
@@ -3522,7 +3588,7 @@ inline_finish_line(
 		end--;
 		unseen.hang_count++;
 	}
-	unseen.hang = pieces + end;
+	unseen.hang = pieces != NULL ? pieces + end : NULL;
 	if (!clones || end == start)
 		return inline_finish_pieces(tree, box, pieces, start, end, &unseen, bidi, start, end, cursor, lines, first_line, line_left, line_width, wrapped);
 	opening = (size_t)inline_clone_edges(pieces, start, 1, NULL, 0);
@@ -3649,6 +3715,7 @@ inline_finish_pieces(
 	struct layout_line line;
 	struct layout_fragment *fragment;
 	struct inline_reach *reach;
+	struct inline_reach strut;
 	struct inline_align_node node_room[INLINE_ALIGN_ROOM];
 	struct inline_align_node *nodes;
 	struct text_metrics metrics;
@@ -3656,6 +3723,9 @@ inline_finish_pieces(
 	struct text_glyph glyph;
 	struct css_length saved_line_height;
 	struct css_style *written;
+	const struct layout_box *marker_owner;
+	const struct layout_box *ruby;
+	const struct css_style *marker_style;
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
@@ -3682,7 +3752,10 @@ inline_finish_pieces(
 	layout_unit ruby_under;
 	layout_unit ruby_share;
 	layout_unit push;
+	layout_unit marker_gap;
 	int align;
+	int has_marker;
+	int marker_rtl;
 	int error;
 
 	/* Trailing spaces hang past the line and are dropped (preserved ones too where the narrowest width is measured). */
@@ -3780,11 +3853,13 @@ inline_finish_pieces(
 
 			/*
 			 * In a vertical line of upright-or-mixed text the central baseline is
-			 * the one that aligns: a replaced box is centered on the strut's middle.
+			 * the one that aligns: an atomic inline without a baseline is centered
+			 * on the strut's middle.
 			 */
 			if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-			    box->physical_style->writing_sideways == 0 && !pieces[index].box->has_baseline &&
-			    pieces[index].box->kind == LAYOUT_REPLACED && pieces[index].box->control == DOM_CONTROL_NONE) {
+			    box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS &&
+			    !pieces[index].box->has_baseline &&
+			    pieces[index].box->control == DOM_CONTROL_NONE) {
 				layout_unit whole;
 
 				whole = fragment->ascent + fragment->descent;
@@ -3797,10 +3872,21 @@ inline_finish_pieces(
 			continue;
 		}
 
-		/* The room beside a ruby's base reaches nowhere: its annotation is placed when the line is aligned. */
+		/*
+		 * The room beside a ruby's base reaches nowhere: its annotation is placed when the line is aligned.  It does
+		 * not keep the line up to the baseline either, where the ruby's own strut stops short of that.
+		 */
 		if (pieces[index].edge == LAYOUT_EDGE_RUBY_GAP || pieces[index].edge == LAYOUT_EDGE_RUBY) {
-			if (pieces[index].edge == LAYOUT_EDGE_RUBY)
+			ruby = pieces[index].box;
+			if (pieces[index].edge == LAYOUT_EDGE_RUBY) {
 				ruby_count++;
+				ruby = ruby->parent;
+			}
+			inline_box_strut(tree, box, first_line ? box->first_line_style : NULL, ruby, &strut);
+			if (strut.above < 0)
+				reach[line.fragment_count - 1U].above = strut.above;
+			if (strut.below < 0)
+				reach[line.fragment_count - 1U].below = strut.below;
 			x += pieces[index].width;
 			continue;
 		}
@@ -3839,17 +3925,34 @@ inline_finish_pieces(
 
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
+	has_marker = 0;
+	marker_rtl = 0;
+	marker_gap = 0;
 
-	/* A list item's marker hangs to the left of its first line. */
+	/* A list item's marker hangs outside its first line's start edge, using the list item's (or ::marker's) style. */
 	if (first_line && box->marker_length != 0) {
+		marker_owner = box;
+		while (marker_owner != NULL && marker_owner->style->display != CSS_DISPLAY_LIST_ITEM)
+			marker_owner = marker_owner->parent;
+		if (marker_owner == NULL)
+			marker_owner = box;
+		marker_style = marker_owner->marker_style != NULL ? marker_owner->marker_style : marker_owner->style;
+		has_marker = 1;
+		if (!box->vertical_inline &&
+		    box->physical_style == NULL &&
+		    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    marker_owner->physical_style == NULL &&
+		    marker_owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    marker_owner->style->direction == CSS_DIRECTION_RTL)
+			marker_rtl = 1;
 		fragment = &line.fragments[line.fragment_count];
 		line.fragment_count++;
-		layout_font_of(tree, box->style, &font);
+		layout_font_of(tree, marker_style, &font);
 		fragment->box = box;
 		fragment->text = box->marker;
 		fragment->length = box->marker_length;
 		fragment->font = font;
-		fragment->color = box->style->paint_color;
+		fragment->color = marker_style->text_fill_set ? marker_style->text_fill_color : marker_style->paint_color;
 		fragment->width = 0;
 
 		/* The marker is as wide as its characters. */
@@ -3864,24 +3967,29 @@ inline_finish_pieces(
 			fragment->width += glyph.advance_units;
 		}
 
-		/* It ends a space's width before the content's left edge. */
+		/* It ends a space's width before the content's start edge. */
 		error = text_glyph(tree->text, &font, 0x20U, 0, &glyph);
 		if (error != 0) {
 			free(reach);
 			return error;
 		}
+		marker_gap = glyph.advance_units;
 
-		/* Its right edge is that space before the content. */
-		fragment->x = -(fragment->width + glyph.advance_units);
+		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
+		fragment->x = -(fragment->width + marker_gap);
 
 		/* An inside marker starts the line, and the content follows it. */
 		if (box->style->list_style_inside) {
 			layout_unit inside_shift;
 
-			inside_shift = fragment->width + glyph.advance_units;
-			for (index = 0; index < piece_count; index++)
-				line.fragments[index].x += inside_shift;
-			fragment->x = 0;
+			inside_shift = fragment->width + marker_gap;
+			if (!marker_rtl) {
+				for (index = 0; index < piece_count; index++)
+					line.fragments[index].x += inside_shift;
+				fragment->x = 0;
+			} else {
+				fragment->x = x + marker_gap;
+			}
 			x += inside_shift;
 		}
 
@@ -4049,6 +4157,14 @@ inline_finish_pieces(
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = line_left + room;
 
+	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
+	if (has_marker && marker_rtl) {
+		if (box->style->list_style_inside)
+			line.fragments[piece_count].x = x - line.fragments[piece_count].width;
+		else
+			line.fragments[piece_count].x = (line_left + line_width + marker_gap) - line.left;
+	}
+
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
 	error = inline_mark_ellipsis(tree, box, &line, first_line, x, line_left, line_width);
 	if (error != 0) {
@@ -4080,9 +4196,9 @@ inline_finish_pieces(
 		}
 	}
 
-	/* What an annotation under the line reaches past its bottom. */
+	/* What an annotation under the line reaches past its bottom, which a small line height puts above the baseline. */
 	line.ruby_under = 0;
-	if (ruby_under > below)
+	if (ruby_under > 0 && ruby_under > below)
 		line.ruby_under = ruby_under - below;
 	line.y = *cursor + push;
 	*cursor = line.y + line.height;
@@ -4463,6 +4579,7 @@ inline_ruby_push(
 	layout_unit *push)
 {
 	layout_unit room;
+	layout_unit past;
 	layout_unit top;
 	layout_unit bottom;
 	layout_unit reach;
@@ -4470,9 +4587,14 @@ inline_ruby_push(
 	int found;
 	int error;
 
-	/* Nothing is over this line, and nothing under the line above. */
+	/* What is over the line past its top (nothing without an annotation, even when a small line height puts the top under the baseline). */
 	*push = 0;
-	if (over <= line->baseline && (above == NULL || above->ruby_under <= 0))
+	past = 0;
+	if (over > 0 && over > line->baseline)
+		past = over - line->baseline;
+
+	/* Nothing is over this line, and nothing under the line above. */
+	if (past == 0 && (above == NULL || above->ruby_under <= 0))
 		return 0;
 
 	/* The room over the line: under the text of the line above, or the block's own over its first line. */
@@ -4491,8 +4613,8 @@ inline_ruby_push(
 		room = 0;
 
 	/* What the room does not take moves the line down. */
-	if (over - line->baseline > room)
-		*push = over - line->baseline - room;
+	if (past > room)
+		*push = past - room;
 
 	/* The room this line leaves over its text, for the annotations under the line above. */
 	if (above == NULL || above->ruby_under <= 0)
@@ -4525,7 +4647,9 @@ inline_ruby_room_under(
 {
 	struct layout_fragment strut;
 	layout_unit up;
+	layout_unit down;
 	layout_unit bottom;
+	layout_unit least;
 	int found;
 	int error;
 
@@ -4534,15 +4658,28 @@ inline_ruby_room_under(
 	if (error != 0)
 		return error;
 
-	/* One of no text has the room its own font leaves. */
-	if (!found) {
-		memset(&strut, 0, sizeof(strut));
-		strut.edge = 1;
-		layout_font_of(tree, box->style, &strut.font);
-		error = layout_ruby_em(tree, &strut, &up, &bottom);
-		if (error != 0)
-			return error;
-	}
+	/* The block's own font. */
+	memset(&strut, 0, sizeof(strut));
+	strut.edge = 1;
+	layout_font_of(tree, box->style, &strut.font);
+	error = layout_ruby_em(tree, &strut, &up, &down);
+	if (error != 0)
+		return error;
+
+	/* One of no text has the room that font leaves. */
+	if (!found)
+		bottom = down;
+
+	/*
+	 * Text raised off the baseline leaves no more than the baseline does: the middle of the font in a vertical line of
+	 * upright-or-mixed text.
+	 */
+	least = 0;
+	if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		least = (down - up) / 2;
+	if (bottom < least)
+		bottom = least;
 
 	/* What is under the text, unless an annotation is there, and the gap below the line. */
 	*room = above->height - above->baseline - bottom;
@@ -4615,6 +4752,7 @@ inline_mark_ellipsis(
 	layout_unit line_width)
 {
 	const struct layout_box *owner;
+	unsigned clip_axes;
 	int error;
 
 	/* The block whose text-overflow and overflow say whether the line ends with an ellipsis. */
@@ -4624,8 +4762,11 @@ inline_mark_ellipsis(
 	    box->parent->style->display != CSS_DISPLAY_GRID && box->parent->style->display != CSS_DISPLAY_INLINE_GRID)
 		owner = box->parent;
 
+	/* Finds which axes the owning block clips, including paint containment. */
+	clip_axes = layout_clip_axes(owner);
+
 	/* Nothing to mark unless the line overflows a clipping block that asks for it, in a left-to-right horizontal line. */
-	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS || !layout_clips(owner))
+	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS || (clip_axes & LAYOUT_CLIP_X) == 0U)
 		return 0;
 	if (box->vertical_inline || box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
@@ -6741,6 +6882,42 @@ layout_strut(
 }
 
 /*
+ * The height of a line with nothing on it around a box: the furthest reaches above and below the baseline of the struts of
+ * the inline boxes around the box and of the block containing them, added.  A line height smaller than the glyphs puts one
+ * of a strut's reaches on the other side of the baseline (it is negative), so the first strut is taken as it is.
+ */
+layout_unit
+layout_empty_line_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *owner;
+	layout_unit above;
+	layout_unit below;
+	layout_unit over;
+	layout_unit under;
+	int held;
+
+	/* The inline boxes around it, and the first box outside them. */
+	above = 0;
+	below = 0;
+	held = 0;
+	for (owner = box->parent; owner != NULL; owner = owner->parent) {
+		inline_line_height(tree, owner->style, &over, &under);
+		if (!held || over > above)
+			above = over;
+		if (!held || under > below)
+			below = under;
+		held = 1;
+		if (owner->kind != LAYOUT_INLINE)
+			break;
+	}
+
+	/* Succeeded: the two reaches together. */
+	return above + below;
+}
+
+/*
  * Measures how far a piece's line reaches above and below the baseline.
  *
  * With line-height: normal, a word drawn partly in the fallback face, the
@@ -7665,7 +7842,20 @@ inline_child_top(
 	return placed ? layout_placed_top(child) : child->y;
 }
 
-/* A row of cells without lines: the baseline is the bottom of its first cell's padding box. */
+/*
+ * Tells whether a table cell stays out of its row's baseline: one aligned to
+ * the top, the middle or the bottom (any other vertical alignment is the
+ * baseline's in a cell, CSS 2.2 section 17.5.3).
+ */
+static int
+inline_cell_unaligned(
+	const struct layout_box *cell)
+{
+	return cell->style->vertical_align == CSS_VALIGN_TOP || cell->style->vertical_align == CSS_VALIGN_MIDDLE ||
+	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
+}
+
+/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box. */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -7675,9 +7865,9 @@ inline_row_synthesized(
 	const struct layout_box *cell;
 
 	for (cell = row->first_child; cell != NULL; cell = cell->next) {
-		if (cell->out_of_flow || cell->kind != LAYOUT_BLOCK)
+		if (cell->out_of_flow || (cell->kind != LAYOUT_BLOCK && cell->kind != LAYOUT_ANONYMOUS_BLOCK))
 			continue;
-		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height + cell->padding[CSS_BOTTOM];
+		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
 		return 1;
 	}
 	return 0;
@@ -7697,7 +7887,7 @@ layout_inner_baselines(
 	*last = 0;
 	if (inline_first_baseline(box, first, 0, 0))
 		found |= 1U;
-	if (inline_last_baseline(box, last, 0, 0))
+	if (inline_last_baseline(box, last, 0, 0, 0))
 		found |= 2U;
 	return found;
 }
@@ -7712,10 +7902,16 @@ inline_first_baseline(
 {
 	const struct layout_box *child;
 	layout_unit inner;
+	int contained;
 	int found;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* A box with layout containment exports no baseline. */
+	contained = inline_hides_baseline(box);
+	if (contained)
 		return 0;
 
 	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
@@ -7746,10 +7942,12 @@ inline_first_baseline(
 			return found;
 	}
 
-	/* A table row's baseline is its cells' first lines' (a row of cells without lines stands on its first cell's padding box's bottom). */
+	/* A table row's baseline is its baseline-aligned cells' first lines' (otherwise its first cell's bottom content edge). */
 	if (box->style->display == CSS_DISPLAY_TABLE_ROW) {
 		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
+			if (child->out_of_flow || (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK))
+				continue;
+			if (inline_cell_unaligned(child))
 				continue;
 			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
 				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
@@ -7785,19 +7983,111 @@ inline_first_baseline(
 	return 0;
 }
 
+/* Counts the lines of a textarea's current value and reports the height of one line. */
+static size_t
+inline_textarea_lines(
+	const struct layout_box *box,
+	layout_unit *line_height)
+{
+	struct dom_element *element;
+	const struct vm_string *attr;
+	struct wb_units units;
+	size_t lines;
+	size_t index;
+	int rows;
+	uint16_t ch;
+
+	/* Reads the rows attribute (default 2) to recover one line's height from natural_height. */
+	rows = 2;
+	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)box->node;
+		attr = dom_attribute_ascii(element, "rows");
+		if (attr != NULL) {
+			int parsed;
+
+			parsed = 0;
+			for (index = 0; index < attr->length; index++) {
+				ch = vm_string_at(attr, index);
+				if (ch < '0' || ch > '9')
+					break;
+				if (parsed < 10000)
+					parsed = parsed * 10 + (int)(ch - '0');
+			}
+			if (parsed > 0)
+				rows = parsed;
+		}
+	}
+	*line_height = rows > 0 ? box->natural_height / (layout_unit)rows : 0;
+
+	/* Counts hard line breaks in the textarea's value (at least one line). */
+	lines = 1U;
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return lines;
+	wb_units_init(&units);
+	if (dom_control_value((struct dom_element *)box->node, &units) == 0) {
+		for (index = 0; index < units.length; index++) {
+			ch = units.data[index];
+			if (ch == '\n') {
+				lines++;
+			} else if (ch == '\r') {
+				lines++;
+				if (index + 1U < units.length && units.data[index + 1U] == '\n')
+					index++;
+			}
+		}
+	}
+	wb_units_release(&units);
+
+	/* Succeeded: reports the line count. */
+	return lines;
+}
+
 /*
  * Finds a replaced box's baseline as a distance below the top of its border
- * box: a control's text's (its first line's in a textarea).  Reports whether
- * it has one (an image or a control without text has none).
+ * box: a control's text's (its first or last line's in a textarea or list-box
+ * select).  Reports whether it has one (an image or a control without text has
+ * none).
  */
 static int
 inline_replaced_baseline(
 	const struct layout_box *box,
-	layout_unit *baseline)
+	layout_unit *baseline,
+	int last)
 {
+	const struct layout_list_row *row;
+	layout_unit extent;
+	layout_unit line_height;
+	layout_unit y;
+	size_t lines;
+
+	/* A list-box select exports its first or last option's baseline, clamped to its border box. */
+	if (box->control == DOM_CONTROL_SELECT && box->list_rows != NULL && box->list_rows->count > 0U) {
+		row = &box->list_rows->row[last ? box->list_rows->count - 1U : 0U];
+		y = box->border[CSS_TOP] + box->padding[CSS_TOP] + row->y + row->text_y + (row->line * 79) / 100;
+		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (y < 0)
+			y = 0;
+		if (y > extent)
+			y = extent;
+		*baseline = y;
+		return 1;
+	}
 	if (box->control == DOM_CONTROL_NONE || !box->has_baseline)
 		return 0;
-	*baseline = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+
+	/* A textarea's last baseline is its last line's, clamped to its border box when scrolling. */
+	y = box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
+	if (last && box->control == DOM_CONTROL_TEXTAREA) {
+		lines = inline_textarea_lines(box, &line_height);
+		if (lines > 1U && line_height > 0)
+			y += (layout_unit)(lines - 1U) * line_height;
+		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (y < 0)
+			y = 0;
+		if (y > extent)
+			y = extent;
+	}
+	*baseline = y;
 	return 1;
 }
 
@@ -7824,13 +8114,19 @@ inline_border_baseline(
 {
 	layout_unit extent;
 	layout_unit inner;
+	int contained;
 	int found;
+
+	/* A box with layout containment exports no baseline. */
+	contained = inline_hides_baseline(box);
+	if (contained)
+		return 0;
 
 	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
-		return inline_replaced_baseline(box, baseline);
+		return inline_replaced_baseline(box, baseline, last);
 	if (last)
-		found = inline_last_baseline(box, &inner, 0, placed);
+		found = inline_last_baseline(box, &inner, 0, placed, 0);
 	else
 		found = inline_first_baseline(box, &inner, 0, placed);
 	if (!found)
@@ -7886,7 +8182,13 @@ inline_vertical_baseline(
 	const struct layout_line *line;
 	layout_unit centre;
 	layout_unit inner;
+	int contained;
 	int found;
+
+	/* A box with layout containment exports no baseline. */
+	contained = inline_hides_baseline(box);
+	if (contained)
+		return 0;
 
 	/* A replaced box has no baseline. */
 	if (box->replaced)
@@ -7966,7 +8268,13 @@ inline_logical_central(
 	const struct layout_box *child;
 	const struct layout_line *line;
 	layout_unit inner;
+	int contained;
 	int found;
+
+	/* A box with layout containment exports no baseline. */
+	contained = inline_hides_baseline(box);
+	if (contained)
+		return 0;
 
 	if (box->replaced)
 		return 0;

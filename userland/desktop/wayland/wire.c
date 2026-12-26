@@ -275,7 +275,19 @@ kwl_flush(
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				return 0;
 
+			/*
+			 * No memory for the write now: the packets and their
+			 * descriptors stay queued, and the loop leaves the
+			 * connection a little before it tries again.
+			 */
+			if (errno == ENOMEM || errno == ENOBUFS) {
+				client->retry_ms = kwl_milliseconds() + KWL_RETRY_MS;
+				client->server->short_count[KWL_SHORT_SEND]++;
+				return 0;
+			}
+
 			/* Other socket failures terminate this connection. */
+			client->io_errno = errno;
 			return errno;
 		}
 
@@ -356,7 +368,15 @@ kwl_read(
 		if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
 			return 0;
 
+		/* No memory for the read now: the requests stay in the socket, and the loop reads them a little later. */
+		if (errno == ENOMEM || errno == ENOBUFS) {
+			client->retry_ms = kwl_milliseconds() + KWL_RETRY_MS;
+			client->server->short_count[KWL_SHORT_RECEIVE]++;
+			return 0;
+		}
+
 		/* Other socket errors withdraw this client's objects. */
+		client->io_errno = errno;
 		return errno;
 	}
 

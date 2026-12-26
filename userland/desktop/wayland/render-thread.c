@@ -1231,8 +1231,10 @@ render_reap(
 	completion->outcome.completed_us = render_now_us(render);
 
 	/* Done, or its wait failed (the compositor's failure): the others move up. */
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
 		completion->outcome.result = result;
+		completion->outcome.part = KWL_RENDER_AT_WAIT;
+	}
 	for (index = 1U; index < render->flight_count; index++)
 		render->flights[index - 1U] = render->flights[index];
 	render->flight_count--;

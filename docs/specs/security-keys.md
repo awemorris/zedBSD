@@ -2,12 +2,14 @@
 
 Status: specification
 
+Which program uses these devices for what, and which of them a new program
+uses, is in [Security keys and account sign-in](../architecture/passkey.md).
+
 zedBSD gives programs two device interfaces for FIDO security keys and smart
 cards. Both are used through `open`, `read`, `write`, `poll` and `ioctl`. The
-library that speaks CTAP on top of them, `libpasskey`
-([`userland/base/libpasskey`](../../userland/base/libpasskey)), is a separate
-component; `/usr/sbin/passkey` ([`userland/base/passkey`](../../userland/base/passkey))
-is its command.
+code that speaks CTAP on top of them, `libpasskey`
+([`userland/base/libpasskey`](../../userland/base/libpasskey)), is a set of
+sources that `passkey-fido2`, `fidoctl` and the compositor compile in.
 
 | Node | Header | Carries |
 | --- | --- | --- |

@@ -482,14 +482,15 @@ vm_commit_wmin(
 }
 
 /*
- * Gives T and P, Wmin and the reserve for the superuser.
+ * Gives T and P, Wmin, the reserve for the superuser and the kernel's share.
  *
  * T is what the books may hand out when swap can take the anonymous pages
  * back: the RAM past the reserve, and the swap.  P is what may be pinned,
  * which swap cannot hold, so it is the RAM past the reserve less Wmin.  The
  * reserve for the superuser is a thirty-second of the RAM between 32 MiB
  * and 256 MiB for T, a quarter of that for P, and at most a quarter of the
- * limit it comes out of.
+ * limit it comes out of.  The kernel's share of T is a sixty-fourth of the
+ * RAM between 16 and 64 MiB, at most an eighth of T.
  */
 struct vm_commit_limits
 vm_commit_limits_from_reserve(
@@ -501,6 +502,7 @@ vm_commit_limits_from_reserve(
 	struct vm_commit_limits limits;
 	uint64_t usable;
 	uint64_t root_wanted;
+	uint64_t share_wanted;
 
 	/* Counts the RAM that the books may hand out and the swap on top of it. */
 	usable = vm_logic_sub(r0_pages, rres_pages);
@@ -519,17 +521,48 @@ vm_commit_limits_from_reserve(
 	limits.root_t = vm_logic_min(root_wanted, limits.t_limit / 4U);
 	limits.root_p = vm_logic_min(limits.root_t / 4U, limits.p_limit / 4U);
 
+	/* Sets the kernel's share: a sixty-fourth of the RAM, kept between 16 and 64 MiB. */
+	share_wanted = ram_pages / 64U;
+	share_wanted = vm_logic_max(share_wanted, VM_COMMIT_MIB_PAGES(16U));
+	share_wanted = vm_logic_min(share_wanted, VM_COMMIT_MIB_PAGES(64U));
+
+	/* Caps it at an eighth of T, so that a small machine still gives its users most of it. */
+	limits.kernel_share = vm_logic_min(share_wanted, limits.t_limit / 8U);
+
 	/* Succeeded: the limits. */
 	return limits;
+}
+
+/*
+ * Gives the kernel's share that a pin of this many pages must leave free.
+ *
+ * A pin of up to VM_COMMIT_SMALL_PIN_PAGES draws on the share.  A larger one
+ * is held to the line of user memory, so that the big objects of one process
+ * do not use up what the small allocations of others need.
+ */
+uint64_t
+vm_commit_pin_share(
+	const struct vm_commit_limits *limits,
+	uint64_t pages)
+{
+	/* A small pin leaves nothing of the share. */
+	if (pages <= VM_COMMIT_SMALL_PIN_PAGES)
+		return 0;
+
+	/* Succeeded: a large one leaves the whole share. */
+	return limits->kernel_share;
 }
 
 /*
  * Decides whether adding anon and pinned pages stays inside the limits.
  *
  * The superuser and the kernel may use the whole of T and P.  An ordinary
- * user stops short of them by the reserve.  user_refused (may be NULL) is
- * set when an ordinary user is refused something the superuser would get,
- * which is the case the reserve exists for.
+ * user stops short of them by the reserve.  A user's request that reserves
+ * anonymous memory stops the kernel's share further short of T; one that
+ * only pins leaves share of it, which vm_commit_pin_share() gives.
+ * user_refused (may be NULL) is set when an ordinary user is refused
+ * something the superuser would get, which is the case the reserve exists
+ * for.
  */
 enum vm_commit_check
 vm_commit_limit_check(
@@ -539,10 +572,12 @@ vm_commit_limit_check(
 	uint64_t pinned,
 	uint64_t add_anon,
 	uint64_t add_pinned,
+	uint64_t share,
 	unsigned *user_refused)
 {
 	enum vm_commit_check priv_answer;
 	enum vm_commit_check user_answer;
+	uint64_t user_share;
 	uint64_t user_t_limit;
 	uint64_t user_p_limit;
 
@@ -557,8 +592,13 @@ vm_commit_limit_check(
 	if (actor == VM_COMMIT_ACTOR_PRIV)
 		return priv_answer;
 
-	/* Asks what an ordinary user is told: the limits less the reserve for the superuser. */
-	user_t_limit = vm_logic_sub(limits->t_limit, limits->root_t);
+	/* Anonymous memory always leaves the whole of the kernel's share. */
+	user_share = share;
+	if (add_anon > 0)
+		user_share = limits->kernel_share;
+
+	/* Asks what an ordinary user is told: the limits less the reserve for the superuser, and T less the share too. */
+	user_t_limit = vm_logic_sub(vm_logic_sub(limits->t_limit, limits->root_t), user_share);
 	user_p_limit = vm_logic_sub(limits->p_limit, limits->root_p);
 	user_answer = vm_commit_check_against(user_t_limit, user_p_limit, anon, pinned, add_anon, add_pinned);
 
@@ -1156,7 +1196,7 @@ vm_pinned_try_add(
 	enum vm_commit_check answer;
 
 	/* Asks the limits with the total that is pinned now. */
-	answer = vm_commit_limit_check(actor, limits, anon, vm_pinned_total(book), 0, pages, user_refused);
+	answer = vm_commit_limit_check(actor, limits, anon, vm_pinned_total(book), 0, pages, vm_commit_pin_share(limits, pages), user_refused);
 
 	/* Pins only when the limits allow it. */
 	if (answer == VM_COMMIT_CHECK_OK)

@@ -29,8 +29,9 @@
 #define SESSIOND_DELAY_MAX		16U
 
 /*
- * /usr/sbin/passkey, and how long sessiond lets it run (its own deadline and 5
- * seconds more; a key's touch waits longer), then its grace after TERM.
+ * /usr/sbin/passkey, and how long sessiond lets it run (passkey sets no
+ * limit of its own on a password or a PIN; a key's work waits longer, for
+ * the touch), then its grace after TERM.
  * The host test sets its own.
  */
 #ifndef SESSIOND_PASSKEY

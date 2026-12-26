@@ -56,6 +56,7 @@
 #define REG_TRANSFER_MODE 0x0c
 #define REG_COMMAND 0x0e
 #define REG_RESPONSE0 0x10
+#define REG_RESPONSE3 0x1c
 #define REG_BUFFER 0x20
 #define REG_PRESENT 0x24
 #define REG_HOST_CONTROL 0x28
@@ -146,6 +147,30 @@
 #define CARD_STATE_PROGRAM 7U
 #define CARD_READY_FOR_DATA 0x00000100U
 
+/*
+ * The error bits of the card status that fail a read or a write.
+ *
+ * Values referenced: Linux v7.2 include/linux/mmc/mmc.h (R1_OUT_OF_RANGE,
+ * R1_ADDRESS_ERROR, R1_BLOCK_LEN_ERROR, R1_WP_VIOLATION,
+ * R1_CARD_ECC_FAILED, R1_CC_ERROR, R1_ERROR) and drivers/mmc/core/block.c
+ * (CMD_ERRORS: which of them a transfer looks at).
+ *
+ * A CRC error of the command or an illegal command (0x00800000 and
+ * 0x00400000) tells of the command before this one, and a card with no
+ * transfer to stop sets the latter at the CMD12 of a recovery; neither
+ * fails a transfer.  A locked card and the erase and CSD bits are not of a
+ * transfer either.
+ *
+ * Unlike the source, which never looks at the out-of-range bit of a run
+ * without a length told in advance, a run is failed for it unless the run
+ * ends at the end of the card: there it only tells of the block after.
+ */
+#define CARD_OUT_OF_RANGE 0x80000000U
+#define CARD_COM_CRC_ERROR 0x00800000U
+#define CARD_ILLEGAL_COMMAND 0x00400000U
+#define CARD_ERRORS (CARD_OUT_OF_RANGE | 0x40000000U | 0x20000000U | 0x04000000U | \
+		     0x00200000U | 0x00100000U | 0x00080000U)
+
 /* The bits of the operating conditions ACMD41 answers with: powered up, and high capacity. */
 #define OCR_POWERED_UP 0x80000000U
 #define OCR_HIGH_CAPACITY 0x40000000U
@@ -233,6 +258,12 @@
  */
 #define SD_INIT_ATTEMPTS 3U
 #define SD_INIT_PAUSE_MICROSECONDS 10000U
+
+/* How many times ACMD6 is tried after a bus error before reinitializing from CMD0. */
+#define SD_ACMD6_ATTEMPTS 3U
+
+/* How many times CMD8 is tried to survive a dropped voltage check answer. */
+#define SD_CMD8_ATTEMPTS 3U
 
 /*
  * How many CMD55s in a row an empty slot is allowed to leave unanswered
@@ -422,7 +453,8 @@ static void note_transfer(struct sdhci_unit *unit);
 static int transfer_is_recent(struct sdhci_unit *unit);
 static int reinitialize_card(struct sdhci_unit *unit);
 static void pause_bring_up(const struct sdhci_unit *unit, unsigned microseconds);
-static int controller_init(struct sdhci_unit *unit);
+static int controller_init(struct sdhci_unit *unit, int try_four_bit);
+static int configure_bus_width(struct sdhci_unit *unit, int try_four_bit);
 static int set_clock(struct sdhci_unit *unit, uint64_t target);
 static void read_long_response(const struct sdhci_unit *unit, uint32_t response[RESPONSE_WORDS]);
 static uint32_t csd_field(const uint32_t response[RESPONSE_WORDS], unsigned bit, unsigned width);
@@ -431,7 +463,9 @@ static int command(struct sdhci_unit *unit, uint32_t index, uint32_t argument, u
 static int app_command(struct sdhci_unit *unit, uint32_t command_index, uint32_t argument, uint16_t flags, uint32_t *response);
 static int wait_bits(struct sdhci_unit *unit, unsigned reg, uint32_t mask, uint32_t expected);
 static int wait_interrupt(struct sdhci_unit *unit, uint32_t wanted, unsigned seconds);
+static int check_card_status(struct sdhci_unit *unit, uint32_t status, uint32_t ignored);
 static int transfer_blocks(struct sdhci_unit *unit, int write, uint64_t block, uint32_t count, void *buffer);
+static int wait_programmed(struct sdhci_unit *unit, uint32_t ignored);
 static int transfer_block_recovering(struct sdhci_unit *unit, int write, uint64_t block, void *buffer);
 static int transfer_run_recovering(struct sdhci_unit *unit, int write, uint64_t block, uint32_t count, uint8_t *data);
 static int restore_card(struct sdhci_unit *unit);
@@ -921,6 +955,8 @@ bring_up_card(
 	uint32_t present;
 	uint32_t status;
 	uint16_t version;
+	unsigned attempt;
+	int try_four_bit;
 	int quiet;
 	int error;
 
@@ -950,8 +986,17 @@ bring_up_card(
 			  (unsigned)version);
 	}
 
-	/* Resets the controller and brings the card to the transfer state. */
-	error = controller_init(unit);
+	/* Resets the controller and brings the card to the transfer state, again after an answer that one bad bit can spoil. */
+	for (attempt = 1;; attempt++) {
+		try_four_bit = 1;
+		if (attempt == SD_INIT_ATTEMPTS)
+			try_four_bit = 0;
+		error = controller_init(unit, try_four_bit);
+		if (error != EIO || attempt == SD_INIT_ATTEMPTS)
+			break;
+	}
+
+	/* A card that never came up is reported. */
 	if (error != 0) {
 		if (!quiet) {
 			status = read_register32(unit, REG_INT_STATUS);
@@ -1031,6 +1076,7 @@ initialize_checked(
 	int last)
 {
 	int recent;
+	int try_four_bit;
 	int error;
 
 	/* A unit given up stays given up, and a transfer meanwhile answers for the card. */
@@ -1041,7 +1087,10 @@ initialize_checked(
 		return 0;
 
 	/* Initializes the card, which only the card of the disk passes. */
-	error = controller_init(unit);
+	try_four_bit = 1;
+	if (last)
+		try_four_bit = 0;
+	error = controller_init(unit, try_four_bit);
 	if (error == 0)
 		return 0;
 
@@ -1096,12 +1145,14 @@ transfer_is_recent(
  * The card is identified at 400 kHz (CMD0, CMD8, ACMD41, CMD2, CMD3), its
  * CSD is read for its size (CMD9), it is selected (CMD7), an older card is
  * told the block length (CMD16), and the clock goes up to the transfer
- * clock.  The four-line bus is asked for last (ACMD6); a card that refuses
- * it stays on one line.
+ * clock.  The four-line bus is asked for last (ACMD6) unless try_four_bit
+ * is zero; only an explicit R1 refusal keeps the card on one line without
+ * returning an error to reinitialize from CMD0.
  */
 static int
 controller_init(
-	struct sdhci_unit *unit)
+	struct sdhci_unit *unit,
+	int try_four_bit)
 {
 	uint32_t cid[RESPONSE_WORDS];
 	uint32_t csd[RESPONSE_WORDS];
@@ -1109,9 +1160,11 @@ controller_init(
 	uint64_t blocks;
 	uint32_t structure;
 	uint32_t response;
-	uint8_t host_control;
 	uint8_t pending;
+	unsigned attempt;
+	unsigned cmd8_attempts;
 	unsigned misses;
+	int by_block;
 	int different;
 	int passed;
 	int error;
@@ -1183,9 +1236,22 @@ controller_init(
 		return error;
 	}
 
-	/* Tells the card the voltage; an older card that does not answer is still tried. */
+	/* Tells the card the voltage, retrying a dropped answer unless this is a quiet look. */
+	cmd8_attempts = SD_CMD8_ATTEMPTS;
+	if (unit->quiet)
+		cmd8_attempts = 1U;
 	response = 0;
-	error = command(unit, 8, CMD8_ARGUMENT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
+	error = 0;
+	for (attempt = 0; attempt < cmd8_attempts; attempt++) {
+		response = 0;
+		error = command(unit, 8, CMD8_ARGUMENT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
+		if (error == 0 && response == CMD8_ARGUMENT)
+			break;
+		if (error == ETIMEDOUT)
+			break;
+	}
+
+	/* Logs the CMD8 outcome; an older card that does not answer is still tried with ACMD41. */
 	if (error != 0 && !unit->quiet) {
 		kern_logf("sdhci: CMD8 error=%u irq=%x\n",
 			  (unsigned)error,
@@ -1320,6 +1386,25 @@ controller_init(
 			  (unsigned long long)unit->card.block_count);
 	}
 
+	/*
+	 * Refuses a card whose CSD does not confirm how it is addressed.  A
+	 * version 1 CSD belongs to a card addressed by byte and a later one to
+	 * a card addressed by block.  The operating conditions say the same,
+	 * but arrive without a CRC, and a wrong choice would write every block
+	 * to another place on the card.
+	 */
+	by_block = 0;
+	if (structure != CSD_STRUCTURE_VERSION_1)
+		by_block = 1;
+	if (unit->card.high_capacity != by_block) {
+		if (!unit->quiet) {
+			kern_logf("sdhci: the card's capacity bit (%d) does not match its CSD structure (%u)\n",
+				  (int)unit->card.high_capacity,
+				  (unsigned)structure);
+		}
+		return EIO;
+	}
+
 	/* Selects the card, which moves it to the transfer state. */
 	error = command(unit, 7, unit->card.rca << 16, CMD_RESP_BUSY | CMD_CRC | CMD_INDEX, NULL);
 	if (error != 0) {
@@ -1347,17 +1432,73 @@ controller_init(
 		return error;
 	}
 
-	/* Asks for the four-line bus; a card that refuses it stays on one line. */
-	unit->card.bus_width = 1U;
-	error = app_command(unit, 6, ACMD6_FOUR_BIT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, NULL);
-	if (error == 0) {
-		host_control = read_register8(unit, REG_HOST_CONTROL);
-		host_control |= HOST_CONTROL_FOUR_BIT;
-		write_register8(unit, REG_HOST_CONTROL, host_control);
-		unit->card.bus_width = 4U;
-	}
+	/* Configures the bus width, asking for four lines unless this is the last try. */
+	error = configure_bus_width(unit, try_four_bit);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the card is in the transfer state. */
+	return 0;
+}
+
+/*
+ * Configures the bus width, asking the card for four lines unless this is
+ * the last initialization try.
+ */
+static int
+configure_bus_width(
+	struct sdhci_unit *unit,
+	int try_four_bit)
+{
+	uint32_t response;
+	uint32_t card_errors;
+	uint8_t host_control;
+	unsigned attempt;
+	int error;
+
+	/* Starts on one line, matching the card after CMD0. */
+	host_control = read_register8(unit, REG_HOST_CONTROL);
+	host_control &= (uint8_t)~HOST_CONTROL_FOUR_BIT;
+	write_register8(unit, REG_HOST_CONTROL, host_control);
+	unit->card.bus_width = 1U;
+
+	/* The last initialization try stays on one line so a dropped ACMD6 never loses the card. */
+	if (!try_four_bit)
+		return 0;
+
+	/* Asks for four lines, retrying a bus error before letting the caller reset from CMD0. */
+	error = 0;
+	response = 0;
+	for (attempt = 0; attempt < SD_ACMD6_ATTEMPTS; attempt++) {
+		response = 0;
+		error = app_command(unit,
+				    6,
+				    ACMD6_FOUR_BIT,
+				    CMD_RESP_SHORT | CMD_CRC | CMD_INDEX,
+				    &response);
+		if (error != EIO)
+			break;
+	}
+
+	/* Propagates a bus or controller error so the caller reinitializes from CMD0. */
+	if (error != 0)
+		return error;
+
+	/* Inspects the card's R1 status: only an explicit refusal leaves the card on one line. */
+	card_errors = response & (CARD_ERRORS | CARD_COM_CRC_ERROR | CARD_ILLEGAL_COMMAND);
+	if (card_errors == CARD_ILLEGAL_COMMAND) {
+		return 0;
+	} else if (card_errors != 0) {
+		return EIO;
+	}
+
+	/* Switches the host to four lines now that the card has accepted them. */
+	host_control = read_register8(unit, REG_HOST_CONTROL);
+	host_control |= HOST_CONTROL_FOUR_BIT;
+	write_register8(unit, REG_HOST_CONTROL, host_control);
+	unit->card.bus_width = 4U;
+
+	/* Succeeded: both the card and the host run on four lines. */
 	return 0;
 }
 
@@ -1703,6 +1844,32 @@ wait_interrupt(
 }
 
 /*
+ * Fails a transfer when a card status reports an error of it.
+ *
+ * The card clears a bit once it has reported it, so an answer that is not
+ * looked at loses the error.  last_error_status, the interrupt status of
+ * the last failure, is cleared: nothing was wrong on the bus.  The ignored
+ * bits do not count.
+ */
+static int
+check_card_status(
+	struct sdhci_unit *unit,
+	uint32_t status,
+	uint32_t ignored)
+{
+	/* An answer without an error bit passes. */
+	if ((status & CARD_ERRORS & ~ignored) == 0)
+		return 0;
+
+	/* Says what the card reported. */
+	unit->last_error_status = 0;
+	kern_logf("sdhci: the card reported an error (card status %08x)\n", status);
+
+	/* Failed: the card could not do what was asked. */
+	return EIO;
+}
+
+/*
  * Moves a run of 512-byte blocks between the card and the buffer by PIO.
  *
  * One block is moved with CMD17 or CMD24.  More are moved with CMD18 or
@@ -1716,6 +1883,12 @@ wait_interrupt(
  * blocks of a run the controller holds the next block back while the card
  * is busy, so the driver sends one command and waits for completion once
  * per run rather than once per block.
+ *
+ * The card's answers are looked at for the errors it reports: the
+ * command's, and after a write the stop's and the card's status, which is
+ * asked once the data has crossed the bus.  A read's stop is not looked at:
+ * its transfer-complete interrupt may not wait for the answer, and a card
+ * that cannot read stops sending data, which times out.
  */
 static int
 transfer_blocks(
@@ -1730,6 +1903,10 @@ transfer_blocks(
 	uint32_t ready;
 	uint32_t command_index;
 	uint32_t moved;
+	uint32_t card_status;
+	uint32_t ignored;
+	uint32_t stop_status;
+	uint32_t card_state;
 	uint16_t mode;
 	unsigned ready_seconds;
 	unsigned completion_seconds;
@@ -1748,6 +1925,9 @@ transfer_blocks(
 	if (unit->card.high_capacity) {
 		argument = (uint32_t)block;
 	} else {
+		/* A byte address past what the argument can name is refused, too. */
+		if (block > 0xffffffffULL / SD_BLOCK_BYTES)
+			return EINVAL;
 		argument = (uint32_t)(block * SD_BLOCK_BYTES);
 	}
 
@@ -1790,11 +1970,17 @@ transfer_blocks(
 	write_register16(unit, REG_TRANSFER_MODE, mode);
 
 	/* Sends the read or write command, which starts the data phase. */
+	card_status = 0;
 	error = command(unit,
 			command_index,
 			argument,
 			CMD_RESP_SHORT | CMD_CRC | CMD_INDEX | CMD_DATA,
-			NULL);
+			&card_status);
+	if (error != 0)
+		return error;
+
+	/* The card's answer says when it refused the command; the recovery ends the data phase. */
+	error = check_card_status(unit, card_status, 0);
 	if (error != 0)
 		return error;
 
@@ -1833,7 +2019,99 @@ transfer_blocks(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the run is on the card or in the buffer. */
+	/* A read is done with its data in the buffer. */
+	if (!write)
+		return 0;
+
+	/* A run that ends at the end of the card may report the block after it. */
+	ignored = 0;
+	if (count != 1U &&
+	    unit->card.block_count != SD_UNKNOWN_BLOCK_COUNT &&
+	    block + count == unit->card.block_count)
+		ignored = CARD_OUT_OF_RANGE;
+
+	/*
+	 * The answer to the automatic CMD12 is kept in the last response
+	 * register.  Only a card that was receiving gives the receive state;
+	 * a register without the answer holds the top of the CSD, which has
+	 * another state there.
+	 */
+	if (count != 1U) {
+		stop_status = read_register32(unit, REG_RESPONSE3);
+		card_state = (stop_status >> CARD_STATE_SHIFT) & CARD_STATE_MASK;
+		if (card_state == CARD_STATE_RECEIVE) {
+			error = check_card_status(unit, stop_status, ignored);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Waits until the card has programmed the blocks without reporting an error. */
+	error = wait_programmed(unit, ignored);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run is on the card. */
+	return 0;
+}
+
+/*
+ * Asks the card for its status after a write until it has programmed the
+ * blocks and is back in the transfer state.
+ *
+ * The transfer-complete interrupt says the data line was released, not that
+ * the card could write what it took; a failure of the programming is told
+ * only by the error bits of the status, which every answer reports once.
+ * The ignored bits do not count.
+ */
+static int
+wait_programmed(
+	struct sdhci_unit *unit,
+	uint32_t ignored)
+{
+	uint64_t deadline;
+	uint32_t card_status;
+	uint32_t card_state;
+	int passed;
+	int error;
+
+	/* Sets how long the card may go on programming. */
+	error = start_deadline((uint64_t)SD_WRITE_BUSY_SECONDS * SD_MICROSECONDS_PER_SECOND, &deadline);
+	if (error != 0)
+		return error;
+
+	/* Asks for the status until the card is done. */
+	for (;;) {
+		/* Asks the card for its status. */
+		card_status = 0;
+		error = command(unit,
+				13,
+				unit->card.rca << 16,
+				CMD_RESP_SHORT | CMD_CRC | CMD_INDEX,
+				&card_status);
+		if (error != 0)
+			return error;
+
+		/* An error any answer reports fails the write. */
+		error = check_card_status(unit, card_status, ignored);
+		if (error != 0)
+			return error;
+
+		/* A card in the transfer state and ready for data has programmed the blocks. */
+		card_state = (card_status >> CARD_STATE_SHIFT) & CARD_STATE_MASK;
+		if (card_state == CARD_STATE_TRANSFER && (card_status & CARD_READY_FOR_DATA) != 0)
+			break;
+
+		/* A card that stays busy is given up on. */
+		passed = deadline_passed(deadline);
+		if (passed)
+			return ETIMEDOUT;
+
+		/* Gives the card a moment before it is asked again. */
+		pause_microseconds(SD_STATUS_POLL_MICROSECONDS);
+	}
+
+	/* Succeeded: the blocks are on the card. */
 	return 0;
 }
 
@@ -2036,11 +2314,15 @@ reinitialize_card(
 	struct sdhci_unit *unit)
 {
 	unsigned attempt;
+	int try_four_bit;
 	int error;
 
 	/* Tries the initialization until it succeeds, gives a final answer or the tries run out. */
 	for (attempt = 0;; attempt++) {
-		error = controller_init(unit);
+		try_four_bit = 1;
+		if (attempt + 1U >= SD_INIT_ATTEMPTS)
+			try_four_bit = 0;
+		error = controller_init(unit, try_four_bit);
 		if (error == 0 || error == ENXIO || error == ETIMEDOUT)
 			break;
 		if (attempt + 1U >= SD_INIT_ATTEMPTS)
@@ -2291,7 +2573,8 @@ publish_disk(
  * SD_RUN_BLOCKS blocks per command; a run of a request given as pages
  * goes through the staging.  A flush has nothing to do: the card
  * has no write cache enabled, and a written block is reported only once
- * the card has programmed it.
+ * the card has programmed it without reporting an error, which its status
+ * is asked for after each write.
  */
 static int
 sd_submit(

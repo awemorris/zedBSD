@@ -44,7 +44,8 @@
 #include <strato/strato.h>
 
 #if defined(HAL_TARGET_PC98)
-void hal_poll_sound(void);
+/* The PC-98 port's function to call between the steps of a long job. */
+extern void (*pc98_long_job_hook)(void);
 #endif
 #include "stdfile.h"
 
@@ -508,13 +509,9 @@ hal_read_rfile(
 	assert(f->fp != NULL);
 
 #if defined(HAL_TARGET_PC98)
-	/*
-	 * Asset loading (PNG decode) never passes through the drawing loops,
-	 * so on a slow machine the sound buffer starves while an image is
-	 * being loaded.  Give it a chance here too.  hal_poll_sound() has a
-	 * reentrancy guard, so the ogg reads issued from inside it are safe.
-	 */
-	hal_poll_sound();
+	/* A large read can outlast the sound buffer. */
+	if (pc98_long_job_hook != NULL)
+		pc98_long_job_hook();
 #endif
 
 	if (f->is_packaged) {

@@ -20,13 +20,21 @@ cc -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -I"$ROOT" -include "$ROOT/tests
 	"$MAIN_C" "$ROOT/userland/base/common/command.c" -o "$WORK/locale" || exit 2
 
 # a holds a record, b only translations, c is a record in the older form, s
-# holds a link to a record and t is a link to one.
+# holds a link to a record and t is a link to one.  Built-in aliases such as
+# C.utf8 and C.UTF8 are excluded, while non-matching names such as c.utf8 and
+# C.utf8@mod are kept.
 data=$WORK/data.$$
 empty=$WORK/empty.$$
-mkdir -p "$data/a" "$data/b/LC_MESSAGES" "$data/s" "$empty" || exit 2
+mkdir -p "$data/a" "$data/b/LC_MESSAGES" "$data/s" "$data/C.utf8" "$data/C.UTF8" "$data/C.utf-8" "$data/C.Utf-8" "$data/c.utf8" "$data/C.utf8@mod" "$empty" || exit 2
 : > "$data/a/locale.zloc"
 : > "$data/b/LC_MESSAGES/x.mo"
 : > "$data/c"
+: > "$data/C.utf8/locale.zloc"
+: > "$data/C.UTF8/locale.zloc"
+: > "$data/C.utf-8/locale.zloc"
+: > "$data/C.Utf-8/locale.zloc"
+: > "$data/c.utf8/locale.zloc"
+: > "$data/C.utf8@mod/locale.zloc"
 ln -s ../a/locale.zloc "$data/s/locale.zloc" || exit 2
 ln -s c "$data/t" || exit 2
 
@@ -46,8 +54,10 @@ check() {
 check "only entries with a record" "C
 C.UTF-8
 POSIX
+C.utf8@mod
 a
-c" "$data"
+c
+c.utf8" "$data"
 check "a directory with no entry" "C
 C.UTF-8
 POSIX" "$empty"

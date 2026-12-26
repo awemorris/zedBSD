@@ -179,7 +179,6 @@
     }
     positive(T, 'rows', 'rows', 2); positive(T, 'cols', 'cols', 20);
     str(T, 'wrap', 'wrap'); str(T, 'dirName', 'dirname'); str(T, 'placeholder', 'placeholder');
-    accessor(T, 'textLength', function () { return this.value.length; });
     accessor(T, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
     accessor(S, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
     // An input's too; a hidden one's on and off alone read as ''.

@@ -23,6 +23,13 @@
 /* The bytes kept of the session manager's lines not read whole yet. */
 #define KL_BACKEND_SESSION_LINE	512U
 
+/*
+ * The bytes kept of lines to the session manager that could not be sent for
+ * want of memory: a whole request with its secret, and a few short words
+ * after it.
+ */
+#define KL_BACKEND_SESSION_UNSENT	2048U
+
 /* The descriptors received from the session manager and kept for the lines that take them (two programs' streams). */
 #define KL_BACKEND_ADMIN_HELD	8U
 
@@ -79,6 +86,20 @@ struct kl_backend {
 	unsigned session_methods;
 	unsigned session_key_removed;
 	struct kl_backend_key_owner session_key_owner;
+	/*
+	 * Lines to the session manager that found no memory, kept to be sent by
+	 * a later tick (zedBSD's session-zedbsd.c): session_unsent_used bytes of
+	 * session_unsent (0 for none; a secret's lines are erased once sent),
+	 * session_unsent_request the request they ask (KL_BACKEND_SESSION_NONE
+	 * for none), session_unsent_ms when they are tried again (0 until the
+	 * first tick after the refusal) and session_deferred the refusals
+	 * counted (kl_backend_session_deferred).
+	 */
+	char session_unsent[KL_BACKEND_SESSION_UNSENT];
+	size_t session_unsent_used;
+	unsigned session_unsent_request;
+	uint64_t session_unsent_ms;
+	uint32_t session_deferred;
 	/*
 	 * The admin requests (zedBSD's session-zedbsd.c): admin_awaited is the
 	 * request whose answer is awaited (0 for none), admin_due_ms when that

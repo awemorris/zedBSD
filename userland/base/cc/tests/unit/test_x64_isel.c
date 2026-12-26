@@ -47,7 +47,7 @@ static const char *const opcode_names[X64_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS", "FUCOMIP", "FPOP",
 	"FNSTCW", "FLDCW",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_ADD", "LOCK_AND", "LOCK_OR", "LOCK_XOR",
-	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2"
+	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2", "MUL1", "IMUL1"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3567,7 +3567,9 @@ static const struct info_row info_rows[] = {
 	{ X64_LOCK_XOR, 0, CG_USE, 0, 0, 0, 0, 0, 0 },
 	{ X64_MFENCE, 0, 0, 0, 0, 0, 0, 0, 0 },
 	{ X64_FS_BASE, CG_DEF, 0, 0, 0, 0, 0, 0, 0 },
-	{ X64_UD2, 0, 0, 0, 0, 0, 0, 0, 0 }
+	{ X64_UD2, 0, 0, 0, 0, 0, 0, 0, 0 },
+	{ X64_MUL1, CG_USE | CG_DEF, CG_DEF, CG_USE, X64_RAX, X64_RDX, 0, 0, 0 },
+	{ X64_IMUL1, CG_USE | CG_DEF, CG_DEF, CG_USE, X64_RAX, X64_RDX, 0, 0, 0 }
 };
 
 /* Counts the registers of a CG_REG_NONE-terminated list; a NULL list is empty. */
@@ -4197,6 +4199,97 @@ test_lower_retaddr(void)
 	};
 
 	expect_function("return address", ir, "f", -1, expected);
+}
+
+/* Checks unsigned and signed 64-bit high-multiply lowering and RAX/RDX operand roles. */
+static void
+test_lower_mulh(void)
+{
+	static const char *const ir[] = {
+		"func $h global (i64 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = mulhu.i64 v1, v2",
+		"  v4 = mulhs.i64 v3, v2",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: MOV v1.8, %rsi.8",
+		"0: JMP b1",
+		"1: MOV %rax.8, v0.8",
+		"1: MUL1 %rax.8, %rdx.8, v1.8",
+		"1: MOV v2.8, %rdx.8",
+		"1: MOV %rax.8, v2.8",
+		"1: IMUL1 %rax.8, %rdx.8, v1.8",
+		"1: MOV v3.8, %rdx.8",
+		"1: MOV %rax.8, v3.8",
+		"1: RET mask=1",
+		NULL
+	};
+	struct fixture fx;
+	struct cg_operand_info info;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned mul1_count;
+	unsigned imul1_count;
+
+	/* Verifies the exact lowered instruction sequence, opcodes, operands, and RAX/RDX moves. */
+	expect_function("high multiply", ir, "h", -1, expected);
+
+	/* Verifies the fixed RAX (input and overwritten low half) and RDX (upper 64-bit output) roles. */
+	fixture_parse(&fx, ir);
+	CHECK(fx.parsed);
+	if (!fx.parsed) {
+		fixture_close(&fx);
+		return;
+	}
+
+	fixture_lower(&fx, "h");
+	mul1_count = 0;
+	imul1_count = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(&fx.func);
+	     block_number++) {
+		block = cg_block_at(&fx.func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode != X64_MUL1 && inst->opcode != X64_IMUL1)
+				continue;
+
+			if (inst->opcode == X64_MUL1)
+				mul1_count++;
+			else
+				imul1_count++;
+
+			CHECK_U64(inst->operand_count, 3);
+			CHECK_U64(inst->op[0].kind, CG_OPD_REG);
+			CHECK_U64(inst->op[0].u.reg, X64_RAX);
+			CHECK_U64(inst->op[0].size, 8);
+			CHECK_U64(inst->op[1].kind, CG_OPD_REG);
+			CHECK_U64(inst->op[1].u.reg, X64_RDX);
+			CHECK_U64(inst->op[1].size, 8);
+			CHECK_U64(inst->op[2].kind, CG_OPD_REG);
+			CHECK_U64(inst->op[2].size, 8);
+
+			ask_operand_info(inst, &info);
+			CHECK_U64(info.flags[0], CG_USE | CG_DEF);
+			CHECK_U64(info.fixed[0], X64_RAX);
+			CHECK_U64(info.flags[1], CG_DEF);
+			CHECK_U64(info.fixed[1], X64_RDX);
+			CHECK_U64(info.flags[2], CG_USE);
+			CHECK_U64(info.fixed[2], CG_REG_NONE);
+		}
+	}
+
+	CHECK_U64(mul1_count, 1);
+	CHECK_U64(imul1_count, 1);
+	fixture_close(&fx);
 }
 
 /* One operand a hand-written expectation of an inline assembly statement: its kind, register, size and constant. */
@@ -4889,6 +4982,7 @@ main(void)
 	test_lower_c17_operations();
 	test_lower_frameaddr();
 	test_lower_retaddr();
+	test_lower_mulh();
 	test_lower_asm();
 	test_every_ir_opcode_covered();
 

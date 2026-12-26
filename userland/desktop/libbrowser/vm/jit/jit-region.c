@@ -1029,9 +1029,10 @@ vm_jit_seal(
 }
 
 /*
- * Counts one time the dispatcher found a unit's machine code put but not
- * sealed, and ran the interpreter for it; at config.seal_misses such times
- * the region is sealed whole.
+ * Counts one time a unit's machine code was found put but not sealed (the
+ * dispatcher ran the interpreter for baseline code, or a hot at a call found
+ * its version waiting); at config.seal_misses such times the region is
+ * sealed whole.
  */
 void
 vm_jit_note_unsealed(

@@ -236,8 +236,20 @@ woff_unpack(
 		place += ((size_t)original + 3U) & ~(size_t)3U;
 	}
 
-	/* Succeeded: the sfnt is unpacked. */
+	/* Succeeded: the sfnt is unpacked; trim the buffer to its exact size, keeping the larger one if allocation fails. */
 	sfnt->length = total;
+	out[total] = '\0';
+	if (sfnt->capacity > total + 1U) {
+		unsigned char *exact;
+
+		exact = malloc(total + 1U);
+		if (exact != NULL) {
+			memcpy(exact, out, total + 1U);
+			free(sfnt->data);
+			sfnt->data = exact;
+			sfnt->capacity = total + 1U;
+		}
+	}
 	return 0;
 }
 

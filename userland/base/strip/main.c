@@ -30,6 +30,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "include/kern/os-name.h"
 
 #define ARCHIVE_MAGIC "!<arch>\n"
 #define ELF_MAGIC "\177ELF"
@@ -81,7 +82,7 @@ main(
 	output = NULL;
 	debug_only = 0;
 	for (;;) {
-		option = getopt(argc, argv, "gSso:");
+		option = getopt(argc, argv, "gSso:V");
 		if (option == -1)
 			break;
 
@@ -97,6 +98,13 @@ main(
 		case 'o':
 			output = optarg;
 			break;
+		case 'V':
+			printf("strip (" ZEDBSD_OS_NAME ") 1.0\n");
+			if (fflush(stdout) != 0 || ferror(stdout) != 0)
+				return 1;
+
+			/* Succeeded: wrote the version line. */
+			return 0;
 		default:
 			usage();
 			return 2;
@@ -151,7 +159,8 @@ translate_long_options(
 	} table[] = {
 		{"--strip-all", "-s"},
 		{"--strip-debug", "-g"},
-		{"--strip-unneeded", "-s"}
+		{"--strip-unneeded", "-s"},
+		{"--version", "-V"}
 	};
 	size_t entry;
 	int index;

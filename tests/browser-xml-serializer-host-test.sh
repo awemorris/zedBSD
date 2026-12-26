@@ -173,6 +173,8 @@ T('export idiom',()=>{var e=document.createElementNS(V,'svg');e.setAttribute('xm
 var D=document,c=(p,y)=>s(D.implementation.createDocumentType('',p,y));
 T('doctype noname',()=>s(new DOMParser().parseFromString('<!doctype>','text/html').childNodes[0])+'|'+c('p','s'));
 T('html xmlns parsed',()=>s(P('<html xmlns="http://www.w3.org/1999/xhtml"><p>a','text/html')));
+T('null ns control',()=>{var d=P('<a xmlns="u"/>','application/xml');d.documentElement.appendChild(d.createElementNS(null,'c'));return s(d);});
+T('adj no crash',()=>{var d=P('<a xmlns="u"/>','application/xml');d.documentElement.insertAdjacentHTML('beforeend','<c/>');var out=s(d);return typeof out==='string'&&out.indexOf('<a xmlns="u"><c')===0&&out.slice(-4)==='</a>';});
 };</script>
 PAGE
 cat > "$work/expected" <<'EXPECTED'
@@ -284,6 +286,8 @@ cat > "$work/expected" <<'EXPECTED'
 @@ export idiom = <svg xmlns="http://www.w3.org/2000/svg"/> reparse root=svg
 @@ doctype noname = |
 @@ html xmlns parsed = <html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>a</p></body></html>
+@@ null ns control = <a xmlns="u"><c xmlns=""/></a>
+@@ adj no crash = true
 EXPECTED
 
 # The lines the pages log.

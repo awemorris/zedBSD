@@ -32,7 +32,9 @@ static int implementation_document(struct vm_realm *realm, vm_value this_value, 
 static int implementation_html_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int implementation_settle(struct dom_node *root, int connected, int depth);
+static int implementation_xml_error(struct vm_heap *heap, struct xml_document *partial, const struct xml_error *failure, enum dom_document_content content, struct dom_document **document);
+static int implementation_script_has_source(struct dom_element *script);
+static int implementation_settle(struct dom_node *root, int connected, int xml, int depth);
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
 static const struct vm_cell_type implementation_type = {
@@ -275,8 +277,8 @@ implementation_snapshot(
 		}
 	}
 
-	/* Past the prototypes, the window's global, by which a document made from the snapshot finds that window. */
-	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->global), &written);
+	/* Past the prototypes, the window's anchor, by which a document made from the snapshot finds that window. */
+	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->anchor), &written);
 	if (status == 0 && !written)
 		status = EINVAL;
 	if (status != 0)
@@ -411,6 +413,12 @@ implementation_document(
 	/* Empty names leave the Document empty without running namespace extraction. */
 	element = NULL;
 	if (qualified->length != 0) {
+		struct vm_string *prefix;
+		struct vm_string *local;
+
+		status = bind_validate_and_extract(realm, uri, qualified, 3, &prefix, &local);
+		if (status != 0)
+			goto cleanup;
 		status = bind_create_element_ns(realm, document, uri, qualified, &element);
 		if (status != 0)
 			goto cleanup;
@@ -700,38 +708,30 @@ cleanup:
 /* The URI of the namespace a failed XML parse names its error element in. */
 #define IMPLEMENTATION_PARSER_ERROR_URI "http://www.mozilla.org/newlayout/xml/parsererror.xml"
 
-/* Whether a script element has something to run when it joins a document: a src or a non-empty text. */
+/* Whether a script element has something to run when it joins a document: a file it names or a non-empty text. */
 static int
 implementation_script_has_source(
-	struct dom_element *script,
-	int *has)
+	struct dom_element *script)
 {
 	struct dom_node *child;
-	struct vm_string *name;
+	struct vm_string *source;
 	const struct dom_character_data *data;
 
-	/* A src attribute names the source. */
-	*has = 0;
-	name = vm_atom_from_ascii(script->node.document->heap, "src");
-	if (name == NULL)
-		return ENOMEM;
-	if (dom_element_find_attribute(script, DOM_NS_NONE, name) != NULL) {
-		*has = 1;
-		return 0;
-	}
+	/* A file named by the element (an HTML one's src, an SVG one's href) is the source. */
+	source = dom_script_source(script);
+	if (source != NULL)
+		return 1;
 
 	/* Otherwise a text child with characters does. */
 	for (child = script->node.first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
 			continue;
 		data = (const struct dom_character_data *)child;
-		if (data->data.length != 0) {
-			*has = 1;
-			return 0;
-		}
+		if (data->data.length != 0)
+			return 1;
 	}
 
-	/* Succeeded: the script is empty. */
+	/* Nothing to run. */
 	return 0;
 }
 
@@ -740,16 +740,19 @@ implementation_script_has_source(
  * script in the tree that has a source is already started, so it stays inert
  * when it moves; every other element stops being parser-created, so a later
  * insertion treats it as an ordinary one.  A template's contents and a shadow
- * tree are walked too.
+ * tree are walked too.  xml tells that the XML parser made the tree: it started
+ * the scripts of the templates' contents as well.
  */
 static int
 implementation_settle(
 	struct dom_node *root,
 	int connected,
+	int xml,
 	int depth)
 {
 	struct dom_element *element;
 	struct dom_node *node;
+	struct bind_window *toggle_window;
 	int script;
 	int has;
 	int status;
@@ -767,9 +770,7 @@ implementation_settle(
 		/* A script with a source in the tree is already started; any other script is left for a later insertion. */
 		script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT) || dom_element_is(node, DOM_NS_SVG, DOM_TAG_SCRIPT);
 		if (script && connected) {
-			status = implementation_script_has_source(element, &has);
-			if (status != 0)
-				return status;
+			has = implementation_script_has_source(element);
 			if (has)
 				node->flags |= DOM_NODE_SCRIPT_STARTED;
 			else
@@ -778,14 +779,24 @@ implementation_settle(
 			node->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 		}
 
-		/* A template's contents are never connected; a shadow tree is as connected as its host. */
+		/* A details element parsed with open queues its initial toggle task once the document's hooks are live. */
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_DETAILS) && dom_attribute_ascii(element, "open") != NULL) {
+			toggle_window = bind_document_window(node->document);
+			if (toggle_window != NULL && !toggle_window->detached) {
+				status = bind_details_queue_toggle(toggle_window, element);
+				if (status != 0)
+					return status;
+			}
+		}
+
+		/* A template's contents are never connected, but an XML parse started their scripts; a shadow tree is as connected as its host. */
 		if (element->content != NULL) {
-			status = implementation_settle(element->content, 0, depth + 1);
+			status = implementation_settle(element->content, xml, xml, depth + 1);
 			if (status != 0)
 				return status;
 		}
 		if (element->shadow_root != NULL) {
-			status = implementation_settle(element->shadow_root, connected, depth + 1);
+			status = implementation_settle(element->shadow_root, connected, xml, depth + 1);
 			if (status != 0)
 				return status;
 		}
@@ -940,16 +951,21 @@ implementation_parse(
 			goto cleanup;
 		model = NULL;
 		memset(&failure, 0, sizeof(failure));
-		status = xml_document_parse_flags(&model, utf8.data, utf8.length, XML_PARSE_DECODED, &failure);
+		status = xml_document_parse_flags(&model, utf8.data, utf8.length,
+		    mime == NULL ? (XML_PARSE_DECODED | XML_PARSE_PARTIAL) : XML_PARSE_DECODED, &failure);
 		if (status == 0) {
 			status = xml_document_project(owner->heap, model, content, &document);
 			xml_document_destroy(model);
 		} else if (status != ENOMEM && mime != NULL) {
+			xml_document_destroy(model);
 			*result = VM_VALUE_NULL;
 			status = 0;
 			goto cleanup;
 		} else if (status != ENOMEM) {
-			status = xml_document_error(owner->heap, &failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &document);
+			status = implementation_xml_error(owner->heap, model, &failure, content, &document);
+			xml_document_destroy(model);
+		} else {
+			xml_document_destroy(model);
 		}
 		if (status != 0)
 			goto cleanup;
@@ -988,7 +1004,7 @@ implementation_parse(
 	}
 
 	/* Scripts and elements are marked, and the document is published. */
-	status = implementation_settle(&document->node, 1, 0);
+	status = implementation_settle(&document->node, 1, xml, 0);
 	if (status != 0)
 		goto cleanup;
 	status = bind_wrap(window, &document->node, result);
@@ -1001,6 +1017,147 @@ cleanup:
 	}
 	wb_units_release(&units);
 	wb_buffer_release(&utf8);
+	return status;
+}
+
+/*
+ * Builds a DOMParser XML error document from the parser's partial model and a
+ * parsererror element placed where browsers report it.
+ */
+static int
+implementation_xml_error(
+	struct vm_heap *heap,
+	struct xml_document *partial,
+	const struct xml_error *failure,
+	enum dom_document_content content,
+	struct dom_document **document)
+{
+	struct dom_document *err_doc;
+	struct dom_document *recovered;
+	struct dom_element *root;
+	struct dom_element *html_el;
+	struct dom_element *head_el;
+	struct dom_element *body_el;
+	struct dom_node *err_node;
+	struct dom_node *walk;
+	struct vm_string *tag_name;
+	struct vm_cell *roots[3];
+	size_t i;
+	int status;
+	unsigned registered;
+
+	/* Roots temporary documents before projecting and assembling the error document. */
+	*document = NULL;
+	roots[0] = NULL;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	registered = 0;
+	status = 0;
+	for (i = 0; i < 3U; i++) {
+		status = vm_heap_add_root(heap, &roots[i]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	err_doc = NULL;
+	recovered = NULL;
+	if (status == 0)
+		status = xml_document_error(heap, failure, IMPLEMENTATION_PARSER_ERROR_URI, content, &err_doc);
+	if (status == 0) {
+		roots[0] = &err_doc->node.cell;
+		if (partial != NULL && partial->node.first_child != NULL) {
+			status = xml_document_project(heap, partial, content, &recovered);
+			if (status == 0)
+				roots[1] = &recovered->node.cell;
+		}
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* Finds the recovered root element, if any. */
+	root = NULL;
+	if (recovered != NULL) {
+		for (walk = recovered->node.first_child; walk != NULL; walk = walk->next) {
+			if (walk->type == DOM_ELEMENT) {
+				root = (struct dom_element *)walk;
+				break;
+			}
+		}
+	}
+
+	err_node = err_doc->node.first_child;
+	if (err_node != NULL) {
+		dom_remove(err_node);
+		roots[2] = &err_node->cell;
+	}
+
+	/* Non-SVG recovered roots keep their tree with parsererror as the root's first child. */
+	if (root != NULL && root->ns != DOM_NS_SVG) {
+		if (err_node != NULL) {
+			status = dom_adopt(recovered, err_node);
+			if (status != 0)
+				goto cleanup;
+			dom_insert_before(&root->node, err_node, root->node.first_child);
+		}
+		*document = recovered;
+		goto cleanup;
+	}
+
+	/* Missing roots and SVG roots are wrapped in an XHTML document containing parsererror. */
+	tag_name = vm_atom_from_ascii(heap, "html");
+	if (tag_name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	html_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+	if (html_el == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	dom_append_child(&err_doc->node, &html_el->node);
+
+	if (root != NULL) {
+		tag_name = vm_atom_from_ascii(heap, "head");
+		if (tag_name == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		head_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+		if (head_el == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		dom_append_child(&html_el->node, &head_el->node);
+	}
+
+	tag_name = vm_atom_from_ascii(heap, "body");
+	if (tag_name == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	body_el = dom_element_create(err_doc, DOM_NS_HTML, tag_name, NULL);
+	if (body_el == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	dom_append_child(&html_el->node, &body_el->node);
+	if (err_node != NULL)
+		dom_append_child(&body_el->node, err_node);
+	if (root != NULL) {
+		dom_remove(&root->node);
+		status = dom_adopt(err_doc, &root->node);
+		if (status != 0)
+			goto cleanup;
+		dom_append_child(&body_el->node, &root->node);
+	}
+	*document = err_doc;
+
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
 	return status;
 }
 

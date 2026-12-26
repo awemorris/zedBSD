@@ -118,6 +118,7 @@ static void test_exec(void);
 static void test_kmalloc(void);
 static void test_limits(void);
 static void test_check(void);
+static void test_kernel_share(void);
 static void test_saturation(void);
 static void test_floors(void);
 static void test_arena(void);
@@ -751,6 +752,84 @@ test_kmalloc(void)
 	check_u64("max minus one pages", charge.pages, (UINT64_MAX / PAGE) + 1);
 }
 
+/*
+ * Checks the kernel's share: a user's anonymous memory and large pins stop
+ * short of it, small pins and the superuser do not, and on small machines,
+ * with and without swap, the lines stay in order and above zero.
+ */
+static void
+test_kernel_share(void)
+{
+	static const uint64_t ram[5] = { 65536, 131072, 524288, 2097152, 8388608 };
+	static const uint64_t swap[2] = { 0, 262144 };
+	struct vm_commit_limits limits;
+	uint64_t line;
+	uint64_t share;
+	uint64_t eighth;
+	uint64_t least;
+	unsigned refused;
+	unsigned machine;
+	unsigned disk;
+
+	/* 2 GiB without swap: T 520959, 16384 for the superuser and 8192 of the share. */
+	limits = vm_commit_limits_from_reserve(524288, 3329, 0, 524288);
+	line = 520959 - 16384 - 8192;
+	check_u64("share t", limits.t_limit, 520959);
+	check_u64("share size", limits.kernel_share, 8192);
+
+	/* The line of a user's anonymous memory. */
+	check_u64("share user anon to line", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, line, 0, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("share user anon past line", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, line + 1, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("share user anon past line refused", refused, 1);
+	check_u64("share priv anon past line", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, line + 1, 0, 0, &refused), VM_COMMIT_CHECK_OK);
+
+	/* A pin of up to 17 pages, a request of 64 KiB with its header, takes from the share, a larger one does not. */
+	check_u64("share of 0 pages", vm_commit_pin_share(&limits, 0), 0);
+	check_u64("share of 17 pages", vm_commit_pin_share(&limits, 17), 0);
+	check_u64("share of 18 pages", vm_commit_pin_share(&limits, 18), 8192);
+	check_u64("share of a 64 KiB request", vm_commit_pin_share(&limits, vm_kmalloc_charge_pages(65536, 64, 0).pages), 0);
+	check_u64("share small pin", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 0, 0, 17, vm_commit_pin_share(&limits, 17), &refused), VM_COMMIT_CHECK_OK);
+	check_u64("share large pin", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 0, 0, 18, vm_commit_pin_share(&limits, 18), &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("share large pin refused", refused, 1);
+	check_u64("share priv small pin", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, line, 0, 0, 16, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("share priv large pin", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, line, 0, 0, 18, 0, &refused), VM_COMMIT_CHECK_OK);
+
+	/* A large pin that leaves the whole share free is accepted: it is held where user memory is. */
+	check_u64("share large pin below line", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line - 18, 0, 0, 18, vm_commit_pin_share(&limits, 18), &refused), VM_COMMIT_CHECK_OK);
+
+	/* The small pins end where the superuser's share begins. */
+	check_u64("share used by small pins", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 8192 - 16, 0, 16, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("share spent", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 8192, 0, 1, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+
+	/* What a user is shown as left is the line of a user's memory. */
+	check_u64("share user available", vm_commit_available_pages(limits.t_limit, limits.root_t + limits.kernel_share, 0, 0), line);
+
+	/* A swap removal is judged by all of T, not by a user's line. */
+	check_true("share swap removal", vm_commit_total_fits(limits.t_limit - 100, 100, limits.t_limit) == 1);
+
+	/* Small and large machines, with and without swap: the lines stay in order and above zero. */
+	for (machine = 0; machine < 5; machine++) {
+		for (disk = 0; disk < 2; disk++) {
+			limits = vm_commit_limits_from_reserve(ram[machine] - ram[machine] / 8, ram[machine] / 64, swap[disk], ram[machine]);
+			share = limits.kernel_share;
+			eighth = limits.t_limit / 8;
+			least = 4096;
+			if (eighth < least)
+				least = eighth;
+			check_true("share at least 16 MiB or an eighth", share >= least);
+			check_true("share at most 64 MiB", share <= 16384);
+			check_true("share at most an eighth", share <= eighth);
+			check_true("share leaves users memory", limits.root_t + share < limits.t_limit);
+
+			/* The line of a user's memory is positive and below the line of small pins. */
+			line = limits.t_limit - limits.root_t - share;
+			check_u64("share line ok", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, line, 0, 0, &refused), VM_COMMIT_CHECK_OK);
+			check_u64("share line over", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, line + 1, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+			check_u64("share small pin ok", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, line, 0, 0, 1, 0, &refused), VM_COMMIT_CHECK_OK);
+		}
+	}
+}
+
 /* Checks Wmin, T, P and the reserve for the superuser at the three machines of the design. */
 static void
 test_limits(void)
@@ -763,6 +842,7 @@ test_limits(void)
 	check_u64("8G wmin", limits.wmin, 131072);
 	check_u64("8G p", limits.p_limit, 2097152 - 4161 - 131072);
 	check_u64("8G root t", limits.root_t, 65536);
+	check_u64("8G share", limits.kernel_share, 16384);
 	check_u64("8G root p", limits.root_p, 16384);
 
 	/* 2 GiB, 3329 pages: Wmin is a sixteenth, 128 MiB; root 64 MiB and 16 MiB. */
@@ -771,6 +851,7 @@ test_limits(void)
 	check_u64("2G wmin", limits.wmin, 32768);
 	check_u64("2G p", limits.p_limit, 524288 - 3329 - 32768);
 	check_u64("2G root t", limits.root_t, 16384);
+	check_u64("2G share", limits.kernel_share, 8192);
 	check_u64("2G root p", limits.root_p, 4096);
 
 	/* 512 MiB, 737 pages: Wmin is the floor of 32 MiB, which a sixteenth equals; root is the floor too. */
@@ -779,6 +860,7 @@ test_limits(void)
 	check_u64("512M wmin", limits.wmin, 8192);
 	check_u64("512M p", limits.p_limit, 131072 - 737 - 8192);
 	check_u64("512M root t", limits.root_t, 8192);
+	check_u64("512M share", limits.kernel_share, 4096);
 	check_u64("512M root p", limits.root_p, 2048);
 
 	/* Swap raises T only. */
@@ -798,6 +880,7 @@ test_limits(void)
 	check_u64("small wmin", limits.wmin, 8192);
 	check_u64("small p", limits.p_limit, 19263 - 8192);
 	check_u64("small root t", limits.root_t, 19263 / 4);
+	check_u64("small share", limits.kernel_share, 19263 / 8);
 	check_u64("small root p", limits.root_p, (19263 / 4) / 4);
 
 	/* A machine so small that Wmin is capped at half. */
@@ -835,11 +918,13 @@ test_limits(void)
 	check_u64("no ram p", limits.p_limit, 0);
 	check_u64("no ram wmin", limits.wmin, 0);
 	check_u64("no ram root t", limits.root_t, 0);
+	check_u64("no ram share", limits.kernel_share, 0);
 	check_u64("no ram root p", limits.root_p, 0);
 
 	/* A swap can lift T above an R0 that is under the reserve. */
 	limits = vm_commit_limits_from_reserve(100, 737, 1000, 100);
 	check_u64("swap over small t", limits.t_limit, 363);
+	check_u64("swap over small share", limits.kernel_share, 363 / 8);
 	check_u64("swap over small p", limits.p_limit, 0);
 
 	/* The largest numbers saturate instead of wrapping. */
@@ -859,6 +944,7 @@ check_limits(void)
 	limits.wmin = 0;
 	limits.root_t = 100;
 	limits.root_p = 50;
+	limits.kernel_share = 0;
 
 	/* Succeeded: the limits. */
 	return limits;
@@ -876,64 +962,64 @@ test_check(void)
 
 	/* An ordinary user may reserve up to T less the reserve, and no more. */
 	refused = 7;
-	check_u64("user anon 900", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 900, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("user anon 900", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 900, 0, 0, &refused), VM_COMMIT_CHECK_OK);
 	check_u64("user anon 900 refused", refused, 0);
-	check_u64("user anon 901", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 901, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("user anon 901", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 901, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
 	check_u64("user anon 901 refused", refused, 1);
 
 	/* A request past T itself is refused for the superuser too, so the reserve is not the reason. */
-	check_u64("user anon 1001", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 1001, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("user anon 1001", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 1001, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
 	check_u64("user anon 1001 refused", refused, 0);
 
 	/* The superuser may reserve up to T. */
-	check_u64("priv anon 1000", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 1000, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("priv anon 1000", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 1000, 0, 0, &refused), VM_COMMIT_CHECK_OK);
 	check_u64("priv anon 1000 refused", refused, 0);
-	check_u64("priv anon 1001", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 1001, 0, &refused), VM_COMMIT_CHECK_OVER_T);
-	check_u64("priv anon 901", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 901, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("priv anon 1001", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 1001, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("priv anon 901", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 901, 0, 0, &refused), VM_COMMIT_CHECK_OK);
 	check_u64("priv anon 901 refused", refused, 0);
 
 	/* The total counts the anonymous reservation and the pinned book. */
-	check_u64("user total 900", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 500, 300, 100, 0, &refused), VM_COMMIT_CHECK_OK);
-	check_u64("user total 901", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 500, 300, 101, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("user total 900", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 500, 300, 100, 0, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("user total 901", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 500, 300, 101, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
 
 	/* An ordinary user may pin up to P less the reserve. */
-	check_u64("user pin 550", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 0, 550, &refused), VM_COMMIT_CHECK_OK);
-	check_u64("user pin 551", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 0, 551, &refused), VM_COMMIT_CHECK_OVER_P);
+	check_u64("user pin 550", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 0, 550, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("user pin 551", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 0, 551, 0, &refused), VM_COMMIT_CHECK_OVER_P);
 	check_u64("user pin 551 refused", refused, 1);
 
 	/* The superuser may pin up to P and no more. */
-	check_u64("priv pin 600", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 0, 600, &refused), VM_COMMIT_CHECK_OK);
-	check_u64("priv pin 601", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 0, 601, &refused), VM_COMMIT_CHECK_OVER_P);
-	check_u64("priv pin 551", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 0, 551, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("priv pin 600", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 0, 600, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("priv pin 601", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 0, 601, 0, &refused), VM_COMMIT_CHECK_OVER_P);
+	check_u64("priv pin 551", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 0, 551, 0, &refused), VM_COMMIT_CHECK_OK);
 
 	/* A pin counts what is already pinned. */
-	check_u64("user pin after pinned", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 500, 0, 50, &refused), VM_COMMIT_CHECK_OK);
-	check_u64("user pin after pinned over", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 500, 0, 51, &refused), VM_COMMIT_CHECK_OVER_P);
+	check_u64("user pin after pinned", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 500, 0, 50, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("user pin after pinned over", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 500, 0, 51, 0, &refused), VM_COMMIT_CHECK_OVER_P);
 
 	/* T is asked before P when both are over. */
-	check_u64("both over", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 500, 100, 0, 550, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("both over", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 500, 100, 0, 550, 0, &refused), VM_COMMIT_CHECK_OVER_T);
 
 	/* A request that pins nothing is not refused for P, even when pinned already passed what a user may pin. */
-	check_u64("anon after the reserve was used by priv", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 580, 10, 0, &refused), VM_COMMIT_CHECK_OK);
-	check_u64("anon after pinned over p", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 700, 10, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("anon after the reserve was used by priv", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 580, 10, 0, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("anon after pinned over p", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 700, 10, 0, 0, &refused), VM_COMMIT_CHECK_OK);
 
 	/* A request for nothing is allowed even when the books are full. */
-	check_u64("nothing at full", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 1000, 0, 0, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("nothing at full", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 1000, 0, 0, 0, 0, &refused), VM_COMMIT_CHECK_OK);
 	check_u64("nothing at full refused", refused, 0);
 
 	/* The refusal flag may be left out. */
-	check_u64("no flag", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 901, 0, NULL), VM_COMMIT_CHECK_OVER_T);
+	check_u64("no flag", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 901, 0, 0, NULL), VM_COMMIT_CHECK_OVER_T);
 
 	/* Counts that do not fit stop at the maximum and are refused. */
-	check_u64("add max anon", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, UINT64_MAX, 0, &refused), VM_COMMIT_CHECK_OVER_T);
-	check_u64("anon max plus one", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, UINT64_MAX, 0, 1, 0, &refused), VM_COMMIT_CHECK_OVER_T);
-	check_u64("pinned max plus one", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, UINT64_MAX, 0, 1, &refused), VM_COMMIT_CHECK_OVER_T);
-	check_u64("anon pinned sum wraps", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, UINT64_MAX / 2 + 1, UINT64_MAX / 2 + 1, 1, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("add max anon", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, UINT64_MAX, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("anon max plus one", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, UINT64_MAX, 0, 1, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("pinned max plus one", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, UINT64_MAX, 0, 1, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("anon pinned sum wraps", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, UINT64_MAX / 2 + 1, UINT64_MAX / 2 + 1, 1, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
 
 	/* A reserve larger than the limit leaves a user nothing. */
 	limits.root_t = 2000;
-	check_u64("reserve over limit", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 1, 0, &refused), VM_COMMIT_CHECK_OVER_T);
-	check_u64("reserve over limit, priv", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 1, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("reserve over limit", vm_commit_limit_check(VM_COMMIT_ACTOR_USER, &limits, 0, 0, 1, 0, 0, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("reserve over limit, priv", vm_commit_limit_check(VM_COMMIT_ACTOR_PRIV, &limits, 0, 0, 1, 0, 0, &refused), VM_COMMIT_CHECK_OK);
 
 	/* A shrink of T fits when what is handed out fits the new limit. */
 	check_true("fits", vm_commit_total_fits(500, 500, 1000) == 1);
@@ -2837,6 +2923,7 @@ test_pinned(void)
 	limits.wmin = 0;
 	limits.root_t = 100;
 	limits.root_p = 50;
+	limits.kernel_share = 0;
 	refused = 9;
 	check_u64("try user ok", vm_pinned_try_add(&book, VM_PINNED_KERNEL, 550, VM_COMMIT_ACTOR_USER, &limits, 0, &refused), VM_COMMIT_CHECK_OK);
 	check_u64("try user added", book.kind[VM_PINNED_KERNEL], 550);
@@ -2963,6 +3050,7 @@ main(
 	test_kmalloc();
 	test_limits();
 	test_check();
+	test_kernel_share();
 	test_saturation();
 	test_floors();
 	test_arena();

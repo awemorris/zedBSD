@@ -71,6 +71,7 @@ struct page_script {
 	struct wb_units source;
 	struct net_request *request;
 	int ready;
+	int queued;
 	int failed;
 	int done;
 	int rooted;
@@ -253,6 +254,21 @@ struct page_fetch_request {
 };
 
 /*
+ * The candidate script and meta elements gathered from one inserted subtree
+ * before any of them runs.
+ *
+ * No memory is allocated while count is zero, so inserting ordinary elements
+ * with no script or meta descendants never touches the heap.  Once collection
+ * finishes, items does not move again and each entry is registered as a GC
+ * root while the candidates are processed.
+ */
+struct script_inserted_list {
+	struct dom_node **items;
+	size_t count;
+	size_t capacity;
+};
+
+/*
  * The part of a URL (a NET_URL_*) each part of the window's location
  * reads, in the order of the BIND_LOCATION_* values.  The table is
  * constant for the life of the program.
@@ -360,6 +376,7 @@ static struct page_prefetched *script_prefetched_find(const struct page *page, c
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
+static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static void script_fetch_progress(void *context, struct net_request *request);
 static int script_access_readable(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *url, const char *headers, size_t length, int *opaque, int *cors);
@@ -403,20 +420,25 @@ static int script_fetch_go(struct page_fetch_request *entry, int preflighted);
 static void script_fetch_unlink(struct page_fetch_request *entry);
 static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
+static void script_node_removed(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
 static int script_document_stream_start(void *context, struct html_parser *parser);
 static int script_document_stream_end(void *context);
-static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
+static int script_inserted_push(struct script_inserted_list *list, struct dom_node *node);
+static int script_collect_inserted(struct dom_node *node, int include_meta, int depth, struct script_inserted_list *list);
+static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node);
+static int script_element_node(const struct dom_node *node);
 static int script_inert(const struct dom_node *node);
 static void script_deferred_drop(struct page_modules *m);
 static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
-static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
+static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
+static int script_run_queued(struct page *page);
 static void script_load_resume(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
 static struct bind_window *script_entry_window(struct page_script *entry);
@@ -1958,6 +1980,7 @@ page_start_scripts(
 	host.cookie_get = script_cookie_get;
 	host.cookie_set = script_cookie_set;
 	host.selector_engine = page_selector_engine;
+	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
 	host.node_scroll_box = page_node_scroll_box;
 	host.node_local_point = page_node_local_point;
@@ -1992,6 +2015,7 @@ page_start_scripts(
 	host.frame_count = page_frame_count;
 	host.frame_tally = page->frame_tally;
 	host.node_inserted = script_node_inserted;
+	host.node_removed = script_node_removed;
 	host.checkpoint = script_checkpoint;
 	host.script_time = script_time;
 	host.request = script_request;
@@ -2001,6 +2025,7 @@ page_start_scripts(
 	host.request_sync = script_request_sync;
 	host.focused = page_focused_host;
 	host.focus = page_focus_host;
+	host.press_extends = page_press_extends;
 	host.elements_at = page_elements_at;
 	host.child_elements_at = page_child_elements_at;
 	host.child_document_size = page_child_document_size;
@@ -2016,6 +2041,7 @@ page_start_scripts(
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
 	host.mse = &page_mse_calls;
+	host.sounding = page_media_sounding;
 	host.authenticator = &page_authenticator_calls;
 	host.clipboard = &page_clipboard_calls;
 	host.window_opener = script_window_opener;
@@ -2044,13 +2070,17 @@ page_start_scripts(
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
+	host.css_animations = page_css_animations;
+	host.css_animation_control = page_css_animation_control;
 	host.script_animation = page_script_animation;
 	host.transition_change = page_transition_change;
 	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;
+	host.textarea_wrapped_value = page_textarea_wrapped_value;
 	host.view_transition_names = page_view_transition_names;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
+	host.import_sheet_state = page_sheets_import_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
 
@@ -2063,6 +2093,10 @@ page_start_scripts(
 	vm_heap_pretenure_end(page->heap);
 	if (error != 0)
 		return error;
+
+	/* A page whose view is not seen is hidden from its first script. */
+	if (page->background)
+		bind_window_start_background(page->window);
 
 	/* Succeeded: the page can run scripts. */
 	return 0;
@@ -3821,6 +3855,25 @@ script_hops_now(
 }
 
 /*
+ * Formats the single Content-Type header line for a local or data: response
+ * (the Fetch Standard's scheme fetch).  A data: URL carries its parsed MIME
+ * type; a file: URL carries the type page_file_mime knows for its extension
+ * and omits the header when the extension is unknown (application/octet-stream).
+ */
+static int
+script_local_headers(
+	const char *url,
+	const char *mime,
+	struct wb_buffer *out)
+{
+	if (url == NULL || mime == NULL || mime[0] == '\0')
+		return 0;
+	if (strncmp(url, "data:", 5U) != 0 && strcmp(mime, "application/octet-stream") == 0)
+		return 0;
+	return wb_buffer_printf(out, "Content-Type: %s\r\n", mime);
+}
+
+/*
  * Makes a script's request and waits for it (a synchronous XMLHttpRequest):
  * the method, headers and body go with it, done is called before this
  * returns, with the response or the error.  A local or data resource is
@@ -3874,6 +3927,8 @@ script_request_sync(
 		send.credentials = NET_CREDENTIALS_INCLUDE;
 		net_response_init(&response);
 		error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
+		if (error == 0)
+			error = script_local_headers(wb_buffer_string(&response.url), wb_buffer_string(&response.content_type), &response.headers);
 	}
 	opaque = 0;
 	cors = 0;
@@ -3918,8 +3973,7 @@ script_request(
 	struct page_fetch_request *entry;
 	struct script_access access;
 	struct wb_buffer location;
-	struct wb_buffer bytes;
-	struct wb_buffer final_url;
+	struct net_response local_response;
 	const char *response_url;
 	int response_status;
 	int kept;
@@ -4018,8 +4072,7 @@ script_request(
 	}
 
 	/* Local and data resources complete in this task (only a GET reads them). */
-	wb_buffer_init(&bytes);
-	wb_buffer_init(&final_url);
+	net_response_init(&local_response);
 	if (error == 0 && !plain)
 		error = ENOTSUP;
 	if (error == 0) {
@@ -4028,19 +4081,27 @@ script_request(
 	}
 	if (error == 0 && request->origin != NULL && strncmp(wb_buffer_string(&location), "data:", 5U) != 0)
 		error = EACCES;
+	if (error == 0 && !page_may_open(page->base, wb_buffer_string(&location)))
+		error = EACCES;
 	if (error == 0)
-		error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), &bytes, &final_url);
+		error = page_fetch_response(page_cookies(page), page->base, wb_buffer_string(&location), &local_response);
+	if (error == 0)
+		error = script_local_headers(wb_buffer_string(&local_response.url),
+		    wb_buffer_string(&local_response.content_type), &local_response.headers);
 	response_status = 0;
 	response_url = NULL;
 	if (error == 0) {
-		response_status = 200;
-		response_url = wb_buffer_string(&final_url);
+		response_status = local_response.status;
+		response_url = wb_buffer_string(&local_response.url);
 	}
 
 	/* The binding copies the bytes before the temporary buffers go away. */
-	done(done_context, error, response_status, response_url, "", bytes.data, bytes.length, BIND_RESPONSE_BASIC);
-	wb_buffer_release(&bytes);
-	wb_buffer_release(&final_url);
+	done(done_context, error, response_status, response_url,
+	    error == 0 ? wb_buffer_string(&local_response.headers) : "",
+	    error == 0 ? local_response.body.data : NULL,
+	    error == 0 ? local_response.body.length : 0U,
+	    BIND_RESPONSE_BASIC);
+	net_response_release(&local_response);
 	wb_buffer_release(&location);
 	return 0;
 }
@@ -4629,10 +4690,14 @@ page_run_script_element(
 		return 0;
 	}
 
-	/* Modules wait until parsing ends; classic scripts keep parser order.  An SVG module's file is not supported. */
-	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-	if (module && svg)
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
+	if ((page->window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
+	}
+
+	/* Modules wait until parsing ends; classic scripts keep parser order. */
+	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 	if (module)
 		return page_module_enqueue(page, NULL, script);
 
@@ -4747,6 +4812,21 @@ page_run_script_element(
 	return 0;
 }
 
+/* Clears focus and composition state when a connected subtree is about to be removed. */
+static void
+script_node_removed(
+	void *context,
+	struct dom_node *node)
+{
+	struct page *page;
+
+	/* Updates page focus state synchronously without running scripts or mutating DOM. */
+	page = (struct page *)context;
+	if (page == NULL || node == NULL)
+		return;
+	page_focus_node_removed(page, node);
+}
+
 /* A DOM operation inserted a subtree; connected script elements in it are prepared in tree order. */
 static int
 script_node_inserted(
@@ -4758,6 +4838,7 @@ script_node_inserted(
 	struct bind_window *window;
 	int inert;
 	int known;
+	int script;
 	int error;
 
 	/* A subtree that went into a template's contents is of their inert document until it moves out again. */
@@ -4806,12 +4887,15 @@ script_node_inserted(
 		return 0;
 
 	/* A node inserted into a script element prepares that script first: its children changed. */
-	if (node->parent != NULL && dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_SCRIPT)) {
+	script = 0;
+	if (node->parent != NULL)
+		script = script_element_node(node->parent);
+	if (script) {
 		error = script_prepare_dynamic(page, window, (struct dom_element *)node->parent);
 		if (error != 0)
 			return error;
 	}
-	error = script_walk_inserted(page, window, node, 0);
+	error = script_walk_inserted(page, window, node);
 	if (error != 0 || window == NULL)
 		return error;
 	return page_frames_inserted(page, node);
@@ -4827,9 +4911,9 @@ script_document_write(
 	struct page *page;
 	int error;
 
-	/* A file's script that runs after the parse ignores the write, as the standard's counter says. */
+	/* A script whose ignore-destructive-writes counter is active ignores document.write. */
 	page = context;
-	if (page->parser == NULL && page->ignore_writes > 0) {
+	if (page->ignore_writes > 0) {
 		bind_console(page->window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
 		return 0;
 	}
@@ -5056,51 +5140,248 @@ page_checkpoint(
 	return 0;
 }
 
-/* Prepares each unstarted script in an inserted connected subtree (window is NULL when scripting is disabled). */
+/* Appends one candidate node to the pre-collected list, growing it on demand. */
 static int
-script_walk_inserted(
-	struct page *page,
-	struct bind_window *window,
+script_inserted_push(
+	struct script_inserted_list *list,
+	struct dom_node *node)
+{
+	struct dom_node **grown;
+	size_t new_capacity;
+
+	/* Allocates or doubles the backing array only when the current capacity is full. */
+	if (list->count == list->capacity) {
+		if (list->capacity == 0U) {
+			new_capacity = 8U;
+		} else {
+			if (list->capacity > SIZE_MAX / 2U)
+				return ENOMEM;
+			new_capacity = list->capacity * 2U;
+		}
+
+		if (new_capacity > SIZE_MAX / sizeof(*list->items))
+			return ENOMEM;
+
+		grown = realloc(list->items, new_capacity * sizeof(*list->items));
+		if (grown == NULL)
+			return ENOMEM;
+
+		list->items = grown;
+		list->capacity = new_capacity;
+	}
+
+	/* Records the candidate in shadow-including tree order. */
+	list->items[list->count] = node;
+	list->count++;
+
+	/* Succeeded: the candidate is stored in the list. */
+	return 0;
+}
+
+/* Gathers unstarted script elements and HTML meta elements in shadow-including tree order. */
+static int
+script_collect_inserted(
 	struct dom_node *node,
-	int depth)
+	int include_meta,
+	int depth,
+	struct script_inserted_list *list)
 {
 	struct dom_node *child;
-	int script;
+	int is_script;
+	int is_meta;
 	int error;
 
 	/* Stops at the parser's maximum nesting. */
 	if (depth > SCRIPT_INSERT_DEPTH)
 		return 0;
 
-	/* The node itself, when it is a script. */
-	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
-	if (script) {
-		error = script_prepare_dynamic(page, window, (struct dom_element *)node);
+	/* Collects unstarted script elements that are not waiting on the parser. */
+	is_script = script_element_node(node);
+	if (is_script && (node->flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) == 0U) {
+		error = script_inserted_push(list, node);
 		if (error != 0)
 			return error;
 	}
 
-	/* A meta element gives its pragma. */
-	if (window != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_META)) {
-		error = bind_csp_meta(window, (struct dom_element *)node);
-		if (error != 0)
-			return error;
+	/* Collects HTML meta elements when the document has a live window for CSP pragmas. */
+	if (include_meta) {
+		is_meta = dom_element_is(node, DOM_NS_HTML, DOM_TAG_META);
+		if (is_meta) {
+			error = script_inserted_push(list, node);
+			if (error != 0)
+				return error;
+		}
 	}
 
-	/* Then a host's shadow tree, and its descendants, in shadow-including tree order. */
+	/* Visits a host's shadow tree before its light-tree children. */
 	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
-		error = script_walk_inserted(page, window, ((struct dom_element *)node)->shadow_root, depth + 1);
-		if (error != 0)
-			return error;
-	}
-	for (child = node->first_child; child != NULL; child = child->next) {
-		error = script_walk_inserted(page, window, child, depth + 1);
+		error = script_collect_inserted(((struct dom_element *)node)->shadow_root,
+						include_meta,
+						depth + 1,
+						list);
 		if (error != 0)
 			return error;
 	}
 
-	/* Succeeded: the subtree's scripts were prepared. */
+	/* Visits each child subtree in tree order. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = script_collect_inserted(child, include_meta, depth + 1, list);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every candidate in this subtree was collected. */
 	return 0;
+}
+
+/* Prepares each unstarted script and meta in an inserted connected subtree (window is NULL when scripting is disabled). */
+static int
+script_walk_inserted(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_node *node)
+{
+	struct script_inserted_list list;
+	struct dom_document *document;
+	struct dom_node *candidate;
+	struct bind_window *active_window;
+	size_t index;
+	size_t rooted;
+	int include_meta;
+	int document_rooted;
+	int connected;
+	int is_script;
+	int is_meta;
+	int error;
+
+	/* Skips subtrees already disconnected before the walk begins. */
+	connected = dom_is_connected(node);
+	if (!connected)
+		return 0;
+
+	/* Starts with an empty candidate list so ordinary subtrees allocate nothing. */
+	list.items = NULL;
+	list.count = 0U;
+	list.capacity = 0U;
+	document = node->document;
+	rooted = 0U;
+	document_rooted = 0;
+
+	/* Meta CSP pragmas only apply when the document has a live window. */
+	include_meta = 0;
+	if (window != NULL)
+		include_meta = 1;
+
+	/* Gathers all candidate elements in shadow-including tree order before any script runs. */
+	error = script_collect_inserted(node, include_meta, 0, &list);
+	if (error != 0)
+		goto cleanup;
+
+	/* Leaves ordinary subtrees without allocating or touching the GC root list. */
+	if (list.count == 0U)
+		return 0;
+
+	/* Keeps the target document and every candidate alive across collections during execution. */
+	if (page->heap != NULL) {
+		if (document != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&document);
+			if (error != 0)
+				goto cleanup;
+			document_rooted = 1;
+		}
+
+		for (index = 0U; index < list.count; index++) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&list.items[index]);
+			if (error != 0)
+				goto cleanup;
+			rooted++;
+		}
+	}
+
+	/* Processes each candidate that is still connected to the original document. */
+	for (index = 0U; index < list.count; index++) {
+		candidate = list.items[index];
+
+		/* Skips candidates disconnected by an earlier script in the same insertion. */
+		connected = dom_is_connected(candidate);
+		if (!connected)
+			continue;
+
+		/* Skips candidates moved into a different document by an earlier script. */
+		if (candidate->document != document)
+			continue;
+
+		/* Stops running scripts or meta pragmas if an earlier script detached the window. */
+		active_window = window;
+		if (active_window != NULL && active_window->detached)
+			active_window = NULL;
+
+		/* Prepares an unstarted script element. */
+		is_script = script_element_node(candidate);
+		if (is_script) {
+			error = script_prepare_dynamic(page, active_window, (struct dom_element *)candidate);
+			if (error != 0)
+				goto cleanup;
+			continue;
+		}
+
+		/* Applies an HTML meta element's CSP pragma while the window is live. */
+		is_meta = dom_element_is(candidate, DOM_NS_HTML, DOM_TAG_META);
+		if (is_meta && active_window != NULL) {
+			error = bind_csp_meta(active_window, (struct dom_element *)candidate);
+			if (error != 0)
+				goto cleanup;
+		}
+	}
+
+cleanup:
+	/* Releases candidate roots in reverse order before freeing the backing array. */
+	while (rooted > 0U) {
+		rooted--;
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&list.items[rooted]);
+	}
+
+	/* Releases the target document root if it was registered. */
+	if (document_rooted)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&document);
+
+	/* Releases the candidate array allocated during collection. */
+	free(list.items);
+
+	/* Propagates collection, rooting, or script preparation failures. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every still-connected candidate in the inserted subtree was processed. */
+	return 0;
+}
+
+/* Tells whether a node is a script element: an HTML or an SVG one. */
+static int
+script_element_node(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	int html;
+	int svg;
+	int named;
+
+	/* An HTML script. */
+	html = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
+	if (html)
+		return 1;
+
+	/* An SVG one, whose name is written in lower case (an SVG element's tag is looked up without case). */
+	svg = dom_element_is(node, DOM_NS_SVG, DOM_TAG_SCRIPT);
+	if (!svg)
+		return 0;
+	element = (const struct dom_element *)node;
+	named = vm_string_equal_ascii(element->local_name, "script");
+	if (!named)
+		return 0;
+
+	/* Succeeded: an SVG script. */
+	return 1;
 }
 
 /*
@@ -5155,7 +5436,7 @@ script_prepare_dynamic(
 	struct bind_window *window,
 	struct dom_element *script)
 {
-	struct dom_attribute *src;
+	struct vm_string *src;
 	struct dom_node *child;
 	const struct dom_character_data *data;
 	struct wb_units text;
@@ -5166,16 +5447,21 @@ script_prepare_dynamic(
 	int module;
 	int allowed;
 	int trusted;
+	int connected;
 	int error;
+
+	/* A disconnected script does not run. */
+	connected = dom_is_connected(&script->node);
+	if (!connected)
+		return 0;
 
 	/* A prepared script is never prepared again; the parser prepares the scripts it makes. */
 	if ((script->node.flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) != 0)
 		return 0;
 
-	/* Its src, and otherwise its child text: an empty inline script waits for text. */
-	error = script_attribute(page, script, "src", &src);
-	if (error != 0)
-		return error;
+	/* The file it names (src, or an SVG one's href), and otherwise its child text: an empty inline script waits for text. */
+	src = dom_script_source(script);
+	error = 0;
 	wb_units_init(&text);
 	for (child = script->node.first_child; src == NULL && child != NULL && error == 0; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
@@ -5209,8 +5495,8 @@ script_prepare_dynamic(
 		return script_prepare_module(page, window, script, src);
 	}
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL) {
 		wb_units_release(&text);
 		return 0;
 	}
@@ -5218,7 +5504,7 @@ script_prepare_dynamic(
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
 		wb_units_release(&text);
-		return script_prepare_external(page, window, script, src->value, 0);
+		return script_prepare_external(page, window, script, src, 0);
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
@@ -5785,7 +6071,7 @@ script_prepare_module(
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
-	const struct dom_attribute *src)
+	const struct vm_string *src)
 {
 	struct page_script *entry;
 	struct page_script *last;
@@ -5805,7 +6091,7 @@ script_prepare_module(
 
 	/* The root is saved with the page's modules (an empty src fetches nothing and is an error). */
 	error = 0;
-	if (src == NULL || src->value->length != 0)
+	if (src == NULL || src->length != 0)
 		error = page_module_prepare(page, window, script, &entry->location);
 
 	/* A src that names no URL is an error event, not a run. */
@@ -5830,7 +6116,9 @@ script_prepare_module(
 		script_release(entry);
 		return error;
 	}
-	entry->ready = 1;
+	/* Queues the module script to run in a separate task turn rather than during the current checkpoint. */
+	entry->queued = 1;
+	page->scripts_queued++;
 	return 0;
 }
 
@@ -5985,6 +6273,47 @@ script_run_ready(
 	return error;
 }
 
+/* Promotes module scripts queued for a separate task and runs them. */
+static int
+script_run_queued(
+	struct page *page)
+{
+	struct page_script *entry;
+	size_t count;
+	size_t index;
+	int found;
+	int error;
+
+	/* Nothing to do when no module script waits for a task turn. */
+	if (page->scripts_queued == 0)
+		return 0;
+
+	/* Promotes only entries already queued before this task runs. */
+	count = page->scripts.count;
+	found = 0;
+	for (index = 0; index < count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (entry->done || !entry->queued)
+			continue;
+		entry->queued = 0;
+		if (page->scripts_queued != 0)
+			page->scripts_queued--;
+		entry->ready = 1;
+		found = 1;
+	}
+	if (!found)
+		return 0;
+
+	/* Runs the promoted entries and resumes any load that waited for them. */
+	error = script_run_ready(page);
+	script_load_resume(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: queued module scripts ran. */
+	return 0;
+}
+
 /* Judges the URL an external script's redirects reached (NULL: none) by what its fetch was asked of; *refused is 1 when the script must not run.  Returns 0, or ENOMEM. */
 static int
 script_judge_redirect(
@@ -6071,6 +6400,11 @@ script_complete(
 {
 	entry->done = 1;
 	entry->ready = 0;
+	if (entry->queued) {
+		entry->queued = 0;
+		if (entry->page != NULL && entry->page->scripts_queued != 0)
+			entry->page->scripts_queued--;
+	}
 	if (entry->waiting_on != NULL) {
 		/* The preload it waited for is left for a later script of its URL. */
 		entry->waiting_on->waiter = NULL;
@@ -6448,6 +6782,11 @@ script_release(
 {
 	if (entry == NULL)
 		return;
+	if (entry->queued) {
+		entry->queued = 0;
+		if (entry->page != NULL && entry->page->scripts_queued != 0)
+			entry->page->scripts_queued--;
+	}
 	net_request_cancel(entry->request);
 	if (entry->waiting_on != NULL) {
 		entry->waiting_on->waiter = NULL;
@@ -6643,8 +6982,12 @@ page_page_transition(
 		page->showing = 1;
 	}
 
-	/* What an input method was composing in a page put in the kept ones goes into the value: no input method goes on with it when the page comes back. */
+	/*
+	 * A page put in the kept ones hears no release, so its drags end.  What an input method was composing goes into the value:
+	 * no input method goes on with it when the page comes back.
+	 */
 	if (not_hide == 0 && persisted) {
+		page_selecting_forget(page);
 		element = page_focused_element(page);
 		error = page_compose_commit(page, element);
 		if (error != 0)
@@ -6695,6 +7038,60 @@ page_page_transition(
 
 	/* Succeeded: the event has run. */
 	return 0;
+}
+
+/*
+ * Tells the page whether its view is seen.  Hidden, its document and its
+ * frames' are not visible (visibilitychange, then the microtasks it queued),
+ * its scripts' timers run less often and no animation frame runs until it is
+ * seen again.  The same value again does nothing.  Returns 0, or the first
+ * error of firing the events (every window of the page has the new state
+ * then, too; the listeners left when a script was stopped do not run).
+ */
+int
+page_set_visible(
+	struct page *page,
+	int visible)
+{
+	int background;
+	int first;
+	int error;
+
+	/* Nothing changes. */
+	background = !visible;
+	if (page->background == background)
+		return 0;
+	page->background = background;
+
+	/* A page without a window has no listeners; its window is made with the state. */
+	if (page->window == NULL)
+		return 0;
+
+	/* Every window of the page and its frames has the state before any listener runs. */
+	bind_window_mark_background(page->window, background);
+
+	/* The document, then the microtasks it queued, then the frames' documents: an error at one does not stop the others. */
+	first = bind_window_set_background(page->window, background);
+	error = bind_checkpoint(page->window);
+	if (first == 0)
+		first = error;
+	error = bind_window_frames_set_background(page->window, background);
+	if (first == 0)
+		first = error;
+	return first;
+}
+
+/*
+ * Makes a page whose view is not seen start hidden, without an event: its
+ * scripts find it hidden from the first.
+ */
+void
+page_start_hidden(
+	struct page *page)
+{
+	page->background = 1;
+	if (page->window != NULL)
+		bind_window_start_background(page->window);
 }
 
 /*
@@ -6861,10 +7258,17 @@ page_set_time(
 	/* The scripts prepared on a parse thread by now, as if they had come now. */
 	page_scripts_prepared(page);
 
-	/* The timers due by then, and the step of a list box's scroll under a drag. */
+	/* Dynamically inserted module scripts queued for their own task turn. */
+	error = script_run_queued(page);
+	if (error != 0)
+		return error;
+
+	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
 		error = page_list_box_scroll(page);
+	if (error == 0 && page->text_drag.due != 0.0 && page->text_drag.due <= page->now)
+		error = page_text_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
 	if (error != 0)
@@ -6957,14 +7361,21 @@ page_next_timer(
 		found = 1;
 	}
 
+	/* The next step of a text control's selection under a drag held outside it. */
+	if (page->text_drag.due != 0.0 && (!found || page->text_drag.due < *due)) {
+		*due = page->text_drag.due;
+		found = 1;
+	}
+
 	/* The end of the time a scroller's place stays shown. */
 	if (page->scroll_shown_due != 0.0 && (!found || page->scroll_shown_due < *due)) {
 		*due = page->scroll_shown_due;
 		found = 1;
 	}
 
-	/* What a layout left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due || page->fonts_held || page->fonts_start_due) {
+	/* What a layout or queued module script left for page_set_time is due at once. */
+	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
+	    page->fonts_held || page->fonts_start_due || page->scripts_queued != 0) {
 		if (!found || *due > page->now)
 			*due = page->now;
 		found = 1;
@@ -7579,9 +7990,13 @@ script_kind(
 	uint16_t unit;
 	int same;
 
-	/* An empty type, or no type and no or an empty language, is JavaScript. */
+	/* An SVG script has no language attribute: one written on it says nothing. */
 	type = dom_attribute_ascii(script, "type");
-	language = dom_attribute_ascii(script, "language");
+	language = NULL;
+	if (script->ns != DOM_NS_SVG)
+		language = dom_attribute_ascii(script, "language");
+
+	/* An empty type, or no type and no or an empty language, is JavaScript. */
 	if ((type != NULL && type->length == 0) ||
 	    (type == NULL && (language == NULL || language->length == 0)))
 		return SCRIPT_KIND_CLASSIC;
@@ -8803,6 +9218,29 @@ struct page_deferred {
 	/* The window's modules queued when the parser reached it: they run before it, as both wait in one list. */
 	size_t modules_before;
 };
+
+/*
+ * Queues an external classic script on the page's script queue so its fetch or
+ * error event runs asynchronously in a later task.
+ */
+int
+page_script_prepare_external(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_element *script,
+	const struct vm_string *src,
+	int parser_async)
+{
+	int error;
+
+	/* Prepares the external script entry on the shared page queue. */
+	error = script_prepare_external(page, window, script, src, parser_async);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the external script is queued. */
+	return 0;
+}
 
 /*
  * Keeps a parser-inserted deferred script of a window, with its src, until

@@ -169,6 +169,7 @@ static int cookie_attribute(const char *text, size_t length, const char *name, c
 static void cookie_lower(char *text);
 static int cookie_secure_url(const struct net_url *url);
 static int cookie_prefixed(const char *text, const char *prefix);
+static int cookie_has_control(const char *text, size_t length);
 static int cookie_shadows_secure(const struct net_cookie_jar *jar, const struct cookie *cookie);
 
 /*
@@ -470,9 +471,10 @@ cookie_load_one(
 		return 0;
 	}
 
-	/* A record that does not decode, or whose cookie has expired, is removed. */
+	/* A record that does not decode, or whose cookie has expired or has bytes no cookie may have, is removed. */
 	error = wb_storage_cookie_decode(bytes.data, bytes.length, &record, &original, &original_length);
-	if (error != 0 || record.expires <= now) {
+	if (error != 0 || record.expires <= now || cookie_has_control(record.name, record.name_length) ||
+	    cookie_has_control(record.value, record.value_length)) {
 		wb_buffer_release(&bytes);
 		(void)wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
 		return 0;
@@ -623,6 +625,10 @@ cookie_store(
 	int expired;
 	int matches;
 	int found;
+
+	/* A cookie with a control byte anywhere is ignored (RFC 6265bis, step 1 of the parsing of a Set-Cookie). */
+	if (cookie_has_control(header, length))
+		return 0;
 
 	/* The name and value before the first semicolon (the name may be empty). */
 	memset(&cookie, 0, sizeof(cookie));
@@ -1844,6 +1850,21 @@ cookie_prefixed(
 			return 0;
 	}
 	return 1;
+}
+
+/* Tells whether a cookie's text has a control byte (a tab aside): a line's end would end the Cookie header it is sent in. */
+static int
+cookie_has_control(
+	const char *text,
+	size_t length)
+{
+	size_t index;
+
+	for (index = 0; index < length; index++) {
+		if (((unsigned char)text[index] < 0x20U && text[index] != '\t') || text[index] == 0x7f)
+			return 1;
+	}
+	return 0;
 }
 
 /* Tells whether the jar holds a Secure cookie of the cookie's name whose domain and path overlap its own. */

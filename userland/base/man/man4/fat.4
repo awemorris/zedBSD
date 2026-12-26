@@ -110,6 +110,11 @@ at least once, and so does the
 that drops the last reference to such a file opened for writing, unless
 .BR fsync (2)
 has already reported the loss on it.
+Once the loss has been reported,
+.BR fsync (2)
+on a file of the stopped volume fails with
+.B EROFS
+until the volume is mounted again, unless it was mounted read-only.
 A change made through a mapping is reported by
 .BR fsync (2)
 and
@@ -130,6 +135,11 @@ Once a change has been lost,
 on any directory of the volume fails with
 .B EIO
 until the volume is mounted again.
+.PP
+A block of a file that cannot be written is tried three times and then given up.
+For a block that the buffer cache holds, tries less than five seconds apart count
+as one.
+The kernel log names the file or the place, and the volume goes on.
 .PP
 A regular file on a FAT volume can be the backing of a
 .BR loop (4)

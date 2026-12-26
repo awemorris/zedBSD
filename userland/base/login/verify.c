@@ -6,13 +6,13 @@
  */
 
 /*
- * The password check that login and sessiond share.
+ * The password check that login, su, sudo, sshd and others share.
  *
  * An account logs in when passwd and shadow both know it, its shadow entry
- * is not locked ("!" or "*" at the front), and the password matches: an
- * empty shadow password takes only an empty password, any other takes the
- * password whose crypt() is the stored hash.  The password is overwritten
- * before the check returns, whatever it answers.
+ * is not locked ("!" or "*" at the front), its expiry day has not come, and
+ * the password matches: an empty shadow password takes only an empty
+ * password, any other takes the password whose crypt() is the stored hash.
+ * The password is overwritten before the check returns, whatever it answers.
  */
 
 #include "verify.h"
@@ -20,6 +20,8 @@
 #include <crypt.h>
 #include <shadow.h>
 #include <string.h>
+#include <syslog.h>
+#include <time.h>
 
 static int verify_hash(const char *stored, char *password);
 
@@ -43,6 +45,7 @@ login_verify(
 	struct spwd *shadow_found;
 	char shadow_buffer[LOGIN_VERIFY_BUFFER];
 	int error;
+	int expired;
 	int matched;
 
 	/* Looks the account up in passwd. */
@@ -61,13 +64,43 @@ login_verify(
 		return -1;
 	}
 
-	/* Compares the password with the stored one, which erases it. */
+	/* Compares the password with the stored one, which erases it; an expired account's too. */
+	expired = login_expired(&shadow);
 	matched = verify_hash(shadow.sp_pwdp, password);
 	memset(shadow_buffer, 0, sizeof(shadow_buffer));
+
+	/* An expired account takes no password; only the log says why. */
+	if (expired) {
+		syslog(LOG_AUTH | LOG_NOTICE, "refused: the account %s has expired", name);
+		return -1;
+	}
+
+	/* A wrong password, or a locked account. */
 	if (!matched)
 		return -1;
 
 	/* Succeeded: the account may log in. */
+	return 0;
+}
+
+/*
+ * Tells whether an account's expiry day has come.
+ *
+ * The account is refused from that day (days since 1970, UTC) on; an empty
+ * field (read as -1), 0 or a negative number is no expiry.
+ */
+int
+login_expired(
+	const struct spwd *shadow)
+{
+	long today;
+
+	/* Compares the day, when there is one, with today. */
+	today = (long)(time(NULL) / 86400);
+	if (shadow->sp_expire > 0 && today >= shadow->sp_expire)
+		return 1;
+
+	/* No expiry, or the day is still ahead. */
 	return 0;
 }
 
@@ -87,11 +120,12 @@ verify_hash(
 		return 0;
 	}
 
-	/* An empty stored password takes only an empty password. */
+	/* An empty stored password takes only an empty password; erased like any other. */
 	if (stored[0] == '\0') {
 		empty = 0;
 		if (password[0] == '\0')
 			empty = 1;
+		memset(password, 0, strlen(password));
 		return empty;
 	}
 

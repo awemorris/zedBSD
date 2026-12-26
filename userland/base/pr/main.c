@@ -38,14 +38,18 @@
  * about files that cannot be opened.
  */
 
+#include "userland/base/common/multibyte.h"
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
 
 /* The page length without -l. */
 #define PR_DEFAULT_LENGTH 66
@@ -66,9 +70,9 @@
 /* The size of the buffer one output line is built in. */
 #define PR_LINE_SIZE 8192
 
-/* The most columns, and the most text one column holds. */
+/* The most columns, and the most text bytes one column holds. */
 #define PR_COLUMNS_MAX 256
-#define PR_CELL_SIZE 1024
+#define PR_CELL_SIZE 2048
 
 /*
  * What the command line asks for.
@@ -176,7 +180,8 @@ static long print_column_rows(struct pr_layout *layout, size_t count);
 static void begin_page(struct pr_layout *layout, const char *date, const char *name);
 static void end_page(struct pr_layout *layout, long rows_written);
 static size_t format_cell(const struct pr_layout *layout, const char *text, long number, int numbered, char *out, size_t size);
-static void join_cells(const struct pr_layout *layout, char cells[][PR_CELL_SIZE], const int *present, int count, char *out, size_t size);
+static void join_cells(const struct pr_layout *layout, char cells[][PR_CELL_SIZE], const size_t *widths, const int *present, int count, char *out, size_t size);
+static int is_multibyte_char(const char *text);
 static long write_output_line(const struct pr_layout *layout, const char *text);
 static void pause_for_terminal(struct pr_layout *layout);
 static void usage(void);
@@ -200,6 +205,9 @@ main(
 	int opened;
 	int failed;
 	int status;
+
+	/* Uses the locale from the environment for header date formatting. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads the options; the files follow them, standard input if none. */
 	first = read_options(argc, argv, &options);
@@ -394,20 +402,38 @@ read_option_cluster(
 		switch (letter) {
 		case 'e':
 			options->expand = 1;
+			if (*cursor != '\0' && (*cursor < '0' || *cursor > '9')) {
+				status = is_multibyte_char(cursor);
+				if (status != 0)
+					return -1;
+			}
 			cursor = read_char_and_number(cursor, &options->expand_char, &options->expand_gap, PR_DEFAULT_GAP);
 			break;
 		case 'i':
 			options->tabify = 1;
+			if (*cursor != '\0' && (*cursor < '0' || *cursor > '9')) {
+				status = is_multibyte_char(cursor);
+				if (status != 0)
+					return -1;
+			}
 			cursor = read_char_and_number(cursor, &options->tabify_char, &options->tabify_gap, PR_DEFAULT_GAP);
 			break;
 		case 'n':
 			options->number = 1;
+			if (*cursor != '\0' && (*cursor < '0' || *cursor > '9')) {
+				status = is_multibyte_char(cursor);
+				if (status != 0)
+					return -1;
+			}
 			cursor = read_char_and_number(cursor, &options->number_char, &options->number_width, PR_DEFAULT_NUMBER_WIDTH);
 			break;
 		case 's':
-			/* -s takes the one character attached, a tab by default. */
+			/* -s takes the one single-byte character attached, a tab by default. */
 			options->separate = 1;
 			if (*cursor != '\0') {
+				status = is_multibyte_char(cursor);
+				if (status != 0)
+					return -1;
 				options->separator = (unsigned char)*cursor;
 				cursor++;
 			}
@@ -800,6 +826,7 @@ print_column_rows(
 {
 	char line[PR_LINE_SIZE];
 	int present[PR_COLUMNS_MAX];
+	size_t widths[PR_COLUMNS_MAX];
 	size_t sizes[PR_COLUMNS_MAX];
 	size_t starts[PR_COLUMNS_MAX];
 	size_t capacity;
@@ -847,6 +874,7 @@ print_column_rows(
 		/* Fills the cells of the row. */
 		for (column = 0; column < columns; column++) {
 			present[column] = 0;
+			widths[column] = 0;
 			pr_cells[column][0] = '\0';
 			if (layout->options->across)
 				index = row * (size_t)columns + (size_t)column;
@@ -856,7 +884,7 @@ print_column_rows(
 				continue;
 			if (index >= count)
 				continue;
-			format_cell(layout, layout->lines[index].text, layout->lines[index].number, layout->options->number, pr_cells[column], PR_CELL_SIZE);
+			widths[column] = format_cell(layout, layout->lines[index].text, layout->lines[index].number, layout->options->number, pr_cells[column], PR_CELL_SIZE);
 			present[column] = 1;
 		}
 
@@ -864,7 +892,7 @@ print_column_rows(
 		written = snprintf(line, sizeof(line), "%*s", (int)layout->options->offset, "");
 		if (written < 0)
 			written = 0;
-		join_cells(layout, pr_cells, present, columns, line + written, sizeof(line) - (size_t)written);
+		join_cells(layout, pr_cells, widths, present, columns, line + written, sizeof(line) - (size_t)written);
 		rows += write_output_line(layout, line);
 	}
 
@@ -886,6 +914,7 @@ print_merged(
 	char prefix[64];
 	char date[64];
 	int present[PR_COLUMNS_MAX];
+	size_t widths[PR_COLUMNS_MAX];
 	long rows;
 	long number;
 	int index;
@@ -922,11 +951,12 @@ print_merged(
 		any = 0;
 		for (index = 0; index < count; index++) {
 			present[index] = 0;
+			widths[index] = 0;
 			pr_cells[index][0] = '\0';
 			got = read_line(&inputs[index], &line);
 			if (!got)
 				continue;
-			format_cell(layout, line.text, 0, 0, pr_cells[index], PR_CELL_SIZE);
+			widths[index] = format_cell(layout, line.text, 0, 0, pr_cells[index], PR_CELL_SIZE);
 			present[index] = 1;
 			any = 1;
 		}
@@ -967,7 +997,7 @@ print_merged(
 		}
 
 		/* The offset, the number and the columns make the row. */
-		join_cells(layout, pr_cells, present, count, joined, sizeof(joined));
+		join_cells(layout, pr_cells, widths, present, count, joined, sizeof(joined));
 		written = snprintf(row_text, sizeof(row_text), "%*s%s%s", (int)layout->options->offset, "", prefix, joined);
 		if (written < 0)
 			row_text[0] = '\0';
@@ -1057,87 +1087,117 @@ format_cell(
 	size_t size)
 {
 	const struct pr_options *options;
-	const char *cursor;
+	size_t text_length;
+	size_t index;
+	size_t next_index;
+	size_t char_bytes;
 	size_t position;
+	size_t next_position;
 	size_t length;
-	size_t limit;
+	size_t byte_limit;
+	size_t col_limit;
 	size_t stop;
+	wchar_t wide;
 	int columned;
 	int written;
 	int byte;
+	int valid;
 
-	/* Columns limit and expand; one column copies. */
+	/* Columns limit by display width and expand; one column limits only by buffer size. */
 	options = layout->options;
 	columned = 0;
 	if (layout->columns > 1 || options->merge)
 		columned = 1;
-	limit = size - 1;
-	if (columned && (size_t)layout->text_width < limit)
-		limit = (size_t)layout->text_width;
+	byte_limit = size - 1U;
+	col_limit = SIZE_MAX;
+	if (columned)
+		col_limit = (size_t)layout->text_width;
 
 	/* The number and its separator come first with -n. */
 	length = 0;
 	position = 0;
 	if (numbered) {
 		written = snprintf(out, size, "%*ld", options->number_width, number);
-		if (written > 0)
+		if (written > 0) {
 			length = (size_t)written;
-		if (length > limit)
-			length = limit;
+			if (length > byte_limit)
+				length = byte_limit;
+		}
+		if (length > col_limit)
+			length = col_limit;
 		position = length;
 
 		/* In columns a tab separator becomes spaces. */
 		if (columned && options->number_char == '\t') {
-			stop = (position / PR_DEFAULT_GAP + 1) * PR_DEFAULT_GAP;
-			while (position < stop && length < limit) {
+			stop = (position / PR_DEFAULT_GAP + 1U) * PR_DEFAULT_GAP;
+			while (position < stop && position < col_limit && length < byte_limit) {
 				out[length] = ' ';
 				length++;
 				position++;
 			}
-		} else if (length < limit) {
+		} else if (position < col_limit && length < byte_limit) {
 			out[length] = (char)options->number_char;
 			length++;
 			position++;
 		}
 	}
 
-	/* Copies the text, expanding tabs where asked. */
-	for (cursor = text; *cursor != '\0' && length < limit; cursor++) {
-		byte = (unsigned char)*cursor;
+	/* Copies the text, expanding tabs and stopping before any character that overflows. */
+	text_length = strlen(text);
+	index = 0;
+	while (index < text_length) {
+		byte = (unsigned char)text[index];
 
 		/* An input tab of -e moves to the next multiple of its gap. */
 		if (options->expand && byte == options->expand_char) {
-			stop = (position / (size_t)options->expand_gap + 1) * (size_t)options->expand_gap;
-			while (position < stop && length < limit) {
+			if (position >= col_limit || length >= byte_limit)
+				break;
+			stop = (position / (size_t)options->expand_gap + 1U) * (size_t)options->expand_gap;
+			while (position < stop && position < col_limit && length < byte_limit) {
 				out[length] = ' ';
 				length++;
 				position++;
 			}
 
 			/* The tab has been expanded. */
+			index++;
 			continue;
 		}
 
 		/* In columns a tab moves to the next multiple of eight. */
 		if (columned && byte == '\t') {
-			stop = (position / PR_DEFAULT_GAP + 1) * PR_DEFAULT_GAP;
-			while (position < stop && length < limit) {
+			if (position >= col_limit || length >= byte_limit)
+				break;
+			stop = (position / PR_DEFAULT_GAP + 1U) * PR_DEFAULT_GAP;
+			while (position < stop && position < col_limit && length < byte_limit) {
 				out[length] = ' ';
 				length++;
 				position++;
 			}
 
 			/* The tab has been expanded. */
+			index++;
 			continue;
 		}
 
-		/* Any other byte is copied. */
-		out[length] = (char)byte;
-		length++;
-		position++;
+		/* Decodes one character and checks both display column and byte limits. */
+		next_index = multibyte_next(text, text_length, index, &wide);
+		char_bytes = next_index - index;
+		valid = 1;
+		if (char_bytes == 1U && byte >= 0x80 && wide == 0)
+			valid = 0;
+		next_position = multibyte_advance(position, wide, valid);
+		if (next_position > col_limit || length + char_bytes > byte_limit)
+			break;
+
+		/* Copies the whole character without splitting it. */
+		memcpy(out + length, text + index, char_bytes);
+		length += char_bytes;
+		position = next_position;
+		index = next_index;
 	}
 
-	/* Terminates the cell. */
+	/* Terminates the cell and reports its display width in columns. */
 	out[length] = '\0';
 	return position;
 }
@@ -1151,12 +1211,14 @@ static void
 join_cells(
 	const struct pr_layout *layout,
 	char cells[][PR_CELL_SIZE],
+	const size_t *widths,
 	const int *present,
 	int count,
 	char *out,
 	size_t size)
 {
 	size_t length;
+	size_t column;
 	size_t pitch;
 	size_t target;
 	size_t cell_length;
@@ -1170,36 +1232,66 @@ join_cells(
 			last = index;
 	}
 
-	/* Joins the cells up to it. */
+	/* Joins the cells up to it, padding by display column rather than byte count. */
 	length = 0;
-	pitch = (size_t)layout->text_width + 1;
+	column = 0;
+	pitch = (size_t)layout->text_width + 1U;
 	for (index = 0; index <= last; index++) {
 		/* Moves to the start of the column. */
 		if (index > 0) {
 			if (layout->options->separate) {
-				if (length + 1 < size) {
+				if (length + 1U < size) {
 					out[length] = (char)layout->options->separator;
 					length++;
+					column++;
 				}
 			} else {
 				target = (size_t)index * pitch;
-				while (length < target && length + 1 < size) {
+				while (column < target && length + 1U < size) {
 					out[length] = ' ';
 					length++;
+					column++;
 				}
 			}
 		}
 
-		/* Appends the cell. */
+		/* Appends the cell and advances by its display width. */
 		cell_length = strlen(cells[index]);
-		if (length + cell_length + 1 > size)
-			cell_length = size - length - 1;
+		if (length + cell_length + 1U > size)
+			cell_length = size - length - 1U;
 		memcpy(out + length, cells[index], cell_length);
 		length += cell_length;
+		column += widths[index];
 	}
 
 	/* Terminates the row. */
 	out[length] = '\0';
+}
+
+/* Reports whether the first character of text occupies more than one byte. */
+static int
+is_multibyte_char(
+	const char *text)
+{
+	size_t cur_max;
+	size_t text_length;
+	size_t next_index;
+
+	/* Single-byte locales never have multibyte characters. */
+	cur_max = (size_t)MB_CUR_MAX;
+	if (cur_max == 1U)
+		return 0;
+
+	/* Rejects any character whose locale encoding spans more than one byte. */
+	text_length = strlen(text);
+	next_index = multibyte_next(text, text_length, 0, NULL);
+	if (next_index > 1U) {
+		fprintf(stderr, "pr: multibyte option argument not supported\n");
+		return 1;
+	}
+
+	/* Succeeded: single-byte option argument. */
+	return 0;
 }
 
 /*
@@ -1213,36 +1305,44 @@ write_output_line(
 	const char *text)
 {
 	const struct pr_options *options;
-	const char *cursor;
+	size_t text_length;
+	size_t index;
+	size_t next_index;
+	size_t char_bytes;
 	size_t column;
 	size_t run_start;
 	size_t stop;
+	wchar_t wide;
 	int byte;
+	int valid;
 
 	/* Without -i the line goes out as it is. */
 	options = layout->options;
 	if (!options->tabify) {
 		fputs(text, stdout);
 	} else {
-		/* Keeps spaces waiting until a stop or another byte decides. */
+		/* Keeps spaces waiting until a stop or another character decides. */
+		text_length = strlen(text);
+		index = 0;
 		column = 0;
 		run_start = 0;
-		for (cursor = text; *cursor != '\0'; cursor++) {
-			byte = (unsigned char)*cursor;
+		while (index < text_length) {
+			byte = (unsigned char)text[index];
 			if (byte == ' ') {
 				column++;
-				stop = (run_start / (size_t)options->tabify_gap + 1) * (size_t)options->tabify_gap;
+				stop = (run_start / (size_t)options->tabify_gap + 1U) * (size_t)options->tabify_gap;
 
 				/* A run of two or more reaching a stop becomes the character. */
 				if (column == stop) {
-					if (column - run_start >= 2)
+					if (column - run_start >= 2U)
 						putchar(options->tabify_char);
 					else
 						putchar(' ');
 					run_start = column;
 				}
 
-				/* The space waits for the next byte. */
+				/* The space waits for the next character. */
+				index++;
 				continue;
 			}
 
@@ -1252,15 +1352,25 @@ write_output_line(
 				run_start++;
 			}
 
-			/* Then the byte itself. */
-			putchar(byte);
-
 			/* A tab in the text moves to the next multiple of eight. */
-			if (byte == '\t')
-				column = (column / PR_DEFAULT_GAP + 1) * PR_DEFAULT_GAP;
-			else
-				column++;
+			if (byte == '\t') {
+				putchar('\t');
+				column = (column / PR_DEFAULT_GAP + 1U) * PR_DEFAULT_GAP;
+				run_start = column;
+				index++;
+				continue;
+			}
+
+			/* Writes the character and advances by its display width. */
+			next_index = multibyte_next(text, text_length, index, &wide);
+			char_bytes = next_index - index;
+			valid = 1;
+			if (char_bytes == 1U && byte >= 0x80 && wide == 0)
+				valid = 0;
+			fwrite(text + index, 1, char_bytes, stdout);
+			column = multibyte_advance(column, wide, valid);
 			run_start = column;
+			index = next_index;
 		}
 
 		/* Spaces at the end of the line are dropped. */

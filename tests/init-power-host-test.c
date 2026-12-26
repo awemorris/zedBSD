@@ -8,8 +8,9 @@
  */
 
 /*
- * Host test of the signals init takes and of its power-off when the disk of
- * the programs is gone: userland/base/init/main.c, unchanged.
+ * Host test of the signals init takes, of its power-off when the disk of the
+ * programs is gone, and of what it does while the action fails:
+ * userland/base/init/main.c, unchanged.
  *
  * Every call of main.c that would act on the host is replaced by a mock, and
  * init's own main is never run.  The script that builds this test refuses to
@@ -89,11 +90,28 @@ static int poweroff_count;
 static int other_action_count;
 static int sync_count;
 
+/*
+ * What the next attempts at the action meet: 'o' the system's device does
+ * not open, 'r' the kernel refuses the action; after the last, it is taken.
+ * The device also opens to list the processes, before the first attempt.
+ */
+static const char *attempts_start;
+static const char *attempts;
+static int processes_listed;
+
+/* How many attempts had been made when each sync came. */
+static long sync_after[RECORD_MAX];
+
+/* The errors init put into a message, in order. */
+static int said_errors[RECORD_MAX];
+static int said_count;
+
 static int test_kill(pid_t pid, int number);
 static int test_open(const char *path, int flags, ...);
 static int test_ioctl(int descriptor, unsigned long request, ...);
 static int test_close(int descriptor);
 static void test_sync(void);
+static char *test_strerror(int number);
 static unsigned test_sleep(unsigned seconds);
 static int test_pause(void);
 static pid_t test_waitpid(pid_t pid, int *status, int options);
@@ -109,6 +127,10 @@ static void case_usr1(void);
 static void case_others(void);
 static void case_after_emergency(void);
 static void case_no_disk(void);
+static void run_attempts(const char *outcomes);
+static void case_no_open(void);
+static void case_refused(void);
+static void case_mixed(void);
 
 /* Records a kill and answers that it was delivered. */
 static int
@@ -138,10 +160,16 @@ test_open(
 
 	(void)flags;
 
-	/* The system's device is not on the disk. */
+	/* The system's device is not on the disk, and an attempt may not get it. */
 	differs = strcmp(path, "/dev/system");
-	if (differs == 0)
+	if (differs == 0) {
+		if (processes_listed && *attempts == 'o') {
+			attempts++;
+			errno = ENXIO;
+			return -1;
+		}
 		return SYSTEM_DESCRIPTOR;
+	}
 
 	/* Every other file answers as a lost disk does. */
 	errno = ENXIO;
@@ -159,6 +187,7 @@ test_ioctl(
 
 	/* There is no process to list, so none is signalled. */
 	if (request == (unsigned long)KERN_SYSTEM_GET_PROCESS) {
+		processes_listed = 1;
 		errno = ENOENT;
 		return -1;
 	}
@@ -168,6 +197,13 @@ test_ioctl(
 		poweroff_count++;
 	else
 		other_action_count++;
+
+	/* The kernel refuses an attempt while a volume cannot be written. */
+	if (*attempts == 'r') {
+		attempts++;
+		errno = EBUSY;
+		return -1;
+	}
 
 	/* Succeeded: the kernel took the action. */
 	return 0;
@@ -182,12 +218,28 @@ test_close(
 	return 0;
 }
 
-/* Counts the syncs. */
+/* Counts the syncs, notes when they came, and disturbs errno as a call may. */
 static void
 test_sync(
 	void)
 {
+	if (sync_count < RECORD_MAX)
+		sync_after[sync_count] = attempts - attempts_start;
 	sync_count++;
+	errno = EPERM;
+}
+
+/* Records which error init says, in place of the words for it. */
+static char *
+test_strerror(
+	int number)
+{
+	static char words[] = "error";
+
+	if (said_count < RECORD_MAX)
+		said_errors[said_count] = number;
+	said_count++;
+	return words;
 }
 
 /* Does not wait. */
@@ -286,6 +338,7 @@ test_mkdir(
 #define ioctl test_ioctl
 #define close test_close
 #define sync test_sync
+#define strerror test_strerror
 #define sleep test_sleep
 #define pause test_pause
 #define waitpid test_waitpid
@@ -346,6 +399,10 @@ reset(
 	poweroff_count = 0;
 	other_action_count = 0;
 	sync_count = 0;
+	attempts_start = "";
+	attempts = attempts_start;
+	processes_listed = 0;
+	said_count = 0;
 }
 
 /* Reports whether install_signals gave the signal to init's handler. */
@@ -466,7 +523,7 @@ case_no_disk(
 
 	CHECK(poweroff_count == 1, "no_disk: one power-off asked of the kernel");
 	CHECK(other_action_count == 0, "no_disk: no other action");
-	CHECK(sync_count >= 1, "no_disk: synced");
+	CHECK(sync_count == 0, "no_disk: the kernel writes the volumes out, not init");
 	CHECK(fork_count == 0, "no_disk: no fork");
 	CHECK(exec_count == 0, "no_disk: no program");
 
@@ -478,6 +535,62 @@ case_no_disk(
 	CHECK(killed_signals[1] == SIGTERM, "no_disk: SIGTERM to it too");
 	CHECK(services[0].state == SERVICE_STOPPED, "no_disk: the first service stopped");
 	CHECK(services[1].state == SERVICE_STOPPED, "no_disk: the second service stopped");
+}
+
+/* Runs a power-off whose first attempts meet what the string says, until the kernel takes it. */
+static void
+run_attempts(
+	const char *outcomes)
+{
+	reset();
+	attempts_start = outcomes;
+	attempts = outcomes;
+
+	/* The shutdown never returns; it ends in the mock of pause. */
+	if (setjmp(paused_here) == 0)
+		shutdown_system(INIT_ACTION_POWEROFF);
+}
+
+/* While the system's device does not open, init writes the volumes out itself before each new try. */
+static void
+case_no_open(
+	void)
+{
+	run_attempts("ooo");
+	CHECK(poweroff_count == 1, "no_open: the power-off reaches the kernel in the end");
+	CHECK(sync_count == 3, "no_open: a sync after each failed open");
+	CHECK(said_count == 3, "no_open: each failure said");
+	CHECK(said_errors[0] == ENXIO, "no_open: the error of the first open");
+	CHECK(said_errors[1] == ENXIO, "no_open: the error of the second open");
+	CHECK(said_errors[2] == ENXIO, "no_open: the error of the third open");
+}
+
+/* A refusal is the kernel's write-out failing, so init syncs no more of its own. */
+static void
+case_refused(
+	void)
+{
+	run_attempts("rrr");
+	CHECK(poweroff_count == 4, "refused: asked again after each refusal");
+	CHECK(sync_count == 0, "refused: no sync");
+	CHECK(said_count == 3, "refused: each refusal said");
+	CHECK(said_errors[0] == EBUSY, "refused: the error of the kernel");
+}
+
+/* Whether a try syncs depends on its own open, not on the one before. */
+static void
+case_mixed(
+	void)
+{
+	run_attempts("ro");
+	CHECK(poweroff_count == 2, "mixed ro: two requests");
+	CHECK(sync_count == 1, "mixed ro: one sync");
+	CHECK(sync_after[0] == 2, "mixed ro: after the open that failed");
+
+	run_attempts("or");
+	CHECK(poweroff_count == 2, "mixed or: two requests");
+	CHECK(sync_count == 1, "mixed or: one sync");
+	CHECK(sync_after[0] == 1, "mixed or: after the open that failed");
 }
 
 /*
@@ -502,6 +615,9 @@ main(
 	case_others();
 	case_after_emergency();
 	case_no_disk();
+	case_no_open();
+	case_refused();
+	case_mixed();
 
 	/* Reports the failed checks. */
 	if (failures != 0) {

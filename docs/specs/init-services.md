@@ -105,7 +105,7 @@ are loaded, each with at most 16 argument fields.
 
 | Key | Meaning |
 | --- | --- |
-| `type` | `daemon` (default), `oneshot` or `respawn`. Init treats `respawn` like `daemon`; restarting is decided by `restart` alone |
+| `type` | `daemon` (default), `oneshot` or `respawn`. `respawn` is a `daemon` that is not given up for ending often (see [Supervision and restart](#supervision-and-restart)); `restart` decides whether it is started again |
 | `command` | Absolute path of the executable; required |
 | `arguments` | Whitespace-separated argv fields; no shell quoting |
 | `after` | Comma-separated ordering dependencies |
@@ -271,8 +271,13 @@ or candidate configuration, and no completion or line editing.
 
 When a supervised child exits, `restart=always` starts it again and
 `restart=on-failure` does so only after a non-zero or signalled exit. Init
-makes at most five automatic restarts per service and waits one second before
-each. A service that is not started again releases the service it replaces.
+waits one second before each. A service that ends within 60 seconds of being up
+is counted, and one that ran longer starts the count anew: after five such
+restarts in a row a service that ends soon again is not started again. A
+`respawn` service (the console's getty) is not given up, because its ends are
+what people do at the terminal: from then on init waits five seconds before each
+start. Only when its program cannot be run (it exits with 127 within a second)
+is it given up like the others. A service that is not started again releases the service it replaces.
 Once a halt, power-off or reboot was asked for, nothing is started: neither the
 service that ended nor the one it replaces, nor one that a held request asks
 for (`ECANCELED`, `start-failed`).
@@ -305,7 +310,7 @@ for bounds how late it begins:
 | The end of a service whose readiness failed | 5 seconds after `SIGTERM`, 5 more after `SIGKILL` | Ends the wait at once |
 | The end of a oneshot | none | Ends the wait at once |
 | The desktop taking the display | 30 seconds | Ends the wait at once |
-| The pause before a restart | 1 second | A signal ends it; a request is answered after it |
+| The pause before a restart | 1 second; 5 for a `respawn` service that keeps ending soon | A signal ends it; a request is answered after it |
 | A request being received | 5 seconds | Carried out next |
 | A `STOP` or `RESTART` request | 5 seconds after `SIGTERM`, 5 more after `SIGKILL` | Carried out next |
 
@@ -317,16 +322,39 @@ the same way, calls `sync()` and asks `/dev/system` for the final action
 kernel cannot cut the power, init halts instead. If the kernel refuses the
 action because the volumes cannot be written, init retries (every 5 seconds,
 then every 60 seconds, with a warning) and does not halt or reset while the
-kernel refuses. The kernel gives up on a volume once the time spent on its
+kernel refuses. The kernel writes the volumes with no record of a failure
+before the others, and leaves the rest of a volume that fails for the first
+time to the next try. It gives up on a volume once the time spent on its
 failing writes, and the waits between tries in which nothing more of it was
-written, reach five minutes, counted for each volume by itself: it then gives
+written, reach one minute, counted for each volume by itself: it then gives
 up what it still held for that volume, names the volume in its log and goes
-on. A volume that is written without failures, however slowly, is waited for.
+on. A volume that is written without failures, however slowly, is waited for,
+and so is one whose writes pass when they are tried again: in the same sync,
+whose time is not counted, or at the next try, as long as the try in which
+its failures reach a minute wrote something more of it. A minute reached in a
+try that wrote nothing more, while files of the volume are still to be tried,
+leaves them to the next try, the first try included (where one request alone,
+retried within its driver, can take longer), at most twice until the volume
+writes on; otherwise it gives the volume up. Files never tried are written
+before those that failed, and two of the failed ones with something left to
+write are tried again when the next try asks for it, or once no other file is
+left.
 A shutdown preparation that fails, or a power cut that the platform cannot
 make, also shows the text console again, even after a quiet boot
 (`kmsg=quiet`), so that init's warning and the kernel's line can be read once
-the display has gone back to the console. A display that its driver cannot give
-back to the console shows neither.
+the display has gone back to the console. So does a preparation that still
+writes after 5 seconds: the kernel then says, and every 10 seconds after, which
+volume it is writing, for how long, how many files it has left of those it had,
+how much was written and that turning the power off loses what is left, until
+the disks are flushed. A try that fails ends with a line that says what is left,
+and until the next try the kernel goes on saying every 10 seconds that one is
+waited for. For example: `shutdown: still writing /home (nvme0n1) after 25 s:
+files left 34 of 40 (160 KiB when this try began), 24 KiB written; do not turn
+the power off, or what is left is lost`. So does a disk whose cache could not
+be written back or flushed at the end. A disk whose medium is gone does so
+only where blocks of its cache that it had not taken were lost with it, and
+the kernel then says how many. A display
+that its driver cannot give back to the console shows none of these.
 
 ## Diagnostics
 

@@ -123,7 +123,7 @@
 static unsigned titlebar_side(const struct keiui_win32_control *control);
 static unsigned titlebar_state(const struct kl_window *window, uint32_t action);
 static int titlebar_copy_menu(const struct kl_menu_entry *entries, size_t count, struct keiui_win32_menu_item **items);
-static int titlebar_popup(struct kl_window *window, const struct keiui_win32_menu_item *items, unsigned count, int32_t x, int32_t y);
+static int titlebar_popup(struct kl_window *window, const struct keiui_win32_menu_item *items, unsigned count, int32_t x, int32_t y, int keep_clipboard);
 static HMENU titlebar_menu_build(struct kl_window *window, const struct keiui_win32_menu_item *items, unsigned count, uint32_t parent, unsigned depth);
 static int titlebar_menu_item(struct kl_window *window, HMENU menu, const struct keiui_win32_menu_item *items, unsigned count, unsigned index, unsigned depth);
 static void titlebar_menu_open(struct kl_window *window);
@@ -463,7 +463,7 @@ kl_window_popup_menu(
 	}
 
 	/* The menu, until it closes. */
-	error = titlebar_popup(window, items, (unsigned)count, (int32_t)point.x, (int32_t)point.y);
+	error = titlebar_popup(window, items, (unsigned)count, (int32_t)point.x, (int32_t)point.y, 0);
 	free(items);
 	if (error != 0)
 		return error;
@@ -1812,7 +1812,8 @@ titlebar_copy_menu(
 /*
  * Opens a menu of a table at a point of the screen (its top-left corner),
  * waits for it to close and queues the item chosen; 0, or ENOMEM or EIO
- * when it could not be made.
+ * when it could not be made.  keep_clipboard leaves a chosen cut, copy or
+ * paste unqueued.
  */
 static int
 titlebar_popup(
@@ -1820,9 +1821,11 @@ titlebar_popup(
 	const struct keiui_win32_menu_item *items,
 	unsigned count,
 	int32_t x,
-	int32_t y)
+	int32_t y,
+	int keep_clipboard)
 {
 	struct kl_window_event *input;
+	uint32_t role;
 	HMENU menu;
 	BOOL chosen;
 	unsigned index;
@@ -1848,6 +1851,12 @@ titlebar_popup(
 	index = (unsigned)chosen - 1U;
 	if (index >= count)
 		return EIO;
+
+	/* A cut, a copy or a paste kept from the window: its program would give it to the page, whose script could read what was meant for the field. */
+	role = items[index].role;
+	if (keep_clipboard &&
+	    (role == KL_MENU_ROLE_CUT || role == KL_MENU_ROLE_COPY || role == KL_MENU_ROLE_PASTE))
+		return 0;
 
 	/* The item's choice. */
 	input = keiui_win32_push(window, KL_WINDOW_ACTION);
@@ -2006,8 +2015,8 @@ titlebar_menu_open(
 	if (!turned)
 		return;
 
-	/* The menu, until it closes. */
-	(void)titlebar_popup(window, window->menu, window->menu_count, (int32_t)point.x, (int32_t)point.y);
+	/* The menu, until it closes.  Whether the title bar's field is edited is taken before the menu opens, which may end its editing. */
+	(void)titlebar_popup(window, window->menu, window->menu_count, (int32_t)point.x, (int32_t)point.y, window->editing);
 }
 
 /*

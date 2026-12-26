@@ -2,9 +2,9 @@
 .SH NAME
 passkey \- check a credential or change the sign\-in data of an account
 .SH SYNOPSIS
-\fB/sbin/passkey\fR < \fIrequest\fR
+\fB/usr/sbin/passkey\fR < \fIrequest\fR
 .SH DESCRIPTION
-\fBpasskey\fR is a helper of \fBsessiond\fR; it is not started by a user. It checks one credential of an account, or changes the file \fB/etc/passkey\fR, for the login and lock screens. It runs only as root (its real user ID; mode 0500, not set\-user\-ID), reads one request from standard input, does that one thing, and writes the answer to standard output. It reads nothing from its arguments or its environment; it clears its environment, turns off core dumps and sends its standard error to \fB/dev/null\fR.
+\fBpasskey\fR is a helper of \fBsessiond\fR and of \fBsudo \-\-passkey\fR; it is not started by a user. It checks one credential of an account, or changes the file \fB/etc/passkey\fR, for the login and lock screens and for \fBsudo\fR. It runs only as root (its real user ID; mode 0500, not set\-user\-ID), reads one request from standard input, does that one thing, and writes the answer to standard output. It reads nothing from its arguments or its environment; it clears its environment, turns off core dumps and sends its standard error to \fB/dev/null\fR.
 .PP
 Passwords and PINs are checked here with the library's \fBcrypt\fR only. Requests of the security key style are handed to \fBpasskey\-fido2\fR with the same request; while it runs \fBpasskey\fR ignores \fBSIGTERM\fR, \fBSIGHUP\fR and \fBSIGPIPE\fR and waits for it.
 .SH REQUEST
@@ -35,4 +35,5 @@ An internal error, or it was not run by root.
 .SH SEE ALSO
 .BR passkey-fido2 (8),
 .BR sessiond (8),
+.BR sudo (1),
 .BR fidoctl (1)

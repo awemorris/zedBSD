@@ -148,6 +148,7 @@ enum ir_op {
 	/* integer arithmetic (type = operand and result type) */
 	IR_ADD, IR_SUB, IR_MUL, IR_SDIV, IR_UDIV, IR_SREM, IR_UREM,
 	IR_AND, IR_OR, IR_XOR, IR_SHL, IR_LSHR, IR_ASHR, IR_NEG, IR_NOT,
+	IR_MULHU, IR_MULHS,
 	/* floating arithmetic */
 	IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV, IR_FNEG,
 	/* comparisons: result is I32 0 or 1; type = operand type */
@@ -670,6 +671,7 @@ struct ir_symbol {
 	unsigned visibility;		/* ZC_STV_* */
 	const char *section;		/* __attribute__((section)), or NULL */
 	int keep;			/* __attribute__((used)) */
+	int retain;			/* __attribute__((retain)): emits SHF_GNU_RETAIN on the section */
 	const char *alias;		/* __attribute__((alias)): the name of the symbol this one is another name of, or NULL */
 	int discardable;		/* internal and emitted only if referenced (static inline, C99 inline helpers) */
 	int thread_local;		/* C11 _Thread_local object: IR_GLOBALADDR of it is a TLS access */
@@ -1482,6 +1484,22 @@ unsigned ir_opt_release_slots(struct ir_func *func);
  * target and the symbols that calls refer to.
  */
 void ir_opt_function(const struct ir_module *module, struct ir_func *func);
+
+/*
+ * Rewrites integer divisions and remainders by constant divisors in func
+ * into shifts, masks and multiplication; returns the number of instructions
+ * replaced.
+ */
+unsigned ir_divide_function(const struct ir_module *module, struct ir_func *func);
+
+/*
+ * Computes the upper 64 bits of the 128-bit product of left and right.
+ *
+ * When is_signed is nonzero, both operands are interpreted as two's-complement
+ * signed 64-bit integers; otherwise they are interpreted as unsigned 64-bit
+ * integers.
+ */
+uint64_t ir_mulh64(uint64_t left, uint64_t right, int is_signed);
 
 /*
  * Optimizes every function of the module, the callees before their callers,
