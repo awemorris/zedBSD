@@ -72,7 +72,8 @@
  * lying there shows it gone for about 500 ms and two in a row for about
  * 1000 ms: ABSENT_MS between them takes only a card away for longer than
  * one miss.  A look more than GAP_MS after the one before (another card
- * was being asked) starts the count of "empty" anew.
+ * was being asked) starts the count of "empty" anew.  While the driver's
+ * question to a slot fails, the slot keeps the state it had.
  */
 #define FIDO2_TAP_STEP_MS	100U
 #define FIDO2_TAP_GAP_MS	300U

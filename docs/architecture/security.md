@@ -871,7 +871,10 @@ who logged in. What it does not protect against:
   the password typed to it, with or without `--passkey`.
 - A reader that answers so late that one missed look lasts more than 800 ms can
   count a card left lying on it as new; only an account with `key-pin` 0 whose
-  owner leaves the card there is exposed.
+  owner leaves the card there is exposed. A program of the same user that may
+  use the reader can also make a card left on it go unseen once, so that it
+  counts as new; where the key's PIN is asked, as by default, this gains
+  nothing.
 
 ### visudo
 
