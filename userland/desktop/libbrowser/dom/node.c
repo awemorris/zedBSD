@@ -1218,18 +1218,19 @@ dom_element_attach_attr(
 
 		/* The record is taken again, since the allocation may have come between. */
 		existing = &element->attributes[index];
-		old_value = existing->value;
-		old->self = *existing;
-		old->self.attr = NULL;
-		old->owner = NULL;
-		dom_attribute_barrier(&old->node, &old->self);
 
-		/* Preserve a range input's current value before replacing min, max, or step. */
+		/* Preserve a range input's current value before detaching old or replacing min, max, or step. */
 		if (existing->ns == DOM_NS_NONE) {
 			error = dom_input_range_before_attribute(element, existing->name);
 			if (error != 0)
 				return error;
 		}
+
+		old_value = existing->value;
+		old->self = *existing;
+		old->self.attr = NULL;
+		old->owner = NULL;
+		dom_attribute_barrier(&old->node, &old->self);
 
 		/* The record becomes the new Attr's. */
 		*existing = attr->self;
