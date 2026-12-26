@@ -6,10 +6,11 @@
  */
 
 /*
- * Stage 1.  The ROM loads blocks 0 to 31 of the card at 0xBF000000 and jumps
- * to 0xBF000200; block 0 is the MBR, so the image starts 512 bytes in.  The
- * image may fill up to 16 KiB from 0xBF000000.  bss and the stack are above
- * it and below the record at 0xBF010000.
+ * Stage 1.  The ROM loads 32 blocks of the card, from block 64 on, at
+ * 0xBF000000 and jumps to 0xBF000200; the first of them is a copy of the ROM's
+ * header and holds no code, so the image starts 512 bytes in.  The image may
+ * fill up to 16 KiB from 0xBF000000.  bss and the stack are above it and below
+ * the record at 0xBF010000.
  */
 
 OUTPUT_ARCH(riscv)

@@ -45,6 +45,7 @@ fail() {
 
 # The sources of the loader's part that runs on a host, and the include paths.
 core="$root/bootloader/mp1/boot-plan.c $root/bootloader/mp1/fdt-fill.c $root/bootloader/common/fat32-read.c \
+$root/bootloader/common/gpt-read.c \
 $root/bootloader/bios/fat-directory.c $root/bootloader/common/fdt-walk.c $root/bootloader/uefi/zedbsd-config.c \
 $root/bootloader/uefi/elf64.c"
 includes="-I $root -I $root/bootloader/mp1"
@@ -61,6 +62,7 @@ import random
 import struct
 import subprocess
 import sys
+import zlib
 
 work = sys.argv[1]
 files = os.path.join(work, "files")
@@ -101,7 +103,13 @@ START = 0x88000000
 END = START + len(ramdisk)
 
 
-def tree(name, bootargs, initrd):
+# The clock rates of the card's trees, and the ones the loader is given.
+BUILT = (200000000, 100000000)
+LOADED = (300000000, 150000000)
+
+
+def tree(name, bootargs, initrd, rates=BUILT, timebase=True):
+    cpu, peripheral = rates
     lines = ["/dts-v1/;", "/ {", "\t#address-cells = <2>;", "\t#size-cells = <2>;", "\tchosen {"]
     if bootargs is not None:
         lines.append("\t\tbootargs = [%s];" % " ".join("%02x" % byte for byte in bootargs))
@@ -109,7 +117,15 @@ def tree(name, bootargs, initrd):
         lines.append("\t\tlinux,initrd-start = <%s>;" % initrd[0])
         if initrd[1] is not None:
             lines.append("\t\tlinux,initrd-end = <%s>;" % initrd[1])
-    lines += ["\t};", "\tmemory@80000000 {", "\t\tdevice_type = \"memory\";",
+    lines += ["\t};", "\tcpus {", "\t\t#address-cells = <1>;", "\t\t#size-cells = <0>;"]
+    if timebase:
+        lines.append("\t\ttimebase-frequency = <%d>;" % cpu)
+    for hart in (0, 1):
+        lines += ["\t\tcpu@%d {" % hart, "\t\t\treg = <%d>;" % hart, "\t\t\tclock-frequency = <%d>;" % cpu,
+                  "\t\t};"]
+    lines += ["\t};", "\tclock-periph {", "\t\tclock-frequency = <%d>;" % peripheral, "\t};",
+              "\tsoc {", "\t\tserial@10000000 {", "\t\t\tclock-frequency = <%d>;" % peripheral, "\t\t};", "\t};",
+              "\tmemory@80000000 {", "\t\tdevice_type = \"memory\";",
               "\t\treg = <0x0 0x80000000 0x0 0x40000000>;", "\t};", "};", ""]
     source = os.path.join(files, name + ".dts")
     with open(source, "w") as stream:
@@ -131,17 +147,20 @@ used = (cells(START), cells(END))
 # The card's tree holds old values, so that what the loader does not write shows.
 old = (cells(0x1111111122222222), cells(0x3333333344444444))
 tree("mp1", b"x" * 3071 + bytes(1), old)
-tree("expected", room(COMMAND, 3072), used)
-tree("expected-noramdisk", room(COMMAND, 3072), empty)
+tree("expected", room(COMMAND, 3072), used, LOADED)
+tree("expected-kept", room(COMMAND, 3072), used)
+tree("expected-cpu-only", room(COMMAND, 3072), used, (LOADED[0], BUILT[1]))
+tree("expected-noramdisk", room(COMMAND, 3072), empty, LOADED)
+tree("notimebase", bytes(3072), (old[0], old[1]), timebase=False)
 tree("nobootargs", None, empty)
 tree("short", bytes(58), empty)
 tree("exact", bytes(59), empty)
-tree("expected-exact", room(COMMAND, 59), used)
+tree("expected-exact", room(COMMAND, 59), used, LOADED)
 tree("noinitrd", bytes(3072), None)
-tree("expected-noinitrd", room(COMMAND, 3072), None)
+tree("expected-noinitrd", room(COMMAND, 3072), None, LOADED)
 tree("initrd4", bytes(3072), ("0x0", "0x0 0x0"))
 tree("noend", bytes(3072), (old[0], None))
-tree("expected-noend", room(COMMAND, 3072), (empty[0], None))
+tree("expected-noend", room(COMMAND, 3072), (empty[0], None), LOADED)
 tree("end4", bytes(3072), (old[0], "0x0"))
 
 
@@ -155,13 +174,41 @@ def mbr(path, sectors):
         stream.write(block)
 
 
+def gpt(path, total, sectors):
+    """A GPT of one basic data partition from block 2048, with its backup."""
+    entries = bytearray(128 * 128)
+    entries[0:16] = bytes.fromhex("a2a0d0ebe5b9334487c068b6b72699c7")
+    entries[16:32] = bytes(range(1, 17))
+    entries[32:48] = struct.pack("<QQ", 2048, 2048 + sectors - 1)
+    table_crc = zlib.crc32(entries)
+
+    def header(own, other, table):
+        fields = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, own, other,
+                             2048, total - 34, bytes(range(17, 33)), table, 128, 128, table_crc)
+        return fields[:16] + struct.pack("<I", zlib.crc32(fields)) + fields[20:] + bytes(512 - len(fields))
+
+    protective = bytearray(512)
+    protective[446 + 4] = 0xee
+    protective[446 + 8:446 + 16] = struct.pack("<II", 1, total - 1)
+    protective[510:512] = b"\x55\xaa"
+    with open(path, "r+b") as stream:
+        stream.write(protective + header(1, total - 1, 2) + entries)
+        stream.seek((total - 33) * 512)
+        stream.write(entries + header(total - 1, 1, total - 33))
+
+
 # 34 MiB of 512-byte clusters, and 1030 MiB of 16 KiB clusters for the
-# ramdisk's limit (the file is sparse).
-for name, sectors in (("disk.img", 69632), ("big.img", 2109440)):
+# ramdisk's limit (the file is sparse), on GPT cards; and the small one again
+# on a card with an MBR.
+for name, sectors in (("disk.img", 69632), ("big.img", 2109440), ("mbr.img", 69632)):
     path = os.path.join(work, name)
+    total = 2048 + sectors + (0 if name == "mbr.img" else 2048)
     with open(path, "wb") as stream:
-        stream.truncate((2048 + sectors) * 512)
-    mbr(path, sectors)
+        stream.truncate(total * 512)
+    if name == "mbr.img":
+        mbr(path, sectors)
+    else:
+        gpt(path, total, sectors)
 PYTHON
 
 # Puts the files on the two FAT32 volumes.
@@ -179,6 +226,7 @@ fill_volume() {
 }
 fill_volume "$work/disk.img" 69632 1 || { echo "FAIL: the small volume"; exit 1; }
 fill_volume "$work/big.img" 2109440 32 || { echo "FAIL: the large volume"; exit 1; }
+fill_volume "$work/mbr.img" 69632 1 || { echo "FAIL: the MBR card's volume"; exit 1; }
 
 # The tests of the plan, under both sanitizers, with each compiler.
 for compiler in gcc clang; do
@@ -218,7 +266,7 @@ timeout 300 gcc $warnings $sanitizers -D__riscv $includes "$root/tests/mp1-place
 timeout 300 "$out/mp1-place" "$work/disk.img" "$out/out" || fail "place: run"
 cmp "$out/out/sbi.bin" "$work/files/sbi.bin" || fail "place: sbi.bin"
 cmp "$out/out/ramdisk.bin" "$work/files/ramdisk.img" || fail "place: ramdisk.bin"
-cmp "$out/out/dtb.bin" "$work/files/expected.dtb" || fail "place: dtb.bin"
+cmp "$out/out/dtb.bin" "$work/files/expected-kept.dtb" || fail "place: dtb.bin"
 if timeout 60 dtc -q -I dtb -O dts "$out/out/dtb.bin" >"$out/dtb.dts"; then
 	grep -q 'linux,initrd-start = <0x00 0x88000000>;' "$out/dtb.dts" || fail "place: the initrd start dtc reads"
 else
@@ -238,7 +286,8 @@ scanner="$work/rvcscan"
 timeout 120 cc -O1 -o "$scanner" "$root/userland/base/cc/tests/rvcscan.c" || fail "build rvcscan"
 target_flags="-march=rv64ima_zicsr_zifencei -mabi=lp64 -mcmodel=medany -ffreestanding -fno-pic -Os -Wall -Wextra -Werror -I $root"
 loader="$root/bootloader/mp1"
-shared="$root/bootloader/common/fat32-read.c $root/bootloader/bios/fat-directory.c $root/bootloader/common/fdt-walk.c \
+shared="$root/bootloader/common/fat32-read.c $root/bootloader/common/gpt-read.c $root/bootloader/bios/fat-directory.c \
+$root/bootloader/common/fdt-walk.c \
 $root/bootloader/uefi/zedbsd-config.c $root/bootloader/uefi/elf64.c"
 common="$loader/sd.c $loader/uart.c $loader/crc32.c $loader/stop.c"
 for name in clang zcc; do
@@ -274,7 +323,7 @@ for name in clang zcc; do
 		timeout 60 "$scanner" --linked "$out/$stage.elf" >"$out/$stage.scan" || fail "$name: $stage has compressed instructions"
 		echo "$name: $stage is $(stat -c %s "$out/$stage.bin") bytes"
 	done
-	[ "$(stat -c %s "$out/stage2.bin")" -le 507904 ] || fail "$name: stage 2 is too large"
+	[ "$(stat -c %s "$out/stage2.bin")" -le 491520 ] || fail "$name: stage 2 is too large"
 	timeout 60 /usr/bin/python3 "$loader/tools/mp1-stage.py" seal "$out/stage2.bin" "$out/stage2.sealed" || fail "$name: seal"
 	cp --sparse=always "$work/disk.img" "$out/card.img" || fail "$name: copy the card"
 	timeout 120 /usr/bin/python3 "$loader/tools/mp1-stage.py" install --stage1 "$out/stage1.bin" --stage2 "$out/stage2.sealed" \

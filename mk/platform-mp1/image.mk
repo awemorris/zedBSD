@@ -6,10 +6,11 @@
 #
 # Moonphaser SoC v1 (riscv64) SD card image build rules
 #
-# The card has an MBR: the boot ROM's header and the two loader stages in
-# blocks 0 to 2047, a FAT32 partition with the firmware, the device tree, the
-# kernel, zedbsd.cfg and the initial ramdisk, the UFS root and the swap.
-# Another computer can replace the files of the FAT32 partition.
+# The card has a GPT: the boot ROM's header and the two loader stages between
+# its table and block 2048, a FAT32 partition with the firmware, the device
+# tree, the kernel, zedbsd.cfg and the initial ramdisk, the UFS root and the
+# swap, and the backup table at the end.  Another computer can replace the
+# files of the FAT32 partition.
 #
 
 DISK_IMAGE_ARTIFACT := $(BUILD)/hdd-image.img

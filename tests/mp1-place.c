@@ -98,6 +98,10 @@ main(
 	target.memory_context = &place;
 	target.note = place_note;
 	target.note_context = &place;
+
+	/* A host reports no clock rates of the SoC, so the tree keeps its own. */
+	target.cpu_hz = 0U;
+	target.peripheral_hz = 0U;
 	status = mp1_boot_load(&state, &target, &failure);
 	if (status != MP1_BOOT_OK) {
 		fprintf(stderr, "mp1-place: 0x%X %s: %s\n", failure.led, failure.what, failure.how);
