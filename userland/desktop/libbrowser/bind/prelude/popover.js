@@ -6,6 +6,8 @@
   // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).
   // closePopovers(element) closes the auto and hint popovers element is not in, as what goes over them does (a dialog or a fullscreen element shown).
   var closePopovers = function (element) { };
+  // activateInvoker(button) shows or hides the popover a clicked button names.
+  var activateInvoker = function (button) { };
   if (typeof g.HTMLElement === 'function' && typeof g.ShadowRoot === 'function' && !g.HTMLElement.prototype.showPopover) (function () {
     var HTML_NS = 'http://www.w3.org/1999/xhtml';
     var ELEMENT_GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute);
@@ -26,7 +28,6 @@
     var BUTTON_FORM_GET = BUTTON_FORM_DESC && BUTTON_FORM_DESC.get ? UNCURRY(BUTTON_FORM_DESC.get) : null;
     var INPUT_FORM_DESC = g.HTMLInputElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'form') : null;
     var INPUT_FORM_GET = INPUT_FORM_DESC && INPUT_FORM_DESC.get ? UNCURRY(INPUT_FORM_DESC.get) : null;
-    var EVENT_PATH = UNCURRY(SAFE_EVENT.prototype.composedPath);
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
     var PENDING_TOGGLE = new SAFE_WEAK_MAP();
     var TARGET_ELEM = new SAFE_WEAK_MAP();
@@ -166,43 +167,19 @@
     }
     installInvokerProps(g.HTMLButtonElement && g.HTMLButtonElement.prototype);
     installInvokerProps(g.HTMLInputElement && g.HTMLInputElement.prototype);
-    // Popover target attribute activation on un-canceled clicks of enabled non-submit buttons.
-    EVENT_TARGET_ADD(g, 'click', function (e) {
-      var path, index, el, name, type, form, target, action;
-      if (e.defaultPrevented) return;
-      path = EVENT_PATH(e);
-      for (index = 0; index < path.length; index++) {
-        el = path[index];
-        // The document is the last node of a path that ends at the window.
-        if (NODE_KIND(el) === 9) return;
-        if (NODE_KIND(el) !== 1 || el.namespaceURI !== HTML_NS) continue;
-        name = el.localName;
-        if (name !== 'button' && name !== 'input') continue;
-        if (ELEMENT_HAS_ATTRIBUTE(el, 'disabled') || ELEMENT_MATCHES(el, ':disabled')) return;
-        type = ELEMENT_GET_ATTRIBUTE(el, 'type');
-        type = type === null ? '' : STRING_TO_LOWER_CASE(type);
-        if (name === 'button') {
-          form = BUTTON_FORM_GET ? BUTTON_FORM_GET(el) : el.form;
-          if (type !== 'button' && form !== null) return;
-        } else {
-          if (type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'image') return;
-          form = INPUT_FORM_GET ? INPUT_FORM_GET(el) : el.form;
-          if (type !== 'button' && form !== null) return;
-        }
-        target = targetOf(el);
-        if (!target || kind(target) === null) return;
-        action = actionOf(el);
-        if (action === 'show') {
-          if (!open(target)) showWithSource(target, el);
-        } else if (action === 'hide') {
-          if (open(target)) hideWithSource(target, el);
-        } else {
-          if (open(target)) hideWithSource(target, el);
-          else showWithSource(target, el);
-        }
-        return;
-      }
-    });
+    // The activation of a button after a click that was not canceled (the native calls it once, after the last listener): of an enabled button that submits or resets no form.
+    activateInvoker = function (el) {
+      var type = ELEMENT_GET_ATTRIBUTE(el, 'type'), form, target, action;
+      if (ELEMENT_HAS_ATTRIBUTE(el, 'disabled') || ELEMENT_MATCHES(el, ':disabled')) return;
+      type = type === null ? '' : STRING_TO_LOWER_CASE(type);
+      if (ELEMENT_MATCHES(el, 'input') && type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'image') return;
+      form = ELEMENT_MATCHES(el, 'input') ? INPUT_FORM_GET(el) : BUTTON_FORM_GET(el);
+      if (type !== 'button' && form !== null) return;
+      target = targetOf(el);
+      if (!target || kind(target) === null) return;
+      action = actionOf(el);
+      if (open(target) ? action !== 'show' : action !== 'hide') (open(target) ? hideWithSource : showWithSource)(target, el);
+    };
     OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'popover', {
       __proto__: null,
       get: function () { return kind(this); },
