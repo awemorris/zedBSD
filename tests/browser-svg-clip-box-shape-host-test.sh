@@ -66,6 +66,11 @@ cat > "$work/grid.html" <<HTML
 <img data-n="root-missing" style="left:600px;top:60px" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2260%22%20height%3D%2260%22%20clip-path%3D%22url%28%23none%29%22%3E%3Crect%20width%3D%2260%22%20height%3D%2260%22%20fill%3D%22red%22/%3E%3C/svg%3E">
 <img data-n="root-opacity-clip" style="left:660px;top:60px" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2260%22%20height%3D%2260%22%20opacity%3D%22.9%22%20clip-path%3D%22url%28%23c%29%22%3E%3CclipPath%20id%3D%22c%22%3E%3Crect%20x%3D%2210%22%20y%3D%2210%22%20width%3D%2230%22%20height%3D%2230%22/%3E%3C/clipPath%3E%3Crect%20width%3D%2260%22%20height%3D%2260%22%20fill%3D%22red%22/%3E%3C/svg%3E">
 <svg class="c" data-n="tbox-rot-child" style="left:720px;top:60px" width="60" height="60" viewBox="0 0 100 100"><g style="transform-box:fill-box;transform-origin:center;transform:rotate(90deg)"><rect transform="rotate(45 50 50)" x="20" y="35" width="60" height="30" fill="red"/></g></svg>
+<svg class="c" data-n="text-stroke-round" style="left:780px;top:60px" width="60" height="60" fill="red"><text x="15" y="38" stroke="red" stroke-width="8" stroke-linejoin="round" style="font:24px M;clip-path:inset(25% 0 0 25%)">&#x2588;</text></svg>
+<svg class="c" data-n="text-stroke-miterlimit" style="left:0px;top:120px" width="60" height="60" fill="red"><text x="15" y="38" stroke="red" stroke-width="8" stroke-linejoin="miter" stroke-miterlimit="8" style="font:24px M;clip-path:inset(25% 0 0 25%)">&#x2588;</text></svg>
+<svg class="c" data-n="box-child-use-xy" style="left:60px;top:120px" width="60" height="60" fill="red"><g clip-path="url(#L)"><use href="#sv" x="10" y="10" width="40" height="40"/></g></svg>
+<svg class="c" data-n="box-switch-select" style="left:120px;top:120px" width="60" height="60" fill="red"><g clip-path="url(#L)"><switch><rect requiredExtensions="http://example.com/unsupported" x="10" y="10" width="50" height="40"/><rect x="10" y="10" width="20" height="40"/><rect x="10" y="10" width="50" height="40"/></switch></g></svg>
+<img data-n="root-clip-after-exhaust" style="left:180px;top:120px" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2260%22%20height%3D%2260%22%20fill%3D%22red%22%20clip-path%3D%22url%28%23c%29%22%3E%3Cdefs%3E%3Cg%20id%3D%22b0%22%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3C/g%3E%3Cg%20id%3D%22b1%22%3E%3Cuse%20href%3D%22%23b0%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b0%22/%3E%3C/g%3E%3Cg%20id%3D%22b2%22%3E%3Cuse%20href%3D%22%23b1%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b1%22/%3E%3C/g%3E%3Cg%20id%3D%22b3%22%3E%3Cuse%20href%3D%22%23b2%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b2%22/%3E%3C/g%3E%3Cg%20id%3D%22b4%22%3E%3Cuse%20href%3D%22%23b3%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b3%22/%3E%3C/g%3E%3Cg%20id%3D%22b5%22%3E%3Cuse%20href%3D%22%23b4%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b4%22/%3E%3C/g%3E%3Cg%20id%3D%22b6%22%3E%3Cuse%20href%3D%22%23b5%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b5%22/%3E%3C/g%3E%3Cg%20id%3D%22b7%22%3E%3Cuse%20href%3D%22%23b6%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b6%22/%3E%3C/g%3E%3Cg%20id%3D%22b8%22%3E%3Cuse%20href%3D%22%23b7%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b7%22/%3E%3C/g%3E%3Cg%20id%3D%22b9%22%3E%3Cuse%20href%3D%22%23b8%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b8%22/%3E%3C/g%3E%3Cg%20id%3D%22b10%22%3E%3Cuse%20href%3D%22%23b9%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b9%22/%3E%3C/g%3E%3Cg%20id%3D%22b11%22%3E%3Cuse%20href%3D%22%23b10%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b10%22/%3E%3C/g%3E%3Cg%20id%3D%22b12%22%3E%3Cuse%20href%3D%22%23b11%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b11%22/%3E%3C/g%3E%3Cg%20id%3D%22b13%22%3E%3Cuse%20href%3D%22%23b12%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b12%22/%3E%3C/g%3E%3Cg%20id%3D%22b14%22%3E%3Cuse%20href%3D%22%23b13%22/%3E%3Crect%20width%3D%221%22%20height%3D%221%22/%3E%3Cuse%20href%3D%22%23b13%22/%3E%3C/g%3E%3CclipPath%20id%3D%22c%22%3E%3Crect%20x%3D%2210%22%20y%3D%2210%22%20width%3D%2220%22%20height%3D%2220%22/%3E%3Crect%20x%3D%2230%22%20y%3D%2230%22%20width%3D%225%22%20height%3D%225%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect%20width%3D%2260%22%20height%3D%2260%22/%3E%3Cuse%20href%3D%22%23b14%22/%3E%3Cuse%20href%3D%22%23b14%22/%3E%3Cuse%20href%3D%22%23b14%22/%3E%3Cuse%20href%3D%22%23b14%22/%3E%3Cuse%20href%3D%22%23b14%22/%3E%3Cuse%20href%3D%22%23b14%22/%3E%3C/svg%3E">
 </body>
 HTML
 
@@ -79,7 +84,8 @@ B='\u2588\u2588';
 ['box-svg-xy','<g clip-path="url(#L)"><svg x="20" y="15" width="30" height="30"><rect width="30" height="30"/></svg></g>',[25,30],[45,30]],
 ['box-symbol','<use href="#sv" x="10" y="10" width="40" height="40" clip-path="url(#L)"/>',[15,30],[45,30]],
 ['box-use-x','<use href="#rr" x="10" y="5" clip-path="url(#U)"/>',[22,17],[33,28]],
-['box-rotated','<g clip-path="url(#L)"><path transform="rotate(45 30 30)" d="M30 12L48 48H12Z"/></g>',[28,45],[33,40]]].forEach(function(c){
+['box-rotated','<g clip-path="url(#L)"><path transform="rotate(45 30 30)" d="M30 12L48 48H12Z"/></g>',[28,45],[33,40]],
+['unknown-box-hit','<g clip-path="url(#L)"><rect x="10" y="10" width="40" height="40"/><image x="10" y="10"/></g>',[40,30]]].forEach(function(c){
   s.innerHTML=D+c[1];
   c.slice(2).forEach(function(p){
     var e=document.elementFromPoint(p[0],p[1]);
@@ -179,6 +185,11 @@ expected = [
 	('root-missing', (0, 0, 60, 60, 3600)),
 	('root-opacity-clip', (10, 10, 40, 40, 900)),
 	('tbox-rot-child', (11, 11, 49, 49, 657)),
+	('text-stroke-round', (15, 18, 38, 48, 687)),
+	('text-stroke-miterlimit', (15, 18, 38, 48, 690)),
+	('box-child-use-xy', (10, 10, 30, 50, 800)),
+	('box-switch-select', (10, 10, 20, 50, 400)),
+	('root-clip-after-exhaust', (10, 10, 35, 35, 425)),
 ]
 
 fail = 0
@@ -225,6 +236,7 @@ want_hits = [
 	'HIT box-use-x 33,28 = hit',
 	'HIT box-rotated 28,45 = hit',
 	'HIT box-rotated 33,40 = miss',
+	'HIT unknown-box-hit 40,30 = hit',
 ]
 got_hits = []
 for line in open(sys.argv[4], encoding='utf-8', errors='replace'):
