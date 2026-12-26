@@ -252,7 +252,6 @@ property_read_miss(
 {
 	struct vm_code *code;
 	const uint32_t *words;
-	vm_value slot;
 	vm_value value;
 	int status;
 
@@ -263,12 +262,11 @@ property_read_miss(
 	/* The read through the instruction's cache, which may call a getter. */
 	code = run->code;
 	words = &code->words[run->pc];
-	slot = VM_VALUE_UNDEFINED;
-	status = vm_get_cached(run->realm, code, run->pc, regs[words[2]], code->constants[words[3]], &slot);
+	status = vm_get_cached(run->realm, code, run->pc, regs[words[2]], code->constants[words[3]], &run->slots[0]);
 
-	/* The value leaves the C frame's slot, which the collector scans (the write is volatile, or it would be dropped). */
-	value = slot;
-	*(volatile vm_value *)&slot = VM_VALUE_UNDEFINED;
+	/* The value leaves the run's slot, which keeps nothing alive afterwards. */
+	value = run->slots[0];
+	run->slots[0] = VM_VALUE_UNDEFINED;
 	if (status != 0)
 		return status;
 

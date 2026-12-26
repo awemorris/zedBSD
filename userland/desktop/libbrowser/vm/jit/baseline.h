@@ -292,9 +292,9 @@ int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 
 /* The templates of numbers, comparisons and a value's truth (baseline-number.c). */
 int vm_jit_bl_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
 
 /* The templates of named properties (baseline-property.c). */
 int vm_jit_bl_property(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
-void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
 
 #endif
