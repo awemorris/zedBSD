@@ -236,7 +236,7 @@ CASES = [
     ("embed", "redir", "block", "png", False, False, 1, "frame-src"),
     ("embed", "redir", "block", "unknown", False, False, 1, "frame-src"),
     # embed: 4 types with redirect allowed by frame-src *
-    ("embed", "redir", "allow", "html", True, False, 0, ""),
+    ("embed", "redir", "allow", "html", True, True, 0, ""),
     ("embed", "redir", "allow", "svg", True, True, 0, ""),
     ("embed", "redir", "allow", "png", True, True, 0, ""),
     ("embed", "redir", "allow", "unknown", True, False, 0, ""),
@@ -311,8 +311,8 @@ try:
         with lock:
             hit_b_ren = any(o == "B" for o, _ in reqs)
         red = ppm_red_pixels(out) if os.path.exists(out) else -1
-        if (elem == "object" or elem == "embed") and kind == "html":
-            shown = doc_text == "OK"
+        if elem == "object" and kind == "html":
+            shown = doc_text == "OK" and red > 10
         else:
             shown = red > 10
         hit_b = hit_b_run or hit_b_ren

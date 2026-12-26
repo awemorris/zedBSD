@@ -7625,8 +7625,12 @@ list_frame(
 	    box->node->type != DOM_ELEMENT || box->width <= 0 || box->height <= 0)
 		return;
 	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
+	if (element->ns != DOM_NS_HTML)
 		return;
+	if (element->tag != DOM_TAG_IFRAME) {
+		if (box->image != NULL || !layout_element_loaded_object(element))
+			return;
+	}
 
 	/* A frame that commits apart is one item, found by its number when the list is drawn. */
 	if (walk->source->frame_remote != NULL) {

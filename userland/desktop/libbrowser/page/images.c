@@ -406,6 +406,7 @@ static const struct bind_origin *images_document_origin(const struct page *page,
 static struct bind_window *images_document_window(const struct page *page, const struct dom_document *document);
 static const struct bind_origin *images_style_requester(const struct page *page, const struct dom_document *document, const char *location, struct bind_window **window);
 static int images_load(struct page *page, const struct dom_element *element);
+static int images_is_object(const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
@@ -745,9 +746,7 @@ page_image_of(
 	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
 	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
 	 */
-	if (element->node.document != page->document &&
-	    (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED)))
+	if (element->node.document != page->document && images_is_object(element))
 		(void)images_load(page, element);
 
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
@@ -1096,7 +1095,7 @@ images_element(
 	}
 
 	/* An object or embed tries its resource as an image independently of an image before it. */
-	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)) {
+	if (images_is_object(element)) {
 		error = images_load(page, element);
 		if (error != 0)
 			return error;
@@ -1301,6 +1300,19 @@ images_document_governed(
 /* Bit marking a governed key that belongs to an HTML <object> rather than an img-src picture. */
 #define IMAGES_GOVERNED_OBJECT ((uint64_t)1ULL << 63)
 
+/* Tells whether an element is an HTML <object> or <embed> whose resource follows object-src rules. */
+static int
+images_is_object(
+	const struct dom_element *element)
+{
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)
+		return 1;
+
+	return 0;
+}
+
 /* The same for an element's picture; an HTML <object>'s is judged by object-src and frame-src, not by img-src. */
 static uint64_t
 images_element_governed(
@@ -1310,7 +1322,7 @@ images_element_governed(
 	struct bind_window *window;
 
 	/* An <object>'s data or <embed>'s src under a window policy is kept separate from <img> entries. */
-	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)) {
+	if (images_is_object(element)) {
 		window = element->node.document->view;
 		if (element->node.document == page->document)
 			window = page->window;
@@ -2141,7 +2153,7 @@ images_object_refused(
 
 	/* Only an HTML <object> or <embed> of a window under a policy is judged. */
 	*refused = 0;
-	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED))
+	if (!images_is_object(element))
 		return 0;
 	window = element->node.document->view;
 	if (window == NULL || window->csp_count == 0)
@@ -2213,7 +2225,7 @@ images_object_frame_refused(
 
 	/* Only an HTML <object> or <embed> is subject to framing policies on SVG documents. */
 	*refused = 0;
-	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED))
+	if (!images_is_object(element))
 		return 0;
 
 	/* A response sent as an attachment is not shown in an <object>. */
@@ -5505,7 +5517,7 @@ page_object_note_policies(
 	int noted;
 
 	/* Only an HTML <object>'s data or <embed>'s src that a window's policies can judge. */
-	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED))
+	if (!images_is_object(element))
 		return;
 	window = element->node.document->view;
 	data = dom_attribute_ascii(element, element->tag == DOM_TAG_OBJECT ? "data" : "src");
