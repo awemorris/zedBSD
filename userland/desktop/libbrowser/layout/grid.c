@@ -4373,7 +4373,9 @@ grid_ratio_content_width(
 	layout_unit padding[4];
 	layout_unit kept_width;
 	layout_unit kept_height;
+	layout_unit bare;
 	float ratio;
+	int side;
 	int error;
 
 	/* What the measurement writes: the sizes of the style, and of the box itself (percentages of an edge resolve in no room). */
@@ -4399,11 +4401,18 @@ grid_ratio_content_width(
 	if (error != 0)
 		return error;
 
-	/* The percentage padding along the width comes out of the content's share. */
-	if (own->padding[CSS_LEFT].unit == CSS_UNIT_PERCENT)
-		*width -= padding[CSS_LEFT];
-	if (own->padding[CSS_RIGHT].unit == CSS_UNIT_PERCENT)
-		*width -= padding[CSS_RIGHT];
+	/*
+	 * The percentage padding along the width comes out of the content's share.  The pixels a calc() adds to it, which the
+	 * measurement counted, stay.
+	 */
+	for (side = 0; side < 4; side++) {
+		if ((side != CSS_LEFT && side != CSS_RIGHT) || own->padding[side].unit != CSS_UNIT_PERCENT)
+			continue;
+		bare = layout_length_percent(0, &own->padding[side]);
+		if (bare < 0)
+			bare = 0;
+		*width -= padding[side] - bare;
+	}
 	if (*width < 0)
 		*width = 0;
 
