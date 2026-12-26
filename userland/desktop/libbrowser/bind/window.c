@@ -56,7 +56,7 @@ static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_transfer(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *list);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
-static int window_message_write(struct vm_realm *realm, struct bind_window *sender, struct bind_window *target, const vm_value *args, unsigned count, struct bind_tape *tape);
+static int window_message_write(struct vm_realm *realm, struct bind_window *sender, const vm_value *args, unsigned count, struct bind_tape *tape);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4051,13 +4051,13 @@ window_message_ports(
 
 /*
  * Writes a message for a window of another origin into a tape: the value and the transfer list are written by the
- * sender's remote prelude, as a message to a window of another agent is.  A value that cannot be cloned throws.
+ * sender's remote prelude, as a message to a window of another agent is.  A value that cannot be cloned throws, and
+ * so does a sender whose prelude cannot run.  Nothing of the receiver is run here.
  */
 static int
 window_message_write(
 	struct vm_realm *realm,
 	struct bind_window *sender,
-	struct bind_window *target,
 	const vm_value *args,
 	unsigned count,
 	struct bind_tape *tape)
@@ -4067,13 +4067,13 @@ window_message_write(
 	int list_cell;
 	int status;
 
-	/* Both windows' preludes run before anything of the message is looked at. */
+	/* The sender's prelude runs before anything of the message is looked at. */
 	status = bind_remote_ready(sender);
-	if (status != 0)
+	if (status != 0) {
+		if (status != VM_TERMINATED)
+			status = bind_throw_dom(realm, "DataCloneError", "Failed to execute 'postMessage' on 'Window': the message could not be cloned.");
 		return status;
-	status = bind_remote_ready(target);
-	if (status != 0)
-		return status;
+	}
 
 	/* The value and the transfer list the call gave; a list read from the options is kept while it is written. */
 	pass[0] = js_argument(args, count, 0);
@@ -4209,7 +4209,7 @@ bind_window_post(
 	message_ports = VM_VALUE_UNDEFINED;
 	copied = !bind_origin_same(&sender->origin, &window->origin) || !bind_origin_same(&bind_window_of(realm)->origin, &window->origin);
 	if (copied) {
-		status = window_message_write(realm, sender, window, args, count, &tape);
+		status = window_message_write(realm, sender, args, count, &tape);
 		if (status != 0)
 			goto cleanup;
 
@@ -4219,7 +4219,7 @@ bind_window_post(
 			goto cleanup;
 		}
 
-		/* Read at once, into the target's realm: nothing of the page runs between, and no port is left on its way. */
+		/* Read at once, into the target's realm: what fails there drops the message and is not the sender's to hear of. */
 		status = bind_remote_read(window, &tape, &roots[4], &message, &message_ports);
 		if (status != 0 || roots[4] == NULL)
 			goto cleanup;
