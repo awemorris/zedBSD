@@ -151,8 +151,9 @@ same('composition-init-in-dispatch', seen, ['end', '']);
 same('create-names', [thrown(function () { document.createEvent('InputEvent'); }), thrown(function () { document.createEvent('DragEvent'); })],
      ['NotSupportedError', 'NotSupportedError']);
 
-// A source in a closed shadow tree is seen as its host outside the tree (HTML: retargeted against currentTarget, and against
-// nothing when no listener runs).
+// A source in a closed shadow tree is seen as its host when no listener runs (HTML: retargeted against currentTarget, and
+// against nothing then); an event from inside the tree ends at the shadow root, as with a relatedTarget, since the host is
+// what the source is retargeted to there.
 var host = document.createElement('div');
 document.body.appendChild(host);
 var shadow = host.attachShadow({ mode: 'closed' });
@@ -166,7 +167,7 @@ function who(x) { return x === inside ? 'source' : x === host ? 'host' : String(
   });
   holder.dispatchEvent(event);
   saw.push(who(event.source));
-  same('shadow-' + pair[1], saw, ['host', 'inner source', 'root source', 'host host', 'document host', 'host']);
+  same('shadow-' + pair[1], saw, ['host', 'inner source', 'root source', 'host']);
 });
 var plain = new CommandEvent('c', { source: document.body });
 document.body.addEventListener('c', function (e) { check('source-document-tree', e.source === document.body, ''); });
