@@ -68,7 +68,7 @@
 /* The heap is past the size it was to grow to. */
 #define HEAP_DUE_SIZE		0x2U
 
-/* Bodies nothing reaches are kept, for the last collection was not to free them. */
+/* Fixed cells that nothing reaches are kept, for the last collection was not to free them. */
 #define HEAP_DUE_BODY		0x4U
 
 /* What there was no memory for after the old cells had been collected for it: a cell that is not large, and so none at all. */
@@ -262,7 +262,7 @@ struct heap_counts {
 	uint64_t promoted_bytes;
 	uint64_t freed_fixed;
 	uint64_t follows;
-	/* The bodies nothing reaches that the last collection kept, and the most bytes there were of them. */
+	/* The fixed cells nothing reaches that the last collection of the old cells kept, their bytes with those outside the heap, and the most there were of these. */
 	size_t held_count;
 	size_t held_bytes;
 	size_t held_most;
@@ -292,7 +292,7 @@ struct heap_space {
 	/* Which half is in use, and the end of the cells in it. */
 	unsigned graduate_used;
 	unsigned char *graduate_end;
-	/* While copying: the free part of the other half, and the first cell there not visited yet. */
+	/* While copying: the free part of the other half, and the first cell there not visited yet; to_next is NULL at any other time. */
 	unsigned char *to_next;
 	unsigned char *to_end;
 	unsigned char *to_scan;
@@ -355,7 +355,7 @@ struct heap_space {
 	/* The bodies every copy visits. */
 	struct heap_list always;
 
-	/* The marked cells that are not visited yet, and whether one found no room there. */
+	/* While marking: the marked cells that are not visited yet, and whether one found no room there. */
 	struct heap_list stack;
 	int stack_overflowed;
 	struct heap_index *index;
@@ -374,7 +374,7 @@ struct heap_space {
 	 * The bytes of the young cells that a collection of the old ones
 	 * marked, when the copy at its beginning did not begin; the next copy
 	 * reckons with them.  They are so only until the program goes on, and
-	 * young_counted is 0 whenever it runs.
+	 * young_counted is 0 whenever it runs; young_live means nothing then.
 	 */
 	size_t young_live;
 	int young_counted;
@@ -495,10 +495,12 @@ void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_ce
  * whether there was anything.  With it heap_weak_copied brings along what the
  * ephemerons hold, and nothing is left to visit when it returns.
  *
- * heap_copy_find answers, from there until heap_copy ends, whether the cell of
- * a value was reached so far, and where it is now.  Whoever has a slot that is
- * weak asks it, and looks at nothing of the young cell itself: one that was
- * not moved may be a stale object whose newer was.
+ * heap_copy_find answers, while heap_copy runs and at no other time, whether
+ * the cell of a value was reached so far, and where it is now.  Whoever has a
+ * slot that is weak asks it in a copy, and looks at nothing of the young cell
+ * itself: one that was not moved may be a stale object whose newer was.  After
+ * a marking whether a cell lives is told by the mark of its newest
+ * (vm_cell_newest, heap_is_marked) instead, for a young one as for any other.
  */
 int heap_copy(struct heap_space *space);
 void heap_copy_value(struct vm_visitor *visitor, vm_value *slot);
@@ -511,7 +513,18 @@ int heap_copy_drain(struct vm_visitor *visitor);
  * heap_old begins with heap_copy.  When that did not begin it marks the young
  * cells where they are, leaves remember_all as it is, and reports in
  * young_live the bytes of all that a copy right after it can reach among
- * them, with young_counted; otherwise it leaves both alone.
+ * them, with young_counted; otherwise young_counted stays 0.
+ *
+ * It asks for the ephemerons of all the tables that were reached after the
+ * last other cell was visited (heap_weak_marked), and when it keeps fixed
+ * cells that nothing reaches it asks again after those: the tables stay linked
+ * until heap_weak_settle, which decides by the marks and comes before any cell
+ * is freed.
+ *
+ * heap_mark_value gives a slot that has a stale object the one in use, and
+ * remembers the visitor's owner when that is not young and the other is.
+ * heap_mark_drain visits what was marked and not visited yet, and what this
+ * marks; nothing is left to visit when it returns.
  */
 void heap_old(struct heap_space *space, int release);
 void heap_mark_value(struct vm_visitor *visitor, vm_value *slot);

@@ -2595,6 +2595,13 @@ position_block_width(
 			if (width < floor_width)
 				width = floor_width;
 		}
+
+		/* Caps the measured width at the content minimum before pixel limits run so min-width still wins. */
+		if (child->style->max_width.unit == CSS_UNIT_MIN_CONTENT &&
+		    child->min_content_known &&
+		    width > child->min_content)
+			width = child->min_content;
+
 		width = position_limited_width(child, width);
 	}
 

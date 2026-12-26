@@ -694,6 +694,36 @@ static const struct values_name values_names[] = {
 	{ "scroll-padding-block", SHORT_SCROLL_PADDING_BLOCK },
 	{ "column-rule", SHORT_COLUMN_RULE },
 	{ "contain-intrinsic-size", SHORT_CONTAIN_INTRINSIC_SIZE },
+	{ "-webkit-margin-start", CSS_PROP_MARGIN_INLINE_START },
+	{ "-webkit-margin-end", CSS_PROP_MARGIN_INLINE_END },
+	{ "-webkit-margin-before", CSS_PROP_MARGIN_BLOCK_START },
+	{ "-webkit-margin-after", CSS_PROP_MARGIN_BLOCK_END },
+	{ "-webkit-padding-start", CSS_PROP_PADDING_INLINE_START },
+	{ "-webkit-padding-end", CSS_PROP_PADDING_INLINE_END },
+	{ "-webkit-padding-before", CSS_PROP_PADDING_BLOCK_START },
+	{ "-webkit-padding-after", CSS_PROP_PADDING_BLOCK_END },
+	{ "-webkit-border-start", SHORT_BORDER_INLINE_START },
+	{ "-webkit-border-start-width", CSS_PROP_BORDER_INLINE_START_WIDTH },
+	{ "-webkit-border-start-style", CSS_PROP_BORDER_INLINE_START_STYLE },
+	{ "-webkit-border-start-color", CSS_PROP_BORDER_INLINE_START_COLOR },
+	{ "-webkit-border-end", SHORT_BORDER_INLINE_END },
+	{ "-webkit-border-end-width", CSS_PROP_BORDER_INLINE_END_WIDTH },
+	{ "-webkit-border-end-style", CSS_PROP_BORDER_INLINE_END_STYLE },
+	{ "-webkit-border-end-color", CSS_PROP_BORDER_INLINE_END_COLOR },
+	{ "-webkit-border-before", SHORT_BORDER_BLOCK_START },
+	{ "-webkit-border-before-width", CSS_PROP_BORDER_BLOCK_START_WIDTH },
+	{ "-webkit-border-before-style", CSS_PROP_BORDER_BLOCK_START_STYLE },
+	{ "-webkit-border-before-color", CSS_PROP_BORDER_BLOCK_START_COLOR },
+	{ "-webkit-border-after", SHORT_BORDER_BLOCK_END },
+	{ "-webkit-border-after-width", CSS_PROP_BORDER_BLOCK_END_WIDTH },
+	{ "-webkit-border-after-style", CSS_PROP_BORDER_BLOCK_END_STYLE },
+	{ "-webkit-border-after-color", CSS_PROP_BORDER_BLOCK_END_COLOR },
+	{ "-webkit-logical-width", CSS_PROP_INLINE_SIZE },
+	{ "-webkit-logical-height", CSS_PROP_BLOCK_SIZE },
+	{ "-webkit-min-logical-width", CSS_PROP_MIN_INLINE_SIZE },
+	{ "-webkit-min-logical-height", CSS_PROP_MIN_BLOCK_SIZE },
+	{ "-webkit-max-logical-width", CSS_PROP_MAX_INLINE_SIZE },
+	{ "-webkit-max-logical-height", CSS_PROP_MAX_BLOCK_SIZE },
 	{ NULL, 0 }
 };
 
@@ -773,6 +803,36 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-animation-iteration-count", "animation-iteration-count" },
 	{ "-webkit-animation-play-state", "animation-play-state" },
 	{ "-webkit-animation-timing-function", "animation-timing-function" },
+	{ "-webkit-margin-start", "margin-inline-start" },
+	{ "-webkit-margin-end", "margin-inline-end" },
+	{ "-webkit-margin-before", "margin-block-start" },
+	{ "-webkit-margin-after", "margin-block-end" },
+	{ "-webkit-padding-start", "padding-inline-start" },
+	{ "-webkit-padding-end", "padding-inline-end" },
+	{ "-webkit-padding-before", "padding-block-start" },
+	{ "-webkit-padding-after", "padding-block-end" },
+	{ "-webkit-border-start", "border-inline-start" },
+	{ "-webkit-border-start-width", "border-inline-start-width" },
+	{ "-webkit-border-start-style", "border-inline-start-style" },
+	{ "-webkit-border-start-color", "border-inline-start-color" },
+	{ "-webkit-border-end", "border-inline-end" },
+	{ "-webkit-border-end-width", "border-inline-end-width" },
+	{ "-webkit-border-end-style", "border-inline-end-style" },
+	{ "-webkit-border-end-color", "border-inline-end-color" },
+	{ "-webkit-border-before", "border-block-start" },
+	{ "-webkit-border-before-width", "border-block-start-width" },
+	{ "-webkit-border-before-style", "border-block-start-style" },
+	{ "-webkit-border-before-color", "border-block-start-color" },
+	{ "-webkit-border-after", "border-block-end" },
+	{ "-webkit-border-after-width", "border-block-end-width" },
+	{ "-webkit-border-after-style", "border-block-end-style" },
+	{ "-webkit-border-after-color", "border-block-end-color" },
+	{ "-webkit-logical-width", "inline-size" },
+	{ "-webkit-logical-height", "block-size" },
+	{ "-webkit-min-logical-width", "min-inline-size" },
+	{ "-webkit-min-logical-height", "min-block-size" },
+	{ "-webkit-max-logical-width", "max-inline-size" },
+	{ "-webkit-max-logical-height", "max-block-size" },
 	{ NULL, NULL }
 };
 
@@ -1648,11 +1708,11 @@ static const struct values_keyword values_units[] = {
 	{ "lvh", CSS_DUNIT_VH },
 	{ "dvh", CSS_DUNIT_VH },
 	{ "cqw", CSS_DUNIT_CQW },
-	{ "cqi", CSS_DUNIT_CQW },
+	{ "cqi", CSS_DUNIT_CQI },
 	{ "cqmin", CSS_DUNIT_CQMIN },
 	{ "cqmax", CSS_DUNIT_CQMAX },
 	{ "cqh", CSS_DUNIT_CQH },
-	{ "cqb", CSS_DUNIT_CQH },
+	{ "cqb", CSS_DUNIT_CQB },
 	{ NULL, 0 }
 };
 
@@ -5890,6 +5950,70 @@ css_value_canonical(
 	    vm_string_equal_ascii(name, "transition-timing-function");
 	is_rotate = vm_string_equal_ascii(name, "rotate");
 	is_family = vm_string_equal_ascii(name, "font-family");
+	if (vm_string_equal_ascii(name, "stroke-dasharray")) {
+		int skip;
+		int items;
+		int depth;
+
+		wb_units_init(&units);
+		wb_arena_init(&arena, 0);
+		error = vm_string_append_units(value, &units);
+		if (error == 0)
+			error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+		if (error == 0) {
+			if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+				count--;
+			skip = 0;
+			for (index = 0; index < count; index++) {
+				if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+				    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+				     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if"))) {
+					skip = 1;
+					break;
+				}
+			}
+			if (!skip && count != 0U) {
+				items = 0;
+				index = 0;
+				while (index < count && error == 0) {
+					while (index < count &&
+					       (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_COMMA))
+						index++;
+					if (index >= count)
+						break;
+					at = index;
+					depth = 0;
+					while (index < count) {
+						if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN) {
+							depth++;
+						} else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN) {
+							if (depth > 0)
+								depth--;
+							if (depth == 0) {
+								index++;
+								break;
+							}
+						} else if (depth == 0) {
+							index++;
+							break;
+						}
+						index++;
+					}
+					if (items > 0)
+						error = shape_put(out, ", ");
+					if (error == 0)
+						error = wb_units_append(out, units.data + tokens[at].source_start,
+									tokens[index - 1U].source_end - tokens[at].source_start);
+					items++;
+				}
+				if (error == 0 && items > 0)
+					*handled = 1;
+			}
+		}
+		wb_arena_release(&arena);
+		wb_units_release(&units);
+		return error;
+	}
 	if (vm_string_equal_ascii(name, "perspective-origin") || vm_string_equal_ascii(name, "-webkit-perspective-origin")) {
 		size_t comps;
 		size_t p_starts[4];
@@ -15755,12 +15879,16 @@ css_calc_unit(
 		sum->rlh += number;
 		break;
 	case CSS_DUNIT_VW:
-	case CSS_DUNIT_VI:
 		sum->vw += number;
 		break;
+	case CSS_DUNIT_VI:
+		sum->vi += number;
+		break;
 	case CSS_DUNIT_VH:
-	case CSS_DUNIT_VB:
 		sum->vh += number;
+		break;
+	case CSS_DUNIT_VB:
+		sum->vb += number;
 		break;
 	case CSS_DUNIT_VMIN:
 		sum->vmin += number;
@@ -15773,6 +15901,12 @@ css_calc_unit(
 		break;
 	case CSS_DUNIT_CQH:
 		sum->cqh += number;
+		break;
+	case CSS_DUNIT_CQI:
+		sum->cqi += number;
+		break;
+	case CSS_DUNIT_CQB:
+		sum->cqb += number;
 		break;
 	case CSS_DUNIT_CQMIN:
 		sum->cqmin += number;
@@ -15795,7 +15929,8 @@ values_calc_sum_has_length(
 {
 	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
-	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
+	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
 		return 1;
 	return 0;
@@ -15808,7 +15943,8 @@ values_calc_sum_only_px(
 {
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
-	    sum->vmin != 0.0f || sum->vmax != 0.0f || sum->cqw != 0.0f || sum->cqh != 0.0f ||
+	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
+	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
 		return 0;
 	return 1;
@@ -15840,10 +15976,14 @@ values_calc_scale(
 	sum->rlh = values_calc_times(sum->rlh, factor, &held);
 	sum->vw = values_calc_times(sum->vw, factor, &held);
 	sum->vh = values_calc_times(sum->vh, factor, &held);
+	sum->vi = values_calc_times(sum->vi, factor, &held);
+	sum->vb = values_calc_times(sum->vb, factor, &held);
 	sum->vmin = values_calc_times(sum->vmin, factor, &held);
 	sum->vmax = values_calc_times(sum->vmax, factor, &held);
 	sum->cqw = values_calc_times(sum->cqw, factor, &held);
 	sum->cqh = values_calc_times(sum->cqh, factor, &held);
+	sum->cqi = values_calc_times(sum->cqi, factor, &held);
+	sum->cqb = values_calc_times(sum->cqb, factor, &held);
 	sum->cqmin = values_calc_times(sum->cqmin, factor, &held);
 	sum->cqmax = values_calc_times(sum->cqmax, factor, &held);
 	if (!held)
@@ -15971,10 +16111,14 @@ values_calc_add(
 	sum->rlh += sign * other->rlh;
 	sum->vw += sign * other->vw;
 	sum->vh += sign * other->vh;
+	sum->vi += sign * other->vi;
+	sum->vb += sign * other->vb;
 	sum->vmin += sign * other->vmin;
 	sum->vmax += sign * other->vmax;
 	sum->cqw += sign * other->cqw;
 	sum->cqh += sign * other->cqh;
+	sum->cqi += sign * other->cqi;
+	sum->cqb += sign * other->cqb;
 	sum->cqmin += sign * other->cqmin;
 	sum->cqmax += sign * other->cqmax;
 
@@ -24082,12 +24226,16 @@ values_computed_unit(
 		*px = number * metrics->line_height;
 		return 1;
 	case CSS_DUNIT_VW:
-	case CSS_DUNIT_VI:
 		*px = number * metrics->viewport_width / 100.0;
 		return 1;
 	case CSS_DUNIT_VH:
-	case CSS_DUNIT_VB:
 		*px = number * metrics->viewport_height / 100.0;
+		return 1;
+	case CSS_DUNIT_VI:
+		*px = number * (metrics->vertical ? metrics->viewport_height : metrics->viewport_width) / 100.0;
+		return 1;
+	case CSS_DUNIT_VB:
+		*px = number * (metrics->vertical ? metrics->viewport_width : metrics->viewport_height) / 100.0;
 		return 1;
 	case CSS_DUNIT_VMIN:
 		*px = number * fmin(metrics->viewport_width, metrics->viewport_height) / 100.0;
@@ -24116,11 +24264,12 @@ values_computed_sum(
 	double small;
 	double large;
 
-	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqmin != 0.0f || sum->cqmax != 0.0f)
+	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
+	    sum->cqmin != 0.0f || sum->cqmax != 0.0f)
 		return 0;
 	*px = sum->px;
-	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vmin != 0.0f ||
-	    sum->vmax != 0.0f) {
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
+	    sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f) {
 		if (metrics == NULL)
 			return 0;
 		small = fmin(metrics->viewport_width, metrics->viewport_height);
@@ -24128,6 +24277,8 @@ values_computed_sum(
 		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * (double)CSS_FONT_EX_RATIO +
 		    (double)sum->rem * metrics->root_font_size +
 		    (double)sum->vw * metrics->viewport_width / 100.0 + (double)sum->vh * metrics->viewport_height / 100.0 +
+		    (double)sum->vi * (metrics->vertical ? metrics->viewport_height : metrics->viewport_width) / 100.0 +
+		    (double)sum->vb * (metrics->vertical ? metrics->viewport_width : metrics->viewport_height) / 100.0 +
 		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
 	}
 	*percent = sum->percent;

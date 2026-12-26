@@ -386,6 +386,15 @@ clients), zedBSD implements the standard Wayland `wl_shm` interface:
 - **Zero-Leaked Inodes**:
   Since `shm_unlink` is called before transmission, abnormal client crashes
   never leave orphaned shared memory files in `/tmp` or `/run`.
+- **The compositor maps a pool and checks it**:
+  The compositor takes only a readable regular file as a pool and maps it
+  read-only (on Linux not one of huge pages, in whose middle the pages of
+  zeros below cannot be put).  Before each copy it looks at the size of the file, and while a row
+  is copied a fault of the row's pages (`SIGBUS`, or `SIGSEGV` with
+  `SEGV_MAPERR`) is answered once by putting shared pages of zeros, held from
+  the start, in the place of all of them.  Either way the rows are not shown: it
+  is a protocol error of that client alone.  A buffer wider than the device's
+  largest image is not shown either.
 
 ---
 

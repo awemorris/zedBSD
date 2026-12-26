@@ -3902,7 +3902,11 @@ prelude_form_units(
 	return status;
 }
 
-/* setFormSubmitter(function): the function bind_submit_form calls with a form, its submitter and whether the user started it after the submit event. */
+/*
+ * setFormSubmitter(function): the function bind_submit_form calls with a form,
+ * its submitter and whether the user started it after the submit event.  A
+ * click on a button calls it with a null form to show or hide its popover.
+ */
 static int
 prelude_set_submitter(
 	struct vm_realm *realm,

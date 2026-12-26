@@ -236,10 +236,14 @@ struct css_anchor_expr {
 	float rlh;
 	float vw;
 	float vh;
+	float vi;
+	float vb;
 	float vmin;
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqi;
+	float cqb;
 	float cqmin;
 	float cqmax;
 	float percent;
@@ -361,6 +365,18 @@ struct css_gradient_length {
 	union css_gradient_held held;
 };
 
+/* Flags describing how a -webkit- gradient was authored, for computed serialization. */
+enum css_gradient_legacy_flag {
+	CSS_GRADIENT_LEGACY_ANGLE = 1U << 0,
+	CSS_GRADIENT_LEGACY_POS = 1U << 1,
+	CSS_GRADIENT_LEGACY_SHAPE = 1U << 2,
+	CSS_GRADIENT_LEGACY_CONTAIN = 1U << 3,
+	CSS_GRADIENT_LEGACY_COVER = 1U << 4,
+	CSS_GRADIENT_LEGACY_EXPLICIT_SIZE = 1U << 5,
+	CSS_GRADIENT_LEGACY_POS_X_PCT = 1U << 6,
+	CSS_GRADIENT_LEGACY_POS_Y_PCT = 1U << 7
+};
+
 /*
  * A gradient (CSS Images 3 and 4): linear, radial or conic, its geometry and
  * its stop list.  Only the fields of its kind are read.
@@ -407,8 +423,8 @@ struct css_gradient {
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
-	/* Zero: fills the gradient to a whole number of pointers, so that it has no padding for equal gradients to differ in. */
-	unsigned reserved;
+	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
+	unsigned legacy_flags;
 };
 
 /*
@@ -2081,7 +2097,7 @@ struct css_style {
 	/* perspective-origin: x and y (default 50% 50%). */
 	struct css_length perspective_origin[2];
 
-	/* transform-box (enum css_transform_box); only an SVG element's transform reads it, as a box's reference box is its border box. */
+	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
@@ -2187,9 +2203,11 @@ struct css_style {
 	const struct css_border_image *border_image;
 
 	/*
-	 * The font.  font_size_keyword is 1 while the size still follows the
-	 * keyword scale (medium by default, or an em or a percentage of such a
-	 * size), which a change to or from the monospace family rescales.
+	 * The font.  font_size_keyword tracks whether the size follows the
+	 * keyword scale: 0 for an absolute size, 1 through 8 for the absolute
+	 * size keywords xx-small through xxx-large (4 is initial medium), and
+	 * 9 for a relative size (em, percentage, smaller, larger) derived from
+	 * a keyword scale, which rescales on a change to or from monospace.
 	 */
 	float font_size;
 	/*
@@ -2712,6 +2730,8 @@ struct css_media_env {
 	/* The viewport the viewport units are measured against: width and height themselves for @media. */
 	float viewport_width;
 	float viewport_height;
+	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
+	int vertical;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*

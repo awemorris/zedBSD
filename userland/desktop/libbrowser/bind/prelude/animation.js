@@ -17,8 +17,13 @@
     // The brand of a KeyframeEffect (the ones its constructor made) and the check of an Element, which no script of the page can fake.
     var SAFE_WEAK_SET = WeakSet, KE_ADD = UNCURRY(WeakSet.prototype.add), KE_HAS = UNCURRY(WeakSet.prototype.has);
     var NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get), NODE_CONTAINS = UNCURRY(g.Node.prototype.contains);
+    var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
     var IS_ARRAY = Array.isArray;
     var effects = new SAFE_WEAK_SET();
+    function settleTarget(element) {
+      var duration = STYLE_VALUE(COMPUTED_STYLE(element), 'transition-duration');
+      if (duration !== '' && duration !== '0s') native.nodeRect(element);
+    }
     function isKeyframeEffect(v) { return v !== null && typeof v === 'object' && KE_HAS(effects, v); }
     function isElement(v) {
       if (v === null || typeof v !== 'object') return false;
@@ -203,7 +208,12 @@
         if (this._state !== 'running' || this._hold !== null) return;
         left = this._total() - this.currentTime;
         if (!isFinite(left)) return;
-        this._timer = SET_PAGE_TIMEOUT(function () { self._finish(); }, Math.max(0, left));
+        this._timer = SET_PAGE_TIMEOUT(function () {
+          var target = self._target;
+          if (self._state === 'running' && target !== null && effectPseudo(self) === null && !self._pseudo)
+            SET_TIMEOUT(function () { settleTarget(target); }, 0);
+          self._finish();
+        }, Math.max(0, left));
       }
       _finish() {
         if (this._state === 'finished' || this._state === 'idle') return;
