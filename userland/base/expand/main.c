@@ -20,8 +20,10 @@
  * input.
  */
 
+#include "userland/base/common/multibyte.h"
 #include "userland/base/expand/tabs.h"
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +46,9 @@ main(
 	int index;
 	int failed;
 	int status;
+
+	/* Enables the user's locale for character decoding and display width. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads -t; without it the stops are every eight columns. */
 	tab_stops_default(&tabs);
@@ -143,47 +148,109 @@ expand_stream(
 	FILE *input,
 	const struct tab_stops *tabs)
 {
+	struct multibyte_reader reader;
+	struct multibyte_unit unit;
 	size_t column;
 	size_t next;
-	int byte;
-	int status;
+	unsigned char byte;
+	int raw;
 	int failed;
+	int saved_errno;
+	int read_status;
+	int status;
 
-	/* Reads byte by byte, keeping the column of the next one. */
+	/* Reads character by character, keeping the column of the next one. */
+	memset(&reader, 0, sizeof(reader));
+	reader.stream = input;
 	column = 0;
 	for (;;) {
-		byte = getc(input);
-		if (byte == EOF)
-			break;
+		/* Handles ASCII directly when no multibyte bytes are pending. */
+		if (reader.count == 0 && !reader.ended) {
+			raw = getc(input);
+			if (raw == EOF) {
+				saved_errno = errno;
+				failed = ferror(input);
+				if (failed) {
+					errno = saved_errno;
+					return -1;
+				}
 
-		/* A tab becomes spaces up to the next stop. */
-		if (byte == '\t') {
-			status = tab_stops_next(tabs, column, &next);
-			if (status != 0)
-				next = column + 1;
-			while (column < next) {
-				putchar(' ');
-				column++;
+				/* End of stream reached cleanly. */
+				reader.ended = 1;
+				break;
 			}
 
-			/* The tab has been replaced. */
+			/* Expands or copies ASCII bytes without entering the multibyte decoder. */
+			if (raw < 0x80) {
+				if (raw == '\t') {
+					status = tab_stops_next(tabs, column, &next);
+					if (status != 0)
+						next = column + 1U;
+					while (column < next) {
+						putchar(' ');
+						column++;
+					}
+					continue;
+				}
+				putchar(raw);
+				if (raw == '\n') {
+					column = 0;
+				} else if (raw == '\b') {
+					if (column > 0)
+						column--;
+				} else {
+					column++;
+				}
+				continue;
+			}
+
+			/* Buffers the non-ASCII lead byte for multibyte_read. */
+			reader.pending[0] = (unsigned char)raw;
+			reader.count = 1U;
+		}
+
+		/* Decodes one multibyte character or invalid byte. */
+		read_status = multibyte_read(&reader, &unit);
+		if (read_status < 0)
+			return -1;
+		if (read_status == 0)
+			break;
+
+		/* Handles single-byte characters, including tab, newline and backspace. */
+		if (unit.length == 1U) {
+			byte = (unsigned char)unit.bytes[0];
+			if (byte == '\t') {
+				status = tab_stops_next(tabs, column, &next);
+				if (status != 0)
+					next = column + 1U;
+				while (column < next) {
+					putchar(' ');
+					column++;
+				}
+
+				/* The tab has been replaced. */
+				continue;
+			}
+
+			/* Copies the byte and updates the column. */
+			putchar((int)byte);
+			if (byte == '\n') {
+				column = 0;
+			} else if (byte == '\b') {
+				if (column > 0)
+					column--;
+			} else if (byte < 0x80U) {
+				column++;
+			} else {
+				column = multibyte_advance(column, unit.character, unit.valid);
+			}
 			continue;
 		}
 
-		/* Copies any other byte, moving the column as it moves. */
-		putchar(byte);
-		if (byte == '\n')
-			column = 0;
-		else if (byte == '\b' && column > 0)
-			column--;
-		else if (byte != '\b')
-			column++;
+		/* Copies a multibyte character and advances by its display width. */
+		fwrite(unit.bytes, 1, unit.length, stdout);
+		column = multibyte_advance(column, unit.character, unit.valid);
 	}
-
-	/* Tells a read error from the end of the file. */
-	failed = ferror(input);
-	if (failed)
-		return -1;
 
 	/* Succeeded: the whole stream was copied. */
 	return 0;

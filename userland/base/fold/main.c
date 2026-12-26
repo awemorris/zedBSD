@@ -21,11 +21,14 @@
  * A character too wide for an empty line is written alone on it.
  */
 
+#include "userland/base/common/multibyte.h"
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <wchar.h>
 
 /* The width without -w. */
 #define FOLD_DEFAULT_WIDTH 80
@@ -60,9 +63,12 @@ struct fold_options {
 static int read_width(const char *text, size_t *width);
 static int fold_operand(const char *path, const struct fold_options *options, struct fold_line *line);
 static int fold_stream(FILE *input, const struct fold_options *options, struct fold_line *line);
+static int fold_stream_bytes(FILE *input, const struct fold_options *options, struct fold_line *line);
 static int add_byte(struct fold_line *line, const struct fold_options *options, int byte);
+static int add_unit(struct fold_line *line, const struct fold_options *options, const struct multibyte_unit *unit);
 static void break_line(struct fold_line *line, const struct fold_options *options);
-static size_t advance(size_t column, int byte, const struct fold_options *options);
+static size_t advance_byte(size_t column, int byte, const struct fold_options *options);
+static size_t advance_unit(size_t column, const struct multibyte_unit *unit);
 static void usage(void);
 
 /*
@@ -79,6 +85,9 @@ main(
 	int index;
 	int failed;
 	int status;
+
+	/* Enables the user's locale for character decoding and display width. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads the options. */
 	options.width = FOLD_DEFAULT_WIDTH;
@@ -223,6 +232,116 @@ fold_stream(
 	const struct fold_options *options,
 	struct fold_line *line)
 {
+	struct multibyte_reader reader;
+	struct multibyte_unit unit;
+	int byte;
+	int failed;
+	int read_status;
+	int status;
+	int saved_errno;
+
+	/* With -b every byte counts as one column without multibyte decoding. */
+	if (options->bytes) {
+		status = fold_stream_bytes(input, options, line);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* Reads one locale character or invalid byte at a time. */
+	memset(&reader, 0, sizeof(reader));
+	reader.stream = input;
+	for (;;) {
+		/* Handles ASCII directly when no multibyte bytes are pending. */
+		if (reader.count == 0 && !reader.ended) {
+			byte = getc(input);
+			if (byte == EOF) {
+				saved_errno = errno;
+				failed = ferror(input);
+				if (failed) {
+					fwrite(line->bytes, 1, line->length, stdout);
+					line->length = 0;
+					line->column = 0;
+					errno = saved_errno;
+					return -1;
+				}
+
+				/* End of stream reached cleanly. */
+				reader.ended = 1;
+				break;
+			}
+
+			/* Processes ASCII bytes without entering the multibyte decoder. */
+			if (byte < 0x80) {
+				if (byte == '\n') {
+					fwrite(line->bytes, 1, line->length, stdout);
+					putchar('\n');
+					line->length = 0;
+					line->column = 0;
+					continue;
+				}
+				if (byte >= 0x20 && line->column < options->width &&
+				    line->length < line->capacity) {
+					line->bytes[line->length] = (char)byte;
+					line->length++;
+					line->column++;
+					continue;
+				}
+				status = add_byte(line, options, byte);
+				if (status != 0)
+					return -1;
+				continue;
+			}
+
+			/* Buffers the non-ASCII lead byte for multibyte_read. */
+			reader.pending[0] = (unsigned char)byte;
+			reader.count = 1U;
+		}
+
+		/* Decodes one multibyte character or invalid byte. */
+		read_status = multibyte_read(&reader, &unit);
+		if (read_status < 0) {
+			saved_errno = errno;
+			fwrite(line->bytes, 1, line->length, stdout);
+			line->length = 0;
+			line->column = 0;
+			errno = saved_errno;
+			return -1;
+		}
+		if (read_status == 0)
+			break;
+
+		/* A newline writes the line as it is and starts the next. */
+		if (unit.length == 1U && unit.bytes[0] == '\n') {
+			fwrite(line->bytes, 1, line->length, stdout);
+			putchar('\n');
+			line->length = 0;
+			line->column = 0;
+			continue;
+		}
+
+		/* Anything else joins the line, breaking it first if it would not fit. */
+		status = add_unit(line, options, &unit);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Writes what is left of the last line. */
+	fwrite(line->bytes, 1, line->length, stdout);
+	line->length = 0;
+	line->column = 0;
+
+	/* Succeeded: the whole stream was folded. */
+	return 0;
+}
+
+/* Folds a stream counting each byte as one column (-b). */
+static int
+fold_stream_bytes(
+	FILE *input,
+	const struct fold_options *options,
+	struct fold_line *line)
+{
 	int byte;
 	int status;
 	int failed;
@@ -277,10 +396,10 @@ add_byte(
 	size_t column;
 
 	/* Breaks the line first when the byte would pass the width. */
-	column = advance(line->column, byte, options);
+	column = advance_byte(line->column, byte, options);
 	if (column > options->width && line->length > 0) {
 		break_line(line, options);
-		column = advance(line->column, byte, options);
+		column = advance_byte(line->column, byte, options);
 	}
 
 	/* Grows the buffer when it is full. */
@@ -307,6 +426,58 @@ add_byte(
 }
 
 /*
+ * Adds one decoded character or invalid byte to the line.  When it would take
+ * the line past the width, the line is broken first, unless the line is empty.
+ */
+static int
+add_unit(
+	struct fold_line *line,
+	const struct fold_options *options,
+	const struct multibyte_unit *unit)
+{
+	char *grown;
+	size_t capacity;
+	size_t needed;
+	size_t column;
+
+	/* Breaks the line first when the character would pass the width. */
+	column = advance_unit(line->column, unit);
+	if (column > options->width && line->length > 0) {
+		break_line(line, options);
+		column = advance_unit(line->column, unit);
+	}
+
+	/* Grows the buffer when it cannot hold the character's bytes. */
+	needed = line->length + unit->length;
+	if (needed > line->capacity) {
+		capacity = line->capacity * 2U;
+		if (capacity < 256U)
+			capacity = 256U;
+		while (capacity < needed)
+			capacity *= 2U;
+		grown = realloc(line->bytes, capacity);
+		if (grown == NULL) {
+			errno = ENOMEM;
+			return -1;
+		}
+
+		/* Uses the larger buffer from now on. */
+		line->bytes = grown;
+		line->capacity = capacity;
+	}
+
+	/* Appends the character's bytes as one unit. */
+	if (unit->length == 1U) {
+		line->bytes[line->length] = unit->bytes[0];
+	} else {
+		memcpy(line->bytes + line->length, unit->bytes, unit->length);
+	}
+	line->length = needed;
+	line->column = column;
+	return 0;
+}
+
+/*
  * Writes the line up to its break and a newline, keeping the rest.  With
  * -s the break is after the last blank, if the line has one; otherwise the
  * whole line is written.
@@ -318,8 +489,12 @@ break_line(
 {
 	size_t split;
 	size_t index;
+	size_t next_index;
 	size_t column;
+	wchar_t wide;
+	unsigned char byte;
 	int found;
+	int valid;
 
 	/* The whole line, or with -s up to and including the last blank. */
 	split = line->length;
@@ -342,15 +517,38 @@ break_line(
 	line->length -= split;
 
 	/* Counts the columns of what was kept. */
+	if (options->bytes) {
+		line->column = line->length;
+		return;
+	}
+
+	/* Recounts kept characters using locale display widths. */
 	column = 0;
-	for (index = 0; index < line->length; index++)
-		column = advance(column, (unsigned char)line->bytes[index], options);
+	index = 0;
+	while (index < line->length) {
+		byte = (unsigned char)line->bytes[index];
+		if (byte == '\t' || byte == '\b' || byte == '\r') {
+			column = advance_byte(column, (int)byte, options);
+			index++;
+			continue;
+		}
+
+		/* Decodes one character and advances by its display width. */
+		next_index = multibyte_next(line->bytes, line->length, index, &wide);
+		valid = 1;
+		if (byte >= 0x80U && wide == 0)
+			valid = 0;
+		column = multibyte_advance(column, wide, valid);
+		index = next_index;
+	}
+
+	/* Updates the column for the kept prefix. */
 	line->column = column;
 }
 
 /* Gives the column after a byte written at a column. */
 static size_t
-advance(
+advance_byte(
 	size_t column,
 	int byte,
 	const struct fold_options *options)
@@ -374,6 +572,34 @@ advance(
 
 	/* Any other byte takes one column. */
 	return column + 1;
+}
+
+/* Gives the column after a decoded character or invalid byte at a column. */
+static size_t
+advance_unit(
+	size_t column,
+	const struct multibyte_unit *unit)
+{
+	unsigned char byte;
+
+	/* Handles single-byte ASCII without calling multibyte_advance. */
+	if (unit->length == 1U) {
+		byte = (unsigned char)unit->bytes[0];
+		if (byte == '\t')
+			return (column / FOLD_TAB_DISTANCE + 1U) * FOLD_TAB_DISTANCE;
+		if (byte == '\b') {
+			if (column > 0)
+				return column - 1U;
+			return 0;
+		}
+		if (byte == '\r')
+			return 0;
+		if (byte < 0x80U)
+			return column + 1U;
+	}
+
+	/* Advances by the locale display width of the character. */
+	return multibyte_advance(column, unit->character, unit->valid);
 }
 
 /* Writes the usage message and exits with an error status. */

@@ -20,8 +20,10 @@
  * as they are.  The columns count as in expand.
  */
 
+#include "userland/base/common/multibyte.h"
 #include "userland/base/expand/tabs.h"
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +64,9 @@ main(
 	int index;
 	int failed;
 	int status;
+
+	/* Enables the user's locale for character decoding and display width. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads -a and -t; -t implies -a. */
 	tab_stops_default(&tabs);
@@ -173,46 +178,69 @@ unexpand_stream(
 	const struct tab_stops *tabs,
 	int all)
 {
+	struct multibyte_reader reader;
+	struct multibyte_unit unit;
 	struct unexpand_line line;
-	int byte;
-	int failed;
+	unsigned char byte;
+	int read_status;
 	int status;
+	int saved_errno;
 
 	/* Starts the first line. */
+	memset(&reader, 0, sizeof(reader));
+	reader.stream = input;
 	memset(&line, 0, sizeof(line));
 	line.converting = 1;
 
-	/* Reads byte by byte. */
+	/* Reads character by character. */
 	for (;;) {
-		byte = getc(input);
-		if (byte == EOF)
+		read_status = multibyte_read(&reader, &unit);
+		if (read_status < 0) {
+			saved_errno = errno;
+			flush_pending(&line);
+			errno = saved_errno;
+			return -1;
+		}
+		if (read_status == 0)
 			break;
 
 		/* A blank where conversion applies waits to be rewritten. */
-		if ((byte == ' ' || byte == '\t') && line.converting) {
-			take_blank(&line, tabs, byte);
+		if (unit.length == 1U &&
+		    (unit.bytes[0] == ' ' || unit.bytes[0] == '\t') &&
+		    line.converting) {
+			take_blank(&line, tabs, (unsigned char)unit.bytes[0]);
 			continue;
 		}
 
 		/* Anything else first writes the blanks that wait. */
 		flush_pending(&line);
-		putchar(byte);
 
-		/* Moves the column; a newline starts a new line. */
-		if (byte == '\n') {
-			line.column = 0;
-			line.converting = 1;
-		} else if (byte == '\b') {
-			if (line.column > 0)
-				line.column--;
-		} else if (byte == '\t') {
-			/* A tab written as it is still moves the column, by one past the last stop. */
-			status = tab_stops_next(tabs, line.column, &line.column);
-			if (status != 0)
-				line.column++;
+		/* Writes the character and updates the column. */
+		if (unit.length == 1U) {
+			byte = (unsigned char)unit.bytes[0];
+			putchar((int)byte);
+
+			/* Moves the column; a newline starts a new line. */
+			if (byte == '\n') {
+				line.column = 0;
+				line.converting = 1;
+			} else if (byte == '\b') {
+				if (line.column > 0)
+					line.column--;
+			} else if (byte == '\t') {
+				/* A tab written as it is still moves the column, by one past the last stop. */
+				status = tab_stops_next(tabs, line.column, &line.column);
+				if (status != 0)
+					line.column++;
+			} else {
+				line.column = multibyte_advance(line.column, unit.character, unit.valid);
+				if (!all && byte != ' ')
+					line.converting = 0;
+			}
 		} else {
-			line.column++;
-			if (!all && byte != ' ')
+			fwrite(unit.bytes, 1, unit.length, stdout);
+			line.column = multibyte_advance(line.column, unit.character, unit.valid);
+			if (!all)
 				line.converting = 0;
 		}
 
@@ -223,11 +251,6 @@ unexpand_stream(
 
 	/* Writes the blanks left at the end of the input. */
 	flush_pending(&line);
-
-	/* Tells a read error from the end of the file. */
-	failed = ferror(input);
-	if (failed)
-		return -1;
 
 	/* Succeeded: the whole stream was copied. */
 	return 0;
