@@ -119,6 +119,9 @@
  *   twice-then-once       a file that fails twice before 39 that fail once
  *   two-broken-late       two broken files the first retries meet
  *   mapped-files          two files left mapped take no retry
+ *   mapped-behind-broken  a file dirty only through its mapping, behind a broken one
+ *   notice-recount        the lines say the files counted again when a volume is judged
+ *   notice-rest-ends      a next try that does not come is said for 2 minutes at most
  *   many-pages            files of 32 pages apart, all broken
  *   broken-run            a run of 20 broken files before 20 healthy ones
  *   first-try-long        a long failure after the first try wrote on (also -once)
@@ -317,6 +320,12 @@ static void (*page_meanwhile)(unsigned index);
 
 /* Whether the oldest file stored is published with nothing to write. */
 static int clean_first;
+
+/* One past the file published dirty only through a writable mapping (0: none). */
+static unsigned mapped_only;
+
+/* The page whose store the first revoke of its mapping finds. */
+static struct vm_object_page *unseen_store;
 
 /* How many pages each file stored holds, and how many of the oldest are left mapped. */
 static unsigned pages_each = 1;
@@ -2057,6 +2066,29 @@ shut_down_quietly(void)
 	return tries;
 }
 
+/*
+ * One try fails and no other comes: the thread for the lines waits 2 minutes
+ * for it, saying so, and ends.
+ */
+static void
+notice_rest_ends(void)
+{
+	uint64_t failed_at;
+
+	live_notices = 1;
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 2, 1);
+	volumes[TEST_ONE].page_error = EIO;
+
+	CHECK(system_shutdown_prepare() == EIO);
+	failed_at = now_ms;
+	pass_ms(300000);
+
+	printf("lines %u\n", notice_lines);
+	CHECK(live_count == 1 && live[0].ended);
+	CHECK(notice_lines != 0 && notice_at[notice_lines - 1U] <= failed_at + 130000);
+}
+
 /* One request takes 5 minutes. */
 static void
 quiet_request(void)
@@ -2335,6 +2367,67 @@ mapped_kept(void)
 {
 	mapped_files = 2;
 	expect_run(runs('.', 2, '1', 37, 'x', 1), ETIMEDOUT, 6000, 12, 331, 1);
+}
+
+/*
+ * The file behind a broken one has nothing dirty yet: what was stored through
+ * its mapping shows when the walk revokes it.  It is still left to try, so the
+ * volume rests for it and it is written.
+ */
+static void
+mapped_behind_broken(void)
+{
+	mapped_only = 2;
+	expect_run("x.", ETIMEDOUT, 90000, 2, 185, 1);
+	CHECK(unseen_store == NULL);
+}
+
+/* While the second file is written, the oldest is changed and dirty again. */
+static void
+dirty_the_oldest(
+	unsigned index)
+{
+	if (index != 1)
+		return;
+	page_meanwhile = NULL;
+	redirty(TEST_ONE, 0);
+}
+
+/*
+ * A file dirtied while the retry of a broken one lasts: judged past its time,
+ * the volume counts its files again and goes on, and the lines say the new
+ * count.
+ */
+static void
+notice_recount(void)
+{
+	unsigned index;
+	unsigned said;
+
+	live_notices = 1;
+	clean_first = 1;
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 3, 0);
+	if (volumes[TEST_ONE].page[0].budget != NULL)
+		writeback_budget_clean(volumes[TEST_ONE].page[0].budget, KERN_PAGE_SIZE);
+	volumes[TEST_ONE].page[0].budget = NULL;
+	volumes[TEST_ONE].page[0].dirty = 0;
+	volumes[TEST_ONE].page[1].bad = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 90000;
+	volumes[TEST_ONE].good_ms = 20000;
+
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	pass_ms(5000);
+	page_meanwhile = dirty_the_oldest;
+	(void)system_shutdown_prepare();
+
+	said = 0;
+	for (index = 0; index < notice_lines; index++) {
+		if (strstr(notice_line[index], "files left 3 of 3") != NULL)
+			said = 1;
+	}
+	CHECK(page_meanwhile == NULL && said == 1);
 }
 
 static void
@@ -2718,6 +2811,8 @@ static const struct scenario scenarios[] = {
 	{ "twice-then-once", twice_then_once, ONLY_KERNEL, 0 },
 	{ "two-broken-late", two_broken_late, ONLY_KERNEL, 0 },
 	{ "mapped-files", mapped_kept, ONLY_KERNEL, 0 },
+	{ "mapped-behind-broken", mapped_behind_broken, ONLY_KERNEL, 0 },
+	{ "notice-recount", notice_recount, ONLY_KERNEL, 0 },
 	{ "many-pages", many_pages, ONLY_KERNEL, 0 },
 	{ "broken-run", broken_run, ONLY_KERNEL, 0 },
 	{ "first-try-long", first_try_long, ONLY_KERNEL, 0 },
@@ -2733,6 +2828,7 @@ static const struct scenario scenarios[] = {
 #endif
 	{ "lines-adversary", lines_adversary, ONLY_OWN, 1 },
 	{ "notice-first", notice_first, BOTH, 0 },
+	{ "notice-rest-ends", notice_rest_ends, BOTH, 0 },
 	{ "notice-clock", notice_clock, BOTH, 0 },
 	{ "notice-tries", notice_tries, BOTH, 0 },
 	{ "quiet-request", quiet_request, BOTH, 0 },
@@ -2932,6 +3028,18 @@ publish(
 		file->resident[k] = 1;
 		if (clean_first && index == 0) {
 			page->writeback_budget = NULL;
+			continue;
+		}
+
+		/* One stored to through a mapping alone is dirty only once that is revoked. */
+		if (mapped_only == index + 1U) {
+			if (page->writeback_budget != NULL)
+				writeback_budget_clean(page->writeback_budget, KERN_PAGE_SIZE);
+			page->writeback_budget = NULL;
+			volumes[disk].page[index].budget = NULL;
+			page->mapping_count = 1;
+			file->object.store_mapped = 1;
+			unseen_store = page;
 			continue;
 		}
 		vm_object_page_dirty_mark(page);
@@ -3431,7 +3539,19 @@ vm_object_destroy(
 }
 
 int vm_object_cache_discard_inode(struct inode *target) { (void)target; CHECK(0); return 0; }
-int vmspace_object_page_revoke(struct vm_object_page *page, uint32_t *observed) { page->mapping_count = 0; *observed = 0; return 0; }
+int
+vmspace_object_page_revoke(
+	struct vm_object_page *page,
+	uint32_t *observed)
+{
+	page->mapping_count = 0;
+	*observed = 0;
+	if (page == unseen_store) {
+		*observed = HAL_SPACE_PAGE_DIRTY;
+		unseen_store = NULL;
+	}
+	return 0;
+}
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *pointer) { free(pointer); }
 

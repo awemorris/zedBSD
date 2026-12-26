@@ -459,6 +459,15 @@ mutate no-turn "$OBJECTS" 's/walk->from_new = !walk->from_new;/walk->from_new = 
 mutate rest-needs-failed "$LIMIT" 's/\} else if \(limit->more\) \{/} else if (limit->more \&\& limit->failed != 0) {/' \
     objects:first-late-once objects:first-late-broken objects:slow-recovery objects:short-slow-recovery \
     objects:dead-times-40-90 objects:long-single objects:first-request-dead
+# A file never tried that is dirty only through its mapping is not left.
+mutate left-untried-mapped "$OBJECTS" 's/has = object_has_writeback_locked\(object\);/has = object_left_locked(object);/' \
+    objects:mapped-behind-broken
+# A next try that does not come is waited for without end.
+mutate notice-waits-forever "$LIMIT" 's/if \(now > ended && now - ended > longest\)/if (now > ended \&\& now - ended > longest * 1000000U)/' \
+    pass:notice-rest-ends objects:notice-rest-ends
+# The files counted again when the volume is judged are not shown.
+mutate judge-count-unshown "$LIMIT" 's/(over = judge\(mount, what\);\n)\n\t\/\* Judging may have counted its files again. \*\/\n\tshow_files\(limit\);\n/$1/' \
+    objects:notice-recount
 # One retried file only.  one-broken-last-few takes as long with one: the
 # oldest file is then the one retried, and the walk still reaches the broken
 # file in the same try, after only files that pass.
