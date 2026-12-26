@@ -77,6 +77,7 @@ BASE_PROGS := \
 	mktemp \
 	more \
 	mv \
+	netclock \
 	nice \
 	nohup \
 	nslookup \
