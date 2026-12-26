@@ -65,6 +65,10 @@
 /* The most cookies a jar keeps, at least the 3000 of RFC 6265 section 6.1 (cookie_least_used is dropped first). */
 #define COOKIE_MAX		3300U
 
+/* Per-domain cap: exceeding COOKIE_DOMAIN_MAX trims that domain down to COOKIE_DOMAIN_KEEP. */
+#define COOKIE_DOMAIN_MAX	180U
+#define COOKIE_DOMAIN_KEEP	150U
+
 /* The most octets a cookie's name and value have together (RFC 6265bis 5.7): a larger cookie is not kept. */
 #define COOKIE_PAIR_MAX		4096U
 
@@ -141,6 +145,9 @@ static int cookie_load_one(struct net_cookie_jar *jar, const char *key, int64_t 
 static int cookie_from_record(const struct wb_storage_cookie *record, const char *key, struct cookie *cookie);
 static void cookie_sort(struct net_cookie_jar *jar);
 static size_t cookie_least_used(const struct net_cookie_jar *jar, int64_t now);
+static const char *cookie_domain_key(const char *domain);
+static size_t cookie_domain_victim(const struct net_cookie_jar *jar, const char *key, int64_t now);
+static void cookie_trim_domain(struct net_cookie_jar *jar, const char *domain, int64_t now);
 static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
 static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
@@ -588,6 +595,97 @@ cookie_least_used(
 	return least;
 }
 
+/* Returns the registrable domain (eTLD+1) used for per-domain limits, or the host itself. */
+static const char *
+cookie_domain_key(
+	const char *domain)
+{
+	const char *registrable;
+
+	registrable = net_psl_registrable_domain(domain);
+	return registrable != NULL ? registrable : domain;
+}
+
+/*
+ * Selects the cookie of a domain to evict first per RFC 6265bis section 5.4:
+ * expired cookies first, then non-Secure before Secure, then oldest last-access
+ * time (tie-broken by earliest creation time).
+ */
+static size_t
+cookie_domain_victim(
+	const struct net_cookie_jar *jar,
+	const char *key,
+	int64_t now)
+{
+	const struct cookie *candidate;
+	const struct cookie *best;
+	size_t index;
+	size_t victim;
+	int found;
+
+	/* Scans only cookies belonging to the target registrable domain. */
+	victim = 0;
+	found = 0;
+	for (index = 0; index < jar->count; index++) {
+		candidate = &jar->cookies[index];
+		if (strcmp(cookie_domain_key(candidate->domain), key) != 0)
+			continue;
+		if (candidate->expires != COOKIE_SESSION && candidate->expires <= now)
+			return index;
+		if (!found) {
+			victim = index;
+			found = 1;
+			continue;
+		}
+		best = &jar->cookies[victim];
+		if (!candidate->secure && best->secure) {
+			victim = index;
+		} else if (candidate->secure == best->secure) {
+			if (candidate->used < best->used ||
+			    (candidate->used == best->used && candidate->created < best->created))
+				victim = index;
+		}
+	}
+
+	/* The chosen victim index within the domain. */
+	return victim;
+}
+
+/* Enforces the per-domain cookie cap, trimming a domain above COOKIE_DOMAIN_MAX down to COOKIE_DOMAIN_KEEP. */
+static void
+cookie_trim_domain(
+	struct net_cookie_jar *jar,
+	const char *domain,
+	int64_t now)
+{
+	const char *key;
+	char *saved_key;
+	size_t index;
+	size_t count;
+	size_t victim;
+
+	/* Fast path when the domain is within its limit. */
+	key = cookie_domain_key(domain);
+	count = 0;
+	for (index = 0; index < jar->count; index++) {
+		if (strcmp(cookie_domain_key(jar->cookies[index].domain), key) == 0)
+			count++;
+	}
+	if (count <= COOKIE_DOMAIN_MAX)
+		return;
+
+	/* Copies the key before removing cookies that may own the original domain pointer. */
+	saved_key = strdup(key);
+	if (saved_key == NULL)
+		return;
+	while (count > COOKIE_DOMAIN_KEEP) {
+		victim = cookie_domain_victim(jar, saved_key, now);
+		cookie_remove(jar, victim, 1);
+		count--;
+	}
+	free(saved_key);
+}
+
 /*
  * Keeps the cookie of a Set-Cookie header (or of document.cookie when
  * from_script is set, which leaves HttpOnly cookies alone).
@@ -884,6 +982,9 @@ cookie_store(
 	/* Its record is queued (a failure leaves it in memory only). */
 	if (kept->key[0] != '\0')
 		cookie_save(jar, kept);
+
+	/* Enforces the per-domain limit, removing excess cookies from memory and storage. */
+	cookie_trim_domain(jar, kept->domain, now);
 
 	/* Succeeded: the jar keeps the cookie. */
 	return 0;
