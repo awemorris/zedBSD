@@ -757,6 +757,18 @@ static const struct i386_form i386_forms[] = {
 	{ "shll", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
 	{ "shll", 2, { I386F_CL, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
 	{ "shll", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xD1, 0x00 }, 4, -1, 0, -1 },
+	{ "salb", 2, { I386F_ONE, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD0, 0x00 }, 4, -1, 1, -1 },
+	{ "salb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xC0, 0x00 }, 4, -1, 1, 0 },
+	{ "salb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD2, 0x00 }, 4, -1, 1, -1 },
+	{ "salb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD0, 0x00 }, 4, -1, 0, -1 },
+	{ "salw", 2, { I386F_ONE, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xD1, 0x00 }, 4, -1, 1, -1 },
+	{ "salw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
+	{ "salw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
+	{ "salw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xD1, 0x00 }, 4, -1, 0, -1 },
+	{ "sall", 2, { I386F_ONE, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xD1, 0x00 }, 4, -1, 1, -1 },
+	{ "sall", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
+	{ "sall", 2, { I386F_CL, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
+	{ "sall", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xD1, 0x00 }, 4, -1, 0, -1 },
 	{ "shrb", 2, { I386F_ONE, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD0, 0x00 }, 5, -1, 1, -1 },
 	{ "shrb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xC0, 0x00 }, 5, -1, 1, 0 },
 	{ "shrb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD2, 0x00 }, 5, -1, 1, -1 },
@@ -781,8 +793,14 @@ static const struct i386_form i386_forms[] = {
 	{ "sarl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xC1, 0x00 }, 7, -1, 1, 0 },
 	{ "sarl", 2, { I386F_CL, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xD3, 0x00 }, 7, -1, 1, -1 },
 	{ "sarl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xD1, 0x00 }, 7, -1, 0, -1 },
+	{ "shldw", 3, { I386F_IMM8U, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xA4 }, I386_MODRM_REG, 1, 2, 0 },
+	{ "shldw", 3, { I386F_CL, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xA5 }, I386_MODRM_REG, 1, 2, -1 },
 	{ "shldl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xA4 }, I386_MODRM_REG, 1, 2, 0 },
+	{ "shldl", 3, { I386F_CL, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xA5 }, I386_MODRM_REG, 1, 2, -1 },
+	{ "shrdw", 3, { I386F_IMM8U, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xAC }, I386_MODRM_REG, 1, 2, 0 },
+	{ "shrdw", 3, { I386F_CL, I386F_R16, I386F_RM16 }, I386_SZ_16, 2, { 0x0F, 0xAD }, I386_MODRM_REG, 1, 2, -1 },
 	{ "shrdl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xAC }, I386_MODRM_REG, 1, 2, 0 },
+	{ "shrdl", 3, { I386F_CL, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xAD }, I386_MODRM_REG, 1, 2, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 BT, BTC, BTR and BTS instruction pages, Opcode tables (0F A3, 0F AB, 0F B3, 0F BB, 0F BA /4 to /7 ib). */
 	{ "btw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xA3 }, I386_MODRM_REG, 0, 1, -1 },
@@ -877,6 +895,7 @@ static const struct i386_form i386_forms[] = {
 	{ "crc32l", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 4, { 0xF2, 0x0F, 0x38, 0xF1 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 CMOVcc, BSWAP, XADD, CMPXCHG and CMPXCHG8B instruction pages, Opcode tables (0F 40+cc /r, 0F C8+rd, 0F C0 /r, 0F C1 /r, 0F B0 /r, 0F B1 /r, 0F C7 /1). */
+	{ "cmov<cc>w", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0x40 }, I386_MODRM_REG, 1, 0, -1 },
 	{ "cmov<cc>l", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0x40 }, I386_MODRM_REG, 1, 0, -1 },
 	{ "bswapl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xC8 }, I386_PLUS_R, 0, -1, -1 },
 	{ "xaddb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 2, { 0x0F, 0xC0 }, I386_MODRM_REG, 0, 1, -1 },
@@ -1131,10 +1150,10 @@ static const struct i386_sized_instruction i386_sized_instructions[] = {
 	{ "xchg", I386_SIZE_ANY, '\0' },
 	{ "xadd", I386_SIZE_ANY, '\0' },
 	{ "cmpxchg", I386_SIZE_ANY, '\0' },
-	{ "bt", I386_SIZE_ANY, 'l' },
-	{ "bts", I386_SIZE_ANY, 'l' },
-	{ "btr", I386_SIZE_ANY, 'l' },
-	{ "btc", I386_SIZE_ANY, 'l' },
+	{ "bt", I386_SIZE_ANY, 'm' },
+	{ "bts", I386_SIZE_ANY, 'm' },
+	{ "btr", I386_SIZE_ANY, 'm' },
+	{ "btc", I386_SIZE_ANY, 'm' },
 	{ "bsf", I386_SIZE_ANY, '\0' },
 	{ "bsr", I386_SIZE_ANY, '\0' },
 	{ "bswap", I386_SIZE_ANY, '\0' },
@@ -1142,6 +1161,7 @@ static const struct i386_sized_instruction i386_sized_instructions[] = {
 	{ "push", I386_SIZE_ANY, 'm' },
 	{ "pop", I386_SIZE_ANY, 'm' },
 	{ "shl", I386_SIZE_DESTINATION, '\0' },
+	{ "sal", I386_SIZE_DESTINATION, '\0' },
 	{ "shr", I386_SIZE_DESTINATION, '\0' },
 	{ "sar", I386_SIZE_DESTINATION, '\0' },
 	{ "rol", I386_SIZE_DESTINATION, '\0' },
@@ -3109,9 +3129,9 @@ i386_put_bytes(
  * Splits a written mnemonic into its base and a condition code.
  *
  * Returns 0 for an ordinary mnemonic (copied to base unchanged), 1 for a
- * conditional jump, set or move (base becomes "j<cc>", "set<cc>" or
- * "cmov<cc>l" and *condition the tttn code), or -1 for a mnemonic that is
- * too long or a condition that does not exist.
+ * conditional jump, set or move (base becomes "j<cc>", "set<cc>",
+ * "cmov<cc>", "cmov<cc>w" or "cmov<cc>l" and *condition the tttn code), or
+ * -1 for a mnemonic that is too long or a condition that does not exist.
  */
 static int
 i386_resolve_mnemonic(
@@ -3159,15 +3179,32 @@ i386_resolve_mnemonic(
 		return 1;
 	}
 
-	/* A conditional move is cmov, a condition name and the size letter l. */
+	/*
+	 * A conditional move is cmov, a condition name and optionally the size letter w or l.  The whole
+	 * rest is tried first: cmovl and cmovnl are the conditions l and nl without a size.
+	 */
 	different = strncmp(written, "cmov", 4);
-	if (different == 0 && length > 5 && written[length - 1] == 'l') {
+	if (different == 0) {
+		found = i386_condition_lookup(written + 4, condition);
+		if (found) {
+			strcpy(base, "cmov<cc>");
+			return 1;
+		}
+
+		if (length <= 5 || (written[length - 1] != 'w' && written[length - 1] != 'l'))
+			return -1;
+
 		memcpy(name, written + 4, length - 5);
 		name[length - 5] = '\0';
 		found = i386_condition_lookup(name, condition);
 		if (!found)
 			return -1;
-		strcpy(base, "cmov<cc>l");
+
+		if (written[length - 1] == 'w')
+			strcpy(base, "cmov<cc>w");
+		else
+			strcpy(base, "cmov<cc>l");
+
 		return 1;
 	}
 
@@ -4794,7 +4831,7 @@ i386_format_mnemonic(
 	else if (base[0] == 's')
 		sprintf(name, "set%s", condition_name);
 	else
-		sprintf(name, "cmov%sl", condition_name);
+		sprintf(name, "cmov%s%s", condition_name, base + strlen("cmov<cc>"));
 
 	/* Succeeded: the name is written. */
 	return 0;
