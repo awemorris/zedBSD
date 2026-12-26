@@ -335,9 +335,9 @@ page_node_scroll_box(
 
 /*
  * Takes a point of a node's document back through the transforms on its box and around it (bind_host.node_local_point):
- * in the page's own layout, made current as for node_box, or in its frame's as it was painted, which is what the pointer
- * was tested against.  A node of no box (an option of a list box, drawn as a row of its select) takes those of the
- * nearest node around it that has one.
+ * in the page's own layout, made current as for node_box, or in its frame's, which the caller's query of the node's box
+ * has just brought up to date (a frame whose painting is held is read as it was painted).  A node of no box (an option of
+ * a list box, drawn as a row of its select) takes those of the nearest node around it that has one.
  */
 int
 page_node_local_point(
@@ -367,8 +367,6 @@ page_node_local_point(
 		found = geometry_layout(page);
 		tree = &page->layout;
 	} else {
-		/* The frame's document is laid out as it is now, as the page's own is. */
-		(void)geometry_layout_whole(page);
 		found = page_frame_tree(page, node->document, &tree, &left, &top);
 	}
 	if (!found)
