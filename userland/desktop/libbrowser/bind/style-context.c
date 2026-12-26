@@ -77,6 +77,7 @@ struct bind_style_context {
 	int verification;
 	uint32_t generation;
 	uint32_t sheets_generation;
+	uint32_t meta_generation;
 	/* The sheets of its links still on their way when it was made: it is made again when one of them comes. */
 	struct bind_sheet_waits waits;
 	struct vm_heap *heap;
@@ -527,8 +528,9 @@ style_context_create(
 		return error;
 	}
 
-	/* The color scheme its meta asks for (read again as the cache follows the Document). */
+	/* The color scheme its meta asks for (read again when meta_generation changes). */
 	context->scheme_bits = bind_document_color_scheme(window->document);
+	context->meta_generation = window->document->meta_generation;
 
 	/* Succeeded: the cache is the caller's. */
 	*made = context;
@@ -620,11 +622,11 @@ style_context_follow(
 	css_engine_take_changes(context->engine, document);
 	context->generation = document->generation;
 
-	/*
-	 * Any change may have moved which meta element gives the color scheme (only the first head of the root element counts, so
-	 * one put before it changes the answer with no meta element changing): read again.
-	 */
-	context->scheme_bits = bind_document_color_scheme(document);
+	/* Re-read the color-scheme meta only when a meta subtree or attribute changed. */
+	if (context->meta_generation != document->meta_generation) {
+		context->scheme_bits = bind_document_color_scheme(document);
+		context->meta_generation = document->meta_generation;
+	}
 
 	/* Succeeded: the cache follows the Document. */
 	return 0;
