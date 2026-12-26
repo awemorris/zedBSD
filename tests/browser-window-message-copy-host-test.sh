@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks postMessage between a page and its sandboxed and data: URL iframes, in
 # both directions: the receiver gets copies of the sent values made of its own
-# Object, Array, Map and Date (nested and circular ones too), a change after the
-# post is not seen, a transferred ArrayBuffer leaves the sender, a transferred
+# Object, Array, Map, Date, Blob, File and ImageData (nested and circular ones
+# too, and one Blob named twice is one Blob), a change after the post is not seen, a transferred ArrayBuffer leaves the sender, a transferred
 # port talks both ways, messages arrive in order, a function cannot be sent and
 # a message for another target origin is not delivered.
 # Last line: browser-window-message-copy-host-test: PASS or FAIL.
@@ -42,11 +42,18 @@ var child = `
       return;
     }
     if (typeof d === 'string') { parent.postMessage(TAG + ' string ' + d, '*'); return; }
+    Promise.all([d.blob.arrayBuffer(), d.file.arrayBuffer()]).then(function (read) {
+      parent.postMessage(TAG + ' files ' + [d.blob instanceof Blob, d.blob.type === 'text/x-a', new Uint8Array(read[0]).join(' ') === '97 98 200',
+        d.again === d.blob, d.file instanceof File, d.file.name === 'n.txt', d.file.type === 'text/plain', d.file.lastModified === 1234,
+        new Uint8Array(read[1]).join(' ') === '120 121 122', d.image instanceof ImageData, d.image.width === 1, d.image.height === 2,
+        d.image.colorSpace === 'srgb', d.image.data instanceof Uint8ClampedArray, d.image.data.join(' ') === '1 2 3 4 5 6 7 8'].join(','), '*');
+    });
     parent.postMessage(TAG + ' values ' + [d.object instanceof Object, d.array instanceof Array, d.map instanceof Map,
       d.date instanceof Date, d.map.get('k').n === 1, d.object.deep.list[1] === 2, d.self === d,
       d.buffer.byteLength === 4, new Uint8Array(d.buffer)[0] === 7, d.object.mark === 'before'].join(','), '*');
     buffer = new ArrayBuffer(3);
-    reply = { kind: 'reply', tag: TAG, array: [1, [2]], map: new Map([[1, 2]]), date: new Date(0), object: { mark: 'before' }, buffer: buffer };
+    reply = { kind: 'reply', tag: TAG, array: [1, [2]], map: new Map([[1, 2]]), date: new Date(0), object: { mark: 'before' }, buffer: buffer,
+      blob: new Blob(['r'], { type: 'a/b' }) };
     reply.self = reply;
     parent.postMessage(reply, '*', [buffer]);
     reply.object.mark = 'after';
@@ -57,13 +64,17 @@ addEventListener('message', function (e) {
   var d = e.data;
   if (typeof d === 'string') { log(d); return; }
   log(d.tag + ' reply ' + [d.array instanceof Array, d.array[1] instanceof Array, d.map instanceof Map, d.date instanceof Date,
-    d.object.mark === 'before', d.self === d, d.buffer.byteLength === 3].join(','));
+    d.object.mark === 'before', d.self === d, d.buffer.byteLength === 3, d.blob instanceof Blob, d.blob.size === 1, d.blob.type === 'a/b'].join(','));
 });
 function send(w, tag) {
   var buffer = new ArrayBuffer(4), values, channel;
   new Uint8Array(buffer)[0] = 7;
   values = { object: { deep: { list: [1, 2] }, mark: 'before' }, array: [1], map: new Map([['k', { n: 1 }]]), date: new Date(0), buffer: buffer };
   values.self = values;
+  values.blob = new Blob(['ab', new Uint8Array([200])], { type: 'text/x-a' });
+  values.again = values.blob;
+  values.file = new File(['xyz'], 'n.txt', { type: 'text/plain', lastModified: 1234 });
+  values.image = new ImageData(new Uint8ClampedArray([1, 2, 3, 4, 5, 6, 7, 8]), 1, 2);
   w.postMessage(values, '*', [buffer]);
   values.object.mark = 'after';
   log(tag + ' detached-parent ' + buffer.byteLength);
@@ -99,8 +110,9 @@ HTML
 
 want='RES '
 for tag in data sandbox; do
-	want="${want}${tag} detached 0; ${tag} detached-parent 0; ${tag} function DataCloneError; ${tag} order 1,2,3; ${tag} port echo hi; "
-	want="${want}${tag} reply true,true,true,true,true,true,true; ${tag} values true,true,true,true,true,true,true,true,true,true; "
+	want="${want}${tag} detached 0; ${tag} detached-parent 0; ${tag} files true,true,true,true,true,true,true,true,true,true,true,true,true,true,true; "
+	want="${want}${tag} function DataCloneError; ${tag} order 1,2,3; ${tag} port echo hi; "
+	want="${want}${tag} reply true,true,true,true,true,true,true,true,true,true; ${tag} values true,true,true,true,true,true,true,true,true,true; "
 done
 want=${want%; }
 

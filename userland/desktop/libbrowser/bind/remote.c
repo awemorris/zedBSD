@@ -171,6 +171,19 @@ static const char remote_source[] =
 	"        return;\n"
 	"      }\n"
 	"      if (x instanceof g.Error) { tape.push('E', String(x.name), String(x.message)); return; }\n"
+	"      // A Blob or File goes as its bytes and what names it, an ImageData as its size and pixels.\n"
+	"      if (tag === '[object Blob]' || tag === '[object File]') {\n"
+	"        if (!(x._bytes instanceof g.Uint8Array)) throw fail('#<' + tag.slice(8, -1) + '>');\n"
+	"        if (tag === '[object File]') { i = Math.trunc(x.lastModified); tape.push('F', String(x.name), isFinite(i) ? i : 0); }\n"
+	"        else tape.push('L');\n"
+	"        tape.push(String(x.type), bytes(x._bytes));\n"
+	"        return;\n"
+	"      }\n"
+	"      if (tag === '[object ImageData]') {\n"
+	"        if (x.data.length !== x.width * x.height * 4) throw fail('#<ImageData>');\n"
+	"        tape.push('I', x.width, x.height, x.colorSpace, bytes(x.data));\n"
+	"        return;\n"
+	"      }\n"
 	"      keys = geometry(x, tag.slice(8, -1));\n"
 	"      if (keys !== null) { tape.push('G', tag.slice(8, -1), keys.length); for (i = 0; i < keys.length; i++) tape.push(keys[i]); return; }\n"
 	"      if (tag !== '[object Object]') throw fail('#<' + tag.slice(8, -1) + '>');\n"
@@ -191,7 +204,20 @@ static const char remote_source[] =
 	"  var VIEWS = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',\n"
 	"    'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];\n"
 	"  function read(tape) {\n"
-	"    var at = 0, refs = [], ports = [], count = tape[at++], j, r;\n"
+	"    var at = 0, refs = [], ports = [], count, j, r;\n"
+	"    // A count or an index of the tape: a whole number from 0 to limit.\n"
+	"    function upTo(limit) {\n"
+	"      var n = tape[at++];\n"
+	"      if (typeof n !== 'number' || n !== Math.floor(n) || n < 0 || n > limit) throw fail('A message');\n"
+	"      return n;\n"
+	"    }\n"
+	"    function text() { var s = tape[at++]; if (typeof s !== 'string') throw fail('A message'); return s; }\n"
+	"    function data() {\n"
+	"      var s = text(), u = new g.Uint8Array(s.length), i, c;\n"
+	"      for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c > 255) throw fail('A message'); u[i] = c; }\n"
+	"      return u;\n"
+	"    }\n"
+	"    count = upTo(tape.length - 1);\n"
 	"    for (j = 0; j < count; j++) ports.push(native.portAdopt(tape[at++]));\n"
 	"    function own(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"    function point(v, i) { return { x: v[i], y: v[i + 1], z: v[i + 2], w: v[i + 3] }; }\n"
@@ -205,11 +231,11 @@ static const char remote_source[] =
 	"      case 'd': return tape[at++];\n"
 	"      case 's': return tape[at++];\n"
 	"      case 'i': return g.BigInt(tape[at++]);\n"
-	"      case 'r': return refs[tape[at++]];\n"
+	"      case 'r': return refs[upTo(refs.length - 1)];\n"
 	"      case 'h': return HOLE;\n"
-	"      case 'P': return ports[tape[at++]];\n"
+	"      case 'P': return ports[upTo(ports.length - 1)];\n"
 	"      case 'a':\n"
-	"        n = tape[at++]; r = new Array(n); refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = new Array(n); refs.push(r);\n"
 	"        for (i = 0; i < n; i++) { v = get(); if (v !== HOLE) r[i] = v; }\n"
 	"        return r;\n"
 	"      case 'D': r = new g.Date(tape[at++]); refs.push(r); return r;\n"
@@ -226,15 +252,15 @@ static const char remote_source[] =
 	"        name = tag === 'W' ? 'DataView' : tape[at++];\n"
 	"        if (name !== 'DataView' && VIEWS.indexOf(name) < 0) throw fail(name);\n"
 	"        id = refs.length; refs.push(null);\n"
-	"        b = get(); off = tape[at++]; n = tape[at++];\n"
+	"        b = get(); off = upTo(Number.MAX_SAFE_INTEGER); n = upTo(Number.MAX_SAFE_INTEGER);\n"
 	"        r = new g[name](b, off, n); refs[id] = r;\n"
 	"        return r;\n"
 	"      case 'M':\n"
-	"        n = tape[at++]; r = new g.Map(); refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = new g.Map(); refs.push(r);\n"
 	"        for (i = 0; i < n; i++) { k = get(); v = get(); r.set(k, v); }\n"
 	"        return r;\n"
 	"      case 'T':\n"
-	"        n = tape[at++]; r = new g.Set(); refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = new g.Set(); refs.push(r);\n"
 	"        for (i = 0; i < n; i++) r.add(get());\n"
 	"        return r;\n"
 	"      case 'E':\n"
@@ -242,21 +268,34 @@ static const char remote_source[] =
 	"        r = new (Object.prototype.hasOwnProperty.call(ERRORS, name) ? ERRORS[name] : g.Error)(s); refs.push(r);\n"
 	"        return r;\n"
 	"      case 'G':\n"
-	"        name = tape[at++]; n = tape[at++]; v = tape.slice(at, at + n); at += n;\n"
+	"        name = tape[at++]; n = upTo(tape.length - at); v = tape.slice(at, at + n); at += n;\n"
 	"        if (name === 'DOMQuad') r = new g.DOMQuad(point(v, 0), point(v, 4), point(v, 8), point(v, 12));\n"
 	"        else if (name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') r = new g[name](v);\n"
 	"        else if (name === 'DOMRect' || name === 'DOMRectReadOnly' || name === 'DOMPoint' || name === 'DOMPointReadOnly') r = new g[name](v[0], v[1], v[2], v[3]);\n"
 	"        else throw fail('A message');\n"
 	"        refs.push(r);\n"
 	"        return r;\n"
+	"      case 'L': s = text(); r = new g.Blob([data()], { type: s }); refs.push(r); return r;\n"
+	"      case 'F':\n"
+	"        name = text(); n = tape[at++]; s = text();\n"
+	"        if (typeof n !== 'number' || !isFinite(n)) throw fail('A message');\n"
+	"        r = new g.File([data()], name, { type: s, lastModified: n }); refs.push(r);\n"
+	"        return r;\n"
+	"      case 'I':\n"
+	"        n = upTo(Number.MAX_SAFE_INTEGER); i = upTo(Number.MAX_SAFE_INTEGER); s = text(); u = data();\n"
+	"        if (n === 0 || i === 0 || n * i * 4 !== u.length) throw fail('A message');\n"
+	"        r = new g.ImageData(new g.Uint8ClampedArray(u.buffer), n, i, { colorSpace: s }); refs.push(r);\n"
+	"        return r;\n"
 	"      case 'o':\n"
-	"        n = tape[at++]; r = {}; refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = {}; refs.push(r);\n"
 	"        for (i = 0; i < n; i++) { k = tape[at++]; own(r, k, get()); }\n"
 	"        return r;\n"
 	"      }\n"
 	"      throw fail('A message');\n"
 	"    }\n"
 	"    r = get();\n"
+	"    // A tape is read to its end and no further.\n"
+	"    if (at !== tape.length) throw fail('A message');\n"
 	"    return [r, Object.freeze(ports)];\n"
 	"  }\n"
 	"  var REFUSALS = [null,\n"
@@ -889,15 +928,13 @@ bind_remote_read(
 		return status;
 	}
 	status = bind_remote_tape_read(realm, tape, &array);
-	if (status != 0) {
-		bind_port_drop(window, tape);
-		goto done;
-	}
-	root = vm_value_as_cell(array);
 
-	/* The reader's answer: the value and the ports. */
-	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
-	if (status == VM_THROWN) {
+	/* The reader's answer: the value and the ports.  A message there is no memory for is one it cannot read. */
+	if (status == 0) {
+		root = vm_value_as_cell(array);
+		status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+	}
+	if (status == VM_THROWN || status == ENOMEM) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		bind_console(window, BIND_CONSOLE_ERROR, "A message from a frame of another origin could not be read");
 		bind_port_drop(window, tape);
@@ -1736,6 +1773,10 @@ bind_remote_write(
 		bind_tape_init(tape);
 	}
 	free(ids);
+
+	/* A message there is no memory to copy is one that cannot be cloned. */
+	if (status == ENOMEM)
+		status = bind_throw_dom(caller, "DataCloneError", "The message could not be cloned: out of memory.");
 	return status;
 }
 
