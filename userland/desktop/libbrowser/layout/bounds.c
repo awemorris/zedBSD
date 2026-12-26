@@ -881,7 +881,9 @@ bounds_empty_place(
 			at = &at_line->fragments[item];
 			right = !rtl;
 		} else {
-			if (end && after_line == at_line && solid && bounds_shared(box, after->box, holder) >= bounds_shared(box, at->box, holder)) {
+			if (end && after_line == at_line && solid &&
+			    !(after->edge == 1 && (after->box->style->direction == CSS_DIRECTION_RTL) != ((after->level & 1) != 0)) &&
+			    bounds_shared(box, after->box, holder) >= bounds_shared(box, at->box, holder)) {
 				at = after;
 				end = 0;
 			}
