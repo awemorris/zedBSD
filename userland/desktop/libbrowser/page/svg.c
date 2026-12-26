@@ -13136,6 +13136,10 @@ static float svg_marker_bisect(float a_in, float a_out);
 static int svg_marker_push_seg(struct svg_marker_seg **segs, size_t *count, size_t *cap, const struct svg_marker_seg *seg);
 static int svg_marker_dir(float dx, float dy, float *angle);
 static int svg_marker_arc_tangents(float x0, float y0, float rx, float ry, float rot, int large, int sweep, float x1, float y1, float *out_a, float *in_a);
+static int svg_marker_line_read(const struct dom_element *element, float font_size, struct svg_marker_seg **segs, size_t *scount, size_t *scap);
+static int svg_marker_points_read(const struct dom_element *element, struct svg_marker_seg **segs, size_t *scount, size_t *scap);
+static int svg_marker_path_read(const struct dom_element *element, struct svg_marker_seg **segs, size_t *scount, size_t *scap);
+static int svg_marker_emit_vertices(const struct svg_marker_seg *segs, size_t scount, struct svg_marker_vertex **out, size_t *count_out);
 static int svg_marker_vertices(const struct dom_element *element, float font_size, struct svg_marker_vertex **out, size_t *count_out);
 static float svg_marker_orient(const struct dom_element *marker, float auto_angle, enum svg_marker_role role);
 static float svg_marker_ref(const struct dom_element *marker, const char *name, float origin, float extent, float font_size, int vertical);
@@ -13324,54 +13328,115 @@ svg_marker_arc_tangents(
 	return 1;
 }
 
-/* Extracts user-space marker vertices and auto-orient angles for markable elements (SVG 2 §11.6.3–§11.6.4). */
+/* Reads a <line> element into a single user-space marker segment. */
 static int
-svg_marker_vertices(const struct dom_element *element, float font_size, struct svg_marker_vertex **out, size_t *count_out)
+svg_marker_line_read(
+	const struct dom_element *element,
+	float font_size,
+	struct svg_marker_seg **segs,
+	size_t *scount,
+	size_t *scap)
 {
-	struct svg_marker_seg *segs = NULL;
-	struct svg_marker_vertex *verts = NULL;
-	size_t scount = 0, scap = 0, vcount = 0, i, j, sub_start;
-	struct wb_buffer buffer;
-	const char *text, *p;
-	int error = 0;
+	struct svg_marker_seg seg;
 
-	*out = NULL;
-	*count_out = 0;
-	if (svg_name_is(element, "line")) {
-		struct svg_marker_seg s;
-		memset(&s, 0, sizeof(s));
-		s.x0 = svg_parse_attribute_number(element, "x1", font_size, 0.0f);
-		s.y0 = svg_parse_attribute_number(element, "y1", font_size, 0.0f);
-		s.x1 = svg_parse_attribute_number(element, "x2", font_size, 0.0f);
-		s.y1 = svg_parse_attribute_number(element, "y2", font_size, 0.0f);
-		s.has_dir = svg_marker_dir(s.x1 - s.x0, s.y1 - s.y0, &s.out_a);
-		s.in_a = s.out_a;
-		s.start = 1;
-		error = svg_marker_push_seg(&segs, &scount, &scap, &s);
-	} else if (svg_name_is(element, "polyline") || svg_name_is(element, "polygon")) {
-		float px, py, sx = 0.0f, sy = 0.0f, lx = 0.0f, ly = 0.0f;
-		int first = 1, closed = svg_name_is(element, "polygon");
-		wb_buffer_init(&buffer);
-		text = svg_attribute(element, "points", &buffer);
-		p = text;
-		while (p != NULL && error == 0 && svg_number(&p, &px) && svg_number(&p, &py)) {
-			if (first) { sx = lx = px; sy = ly = py; first = 0; }
-			else {
-				struct svg_marker_seg s = { lx, ly, px, py, 0.0f, 0.0f, 0, scount == 0, 0 };
-				s.has_dir = svg_marker_dir(px - lx, py - ly, &s.out_a);
-				s.in_a = s.out_a;
-				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
-				lx = px; ly = py;
-			}
+	/* Reads endpoints and computes the line's direction. */
+	memset(&seg, 0, sizeof(seg));
+	seg.x0 = svg_parse_attribute_number(element, "x1", font_size, 0.0f);
+	seg.y0 = svg_parse_attribute_number(element, "y1", font_size, 0.0f);
+	seg.x1 = svg_parse_attribute_number(element, "x2", font_size, 0.0f);
+	seg.y1 = svg_parse_attribute_number(element, "y2", font_size, 0.0f);
+	seg.has_dir = svg_marker_dir(seg.x1 - seg.x0, seg.y1 - seg.y0, &seg.out_a);
+	seg.in_a = seg.out_a;
+	seg.start = 1;
+	return svg_marker_push_seg(segs, scount, scap, &seg);
+}
+
+/* Reads a <polyline> or <polygon> element's points attribute into marker segments. */
+static int
+svg_marker_points_read(
+	const struct dom_element *element,
+	struct svg_marker_seg **segs,
+	size_t *scount,
+	size_t *scap)
+{
+	struct svg_marker_seg seg;
+	struct wb_buffer buffer;
+	const char *text;
+	const char *cursor;
+	float px;
+	float py;
+	float sx;
+	float sy;
+	float lx;
+	float ly;
+	int first;
+	int closed;
+	int error;
+
+	/* Walks coordinate pairs from the points attribute. */
+	sx = 0.0f;
+	sy = 0.0f;
+	lx = 0.0f;
+	ly = 0.0f;
+	first = 1;
+	closed = svg_name_is(element, "polygon");
+	error = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "points", &buffer);
+	cursor = text;
+	while (cursor != NULL && error == 0 && svg_number(&cursor, &px) && svg_number(&cursor, &py)) {
+		if (first) {
+			sx = px;
+			sy = py;
+			lx = px;
+			ly = py;
+			first = 0;
+		} else {
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = lx;
+			seg.y0 = ly;
+			seg.x1 = px;
+			seg.y1 = py;
+			seg.start = *scount == 0U;
+			seg.has_dir = svg_marker_dir(px - lx, py - ly, &seg.out_a);
+			seg.in_a = seg.out_a;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			lx = px;
+			ly = py;
 		}
-		if (closed && !first && scount > 0 && error == 0) {
-			struct svg_marker_seg s = { lx, ly, sx, sy, 0.0f, 0.0f, 0, 0, 1 };
-			s.has_dir = svg_marker_dir(sx - lx, sy - ly, &s.out_a);
-			s.in_a = s.out_a;
-			error = svg_marker_push_seg(&segs, &scount, &scap, &s);
-		}
-		wb_buffer_release(&buffer);
-	} else if (svg_name_is(element, "path")) {
+	}
+
+	/* Appends the implicit closing segment for a polygon. */
+	if (closed && !first && *scount > 0U && error == 0) {
+		memset(&seg, 0, sizeof(seg));
+		seg.x0 = lx;
+		seg.y0 = ly;
+		seg.x1 = sx;
+		seg.y1 = sy;
+		seg.closed = 1;
+		seg.has_dir = svg_marker_dir(sx - lx, sy - ly, &seg.out_a);
+		seg.in_a = seg.out_a;
+		error = svg_marker_push_seg(segs, scount, scap, &seg);
+	}
+	wb_buffer_release(&buffer);
+	return error;
+}
+
+/* Reads a <path> element's d attribute into marker segments. */
+static int
+svg_marker_path_read(
+	const struct dom_element *element,
+	struct svg_marker_seg **segs,
+	size_t *scount,
+	size_t *scap)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	const char *p;
+	int error;
+
+	error = 0;
+	{
 		float x = 0.0f, y = 0.0f, sx = 0.0f, sy = 0.0f, cx = 0.0f, cy = 0.0f;
 		char cmd = 0, prev = 0;
 		int new_sub = 1;
@@ -13387,7 +13452,7 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 				struct svg_marker_seg s = { x, y, sx, sy, 0.0f, 0.0f, 0, new_sub, 1 };
 				s.has_dir = svg_marker_dir(sx - x, sy - y, &s.out_a);
 				s.in_a = s.out_a;
-				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				error = svg_marker_push_seg(segs, scount, scap, &s);
 				x = sx; y = sy; cx = x; cy = y; prev = cmd; new_sub = 1; cmd = 0;
 				continue;
 			}
@@ -13413,7 +13478,7 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
 				s.has_dir = svg_marker_dir(nx - x, ny - y, &s.out_a);
 				s.in_a = s.out_a;
-				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				error = svg_marker_push_seg(segs, scount, scap, &s);
 				x = cx = nx; y = cy = ny; new_sub = 0; prev = cmd;
 			} else if (cmd == 'C' || cmd == 'c' || cmd == 'S' || cmd == 's') {
 				float x1, y1, x2, y2, nx, ny;
@@ -13435,7 +13500,7 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 				int ho = svg_marker_dir(x1 - x, y1 - y, &s.out_a) || svg_marker_dir(x2 - x, y2 - y, &s.out_a) || svg_marker_dir(nx - x, ny - y, &s.out_a);
 				int hi = svg_marker_dir(nx - x2, ny - y2, &s.in_a) || svg_marker_dir(nx - x1, ny - y1, &s.in_a) || svg_marker_dir(nx - x, ny - y, &s.in_a);
 				s.has_dir = ho && hi;
-				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				error = svg_marker_push_seg(segs, scount, scap, &s);
 				cx = x2; cy = y2; x = nx; y = ny; new_sub = 0; prev = cmd;
 			} else if (cmd == 'Q' || cmd == 'q' || cmd == 'T' || cmd == 't') {
 				float x1, y1, nx, ny;
@@ -13454,7 +13519,7 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 				int ho = svg_marker_dir(x1 - x, y1 - y, &s.out_a) || svg_marker_dir(nx - x, ny - y, &s.out_a);
 				int hi = svg_marker_dir(nx - x1, ny - y1, &s.in_a) || svg_marker_dir(nx - x, ny - y, &s.in_a);
 				s.has_dir = ho && hi;
-				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				error = svg_marker_push_seg(segs, scount, scap, &s);
 				cx = x1; cy = y1; x = nx; y = ny; new_sub = 0; prev = cmd;
 			} else if (cmd == 'A' || cmd == 'a') {
 				float nx, ny;
@@ -13464,7 +13529,7 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 				nx = (cmd == 'a') ? x + v[3] : v[3]; ny = (cmd == 'a') ? y + v[4] : v[4];
 				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
 				s.has_dir = svg_marker_arc_tangents(x, y, v[0], v[1], v[2], large, sweep, nx, ny, &s.out_a, &s.in_a);
-				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				error = svg_marker_push_seg(segs, scount, scap, &s);
 				x = cx = nx; y = cy = ny; new_sub = 0; prev = cmd;
 			} else {
 				break;
@@ -13472,74 +13537,123 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 		}
 		wb_buffer_release(&buffer);
 	}
-	if (error != 0 || scount == 0) {
-		free(segs);
-		return error;
-	}
+	return error;
+}
 
-	/* Emit vertices per subpath in O(N): one forward pass for incoming angles, one backward pass for outgoing angles. */
+/* Emits marker vertices and auto-orient angles per subpath in linear time. */
+static int
+svg_marker_emit_vertices(
+	const struct svg_marker_seg *segs,
+	size_t scount,
+	struct svg_marker_vertex **out,
+	size_t *count_out)
+{
+	struct svg_marker_vertex *verts;
+	int *has_in;
+	size_t sub_start;
+	size_t sub_end;
+	size_t base;
+	size_t vcount;
+	size_t i;
+	size_t j;
+	size_t idx;
+	size_t k;
+	int closed;
+	int has_prev;
+	int has_next;
+	int has_last_in;
+	int has_first_out;
+	int hi;
+	int ho;
+	float prev_a;
+	float next_a;
+	float last_in_a;
+	float first_out_a;
+	float ai;
+	float ao;
+	float ba;
+
+	/* Allocates the worst-case vertex buffer (two per segment plus endpoints). */
 	verts = malloc((scount * 2U + 2U) * sizeof(*verts));
-	if (verts == NULL) { free(segs); return ENOMEM; }
-	for (sub_start = 0; sub_start < scount; ) {
-		size_t sub_end = sub_start + 1U;
-		size_t base = vcount;
-		int closed, has_prev, has_next, has_last_in, has_first_out;
-		float prev_a, next_a, last_in_a, first_out_a;
-		int *has_in;
+	if (verts == NULL)
+		return ENOMEM;
 
+	/* Walks each subpath independently with one forward pass and one backward pass. */
+	vcount = 0U;
+	for (sub_start = 0U; sub_start < scount; ) {
+		sub_end = sub_start + 1U;
 		while (sub_end < scount && !segs[sub_end].start)
 			sub_end++;
+		base = vcount;
 		closed = segs[sub_end - 1U].closed;
 		has_in = calloc(sub_end - sub_start + 1U, sizeof(*has_in));
-		if (has_in == NULL) { free(verts); free(segs); return ENOMEM; }
+		if (has_in == NULL) {
+			free(verts);
+			return ENOMEM;
+		}
 
-		/* Forward pass: record coordinates, roles, and nearest preceding non-zero segment incoming angle. */
+		/* Forward pass: records coordinates, roles and nearest preceding non-zero incoming angle. */
 		has_prev = 0;
 		prev_a = 0.0f;
 		for (i = sub_start; i <= sub_end; i++) {
-			size_t k = i - sub_start;
+			k = i - sub_start;
 			if (i > sub_start && segs[i - 1U].has_dir) {
 				has_prev = 1;
 				prev_a = segs[i - 1U].in_a;
 			}
-			verts[base + k].x = (i < sub_end) ? segs[i].x0 : segs[sub_end - 1U].x1;
-			verts[base + k].y = (i < sub_end) ? segs[i].y0 : segs[sub_end - 1U].y1;
+			if (i < sub_end) {
+				verts[base + k].x = segs[i].x0;
+				verts[base + k].y = segs[i].y0;
+			} else {
+				verts[base + k].x = segs[sub_end - 1U].x1;
+				verts[base + k].y = segs[sub_end - 1U].y1;
+			}
 			verts[base + k].angle = prev_a;
 			has_in[k] = has_prev;
-			if (i == 0) verts[base + k].role = SVG_MARKER_START;
-			else if (i == scount) verts[base + k].role = SVG_MARKER_END;
-			else verts[base + k].role = SVG_MARKER_MID;
+			if (i == 0U)
+				verts[base + k].role = SVG_MARKER_START;
+			else if (i == scount)
+				verts[base + k].role = SVG_MARKER_END;
+			else
+				verts[base + k].role = SVG_MARKER_MID;
 		}
 		has_last_in = has_prev;
 		last_in_a = prev_a;
 
-		/* Backward pass: find nearest following non-zero segment outgoing angle and combine. */
+		/* Backward pass: finds nearest following non-zero outgoing angle and bisects. */
 		has_next = 0;
 		next_a = 0.0f;
 		for (j = sub_end + 1U; j > sub_start; j--) {
-			size_t idx = j - 1U;
-			size_t k = idx - sub_start;
-			int hi = has_in[k];
-			float ai = verts[base + k].angle;
-			int ho;
-			float ao;
-
+			idx = j - 1U;
+			k = idx - sub_start;
+			hi = has_in[k];
+			ai = verts[base + k].angle;
 			if (idx < sub_end && segs[idx].has_dir) {
 				has_next = 1;
 				next_a = segs[idx].out_a;
 			}
 			ho = has_next;
 			ao = next_a;
-			if (closed && idx == sub_end) {
-				if (!hi && has_last_in) { hi = 1; ai = last_in_a; }
+			if (closed && idx == sub_end && !hi && has_last_in) {
+				hi = 1;
+				ai = last_in_a;
 			}
-			verts[base + k].angle = (hi && ho) ? svg_marker_bisect(ai, ao) : (ho ? ao : (hi ? ai : 0.0f));
+			if (hi && ho)
+				verts[base + k].angle = svg_marker_bisect(ai, ao);
+			else if (ho)
+				verts[base + k].angle = ao;
+			else if (hi)
+				verts[base + k].angle = ai;
+			else
+				verts[base + k].angle = 0.0f;
 		}
 		has_first_out = has_next;
 		first_out_a = next_a;
+
+		/* Applies the closing-vertex bisector to both start and end of a closed subpath. */
 		if (closed) {
 			if (has_last_in && has_first_out) {
-				float ba = svg_marker_bisect(last_in_a, first_out_a);
+				ba = svg_marker_bisect(last_in_a, first_out_a);
 				verts[base].angle = ba;
 				verts[base + (sub_end - sub_start)].angle = ba;
 			} else if (has_first_out) {
@@ -13554,10 +13668,47 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 		vcount += (sub_end - sub_start) + 1U;
 		sub_start = sub_end;
 	}
-	free(segs);
+
 	*out = verts;
 	*count_out = vcount;
 	return 0;
+}
+
+/* Extracts user-space marker vertices and auto-orient angles for a markable element. */
+static int
+svg_marker_vertices(
+	const struct dom_element *element,
+	float font_size,
+	struct svg_marker_vertex **out,
+	size_t *count_out)
+{
+	struct svg_marker_seg *segs;
+	size_t scount;
+	size_t scap;
+	int error;
+
+	/* Dispatches to the segment reader for the element's geometry kind. */
+	*out = NULL;
+	*count_out = 0U;
+	segs = NULL;
+	scount = 0U;
+	scap = 0U;
+	error = 0;
+	if (svg_name_is(element, "line"))
+		error = svg_marker_line_read(element, font_size, &segs, &scount, &scap);
+	else if (svg_name_is(element, "polyline") || svg_name_is(element, "polygon"))
+		error = svg_marker_points_read(element, &segs, &scount, &scap);
+	else if (svg_name_is(element, "path"))
+		error = svg_marker_path_read(element, &segs, &scount, &scap);
+	if (error != 0 || scount == 0U) {
+		free(segs);
+		return error;
+	}
+
+	/* Emits the resolved vertex list and releases temporary segment storage. */
+	error = svg_marker_emit_vertices(segs, scount, out, count_out);
+	free(segs);
+	return error;
 }
 
 /* Parses a marker's orient attribute (auto, auto-start-reverse, or angle in deg/rad/grad/turn). */
