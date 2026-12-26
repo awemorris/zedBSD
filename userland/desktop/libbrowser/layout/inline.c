@@ -2046,11 +2046,17 @@ inline_last_baseline(
 	const struct layout_box *child;
 	const struct layout_line *line;
 	layout_unit inner;
+	unsigned contain;
 	int found;
 	int any;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* A box with layout containment exports no baseline. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
 		return 0;
 
 	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
@@ -3818,11 +3824,12 @@ inline_finish_pieces(
 
 			/*
 			 * In a vertical line of upright-or-mixed text the central baseline is
-			 * the one that aligns: a replaced box is centered on the strut's middle.
+			 * the one that aligns: an atomic inline without a baseline is centered
+			 * on the strut's middle.
 			 */
 			if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
 			    box->physical_style->writing_sideways == 0 && !pieces[index].box->has_baseline &&
-			    pieces[index].box->kind == LAYOUT_REPLACED && pieces[index].box->control == DOM_CONTROL_NONE) {
+			    pieces[index].box->control == DOM_CONTROL_NONE) {
 				layout_unit whole;
 
 				whole = fragment->ascent + fragment->descent;
@@ -7841,10 +7848,16 @@ inline_first_baseline(
 {
 	const struct layout_box *child;
 	layout_unit inner;
+	unsigned contain;
 	int found;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* A box with layout containment exports no baseline. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
 		return 0;
 
 	/* An item a flex container put back from a layout of an earlier tree, or answered a size query of from its record, has the baseline kept with the answer (its content is not where this layout would put it). */
@@ -8047,7 +8060,13 @@ inline_border_baseline(
 {
 	layout_unit extent;
 	layout_unit inner;
+	unsigned contain;
 	int found;
+
+	/* A box with layout containment exports no baseline. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
+		return 0;
 
 	/* A replaced box has no baseline of its own, but a control's text does. */
 	if (box->replaced)
@@ -8109,7 +8128,13 @@ inline_vertical_baseline(
 	const struct layout_line *line;
 	layout_unit centre;
 	layout_unit inner;
+	unsigned contain;
 	int found;
+
+	/* A box with layout containment exports no baseline. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
+		return 0;
 
 	/* A replaced box has no baseline. */
 	if (box->replaced)
@@ -8189,7 +8214,13 @@ inline_logical_central(
 	const struct layout_box *child;
 	const struct layout_line *line;
 	layout_unit inner;
+	unsigned contain;
 	int found;
+
+	/* A box with layout containment exports no baseline. */
+	contain = layout_containment(box);
+	if ((contain & 2U) != 0U)
+		return 0;
 
 	if (box->replaced)
 		return 0;
