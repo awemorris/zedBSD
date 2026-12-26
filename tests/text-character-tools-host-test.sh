@@ -32,6 +32,7 @@ UNIQ_MAIN=${UNIQ_MAIN:-$ROOT/userland/base/uniq/main.c}
 JOIN_MAIN=${JOIN_MAIN:-$ROOT/userland/base/join/main.c}
 PASTE_MAIN=${PASTE_MAIN:-$ROOT/userland/base/paste/main.c}
 TR_MAIN=${TR_MAIN:-$ROOT/userland/base/tr/main.c}
+SORT_MAIN=${SORT_MAIN:-$ROOT/userland/base/sort/main.c}
 MULTIBYTE_SRC=${MULTIBYTE_SRC:-$ROOT/userland/base/common/multibyte.c}
 mkdir -p "$WORK/bin" "$WORK/files" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
@@ -57,6 +58,7 @@ $CC $SAN $FLAGS $RENAME "$UNIQ_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK
 $CC $SAN $FLAGS $RENAME "$JOIN_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/join" || exit 2
 $CC $SAN $FLAGS $RENAME "$PASTE_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/paste" || exit 2
 $CC $SAN $FLAGS $RENAME "$TR_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/tr" || exit 2
+$CC $SAN $FLAGS $RENAME "$SORT_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/sort" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -427,6 +429,37 @@ check tr-nul 'aXb' "$(run_tool tr 'a\0b\n' '\0' 'X')"
 check tr-slow-pipe 'Ea' "$(slow_pipe c3a9610a tr 'é' 'E')"
 check tr-again 0 "$(tool_again tr 'a\346\274' 'a' 'A')"
 
+# sort: multibyte -t, character positions in -k, wide -f/-d/-i, buffer growth on -f, and invalid bytes.
+check sort-t-mb 'b、1
+a、2' "$(run_tool sort 'a、2\nb、1\n' -t、 -k 2,2)"
+check sort-t-emoji 'b😀1
+a😀2' "$(run_tool sort 'a😀2\nb😀1\n' -t "$(printf '\360\237\230\200')" -k 2,2)"
+check sort-t-bad 62ff310a61ff320a "$(run_tool sort 'a\3772\nb\3771\n' -t "$(printf '\377')" -k 2,2 | hx)"
+check sort-t-two 2 "$(run_tool sort 'a\n' -t、、 >/dev/null 2>&1; echo $?)"
+check sort-t-empty 2 "$(run_tool sort 'a\n' -t '' >/dev/null 2>&1; echo $?)"
+check sort-k-char-wide '字a
+漢b' "$(run_tool sort '漢b\n字a\n' -k 1.2,1.2)"
+check sort-k-char-emoji 'éa
+😀b' "$(run_tool sort '\360\237\230\200b\n\303\251a\n' -k 1.2,1.2)"
+check sort-k-char-end 'b漢1
+a字2' "$(run_tool sort 'a字2\nb漢1\n' -k 1.3,1.3)"
+check sort-k-t-char 'x、字a
+y、漢b' "$(run_tool sort 'y、漢b\nx、字a\n' -t、 -k 2.2,2.2)"
+check sort-f-accent 'é1
+É2' "$(run_tool sort '\303\2112\n\303\2511\n' -f)"
+check sort-f-grow 'ⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯa
+ɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐb' "$(run_tool sort 'ɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐɐb\nⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯⱯa\n' -f)"
+check sort-d-mb '、a
+b' "$(run_tool sort 'b\n、a\n' -d)"
+check sort-d-keep-alnum 'a2
+é1' "$(run_tool sort '\303\2511\na2\n' -d)"
+check sort-d-bad 610aff620a "$(run_tool sort '\377b\na\n' -d | hx)"
+check sort-i-c1 c285610a620a "$(run_tool sort 'b\n\302\205a\n' -i | hx)"
+check sort-i-keep-print 'a2
+é1' "$(run_tool sort '\303\2511\na2\n' -i)"
+check sort-i-bad ff610a620a "$(run_tool sort 'b\n\377a\n' -i | hx)"
+check sort-f-keep-bad ff610a "$(run_tool sort '\377a\n\377A\n' -f -u | hx)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-wc-m 10 "$(w 'あいう\n' -m)"
@@ -449,6 +482,11 @@ check c-join-t-mb 1 "$(timeout 20 "$BIN/join" -t、 j1 j2 >/dev/null 2>&1; echo 
 check c-paste-d-mb 61e36280780a "$(timeout 20 "$BIN/paste" -d '、' p1 p2 p3 | head -n 1 | hx)"
 check c-tr-accent 4545610a "$(run_tool tr '\303\251a\n' '\303\251' 'E' | hx)"
 check c-tr-upper c380610a "$(run_tool tr '\303\200A\n' '[:upper:]' '[:lower:]' | hx)"
+check c-sort-t-mb 2 "$(run_tool sort 'a\n' -t、 >/dev/null 2>&1; echo $?)"
+check c-sort-k-byte '字a
+漢b' "$(run_tool sort '漢b\n字a\n' -k 1.2,1.2)"
+check c-sort-f-accent 'É2
+é1' "$(run_tool sort '\303\2112\n\303\2511\n' -f)"
 
 # A sanitizer report on the program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
