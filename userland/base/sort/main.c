@@ -42,9 +42,12 @@
 #include <errno.h>
 #include <limits.h>
 #include <locale.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <wchar.h>
 #include <wctype.h>
 #include "include/kern/os-name.h"
@@ -152,6 +155,27 @@ static struct sort *sorting;
 static char *text_buffer[2];
 static size_t text_capacity[2];
 
+/* Signals that remove an active temporary output file before termination. */
+static const int temp_signals[] = {SIGINT, SIGTERM, SIGHUP};
+
+/*
+ * Saved dispositions for temp_signals while a temporary output file is active.
+ *
+ * temp_signals_installed is nonzero only between install_temp_signals and
+ * restore_temp_signals; each slot holds the prior action of the matching
+ * entry in temp_signals.
+ */
+static struct sigaction saved_temp_actions[3];
+static int temp_signals_installed;
+
+/*
+ * Path of the active temporary output file for async-signal-safe cleanup.
+ *
+ * Set while a temporary output file exists prior to rename or unlink, and
+ * cleared in restore_temp_signals before the path buffer is freed.
+ */
+static const char *volatile active_temp_path;
+
 static int read_options(int argc, char **argv, struct sort *sort);
 static void apply_option(struct sort *sort, int code, const char *value);
 static void apply_separator(struct sort *sort, const char *value);
@@ -196,6 +220,12 @@ static int ignored(unsigned char value, int flags);
 static int fold(unsigned char value, int flags);
 static int is_blank(char value);
 static int check_order(struct sort *sort, const char *name);
+static FILE *open_output(const char *path, char **target_path, char **temp_path);
+static int match_temp_attributes(int fd, const struct stat *info);
+static void install_temp_signals(const char *path);
+static void restore_temp_signals(void);
+static void temp_signal_handler(int signal_number);
+static char *make_temp_template(const char *target);
 static int write_output(struct sort *sort);
 static void *allocate(void *memory, size_t size);
 static void usage(void);
@@ -2017,25 +2047,272 @@ check_order(
 	return 0;
 }
 
+/*
+ * Opens the -o output file.
+ *
+ * When path names an existing, writable regular file with a single link in a
+ * writable directory, opens a temporary file in the same directory as the
+ * resolved target (following symbolic links) with the same permission bits so
+ * the caller can rename it into place only after all writes succeed.
+ * Otherwise opens path directly.
+ */
+static FILE *
+open_output(
+	const char *path,
+	char **target_path,
+	char **temp_path)
+{
+	struct stat info;
+	FILE *stream;
+	char *resolved;
+	char *template_path;
+	int stat_result;
+	int writable;
+	int fd;
+	int attr_status;
+	int saved_errno;
+
+	/* No temporary replacement unless the target qualifies. */
+	*target_path = NULL;
+	*temp_path = NULL;
+
+	/* Checks whether the destination is an existing single-link regular file. */
+	stat_result = stat(path, &info);
+	if (stat_result == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1) {
+		/* Resolves symbolic links so the target file is replaced, not the link. */
+		resolved = realpath(path, NULL);
+		if (resolved != NULL) {
+			/* Falls back to direct open if the file itself is not writable. */
+			writable = access(resolved, W_OK);
+			if (writable == 0) {
+				/* Creates a temporary file in the target's directory. */
+				template_path = make_temp_template(resolved);
+				fd = mkstemp(template_path);
+				if (fd >= 0) {
+					/* Matches owner, group, and mode, falling back to direct open on failure. */
+					attr_status = match_temp_attributes(fd, &info);
+					if (attr_status != 0) {
+						close(fd);
+						unlink(template_path);
+						free(template_path);
+						free(resolved);
+						goto direct_open;
+					}
+
+					/* Wraps the temporary descriptor as a stdio stream. */
+					stream = fdopen(fd, "w");
+					if (stream == NULL) {
+						saved_errno = errno;
+						close(fd);
+						unlink(template_path);
+						free(template_path);
+						free(resolved);
+						fprintf(stderr, "sort: cannot create %s: %s\n",
+							path, strerror(saved_errno));
+						return NULL;
+					}
+
+					/* Installs cleanup handlers while the temporary file exists. */
+					install_temp_signals(template_path);
+
+					/* Succeeded: caller will rename template_path onto resolved. */
+					*target_path = resolved;
+					*temp_path = template_path;
+					return stream;
+				}
+
+				/* Falls back to direct open when the directory is not writable. */
+				saved_errno = errno;
+				free(template_path);
+				if (saved_errno != EACCES &&
+				    saved_errno != EPERM &&
+				    saved_errno != EROFS) {
+					free(resolved);
+					fprintf(stderr, "sort: cannot create %s: %s\n",
+						path, strerror(saved_errno));
+					return NULL;
+				}
+			}
+			free(resolved);
+		}
+	}
+
+direct_open:
+	/* Opens the output path directly for new, special, hard-linked, or read-only-dir files. */
+	stream = fopen(path, "w");
+	if (stream == NULL) {
+		fprintf(stderr, "sort: cannot create %s: %s\n",
+			path, strerror(errno));
+		return NULL;
+	}
+
+	/* Succeeded: writing directly to path. */
+	return stream;
+}
+
+/* Matches the temporary file's owner, group, and permission bits to info. */
+static int
+match_temp_attributes(
+	int fd,
+	const struct stat *info)
+{
+	struct stat temp_info;
+	mode_t mode;
+	int status;
+
+	/* Reads the ownership of the freshly created temporary file. */
+	status = fstat(fd, &temp_info);
+	if (status != 0)
+		return -1;
+
+	/* Restores owner and group when they differ from the destination file. */
+	if (temp_info.st_uid != info->st_uid || temp_info.st_gid != info->st_gid) {
+		status = fchown(fd, info->st_uid, info->st_gid);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Restores permission bits after any ownership change. */
+	mode = info->st_mode & (mode_t)0777;
+	status = fchmod(fd, mode);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: temporary file attributes match the destination. */
+	return 0;
+}
+
+/* Installs signal handlers to unlink path if sort is terminated mid-write. */
+static void
+install_temp_signals(
+	const char *path)
+{
+	struct sigaction action;
+	size_t index;
+
+	/* Publishes the temporary path before enabling the handlers. */
+	active_temp_path = path;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = temp_signal_handler;
+	sigemptyset(&action.sa_mask);
+
+	/* Hooks each termination signal unless the caller left it ignored. */
+	for (index = 0;
+	     index < sizeof(temp_signals) / sizeof(temp_signals[0]);
+	     index++) {
+		(void)sigaction(temp_signals[index], NULL,
+				&saved_temp_actions[index]);
+		if (saved_temp_actions[index].sa_handler != SIG_IGN)
+			(void)sigaction(temp_signals[index], &action, NULL);
+	}
+	temp_signals_installed = 1;
+}
+
+/* Restores signal dispositions after the temporary output file is gone. */
+static void
+restore_temp_signals(
+	void)
+{
+	size_t index;
+
+	/* Stops the handler from unlinking a path that is about to be freed. */
+	active_temp_path = NULL;
+	if (!temp_signals_installed)
+		return;
+
+	/* Restores each signal that was not originally ignored. */
+	for (index = 0;
+	     index < sizeof(temp_signals) / sizeof(temp_signals[0]);
+	     index++) {
+		if (saved_temp_actions[index].sa_handler != SIG_IGN) {
+			(void)sigaction(temp_signals[index],
+					&saved_temp_actions[index], NULL);
+		}
+	}
+	temp_signals_installed = 0;
+}
+
+/* Unlinks the active temporary output file and re-raises the signal. */
+static void
+temp_signal_handler(
+	int signal_number)
+{
+	const char *path;
+	struct sigaction action;
+
+	/* Removes the temporary file using only async-signal-safe calls. */
+	path = active_temp_path;
+	if (path != NULL) {
+		active_temp_path = NULL;
+		(void)unlink(path);
+	}
+
+	/* Terminates with the signal's default disposition. */
+	action.sa_handler = SIG_DFL;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+	(void)sigaction(signal_number, &action, NULL);
+	(void)raise(signal_number);
+}
+
+/* Builds a mkstemp template in the same directory as target. */
+static char *
+make_temp_template(
+	const char *target)
+{
+	const char *slash;
+	const char *suffix;
+	size_t dir_length;
+	size_t suffix_length;
+	char *template_path;
+
+	/* Locates the directory prefix of target. */
+	suffix = ".sort.XXXXXX";
+	suffix_length = strlen(suffix);
+	slash = strrchr(target, '/');
+
+	/* Uses the current directory when target has no slash. */
+	if (slash == NULL) {
+		template_path = allocate(NULL, suffix_length + 1U);
+		memcpy(template_path, suffix, suffix_length + 1U);
+
+		/* Succeeded: template in the current directory. */
+		return template_path;
+	}
+
+	/* Preserves the trailing slash of the directory component. */
+	dir_length = (size_t)(slash - target) + 1U;
+	template_path = allocate(NULL, dir_length + suffix_length + 1U);
+	memcpy(template_path, target, dir_length);
+	memcpy(template_path + dir_length, suffix, suffix_length + 1U);
+
+	/* Succeeded: template in target's directory. */
+	return template_path;
+}
+
 /* Writes the sorted lines, the first of equal keys only with -u. */
 static int
 write_output(
 	struct sort *sort)
 {
 	FILE *stream;
+	char *target_path;
+	char *temp_path;
 	size_t index;
 	int result;
+	int failed;
 	int status;
+	int renamed;
+	int saved_errno;
 
 	/* The output: standard output, or the -o file. */
 	stream = stdout;
+	target_path = NULL;
+	temp_path = NULL;
 	if (sort->output != NULL) {
-		stream = fopen(sort->output, "w");
-		if (stream == NULL) {
-			fprintf(stderr, "sort: cannot create %s: %s\n",
-				sort->output, strerror(errno));
-			exit(2);
-		}
+		stream = open_output(sort->output, &target_path, &temp_path);
+		if (stream == NULL)
+			return 1;
 	}
 
 	/* Each line, to the output. */
@@ -2052,13 +2329,43 @@ write_output(
 		fwrite(sort->lines[index].text, 1, sort->lines[index].length,
 		       stream);
 		putc(sort->delimiter, stream);
+
+		/* Stops early on a write error such as a full disk. */
+		failed = ferror(stream);
+		if (failed != 0)
+			break;
 	}
 
-	/* Flushes and closes the named output file, reporting a write failure. */
+	/* Flushes and closes the named output file, removing any temporary file on failure. */
 	if (stream != stdout) {
 		status = command_finish_stream(stream, sort->output, 0);
-		if (status != 0)
+		if (status != 0) {
+			if (temp_path != NULL) {
+				unlink(temp_path);
+				restore_temp_signals();
+			}
+			free(temp_path);
+			free(target_path);
 			return status;
+		}
+	}
+
+	/* Atomically replaces the destination file once the temporary file is closed. */
+	if (temp_path != NULL) {
+		renamed = rename(temp_path, target_path);
+		if (renamed != 0) {
+			saved_errno = errno;
+			unlink(temp_path);
+			restore_temp_signals();
+			fprintf(stderr, "sort: %s: %s\n",
+				sort->output, strerror(saved_errno));
+			free(temp_path);
+			free(target_path);
+			return 1;
+		}
+		restore_temp_signals();
+		free(temp_path);
+		free(target_path);
 	}
 
 	/* Succeeded: all sorted lines were written. */

@@ -175,6 +175,10 @@ def test_mailx_interrupt(work):
         ("ignored at Cc", "set askcc\nset ignore\n",
          body + [END, INTERRUPT, INTERRUPT, name], True, True, False, "@\nCc: ", 2),
         ("once at a question of ~h", "", body + ["~h\n", "\n", "\n", INTERRUPT, "\n", END], True, False, False, once, 0),
+        ("twice at Subject", "set asksub\n", [INTERRUPT, INTERRUPT], False, False, False, once, 1),
+        ("once at Subject", "set asksub\n", [INTERRUPT, "the subject\n", "the body\n", END], True, False, False, once, 1),
+        ("ignored at Subject", "set asksub\nset ignore\n",
+         [INTERRUPT, INTERRUPT, "the subject\n", "the body\n", END], True, False, False, "@\nSubject: ", 2),
     ]
     for mode in ("receive", "send"):
         for what, variables, answers, is_sent, has_copy, is_saved, text, times in cases:
@@ -214,8 +218,20 @@ def test_mailx_interrupt(work):
     check(code == 0 and "Cc: " + user in sent, "mailx -i", "status %s" % code, output + sent)
     check(output.count("@\nCc: ") == 2, "mailx -i", "the question was not asked again", output)
 
+    write(start, "set asksub\n")
+    write(delivered, "")
+    typed = [INTERRUPT, INTERRUPT, "the subject\n", "the body\n", END]
+    output, count, code = run(work, "mailx", ["-n", "-i", user], typed, start)
+    with open(delivered) as message:
+        sent = message.read()
+    check(code == 0 and "Subject: the subject" in sent and "the body" in sent,
+          "mailx -i at Subject", "status %s" % code, output + sent)
+    check(output.count("@\nSubject: ") == 2, "mailx -i at Subject",
+          "the subject question was not asked again", output)
+
     # A message given up at a question leaves the one it was written in as it was.
     case = "mailx, a message inside another given up at Cc"
+    write(start, "set askcc\n")
     write(delivered, "")
     write(dead, "old\n")
     inner = ["~:mail %s\n" % user, "inner\n", "inside\n", END, INTERRUPT, INTERRUPT]

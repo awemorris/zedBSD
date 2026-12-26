@@ -20,7 +20,7 @@ Check that the input is sorted; write nothing, and exit with status 1 if it is n
 Merge files that are already sorted. The result is the same as sorting them.
 .TP
 \fB\-o\fR \fIoutput\fR
-Write to \fIoutput\fR instead of standard output.
+Write to \fIoutput\fR instead of standard output. When \fIoutput\fR is an existing regular file with a single link in a writable directory, \fBsort\fR writes to a temporary file in the same directory with the same owner, group and mode and renames it into place (following symbolic links) only after closing succeeds, leaving the original file untouched on a write failure or signal; if ownership or mode cannot be preserved, \fBsort\fR falls back to writing directly.
 .TP
 \fB\-u\fR
 Keep only the first of lines whose keys are equal.
