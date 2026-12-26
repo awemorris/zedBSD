@@ -657,6 +657,9 @@ struct css_token {
 	/* Original UTF16 half-open token extent, excluding skipped leading comments. */
 	size_t source_start;
 	size_t source_end;
+	/* Comments skipped directly before this token, if any, stored in the arena. */
+	const uint16_t *leading_comments;
+	size_t leading_comments_length;
 	int type;
 	const uint16_t *text;
 	size_t length;

@@ -589,7 +589,6 @@ static const struct values_name values_names[] = {
 	{ "font-variant", SHORT_FONT_VARIANT },
 	{ "font-variant-caps", CSS_PROP_FONT_VARIANT_CAPS },
 	{ "font-stretch", CSS_PROP_FONT_STRETCH },
-	{ "font-width", CSS_PROP_FONT_STRETCH },
 	{ "font-kerning", CSS_PROP_FONT_KERNING },
 	{ "font-variant-ligatures", CSS_PROP_FONT_VARIANT_LIGATURES },
 	{ "font-variant-numeric", CSS_PROP_FONT_VARIANT_NUMERIC },
@@ -8931,13 +8930,19 @@ values_single(
 		return 0;
 	}
 
-	/* background-repeat takes one keyword or one for each axis. */
+	/* background-repeat takes one keyword or one for each axis (at most two). */
 	if (property == CSS_PROP_BACKGROUND_REPEAT) {
-		parts[0] = &tokens[0];
-		parts[1] = &tokens[count - 1U];
-		used = 2;
-		if (count == 1)
-			used = 1;
+		used = 0;
+		for (word = 0; word < count; word++) {
+			if (tokens[word].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (used >= 2U)
+				return EINVAL;
+			parts[used] = &tokens[word];
+			used++;
+		}
+		if (used == 0U)
+			return EINVAL;
 		error = values_repeat_parts(parts, used, value);
 		if (error != 0)
 			return error;
@@ -9412,76 +9417,214 @@ values_single(
 			return EINVAL;
 		}
 		if (property == CSS_PROP_FONT_SIZE_ADJUST) {
+			struct values_fixed fixed;
+			char buf[64];
+			const char *metric;
+			size_t at;
+			size_t flen;
+			double num;
+			int has_num;
+
 			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
 				value->keyword = 0;
+				value->ident = NULL;
 				return 0;
 			}
 			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "from-font")) {
 				value->keyword = 1;
-				return 0;
+				value->ident = css_atom_from_ascii(parse->heap, "from-font");
+				return value->ident != NULL ? 0 : ENOMEM;
 			}
-			if (count == 1U && tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number >= 0.0) {
+			metric = NULL;
+			at = 0;
+			if (tokens[0].type == CSS_TOKEN_IDENT) {
+				if (css_ident_equal(&tokens[0], "ex-height"))
+					metric = "";
+				else if (css_ident_equal(&tokens[0], "cap-height"))
+					metric = "cap-height";
+				else if (css_ident_equal(&tokens[0], "ch-width"))
+					metric = "ch-width";
+				else if (css_ident_equal(&tokens[0], "ic-width"))
+					metric = "ic-width";
+				else if (css_ident_equal(&tokens[0], "ic-height"))
+					metric = "ic-height";
+				else
+					return EINVAL;
+				at = values_skip_space(tokens, count, 1U);
+				if (at >= count)
+					return EINVAL;
+			}
+			has_num = 0;
+			num = 0.0;
+			if (at + 1U == count && tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "from-font")) {
+				if (metric != NULL && metric[0] != '\0')
+					snprintf(buf, sizeof(buf), "%s from-font", metric);
+				else
+					snprintf(buf, sizeof(buf), "from-font");
 				value->keyword = 1;
-				return 0;
+				value->ident = css_atom_from_ascii(parse->heap, buf);
+				return value->ident != NULL ? 0 : ENOMEM;
 			}
-			if (count >= 2U && tokens[0].type == CSS_TOKEN_IDENT &&
-			    (css_ident_equal(&tokens[0], "ex-height") || css_ident_equal(&tokens[0], "cap-height") ||
-			     css_ident_equal(&tokens[0], "ch-width") || css_ident_equal(&tokens[0], "ic-width") ||
-			     css_ident_equal(&tokens[0], "ic-height"))) {
-				size_t at = values_skip_space(tokens, count, 1U);
-				if (at + 1U == count &&
-				    ((tokens[at].type == CSS_TOKEN_NUMBER && tokens[at].number >= 0.0) ||
-				     (tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "from-font")))) {
-					value->keyword = 1;
-					return 0;
+			if (at + 1U == count && tokens[at].type == CSS_TOKEN_NUMBER && tokens[at].number >= 0.0) {
+				num = tokens[at].number;
+				has_num = 1;
+			} else if (tokens[at].type == CSS_TOKEN_FUNCTION) {
+				flen = values_function_length(tokens + at, count - at);
+				if (at + flen == count && values_fixed_calc(tokens + at, flen, &fixed) == 0 && fixed.type == VALUES_FIXED_NUMBER) {
+					num = fixed.value < 0.0 ? 0.0 : fixed.value;
+					has_num = 1;
 				}
 			}
-			return EINVAL;
+			if (!has_num)
+				return EINVAL;
+			if (metric != NULL && metric[0] != '\0')
+				snprintf(buf, sizeof(buf), "%s %.6g", metric, num);
+			else
+				snprintf(buf, sizeof(buf), "%.6g", num);
+			value->keyword = 1;
+			value->ident = css_atom_from_ascii(parse->heap, buf);
+			return value->ident != NULL ? 0 : ENOMEM;
 		}
 		if (property == CSS_PROP_FONT_VARIATION_SETTINGS || property == CSS_PROP_FONT_FEATURE_SETTINGS) {
+			struct values_fixed fixed;
+			struct wb_units text;
+			char nbuf[64];
 			size_t at;
+			size_t flen;
+			size_t ti;
+			uint16_t quote;
 			int entries;
+			int is_num;
+			double num;
 
 			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
 				value->keyword = 0;
+				value->ident = NULL;
 				return 0;
 			}
+			wb_units_init(&text);
 			at = 0;
 			entries = 0;
+			quote = '"';
 			while (at < count) {
 				at = values_skip_space(tokens, count, at);
-				if (at >= count || tokens[at].type != CSS_TOKEN_STRING || tokens[at].length != 4U)
+				if (at >= count || tokens[at].type != CSS_TOKEN_STRING || tokens[at].length != 4U) {
+					wb_units_release(&text);
 					return EINVAL;
+				}
+				if (entries > 0) {
+					uint16_t sep[2];
+
+					sep[0] = ',';
+					sep[1] = ' ';
+					if (wb_units_append(&text, sep, 2U) != 0) {
+						wb_units_release(&text);
+						return ENOMEM;
+					}
+				}
+				if (wb_units_append(&text, &quote, 1U) != 0 ||
+				    wb_units_append(&text, tokens[at].text, tokens[at].length) != 0 ||
+				    wb_units_append(&text, &quote, 1U) != 0) {
+					wb_units_release(&text);
+					return ENOMEM;
+				}
 				at = values_skip_space(tokens, count, at + 1U);
 				if (property == CSS_PROP_FONT_VARIATION_SETTINGS) {
-					if (at >= count || tokens[at].type != CSS_TOKEN_NUMBER)
-						return EINVAL;
-					at = values_skip_space(tokens, count, at + 1U);
-				} else if (at < count && tokens[at].type != CSS_TOKEN_COMMA) {
-					if (tokens[at].type == CSS_TOKEN_NUMBER) {
-						if (!tokens[at].integer || tokens[at].number < 0.0)
-							return EINVAL;
-					} else if (tokens[at].type == CSS_TOKEN_IDENT) {
-						if (!css_ident_equal(&tokens[at], "on") && !css_ident_equal(&tokens[at], "off"))
-							return EINVAL;
-					} else {
+					is_num = 0;
+					num = 0.0;
+					if (at < count && tokens[at].type == CSS_TOKEN_NUMBER) {
+						num = tokens[at].number;
+						is_num = 1;
+						at = values_skip_space(tokens, count, at + 1U);
+					} else if (at < count && tokens[at].type == CSS_TOKEN_FUNCTION) {
+						flen = values_function_length(tokens + at, count - at);
+						if (values_fixed_calc(tokens + at, flen, &fixed) == 0 && fixed.type == VALUES_FIXED_NUMBER) {
+							num = fixed.value;
+							is_num = 1;
+							at = values_skip_space(tokens, count, at + flen);
+						}
+					}
+					if (!is_num) {
+						wb_units_release(&text);
 						return EINVAL;
 					}
-					at = values_skip_space(tokens, count, at + 1U);
+					snprintf(nbuf, sizeof(nbuf), " %.6g", num);
+					for (ti = 0; nbuf[ti] != '\0'; ti++) {
+						uint16_t ch = (uint16_t)(unsigned char)nbuf[ti];
+
+						if (wb_units_append(&text, &ch, 1U) != 0) {
+							wb_units_release(&text);
+							return ENOMEM;
+						}
+					}
+				} else if (at < count && tokens[at].type != CSS_TOKEN_COMMA) {
+					long ival;
+
+					ival = 1;
+					if (tokens[at].type == CSS_TOKEN_NUMBER) {
+						if (!tokens[at].integer || tokens[at].number < 0.0) {
+							wb_units_release(&text);
+							return EINVAL;
+						}
+						ival = tokens[at].number > 2147483647 ? 2147483647L : (long)tokens[at].number;
+						at = values_skip_space(tokens, count, at + 1U);
+					} else if (tokens[at].type == CSS_TOKEN_FUNCTION) {
+						flen = values_function_length(tokens + at, count - at);
+						if (values_fixed_calc(tokens + at, flen, &fixed) != 0 || fixed.type != VALUES_FIXED_NUMBER) {
+							wb_units_release(&text);
+							return EINVAL;
+						}
+						/* Not a number is 0; the most a value holds is 2147483647. */
+						num = fixed.value > 0.0 ? fixed.value : 0.0;
+						ival = num > 2147483647.0 ? 2147483647L : (long)floor(num + 0.5);
+						at = values_skip_space(tokens, count, at + flen);
+					} else if (tokens[at].type == CSS_TOKEN_IDENT) {
+						if (css_ident_equal(&tokens[at], "on"))
+							ival = 1;
+						else if (css_ident_equal(&tokens[at], "off"))
+							ival = 0;
+						else {
+							wb_units_release(&text);
+							return EINVAL;
+						}
+						at = values_skip_space(tokens, count, at + 1U);
+					} else {
+						wb_units_release(&text);
+						return EINVAL;
+					}
+					if (ival != 1) {
+						snprintf(nbuf, sizeof(nbuf), " %ld", ival);
+						for (ti = 0; nbuf[ti] != '\0'; ti++) {
+							uint16_t ch = (uint16_t)(unsigned char)nbuf[ti];
+
+							if (wb_units_append(&text, &ch, 1U) != 0) {
+								wb_units_release(&text);
+								return ENOMEM;
+							}
+						}
+					}
 				}
 				entries++;
 				if (at < count) {
-					if (tokens[at].type != CSS_TOKEN_COMMA)
+					if (tokens[at].type != CSS_TOKEN_COMMA) {
+						wb_units_release(&text);
 						return EINVAL;
+					}
 					at++;
-					if (at >= count)
+					if (at >= count) {
+						wb_units_release(&text);
 						return EINVAL;
+					}
 				}
 			}
-			if (entries == 0)
+			if (entries == 0) {
+				wb_units_release(&text);
 				return EINVAL;
+			}
 			value->keyword = 1;
-			return 0;
+			value->ident = css_atom_from_units(parse->heap, text.data, text.length);
+			wb_units_release(&text);
+			return value->ident != NULL ? 0 : ENOMEM;
 		}
 		/* font-variant-ligatures, -numeric, -east-asian, -alternates. */
 		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
@@ -9493,50 +9636,78 @@ values_single(
 			value->keyword = 1;
 			return 0;
 		}
-		for (word = 0; word < count; word++) {
-			if (tokens[word].type == CSS_TOKEN_WHITESPACE)
-				continue;
-			if (property == CSS_PROP_FONT_VARIANT_ALTERNATES && tokens[word].type == CSS_TOKEN_FUNCTION) {
-				size_t flen = values_function_length(&tokens[word], count - word);
-				word += flen - 1U;
-				continue;
-			}
-			if (tokens[word].type != CSS_TOKEN_IDENT)
-				return EINVAL;
-			if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
-				if (!css_ident_equal(&tokens[word], "common-ligatures") &&
-				    !css_ident_equal(&tokens[word], "no-common-ligatures") &&
-				    !css_ident_equal(&tokens[word], "discretionary-ligatures") &&
-				    !css_ident_equal(&tokens[word], "no-discretionary-ligatures") &&
-				    !css_ident_equal(&tokens[word], "historical-ligatures") &&
-				    !css_ident_equal(&tokens[word], "no-historical-ligatures") &&
-				    !css_ident_equal(&tokens[word], "contextual") &&
-				    !css_ident_equal(&tokens[word], "no-contextual"))
+		{
+			unsigned seen_groups;
+			unsigned group_bit;
+
+			seen_groups = 0;
+			for (word = 0; word < count; word++) {
+				if (tokens[word].type == CSS_TOKEN_WHITESPACE)
+					continue;
+				if (property == CSS_PROP_FONT_VARIANT_ALTERNATES && tokens[word].type == CSS_TOKEN_FUNCTION) {
+					size_t flen = values_function_length(&tokens[word], count - word);
+					word += flen - 1U;
+					continue;
+				}
+				if (tokens[word].type != CSS_TOKEN_IDENT)
 					return EINVAL;
-			} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
-				if (!css_ident_equal(&tokens[word], "lining-nums") &&
-				    !css_ident_equal(&tokens[word], "oldstyle-nums") &&
-				    !css_ident_equal(&tokens[word], "proportional-nums") &&
-				    !css_ident_equal(&tokens[word], "tabular-nums") &&
-				    !css_ident_equal(&tokens[word], "diagonal-fractions") &&
-				    !css_ident_equal(&tokens[word], "stacked-fractions") &&
-				    !css_ident_equal(&tokens[word], "ordinal") &&
-				    !css_ident_equal(&tokens[word], "slashed-zero"))
-					return EINVAL;
-			} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
-				if (!css_ident_equal(&tokens[word], "jis78") &&
-				    !css_ident_equal(&tokens[word], "jis83") &&
-				    !css_ident_equal(&tokens[word], "jis90") &&
-				    !css_ident_equal(&tokens[word], "jis04") &&
-				    !css_ident_equal(&tokens[word], "simplified") &&
-				    !css_ident_equal(&tokens[word], "traditional") &&
-				    !css_ident_equal(&tokens[word], "full-width") &&
-				    !css_ident_equal(&tokens[word], "proportional-width") &&
-				    !css_ident_equal(&tokens[word], "ruby"))
-					return EINVAL;
-			} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
-				if (!css_ident_equal(&tokens[word], "historical-forms"))
-					return EINVAL;
+				group_bit = 0;
+				if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
+					if (css_ident_equal(&tokens[word], "common-ligatures") ||
+					    css_ident_equal(&tokens[word], "no-common-ligatures"))
+						group_bit = 1U << 0;
+					else if (css_ident_equal(&tokens[word], "discretionary-ligatures") ||
+					    css_ident_equal(&tokens[word], "no-discretionary-ligatures"))
+						group_bit = 1U << 1;
+					else if (css_ident_equal(&tokens[word], "historical-ligatures") ||
+					    css_ident_equal(&tokens[word], "no-historical-ligatures"))
+						group_bit = 1U << 2;
+					else if (css_ident_equal(&tokens[word], "contextual") ||
+					    css_ident_equal(&tokens[word], "no-contextual"))
+						group_bit = 1U << 3;
+					else
+						return EINVAL;
+				} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
+					if (css_ident_equal(&tokens[word], "lining-nums") ||
+					    css_ident_equal(&tokens[word], "oldstyle-nums"))
+						group_bit = 1U << 0;
+					else if (css_ident_equal(&tokens[word], "proportional-nums") ||
+					    css_ident_equal(&tokens[word], "tabular-nums"))
+						group_bit = 1U << 1;
+					else if (css_ident_equal(&tokens[word], "diagonal-fractions") ||
+					    css_ident_equal(&tokens[word], "stacked-fractions"))
+						group_bit = 1U << 2;
+					else if (css_ident_equal(&tokens[word], "ordinal"))
+						group_bit = 1U << 3;
+					else if (css_ident_equal(&tokens[word], "slashed-zero"))
+						group_bit = 1U << 4;
+					else
+						return EINVAL;
+				} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+					if (css_ident_equal(&tokens[word], "jis78") ||
+					    css_ident_equal(&tokens[word], "jis83") ||
+					    css_ident_equal(&tokens[word], "jis90") ||
+					    css_ident_equal(&tokens[word], "jis04") ||
+					    css_ident_equal(&tokens[word], "simplified") ||
+					    css_ident_equal(&tokens[word], "traditional"))
+						group_bit = 1U << 0;
+					else if (css_ident_equal(&tokens[word], "full-width") ||
+					    css_ident_equal(&tokens[word], "proportional-width"))
+						group_bit = 1U << 1;
+					else if (css_ident_equal(&tokens[word], "ruby"))
+						group_bit = 1U << 2;
+					else
+						return EINVAL;
+				} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
+					if (!css_ident_equal(&tokens[word], "historical-forms"))
+						return EINVAL;
+					group_bit = 1U << 0;
+				}
+				if (group_bit != 0) {
+					if ((seen_groups & group_bit) != 0)
+						return EINVAL;
+					seen_groups |= group_bit;
+				}
 			}
 		}
 		value->keyword = 1;
@@ -10225,6 +10396,15 @@ values_single(
 		     property == CSS_PROP_ALIGN_CONTENT ||
 		     property == CSS_PROP_ALIGN_SELF) &&
 		    (keyword == CSS_ALIGN_LEFT || keyword == CSS_ALIGN_RIGHT))
+			return EINVAL;
+		/* Content-distribution keywords belong to align-content and justify-content only. */
+		if ((property == CSS_PROP_ALIGN_ITEMS ||
+		     property == CSS_PROP_JUSTIFY_ITEMS ||
+		     property == CSS_PROP_ALIGN_SELF ||
+		     property == CSS_PROP_JUSTIFY_SELF) &&
+		    (keyword == CSS_ALIGN_SPACE_BETWEEN ||
+		     keyword == CSS_ALIGN_SPACE_AROUND ||
+		     keyword == CSS_ALIGN_SPACE_EVENLY))
 			return EINVAL;
 		/* auto is a self-alignment only. */
 		if ((property == CSS_PROP_JUSTIFY_ITEMS || property == CSS_PROP_ALIGN_ITEMS ||
