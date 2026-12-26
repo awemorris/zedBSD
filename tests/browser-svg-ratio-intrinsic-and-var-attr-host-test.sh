@@ -3,7 +3,8 @@
 # containers, unresolved var() length attributes versus invalid tokens, and the
 # unitless numbers and px lengths var() gives width and height attributes (the
 # natural size), whatever the style says; a px length the style holds itself
-# is a CSS size like any other attribute's.
+# is a CSS size like any other attribute's.  A side the viewBox's ratio gives is
+# not rounded first.
 # Last line: browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-ratio-intrinsic-and-var-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -50,6 +51,10 @@ cat > "$work/page.html" <<'PAGE'
 <div id="l2" style="width:200px;--len:20px"><svg height="var(--len)" viewBox="0 0 40 20" style="height:auto"></svg></div>
 <div id="l3" style="width:200px;--a:33"><svg height="1var(--a)" style="height:auto"></svg></div>
 <div id="l4" style="display:inline-block;--len:20px"><svg width="70" height="var(--len)" viewBox="0 0 0 0" style="width:50%;aspect-ratio:2"></svg></div>
+<div id="r1" style="width:300px;--b:12.5"><svg height="var(--b)" viewBox="0 0 10 30" style="width:200px"></svg></div>
+<div id="r2" style="width:300px;--b:12.5"><svg width="var(--b)" viewBox="0 0 300 7" style="height:200px"></svg></div>
+<div id="r3" style="width:300px;--b:12.5"><svg height="var(--b)" viewBox="0 0 10 30" style="min-width:240px"></svg></div>
+<div id="r4" style="width:300px;--b:12.5"><svg width="var(--b)" viewBox="0 0 300 7" style="min-height:100px"></svg></div>
 <script>
 for (const d of document.querySelectorAll('div')) {
 	const r = d.firstElementChild.getBoundingClientRect();
@@ -92,6 +97,10 @@ SVG l1 300.0x20.0
 SVG l2 40.0x20.0
 SVG l3 300.0x150.0
 SVG l4 20.0x20.0
+SVG r1 200.0x600.0
+SVG r2 8571.4x200.0
+SVG r3 240.0x720.0
+SVG r4 4285.7x100.0
 SVG v12-changed 45.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then

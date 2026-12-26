@@ -33,7 +33,8 @@ static layout_unit replaced_content_size(const struct layout_box *box, layout_un
 static int replaced_is_video(const struct layout_box *box);
 static int replaced_is_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
-static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height);
+static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height, float shape);
+static int64_t replaced_follow(int64_t side, int64_t to, int64_t from, float per);
 
 /*
  * Sets a replaced box's content width and height within its containing block.
@@ -81,6 +82,9 @@ layout_replaced_size(
 	layout_unit svg_width;
 	layout_unit svg_height;
 	float view_ratio;
+	float view_shape;
+	float view_inverse;
+	int view_shaped;
 	int64_t canvas_width;
 	int64_t canvas_height;
 	layout_unit limit;
@@ -201,6 +205,8 @@ layout_replaced_size(
 	svg_height = 0;
 	svg_numbers = 0;
 	svg_fills = 0;
+	view_shaped = 0;
+	view_ratio = 0.0f;
 	svg = replaced_is_svg(box);
 	if (svg) {
 		var_width = replaced_svg_side(box, 0);
@@ -234,7 +240,6 @@ layout_replaced_size(
 		has_ratio = 0;
 
 		/* The ratio the viewBox gives a side that has no value of its own, in logical coordinates. */
-		view_ratio = 0.0f;
 		if (box->image != NULL && box->image->view_ratio > 0.0f)
 			view_ratio = box->image->view_ratio;
 		if (sideways && view_ratio > 0.0f)
@@ -249,6 +254,7 @@ layout_replaced_size(
 			else
 				natural_width = (layout_unit)((float)natural_height * view_ratio);
 			has_ratio = 1;
+			view_shaped = 1;
 		}
 	}
 
@@ -282,6 +288,9 @@ layout_replaced_size(
 		height = natural_height;
 		if (ratio_override) {
 			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
+		} else if (view_shaped) {
+			/* The viewBox's own ratio: the natural sides are rounded to whole units, which a large size would carry. */
+			height = (layout_unit)((float)width / view_ratio);
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		} else if (layout_replaced_fills(box)) {
@@ -293,6 +302,8 @@ layout_replaced_size(
 		width = natural_width;
 		if (ratio_override) {
 			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+		} else if (view_shaped) {
+			width = (layout_unit)((float)height * view_ratio);
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		} else if (layout_replaced_fills(box)) {
@@ -412,6 +423,14 @@ layout_replaced_size(
 		height = (layout_unit)((float)(width + frame_x) / shape) - frame_y;
 	}
 
+	/* The limits follow a viewBox's ratio as it is, rather than by the rounded sides (0 where they do not). */
+	view_shape = 0.0f;
+	view_inverse = 0.0f;
+	if (view_shaped && !ratio_override) {
+		view_shape = view_ratio;
+		view_inverse = 1.0f / view_ratio;
+	}
+
 	/*
 	 * Both sides auto with a ratio: the limits keep the ratio where they can
 	 * (a flex item's limits along the main axis come later, from the flex
@@ -426,31 +445,31 @@ layout_replaced_size(
 			min_height = 0;
 			max_height = -1;
 		}
-		replaced_limit_ratio(&width, &height, min_width, max_width, min_height, max_height);
+		replaced_limit_ratio(&width, &height, min_width, max_width, min_height, max_height, view_shape);
 	} else {
 		/* max-width shrinks a wider box, and its height with it when that was not given. */
 		if (max_width >= 0 && width > max_width) {
 			if (!height_given && width > 0 && (has_ratio || ratio_override))
-				height = (layout_unit)((int64_t)height * max_width / width);
+				height = (layout_unit)replaced_follow(height, max_width, width, view_inverse);
 			width = max_width;
 		}
 
 		/* max-height shrinks a taller box, and its width with it when that was not given. */
 		if (max_height >= 0 && height > max_height) {
 			if (!width_given && height > 0 && (has_ratio || ratio_override))
-				width = (layout_unit)((int64_t)width * max_height / height);
+				width = (layout_unit)replaced_follow(width, max_height, height, view_shape);
 			height = max_height;
 		}
 
 		/* The minimums hold each side, and carry the side that was not given along through the ratio. */
 		if (width < min_width) {
 			if (!height_given && width > 0 && has_ratio && !ratio_override)
-				height = (layout_unit)((int64_t)height * min_width / width);
+				height = (layout_unit)replaced_follow(height, min_width, width, view_inverse);
 			width = min_width;
 		}
 		if (height < min_height) {
 			if (!width_given && height > 0 && has_ratio && !ratio_override)
-				width = (layout_unit)((int64_t)width * min_height / height);
+				width = (layout_unit)replaced_follow(width, min_height, height, view_shape);
 			else if (!width_given && height == 0 && !ratio_override && layout_replaced_fills(box))
 				width = (layout_unit)((float)min_height * box->image->view_ratio);
 			height = min_height;
@@ -836,6 +855,25 @@ replaced_length(
 	return 0;
 }
 
+/*
+ * Gives what a side becomes as the other goes from one size to another: by a ratio given as the side per unit of the other,
+ * or, with none (0), by the sides' own.
+ */
+static int64_t
+replaced_follow(
+	int64_t side,
+	int64_t to,
+	int64_t from,
+	float per)
+{
+	/* The ratio as it was given. */
+	if (per > 0.0f)
+		return (int64_t)((float)to * per);
+
+	/* Succeeded: the side scaled with the other. */
+	return side * to / from;
+}
+
 /* Removes both sides' borders and paddings from a border-box size without making it negative. */
 static layout_unit
 replaced_content_size(
@@ -1005,16 +1043,23 @@ replaced_limit_ratio(
 	layout_unit min_width,
 	layout_unit max_width,
 	layout_unit min_height,
-	layout_unit max_height)
+	layout_unit max_height,
+	float shape)
 {
 	int64_t w;
 	int64_t h;
 	int64_t used_w;
 	int64_t used_h;
+	float inverse;
 	int wide;
 	int tall;
 	int narrow;
 	int short_;
+
+	/* With a shape (width over height) given, a side follows the other by it; 0 follows by the sides' own ratio. */
+	inverse = 0.0f;
+	if (shape > 0.0f)
+		inverse = 1.0f / shape;
 
 	/* Where the size breaks the limits. */
 	w = *width;
@@ -1030,24 +1075,24 @@ replaced_limit_ratio(
 	if (wide && tall) {
 		if ((int64_t)max_width * h <= (int64_t)max_height * w) {
 			used_w = max_width;
-			used_h = max_width * h / w;
+			used_h = replaced_follow(h, max_width, w, inverse);
 			if (used_h < min_height)
 				used_h = min_height;
 		} else {
 			used_h = max_height;
-			used_w = max_height * w / h;
+			used_w = replaced_follow(w, max_height, h, shape);
 			if (used_w < min_width)
 				used_w = min_width;
 		}
 	} else if (narrow && short_) {
 		if ((int64_t)min_width * h <= (int64_t)min_height * w) {
 			used_h = min_height;
-			used_w = min_height * w / h;
+			used_w = replaced_follow(w, min_height, h, shape);
 			if (max_width >= 0 && used_w > max_width)
 				used_w = max_width;
 		} else {
 			used_w = min_width;
-			used_h = min_width * h / w;
+			used_h = replaced_follow(h, min_width, w, inverse);
 			if (max_height >= 0 && used_h > max_height)
 				used_h = max_height;
 		}
@@ -1059,22 +1104,22 @@ replaced_limit_ratio(
 		used_h = min_height;
 	} else if (wide) {
 		used_w = max_width;
-		used_h = max_width * h / w;
+		used_h = replaced_follow(h, max_width, w, inverse);
 		if (used_h < min_height)
 			used_h = min_height;
 	} else if (narrow) {
 		used_w = min_width;
-		used_h = min_width * h / w;
+		used_h = replaced_follow(h, min_width, w, inverse);
 		if (max_height >= 0 && used_h > max_height)
 			used_h = max_height;
 	} else if (tall) {
 		used_h = max_height;
-		used_w = max_height * w / h;
+		used_w = replaced_follow(w, max_height, h, shape);
 		if (used_w < min_width)
 			used_w = min_width;
 	} else if (short_) {
 		used_h = min_height;
-		used_w = min_height * w / h;
+		used_w = replaced_follow(w, min_height, h, shape);
 		if (max_width >= 0 && used_w > max_width)
 			used_w = max_width;
 	}
