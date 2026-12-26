@@ -619,8 +619,9 @@ static void svg_baseline_parse(const char *value, int alignment, enum svg_baseli
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
 static void svg_bounds_union(float bounds[4], int *has, const float rect[4]);
+static void svg_bounds_transform(float bounds[4], int *has, const float rect[4], const struct svg_matrix *matrix);
 static int svg_reference_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4]);
-static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, float bounds[4], int *has, int depth);
+static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct dom_element *use, const struct svg_style *style, float box[4], int *has, int depth);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
@@ -719,6 +720,7 @@ static int svg_view_box_read(const struct dom_element *element, float box[4]);
 static void svg_aspect_read(const struct dom_element *element, struct svg_aspect *aspect);
 static void svg_view_box_matrix(const float box[4], float width, float height, const struct svg_aspect *aspect, struct svg_matrix *matrix);
 static int svg_overflow_clips(const struct dom_element *element);
+static int svg_viewport_transform(const struct dom_element *element, const struct dom_element *use, float font_size, float rect[4], struct svg_matrix *inner, float *view_width, float *view_height);
 static int svg_draw_viewport(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
 static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *model);
@@ -5717,22 +5719,75 @@ svg_bounds_union(
 		bounds[3] = y1;
 }
 
-/* Recursively accumulates the object bounding box of an element and its children. */
+/* Transforms a rectangle's four corners by an optional matrix and unions the resulting axis-aligned box into bounds. */
+static void
+svg_bounds_transform(
+	float bounds[4],
+	int *has,
+	const float rect[4],
+	const struct svg_matrix *matrix)
+{
+	float xs[4];
+	float ys[4];
+	float min_x;
+	float min_y;
+	float max_x;
+	float max_y;
+	float tx;
+	float ty;
+	float placed[4];
+	int index;
+
+	if (matrix == NULL) {
+		svg_bounds_union(bounds, has, rect);
+		return;
+	}
+	xs[0] = rect[0];
+	ys[0] = rect[1];
+	xs[1] = rect[0] + rect[2];
+	ys[1] = rect[1];
+	xs[2] = rect[0];
+	ys[2] = rect[1] + rect[3];
+	xs[3] = rect[0] + rect[2];
+	ys[3] = rect[1] + rect[3];
+	min_x = 0.0f;
+	min_y = 0.0f;
+	max_x = 0.0f;
+	max_y = 0.0f;
+	for (index = 0; index < 4; index++) {
+		tx = matrix->a * xs[index] + matrix->c * ys[index] + matrix->e;
+		ty = matrix->b * xs[index] + matrix->d * ys[index] + matrix->f;
+		if (index == 0 || tx < min_x)
+			min_x = tx;
+		if (index == 0 || tx > max_x)
+			max_x = tx;
+		if (index == 0 || ty < min_y)
+			min_y = ty;
+		if (index == 0 || ty > max_y)
+			max_y = ty;
+	}
+	placed[0] = min_x;
+	placed[1] = min_y;
+	placed[2] = max_x - min_x;
+	placed[3] = max_y - min_y;
+	svg_bounds_union(bounds, has, placed);
+}
+
+/* Recursively computes the object bounding box of an element in its own user space. */
 static int
 svg_reference_box_walk(
 	struct svg_run *run,
 	const struct dom_element *element,
-	const struct svg_matrix *matrix,
+	const struct dom_element *use,
 	const struct svg_style *style,
-	float bounds[4],
+	float box[4],
 	int *has,
 	int depth)
 {
 	struct svg_shape shape;
 	struct svg_matrix identity;
 	struct svg_matrix local;
-	struct svg_matrix child_matrix;
-	struct svg_matrix shift;
+	struct svg_matrix viewport_matrix;
 	struct svg_style child_style;
 	const struct dom_node *child;
 	const struct dom_node *only;
@@ -5740,13 +5795,24 @@ svg_reference_box_walk(
 	const struct dom_element *target;
 	const struct css_style *computed;
 	struct css_style *copy;
-	float box[4];
+	float bounds[4];
+	float child_box[4];
+	float inner_box[4];
+	float vrect[4];
+	float saved_width;
+	float saved_height;
+	float next_width;
+	float next_height;
 	float x;
 	float y;
+	int child_has;
+	int has_local;
 	int hidden;
-	int text_has;
+	int is_viewport;
+	int is_container;
 	int error;
 
+	*has = 0;
 	if (depth > SVG_DEPTH)
 		return 0;
 
@@ -5759,15 +5825,52 @@ svg_reference_box_walk(
 		run->box_visits++;
 	}
 
-	/* Container elements: union of rendered children's bounding boxes. */
-	if (svg_name_is(element, "g") || svg_name_is(element, "a") ||
-	    svg_name_is(element, "switch") || svg_name_is(element, "svg")) {
+	/* Nested <svg> and <use>-referenced <svg>/<symbol> establish a viewport whose x, y, and viewBox transform their children. */
+	is_viewport = 0;
+	if (svg_name_is(element, "symbol")) {
+		if (use != NULL) {
+			is_viewport = 1;
+		} else {
+			if (run != NULL)
+				run->box_unknown = 1;
+			return 0;
+		}
+	} else if (svg_name_is(element, "svg")) {
+		if (use != NULL) {
+			is_viewport = 1;
+		} else if (run != NULL) {
+			is_viewport = element != run->root;
+		} else if (element->node.parent != NULL &&
+		    element->node.parent->type == DOM_ELEMENT &&
+		    ((const struct dom_element *)element->node.parent)->ns == DOM_NS_SVG) {
+			is_viewport = 1;
+		}
+	}
+
+	is_container = is_viewport || svg_name_is(element, "g") || svg_name_is(element, "a") ||
+	    svg_name_is(element, "switch") || svg_name_is(element, "svg");
+	if (is_container) {
+		saved_width = svg_view_width;
+		saved_height = svg_view_height;
+		if (is_viewport) {
+			if (!svg_viewport_transform(element, use, style->font_size, vrect, &viewport_matrix, &next_width, &next_height))
+				return 0;
+			svg_view_width = next_width;
+			svg_view_height = next_height;
+		}
 		only = NULL;
 		if (svg_name_is(element, "switch")) {
 			only = svg_switch_choice(&element->node);
-			if (only == NULL)
+			if (only == NULL) {
+				svg_view_width = saved_width;
+				svg_view_height = saved_height;
 				return 0;
+			}
 		}
+		bounds[0] = 0.0f;
+		bounds[1] = 0.0f;
+		bounds[2] = 0.0f;
+		bounds[3] = 0.0f;
 		copy = NULL;
 		error = 0;
 		for (child = element->node.first_child; child != NULL; child = child->next) {
@@ -5790,33 +5893,46 @@ svg_reference_box_walk(
 				svg_css_apply(&child_style, sub->node.document, computed, &hidden);
 			if (hidden)
 				continue;
-			child_matrix = *matrix;
-			if (svg_transform_of(sub, computed, child_style.font_size, &local))
-				svg_matrix_multiply(&child_matrix, matrix, &local);
-			error = svg_reference_box_walk(run, sub, &child_matrix, &child_style, bounds, has, depth + 1);
+			has_local = svg_transform_of(sub, computed, child_style.font_size, &local);
+			child_has = 0;
+			error = svg_reference_box_walk(run, sub, NULL, &child_style, child_box, &child_has, depth + 1);
 			if (error != 0)
 				break;
+			if (child_has)
+				svg_bounds_transform(bounds, has, child_box, has_local ? &local : NULL);
 		}
 		free(copy);
+		svg_view_width = saved_width;
+		svg_view_height = saved_height;
+		if (error == 0 && *has) {
+			inner_box[0] = bounds[0];
+			inner_box[1] = bounds[1];
+			inner_box[2] = bounds[2] - bounds[0];
+			inner_box[3] = bounds[3] - bounds[1];
+			if (is_viewport) {
+				*has = 0;
+				svg_bounds_transform(bounds, has, inner_box, &viewport_matrix);
+				box[0] = bounds[0];
+				box[1] = bounds[1];
+				box[2] = bounds[2] - bounds[0];
+				box[3] = bounds[3] - bounds[1];
+			} else {
+				box[0] = inner_box[0];
+				box[1] = inner_box[1];
+				box[2] = inner_box[2];
+				box[3] = inner_box[3];
+			}
+		}
 		return error;
 	}
 
-	/* <use>: bounding box of its referenced target, shifted by x and y. */
+	/* <use>: bounding box of its referenced target, shifted by x and y when evaluated as a child. */
 	if (svg_name_is(element, "use") && run != NULL) {
 		target = svg_use_target(run, element, depth);
 		if (target == NULL || svg_use_circular(run, element, target))
 			return 0;
 		if (run->use_count >= SVG_USE_DEPTH)
 			return 0;
-		x = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
-		shift.a = 1.0f;
-		shift.b = 0.0f;
-		shift.c = 0.0f;
-		shift.d = 1.0f;
-		shift.e = x;
-		shift.f = y;
-		svg_matrix_multiply(&child_matrix, matrix, &shift);
 		child_style = *style;
 		child_style.opacity = 1.0f;
 		child_style.image_zoom = 0.0f;
@@ -5829,19 +5945,51 @@ svg_reference_box_walk(
 		computed = svg_css_of(run, target, style->css, &copy, &child_style.css);
 		if (computed != NULL)
 			svg_css_apply(&child_style, target->node.document, computed, &hidden);
+		child_has = 0;
+		has_local = 0;
 		if (!hidden) {
-			if (svg_transform_of(target, computed, child_style.font_size, &local))
-				svg_matrix_multiply(&child_matrix, &child_matrix, &local);
-			error = svg_reference_box_walk(run, target, &child_matrix, &child_style, bounds, has, depth + 1);
+			has_local = svg_transform_of(target, computed, child_style.font_size, &local);
+			error = svg_reference_box_walk(run, target, element, &child_style, child_box, &child_has, depth + 1);
 		} else {
 			error = 0;
 		}
 		run->use_count--;
 		free(copy);
+		if (error == 0 && child_has) {
+			bounds[0] = 0.0f;
+			bounds[1] = 0.0f;
+			bounds[2] = 0.0f;
+			bounds[3] = 0.0f;
+			svg_bounds_transform(bounds, has, child_box, has_local ? &local : NULL);
+			box[0] = bounds[0];
+			box[1] = bounds[1];
+			box[2] = bounds[2] - bounds[0];
+			box[3] = bounds[3] - bounds[1];
+			if (depth > 0) {
+				box[0] += svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
+				box[1] += svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
+			}
+		}
 		return error;
 	}
 
-	/* Basic shape, path, image, foreignObject, or text outline in the accumulated coordinate space. */
+	/* Leaf element: basic shape, path, image, foreignObject, or text in its own user space. */
+	if (svg_name_is(element, "text"))
+		return svg_text_box(run, element, style, box, has);
+	if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
+		x = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
+		if (x > 0.0f && y > 0.0f) {
+			box[0] = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
+			box[1] = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
+			box[2] = x;
+			box[3] = y;
+			*has = 1;
+		} else if (run != NULL) {
+			run->box_unknown = 1;
+		}
+		return 0;
+	}
 	identity.a = 1.0f;
 	identity.b = 0.0f;
 	identity.c = 0.0f;
@@ -5849,28 +5997,10 @@ svg_reference_box_walk(
 	identity.e = 0.0f;
 	identity.f = 0.0f;
 	memset(&shape, 0, sizeof(shape));
-	if (svg_name_is(element, "text")) {
-		text_has = 0;
-		error = svg_text_box(run, element, style, box, &text_has);
-		if (error == 0 && text_has)
-			error = svg_shape_rect(&shape, matrix, box[0], box[1], box[2], box[3], 0.0f, 0.0f);
-	} else {
-		error = svg_outline_of(element, matrix, style->font_size, &shape);
-		if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
-			x = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
-			y = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
-			if (x > 0.0f && y > 0.0f)
-				error = svg_shape_rect(&shape, matrix, svg_parse_attribute_number(element, "x", style->font_size, 0.0f),
-				    svg_parse_attribute_number(element, "y", style->font_size, 0.0f), x, y, 0.0f, 0.0f);
-			else if (run != NULL)
-				run->box_unknown = 1;
-		} else if (run != NULL && svg_name_is(element, "symbol")) {
-			run->box_unknown = 1;
-		}
-	}
+	error = svg_outline_of(element, &identity, style->font_size, &shape);
 	if (error == 0 && shape.count > 0U) {
 		svg_shape_user_bbox(&shape, &identity, box);
-		svg_bounds_union(bounds, has, box);
+		*has = 1;
 	}
 	free(shape.points);
 	return error;
@@ -5878,8 +6008,8 @@ svg_reference_box_walk(
 
 /*
  * Finds the object bounding box of an element in its own user space:
- * shapes, paths, and text by outline, containers (<g>, <a>, <switch>, <svg>)
- * and <use> by the union of their rendered children's boxes.
+ * shapes, paths, and text by outline, containers (<g>, <a>, <switch>, <svg>,
+ * <symbol>) and <use> by the union of their rendered children's boxes.
  */
 static int
 svg_reference_box(
@@ -5888,31 +6018,15 @@ svg_reference_box(
 	const struct svg_style *style,
 	float box[4])
 {
-	struct svg_matrix identity;
-	float bounds[4];
 	int has;
 	int error;
 
-	identity.a = 1.0f;
-	identity.b = 0.0f;
-	identity.c = 0.0f;
-	identity.d = 1.0f;
-	identity.e = 0.0f;
-	identity.f = 0.0f;
 	has = 0;
-	bounds[0] = 0.0f;
-	bounds[1] = 0.0f;
-	bounds[2] = 0.0f;
-	bounds[3] = 0.0f;
 	if (run != NULL)
 		run->box_unknown = 0;
-	error = svg_reference_box_walk(run, element, &identity, style, bounds, &has, 0);
+	error = svg_reference_box_walk(run, element, NULL, style, box, &has, 0);
 	if (error != 0 || !has)
 		return 0;
-	box[0] = bounds[0];
-	box[1] = bounds[1];
-	box[2] = bounds[2] - bounds[0];
-	box[3] = bounds[3] - bounds[1];
 	return 1;
 }
 
@@ -10883,7 +10997,7 @@ svg_use_target(
 	return target;
 }
 
-/* Draws a <use>: the element its href names (a #id of this svg, or of an SVG document the page has), moved by x and y, under the use's style. */
+/* Draws a <use>: the element its href names (a #id of this svg, or of an SVG document the page has), under the use's style. */
 static int
 svg_draw_use(
 	struct svg_canvas *canvas,
@@ -10892,16 +11006,12 @@ svg_draw_use(
 	const struct svg_style *style,
 	int depth)
 {
-	struct svg_matrix moved;
-	struct svg_matrix shift;
 	struct svg_matrix local;
 	struct svg_matrix placed;
 	struct svg_style own;
 	const struct dom_element *target;
 	const struct css_style *computed;
 	struct css_style *copy;
-	float x;
-	float y;
 	int hidden;
 	int clip_target;
 	int error;
@@ -10924,18 +11034,7 @@ svg_draw_use(
 	if (svg_use_circular(canvas->run, element, target))
 		return 0;
 
-	/* The use's x and y move the target. */
-	x = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
-	y = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
-	shift.a = 1.0f;
-	shift.b = 0.0f;
-	shift.c = 0.0f;
-	shift.d = 1.0f;
-	shift.e = x;
-	shift.f = y;
-	svg_matrix_multiply(&moved, matrix, &shift);
-
-	/* The target's own style and transform, over the use's. */
+	/* The target's own style and transform, over the use's (matrix already carries the use's x and y). */
 	own = *style;
 	own.opacity = 1.0f;
 	own.image_zoom = 0.0f;
@@ -10951,9 +11050,9 @@ svg_draw_use(
 		own.opacity = computed->opacity;
 	}
 	svg_style_clip(canvas->run, &own);
-	placed = moved;
+	placed = *matrix;
 	if (svg_transform_of(target, computed, own.font_size, &local))
-		svg_matrix_multiply(&placed, &moved, &local);
+		svg_matrix_multiply(&placed, matrix, &local);
 	if (!hidden) {
 		const struct dom_element *target_clip;
 		const struct dom_element *target_mask;
@@ -11107,10 +11206,30 @@ svg_draw_faded(
 {
 	struct svg_canvas layer;
 	struct svg_shape hit_shape;
+	struct svg_matrix moved;
+	struct svg_matrix shift;
 	enum svg_rule hit_rule;
 	float opacity;
+	float use_x;
+	float use_y;
 	int covered;
 	int error;
+
+	/* A <use>'s x and y are an additional translation after its transform, so its own clip-path and mask resolve there. */
+	if (svg_name_is(element, "use")) {
+		use_x = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
+		use_y = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
+		if (use_x != 0.0f || use_y != 0.0f) {
+			shift.a = 1.0f;
+			shift.b = 0.0f;
+			shift.c = 0.0f;
+			shift.d = 1.0f;
+			shift.e = use_x;
+			shift.f = use_y;
+			svg_matrix_multiply(&moved, matrix, &shift);
+			matrix = &moved;
+		}
+	}
 
 	opacity = style->opacity * inherited;
 	if (canvas->run->hit_mode) {
@@ -11383,6 +11502,64 @@ svg_overflow_clips(
 	return clips;
 }
 
+/* Computes the viewport rectangle, local child transform (x, y, and viewBox), and inner viewport size for a nested <svg> or <use>-referenced <svg>/<symbol>. */
+static int
+svg_viewport_transform(
+	const struct dom_element *element,
+	const struct dom_element *use,
+	float font_size,
+	float rect[4],
+	struct svg_matrix *inner,
+	float *view_width,
+	float *view_height)
+{
+	struct svg_aspect aspect;
+	struct svg_matrix place;
+	struct svg_matrix fit;
+	float box[4];
+	float x;
+	float y;
+	float width;
+	float height;
+	int view;
+
+	/* The position and the size in the parent's viewport; nothing for an empty one. */
+	x = svg_parse_attribute_number(element, "x", font_size, 0.0f);
+	y = svg_parse_attribute_number(element, "y", font_size, 0.0f);
+	width = svg_parse_attribute_number(element, "width", font_size, svg_view_width);
+	height = svg_parse_attribute_number(element, "height", font_size, svg_view_height);
+	if (use != NULL) {
+		width = svg_parse_attribute_number(use, "width", font_size, width);
+		height = svg_parse_attribute_number(use, "height", font_size, height);
+	}
+	if (!(width > 0.0f) || !(height > 0.0f))
+		return 0;
+	view = svg_view_box_read(element, box);
+	if (view < 0)
+		return 0;
+
+	/* The children's transform: moved to x and y, then the viewBox fitted. */
+	place.a = 1.0f;
+	place.b = 0.0f;
+	place.c = 0.0f;
+	place.d = 1.0f;
+	place.e = x;
+	place.f = y;
+	*inner = place;
+	if (view > 0) {
+		svg_aspect_read(element, &aspect);
+		svg_view_box_matrix(box, width, height, &aspect, &fit);
+		svg_matrix_multiply(inner, &place, &fit);
+	}
+	rect[0] = x;
+	rect[1] = y;
+	rect[2] = width;
+	rect[3] = height;
+	*view_width = view > 0 ? box[2] : width;
+	*view_height = view > 0 ? box[3] : height;
+	return 1;
+}
+
 /*
  * Draws a nested <svg>, or the svg or symbol a <use> names, as a viewport of
  * its own: placed at its x and y with its width and height (the use's over
@@ -11399,58 +11576,35 @@ svg_draw_viewport(
 	const struct svg_style *style,
 	int depth)
 {
-	struct svg_aspect aspect;
-	struct svg_matrix place;
-	struct svg_matrix fit;
-	struct svg_matrix moved;
+	struct svg_matrix local_inner;
 	struct svg_matrix inner;
 	struct svg_canvas layer;
 	struct svg_canvas mask;
 	struct svg_shape shape;
-	float box[4];
+	float rect[4];
 	float x;
 	float y;
 	float width;
 	float height;
+	float next_width;
+	float next_height;
 	float saved_width;
 	float saved_height;
 	float left;
 	float right;
 	float top;
 	float bottom;
-	int view;
 	int clips;
 	int error;
 
-	/* The position and the size in the parent's viewport; nothing for an empty one. */
-	x = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
-	y = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
-	width = svg_parse_attribute_number(element, "width", style->font_size, svg_view_width);
-	height = svg_parse_attribute_number(element, "height", style->font_size, svg_view_height);
-	if (use != NULL) {
-		width = svg_parse_attribute_number(use, "width", style->font_size, width);
-		height = svg_parse_attribute_number(use, "height", style->font_size, height);
-	}
-	if (!(width > 0.0f) || !(height > 0.0f))
+	/* The position, size, and inner transform in the parent's viewport; nothing for an empty one. */
+	if (!svg_viewport_transform(element, use, style->font_size, rect, &local_inner, &next_width, &next_height))
 		return 0;
-	view = svg_view_box_read(element, box);
-	if (view < 0)
-		return 0;
-
-	/* The children's transform: moved to x and y, then the viewBox fitted. */
-	place.a = 1.0f;
-	place.b = 0.0f;
-	place.c = 0.0f;
-	place.d = 1.0f;
-	place.e = x;
-	place.f = y;
-	svg_matrix_multiply(&moved, matrix, &place);
-	inner = moved;
-	if (view > 0) {
-		svg_aspect_read(element, &aspect);
-		svg_view_box_matrix(box, width, height, &aspect, &fit);
-		svg_matrix_multiply(&inner, &moved, &fit);
-	}
+	x = rect[0];
+	y = rect[1];
+	width = rect[2];
+	height = rect[3];
+	svg_matrix_multiply(&inner, matrix, &local_inner);
 
 	/* Whether the clip matters: not for overflow shown, nor for a viewport (axis-aligned) that covers the canvas. */
 	clips = svg_overflow_clips(element);
@@ -11476,8 +11630,8 @@ svg_draw_viewport(
 	/* The children, their percentages of this viewport. */
 	saved_width = svg_view_width;
 	saved_height = svg_view_height;
-	svg_view_width = view > 0 ? box[2] : width;
-	svg_view_height = view > 0 ? box[3] : height;
+	svg_view_width = next_width;
+	svg_view_height = next_height;
 
 	/* Past the picture's budget of layers the children are drawn unclipped, which keeps an icon that stays in its box. */
 	if (clips && (canvas->run->hit_mode || !svg_layers_allowed(canvas, 2)))
