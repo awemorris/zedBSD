@@ -23,6 +23,10 @@ CC=${CC:-cc}
 SANITIZE=${SANITIZE:-1}
 WC_MAIN=${WC_MAIN:-$ROOT/userland/base/wc/main.c}
 CUT_MAIN=${CUT_MAIN:-$ROOT/userland/base/cut/main.c}
+FOLD_MAIN=${FOLD_MAIN:-$ROOT/userland/base/fold/main.c}
+EXPAND_MAIN=${EXPAND_MAIN:-$ROOT/userland/base/expand/main.c}
+UNEXPAND_MAIN=${UNEXPAND_MAIN:-$ROOT/userland/base/unexpand/main.c}
+MULTIBYTE_SRC=${MULTIBYTE_SRC:-$ROOT/userland/base/common/multibyte.c}
 mkdir -p "$WORK/bin" "$WORK/files" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
 BIN=$WORK/bin
@@ -37,7 +41,10 @@ COMMON=$ROOT/userland/base/common
 
 $CC $SAN $FLAGS -c "$ROOT/tests/text-character-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
 $CC $SAN $FLAGS $RENAME "$WC_MAIN" "$COMMON/command.c" "$WORK/shim.o" -o "$BIN/wc" || exit 2
-$CC $SAN $FLAGS $RENAME "$CUT_MAIN" "$COMMON/command.c" "$COMMON/multibyte.c" "$WORK/shim.o" -o "$BIN/cut" || exit 2
+$CC $SAN $FLAGS $RENAME "$CUT_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/cut" || exit 2
+$CC $SAN $FLAGS $RENAME "$FOLD_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/fold" || exit 2
+$CC $SAN $FLAGS $RENAME "$EXPAND_MAIN" "$ROOT/userland/base/expand/tabs.c" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/expand" || exit 2
+$CC $SAN $FLAGS $RENAME "$UNEXPAND_MAIN" "$ROOT/userland/base/expand/tabs.c" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/unexpand" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -83,6 +90,38 @@ cut_again() {
 	printf "$1" | timeout 20 "$BIN/cut" $2 >/dev/null 2>"$WORK/again.log"
 	cat "$WORK/again.log" >&2
 	grep -c read-after-end "$WORK/again.log"
+}
+
+# run_tool TOOL INPUT OPTION...: what TOOL writes for INPUT (a printf format).
+run_tool() {
+	tool=$1
+	input=$2
+	shift 2
+	printf "$input" | timeout 20 "$BIN/$tool" "$@"
+}
+
+# tool_again TOOL INPUT ARGS: how often TOOL reads an input again after it has ended.
+tool_again() {
+	tool=$1
+	input=$2
+	shift 2
+	printf "$input" | timeout 20 "$BIN/$tool" "$@" >/dev/null 2>"$WORK/again.log"
+	cat "$WORK/again.log" >&2
+	grep -c read-after-end "$WORK/again.log"
+}
+
+# slow_pipe HEX TOOL OPTION...: feeds HEX bytes one byte at a time over a pipe to TOOL.
+slow_pipe() {
+	hex=$1
+	tool=$2
+	shift 2
+	/usr/bin/python3 -c '
+import os, sys, time
+data = bytes.fromhex(sys.argv[1])
+for b in data:
+    os.write(1, bytes([b]))
+    time.sleep(0.001)
+' "$hex" | timeout 20 "$BIN/$tool" "$@"
 }
 
 export LC_ALL=C.UTF-8
@@ -224,6 +263,59 @@ check cut-d-empty 1 "$(c 'x\n' -d '' -f1 2>/dev/null; echo $?)"
 check cut-again 0 "$(cut_again 'ab\n' '-c1 - -')"
 check cut-again-open-line 0 "$(cut_again 'abc' -c1)"
 
+# fold: column width, combining marks, wide characters, -s, -b, invalid bytes and NUL.
+check fold-wide-5 '漢字
+漢' "$(run_tool fold '漢字漢' -w 5)"
+check fold-wide-exact '漢字' "$(run_tool fold '漢字' -w 4)"
+check fold-wide-short '漢
+字' "$(run_tool fold '漢字' -w 3)"
+check fold-accent 'éé
+é' "$(run_tool fold '\303\251\303\251\303\251' -w 2)"
+check fold-combining 'é
+a' "$(run_tool fold 'e\314\201a' -w 1)"
+check fold-emoji '😀
+a' "$(run_tool fold '\360\237\230\200a' -w 2)"
+check fold-too-wide '漢
+a' "$(run_tool fold '漢a' -w 1)"
+check fold-spaces e6bca2e5ad97200ae6bca2e5ad970ae6bca2 "$(run_tool fold '漢字 漢字漢' -s -w 5 | hx)"
+check fold-bytes e6bc0aa20a "$(run_tool fold '漢\n' -b -w 2 | hx)"
+check fold-bad 61ff0a62 "$(run_tool fold 'a\377b' -w 2 | hx)"
+check fold-short-eof 61e60abc "$(run_tool fold 'a\346\274' -w 2 | hx)"
+check fold-short-then-valid e6bce6bca2 "$(run_tool fold '\346\274\346\274\242' -w 4 | hx)"
+check fold-short-then-valid-wrap e6bc0ae6bca2 "$(run_tool fold '\346\274\346\274\242' -w 3 | hx)"
+check fold-nul 61000a62 "$(run_tool fold 'a\0b' -w 2 | hx)"
+check fold-slow-pipe '漢字
+漢' "$(slow_pipe e6bca2e5ad97e6bca2 fold -w 5)"
+check fold-again 0 "$(tool_again fold 'a\346\274' -w 5)"
+
+# expand: column width, combining marks, wide characters, backspace, invalid bytes and NUL.
+check expand-wide '漢      x' "$(run_tool expand '漢\tx')"
+check expand-wide-t4 '漢  x' "$(run_tool expand '漢\tx' -t 4)"
+check expand-accent 'é       x' "$(run_tool expand '\303\251\tx')"
+check expand-combining 'é       x' "$(run_tool expand 'e\314\201\tx')"
+check expand-emoji '😀      x' "$(run_tool expand '\360\237\230\200\tx')"
+check expand-exact-8 '漢字漢字        x' "$(run_tool expand '漢字漢字\tx')"
+check expand-backspace e6bca2082020202020202078 "$(run_tool expand '漢\b\tx' | hx)"
+check expand-bad ff2020202020202078 "$(run_tool expand '\377\tx' | hx)"
+check expand-short-eof e6bc "$(run_tool expand '\346\274' | hx)"
+check expand-short-then-valid e6bce6bca22020202078 "$(run_tool expand '\346\274\346\274\242\tx' | hx)"
+check expand-nul 002020202020202078 "$(run_tool expand '\0\tx' | hx)"
+check expand-slow-pipe '漢      x' "$(slow_pipe e6bca20978 expand)"
+check expand-again 0 "$(tool_again expand 'a\346\274')"
+
+# unexpand: column width, combining marks, wide characters, invalid bytes and NUL.
+check unexpand-wide e6bca209780a "$(run_tool unexpand '漢      x\n' -a | hx)"
+check unexpand-wide-short e6bca22020202020780a "$(run_tool unexpand '漢     x\n' -a | hx)"
+check unexpand-accent c3a909780a "$(run_tool unexpand '\303\251       x\n' -a | hx)"
+check unexpand-combining 65cc8109780a "$(run_tool unexpand 'e\314\201       x\n' -a | hx)"
+check unexpand-emoji f09f988009780a "$(run_tool unexpand '\360\237\230\200      x\n' -a | hx)"
+check unexpand-bad ff09780a "$(run_tool unexpand '\377       x\n' -a | hx)"
+check unexpand-short-eof e6bc "$(run_tool unexpand '\346\274' -a | hx)"
+check unexpand-short-then-valid e6bce6bca209780a "$(run_tool unexpand '\346\274\346\274\242    x\n' -a | hx)"
+check unexpand-nul 0009780a "$(run_tool unexpand '\0       x\n' -a | hx)"
+check unexpand-slow-pipe e6bca209780a "$(slow_pipe e6bca2202020202020780a unexpand -a | hx)"
+check unexpand-again 0 "$(tool_again unexpand 'a\346\274' -a)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-wc-m 10 "$(w 'あいう\n' -m)"
@@ -233,6 +325,9 @@ check c-cut-c e30a "$(c 'あ\n' -c1 | hx)"
 check c-cut-nb 820a "$(c 'あ\n' -nb3 | hx)"
 check c-cut-d 1 "$(c 'x\n' -d、 -f1 2>/dev/null; echo $?)"
 check c-cut-f 'b,c' "$(c 'a,b,c\n' -d, -f2-)"
+check c-fold-wide e6bca20ae5ad97 "$(run_tool fold '漢字' -w 3 | hx)"
+check c-expand-wide '漢     x' "$(run_tool expand '漢\tx')"
+check c-unexpand-wide e6bca209780a "$(run_tool unexpand '漢     x\n' -a | hx)"
 
 # A sanitizer report on the program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
