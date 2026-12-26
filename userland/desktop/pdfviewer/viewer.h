@@ -523,7 +523,6 @@ void pv_canvas_blend_quad(struct pv_canvas *canvas, const double xs[4], const do
 void pv_canvas_round(struct pv_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t color);
 void pv_canvas_copy(struct pv_canvas *canvas, int x, int y, const uint32_t *pixels, int width, int height);
 void pv_canvas_stretch(struct pv_canvas *canvas, int x, int y, int width, int height, const uint32_t *pixels, int source_width, int source_height);
-void pv_canvas_mask(struct pv_canvas *canvas, int x, int y, const unsigned char *mask, int width, int height, uint32_t color);
 
 /* The log (view.c). */
 void pv_log(const char *format, ...);

@@ -36,9 +36,8 @@
  * pill of its own beside the card when there is room, or else as a notice
  * centred under the card, in the rows of the picture below the toolbar's
  * band (NOTES_TOOLBAR_IMAGE_HEIGHT).  The labels are
- * drawn with libtruetype from the desktop's font; without the font the
- * buttons are drawn without them and still work.  Only ASCII is drawn (the
- * labels are ASCII; other characters of a status show as '?').
+ * drawn with kl_text from the desktop's font; without the font the
+ * buttons are drawn without them and still work.
  */
 
 #include "app.h"

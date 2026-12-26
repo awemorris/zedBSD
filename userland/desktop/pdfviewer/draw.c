@@ -90,6 +90,7 @@ static void draw_password(struct pv_app *app, struct pv_canvas *canvas, struct k
 static void draw_button(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl, int x, int y, const char *label, int is_default);
 static int draw_text_width(struct pv_app *app, const char *text, unsigned pixels);
 static void draw_text(struct pv_app *app, struct kl_canvas *kl, int x, int baseline, const char *text, unsigned pixels, uint32_t color);
+static void draw_text_fit(struct pv_app *app, struct kl_canvas *kl, int x, int baseline, const char *text, unsigned pixels, int max_width, uint32_t color);
 
 /*
  * Draws the frame.
@@ -705,7 +706,7 @@ draw_password(
 	/* The title beside the padlock, and the file's name under it. */
 	draw_text(app, kl, x + 56, y + 38, "This document is protected", DRAW_TEXT_LARGE, DRAW_TITLE);
 	snprintf(line, sizeof(line), "Enter the password to open %s.", name);
-	draw_text(app, kl, x + 24, y + 78, line, 14U, DRAW_HINT);
+	draw_text_fit(app, kl, x + 24, y + 78, line, 14U, width - 48, DRAW_HINT);
 
 	/* The field: a dot for each character typed, and the caret after them. */
 	field_y = y + 94;
@@ -815,6 +816,26 @@ draw_text(
 
 	/* Draws the string in the regular face using the given ARGB colour. */
 	(void)kl_text_draw(app->text, kl, x, baseline, text, strlen(text), pixels, 0, color);
+}
+
+/* Draws a UTF-8 string fitted within a maximum width onto a frame sub-canvas. */
+static void
+draw_text_fit(
+	struct pv_app *app,
+	struct kl_canvas *kl,
+	int x,
+	int baseline,
+	const char *text,
+	unsigned pixels,
+	int max_width,
+	uint32_t color)
+{
+	/* Nothing to draw without a font, a canvas wrapper, or room. */
+	if (app->text == NULL || kl == NULL || max_width <= 0)
+		return;
+
+	/* Draws as much of the string as fits, with an ellipsis when cut. */
+	(void)kl_text_draw_fit(app->text, kl, x, baseline, text, pixels, 0, max_width, color);
 }
 
 /*
