@@ -671,8 +671,7 @@ exception_stack_get(
 	roots[1] = &err_obj->cell;
 	state = (struct exception_state *)roots[0];
 	err_obj->kind = VM_KIND_ERROR;
-	state->trace->message = state->message;
-	vm_heap_barrier(realm->heap, &state->trace->cell, &state->message->cell);
+	vm_write(realm->heap, state->trace, &state->trace->message, vm_value_cell(state->message));
 	err_obj->internal = vm_value_cell(state->trace);
 	vm_heap_barrier(realm->heap, &err_obj->cell, &state->trace->cell);
 
