@@ -114,8 +114,10 @@ _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATE
  *
  *	0	the result of an instruction (a call's, a read's, an operator's);
  *		for FIND_SCOPE, the scope object looked at
- *	1	a key while it is converted, a literal's compiled pattern, the
- *		this of a direct eval, and what a with statement's object hides
+ *	1	a converted key until its instruction ends (which alone keeps
+ *		a symbol made for it), a literal's compiled pattern, the
+ *		this of a direct eval, what a with statement's object hides,
+ *		and the iterator a rest parameter's array is made with
  *	2	the scope objects of a function, for FIND_SCOPE
  *
  * While the run is being entered they hold the function, its this and its

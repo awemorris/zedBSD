@@ -856,15 +856,15 @@ struct vm_script_source {
 #define VM_SOURCE_FUNCTION	0x10U
 
 /*
- * One frame of a captured call stack: the function's name (NULL for an
- * anonymous one), the source metadata of the script it is in (undefined
- * when it has none), the function and the this value it was called with
+ * One frame of a captured call stack: the function's name (the empty value
+ * for an anonymous one), the source metadata of the script it is in
+ * (undefined when it has none), the function and the this value it was called with
  * (what the text of the frame names the receiver's type and the property
  * after), the position of the call or construction that is running in it
  * (line 0 when not known), and VM_FRAME_* flags.
  */
 struct vm_stack_frame {
-	struct vm_string *name;
+	vm_value name;
 	vm_value source;
 	vm_value function;
 	vm_value receiver;
@@ -906,17 +906,18 @@ struct vm_native_frame {
  * The call stack as it was when an error was made, innermost frame first.
  *
  * An error object keeps it until the error's stack text is first read;
- * then text holds that text and the frames are dropped (count 0).  message
- * is the message the error was made with (empty without one), which heads
- * the text whatever the message is when it is read; it is NULL only in a
- * stack Error.captureStackTrace took of an object that is no error, whose
- * text is written at once with the message the object has then.  The frames' names and
- * source metadata are the cells it keeps alive.
+ * then text holds that text and the frames are dropped (count 0); before, it
+ * is the empty value.  message is the message the error was made with (an
+ * empty string without one), which heads the text whatever the message is
+ * when it is read; it is the empty value only in a stack
+ * Error.captureStackTrace took of an object that is no error, whose text is
+ * written at once with the message the object has then.  The frames' names
+ * and source metadata are the cells it keeps alive.
  */
 struct vm_stack_trace {
 	struct vm_cell cell;
-	struct vm_string *text;
-	struct vm_string *message;
+	vm_value text;
+	vm_value message;
 	uint32_t count;
 	struct vm_stack_frame frames[];
 };

@@ -43,6 +43,10 @@
  * VM_TERMINATED like any other failure, so no catch or finally runs.
  */
 
+/* The values here are in slots the collector knows (vm/gc.h, vm/core.h), but for the call with an array, which is an older one. */
+#define VM_SLOT_API 1
+#define VM_SLOT_API_OLDER 1
+
 #include "vm/arith.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
@@ -167,16 +171,16 @@ static PORTABLE_ALWAYS_INLINE int interpreter_spread_body(struct interpreter *ru
 static int interpreter_spread(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_class_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_class(struct interpreter *run, const uint32_t *words, vm_value *registers);
-static int interpreter_super_construct(struct interpreter *run, const vm_value *args, unsigned count, vm_value *result);
-static int interpreter_super_construct_array(struct interpreter *run, vm_value array, vm_value *result);
-static int interpreter_args_rest(struct vm_realm *realm, vm_value arguments, uint32_t first, vm_value *result);
-static int interpreter_map_arguments(struct vm_realm *realm, vm_value arguments, vm_value env, vm_value slots, uint32_t count);
+static int interpreter_super_construct(struct interpreter *run, const vm_value *args, unsigned count);
+static int interpreter_super_construct_array(struct interpreter *run, const vm_value *array);
+static int interpreter_args_rest(struct interpreter *run, vm_value arguments, uint32_t first);
+static int interpreter_map_arguments(struct vm_realm *realm, const vm_value *arguments, const vm_value *env, const vm_value *slots, uint32_t count);
 static void interpreter_arguments_map_trace(struct vm_heap *heap, struct vm_cell *cell);
 struct interpreter_arguments_map;
 static int interpreter_arguments_slot(struct vm_object *object, vm_value key, uint32_t *index, vm_value **place, struct interpreter_arguments_map **owner);
 static void interpreter_arguments_unmap(struct vm_object *object, uint32_t index);
 static int interpreter_arguments_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
-static int interpreter_arguments_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int interpreter_arguments_define(struct vm_realm *realm, struct vm_object *object, vm_key key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int interpreter_arguments_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 
 /*
@@ -743,6 +747,7 @@ vm_stack_capture(
 	struct vm_stack_trace **trace)
 {
 	struct vm_stack_trace *made;
+	size_t mark;
 	uint32_t count;
 	uint32_t room;
 	int callable;
@@ -769,8 +774,11 @@ vm_stack_capture(
 		room = count;
 	}
 
-	/* The cell for them (the walks allocate nothing, so no collection runs until the frames are in it). */
+	/* The cell for them (the walks allocate nothing, so no collection runs until the frames are in it).  The function skipped to is kept over it, for the next walk. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &skip);
 	made = vm_heap_alloc(realm->heap, &vm_stack_trace_type, sizeof(*made) + (size_t)room * sizeof(made->frames[0]));
+	vm_pin_leave(realm->heap, mark);
 	if (made == NULL)
 		return ENOMEM;
 
@@ -1788,9 +1796,10 @@ interpreter_loop_tail(
  * does a loop's head, before the head's budget is counted, so that a point
  * the head makes the unit reach counts only the instructions after it.  A
  * call stays in its caller's segment and the callee's entry, counted by its
- * push, comes after.  The segment's code local keeps its cell alive after
- * its frame is dropped (the collector takes a word of the C stack that
- * points at a cell as a root).
+ * push, comes after.  A segment's code needs nothing to keep it: its frame
+ * does until the frame is dropped, and nothing collects between that and the
+ * next instruction, or the run's end, where the segment is counted.  Nor is
+ * a code unit ever moved.
  */
 static PORTABLE_NOINLINE void
 interpreter_tally(
@@ -2872,6 +2881,7 @@ interpreter_property_body(
 		status = interpreter_key(run, registers[words[3]], &key);
 		if (status == 0)
 			status = vm_property_get(realm, &registers[words[2]], key, &run->slots[0]);
+		run->slots[1] = VM_VALUE_UNDEFINED;
 		break;
 	case VM_OP_PUT_ELEM:
 		/* The base must have properties before the key is converted. */
@@ -2884,6 +2894,7 @@ interpreter_property_body(
 		status = interpreter_key(run, registers[words[2]], &key);
 		if (status == 0)
 			status = vm_property_set(realm, &registers[words[1]], key, &registers[words[3]], strict);
+		run->slots[1] = VM_VALUE_UNDEFINED;
 		return status;
 	case VM_OP_DELETE_PROP:
 		status = vm_delete(realm, registers[words[2]], run->code->constants[words[3]], strict, &run->slots[0]);
@@ -2899,6 +2910,7 @@ interpreter_property_body(
 		status = interpreter_key(run, registers[words[3]], &key);
 		if (status == 0)
 			status = vm_delete(realm, registers[words[2]], key, strict, &run->slots[0]);
+		run->slots[1] = VM_VALUE_UNDEFINED;
 		break;
 	case VM_OP_DEFINE_PROP:
 		status = vm_define_data_cached(realm, run->code, run->pc, registers[words[1]], run->code->constants[words[2]], registers[words[3]]);
@@ -2915,6 +2927,7 @@ interpreter_property_body(
 		} else {
 			status = vm_define_accessor(realm, registers[words[1]], key, registers[words[3]], opcode == VM_OP_DEFINE_SETTER);
 		}
+		run->slots[1] = VM_VALUE_UNDEFINED;
 
 		/* Reports whether the definition succeeded. */
 		return status;
@@ -3171,6 +3184,7 @@ interpreter_nullish_element(
 	if (status != 0)
 		return status;
 	status = vm_throw_nullish_access(run->realm, *base, converted, write);
+	run->slots[1] = VM_VALUE_UNDEFINED;
 	return status;
 }
 
@@ -4204,57 +4218,49 @@ interpreter_spread_body(
 	int how;
 	int status;
 
-	/* Each instruction; one that computes a value writes it only when it succeeds. */
+	/* Each instruction; one that computes a value has it in the run's slot first. */
 	realm = run->realm;
 	switch (opcode) {
 	case VM_OP_DELEGATE_START:
-		status = vm_delegate_start(realm, registers[words[2]], &value);
+		status = vm_delegate_start(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_DELEGATE_STEP:
 		/* Decode the completion before invoking user iterator methods. */
 		how = vm_value_as_int32(registers[words[4]]);
-		status = vm_delegate_step(realm, registers[words[2]], registers[words[3]], how, &value, &outcome);
-		if (status != 0)
-			return status;
+		status = vm_delegate_step(realm, registers[words[2]], registers[words[3]], how, &run->slots[0], &outcome);
 
-		/* Publish both outputs only after callbacks and getters have finished. */
-		registers = &realm->stack[run->base + FRAME_HEADER];
-		registers[words[5]] = vm_value_int32(outcome);
+		/* Both outputs are written once the callbacks and the getters have finished. */
+		if (status == 0)
+			registers[words[5]] = vm_value_int32(outcome);
 		break;
 	case VM_OP_ASYNC_DELEGATE_START:
-		status = vm_async_delegate_start(realm, registers[words[2]], &value);
+		status = vm_async_delegate_start(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_ASYNC_DELEGATE_CALL:
 		/* Decode the completion before invoking user iterator methods. */
 		how = vm_value_as_int32(registers[words[4]]);
-		status = vm_async_delegate_call(realm, registers[words[2]], registers[words[3]], how, &value, &outcome);
-		if (status != 0)
-			return status;
+		status = vm_async_delegate_call(realm, registers[words[2]], registers[words[3]], how, &run->slots[0], &outcome);
 
-		/* Publish both outputs only after callbacks have finished. */
-		registers = &realm->stack[run->base + FRAME_HEADER];
-		registers[words[5]] = vm_value_int32(outcome);
+		/* Both outputs are written once the callbacks have finished. */
+		if (status == 0)
+			registers[words[5]] = vm_value_int32(outcome);
 		break;
 	case VM_OP_ITER_RESULT:
-		status = vm_iter_result(realm, registers[words[3]], &value, &done);
-		if (status != 0)
-			return status;
+		status = vm_iter_result(realm, registers[words[3]], &run->slots[0], &done);
 
 		/* Both outputs are written once the getters have returned. */
-		registers = &realm->stack[run->base + FRAME_HEADER];
-		registers[words[2]] = vm_value_boolean(done);
+		if (status == 0)
+			registers[words[2]] = vm_value_boolean(done);
 		break;
 	case VM_OP_ITER_START:
-		status = vm_iter_start(realm, registers[words[2]], &value);
+		status = vm_iter_start(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_ASYNC_ITER_START:
-		status = vm_async_iter_start(realm, registers[words[3]], &value, &done);
-		if (status != 0)
-			return status;
+		status = vm_async_iter_start(realm, registers[words[3]], &run->slots[0], &done);
 
 		/* Both outputs are written once the methods called have returned. */
-		registers = &realm->stack[run->base + FRAME_HEADER];
-		registers[words[2]] = vm_value_boolean(done);
+		if (status == 0)
+			registers[words[2]] = vm_value_boolean(done);
 		break;
 	case VM_OP_CHECK_OBJECT:
 		/* An iterator's result must be an object. */
@@ -4266,10 +4272,10 @@ interpreter_spread_body(
 		/* Any object will do. */
 		return 0;
 	case VM_OP_ITER_NEXT:
-		status = vm_iter_next(realm, registers[words[2]], &value, &done);
+		status = vm_iter_next(realm, registers[words[2]], &run->slots[0], &done);
 		break;
 	case VM_OP_ITER_REST:
-		status = vm_iter_rest(realm, registers[words[2]], &value);
+		status = vm_iter_rest(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_ITER_CLOSE:
 		status = vm_iter_close(realm, registers[words[1]], (int)words[2]);
@@ -4281,18 +4287,18 @@ interpreter_spread_body(
 		status = vm_copy_data_properties(realm, registers[words[1]], registers[words[2]]);
 		return status;
 	case VM_OP_OBJECT_REST:
-		status = vm_object_rest(realm, registers[words[2]], registers[words[3]], &value);
+		status = vm_object_rest(realm, registers[words[2]], registers[words[3]], &run->slots[0]);
 		break;
 	case VM_OP_CALL_ARRAY:
 		/* The C stack is cleared around it as around a call without a spread (interpreter_call_native). */
 		interpreter_settle_stack(realm->heap);
-		status = vm_call_array(realm, registers[words[2]], registers[words[3]], registers[words[4]], 0, &value);
+		status = vm_call_array(realm, registers[words[2]], registers[words[3]], registers[words[4]], 0, &run->slots[0]);
 		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_CONSTRUCT_ARRAY:
 		/* The same around a construction. */
 		interpreter_settle_stack(realm->heap);
-		status = vm_call_array(realm, registers[words[2]], VM_VALUE_UNDEFINED, registers[words[3]], 1, &value);
+		status = vm_call_array(realm, registers[words[2]], VM_VALUE_UNDEFINED, registers[words[3]], 1, &run->slots[0]);
 		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_CHECK_COERCIBLE:
@@ -4305,17 +4311,18 @@ interpreter_spread_body(
 		/* Any other value can be destructured. */
 		return 0;
 	case VM_OP_ARGS_REST:
-		status = interpreter_args_rest(realm, registers[words[2]], words[3], &value);
+		status = interpreter_args_rest(run, registers[words[2]], words[3]);
 		break;
 	case VM_OP_MAP_ARGUMENTS:
-		status = interpreter_map_arguments(realm, registers[words[1]], registers[words[2]],
-		    run->code->constants[words[3]], (uint32_t)realm->stack[run->base + FRAME_ARGC]);
+		status = interpreter_map_arguments(realm, &registers[words[1]], &registers[words[2]],
+		    &run->code->constants[words[3]], (uint32_t)realm->stack[run->base + FRAME_ARGC]);
 		return status;
 	default:
 		return EINVAL;
 	}
 
 	/* A failed instruction writes nothing. */
+	value = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
 
@@ -4357,15 +4364,14 @@ interpreter_class_body(
 	vm_value value;
 	int status;
 
-	/* Each instruction; one that computes a value writes it only when it succeeds. */
+	/* Each instruction; one that computes a value has it in the run's slot first. */
 	realm = run->realm;
 	switch (opcode) {
 	case VM_OP_LOAD_NEW_TARGET:
-		value = realm->stack[run->base + FRAME_NEW_TARGET];
-		status = 0;
-		break;
+		registers[words[1]] = realm->stack[run->base + FRAME_NEW_TARGET];
+		return 0;
 	case VM_OP_CLASS_SETUP:
-		status = vm_class_setup(realm, registers[words[2]], registers[words[3]], &value);
+		status = vm_class_setup(realm, registers[words[2]], registers[words[3]], &run->slots[0]);
 		break;
 	case VM_OP_DEFINE_METHOD:
 		status = vm_define_method(realm, registers[words[1]], registers[words[2]], registers[words[3]], words[4]);
@@ -4376,9 +4382,8 @@ interpreter_class_body(
 	case VM_OP_LOAD_HOME:
 		/* The running method's home object, in its function's data. */
 		function = interpreter_function(realm, run->base);
-		value = function->data;
-		status = 0;
-		break;
+		registers[words[1]] = function->data;
+		return 0;
 	case VM_OP_LOAD_SCRIPT_BASE:
 		/* The base URL of the script or module the running code was made in (its closures inherit the source). */
 		function = interpreter_function(realm, run->base);
@@ -4386,18 +4391,17 @@ interpreter_class_body(
 		value = VM_VALUE_UNDEFINED;
 		if (script != NULL && script->base != NULL)
 			value = vm_value_cell(script->base);
-		status = 0;
-		break;
+		registers[words[1]] = value;
+		return 0;
 	case VM_OP_LOAD_IMPORT_LOADER:
 		/* The realm's loader of import(): kept in the realm, where no script can reach or replace it. */
-		value = realm->import_loader;
-		status = 0;
-		break;
+		registers[words[1]] = realm->import_loader;
+		return 0;
 	case VM_OP_GET_SUPER:
-		status = vm_get_super(realm, registers[words[2]], &registers[words[3]], registers[words[4]], &value);
+		status = vm_get_super(realm, registers[words[2]], &INTERPRETER_REGISTERS(run)[words[3]], registers[words[4]], &run->slots[0]);
 		break;
 	case VM_OP_LOAD_SUPER_BASE:
-		status = vm_super_base(realm, registers[words[2]], &value);
+		status = vm_super_base(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_PUT_SUPER:
 		status = vm_put_super(realm, registers[words[1]], registers[words[2]], registers[words[3]], registers[words[4]],
@@ -4407,24 +4411,20 @@ interpreter_class_body(
 		/* Only a bytecode function keeps a home object in its data. */
 		if (vm_value_is_object(registers[words[1]])) {
 			function = (struct vm_function *)vm_value_as_cell(registers[words[1]]);
-			if (function->object.kind == VM_KIND_FUNCTION && function->code != NULL) {
-				function->data = registers[words[2]];
-				vm_heap_barrier_value(realm->heap, &function->object.cell, registers[words[2]]);
-			}
+			if (function->object.kind == VM_KIND_FUNCTION && function->code != NULL)
+				vm_write(realm->heap, function, &function->data, registers[words[2]]);
 		}
 		return 0;
 	case VM_OP_SUPER_CONSTRUCT:
-		/* The C stack is cleared around it as around new (interpreter_construct_apart), and value held an earlier one's object. */
-		value = VM_VALUE_UNDEFINED;
+		/* The C stack is cleared around it as around new (interpreter_construct_apart). */
 		interpreter_settle_stack(realm->heap);
-		status = interpreter_super_construct(run, &registers[words[2]], words[3], &value);
+		status = interpreter_super_construct(run, &registers[words[2]], words[3]);
 		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
-		/* Copied argument values stay rooted across later element getters. */
-		value = VM_VALUE_UNDEFINED;
+		/* The same, with the arguments in an array. */
 		interpreter_settle_stack(realm->heap);
-		status = interpreter_super_construct_array(run, registers[words[2]], &value);
+		status = interpreter_super_construct_array(run, &registers[words[2]]);
 		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_NEW_PRIVATE_NAME:
@@ -4433,11 +4433,10 @@ interpreter_class_body(
 		if (symbol == NULL)
 			return ENOMEM;
 		symbol->private_name = 1;
-		value = vm_value_cell(symbol);
-		status = 0;
-		break;
+		registers[words[1]] = vm_value_cell(symbol);
+		return 0;
 	case VM_OP_PRIVATE_GET:
-		status = vm_private_get(realm, registers[words[2]], registers[words[3]], &value);
+		status = vm_private_get(realm, registers[words[2]], registers[words[3]], &run->slots[0]);
 		break;
 	case VM_OP_PRIVATE_SET:
 		status = vm_private_set(realm, registers[words[1]], registers[words[2]], registers[words[3]]);
@@ -4449,13 +4448,14 @@ interpreter_class_body(
 		status = vm_private_copy(realm, registers[words[1]], registers[words[2]], registers[words[3]]);
 		return status;
 	case VM_OP_PRIVATE_IN:
-		status = vm_private_in(realm, registers[words[2]], registers[words[3]], &value);
+		status = vm_private_in(realm, registers[words[2]], registers[words[3]], &run->slots[0]);
 		break;
 	default:
 		return EINVAL;
 	}
 
 	/* A failed instruction writes nothing. */
+	value = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
 
@@ -4481,38 +4481,35 @@ interpreter_class(
 /*
  * Runs super(...) in a derived class's constructor: the parent (the
  * constructor's own prototype) constructs with the frame's new.target, and
- * the object it makes becomes this, which may be bound only once.
+ * the object it makes becomes this, which may be bound only once.  The
+ * object is left in the run's slot 0, which a failure may leave written.
+ * The arguments are where the collector knows them.
  */
 static int
 interpreter_super_construct(
 	struct interpreter *run,
 	const vm_value *args,
-	unsigned count,
-	vm_value *result)
+	unsigned count)
 {
 	struct vm_realm *realm;
 	struct vm_function *function;
-	vm_value parent;
-	vm_value new_target;
-	vm_value made;
 	int is_constructor;
 	int status;
 
 	/* The parent, which must construct. */
 	realm = run->realm;
 	function = interpreter_function(realm, run->base);
-	parent = VM_VALUE_NULL;
+	run->slots[0] = VM_VALUE_NULL;
 	if (function->object.prototype != NULL)
-		parent = vm_value_cell(function->object.prototype);
-	is_constructor = vm_value_is_constructor(parent);
+		run->slots[0] = vm_value_cell(function->object.prototype);
+	is_constructor = vm_value_is_constructor(run->slots[0]);
 	if (!is_constructor) {
 		status = vm_throw_type_error(realm, "Super constructor is not a constructor");
 		return status;
 	}
 
-	/* The construction, with this constructor's new.target. */
-	new_target = realm->stack[run->base + FRAME_NEW_TARGET];
-	status = vm_construct(realm, parent, args, count, new_target, &made);
+	/* The construction, with this constructor's new.target; the object takes the parent's place. */
+	status = vm_function_construct(realm, &run->slots[0], args, count, &realm->stack[run->base + FRAME_NEW_TARGET], &run->slots[0]);
 	if (status != 0)
 		return status;
 
@@ -4522,121 +4519,96 @@ interpreter_super_construct(
 		return status;
 	}
 
-	/* this is bound now. */
-	realm->stack[run->base + FRAME_THIS] = made;
-
-	/* Succeeded: super() is this. */
-	*result = made;
+	/* Succeeded: this is bound now, and super() is this. */
+	realm->stack[run->base + FRAME_THIS] = run->slots[0];
 	return 0;
 }
 
-/* Constructs super from indexed array values while retaining earlier getter results. */
+/*
+ * The same with the arguments in an array, which a register holds.  The
+ * elements are read in turn, and a getter may run script between them: the
+ * collector knows of those the list has so far.
+ */
 static int
 interpreter_super_construct_array(
 	struct interpreter *run,
-	vm_value array_value,
-	vm_value *result)
+	const vm_value *array)
 {
-	struct vm_object *array;
-	struct vm_cell **roots;
+	struct vm_heap *heap;
+	struct vm_pin_vector pin;
 	vm_value *args;
-	size_t slots;
+	size_t filled;
+	size_t mark;
 	uint32_t count;
 	uint32_t index;
-	uint32_t registered;
-	int is_cell;
 	int status;
 
-	/* Reserves native argument and collector-root arrays before invoking getters. */
-	array = (struct vm_object *)vm_value_as_cell(array_value);
-	count = array->length;
-	slots = (size_t)count + 1U;
-	if (slots > SIZE_MAX / sizeof(*args) || slots > SIZE_MAX / sizeof(*roots))
+	/* The list, as long as the array is now. */
+	count = vm_object_of(*array)->length;
+	if ((size_t)count + 1U > SIZE_MAX / sizeof(*args))
 		return EOVERFLOW;
-	args = calloc(slots, sizeof(*args));
+	args = calloc((size_t)count + 1U, sizeof(*args));
 	if (args == NULL)
 		return ENOMEM;
-	roots = calloc(slots, sizeof(*roots));
-	if (roots == NULL) {
-		free(args);
-		return ENOMEM;
-	}
 
-	/* Every native slot survives later property getters and construction. */
-	registered = 0;
+	/* The collector sees as many values of it as were read. */
+	heap = run->realm->heap;
+	filled = 0;
+	mark = vm_pin_enter(heap);
+	vm_pin_vector(heap, &pin, &args, &filled);
+
+	/* Each element is read into the run's slot, and only then put in the list. */
 	status = 0;
 	for (index = 0; index < count; index++) {
-		status = vm_heap_add_root_fast(run->realm->heap, &roots[index]);
+		status = vm_property_get(run->realm, array, vm_value_int32((int32_t)index), &run->slots[0]);
 		if (status != 0)
 			goto cleanup;
-		registered++;
+		args[index] = interpreter_take(run, 0U);
+		filled++;
 	}
 
-	/* Getters may execute script and collect values already copied out. */
-	for (index = 0; index < count; index++) {
-		status = vm_get(run->realm, array_value, vm_value_int32((int32_t)index), &args[index]);
-		if (status != 0)
-			goto cleanup;
-		is_cell = vm_value_is_cell(args[index]);
-		if (is_cell)
-			roots[index] = vm_value_as_cell(args[index]);
-	}
-
-	/* The native constructor boundary receives every protected argument. */
-	status = interpreter_super_construct(run, args, count, result);
+	/* The construction, whose object is left in the same slot. */
+	status = interpreter_super_construct(run, args, count);
 
 cleanup:
-	/* Stops retaining copied cells after the super call returns. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root_fast(run->realm->heap, &roots[registered]);
-	}
-
-	/* Native storage is no longer needed after the protected call. */
-	free(roots);
+	/* The collector forgets the list before its memory is freed. */
+	vm_pin_leave(heap, mark);
 	free(args);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the result was published to the active constructor frame. */
+	/* Succeeded: super() is this. */
 	return 0;
 }
 
-/* Makes the array of a rest parameter: the arguments object's elements from a first index. */
+/*
+ * Makes the array of a rest parameter: the arguments object's elements from
+ * a first index.  The array is left in the run's slot 0, which a failure may
+ * leave written.
+ */
 static int
 interpreter_args_rest(
-	struct vm_realm *realm,
+	struct interpreter *run,
 	vm_value arguments,
-	uint32_t first,
-	vm_value *result)
+	uint32_t first)
 {
-	struct vm_cell *iterator_root;
-	vm_value iterator;
-	vm_value value;
+	struct vm_realm *realm;
 	uint32_t index;
 	int done;
 	int status;
 
-	/* The arguments in order, skipping those before the first. */
-	status = vm_iter_start(realm, arguments, &iterator);
-	if (status != 0)
-		return status;
-	iterator_root = vm_value_as_cell(iterator);
-	status = vm_heap_add_root_fast(realm->heap, &iterator_root);
-	if (status != 0)
-		return status;
-	for (index = 0; index < first; index++) {
-		status = vm_iter_next(realm, iterator, &value, &done);
-		if (status != 0)
-			goto cleanup;
-	}
+	/* The arguments in order, skipping those before the first; the iterator is in a slot of its own. */
+	realm = run->realm;
+	status = vm_iter_start(realm, arguments, &run->slots[1]);
+	for (index = 0; status == 0 && index < first; index++)
+		status = vm_iter_next(realm, run->slots[1], &run->slots[0], &done);
 
 	/* The rest as an array. */
-	status = vm_iter_rest(realm, iterator, result);
+	if (status == 0)
+		status = vm_iter_rest(realm, run->slots[1], &run->slots[0]);
 
-cleanup:
 	/* The iterator is no longer needed after exhaustion or failure. */
-	vm_heap_remove_root_fast(realm->heap, &iterator_root);
+	run->slots[1] = VM_VALUE_UNDEFINED;
 	if (status != 0)
 		return status;
 
@@ -4704,7 +4676,12 @@ interpreter_take(
 	return value;
 }
 
-/* Converts a value to a property's key, which is never moved; an object's methods run. */
+/*
+ * Converts a value to a property's key, which is never moved; an object's
+ * methods run.  The key is left in the run's slot 1 as well, which alone
+ * keeps a symbol that such a method made: the instruction empties the slot
+ * when it no longer uses the key.  A failure leaves it empty.
+ */
 static int
 interpreter_key(
 	struct interpreter *run,
@@ -4713,13 +4690,15 @@ interpreter_key(
 {
 	int status;
 
-	/* The key is the caller's once the conversion is over. */
+	/* The key; what a failed conversion wrote is none. */
 	status = vm_to_key(run->realm, value, &run->slots[1]);
-	*key = interpreter_take(run, 1U);
-	if (status != 0)
+	*key = run->slots[1];
+	if (status != 0) {
+		run->slots[1] = VM_VALUE_UNDEFINED;
 		return status;
+	}
 
-	/* Succeeded: the key. */
+	/* Succeeded: the key, kept by the slot. */
 	return 0;
 }
 
@@ -4811,17 +4790,14 @@ interpreter_stack_trace_trace(
 
 	/* The text, once the stack was read. */
 	trace = (struct vm_stack_trace *)cell;
-	if (trace->text != NULL)
-		VM_HEAP_VISIT_FIELD(heap, trace->text);
+	vm_heap_visit_value(heap, &trace->text);
 
 	/* The message the error was made with. */
-	if (trace->message != NULL)
-		VM_HEAP_VISIT_FIELD(heap, trace->message);
+	vm_heap_visit_value(heap, &trace->message);
 
 	/* The frames, until then. */
 	for (index = 0; index < trace->count; index++) {
-		if (trace->frames[index].name != NULL)
-			VM_HEAP_VISIT_FIELD(heap, trace->frames[index].name);
+		vm_heap_visit_value(heap, &trace->frames[index].name);
 		vm_heap_visit_value(heap, &trace->frames[index].source);
 		vm_heap_visit_value(heap, &trace->frames[index].function);
 		vm_heap_visit_value(heap, &trace->frames[index].receiver);
@@ -4963,8 +4939,9 @@ interpreter_walk_frame(
 	uint32_t flags)
 {
 	struct vm_realm *realm;
+	struct vm_stack_trace *trace;
 	struct vm_stack_frame *frame;
-	struct vm_string *name;
+	vm_value name;
 
 	/* The frame of the function skipped to ends the skipping. */
 	realm = walker->realm;
@@ -4975,7 +4952,7 @@ interpreter_walk_frame(
 	}
 
 	/* The browser's own code, a native function it called, and a native function that is not the language's (or only passes a call on), show no frame. */
-	name = NULL;
+	name = VM_VALUE_EMPTY;
 	if ((flags & VM_FRAME_NATIVE) != 0U) {
 		if ((flags & INTERPRETER_FRAME_HIDDEN) != 0U)
 			return;
@@ -4983,8 +4960,8 @@ interpreter_walk_frame(
 			return;
 
 		/* A built-in without a name shows none either. */
-		name = vm_function_debug_name(realm->heap, function);
-		if (name == NULL)
+		name = vm_function_debug_value(realm->heap, function);
+		if (name == VM_VALUE_EMPTY)
 			return;
 	} else if (function->code != NULL && (function->code->flags & VM_CODE_BROWSER) != 0U) {
 		return;
@@ -5004,18 +4981,15 @@ interpreter_walk_frame(
 
 	/* One frame: the function, its name, where it stands, its this, and whether new runs it. */
 	if ((flags & VM_FRAME_NATIVE) == 0U)
-		name = vm_function_debug_name(realm->heap, function);
-	frame = &walker->trace->frames[walker->count];
-	frame->name = name;
-	frame->source = function->source;
-	frame->function = vm_value_cell(function);
-	frame->receiver = receiver;
+		name = vm_function_debug_value(realm->heap, function);
 	if (receiver == VM_VALUE_EMPTY)
-		frame->receiver = VM_VALUE_UNDEFINED;
-	vm_heap_barrier(realm->heap, &walker->trace->cell, frame->name);
-	vm_heap_barrier_value(realm->heap, &walker->trace->cell, frame->source);
-	vm_heap_barrier(realm->heap, &walker->trace->cell, function);
-	vm_heap_barrier_value(realm->heap, &walker->trace->cell, frame->receiver);
+		receiver = VM_VALUE_UNDEFINED;
+	trace = walker->trace;
+	frame = &trace->frames[walker->count];
+	vm_write(realm->heap, trace, &frame->name, name);
+	vm_write(realm->heap, trace, &frame->source, function->source);
+	vm_write(realm->heap, trace, &frame->function, vm_value_cell(function));
+	vm_write(realm->heap, trace, &frame->receiver, receiver);
 	frame->line = 0;
 	frame->column = 0;
 	if ((flags & VM_FRAME_NATIVE) == 0U)
@@ -5082,11 +5056,12 @@ interpreter_log_throw(
 	static const char plain[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$.,:;()[]{}<>#'=+-*!?&|0123456789";
 	static unsigned lines;
 	const struct vm_script_source *source;
-	struct vm_string *string;
 	struct wb_buffer text;
 	vm_value exception;
+	vm_value string;
 	const char *word;
 	size_t length;
+	size_t mark;
 	size_t quote;
 	size_t start;
 	FILE *file;
@@ -5114,10 +5089,14 @@ interpreter_log_throw(
 
 	/* The exception as a string (it stays the pending one), up to the first word to leave out. */
 	wb_buffer_clear(&text);
+	mark = vm_pin_enter(realm->heap);
 	exception = realm->exception;
-	if (vm_to_string(realm, exception, &string) == 0)
-		(void)vm_string_to_utf8(string, &text);
+	vm_pin_argument(realm->heap, &exception);
+	vm_pin_local(realm->heap, &string);
+	if (vm_value_to_string(realm, exception, &string) == 0)
+		(void)vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(string), &text);
 	realm->exception = exception;
+	vm_pin_leave(realm->heap, mark);
 	(void)wb_buffer_append_byte(&text, ' ');
 	for (start = 0; start < text.length && start < 200U; start += length + 1U) {
 		word = wb_buffer_string(&text) + start;
@@ -5137,14 +5116,15 @@ interpreter_log_throw(
 /*
  * Makes an arguments object follow its function's parameters: the indices
  * below both the argument count and the slots' length whose unit names a
- * slot of the environment read and write that slot from now on.
+ * slot of the environment read and write that slot from now on.  The three
+ * values are in registers and a constant, which the collector knows.
  */
 static int
 interpreter_map_arguments(
 	struct vm_realm *realm,
-	vm_value arguments,
-	vm_value env,
-	vm_value slots,
+	const vm_value *arguments,
+	const vm_value *env,
+	const vm_value *slots,
 	uint32_t count)
 {
 	struct interpreter_arguments_map *map;
@@ -5155,7 +5135,7 @@ interpreter_map_arguments(
 	uint16_t unit;
 
 	/* Only indices that have both an argument and a parameter follow. */
-	units = (const struct vm_string *)vm_value_as_cell(slots);
+	units = (const struct vm_string *)vm_value_as_cell(*slots);
 	if (count > units->length)
 		count = units->length;
 	mapped = 0;
@@ -5165,17 +5145,18 @@ interpreter_map_arguments(
 	}
 	if (mapped == 0)
 		return 0;
-	if (!vm_value_is_object(arguments) || !vm_value_is_cell(env) || vm_value_as_cell(env)->type != &vm_env_type)
+	if (!vm_value_is_object(*arguments) || !vm_value_is_cell(*env) || vm_value_as_cell(*env)->type != &vm_env_type)
 		return EINVAL;
 
-	/* The map (the object and the environment are in registers while it is made). */
+	/* The map; the units are read again after it. */
 	map = vm_heap_alloc(realm->heap, &interpreter_arguments_map_type, sizeof(*map) + (size_t)count * sizeof(uint32_t));
 	if (map == NULL)
 		return ENOMEM;
 	map->heap = realm->heap;
-	map->env = (struct vm_env *)vm_value_as_cell(env);
+	map->env = vm_env_of(*env);
 	map->count = count;
 	map->mapped = mapped;
+	units = (const struct vm_string *)vm_value_as_cell(*slots);
 	for (index = 0; index < count; index++) {
 		unit = vm_string_at(units, index);
 		map->slots[index] = ARGUMENTS_UNMAPPED;
@@ -5184,10 +5165,9 @@ interpreter_map_arguments(
 	}
 
 	/* The object reads and writes through it (the object may be older than the map). */
-	object = (struct vm_object *)vm_value_as_cell(arguments);
-	object->internal = vm_value_cell(&map->cell);
+	object = vm_object_of(*arguments);
+	vm_write(realm->heap, object, &object->internal, vm_value_cell(map));
 	object->native_operations = &interpreter_arguments_operations;
-	vm_heap_barrier(realm->heap, &object->cell, map);
 	return 0;
 }
 
@@ -5271,14 +5251,17 @@ static int
 interpreter_arguments_define(
 	struct vm_realm *realm,
 	struct vm_object *object,
-	vm_value key,
+	vm_key key,
 	const struct vm_descriptor *descriptor,
 	int *handled,
 	int *done)
 {
 	struct interpreter_arguments_map *map;
 	vm_value *place;
+	vm_value owner;
+	size_t mark;
 	uint32_t index;
+	int follows;
 	int status;
 
 	*handled = 0;
@@ -5288,28 +5271,34 @@ interpreter_arguments_define(
 
 	/* Without a realm (an assignment from C), the parameter takes the value and the ordinary write follows. */
 	if (realm == NULL) {
-		if ((descriptor->has & VM_HAS_VALUE) != 0U) {
-			*place = descriptor->value;
-			vm_heap_barrier_value(map->heap, &map->env->cell, descriptor->value);
-		}
+		if ((descriptor->has & VM_HAS_VALUE) != 0U)
+			vm_write(map->heap, map->env, place, descriptor->value);
 		return 0;
 	}
 
 	/* The ordinary definition (an absent value is the parameter's, which the property reads). */
 	*handled = 1;
+	mark = vm_pin_enter(realm->heap);
+	owner = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &owner);
 	status = vm_define_ordinary_property(realm, object, key, descriptor, done);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0 || !*done)
 		return status;
+
+	/* The object, its map and the parameter's slot, where they are after the definition (which runs no script, so the index still follows). */
+	object = vm_object_of(owner);
+	follows = interpreter_arguments_slot(object, key, &index, &place, &map);
+	if (!follows)
+		return 0;
 
 	/* An accessor or a read-only property stops following; a value goes to the parameter. */
 	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U) {
 		interpreter_arguments_unmap(object, index);
 		return 0;
 	}
-	if ((descriptor->has & VM_HAS_VALUE) != 0U) {
-		*place = descriptor->value;
-		vm_heap_barrier_value(map->heap, &map->env->cell, descriptor->value);
-	}
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		vm_write(map->heap, map->env, place, descriptor->value);
 	if ((descriptor->has & VM_HAS_WRITABLE) != 0U && (descriptor->attributes & VM_PROPERTY_WRITABLE) == 0U)
 		interpreter_arguments_unmap(object, index);
 	return 0;
