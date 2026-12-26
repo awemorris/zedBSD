@@ -57,6 +57,7 @@
  *   short-slow-recovery slow-recovery with a limit of 60 s: given up the same,
  *                       although the disk comes back
  *   short-recovered     a long request that ends in success, limit 60 s
+ *   short-recovered-clean  the same with nothing to write
  *   lines-in-turn       a count of lines that goes down and up again is no progress
  *   lines-after-pages   the lines are counted anew once fewer pages are left
  *   dead-times-one-6    one file that times out for ever is given up: 6 s a failure
@@ -976,6 +977,24 @@ short_recovered(void)
 	CHECK(shut_down(0) == 1);
 
 	CHECK(dirty(TEST_ONE) == 0 && volumes[TEST_ONE].stops == 0 && told == 0);
+}
+
+/*
+ * The same with nothing to write, so that the volume shows no progress either:
+ * the sync that succeeded is taken as written all the same.
+ */
+static void
+short_recovered_clean(void)
+{
+	limit_ms = 60000;
+	add(TEST_ONE, "one", 1);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_ms = 70000;
+	volumes[TEST_ONE].flush_recovers = 1;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(volumes[TEST_ONE].stops == 0 && told == 0);
 }
 
 /* A preparation that failed for a time with the long limit takes nothing from the short one. */
@@ -2610,6 +2629,7 @@ static const struct scenario scenarios[] = {
 	{ "short-revoked-late", short_revoked_late, 1, 0 },
 	{ "short-slow-recovery", short_slow_recovery, 1, 0 },
 	{ "short-recovered", short_recovered, 1, 0 },
+	{ "short-recovered-clean", short_recovered_clean, 1, 0 },
 	{ "lines-in-turn", lines_in_turn, 1, 0 },
 	{ "lines-after-pages", lines_after_pages, 1, 0 },
 	{ "dead-times-one-6", dead_times_one_6, 1, 0 },

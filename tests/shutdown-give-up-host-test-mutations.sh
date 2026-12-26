@@ -183,9 +183,11 @@ mutate not-stranded "$WRITEBACK" 's/ && !worker->gave_up\)/)/' \
 # The writer's pass is not cut.
 mutate pass-not-cut "$WRITEBACK" 's/if \(workers\[index\]\.state != WB_LIVE\)\n\t\t\tends = 1;/if (workers[index].state != WB_LIVE)\n\t\t\tends = 0;/' \
     pass:pass-cut objects:pass-cut
-# A volume that was written is looked at for its time all the same.
+# A volume that was written is looked at for its time all the same.  Only a
+# volume with nothing to write shows it: one that wrote its pages shows
+# progress, and is not given up when judged either.
 mutate success-checks-limit "$LIMIT" 's/if \(error == 0 && !limit->gave_up\)/if (error == 0 \&\& !limit->gave_up \&\& limit->told)/' \
-    pass:short-recovered
+    pass:short-recovered-clean
 # Another limit does not count the volume's time again.
 mutate no-recount "$LIMIT" 's/if \(limit->counted_for != round_limit && /if (limit->counted_for == 0 \&\& /' \
     pass:short-after-long-stuck
@@ -414,9 +416,10 @@ mutate rest-keeps-failing "$LIMIT" 's/limit->failing = 0;\n\t\treturn JUDGED_RES
 # A volume that wrote on goes on with its pass.
 mutate rest-walks-on "$LIMIT" 's/(limit->failing = 0;\n\t\t)return JUDGED_REST;/$1return 0;/' \
     pass:advanced-then-broken objects:advanced-then-broken
-# The first failure counts as progress.
+# The first failure counts as progress.  Where a file fails, the walk judges
+# the volume at once, and gives it up before the mark is looked at again.
 mutate first-advances "$LIMIT" 's/(limit->least_lines = lines;\n)(\t\t\}\n\t\treturn 0;)/$1\t\t\tlimit->advanced = round_number;\n$2/' \
-    pass:slow-recovery pass:slow-recovery-flush pass:short-slow-recovery pass:told-once pass:long-single
+    pass:slow-recovery-flush
 # A volume that wrote on is taken as written.
 mutate rest-is-written "$LIMIT" 's/over == JUDGED_GIVEN_UP/over != 0/' \
     pass:flush-after-progress objects:flush-after-progress
@@ -452,9 +455,11 @@ mutate rest-unmarked "$LIMIT" 's/limit->rested = round_number;/limit->rested = 0
 # The walk keeps to one end of the files never tried.
 mutate no-turn "$OBJECTS" 's/walk->from_new = !walk->from_new;/walk->from_new = 0;/' \
     objects:one-broken objects:broken-run
-# One retried file only.
+# One retried file only.  one-broken-last-few takes as long with one: the
+# oldest file is then the one retried, and the walk still reaches the broken
+# file in the same try, after only files that pass.
 mutate one-retry "$OBJECTS" 's/walk\.retries = 2;/walk.retries = 1;/' \
-    objects:one-broken-last objects:one-broken-last-few objects:one-broken-anywhere
+    objects:one-broken-last objects:one-broken-anywhere
 # The walk does not wait for its second retry.
 mutate no-retry-wait "$LIMIT" 's/\(what & SHUTDOWN_FILE_RETRY\) != 0/(what \& SHUTDOWN_FILE_RETRY) != 0 \&\& allowed == 0/' \
     objects:one-broken-last objects:one-broken-last-few objects:one-broken-anywhere objects:many-pages objects:random-orders
