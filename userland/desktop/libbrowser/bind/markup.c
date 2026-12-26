@@ -55,13 +55,13 @@ static int markup_template_slot_assignment_get(struct vm_realm *realm, vm_value 
 static int markup_template_slot_assignment_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int markup_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int markup_serialize(struct vm_realm *realm, const struct dom_node *node, int self, vm_value *result);
-static int markup_parse(struct vm_realm *realm, struct dom_element *context, vm_value text, int shadow_roots, struct dom_node **fragment);
+static int markup_parse(struct vm_realm *realm, struct dom_element *context, vm_value text, int shadow_roots, int null_empty, struct dom_node **fragment);
 static int markup_parse_xml(struct vm_realm *realm, struct dom_element *context, const uint16_t *units, size_t length, struct dom_node **fragment);
 static int markup_xml_append_ascii(struct wb_units *out, const char *ascii);
 static int markup_xml_append_escaped(struct wb_units *out, const uint16_t *units, size_t length);
 static int markup_xml_seen(const struct wb_vector *seen, const struct vm_string *prefix);
 static int markup_xml_scopes(struct dom_element *context, struct wb_units *out);
-static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots);
+static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots, int null_empty);
 static int markup_mark_scripts(struct dom_node *node, int started);
 static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
@@ -170,9 +170,9 @@ bind_inner_html_set(
 	unsigned count,
 	vm_value *result)
 {
-	/* The fragment is parsed with declarative shadow roots refused. */
+	/* The fragment is parsed with declarative shadow roots refused; null is the empty string. */
 	*result = VM_VALUE_UNDEFINED;
-	return markup_set_children(realm, this_value, js_argument(args, count, 0), 0);
+	return markup_set_children(realm, this_value, js_argument(args, count, 0), 0, 1);
 }
 
 /*
@@ -191,7 +191,7 @@ bind_set_html_unsafe(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 1)
 		return vm_throw_type_error(realm, "Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.");
-	return markup_set_children(realm, this_value, args[0], 1);
+	return markup_set_children(realm, this_value, args[0], 1, 0);
 }
 
 /*
@@ -203,7 +203,8 @@ markup_set_children(
 	struct vm_realm *realm,
 	vm_value this_value,
 	vm_value text,
-	int shadow_roots)
+	int shadow_roots,
+	int null_empty)
 {
 	struct dom_element *element;
 	struct dom_node *target;
@@ -221,7 +222,7 @@ markup_set_children(
 		if (status != 0)
 			return status;
 	}
-	status = markup_parse(realm, element, text, shadow_roots, &fragment);
+	status = markup_parse(realm, element, text, shadow_roots, null_empty, &fragment);
 	if (status != 0)
 		return status;
 
@@ -300,7 +301,7 @@ bind_markup_contextual_fragment(
 	}
 
 	/* The fragment, whose scripts may run when it goes into a document. */
-	status = markup_parse(realm, context, text, 0, fragment);
+	status = markup_parse(realm, context, text, 0, 0, fragment);
 	if (status != 0)
 		return status;
 	status = markup_mark_scripts(*fragment, 0);
@@ -383,11 +384,11 @@ bind_outer_html_set(
 		return status;
 	}
 
-	/* The fragment, parsed in the parent's context. */
+	/* The fragment, parsed in the parent's context; null is the empty string. */
 	status = markup_context(window, parent, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, js_argument(args, count, 0), 0, &fragment);
+	status = markup_parse(realm, context, js_argument(args, count, 0), 0, 1, &fragment);
 	if (status != 0)
 		return status;
 
@@ -455,7 +456,7 @@ bind_insert_adjacent_html(
 	status = markup_context(window, place, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, js_argument(args, count, 1), 0, &fragment);
+	status = markup_parse(realm, context, js_argument(args, count, 1), 0, 0, &fragment);
 	if (status != 0)
 		return status;
 
@@ -994,6 +995,7 @@ markup_parse(
 	struct dom_element *context,
 	vm_value text,
 	int shadow_roots,
+	int null_empty,
 	struct dom_node **fragment)
 {
 	struct html_parser *parser;
@@ -1009,13 +1011,15 @@ markup_parse(
 	if (status != 0)
 		return status;
 
-	/* The text's characters. */
+	/* The text's characters (null is the empty string when the setter uses LegacyNullToEmptyString). */
 	wb_units_init(&units);
-	status = bind_value_to_units(realm, text, &units);
-	if (status != 0) {
-		wb_units_release(&units);
-		vm_heap_remove_root(realm->heap, &context_root);
-		return status;
+	if (!null_empty || text != VM_VALUE_NULL) {
+		status = bind_value_to_units(realm, text, &units);
+		if (status != 0) {
+			wb_units_release(&units);
+			vm_heap_remove_root(realm->heap, &context_root);
+			return status;
+		}
 	}
 
 	/* XML documents use the XML fragment parsing algorithm. */
