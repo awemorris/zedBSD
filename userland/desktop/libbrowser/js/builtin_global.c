@@ -783,6 +783,7 @@ global_run_eval(
 	how = 0;
 	site.record = record;
 	site.env = NULL;
+	vm_pin_local_values(realm->heap, (vm_value *)(void *)&site.env, 1U);
 	if (record != NULL) {
 		flags = vm_string_at(record, 0);
 		if ((flags & VM_EVAL_RECORD_STRICT) != 0U)
