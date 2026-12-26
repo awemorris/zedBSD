@@ -1649,6 +1649,8 @@ int page_scripts_unfinished(const struct page *page);
 /* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came (script.c). */
 void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
+int page_sheets_style_changed(struct page *page, struct dom_element *element);
+int page_sheets_style_inserted(struct page *page, struct dom_node *root);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 /* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */
