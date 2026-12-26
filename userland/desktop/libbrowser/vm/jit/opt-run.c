@@ -42,7 +42,11 @@
  * The budget every path of a hot sets is at least 1.  With it, a loop's head
  * the step runs after an exit passes its instruction without another hot,
  * so a run that leaves a version always goes on, even when the version's
- * first loop head asks to end again and again.
+ * first loop head asks to end again and again.  A budget of 1 is that of a
+ * unit with a loop's version to enter: code that goes on in the baseline code
+ * (after a call or a counted exit, never at a loop's head) makes it 0, so that
+ * the next head enters the version rather than running a round of the loop
+ * first; the hot there gives 1 again.  Any other budget is left to count.
  *
  * The steps of the rows' states and of the budget write no machine code and
  * read no heap; the tests call them alone.
@@ -466,16 +470,12 @@ vm_jit_opt_left(
 	opt_run_note_exit(&jit->counts, outcome, record->why == VM_JIT_OPT_WHY_STRESS);
 
 	/*
-	 * A counted exit goes on in the baseline code: the unit's budget is spent,
-	 * so that the next loop's head there enters the version again rather than
-	 * running a round of the loop first.  It cannot keep the unit from going on:
-	 * 0 is put only here and before a call, neither of them in the hot of the
-	 * unit nor at a loop's head, and the hot the next head goes to gives a
-	 * budget of 1 or more.
+	 * A counted exit goes on in the baseline code: a budget that waits for a
+	 * loop's head is spent, as before a call.
 	 */
 	if (outcome == VM_JIT_OPT_EXIT_COUNTED) {
-		run->code->jit_budget = 0;
-		state->versions->given = 0;
+		if (run->code->jit_budget == 1)
+			run->code->jit_budget = 0;
 		return;
 	}
 

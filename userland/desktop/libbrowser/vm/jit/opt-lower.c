@@ -505,8 +505,8 @@ opt_lower_node(
 		/*
 		 * A callee in a frame of its own leaves by the exit with RET,
 		 * which goes on in its code.  The caller goes on after it in
-		 * its baseline code, so its budget is spent first: the next
-		 * loop's head it comes to enters a version again.
+		 * its baseline code, so a budget that waits for a loop's head
+		 * is spent first: the next one enters its version again.
 		 */
 		start = opt_lower_open(lower);
 		opt_lower_spend_budget(lower);
@@ -534,20 +534,27 @@ opt_lower_node(
 }
 
 /*
- * Writes a budget of 0 into the unit the run is in, so that the head of a
- * loop the unit comes to next in its baseline code looks for a version.
+ * Writes a budget of 0 over one of 1 into the unit the run is in, so that the
+ * head of a loop the unit comes to next in its baseline code enters its
+ * version.  Any other budget still counts, for a unit with no version of a
+ * loop to enter.
  */
 static void
 opt_lower_spend_budget(
 	struct opt_lower *lower)
 {
 	struct vm_masm *m;
+	vm_masm_label kept;
 
 	/* As the loop head's template reads and writes it. */
 	m = &lower->bl.masm;
+	kept = vm_masm_label_new(m);
 	vm_masm_load64(m, VM_MASM_T1, VM_MASM_RUN, (int32_t)offsetof(struct interpreter, code));
+	vm_masm_load32s(m, VM_MASM_T2, VM_MASM_T1, (int32_t)offsetof(struct vm_code, jit_budget));
+	vm_masm_branch_imm(m, VM_MASM_NE, VM_MASM_T2, 1, kept);
 	vm_masm_mov_imm32(m, VM_MASM_T2, 0);
 	vm_masm_store32(m, VM_MASM_T2, VM_MASM_T1, (int32_t)offsetof(struct vm_code, jit_budget));
+	vm_masm_bind(m, kept);
 }
 
 /*

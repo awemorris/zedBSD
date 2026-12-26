@@ -314,7 +314,7 @@ struct vm_jit_opt_entry {
  */
 struct vm_jit_versions {
 	uint32_t count;			/* the rows of entries in use */
-	int32_t given;			/* the budget the unit was given last */
+	int32_t given;			/* the budget the unit was given last; one of 1 may have been spent since */
 	struct vm_jit_opt_entry entries[VM_JIT_OPT_ENTRIES_MAX];	/* the instructions that were hot, in the order they came */
 	struct vm_jit_opt *all;		/* every version made of the region's generation */
 };

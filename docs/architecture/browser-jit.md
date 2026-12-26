@@ -542,9 +542,10 @@ them as machine code in its place (`typed-direct.c`): the checks of an int32
 and of a boolean, the sum and the difference of two int32s, their `<`, `<=`
 and `===`, the other truth, and the boxing of an int32 and of a truth; it
 calls the function for every other one. Either way the operands come from the
-frame or the plan's slots and the result goes to its slot, only past the exit
-of an operation that left. The machine code gives the function's answer for
-every input; `BROWSER_JIT_OPT_C` keeps an operation on its function.
+frame or the plan's slots, or are constants, and the result goes to its slot,
+only past the exit of an operation that left. The machine code gives the
+function's answer for every input; `BROWSER_JIT_OPT_C` keeps an operation on
+its function.
 
 ### The verifier
 
@@ -602,10 +603,11 @@ unit dies.
 **Budgets.** A unit with a sealed version at a loop head has a budget of 1, so
 that a run of the loop in the baseline code moves into it at its next head. A
 unit whose sealed versions are all calls' keeps a row's budget: the dispatcher
-enters those itself and no hot is needed. A version spends the unit's budget
-(sets it to 0) before a call, which leaves it for the baseline code once the
-callee returns, and so does a counted exit: the next loop head there enters the
-version again instead of running a round of the loop first.
+enters those itself and no hot is needed. A version spends a budget of 1 (sets
+it to 0) before a call, which leaves it for the baseline code once the callee
+returns, and so does a counted exit: the next loop head there enters the
+version again instead of running a round of the loop first. Any other budget is
+left as it is, since the unit then has no loop's version to enter.
 
 **Progress.** Every budget the hot gives a unit with versions is at least 1.
 An exit leaves the interpreter at the instruction; a loop head with a budget of

@@ -119,7 +119,7 @@ typed_direct_check_int32(
 	struct vm_masm *m;
 
 	/* The test the baseline templates make of an int32. */
-	(void)right;
+	UNUSED_PARAMETER(right);
 	m = &bl->masm;
 	vm_masm_branch(m, VM_MASM_LTU, left, VM_MASM_TAG, out);
 	vm_masm_mov(m, to, left);
@@ -137,7 +137,7 @@ typed_direct_check_bool(
 	struct vm_masm *m;
 
 	/* Any other value is above 1 once FALSE is taken away. */
-	(void)right;
+	UNUSED_PARAMETER(right);
 	m = &bl->masm;
 	vm_masm_addi(m, to, left, -(int32_t)VM_VALUE_FALSE);
 	vm_masm_branch_imm(m, VM_MASM_GTU, to, 1, out);
@@ -242,7 +242,7 @@ typed_direct_not_bool(
 	vm_masm_label out)
 {
 	/* 0 and 1 change places; no reader looks at the high bits of a BOOL. */
-	(void)right;
+	UNUSED_PARAMETER(right);
 	(void)out;
 	vm_masm_xori(&bl->masm, to, left, 1);
 }
@@ -257,7 +257,7 @@ typed_direct_box_int32(
 	vm_masm_label out)
 {
 	/* The tag above the number. */
-	(void)right;
+	UNUSED_PARAMETER(right);
 	(void)out;
 	vm_jit_bl_box_int32(bl, to, left);
 }
@@ -274,7 +274,7 @@ typed_direct_box_bool(
 	struct vm_masm *m;
 
 	/* The truth alone, then FALSE added: TRUE is the next one. */
-	(void)right;
+	UNUSED_PARAMETER(right);
 	(void)out;
 	m = &bl->masm;
 	vm_masm_zext32(m, to, left);
