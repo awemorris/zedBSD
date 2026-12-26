@@ -25,6 +25,8 @@
  * directory could not zero is passed over, and costs one failed call.
  *
  *   fat-data           a bad whole sector of a file
+ *   fat-lines-thrice   a shutdown writes every line of lines that fail three times
+ *   fat-files-thrice   the same for files whose pages fail three times
  *   fat-tail           a bad last, partial sector of a file
  *   fat-shared         a bad sector of a file beside a directory in one line
  *   fat-stale-through  a new file over bad sectors, with old bytes all around
@@ -47,6 +49,9 @@
  *   fat-fsync-told     the next fsync of each open of a file tells a failed write of
  *                      it, once
  *   fat-too-long       a write past what FAT records is refused and told to no fsync
+ *   fat-stopped-fsync  on a stopped volume of a broken disk, an fsync tells the loss
+ *                      once and then answers EROFS without asking the disk; a
+ *                      volume mounted read-only answers 0
  *
  * The volume stops only for its own sectors and the flush: the scenarios with
  * bad bytes of files check that no line says that it stopped.
@@ -71,7 +76,18 @@
 /* The sector where the data of the volume begins, past the tables. */
 #define TEST_DATA_SECTOR	2018U
 
+/* A sector far past every file of the scenarios. */
+#define TEST_FREE_SECTOR	100000U
+
+/* The files of fat-files-thrice, of one page each. */
+#define TEST_PAGE_FILES		40U
+#define TEST_PAGE_BYTES		4096U
+
 static void scenario_fat_data(void);
+static void scenario_fat_lines_thrice(void);
+static void scenario_fat_files_thrice(void);
+static unsigned shutdown_until_done(void);
+static void write_dirty_pages(void);
 static void scenario_fat_tail(void);
 static void scenario_fat_shared(void);
 static void scenario_fat_stale_through(void);
@@ -90,6 +106,9 @@ static void scenario_fat_transient(void);
 static void scenario_fat_stop_call(void);
 static void scenario_fat_fsync_told(void);
 static void scenario_fat_too_long(void);
+static void scenario_fat_stopped_fsync(void);
+static void fsync_stopped_files(void);
+static void volume_mount_flags(int flags);
 static uint64_t entry_sector(void);
 static void stopped_ends(void);
 void __wrap_kern_logf(const char *format, ...);
@@ -113,9 +132,26 @@ static unsigned given_up_said;
 static unsigned given_up_count;
 static uint64_t given_up_block;
 
+/* How fat_open() opens a file: a read-only volume takes no writable open. */
+static int open_mode = O_RDWR;
+
+/* The files of fat-stopped-fsync, open on the stopped volume. */
+#define TEST_STOPPED_FILES	5U
+
+static struct file *stopped_files[TEST_STOPPED_FILES];
+
+/* Whether the pass over the pages fsynced those files. */
+static unsigned stopped_fsyncs_run;
+
+/* The files of fat-files-thrice and whether each still has its page to write. */
+static struct file *page_files[TEST_PAGE_FILES];
+static unsigned char page_dirty[TEST_PAGE_FILES];
+
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
 	{ "fat-data", scenario_fat_data },
+	{ "fat-lines-thrice", scenario_fat_lines_thrice },
+	{ "fat-files-thrice", scenario_fat_files_thrice },
 	{ "fat-tail", scenario_fat_tail },
 	{ "fat-shared", scenario_fat_shared },
 	{ "fat-stale-through", scenario_fat_stale_through },
@@ -133,7 +169,8 @@ static const struct scenario scenarios[] = {
 	{ "fat-transient", scenario_fat_transient },
 	{ "fat-stop-call", scenario_fat_stop_call },
 	{ "fat-fsync-told", scenario_fat_fsync_told },
-	{ "fat-too-long", scenario_fat_too_long }
+	{ "fat-too-long", scenario_fat_too_long },
+	{ "fat-stopped-fsync", scenario_fat_stopped_fsync }
 };
 
 /*
@@ -197,6 +234,14 @@ __wrap_kern_logf(
 static void
 volume_mount(void)
 {
+	volume_mount_flags(0);
+}
+
+/* Mounts the volume, at /vol, with the flags of the mount. */
+static void
+volume_mount_flags(
+	int flags)
+{
 	struct fat_mount_args args;
 	struct path directory;
 
@@ -204,7 +249,7 @@ volume_mount(void)
 	args.fspec = "sda";
 	path_set(&directory, mount_root_get_ref(), &root_inode);
 	mount_release(directory.p_mount);
-	ANSWER(mount_at("fat", &directory, "vol", 0, &args, &volume), 0);
+	ANSWER(mount_at("fat", &directory, "vol", flags, &args, &volume), 0);
 	path_release(&directory);
 }
 
@@ -237,7 +282,7 @@ fat_open(
 	file->f_inode = inode;
 	file->f_vm_inode = inode;
 	file->f_ops = inode->i_fop;
-	atomic_raw_store_release((unsigned *)&file->f_flags, O_RDWR);
+	atomic_raw_store_release((unsigned *)&file->f_flags, (unsigned)open_mode);
 	CHECK(file->f_ops->open(file) == 0);
 	return file;
 }
@@ -1196,4 +1241,236 @@ scenario_fat_too_long(void)
 
 	fat_done(other);
 	fat_done(a);
+}
+
+/*
+ * Runs the barriers the write-back pass runs on the files of a sync: each
+ * answers EROFS, and none asks the disk or takes any time.
+ */
+static void
+fsync_stopped_files(
+	void)
+{
+	uint64_t before;
+	unsigned requests;
+	unsigned flushed;
+	unsigned n;
+
+	before = ticks;
+	requests = write_requests;
+	flushed = flushes;
+	for (n = 0; n < TEST_STOPPED_FILES; n++)
+		ANSWER(stopped_files[n]->f_ops->fsync(stopped_files[n]), EROFS);
+	CHECK(write_requests == requests);
+	CHECK(flushes == flushed);
+	CHECK(ticks == before);
+	stopped_fsyncs_run++;
+}
+
+/*
+ * A volume that stopped on a broken disk: each open is told of the loss once,
+ * then EROFS, without a request to the disk, so that the files of a sync(2)
+ * add nothing to the one sync of the volume.  A volume mounted read-only
+ * answers 0.
+ */
+static void
+scenario_fat_stopped_fsync(void)
+{
+	static const char *const names[TEST_STOPPED_FILES] = {
+		"f0.dat", "f1.dat", "f2.dat", "f3.dat", "f4.dat"
+	};
+	struct file *file;
+	uint64_t before;
+	unsigned requests;
+	unsigned n;
+
+	/* A volume mounted read-only has nothing to give up. */
+	volume_mount();
+	file = fat_open("r.dat", 1);
+	CHECK(fat_put(file, 100, 0xa1) == 0);
+	fat_done(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+	volume_mount_flags(MOUNT_READ_ONLY);
+	open_mode = O_RDONLY;
+	file = fat_open("r.dat", 0);
+	ANSWER(file->f_ops->fsync(file), 0);
+	fat_done(file);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+
+	/* Files that owe their records, on a disk that then takes nothing. */
+	open_mode = O_RDWR;
+	volume_mount();
+	for (n = 0; n < TEST_STOPPED_FILES; n++) {
+		stopped_files[n] = fat_open(names[n], 1);
+		CHECK(fat_put(stopped_files[n], 100, 0xa1) == 0);
+	}
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < TEST_STOPPED_FILES; n++)
+		CHECK(fat_put(stopped_files[n], 3000, 0xa2) == 0);
+	write_error = EIO;
+	flush_error = EIO;
+	fail_cost = 6000;
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	volume->m_type->stop(volume, "a test", EIO);
+	CHECK(stops_said == 1);
+
+	/* Each open is told of the loss once, and asks the disk nothing. */
+	before = ticks;
+	requests = write_requests;
+	for (n = 0; n < TEST_STOPPED_FILES; n++) {
+		ANSWER(stopped_files[n]->f_ops->fsync(stopped_files[n]), EIO);
+		ANSWER(stopped_files[n]->f_ops->fsync(stopped_files[n]), EROFS);
+	}
+	CHECK(write_requests == requests);
+	CHECK(ticks == before);
+
+	/* The files of a sync(2) add nothing to the sync of the volume, which asks the disk itself. */
+	in_pages = fsync_stopped_files;
+	pass_time(5000);
+	requests = write_requests + flushes;
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stopped_fsyncs_run == 1);
+	CHECK(write_requests + flushes > requests);
+
+	write_error = 0;
+	flush_error = 0;
+	fail_cost = 0;
+	for (n = 0; n < TEST_STOPPED_FILES; n++)
+		fat_done(stopped_files[n]);
+}
+
+/*
+ * Plays init: one preparation after another until one passes, 5 seconds apart
+ * for 12, then a minute apart.  Answers how many there were.
+ */
+static unsigned
+shutdown_until_done(void)
+{
+	unsigned tries;
+
+	for (tries = 1; tries < 100; tries++) {
+		if (system_shutdown_prepare() == 0)
+			break;
+		pass_time(kern_ms_to_ticks(tries <= 12 ? 5000 : 60000));
+	}
+	printf("%u preparations\n", tries);
+	return tries;
+}
+
+/*
+ * Lines of the cache left dirty by writes that failed, one sector of each
+ * failing three times: the shutdown goes on until every line is written.
+ */
+static void
+scenario_fat_lines_thrice(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	uint64_t at;
+	unsigned tries;
+	unsigned n;
+
+	volume_mount();
+	ANSWER(mount_sync_all(), 0);
+	kern_memset(data, 0x5c, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	fail_cost = kern_ms_to_ticks(6000);
+	for (n = 0; n < 20U; n++) {
+		at = TEST_FREE_SECTOR + (uint64_t)n * 4U * TEST_LINE_BLOCKS;
+		bad(at, 4);
+		ANSWER(disk_write_context(volume_disk, at, 1, data, &context), EIO);
+	}
+
+	tries = shutdown_until_done();
+	CHECK(tries == 10);
+	for (n = 0; n < 20U; n++)
+		CHECK(image[(TEST_FREE_SECTOR + (uint64_t)n * 4U * TEST_LINE_BLOCKS) * TEST_SECTOR] == 0x5c);
+	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
+}
+
+/* The pages of the volume's files still to be written. */
+uint64_t
+vm_object_mount_dirty_pages(
+	struct mount *mount,
+	uint64_t *files)
+{
+	uint64_t left;
+	unsigned n;
+
+	left = 0;
+	*files = 0;
+	if (mount != volume)
+		return left;
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
+		left += page_dirty[n];
+		*files += page_dirty[n] != 0;
+	}
+	return left;
+}
+
+/* Writes the dirty pages of the files, as the pass over a mount's pages does. */
+static void
+write_dirty_pages(void)
+{
+	unsigned n;
+	int error;
+	int barrier;
+
+	pages_error = 0;
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
+		if (!page_dirty[n])
+			continue;
+		error = fat_put(page_files[n], TEST_PAGE_BYTES, 0xb2);
+		if (error == 0)
+			page_dirty[n] = 0;
+		barrier = page_files[n]->f_ops->fsync(page_files[n]);
+		if (error == 0)
+			error = barrier;
+		if (pages_error == 0)
+			pages_error = error;
+		if (shutdown_limit_file(volume, error, 0))
+			return;
+	}
+}
+
+/*
+ * Forty files of one page, a sector of each failing three times: the shutdown
+ * goes on until every page is written.
+ */
+static void
+scenario_fat_files_thrice(void)
+{
+	static uint64_t at[TEST_PAGE_FILES];
+	char name[16] = "f00.dat";
+	unsigned tries;
+	unsigned n;
+
+	volume_mount();
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
+		name[1] = (char)('0' + n / 10U);
+		name[2] = (char)('0' + n % 10U);
+		page_files[n] = fat_open(name, 1);
+		CHECK(fat_put(page_files[n], TEST_PAGE_BYTES, 0xa1) == 0);
+		ANSWER(mount_sync_all(), 0);
+		at[n] = fat_find(0xa1) + 3U;
+		CHECK(fat_put(page_files[n], TEST_PAGE_BYTES, 0xa3) == 0);
+		ANSWER(mount_sync_all(), 0);
+	}
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
+		bad(at[n], 4);
+		page_dirty[n] = 1;
+	}
+	in_pages = write_dirty_pages;
+	pages_stay = 1;
+	fail_cost = kern_ms_to_ticks(1000);
+
+	tries = shutdown_until_done();
+	CHECK(tries < 100);
+	for (n = 0; n < TEST_PAGE_FILES; n++)
+		CHECK(!page_dirty[n] && image[at[n] * TEST_SECTOR] == 0xb2);
+	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
 }

@@ -46,16 +46,25 @@
  *   long-gaps           10 minutes between the tries
  *   pass-cut            the writer is in a pass when the shutdown comes
  *   revoked-late        a request takes 163 s, then the disk is gone
- *   slow-recovery       every request takes 163 s, and the disk comes back
+ *   slow-recovery       every request takes 163 s, longer than the limit: given
+ *                       up although the disk comes back, after a rest and
+ *                       two more requests where files are left to try
  *   slow-recovery-flush the same with the flush
  *   unmount-stuck       an unmount that never ends
  *   unmount-in-sync     an unmount that writes its volume when the shutdown comes
  *   readers-stuck       the speculative readers cannot be stopped
  *   sync-only           sync(2) gives nothing up
  *   short-revoked-late  revoked-late with a limit of 60 s
- *   short-slow-recovery slow-recovery with a limit of 60 s
+ *   short-slow-recovery slow-recovery with a limit of 60 s: given up the same,
+ *                       although the disk comes back
  *   short-recovered     a long request that ends in success, limit 60 s
+ *   short-recovered-clean  the same with nothing to write
+ *   lines-in-turn       a count of lines that goes down and up again is no progress
+ *   lines-after-pages   the lines are counted anew once fewer pages are left
+ *   dead-times-one-6    one file that times out for ever is given up: 6 s a failure
+ *                       (also -30 and -90, and dead-times-40-* with 40 files)
  *   short-after-long    a long limit leaves nothing to a short one
+ *   short-after-long-stuck  and nothing to one that writes nothing at all
  *   recovered-kept      recovered flushes do not give up a volume where nothing failed since
  *   writing-again-kept  a volume that writes again is not given up for old waiting
  *   finish-again        ending the writeback once more does no harm
@@ -63,6 +72,84 @@
  *   nomem-keeps-eio     an error that passes does not hide a failure nobody was
  *                       told of
  *   nomem-keeps-eio-backend  the same where the file system's barrier alone ran
+ *   healthy-first       a healthy volume waits for one file of each failing one
+ *   known-last          volumes with a failure on record are written after the others
+ *   rest-next-time      the files behind the first failed one wait for the next try
+ *   retried-kept        requests that pass when written again in the same sync
+ *                       are not charged
+ *   retried-beside-broken  the same beside one file that fails
+ *   passing-then-broken a passing error on the first file hides no broken one
+ *   passing-kept        a passing error gives nothing up
+ *   private-writer      a private volume that no bind shows is written
+ *   given-up-skipped    a volume given up is left alone by later tries
+ *   stopped-barrier-slow  no barrier of a stopped volume's file is waited for
+ *   failing-in-turn     two volumes that fail in turn still end the shutdown
+ *   late-single-failure a long gap before one more failure gives nothing up
+ *   told-once           one volume given up, one healthy: one line in the log
+ *   stop-waits          what the stop of one volume waits for is not the next one's
+ *   notice-quick        a preparation of 4 s says nothing
+ *   notice-long         one of 40 s says so at 5, 15, 25 and 35 s, the screen taken back once
+ *   notice-early-wake   a sleep that ends early says nothing before its time
+ *   notice-names        the line names the volume being written, and none between them
+ *   notice-late-end     one that ends while the screen is taken back says nothing
+ *   notice-flush        a disk flush of 40 s is said, with no volume named
+ *   notice-retry        the thread of an earlier try ends without a word
+ *   notice-no-thread    without a thread the preparation goes on as before
+ *   notice-written      what was written is said, and how long nothing was
+ *   notice-next-try     the next try goes on with the seconds and the bytes
+ *   notice-two-tries    after each try, what it wrote and what is left now
+ *   each-once-slow      40 files each fail once after 6 s: all are written
+ *   each-once           the same after 2 s
+ *   each-once-few       10 such files of 6 s
+ *   long-single         one request of 120 s: the volume rests for the files left, or is
+ *                       given up where the walk cannot tell that any is left
+ *   fail-twice          40 files each fail twice after 1 s: all are written
+ *   fail-twice-slow     the same after 2 s: nothing is written within the limit
+ *   dead-many           400 files that never take their data are given up at 65 s
+ *   advanced-then-broken  the first file fails once, the 399 behind it for ever
+ *   flush-after-progress  a flush longer than the limit, in a try that wrote on
+ *
+ * The scenarios below run over the kernel's write-back alone.  Their files are
+ * named by a pattern from the oldest: '.' healthy, '1' and '2' fail that many
+ * writes, 'x' fails for ever.  After each, what the medium holds of each file
+ * is checked against what was stored.
+ *
+ *   one-broken            a broken file first: it alone is lost (also -timeout and -slow)
+ *   one-broken-last       a broken file last, the others failing once (also -last-few)
+ *   twice-then-once       a file that fails twice before 39 that fail once
+ *   two-broken-late       two broken files the first retries meet
+ *   mapped-files          two files left mapped take no retry
+ *   mapped-behind-broken  a file dirty only through its mapping, behind a broken one
+ *   notice-recount        the lines say the files counted again when a volume is judged
+ *   notice-rest-ends      a next try that does not come is said for 2 minutes at most
+ *   many-pages            files of 32 pages apart, all broken
+ *   broken-run            a run of 20 broken files before 20 healthy ones
+ *   first-try-long        a long failure after the first try wrote on (also -once)
+ *   first-try-long-last   the last file fails late after the first try wrote on
+ *   first-request-dead    the first request takes longer than the limit
+ *   first-late-once       the first request times out once after 90 s: nothing is lost
+ *   first-late-broken     the first file times out after 90 s every time: it alone is lost
+ *   dies-midway           the disk stops taking writes after 20
+ *   two-walks             two walks in one preparation each take every file
+ *   new-while-writing     a file appears, one is dirtied again and one goes while the walk writes
+ *   one-broken-anywhere N the broken file at each place, the others failing once
+ *   random-orders N       orders made from a number: every one ends, and what is lost is summed
+ *   lines-adversary N     pages and lines that change at random at every try, over the test's own pass
+ *
+ * The lines on the screen, over either write-back; some with the threads that
+ * say them run live, each at the times it sleeps to:
+ *
+ *   notice-first          the files left and the bytes written of 40 healthy files
+ *   notice-clock          a clock set back before the first try
+ *   notice-tries          the files left after each try are that try's
+ *   quiet-request         one request of 5 minutes (live, as the next ones)
+ *   quiet-gaps            many tries with minutes between some
+ *   quiet-lines           only the buffer cache's lines left
+ *   quiet-disks           the last write of the disks takes 5 minutes
+ *   quiet-one-thread      no thread can be made from the second try on
+ *   quiet-no-thread       only the thread kept from boot
+ *   quiet-spare-then-made the thread kept from boot, then one made, then none
+ *   spare-unused          the thread kept from boot is left alone
  *
  * Build and run it with tests/shutdown-give-up-host-test.sh.
  */
@@ -106,6 +193,8 @@ char *strstr(const char *, const char *);
 void *malloc(size_t);
 void *calloc(size_t, size_t);
 void free(void *);
+unsigned long strtoul(const char *, char **, int);
+int snprintf(char *, size_t, const char *, ...);
 int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 int pthread_mutex_lock(void *);
 int pthread_mutex_unlock(void *);
@@ -127,8 +216,11 @@ int pthread_cond_broadcast(void *);
 #define FAILING(disk)	(roots[disk].i_mount->m_shutdown.failing)
 #define DROPPED(disk)	(atomic_u64_load_acquire(&roots[disk].i_mount->m_pages_dropped))
 
+/* The most pages a file of a scenario holds. */
+#define FILE_PAGES	32U
+
 /* More tries than any scenario needs. */
-#define TRIES		100U
+#define TRIES		3000U
 
 /* The most dirty pages a volume holds, one to a file. */
 #define PAGES		400U
@@ -136,12 +228,25 @@ int pthread_cond_broadcast(void *);
 /* The most writer threads the writeback makes. */
 #define WRITERS		8U
 
+/*
+ * What a scenario gives over the test's own pass, which takes the files from
+ * the oldest, and over the kernel's walk, which has an order of its own.
+ */
+#ifdef GIVE_UP_REAL_OBJECTS
+#define BY_WALK(own, kernel)	(kernel)
+#else
+#define BY_WALK(own, kernel)	(own)
+#endif
+
 enum test_disk { TEST_ROOT, TEST_ONE, TEST_TWO, TEST_PART1, TEST_PART2, TEST_DISKS };
 
 /* One dirty page of a volume, which the file of its own holds. */
 struct page_state {
 	int dirty;
 	int bad;
+	int once;		/* how many writes the bad page fails before it takes one, 0 for ever */
+	int retried;		/* a write fails and passes when written again */
+	unsigned passing;	/* how many writes still fail for want of memory */
 	unsigned failures;
 	struct writeback_budget *budget;
 };
@@ -157,6 +262,7 @@ struct volume {
 	uint64_t foreign_ms;	/* how long another thread's failing request takes after it */
 	unsigned parallel;	/* how many bad pages are written at the same time */
 	unsigned alongside;	/* requests that succeed, a second apart, before a bad page's ends */
+	unsigned lines;		/* the dirty lines the buffer cache says the disk has */
 	int flush_error;
 	uint64_t flush_ms;
 	int flush_recovers;	/* the failed flush is made good within the same sync */
@@ -168,16 +274,29 @@ struct volume {
 	unsigned stops;
 	unsigned tried;
 	unsigned syncs;
+	uint64_t barrier_ms;	/* how long a file's barrier takes on a stopped volume */
+	unsigned barriers;	/* and how many of those there were */
+	uint64_t written_at;	/* when the first page reached the medium */
+	uint64_t stop_ms;	/* how long a request fails while the volume is stopped */
 };
 
 #ifdef GIVE_UP_REAL_OBJECTS
-/* A file of one page, as the VM object holds it. */
+/* What a page of a file holds: which page it is and how often it was changed. */
+struct content {
+	unsigned disk;
+	unsigned file;
+	unsigned page;
+	unsigned version;
+};
+
+/* A file as the VM object holds it: one page, or pages every other one apart. */
 struct file_page {
 	struct vm_object object;
-	struct vm_object_page page;
+	struct vm_object_page page[FILE_PAGES];
+	unsigned char resident[FILE_PAGES];
+	unsigned pages;
 	struct inode inode;
 	struct file file;
-	int resident;
 };
 
 /* The first inode number of the files. */
@@ -191,8 +310,35 @@ atomic_uint_t object_pages;
 
 static struct file_page files[TEST_DISKS][PAGES];
 static struct file_ops file_operations;
-static char contents[KERN_PAGE_SIZE];
+
+/* What the medium took of each page; a page never written holds nothing. */
+static struct content medium[TEST_DISKS][PAGES][FILE_PAGES];
+
+/* The files written, in the order they were, and what a write of one does first. */
+static unsigned written_order[4096];
+static unsigned written_count;
+static void (*page_meanwhile)(unsigned index);
+
+/* Whether the oldest file stored is published with nothing to write. */
+static int clean_first;
+
+/* One past the file published dirty only through a writable mapping (0: none). */
+static unsigned mapped_only;
+
+/* The page whose store the first revoke of its mapping finds. */
+static struct vm_object_page *unseen_store;
+
+/* How many pages each file stored holds, and how many of the oldest are left mapped. */
+static unsigned pages_each = 1;
+static unsigned mapped_files;
+
+/* A file whose object is on the heap, so that its last reference frees it. */
+static struct file_page *doomed_file;
 #endif
+
+/* The number a numbered scenario was given. */
+static unsigned long argument_number;
+static unsigned long random_state;
 
 static struct disk disks[TEST_DISKS];
 static struct inode roots[TEST_DISKS];
@@ -209,6 +355,9 @@ static unsigned unflushed_logged;
 static int boundary_error;
 static uint64_t now_ms = 1000;
 static uint64_t first_prepare_ms;
+
+/* The time the preparations of shut_down() took, without the waits between them. */
+static uint64_t preparing_ms;
 static char path_buffer[KERN_PATH_BUFFER_BYTES];
 
 /* The threads: the test's own prepares, a writer's runs only while the other waits. */
@@ -227,6 +376,81 @@ static unsigned pass_tried;
 /* The limit the preparations of a scenario are given instead of the usual one, 0 for that one. */
 static uint64_t limit_ms;
 
+/*
+ * The threads that say a preparation lasts, which the test runs itself: how
+ * they were made, and why the next is refused.
+ */
+static struct thread notice_thread;
+static void (*notice_entry)(void *);
+static void *notice_argument;
+static unsigned notice_made;
+static unsigned notice_detached;
+static int notice_error;
+static int limit_beginning;
+
+/*
+ * The preparations begun, and those that get no thread for their lines, a bit
+ * each from the first; the last bit stands for the later ones too.
+ */
+static unsigned preparations;
+static unsigned refused;
+
+/* The thread made at boot, and how often it was started. */
+static struct thread spare_thread;
+static void (*spare_entry)(void *);
+static void *spare_argument;
+static int spare_making;
+static unsigned spare_started;
+
+/*
+ * Where a scenario asks, the threads for the lines run live: each runs only
+ * while the preparing thread waits for it, when the clock reaches the time it
+ * sleeps to.  Turn 2 and up belong to them.
+ */
+#define LIVE_NOTICES	64U
+struct live_notice {
+	void (*entry)(void *);
+	void *argument;
+	struct thread thread;
+	uint64_t wake;
+	int ended;
+};
+static struct live_notice live[LIVE_NOTICES];
+static unsigned live_count;
+static int live_notices;
+static __thread int self_turn;
+
+/* Moves the clock back as the screen is taken back. */
+static int clock_back;
+
+/* What the screen was told and when, and how often it was taken back. */
+#define NOTICE_LINES	4096U
+static char notice_line[NOTICE_LINES][400];
+static uint64_t notice_at[NOTICE_LINES];
+static unsigned notice_lines;
+static unsigned reveals;
+static unsigned lines_before_reveal;
+
+/*
+ * How a sleeping notice goes on: how often a sleep ends at once, the most one
+ * lasts (0 for all of it), the times at which the preparing thread ends a
+ * volume, begins the next and ends the preparation, and whether it ends it
+ * while the screen is taken back or tries again in the first sleep.
+ */
+static unsigned sleeps;
+static unsigned spurious;
+static uint64_t sleep_step;
+static uint64_t settle_at;
+static uint64_t volume_at;
+static uint64_t prepare_ends_at;
+static int end_in_reveal;
+static int retry_in_sleep;
+/* Whether the disk takes a page a second into each sleep. */
+static int writes_in_sleep;
+
+/* How long the first disk flush lasts, with its notice running; 0 for no time. */
+static uint64_t flush_ms;
+
 void __real_shutdown_limit_begin(uint64_t limit);
 void __wrap_shutdown_limit_begin(uint64_t limit);
 int disk_media_status(const struct disk *disk);
@@ -234,10 +458,14 @@ int disk_media_status(const struct disk *disk);
 static void setup(void);
 static void add(enum test_disk disk, const char *name, int writer_wanted);
 static void store(enum test_disk disk, unsigned count, unsigned bad);
+#ifdef GIVE_UP_REAL_OBJECTS
+static void publish(enum test_disk disk, unsigned index, struct writeback_budget *budget);
+#endif
 static void heal(enum test_disk disk);
 static void redirty(enum test_disk disk, unsigned index);
 static unsigned dirty(enum test_disk disk);
 static unsigned shut_down(uint64_t slept);
+static void two_broken_before_healthy(void);
 static unsigned number_of(const struct mount *mountp);
 static int page_write(struct mount *mountp, unsigned index);
 static void shut_down_meanwhile(void);
@@ -247,12 +475,13 @@ static void volume_stop(struct mount *mountp, const char *reason, int error);
 static int volume_writeback(struct file *file, off_t offset, size_t length);
 static int volume_wants_writer(struct mount *mountp);
 static void hand_to(int who);
+static void pass_ms(uint64_t ms);
 #ifdef GIVE_UP_REAL_OBJECTS
 static int test_file_fsync(struct file *file);
 static struct file_page *file_of_page(const struct vm_object *object);
 #else
 static void clean(struct mount *mountp, struct page_state *page, int lost);
-static int pass(struct mount *mountp);
+static int pass(struct mount *mountp, int barrier);
 #endif
 
 static const struct filesystem_type volume_type = {
@@ -291,10 +520,11 @@ slow_failure(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 1);
+	/* The first preparation ends at the first file, the second tries them all, or rests once. */
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
 	/* Given up within the limit, with every page dropped and counted. */
-	CHECK(now_ms - first_prepare_ms <= 330000);
+	CHECK(now_ms - first_prepare_ms <= BY_WALK(90000, 130000));
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1 && dirty(TEST_ONE) == 0);
 	CHECK(DROPPED(TEST_ONE) == 40);
 }
@@ -308,9 +538,9 @@ slow_failure_plain(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
-	CHECK(now_ms - first_prepare_ms <= 330000);
+	CHECK(now_ms - first_prepare_ms <= BY_WALK(90000, 130000));
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1);
 	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 40);
 }
@@ -346,10 +576,10 @@ quick_failure(void)
 	store(TEST_ONE, 3, 3);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	/* 12 gaps of 5 s and 4 of 60 s make the 300 s. */
+	/* 12 gaps of 5 s make the 60 s. */
 	tries = shut_down(0);
 
-	CHECK(tries == 17);
+	CHECK(tries == 13);
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1);
 }
 
@@ -361,7 +591,7 @@ quick_flush(void)
 	store(TEST_ONE, 3, 0);
 	volumes[TEST_ONE].flush_error = ETIMEDOUT;
 
-	CHECK(shut_down(0) == 17);
+	CHECK(shut_down(0) == 13);
 
 	CHECK(dirty(TEST_ONE) == 0);
 }
@@ -379,8 +609,8 @@ progress(void)
 
 	tries = shut_down(0);
 
-	/* 40 tries write the 40 pages; 5 gaps of 60 s after the last of them end it. */
-	CHECK(tries == 45);
+	/* The first try ends at the bad page, 40 more write the 40 others, and 6 gaps of 10 s end it. */
+	CHECK(tries == 47);
 	CHECK(volumes[TEST_ONE].stops == 1);
 }
 
@@ -397,7 +627,7 @@ other_slow(void)
 	volumes[TEST_TWO].good_limit = 100;
 
 	CHECK(system_shutdown_prepare() == EIO);
-	now_ms += 5000;
+	pass_ms(5000);
 	CHECK(system_shutdown_prepare() == EIO);
 
 	/* The other volume's time is not the failing one's. */
@@ -443,16 +673,18 @@ parallel_success(void)
 static void
 no_stop(void)
 {
+	uint64_t files_left;
+
 	without_stop = 1;
 	add(TEST_ONE, "one", 1);
 	store(TEST_ONE, 3, 3);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	CHECK(shut_down(0) == 17);
+	CHECK(shut_down(0) == 13);
 
 	/* The pages stay, and the VM counts them as what is left. */
 	CHECK(dirty(TEST_ONE) == 3 && told == 1);
-	CHECK(vm_object_mount_dirty_pages(roots[TEST_ONE].i_mount) == 3);
+	CHECK(vm_object_mount_dirty_pages(roots[TEST_ONE].i_mount, &files_left) == 3 && files_left == 3);
 }
 
 /* The same with 40 files that each fail after 30 seconds: nobody else is charged for them. */
@@ -467,9 +699,9 @@ no_stop_slow(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
-	CHECK(now_ms - first_prepare_ms <= 330000);
+	CHECK(now_ms - first_prepare_ms <= BY_WALK(90000, 130000));
 	CHECK(FAILING(TEST_ROOT) + FAILING(TEST_TWO) + FAILING(TEST_PART1) == 0);
 	CHECK(dirty(TEST_ONE) == 40 && told == 1);
 }
@@ -485,7 +717,7 @@ late_reads(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].stopped_ms = 10000;
 
-	CHECK(shut_down(0) == 17);
+	CHECK(shut_down(0) == 13);
 
 	CHECK(FAILING(TEST_ROOT) + FAILING(TEST_TWO) + FAILING(TEST_PART1) == 0);
 	/* What the volume was given up with stays. */
@@ -504,10 +736,11 @@ other_thread(void)
 
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 
-	CHECK(FAILING(TEST_ONE) == 2000);
+	/* The one file the first preparation tried. */
+	CHECK(FAILING(TEST_ONE) == 1000);
 }
 
-/* The machine slept 10 minutes between the tries: a gap counts a minute at most. */
+/* The machine slept 10 minutes between the tries: a gap counts 10 seconds at most. */
 static void
 long_gaps(void)
 {
@@ -515,7 +748,7 @@ long_gaps(void)
 	store(TEST_ONE, 1, 1);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	CHECK(shut_down(600000) == 6);
+	CHECK(shut_down(600000) == 7);
 }
 
 /* The writer is in a pass over files that each fail after 30 seconds when the shutdown comes. */
@@ -531,7 +764,7 @@ pass_cut(void)
 	writer_runs = 1;
 	hand_over_at = 1;
 	hand_to(1);
-	now_ms += 60000;
+	pass_ms(60000);
 	hand_to(1);
 	CHECK(volumes[TEST_ONE].tried == 1);
 
@@ -567,7 +800,12 @@ revoked_late(void)
 	CHECK(dirty(TEST_TWO) == 0 && gone_logged == 2 && told == 0);
 }
 
-/* Every request fails after 163 seconds and the disk comes back each time. */
+/*
+ * Every request fails after 163 seconds and the disk comes back each time: one
+ * request longer than the limit gives the volume up, although it comes back.
+ * The kernel's walk has files left to try then, so the volume rests once first,
+ * and is given up after the retried file and one more never tried have failed.
+ */
 static void
 slow_recovery(void)
 {
@@ -578,13 +816,14 @@ slow_recovery(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 163000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == BY_WALK(1, 2));
 
-	CHECK(now_ms - first_prepare_ms == 326000);
+	/* Requests longer than the limit give the volume up. */
+	CHECK(now_ms - first_prepare_ms == BY_WALK(163000, 494000));
 	CHECK(dirty(TEST_TWO) == 0 && told == 1);
 }
 
-/* The same with one failure a try: the flush. */
+/* The same with one failure a try, the flush: given up although the disk comes back. */
 static void
 slow_recovery_flush(void)
 {
@@ -592,9 +831,9 @@ slow_recovery_flush(void)
 	volumes[TEST_ONE].flush_error = ETIMEDOUT;
 	volumes[TEST_ONE].flush_ms = 163000;
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == 1);
 
-	CHECK(now_ms - first_prepare_ms == 163000 + 5000 + 163000);
+	CHECK(now_ms - first_prepare_ms == 163000);
 	CHECK(told == 1);
 }
 
@@ -695,6 +934,7 @@ sync_only(void)
 		CHECK(mount_sync_all() == ETIMEDOUT);
 
 	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0 && dirty(TEST_ONE) == 1);
+	CHECK(notice_made == 0);
 }
 
 /* A shorter limit: the disk that is gone after its last request is not given up a second time. */
@@ -718,7 +958,11 @@ short_revoked_late(void)
 	CHECK(dirty(TEST_TWO) == 0 && gone_logged == 1 && told == 0);
 }
 
-/* A shorter limit: the first request that fails takes more than it, and the volume is given up there. */
+/*
+ * A shorter limit: the first request that fails takes more than it, and the
+ * volume is given up, although the disk comes back.  As in slow-recovery, the
+ * kernel's walk first rests once, for the files it has left to try.
+ */
 static void
 short_slow_recovery(void)
 {
@@ -730,9 +974,9 @@ short_slow_recovery(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 163000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == BY_WALK(1, 2));
 
-	CHECK(now_ms - first_prepare_ms == 163000);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(163000, 494000));
 	CHECK(dirty(TEST_TWO) == 0 && told == 1);
 }
 
@@ -752,14 +996,33 @@ short_recovered(void)
 	CHECK(dirty(TEST_ONE) == 0 && volumes[TEST_ONE].stops == 0 && told == 0);
 }
 
+/*
+ * The same with nothing to write, so that the volume shows no progress either:
+ * the sync that succeeded is taken as written all the same.
+ */
+static void
+short_recovered_clean(void)
+{
+	limit_ms = 60000;
+	add(TEST_ONE, "one", 1);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_ms = 70000;
+	volumes[TEST_ONE].flush_recovers = 1;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(volumes[TEST_ONE].stops == 0 && told == 0);
+}
+
 /* A preparation that failed for a time with the long limit takes nothing from the short one. */
 static void
 short_after_long(void)
 {
+	limit_ms = 300000;
 	add(TEST_ONE, "one", 1);
 	store(TEST_ONE, 5, 5);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
-	volumes[TEST_ONE].page_ms = 20000;
+	volumes[TEST_ONE].page_ms = 70000;
 
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 	CHECK(FAILING(TEST_ONE) >= 60000 && !GAVE_UP(TEST_ONE));
@@ -778,8 +1041,31 @@ short_after_long(void)
 }
 
 /*
- * Flushes that fail and are made good within their sync spend the whole limit.
- * The next preparation, in which nothing of that volume fails, keeps it.
+ * The same when the preparation with the short limit writes nothing: its time
+ * is counted from the start all the same, and the volume is kept.
+ */
+static void
+short_after_long_stuck(void)
+{
+	limit_ms = 300000;
+	add(TEST_ONE, "one", 1);
+	store(TEST_ONE, 5, 5);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 70000;
+
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(FAILING(TEST_ONE) >= 60000 && !GAVE_UP(TEST_ONE));
+
+	limit_ms = 60000;
+	volumes[TEST_ONE].page_ms = 1000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0 && told == 0);
+}
+
+/*
+ * Flushes that fail and are made good within their sync take longer than the
+ * whole limit, and are not charged.  The next preparation, in which nothing of
+ * that volume fails, keeps it.
  */
 static void
 recovered_kept(void)
@@ -794,12 +1080,12 @@ recovered_kept(void)
 	volumes[TEST_ONE].flush_recovers = 1;
 
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
-	CHECK(FAILING(TEST_ONE) >= SHUTDOWN_LIMIT_MS && !GAVE_UP(TEST_ONE));
+	CHECK(FAILING(TEST_ONE) == 0 && !GAVE_UP(TEST_ONE));
 
 	/* The volume is well again, with a page to write; the other still fails. */
 	volumes[TEST_ONE].flush_error = 0;
 	volumes[TEST_ONE].flush_ms = 0;
-	now_ms += 5000;
+	pass_ms(5000);
 	redirty(TEST_ONE, 0);
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 
@@ -808,34 +1094,53 @@ recovered_kept(void)
 }
 
 /*
- * 16 tries that write nothing leave 240 s of waiting.  Then the disk writes
- * all but the last 3 files, which fail after 30 s each: the waiting is over,
+ * 10 tries that write nothing leave 45 s of waiting.  Then the disk writes
+ * all but the last 3 files, which fail after 15 s each: the waiting is over,
  * and the volume is not given up for it, nor charged the gap before this try.
  */
 static void
 writing_again_kept(void)
 {
 	unsigned index;
+#ifdef GIVE_UP_REAL_OBJECTS
+	unsigned tries;
+#endif
 
 	add(TEST_ONE, "one", 0);
 	store(TEST_ONE, 100, 100);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	for (index = 1; index <= 16; index++) {
+	for (index = 1; index <= 10; index++) {
 		CHECK(system_shutdown_prepare() == ETIMEDOUT);
-		now_ms += index <= 12 ? 5000 : 60000;
+		pass_ms(5000);
 	}
 	CHECK(!GAVE_UP(TEST_ONE));
 
 	heal(TEST_ONE);
 	for (index = 97; index < 100; index++)
 		volumes[TEST_ONE].page[index].bad = 1;
-	volumes[TEST_ONE].page_ms = 30000;
+	volumes[TEST_ONE].page_ms = 15000;
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#ifdef GIVE_UP_REAL_OBJECTS
+	/* The first retried file is a broken one, and the volume rests for the files still to try. */
+	CHECK(!GAVE_UP(TEST_ONE) && dirty(TEST_ONE) == 100);
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#endif
 
 	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0);
 	CHECK(dirty(TEST_ONE) == 3);
 	CHECK(roots[TEST_ONE].i_mount->m_shutdown.waiting == 0);
+
+#ifdef GIVE_UP_REAL_OBJECTS
+	/* It goes on to the end, and loses the 3 broken files alone. */
+	for (tries = 13; tries <= TRIES; tries++) {
+		pass_ms(tries - 1U <= 12U ? 5000 : 60000);
+		if (system_shutdown_prepare() == 0)
+			break;
+	}
+	CHECK(tries == 15 && DROPPED(TEST_ONE) == 3);
+#endif
 }
 
 /* Ending the writeback before a shutdown, after a volume was given up and after success does no harm. */
@@ -853,8 +1158,18 @@ finish_again(void)
 	/* Before anything began. */
 	writeback_shutdown_finish(0);
 
-	/* The first volume is given up, and the second still fails. */
+	/*
+	 * The first volume is given up at the second preparation, or the third
+	 * after a rest, and the second still fails.
+	 */
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#ifdef GIVE_UP_REAL_OBJECTS
+	CHECK(!GAVE_UP(TEST_ONE));
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#endif
 	CHECK(GAVE_UP(TEST_ONE) && !GAVE_UP(TEST_TWO));
 	writeback_shutdown_finish(0);
 
@@ -924,49 +1239,1619 @@ nomem_keeps_eio_backend(void)
 	keeps_eio(1);
 }
 
-/* A scenario by name, and whether it runs over the kernel's page write-back too. */
+/* Two failing volumes of 40 files, mounted before a healthy one. */
+static void
+two_broken_before_healthy(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	add(TEST_PART1, "part", 0);
+	store(TEST_ONE, 40, 40);
+	store(TEST_TWO, 40, 40);
+	store(TEST_PART1, 5, 0);
+	volumes[TEST_ONE].page_error = volumes[TEST_TWO].page_error = EIO;
+	volumes[TEST_ONE].page_ms = volumes[TEST_TWO].page_ms = 6000;
+}
+
+/* The healthy volume, last in the order of the mounts, waits for one file of each failing one. */
+static void
+healthy_first(void)
+{
+	two_broken_before_healthy();
+	first_prepare_ms = now_ms;
+
+	CHECK(system_shutdown_prepare() == EIO);
+
+	CHECK(volumes[TEST_PART1].written_at - first_prepare_ms == 12000);
+	CHECK(dirty(TEST_PART1) == 0 && told == 0);
+}
+
+/* The same with a failure already on the record of the two: nothing is waited for. */
+static void
+known_last(void)
+{
+	two_broken_before_healthy();
+	io_error_record(&roots[TEST_ONE].i_mount->m_write_error, EIO);
+	io_error_record(&roots[TEST_TWO].i_mount->m_write_error, EIO);
+	first_prepare_ms = now_ms;
+
+	CHECK(system_shutdown_prepare() == EIO);
+
+	CHECK(volumes[TEST_PART1].written_at == first_prepare_ms);
+	CHECK(dirty(TEST_PART1) == 0);
+}
+
+/* The first file fails once: the 5 behind it wait, and the next try writes them all. */
+static void
+rest_next_time(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 6, 1);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page[0].once = 1;
+
+	CHECK(system_shutdown_prepare() == EIO);
+	CHECK(volumes[TEST_ONE].tried == 1 && dirty(TEST_ONE) == 6);
+
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* 80 files and the flush fail 6 s each and pass when written again in the same sync: nothing is charged. */
+static void
+retried_kept(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 80, 0);
+	for (index = 0; index < 80; index++)
+		volumes[TEST_ONE].page[index].retried = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].flush_error = EIO;
+	volumes[TEST_ONE].flush_ms = 6000;
+	volumes[TEST_ONE].flush_recovers = 1;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0);
+	CHECK(volumes[TEST_ONE].stops == 0 && told == 0);
+	CHECK(FAILING(TEST_ONE) == 0);
+}
+
+/* 20 files that pass when written again in the same sync, then one that fails: only that one is charged. */
+static void
+retried_beside_broken(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 21, 0);
+	for (index = 0; index < 20; index++)
+		volumes[TEST_ONE].page[index].retried = 1;
+	volumes[TEST_ONE].page[20].bad = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+
+	CHECK(system_shutdown_prepare() == EIO);
+
+	CHECK(FAILING(TEST_ONE) == 6000);
+	CHECK(dirty(TEST_ONE) == 1 && DROPPED(TEST_ONE) == 0);
+}
+
+/* The first file is always short of memory; the 40 behind it fail after 6 s each. */
+static void
+passing_then_broken(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 41, 41);
+	volumes[TEST_ONE].page[0].bad = 0;
+	volumes[TEST_ONE].page[0].passing = 1000;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].stop_ms = 10000;
+
+	CHECK(shut_down(0) == BY_WALK(2, 3));
+
+	/* What the stop waited for is not charged to a volume given up. */
+	CHECK(GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 1 && told == 1);
+	CHECK(FAILING(TEST_ONE) >= 60000 && FAILING(TEST_ONE) <= 66000);
+	CHECK(dirty(TEST_ONE) == 0);
+}
+
+/* Two tries are short of memory for the first file, and the third writes it. */
+static void
+passing_kept(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 3, 0);
+	volumes[TEST_ONE].page[0].passing = 2;
+
+	CHECK(system_shutdown_prepare() == ENOMEM);
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == ENOMEM);
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == 0);
+
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* A volume mounted private, which no bind shows, has a writer and dirty pages. */
+static void
+private_writer(void)
+{
+	struct mount *private;
+
+	with_writer = 1;
+	CHECK(mount_private("volume", &disks[TEST_PART2], 0, NULL, &private) == 0);
+	store(TEST_PART2, 5, 0);
+
+	CHECK(system_shutdown_prepare() == 0);
+
+	CHECK(dirty(TEST_PART2) == 0 && volumes[TEST_PART2].syncs != 0);
+}
+
+/* A volume given up, whose pages stay, is not written again while another refuses the tries. */
+static void
+given_up_skipped(void)
+{
+	without_stop = 1;
+	add(TEST_ONE, "one", 0);
+	without_stop = 0;
+	add(TEST_TWO, "two", 0);
+	store(TEST_ONE, 40, 40);
+	store(TEST_TWO, 1, 0);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_TWO].flush_error = EIO;
+
+	CHECK(shut_down(0) == 13);
+
+	/* One file in the first try, 9 in the second, which gave the volume up. */
+	CHECK(volumes[TEST_ONE].tried == 10);
+	CHECK(GAVE_UP(TEST_ONE) && told == 2);
+}
+
+/* 40 files fail after 6 s each, and a barrier of the stopped volume would take 16 s. */
+static void
+stopped_barrier_slow(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 40);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].barrier_ms = 16000;
+
+	CHECK(shut_down(0) == BY_WALK(2, 3));
+
+	CHECK(GAVE_UP(TEST_ONE) && volumes[TEST_ONE].barriers == 0);
+	CHECK(preparing_ms <= 72000);
+}
+
+/* Two volumes fail at once, each at every other try. */
+static void
+failing_in_turn(void)
+{
+	unsigned tries;
+
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+
+	for (tries = 1; tries <= TRIES; tries++) {
+		volumes[TEST_ONE].flush_error = tries % 2 == 1 ? EIO : 0;
+		volumes[TEST_TWO].flush_error = tries % 2 == 0 ? EIO : 0;
+		if (system_shutdown_prepare() == 0)
+			break;
+		pass_ms(tries <= 12 ? 5000 : 60000);
+	}
+	printf("the shutdown took %u tries\n", tries);
+
+	CHECK(tries <= 26);
+}
+
+/* One try fails, and an hour later one more: the gap counts 10 seconds at most. */
+static void
+late_single_failure(void)
+{
+	add(TEST_ONE, "one", 0);
+	volumes[TEST_ONE].flush_error = EIO;
+
+	CHECK(system_shutdown_prepare() == EIO);
+	pass_ms(3600000);
+	CHECK(system_shutdown_prepare() == EIO);
+	CHECK(!GAVE_UP(TEST_ONE) && told == 0);
+
+	pass_ms(5000);
+	volumes[TEST_ONE].flush_error = 0;
+	CHECK(system_shutdown_prepare() == 0);
+}
+
+/* One volume is given up and the other healthy: the shutdown passes and says so once. */
+static void
+told_once(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	store(TEST_ONE, 1, 1);
+	store(TEST_TWO, 5, 0);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 90000;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(GAVE_UP(TEST_ONE) && !GAVE_UP(TEST_TWO) && told == 1);
+	CHECK(dirty(TEST_TWO) == 0);
+}
+
+/* The stop of the volume given up waits for a request that fails, before the next volume. */
+static void
+stop_waits(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].stop_ms = 10000;
+	volumes[TEST_TWO].flush_error = ETIMEDOUT;
+
+	CHECK(shut_down(0) == 13);
+
+	CHECK(GAVE_UP(TEST_ONE) && FAILING(TEST_TWO) == 0);
+}
+
+/* Nothing is said of a preparation that ends within 5 s. */
+static void
+notice_quick(void)
+{
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	prepare_ends_at = now_ms + 4000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 0 && reveals == 0 && sleeps == 1);
+	CHECK(notice_made == 1 && notice_detached == 1);
+}
+
+/* One that lasts is said at 5 s and every 10 s after, however early the sleeps end. */
+static void
+notice_long(void)
+{
+	uint64_t started;
+	unsigned index;
+
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	started = now_ms;
+	sleep_step = 3000;
+	prepare_ends_at = now_ms + 40000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 4 && reveals == 1 && lines_before_reveal == 0);
+	for (index = 0; index < 4; index++)
+		CHECK(notice_at[index] == started + 5000 + 10000 * index);
+	CHECK(strstr(notice_line[0], "still trying to write the disks out after 5 s: 0 KiB written, nothing in the last 5 s;") != NULL);
+	CHECK(strstr(notice_line[3], "still trying to write the disks out after 35 s: 0 KiB written, nothing in the last 35 s;") != NULL);
+}
+
+/* A sleep that ends for no reason says nothing before 5 s. */
+static void
+notice_early_wake(void)
+{
+	uint64_t started;
+
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	started = now_ms;
+	spurious = 1;
+	prepare_ends_at = now_ms + 20000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 2);
+	CHECK(notice_at[0] == started + 5000 && notice_at[1] == started + 15000);
+}
+
+/* The line names the volume being written and its disk, and no volume between two. */
+static void
+notice_names(void)
+{
+	add(TEST_ONE, "one", 0);
+	add(TEST_TWO, "two", 0);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(roots[TEST_ONE].i_mount);
+	settle_at = now_ms + 10000;
+	volume_at = now_ms + 20000;
+	prepare_ends_at = now_ms + 30000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 3);
+	CHECK(strstr(notice_line[0], "still trying to write /one (sda) after 5 s: no files left, only the volume's own records, 0 KiB written, nothing in the last 5 s;") != NULL);
+	CHECK(strstr(notice_line[1], "still trying to write the disks out after 15 s: 0 KiB written, nothing in the last 15 s;") != NULL);
+	CHECK(strstr(notice_line[2], "still trying to write /two (sdb) after 25 s: no files left, only the volume's own records, 0 KiB written, nothing in the last 25 s;") != NULL);
+}
+
+/* A preparation that ends while the screen is taken back is not said to go on. */
+static void
+notice_late_end(void)
+{
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	end_in_reveal = 1;
+	notice_entry(notice_argument);
+
+	CHECK(reveals == 1 && notice_lines == 0);
+}
+
+/* A disk flush that lasts is said too, with no volume named. */
+static void
+notice_flush(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 5, 0);
+	flush_ms = 40000;
+
+	CHECK(system_shutdown_prepare() == 0);
+
+	CHECK(notice_lines == 4 && reveals == 1);
+	for (index = 0; index < 4; index++)
+		CHECK(strstr(notice_line[index], "the disks out") != NULL);
+}
+
+/* The thread of one try that wakes in the next says nothing: that one has its own. */
+static void
+notice_retry(void)
+{
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	retry_in_sleep = 1;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 0 && sleeps == 1);
+	CHECK(notice_made == 2 && notice_detached == 2);
+}
+
+/* Without a thread nothing is said, and the volumes are written as before. */
+static void
+notice_no_thread(void)
+{
+	add(TEST_ONE, "one", 1);
+	store(TEST_ONE, 5, 0);
+	notice_error = ENOMEM;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(dirty(TEST_ONE) == 0 && notice_detached == 0 && reveals == 0);
+}
+
+/* A volume of files that each fail the given number of writes, after ms each. */
+static void
+each_fails(
+	unsigned count,
+	int failures,
+	uint64_t ms)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, count, count);
+	for (index = 0; index < count; index++)
+		volumes[TEST_ONE].page[index].once = failures;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = ms;
+}
+
+/* Every file fails once: each try writes on, and nothing is given up or dropped. */
+static void
+each_once_slow(void)
+{
+	each_fails(40, 1, 6000);
+
+	CHECK(shut_down(0) == BY_WALK(6, 7));
+
+	CHECK(now_ms - first_prepare_ms == BY_WALK(265000, 270000));
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* The same with shorter failures. */
+static void
+each_once(void)
+{
+	each_fails(40, 1, 2000);
+
+	CHECK(shut_down(0) == BY_WALK(4, 5));
+
+	CHECK(now_ms - first_prepare_ms == BY_WALK(95000, 100000));
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* The same with a few files. */
+static void
+each_once_few(void)
+{
+	each_fails(10, 1, 6000);
+
+	CHECK(shut_down(0) == BY_WALK(3, 4));
+
+	CHECK(now_ms - first_prepare_ms == BY_WALK(70000, 75000));
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/*
+ * The first request of a disk takes 120 s to fail, and the disk comes back.
+ * The kernel's walk has files left to try, so the volume rests and the next
+ * try writes them all; the test's own pass cannot tell that files are left,
+ * and gives the volume up there.
+ */
+static void
+long_single(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 1);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 120000;
+
+	CHECK(shut_down(0) == BY_WALK(1, 2));
+
+	CHECK(now_ms - first_prepare_ms == BY_WALK(120000, 125000));
+	CHECK(GAVE_UP(TEST_ONE) == BY_WALK(1, 0) && told == BY_WALK(1, 0));
+	CHECK(DROPPED(TEST_ONE) == BY_WALK(40, 0));
+}
+
+/* Files that fail twice each: the second try fails them again, but the third writes them. */
+static void
+fail_twice(void)
+{
+	each_fails(40, 2, 1000);
+
+	CHECK(shut_down(0) == 5);
+
+	CHECK(now_ms - first_prepare_ms == 100000);
+	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
+}
+
+/* The same with 2 s: a try that writes nothing reaches the limit, as a stopped disk does. */
+static void
+fail_twice_slow(void)
+{
+	each_fails(40, 2, 2000);
+
+	CHECK(shut_down(0) == BY_WALK(2, 3));
+
+	CHECK(now_ms - first_prepare_ms == BY_WALK(65000, 66000));
+	CHECK(GAVE_UP(TEST_ONE) && told == 1 && DROPPED(TEST_ONE) == 40);
+}
+
+/* 400 files that never take their data: the second try gives the volume up. */
+static void
+dead_many(void)
+{
+	each_fails(400, 0, 6000);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+
+	CHECK(shut_down(0) == BY_WALK(2, 3));
+
+	CHECK(now_ms - first_prepare_ms == BY_WALK(65000, 70000));
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/* The first file fails once, the 399 behind it for ever: one more try, then given up. */
+static void
+advanced_then_broken(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 400, 400);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 6000;
+
+	CHECK(shut_down(0) == BY_WALK(3, 5));
+
+	/*
+	 * 6 s, 54 s with one file written, 60 s with none, and two gaps; the
+	 * kernel's walk rests once more on the way.
+	 */
+	CHECK(now_ms - first_prepare_ms == BY_WALK(130000, 140000));
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/* A flush longer than the limit, in a try that wrote on, holds the shutdown. */
+static void
+flush_after_progress(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 5, 1);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	CHECK(system_shutdown_prepare() == EIO);
+
+	pass_ms(5000);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_ms = 70000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE) && dirty(TEST_ONE) == 0);
+
+	pass_ms(5000);
+	volumes[TEST_ONE].flush_error = 0;
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(volumes[TEST_ONE].stops == 0 && told == 0);
+}
+
+/*
+ * A flush that fails at once for ever, with lines that go from 4 to 5 and back:
+ * none of it is progress, so the 13th preparation gives the volume up.
+ */
+static void
+lines_in_turn(void)
+{
+	unsigned tries;
+
+	add(TEST_ONE, "one", 0);
+	volumes[TEST_ONE].flush_error = EIO;
+	for (tries = 1; tries <= 20; tries++) {
+		volumes[TEST_ONE].lines = tries % 2U != 0 ? 4U : 5U;
+		if (system_shutdown_prepare() == 0)
+			break;
+		pass_ms(5000);
+	}
+
+	CHECK(tries == 13);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/*
+ * The second preparation writes the pages while the lines grow, so the lines
+ * are counted from there: the third, with fewer of them, is still progress,
+ * and the fourth, with as many, is not.
+ */
+static void
+lines_after_pages(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 5, 1);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].lines = 1;
+	CHECK(system_shutdown_prepare() == EIO);
+
+	pass_ms(5000);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	volumes[TEST_ONE].flush_ms = 70000;
+	volumes[TEST_ONE].lines = 10;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE) && dirty(TEST_ONE) == 0);
+
+	pass_ms(5000);
+	volumes[TEST_ONE].lines = 5;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	CHECK(!GAVE_UP(TEST_ONE));
+
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == 0);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+/* So many files that all time out for ever: given up after so many seconds. */
+static void
+dead_files(
+	unsigned count,
+	uint64_t ms,
+	unsigned seconds)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, count, count);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = ms;
+
+	(void)shut_down(0);
+
+	CHECK((now_ms - first_prepare_ms) / 1000U == seconds);
+	CHECK(GAVE_UP(TEST_ONE) && told == 1);
+}
+
+static void
+dead_times_one_6(void)
+{
+	dead_files(1, 6000, 61);
+}
+
+static void
+dead_times_one_30(void)
+{
+	dead_files(1, 30000, 65);
+}
+
+static void
+dead_times_one_90(void)
+{
+	dead_files(1, 90000, 90);
+}
+
+static void
+dead_times_40_6(void)
+{
+	dead_files(40, 6000, BY_WALK(65, 70));
+}
+
+static void
+dead_times_40_30(void)
+{
+	dead_files(40, 30000, BY_WALK(65, 130));
+}
+
+static void
+dead_times_40_90(void)
+{
+	/* A request longer than the limit: the kernel's walk rests once for the files left. */
+	dead_files(40, 90000, BY_WALK(90, 275));
+}
+
+/*
+ * What was written is said, not what another thread wrote, and a disk that
+ * takes nothing is not said to be written.
+ */
+static void
+notice_written(void)
+{
+	add(TEST_ONE, "one", 0);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(roots[TEST_ONE].i_mount);
+	pass_ms(3000);
+	shutdown_limit_written(20U * 1024U * 1024U);
+	self = &writers[0];
+	shutdown_limit_written(20U * 1024U * 1024U);
+	self = &preparer;
+	prepare_ends_at = now_ms + 20000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 2);
+	CHECK(strstr(notice_line[0], "still trying to write /one (sda) after 8 s: no files left, only the volume's own records, 20 MiB written, nothing in the last 5 s;") != NULL);
+	CHECK(strstr(notice_line[1], "still trying to write /one (sda) after 18 s: no files left, only the volume's own records, 20 MiB written, nothing in the last 15 s;") != NULL);
+}
+
+/* The next try goes on with the seconds, the bytes written and what the last one left. */
+static void
+notice_next_try(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 40);
+	volumes[TEST_ONE].page_error = EIO;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].page[0].once = 1;
+	CHECK(system_shutdown_prepare() == EIO);
+	shutdown_limit_retry();
+	CHECK(notice_lines == 1);
+	CHECK(strstr(notice_line[0], "after 6 s, this try wrote 0 KiB; files left 40, about 160 KiB;") != NULL);
+
+	pass_ms(5000);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(roots[TEST_ONE].i_mount);
+	writes_in_sleep = 1;
+	prepare_ends_at = now_ms + 6000;
+	notice_entry(notice_argument);
+	writes_in_sleep = 0;
+	CHECK(notice_lines == 2);
+	CHECK(strstr(notice_line[1], "still writing /one (sda) after 16 s: files left 40 of 40 (160 KiB when this try began), 4 KiB written;") != NULL);
+	shutdown_limit_end(0);
+
+	/* One long after the last starts anew. */
+	pass_ms(600000);
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	prepare_ends_at = now_ms + 6000;
+	notice_entry(notice_argument);
+	CHECK(notice_lines == 3);
+	CHECK(strstr(notice_line[2], "still trying to write the disks out after 5 s: 0 KiB written, nothing in the last 5 s;") != NULL);
+}
+
+/* After each try the line says what that try wrote and what is left now. */
+static void
+notice_two_tries(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 40, 40);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 6000;
+	volumes[TEST_ONE].page[0].once = 1;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	shutdown_limit_retry();
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	notice_lines = 0;
+	shutdown_limit_retry();
+	CHECK(notice_lines == 1);
+	CHECK(strstr(notice_line[0], BY_WALK("after 65 s, this try wrote 4 KiB; files left 39, about 156 KiB;",
+					     "after 53 s, this try wrote 0 KiB; files left 40, about 160 KiB;")) != NULL);
+}
+
+/*
+ * The lines on the screen while a volume of 40 healthy files of 4 s each is
+ * written, the oldest file having nothing to write.
+ */
+static void
+notice_first(void)
+{
+	char expected[160];
+	unsigned written;
+	unsigned index;
+	unsigned seconds;
+
+	live_notices = 1;
+#ifdef GIVE_UP_REAL_OBJECTS
+	clean_first = 1;
+#endif
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 41, 0);
+	if (volumes[TEST_ONE].page[0].budget != NULL)
+		writeback_budget_clean(volumes[TEST_ONE].page[0].budget, KERN_PAGE_SIZE);
+	volumes[TEST_ONE].page[0].budget = NULL;
+	volumes[TEST_ONE].page[0].dirty = 0;
+	volumes[TEST_ONE].good_ms = 4000;
+
+	CHECK(shut_down(0) == 1);
+
+	CHECK(notice_lines == 16);
+	for (index = 0; index < 16; index++) {
+		seconds = 5 + 10 * index;
+		written = seconds / 4;
+		(void)snprintf(expected, sizeof(expected),
+			       "after %u s: files left %u of 40 (160 KiB when this try began), %u KiB written;",
+			       seconds, 40 - written, written * 4);
+		CHECK(strstr(notice_line[index], expected) != NULL);
+	}
+	CHECK(strstr(notice_line[0], "files left 39 of 40") != NULL);
+	CHECK(strstr(notice_line[15], "files left 2 of 40") != NULL);
+}
+
+/* A clock set back to before the first try counts no second. */
+static void
+notice_clock(void)
+{
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	clock_back = 1;
+	prepare_ends_at = now_ms + 8000;
+	notice_entry(notice_argument);
+
+	CHECK(notice_lines == 1);
+	CHECK(strstr(notice_line[0], "after 0 s: 0 KiB written;") != NULL);
+
+	/* The line after a failed try counts none either. */
+	now_ms = 500;
+	shutdown_limit_retry();
+	CHECK(notice_lines == 2 && strstr(notice_line[1], "after 0 s, this try wrote 0 KiB;") != NULL);
+}
+
+/* After each try the files left are those of that try alone. */
+static void
+notice_tries(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 2, 2);
+	volumes[TEST_ONE].page[0].once = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 6000;
+
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	shutdown_limit_retry();
+	CHECK(strstr(notice_line[notice_lines - 1U], "files left 2, about 8 KiB;") != NULL);
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	shutdown_limit_retry();
+	CHECK(strstr(notice_line[notice_lines - 1U], "files left 1, about 4 KiB;") != NULL);
+}
+
+/*
+ * Runs init's tries with the threads for the lines live, and holds that no two
+ * lines are more than 15 s apart from the start to the end, that each says not
+ * to turn the power off, and that none is said and no thread goes on once the
+ * shutdown ended.  Returns the tries.
+ */
+static unsigned
+shut_down_quietly(void)
+{
+	uint64_t last;
+	unsigned tries;
+	unsigned lines;
+	unsigned index;
+
+	live_notices = 1;
+	tries = shut_down(0);
+	CHECK(tries < TRIES);
+
+	last = first_prepare_ms;
+	for (index = 0; index < notice_lines; index++) {
+		CHECK(notice_at[index] <= last + 15000);
+		CHECK(strstr(notice_line[index], "do not turn the power off, or what is left is lost") != NULL);
+		last = notice_at[index];
+	}
+	CHECK(now_ms <= last + 15000);
+
+	lines = notice_lines;
+	pass_ms(200000);
+	CHECK(notice_lines == lines);
+	for (index = 0; index < live_count; index++)
+		CHECK(live[index].ended);
+	return tries;
+}
+
+/*
+ * One try fails and no other comes: the thread for the lines waits 2 minutes
+ * for it, saying so, and ends.
+ */
+static void
+notice_rest_ends(void)
+{
+	uint64_t failed_at;
+
+	live_notices = 1;
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 2, 1);
+	volumes[TEST_ONE].page_error = EIO;
+
+	CHECK(system_shutdown_prepare() == EIO);
+	failed_at = now_ms;
+	pass_ms(300000);
+
+	printf("lines %u\n", notice_lines);
+	CHECK(live_count == 1 && live[0].ended);
+	CHECK(notice_lines != 0 && notice_at[notice_lines - 1U] <= failed_at + 130000);
+}
+
+/* One request takes 5 minutes. */
+static void
+quiet_request(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 2, 2);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 300000;
+	(void)shut_down_quietly();
+}
+
+/* 40 files that each fail once after 30 s: many tries, with minutes between some. */
+static void
+quiet_gaps(void)
+{
+	unsigned tries;
+
+	each_fails(40, 1, 30000);
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	tries = shut_down_quietly();
+	CHECK(tries == BY_WALK(tries, 23));
+}
+
+/* Only the lines of the buffer cache are left, behind a flush that keeps failing. */
+static void
+quiet_lines(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 2, 0);
+	volumes[TEST_ONE].lines = 20;
+	volumes[TEST_ONE].flush_error = EIO;
+	volumes[TEST_ONE].flush_ms = 20000;
+	(void)shut_down_quietly();
+	CHECK(strstr(notice_line[1], "no files left, only the volume's own records") != NULL);
+}
+
+/* The last write of the disks takes 5 minutes. */
+static void
+quiet_disks(void)
+{
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 5, 0);
+	flush_ms = 300000;
+	(void)shut_down_quietly();
+	CHECK(strstr(notice_line[2], "still trying to write the disks out after 25 s") != NULL);
+}
+
+/* Four files that fail once and two that always fail, 30 s a failure. */
+static void
+four_once_two_broken(void)
+{
+	unsigned index;
+
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 6, 6);
+	for (index = 0; index < 4; index++)
+		volumes[TEST_ONE].page[index].once = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 30000;
+}
+
+/* Makes the thread the limit keeps from boot. */
+static void
+make_spare(void)
+{
+	spare_making = 1;
+	shutdown_limit_init();
+	spare_making = 0;
+}
+
+/* No thread can be made from the second try on: the first one says them all. */
+static void
+quiet_one_thread(void)
+{
+	four_once_two_broken();
+	refused = ~1U;
+	(void)shut_down_quietly();
+	CHECK(notice_made == 1 && notice_detached == 1);
+}
+
+/* No thread can be made at all: the one kept from boot says every line. */
+static void
+quiet_no_thread(void)
+{
+	make_spare();
+	four_once_two_broken();
+	refused = ~0U;
+	(void)shut_down_quietly();
+	CHECK(spare_started == 1 && notice_detached == 0);
+}
+
+/* The first try gets the thread kept from boot, the second makes one, and no later one does. */
+static void
+quiet_spare_then_made(void)
+{
+	make_spare();
+	four_once_two_broken();
+	refused = ~2U;
+	(void)shut_down_quietly();
+	CHECK(spare_started == 1 && notice_detached == 1);
+}
+
+/* While threads can be made, the one kept from boot is left alone. */
+static void
+spare_unused(void)
+{
+	make_spare();
+	four_once_two_broken();
+	(void)shut_down_quietly();
+	CHECK(spare_started == 0 && notice_detached > 1);
+}
+
+/* A number from 0 to below, from the state the order's number started. */
+static unsigned
+draw(
+	unsigned below)
+{
+	random_state = random_state * 1103515245UL + 12345UL;
+	return (unsigned)((random_state >> 16) & 0x7fffU) % below;
+}
+
+#ifdef GIVE_UP_REAL_OBJECTS
+
+/* A file for each mark of a pattern, on the first volume; returns how many. */
+static unsigned
+files_as(
+	const char *pattern,
+	int error,
+	uint64_t ms)
+{
+	struct page_state *page;
+	unsigned count;
+	unsigned index;
+
+	count = (unsigned)kern_strlen(pattern);
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, count, 0);
+	for (index = 0; index < count; index++) {
+		page = &volumes[TEST_ONE].page[index];
+		page->bad = pattern[index] != '.';
+		page->once = 0;
+		if (pattern[index] == '1')
+			page->once = 1;
+		if (pattern[index] == '2')
+			page->once = 2;
+	}
+	for (index = 0; index < mapped_files; index++)
+		files[TEST_ONE][index].object.store_mapped = 1;
+	volumes[TEST_ONE].page_error = error;
+	volumes[TEST_ONE].page_ms = ms;
+	return count;
+}
+
+/* What the medium holds of each file is what was stored, but for the pages dropped. */
+static void
+check_medium(
+	unsigned count)
+{
+	const struct content *content;
+	unsigned long differ;
+	unsigned index;
+	unsigned k;
+
+	differ = 0;
+	for (index = 0; index < count; index++) {
+		for (k = 0; k < files[TEST_ONE][index].pages; k++) {
+			content = (const struct content *)(uintptr_t)files[TEST_ONE][index].page[k].pmem.paddr;
+			if (kern_memcmp(content, &medium[TEST_ONE][index][k], sizeof(*content)) != 0)
+				differ++;
+		}
+	}
+	CHECK(differ == DROPPED(TEST_ONE));
+}
+
+/* Runs the shutdown of a pattern's files: so many tries, seconds and pages lost. */
+static void
+expect_run(
+	const char *pattern,
+	int error,
+	uint64_t ms,
+	unsigned tries,
+	unsigned seconds,
+	unsigned lost)
+{
+	unsigned count;
+	unsigned took;
+
+	count = files_as(pattern, error, ms);
+	took = shut_down(0);
+	printf("tries %u seconds %llu lost %llu\n", took,
+	       (unsigned long long)((now_ms - first_prepare_ms) / 1000U),
+	       (unsigned long long)DROPPED(TEST_ONE));
+	CHECK(took == tries);
+	CHECK((now_ms - first_prepare_ms) / 1000U == seconds);
+	CHECK(DROPPED(TEST_ONE) == lost);
+	check_medium(count);
+}
+
+/* Adds so many of one mark to a pattern. */
+static char *
+repeat(
+	char *end,
+	char mark,
+	unsigned count)
+{
+	while (count-- != 0)
+		*end++ = mark;
+	*end = '\0';
+	return end;
+}
+
+/* A pattern of up to four runs of marks. */
+static const char *
+runs(
+	char mark1,
+	unsigned count1,
+	char mark2,
+	unsigned count2,
+	char mark3,
+	unsigned count3)
+{
+	static char pattern[PAGES + 1];
+	char *end;
+
+	end = repeat(pattern, mark1, count1);
+	end = repeat(end, mark2, count2);
+	(void)repeat(end, mark3, count3);
+	return pattern;
+}
+
+static void
+one_broken(void)
+{
+	expect_run(runs('x', 1, '1', 8, '.', 31), EIO, 6000, 4, 81, 1);
+}
+
+static void
+one_broken_timeout(void)
+{
+	expect_run(runs('x', 1, '1', 7, '.', 32), ETIMEDOUT, 6000, 9, 136, 1);
+}
+
+static void
+one_broken_slow(void)
+{
+	expect_run(runs('x', 1, '.', 39, '.', 0), ETIMEDOUT, 30000, 4, 135, 1);
+}
+
+static void
+one_broken_last(void)
+{
+	expect_run(runs('1', 39, 'x', 1, '.', 0), EIO, 10000, 10, 465, 1);
+}
+
+static void
+one_broken_last_few(void)
+{
+	expect_run("111...................................1x", EIO, 10000, 5, 90, 1);
+}
+
+static void
+twice_then_once(void)
+{
+	expect_run(runs('2', 1, '1', 39, '.', 0), ETIMEDOUT, 6000, 8, 281, 0);
+}
+
+static void
+two_broken_late(void)
+{
+	expect_run("11111x11111............................x", ETIMEDOUT, 30000, 24, 1740, 2);
+}
+
+/* Two healthy files left mapped, whose mappings stay after they are written. */
+static void
+mapped_kept(void)
+{
+	mapped_files = 2;
+	expect_run(runs('.', 2, '1', 37, 'x', 1), ETIMEDOUT, 6000, 12, 331, 1);
+}
+
+/*
+ * The file behind a broken one has nothing dirty yet: what was stored through
+ * its mapping shows when the walk revokes it.  It is still left to try, so the
+ * volume rests for it and it is written.
+ */
+static void
+mapped_behind_broken(void)
+{
+	mapped_only = 2;
+	expect_run("x.", ETIMEDOUT, 90000, 2, 185, 1);
+	CHECK(unseen_store == NULL);
+}
+
+/* While the second file is written, the oldest is changed and dirty again. */
+static void
+dirty_the_oldest(
+	unsigned index)
+{
+	if (index != 1)
+		return;
+	page_meanwhile = NULL;
+	redirty(TEST_ONE, 0);
+}
+
+/*
+ * A file dirtied while the retry of a broken one lasts: judged past its time,
+ * the volume counts its files again and goes on, and the lines say the new
+ * count.
+ */
+static void
+notice_recount(void)
+{
+	unsigned index;
+	unsigned said;
+
+	live_notices = 1;
+	clean_first = 1;
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, 3, 0);
+	if (volumes[TEST_ONE].page[0].budget != NULL)
+		writeback_budget_clean(volumes[TEST_ONE].page[0].budget, KERN_PAGE_SIZE);
+	volumes[TEST_ONE].page[0].budget = NULL;
+	volumes[TEST_ONE].page[0].dirty = 0;
+	volumes[TEST_ONE].page[1].bad = 1;
+	volumes[TEST_ONE].page_error = ETIMEDOUT;
+	volumes[TEST_ONE].page_ms = 90000;
+	volumes[TEST_ONE].good_ms = 20000;
+
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	pass_ms(5000);
+	page_meanwhile = dirty_the_oldest;
+	(void)system_shutdown_prepare();
+
+	said = 0;
+	for (index = 0; index < notice_lines; index++) {
+		if (strstr(notice_line[index], "files left 3 of 3") != NULL)
+			said = 1;
+	}
+	CHECK(page_meanwhile == NULL && said == 1);
+}
+
+static void
+many_pages(void)
+{
+	pages_each = FILE_PAGES;
+	expect_run(runs('x', 40, '.', 0, '.', 0), EIO, 9000, 3, 100, 40U * FILE_PAGES);
+}
+
+static void
+broken_run(void)
+{
+	expect_run(runs('x', 20, '.', 20, '.', 0), ETIMEDOUT, 6000, 4, 135, 20);
+}
+
+static void
+first_try_long(void)
+{
+	expect_run(runs('.', 20, 'x', 1, '.', 19), ETIMEDOUT, 90000, 3, 280, 1);
+}
+
+static void
+first_try_long_once(void)
+{
+	expect_run(runs('.', 20, '1', 1, '.', 19), ETIMEDOUT, 90000, 2, 95, 0);
+}
+
+static void
+first_try_long_last(void)
+{
+	expect_run(runs('.', 20, 'x', 1, '.', 0), ETIMEDOUT, 90000, 2, 185, 1);
+}
+
+static void
+first_request_dead(void)
+{
+	/* Rests once for the 39 files left, then fails the retried one and one more. */
+	expect_run(runs('x', 40, '.', 0, '.', 0), ETIMEDOUT, 90000, 2, 275, 40);
+}
+
+/*
+ * One request that a driver retried within itself took longer than the limit:
+ * the volume rests for its files still to try, and the next try writes all.
+ */
+static void
+first_late_once(void)
+{
+	expect_run(runs('1', 1, '.', 39, '.', 0), ETIMEDOUT, 90000, 2, 95, 0);
+}
+
+/* The same from a file that stays broken: the files behind it are written, and it alone is lost. */
+static void
+first_late_broken(void)
+{
+	expect_run(runs('x', 1, '.', 39, '.', 0), ETIMEDOUT, 90000, 3, 280, 1);
+}
+
+static void
+dies_midway(void)
+{
+	expect_run(runs('.', 20, 'x', 20, '.', 0), ETIMEDOUT, 30000, 3, 130, 20);
+}
+
+/* Two walks of one volume in one preparation each take its broken file. */
+static void
+two_walks(void)
+{
+	struct mount *mountp;
+	int first;
+	int second;
+
+	(void)files_as("x", ETIMEDOUT, 1000);
+	mountp = roots[TEST_ONE].i_mount;
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(mountp);
+	first = vm_object_sync_mount_buffer(mountp, NULL, 0);
+	second = vm_object_sync_mount_buffer(mountp, NULL, 0);
+	CHECK(first == ETIMEDOUT && second == ETIMEDOUT);
+	CHECK(volumes[TEST_ONE].tried == 2);
+}
+
+/* Moves the third file's object to the heap, in its place in the registry. */
+static void
+move_to_heap(void)
+{
+	struct file_page *old;
+	struct vm_object **link;
+	unsigned k;
+
+	old = &files[TEST_ONE][2];
+	doomed_file = malloc(sizeof(*doomed_file));
+	CHECK(doomed_file != NULL);
+	kern_memcpy(doomed_file, old, sizeof(*doomed_file));
+	for (link = &shared_objects; *link != &old->object; link = &(*link)->next)
+		CHECK(*link != NULL);
+	*link = &doomed_file->object;
+	for (link = &object_hash[0]; *link != &old->object; link = &(*link)->hash_next)
+		CHECK(*link != NULL);
+	*link = &doomed_file->object;
+	doomed_file->object.dirty_pages = NULL;
+	for (k = 0; k < doomed_file->pages; k++) {
+		doomed_file->page[k].owner = &doomed_file->object;
+		doomed_file->page[k].flags = 0;
+		doomed_file->page[k].dirty_linked = 0;
+		doomed_file->page[k].dirty_generation = 0;
+		vm_object_page_dirty_mark(&doomed_file->page[k]);
+	}
+	for (k = 0; k < old->pages; k++)
+		old->resident[k] = 0;
+}
+
+/*
+ * While the third file is written, a fifth appears, the second is changed and
+ * dirty again, and the third's last other reference goes.
+ */
+static void
+other_work(
+	unsigned index)
+{
+	if (index != 2)
+		return;
+	page_meanwhile = NULL;
+	volumes[TEST_ONE].page[4].dirty = 1;
+	publish(TEST_ONE, 4, NULL);
+	redirty(TEST_ONE, 1);
+	CHECK(!refcount_put(&doomed_file->object.refs));
+}
+
+static void
+new_while_writing(void)
+{
+	unsigned index;
+	unsigned count;
+
+	count = files_as("...1", ETIMEDOUT, 1000);
+	move_to_heap();
+	page_meanwhile = other_work;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	for (index = 0; index < written_count; index++)
+		printf("written %u\n", written_order[index]);
+
+	/* The walk wrote the three there when it began, and not the one that came. */
+	CHECK(written_count == 3 && written_order[0] == 0 && written_order[1] == 1 && written_order[2] == 2);
+	CHECK(doomed_file == NULL);
+	CHECK(files[TEST_ONE][4].object.shutdown_tries == 0 && files[TEST_ONE][1].object.shutdown_tries == 1);
+
+	/* The next walk takes the new one first, then the ones tried. */
+	pass_ms(5000);
+	CHECK(system_shutdown_prepare() == 0);
+	for (index = 3; index < written_count; index++)
+		printf("then %u\n", written_order[index]);
+	CHECK(written_count == 6 && written_order[3] == 4 && written_order[4] == 3 && written_order[5] == 1);
+	CHECK(medium[TEST_ONE][1][0].version == 2);
+	CHECK(DROPPED(TEST_ONE) == 0);
+	check_medium(count + 1U);
+}
+
+/* The broken file at one place, the others failing once: the number gives place, time and error. */
+static void
+one_broken_anywhere(void)
+{
+	unsigned place;
+	unsigned count;
+	uint64_t ms;
+	int error;
+
+	place = (unsigned)(argument_number % 40U);
+	ms = (argument_number / 40U) % 2U != 0 ? 10000 : 6000;
+	error = argument_number / 80U != 0 ? EIO : ETIMEDOUT;
+	count = files_as(runs('1', place, 'x', 1, '1', 39U - place), error, ms);
+	CHECK(shut_down(0) <= TRIES);
+	CHECK(DROPPED(TEST_ONE) == 1);
+	check_medium(count);
+}
+
+/*
+ * An order made from the number: 5 to 40 files, some broken for ever, others
+ * failing once.  Prints the time of a request, the healthy files lost, the
+ * healthy and the broken ones, and the seconds.
+ */
+static void
+random_orders(void)
+{
+	static const uint64_t times[] = { 6000, 10000, 20000, 30000 };
+	static const unsigned counts[] = { 5, 10, 20, 40 };
+	static char pattern[PAGES + 1];
+	unsigned count;
+	unsigned broken;
+	unsigned once;
+	unsigned bad;
+	unsigned index;
+	uint64_t ms;
+	int error;
+
+	random_state = argument_number;
+	ms = times[argument_number % 4U];
+	(void)draw(2);
+	count = counts[draw(4)];
+	broken = draw(100);
+	broken = broken * broken / 100U;
+	once = draw(100);
+	error = draw(2) != 0 ? EIO : ETIMEDOUT;
+	bad = 0;
+	for (index = 0; index < count; index++) {
+		if (draw(100) < broken) {
+			pattern[index] = 'x';
+			bad++;
+		} else {
+			pattern[index] = draw(100) < once ? '1' : '.';
+		}
+	}
+	pattern[count] = '\0';
+	(void)files_as(pattern, error, ms);
+	CHECK(shut_down(0) <= TRIES);
+	CHECK(DROPPED(TEST_ONE) >= bad);
+	check_medium(count);
+	printf("ORDER %llu lost %llu good %u bad %u s %llu %s\n",
+	       (unsigned long long)ms,
+	       (unsigned long long)(DROPPED(TEST_ONE) - bad),
+	       count - bad,
+	       bad,
+	       (unsigned long long)((now_ms - first_prepare_ms) / 1000U),
+	       pattern);
+}
+
+#endif /* GIVE_UP_REAL_OBJECTS */
+
+/*
+ * The flush fails for ever, at once or after 70 s, while the pages that are
+ * dirty and the dirty lines of the disk change at random at every try: it
+ * ends all the same.  One that fails at once gives up after 8 to 60 tries, as
+ * the waits add up.  One that fails after 70 s is past the limit at every try,
+ * and goes on only after a try that left fewer pages or lines.  The number
+ * gives the pages, the time and the order.
+ */
+static void
+lines_adversary(void)
+{
+	struct shutdown_limit *limit;
+	uint64_t least;
+	uint64_t least_lines;
+	unsigned pages;
+	unsigned index;
+	unsigned tries;
+	int slow;
+
+	pages = (argument_number / 60U) % 2U != 0 ? 12U : 5U;
+	random_state = argument_number;
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, pages, 0);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	slow = argument_number / 120U != 0;
+	volumes[TEST_ONE].flush_ms = slow ? 70000 : 0;
+	limit = &roots[TEST_ONE].i_mount->m_shutdown;
+
+	for (tries = 1; tries <= TRIES; tries++) {
+		for (index = 0; index < pages; index++) {
+			if (draw(2) != 0)
+				redirty(TEST_ONE, index);
+			else
+				volumes[TEST_ONE].page[index].dirty = 0;
+		}
+		volumes[TEST_ONE].lines = draw(21);
+
+		/* What the try has to get under: at the first, what is dirty now. */
+		least = limit->least;
+		least_lines = limit->least_lines;
+		if (tries == 1) {
+			least = dirty(TEST_ONE);
+			least_lines = 0;
+		}
+		if (system_shutdown_prepare() == 0)
+			break;
+		if (slow)
+			CHECK(limit->least < least || limit->least_lines < least_lines);
+		pass_ms(5000);
+	}
+
+	printf("adversary tries %u\n", tries);
+	CHECK(tries <= 60);
+	if (!slow)
+		CHECK(tries >= 8);
+	CHECK(GAVE_UP(TEST_ONE));
+}
+
+/*
+ * A scenario by name, which page write-back it runs over (ONLY_OWN, BOTH or
+ * ONLY_KERNEL), and whether it takes a number.
+ */
 struct scenario {
 	const char *name;
 	void (*run)(void);
 	int real;
+	int numbered;
 };
 
+#define ONLY_OWN	0
+#define BOTH		1
+#define ONLY_KERNEL	2
+
 static const struct scenario scenarios[] = {
-	{ "healthy", healthy, 1 },
-	{ "slow-failure", slow_failure, 1 },
-	{ "slow-failure-plain", slow_failure_plain, 1 },
-	{ "others-written", others_written, 1 },
-	{ "quick-failure", quick_failure, 1 },
-	{ "quick-flush", quick_flush, 1 },
+	{ "healthy", healthy, 1, 0 },
+	{ "slow-failure", slow_failure, 1, 0 },
+	{ "slow-failure-plain", slow_failure_plain, 1, 0 },
+	{ "others-written", others_written, 1, 0 },
+	{ "quick-failure", quick_failure, 1, 0 },
+	{ "quick-flush", quick_flush, 1, 0 },
 	/* The kernel's pass cannot be held to one good page a try. */
-	{ "progress", progress, 0 },
-	{ "other-slow", other_slow, 1 },
+	{ "progress", progress, 0, 0 },
+	{ "other-slow", other_slow, 1, 0 },
 	/* The kernel's pass writes one file at a time, so no requests end together. */
-	{ "parallel", parallel, 0 },
-	{ "parallel-success", parallel_success, 1 },
-	{ "no-stop", no_stop, 1 },
-	{ "no-stop-slow", no_stop_slow, 1 },
-	{ "late-reads", late_reads, 1 },
-	{ "other-thread", other_thread, 1 },
-	{ "long-gaps", long_gaps, 1 },
-	{ "pass-cut", pass_cut, 1 },
-	{ "revoked-late", revoked_late, 1 },
-	{ "slow-recovery", slow_recovery, 1 },
-	{ "slow-recovery-flush", slow_recovery_flush, 1 },
-	{ "unmount-stuck", unmount_stuck, 1 },
-	{ "unmount-in-sync", unmount_in_sync, 1 },
-	{ "readers-stuck", readers_stuck, 1 },
-	{ "sync-only", sync_only, 1 },
-	{ "short-revoked-late", short_revoked_late, 1 },
-	{ "short-slow-recovery", short_slow_recovery, 1 },
-	{ "short-recovered", short_recovered, 1 },
-	{ "short-after-long", short_after_long, 1 },
-	{ "recovered-kept", recovered_kept, 1 },
-	{ "writing-again-kept", writing_again_kept, 1 },
-	{ "finish-again", finish_again, 1 },
-	{ "unflushed-lines", unflushed_lines, 1 },
-	{ "nomem-keeps-eio", nomem_keeps_eio, 1 },
-	{ "nomem-keeps-eio-backend", nomem_keeps_eio_backend, 1 }
+	{ "parallel", parallel, 0, 0 },
+	{ "parallel-success", parallel_success, 1, 0 },
+	{ "no-stop", no_stop, 1, 0 },
+	{ "no-stop-slow", no_stop_slow, 1, 0 },
+	{ "late-reads", late_reads, 1, 0 },
+	{ "other-thread", other_thread, 1, 0 },
+	{ "long-gaps", long_gaps, 1, 0 },
+	{ "pass-cut", pass_cut, 1, 0 },
+	{ "revoked-late", revoked_late, 1, 0 },
+	{ "slow-recovery", slow_recovery, 1, 0 },
+	{ "slow-recovery-flush", slow_recovery_flush, 1, 0 },
+	{ "unmount-stuck", unmount_stuck, 1, 0 },
+	{ "unmount-in-sync", unmount_in_sync, 1, 0 },
+	{ "readers-stuck", readers_stuck, 1, 0 },
+	{ "sync-only", sync_only, 1, 0 },
+	{ "short-revoked-late", short_revoked_late, 1, 0 },
+	{ "short-slow-recovery", short_slow_recovery, 1, 0 },
+	{ "short-recovered", short_recovered, 1, 0 },
+	{ "short-recovered-clean", short_recovered_clean, 1, 0 },
+	{ "lines-in-turn", lines_in_turn, 1, 0 },
+	{ "lines-after-pages", lines_after_pages, 1, 0 },
+	{ "dead-times-one-6", dead_times_one_6, 1, 0 },
+	{ "dead-times-one-30", dead_times_one_30, 1, 0 },
+	{ "dead-times-one-90", dead_times_one_90, 1, 0 },
+	{ "dead-times-40-6", dead_times_40_6, 1, 0 },
+	{ "dead-times-40-30", dead_times_40_30, 1, 0 },
+	{ "dead-times-40-90", dead_times_40_90, 1, 0 },
+	{ "short-after-long", short_after_long, 1, 0 },
+	{ "short-after-long-stuck", short_after_long_stuck, 1, 0 },
+	{ "recovered-kept", recovered_kept, 1, 0 },
+	{ "writing-again-kept", writing_again_kept, 1, 0 },
+	{ "finish-again", finish_again, 1, 0 },
+	{ "unflushed-lines", unflushed_lines, 1, 0 },
+	{ "nomem-keeps-eio", nomem_keeps_eio, 1, 0 },
+	{ "nomem-keeps-eio-backend", nomem_keeps_eio_backend, 1, 0 },
+	{ "healthy-first", healthy_first, 1, 0 },
+	{ "known-last", known_last, 1, 0 },
+	{ "rest-next-time", rest_next_time, 1, 0 },
+	{ "retried-kept", retried_kept, 1, 0 },
+	{ "retried-beside-broken", retried_beside_broken, 1, 0 },
+	{ "passing-then-broken", passing_then_broken, 1, 0 },
+	{ "passing-kept", passing_kept, 1, 0 },
+	{ "private-writer", private_writer, 1, 0 },
+	{ "given-up-skipped", given_up_skipped, 1, 0 },
+	{ "stopped-barrier-slow", stopped_barrier_slow, 1, 0 },
+	{ "failing-in-turn", failing_in_turn, 1, 0 },
+	{ "late-single-failure", late_single_failure, 1, 0 },
+	{ "told-once", told_once, 1, 0 },
+	{ "stop-waits", stop_waits, 1, 0 },
+	{ "notice-quick", notice_quick, 1, 0 },
+	{ "notice-long", notice_long, 1, 0 },
+	{ "notice-early-wake", notice_early_wake, 1, 0 },
+	{ "notice-names", notice_names, 1, 0 },
+	{ "notice-late-end", notice_late_end, 1, 0 },
+	{ "notice-flush", notice_flush, 1, 0 },
+	{ "notice-retry", notice_retry, 1, 0 },
+	{ "notice-written", notice_written, 1, 0 },
+	{ "notice-next-try", notice_next_try, 1, 0 },
+	{ "notice-two-tries", notice_two_tries, 1, 0 },
+	{ "notice-no-thread", notice_no_thread, 1, 0 },
+	{ "each-once-slow", each_once_slow, 1, 0 },
+	{ "each-once", each_once, 1, 0 },
+	{ "each-once-few", each_once_few, 1, 0 },
+	{ "long-single", long_single, 1, 0 },
+	{ "fail-twice", fail_twice, 1, 0 },
+	{ "fail-twice-slow", fail_twice_slow, 1, 0 },
+	{ "dead-many", dead_many, 1, 0 },
+	{ "advanced-then-broken", advanced_then_broken, 1, 0 },
+	{ "flush-after-progress", flush_after_progress, 1, 0 },
+#ifdef GIVE_UP_REAL_OBJECTS
+	{ "one-broken", one_broken, ONLY_KERNEL, 0 },
+	{ "one-broken-timeout", one_broken_timeout, ONLY_KERNEL, 0 },
+	{ "one-broken-slow", one_broken_slow, ONLY_KERNEL, 0 },
+	{ "one-broken-last", one_broken_last, ONLY_KERNEL, 0 },
+	{ "one-broken-last-few", one_broken_last_few, ONLY_KERNEL, 0 },
+	{ "twice-then-once", twice_then_once, ONLY_KERNEL, 0 },
+	{ "two-broken-late", two_broken_late, ONLY_KERNEL, 0 },
+	{ "mapped-files", mapped_kept, ONLY_KERNEL, 0 },
+	{ "mapped-behind-broken", mapped_behind_broken, ONLY_KERNEL, 0 },
+	{ "notice-recount", notice_recount, ONLY_KERNEL, 0 },
+	{ "many-pages", many_pages, ONLY_KERNEL, 0 },
+	{ "broken-run", broken_run, ONLY_KERNEL, 0 },
+	{ "first-try-long", first_try_long, ONLY_KERNEL, 0 },
+	{ "first-try-long-once", first_try_long_once, ONLY_KERNEL, 0 },
+	{ "first-try-long-last", first_try_long_last, ONLY_KERNEL, 0 },
+	{ "first-request-dead", first_request_dead, ONLY_KERNEL, 0 },
+	{ "first-late-once", first_late_once, ONLY_KERNEL, 0 },
+	{ "first-late-broken", first_late_broken, ONLY_KERNEL, 0 },
+	{ "dies-midway", dies_midway, ONLY_KERNEL, 0 },
+	{ "two-walks", two_walks, ONLY_KERNEL, 0 },
+	{ "new-while-writing", new_while_writing, ONLY_KERNEL, 0 },
+	{ "one-broken-anywhere", one_broken_anywhere, ONLY_KERNEL, 1 },
+	{ "random-orders", random_orders, ONLY_KERNEL, 1 },
+#endif
+	{ "lines-adversary", lines_adversary, ONLY_OWN, 1 },
+	{ "notice-first", notice_first, BOTH, 0 },
+	{ "notice-rest-ends", notice_rest_ends, BOTH, 0 },
+	{ "notice-clock", notice_clock, BOTH, 0 },
+	{ "notice-tries", notice_tries, BOTH, 0 },
+	{ "quiet-request", quiet_request, BOTH, 0 },
+	{ "quiet-gaps", quiet_gaps, BOTH, 0 },
+	{ "quiet-lines", quiet_lines, BOTH, 0 },
+	{ "quiet-disks", quiet_disks, BOTH, 0 },
+	{ "quiet-one-thread", quiet_one_thread, BOTH, 0 },
+	{ "quiet-no-thread", quiet_no_thread, BOTH, 0 },
+	{ "quiet-spare-then-made", quiet_spare_then_made, BOTH, 0 },
+	{ "spare-unused", spare_unused, BOTH, 0 }
 };
 
 #include "disk-media-status.inc"
@@ -979,13 +2864,18 @@ main(
 {
 	unsigned index;
 
+	if (argc >= 3)
+		argument_number = strtoul(argv[2], NULL, 10);
+
 	for (index = 0; index < sizeof(scenarios) / sizeof(scenarios[0]); index++) {
 #ifdef GIVE_UP_REAL_OBJECTS
-		if (!scenarios[index].real)
+		if (scenarios[index].real == ONLY_OWN)
 			continue;
 #endif
+		/* The names listed are those that run without a number. */
 		if (argc < 2) {
-			printf("%s\n", scenarios[index].name);
+			if (!scenarios[index].numbered)
+				printf("%s\n", scenarios[index].name);
 			continue;
 		}
 		if (kern_strcmp(argv[1], scenarios[index].name) != 0)
@@ -1011,7 +2901,10 @@ __wrap_shutdown_limit_begin(
 {
 	if (limit_ms != 0)
 		limit = limit_ms;
+	preparations++;
+	limit_beginning = 1;
 	__real_shutdown_limit_begin(limit);
+	limit_beginning = 0;
 }
 
 /* Makes the disks and mounts the root. */
@@ -1097,35 +2990,75 @@ store(
 		}
 
 #ifdef GIVE_UP_REAL_OBJECTS
-		{
-			struct file_page *file;
-
-			/* Publishes the file, with its one page dirty. */
-			file = &files[disk][index];
-			file->inode.i_mount = roots[disk].i_mount;
-			file->inode.i_ino = FIRST_INO + index;
-			refcount_init(&file->inode.i_refs, 1);
-			file->file.f_ops = &file_operations;
-			file->object.inode = &file->inode;
-			file->object.file = &file->file;
-			file->object.write_file = &file->file;
-			file->object.logical_size = KERN_PAGE_SIZE;
-			file->object.registry_generation = ++object_registry_generation;
-			refcount_init(&file->object.refs, 1);
-			file->object.next = shared_objects;
-			shared_objects = &file->object;
-			file->object.hash_next = object_hash[0];
-			object_hash[0] = &file->object;
-			file->page.owner = &file->object;
-			file->page.pmem.paddr = (hal_physaddr_t)(uintptr_t)contents;
-			file->page.pmem.size = KERN_PAGE_SIZE;
-			file->page.writeback_budget = page->budget;
-			file->resident = 1;
-			vm_object_page_dirty_mark(&file->page);
-		}
+		publish(disk, index, page->budget);
 #endif
 	}
 }
+
+#ifdef GIVE_UP_REAL_OBJECTS
+/* Publishes a file of pages_each dirty pages, each with a content of its own. */
+static void
+publish(
+	enum test_disk disk,
+	unsigned index,
+	struct writeback_budget *budget)
+{
+	struct file_page *file;
+	struct vm_object_page *page;
+	struct content *content;
+	unsigned k;
+
+	file = &files[disk][index];
+	file->pages = pages_each;
+	file->inode.i_mount = roots[disk].i_mount;
+	file->inode.i_ino = FIRST_INO + index;
+	refcount_init(&file->inode.i_refs, 1);
+	file->file.f_ops = &file_operations;
+	file->object.inode = &file->inode;
+	file->object.file = &file->file;
+	file->object.write_file = &file->file;
+	file->object.logical_size = (off_t)(file->pages * 2U - 1U) * (off_t)KERN_PAGE_SIZE;
+	file->object.registry_generation = ++object_registry_generation;
+	refcount_init(&file->object.refs, 1);
+	file->object.next = shared_objects;
+	shared_objects = &file->object;
+	file->object.hash_next = object_hash[0];
+	object_hash[0] = &file->object;
+
+	for (k = 0; k < file->pages; k++) {
+		content = calloc(1, KERN_PAGE_SIZE);
+		CHECK(content != NULL);
+		content->disk = (unsigned)disk;
+		content->file = index;
+		content->page = k;
+		content->version = 1;
+		page = &file->page[k];
+		page->owner = &file->object;
+		page->offset = (off_t)(k * 2U) * (off_t)KERN_PAGE_SIZE;
+		page->pmem.paddr = (hal_physaddr_t)(uintptr_t)content;
+		page->pmem.size = KERN_PAGE_SIZE;
+		page->writeback_budget = k == 0 ? budget : NULL;
+		file->resident[k] = 1;
+		if (clean_first && index == 0) {
+			page->writeback_budget = NULL;
+			continue;
+		}
+
+		/* One stored to through a mapping alone is dirty only once that is revoked. */
+		if (mapped_only == index + 1U) {
+			if (page->writeback_budget != NULL)
+				writeback_budget_clean(page->writeback_budget, KERN_PAGE_SIZE);
+			page->writeback_budget = NULL;
+			volumes[disk].page[index].budget = NULL;
+			page->mapping_count = 1;
+			file->object.store_mapped = 1;
+			unseen_store = page;
+			continue;
+		}
+		vm_object_page_dirty_mark(page);
+	}
+}
+#endif
 
 /* Leaves a page of a volume dirty again, after it was written. */
 static void
@@ -1135,8 +3068,9 @@ redirty(
 {
 	volumes[disk].page[index].dirty = 1;
 #ifdef GIVE_UP_REAL_OBJECTS
-	files[disk][index].page.dirty_generation = 0;
-	vm_object_page_dirty_mark(&files[disk][index].page);
+	((struct content *)(uintptr_t)files[disk][index].page[0].pmem.paddr)->version++;
+	files[disk][index].page[0].dirty_generation = 0;
+	vm_object_page_dirty_mark(&files[disk][index].page[0]);
 #endif
 }
 
@@ -1162,9 +3096,13 @@ dirty(
 	count = 0;
 	for (index = 0; index < PAGES; index++) {
 #ifdef GIVE_UP_REAL_OBJECTS
-		if (files[disk][index].resident &&
-		    (files[disk][index].page.flags & VM_OBJECT_PAGE_DIRTY) != 0)
-			count++;
+		unsigned k;
+
+		for (k = 0; k < files[disk][index].pages; k++) {
+			if (files[disk][index].resident[k] &&
+			    (files[disk][index].page[k].flags & VM_OBJECT_PAGE_DIRTY) != 0)
+				count++;
+		}
 #else
 		if (volumes[disk].page[index].dirty)
 			count++;
@@ -1178,23 +3116,40 @@ static unsigned
 shut_down(
 	uint64_t slept)
 {
+	uint64_t before;
 	unsigned tries;
+	int error;
 
 	first_prepare_ms = now_ms;
+	preparing_ms = 0;
 	for (tries = 1; tries <= TRIES; tries++) {
-		if (system_shutdown_prepare() == 0)
+		before = now_ms;
+		error = system_shutdown_prepare();
+		preparing_ms += now_ms - before;
+		if (error == 0)
 			break;
+		if (live_notices)
+			shutdown_limit_retry();
 		if (slept != 0)
-			now_ms += slept;
+			pass_ms(slept);
 		else if (tries <= 12)
-			now_ms += 5000;
+			pass_ms(5000);
 		else
-			now_ms += 60000;
+			pass_ms(60000);
 	}
 
 	printf("the shutdown took %u tries and %llu ms\n", tries,
 	       (unsigned long long)(now_ms - first_prepare_ms));
 	return tries;
+}
+
+/* A disk's dirty lines of the buffer cache, as many as the scenario says. */
+uint64_t
+buf_dirty_lines(
+	struct disk *disk)
+{
+	CHECK(disk >= disks && disk < disks + TEST_DISKS);
+	return volumes[disk - disks].lines;
 }
 
 /* The disk a mount is on. */
@@ -1227,17 +3182,32 @@ page_write(
 		return error;
 	if (volume->stopped) {
 		started = now_ms;
-		now_ms += volume->stopped_ms;
+		pass_ms(volume->stopped_ms);
 		if (volume->stopped_ms != 0)
 			shutdown_limit_request(started, EROFS);
 		return EROFS;
 	}
 
+	/* A want of memory asks the disk nothing. */
+	if (page->passing != 0) {
+		page->passing--;
+		return ENOMEM;
+	}
+
 	/* A good page is written, and the disk layer reports that too. */
 	if (!page->bad) {
+		/* One that passes when written again fails a request first. */
+		if (page->retried) {
+			started = now_ms;
+			pass_ms(volume->page_ms);
+			shutdown_limit_request(started, volume->page_error);
+		}
 		started = now_ms;
-		now_ms += volume->good_ms;
+		pass_ms(volume->good_ms);
 		shutdown_limit_request(started, 0);
+		shutdown_limit_written(KERN_PAGE_SIZE);
+		if (volume->written_at == 0)
+			volume->written_at = now_ms;
 		return 0;
 	}
 
@@ -1245,10 +3215,10 @@ page_write(
 	volume->tried++;
 	started = now_ms;
 	for (together = 0; together < volume->alongside; together++) {
-		now_ms += 1000;
+		pass_ms(1000);
 		shutdown_limit_request(started, 0);
 	}
-	now_ms += volume->page_ms;
+	pass_ms(volume->page_ms);
 	if (hand_over_at != 0 && volume->tried == (unsigned)hand_over_at)
 		hand_to(0);
 	for (together = volume->parallel; together > 1; together--)
@@ -1257,7 +3227,7 @@ page_write(
 
 	/* Another thread's request fails meanwhile. */
 	if (volume->foreign_ms != 0) {
-		now_ms += volume->foreign_ms;
+		pass_ms(volume->foreign_ms);
 		self = &writers[0];
 		shutdown_limit_request(now_ms - volume->foreign_ms, volume->page_error);
 		self = &preparer;
@@ -1266,6 +3236,13 @@ page_write(
 	/* The medium goes with the failure. */
 	if (volume->revoke)
 		disks[number_of(mountp)].d_parent->d_media_revoked = 1;
+
+	/* A page that heals takes the write after the failures it has left. */
+	if (page->once != 0) {
+		page->once--;
+		if (page->once == 0)
+			page->bad = 0;
+	}
 	return volume->page_error;
 }
 
@@ -1286,10 +3263,11 @@ clean(
 		(void)atomic_u64_fetch_add_relaxed(&mountp->m_pages_dropped, 1);
 }
 
-/* A pass over the files, asking between them what the kernel's pass asks. */
+/* A pass over the files, asking after each what the kernel's pass asks; with barriers or without. */
 static int
 pass(
-	struct mount *mountp)
+	struct mount *mountp,
+	int barrier)
 {
 	struct volume *volume;
 	struct page_state *page;
@@ -1298,6 +3276,7 @@ pass(
 	int stopped;
 	int error;
 	int first_error;
+	int over;
 
 	volume = &volumes[number_of(mountp)];
 	first_error = 0;
@@ -1308,8 +3287,6 @@ pass(
 			continue;
 		if (writeback_pass_ends())
 			return EAGAIN;
-		if (shutdown_limit_over(mountp) && without_stop)
-			return ETIMEDOUT;
 
 		/* A pass writes only so many good pages where the scenario says so. */
 		if (!page->bad && !volume->stopped &&
@@ -1321,19 +3298,29 @@ pass(
 		if (error == 0) {
 			good++;
 			clean(mountp, page, 0);
-			continue;
+		} else {
+			/* A stopped volume's page goes, and so does one that failed three times. */
+			if (stopped && error == EROFS)
+				clean(mountp, page, 1);
+			if (error == EIO && ++page->failures == 3)
+				clean(mountp, page, 1);
+			if (first_error == 0)
+				first_error = error;
 		}
 
-		/* A stopped volume's page goes, and so does one that failed three times. */
-		if (stopped && error == EROFS)
-			clean(mountp, page, 1);
-		if (error == EIO && ++page->failures == 3)
-			clean(mountp, page, 1);
-		if (first_error == 0)
-			first_error = error;
+		/* The barrier of a file on a stopped volume takes its time. */
+		if (barrier && stopped && volume->barrier_ms != 0) {
+			volume->barriers++;
+			pass_ms(volume->barrier_ms);
+		}
+
+		/* The shutdown may end the pass here. */
+		over = shutdown_limit_file(mountp, error, SHUTDOWN_FILE_DIRTY);
+		if (over)
+			return first_error;
 
 		/* The requests of a parallel write end together. */
-		if (volume->parallel != 0)
+		if (error != 0 && volume->parallel != 0)
 			return error;
 	}
 	return first_error;
@@ -1347,7 +3334,7 @@ vm_object_sync_mount_buffer(
 {
 	(void)scratch;
 	(void)capacity;
-	return pass(mountp);
+	return pass(mountp, 1);
 }
 
 int
@@ -1358,14 +3345,16 @@ vm_object_writeback_mount(
 {
 	(void)scratch;
 	(void)capacity;
-	return pass(mountp);
+	return pass(mountp, 0);
 }
 
 uint64_t
 vm_object_mount_dirty_pages(
-	struct mount *mountp)
+	struct mount *mountp,
+	uint64_t *files_left)
 {
-	return dirty((enum test_disk)number_of(mountp));
+	*files_left = dirty((enum test_disk)number_of(mountp));
+	return *files_left;
 }
 
 #else /* GIVE_UP_REAL_OBJECTS */
@@ -1389,8 +3378,13 @@ test_file_fsync(
 
 	state = (struct file_page *)((char *)file - __builtin_offsetof(struct file_page, file));
 	disk = number_of(state->inode.i_mount);
-	if (volumes[disk].stopped)
+	if (volumes[disk].stopped) {
+		if (volumes[disk].barrier_ms != 0) {
+			volumes[disk].barriers++;
+			pass_ms(volumes[disk].barrier_ms);
+		}
 		return EROFS;
+	}
 	return 0;
 }
 
@@ -1405,13 +3399,30 @@ vm_object_io_write_pages(
 	vm_object_write_fallback fallback,
 	void *argument)
 {
-	(void)run;
+	struct content *content;
+	unsigned disk;
+	unsigned index;
+	int error;
+
 	(void)length;
 	(void)context;
 	(void)fallback;
 	(void)argument;
-	CHECK(base == 0 && count == 1);
-	return page_write(target->i_mount, (unsigned)(target->i_ino - FIRST_INO));
+	CHECK(count == 1 && base == run[0]->offset);
+	disk = number_of(target->i_mount);
+	index = (unsigned)(target->i_ino - FIRST_INO);
+	if (page_meanwhile != NULL)
+		page_meanwhile(index);
+
+	/* The medium takes the content of a write that succeeds. */
+	error = page_write(target->i_mount, index);
+	if (error == 0) {
+		content = (struct content *)(uintptr_t)run[0]->pmem.paddr;
+		medium[disk][index][content->page] = *content;
+		CHECK(written_count < sizeof(written_order) / sizeof(written_order[0]));
+		written_order[written_count++] = index;
+	}
+	return error;
 }
 
 int
@@ -1447,11 +3458,14 @@ vm_object_page_at_or_after(
 	uint64_t offset)
 {
 	struct file_page *file;
+	unsigned k;
 
 	file = file_of_page(object);
-	if (offset != 0 || !file->resident)
-		return NULL;
-	return &file->page;
+	for (k = 0; k < file->pages; k++) {
+		if (file->resident[k] && (uint64_t)file->page[k].offset >= offset)
+			return &file->page[k];
+	}
+	return NULL;
 }
 
 struct vm_object_page *
@@ -1469,9 +3483,8 @@ vm_object_page_index_remove(
 {
 	struct file_page *file;
 
-	(void)page;
 	file = file_of_page(object);
-	file->resident = 0;
+	file->resident[page - file->page] = 0;
 }
 
 int
@@ -1496,7 +3509,7 @@ vm_object_clear_page_dirty_locked(
 }
 
 int vm_object_has_dirty_pages_locked(struct vm_object *object) { return object->dirty_pages != NULL; }
-void vm_object_sync_inode_end(struct vm_object *object, int error) { (void)error; vm_object_operation_end(object); (void)refcount_put(&object->refs); }
+void vm_object_sync_inode_end(struct vm_object *object, int error) { (void)error; vm_object_operation_end(object); if (refcount_put(&object->refs)) vm_object_destroy(object); }
 int vm_object_operation_begin(struct vm_object *object) { object->active_operations++; return 0; }
 void vm_object_operation_end(struct vm_object *object) { CHECK(object->active_operations != 0); object->active_operations--; }
 unsigned vm_object_operation_end_locked(struct vm_object *object) { vm_object_operation_end(object); return 0; }
@@ -1519,9 +3532,39 @@ void vm_metadata_leave(void) { }
 void vm_object_free_page(struct vm_object_page *page) { CHECK((page->flags & VM_OBJECT_PAGE_DIRTY) == 0); }
 int vm_object_wait_resize(struct vm_object *object) { (void)object; CHECK(0); return 0; }
 int vm_object_wait_registry_transition(struct vm_object *object, uint64_t sequence) { (void)object; (void)sequence; CHECK(0); return 0; }
-void vm_object_destroy(struct vm_object *object) { (void)object; CHECK(0); }
+
+/* Only the doomed object goes: it is unlinked from the registry and freed. */
+void
+vm_object_destroy(
+	struct vm_object *object)
+{
+	struct vm_object **link;
+
+	CHECK(doomed_file != NULL && object == &doomed_file->object);
+	for (link = &shared_objects; *link != object; link = &(*link)->next)
+		CHECK(*link != NULL);
+	*link = object->next;
+	for (link = &object_hash[0]; *link != object; link = &(*link)->hash_next)
+		CHECK(*link != NULL);
+	*link = object->hash_next;
+	free(doomed_file);
+	doomed_file = NULL;
+}
+
 int vm_object_cache_discard_inode(struct inode *target) { (void)target; CHECK(0); return 0; }
-int vmspace_object_page_revoke(struct vm_object_page *page, uint32_t *observed) { page->mapping_count = 0; *observed = 0; return 0; }
+int
+vmspace_object_page_revoke(
+	struct vm_object_page *page,
+	uint32_t *observed)
+{
+	page->mapping_count = 0;
+	*observed = 0;
+	if (page == unseen_store) {
+		*observed = HAL_SPACE_PAGE_DIRTY;
+		unseen_store = NULL;
+	}
+	return 0;
+}
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *pointer) { free(pointer); }
 
@@ -1567,7 +3610,7 @@ volume_sync(
 
 	if (volume->flush_error != 0) {
 		started = now_ms;
-		now_ms += volume->flush_ms;
+		pass_ms(volume->flush_ms);
 		shutdown_limit_request(started, volume->flush_error);
 		if (volume->flush_recovers)
 			return 0;
@@ -1584,10 +3627,21 @@ volume_stop(
 	const char *reason,
 	int error)
 {
+	struct volume *volume;
+	uint64_t started;
+
 	(void)reason;
 	(void)error;
-	volumes[number_of(mountp)].stops++;
-	volumes[number_of(mountp)].stopped = 1;
+	volume = &volumes[number_of(mountp)];
+	volume->stops++;
+	volume->stopped = 1;
+
+	/* The stop waits for a request that fails, as a journal that is written out does. */
+	if (volume->stop_ms != 0) {
+		started = now_ms;
+		pass_ms(volume->stop_ms);
+		shutdown_limit_request(started, EIO);
+	}
 }
 
 static int
@@ -1634,6 +3688,17 @@ bio_flush(
 	struct disk *disk)
 {
 	flushed[disk - disks]++;
+
+	/* A flush that lasts runs the notice of this preparation, which ends with it. */
+	if (flush_ms != 0 && live_notices) {
+		pass_ms(flush_ms);
+		flush_ms = 0;
+	} else if (flush_ms != 0) {
+		prepare_ends_at = now_ms + flush_ms;
+		flush_ms = 0;
+		notice_entry(notice_argument);
+	}
+
 	return disk_media_status(disk);
 }
 
@@ -1658,7 +3723,7 @@ hand_to(
 {
 	int me;
 
-	me = self != &preparer;
+	me = self_turn;
 	pthread_mutex_lock(gate);
 	turn = who;
 	pthread_cond_broadcast(turned);
@@ -1674,6 +3739,7 @@ writer_main(
 {
 	(void)argument;
 	self = &writers[0];
+	self_turn = 1;
 	pthread_mutex_lock(gate);
 	while (turn != 1)
 		pthread_cond_wait(turned, gate);
@@ -1693,6 +3759,28 @@ kthread_create(
 	unsigned long id;
 
 	(void)priority;
+
+	/* The thread the limit keeps from boot. */
+	if (spare_making) {
+		spare_entry = entry;
+		spare_argument = argument;
+		*result = &spare_thread;
+		return 0;
+	}
+
+	/* The thread a preparation asks for is run by the scenario, if at all. */
+	if (limit_beginning) {
+		if (notice_error != 0)
+			return notice_error;
+		if (refused >> (preparations > 32U ? 31U : preparations - 1U) & 1U)
+			return ENOMEM;
+		notice_entry = entry;
+		notice_argument = argument;
+		notice_made++;
+		*result = &notice_thread;
+		return 0;
+	}
+
 	CHECK(writer_count < WRITERS);
 	*result = &writers[writer_count];
 	writer_count++;
@@ -1703,6 +3791,168 @@ kthread_create(
 	writer_argument = argument;
 	CHECK(pthread_create(&id, NULL, writer_main, NULL) == 0);
 	return 0;
+}
+
+/* A live thread for the lines: it waits for its turn, and gives it back when it ends. */
+static void *
+live_main(
+	void *argument)
+{
+	struct live_notice *notice;
+
+	notice = argument;
+	self = &notice->thread;
+	self_turn = 2 + (int)(notice - live);
+	pthread_mutex_lock(gate);
+	while (turn != self_turn)
+		pthread_cond_wait(turned, gate);
+	pthread_mutex_unlock(gate);
+
+	notice->entry(notice->argument);
+
+	notice->ended = 1;
+	pthread_mutex_lock(gate);
+	turn = 0;
+	pthread_cond_broadcast(turned);
+	pthread_mutex_unlock(gate);
+	return NULL;
+}
+
+/* Starts a live thread, which runs at once up to its first sleep. */
+static void
+live_start(
+	void (*entry)(void *),
+	void *argument)
+{
+	struct live_notice *notice;
+	unsigned long id;
+
+	CHECK(live_count < LIVE_NOTICES && self_turn == 0);
+	notice = &live[live_count];
+	live_count++;
+	notice->entry = entry;
+	notice->argument = argument;
+	CHECK(pthread_create(&id, NULL, live_main, notice) == 0);
+	hand_to(2 + (int)(notice - live));
+}
+
+/*
+ * Moves the clock on.  The live threads whose sleeps end on the way run at
+ * their times, the earliest first.
+ */
+static void
+pass_ms(
+	uint64_t ms)
+{
+	struct live_notice *next;
+	uint64_t until;
+	unsigned index;
+
+	until = now_ms + ms;
+	while (self_turn == 0) {
+		next = NULL;
+		for (index = 0; index < live_count; index++) {
+			if (live[index].ended || live[index].wake > until)
+				continue;
+			if (next == NULL || live[index].wake < next->wake)
+				next = &live[index];
+		}
+		if (next == NULL)
+			break;
+		if (next->wake > now_ms)
+			now_ms = next->wake;
+		hand_to(2 + (int)(next - live));
+	}
+	now_ms = until;
+}
+
+/* Only the threads for the lines are started on their own, and not waited for. */
+void
+kern_thread_start_detached(
+	struct thread *thread)
+{
+	if (thread == &spare_thread) {
+		spare_started++;
+		if (live_notices)
+			live_start(spare_entry, spare_argument);
+		return;
+	}
+	CHECK(thread == &notice_thread);
+	notice_detached++;
+	if (live_notices)
+		live_start(notice_entry, notice_argument);
+}
+
+/* A sleep of the notice advances the clock, and lets the preparing thread go on at the times chosen. */
+void
+kern_thread_sleep_until(
+	uint64_t deadline)
+{
+	/* A live thread sleeps until the preparing thread's clock reaches its time. */
+	if (self_turn >= 2) {
+		live[self_turn - 2].wake = deadline;
+		hand_to(0);
+		return;
+	}
+
+	/* A notice that never ends is a failure. */
+	CHECK(sleeps < 64U);
+	sleeps++;
+
+	/* A sleep may end early. */
+	if (spurious != 0) {
+		spurious--;
+		return;
+	}
+	if (sleep_step != 0 && deadline > now_ms + sleep_step)
+		deadline = now_ms + sleep_step;
+
+	/* One try ends and the next begins while this thread sleeps. */
+	if (retry_in_sleep) {
+		retry_in_sleep = 0;
+		shutdown_limit_end(1);
+		shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	}
+
+	/* The disk takes a page a second into the sleep. */
+	if (writes_in_sleep) {
+		pass_ms(1000);
+		shutdown_limit_written(KERN_PAGE_SIZE);
+	}
+
+	/* A volume is written, and the next one is begun. */
+	if (settle_at != 0 && deadline >= settle_at) {
+		settle_at = 0;
+		(void)shutdown_limit_settle(roots[TEST_ONE].i_mount, 0);
+	}
+	if (volume_at != 0 && deadline >= volume_at) {
+		volume_at = 0;
+		shutdown_limit_volume(roots[TEST_TWO].i_mount);
+	}
+
+	/* The preparation ends at its time. */
+	if (prepare_ends_at != 0 && deadline >= prepare_ends_at) {
+		now_ms = prepare_ends_at;
+		prepare_ends_at = 0;
+		shutdown_limit_end(0);
+		return;
+	}
+
+	if (deadline > now_ms)
+		now_ms = deadline;
+}
+
+/* Counts the screen being taken back, during which the preparation may end. */
+void
+kern_text_reveal(
+	void)
+{
+	lines_before_reveal = notice_lines;
+	reveals++;
+	if (clock_back)
+		now_ms = 500;
+	if (end_in_reveal)
+		shutdown_limit_end(0);
 }
 
 /* A wait gives the other thread its turn. */
@@ -1748,9 +3998,13 @@ vm_object_discard_mount(
 		if (!volumes[disk].page[index].dirty)
 			continue;
 #ifdef GIVE_UP_REAL_OBJECTS
-		if (files[disk][index].resident) {
-			vm_object_clear_page_dirty_locked(&files[disk][index].page);
-			*bytes += KERN_PAGE_SIZE;
+		unsigned k;
+
+		for (k = 0; k < files[disk][index].pages; k++) {
+			if (files[disk][index].resident[k]) {
+				vm_object_clear_page_dirty_locked(&files[disk][index].page[k]);
+				*bytes += KERN_PAGE_SIZE;
+			}
 		}
 #else
 		clean(mountp, &volumes[disk].page[index], 0);
@@ -1880,6 +4134,18 @@ kern_logf(
 {
 	__builtin_va_list arguments;
 
+	/* The notice's lines are kept, to be read as the screen shows them. */
+	if (strstr(format, "shutdown: still") == format ||
+	    strstr(format, "shutdown: waiting") == format ||
+	    strstr(format, "shutdown: after") == format) {
+		CHECK(notice_lines < NOTICE_LINES);
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(notice_line[notice_lines], sizeof(notice_line[0]), format, arguments);
+		__builtin_va_end(arguments);
+		notice_at[notice_lines] = now_ms;
+		notice_lines++;
+	}
+
 	/* Some scenarios wait to read these in the log. */
 	if (strstr(format, "is gone") != NULL)
 		gone_logged++;
@@ -1960,6 +4226,11 @@ mutex_trylock(
 		control_held = mutex;
 	return 1;
 }
+
+/* What a mount of a private volume pulls in with it, which no scenario calls. */
+int cwdinfo_init(struct cwdinfo *context, const struct path *root) { (void)context; (void)root; CHECK(0); return 0; }
+void cwdinfo_destroy(struct cwdinfo *context) { (void)context; CHECK(0); }
+int namei_path_at(struct cwdinfo *context, const char *path, struct path *result) { (void)context; (void)path; (void)result; CHECK(0); return 0; }
 
 /* The small services of the kernel, which do nothing here. */
 void disk_ref(struct disk *disk) { if (disk != NULL) refcount_get(&disk->d_refs); }

@@ -19,6 +19,7 @@ ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 FAT=${FAT:-$TREE/src/kern/fs/fat.c}
 BUF=${BUF:-$TREE/src/kern/block/buf.c}
+LIMIT_C=${LIMIT_C:-$TREE/src/kern/vfs/shutdown-limit.c}
 DISK=${DISK:-$TREE/src/kern/block/disk.c}
 CC=${CC:-clang}
 mkdir -p "$ROOT/build/tmp"
@@ -66,7 +67,7 @@ fi
 
 if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -isystem "$("$CC" -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
-    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=buf_flusher_hook \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=buf_flusher_hook -Wl,--wrap=shutdown_limit_begin \
     -Wl,--wrap=kern_logf \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" -I"$TREE/src/kern/fs" \
@@ -74,7 +75,7 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     "$TREE/src/kern/block/io.c" "$TREE/src/kern/vfs/mount.c" \
     "$TREE/src/kern/vfs/inode.c" "$TREE/src/kern/vfs/file.c" \
     "$TREE/src/kern/vfs/namecache.c" "$TREE/src/kern/vfs/quota.c" \
-    "$TREE/src/kern/shutdown.c" "$TREE/src/kern/vfs/shutdown-limit.c" \
+    "$TREE/src/kern/shutdown.c" "$LIMIT_C" \
     "$ROOT/tests/fat-bad-sector-host-test.c" \
     -o "$WORK/test" >"$WORK/build.log" 2>&1; then
 	echo "BUILD FAILED (see $WORK/build.log)"

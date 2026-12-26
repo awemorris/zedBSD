@@ -4,16 +4,17 @@
 #
 # SPDX-License-Identifier: Zlib
 #
-# Breaks userland/base/ps/state.c and include/kern/wait-summary.h in ways
-# ps-state-wait-host-test.c must notice and reports each one the test fails
-# on.  Run from the top of the tree with TMPDIR set; the work goes under
+# Breaks userland/base/ps/state.c, include/kern/wait-summary.h and the system
+# device's class of a thread in ways ps-state-wait-host-test.c must notice and
+# reports each one the test fails on.  Run from the top of the tree with
+# TMPDIR set; the work goes under
 # $TMPDIR.  The last line is "ps-state-wait mutations: PASS" when every one
 # was caught.
 
 set -u
 export PATH=/usr/bin:$PATH
 work="${TMPDIR:?TMPDIR must be set}/ps-state-wait-mutants"
-mkdir -p "$work/include/kern" "$work/ps"
+mkdir -p "$work"
 missed=0
 
 # mutate NAME SOURCE OLD NEW: replaces the one text OLD in SOURCE with NEW
@@ -23,12 +24,15 @@ mutate() {
 	source=$2
 	old=$3
 	new=$4
-	rm -f "$work/include/kern/wait-summary.h" "$work/ps/state.c"
-	cp include/kern/wait-summary.h "$work/include/kern/wait-summary.h"
-	cp userland/base/ps/state.c "$work/ps/state.c"
+	tree=$work/$name
+	mkdir -p "$tree/include/kern" "$tree/userland/base/ps" "$tree/src/kern/dev"
+	cp include/kern/wait-summary.h "$tree/include/kern/wait-summary.h"
+	cp userland/base/ps/state.c userland/base/ps/state.h "$tree/userland/base/ps/"
+	cp src/kern/dev/system-device.c "$tree/src/kern/dev/system-device.c"
 	case $source in
-	*wait-summary.h) target="$work/include/kern/wait-summary.h" ;;
-	*) target="$work/ps/state.c" ;;
+	*wait-summary.h) target="$tree/include/kern/wait-summary.h" ;;
+	*system-device.c) target="$tree/src/kern/dev/system-device.c" ;;
+	*) target="$tree/userland/base/ps/state.c" ;;
 	esac
 	OLD=$old NEW=$new /usr/bin/python3 -I - "$target" <<'PY'
 import os, sys
@@ -39,18 +43,13 @@ if text.count(old) != 1:
 open(sys.argv[1], 'w').write(text.replace(old, new))
 PY
 	[ $? -eq 0 ] || { echo "SETUP FAIL $name"; missed=1; return; }
-	if ! cc -std=c99 -O1 -Wall -Wextra -I"$work/include" -Iinclude -Iuserland/base/ps \
-	    tests/ps-state-wait-host-test.c "$work/ps/state.c" \
-	    -o "$work/$name" 2>"$work/$name.log"; then
-		echo "BUILD FAIL $name (see $work/$name.log)"
+	if TREE=$tree WERROR= sh tests/ps-state-wait-host-test.sh "$tree/out" >"$work/$name.log" 2>&1; then
+		echo "SURVIVED $name"
 		missed=1
-		return
-	fi
-
-	if "$work/$name" 2>&1 | grep -q '^FAIL'; then
+	elif grep -q '^FAIL\|FAIL (' "$work/$name.log"; then
 		echo "killed $name"
 	else
-		echo "SURVIVED $name"
+		echo "BUILD FAIL $name (see $work/$name.log)"
 		missed=1
 	fi
 }
@@ -100,6 +99,10 @@ mutate live-not-counted wait-summary.h \
 	'	summary->live++;
 	if' \
 	'	if'
+
+mutate new-counted-running system-device.c \
+	'if (state == THREAD_RUNNABLE ||' \
+	'if (state == THREAD_NEW || state == THREAD_RUNNABLE ||'
 
 if [ $missed -eq 0 ]; then
 	echo "ps-state-wait mutations: PASS"

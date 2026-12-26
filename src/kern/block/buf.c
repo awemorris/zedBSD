@@ -2089,6 +2089,41 @@ buf_discard_dirty(
 	return 0;
 }
 
+/* Counts the dirty lines of a disk's range, those a journal holds too. */
+uint64_t
+buf_dirty_lines(
+	struct disk *disk)
+{
+	struct disk *leaf;
+	struct buf *buffer;
+	uint64_t start;
+	uint64_t end;
+	uint64_t count;
+	unsigned long irq;
+	int error;
+
+	/* A disk that is not there has none. */
+	error = disk_cache_range(disk, &leaf, &start, &end);
+	if (error != 0)
+		return 0;
+
+	/* Counts the leaf's dirty lines that reach into the range. */
+	count = 0;
+	irq = spin_lock_irqsave(&dirty_index_lock);
+	for (buffer = leaf->d_dirty_buffers; buffer != NULL; buffer = buffer->b_device_dirty_next) {
+		/* Leaves out a line outside the range, as a neighbour partition's. */
+		if (buffer->b_block + buffer->b_block_count <= start)
+			continue;
+		if (buffer->b_block >= end)
+			continue;
+		count++;
+	}
+	spin_unlock_irqrestore(&dirty_index_lock, irq);
+
+	/* Succeeded: the lines counted. */
+	return count;
+}
+
 /*
  * Copies the cache statistics.
  */
