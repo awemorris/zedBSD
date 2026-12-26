@@ -700,7 +700,10 @@ static unsigned svg_template_chain(const struct dom_element *root, const struct 
 static int svg_is_gradient(const struct dom_element *element);
 static int svg_is_pattern(const struct dom_element *element);
 static int svg_chain_says(const struct dom_element *const *chain, unsigned count, const char *name, const char *value);
-static void svg_chain_transform(const struct dom_element *const *chain, unsigned count, const char *name, struct svg_matrix *transform);
+static float svg_server_font_size(struct svg_run *run, const struct dom_element *element);
+static const char *svg_chain_attribute(const struct dom_element *const *chain, unsigned count, int kind, const char *name, struct wb_buffer *buffer, const struct dom_element **owner);
+static float svg_gradient_coordinate(struct svg_run *run, const struct dom_element *const *chain, unsigned count, int kind, const char *name, const char *axis, int user_space, const char *fallback);
+static void svg_chain_transform(struct svg_run *run, const struct dom_element *const *chain, unsigned count, const char *name, struct svg_matrix *transform);
 static int svg_paint_server(struct svg_canvas *canvas, const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, const struct svg_shape *shape, float margin, struct svg_gradient *gradient, struct svg_tile *tile, struct svg_source *source, uint32_t *solid, enum svg_server *server);
 static int svg_pattern_resolve(struct svg_canvas *canvas, const struct dom_element *root, const struct dom_element *named, const float bbox[4], const struct svg_matrix *matrix, const struct svg_shape *shape, float margin, struct svg_tile *tile, struct svg_matrix *inverse, enum svg_server *server);
 static int svg_pattern_hidden(struct svg_run *run, const struct dom_element *named);
@@ -3144,27 +3147,88 @@ svg_gradient_kind(
 	return -1;
 }
 
-/* Finds an attribute in the first element of a template chain that has it, among those of the kind (-1: any); NULL when none does. The text is in the buffer. */
+/* Resolves the font-size in user units of a paint server element (from CSS when present, else by inheriting attributes). */
+static float
+svg_server_font_size(
+	struct svg_run *run,
+	const struct dom_element *element)
+{
+	const struct dom_element *ancestors[SVG_DEPTH];
+	const struct css_style *computed;
+	const struct dom_node *up;
+	struct svg_style style;
+	float zoom_eff;
+	float size;
+	int hidden;
+	int count;
+	int error;
+
+	/* Without an element, the initial font size applies. */
+	if (element == NULL)
+		return 16.0f;
+
+	/* Uses the element's computed CSS font-size when CSS is active. */
+	if (run != NULL && run->scratch != NULL) {
+		error = svg_css_style(run, (struct dom_element *)element, run->scratch, &computed);
+		if (error == 0 && computed != NULL) {
+			zoom_eff = computed->zoom_eff > 0.0f ? computed->zoom_eff : 1.0f;
+			size = computed->font_size / zoom_eff;
+			if (size > 0.0f && isfinite(size))
+				return size;
+		}
+	}
+
+	/* Without CSS, walks ancestors from outermost down to resolve inherited font-size. */
+	memset(&style, 0, sizeof(style));
+	style.font_size = 16.0f;
+	hidden = 0;
+	count = 0;
+	for (up = element->node.parent;
+	     up != NULL && up->type == DOM_ELEMENT && count < SVG_DEPTH;
+	     up = up->parent) {
+		ancestors[count] = (const struct dom_element *)up;
+		count++;
+	}
+	while (count > 0) {
+		count--;
+		svg_style_read(ancestors[count], &style, &hidden, 0);
+	}
+	svg_style_read(element, &style, &hidden, 0);
+	if (style.font_size > 0.0f && isfinite(style.font_size))
+		return style.font_size;
+
+	/* Falls back to the initial 16px font size. */
+	return 16.0f;
+}
+
+/* Finds an attribute in the first element of a template chain that has it, among those of the kind (-1: any); NULL when none does. The text is in the buffer and the owning element is reported through owner when non-NULL. */
 static const char *
 svg_chain_attribute(
 	const struct dom_element *const *chain,
 	unsigned count,
 	int kind,
 	const char *name,
-	struct wb_buffer *buffer)
+	struct wb_buffer *buffer,
+	const struct dom_element **owner)
 {
 	const char *text;
 	unsigned index;
 
+	/* Checks each template element in chain order. */
 	for (index = 0; index < count; index++) {
 		if (kind >= 0 && svg_gradient_kind(chain[index]) != kind)
 			continue;
 		text = svg_attribute(chain[index], name, buffer);
-		if (text != NULL)
+		if (text != NULL) {
+			if (owner != NULL)
+				*owner = chain[index];
 			return text;
+		}
 		wb_buffer_release(buffer);
 		wb_buffer_init(buffer);
 	}
+
+	/* No element in the chain declares the attribute. */
 	return NULL;
 }
 
@@ -3180,7 +3244,7 @@ svg_chain_has(
 	int has;
 
 	wb_buffer_init(&buffer);
-	has = svg_chain_attribute(chain, count, kind, name, &buffer) != NULL;
+	has = svg_chain_attribute(chain, count, kind, name, &buffer, NULL) != NULL;
 	wb_buffer_release(&buffer);
 	return has;
 }
@@ -3188,6 +3252,7 @@ svg_chain_has(
 /* Reads one coordinate of a gradient or a pattern: a number or percentage as a fraction in the box's units, a length in the user space otherwise (axis: "x", "y" or "r"); the default is text. */
 static float
 svg_gradient_coordinate(
+	struct svg_run *run,
 	const struct dom_element *const *chain,
 	unsigned count,
 	int kind,
@@ -3196,19 +3261,26 @@ svg_gradient_coordinate(
 	int user_space,
 	const char *fallback)
 {
+	const struct dom_element *owner;
 	struct wb_buffer buffer;
 	const char *text;
 	const char *cursor;
+	float font_size;
 	float value;
 	int valid;
 
+	/* Finds the attribute and the template element that declared it. */
+	owner = NULL;
 	wb_buffer_init(&buffer);
-	text = svg_chain_attribute(chain, count, kind, name, &buffer);
-	if (text == NULL)
+	text = svg_chain_attribute(chain, count, kind, name, &buffer, &owner);
+	if (text == NULL) {
 		text = fallback;
+		owner = count > 0U ? chain[0] : NULL;
+	}
 	value = 0.0f;
 	if (user_space) {
-		value = svg_length(text, 16.0f, &valid);
+		font_size = svg_server_font_size(run, owner);
+		value = svg_length(text, font_size, &valid);
 		if (!valid)
 			value = svg_percent_length(text, axis, 0.0f);
 	} else {
@@ -3217,6 +3289,8 @@ svg_gradient_coordinate(
 			value /= 100.0f;
 	}
 	wb_buffer_release(&buffer);
+
+	/* Succeeded: the resolved coordinate value. */
 	return value;
 }
 
@@ -3390,11 +3464,11 @@ svg_gradient_resolve(
 
 	/* Its units, transform and spread: the first of the chain that gives one. */
 	user_space = svg_chain_says(chain, count, "gradientUnits", "userSpaceOnUse");
-	svg_chain_transform(chain, count, "gradientTransform", &transform);
+	svg_chain_transform(run, chain, count, "gradientTransform", &transform);
 	memset(gradient, 0, sizeof(*gradient));
 	gradient->radial = radial;
 	wb_buffer_init(&buffer);
-	text = svg_chain_attribute(chain, count, -1, "spreadMethod", &buffer);
+	text = svg_chain_attribute(chain, count, -1, "spreadMethod", &buffer, NULL);
 	if (text != NULL && strncmp(text, "reflect", 7) == 0)
 		gradient->spread = 1;
 	else if (text != NULL && strncmp(text, "repeat", 6) == 0)
@@ -3440,18 +3514,18 @@ svg_gradient_resolve(
 
 	/* The geometry. */
 	if (!radial) {
-		gradient->x1 = svg_gradient_coordinate(chain, count, 0, "x1", "x", user_space, "0%");
-		gradient->y1 = svg_gradient_coordinate(chain, count, 0, "y1", "y", user_space, "0%");
-		gradient->x2 = svg_gradient_coordinate(chain, count, 0, "x2", "x", user_space, "100%");
-		gradient->y2 = svg_gradient_coordinate(chain, count, 0, "y2", "y", user_space, "0%");
+		gradient->x1 = svg_gradient_coordinate(run, chain, count, 0, "x1", "x", user_space, "0%");
+		gradient->y1 = svg_gradient_coordinate(run, chain, count, 0, "y1", "y", user_space, "0%");
+		gradient->x2 = svg_gradient_coordinate(run, chain, count, 0, "x2", "x", user_space, "100%");
+		gradient->y2 = svg_gradient_coordinate(run, chain, count, 0, "y2", "y", user_space, "0%");
 	} else {
-		gradient->cx = svg_gradient_coordinate(chain, count, 1, "cx", "x", user_space, "50%");
-		gradient->cy = svg_gradient_coordinate(chain, count, 1, "cy", "y", user_space, "50%");
-		gradient->r = svg_gradient_coordinate(chain, count, 1, "r", "r", user_space, "50%");
+		gradient->cx = svg_gradient_coordinate(run, chain, count, 1, "cx", "x", user_space, "50%");
+		gradient->cy = svg_gradient_coordinate(run, chain, count, 1, "cy", "y", user_space, "50%");
+		gradient->r = svg_gradient_coordinate(run, chain, count, 1, "r", "r", user_space, "50%");
 		gradient->fx = svg_chain_has(chain, count, 1, "fx") ?
-		    svg_gradient_coordinate(chain, count, 1, "fx", "x", user_space, "0") : gradient->cx;
+		    svg_gradient_coordinate(run, chain, count, 1, "fx", "x", user_space, "0") : gradient->cx;
 		gradient->fy = svg_chain_has(chain, count, 1, "fy") ?
-		    svg_gradient_coordinate(chain, count, 1, "fy", "y", user_space, "0") : gradient->cy;
+		    svg_gradient_coordinate(run, chain, count, 1, "fy", "y", user_space, "0") : gradient->cy;
 
 		/* A focus outside the circle is moved to just inside it. */
 		dx = gradient->fx - gradient->cx;
@@ -3559,7 +3633,7 @@ svg_chain_says(
 
 	/* The attribute, compared with the value. */
 	wb_buffer_init(&buffer);
-	text = svg_chain_attribute(chain, count, -1, name, &buffer);
+	text = svg_chain_attribute(chain, count, -1, name, &buffer, NULL);
 	apart = 1;
 	length = strlen(value);
 	if (text != NULL)
@@ -3569,18 +3643,24 @@ svg_chain_says(
 	return says;
 }
 
-/* Reads the transform list of the first element of a template chain that has the attribute; the identity when none does or it is not one. */
+/* Reads the transform of the first element of a template chain that has a CSS transform or the transform attribute; the identity when none does or it is not valid. */
 static void
 svg_chain_transform(
+	struct svg_run *run,
 	const struct dom_element *const *chain,
 	unsigned count,
 	const char *name,
 	struct svg_matrix *transform)
 {
+	const struct css_style *computed;
 	struct wb_buffer buffer;
 	struct svg_matrix local;
 	const char *text;
+	float zoom_eff;
+	float font_size;
+	unsigned index;
 	int valid;
+	int error;
 
 	/* The identity first. */
 	transform->a = 1.0f;
@@ -3590,15 +3670,33 @@ svg_chain_transform(
 	transform->e = 0.0f;
 	transform->f = 0.0f;
 
-	/* The attribute's list, when it is valid. */
-	wb_buffer_init(&buffer);
-	text = svg_chain_attribute(chain, count, -1, name, &buffer);
-	valid = 0;
-	if (text != NULL)
-		valid = svg_matrix_parse(text, &local);
-	if (valid)
-		*transform = local;
-	wb_buffer_release(&buffer);
+	/* Checks each template element in chain order: CSS transform before the transform attribute. */
+	for (index = 0; index < count; index++) {
+		if (run != NULL && run->scratch != NULL) {
+			error = svg_css_style(run, (struct dom_element *)chain[index], run->scratch, &computed);
+			if (error == 0 && computed != NULL &&
+			    (computed->transform_op_count > 0 || computed->transform_own != 0)) {
+				zoom_eff = computed->zoom_eff > 0.0f ? computed->zoom_eff : 1.0f;
+				font_size = computed->font_size / zoom_eff;
+				if (!(font_size > 0.0f) || !isfinite(font_size))
+					font_size = 16.0f;
+				valid = svg_transform_of(chain[index], computed, font_size, &local);
+				if (valid)
+					*transform = local;
+				return;
+			}
+		}
+		wb_buffer_init(&buffer);
+		text = svg_attribute(chain[index], name, &buffer);
+		if (text != NULL) {
+			valid = svg_matrix_parse(text, &local);
+			if (valid)
+				*transform = local;
+			wb_buffer_release(&buffer);
+			return;
+		}
+		wb_buffer_release(&buffer);
+	}
 }
 
 /*
@@ -3744,10 +3842,10 @@ svg_pattern_resolve(
 	memcpy(pattern.bbox, bbox, sizeof(pattern.bbox));
 
 	/* One period of the tile; the box's units need a box. */
-	pattern.x = svg_gradient_coordinate(chain, count, -1, "x", "x", user_space, "0");
-	pattern.y = svg_gradient_coordinate(chain, count, -1, "y", "y", user_space, "0");
-	pattern.width = svg_gradient_coordinate(chain, count, -1, "width", "x", user_space, "0");
-	pattern.height = svg_gradient_coordinate(chain, count, -1, "height", "y", user_space, "0");
+	pattern.x = svg_gradient_coordinate(run, chain, count, -1, "x", "x", user_space, "0");
+	pattern.y = svg_gradient_coordinate(run, chain, count, -1, "y", "y", user_space, "0");
+	pattern.width = svg_gradient_coordinate(run, chain, count, -1, "width", "x", user_space, "0");
+	pattern.height = svg_gradient_coordinate(run, chain, count, -1, "height", "y", user_space, "0");
 	if (!user_space) {
 		*server = SVG_SERVER_INVALID;
 		if (!(bbox[2] > 0.0f) || !(bbox[3] > 0.0f))
@@ -3793,7 +3891,7 @@ svg_pattern_resolve(
 		return 0;
 
 	/* From the pattern's space to the device, and back. */
-	svg_chain_transform(chain, count, "patternTransform", &transform);
+	svg_chain_transform(run, chain, count, "patternTransform", &transform);
 	svg_matrix_multiply(&total, matrix, &transform);
 	*server = SVG_SERVER_INVALID;
 	found = svg_matrix_invert(&total, inverse);
