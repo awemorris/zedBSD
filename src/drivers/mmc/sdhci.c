@@ -166,6 +166,8 @@
  * ends at the end of the card: there it only tells of the block after.
  */
 #define CARD_OUT_OF_RANGE 0x80000000U
+#define CARD_COM_CRC_ERROR 0x00800000U
+#define CARD_ILLEGAL_COMMAND 0x00400000U
 #define CARD_ERRORS (CARD_OUT_OF_RANGE | 0x40000000U | 0x20000000U | 0x04000000U | \
 		     0x00200000U | 0x00100000U | 0x00080000U)
 
@@ -256,6 +258,12 @@
  */
 #define SD_INIT_ATTEMPTS 3U
 #define SD_INIT_PAUSE_MICROSECONDS 10000U
+
+/* How many times ACMD6 is tried after a bus error before reinitializing from CMD0. */
+#define SD_ACMD6_ATTEMPTS 3U
+
+/* How many times CMD8 is tried to survive a dropped voltage check answer. */
+#define SD_CMD8_ATTEMPTS 3U
 
 /*
  * How many CMD55s in a row an empty slot is allowed to leave unanswered
@@ -445,7 +453,8 @@ static void note_transfer(struct sdhci_unit *unit);
 static int transfer_is_recent(struct sdhci_unit *unit);
 static int reinitialize_card(struct sdhci_unit *unit);
 static void pause_bring_up(const struct sdhci_unit *unit, unsigned microseconds);
-static int controller_init(struct sdhci_unit *unit);
+static int controller_init(struct sdhci_unit *unit, int try_four_bit);
+static int configure_bus_width(struct sdhci_unit *unit, int try_four_bit);
 static int set_clock(struct sdhci_unit *unit, uint64_t target);
 static void read_long_response(const struct sdhci_unit *unit, uint32_t response[RESPONSE_WORDS]);
 static uint32_t csd_field(const uint32_t response[RESPONSE_WORDS], unsigned bit, unsigned width);
@@ -947,6 +956,7 @@ bring_up_card(
 	uint32_t status;
 	uint16_t version;
 	unsigned attempt;
+	int try_four_bit;
 	int quiet;
 	int error;
 
@@ -978,7 +988,10 @@ bring_up_card(
 
 	/* Resets the controller and brings the card to the transfer state, again after an answer that one bad bit can spoil. */
 	for (attempt = 1;; attempt++) {
-		error = controller_init(unit);
+		try_four_bit = 1;
+		if (attempt == SD_INIT_ATTEMPTS)
+			try_four_bit = 0;
+		error = controller_init(unit, try_four_bit);
 		if (error != EIO || attempt == SD_INIT_ATTEMPTS)
 			break;
 	}
@@ -1063,6 +1076,7 @@ initialize_checked(
 	int last)
 {
 	int recent;
+	int try_four_bit;
 	int error;
 
 	/* A unit given up stays given up, and a transfer meanwhile answers for the card. */
@@ -1073,7 +1087,10 @@ initialize_checked(
 		return 0;
 
 	/* Initializes the card, which only the card of the disk passes. */
-	error = controller_init(unit);
+	try_four_bit = 1;
+	if (last)
+		try_four_bit = 0;
+	error = controller_init(unit, try_four_bit);
 	if (error == 0)
 		return 0;
 
@@ -1128,12 +1145,14 @@ transfer_is_recent(
  * The card is identified at 400 kHz (CMD0, CMD8, ACMD41, CMD2, CMD3), its
  * CSD is read for its size (CMD9), it is selected (CMD7), an older card is
  * told the block length (CMD16), and the clock goes up to the transfer
- * clock.  The four-line bus is asked for last (ACMD6); a card that refuses
- * it stays on one line.
+ * clock.  The four-line bus is asked for last (ACMD6) unless try_four_bit
+ * is zero; only an explicit R1 refusal keeps the card on one line without
+ * returning an error to reinitialize from CMD0.
  */
 static int
 controller_init(
-	struct sdhci_unit *unit)
+	struct sdhci_unit *unit,
+	int try_four_bit)
 {
 	uint32_t cid[RESPONSE_WORDS];
 	uint32_t csd[RESPONSE_WORDS];
@@ -1141,8 +1160,9 @@ controller_init(
 	uint64_t blocks;
 	uint32_t structure;
 	uint32_t response;
-	uint8_t host_control;
 	uint8_t pending;
+	unsigned attempt;
+	unsigned cmd8_attempts;
 	unsigned misses;
 	int by_block;
 	int different;
@@ -1216,9 +1236,22 @@ controller_init(
 		return error;
 	}
 
-	/* Tells the card the voltage; an older card that does not answer is still tried. */
+	/* Tells the card the voltage, retrying a dropped answer unless this is a quiet look. */
+	cmd8_attempts = SD_CMD8_ATTEMPTS;
+	if (unit->quiet)
+		cmd8_attempts = 1U;
 	response = 0;
-	error = command(unit, 8, CMD8_ARGUMENT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
+	error = 0;
+	for (attempt = 0; attempt < cmd8_attempts; attempt++) {
+		response = 0;
+		error = command(unit, 8, CMD8_ARGUMENT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
+		if (error == 0 && response == CMD8_ARGUMENT)
+			break;
+		if (error == ETIMEDOUT)
+			break;
+	}
+
+	/* Logs the CMD8 outcome; an older card that does not answer is still tried with ACMD41. */
 	if (error != 0 && !unit->quiet) {
 		kern_logf("sdhci: CMD8 error=%u irq=%x\n",
 			  (unsigned)error,
@@ -1399,17 +1432,73 @@ controller_init(
 		return error;
 	}
 
-	/* Asks for the four-line bus; a card that refuses it stays on one line. */
-	unit->card.bus_width = 1U;
-	error = app_command(unit, 6, ACMD6_FOUR_BIT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, NULL);
-	if (error == 0) {
-		host_control = read_register8(unit, REG_HOST_CONTROL);
-		host_control |= HOST_CONTROL_FOUR_BIT;
-		write_register8(unit, REG_HOST_CONTROL, host_control);
-		unit->card.bus_width = 4U;
-	}
+	/* Configures the bus width, asking for four lines unless this is the last try. */
+	error = configure_bus_width(unit, try_four_bit);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the card is in the transfer state. */
+	return 0;
+}
+
+/*
+ * Configures the bus width, asking the card for four lines unless this is
+ * the last initialization try.
+ */
+static int
+configure_bus_width(
+	struct sdhci_unit *unit,
+	int try_four_bit)
+{
+	uint32_t response;
+	uint32_t card_errors;
+	uint8_t host_control;
+	unsigned attempt;
+	int error;
+
+	/* Starts on one line, matching the card after CMD0. */
+	host_control = read_register8(unit, REG_HOST_CONTROL);
+	host_control &= (uint8_t)~HOST_CONTROL_FOUR_BIT;
+	write_register8(unit, REG_HOST_CONTROL, host_control);
+	unit->card.bus_width = 1U;
+
+	/* The last initialization try stays on one line so a dropped ACMD6 never loses the card. */
+	if (!try_four_bit)
+		return 0;
+
+	/* Asks for four lines, retrying a bus error before letting the caller reset from CMD0. */
+	error = 0;
+	response = 0;
+	for (attempt = 0; attempt < SD_ACMD6_ATTEMPTS; attempt++) {
+		response = 0;
+		error = app_command(unit,
+				    6,
+				    ACMD6_FOUR_BIT,
+				    CMD_RESP_SHORT | CMD_CRC | CMD_INDEX,
+				    &response);
+		if (error != EIO)
+			break;
+	}
+
+	/* Propagates a bus or controller error so the caller reinitializes from CMD0. */
+	if (error != 0)
+		return error;
+
+	/* Inspects the card's R1 status: only an explicit refusal leaves the card on one line. */
+	card_errors = response & (CARD_ERRORS | CARD_COM_CRC_ERROR | CARD_ILLEGAL_COMMAND);
+	if (card_errors == CARD_ILLEGAL_COMMAND) {
+		return 0;
+	} else if (card_errors != 0) {
+		return EIO;
+	}
+
+	/* Switches the host to four lines now that the card has accepted them. */
+	host_control = read_register8(unit, REG_HOST_CONTROL);
+	host_control |= HOST_CONTROL_FOUR_BIT;
+	write_register8(unit, REG_HOST_CONTROL, host_control);
+	unit->card.bus_width = 4U;
+
+	/* Succeeded: both the card and the host run on four lines. */
 	return 0;
 }
 
@@ -2225,11 +2314,15 @@ reinitialize_card(
 	struct sdhci_unit *unit)
 {
 	unsigned attempt;
+	int try_four_bit;
 	int error;
 
 	/* Tries the initialization until it succeeds, gives a final answer or the tries run out. */
 	for (attempt = 0;; attempt++) {
-		error = controller_init(unit);
+		try_four_bit = 1;
+		if (attempt + 1U >= SD_INIT_ATTEMPTS)
+			try_four_bit = 0;
+		error = controller_init(unit, try_four_bit);
 		if (error == 0 || error == ENXIO || error == ETIMEDOUT)
 			break;
 		if (attempt + 1U >= SD_INIT_ATTEMPTS)
