@@ -279,6 +279,23 @@ test_options(void)
 	REFUSED("-v and a command cannot be used together", "-v", "cmd");
 	CHECK(PARSE("-K", "-h") == 0 && o.help == 1);
 
+	/* --passkey goes with what asks for a password, never with -S, -K or -k alone. */
+	CHECK(PARSE("--passkey", "cmd") == 0 && o.passkey == 1 && strcmp(o.command[0], "cmd") == 0);
+	CHECK(PARSE("cmd") == 0 && o.passkey == 0);
+	CHECK(PARSE("--passkey", "-s") == 0 && o.passkey == 1 && o.shell == 1);
+	CHECK(PARSE("--passkey", "-i", "cmd") == 0 && o.passkey == 1);
+	CHECK(PARSE("-v", "--passkey") == 0 && o.validate == 1 && o.passkey == 1);
+	CHECK(PARSE("-l", "--passkey") == 0 && o.passkey == 1);
+	CHECK(PARSE("-n", "--passkey", "cmd") == 0 && o.passkey == 1);
+	CHECK(PARSE("-k", "--passkey", "cmd") == 0 && o.passkey == 1 && o.forget == 1);
+	CHECK(PARSE("-kv", "--passkey") == 0 && o.passkey == 1);
+	CHECK(PARSE("--passkey", "-h") == 0 && o.help == 1);
+	REFUSED("--passkey and -S cannot be used together", "--passkey", "-S", "cmd");
+	REFUSED("--passkey and -S cannot be used together", "-S", "--passkey", "cmd");
+	REFUSED("--passkey and -S cannot be used together", "-v", "-S", "--passkey");
+	REFUSED("-k and --passkey cannot be used together", "-k", "--passkey");
+	REFUSED("-K and --passkey cannot be used together", "-K", "--passkey");
+
 	/* A value missing. */
 	REFUSED("option requires an argument -- u", "-u");
 	REFUSED("option requires an argument -- g", "-g");
@@ -288,7 +305,6 @@ test_options(void)
 	/* Unknown options, the ones not there yet among them. */
 	REFUSED("unknown option -- A", "-A", "cmd");
 	REFUSED("unknown option -- Z", "-nZ", "cmd");
-	REFUSED("unknown option --passkey", "--passkey", "cmd");
 	REFUSED("unknown option --passkey=1", "--passkey=1", "cmd");
 	REFUSED("unknown option --pass", "--pass", "cmd");
 	REFUSED("unknown option --user", "--user", "kei", "cmd");
