@@ -213,15 +213,27 @@ Then, for the user
 .EX
 umask 077
 awk 'BEGIN { FS = OFS = ":" } $1 == "NAME" { $8 = "" } { print }' shadow > shadow.new
-cmp shadow shadow.new
+diff shadow shadow.new
+.EE
+.RE
+.PP
+.BR diff (1)
+must show one line changed, that of
+.IR NAME ,
+and nothing else.
+When it shows nothing, the name was not found; when it shows more, the new file
+is not whole.
+Stop there in both cases.
+Otherwise put the new file in place:
+.PP
+.RS
+.EX
 chmod 0400 shadow.new
 mv shadow.new shadow
 sync
 .EE
 .RE
 .PP
-.BR cmp (1)
-must report a difference; when it reports none, the name was not found.
 In the first way, leave the directory, unmount it with
 .BR umount (8),
 and restart without the medium.
@@ -258,3 +270,12 @@ The ageing fields are kept but not enforced:
 .BR login (1)
 does not refuse a password that is older than
 .IR max .
+.PP
+A machine whose clock is not kept by a battery starts its clock at 1 January
+2026, 00:00 UTC.
+Until the time is set, from the network or by hand, an
+.I expire
+day after that date that has already passed is not in effect, and the account
+is accepted.
+To shut an account out at once, lock it with
+.BR "usermod \-L" .
