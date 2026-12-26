@@ -288,7 +288,7 @@ test_locations(void)
 		"http://127.0.0.1:%s/quote\"<b>.png?q=\"<b>\"&amp;",
 	};
 	struct page *page;
-	struct wb_buffer dump;
+	struct wb_buffer title;
 	char location[256];
 	size_t index;
 	const char *got;
@@ -296,13 +296,13 @@ test_locations(void)
 	for (index = 0; index < sizeof(forms) / sizeof(forms[0]); index++) {
 		snprintf(location, sizeof(location), forms[index], port);
 		page = open_page(location, "default-src 'none'");
+		wb_buffer_init(&title);
+		(void)page_title(page, &title);
+		check(strstr(wb_buffer_string(&title), "secret") == NULL, "no credential in the title", location);
+		wb_buffer_release(&title);
 		got = run(page,
 		    "var i = document.images; document.title = [i.length, i[0].naturalWidth, document.querySelectorAll('script').length, document.body.childNodes.length].join(' ');");
 		check(strcmp(got, "1 40 0 1") == 0, "the picture is drawn at this form of location", location);
-		wb_buffer_init(&dump);
-		(void)page_dump_dom(page, &dump);
-		check(strstr(wb_buffer_string(&dump), "secret") == NULL || strstr(wb_buffer_string(&dump), "<title>\n|       \"secret") == NULL, "no credential in the title", location);
-		wb_buffer_release(&dump);
 		page_destroy(page);
 	}
 }
