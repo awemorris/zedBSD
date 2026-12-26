@@ -21,18 +21,19 @@
  * key by then is dead.
  *
  * Ephemerons that hold one another in a row, in the worst order, take one look
- * for each of them.  A marking therefore looks at all of them twice, which is
- * enough as a rule, and then lists those that still wait under the address of
- * their key.  From there on each cell that is visited brings the values that
- * wait for it along (heap_index_fire), and every ephemeron is looked at once.
- * Without memory for the list the looks go on.  A copy has no such list: the
- * few cells that are young bound how much waits there, and it changes the
- * direction of its looks each time.
+ * for each of them.  A collection therefore looks at all of them twice, which
+ * is enough as a rule, and then lists those that still wait under the address
+ * of their key.  From there on a cell that is reached has what waits for it
+ * moved to the ephemerons whose value is next (heap_index_reached), and every
+ * one is looked at once.  Without memory for the list the looks go on.
  *
- * A copy asks where a young cell is now, or whether it is dead, by
- * heap_copy_find alone.  A marking asks for the mark of the object in use, for
- * a key may be the value of a stale one; and since the stale ones are freed
- * after it, every slot here is given the one in use.
+ * All of this is the same for a copy and for a marking, but for what it is
+ * that tells whether a cell has been reached (weak_find), and for what visits
+ * the cells (weak_drain).  A copy asks heap_copy_find, which also tells where
+ * the cell is now.  A marking asks for the mark of the object in use.  In both
+ * a key may be a stale object, and what waits is then listed under the object
+ * in use, for that one is moved or marked.  After a marking the stale ones are
+ * freed, so that every slot here is given the one in use.
  *
  * A table that is not young is remembered while a key or a value of it is.
  * The weak slots have their own list instead, whose first part has those that
@@ -54,7 +55,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How often a marking looks at all the ephemerons before it lists those that wait. */
+/* How often a collection looks at all the ephemerons before it lists those that wait. */
 #define WEAK_ROUNDS		2U
 
 /* The ephemerons the first list has room for; one that is full is replaced by one of twice the size. */
@@ -63,7 +64,7 @@
 /* The chains of a list: this many for each ephemeron it has room for. */
 #define WEAK_INDEX_HEADS	((size_t)2U)
 
-/* What a marking knows of an ephemeron. */
+/* What a collection knows of an ephemeron. */
 enum weak_state {
 	/* The value is reached, or no cell, or the place is free. */
 	WEAK_DONE,
@@ -75,12 +76,12 @@ enum weak_state {
 
 /* An ephemeron whose key was not reached when it was listed. */
 struct weak_wait {
-	/* The object in use, or another cell. */
+	/* The object in use, or another cell; NULL when it has been reached.  In a copy it is where the cell was before. */
 	struct vm_cell *key;
 	/* The cell the slot of the value is in. */
 	struct vm_cell *table;
 	vm_value *value;
-	/* The number of the next one of the chain, from 1; 0 ends it. */
+	/* The number of the next one of the chain, or of those whose key was reached, from 1; 0 ends it. */
 	uint32_t next;
 	uint32_t reserved;
 };
@@ -96,6 +97,9 @@ struct heap_index {
 	struct vm_cell *tables;
 	struct weak_wait *waits;
 	uint32_t *heads;
+	/* The first of those whose key was reached and whose value was not visited since. */
+	uint32_t ready;
+	uint32_t reserved;
 	size_t count;
 	size_t capacity;
 	size_t head_count;
@@ -105,19 +109,20 @@ struct heap_index {
 _Static_assert(sizeof(struct heap_index) % 8U == 0U, "the places follow the record");
 
 /* Forward declarations. */
-static void weak_copy_table(struct vm_visitor *visitor, struct vm_cell *table, int backward);
-static void weak_copy_settle(struct heap_space *space, struct vm_cell *table);
-static int weak_mark_round(struct vm_visitor *visitor);
-static int weak_mark_table(struct vm_visitor *visitor, struct vm_cell *table);
+static void weak_bring(struct vm_visitor *visitor);
+static int weak_round(struct vm_visitor *visitor);
+static int weak_round_table(struct vm_visitor *visitor, struct vm_cell *table);
+static void weak_drain(struct vm_visitor *visitor);
 static enum weak_state weak_state_of(const struct heap_space *space, const vm_value *entry, struct vm_cell **key);
+static int weak_find(const struct heap_space *space, vm_value value, vm_value *now);
 static int weak_index_run(struct vm_visitor *visitor);
 static int weak_index_table(struct vm_visitor *visitor, struct vm_cell *table);
 static int weak_index_add(struct heap_space *space, struct vm_cell *key, struct vm_cell *table, vm_value *value);
 static int weak_index_grow(struct heap_space *space);
 static size_t weak_index_head(const struct heap_index *index, const struct vm_cell *key);
 static void weak_index_release(struct heap_space *space);
+static void weak_settle_tables(struct heap_space *space);
 static void weak_settle_table(struct heap_space *space, struct vm_cell *table);
-static int weak_settle_value(const struct heap_space *space, vm_value *slot);
 static void weak_remember(struct heap_space *space, struct vm_cell *table);
 static void weak_place(struct heap_space *space, struct vm_weak *weak, size_t index);
 static void weak_swap(struct heap_space *space, size_t first, size_t second);
@@ -238,49 +243,34 @@ heap_weak_reached(
 /*
  * Copies what the ephemerons of the reached tables hold, when the copy has
  * come to the end of all else, and corrects or empties each of them and the
- * weak slots.  No table is linked afterwards.
+ * weak slots.  No table is linked afterwards, and there is no list of those
+ * that waited.
  */
 void
 heap_weak_copied(
 	struct vm_visitor *visitor)
 {
 	struct heap_space *space;
-	struct vm_weak_table *head;
 	struct vm_weak *weak;
-	struct vm_cell *table;
-	uint64_t before;
 	size_t index;
-	int backward;
 	int young;
 
-	/* Looks at all of them until nothing was moved meanwhile; what a look moves is a key of another ephemeron, or refers to one, for all the copy can tell. */
+	/* A marking begins after the copy, and has settled its own before the next; so its list is never there with this one. */
 	space = heap_space_of(visitor->heap);
-	backward = 0;
-	do {
-		before = space->counts.copied_bytes + space->counts.promoted_bytes;
-		for (table = space->weak_tables; table != NULL; table = head->next_weak) {
-			weak_copy_table(visitor, table, backward);
-			head = (struct vm_weak_table *)(void *)table;
-		}
+	assert(space->index == NULL);
+	weak_bring(visitor);
 
-		/* Keys that come in the wrong order for this look come in the right one for the next. */
-		backward = !backward;
-	} while (space->counts.copied_bytes + space->counts.promoted_bytes != before);
+	/* The list has the places the cells were moved from. */
+	weak_index_release(space);
 
 	/* The keys that are still where they were are dead. */
-	for (table = space->weak_tables; table != NULL; table = head->next_weak) {
-		weak_copy_settle(space, table);
-		head = (struct vm_weak_table *)(void *)table;
-	}
-
-	/* The next collection links its own. */
-	space->weak_tables = NULL;
+	weak_settle_tables(space);
 
 	/* So are the cells of the weak slots; one that was tenured is looked at by the markings alone from here on, and so is a dead one. */
 	index = 0;
 	while (index < space->weak_young) {
 		weak = space->weaks.items[index];
-		(void)heap_copy_find(space, weak->value, &weak->value);
+		(void)weak_find(space, weak->value, &weak->value);
 		young = vm_value_is_young(visitor->heap, weak->value);
 		if (young) {
 			index++;
@@ -303,65 +293,48 @@ heap_weak_marked(
 	struct vm_visitor *visitor)
 {
 	struct heap_space *space;
-	unsigned round;
-	int marked;
-	int error;
 
-	/* Most are done after a look or two. */
+	/* What was marked since the last time has been visited, but for the values that waited for it. */
 	space = heap_space_of(visitor->heap);
 	assert(space->stack.count == 0U && !space->stack_overflowed);
-	if (space->index == NULL) {
-		for (round = 0; round < WEAK_ROUNDS; round++) {
-			marked = weak_mark_round(visitor);
-			if (!marked)
-				return;
-		}
-
-		/* The rest wait in a list from here on. */
-		(void)weak_index_grow(space);
-	}
-
-	/* What has waited there was marked with its key; the tables that were reached since are still to be looked at. */
-	if (space->index != NULL) {
-		error = weak_index_run(visitor);
-		if (error == 0)
-			return;
-	}
-
-	/* Without memory for that only looks at all of them are left; each but the last marks a cell, so that this ends. */
-	do {
-		marked = weak_mark_round(visitor);
-	} while (marked);
+	(void)space;
+	weak_bring(visitor);
 }
 
 /*
- * Marks the values that wait for a key, which has just been reached and is not
- * visited yet.  It is called once for each cell while there is a list, and
- * nothing is added to the list meanwhile.
+ * Takes what waits for a key, which has just been reached, out of its chain:
+ * the values are visited later (weak_drain).  It is called once for each cell
+ * that is reached while there is a list, with the address the cell had before
+ * when a copy has moved it.
  *
- * The visitor's owner is another one afterwards.
+ * It visits nothing itself, for its callers are in the midst of a visit.
  */
 void
-heap_index_fire(
-	struct vm_visitor *visitor,
-	struct vm_cell *key)
+heap_index_reached(
+	struct heap_space *space,
+	const struct vm_cell *key)
 {
-	const struct heap_index *index;
-	const struct weak_wait *wait;
+	struct heap_index *index;
+	struct weak_wait *wait;
+	uint32_t *link;
 	uint32_t number;
 
-	/* The chain has other keys, too. */
-	index = heap_space_of(visitor->heap)->index;
-	number = index->heads[weak_index_head(index, key)];
-	while (number != 0U) {
+	/* The chain has other keys, too, which stay in it. */
+	index = space->index;
+	link = &index->heads[weak_index_head(index, key)];
+	while (*link != 0U) {
+		number = *link;
 		wait = &index->waits[number - 1U];
-		number = wait->next;
-		if (wait->key != key)
+		if (wait->key != key) {
+			link = &wait->next;
 			continue;
+		}
 
-		/* The slot is the table's, which is remembered when the slot gets a young object for a stale one. */
-		visitor->owner = wait->table;
-		vm_visit_value(visitor, wait->value);
+		/* It is the first of the others from here on. */
+		*link = wait->next;
+		wait->key = NULL;
+		wait->next = index->ready;
+		index->ready = number;
 	}
 }
 
@@ -377,29 +350,21 @@ void
 heap_weak_settle(
 	struct heap_space *space)
 {
-	struct vm_weak_table *head;
 	struct vm_weak *weak;
-	struct vm_cell *table;
 	size_t index;
 	int young;
 
-	/* It has addresses of cells that are about to be freed. */
+	/* The list has addresses of cells that are about to be freed. */
 	weak_index_release(space);
 
 	/* The tables; a dead one is not linked, and goes with all it has. */
-	for (table = space->weak_tables; table != NULL; table = head->next_weak) {
-		weak_settle_table(space, table);
-		head = (struct vm_weak_table *)(void *)table;
-	}
-
-	/* The next collection links its own. */
-	space->weak_tables = NULL;
+	weak_settle_tables(space);
 
 	/* The weak slots; which of them refer to young cells is asked anew, for the object in use may be young where the stale one was not. */
 	space->weak_young = 0;
 	for (index = 0; index < space->weaks.count; index++) {
 		weak = space->weaks.items[index];
-		(void)weak_settle_value(space, &weak->value);
+		(void)weak_find(space, weak->value, &weak->value);
 		young = vm_value_is_young((struct vm_heap *)(void *)space, weak->value);
 		if (young) {
 			weak_swap(space, index, space->weak_young);
@@ -408,132 +373,70 @@ heap_weak_settle(
 	}
 }
 
-/* Copies the values of a table whose keys have been reached, each with all it leads to before the next is looked at. */
+/* Visits the values whose key is reached, with all they lead to, until every ephemeron of the reached tables was looked at with what is reached in the end. */
 static void
-weak_copy_table(
-	struct vm_visitor *visitor,
-	struct vm_cell *table,
-	int backward)
+weak_bring(
+	struct vm_visitor *visitor)
 {
 	struct heap_space *space;
-	struct vm_weak_span span;
-	vm_value *entry;
-	vm_value now;
-	size_t index;
-	size_t each;
-	int young;
-	int found;
+	unsigned round;
+	int any;
+	int error;
 
-	/* Nothing in the table moves while its ephemerons are looked at. */
+	/* Most are done after a look or two. */
 	space = heap_space_of(visitor->heap);
-	table->type->weak->span(table, &span);
-	for (index = 0; index < span.count; index++) {
-		each = index;
-		if (backward)
-			each = span.count - 1U - index;
-
-		/* A value that is not young is not moved, whatever becomes of its key. */
-		entry = &span.first[each * span.stride];
-		young = vm_value_is_young(visitor->heap, entry[1]);
-		if (!young)
-			continue;
-
-		/* A place without a key is free. */
-		if (entry[0] == VM_VALUE_EMPTY)
-			continue;
-
-		/* The key may still be reached later. */
-		found = heap_copy_find(space, entry[0], &now);
-		if (!found)
-			continue;
-
-		/* The table has the slot, whoever was visited since the last one. */
-		visitor->owner = table;
-		vm_visit_value(visitor, &entry[1]);
-		(void)heap_copy_drain(visitor);
-	}
-}
-
-/* Corrects the ephemerons of a table at the end of a copy, and takes out those whose key was left behind. */
-static void
-weak_copy_settle(
-	struct heap_space *space,
-	struct vm_cell *table)
-{
-	const struct vm_weak_table_type *weak;
-	struct vm_weak_span span;
-	vm_value *entry;
-	size_t index;
-	size_t died;
-	int young;
-	int found;
-	int remembered;
-
-	/* Every value with a key that was reached has been corrected. */
-	weak = table->type->weak;
-	weak->span(table, &span);
-	died = 0;
-	remembered = 0;
-	for (index = 0; index < span.count; index++) {
-		entry = &span.first[index * span.stride];
-		if (entry[0] == VM_VALUE_EMPTY)
-			continue;
-
-		/* A dead key takes its value along. */
-		found = heap_copy_find(space, entry[0], &entry[0]);
-		if (!found) {
-			entry[1] = VM_VALUE_EMPTY;
-			died++;
-			continue;
+	if (space->index == NULL) {
+		for (round = 0; round < WEAK_ROUNDS; round++) {
+			any = weak_round(visitor);
+			if (!any)
+				return;
 		}
 
-		/* The next copy has to come to the table for either of the two. */
-		young = vm_value_is_young((struct vm_heap *)(void *)space, entry[0]);
-		if (!young)
-			young = vm_value_is_young((struct vm_heap *)(void *)space, entry[1]);
-
-		/* Either is enough. */
-		if (young)
-			remembered = 1;
+		/* The rest wait in a list from here on. */
+		(void)weak_index_grow(space);
 	}
 
-	/* It is found by the set, unless it is young itself. */
-	if (remembered)
-		weak_remember(space, table);
+	/* What has waited there comes with its key; the tables that were reached since are still to be looked at. */
+	if (space->index != NULL) {
+		error = weak_index_run(visitor);
+		if (error == 0)
+			return;
+	}
 
-	/* The table counts what it has. */
-	if (died != 0U)
-		weak->weed(table, died);
+	/* Without memory for that only looks at all of them are left; each but the last reaches a cell, so that this ends. */
+	do {
+		any = weak_round(visitor);
+	} while (any);
 }
 
-/* Looks at all the ephemerons once, and marks the values whose key has been reached, with all they lead to; tells whether there was one. */
+/* Looks at all the ephemerons once, and visits the values whose key has been reached, with all they lead to; tells whether there was one. */
 static int
-weak_mark_round(
+weak_round(
 	struct vm_visitor *visitor)
 {
 	const struct vm_weak_table *head;
 	struct vm_cell *table;
-	int marked;
+	int found;
 	int any;
 
 	/* The tables that are reached meanwhile are linked before these, and are the next round's. */
 	any = 0;
 	for (table = heap_space_of(visitor->heap)->weak_tables; table != NULL; table = head->next_weak) {
-		marked = weak_mark_table(visitor, table);
-		if (marked)
+		found = weak_round_table(visitor, table);
+		if (found)
 			any = 1;
 
-		/* The link stays as it is until the marks are settled. */
+		/* The link stays as it is until the ephemerons are settled. */
 		head = (const struct vm_weak_table *)(const void *)table;
 	}
 
-	/* When none was marked every ephemeron was looked at with what is reached in the end. */
+	/* When there was none every ephemeron was looked at with what is reached in the end. */
 	return any;
 }
 
 /* Does so for one table. */
 static int
-weak_mark_table(
+weak_round_table(
 	struct vm_visitor *visitor,
 	struct vm_cell *table)
 {
@@ -545,7 +448,7 @@ weak_mark_table(
 	size_t index;
 	int any;
 
-	/* Nothing moves in a marking. */
+	/* The table was moved before it was linked, and is not moved again. */
 	space = heap_space_of(visitor->heap);
 	table->type->weak->span(table, &span);
 	any = 0;
@@ -558,53 +461,111 @@ weak_mark_table(
 		/* The visit of all that this leads to has another owner in the visitor each time. */
 		visitor->owner = table;
 		vm_visit_value(visitor, &entry[1]);
-		heap_mark_drain(visitor);
+		weak_drain(visitor);
 		any = 1;
 	}
 
-	/* Whether a cell was marked. */
+	/* Whether a value was reached by its key. */
 	return any;
 }
 
-/* Tells what is to be done about an ephemeron in a marking; key is the cell it waits for with WEAK_WAITS. */
+/* Visits what has been reached and not visited yet, and the values that waited for it, until nothing is left. */
+static void
+weak_drain(
+	struct vm_visitor *visitor)
+{
+	struct heap_index *index;
+	struct weak_wait *wait;
+
+	/* The cells first, each of which may be a key. */
+	index = heap_space_of(visitor->heap)->index;
+	for (;;) {
+		if (visitor->phase == HEAP_PHASE_COPY) {
+			(void)heap_copy_drain(visitor);
+		} else {
+			heap_mark_drain(visitor);
+		}
+
+		/* Nothing waited for them. */
+		if (index == NULL || index->ready == 0U)
+			return;
+
+		/* The visit of a value may make further ones ready, but visits no other cell yet. */
+		while (index->ready != 0U) {
+			wait = &index->waits[index->ready - 1U];
+			index->ready = wait->next;
+
+			/* The slot is the table's, which is remembered when the slot gets a young object for a stale one. */
+			visitor->owner = wait->table;
+			vm_visit_value(visitor, wait->value);
+		}
+	}
+}
+
+/* Tells what is to be done about an ephemeron; key is the cell it waits for with WEAK_WAITS. */
 static enum weak_state
 weak_state_of(
 	const struct heap_space *space,
 	const vm_value *entry,
 	struct vm_cell **key)
 {
-	const struct vm_cell *value;
-	int is_cell;
-	int marked;
+	vm_value now;
+	int found;
 
 	/* A place without a key is free. */
 	if (entry[0] == VM_VALUE_EMPTY)
 		return WEAK_DONE;
 
-	/* The value is nothing to mark. */
-	is_cell = vm_value_is_cell(entry[1]);
-	if (!is_cell)
+	/* The value was reached, by whatever way, or is nothing to visit; the slot is corrected in the end. */
+	found = weak_find(space, entry[1], &now);
+	if (found)
 		return WEAK_DONE;
 
-	/* Or it was reached; the mark is that of the object in use, as for every slot. */
-	value = vm_value_as_cell(vm_cell_newest(entry[1]));
-	marked = heap_is_marked(space, value);
-	if (marked)
-		return WEAK_DONE;
-
-	/* A key that is no cell never dies. */
-	is_cell = vm_value_is_cell(entry[0]);
-	if (!is_cell)
+	/* The key was reached, or never dies. */
+	found = weak_find(space, entry[0], &now);
+	if (found)
 		return WEAK_READY;
 
-	/* The key is reached when the object in use is. */
+	/* It may be reached later, and the object in use is what is moved or marked then; nothing on the way to that has been moved, or the key would be found. */
 	*key = vm_value_as_cell(vm_cell_newest(entry[0]));
-	marked = heap_is_marked(space, *key);
-	if (marked)
-		return WEAK_READY;
-
-	/* It may be reached later. */
 	return WEAK_WAITS;
+}
+
+/*
+ * Tells whether the cell a value refers to has been reached by the collection
+ * that runs, and stores in now the value that refers to it from here on; now
+ * is VM_VALUE_EMPTY when it was not reached.  A value that refers to no cell
+ * counts as reached.
+ */
+static int
+weak_find(
+	const struct heap_space *space,
+	vm_value value,
+	vm_value *now)
+{
+	int is_cell;
+	int found;
+
+	/* While a copy runs it is the one to know, and the other collection is not running. */
+	if (space->to_next != NULL) {
+		found = heap_copy_find(space, value, now);
+		return found;
+	}
+
+	/* What is no cell stays. */
+	*now = vm_cell_newest(value);
+	is_cell = vm_value_is_cell(*now);
+	if (!is_cell)
+		return 1;
+
+	/* So does a cell that was marked; the mark is that of the object in use, as for every slot. */
+	found = heap_is_marked(space, vm_value_as_cell(*now));
+	if (found)
+		return 1;
+
+	/* Nothing that was visited so far refers to it. */
+	*now = VM_VALUE_EMPTY;
+	return 0;
 }
 
 /*
@@ -624,32 +585,35 @@ weak_index_run(
 	struct vm_cell *table;
 	int error;
 
-	/* The tables reached since are linked before the others. */
+	/* What waited for the cells that were reached since the last time comes first. */
 	space = heap_space_of(visitor->heap);
+	weak_drain(visitor);
+
+	/* The tables reached since are linked before the others. */
 	while (space->weak_tables != space->index->tables) {
 		first = space->weak_tables;
 		for (table = first; table != space->index->tables; table = head->next_weak) {
 			error = weak_index_table(visitor, table);
 			if (error != 0) {
 				weak_index_release(space);
-				heap_mark_drain(visitor);
+				weak_drain(visitor);
 				return error;
 			}
 
-			/* None is linked while nothing is visited. */
+			/* None is linked while no cell is visited. */
 			head = (const struct vm_weak_table *)(const void *)table;
 		}
 
-		/* All that wait are listed before the first cell is visited that one of them may wait for. */
+		/* The visits may come to further tables. */
 		space->index->tables = first;
-		heap_mark_drain(visitor);
+		weak_drain(visitor);
 	}
 
 	/* Succeeded: whatever is reached from here on brings what waits for it along. */
 	return 0;
 }
 
-/* Lists the ephemerons of a table that wait for their key, and marks the values of the others, which are visited later: 0, or ENOMEM. */
+/* Lists the ephemerons of a table that wait for their key, and has the values of the others reached, which are visited later: 0, or ENOMEM. */
 static int
 weak_index_table(
 	struct vm_visitor *visitor,
@@ -663,7 +627,7 @@ weak_index_table(
 	size_t index;
 	int error;
 
-	/* A key that was marked but is not visited yet counts as reached here, and has nothing listed that it would have to bring along. */
+	/* Whether a key was reached is asked when it is listed, and one that is reached after that has it taken off the list again: none is missed between the two. */
 	space = heap_space_of(visitor->heap);
 	table->type->weak->span(table, &span);
 	visitor->owner = table;
@@ -753,6 +717,8 @@ weak_index_grow(
 
 	/* Nothing is listed. */
 	made->tables = NULL;
+	made->ready = 0;
+	made->reserved = 0;
 	made->waits = (struct weak_wait *)(void *)(made + 1);
 	made->heads = (uint32_t *)(void *)(made->waits + capacity);
 	made->count = 0;
@@ -760,13 +726,18 @@ weak_index_grow(
 	made->head_count = capacity * WEAK_INDEX_HEADS;
 	memset(made->heads, 0, made->head_count * sizeof(*made->heads));
 
-	/* What the old one has, in chains of the new number of heads. */
+	/* What the old one has, in chains of the new number of heads, but for those whose key was reached: these are linked by their numbers alone, which stay. */
 	if (old != NULL) {
 		made->tables = old->tables;
+		made->ready = old->ready;
 		made->count = old->count;
 		memcpy(made->waits, old->waits, old->count * sizeof(*made->waits));
 		for (number = 1U; number <= made->count; number++) {
 			wait = &made->waits[number - 1U];
+			if (wait->key == NULL)
+				continue;
+
+			/* The first of its chain. */
 			head = weak_index_head(made, wait->key);
 			wait->next = made->heads[head];
 			made->heads[head] = (uint32_t)number;
@@ -802,12 +773,30 @@ static void
 weak_index_release(
 	struct heap_space *space)
 {
-	/* A marking that finds none marks the cells without slots as visited at once (vm/heap-old.c). */
+	/* The cells that are reached without one are not looked for in it. */
 	free(space->index);
 	space->index = NULL;
 }
 
-/* Gives the ephemerons of a table the objects in use after a marking, and takes out those whose key was not reached. */
+/* Corrects the ephemerons of all the reached tables, and takes out those whose key was not reached; no table is linked afterwards. */
+static void
+weak_settle_tables(
+	struct heap_space *space)
+{
+	const struct vm_weak_table *head;
+	struct vm_cell *table;
+
+	/* Nothing is visited any more, so that none is added. */
+	for (table = space->weak_tables; table != NULL; table = head->next_weak) {
+		weak_settle_table(space, table);
+		head = (const struct vm_weak_table *)(const void *)table;
+	}
+
+	/* The next collection links its own. */
+	space->weak_tables = NULL;
+}
+
+/* Does so for one table. */
 static void
 weak_settle_table(
 	struct heap_space *space,
@@ -833,18 +822,18 @@ weak_settle_table(
 			continue;
 
 		/* A dead key takes its value along. */
-		lives = weak_settle_value(space, &entry[0]);
+		lives = weak_find(space, entry[0], &entry[0]);
 		if (!lives) {
 			entry[1] = VM_VALUE_EMPTY;
 			died++;
 			continue;
 		}
 
-		/* The value was marked for its key. */
-		lives = weak_settle_value(space, &entry[1]);
+		/* The value was reached for its key. */
+		lives = weak_find(space, entry[1], &entry[1]);
 		assert(lives);
 
-		/* The object in use may be young where the stale one was not. */
+		/* The next copy has to come to the table for either of the two; the object in use may be young where the stale one was not. */
 		young = vm_value_is_young((struct vm_heap *)(void *)space, entry[0]);
 		if (!young)
 			young = vm_value_is_young((struct vm_heap *)(void *)space, entry[1]);
@@ -861,31 +850,6 @@ weak_settle_table(
 	/* The table counts what it has. */
 	if (died != 0U)
 		weak->weed(table, died);
-}
-
-/* Gives a slot the object in use, or the empty value when a marking has not reached that; tells whether it has. */
-static int
-weak_settle_value(
-	const struct heap_space *space,
-	vm_value *slot)
-{
-	int is_cell;
-	int marked;
-
-	/* What is no cell stays. */
-	*slot = vm_cell_newest(*slot);
-	is_cell = vm_value_is_cell(*slot);
-	if (!is_cell)
-		return 1;
-
-	/* So does a cell that was reached. */
-	marked = heap_is_marked(space, vm_value_as_cell(*slot));
-	if (marked)
-		return 1;
-
-	/* Its cell is about to be freed. */
-	*slot = VM_VALUE_EMPTY;
-	return 0;
 }
 
 /* Has the next copy come to a table that refers to a young cell; one that is young is visited when it is reached. */

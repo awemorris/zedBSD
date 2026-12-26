@@ -225,9 +225,13 @@ old_mark(
 	if (young)
 		space->young_live += (size_t)cell->size * 8U;
 
-	/* A cell that refers to nothing needs no visit, unless ephemerons may wait for it; a body without slots of its own still has an object. */
+	/* The ephemerons that wait for it as their key have it from here on. */
+	if (space->index != NULL)
+		heap_index_reached(space, cell);
+
+	/* A cell that refers to nothing needs no visit; a body without slots of its own still has an object. */
 	flags = cell->type->flags;
-	if (space->index == NULL && (flags & VM_CELL_LEAF) != 0U && (flags & VM_CELL_NATIVE) == 0U) {
+	if ((flags & VM_CELL_LEAF) != 0U && (flags & VM_CELL_NATIVE) == 0U) {
 		cell->gc ^= VM_GC_SCANNED;
 		return;
 	}
@@ -268,20 +272,12 @@ old_visit(
 	assert(((cell->gc ^ space->head.color) & (VM_GC_COLOR | VM_GC_SCANNED)) == VM_GC_SCANNED);
 	cell->gc ^= VM_GC_SCANNED;
 
-	/* The values that wait for it as their key are marked first, for they have other owners than what follows. */
-	if (space->index != NULL)
-		heap_index_fire(visitor, cell);
-
 	/* The collector knows more of a body than its class does. */
 	type = cell->type;
 	if ((type->flags & VM_CELL_NATIVE) != 0U) {
 		old_visit_native(visitor, (struct vm_native *)(void *)cell);
 		return;
 	}
-
-	/* There is nothing more to a cell that came here only as a key. */
-	if ((type->flags & VM_CELL_LEAF) != 0U)
-		return;
 
 	/* The cell's own slots. */
 	visitor->owner = cell;

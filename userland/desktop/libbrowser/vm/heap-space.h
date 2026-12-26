@@ -274,7 +274,7 @@ struct heap_counts {
 	size_t finalized;
 };
 
-/* Finds the values that wait for a key, while the old cells are marked (vm/heap-weak.c). */
+/* Finds the values that wait for a key, while a collection works through the ephemerons (vm/heap-weak.c). */
 struct heap_index;
 
 /*
@@ -363,6 +363,7 @@ struct heap_space {
 	/* While marking: the marked cells that are not visited yet, and whether one found no room there. */
 	struct heap_list stack;
 	int stack_overflowed;
+	/* While a collection works through the ephemerons: those that wait for their key, or NULL. */
 	struct heap_index *index;
 
 	/* Why a collection is wanted (HEAP_DUE_). */
@@ -555,10 +556,11 @@ void heap_mark_drain(struct vm_visitor *visitor);
  * Both of these drains set the visitor's owner to what they visit: it is set to
  * the table anew for each of its slots.
  *
- * index is there from a time within heap_weak_marked up to heap_weak_settle,
- * at most.  While it is, heap_index_fire is given every cell that is visited,
- * one without slots included, at the start of its visit: after SCANNED has
- * changed, and before the visitor has the cell for its owner.
+ * index is there within heap_weak_copied, at most, or from a time within
+ * heap_weak_marked up to heap_weak_settle: never for both.  While it is,
+ * heap_index_reached is given every cell that is moved, by the address it had
+ * before, or marked, one without slots included; it visits nothing.  A copy has
+ * one place where a cell comes to count as reached, and so has a marking.
  *
  * A finalize takes weak slots off the list (vm_weak_remove) at the end of a
  * copy, after a marking and when the heap is destroyed: always after
@@ -568,7 +570,7 @@ void heap_weak_reached(struct heap_space *space, struct vm_cell *table);
 void heap_weak_copied(struct vm_visitor *visitor);
 void heap_weak_marked(struct vm_visitor *visitor);
 void heap_weak_settle(struct heap_space *space);
-void heap_index_fire(struct vm_visitor *visitor, struct vm_cell *key);
+void heap_index_reached(struct heap_space *space, const struct vm_cell *key);
 
 /* vm/heap-verify.c */
 void heap_verify(struct heap_space *space, const char *when);
