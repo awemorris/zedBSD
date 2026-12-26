@@ -15300,9 +15300,9 @@ cascade_container_layer_holds(
 /*
  * Folds the query containers among an element's ancestors into a key, as far
  * as its style's questions looked (reach elements; UINT32_MAX for all):
- * each one's type, names and, for a container of a size, the size the lookup
- * gives, and the font size, line height and zoom its font units are measured
- * from.  A style is computed again when the key differs.
+ * each one's type, whether its writing mode is vertical, its names and, for a
+ * container of a size, the size the lookup gives, and the font size, line
+ * height and zoom its font units are measured from.  A style is computed again when the key differs.
  */
 static uint64_t
 cascade_container_key(
@@ -15325,6 +15325,7 @@ cascade_container_key(
 	float height;
 	float line;
 	int known;
+	unsigned vertical;
 
 	/* The FNV-1a offset. */
 	hash = 0xcbf29ce484222325ULL;
@@ -15364,7 +15365,8 @@ cascade_container_key(
 		memcpy(&width_bits, &width, sizeof(width_bits));
 		memcpy(&height_bits, &height, sizeof(height_bits));
 		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)node);
-		hash = cascade_container_mix(hash, (uint64_t)cached->style->container_type);
+		vertical = cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		hash = cascade_container_mix(hash, ((uint64_t)vertical << 32) | (uint64_t)cached->style->container_type);
 		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->container_name);
 		hash = cascade_container_mix(hash, ((uint64_t)width_bits << 32) | height_bits);
 		hash = cascade_container_mix(hash, ((uint64_t)font_bits << 32) | line_bits);

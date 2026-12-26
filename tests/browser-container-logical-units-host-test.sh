@@ -186,6 +186,13 @@ turns.push(cq.order + cq.flexGrow);
 q('c').style.width = '200px';
 turns.push(cq.order + cq.flexGrow);
 check('conditions after changes', turns.join(' '), '00 10 10 00 11');
+
+/* A size container that turns while nothing under it does: the element between them has a writing mode of its own. */
+fo.innerHTML = '<style>.r{width:10px;height:10px}@container (min-inline-size:150px){.r{width:50px}}@container (min-block-size:150px){.r{height:40px}}</style><div id="c" style="width:200px;height:120px;container-type:size"><div style="writing-mode:horizontal-tb"><div id="t" class="r"></div></div></div>';
+check('container alone turns', ['horizontal-tb', 'vertical-rl', 'horizontal-tb', 'sideways-lr'].map(function(w) {
+	q('c').style.writingMode = w;
+	return q('t').offsetWidth + 'x' + q('t').offsetHeight;
+}).join(' '), '50x10 10x40 50x10 10x40');
 check('media queries unchanged', [f.contentWindow.matchMedia('(min-width:800px)').matches, f.contentWindow.matchMedia('(max-width:799px)').matches, f.contentWindow.matchMedia('(min-inline-size:1px)').matches].join(' '), 'true false false');
 
 f.remove();
