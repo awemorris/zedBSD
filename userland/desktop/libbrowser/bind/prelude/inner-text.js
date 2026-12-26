@@ -41,6 +41,11 @@
       return set;
     };
     var HTML_NS = 'http://www.w3.org/1999/xhtml';
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+    var svgNonRendered = { __proto__: null, 'script': 1, 'style': 1, 'title': 1, 'desc': 1, 'metadata': 1 };
+    var isNonRenderedSvg = function (element) {
+      return element.namespaceURI === SVG_NS && svgNonRendered[element.localName] === 1;
+    };
     var isClosedDetails = function (element) {
       return element.localName === 'details' && element.namespaceURI === HTML_NS && !ELEMENT_HAS_ATTRIBUTE(element, 'open');
     };
@@ -96,7 +101,7 @@
       if (!element.isConnected) return false;
       for (var n = element; n; n = NODE_PARENT(n) || (NODE_KIND(n) === 11 ? n.host : null)) {
         if (NODE_KIND(n) !== 1) continue;
-        if (styleOf(n, cache).display === 'none') return false;
+        if (styleOf(n, cache).display === 'none' || isNonRenderedSvg(n)) return false;
         if (n !== element && childrenHidden(n)) return false;
       }
       return true;
@@ -420,7 +425,7 @@
         style = styleOf(node, cache);
         d = style.display;
         name = node.localName;
-        if (d === 'none' || (limits && name === 'select')) {
+        if (d === 'none' || isNonRenderedSvg(node) || (limits && name === 'select')) {
           if (limits && SET_HAS(limits.endAncestors, node)) { limits.done = true; break; }
           continue;
         }
