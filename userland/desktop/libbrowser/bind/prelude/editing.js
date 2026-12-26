@@ -16,7 +16,7 @@
         NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling'), OWNER = getter(N, 'ownerDocument');
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
-    var NAME = getter(g.Element.prototype, 'localName');
+    var NAME = getter(g.Element.prototype, 'localName'), HAS_ATTR = UNCURRY(g.Element.prototype.hasAttribute);
     var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = NATIVE_CREATE_ELEMENT, CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
@@ -24,7 +24,7 @@
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
-    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;
+    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, LEFT = 0, RIGHT = 1, HOME = 2;
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
@@ -370,6 +370,7 @@
       var points = SELECTION.points(g.document), at;
       // A focused host with no selection takes the edit at its start.
       if (!points) {
+        if (kind === CUT) return null;
         at = canonical(host, host, 0);
         SELECTION.put(g.document, at[0], at[1]);
         points = SELECTION.points(g.document);
@@ -377,6 +378,7 @@
       }
       if (!editableAt(host, points[0]) || !editableAt(host, points[2])) return null;
       if (points[0] !== points[2] || points[1] !== points[3]) return whole(deep(points));
+      if (kind === CUT) return null;
       at = canonical(host, points[0], points[1]);
       // A caret in the middle of a surrogate pair goes after it, and one in a run of white space where the run is drawn.
       if (isText(at[0])) {
@@ -556,6 +558,28 @@
         write(node, end, 1, '');
       }
     }
+    // Moves a typing boundary out of an <a href> when it sits at the link's edge (or in one emptied at the block's start).
+    function isLink(node) { return isElement(node) && NAME(node) === 'a' && HAS_ATTR(node, 'href'); }
+    function exitLink(host, node, offset, collapsed) {
+      var start, end, cur, parent, link = null, after = false;
+      if (isText(node)) { start = offset === 0; end = offset === length(node); }
+      else if (isElement(node)) { start = !shownFrom(childAt(node, offset - 1), false); end = !shownFrom(childAt(node, offset), true); }
+      else return [node, offset];
+      if (!start && !end) return [node, offset];
+      for (cur = node; cur && cur !== host; cur = parent) {
+        if (isBlock(cur)) break;
+        if (isLink(cur)) { link = cur; after = !start; }
+        parent = PARENT(cur);
+        if (!parent || parent === host) break;
+        if (start && shownFrom(PREVIOUS(cur), false)) start = false;
+        if (end && shownFrom(NEXT(cur), true)) end = false;
+        if (!start && !end) break;
+      }
+      if (!link) return [node, offset];
+      if (collapsed) return [PARENT(link), index(link) + (after ? 1 : 0)];
+      if (!filled(link) && nothing(host, PARENT(link), index(link), false)) return prune(host, node) || [PARENT(link), index(link)];
+      return [node, offset];
+    }
     // Puts text at a boundary of the host, in a text there when there is one; gives the boundary after it.
     function insert(host, node, offset, text) {
       var at = textAt(host, node, offset), end, t, open;
@@ -664,8 +688,10 @@
         // A line emptied by taking out the selection gets its line break before it is split.
         if (!collapsed) at = tidy(host, at[0], at[1]);
         if (at) at = kind === PARAGRAPH ? EDITING.paragraph(host, at[0], at[1]) : EDITING.lineBreak(host, at[0], at[1]);
-      } else if (kind === INSERT) placed = at = insert(host, at[0], at[1], text);
-      else at = tidy(host, at[0], at[1]);
+      } else if (kind === INSERT) {
+        at = exitLink(host, at[0], at[1], collapsed);
+        placed = at = insert(host, at[0], at[1], text);
+      } else at = tidy(host, at[0], at[1]);
       if (at) SELECTION.put(g.document, at[0], at[1]);
       return true;
     }
