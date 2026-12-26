@@ -1493,6 +1493,15 @@ void ir_opt_function(const struct ir_module *module, struct ir_func *func);
 unsigned ir_divide_function(const struct ir_module *module, struct ir_func *func);
 
 /*
+ * Computes the upper 64 bits of the 128-bit product of left and right.
+ *
+ * When is_signed is nonzero, both operands are interpreted as two's-complement
+ * signed 64-bit integers; otherwise they are interpreted as unsigned 64-bit
+ * integers.
+ */
+uint64_t ir_mulh64(uint64_t left, uint64_t right, int is_signed);
+
+/*
  * Optimizes every function of the module, the callees before their callers,
  * and copies the bodies of small functions, of functions called once and of
  * functions declared always_inline into the calls that name them.  The

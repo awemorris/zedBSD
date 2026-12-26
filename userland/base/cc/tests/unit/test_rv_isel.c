@@ -4792,24 +4792,35 @@ test_rv_lower_retaddr(void)
 	};
 
 	expect_function("return address", ir, "f", expected);
-	{
-		static const char *const mulh_ir[] = {
-			"func $h global (i64 v1, i64 v2) -> i64 {",
-			"b0:",
-			"  v3 = mulhu.i64 v1, v2",
-			"  v4 = mulhs.i64 v3, v2",
-			"  ret v4",
-			"}",
-			NULL
-		};
-		struct fixture fx;
-
-		fixture_parse(&fx, mulh_ir);
-		if (fx.parsed)
-			fixture_lower(&fx, "h");
-		fixture_close(&fx);
-	}
 	expect_variadic("variadic return address", variadic_ir, "g", 0, variadic_expected);
+}
+
+/* Checks unsigned and signed 64-bit high-multiply lowering to MULHU and MULH. */
+static void
+test_rv_lower_mulh(void)
+{
+	static const char *const ir[] = {
+		"func $h global (i64 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = mulhu.i64 v1, v2",
+		"  v4 = mulhs.i64 v3, v2",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: J b1",
+		"1: MULHU v2, v0, v1",
+		"1: MULH v3, v2, v1",
+		"1: MV %a0, v3",
+		"1: RET mask=1",
+		NULL
+	};
+
+	/* Verifies the exact lowered MULHU/MULH instructions and operands. */
+	expect_function("high multiply", ir, "h", expected);
 }
 
 static void check_register_list(const char *name, const cg_reg *actual, const cg_reg *expected, unsigned count);
@@ -5488,6 +5499,7 @@ main(void)
 	test_rv_lower_c17_operations();
 	test_rv_lower_frameaddr();
 	test_rv_lower_retaddr();
+	test_rv_lower_mulh();
 	test_rv_lower_asm();
 	test_rv_lower_asm_register_variable();
 	test_rv_lower_asm_no_register();

@@ -3122,42 +3122,20 @@ int_binary_value(
 	enum zc_int_status status;
 	uint64_t minimum;
 	uint64_t result;
-	uint64_t a_lo;
-	uint64_t a_hi;
-	uint64_t b_lo;
-	uint64_t b_hi;
-	uint64_t p0;
-	uint64_t p1;
-	uint64_t p2;
-	uint64_t p3;
-	uint64_t mid;
 	unsigned width;
 	int is_signed;
 	int divides;
 
-	/* High-half 64x64->128 multiplication computed with four 32-bit products. */
+	/* Computes the upper 64 bits of a 64x64->128 product. */
 	if (op == IR_MULHU || op == IR_MULHS) {
 		if (type != IR_I64)
 			return 0;
 
-		a_lo = left & 0xffffffffUL;
-		a_hi = left >> 32;
-		b_lo = right & 0xffffffffUL;
-		b_hi = right >> 32;
-		p0 = a_lo * b_lo;
-		p1 = a_lo * b_hi;
-		p2 = a_hi * b_lo;
-		p3 = a_hi * b_hi;
-		mid = (p0 >> 32) + (p1 & 0xffffffffUL) + (p2 & 0xffffffffUL);
-		result = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
-		if (op == IR_MULHS) {
-			if ((left >> 63) != 0)
-				result -= right;
+		is_signed = 0;
+		if (op == IR_MULHS)
+			is_signed = 1;
 
-			if ((right >> 63) != 0)
-				result -= left;
-		}
-
+		result = ir_mulh64(left, right, is_signed);
 		*value = result;
 		return 1;
 	}
