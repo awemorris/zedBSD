@@ -4057,12 +4057,14 @@ grid_column_answer(
 	layout_unit outer;
 	int error;
 
-	/* A stand-in for a subgrid's edge has its size. */
+	/* A stand-in for a subgrid's edge has its size, nothing when a negative margin or gap takes more. */
 	state = context;
 	entry = &state->flat[index];
 	*fixed = -1;
 	if (entry->fixed_size >= 0)
 		return entry->fixed_size;
+	if (entry->box == NULL)
+		return 0;
 
 	/* The box's contribution. */
 	outer = 0;
@@ -4805,12 +4807,14 @@ grid_row_answer(
 	layout_unit frame;
 	layout_unit bound;
 
-	/* A stand-in has its size. */
+	/* A stand-in has its size, nothing when a negative margin or gap takes more. */
 	state = context;
 	entry = &state->flat[index];
 	*fixed = -1;
 	if (entry->fixed_size >= 0)
 		return entry->fixed_size;
+	if (entry->box == NULL)
+		return 0;
 
 	/* The item's margin box, with what a subgrid's edges and gap add. */
 	item = entry->box;
