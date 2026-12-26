@@ -77,6 +77,7 @@ heap_old(
 {
 	struct vm_visitor visitor;
 	int error;
+	int worth;
 
 	assert(space->weak_tables == NULL);
 
@@ -127,12 +128,17 @@ heap_old(
 	old_sweep_larges(space);
 	old_sweep_chunks(space);
 
-	/* What was asked for is done, but the cells that were kept want another collection, at a place that may free them. */
+	/* All that was asked for is done. */
+	if (release) {
+		heap_due_clear(space, HEAP_DUE_FOLLOW | HEAP_DUE_SIZE | HEAP_DUE_BODY);
+		return;
+	}
+
+	/* The fixed cells were not freed: who asked for that waits on, and so does the heap when it kept many. */
 	heap_due_clear(space, HEAP_DUE_FOLLOW | HEAP_DUE_SIZE);
-	if (space->counts.held_count != 0U)
+	worth = heap_held_worth(space);
+	if (worth)
 		heap_due_raise(space, HEAP_DUE_BODY);
-	else
-		heap_due_clear(space, HEAP_DUE_BODY);
 }
 
 /*

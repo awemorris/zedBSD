@@ -7,7 +7,7 @@
 
 /*
  * The heap of vm/cell.h as a whole: making and destroying it, the
- * allocation of the cells that may move, and running a collection.
+ * allocation of the cells that may move, running a collection, and when to.
  *
  * The engine does not use this heap yet; its files are compiled and tested by
  * themselves (vm/cell.h).
@@ -37,6 +37,20 @@
  *
  * A cell that is not made in the nursery is in the remember set from the
  * start, for its maker fills it without telling of each store.
+ *
+ * The young cells are collected when the nursery is full and whenever the
+ * engine comes out of a callback.  The old ones are collected for one of three
+ * reasons, which space->due keeps apart, and as a rule not where the reason
+ * comes up but at the next place where the engine lets fixed cells be freed: a
+ * loop, the entry of a function, or the end of a round.  An allocation cannot
+ * free them, for it does not know what the C functions that called it hold.
+ *
+ * Every collection of the old cells sets anew how far the heap may grow until
+ * the next one (heap_soft_set).  What counts for that is all the heap keeps,
+ * the memory outside it that its bodies own included.  The limit is one of the
+ * cells alone, and has two steps: past the first the heap collects sooner and
+ * asks the engine to drop its caches, and an eighth above it an allocation
+ * fails.  As with memory, one that keeps failing does not collect every time.
  */
 
 #include "vm/heap-space.h"
@@ -67,6 +81,24 @@
 /* For a large cell they are too, after this many times as long as the last collection of them took. */
 #define SPACE_SHORT_REST	10U
 
+/* An allocation fails when the cells would pass the limit by more than this part of it. */
+#define SPACE_LIMIT_OVER	8U
+
+/* What the cells grow by after a collection that left them near or past the limit, before that is a reason for another: this part of it. */
+#define SPACE_LIMIT_STEP	64U
+
+/* The least room to grow that much live memory leaves a heap: this part of the limit. */
+#define SPACE_SOFT_STEP		16U
+
+/* The fixed cells that nothing reaches are worth a collection of their own when they are more than this part of all, */
+#define SPACE_HELD_PART		32U
+
+/* and more than this part of the least use at which the old cells are collected. */
+#define SPACE_HELD_FLOOR	4U
+
+/* A wait at the end of a round in which the old cells may be collected early, in microseconds. */
+#define SPACE_WAIT_LONG		30000
+
 /* The largest number VM_GC_YOUNG takes, in KiB: 1 GiB. */
 #define SPACE_KIB_MOST		((uint64_t)1024U * 1024U)
 
@@ -95,10 +127,17 @@ static void space_verify(struct heap_space *space, const char *when, int marked)
 static int space_collect_counted(struct heap_space *space, int old, int release);
 static void space_short_collect(struct heap_space *space, size_t bytes, int small);
 static void space_short_settle(struct heap_space *space, uint64_t before);
-static int space_short_worth(const struct heap_space *space, int small);
+static struct vm_cell *space_place_short(struct heap_space *space, size_t bytes, int small);
+static int space_short_worth(const struct heap_space *space, unsigned kind);
 static int space_rested(const struct heap_space *space);
 static void space_short_count(struct heap_space *space, size_t bytes);
+static int space_limit_keep(struct heap_space *space, size_t bytes, int small, int may_collect);
+static uint64_t space_limit_most(const struct heap_space *space);
+static uint64_t space_early(const struct heap_space *space, int64_t wait_us);
+static int space_pressure(struct heap_space *space);
+static int space_may_release(const struct heap_space *space);
 static uint64_t space_outside(const struct heap_space *space);
+static uint64_t space_use(const struct heap_space *space);
 static int space_fits(const struct heap_space *space, size_t bytes);
 static struct vm_cell *space_place(struct heap_space *space, size_t bytes);
 static struct vm_cell *space_place_last(struct heap_space *space, size_t bytes, int small);
@@ -158,8 +197,7 @@ heap_space_create(
 	}
 
 	/* The use at which something is to be done about it first. */
-	space->soft = space->config.old_floor_bytes;
-	space->limit_next = space->config.limit_bytes;
+	heap_soft_set(space);
 
 	/* Succeeded: the heap takes its first cell. */
 	space_nursery_open(space);
@@ -262,6 +300,10 @@ heap_modes_read(
  * they are kept.  A copy that finds too little memory to begin moves nothing,
  * which the caller sees by the room in the nursery.  Nothing may be running
  * that must not collect.
+ *
+ * With release a heap that is still near its limit asks the engine to drop its
+ * caches, and collects once more when there were any: what they kept comes free
+ * only here.
  */
 void
 heap_collect(
@@ -270,6 +312,9 @@ heap_collect(
 	int release)
 {
 	uint64_t before;
+	uint64_t limit;
+	uint64_t used;
+	int dropped;
 	int error;
 
 	assert(!space->young_counted);
@@ -280,6 +325,17 @@ heap_collect(
 	error = space_collect(space, old, release);
 	space->young_counted = 0;
 
+	/* Three quarters of the limit are near it. */
+	limit = space->config.limit_bytes;
+	used = space_outside(space);
+	if (old && release && used > limit - limit / 4U) {
+		dropped = space_pressure(space);
+		if (dropped) {
+			(void)space_collect(space, old, release);
+			space->young_counted = 0;
+		}
+	}
+
 	/* What an old one frees may end the waiting for memory. */
 	if (old) {
 		space_short_settle(space, before);
@@ -289,6 +345,376 @@ heap_collect(
 	/* A copy that emptied the nursery ends it for the cells that are made there; it frees nothing for a large one. */
 	if (error == 0)
 		space->short_of &= ~HEAP_SHORT_SMALL;
+}
+
+/*
+ * Collects the young cells where the engine comes out of a callback, when few
+ * of them are in use as a rule.
+ *
+ * It does nothing where the heap must not collect, or within a collection.
+ */
+void
+vm_heap_callback_end(
+	struct vm_heap *heap)
+{
+	struct heap_space *space;
+	int may_collect;
+
+	/* No callback runs while other threads read the heap. */
+	space = heap_space_of(heap);
+	assert(space->closed == 0U);
+
+	/* The caller of the callback may be in a stretch that must not collect. */
+	may_collect = space_may_collect(space);
+	if (!may_collect || space->collecting)
+		return;
+
+	/* The table of pins grows here, where a refusal ends nothing. */
+	(void)vm_pin_ready(heap);
+	heap_collect(space, 0, 0);
+}
+
+/*
+ * Counts bytes outside the heap that a cell of it keeps from now on, or, when
+ * bytes is below 0, no longer keeps.
+ *
+ * It never collects.  More of them may ask for a collection at the next place
+ * for one, but not from within one: a finalize that gives them back is part of
+ * what was asked for.
+ */
+void
+vm_heap_external(
+	struct vm_heap *heap,
+	ptrdiff_t bytes)
+{
+	struct heap_space *space;
+	size_t given;
+
+	assert(!space_forbidden);
+
+	/* Less is no reason for anything; the next collection sets by it how far the heap may grow. */
+	space = heap_space_of(heap);
+	if (bytes < 0) {
+		given = (size_t)0U - (size_t)bytes;
+		assert(given <= space->external_used);
+
+		/* More than there were would count as nearly all there can be. */
+		if (given > space->external_used)
+			given = space->external_used;
+
+		/* The rest is what is still kept. */
+		space->external_used -= given;
+		return;
+	}
+
+	/* They count like the bytes of the cells. */
+	assert((size_t)bytes <= SIZE_MAX - space->external_used);
+	space->external_used += (size_t)bytes;
+
+	/* The collection that runs looks at them at its end. */
+	if (space->collecting)
+		return;
+
+	/* The heap may have come to the size it was to grow to. */
+	heap_size_look(space);
+}
+
+/*
+ * Asks for a collection at the next place that may free fixed cells, for a
+ * reason (HEAP_DUE_); 0 says once more what was asked for before, after the
+ * engine may have lost it.
+ *
+ * While the heap is lent the engine is not told: who has it then may hold a
+ * lock.  The lender calls this with 0 when it has the heap back.
+ */
+void
+heap_due_raise(
+	struct heap_space *space,
+	unsigned reason)
+{
+	/* The reason stays until a collection has seen to it. */
+	space->due |= reason;
+	if (space->due == 0U || space->lent != 0U)
+		return;
+
+	/* The engine makes its running code look. */
+	if (space->hooks.due != NULL)
+		space->hooks.due(space->hooks.context, 1);
+}
+
+/*
+ * Takes back the reasons for a collection that one has seen to; the engine is
+ * told when none is left.
+ */
+void
+heap_due_clear(
+	struct heap_space *space,
+	unsigned reasons)
+{
+	unsigned before;
+
+	/* The others stay. */
+	before = space->due;
+	space->due &= ~reasons;
+	if (before == 0U || space->due != 0U)
+		return;
+
+	/* The running code need not look any more. */
+	if (space->hooks.due != NULL)
+		space->hooks.due(space->hooks.context, 0);
+}
+
+/*
+ * Tells whether the old cells are to be collected at a place where the engine
+ * looks; the caller does it, by heap_collect with the same release.  It changes
+ * nothing.
+ *
+ * release: whether fixed cells may be freed here.  Where they may not, those
+ * that nothing reaches are no reason to collect: they would only be kept again.
+ * Where the heap must not collect at all the answer is 0, and what is wanted
+ * stays so.
+ */
+int
+heap_due_look(
+	const struct heap_space *space,
+	int release)
+{
+	unsigned reasons;
+	int may_collect;
+
+	/* Nothing comes to such a place while other threads read the heap. */
+	assert(space->closed == 0U);
+
+	/* A later place does it. */
+	may_collect = space_may_collect(space);
+	if (!may_collect || space->collecting)
+		return 0;
+
+	/* What is worth it here. */
+	reasons = space->due;
+	if (!release)
+		reasons &= ~HEAP_DUE_BODY;
+
+	/* Nothing is wanted. */
+	if (reasons == 0U)
+		return 0;
+
+	/* The collection clears what it has seen to. */
+	return 1;
+}
+
+/*
+ * Counts a place that may free fixed cells, for the test that has them freed at
+ * one such place in so many (modes.bodies): there it asks for that itself, before
+ * the engine looks.
+ */
+void
+heap_place_count(
+	struct heap_space *space)
+{
+	/* As a rule the heap knows what is worth it. */
+	if (space->modes.bodies == 0U)
+		return;
+
+	/* Not every place, for a large page. */
+	space->place_count++;
+	if (space->place_count < space->modes.bodies)
+		return;
+
+	/* This one frees them. */
+	space->place_count = 0;
+	heap_due_raise(space, HEAP_DUE_BODY);
+}
+
+/*
+ * Collects the old cells at the end of a round, where little is in use, when
+ * that is wanted or will be soon.
+ *
+ * release: whether fixed cells may be freed.  wait_us: how long nothing is to
+ * be done, in microseconds, or less than 0 for ever.  It does nothing where the
+ * heap must not collect.
+ */
+void
+heap_turn_end(
+	struct heap_space *space,
+	int release,
+	int64_t wait_us)
+{
+	uint64_t early;
+	uint64_t used;
+	int may_collect;
+	int wanted;
+
+	/* A round ends after all that it handed out. */
+	assert(space->closed == 0U);
+
+	/* The heap is lent, or this is within a stretch that must not collect. */
+	may_collect = space_may_collect(space);
+	if (!may_collect || space->collecting)
+		return;
+
+	/* The table of pins grows here, where a refusal ends nothing. */
+	(void)vm_pin_ready((struct vm_heap *)(void *)space);
+
+	/* What was asked for. */
+	if (release)
+		heap_place_count(space);
+	wanted = heap_due_look(space, release);
+
+	/* What will be asked for soon, in the middle of a script perhaps. */
+	early = space_early(space, wait_us);
+	used = space_use(space);
+	if (used > early)
+		wanted = 1;
+
+	/* Here it costs the least. */
+	if (wanted)
+		heap_collect(space, 1, release);
+}
+
+/*
+ * Sets how far the heap may grow before the old cells are collected again,
+ * after a collection of them and for a new heap.
+ *
+ * It may grow to twice what lives, and to the least that is worth a collection;
+ * but with much that lives only by a half of what is left to the limit, so that
+ * something is done before the limit is there, and never by less than a small
+ * part of the limit, for else the collections would follow one another there.
+ */
+void
+heap_soft_set(
+	struct heap_space *space)
+{
+	uint64_t limit;
+	uint64_t inside;
+	uint64_t used;
+	uint64_t live;
+	uint64_t soft;
+	uint64_t least;
+	uint64_t step;
+	uint64_t room;
+	int worth;
+
+	/* What lives is what is there without the fixed cells that were kept though nothing reaches them. */
+	used = space_use(space);
+	live = 0;
+	if (space->counts.held_bytes < used)
+		live = used - space->counts.held_bytes;
+
+	/* Twice as much, or the least. */
+	soft = 2U * live;
+	if (soft < space->config.old_floor_bytes)
+		soft = space->config.old_floor_bytes;
+
+	/* Half of what is left to the limit, or the small part of it. */
+	limit = space->config.limit_bytes;
+	step = limit / SPACE_SOFT_STEP;
+	room = step;
+	if (live < limit && (limit - live) / 2U > step)
+		room = (limit - live) / 2U;
+
+	/* The memory outside the heap has no limit: where only that is past it, twice as much is right. */
+	inside = space_outside(space);
+	if ((live <= limit || inside > limit) && soft > live + room)
+		soft = live + room;
+
+	/* What was kept is there all the same, and leaves room to grow besides. */
+	if (space->counts.held_bytes != 0U) {
+		/* Little of it is no reason of its own (HEAP_DUE_BODY), and need not put this one off by much. */
+		room = step;
+		worth = heap_held_worth(space);
+		if (!worth) {
+			least = live;
+			if (least < space->config.old_floor_bytes)
+				least = space->config.old_floor_bytes;
+			if (room > least / 4U)
+				room = least / 4U;
+		}
+
+		/* The use is not past it from the start. */
+		if (soft < used + room)
+			soft = used + room;
+	}
+
+	/* A program of 32 bits cannot use more anyway. */
+	if (soft > SIZE_MAX)
+		soft = SIZE_MAX;
+
+	/* A round's end goes by the part of the way that was made from here to there. */
+	space->soft = (size_t)soft;
+	space->soft_from = used;
+
+	/* The limit itself, or as little past what is there. */
+	space->limit_next = space->config.limit_bytes;
+	if (inside + limit / SPACE_LIMIT_STEP > limit)
+		space->limit_next = (size_t)(inside + limit / SPACE_LIMIT_STEP);
+}
+
+/*
+ * Tells whether the fixed cells that the last collection kept, though nothing
+ * reached them, are so many that they are worth another one.
+ */
+int
+heap_held_worth(
+	const struct heap_space *space)
+{
+	uint64_t used;
+
+	/* For a few the old cells would be collected twice each time. */
+	if (space->counts.held_bytes <= space->config.old_floor_bytes / SPACE_HELD_FLOOR)
+		return 0;
+
+	/* So they would for a small part of a large heap. */
+	used = space_use(space);
+	if (space->counts.held_bytes <= used / SPACE_HELD_PART)
+		return 0;
+
+	/* They are. */
+	return 1;
+}
+
+/*
+ * Asks for a collection of the old cells when the heap has grown past what the
+ * last one left it: for whoever makes it larger, and does not collect.
+ */
+void
+heap_size_look(
+	struct heap_space *space)
+{
+	uint64_t used;
+
+	/* All that it keeps, and the cells alone at the limit. */
+	used = space_use(space);
+	if (used <= space->soft) {
+		used = space_outside(space);
+		if (used <= space->limit_next)
+			return;
+	}
+
+	/* The next place for it sees to that. */
+	heap_due_raise(space, HEAP_DUE_SIZE);
+}
+
+/*
+ * Tells whether the cells may grow by bytes bytes: as long as that is not far
+ * past the limit.
+ */
+int
+heap_limit_allows(
+	const struct heap_space *space,
+	size_t bytes)
+{
+	uint64_t used;
+	uint64_t most;
+
+	/* What there is, and the new ones. */
+	most = space_limit_most(space);
+	used = space_outside(space);
+	if (used + bytes > most)
+		return 0;
+
+	/* They may. */
+	return 1;
 }
 
 /*
@@ -655,7 +1081,10 @@ space_new_slow(
 	size_t bytes)
 {
 	struct vm_cell *cell;
+	uint64_t most;
+	unsigned kind;
 	int may_collect;
+	int allowed;
 	int small;
 	int fits;
 	int worth;
@@ -676,11 +1105,19 @@ space_new_slow(
 	/* The size the header can say, and whether that is a large one. */
 	bytes = (bytes + 7U) & ~(size_t)7U;
 	small = 0;
-	if (bytes < space->config.large_bytes)
+	kind = HEAP_SHORT_LARGE;
+	if (bytes < space->config.large_bytes) {
 		small = 1;
+		kind = HEAP_SHORT_SMALL;
+	}
 
 	/* No collection makes a place for a size the header cannot say. */
 	if ((uint64_t)bytes / 8U > (uint64_t)UINT32_MAX)
+		return NULL;
+
+	/* Nor for one that would be past the limit in a heap without any other cell. */
+	most = space_limit_most(space);
+	if (bytes > most)
 		return NULL;
 
 	/* A test may have the allocation itself fail, wherever its place would be. */
@@ -700,25 +1137,33 @@ space_new_slow(
 		}
 	}
 
+	/* The limit is looked at where the cell, or what a copy tenures to make room for it, makes the heap larger. */
+	allowed = 1;
+	fits = space_fits(space, bytes);
+	if (!small || !fits)
+		allowed = space_limit_keep(space, bytes, small, may_collect);
+
 	/* A full nursery is emptied by a copy, unless one has just found too little memory; the table of pins grows here, where a refusal ends nothing. */
 	fits = space_fits(space, bytes);
-	if (small && !fits && may_collect && space->copy_wait == 0U) {
-		heap_pins_ready(space);
+	if (allowed && small && !fits && may_collect && space->copy_wait == 0U) {
+		(void)vm_pin_ready((struct vm_heap *)(void *)space);
 		heap_collect(space, 0, 0);
 	}
 
 	/* Takes the place there is; only without any are the old cells collected. */
-	cell = space_place(space, bytes);
-	if (cell == NULL && may_collect) {
-		worth = space_short_worth(space, small);
-		if (worth) {
-			space_short_collect(space, bytes, small);
-			cell = space_place(space, bytes);
-		}
+	cell = NULL;
+	if (allowed)
+		cell = space_place(space, bytes);
+
+	/* That is not done for each cell that finds none. */
+	if (allowed && cell == NULL && may_collect) {
+		worth = space_short_worth(space, kind);
+		if (worth)
+			cell = space_place_short(space, bytes, small);
 	}
 
 	/* What is kept for a copy is memory too. */
-	if (cell == NULL)
+	if (allowed && cell == NULL)
 		cell = space_place_last(space, bytes, small);
 
 	/* There is none, and the heap is whole; what was asked for counts no more than a cell that is not large. */
@@ -742,9 +1187,11 @@ space_new_slow(
 	if (!young && (type->flags & VM_CELL_LEAF) == 0U)
 		heap_remember_cell(space, cell);
 
-	/* What is made outside the nursery brings the next try of a collection nearer. */
-	if (!young)
+	/* What is made outside the nursery brings the next try of a collection nearer, and may be all the heap was to grow by. */
+	if (!young) {
 		space_short_count(space, bytes);
+		heap_size_look(space);
+	}
 
 	/* A slot the maker forgets is found by the next marking. */
 	if (space->modes.poison != 0U)
@@ -805,6 +1252,14 @@ space_collect(
 	/* The cells are made where the collection left the nursery. */
 	space->collecting = 0;
 	space_nursery_open(space);
+
+	/* What is left tells when the old cells are collected again; what a copy tenured may be reason enough. */
+	if (old)
+		heap_soft_set(space);
+	else
+		heap_size_look(space);
+
+	/* Succeeded, or the copy found no memory. */
 	return error;
 }
 
@@ -895,7 +1350,45 @@ space_short_collect(
 	if (fits)
 		space->short_of &= ~HEAP_SHORT_SMALL;
 	else
-		space->short_of = HEAP_SHORT_SMALL | HEAP_SHORT_LARGE;
+		space->short_of |= HEAP_SHORT_SMALL | HEAP_SHORT_LARGE;
+}
+
+/*
+ * Takes a place for a cell of bytes bytes after a collection of the old cells
+ * for want of memory; when that is not enough the engine drops its caches, and
+ * if it had any it is done once more.
+ *
+ * Returns NULL when there is no memory all the same.
+ */
+static struct vm_cell *
+space_place_short(
+	struct heap_space *space,
+	size_t bytes,
+	int small)
+{
+	struct vm_cell *cell;
+	int dropped;
+
+	/* What nothing reaches is enough, as a rule. */
+	space_short_collect(space, bytes, small);
+	cell = space_place(space, bytes);
+	if (cell != NULL)
+		return cell;
+
+	/* The memory of the caches may be all that it takes, or what they kept in the heap. */
+	dropped = space_pressure(space);
+	if (dropped) {
+		space->short_of = 0;
+		cell = space_place(space, bytes);
+		if (cell == NULL) {
+			space_short_collect(space, bytes, small);
+			cell = space_place(space, bytes);
+		}
+	}
+
+	/* No fixed cell was freed, nor what only such a one refers to; the next place that may does that. */
+	heap_due_raise(space, HEAP_DUE_BODY);
+	return cell;
 }
 
 /*
@@ -925,22 +1418,16 @@ space_short_settle(
 	space->short_since = 0;
 }
 
-/* Tells whether to collect the old cells for want of memory for a cell, small or large: not when that did not help and little was made since. */
+/* Tells whether to collect the old cells for want of a place for a cell of a kind (HEAP_SHORT_): not when that did not help and little was made since. */
 static int
 space_short_worth(
 	const struct heap_space *space,
-	int small)
+	unsigned kind)
 {
 	uint64_t used;
-	unsigned kind;
 	int rested;
 
 	/* It was not done for such a cell yet, or it helped. */
-	kind = HEAP_SHORT_LARGE;
-	if (small)
-		kind = HEAP_SHORT_SMALL;
-
-	/* What was made since matters only then. */
 	if ((space->short_of & kind) == 0U)
 		return 1;
 
@@ -953,10 +1440,10 @@ space_short_worth(
 		return 1;
 
 	/* It would find what it found, as far as a small cell can tell. */
-	if (small)
+	if (kind == HEAP_SHORT_SMALL)
 		return 0;
 
-	/* A large one may have been let go since, which no count shows. */
+	/* Large ones may have been let go since, which no count shows. */
 	rested = space_rested(space);
 	if (rested)
 		return 1;
@@ -997,6 +1484,172 @@ space_short_count(
 		space->copy_wait = 0;
 }
 
+/*
+ * Sees to the limit before a cell of bytes bytes, small or not, makes the heap
+ * larger, and tells whether it may.
+ *
+ * Where a place that may free fixed cells comes soon the collection is left to
+ * it; else it is made here, and keeps those.  A cell that is refused is worth
+ * one no more often than a cell without memory.
+ */
+static int
+space_limit_keep(
+	struct heap_space *space,
+	size_t bytes,
+	int small,
+	int may_collect)
+{
+	uint64_t used;
+	int allowed;
+	int release;
+	int worth;
+
+	/* The limit is far away, or not as far behind as to look at it again. */
+	used = space_outside(space);
+	allowed = heap_limit_allows(space, bytes);
+	if (allowed && used + bytes <= space->limit_next)
+		return 1;
+
+	/* A later place sees to it; so soon after the last one only for a cell that is made. */
+	if (!may_collect) {
+		if (allowed)
+			heap_due_raise(space, HEAP_DUE_SIZE);
+		else
+			heap_short_raise(space);
+		return allowed;
+	}
+
+	/* That place is near, when no function waits for which it could not free all. */
+	release = space_may_release(space);
+	if (allowed && release) {
+		heap_due_raise(space, HEAP_DUE_SIZE);
+		return 1;
+	}
+
+	/* A collection that did not help is not made again soon. */
+	worth = 1;
+	if (!allowed)
+		worth = space_short_worth(space, HEAP_SHORT_LIMIT);
+
+	/* What nothing reaches goes, but for the fixed cells. */
+	if (worth) {
+		space_short_collect(space, bytes, small);
+		used = space_outside(space);
+		if (used > space->config.limit_bytes) {
+			/* The caches go at the first step; what they kept comes free where fixed cells may. */
+			if (allowed)
+				(void)space_pressure(space);
+			heap_due_raise(space, HEAP_DUE_BODY);
+		}
+	}
+
+	/* The copy has tenured some cells, too. */
+	allowed = heap_limit_allows(space, bytes);
+	if (allowed) {
+		space->short_of &= ~HEAP_SHORT_LIMIT;
+		return 1;
+	}
+
+	/* The next one waits. */
+	space->short_of |= HEAP_SHORT_LIMIT;
+	return 0;
+}
+
+/* Reports the bytes that the cells never pass by an allocation: an eighth more than the limit. */
+static uint64_t
+space_limit_most(
+	const struct heap_space *space)
+{
+	uint64_t limit;
+
+	/* A program of 32 bits could not say it in its sizes. */
+	limit = space->config.limit_bytes;
+	return limit + limit / SPACE_LIMIT_OVER;
+}
+
+/*
+ * Reports the use past which the end of a round collects the old cells without
+ * having been asked: three quarters of the soft limit, or a half when nothing is
+ * to be done for a while.
+ *
+ * Near the limit that is less than what the last collection left; so it is never
+ * less than a part of the way from there to the soft limit, too.
+ */
+static uint64_t
+space_early(
+	const struct heap_space *space,
+	int64_t wait_us)
+{
+	uint64_t early;
+	uint64_t way;
+
+	/* A collection leaves room to grow, but a size may be too small to say it. */
+	early = space->soft;
+	way = 0;
+	if (early > space->soft_from)
+		way = early - space->soft_from;
+
+	/* The time costs nobody anything. */
+	if (wait_us < 0 || wait_us >= SPACE_WAIT_LONG) {
+		early /= 2U;
+		way /= 4U;
+	} else {
+		early -= early / 4U;
+		way /= 2U;
+	}
+
+	/* The later of the two. */
+	if (early < space->soft_from + way)
+		early = space->soft_from + way;
+
+	/* The heap was smaller after the last collection. */
+	return early;
+}
+
+/* Has the engine drop its caches, and tells whether there were any; nothing collects meanwhile. */
+static int
+space_pressure(
+	struct heap_space *space)
+{
+	int dropped;
+
+	/* The engine has none. */
+	if (space->hooks.pressure == NULL)
+		return 0;
+
+	/* An allocation in there would come back here. */
+	space->no_gc++;
+	dropped = space->hooks.pressure(space->hooks.context);
+	space->no_gc--;
+
+	/* There was nothing to drop. */
+	if (!dropped)
+		return 0;
+
+	/* What they kept may be freed. */
+	return 1;
+}
+
+/* Tells whether the engine says that its next place to look may free fixed cells. */
+static int
+space_may_release(
+	const struct heap_space *space)
+{
+	int release;
+
+	/* It does not say. */
+	if (space->hooks.may_release == NULL)
+		return 0;
+
+	/* A function that waits may hold the address of one. */
+	release = space->hooks.may_release(space->hooks.context);
+	if (!release)
+		return 0;
+
+	/* None does. */
+	return 1;
+}
+
 /* Reports the bytes of the cells that are not in the young region. */
 static uint64_t
 space_outside(
@@ -1004,6 +1657,18 @@ space_outside(
 {
 	/* The three other kinds of places. */
 	return (uint64_t)space->tenure_used + space->large_used + space->fixed_used;
+}
+
+/* Reports all the bytes the heap keeps, but for the young region: what the soft limit is one of. */
+static uint64_t
+space_use(
+	const struct heap_space *space)
+{
+	uint64_t used;
+
+	/* The cells, and what they own outside the heap. */
+	used = space_outside(space);
+	return used + space->external_used;
 }
 
 /* Tells whether the nursery has room for bytes bytes, closed or not. */
