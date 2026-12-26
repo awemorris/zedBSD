@@ -31,7 +31,7 @@ struct page_press_mark {
 	struct dom_node *node;
 };
 
-static int clipboard_run(struct page *page, struct bind_window *window, int command, int script, int *done);
+static int clipboard_run(struct page *page, struct bind_window *window, int command, int script, const struct wb_units *value, int *done);
 static int clipboard_take(struct page *page, struct dom_element *element, int command, int script, int *done);
 static int clipboard_take_editing(struct page *page, struct dom_element *host, int script, int *done);
 static int clipboard_put(struct page *page, const struct wb_units *text, int writer);
@@ -42,8 +42,8 @@ static struct dom_element *clipboard_editing_host(struct page *page, const struc
 static int clipboard_focused(void *context, struct bind_window *window);
 static int clipboard_write(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
 static void clipboard_forget(void *context, uint64_t id);
-static int clipboard_script_command(void *context, struct bind_window *window, int command, int *done);
-static int clipboard_selected(void *context, struct bind_window *window, int cut);
+static int clipboard_script_command(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
+static int clipboard_selected(void *context, struct bind_window *window, int command);
 
 /* What a window's scripts may ask (its context is the page). */
 const struct bind_clipboard_calls page_clipboard_calls = {
@@ -79,7 +79,7 @@ page_clipboard_command(
 	document = page_focused_document(page);
 	if (document->view == NULL)
 		return 0;
-	error = clipboard_run(page, document->view, command, 0, &done);
+	error = clipboard_run(page, document->view, command, 0, NULL, &done);
 	if (error != 0)
 		return error;
 
@@ -378,13 +378,14 @@ page_press_mark_free(
 	free(mark);
 }
 
-/* Carries out a copy, a cut or a select-all in a window's document, for the person or for a script; *done is 0 when the program did not take the text. */
+/* Carries out a copy, cut, select-all, or editing command in a window's document; *done is 0 when the command did not run. */
 static int
 clipboard_run(
 	struct page *page,
 	struct bind_window *window,
 	int command,
 	int script,
+	const struct wb_units *value,
 	int *done)
 {
 	struct dom_document *document;
@@ -392,6 +393,7 @@ clipboard_run(
 	struct dom_element *host;
 	struct wb_units selected;
 	struct wb_units text;
+	int edit;
 	int writer;
 	int written;
 	int handled;
@@ -409,6 +411,46 @@ clipboard_run(
 			return error;
 
 		/* Succeeded: the control's text is selected. */
+		return 0;
+	}
+
+	/* Script-initiated editing commands bypass clipboard events and work on password fields too. */
+	if (command == BIND_CLIPBOARD_DELETE ||
+	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
+	    command == BIND_CLIPBOARD_INSERT_TEXT ||
+	    command == BIND_CLIPBOARD_INSERT_HTML) {
+		*done = 0;
+		if (element != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+			if (error != 0)
+				return error;
+			if (command == BIND_CLIPBOARD_INSERT_TEXT)
+				error = page_control_insert_text(page, element, value, done);
+			else if (command == BIND_CLIPBOARD_INSERT_HTML)
+				error = page_control_insert_html(page, element, value, done);
+			else
+				error = page_control_delete(page, element, command == BIND_CLIPBOARD_FORWARD_DELETE, done);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+			return error;
+		}
+		host = page_editing_target_host(page, document);
+		if (host != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+			if (error != 0)
+				return error;
+			if (command == BIND_CLIPBOARD_INSERT_TEXT) {
+				error = page_editing_exec_insert_text(page, host, value, done);
+			} else if (command == BIND_CLIPBOARD_INSERT_HTML) {
+				error = page_editing_exec_insert_html(page, host, value, done);
+			} else {
+				edit = BIND_EDIT_BACKWARD;
+				if (command == BIND_CLIPBOARD_FORWARD_DELETE)
+					edit = BIND_EDIT_FORWARD;
+				error = page_editing_exec_delete(page, host, edit, done);
+			}
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+			return error;
+		}
 		return 0;
 	}
 
@@ -805,18 +847,19 @@ clipboard_forget(
 		page->clipboard->forget(page->clipboard_context, id);
 }
 
-/* Carries out a script's copy, cut or select-all; *done is 0 when the program did not take the text. */
+/* Carries out a script's clipboard or editing command; *done is 0 when the command did not run. */
 static int
 clipboard_script_command(
 	void *context,
 	struct bind_window *window,
 	int command,
+	const struct wb_units *value,
 	int *done)
 {
 	int error;
 
 	/* The person's command, but for the events that ask and the wait. */
-	error = clipboard_run(context, window, command, 1, done);
+	error = clipboard_run(context, window, command, 1, value, done);
 	if (error != 0)
 		return error;
 
@@ -824,12 +867,12 @@ clipboard_script_command(
 	return 0;
 }
 
-/* Tells whether the focused control, editing host, or document selection supports a copy or cut. */
+/* Tells whether the focused control, editing host, or document selection supports a clipboard or editing command. */
 static int
 clipboard_selected(
 	void *context,
 	struct bind_window *window,
-	int cut)
+	int command)
 {
 	struct page *page;
 	struct dom_element *element;
@@ -838,12 +881,29 @@ clipboard_selected(
 	struct wb_units selected;
 	int kind;
 	int types;
+	int cut;
 	int enabled;
 	int error;
 
-	/* Checks the focused form control first; passwords never allow copy or cut. */
+	/* Checks editing commands against an editable control or editing host with a selection. */
 	page = context;
 	element = clipboard_control(page, window->document);
+	if (command == BIND_CLIPBOARD_DELETE ||
+	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
+	    command == BIND_CLIPBOARD_INSERT_TEXT ||
+	    command == BIND_CLIPBOARD_INSERT_HTML) {
+		if (element != NULL)
+			return page_control_types(element);
+		host = page_editing_target_host(page, window->document);
+		if (host != NULL)
+			return 1;
+		return 0;
+	}
+
+	/* Checks the focused form control first; passwords never allow copy or cut. */
+	cut = 0;
+	if (command == BIND_CLIPBOARD_CUT)
+		cut = 1;
 	if (element != NULL) {
 		kind = dom_control_kind(element);
 		if (kind == DOM_CONTROL_PASSWORD)

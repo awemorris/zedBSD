@@ -643,11 +643,15 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
-/* The commands of the clipboard, as the page's own keys, the program's menu and execCommand give them. */
+/* The commands of the clipboard and document editing, as keys, menus and execCommand give them. */
 #define BIND_CLIPBOARD_COPY		0
 #define BIND_CLIPBOARD_CUT		1
 #define BIND_CLIPBOARD_PASTE		2
 #define BIND_CLIPBOARD_SELECT_ALL	3
+#define BIND_CLIPBOARD_DELETE		4
+#define BIND_CLIPBOARD_FORWARD_DELETE	5
+#define BIND_CLIPBOARD_INSERT_TEXT	6
+#define BIND_CLIPBOARD_INSERT_HTML	7
 
 /* The longest text that goes to the clipboard or comes from it, in bytes (and so in UTF-16 units). */
 #define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
@@ -657,16 +661,16 @@ struct bind_authenticator_calls {
  * it: what is pasted comes with the person's own command (bind_clipboard_fire).  focused tells whether the window's
  * document, or one of a frame in it, has the focus of the program's window.  write puts a text on the clipboard: 0, with
  * the write's number in *id (put there before any answer of the write), or an errno value when it does not begin;
- * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut or a
- * select-all a script asked for (*done 0: the program did not take the text); selected tells whether the focused control
- * has a selection a copy (or a cut) takes.
+ * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut, a
+ * select-all, or an editing command a script asked for (*done 0: the command did not run); value is non-NULL for commands
+ * that carry a string argument.  selected tells whether the command is enabled for the current focus or selection.
  */
 struct bind_clipboard_calls {
 	int (*focused)(void *context, struct bind_window *window);
 	int (*write)(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
 	void (*forget)(void *context, uint64_t id);
-	int (*command)(void *context, struct bind_window *window, int command, int *done);
-	int (*selected)(void *context, struct bind_window *window, int cut);
+	int (*command)(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
+	int (*selected)(void *context, struct bind_window *window, int command);
 };
 
 /* What bind_host.focus is asked: an element's blur(), or its focus() with the ring as the page decides, shown, or not. */
@@ -1640,6 +1644,7 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_EDIT_PARAGRAPH	3
 #define BIND_EDIT_LINE_BREAK	4
 #define BIND_EDIT_CUT		5
+#define BIND_EDIT_INSERT_HTML	6
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
