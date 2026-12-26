@@ -26743,6 +26743,10 @@ cascade_animation_background_frame(
 		engine->work.bg_pending = 0;
 		return;
 	}
+	if (work->background_more != NULL) {
+		*out = *work->background_more;
+		return;
+	}
 	cascade_background_fields(work, out);
 }
 
@@ -27010,6 +27014,12 @@ cascade_animation_mask_frame(
 	if (engine->work.mask_pending) {
 		memcpy(out, &engine->work.mask_work, sizeof(*out));
 		engine->work.mask_pending = 0;
+		return;
+	}
+
+	/* Takes the lists the style keeps when the declaration left them alone (revert-layer). */
+	if (work->mask_more != NULL) {
+		*out = *work->mask_more;
 		return;
 	}
 
