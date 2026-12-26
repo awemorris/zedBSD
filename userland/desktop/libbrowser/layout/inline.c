@@ -424,6 +424,7 @@ static int inline_has_trailing_wbr(const struct wb_vector *lone, size_t at);
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones, int reorders, int isolates);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
+static int inline_dropped_space(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t trim_from);
 static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
 static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_unseen *unseen, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *box, const struct wb_vector *floats, struct inline_float_walk *walk, size_t upto, layout_unit top);
@@ -3678,6 +3679,25 @@ inline_finish_line(
 	return error;
 }
 
+/* Tells whether piece index is a collapsible trailing space dropped at the end of a line, even before closing inline edges. */
+static int
+inline_dropped_space(
+	const struct layout_tree *tree,
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t trim_from)
+{
+	if (index < trim_from)
+		return 0;
+	if (pieces[index].space)
+		return 1;
+	if (pieces[index].hangs && inline_narrowest(tree))
+		return 1;
+
+	/* Not a dropped trailing space. */
+	return 0;
+}
+
 /*
  * Tells whether a justified line grows after a piece: after a space, and
  * after a piece whose last character or whose next piece's first character
@@ -3781,6 +3801,7 @@ inline_finish_pieces(
 	size_t gaps;
 	size_t hang_piece;
 	size_t hang_fragment;
+	size_t trim_from;
 	size_t hyphenated;
 	layout_unit share;
 	layout_unit grow;
@@ -3801,18 +3822,25 @@ inline_finish_pieces(
 	int marker_rtl;
 	int error;
 
-	/* Trailing spaces hang past the line and are dropped (preserved ones too where the narrowest width is measured). */
+	/* Trailing spaces hang past the line and are dropped (even before closing inline edges, and preserved ones in narrowest width). */
 	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree))))
 		end--;
+	trim_from = end;
+	while (trim_from > start &&
+	    (pieces[trim_from - 1U].space ||
+	    (pieces[trim_from - 1U].hangs && inline_narrowest(tree)) ||
+	    pieces[trim_from - 1U].edge == 1 ||
+	    pieces[trim_from - 1U].edge == 2))
+		trim_from--;
 
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
 	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
 
-	/* Counts the fragments: every piece but the forced breaks. */
+	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
 	count = 0;
 	for (index = start; index < end; index++) {
-		if (!pieces[index].forced_break)
+		if (!pieces[index].forced_break && !inline_dropped_space(tree, pieces, index, trim_from))
 			count++;
 	}
 
@@ -3848,8 +3876,8 @@ inline_finish_pieces(
 	if (wrapped)
 		hyphenated = inline_hyphen_piece(pieces, start, end);
 	for (index = start; index < end; index++) {
-		/* A forced break has no fragment. */
-		if (pieces[index].forced_break)
+		/* A forced break or a dropped trailing space before closing edges has no fragment. */
+		if (pieces[index].forced_break || inline_dropped_space(tree, pieces, index, trim_from))
 			continue;
 
 		/* Preserved white space and edges may end the line; anything else ends the run of them. */
@@ -4067,15 +4095,19 @@ inline_finish_pieces(
 	 */
 	gaps = 0;
 	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x - hung) {
-		for (index = start; index < hang_piece; index++)
-			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
+		for (index = start; index < hang_piece; index++) {
+			if (!inline_dropped_space(tree, pieces, index, trim_from))
+				gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
+		}
 	}
 
 	/* A ruby's annotation narrower than its base spreads its characters over it. */
 	ruby_share = 0;
 	if (box->ruby_spread && line_width > x - hung) {
-		for (index = start; index < hang_piece; index++)
-			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
+		for (index = start; index < hang_piece; index++) {
+			if (!inline_dropped_space(tree, pieces, index, trim_from))
+				gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
+		}
 		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, line_width - (x - hung), layout_from_px(box->style->font_size));
 		if (ruby_share == 0)
 			gaps = 0;
@@ -4089,7 +4121,7 @@ inline_finish_pieces(
 		shift = 0;
 		at = 0;
 		for (index = start; index < end && at < piece_count; index++) {
-			if (pieces[index].forced_break)
+			if (pieces[index].forced_break || inline_dropped_space(tree, pieces, index, trim_from))
 				continue;
 			line.fragments[at].x += shift;
 			if (index < hang_piece && inline_justify_gap(pieces, index, hang_piece)) {
