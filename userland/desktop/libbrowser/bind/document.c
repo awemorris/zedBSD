@@ -67,7 +67,9 @@ static int document_create_processing_instruction(struct vm_realm *realm, vm_val
 static int document_create_made(struct vm_realm *realm, struct dom_document *document, struct dom_node *node, vm_value *result);
 static int document_require(struct vm_realm *realm, const char *operation, unsigned required, unsigned count);
 static int document_namespace_error(struct vm_realm *realm, const char *interface_name, const char *operation, const struct vm_string *uri, const struct vm_string *qualified);
+static int document_script_type_fold(const struct vm_string *value, int prefix_text, char *folded, size_t size);
 static int document_script_type_classic(const struct vm_string *value, int prefix_text);
+static int document_script_type_module(const struct vm_string *value);
 static int document_refuse_data(struct vm_realm *realm, const char *operation, const char *before, const struct vm_string *text, const char *after);
 static int document_last_modified(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *document_color_body(struct dom_document *document);
@@ -472,35 +474,18 @@ bind_run_inline_script(
 }
 
 /*
- * Executes the inline classic text as bind_run_inline_script does, the
- * text starting on line and in column (1-based) of the parser's input.
+ * Folds a script's type or language value to compare it with ASCII names:
+ * a type without the ASCII whitespace around it, a language behind "text/",
+ * ASCII letters in lower case.  Returns 1, or 0 when it can match none (too
+ * long, or a unit outside ASCII).
  */
-/* Tells whether a script type or language value matches a classic JavaScript MIME type essence. */
 static int
-document_script_type_classic(
+document_script_type_fold(
 	const struct vm_string *value,
-	int prefix_text)
+	int prefix_text,
+	char *folded,
+	size_t size)
 {
-	static const char *const types[] = {
-		"application/ecmascript",
-		"application/javascript",
-		"application/x-ecmascript",
-		"application/x-javascript",
-		"text/ecmascript",
-		"text/javascript",
-		"text/javascript1.0",
-		"text/javascript1.1",
-		"text/javascript1.2",
-		"text/javascript1.3",
-		"text/javascript1.4",
-		"text/javascript1.5",
-		"text/jscript",
-		"text/livescript",
-		"text/x-ecmascript",
-		"text/x-javascript",
-		NULL
-	};
-	char folded[40];
 	size_t start;
 	size_t end;
 	size_t out_len;
@@ -531,7 +516,7 @@ document_script_type_classic(
 		memcpy(folded, "text/", 5U);
 		out_len = 5U;
 	}
-	if (end - start + out_len >= sizeof(folded))
+	if (end - start + out_len >= size)
 		return 0;
 	for (index = start; index < end; index++) {
 		unit = vm_string_at(value, index);
@@ -543,6 +528,44 @@ document_script_type_classic(
 	}
 	folded[out_len] = '\0';
 
+	/* Succeeded: the value is folded. */
+	return 1;
+}
+
+/* Tells whether a script type or language value matches a classic JavaScript MIME type essence. */
+static int
+document_script_type_classic(
+	const struct vm_string *value,
+	int prefix_text)
+{
+	static const char *const types[] = {
+		"application/ecmascript",
+		"application/javascript",
+		"application/x-ecmascript",
+		"application/x-javascript",
+		"text/ecmascript",
+		"text/javascript",
+		"text/javascript1.0",
+		"text/javascript1.1",
+		"text/javascript1.2",
+		"text/javascript1.3",
+		"text/javascript1.4",
+		"text/javascript1.5",
+		"text/jscript",
+		"text/livescript",
+		"text/x-ecmascript",
+		"text/x-javascript",
+		NULL
+	};
+	char folded[40];
+	size_t index;
+	int matchable;
+
+	/* A value that cannot be folded names no type. */
+	matchable = document_script_type_fold(value, prefix_text, folded, sizeof(folded));
+	if (!matchable)
+		return 0;
+
 	/* Matches against the standard JavaScript MIME type essence table. */
 	for (index = 0; types[index] != NULL; index++) {
 		if (strcmp(folded, types[index]) == 0)
@@ -551,6 +574,36 @@ document_script_type_classic(
 	return 0;
 }
 
+/* Tells whether a script type value asks for a module. */
+static int
+document_script_type_module(
+	const struct vm_string *value)
+{
+	char folded[8];
+	int matchable;
+	int differs;
+
+	/* A value that cannot be folded is not "module". */
+	matchable = document_script_type_fold(value, 0, folded, sizeof(folded));
+	if (!matchable)
+		return 0;
+
+	/* The one name. */
+	differs = strcmp(folded, "module");
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: a module. */
+	return 1;
+}
+
+/*
+ * Executes the inline classic text as bind_run_inline_script does, the
+ * text starting on line and in column (1-based) of the parser's input.
+ * An empty script, or one of another type that is not a module, is given up
+ * as the page's parser gives it up: it stops being parser-created, so that a
+ * later change can prepare it.
+ */
 int
 bind_run_inline_script_at(
 	struct bind_window *window,
@@ -567,6 +620,7 @@ bind_run_inline_script_at(
 	struct bind_script_scope scope;
 	size_t index;
 	int runs;
+	int module;
 	int nomodule;
 	int allowed;
 	int trusted;
@@ -611,7 +665,19 @@ bind_run_inline_script_at(
 		if (lang_attr->value->length != 0)
 			runs = document_script_type_classic(lang_attr->value, 1);
 	}
-	if (!runs || nomodule)
+
+	/* One of another type is given up, but a module, which is not run from here, stays the parser's. */
+	if (!runs) {
+		module = 0;
+		if (type_attr != NULL)
+			module = document_script_type_module(type_attr->value);
+		if (!module)
+			script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		return 0;
+	}
+
+	/* A classic script for browsers without modules does not run. */
+	if (nomodule)
 		return 0;
 
 	/* Copy only native text children before script execution can mutate the element. */
@@ -626,10 +692,17 @@ bind_run_inline_script_at(
 			break;
 	}
 
-	/* Empty inline scripts are not marked started so later text insertion can execute them. */
-	if (status != 0 || text.length == 0) {
+	/* A text that cannot be copied runs nothing. */
+	if (status != 0) {
 		wb_units_release(&text);
 		return status;
+	}
+
+	/* Empty inline scripts are not marked started so later text insertion can execute them. */
+	if (text.length == 0) {
+		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		wb_units_release(&text);
+		return 0;
 	}
 
 	/* Marks the script started only when it actually prepares to execute. */

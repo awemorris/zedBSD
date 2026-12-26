@@ -1,0 +1,178 @@
+.TH MP1-MMC 4
+.SH NAME
+mp1-mmc \- SD card slot controller of the Moonphaser SoC v1 (mp1)
+.SH SYNOPSIS
+.nf
+/dev/mmcblk0        /dev/mmcblk0p\fIN\fP
+.fi
+.PP
+.B CONFIG_DRIVER_MP1_SDIO=y
+.PP
+It is on in the default configuration of the mp1 platform.
+.SH DESCRIPTION
+The
+.B mp1-mmc
+driver runs the SD card slot's controller of the Moonphaser SoC v1 and
+publishes the card in the slot as the disk
+.BR mmcblk0 .
+The driver speaks the protocol of SD memory cards only; it sends no command
+that is specific to eMMC.
+.PP
+The slot is found in the device tree as the enabled node compatible with
+.BR lumiere,mp1-sdio .
+A tree without such a node, or with the node disabled, has no slot.
+Of the node the driver uses
+.TP
+.B reg
+the registers of the controller,
+.TP
+.B clocks
+the clock the card clock is divided from, whose
+.B clock-frequency
+is its rate (100 MHz without it),
+.TP
+.B bus-width
+4 for a slot wired with four data lines, otherwise one line is used,
+.TP
+.B max-frequency
+the highest card clock the board allows, one 32-bit number of Hz, and
+.TP
+.B cap-sd-highspeed
+present when the board may run a card at high speed.
+.PP
+The controller moves the data through one FIFO of 512 bytes by programmed
+I/O; the driver uses no DMA and takes no interrupt.
+It stops the card clock while the FIFO cannot take or give a word, so a
+processor slower than the bus loses nothing.
+Data is read with preemption off, for at most about 4 ms at a time.
+.SS Speed
+The card is identified at 400 kHz.
+It then runs at the default speed, 25 MHz, or at
+.B max-frequency
+when that is lower.
+A
+.B max-frequency
+below 400 kHz holds the identification too.
+When the property is missing, is 0 or is not one 32-bit number, the card
+clock never goes above 12.5 MHz and the boot log says so.
+With
+.BR cap-sd-highspeed ,
+a
+.B max-frequency
+above 25 MHz and a card that has the switch function, the card is moved to
+high speed, up to 50 MHz.
+Without
+.BR cap-sd-highspeed ,
+the card clock never goes above 25 MHz and the switch is not asked for.
+.PP
+The controller divides its clock by an even number, 2\ *\ (\fIn\fP\ +\ 1),
+and the driver takes the fastest rate that does not exceed the wanted one.
+With a 100 MHz clock and a
+.B max-frequency
+of 17 MHz, the card runs at 16.67 MHz.
+Some revisions of the controller cannot divide by 2 and run a divider of 0
+as 1; with a 100 MHz clock their fastest rate is 25 MHz.
+The driver reads the divider back, and the rate that the boot log shows is the
+one in use.
+.SS The disk
+The disk has 512-byte blocks and the size that the card gives.
+It is marked removable, and read-only when the card is write protected.
+The partitions are named as in
+.BR disk (4).
+A request is moved by one single-block or multiple-block command per run of up
+to 32 blocks (16 KiB).
+A flush has nothing to do, since a write is complete when the card has
+programmed it.
+Other requests than reads, writes and flushes are refused with
+.BR EOPNOTSUPP .
+When the boot has no ramdisk, the SD card is the boot device.
+.PP
+The boot waits for the card in the slot.
+A card that does not answer properly can delay the boot by up to about 30
+seconds, also when the boot device is the ramdisk; the lines of the boot log
+say what failed.
+.PP
+A run that fails is tried up to five times, with the card brought back to the
+transfer state between the tries, and then one block at a time.
+A card that programs for longer than ten seconds is reset, and the run is sent
+once more.
+A CRC error moves a card clock above 25 MHz down to 25 MHz, and three in a row
+at 25 MHz or less move it down to 12.5 MHz; the lower rate stays until the card
+is taken out.
+A card that does not come back is taken as gone: the disk is closed, and a
+mount of it can only be released by force.
+A write that the card refuses as write protected fails with
+.BR EROFS .
+.SS Card removal and insertion
+The slot has no card detect line.
+When a card was in the slot at the boot, the kernel watches the slot: unless a
+read or a write went through in the last five seconds, the card is asked for
+its status every five seconds.
+A card that no longer answers is taken as gone, and once nothing holds its
+disk any more, a card found in the slot is published as a new disk whose
+partition table is read.
+A slot that had no card at the boot is not watched: a card put into it later
+is not used until the next boot.
+.SH DIAGNOSTICS
+.TP
+.B mp1: SD card is mmcblk0
+The card was published as a disk.
+.TP
+.B mp1: no SD card (%d)
+The card could not be attached; this error number says why (an empty slot
+gives
+.BR ENODEV ).
+The boot goes on without it.
+.TP
+.B mp1: no ramdisk; the boot device is mmcblk0
+The boot has no ramdisk, so the card is the boot device.
+.TP
+.B mp1-mmc: mmcblk0 SDSC|SDHC|SDXC card %s, manufacturer %02x, OEM %s, revision %u.%u, serial %08x
+.TP
+.B mp1-mmc: mmcblk0 %llu blocks of 512 bytes (%llu MiB)
+.TP
+.B mp1-mmc: mmcblk0 bus %u-bit, %llu Hz, default speed|high speed
+The card, and how the bus runs.
+.TP
+.B mp1-mmc: no usable max-frequency in the tree; the card clock stays at %u Hz at most
+The device tree gives no limit for the card clock that can be used.
+.TP
+.B mp1-mmc: card in slot %u unusable (%d, status %x)
+.TP
+.B mp1-mmc: disk for slot %u unavailable (%d)
+.TP
+.B mp1-mmc: the switch to high speed failed (%d), not asked again
+The start of the card, or the publication of its disk, failed.
+.TP
+.B mp1-mmc: the slot is not watched (%d)
+The disk works, but a card taken out is not noticed until a transfer fails.
+.TP
+.B mp1-mmc: read|write data error (status %08x); %llu of %llu reads found the FIFO full (%llu data errors)
+A block failed its CRC, or its data or busy time did not end.
+The status is that of the controller.
+The counts say how many reads met a full FIFO, which stops the card clock, and
+how many data errors there have been.
+.TP
+.B mp1-mmc: %s of %u blocks at %llu failed (%d, status %x), try %u (errors %llu)
+.TP
+.B mp1-mmc: %s of %u blocks at %llu moved a block at a time (errors %llu, split runs %llu)
+.TP
+.B mp1-mmc: CRC errors, card clock down to %llu Hz
+The recovery steps described above.
+.TP
+.B mp1-mmc: another card is in the slot
+.TP
+.B mp1-mmc: the card did not come back %s (%d, status %x); it is taken as gone
+The card could not be brought back to the transfer state.
+.TP
+.B mmc-slot: mmcblk0: the card is gone
+.TP
+.B mmc-slot: a card is in, published as %s
+A card was taken out of the slot, or put into it.
+.TP
+.B mmc-slot: the slots are not watched (%d)
+The disk works, but a card taken out is not noticed until a transfer fails.
+.SH SEE ALSO
+.BR disk (4),
+.BR ramdisk (4),
+.BR dw-mmc (4)

@@ -1762,6 +1762,58 @@ fe_record_find_member(
 }
 
 /*
+ * Gets the const and volatile qualifiers of the unnamed members on the way to
+ * a member: the member has them, as it has those of the object it is a part
+ * of.  0 for a direct member and for a name the record does not have.
+ */
+unsigned
+fe_record_member_quals(
+	const struct fe_record *record,
+	const char *name)
+{
+	const struct fe_member *member;
+	const struct fe_member *found;
+	unsigned quals;
+	unsigned index;
+	int different;
+
+	/* Nothing is found by no name or in a record that has no member list. */
+	if (name == NULL || record == NULL || record->complete == 0)
+		return 0;
+
+	/* A direct member passes through no unnamed one. */
+	for (index = 0; index < record->member_count; index++) {
+		member = &record->members[index];
+		if (member->name == NULL)
+			continue;
+
+		different = strcmp(member->name, name);
+		if (different == 0)
+			return 0;
+	}
+
+	/* The unnamed member that holds the name gives its own qualifiers and those below it. */
+	for (index = 0; index < record->member_count; index++) {
+		member = &record->members[index];
+		if (member->is_anonymous == 0 || member->type->record == NULL)
+			continue;
+
+		found = fe_record_find_member(member->type->record, name, NULL);
+		if (found == NULL)
+			continue;
+
+		quals = member->type->quals & (FE_QUAL_CONST | FE_QUAL_VOLATILE);
+		quals |= fe_record_member_quals(member->type->record, name);
+
+		/* Succeeded: the qualifiers on the path to the member. */
+		return quals;
+	}
+
+	/* No member has that name. */
+	return 0;
+}
+
+/*
  * Writes type in words to out, such as "pointer to const int", for diagnostics and tests.
  *
  * The text is followed by a NUL that is not counted in out->length, so

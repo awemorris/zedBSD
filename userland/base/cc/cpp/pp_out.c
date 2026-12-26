@@ -96,6 +96,8 @@ pp_write_text(
 	int status;
 	int result;
 	int written;
+	unsigned long pad;
+	unsigned long pad_limit;
 
 	written = 0;
 	pp->keep_file_changes = line_markers;
@@ -174,10 +176,22 @@ pp_write_text(
 		if (new_line != 0) {
 			start_line(pp, out, &token, line_markers, &file, &line, &depth, token_system, &shown_system, &at_line_start, written);
 
-			/* A '#' that begins a C line here came from a macro, not a directive: a space keeps the compiler of the text from reading it as one. */
-			if (pp->options->assembler == 0 && token.kind == PP_TOKEN_PUNCTUATOR &&
-			    ((token.length == 1 && token.spelling[0] == '#') || (token.length == 2 && memcmp(token.spelling, "%:", 2) == 0)))
+			/* Preserves leading indentation of C lines so .i column numbers match .c; a '#' at column 1 still gets a separating space. */
+			if (pp->options->assembler == 0 &&
+			    (token.flags & PP_TOKEN_LINE_START) != 0 &&
+			    token.kind != PP_TOKEN_PRAGMA_BEGIN &&
+			    (token.flags & PP_TOKEN_PRAGMA) == 0 &&
+			    token.loc.column > 1) {
+				pad_limit = token.loc.column - 1;
+				if (pad_limit > 1024)
+					pad_limit = 1024;
+
+				for (pad = 0; pad < pad_limit; pad++)
+					zc_buf_putc(out, ' ');
+			} else if (pp->options->assembler == 0 && token.kind == PP_TOKEN_PUNCTUATOR &&
+			    ((token.length == 1 && token.spelling[0] == '#') || (token.length == 2 && memcmp(token.spelling, "%:", 2) == 0))) {
 				zc_buf_putc(out, ' ');
+			}
 		} else {
 			/* White space of the source stays one space; a pair that would run together gets one. */
 			separate = 0;

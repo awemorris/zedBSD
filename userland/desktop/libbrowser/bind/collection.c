@@ -35,6 +35,8 @@ enum collection_kind {
 	COLLECTION_CLASS_NAME,
 	COLLECTION_ELEMENT_NAME,
 	COLLECTION_DOCUMENT_NAMED,
+	/* The window's named property of several matches: the elements of the name as an id, or as a name of an embed, form, img or object. */
+	COLLECTION_WINDOW_NAMED,
 	COLLECTION_ALL,
 	COLLECTION_NAMESPACE_NAME,
 	COLLECTION_ANCHORS,
@@ -351,6 +353,7 @@ const struct bind_interface bind_html_map_element_interface = {
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
 static int collection_radio_cached(struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
+static int collection_named_cached(struct vm_object **lists, struct dom_document *document, enum collection_kind kind, vm_value key, struct vm_string *name, struct vm_object **out);
 static int collection_this_document(struct vm_realm *realm, vm_value receiver, struct dom_document **document);
 static int collection_document_list(struct vm_realm *realm, struct dom_document *document, struct vm_object **cache, enum collection_kind kind, vm_value *result);
 static int collection_labels(struct vm_realm *realm, vm_value receiver, int tag, vm_value *result);
@@ -1322,6 +1325,109 @@ cleanup:
 	return status;
 }
 
+/*
+ * Finds what a name of the Window stands for (HTML, named access on the
+ * Window object), frames aside: the elements whose id is the name, and the
+ * embed, form, img and object elements whose name attribute is it.  One is
+ * the element; several are a live HTMLCollection, the same object for as long
+ * as the window shows the document.  The key is the property's, a string or an
+ * index.  Reports 1 and *value, 0 when nothing has the name, or a negative
+ * errno.
+ */
+int
+bind_window_named_items(
+	struct bind_window *window,
+	vm_value key,
+	vm_value *value)
+{
+	struct collection_state state;
+	struct vm_string *name;
+	struct dom_element *by_id;
+	struct dom_element *by_name;
+	struct dom_node *only;
+	struct dom_node *node;
+	struct vm_object *wrapper;
+	unsigned ids;
+	unsigned names;
+	unsigned matched;
+	int id_status;
+	int name_status;
+	int found;
+	int matches;
+	int status;
+
+	/* The name the key stands for. */
+	found = document_named_name(window->document, key, &name);
+	if (found <= 0)
+		return found;
+
+	/* The two tables of the document: a name neither has costs these two lookups alone. */
+	id_status = dom_document_named_id(window->document, name, &by_id, &ids);
+	name_status = dom_document_named(window->document, name, &by_name, &names);
+	only = NULL;
+	matched = 0;
+	if (id_status == 0 && name_status == 0) {
+		if (ids == 0U && names == 0U)
+			return 0;
+
+		/*
+		 * Two ids are several: the table of ids counts every element of the document's tree with the id, and each of
+		 * those is a member of the list.  One element is the answer when one table alone has it (a frame is not one by
+		 * its name), or when both have the same one.
+		 */
+		if (ids == 2U) {
+			matched = 2;
+		} else if (names == 0U) {
+			only = &by_id->node;
+			matched = 1;
+		} else if (ids == 0U && names == 1U && by_name->tag != DOM_TAG_IFRAME) {
+			only = &by_name->node;
+			matched = 1;
+		} else if (ids == 1U && names == 1U && by_id == by_name) {
+			only = &by_id->node;
+			matched = 1;
+		}
+	}
+
+	/* Otherwise (the tables do not tell, or could not be made) a walk finds the first two matches. */
+	if (matched == 0U) {
+		memset(&state, 0, sizeof(state));
+		state.root = &window->document->node;
+		state.kind = COLLECTION_WINDOW_NAMED;
+		state.name = name;
+		node = collection_next(&state, NULL);
+		while (node != NULL && matched < 2U) {
+			/* The first match is the answer unless a second one follows. */
+			matches = collection_matches(&state, node);
+			if (matches) {
+				matched++;
+				if (matched == 1U)
+					only = node;
+			}
+			node = collection_next(&state, node);
+		}
+	}
+
+	/* The walk may find nothing: the tables count names that do not stand for anything here (a frame's). */
+	if (matched == 0U)
+		return 0;
+
+	/* Several: the list the window keeps for the name. */
+	if (matched == 2U) {
+		status = collection_named_cached(&window->named_lists, window->document, COLLECTION_WINDOW_NAMED, key, name, &wrapper);
+		if (status != 0)
+			return -status;
+		*value = vm_value_cell(wrapper);
+		return 1;
+	}
+
+	/* Succeeded: the one element's own object. */
+	status = bind_wrap(window, only, value);
+	if (status != 0)
+		return -status;
+	return 1;
+}
+
 /* Marks the members of a static NodeList. */
 static void
 collection_nodes_trace(
@@ -1936,6 +2042,18 @@ collection_matches(
 		if (href != NULL && vm_string_equal(href, state->name))
 			return 1;
 		href = dom_named_key((struct dom_element *)node, 1);
+		return href != NULL && vm_string_equal(href, state->name);
+	}
+
+	/* A window's named members: an id of any namespace, or a name of an embed, form, img or object (a frame's name is not one). */
+	if (state->kind == COLLECTION_WINDOW_NAMED) {
+		element = (struct dom_element *)node;
+		href = dom_attribute_ascii(element, "id");
+		if (href != NULL && vm_string_equal(href, state->name))
+			return 1;
+		if (element->tag == DOM_TAG_IFRAME)
+			return 0;
+		href = dom_named_key(element, 0);
 		return href != NULL && vm_string_equal(href, state->name);
 	}
 
@@ -3215,6 +3333,93 @@ cleanup:
 	return status;
 }
 
+/*
+ * Gives the live list of a kind and name under a document that a window keeps
+ * in *lists, so that two reads of the name give the same object; makes it, and
+ * the map, the first time, or again when the window showed another document.
+ * The map is kept by the property's key: the name of a number is a new string
+ * at every read, its key is not.
+ */
+static int
+collection_named_cached(
+	struct vm_object **lists,
+	struct dom_document *document,
+	enum collection_kind kind,
+	vm_value key,
+	struct vm_string *name,
+	struct vm_object **out)
+{
+	struct vm_heap *heap;
+	struct vm_object *wrapper;
+	struct collection_state *state;
+	struct vm_cell *roots[3];
+	vm_value found;
+	unsigned registered;
+	unsigned slot;
+	int status;
+
+	/* The name, which may have been made now, the map and the list stay alive while cells are made. */
+	heap = document->heap;
+	roots[0] = &name->cell;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	registered = 0;
+	for (slot = 0; slot < 3U; slot++) {
+		status = vm_heap_add_root(heap, &roots[slot]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The map of names, which has no prototype. */
+	if (*lists == NULL) {
+		*lists = vm_object_create(heap, NULL);
+		if (*lists == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+	}
+	roots[1] = &(*lists)->cell;
+
+	/* The list kept for the name, when it is of this document. */
+	found = VM_VALUE_UNDEFINED;
+	status = vm_object_get(*lists, key, &found);
+	if (status != 0)
+		goto cleanup;
+	if (vm_value_is_object(found)) {
+		wrapper = (struct vm_object *)vm_value_as_cell(found);
+		state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+		if (state->root == &document->node) {
+			*out = wrapper;
+			goto cleanup;
+		}
+	}
+
+	/* A new live list, kept for the name. */
+	status = collection_create(NULL, &document->node, kind, (struct vm_string *)roots[0], &wrapper);
+	if (status != 0)
+		goto cleanup;
+	roots[2] = &wrapper->cell;
+	status = vm_object_define(heap, *lists, key, vm_value_cell(wrapper), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	*out = wrapper;
+
+cleanup:
+	/* No root is left pointing into this frame. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+
+	/* Reports why no list could be given. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: *out is the list of the name. */
+	return 0;
+}
+
 /* Resolves a controls name to null, one member, or a live duplicate list. */
 static int
 collection_named_value(
@@ -4460,6 +4665,7 @@ collection_cached(
 	case COLLECTION_RADIO:
 	case COLLECTION_RADIO_IMAGES:
 	case COLLECTION_DOCUMENT_NAMED:
+	case COLLECTION_WINDOW_NAMED:
 	case COLLECTION_ANCHORS:
 		generation = document->listed_generation;
 		break;
@@ -4985,7 +5191,6 @@ document_named_get_own(
 	struct vm_object *wrapper;
 	struct vm_property own;
 	struct vm_string *name;
-	struct vm_cell *name_root;
 	unsigned count;
 	int found;
 	int status;
@@ -5009,14 +5214,10 @@ document_named_get_own(
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
 
-	/* Several: a live list of them (the name, which may have been made now, stays alive while the list is made). */
+	/* Several: a live list of them, the one the document's window keeps for the name. */
 	if (count > 1U) {
-		name_root = &name->cell;
-		status = vm_heap_add_root(document->heap, &name_root);
-		if (status != 0)
-			return -status;
-		status = collection_create(NULL, &document->node, COLLECTION_DOCUMENT_NAMED, name, &wrapper);
-		vm_heap_remove_root(document->heap, &name_root);
+		window = document->view;
+		status = collection_named_cached(&window->document_lists, document, COLLECTION_DOCUMENT_NAMED, key, name, &wrapper);
 		if (status != 0)
 			return -status;
 		property->temporary = vm_value_cell(wrapper);

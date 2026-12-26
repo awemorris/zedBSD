@@ -133,6 +133,7 @@ static const struct {
 	{ ZC_R_386_32, "R_386_32" },
 	{ ZC_R_386_PC32, "R_386_PC32" },
 	{ ZC_R_386_GOT32, "R_386_GOT32" },
+	{ ZC_R_386_GOT32X, "R_386_GOT32X" },
 	{ ZC_R_386_PLT32, "R_386_PLT32" },
 	{ ZC_R_386_COPY, "R_386_COPY" },
 	{ ZC_R_386_GLOB_DAT, "R_386_GLOB_DAT" },
@@ -288,6 +289,7 @@ i386_reloc_compute(
 		return 0;
 
 	case ZC_R_386_GOT32:
+	case ZC_R_386_GOT32X:
 		/* G + A - GOT: the offset of the symbol's slot from the start of the table. */
 		bits = in->G + (uint64_t)in->A - in->GOT;
 		*field_size = 4;
@@ -504,10 +506,15 @@ i386_lk_scan(
 		return status;
 
 	case ZC_R_386_GOT32:
+	case ZC_R_386_GOT32X:
 		/* The offset of the symbol's slot: the slot must exist, and its symbol must be named. */
 		status = i386_needs_symbol(ctx, site);
 		if (status != 0)
 			return -1;
+
+		/* Without a base register (ModRM mod=00, rm=101), GOT32X computes an absolute slot address and is invalid in PIC. */
+		if (type == ZC_R_386_GOT32X && pic != 0 && site->reloc->offset >= 1U && site->bytes != NULL && (site->bytes[-1] & 0xc7U) == 0x05U)
+			return lk_reloc_error(ctx, site, "R_386_GOT32X without a base register cannot be used in a position-independent output");
 		lk_got_slot(ctx, site->symbol);
 		return 0;
 
@@ -608,11 +615,15 @@ i386_lk_apply(
 	input.A = site->reloc->addend;
 	input.is_static = 1;
 
-	/* The kinds that name the global offset table read the address of its start, and GOT32 the address of the symbol's slot. */
-	if (type == ZC_R_386_GOT32 || type == ZC_R_386_GOTOFF || type == ZC_R_386_GOTPC)
+	/* The kinds that name the global offset table read the address of its start, and GOT32/GOT32X the address of the symbol's slot. */
+	if (type == ZC_R_386_GOT32 || type == ZC_R_386_GOT32X || type == ZC_R_386_GOTOFF || type == ZC_R_386_GOTPC)
 		input.GOT = lk_got_address(ctx);
-	if (type == ZC_R_386_GOT32)
+	if (type == ZC_R_386_GOT32 || type == ZC_R_386_GOT32X)
 		input.G = lk_got_slot_address(ctx, lk_symbol_got_index(site->symbol));
+
+	/* Without a base register (ModRM mod=00, rm=101), R_386_GOT32X computes G + A instead of G + A - GOT. */
+	if (type == ZC_R_386_GOT32X && site->reloc->offset >= 1U && (site->bytes[-1] & 0xc7U) == 0x05U)
+		input.GOT = 0;
 
 	/* The calculation, which refuses a value the field cannot hold. */
 	status = i386_reloc_compute(&input, &value, &field_size, &message);

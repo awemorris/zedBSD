@@ -61,6 +61,7 @@ static void add_segment(struct lk_ctx *ctx, uint32_t type, uint32_t flags, uint6
 static int check_image_limits(struct lk_ctx *ctx);
 static unsigned word_size(const struct lk_ctx *ctx);
 static int is_identifier(const char *name);
+static int is_named_section(const char *name, const char *base, size_t base_length);
 static struct lk_output_section *find_output(const struct lk_ctx *ctx, const char *name);
 static struct lk_output_section *find_rank(const struct lk_ctx *ctx, enum lk_section_rank rank);
 static int range_present(const struct lk_ctx *ctx, enum lk_section_rank first, enum lk_section_rank last);
@@ -568,6 +569,7 @@ classify_input(
 	uint32_t input_type;
 	int taken;
 	int status;
+	int matched;
 
 	/* Leaves out what no layout takes, and refuses what the linker does not. */
 	taken = lk_input_is_taken(input);
@@ -603,22 +605,31 @@ classify_input(
 		return -1;
 	}
 
-	/* The start-up and termination function tables. */
-	if (input_type == ZC_SHT_PREINIT_ARRAY) {
+	/* The start-up and termination function tables, by type or by name when typed as PROGBITS. */
+	matched = 0;
+	if (input_type == ZC_SHT_PROGBITS)
+		matched = is_named_section(section_name, ".preinit_array", 14U);
+	if (input_type == ZC_SHT_PREINIT_ARRAY || matched != 0) {
 		*name = ".preinit_array";
 		*rank = LK_RANK_PREINIT_ARRAY;
 		*type = ZC_SHT_PREINIT_ARRAY;
 		*flags = ZC_SHF_WRITE | ZC_SHF_ALLOC;
 		return 1;
 	}
-	if (input_type == ZC_SHT_INIT_ARRAY) {
+	matched = 0;
+	if (input_type == ZC_SHT_PROGBITS)
+		matched = is_named_section(section_name, ".init_array", 11U);
+	if (input_type == ZC_SHT_INIT_ARRAY || matched != 0) {
 		*name = ".init_array";
 		*rank = LK_RANK_INIT_ARRAY;
 		*type = ZC_SHT_INIT_ARRAY;
 		*flags = ZC_SHF_WRITE | ZC_SHF_ALLOC;
 		return 1;
 	}
-	if (input_type == ZC_SHT_FINI_ARRAY) {
+	matched = 0;
+	if (input_type == ZC_SHT_PROGBITS)
+		matched = is_named_section(section_name, ".fini_array", 11U);
+	if (input_type == ZC_SHT_FINI_ARRAY || matched != 0) {
 		*name = ".fini_array";
 		*rank = LK_RANK_FINI_ARRAY;
 		*type = ZC_SHT_FINI_ARRAY;
@@ -1013,6 +1024,26 @@ word_size(
 
 	/* ELF64. */
 	return 8;
+}
+
+/* Tells whether name is base or starts with base followed by a dot: 1 or 0. */
+static int
+is_named_section(
+	const char *name,
+	const char *base,
+	size_t base_length)
+{
+	int differs;
+
+	/* Exact match or dotted suffix. */
+	differs = strncmp(name, base, base_length);
+	if (differs != 0)
+		return 0;
+	if (name[base_length] == '\0' || name[base_length] == '.')
+		return 1;
+
+	/* Another section that merely shares the prefix. */
+	return 0;
 }
 
 /* Tells whether name is a C identifier: 1 or 0. */

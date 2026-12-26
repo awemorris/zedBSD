@@ -34,6 +34,7 @@ static int check_relocations(const struct zc_obj *obj, const struct zc_elf_form 
 static int fits_form(const struct zc_elf_form *form, uint64_t value);
 static int addend_fits(int64_t addend, unsigned width, int is_signed);
 static uint64_t output_section_count(const struct zc_obj *obj);
+static int has_retained_section(const struct zc_obj *obj);
 static void pad_to(struct zc_buf *out, size_t base, uint64_t align);
 
 /*
@@ -107,6 +108,7 @@ zc_elf_write_rel(
 	int with_addend;
 	int add_stack;
 	int nobits;
+	int retained;
 	int status;
 
 	/* A writer needs the target to know the machine and the flags of the file. */
@@ -350,6 +352,13 @@ zc_elf_write_rel(
 		ehdr.ident[ZC_EI_CLASS] = (unsigned char)form.elf_class;
 		ehdr.ident[ZC_EI_DATA] = (form.big_endian != 0) ? ZC_ELFDATA2MSB : ZC_ELFDATA2LSB;
 		ehdr.ident[ZC_EI_VERSION] = ZC_EV_CURRENT;
+
+		/* SHF_GNU_RETAIN is an extension of the GNU OS ABI: a linker may read the flag only in a file that names that ABI. */
+		retained = has_retained_section(obj);
+		if (retained != 0)
+			ehdr.ident[ZC_EI_OSABI] = ZC_ELFOSABI_GNU;
+
+		/* The kind of file, the machine and where the section headers are. */
 		ehdr.type = ZC_ET_REL;
 		ehdr.machine = obj->target->elf_machine;
 		ehdr.version = ZC_EV_CURRENT;
@@ -706,4 +715,23 @@ pad_to(
 	if (padded < current)
 		zc_internal_error(__FILE__, __LINE__, "image alignment overflows");
 	zc_buf_zero(out, (size_t)(padded - current));
+}
+
+/* Reports whether the object has a section that is marked SHF_GNU_RETAIN. */
+static int
+has_retained_section(
+	const struct zc_obj *obj)
+{
+	const struct zc_obj_section *section;
+	size_t index;
+
+	/* Section 0 is the null section. */
+	for (index = 1; index < obj->sections.count; index++) {
+		section = zc_vec_at(&obj->sections, index);
+		if ((section->flags & ZC_SHF_GNU_RETAIN) != 0)
+			return 1;
+	}
+
+	/* No section has the flag. */
+	return 0;
 }

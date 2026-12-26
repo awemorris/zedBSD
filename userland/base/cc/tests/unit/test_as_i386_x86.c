@@ -466,6 +466,62 @@ test_size_prefixes(void)
 }
 
 /*
+ * Checks unsized mnemonics (mov, add, in, out, popcnt, bsf, bsr, crc32) and
+ * ltr, fnsave, frstor, rdrand, movzx, movsx, plus negative guard cases.
+ */
+static void
+test_unsized_and_extra(void)
+{
+	static const unsigned char b_mov[] = { 0x89, 0xc3 };
+	static const unsigned char b_add[] = { 0x83, 0xc0, 0x01 };
+	static const unsigned char b_in[] = { 0xec };
+	static const unsigned char b_out[] = { 0xee };
+	static const unsigned char b_popcnt[] = { 0xf3, 0x0f, 0xb8, 0xd8 };
+	static const unsigned char b_ltr_reg[] = { 0x0f, 0x00, 0xd8 };
+	static const unsigned char b_ltr_mem[] = { 0x0f, 0x00, 0x18 };
+	static const unsigned char b_fnsave[] = { 0xdd, 0x30 };
+	static const unsigned char b_frstor[] = { 0xdd, 0x20 };
+	static const unsigned char b_rdrand16[] = { 0x66, 0x0f, 0xc7, 0xf0 };
+	static const unsigned char b_rdrand32[] = { 0x0f, 0xc7, 0xf0 };
+	static const unsigned char b_bsf[] = { 0x0f, 0xbc, 0xd8 };
+	static const unsigned char b_bsr[] = { 0x0f, 0xbd, 0xd8 };
+	static const unsigned char b_crc32b[] = { 0xf2, 0x0f, 0x38, 0xf0, 0xd8 };
+	static const unsigned char b_crc32w[] = { 0x66, 0xf2, 0x0f, 0x38, 0xf1, 0xd8 };
+	static const unsigned char b_crc32l[] = { 0xf2, 0x0f, 0x38, 0xf1, 0xd8 };
+	static const unsigned char b_movzx[] = { 0x0f, 0xb6, 0xd8 };
+	static const unsigned char b_movsx[] = { 0x0f, 0xbf, 0xd8 };
+
+	check_bytes("mov %eax, %ebx", b_mov, sizeof(b_mov));
+	check_bytes("add $1, %eax", b_add, sizeof(b_add));
+	check_bytes("in (%dx), %al", b_in, sizeof(b_in));
+	check_bytes("out %al, (%dx)", b_out, sizeof(b_out));
+	check_bytes("popcnt %eax, %ebx", b_popcnt, sizeof(b_popcnt));
+	check_bytes("ltr %ax", b_ltr_reg, sizeof(b_ltr_reg));
+	check_bytes("ltr (%eax)", b_ltr_mem, sizeof(b_ltr_mem));
+	check_bytes("fnsave (%eax)", b_fnsave, sizeof(b_fnsave));
+	check_bytes("frstor (%eax)", b_frstor, sizeof(b_frstor));
+	check_bytes("rdrand %ax", b_rdrand16, sizeof(b_rdrand16));
+	check_bytes("rdrand %eax", b_rdrand32, sizeof(b_rdrand32));
+	check_bytes("bsf %eax, %ebx", b_bsf, sizeof(b_bsf));
+	check_bytes("bsr %eax, %ebx", b_bsr, sizeof(b_bsr));
+	check_bytes("crc32 %al, %ebx", b_crc32b, sizeof(b_crc32b));
+	check_bytes("crc32 %ax, %ebx", b_crc32w, sizeof(b_crc32w));
+	check_bytes("crc32 %eax, %ebx", b_crc32l, sizeof(b_crc32l));
+	check_bytes("movzx %al, %ebx", b_movzx, sizeof(b_movzx));
+	check_bytes("movsx %ax, %ebx", b_movsx, sizeof(b_movsx));
+
+	/* Guard 1: ambiguous unsized memory-immediate stays refused. */
+	check_refused("mov $1, (%eax)");
+	check_refused("add $1, (%eax)");
+
+	/* Guard 2: invalid operand sizes/kinds for new instructions stay refused. */
+	check_refused("ltr %al");
+	check_refused("rdrand %al");
+	check_refused("fnsave %eax");
+	check_refused("frstor %eax");
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -479,6 +535,7 @@ main(void)
 	test_directives();
 	test_size_prefixes();
 	test_upper_case();
+	test_unsized_and_extra();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_i386_x86");

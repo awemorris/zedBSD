@@ -170,7 +170,8 @@ static const struct keyword_entry keyword_table[] = {
 	{ "__imag__", FE_KW_IMAG, KW_LEVEL_ALL },
 	{ "__imag", FE_KW_IMAG, KW_LEVEL_ALL },
 	{ "__label__", FE_KW_LABEL, KW_LEVEL_ALL },
-	{ "__int128", FE_KW_INT128, KW_LEVEL_ALL }
+	{ "__int128", FE_KW_INT128, KW_LEVEL_ALL },
+	{ "__auto_type", FE_KW_AUTO_TYPE, KW_LEVEL_ALL }
 };
 
 /*
@@ -2109,6 +2110,10 @@ token_begin(
 	token->int_type = FE_ICT_INT;
 	if ((pp_token->flags & PP_TOKEN_SYSTEM_HEADER) != 0)
 		token->from_system_header = 1;
+
+	/* Two punctuators written apart never join, wherever the macros that wrote them are used. */
+	if ((pp_token->flags & (PP_TOKEN_LEADING_SPACE | PP_TOKEN_LINE_START)) != 0)
+		token->preceded_by_space = 1;
 }
 
 /*

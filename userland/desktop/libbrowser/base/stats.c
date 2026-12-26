@@ -277,6 +277,8 @@ static const char *const stats_names[] = {
 	"js.jit.opt.refuse.bug.count",
 	"js.jit.opt.refuse.exits.count",
 	"js.jit.opt.retry.count",
+	"js.jit.opt.exit.stale.count",
+	"js.jit.opt.fault.bytes.count",
 	"js.jit.opt.bytes",
 	"js.jit.opt.held.bytes",
 	"layout.build.us",
@@ -357,6 +359,7 @@ static const char *const stats_names[] = {
 	"paint.reframe.bytes",
 	"paint.reframe.whole.count",
 	"style.frame.engines.count",
+	"style.frame.engines.released.count",
 	"style.frame.sheets.parsed.count",
 	"style.page.engines.count",
 	"style.shadow.swaps.count",
@@ -458,7 +461,7 @@ wb_stats_add(
 	if ((unsigned)stat >= (unsigned)WB_STAT_COUNT)
 		return;
 
-	/* The counter only grows with the additions, so a plain add serves. */
+	/* Additions, some of them negative (a gauge of bytes held), in any order: a plain atomic add serves. */
 	portable_atomic_fetch_add(&stats_counters[stat], delta, PORTABLE_RELAXED);
 }
 

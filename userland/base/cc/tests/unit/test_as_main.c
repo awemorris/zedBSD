@@ -988,6 +988,147 @@ test_main_target_option(void)
 }
 
 /*
+ * Misaligned instructions are errors on arm64 (4 bytes) and riscv64 (2 bytes
+ * with compressed instructions, 4 without), while re-aligned code, riscv64 at
+ * offset 2 with compressed instructions, and x86_64 at offset 1 succeed.
+ */
+static void
+test_instruction_alignment(void)
+{
+	struct run_result result;
+	const char *words[6];
+	char input_path[PATH_MAX_TEST];
+	char output_path[PATH_MAX_TEST];
+
+	/* arm64: offset 1 and offset 2 must fail. */
+	work_write("align_b1.s", "\t.text\n\t.byte 1\n\tnop\n");
+	work_write("align_b2.s", "\t.text\n\t.short 1\n\tnop\n");
+	work_write("align_ok.s", "\t.text\n\t.byte 1\n\t.balign 4, 0\n\tnop\n");
+	work_path(output_path, sizeof(output_path), "align_out.o");
+
+	work_path(input_path, sizeof(input_path), "align_b1.s");
+	words[0] = "--target=arm64";
+	words[1] = "-o";
+	words[2] = output_path;
+	words[3] = input_path;
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "not aligned to 4 bytes"));
+	zc_buf_free(&result.messages);
+
+	work_path(input_path, sizeof(input_path), "align_b2.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "not aligned to 4 bytes"));
+	zc_buf_free(&result.messages);
+
+	/* riscv64 with compressed instructions: offset 1 fails, offset 2 succeeds (Guard 2). */
+	words[0] = "--target=riscv64";
+	work_path(input_path, sizeof(input_path), "align_b1.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 1);
+	CHECK(has_message(&result, "not aligned to 2 bytes"));
+	zc_buf_free(&result.messages);
+
+	work_path(input_path, sizeof(input_path), "align_b2.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	/* Guard 1: data followed by .balign 4 succeeds on both arm64 and riscv64. */
+	work_path(input_path, sizeof(input_path), "align_ok.s");
+	words[0] = "--target=arm64";
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	words[0] = "--target=riscv64";
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	/* Guard 3: x86_64 allows instructions at offset 1. */
+	words[0] = "--target=x86_64";
+	work_path(input_path, sizeof(input_path), "align_b1.s");
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+}
+
+/*
+ * Tests --target triples and @file response files in as_main, with negative guards.
+ */
+static void
+test_triple_and_response_file(void)
+{
+	struct run_result result;
+	const char *words[5];
+	char input_path[PATH_MAX_TEST];
+	char output_path[PATH_MAX_TEST];
+	char rsp_path[PATH_MAX_TEST];
+	char self_rsp[PATH_MAX_TEST];
+	char at_arg[PATH_MAX_TEST + 4];
+	char content[PATH_MAX_TEST * 3];
+
+	/* Accepts triples such as x86_64-unknown-zedbsd and aarch64-unknown-zedbsd. */
+	work_write("triple_x64.s", "\t.text\n\tnop\n");
+	work_path(input_path, sizeof(input_path), "triple_x64.s");
+	work_path(output_path, sizeof(output_path), "triple_out.o");
+	words[0] = "--target=x86_64-unknown-zedbsd";
+	words[1] = "-o";
+	words[2] = output_path;
+	words[3] = input_path;
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	words[0] = "--target";
+	words[1] = "aarch64-unknown-zedbsd";
+	words[2] = "-o";
+	words[3] = output_path;
+	words[4] = input_path;
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	/* Guard 1: unknown triple fails with status 2. */
+	words[0] = "--target=bogus-unknown-zedbsd";
+	words[1] = "-o";
+	words[2] = output_path;
+	words[3] = input_path;
+	run_as(words, 4, NULL, &result);
+	CHECK_I64(result.status, 2);
+	CHECK(has_message(&result, "unknown target"));
+	zc_buf_free(&result.messages);
+
+	/* @file response file supplies options and operands. */
+	work_path(rsp_path, sizeof(rsp_path), "args.rsp");
+	sprintf(content, "--target=x86_64-unknown-zedbsd -o %s %s\n", output_path, input_path);
+	work_write("args.rsp", content);
+	sprintf(at_arg, "@%s", rsp_path);
+	words[0] = at_arg;
+	run_as(words, 1, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	/* Guard 2: @nonexistent stays literal operand and fails as unreadable input (status 1). */
+	words[0] = "@/nonexistent-zcc-response-file.rsp";
+	run_as(words, 1, NULL, &result);
+	CHECK_I64(result.status, 1);
+	zc_buf_free(&result.messages);
+
+	/* Guard 3: self-referential @file fails cleanly with status 2. */
+	work_path(self_rsp, sizeof(self_rsp), "self.rsp");
+	sprintf(content, "@%s\n", self_rsp);
+	work_write("self.rsp", content);
+	sprintf(at_arg, "@%s", self_rsp);
+	words[0] = at_arg;
+	run_as(words, 1, NULL, &result);
+	CHECK_I64(result.status, 2);
+	zc_buf_free(&result.messages);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1003,6 +1144,8 @@ main(void)
 	test_main_bad_option_status_2();
 	test_main_error_status_1_no_output();
 	test_main_target_option();
+	test_instruction_alignment();
+	test_triple_and_response_file();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_main");

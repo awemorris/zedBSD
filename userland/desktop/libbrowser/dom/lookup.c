@@ -724,16 +724,18 @@ dom_lookup_inserted(
 }
 
 /*
- * Finds the element of any namespace whose id is name (the elements of the
- * document's tree, shadow trees not entered).  *element is that element when exactly
- * one has it, and NULL when none or several do.  Reports 0, or ENOMEM (the
- * table could not be made: the caller walks the tree itself).
+ * Finds the elements of any namespace whose id is name (the elements of the
+ * document's tree, shadow trees not entered): *count is how many have it, up
+ * to 2, and *first one of them (NULL for none).  With several it is the one
+ * the table keeps, which need not be the first in tree order.  Reports 0, or
+ * ENOMEM (the table could not be made: the caller walks the tree itself).
  */
 int
 dom_document_named_id(
 	struct dom_document *document,
 	const struct vm_string *name,
-	struct dom_element **element)
+	struct dom_element **first,
+	unsigned *count)
 {
 	struct dom_id_slot *slot;
 	struct vm_string *id;
@@ -742,7 +744,8 @@ dom_document_named_id(
 	int error;
 
 	/* The table as of the tree now. */
-	*element = NULL;
+	*first = NULL;
+	*count = 0;
 	if (!document->ids_valid || document->ids_generation != document->tree_generation) {
 		error = lookup_ids_make(document);
 		if (error != 0)
@@ -761,8 +764,8 @@ dom_document_named_id(
 		if (slot->hash == hash) {
 			id = dom_attribute_ascii(slot->element, "id");
 			if (id != NULL && vm_string_equal(id, name)) {
-				if (slot->count == 1U)
-					*element = slot->element;
+				*first = slot->element;
+				*count = slot->count > 1U ? 2U : slot->count;
 				return 0;
 			}
 		}

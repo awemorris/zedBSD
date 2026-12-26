@@ -63,52 +63,54 @@ static int VM_JIT_ABI typed_box_double(uint64_t left, uint64_t right, uint64_t *
 /*
  * The typed operations, in the order of enum vm_jit_ir_op from
  * VM_JIT_IR_CHECK_INT32: the name, the number of operands and what each is,
- * the result, whether it may leave and what its exit teaches, the C function,
- * and the machine code (none yet: every operation is done by its function).
- * It is constant for the whole life of the process.
+ * the result, whether it may leave and what its exit teaches, and the C
+ * function.  It is constant for the whole life of the process.
  */
 static const struct vm_jit_typed typed_ops[] = {
-	{ "check_int32", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_int32, NULL },
-	{ "check_number", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_number, NULL },
-	{ "check_bool", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_bool, NULL },
-	{ "int32_to_double", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_int32_to_double, NULL },
-	{ "double_to_int32", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_double_to_int32, NULL },
-	{ "wrap_int32", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_wrap_int32, NULL },
-	{ "add_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_add_int32, NULL },
-	{ "sub_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_sub_int32, NULL },
-	{ "mul_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_mul_int32, NULL },
-	{ "mod_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_mod_int32, NULL },
-	{ "neg_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_neg_int32, NULL },
-	{ "add_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_add_double, NULL },
-	{ "sub_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_sub_double, NULL },
-	{ "mul_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_mul_double, NULL },
-	{ "div_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_div_double, NULL },
-	{ "mod_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_mod_double, NULL },
-	{ "neg_double", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_neg_double, NULL },
-	{ "and_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_and_int32, NULL },
-	{ "or_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_or_int32, NULL },
-	{ "xor_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_xor_int32, NULL },
-	{ "shl_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_shl_int32, NULL },
-	{ "sar_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_sar_int32, NULL },
-	{ "shr_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_shr_int32, NULL },
-	{ "not_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_not_int32, NULL },
-	{ "lt_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_lt_int32, NULL },
-	{ "le_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_le_int32, NULL },
-	{ "eq_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_eq_int32, NULL },
-	{ "lt_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_lt_double, NULL },
-	{ "le_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_le_double, NULL },
-	{ "eq_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_eq_double, NULL },
-	{ "not_bool", 1, { VM_JIT_REPR_BOOL, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_not_bool, NULL },
-	{ "truth_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_truth_int32, NULL },
-	{ "truth_double", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_truth_double, NULL },
-	{ "box_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOXED, 0, VM_JIT_TYPED_NOTE_NONE, typed_box_int32, NULL },
-	{ "box_bool", 1, { VM_JIT_REPR_BOOL, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOXED, 0, VM_JIT_TYPED_NOTE_NONE, typed_box_bool, NULL },
-	{ "box_double", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOXED, 0, VM_JIT_TYPED_NOTE_NONE, typed_box_double, NULL }
+	{ "check_int32", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_int32 },
+	{ "check_number", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_number },
+	{ "check_bool", 1, { VM_JIT_REPR_BOXED, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 1, VM_JIT_TYPED_NOTE_NONE, typed_check_bool },
+	{ "int32_to_double", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_int32_to_double },
+	{ "double_to_int32", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_NONE, typed_double_to_int32 },
+	{ "wrap_int32", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_wrap_int32 },
+	{ "add_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_add_int32 },
+	{ "sub_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_sub_int32 },
+	{ "mul_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_mul_int32 },
+	{ "mod_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_mod_int32 },
+	{ "neg_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_neg_int32 },
+	{ "add_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_add_double },
+	{ "sub_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_sub_double },
+	{ "mul_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_mul_double },
+	{ "div_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_div_double },
+	{ "mod_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_mod_double },
+	{ "neg_double", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_DOUBLE, 0, VM_JIT_TYPED_NOTE_NONE, typed_neg_double },
+	{ "and_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_and_int32 },
+	{ "or_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_or_int32 },
+	{ "xor_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_xor_int32 },
+	{ "shl_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_shl_int32 },
+	{ "sar_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_sar_int32 },
+	{ "shr_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_INT32, 1, VM_JIT_TYPED_NOTE_RESULT_DOUBLE, typed_shr_int32 },
+	{ "not_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_INT32, 0, VM_JIT_TYPED_NOTE_NONE, typed_not_int32 },
+	{ "lt_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_lt_int32 },
+	{ "le_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_le_int32 },
+	{ "eq_int32", 2, { VM_JIT_REPR_INT32, VM_JIT_REPR_INT32 }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_eq_int32 },
+	{ "lt_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_lt_double },
+	{ "le_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_le_double },
+	{ "eq_double", 2, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_DOUBLE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_eq_double },
+	{ "not_bool", 1, { VM_JIT_REPR_BOOL, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_not_bool },
+	{ "truth_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_truth_int32 },
+	{ "truth_double", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOOL, 0, VM_JIT_TYPED_NOTE_NONE, typed_truth_double },
+	{ "box_int32", 1, { VM_JIT_REPR_INT32, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOXED, 0, VM_JIT_TYPED_NOTE_NONE, typed_box_int32 },
+	{ "box_bool", 1, { VM_JIT_REPR_BOOL, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOXED, 0, VM_JIT_TYPED_NOTE_NONE, typed_box_bool },
+	{ "box_double", 1, { VM_JIT_REPR_DOUBLE, VM_JIT_REPR_NONE }, VM_JIT_REPR_BOXED, 0, VM_JIT_TYPED_NOTE_NONE, typed_box_double }
 };
 
 /* An operation added to the nodes' enum has to be added to the table. */
 _Static_assert(sizeof(typed_ops) / sizeof(typed_ops[0]) == VM_JIT_IR_OP_COUNT - VM_JIT_IR_CHECK_INT32,
 	       "a row of the typed operations' table for each of them");
+
+/* A bit of config->opt_c (BROWSER_JIT_OPT_C) for each. */
+_Static_assert(VM_JIT_TYPED_COUNT <= 64U, "a bit of 64 for each typed operation");
 
 static int typed_int32_result(vm_value value, uint64_t *result);
 static int32_t typed_int32_of(uint64_t bits);

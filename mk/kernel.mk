@@ -395,6 +395,16 @@ KERN_SOURCES += \
 KERN_MANPAGES += vf2-ethernet
 endif
 
+# [Moonphaser SoC v1 SD card slot driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_MP1_SDIO)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_MP1_SDIO=1
+KERN_SOURCES += \
+	src/drivers/platform/mp1/mp1-mmc.c \
+	src/drivers/mmc/sd-card.c \
+	src/drivers/mmc/mmc-slot.c
+KERN_MANPAGES += mp1-mmc
+endif
+
 # [PC/AT NE2000-compatible ISA Ethernet driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_NE2000)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_NE2000=1
