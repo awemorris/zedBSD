@@ -244,6 +244,20 @@ macros, which tell the engine the name of the function that calls: the first
 call without a cover is known by it (`blocker` in `struct vm_agent`). Their
 address cannot be taken.
 
+A counted call puts the counts back, as it returns, to what they were before it
+(`vm_segment_leave`), so a wrong count made in it ends with it. Every check of
+the counts is a `VM_COVER_CHECK`: it ends a test program (`VM_GC_TEST_STACK`)
+and does nothing in any other, which goes on on the side that keeps cells:
+
+- Where a piece of the host's work begins or ends with a call without a cover
+  still counted and none running (`calls` is 0), one line is written and the
+  count is made 0. While a call is counted as running, the count stays, and
+  nothing is let go of.
+- The cover of a piece of the host's work is no cover on another thread, and
+  `vm_cover_task_end` there ends nothing. A native's cover does not know its
+  thread, so the rule above that none is used on another is the caller's to
+  keep.
+
 A realm that a callback set aside (`vm_incumbent_enter`) needs no slot: the
 collector finds it until `vm_incumbent_leave`. Between the two the function
 does not return, and the last one entered is the first one left.

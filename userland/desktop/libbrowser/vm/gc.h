@@ -116,12 +116,28 @@ struct vm_cover {
 /* No cover: what a function that gives no word hands to one that takes a cover. */
 #define VM_COVER_NONE	((struct vm_cover){ NULL, 0U })
 
-/* What a counted call changes in the agent, to be put back when it returns (vm_segment_leave). */
+/*
+ * A check that the calls are counted as they are.  A test program
+ * (VM_GC_TEST_STACK) ends where one does not hold.  Any other goes on: the
+ * counts are put back to what they were, or cells wait longer than they need.
+ */
+#if VM_GC_TEST_STACK
+#define VM_COVER_CHECK(holds)	assert(holds)
+#else
+#define VM_COVER_CHECK(holds)	((void)0)
+#endif
+
+/*
+ * What the agent said before a counted call, to be put back when it returns
+ * (vm_segment_leave); added is what the call itself added to uncovered.
+ */
 struct vm_segment_call {
 	struct vm_segment *segment;
 	uint32_t calls;
 	uint32_t uncovered;
+#if VM_GC_TEST_STACK
 	uint32_t added;
+#endif
 };
 
 /* The cells whose layout only the engine's own files have (vm/bytecode.h, vm/internal.h). */
@@ -177,12 +193,13 @@ void vm_no_gc_end(struct vm_heap *heap);
  * the thread that runs the heap's scripts and with none running; begun inside
  * another piece of work, or under a script, it gets none, and what it gives
  * back then changes nothing.  Such a piece is never around a wait that lets
- * another thread run the agent's scripts.
+ * another thread run the agent's scripts, and its cover is good on its own
+ * thread alone (vm_cover_task_check).
  */
 struct vm_cover vm_cover_native(struct vm_realm *realm, vm_native self);
 struct vm_cover vm_cover_task_begin(struct vm_heap *heap);
 void vm_cover_task_end(struct vm_heap *heap, struct vm_cover cover);
-void vm_cover_task_check(const struct vm_agent *agent);
+int vm_cover_task_check(const struct vm_agent *agent);
 
 /*
  * The calls of vm/core.h, vm/vm.h and js/js.h with a cover first.
@@ -334,6 +351,10 @@ vm_cover_holds(
 	if (cover.agent != agent || cover.segment != agent->segment->number)
 		return 0;
 
+	/* The host's work goes on on the thread that began it. */
+	if (agent->segment == &agent->task_segment)
+		return vm_cover_task_check(agent);
+
 	/* It is this stretch's. */
 	return 1;
 }
@@ -356,7 +377,6 @@ vm_segment_enter(
 	call->segment = agent->segment;
 	call->calls = agent->calls;
 	call->uncovered = agent->uncovered;
-	call->added = 0U;
 
 	/* Without a cover it is waited for, and the first one is known by name. */
 	holds = vm_cover_holds(agent, cover);
@@ -364,13 +384,11 @@ vm_segment_enter(
 		if (agent->uncovered == 0U)
 			agent->blocker = name;
 		agent->uncovered++;
-		call->added = 1U;
 	}
 
-#ifndef NDEBUG
-	/* The word of a piece of the host's work is good on its own thread alone. */
-	if (holds && agent->segment == &agent->task_segment)
-		vm_cover_task_check(agent);
+#if VM_GC_TEST_STACK
+	/* The check at its end asks for what it added. */
+	call->added = agent->uncovered - call->uncovered;
 #endif
 
 	/* A script or a native begins. */
@@ -385,12 +403,12 @@ vm_segment_leave(
 	const struct vm_segment_call *call)
 {
 	/* Whatever ran in it ended all the calls it made. */
-	assert(agent->calls == call->calls + 1U);
-	assert(agent->uncovered == call->uncovered + call->added);
+	VM_COVER_CHECK(agent->calls == call->calls + 1U);
+	VM_COVER_CHECK(agent->uncovered == call->uncovered + call->added);
 
-	/* The counts, and the stretch, as they were. */
-	agent->calls--;
-	agent->uncovered -= call->added;
+	/* The counts, and the stretch, as they were: a wrong count made in the call ends with it. */
+	agent->calls = call->calls;
+	agent->uncovered = call->uncovered;
 	agent->segment = call->segment;
 }
 

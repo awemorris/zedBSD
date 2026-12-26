@@ -133,7 +133,7 @@ vm_realm_destroy(
 	/* A heap that shares its agent with none, and runs nothing, has no call from C code left in the counts. */
 	heap = realm->heap;
 	if (heap->agent == &heap->own_agent && heap->running == NULL && heap->native_depth == 0U)
-		assert(heap->agent->calls == 0U && heap->agent->uncovered == 0U);
+		VM_COVER_CHECK(heap->agent->calls == 0U && heap->agent->uncovered == 0U);
 
 	/* The agent's queue no longer refers to it. */
 	vm_jobs_retire(realm);
@@ -639,9 +639,9 @@ vm_incumbent_leave(
 	const struct vm_incumbent_saved *saved)
 {
 	/* One that ended by another way out would leave the address of a variable that is gone. */
-	assert(heap->head.incumbent_saved == saved);
+	VM_COVER_CHECK(heap->head.incumbent_saved == saved);
 
-	/* The realm of before, which the heap itself keeps again. */
+	/* The realm of before, which the heap itself keeps again; one that did not end goes with this. */
 	heap->head.incumbent_saved = saved->outer;
 	heap->incumbent = saved->incumbent;
 	heap->incumbent_floor = saved->floor;

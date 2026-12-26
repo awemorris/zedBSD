@@ -381,15 +381,20 @@ vm_cover_task_end(
 	struct vm_cover cover)
 {
 	struct vm_agent *agent;
+	int is_here;
 
 	/* The work that got no cover is a part of what it was begun in. */
 	agent = heap->agent;
 	if (cover.segment == 0U || cover.agent != agent || cover.segment != agent->task_segment.number)
 		return;
 
-	/* The same thread, every call returned, and nothing waited for. */
-	vm_cover_task_check(agent);
-	assert(agent->calls == 0U);
+	/* On another thread it ends nothing. */
+	is_here = vm_cover_task_check(agent);
+	if (!is_here)
+		return;
+
+	/* Every call returned, and nothing is waited for. */
+	VM_COVER_CHECK(agent->calls == 0U);
 	heap_uncovered_check(agent);
 
 	/* No stretch of C code runs, and the cover is no longer good. */
@@ -399,16 +404,20 @@ vm_cover_task_end(
 }
 
 /*
- * Checks that the calling thread is the one that began the agent's piece of
- * the host's work: a thread's own variable has an address of its own.
+ * Tells whether the calling thread is the one that began the agent's piece of
+ * the host's work: a thread's own variable has an address of its own.  On any
+ * other the cover of that work is none.
  */
-void
+int
 vm_cover_task_check(
 	const struct vm_agent *agent)
 {
+	int is_here;
+
 	/* A cover that went to another thread is a fault of the host's. */
-	assert(agent->began_on == &vm_borrower);
-	(void)agent;
+	is_here = agent->began_on == &vm_borrower;
+	VM_COVER_CHECK(is_here);
+	return is_here;
 }
 
 /*
@@ -863,9 +872,11 @@ heap_stack_look(
 }
 
 /*
- * Checks, where no call from C code runs, that none is counted as one without
- * a cover.  A build without the checks says so and counts anew, for a wrong
- * count would otherwise keep cells for ever.
+ * Checks, where a piece of the host's work begins or ends, that no call is
+ * counted as one without a cover.  A program that is no test says so and
+ * counts anew, for a wrong count would otherwise keep cells for ever; but
+ * where a call is counted as running, the C code below it may hold cells, and
+ * the count stays.
  */
 static void
 heap_uncovered_check(
@@ -876,7 +887,11 @@ heap_uncovered_check(
 		return;
 
 	/* A call ended without its count. */
-	assert(agent->uncovered == 0U);
+	VM_COVER_CHECK(agent->uncovered == 0U);
+	if (agent->calls != 0U)
+		return;
+
+	/* None runs, so none is waited for. */
 	fprintf(stderr, "browser: gc: %lu calls without a cover are counted while none runs\n", (unsigned long)agent->uncovered);
 	agent->uncovered = 0U;
 }
