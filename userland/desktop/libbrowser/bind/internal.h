@@ -1388,6 +1388,8 @@ void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
+/* Reads a message's tape into a window's heap: the value and the ports, held by a root slot of the caller's (left empty when the message is dropped, as anything failing on that side drops it). */
+int bind_remote_read(struct bind_window *window, const struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

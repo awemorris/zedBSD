@@ -55,6 +55,16 @@
 /* The message of the SecurityError for touching a window of another origin. */
 #define REMOTE_BLOCKED		"Blocked a frame from accessing a cross-origin frame."
 
+/* What brand(x) tells the writer of a value: which built-in object the engine marked it as. */
+#define REMOTE_BRAND_NONE	0
+#define REMOTE_BRAND_ERROR	1
+#define REMOTE_BRAND_BUFFER	2
+#define REMOTE_BRAND_TYPED	3
+#define REMOTE_BRAND_DATA_VIEW	4
+#define REMOTE_BRAND_MAP	5
+#define REMOTE_BRAND_SET	6
+#define REMOTE_BRAND_PLATFORM	7
+
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -66,6 +76,7 @@ static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_v
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct bind_window *remote_local(struct bind_window *window, uint64_t number);
 static struct bind_window *remote_child_owner(struct dom_element *element);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
@@ -82,6 +93,14 @@ static const char remote_source[] =
 	"  var blocked = native.blocked;\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
+	"  // What brand tells of a value: the built-in object the engine marked it as, whichever realm it is of.\n"
+	"  var brand = native.brand, ERROR = 1, BUFFER = 2, TYPED = 3, DATA_VIEW = 4, MAP = 5, SET = 6, PLATFORM = 7;\n"
+	"  // The getters of a typed array's name and of a DOMException's, taken now: each answers of a value of any realm.\n"
+	"  var typedTag = null, exceptionName = null;\n"
+	"  try { typedTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(g.Uint8Array.prototype), Symbol.toStringTag).get; } catch (e) {}\n"
+	"  try { exceptionName = Object.getOwnPropertyDescriptor(g.DOMException.prototype, 'name').get; } catch (e) {}\n"
+	"  function typedName(x) { return typedTag === null ? undefined : typedTag.call(x); }\n"
+	"  function isException(x) { if (exceptionName === null) return false; try { exceptionName.call(x); return true; } catch (e) { return false; } }\n"
 	"  // The numbers a geometry object is made of again, or null for another object.\n"
 	"  function geometry(x, name) {\n"
 	"    switch (name) {\n"
@@ -110,7 +129,7 @@ static const char remote_source[] =
 	"        ports.push(t);\n"
 	"        continue;\n"
 	"      }\n"
-	"      if (!(t instanceof g.ArrayBuffer)) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
+	"      if (brand(t) !== BUFFER) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
 	"      if (list.indexOf(t) !== i) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
 	"      if (native.detached(t)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"    }\n"
@@ -120,7 +139,7 @@ static const char remote_source[] =
 	"      return s;\n"
 	"    }\n"
 	"    function put(x) {\n"
-	"      var tag, keys, i;\n"
+	"      var tag, keys, i, n, is, name;\n"
 	"      if (x === undefined) { tape.push('u'); return; }\n"
 	"      if (x === null) { tape.push('n'); return; }\n"
 	"      switch (typeof x) {\n"
@@ -144,8 +163,9 @@ static const char remote_source[] =
 	"        throw fail('#<' + (tag.slice(8, -1) || 'Object') + '>');\n"
 	"      seen.set(x, next++);\n"
 	"      if (Array.isArray(x)) {\n"
-	"        tape.push('a', x.length);\n"
-	"        for (i = 0; i < x.length; i++) { if (i in x) put(x[i]); else tape.push('h'); }\n"
+	"        // The length is read once: an element a getter removes on the way goes as a hole.\n"
+	"        n = x.length; tape.push('a', n);\n"
+	"        for (i = 0; i < n; i++) { if (i in x) put(x[i]); else tape.push('h'); }\n"
 	"        return;\n"
 	"      }\n"
 	"      if (tag === '[object Date]') { tape.push('D', x.getTime()); return; }\n"
@@ -153,24 +173,40 @@ static const char remote_source[] =
 	"      if (tag === '[object Boolean]') { tape.push('B', x.valueOf()); return; }\n"
 	"      if (tag === '[object Number]') { tape.push('N', x.valueOf()); return; }\n"
 	"      if (tag === '[object String]') { tape.push('S', x.valueOf()); return; }\n"
-	"      if (x instanceof g.ArrayBuffer) { tape.push('X', bytes(x)); return; }\n"
-	"      if (g.ArrayBuffer.isView(x)) {\n"
-	"        if (x instanceof g.DataView) { tape.push('W'); put(x.buffer); tape.push(x.byteOffset, x.byteLength); return; }\n"
-	"        tape.push('V', x.constructor.name); put(x.buffer); tape.push(x.byteOffset, x.length); return;\n"
+	"      is = brand(x);\n"
+	"      if (is === BUFFER) { tape.push('X', bytes(x)); return; }\n"
+	"      if (is === DATA_VIEW) { tape.push('W'); put(x.buffer); tape.push(x.byteOffset, x.byteLength); return; }\n"
+	"      if (is === TYPED) {\n"
+	"        name = typedName(x);\n"
+	"        if (VIEWS.indexOf(name) < 0) throw fail('#<' + name + '>');\n"
+	"        tape.push('V', name); put(x.buffer); tape.push(x.byteOffset, x.length); return;\n"
 	"      }\n"
-	"      if (x instanceof g.Map) {\n"
+	"      if (is === MAP) {\n"
 	"        keys = []; x.forEach(function (v, k) { keys.push(k, v); });\n"
 	"        tape.push('M', keys.length / 2);\n"
 	"        for (i = 0; i < keys.length; i++) put(keys[i]);\n"
 	"        return;\n"
 	"      }\n"
-	"      if (x instanceof g.Set) {\n"
+	"      if (is === SET) {\n"
 	"        keys = []; x.forEach(function (v) { keys.push(v); });\n"
 	"        tape.push('T', keys.length);\n"
 	"        for (i = 0; i < keys.length; i++) put(keys[i]);\n"
 	"        return;\n"
 	"      }\n"
-	"      if (x instanceof g.Error) { tape.push('E', String(x.name), String(x.message)); return; }\n"
+	"      if (is === ERROR || (is === PLATFORM && isException(x))) { tape.push('E', String(x.name), String(x.message)); return; }\n"
+	"      // A Blob or File goes as its bytes and what names it, an ImageData as its size and pixels.\n"
+	"      if (tag === '[object Blob]' || tag === '[object File]') {\n"
+	"        if (brand(x._bytes) !== TYPED || typedName(x._bytes) !== 'Uint8Array') throw fail('#<' + tag.slice(8, -1) + '>');\n"
+	"        if (tag === '[object File]') { i = Math.trunc(x.lastModified); tape.push('F', String(x.name), isFinite(i) ? i : 0); }\n"
+	"        else tape.push('L');\n"
+	"        tape.push(String(x.type), bytes(x._bytes));\n"
+	"        return;\n"
+	"      }\n"
+	"      if (tag === '[object ImageData]') {\n"
+	"        if (x.data.length !== x.width * x.height * 4) throw fail('#<ImageData>');\n"
+	"        tape.push('I', x.width, x.height, x.colorSpace, bytes(x.data));\n"
+	"        return;\n"
+	"      }\n"
 	"      keys = geometry(x, tag.slice(8, -1));\n"
 	"      if (keys !== null) { tape.push('G', tag.slice(8, -1), keys.length); for (i = 0; i < keys.length; i++) tape.push(keys[i]); return; }\n"
 	"      if (tag !== '[object Object]') throw fail('#<' + tag.slice(8, -1) + '>');\n"
@@ -182,16 +218,29 @@ static const char remote_source[] =
 	"    for (i = 0; i < ports.length; i++)\n"
 	"      if (native.portKind(ports[i]) === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
 	"    for (i = 0; i < ports.length; i++) native.portExport(ports[i]);\n"
-	"    for (i = 0; i < list.length; i++) if (list[i] instanceof g.ArrayBuffer) native.detach(list[i]);\n"
+	"    for (i = 0; i < list.length; i++) if (brand(list[i]) === BUFFER) native.detach(list[i]);\n"
 	"    return tape;\n"
 	"  }\n"
 	"  var HOLE = {};\n"
 	"  var ERRORS = { Error: g.Error, EvalError: g.EvalError, RangeError: g.RangeError, ReferenceError: g.ReferenceError,\n"
 	"    SyntaxError: g.SyntaxError, TypeError: g.TypeError, URIError: g.URIError };\n"
 	"  var VIEWS = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',\n"
-	"    'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];\n"
+	"    'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];\n"
 	"  function read(tape) {\n"
-	"    var at = 0, refs = [], ports = [], count = tape[at++], j, r;\n"
+	"    var at = 0, refs = [], ports = [], count, j, r;\n"
+	"    // A count or an index of the tape: a whole number from 0 to limit.\n"
+	"    function upTo(limit) {\n"
+	"      var n = tape[at++];\n"
+	"      if (typeof n !== 'number' || n !== Math.floor(n) || n < 0 || n > limit) throw fail('A message');\n"
+	"      return n;\n"
+	"    }\n"
+	"    function text() { var s = tape[at++]; if (typeof s !== 'string') throw fail('A message'); return s; }\n"
+	"    function data() {\n"
+	"      var s = text(), u = new g.Uint8Array(s.length), i, c;\n"
+	"      for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c > 255) throw fail('A message'); u[i] = c; }\n"
+	"      return u;\n"
+	"    }\n"
+	"    count = upTo(tape.length - 1);\n"
 	"    for (j = 0; j < count; j++) ports.push(native.portAdopt(tape[at++]));\n"
 	"    function own(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"    function point(v, i) { return { x: v[i], y: v[i + 1], z: v[i + 2], w: v[i + 3] }; }\n"
@@ -205,11 +254,11 @@ static const char remote_source[] =
 	"      case 'd': return tape[at++];\n"
 	"      case 's': return tape[at++];\n"
 	"      case 'i': return g.BigInt(tape[at++]);\n"
-	"      case 'r': return refs[tape[at++]];\n"
+	"      case 'r': return refs[upTo(refs.length - 1)];\n"
 	"      case 'h': return HOLE;\n"
-	"      case 'P': return ports[tape[at++]];\n"
+	"      case 'P': return ports[upTo(ports.length - 1)];\n"
 	"      case 'a':\n"
-	"        n = tape[at++]; r = new Array(n); refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = new Array(n); refs.push(r);\n"
 	"        for (i = 0; i < n; i++) { v = get(); if (v !== HOLE) r[i] = v; }\n"
 	"        return r;\n"
 	"      case 'D': r = new g.Date(tape[at++]); refs.push(r); return r;\n"
@@ -226,15 +275,15 @@ static const char remote_source[] =
 	"        name = tag === 'W' ? 'DataView' : tape[at++];\n"
 	"        if (name !== 'DataView' && VIEWS.indexOf(name) < 0) throw fail(name);\n"
 	"        id = refs.length; refs.push(null);\n"
-	"        b = get(); off = tape[at++]; n = tape[at++];\n"
+	"        b = get(); off = upTo(Number.MAX_SAFE_INTEGER); n = upTo(Number.MAX_SAFE_INTEGER);\n"
 	"        r = new g[name](b, off, n); refs[id] = r;\n"
 	"        return r;\n"
 	"      case 'M':\n"
-	"        n = tape[at++]; r = new g.Map(); refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = new g.Map(); refs.push(r);\n"
 	"        for (i = 0; i < n; i++) { k = get(); v = get(); r.set(k, v); }\n"
 	"        return r;\n"
 	"      case 'T':\n"
-	"        n = tape[at++]; r = new g.Set(); refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = new g.Set(); refs.push(r);\n"
 	"        for (i = 0; i < n; i++) r.add(get());\n"
 	"        return r;\n"
 	"      case 'E':\n"
@@ -242,21 +291,34 @@ static const char remote_source[] =
 	"        r = new (Object.prototype.hasOwnProperty.call(ERRORS, name) ? ERRORS[name] : g.Error)(s); refs.push(r);\n"
 	"        return r;\n"
 	"      case 'G':\n"
-	"        name = tape[at++]; n = tape[at++]; v = tape.slice(at, at + n); at += n;\n"
+	"        name = tape[at++]; n = upTo(tape.length - at); v = tape.slice(at, at + n); at += n;\n"
 	"        if (name === 'DOMQuad') r = new g.DOMQuad(point(v, 0), point(v, 4), point(v, 8), point(v, 12));\n"
 	"        else if (name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') r = new g[name](v);\n"
 	"        else if (name === 'DOMRect' || name === 'DOMRectReadOnly' || name === 'DOMPoint' || name === 'DOMPointReadOnly') r = new g[name](v[0], v[1], v[2], v[3]);\n"
 	"        else throw fail('A message');\n"
 	"        refs.push(r);\n"
 	"        return r;\n"
+	"      case 'L': s = text(); r = new g.Blob([data()], { type: s }); refs.push(r); return r;\n"
+	"      case 'F':\n"
+	"        name = text(); n = tape[at++]; s = text();\n"
+	"        if (typeof n !== 'number' || !isFinite(n)) throw fail('A message');\n"
+	"        r = new g.File([data()], name, { type: s, lastModified: n }); refs.push(r);\n"
+	"        return r;\n"
+	"      case 'I':\n"
+	"        n = upTo(Number.MAX_SAFE_INTEGER); i = upTo(Number.MAX_SAFE_INTEGER); s = text(); u = data();\n"
+	"        if (n === 0 || i === 0 || n * i * 4 !== u.length) throw fail('A message');\n"
+	"        r = new g.ImageData(new g.Uint8ClampedArray(u.buffer), n, i, { colorSpace: s }); refs.push(r);\n"
+	"        return r;\n"
 	"      case 'o':\n"
-	"        n = tape[at++]; r = {}; refs.push(r);\n"
+	"        n = upTo(tape.length - at); r = {}; refs.push(r);\n"
 	"        for (i = 0; i < n; i++) { k = tape[at++]; own(r, k, get()); }\n"
 	"        return r;\n"
 	"      }\n"
 	"      throw fail('A message');\n"
 	"    }\n"
 	"    r = get();\n"
+	"    // A tape is read to its end and no further.\n"
+	"    if (at !== tape.length) throw fail('A message');\n"
 	"    return [r, Object.freeze(ports)];\n"
 	"  }\n"
 	"  var REFUSALS = [null,\n"
@@ -741,10 +803,8 @@ bind_remote_deliver(
 	struct bind_window *sender;
 	struct bind_event *event;
 	struct vm_string *type;
-	struct vm_cell *roots[3];
+	struct vm_cell *roots[2];
 	struct wb_buffer own;
-	vm_value array;
-	vm_value read;
 	vm_value value;
 	vm_value ports;
 	vm_value event_value;
@@ -777,12 +837,11 @@ bind_remote_deliver(
 		return status;
 	}
 
-	/* The temporary roots: the tape's array, what the reader made of it (the value and the ports) and the event. */
+	/* The temporary roots: what the reader made of the tape (the value and the ports) and the event. */
 	roots[0] = NULL;
 	roots[1] = NULL;
-	roots[2] = NULL;
 	registered = 0;
-	for (index = 0; index < 3U; index++) {
+	for (index = 0; index < 2U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0) {
 			bind_port_drop(window, tape);
@@ -792,29 +851,8 @@ bind_remote_deliver(
 	}
 
 	/* The value and the ports, read in the window's heap (one it cannot read is dropped, the console told). */
-	status = bind_remote_tape_read(realm, tape, &array);
-	if (status != 0) {
-		bind_port_drop(window, tape);
-		goto done;
-	}
-	roots[0] = vm_value_as_cell(array);
-	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
-	if (status == VM_THROWN) {
-		realm->exception = VM_VALUE_UNDEFINED;
-		bind_console(window, BIND_CONSOLE_ERROR, "A message from a frame of another origin could not be read");
-		bind_port_drop(window, tape);
-		status = 0;
-		goto done;
-	}
-	if (status != 0) {
-		bind_port_drop(window, tape);
-		goto done;
-	}
-	roots[1] = vm_value_as_cell(read);
-	status = vm_get(realm, read, vm_value_int32(0), &value);
-	if (status == 0)
-		status = vm_get(realm, read, vm_value_int32(1), &ports);
-	if (status != 0)
+	status = bind_remote_read(window, tape, &roots[0], &value, &ports);
+	if (status != 0 || roots[0] == NULL)
 		goto done;
 
 	/* The source as the window sees it. */
@@ -849,7 +887,7 @@ bind_remote_deliver(
 	status = bind_event_create(window, BIND_MESSAGE_EVENT, type, &event_value, &event);
 	if (status != 0)
 		goto done;
-	roots[2] = vm_value_as_cell(event_value);
+	roots[1] = vm_value_as_cell(event_value);
 	event->detail = value;
 	event->source = source;
 	event->trusted = 1;
@@ -878,6 +916,74 @@ done:
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 	return status;
+}
+
+/*
+ * Reads a message's tape into a window's heap with the window's reader, the
+ * window's remote prelude run first if it has not: its value, and the array of
+ * the ports it carries.  The array the reader gives, which holds both, goes
+ * into a root slot of the caller's, so both live while the caller keeps it.
+ * Whatever fails here is the receiving window's alone: the message is dropped,
+ * its ports closed, the window's console told and the slot left empty.  A
+ * window gone by then takes nothing.  Reports 0, or VM_TERMINATED (the ports
+ * closed too).
+ */
+int
+bind_remote_read(
+	struct bind_window *window,
+	const struct bind_tape *tape,
+	struct vm_cell **holder,
+	vm_value *value,
+	vm_value *ports)
+{
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	vm_value array;
+	vm_value read;
+	int status;
+
+	/* The window's prelude runs its own page's code, which may take the window away. */
+	*value = VM_VALUE_UNDEFINED;
+	*ports = VM_VALUE_UNDEFINED;
+	realm = window->realm;
+	status = bind_remote_ready(window);
+	if (status == 0 && window->detached) {
+		bind_port_drop(window, tape);
+		return 0;
+	}
+
+	/* The tape's array is a temporary root while the reader runs. */
+	root = NULL;
+	if (status == 0)
+		status = vm_heap_add_root(realm->heap, &root);
+	if (status == 0) {
+		/* The reader's answer: the value and the ports. */
+		status = bind_remote_tape_read(realm, tape, &array);
+		if (status == 0) {
+			root = vm_value_as_cell(array);
+			status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+		}
+		if (status == 0) {
+			*holder = vm_value_as_cell(read);
+			status = vm_get(realm, read, vm_value_int32(0), value);
+		}
+		if (status == 0)
+			status = vm_get(realm, read, vm_value_int32(1), ports);
+		vm_heap_remove_root(realm->heap, &root);
+	}
+	if (status == 0)
+		return 0;
+
+	/* A message that could not be read: nobody takes it, and a task asked to end goes on ending. */
+	*holder = NULL;
+	*value = VM_VALUE_UNDEFINED;
+	*ports = VM_VALUE_UNDEFINED;
+	bind_port_drop(window, tape);
+	if (status == VM_TERMINATED)
+		return status;
+	realm->exception = VM_VALUE_UNDEFINED;
+	bind_console(window, BIND_CONSOLE_ERROR, "A message from a frame of another origin could not be read");
+	return 0;
 }
 
 /*
@@ -1006,6 +1112,7 @@ bind_remote_ready(
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
 		{ "blocked", 0, remote_blocked },
+		{ "brand", 1, remote_brand },
 		{ "portKind", 1, bind_port_kind },
 		{ "portExport", 1, bind_port_export },
 		{ "portAdopt", 1, bind_port_adopt },
@@ -1468,6 +1575,65 @@ remote_detached(
 	return 0;
 }
 
+/*
+ * brand(value): the built-in object the engine marked a value as when it made it, whichever realm it is of and whatever
+ * its properties and its prototype say now.
+ */
+static int
+remote_brand(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_object *object;
+	vm_value value;
+	int brand;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* A value that is no object has no mark. */
+	*result = vm_value_int32(REMOTE_BRAND_NONE);
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_object(value))
+		return 0;
+
+	/* The object's kind. */
+	object = (const struct vm_object *)vm_value_as_cell(value);
+	switch (object->kind) {
+	case VM_KIND_ERROR:
+		brand = REMOTE_BRAND_ERROR;
+		break;
+	case VM_KIND_ARRAY_BUFFER:
+		brand = REMOTE_BRAND_BUFFER;
+		break;
+	case VM_KIND_TYPED_ARRAY:
+		brand = REMOTE_BRAND_TYPED;
+		break;
+	case VM_KIND_DATA_VIEW:
+		brand = REMOTE_BRAND_DATA_VIEW;
+		break;
+	case VM_KIND_MAP:
+		brand = REMOTE_BRAND_MAP;
+		break;
+	case VM_KIND_SET:
+		brand = REMOTE_BRAND_SET;
+		break;
+	case VM_KIND_PLATFORM:
+		brand = REMOTE_BRAND_PLATFORM;
+		break;
+	default:
+		brand = REMOTE_BRAND_NONE;
+		break;
+	}
+
+	/* Succeeded: the mark. */
+	*result = vm_value_int32(brand);
+	return 0;
+}
+
 /* blocked(): the SecurityError a script gets when it reaches into a window of another origin (the function's data is the message). */
 static int
 remote_blocked(
@@ -1697,6 +1863,12 @@ bind_remote_write(
 		bind_tape_init(tape);
 	}
 	free(ids);
+
+	/* A message there is no memory to copy, or whose tape a page's script spoilt, is one that cannot be cloned. */
+	if (status == ENOMEM)
+		status = bind_throw_dom(caller, "DataCloneError", "The message could not be cloned: out of memory.");
+	else if (status == EINVAL)
+		status = bind_throw_dom(caller, "DataCloneError", "The message could not be cloned.");
 	return status;
 }
 
