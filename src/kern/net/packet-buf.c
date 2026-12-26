@@ -116,16 +116,26 @@ packet_buf_pool_init(
 {
 	bool enabled;
 	unsigned index;
+	int zero_standard;
+	int zero_jumbo;
+
+	zero_standard = (packet_pool != NULL);
+	zero_jumbo = (packet_jumbo_pool != NULL);
 
 	/* The arrays, once; a pool that got none has no packets. */
-	if (packet_pool == NULL)
+	if (packet_pool == NULL ||
+	    (PACKET_BUF_JUMBO_COUNT != 0U && packet_jumbo_pool == NULL))
 		packet_pool_allocate();
 
 	enabled = packet_lock();
 
-	if (packet_pool != NULL)
+	/*
+	 * A pool freshly allocated by packet_pool_block() is already zeroed;
+	 * only a pool that already existed needs clearing under the pool lock.
+	 */
+	if (zero_standard && packet_pool != NULL)
 		kern_memset(packet_pool, 0, (size_t)packet_count * sizeof(packet_pool[0]));
-	if (packet_jumbo_pool != NULL)
+	if (zero_jumbo && packet_jumbo_pool != NULL)
 		kern_memset(packet_jumbo_pool, 0, (size_t)packet_jumbo_count * sizeof(packet_jumbo_pool[0]));
 
 	/* Stacks every slot of each class, the first one on top. */
@@ -880,30 +890,34 @@ packet_pool_allocate(
 	unsigned count;
 
 	/* The standard slots and their stack, in one block. */
-	for (count = PACKET_BUF_POOL_COUNT; count != 0; count /= 2U) {
-		bytes = (size_t)count * (sizeof(packet_pool[0]) + sizeof(uint16_t));
-		packet_pool = packet_pool_block(bytes, &packet_pool_physical);
-		if (packet_pool != NULL)
-			break;
-	}
+	if (packet_pool == NULL) {
+		for (count = PACKET_BUF_POOL_COUNT; count != 0; count /= 2U) {
+			bytes = (size_t)count * (sizeof(packet_pool[0]) + sizeof(uint16_t));
+			packet_pool = packet_pool_block(bytes, &packet_pool_physical);
+			if (packet_pool != NULL)
+				break;
+		}
 
-	/* Records how many slots the block holds, and stacks them free. */
-	packet_count = count;
-	if (packet_pool != NULL)
-		packet_free_stack = (uint16_t *)(void *)(packet_pool + count);
+		/* Records how many slots the block holds, and stacks them free. */
+		packet_count = count;
+		if (packet_pool != NULL)
+			packet_free_stack = (uint16_t *)(void *)(packet_pool + count);
+	}
 
 	/* The jumbo slots and their stack, where the build has them. */
-	for (count = PACKET_BUF_JUMBO_COUNT; count != 0; count /= 2U) {
-		bytes = (size_t)count * (sizeof(packet_jumbo_pool[0]) + sizeof(uint16_t));
-		packet_jumbo_pool = packet_pool_block(bytes, &packet_jumbo_pool_physical);
-		if (packet_jumbo_pool != NULL)
-			break;
-	}
+	if (packet_jumbo_pool == NULL) {
+		for (count = PACKET_BUF_JUMBO_COUNT; count != 0; count /= 2U) {
+			bytes = (size_t)count * (sizeof(packet_jumbo_pool[0]) + sizeof(uint16_t));
+			packet_jumbo_pool = packet_pool_block(bytes, &packet_jumbo_pool_physical);
+			if (packet_jumbo_pool != NULL)
+				break;
+		}
 
-	/* Records how many jumbo slots the block holds, and stacks them free. */
-	packet_jumbo_count = count;
-	if (packet_jumbo_pool != NULL)
-		packet_jumbo_free_stack = (uint16_t *)(void *)(packet_jumbo_pool + count);
+		/* Records how many jumbo slots the block holds, and stacks them free. */
+		packet_jumbo_count = count;
+		if (packet_jumbo_pool != NULL)
+			packet_jumbo_free_stack = (uint16_t *)(void *)(packet_jumbo_pool + count);
+	}
 
 	/* A short pool is worth saying, where there is a log. */
 	if ((packet_count != PACKET_BUF_POOL_COUNT || packet_jumbo_count != PACKET_BUF_JUMBO_COUNT) &&

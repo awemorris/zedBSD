@@ -20,7 +20,7 @@ struct robust_walk_ops {
 	int (*read_link)(void *context, uint64_t address, uint64_t *next);
 	int (*read_word)(void *context, uint64_t address, uint32_t *word);
 	int (*write_word)(void *context, uint64_t address, uint32_t word);
-	void (*wake)(void *context, uint64_t address);
+	void (*wake)(void *context, uint64_t address, unsigned wake_all);
 };
 
 /*

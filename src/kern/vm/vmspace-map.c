@@ -64,11 +64,17 @@ vmspace_sync(
 	/* Rejects a malformed range or an inconsistent flag combination. */
 	if (vm == NULL ||
 	    vm == &kernel_vmspace ||
-	    !vmspace_range_valid(start, size) ||
+	    size == 0 ||
+	    (start & (PAGE_SIZE - 1U)) != 0 ||
+	    (size & (PAGE_SIZE - 1U)) != 0 ||
 	    (flags & ~(MS_ASYNC | MS_INVALIDATE | MS_SYNC)) != 0 ||
 	    (flags & (MS_ASYNC | MS_SYNC)) == 0 ||
 	    (flags & (MS_ASYNC | MS_SYNC)) == (MS_ASYNC | MS_SYNC))
 		return EINVAL;
+
+	/* A well-formed range that lies outside the user address space maps no memory. */
+	if (!vmspace_range_valid(start, size))
+		return ENOMEM;
 
 	/* Syncs each region's object with no VM lock held. */
 	current = start;
