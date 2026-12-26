@@ -363,6 +363,8 @@
 
 /* The cells of a PCI address, and which of them carry the address. */
 #define FDT_PCI_ADDRESS_CELLS		3U
+#define FDT_ADDRESS_CELLS_MAX		4U
+#define FDT_INTERRUPT_CELLS_MAX		8U
 #define FDT_PCI_ADDRESS_LOW_CELL	1U
 
 /* The ARM GIC's interrupt specifier: kind, number and trigger. */
@@ -1004,7 +1006,10 @@ describe_interrupts(
 {
 	const uint8_t *value;
 	uint32_t length;
+	uint32_t cell_count;
+	uint32_t interrupt_cells;
 	uint32_t child_cells;
+	uint32_t header_cells;
 	uint32_t position;
 	uint32_t phandle;
 	uint32_t controller;
@@ -1020,15 +1025,19 @@ describe_interrupts(
 		return error;
 
 	/* A key is a PCI address and a pin. */
-	child_cells = FDT_PCI_ADDRESS_CELLS + drv_fdt_node_cells(fdt, node, "#interrupt-cells", 1U);
+	interrupt_cells = drv_fdt_node_cells(fdt, node, "#interrupt-cells", 1U);
+	if (interrupt_cells == 0 || interrupt_cells > FDT_INTERRUPT_CELLS_MAX)
+		return EINVAL;
+	child_cells = FDT_PCI_ADDRESS_CELLS + interrupt_cells;
 
 	/*
 	 * Walks the entries.  Each is the child key, the controller's phandle,
 	 * the controller's unit address and its interrupt specifier; the last
 	 * two have widths the controller's node states.
 	 */
+	cell_count = length / 4U;
 	position = 0;
-	while ((position + child_cells + 1U) * 4U <= length) {
+	while (child_cells + 1U <= cell_count - position) {
 		/* Finds the controller the entry names. */
 		pin = (uint32_t)drv_fdt_cells_value(value, position + child_cells - 1U, 1U);
 		phandle = (uint32_t)drv_fdt_cells_value(value, position + child_cells, 1U);
@@ -1039,9 +1048,13 @@ describe_interrupts(
 		/* An absent #address-cells gives the controller no unit address. */
 		controller_address_cells = drv_fdt_node_cells(fdt, controller, "#address-cells", 0);
 		controller_interrupt_cells = drv_fdt_node_cells(fdt, controller, "#interrupt-cells", 0);
-		position += child_cells + 1U + controller_address_cells;
-		if ((position + controller_interrupt_cells) * 4U > length)
+		if (controller_address_cells > FDT_ADDRESS_CELLS_MAX ||
+		    controller_interrupt_cells > FDT_INTERRUPT_CELLS_MAX)
 			return EINVAL;
+		header_cells = child_cells + 1U + controller_address_cells;
+		if (header_cells + controller_interrupt_cells > cell_count - position)
+			return EINVAL;
+		position += header_cells;
 
 		/* Records the interrupt of each of the four pins. */
 		if (pin >= 1U && pin <= DRV_PCI_BRCMSTB_INTX_COUNT) {

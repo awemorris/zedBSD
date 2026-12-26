@@ -62,6 +62,7 @@
 
 /* The most cells a clocks or resets property is read with. */
 #define CRG_PROPERTY_CELLS	64U
+#define CRG_CELLS_MAX		8U
 
 /*
  * The PLL fields shared by the three PLLs' second register.
@@ -1874,7 +1875,8 @@ input_rate(
 	uint32_t generator_node;
 	uint32_t phandle;
 	uint32_t cells;
-	uint32_t offset;
+	uint32_t cell;
+	uint32_t cell_count;
 	unsigned position;
 	unsigned entry;
 	int error;
@@ -1895,28 +1897,33 @@ input_rate(
 		return error;
 
 	/* Walks the entries, whose widths their providers give, to the input's. */
-	offset = 0;
+	cell_count = length / 4U;
+	cell = 0;
 	entry = 0;
 	provider = DRV_FDT_NO_NODE;
 	cells = 0;
 	for (;;) {
 		/* Refuses a list that ends before the input's entry. */
-		if (offset + 4U > length)
+		if (cell >= cell_count)
 			return ENOENT;
 
 		/* Finds the entry's provider and how many cells follow its phandle. */
-		phandle = (uint32_t)drv_fdt_cells_value(value, offset / 4U, 1U);
+		phandle = (uint32_t)drv_fdt_cells_value(value, cell, 1U);
 		error = drv_fdt_find_phandle(&crg_tree, phandle, &provider);
 		if (error != 0)
 			return error;
 		cells = drv_fdt_node_cells(&crg_tree, provider, "#clock-cells", 0U);
+		if (cells > CRG_CELLS_MAX)
+			return EINVAL;
 
 		/* Stops at the input's entry. */
 		if (entry == position)
 			break;
 
 		/* Moves past the phandle and its cells. */
-		offset += (1U + cells) * 4U;
+		if (1U + cells > cell_count - cell)
+			return ENOENT;
+		cell += 1U + cells;
 		entry++;
 	}
 
@@ -1987,6 +1994,7 @@ lookup_specifier(
 	uint32_t phandle;
 	uint32_t cells;
 	uint32_t cell;
+	uint32_t cell_count;
 	unsigned entry;
 	int error;
 
@@ -1998,13 +2006,14 @@ lookup_specifier(
 		return EINVAL;
 
 	/* Walks the entries to the one asked for. */
+	cell_count = length / 4U;
 	cell = 0;
 	entry = 0;
 	provider = DRV_FDT_NO_NODE;
 	cells = 0;
 	for (;;) {
 		/* Refuses a list that ends before the entry. */
-		if ((cell + 1U) * 4U > length)
+		if (cell >= cell_count)
 			return ENOENT;
 
 		/* Finds the entry's provider and how many cells follow its phandle. */
@@ -2013,12 +2022,16 @@ lookup_specifier(
 		if (error != 0)
 			return error;
 		cells = drv_fdt_node_cells(fdt, provider, cells_name, 0U);
+		if (cells > CRG_CELLS_MAX)
+			return EINVAL;
 
 		/* Stops at the entry asked for. */
 		if (entry == position)
 			break;
 
 		/* Moves past the phandle and its cells. */
+		if (1U + cells > cell_count - cell)
+			return ENOENT;
 		cell += 1U + cells;
 		entry++;
 	}
@@ -2031,7 +2044,7 @@ lookup_specifier(
 	/* Refuses an entry of other than one cell, or one that runs off the list. */
 	if (cells != 1U)
 		return EINVAL;
-	if ((cell + 2U) * 4U > length)
+	if (cell_count - cell < 2U)
 		return EINVAL;
 
 	/* Succeeded: the generator's number of the clock or line. */

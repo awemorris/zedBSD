@@ -64,6 +64,7 @@
 #define RESET_LINES_PER_BANK		32U
 #define RESET_RELEASE_US		100U
 #define RESET_RELEASE_MAX_US		200U
+#define RESET_CELLS_MAX			8U
 
 /*
  * The PHYs' resistor calibration: the start bit and the done bit, and how
@@ -373,6 +374,7 @@ find_reset(
 {
 	const uint8_t *value;
 	uint32_t length;
+	uint32_t cell_count;
 	uint32_t position;
 	uint32_t cells;
 	uint32_t phandle;
@@ -391,15 +393,18 @@ find_reset(
 		return error;
 
 	/* Walks the entries; each is a controller's phandle and its own count of cells. */
+	cell_count = length / 4U;
 	position = 0;
-	for (entry = 0; (position + 1U) * 4U <= length; entry++) {
+	for (entry = 0; position < cell_count; entry++) {
 		/* Finds the entry's controller, which says how many cells follow. */
 		phandle = (uint32_t)drv_fdt_cells_value(value, position, 1U);
 		error = drv_fdt_find_phandle(fdt, phandle, controller);
 		if (error != 0)
 			return error;
 		cells = drv_fdt_node_cells(fdt, *controller, "#reset-cells", 0);
-		if ((position + 1U + cells) * 4U > length)
+		if (cells > RESET_CELLS_MAX)
+			return EINVAL;
+		if (1U + cells > cell_count - position)
 			return ERANGE;
 
 		/* Stops at the named entry; a controller without cells has line 0. */
