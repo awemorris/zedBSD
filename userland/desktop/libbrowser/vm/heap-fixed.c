@@ -105,6 +105,7 @@ vm_cell_new_fixed(
 	assert(!forbidden);
 	(void)forbidden;
 	assert(bytes >= HEAP_CELL_MIN);
+	assert(type->weak == NULL || (type->flags & (VM_CELL_LEAF | VM_CELL_NATIVE)) == 0U);
 
 	/* A test may have the allocation itself fail, whatever memory is kept that could be given up for it. */
 	fail = heap_fail_now(space);

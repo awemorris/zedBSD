@@ -158,8 +158,14 @@ vm_native_room(
 	struct vm_heap *heap)
 {
 	struct heap_space *space;
+	int forbidden;
 	int fail;
 	int error;
+
+	/* The list is that of all threads. */
+	forbidden = heap_is_forbidden();
+	assert(!forbidden);
+	(void)forbidden;
 
 	/* A test may have the call itself fail, whether the list has a place or not. */
 	space = heap_space_of(heap);

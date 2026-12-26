@@ -142,12 +142,22 @@ vm_weak_add(
 {
 	struct heap_space *space;
 	int forbidden;
+	int is_cell;
+	int owned;
 	int young;
 	int fail;
 	int error;
 
 	/* One that is in the list already would stay there when it is taken off once. */
 	assert(weak->place == 0U);
+
+	/* A copy frees an owned body, and would not empty the slot. */
+	is_cell = vm_value_is_cell(value);
+	if (is_cell) {
+		owned = vm_cell_is_owned(vm_value_as_cell(value));
+		assert(!owned);
+		(void)owned;
+	}
 
 	/* No collection finds the list longer than it was, and no thread that only borrows the engine's data changes it. */
 	space = heap_space_of(heap);
@@ -196,10 +206,16 @@ vm_weak_remove(
 {
 	struct heap_space *space;
 	size_t index;
+	int forbidden;
 
 	/* It is in no list. */
 	if (weak->place == 0U)
 		return;
+
+	/* The list is that of all threads. */
+	forbidden = heap_is_forbidden();
+	assert(!forbidden);
+	(void)forbidden;
 
 	/* A slot that was copied or moved by its owner is not the one the list has. */
 	space = heap_space_of(heap);
@@ -495,7 +511,7 @@ weak_drain(
 			wait = &index->waits[index->ready - 1U];
 			index->ready = wait->next;
 
-			/* The slot is the table's, which is remembered when the slot gets a young object for a stale one. */
+			/* The slot is the table's, which is remembered when a marking stores a young object in it for a stale one; the settling of the table does so once more. */
 			visitor->owner = wait->table;
 			vm_visit_value(visitor, wait->value);
 		}

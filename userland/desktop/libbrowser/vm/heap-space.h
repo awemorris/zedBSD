@@ -372,6 +372,8 @@ struct heap_space {
 	unsigned no_gc;
 	/* While the heap is lent to another thread, an allocation never collects. */
 	unsigned lent;
+	/* How often the nursery was closed and not opened again (vm_nursery_close). */
+	unsigned closed;
 	int collecting;
 	/* The allocations since the last copy modes.move asked for. */
 	unsigned move_count;
