@@ -391,7 +391,7 @@ static PORTABLE_THREAD_LOCAL struct vm_string *computed_pseudo_name;
  */
 static PORTABLE_THREAD_LOCAL int computed_exact;
 
-static void computed_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void computed_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
 static size_t computed_listed(const struct vm_object *declaration);
 static int computed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -2128,14 +2128,14 @@ computed_fallback_value(
 /* Marks the element's object a computed declaration holds. */
 static void
 computed_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct computed_ref *ref;
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	VM_HEAP_TRACE_VALUE(heap, ref->element);
+	VM_HEAP_TRACE_VALUE(visitor->heap, ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2) or a border (3: width style color), and its longhands. */

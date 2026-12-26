@@ -37,9 +37,9 @@ struct promise_record {
 	int reserved;
 };
 
-static void promise_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void promise_job_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void promise_record_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void promise_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void promise_job_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void promise_record_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static struct vm_promise_job *promise_job_create(struct vm_realm *realm, uint32_t kind);
 static int promise_resolve_with(struct vm_realm *realm, vm_value promise, vm_value resolution);
 static int promise_settle(struct vm_realm *realm, vm_value promise, uint32_t state, vm_value value);
@@ -485,27 +485,27 @@ vm_promise_trace_rejections(
 /* Marks what a promise refers to: what every object refers to, its result and its reactions. */
 static void
 promise_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_promise *promise;
 
 	/* The object's shape, prototype, slots and elements. */
-	vm_object_trace(heap, cell);
+	vm_object_trace(visitor, cell);
 
 	/* The value or the reason, and the first reaction (each marks the next) and the last. */
 	promise = (struct vm_promise *)cell;
-	vm_heap_visit_value(heap, &promise->result);
+	vm_visit_value(visitor, &promise->result);
 	if (promise->first != NULL)
-		VM_HEAP_VISIT_FIELD(heap, promise->first);
+		VM_HEAP_VISIT_FIELD(visitor->heap, promise->first);
 	if (promise->last != NULL)
-		VM_HEAP_VISIT_FIELD(heap, promise->last);
+		VM_HEAP_VISIT_FIELD(visitor->heap, promise->last);
 }
 
 /* Marks what a promise's job refers to: the next reaction, its handlers, the promise it settles and the run it resumes. */
 static void
 promise_job_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_promise_job *job;
@@ -513,35 +513,35 @@ promise_job_trace(
 	/* The next reaction in its promise's list. */
 	job = (struct vm_promise_job *)cell;
 	if (job->next != NULL)
-		VM_HEAP_VISIT_FIELD(heap, job->next);
+		VM_HEAP_VISIT_FIELD(visitor->heap, job->next);
 
 	/* The handlers, the derived promise and its functions. */
-	vm_heap_visit_value(heap, &job->on_fulfilled);
-	vm_heap_visit_value(heap, &job->on_rejected);
-	vm_heap_visit_value(heap, &job->derived);
-	vm_heap_visit_value(heap, &job->resolve);
-	vm_heap_visit_value(heap, &job->reject);
+	vm_visit_value(visitor, &job->on_fulfilled);
+	vm_visit_value(visitor, &job->on_rejected);
+	vm_visit_value(visitor, &job->derived);
+	vm_visit_value(visitor, &job->resolve);
+	vm_visit_value(visitor, &job->reject);
 
 	/* The async function's run. */
 	if (job->generator != NULL)
-		VM_HEAP_VISIT_FIELD(heap, job->generator);
+		VM_HEAP_VISIT_FIELD(visitor->heap, job->generator);
 
 	/* The realm of the script that added it, when the heap owns it (a realm is never moved). */
 	if (job->incumbent != NULL && job->incumbent->managed)
-		vm_heap_mark(heap, &job->incumbent->cell);
+		vm_visit_fixed(visitor, &job->incumbent->cell);
 }
 
 /* Marks the promise a pair of resolving functions settles. */
 static void
 promise_record_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct promise_record *record;
 
 	/* The promise. */
 	record = (struct promise_record *)cell;
-	vm_heap_visit_value(heap, &record->promise);
+	vm_visit_value(visitor, &record->promise);
 }
 
 /* Makes a promise's job of a kind with nothing in it; NULL when out of memory. */

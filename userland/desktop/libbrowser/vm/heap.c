@@ -2456,7 +2456,7 @@ heap_alloc_large(
 	 * only when it says its cells may be large: the write barrier finds such
 	 * an owner's card by its type.  A cell without a trace is never an owner.
 	 */
-	if (type != NULL && type->trace != NULL && (type->flags & VM_CELL_SIZED) == 0U) {
+	if (type != NULL && type->visit != NULL && (type->flags & VM_CELL_SIZED) == 0U) {
 		fprintf(stderr, "browser: a large cell of type %s, which is not VM_CELL_SIZED\n", type->name);
 		abort();
 	}
@@ -2863,10 +2863,12 @@ static size_t
 heap_trace_queued(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_cell *cell;
 	size_t traced;
 
 	/* Takes the most recently marked cell and lets its type mark what it refers to. */
+	visitor.heap = heap;
 	heap->tracing = NULL;
 	traced = 0;
 	while (heap->mark_count > 0) {
@@ -2878,9 +2880,9 @@ heap_trace_queued(
 			heap_ephemeron_fire(heap, cell);
 
 		/* Lets the cell mark what it refers to. */
-		if (cell->type != NULL && cell->type->trace != NULL) {
+		if (cell->type != NULL && cell->type->visit != NULL) {
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 	heap->tracing = NULL;
@@ -4429,6 +4431,7 @@ static void
 heap_verify(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_large *large;
 	struct vm_cell *cell;
@@ -4443,6 +4446,7 @@ heap_verify(
 		goto clean;
 
 	/* Reads the slots of each small cell the last collection marked (its marks are still there). */
+	visitor.heap = heap;
 	for (block = heap->blocks; block != NULL; block = block->next) {
 		for (index = 0; index < block->cell_count; index++) {
 			/* A free cell, a new cell and a dead one are no owners to check. */
@@ -4455,7 +4459,7 @@ heap_verify(
 
 			/* A cell traced whole needs no card; a cell without a trace has no slots. */
 			cell = (struct vm_cell *)heap_block_cell(block, index);
-			if (cell->type == NULL || cell->type->trace == NULL)
+			if (cell->type == NULL || cell->type->visit == NULL)
 				continue;
 			skips = heap_verify_skips(heap, cell);
 			if (skips)
@@ -4464,7 +4468,7 @@ heap_verify(
 			/* The cell's slots, against its card. */
 			heap->verify_owner = cell;
 			heap->verify_card = &block->cards[((uintptr_t)cell - (uintptr_t)block) >> VM_HEAP_CARD_SHIFT];
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 
@@ -4472,14 +4476,14 @@ heap_verify(
 	for (item = 0; item < heap->large_count; item++) {
 		large = heap->large[item];
 		cell = heap_large_cell(large);
-		if (!large->marked || cell->type == NULL || cell->type->trace == NULL)
+		if (!large->marked || cell->type == NULL || cell->type->visit == NULL)
 			continue;
 		skips = heap_verify_skips(heap, cell);
 		if (skips)
 			continue;
 		heap->verify_owner = cell;
 		heap->verify_card = &large->card;
-		cell->type->trace(heap, cell);
+		cell->type->visit(&visitor, cell);
 	}
 	heap->verify_owner = NULL;
 	heap->verify_card = NULL;
@@ -4632,19 +4636,21 @@ heap_verify_edges_cell(
 	int marked,
 	uint8_t card)
 {
+	struct vm_visitor visitor;
 	const struct vm_cell *gained[HEAP_GAINED_MAX];
 	size_t count;
 	size_t index;
 	int skips;
 
 	/* A cell without a trace has no slots. */
-	if (cell->type == NULL || cell->type->trace == NULL)
+	if (cell->type == NULL || cell->type->visit == NULL)
 		return;
 
 	/* Its slots, each handed to heap_verify_edges_add. */
+	visitor.heap = heap;
 	heap->verify_owner = cell;
 	vm_heap_edges_owner(heap->edges);
-	cell->type->trace(heap, cell);
+	cell->type->visit(&visitor, cell);
 	count = vm_heap_edges_settle(heap->edges, cell, gained, HEAP_GAINED_MAX);
 
 	/* A new cell, one whose card tells of a store and one traced whole owe nothing. */
@@ -5275,6 +5281,7 @@ static void
 heap_minor_cards(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_block *next_block;
 	struct vm_large *large;
@@ -5289,6 +5296,7 @@ heap_minor_cards(
 	int dirty;
 
 	/* The blocks with a dirty card, of which those that keep one are chained again. */
+	visitor.heap = heap;
 	scanned = 0;
 	left = 0;
 	next_block = heap->dirty_blocks;
@@ -5315,10 +5323,10 @@ heap_minor_cards(
 				if (block->state == VM_BLOCK_UNSWEPT && !heap_bit(block->marked, index))
 					continue;
 				cell = (struct vm_cell *)heap_block_cell(block, index);
-				if (cell->type == NULL || cell->type->trace == NULL)
+				if (cell->type == NULL || cell->type->visit == NULL)
 					continue;
 				heap->tracing = cell;
-				cell->type->trace(heap, cell);
+				cell->type->visit(&visitor, cell);
 			}
 
 			/* A card whose cells refer to no young cell is clean. */
@@ -5344,9 +5352,9 @@ heap_minor_cards(
 		large->card = VM_HEAP_CARD_CLEAN;
 		cell = heap_large_cell(large);
 		heap->young_seen = 0;
-		if (cell->type != NULL && cell->type->trace != NULL) {
+		if (cell->type != NULL && cell->type->visit != NULL) {
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 		if (heap->young_seen)
 			heap_dirty_large(heap, large);
@@ -5369,6 +5377,7 @@ heap_minor_roots(
 	struct vm_heap *heap,
 	int fixing)
 {
+	struct vm_visitor visitor;
 	struct vm_tracer_entry *entries;
 	struct vm_cell ***slots;
 	struct vm_cell **cells;
@@ -5394,6 +5403,7 @@ heap_minor_roots(
 	heap->tracing_tracer = NULL;
 
 	/* The cells traced whole: a young one stays where it is, an old one is traced. */
+	visitor.heap = heap;
 	cells = heap->always.items;
 	for (index = 0; index < heap->always.count; index++) {
 		cell = cells[index];
@@ -5403,9 +5413,9 @@ heap_minor_roots(
 				heap_mark_cell(heap, cell, HEAP_REACH_PIN | HEAP_REACH_PRECISE);
 			continue;
 		}
-		if (cell->type != NULL && cell->type->trace != NULL) {
+		if (cell->type != NULL && cell->type->visit != NULL) {
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 			heap->tracing = NULL;
 		}
 	}
@@ -5604,20 +5614,22 @@ static void
 heap_minor_fix_promoted(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_cell **cells;
 	struct vm_block *block;
 	struct vm_cell *cell;
 	size_t item;
 
 	/* Each cell made old, at its new place. */
+	visitor.heap = heap;
 	cells = heap->promoted.items;
 	for (item = 0; item < heap->promoted.count; item++) {
 		cell = cells[item];
-		if (cell->type == NULL || cell->type->trace == NULL)
+		if (cell->type == NULL || cell->type->visit == NULL)
 			continue;
 		heap->young_seen = 0;
 		heap->tracing = cell;
-		cell->type->trace(heap, cell);
+		cell->type->visit(&visitor, cell);
 		if (heap->young_seen) {
 			block = (struct vm_block *)((uintptr_t)cell & ~(uintptr_t)VM_HEAP_BLOCK_MASK);
 			block->cards[((uintptr_t)cell & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
@@ -5635,11 +5647,13 @@ static void
 heap_minor_fix_to(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_cell *cell;
 	uint32_t index;
 
 	/* Each TO block, each cell copied into it. */
+	visitor.heap = heap;
 	for (block = heap->pool_used; block != NULL; block = block->next) {
 		if (block->role != VM_ROLE_TO)
 			continue;
@@ -5651,10 +5665,10 @@ heap_minor_fix_to(
 			if (!heap_bit(block->allocated, index))
 				continue;
 			cell = (struct vm_cell *)heap_block_cell(block, index);
-			if (cell->type == NULL || cell->type->trace == NULL)
+			if (cell->type == NULL || cell->type->visit == NULL)
 				continue;
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 	heap->tracing = NULL;
@@ -5841,6 +5855,7 @@ static void
 heap_verify_young(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_large *large;
 	struct vm_cell *cell;
@@ -5849,6 +5864,7 @@ heap_verify_young(
 	size_t item;
 
 	/* The small old cells. */
+	visitor.heap = heap;
 	for (block = heap->blocks; block != NULL; block = block->next) {
 		for (index = 0; index < block->cell_count; index++) {
 			if (!heap_bit(block->allocated, index))
@@ -5859,13 +5875,13 @@ heap_verify_young(
 			card = &block->cards[((uintptr_t)cell - (uintptr_t)block) >> VM_HEAP_CARD_SHIFT];
 			if (*card == VM_HEAP_CARD_DIRTY && block->clean)
 				heap_report_stale(heap, cell, "a dirty card of a block that is not chained");
-			if (*card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->trace == NULL)
+			if (*card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->visit == NULL)
 				continue;
 			if (heap_verify_skips(heap, cell))
 				continue;
 			heap->verify_owner = cell;
 			heap->verify_card = card;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 
@@ -5873,13 +5889,13 @@ heap_verify_young(
 	for (item = 0; item < heap->large_count; item++) {
 		large = heap->large[item];
 		cell = heap_large_cell(large);
-		if (large->card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->trace == NULL)
+		if (large->card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->visit == NULL)
 			continue;
 		if (heap_verify_skips(heap, cell))
 			continue;
 		heap->verify_owner = cell;
 		heap->verify_card = &large->card;
-		cell->type->trace(heap, cell);
+		cell->type->visit(&visitor, cell);
 	}
 	heap->verify_owner = NULL;
 	heap->verify_card = NULL;

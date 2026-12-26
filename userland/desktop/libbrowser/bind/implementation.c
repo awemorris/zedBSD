@@ -27,7 +27,7 @@ struct implementation_state {
 	struct vm_object *prototypes;
 };
 
-static void implementation_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void implementation_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int implementation_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_html_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -175,15 +175,15 @@ cleanup:
 /* Retains the associated Document and every prototype needed by its factories. */
 static void
 implementation_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct implementation_state *state;
 
 	/* The brand's graph contains no manual Window pointer or permanent root. */
 	state = (struct implementation_state *)cell;
-	vm_heap_mark(heap, &state->document->node.cell);
-	VM_HEAP_VISIT_FIELD(heap, state->prototypes);
+	vm_visit_fixed(visitor, &state->document->node.cell);
+	VM_HEAP_VISIT_FIELD(visitor->heap, state->prototypes);
 
 	/* Succeeded: both retained graphs participate in this collection. */
 	return;

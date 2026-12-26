@@ -25,7 +25,7 @@
 /* The mode in force: -1 until it is first asked for (read and written through portable_atomic, since any thread may be the first to ask). */
 static int lazy_mode = -1;
 
-static void lazy_record_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void lazy_record_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void lazy_record_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A record's cell: it keeps the record around it, and frees its own arrays. */
@@ -288,14 +288,14 @@ js_lazy_record_new(
 /* Marks the record around a record. */
 static void
 lazy_record_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct js_scope_record *record;
 
 	record = (struct js_scope_record *)cell;
 	if (record->parent != NULL)
-		vm_heap_mark(heap, &record->parent->cell);
+		vm_visit_fixed(visitor, &record->parent->cell);
 }
 
 /* Frees a dead record's arrays (any of them may be missing). */

@@ -225,9 +225,9 @@ static int canvas_native_is_path(struct vm_realm *realm, vm_value this_value, co
 static int canvas_native_path_op(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_path_add(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_path_use(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static void canvas_context_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void canvas_context_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_context_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void canvas_source_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void canvas_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_source_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_trace_paint(struct vm_heap *heap, const struct canvas_paint *paint);
 static int canvas_source_make(struct vm_realm *realm, enum canvas_source_kind kind, struct canvas_source_cell **made);
@@ -1204,7 +1204,7 @@ canvas_native_path_use(
 /* Marks the canvas a context belongs to. */
 static void
 canvas_context_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct canvas_context *context;
@@ -1213,16 +1213,16 @@ canvas_context_trace(
 	/* The canvas's cell: the element's, or the OffscreenCanvas's. */
 	context = (struct canvas_context *)cell;
 	if (context->element != NULL)
-		vm_heap_mark(heap, &context->element->node.cell);
+		vm_visit_fixed(visitor, &context->element->node.cell);
 	if (context->offscreen != NULL)
-		vm_heap_mark(heap, &context->offscreen->cell);
+		vm_visit_fixed(visitor, &context->offscreen->cell);
 
 	/* The gradients and patterns the paints of the state in use, and of the states put away, refer to. */
-	canvas_trace_paint(heap, &context->surface.state.fill);
-	canvas_trace_paint(heap, &context->surface.state.stroke);
+	canvas_trace_paint(visitor->heap, &context->surface.state.fill);
+	canvas_trace_paint(visitor->heap, &context->surface.state.stroke);
 	for (index = 0; index < context->surface.depth; index++) {
-		canvas_trace_paint(heap, &context->surface.stack[index].fill);
-		canvas_trace_paint(heap, &context->surface.stack[index].stroke);
+		canvas_trace_paint(visitor->heap, &context->surface.stack[index].fill);
+		canvas_trace_paint(visitor->heap, &context->surface.stack[index].stroke);
 	}
 }
 
@@ -1239,14 +1239,14 @@ canvas_trace_paint(
 /* Marks the object of a gradient or pattern. */
 static void
 canvas_source_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct canvas_source_cell *source;
 
 	source = (struct canvas_source_cell *)cell;
 	if (source->object != NULL)
-		vm_heap_mark_value(heap, vm_value_cell(source->object));
+		vm_heap_mark_value(visitor->heap, vm_value_cell(source->object));
 }
 
 /* Lets go of a gradient's stops or a pattern's picture. */

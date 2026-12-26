@@ -91,7 +91,7 @@ static int range_clone_slice(struct vm_realm *realm, struct dom_node *source, ui
 static int range_contained(struct dom_node *node, struct range_point start, struct range_point end);
 static int range_clone_prepare(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct range_clone_frame *frame, struct vm_cell **pending);
 static int range_clone_interval(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct vm_cell **pending);
-static void range_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void range_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void range_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int range_commit(struct range_state *state, struct range_point start, struct range_point end);
 static void range_text_split(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset);
@@ -1748,20 +1748,20 @@ range_selectNodeContents(
 /* Retains creator and current endpoint Documents through the actual native node graph. */
 static void
 range_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct range_state *state;
 
 	/* Each native endpoint can belong to an owner distinct from the range's original creator. */
 	state = (struct range_state *)cell;
-	vm_heap_mark(heap, &state->document->node.cell);
-	vm_heap_mark(heap, &state->start.node->cell);
-	vm_heap_mark(heap, &state->end.node->cell);
+	vm_visit_fixed(visitor, &state->document->node.cell);
+	vm_visit_fixed(visitor, &state->start.node->cell);
+	vm_visit_fixed(visitor, &state->end.node->cell);
 	if (state->start.child != NULL)
-		vm_heap_mark(heap, &state->start.child->cell);
+		vm_visit_fixed(visitor, &state->start.child->cell);
 	if (state->end.child != NULL)
-		vm_heap_mark(heap, &state->end.child->cell);
+		vm_visit_fixed(visitor, &state->end.child->cell);
 }
 
 /* Publishes a complete native range through its actual Document's relevant interface prototype. */
