@@ -48,13 +48,13 @@ enum kwl_touchpad_action_kind {
  * instruction), three fingers up anywhere (Wiseview), two fingers from the
  * left edge to the right and from the right edge to the left (the desktop
  * on that side), and a tap of three fingers (the application switcher,
- * D1).  Two fingers from the top edge down (TOP2, ws142-p009: Wiseview,
+ * D1).  Two fingers from the top edge down (TOP2: Wiseview,
  * the 2026-10-13 user's instruction; over a fullscreen window either edge's
- * docks it, BUG-228).  An edge's gesture needs one of the two fingers in its band
- * (ws181-p008), or, beside the left, the right and the top edges, both of
- * them in a wider one.  SWIPE2 is no gesture of its own: its end says that a touch of
+ * docks it, BUG-228).  An edge's gesture needs one of the two fingers in its band,
+ * or, beside the left, the right and the top edges, both of them in a
+ * wider one.  SWIPE2 is no gesture of its own: its end says that a touch of
  * two fingers that scrolled has lifted, so that one swipe can be one step
- * of Wiseview or the switcher (ws142-p009, BUG-215 and BUG-216).  DOWN2,
+ * of Wiseview or the switcher.  DOWN2,
  * two fingers moving down anywhere but from the top edge, is made only
  * while the shell asks for it (kwl_touchpad_set_down: App Home shows, whose
  * swipe down closes it, ws181-p012); otherwise they scroll.
@@ -188,7 +188,7 @@ struct kwl_touchpad {
 	/* The travel not yet told as the wheel's units, in micrometres times KWL_TOUCHPAD_NOTCH_UNITS (exact). */
 	int64_t scroll_units_x;
 	int64_t scroll_units_y;
-	/* Whether the touch now on the pad scrolled (its end is told as SWIPE2's, ws142-p009). */
+	/* Whether the touch now on the pad scrolled (its end is told as SWIPE2's). */
 	uint32_t scrolled;
 	uint64_t last_frame_ms;
 	int32_t natural_scroll;
