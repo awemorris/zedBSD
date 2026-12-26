@@ -2580,7 +2580,13 @@ frame_load_hop_rules(
 	/* The embedding window's policies govern the document. */
 	parent = element->node.document->view;
 	if (parent != NULL && !parent->detached) {
-		error = bind_csp_hop_rules(parent, element->tag == DOM_TAG_OBJECT ? BIND_CSP_OBJECT : BIND_CSP_FRAME, rules);
+		if (element->tag == DOM_TAG_OBJECT) {
+			error = bind_csp_hop_rules(parent, BIND_CSP_OBJECT, rules);
+			if (error == 0)
+				error = bind_csp_hop_rules(parent, BIND_CSP_FRAME, rules);
+		} else {
+			error = bind_csp_hop_rules(parent, BIND_CSP_FRAME, rules);
+		}
 		if (error != 0)
 			return error;
 	}
@@ -2889,6 +2895,11 @@ frame_load_activate(
 		error = frame_load_csp(load->element, 0, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 		if (error != 0)
 			return error;
+		if (permitted && load->element->tag == DOM_TAG_OBJECT) {
+			error = frame_load_csp(load->element, 1, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
+			if (error != 0)
+				return error;
+		}
 		if (permitted) {
 			allowed = 1;
 			error = frame_load_mixed(load->page, load->element, &load->stopped, &allowed);
