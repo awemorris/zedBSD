@@ -27,7 +27,9 @@
  * every few days).  mktime is checked on its round trip, against the host's
  * where the local time is not near a change, and in the gaps and overlaps
  * of every change; strftime's %z and %Z on a broken-down time that names its
- * zone and on one that does not; and a thread that changes TZ and calls
+ * zone and on one that does not; a line of the system log carries the
+ * program's own time, but the system zone's in a set-user-ID program, and
+ * the program's own zone is as it was after it; and a thread that changes TZ and calls
  * tzset while another converts must never make tm_zone point at a wrong
  * name.
  *
@@ -46,6 +48,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -76,6 +79,13 @@ call(
 	(void)a5;
 	return (intptr_t)read((int)a0, (void *)a1, (size_t)a2);
 }
+
+/* Whether the program runs set-user-ID, as libc's start learns it. */
+static unsigned secure_execution;
+
+/* The log's client (src/libc/syslog.c, renamed). */
+void zed_openlog(const char *identity, int option, int facility);
+void zed_syslog(int priority, const char *format, ...);
 
 /* The cut-out functions and the file they read. */
 #include TIMEZONE_CUT_INC
@@ -781,6 +791,106 @@ check_thread(void)
 	check(bad == 0, "localtime_r under a changing TZ always names its own zone");
 }
 
+/* Logs one line, and tells whether its time is that of the zone at east seconds from UTC. */
+static int
+log_time_is(
+	long east)
+{
+	char line[256];
+	char expected[2][64];
+	int ends[2];
+	int saved;
+	int i;
+	ssize_t length;
+	time_t now;
+	struct tm fields;
+
+	/* Logs with the standard error taken into a pipe. */
+	if (pipe(ends) != 0)
+		exit(2);
+	saved = dup(2);
+	dup2(ends[1], 2);
+	now = time(NULL) + east;
+	zed_syslog(LOG_NOTICE, "a line");
+	dup2(saved, 2);
+	close(saved);
+	close(ends[1]);
+	length = read(ends[0], line, sizeof(line) - 1);
+	close(ends[0]);
+	if (length <= 0)
+		return 0;
+	line[length] = '\0';
+
+	/* The time it may carry: that second, or the next one. */
+	for (i = 0; i < 2; i++) {
+		fields = *gmtime(&now);
+		strftime(expected[i], sizeof(expected[i]), "<37>%b %e %T test: a line", &fields);
+		now++;
+	}
+	return strncmp(line, expected[0], strlen(expected[0])) == 0 || strncmp(line, expected[1], strlen(expected[1])) == 0;
+}
+
+/* Checks the time of the log's lines, and that logging leaves the program's own zone alone. */
+static void
+check_log(void)
+{
+	static const char *const own[] = {"JST-9", "Asia/Kolkata", "XST+8XDT,M3.2.0,M11.1.0", "", "Foo/Bar"};
+	char name[2][16];
+	char before[32];
+	char after[32];
+	size_t i;
+	long offset;
+	int kept;
+
+	/* The system's zone has no daylight saving time, so that its offset is known at any date. */
+	zed_openlog("test", LOG_PERROR, LOG_AUTH);
+	for (i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+		file_replace("Asia/Shanghai\n");
+		setenv("TZ", own[i], 1);
+		zed_tzset();
+		offset = zone_at(time(NULL), before);
+
+		/* Any other program: the line's time is the program's. */
+		secure_execution = 0;
+		check(log_time_is(offset), "a program logs in its own zone");
+
+		/* A set-user-ID program: the system's, and its own zone stays. */
+		strcpy(name[0], zed_tzname[0]);
+		strcpy(name[1], zed_tzname[1]);
+		kept = zed_daylight;
+		secure_execution = 1;
+		check(log_time_is(28800), "a set-user-ID program logs in the system's zone");
+		check(strcmp(name[0], zed_tzname[0]) == 0 && strcmp(name[1], zed_tzname[1]) == 0, "logging leaves tzname alone");
+		check(kept == zed_daylight, "logging leaves daylight alone");
+		check(zone_at(time(NULL), after) == offset && strcmp(before, after) == 0, "a set-user-ID program's own zone is still TZ's");
+		check(log_time_is(28800), "and its next line is the system's again");
+	}
+
+	/* A daylight saving zone of the system, in winter and in summer, on the conversion alone. */
+	file_replace("America/New_York\n");
+	zed_tzset();
+	wait_a_second();
+	for (i = 0; i < 2; i++) {
+		struct tm fields;
+		time_t when;
+
+		when = utc(2026 + 14 * (int)i, i == 0 ? 1 : 7, 15, 12);
+		__libc_timezone_log_localtime(&when, &fields);
+		check(fields.tm_hour == (i == 0 ? 7 : 8) && strcmp(fields.tm_zone, i == 0 ? "EST" : "EDT") == 0, "the system's daylight saving time");
+	}
+
+	/* No file: UTC; and without TZ the two agree. */
+	file_remove();
+	wait_a_second();
+	check(log_time_is(0), "a set-user-ID program logs in UTC when no zone is named");
+	unsetenv("TZ");
+	file_replace("Asia/Tokyo\n");
+	wait_a_second();
+	check(log_time_is(32400), "a set-user-ID program without TZ logs as before");
+	secure_execution = 0;
+	check(log_time_is(32400), "a program without TZ logs as before");
+}
+
 int
 main(void)
 {
@@ -963,6 +1073,7 @@ main(void)
 	check_before_1970();
 	check_strftime();
 	check_thread();
+	check_log();
 
 	file_remove();
 
