@@ -620,6 +620,10 @@ node_details_inserted(
 	struct dom_node *walk;
 	int status;
 
+	/* Skips subtrees that contain no details elements. */
+	if ((node->flags & DOM_NODE_HAS_DETAILS) == 0U)
+		return 0;
+
 	/* Each details, in tree order. */
 	for (walk = node; walk != NULL; walk = bind_following(walk, node)) {
 		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_DETAILS))

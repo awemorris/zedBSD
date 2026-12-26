@@ -363,6 +363,7 @@ struct images_deferred {
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, int depth, int known);
+static struct dom_node *images_pending_next(struct dom_node *walk, struct dom_node *root);
 static int images_frame(struct page *page, const struct bind_window *window, int depth);
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
@@ -5504,6 +5505,48 @@ page_object_note_policies(
 	element->object_policies = window->csp_count;
 }
 
+/* Advances in shadow-including tree order inside root, skipping subtrees without pending images. */
+static struct dom_node *
+images_pending_next(
+	struct dom_node *walk,
+	struct dom_node *root)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *child;
+
+	/* A host's shadow root comes next when it holds a pending image, then the first marked child. */
+	if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->shadow_root != NULL) {
+		child = ((struct dom_element *)walk)->shadow_root;
+		if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+			return child;
+	}
+	for (child = walk->first_child; child != NULL; child = child->next) {
+		if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+			return child;
+	}
+
+	/* Otherwise the next marked sibling of walk or of its nearest ancestor below root. */
+	while (walk != NULL && walk != root) {
+		for (child = walk->next; child != NULL; child = child->next) {
+			if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+				return child;
+		}
+		if (walk->parent != NULL) {
+			walk = walk->parent;
+			continue;
+		}
+		shadow = dom_shadow_of(walk);
+		if (shadow == NULL)
+			return NULL;
+		walk = &shadow->host->node;
+		for (child = walk->first_child; child != NULL; child = child->next) {
+			if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+				return child;
+		}
+	}
+	return NULL;
+}
+
 /*
  * Starts the load of each <img> in a subtree a script put into a document
  * the page shows, in shadow-including tree order, so that its load or error
@@ -5515,21 +5558,44 @@ page_images_inserted(
 	struct dom_node *node)
 {
 	struct dom_node *walk;
+	struct dom_node *next;
+	struct dom_node *restore;
+	struct dom_shadow_root *shadow;
 	int error;
 
+	/* Skips subtrees that contain no pending images. */
+	if ((node->flags & DOM_NODE_IMAGE_PENDING) == 0U)
+		return 0;
+
 	/*
-	 * Each image not watched before, or with a change that waits (one in a document with no window was not taken up);
+	 * Each pending image not watched before, or with a change that waits (one in a document with no window was not taken up);
 	 * one whose change the queued microtask takes up is left to it, so that what the script sets after counts.  The walk
 	 * runs no script, so the subtree stays as it is.
 	 */
-	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if ((!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE)) ||
-		    bind_image_update_waits((struct dom_element *)walk) ||
-		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))
-			continue;
-		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
-		if (error != 0)
-			return error;
+	for (walk = node; walk != NULL; walk = next) {
+		if ((dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE)) &&
+		    !bind_image_update_waits((struct dom_element *)walk) &&
+		    (!((struct dom_element *)walk)->image_watched || ((struct dom_element *)walk)->image_update_queued)) {
+			error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
+			if (error != 0) {
+				/* Restores pending marks from walk up to node so later walks still reach this image. */
+				restore = walk;
+				while (restore != NULL) {
+					restore->flags |= DOM_NODE_IMAGE_PENDING;
+					if (restore == node)
+						break;
+					if (restore->parent != NULL) {
+						restore = restore->parent;
+					} else {
+						shadow = dom_shadow_of(restore);
+						restore = shadow != NULL ? &shadow->host->node : NULL;
+					}
+				}
+				return error;
+			}
+		}
+		next = images_pending_next(walk, node);
+		walk->flags &= ~DOM_NODE_IMAGE_PENDING;
 	}
 
 	/* Succeeded: the subtree's images are loaded or on their way. */
