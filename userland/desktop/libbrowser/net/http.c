@@ -2603,20 +2603,35 @@ http_number_list(
 	size_t at;
 	size_t index;
 	size_t number;
+	int has_comma;
+	int has_valid;
+	int has_bad;
+	int bad;
 	int more;
 
-	/* Every member is digits, and at least one of them. */
+	/* Every member is digits; a comma-separated list mixing valid and invalid members conflicts. */
+	has_comma = memchr(value, ',', length) != NULL;
+	has_valid = 0;
+	has_bad = 0;
 	at = 0;
 	for (;;) {
 		more = http_list_member(value, length, &at, &member, &member_length);
 		if (!more)
 			break;
-		if (member_length == 0)
-			return;
-		for (index = 0; index < member_length; index++) {
+		bad = member_length == 0;
+		for (index = 0; !bad && index < member_length; index++) {
 			if (member[index] < '0' || member[index] > '9')
-				return;
+				bad = 1;
 		}
+		if (bad)
+			has_bad = 1;
+		else
+			has_valid = 1;
+	}
+	if (has_bad) {
+		if (has_comma && has_valid)
+			headers->conflict = 1;
+		return;
 	}
 
 	/* Each number against the one already told. */
