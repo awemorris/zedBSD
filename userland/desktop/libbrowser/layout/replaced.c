@@ -65,6 +65,12 @@ layout_replaced_size(
 	layout_unit max_height;
 	layout_unit frame_x;
 	layout_unit frame_y;
+	layout_unit box_width;
+	layout_unit box_height;
+	layout_unit min_box_width;
+	layout_unit max_box_width;
+	layout_unit min_box_height;
+	layout_unit max_box_height;
 	layout_unit limit_frame;
 	int ratio_override;
 	int has_ratio;
@@ -448,70 +454,94 @@ layout_replaced_size(
 		height = (layout_unit)((float)(width + frame_x) / shape) - frame_y;
 	}
 
-	/* The limits follow a viewBox's ratio as it is, rather than by the rounded sides (0 where they do not). */
+	/* The limits follow an explicit aspect-ratio or a viewBox's ratio directly rather than rounded sides. */
 	view_shape = 0.0f;
 	view_inverse = 0.0f;
-	if (view_shaped && !ratio_override) {
+	if (ratio_override) {
+		view_shape = box->style->aspect_ratio;
+		view_inverse = 1.0f / view_shape;
+	} else if (view_shaped) {
 		view_shape = view_ratio;
 		view_inverse = 1.0f / view_ratio;
 	}
+
+	/*
+	 * Transfers constraints in the box-sizing space: under border-box with an
+	 * explicit aspect-ratio, frame_x and frame_y include border and padding so
+	 * the ratio is preserved on border-box dimensions.
+	 */
+	box_width = width + frame_x;
+	box_height = height + frame_y;
+	min_box_width = min_width + frame_x;
+	max_box_width = max_width >= 0 ? max_width + frame_x : -1;
+	min_box_height = min_height + frame_y;
+	max_box_height = max_height >= 0 ? max_height + frame_y : -1;
 
 	/*
 	 * Both sides auto with a ratio: the limits keep the ratio where they can
 	 * (a flex item's limits along the main axis come later, from the flex
 	 * layout, and do not size it here).
 	 */
-	if (!width_given && !height_given && (has_ratio || ratio_override) && width > 0 && height > 0) {
+	if (!width_given && !height_given && (has_ratio || ratio_override) && box_width > 0 && box_height > 0) {
 		flex = replaced_flex_main(box);
 		if (flex == 1) {
-			min_width = 0;
-			max_width = -1;
+			min_box_width = 0;
+			max_box_width = -1;
 		} else if (flex == 2) {
-			min_height = 0;
-			max_height = -1;
+			min_box_height = 0;
+			max_box_height = -1;
 		}
-		replaced_limit_ratio(&width, &height, min_width, max_width, min_height, max_height, view_shape);
+		replaced_limit_ratio(&box_width, &box_height, min_box_width, max_box_width, min_box_height, max_box_height, view_shape);
 	} else {
 		/* max-width shrinks a wider box, and its height with it when that was not given. */
-		if (max_width >= 0 && width > max_width) {
-			if (!height_given && width > 0 && (has_ratio || ratio_override))
-				height = (layout_unit)replaced_follow(height, max_width, width, view_inverse);
-			width = max_width;
+		if (max_box_width >= 0 && box_width > max_box_width) {
+			if (!height_given && box_width > 0 && (has_ratio || ratio_override))
+				box_height = (layout_unit)replaced_follow(box_height, max_box_width, box_width, view_inverse);
+			box_width = max_box_width;
 		}
 
 		/* max-height shrinks a taller box, and its width with it when that was not given. */
-		if (max_height >= 0 && height > max_height) {
-			if (!width_given && height > 0 && (has_ratio || ratio_override))
-				width = (layout_unit)replaced_follow(width, max_height, height, view_shape);
-			height = max_height;
+		if (max_box_height >= 0 && box_height > max_box_height) {
+			if (!width_given && box_height > 0 && (has_ratio || ratio_override)) {
+				box_width = (layout_unit)replaced_follow(box_width, max_box_height, box_height, view_shape);
+				if (max_box_width >= 0 && box_width > max_box_width)
+					box_width = max_box_width;
+				if (box_width < min_box_width)
+					box_width = min_box_width;
+			}
+			box_height = max_box_height;
 		}
 
 		/*
 		 * The minimums hold each side, and carry the side that was not given along through the ratio; a side one minimum
 		 * carries so still stops at its own maximum.
 		 */
-		if (width < min_width) {
-			if (!height_given && width > 0 && (has_ratio || ratio_override)) {
-				height = (layout_unit)replaced_follow(height, min_width, width, view_inverse);
-				if (max_height >= 0 && height > max_height)
-					height = max_height;
+		if (box_width < min_box_width) {
+			if (!height_given && box_width > 0 && (has_ratio || ratio_override)) {
+				box_height = (layout_unit)replaced_follow(box_height, min_box_width, box_width, view_inverse);
+				if (max_box_height >= 0 && box_height > max_box_height)
+					box_height = max_box_height;
 			}
-			width = min_width;
+			box_width = min_box_width;
 		}
-		if (height < min_height) {
-			if (!width_given && height > 0 && has_ratio && !ratio_override)
-				width = (layout_unit)replaced_follow(width, min_height, height, view_shape);
-			else if (!width_given && height == 0 && !ratio_override && layout_replaced_fills(box))
-				width = (layout_unit)((float)min_height * box->image->view_ratio);
-			height = min_height;
+		if (box_height < min_box_height) {
+			if (!width_given && box_height > 0 && (has_ratio || ratio_override))
+				box_width = (layout_unit)replaced_follow(box_width, min_box_height, box_height, view_shape);
+			else if (!width_given && box_height == 0 && !ratio_override && layout_replaced_fills(box))
+				box_width = (layout_unit)((float)min_box_height * box->image->view_ratio);
+			box_height = min_box_height;
 
 			/* The width that was not given stays within its own limits, the minimum last. */
-			if (!width_given && max_width >= 0 && width > max_width)
-				width = max_width;
-			if (!width_given && width < min_width)
-				width = min_width;
+			if (!width_given && max_box_width >= 0 && box_width > max_box_width)
+				box_width = max_box_width;
+			if (!width_given && box_width < min_box_width)
+				box_width = min_box_width;
 		}
 	}
+
+	/* Converts the constrained dimensions back from box-sizing space to content space. */
+	width = box_width - frame_x;
+	height = box_height - frame_y;
 
 	/* No side is negative. */
 	if (width < 0)
