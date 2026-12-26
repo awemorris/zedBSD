@@ -91,7 +91,7 @@ static int environment_inherit(const struct sudo_environment_input *input, int p
 static int environment_assign(const struct sudo_environment_input *input, struct environment_builder *builder, const char **refused);
 static int environment_report(const struct sudo_environment_input *input, struct environment_builder *builder);
 static int environment_assignable(int all_commands, const char *name, size_t name_length, const char *value);
-static int environment_never(const char *name, size_t name_length);
+static int environment_leaves_out(const char *name, size_t name_length);
 static enum environment_policy environment_policy_of(const char *name, size_t name_length, int preserve);
 static int environment_named(const char *name, size_t name_length, const char *expected);
 static int environment_value_good(enum environment_policy policy, const char *value);
@@ -342,7 +342,7 @@ environment_assignable(
 
 /* Tells whether a name is one -E leaves out; name is followed by "=" or the end. */
 static int
-environment_never(
+environment_leaves_out(
 	const char *name,
 	size_t name_length)
 {
@@ -376,7 +376,7 @@ environment_policy_of(
 	size_t index;
 	int named;
 	int differs;
-	int never;
+	int leaves_out;
 
 	/* The terminal's and the locale's. */
 	for (index = 0; index < sizeof(environment_kept) / sizeof(environment_kept[0]); index++) {
@@ -400,8 +400,8 @@ environment_policy_of(
 		return ENVIRONMENT_NOT_KEPT;
 
 	/* -E leaves out what changes the programs a command runs, and what has no name. */
-	never = environment_never(name, name_length);
-	if (never || name_length == 0)
+	leaves_out = environment_leaves_out(name, name_length);
+	if (leaves_out || name_length == 0)
 		return ENVIRONMENT_NOT_KEPT;
 
 	/* -E keeps the rest. */

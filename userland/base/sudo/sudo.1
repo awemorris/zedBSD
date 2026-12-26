@@ -80,7 +80,7 @@ End the options.
 .PP
 With \fB\-s\fR or \fB\-i\fR, the words of the command are given to \fBshell \-c\fR as one line, each byte other than a letter, a digit, \fB_\fR, \fB\-\fR or \fB$\fR quoted; the shell therefore expands variables such as \fB$HOME\fR.
 .SH ENVIRONMENT
-The command gets a new environment: the caller's \fBTERM\fR, \fBCOLORTERM\fR, \fBLANG\fR, \fBLANGUAGE\fR, \fBLC_*\fR and \fBTZ\fR; what \fB\-E\fR keeps; unless \fB\-E\fR keeps the caller's, the target's \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR; a safe \fBPATH\fR; the given \fIVAR\fR=\fIvalue\fR; and the variables below. A terminal or locale value with \fB/\fR, \fB%\fR or a control character, one too long and one starting with \fB()\fR are dropped, as is a \fBTZ\fR that could name a file.
+The command gets a new environment: the caller's \fBTERM\fR, \fBCOLORTERM\fR, \fBLANG\fR, \fBLANGUAGE\fR, \fBLC_*\fR and \fBTZ\fR; what \fB\-E\fR keeps; the target's \fBHOME\fR and \fBSHELL\fR, unless \fB\-E\fR keeps the caller's; the target's \fBUSER\fR and \fBLOGNAME\fR; a safe \fBPATH\fR; the given \fIVAR\fR=\fIvalue\fR; and the variables below. A terminal or locale value with \fB/\fR, \fB%\fR or a control character, one too long and one starting with \fB()\fR are dropped, as is a \fBTZ\fR that could name a file.
 .PP
 \fIVAR\fR=\fIvalue\fR may set any variable, \fBLD_*\fR and \fBHOME\fR included; only the \fBSUDO_*\fR variables below are \fBsudo\fR's own.
 .TP

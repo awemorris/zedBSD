@@ -88,7 +88,7 @@ static int test_clock_reads;		/* how often the clock was read */
 static int test_forget_at_read;		/* the read at which the session's record is removed, 0: none */
 static int test_terminal_error;
 static int test_wheel_empty;
-static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", NULL };
+static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", "HOME=/home/caller", NULL };
 
 /* What the run did. */
 static char events[2048];
@@ -672,6 +672,17 @@ test_commands(void)
 	CHECK(RUN("LD_PRELOAD=x", "true") == 1);
 	CHECK(strstr(exec_environment, "LD_PRELOAD=x\nSUDO_USER=kei\n") != NULL);
 	CHECK(strstr(logs[0], "ENV=LD_PRELOAD ;") != NULL);
+
+	/* -E keeps the caller's, home too; -H asks for the target's home and -i for a new start. */
+	reset();
+	CHECK(RUN("-E", "true") == 1);
+	CHECK(strstr(exec_environment, "SECRET=1\n") != NULL && strstr(exec_environment, "HOME=/home/caller\n") != NULL);
+	reset();
+	CHECK(RUN("-E", "-H", "true") == 1);
+	CHECK(strstr(exec_environment, "SECRET=1\n") != NULL && strstr(exec_environment, "HOME=/root\n") != NULL);
+	reset();
+	CHECK(RUN("-E", "-i", "true") == 1);
+	CHECK(strstr(exec_environment, "SECRET=1\n") == NULL && strstr(exec_environment, "HOME=/root\n") != NULL);
 
 	/* -l tells and runs nothing: the rule, or the command as it would be run. */
 	reset();
