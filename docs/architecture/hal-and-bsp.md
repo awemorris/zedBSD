@@ -760,7 +760,9 @@ CPU just parks.
 #### The Moonphaser SoC v1 (mp1)
 
 The addresses and interrupts of the SoC come from the device tree; the BSP
-(`src/hal/riscv64/bsp-mp1/`) names none of them. The boot loader and the SBI
+(`src/hal/riscv64/bsp-mp1/`) names only the two the tree does not describe to
+it, the system controller's capability register and the uncached window of the
+DDR (below). The boot loader and the SBI
 firmware are lumiere-gpu's, which the build takes from a fixed commit of it
 (`mk/platform-mp1/firmware.mk`). The boot ROM starts stage 1 of the loader
 (lumiere-gpu's `fw/mp1-bootloader/`) from the SD card; stage 2 loads the SBI
@@ -791,12 +793,20 @@ it. The loader's addresses are ordinary memory once the kernel runs.
 
 The first-level data cache writes through to a second-level cache of 256 KiB
 (64-byte lines) that writes back, and the devices that read and write memory
-themselves do not go through it. The tree therefore says `dma-noncoherent` and the
-BSP reports no uncached alias of RAM, so an allocation of memory shared with such
-a device fails and its driver does not start. The CPU has Zicbom and the device
-tree says so, and the firmware allows supervisor mode to use it, but the kernel
-does not use it yet: the HAL only reads the extension's flag, and the BSP writes
-no line back.
+themselves do not go through it, so the tree says `dma-noncoherent`. When every
+hart the kernel runs on names Zicbom in the tree, the BSP writes lines back and
+discards them with `cbo.clean`, `cbo.inval` and `cbo.flush`, which the firmware
+allows supervisor mode to use (it makes `cbo.inval` behave as a flush); with a
+tree that does not name it, the BSP only orders the accesses with a fence.
+
+A SoC whose system controller's capability register (0x10010040) has bit 4 set
+also has an uncached alias of the 1 GiB of DDR at physical address 0x840000000
+(the DDR's 0x80000000 plus 0x7C0000000). The BSP offers it as the board's
+uncached alias only when it also uses the cache-block operations, which keep the
+alias coherent. Atomics and LR/SC fault in the window, and so do instruction
+fetches, page-table reads and the cache-block operations, which are made on the
+ordinary addresses. Without the alias the BSP reports none, so an allocation of
+memory shared with such a device fails and its driver does not start.
 
 ---
 

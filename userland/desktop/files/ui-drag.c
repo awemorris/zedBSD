@@ -548,9 +548,9 @@ drag_find(
 		if (index < 0 || (size_t)index >= tab->listing.count)
 			break;
 		entry = &tab->listing.entries[index];
-		if (entry->folder != 0 && entry->selected == 0) {
+		if (entry->folder != 0 && entry->selected == 0 &&
+		    fm_path_copy(folder, sizeof(folder), entry->path) == 0) {
 			target = FM_DRAG_FOLDER;
-			snprintf(folder, sizeof(folder), "%s", entry->path);
 		}
 
 		break;

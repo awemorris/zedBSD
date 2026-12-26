@@ -1274,7 +1274,8 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("clip-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
-	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
+	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN),
+	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1305,6 +1306,11 @@ static int cascade_quirks_default(struct css_engine *engine, const struct dom_el
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_input_is_image(const struct dom_element *element);
+static int cascade_picture_type_supported(const struct vm_string *value);
+static const struct dom_element *cascade_picture_source(struct css_engine *engine, const struct dom_element *element);
+static int cascade_dimension_number(const struct vm_string *value, size_t *first_out, size_t *last_out);
+static int cascade_hint_aspect_ratio(struct wb_units *units, const struct vm_string *width_value, const struct vm_string *height_value);
 static int cascade_hint_pixel_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_cellspacing(struct wb_units *units, const struct vm_string *value);
 static int cascade_parse_table_border(const struct vm_string *value);
@@ -5384,6 +5390,7 @@ css_style_svg_paint_take(
 	style->stroke_linejoin = from->stroke_linejoin;
 	style->fill_rule = from->fill_rule;
 	style->clip_rule = from->clip_rule;
+	style->mask_type = from->mask_type;
 	style->text_anchor = from->text_anchor;
 	style->dominant_baseline = from->dominant_baseline;
 	style->fill_url = from->fill_url;
@@ -5404,6 +5411,7 @@ css_style_svg_paint_same(
 	    memcmp(&style->stroke_width, &from->stroke_width, sizeof(style->stroke_width)) == 0 && style->stroke_miterlimit == from->stroke_miterlimit &&
 	    style->stroke_linecap == from->stroke_linecap && style->stroke_linejoin == from->stroke_linejoin && style->fill_rule == from->fill_rule &&
 	    style->clip_rule == from->clip_rule &&
+	    style->mask_type == from->mask_type &&
 	    style->text_anchor == from->text_anchor && style->dominant_baseline == from->dominant_baseline && style->fill_url == from->fill_url &&
 	    style->stroke_url == from->stroke_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
 	    style->stroke_url_fallback == from->stroke_url_fallback;
@@ -9213,8 +9221,13 @@ cascade_presentational(
 	struct wb_arena *scratch)
 {
 	const struct vm_string *value;
+	const struct vm_string *width_value;
+	const struct vm_string *height_value;
+	const struct vm_string *source_width;
+	const struct vm_string *source_height;
 	const struct dom_element *owner_table;
 	const struct dom_element *doc_body;
+	const struct dom_element *picture_source;
 	struct wb_units units;
 	int body;
 	int hr;
@@ -9225,6 +9238,9 @@ cascade_presentational(
 	int col_group;
 	int font;
 	int img;
+	int video;
+	int input_image;
+	int canvas;
 	int border_w;
 	int has_color;
 	int rules;
@@ -9249,29 +9265,55 @@ cascade_presentational(
 	col_group = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
 	img = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+	video = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO);
+	input_image = cascade_input_is_image(element);
+	canvas = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_CANVAS);
 
 	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
-	dimension = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO) ||
+	dimension = img ||
+	    video ||
+	    input_image ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT);
 
+	/* Resolves any matching <source> element for an <img> inside a <picture>. */
+	picture_source = NULL;
+	if (img)
+		picture_source = cascade_picture_source(engine, element);
+
+	/* Picks the width and height attributes; when a matching <picture> <source> specifies either, both come from it. */
+	width_value = NULL;
+	height_value = NULL;
+	source_width = NULL;
+	source_height = NULL;
+	if (picture_source != NULL) {
+		source_width = dom_attribute_ascii(picture_source, "width");
+		source_height = dom_attribute_ascii(picture_source, "height");
+	}
+	if (source_width != NULL || source_height != NULL) {
+		width_value = source_width;
+		height_value = source_height;
+	} else {
+		if (table || cell || dimension || hr || canvas)
+			width_value = dom_attribute_ascii(element, "width");
+		if (table || cell || row || dimension || canvas)
+			height_value = dom_attribute_ascii(element, "height");
+	}
+
 	/* Width applies to tables, cells, thematic breaks and embedded content. */
 	wb_units_init(&units);
 	error = 0;
-	if (table || cell || dimension || hr) {
-		value = dom_attribute_ascii(element, "width");
-		if (value != NULL)
-			error = cascade_hint_length(&units, "width", value);
-	}
+	if ((table || cell || dimension || hr) && width_value != NULL)
+		error = cascade_hint_length(&units, "width", width_value);
 
 	/* Height applies to tables, rows, cells and embedded content. */
-	if (error == 0 && (table || cell || row || dimension)) {
-		value = dom_attribute_ascii(element, "height");
-		if (value != NULL)
-			error = cascade_hint_length(&units, "height", value);
-	}
+	if (error == 0 && (table || cell || row || dimension) && height_value != NULL)
+		error = cascade_hint_length(&units, "height", height_value);
+
+	/* Aspect ratio maps from width and height attributes on img, video, input[type=image] and canvas. */
+	if (error == 0 && (img || video || input_image || canvas) && width_value != NULL && height_value != NULL)
+		error = cascade_hint_aspect_ratio(&units, width_value, height_value);
 
 	/* cellspacing becomes the table's border spacing when it parses as a non-negative integer. */
 	if (error == 0 && table) {
@@ -10007,6 +10049,256 @@ cascade_hint_length(
 		error = cascade_hint_ascii(units, "px;");
 
 	/* Reports whether the declaration was written. */
+	return error;
+}
+
+/* Reports whether an HTML element is an <input type="image">. */
+static int
+cascade_input_is_image(
+	const struct dom_element *element)
+{
+	const struct vm_string *type;
+	static const char target[] = "image";
+	size_t index;
+	uint16_t unit;
+
+	/* Checks that the element is an HTML input with a 5-character type attribute. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_INPUT))
+		return 0;
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL || type->length != 5U)
+		return 0;
+
+	/* Matches "image" ASCII case-insensitively. */
+	for (index = 0; index < 5U; index++) {
+		unit = vm_string_at(type, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		if (unit != (uint16_t)target[index])
+			return 0;
+	}
+
+	/* Reports a matching image input. */
+	return 1;
+}
+
+/* Reports whether a <picture> <source> MIME type attribute is a supported image type. */
+static int
+cascade_picture_type_supported(
+	const struct vm_string *value)
+{
+	static const char *const supported[] = {
+		"image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"
+	};
+	size_t start;
+	size_t end;
+	size_t index;
+	size_t at;
+	size_t target_length;
+	uint16_t unit;
+
+	/* Strips leading whitespace and any MIME parameters after a semicolon. */
+	start = 0;
+	while (start < value->length) {
+		unit = vm_string_at(value, start);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		start++;
+	}
+	end = start;
+	while (end < value->length && vm_string_at(value, end) != ';')
+		end++;
+	while (end > start) {
+		unit = vm_string_at(value, end - 1U);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		end--;
+	}
+	if (end == start)
+		return 1;
+
+	/* Compares the trimmed MIME essence against the supported image types. */
+	for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
+		target_length = strlen(supported[index]);
+		if (end - start != target_length)
+			continue;
+		for (at = 0; at < target_length; at++) {
+			unit = vm_string_at(value, start + at);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + ('a' - 'A'));
+			if (unit != (uint16_t)supported[index][at])
+				break;
+		}
+		if (at == target_length)
+			return 1;
+	}
+
+	/* Reports an unsupported image type. */
+	return 0;
+}
+
+/* Finds the first matching preceding <source> sibling for an <img> inside a <picture>, or NULL if none matches. */
+static const struct dom_element *
+cascade_picture_source(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+	const struct dom_node *child;
+	const struct dom_element *source;
+	const struct vm_string *srcset;
+	const struct vm_string *media;
+	const struct vm_string *type;
+	struct css_media_env env;
+	struct wb_units media_units;
+	size_t index;
+	int matches;
+	int supported;
+	int error;
+
+	/* Only applies to an <img> whose direct parent is an HTML <picture>. */
+	parent = element->node.parent;
+	if (parent == NULL || !dom_element_is(parent, DOM_NS_HTML, DOM_TAG_PICTURE))
+		return NULL;
+
+	/* Prepares the media environment once for evaluating any media attributes. */
+	cascade_media_env(engine, &env);
+
+	/* Scans preceding <source> siblings in document order. */
+	for (child = parent->first_child; child != NULL && child != &element->node; child = child->next) {
+		if (!dom_element_is(child, DOM_NS_HTML, DOM_TAG_SOURCE))
+			continue;
+		source = (const struct dom_element *)child;
+
+		/* A <source> without a non-empty srcset cannot be selected. */
+		srcset = dom_attribute_ascii(source, "srcset");
+		if (srcset == NULL || srcset->length == 0U)
+			continue;
+
+		/* Evaluates the optional media query attribute. */
+		media = dom_attribute_ascii(source, "media");
+		if (media != NULL && media->length != 0U) {
+			wb_units_init(&media_units);
+			error = 0;
+			for (index = 0; index < media->length && error == 0; index++)
+				error = wb_units_append_code_point(&media_units, vm_string_at(media, index));
+			matches = 0;
+			if (error == 0)
+				error = css_media_text_matches(media_units.data, media_units.length, &env, &matches);
+			wb_units_release(&media_units);
+			if (error != 0 || matches == 0)
+				continue;
+		}
+
+		/* Checks the optional MIME type attribute. */
+		type = dom_attribute_ascii(source, "type");
+		if (type != NULL && type->length != 0U) {
+			supported = cascade_picture_type_supported(type);
+			if (supported == 0)
+				continue;
+		}
+
+		/* Returns the first matching <source> element. */
+		return source;
+	}
+
+	/* Reports that no preceding <source> matched. */
+	return NULL;
+}
+
+/* Extracts the numeric span of a non-percentage HTML dimension attribute, returning 1 on success and 0 otherwise. */
+static int
+cascade_dimension_number(
+	const struct vm_string *value,
+	size_t *first_out,
+	size_t *last_out)
+{
+	size_t first;
+	size_t last;
+	size_t index;
+	uint16_t unit;
+
+	/* Skips leading ASCII whitespace. */
+	index = 0;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+			break;
+		index++;
+	}
+
+	/* Takes the run of decimal digits. */
+	first = index;
+	while (index < value->length) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			break;
+		index++;
+	}
+
+	/* Rejects values without leading digits. */
+	last = index;
+	if (last == first)
+		return 0;
+
+	/* Takes an optional fractional part when digits follow the decimal point. */
+	if (index < value->length && vm_string_at(value, index) == '.') {
+		index++;
+		while (index < value->length) {
+			unit = vm_string_at(value, index);
+			if (unit < '0' || unit > '9')
+				break;
+			index++;
+		}
+		if (index > last + 1U)
+			last = index;
+	}
+
+	/* Percentages do not map to aspect-ratio hints. */
+	if (index < value->length && vm_string_at(value, index) == '%')
+		return 0;
+
+	/* Reports the numeric span. */
+	*first_out = first;
+	*last_out = last;
+	return 1;
+}
+
+/* Appends an aspect-ratio: auto W / H presentational hint when both width and height parse as non-percentage HTML dimensions. */
+static int
+cascade_hint_aspect_ratio(
+	struct wb_units *units,
+	const struct vm_string *width_value,
+	const struct vm_string *height_value)
+{
+	size_t width_first;
+	size_t width_last;
+	size_t height_first;
+	size_t height_last;
+	size_t index;
+	int ok;
+	int error;
+
+	/* Parses both dimension attributes and rejects percentages or invalid values. */
+	ok = cascade_dimension_number(width_value, &width_first, &width_last);
+	if (ok == 0)
+		return 0;
+	ok = cascade_dimension_number(height_value, &height_first, &height_last);
+	if (ok == 0)
+		return 0;
+
+	/* Emits aspect-ratio:auto W/H; into the presentational hint buffer. */
+	error = cascade_hint_ascii(units, "aspect-ratio:auto ");
+	for (index = width_first; index < width_last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(width_value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, "/");
+	for (index = height_first; index < height_last && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(height_value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
+
+	/* Reports whether the hint was appended. */
 	return error;
 }
 
@@ -20807,6 +21099,11 @@ cascade_share_begin(
 	    element->tag == DOM_TAG_BUTTON))
 		share->refused = 1;
 
+	/* An <img> inside a <picture> reads dimension hints from preceding <source> siblings, which the share key does not hold. */
+	if (!share->refused && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG &&
+	    above->ns == DOM_NS_HTML && above->tag == DOM_TAG_PICTURE)
+		share->refused = 1;
+
 	/* Its own language. */
 	if (!share->refused && cascade_language_declared(element) != NULL)
 		share->refused = 1;
@@ -23140,6 +23437,9 @@ cascade_apply(
 	case CSS_PROP_CLIP_RULE:
 		style->clip_rule = value->keyword;
 		break;
+	case CSS_PROP_MASK_TYPE:
+		style->mask_type = value->keyword;
+		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = value->keyword;
 		break;
@@ -24330,6 +24630,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CLIP_RULE:
 		style->clip_rule = parent->clip_rule;
+		break;
+	case CSS_PROP_MASK_TYPE:
+		style->mask_type = parent->mask_type;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = parent->text_anchor;

@@ -287,6 +287,7 @@ enum computed_property {
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
 	COMPUTED_CLIP_RULE,
+	COMPUTED_MASK_TYPE,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
 	COMPUTED_CONTAINER_NAME,
@@ -874,6 +875,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
 	{ "clip-rule", COMPUTED_CLIP_RULE },
+	{ "mask-type", COMPUTED_MASK_TYPE },
 	{ "contain", COMPUTED_CONTAIN },
 	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
@@ -901,6 +903,7 @@ static const char *const computed_clips[] = { "border-box", "padding-box", "cont
 static const char *const computed_mask_boxes[] = { "border-box", "padding-box", "content-box", "no-clip" };
 static const char *const computed_mask_composites[] = { "add", "subtract", "intersect", "exclude" };
 static const char *const computed_mask_modes[] = { "match-source", "alpha", "luminance" };
+static const char *const computed_mask_types[] = { "luminance", "alpha" };
 
 /* The names of the reference boxes of shape-outside and clip-path, by enum css_shape_box. */
 static const char *const computed_shape_boxes[] = {
@@ -2201,8 +2204,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_FIND_SLOTS	1024U
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
-#define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	32U
+#define COMPUTED_SPECIAL_SLOTS	128U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2246,6 +2248,10 @@ static const struct computed_entry computed_specials[] = {
 	{ "-webkit-mask-composite", COMPUTED_MASK_COMPOSITE },
 	{ NULL, 0 }
 };
+
+/* The names in the table above, without its last empty entry. */
+#define COMPUTED_SPECIAL_COUNT	(sizeof(computed_specials) / sizeof(computed_specials[0]) - 1U)
+_Static_assert(COMPUTED_SPECIAL_COUNT * 2U <= COMPUTED_SPECIAL_SLOTS, "the special names fill at most half of their hash table");
 
 static uint32_t computed_index_state;
 static uint32_t computed_find_slots[COMPUTED_FIND_SLOTS];
@@ -2362,7 +2368,7 @@ computed_index_ready(void)
 	for (groups = 0; computed_border_groups[groups].name != NULL; groups++)
 		;
 	if (entries * 2U > COMPUTED_FIND_SLOTS || entries >= 0xffffU || shorthands * 2U > COMPUTED_SHORTHAND_SLOTS ||
-	    groups * 2U > COMPUTED_GROUP_SLOTS || COMPUTED_SPECIAL_COUNT * 2U > COMPUTED_SPECIAL_SLOTS) {
+	    groups * 2U > COMPUTED_GROUP_SLOTS) {
 		portable_atomic_store(&computed_index_state, COMPUTED_INDEX_FAILED, PORTABLE_RELEASE);
 		return 0;
 	}
@@ -5688,6 +5694,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_CLIP_RULE:
 		error = computed_name(computed_fill_rules, 2, style->clip_rule, out);
+		break;
+	case COMPUTED_MASK_TYPE:
+		error = computed_name(computed_mask_types, 2, style->mask_type, out);
 		break;
 	case COMPUTED_OBJECT_FIT:
 		error = computed_name(computed_object_fits, 5, style->object_fit, out);

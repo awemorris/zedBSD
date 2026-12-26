@@ -61,7 +61,8 @@ static const char *const opcode_names[RV_OP_LIMIT] = {
 	"LR", "SC", "AMO", "FENCE", "CAS", "ATOMIC_SUBWORD",
 	"TLS_LE", "TLS_IE", "TLS_GD",
 	"ASM",
-	"TRAP"
+	"TRAP",
+	"MULHU", "MULH"
 };
 
 /* The ABI names of the physical registers, indexed by the register number of the target (x0 is 1, f0 is 33). */
@@ -4112,7 +4113,7 @@ test_rv_operand_info_every_opcode(void)
 	static const uint32_t two_sources[] = {
 		RV_ADD, RV_ADDW, RV_SUB, RV_SUBW, RV_AND, RV_OR, RV_XOR,
 		RV_SLL, RV_SLLW, RV_SRL, RV_SRLW, RV_SRA, RV_SRAW, RV_SLT, RV_SLTU,
-		RV_MUL, RV_MULW, RV_DIV, RV_DIVU, RV_DIVW, RV_DIVUW, RV_REM, RV_REMU, RV_REMW, RV_REMUW,
+		RV_MUL, RV_MULW, RV_MULHU, RV_MULH, RV_DIV, RV_DIVU, RV_DIVW, RV_DIVUW, RV_REM, RV_REMU, RV_REMW, RV_REMUW,
 		RV_FADD_S, RV_FADD_D, RV_FSUB_S, RV_FSUB_D, RV_FMUL_S, RV_FMUL_D, RV_FDIV_S, RV_FDIV_D,
 		RV_FEQ_S, RV_FEQ_D, RV_FLT_S, RV_FLT_D, RV_FLE_S, RV_FLE_D, RV_SC, RV_AMO, 0
 	};
@@ -4791,6 +4792,23 @@ test_rv_lower_retaddr(void)
 	};
 
 	expect_function("return address", ir, "f", expected);
+	{
+		static const char *const mulh_ir[] = {
+			"func $h global (i64 v1, i64 v2) -> i64 {",
+			"b0:",
+			"  v3 = mulhu.i64 v1, v2",
+			"  v4 = mulhs.i64 v3, v2",
+			"  ret v4",
+			"}",
+			NULL
+		};
+		struct fixture fx;
+
+		fixture_parse(&fx, mulh_ir);
+		if (fx.parsed)
+			fixture_lower(&fx, "h");
+		fixture_close(&fx);
+	}
 	expect_variadic("variadic return address", variadic_ir, "g", 0, variadic_expected);
 }
 

@@ -26,7 +26,7 @@
 #include <stdint.h>
 #include <time.h>
 
-struct truetype_face;
+struct kl_text;
 
 /* Marks a parameter a callback's signature requires but the viewer does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -170,19 +170,6 @@ struct iv_canvas {
 	size_t stride;
 	int width;
 	int height;
-};
-
-/*
- * One font file: its bytes (kept for the face), the face, and the size the
- * face is set to.
- */
-struct iv_text {
-	void *data;
-	size_t size;
-	struct truetype_face *face;
-	unsigned pixels;
-	unsigned char *scratch;
-	size_t scratch_size;
 };
 
 /*
@@ -376,7 +363,7 @@ struct iv_app {
 	uint64_t now;
 	int dirty;
 	int ui_dirty;
-	struct iv_text *text;
+	struct kl_text *text;
 	int touching;
 	int zooming;
 };
@@ -415,7 +402,7 @@ int iv_folder_path(const struct iv_folder *folder, size_t index, char *path, siz
 int iv_folder_compare(const char *left, const char *right);
 
 /* The view: layout, navigation and input (view.c). */
-void iv_app_init(struct iv_app *app, struct iv_text *text, int width, int height);
+void iv_app_init(struct iv_app *app, struct kl_text *text, int width, int height);
 void iv_app_release(struct iv_app *app);
 int iv_app_open(struct iv_app *app, const char *path);
 void iv_app_close_image(struct iv_app *app);
@@ -464,12 +451,6 @@ void iv_canvas_fill(struct iv_canvas *canvas, int x, int y, int width, int heigh
 void iv_canvas_blend(struct iv_canvas *canvas, int x, int y, int width, int height, uint32_t color);
 void iv_canvas_round(struct iv_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t color);
 void iv_canvas_mask(struct iv_canvas *canvas, int x, int y, const unsigned char *mask, int width, int height, uint32_t color);
-
-/* The text (text.c). */
-int iv_text_open(struct iv_text *text, const char *path);
-void iv_text_close(struct iv_text *text);
-int iv_text_width(struct iv_text *text, const char *string, unsigned pixels);
-void iv_text_draw(struct iv_text *text, struct iv_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, uint32_t color);
 
 /* The log and the clock (view.c). */
 void iv_log(const char *format, ...);

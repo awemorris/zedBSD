@@ -12,9 +12,9 @@ tr \- translate, delete or squeeze characters
 .SH DESCRIPTION
 Copy standard input to standard output, translating, deleting or squeezing characters. A string is made of characters, escapes (\fB\e\e\fR, \fB\ea\fR, \fB\eb\fR, \fB\ef\fR, \fB\en\fR, \fB\er\fR, \fB\et\fR, \fB\ev\fR and octal \fB\eooo\fR), ranges (\fBa\-z\fR), classes (\fB[:alpha:]\fR and the others), equivalence classes (\fB[=c=]\fR) and repeats (\fB[x*n]\fR, and \fB[x*]\fR in \fIstring2\fR to fill it to the length of \fIstring1\fR).
 .PP
-Translation maps each character of \fIstring1\fR to the one at the same place in \fIstring2\fR; a shorter \fIstring2\fR is extended with its last character. Deletion removes the characters of \fIstring1\fR. Squeezing replaces each run of a character of the last string given with a single one.
+Translation maps each character of \fIstring1\fR to the one at the same place in \fIstring2\fR; a shorter \fIstring2\fR is extended with its last character. Aligned \fB[:lower:]\fR and \fB[:upper:]\fR classes at the same position in \fIstring1\fR and \fIstring2\fR map characters by case conversion, and the same class at the same position in both leaves its non-ASCII members as they are. For translation without \fB\-c\fR or \fB\-C\fR, class alignment counts ASCII members; non-ASCII members of unpaired classes in \fIstring1\fR follow at the end, while non-ASCII members of classes in \fIstring2\fR do not occupy alignment positions. Deletion removes the characters of \fIstring1\fR. Squeezing replaces each run of a character of the last string given with a single one.
 .PP
-With \fB\-c\fR or \fB\-C\fR the characters not in \fIstring1\fR are used, in byte order.
+With \fB\-c\fR or \fB\-C\fR the characters not in \fIstring1\fR are used, in code order.
 .SH OPTIONS
 .TP
 \fB\-c\fR, \fB\-C\fR
@@ -28,6 +28,10 @@ Squeeze runs of the characters of the last string given.
 .TP
 \fB\-t\fR
 Cut \fIstring1\fR to the length of \fIstring2\fR instead of extending \fIstring2\fR.
+.SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters, character classes and case conversions are used.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

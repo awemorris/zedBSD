@@ -358,6 +358,14 @@ x64_mnemonic(
 		base = "div";
 		first = x64_size_suffix(inst->op[2].size);
 		break;
+	case X64_MUL1:
+		base = "mul";
+		first = x64_size_suffix(inst->op[2].size);
+		break;
+	case X64_IMUL1:
+		base = "imul";
+		first = x64_size_suffix(inst->op[2].size);
+		break;
 	case X64_SETCC:
 		condition = (unsigned)inst->op[1].u.imm & 15U;
 		base = "set";
@@ -729,7 +737,9 @@ x64_emit_inst(
 
 	case X64_IDIV:
 	case X64_DIV:
-		/* rax and rdx are implicit; the divisor is the third operand. */
+	case X64_MUL1:
+	case X64_IMUL1:
+		/* rax and rdx are implicit; the register operand is the third operand. */
 		zc_buf_putc(out, '\t');
 		x64_emit_operand(func, module, &inst->op[2], out);
 		break;

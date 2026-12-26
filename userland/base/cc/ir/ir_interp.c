@@ -2262,6 +2262,8 @@ interp_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 		stopped = exec_int_binary(interp, frame, inst);
 		break;
 
@@ -2454,9 +2456,44 @@ exec_int_binary(
 	uint64_t right;
 	uint64_t minimum;
 	uint64_t value;
+	uint64_t a_lo;
+	uint64_t a_hi;
+	uint64_t b_lo;
+	uint64_t b_hi;
+	uint64_t p0;
+	uint64_t p1;
+	uint64_t p2;
+	uint64_t p3;
+	uint64_t mid;
 	unsigned width;
 	int is_signed;
 	int divides;
+
+	/* High-half 64x64->128 multiplication computed with four 32-bit products. */
+	if (inst->op == IR_MULHU || inst->op == IR_MULHS) {
+		left = get_int(interp, frame, &inst->a[0], IR_I64);
+		right = get_int(interp, frame, &inst->a[1], IR_I64);
+		a_lo = left & 0xffffffffUL;
+		a_hi = left >> 32;
+		b_lo = right & 0xffffffffUL;
+		b_hi = right >> 32;
+		p0 = a_lo * b_lo;
+		p1 = a_lo * b_hi;
+		p2 = a_hi * b_lo;
+		p3 = a_hi * b_hi;
+		mid = (p0 >> 32) + (p1 & 0xffffffffUL) + (p2 & 0xffffffffUL);
+		value = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+		if (inst->op == IR_MULHS) {
+			if ((left >> 63) != 0)
+				value -= right;
+
+			if ((right >> 63) != 0)
+				value -= left;
+		}
+
+		frame_set_int(frame, inst->result, IR_I64, value);
+		return 0;
+	}
 
 	/* Chooses the arithmetic operation and whether the operands are read as signed. */
 	is_signed = 0;

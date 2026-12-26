@@ -4487,6 +4487,7 @@ box_build_pseudo(
 	int floating;
 	int atomic;
 	int kind;
+	int list_value;
 	int error;
 
 	/* Only a pseudo-element some rule names is styled (one with none has nothing running). */
@@ -4513,6 +4514,14 @@ box_build_pseudo(
 
 	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
 	box_counters_apply(tree, NULL, style, depth + 1);
+
+	/* Captures the pseudo-element's own list-item count without disturbing the host element's count. */
+	list_value = 0;
+	if (style->display == CSS_DISPLAY_LIST_ITEM) {
+		counter = box_counter_innermost(tree, NULL);
+		if (counter != NULL)
+			list_value = counter->value;
+	}
 
 	/* The box's style: the pseudo-element's, or for display: contents a plain inline box's, but for the animations (which reuse asks for). */
 	own = style;
@@ -4666,6 +4675,10 @@ box_build_pseudo(
 	error = box_fix_children(tree, generated);
 	if (error != 0)
 		return error;
+
+	/* Gives a list-item pseudo-element its bullet or number marker. */
+	if (generated->style->display == CSS_DISPLAY_LIST_ITEM)
+		box_marker(generated, list_value);
 
 	/* Succeeded: the pseudo-element's box is built. */
 	return 0;
@@ -6278,6 +6291,8 @@ box_fonts_prepare_box(
 		if (box->kind == LAYOUT_TEXT && box->text != NULL && box->text_length != 0)
 			text_want_faces(tree->text, &font, box->text, box->text_length);
 		if (box->marker_length != 0) {
+			if (box->marker_style != NULL)
+				layout_font_of(tree, box->marker_style, &font);
 			text_want_faces(tree->text, &font, box->marker, box->marker_length);
 			text_want_faces(tree->text, &font, &space, 1);
 		}
@@ -7436,10 +7451,42 @@ box_marker_target(
 	/* The marker goes on the first line of the item: its own when its children are inline, otherwise that of its first block. */
 	box = item;
 	while (!box->children_inline && box->first_child != NULL) {
+		/* Skips leading list-item pseudo-elements, floats and out-of-flow boxes so they do not hide the host item's own marker. */
 		child = box->first_child;
+		while (child != NULL &&
+		       ((child->pseudo != CSS_PSEUDO_ELEMENT_NONE &&
+			 child->style->display == CSS_DISPLAY_LIST_ITEM) ||
+			child->out_of_flow ||
+			child->floating != CSS_FLOAT_NONE))
+			child = child->next;
 
-		/* A nested list item keeps its own marker. */
-		if (child->style->display == CSS_DISPLAY_LIST_ITEM)
+		/* Stops when no in-flow non-pseudo child remains to carry the marker. */
+		if (child == NULL)
+			break;
+
+		/* A nested list item, table, flex, grid, control, replaced, button, fieldset or relative/sticky box keeps the outer marker on the outer list item. */
+		if (child->style->display == CSS_DISPLAY_LIST_ITEM ||
+		    child->style->display == CSS_DISPLAY_TABLE ||
+		    child->style->display == CSS_DISPLAY_INLINE_TABLE ||
+		    child->style->display == CSS_DISPLAY_FLEX ||
+		    child->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    child->style->display == CSS_DISPLAY_GRID ||
+		    child->style->display == CSS_DISPLAY_INLINE_GRID ||
+		    child->control != DOM_CONTROL_NONE ||
+		    child->replaced ||
+		    child->style->position == CSS_POSITION_RELATIVE ||
+		    child->style->position == CSS_POSITION_STICKY)
+			break;
+		if (child->node_element &&
+		    ((const struct dom_element *)child->node)->ns == DOM_NS_HTML &&
+		    (((const struct dom_element *)child->node)->tag == DOM_TAG_BUTTON ||
+		     ((const struct dom_element *)child->node)->tag == DOM_TAG_FIELDSET))
+			break;
+
+		/* A block that clips what it holds would clip away a marker, which stands outside it. */
+		if (child->style->overflow_x != CSS_OVERFLOW_VISIBLE ||
+		    child->style->overflow_y != CSS_OVERFLOW_VISIBLE ||
+		    (layout_containment(child) & 4U) != 0)
 			break;
 
 		/* The marker moves one block down. */
@@ -7540,14 +7587,27 @@ box_marker(
 			magnitude /= 10U;
 			length++;
 		} while (magnitude > 0 && sign + length < 7U);
-		if (sign != 0)
-			box->marker[0] = '-';
 
-		/* The digits were gathered from the lowest; the marker reads from the highest. */
-		for (index = 0; index < length; index++)
-			box->marker[sign + index] = (uint16_t)digits[length - 1U - index];
-		box->marker[sign + length] = '.';
-		box->marker_length = sign + length + 1U;
+		/* In horizontal right-to-left lists, the visual order is period, digits, and trailing minus sign. */
+		if (item->style->direction == CSS_DIRECTION_RTL &&
+		    item->physical_style == NULL &&
+		    item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+			box->marker[0] = '.';
+			for (index = 0; index < length; index++)
+				box->marker[1U + index] = (uint16_t)digits[length - 1U - index];
+			if (sign != 0)
+				box->marker[1U + length] = '-';
+			box->marker_length = 1U + length + sign;
+		} else {
+			if (sign != 0)
+				box->marker[0] = '-';
+
+			/* The digits were gathered from the lowest; the marker reads from the highest. */
+			for (index = 0; index < length; index++)
+				box->marker[sign + index] = (uint16_t)digits[length - 1U - index];
+			box->marker[sign + length] = '.';
+			box->marker_length = sign + length + 1U;
+		}
 		break;
 	default:
 		break;

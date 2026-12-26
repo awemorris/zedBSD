@@ -446,6 +446,8 @@ a64_operand_info(
 	case A64_ORR:
 	case A64_EOR:
 	case A64_MUL:
+	case A64_UMULH:
+	case A64_SMULH:
 	case A64_SDIV:
 	case A64_UDIV:
 	case A64_LSL:
@@ -1205,6 +1207,8 @@ a64_lower_inst(
 	case IR_ADD:
 	case IR_SUB:
 	case IR_MUL:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_AND:
 	case IR_OR:
 	case IR_XOR:
@@ -2057,9 +2061,15 @@ a64_lower_binary(
 	left = a64_value(isel, first, inst->type);
 
 	/* A product has no immediate form. */
-	if (inst->op == IR_MUL) {
+	if (inst->op == IR_MUL || inst->op == IR_MULHU || inst->op == IR_MULHS) {
 		right = a64_value(isel, second, inst->type);
-		a64_emit3(isel, A64_MUL, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_reg(right, size));
+		opcode = A64_MUL;
+		if (inst->op == IR_MULHU)
+			opcode = A64_UMULH;
+		else if (inst->op == IR_MULHS)
+			opcode = A64_SMULH;
+
+		a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_reg(right, size));
 		return;
 	}
 

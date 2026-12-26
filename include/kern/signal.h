@@ -190,6 +190,16 @@ signal_fatal_pending(
 	const struct thread *thread);
 
 /*
+ * Reports whether an unblocked signal that terminates the process is pending
+ * for the thread or its process: SIGKILL, or a signal whose default action
+ * terminates and whose disposition is SIG_DFL.  Takes process->lock, so the
+ * caller holds no lock that ranks above it.
+ */
+int
+signal_terminating_pending(
+	const struct thread *thread);
+
+/*
  * Reports whether a SIGKILL is pending for the process as a whole.
  * Caller holds process->lock.
  */

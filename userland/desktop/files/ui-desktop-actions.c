@@ -150,12 +150,20 @@ fm_desktop_rename_end(
 	const char *said;
 
 	/* The names and paths before and after, taken before the change ends. */
-	snprintf(old_path, sizeof(old_path), "%s", app->rename_path);
+	if (fm_path_copy(old_path, sizeof(old_path), app->rename_path) != 0) {
+		fm_action_rename_end(app, commit);
+		return;
+	}
 	slash = strrchr(old_path, '/');
 	old_name[0] = '\0';
-	if (slash != NULL)
-		snprintf(old_name, sizeof(old_name), "%s", slash + 1);
-	snprintf(new_name, sizeof(new_name), "%s", app->rename.text);
+	if (slash != NULL && fm_path_copy(old_name, sizeof(old_name), slash + 1) != 0) {
+		fm_action_rename_end(app, commit);
+		return;
+	}
+	if (fm_path_copy(new_name, sizeof(new_name), app->rename.text) != 0) {
+		fm_action_rename_end(app, commit);
+		return;
+	}
 
 	/* The file manager's change of the name (it refuses a bad or taken name and says so). */
 	fm_action_rename_end(app, commit);
@@ -166,7 +174,8 @@ fm_desktop_rename_end(
 
 	/* The item is renamed when the old path is gone and the new one is there. */
 	*slash = '\0';
-	snprintf(new_path, sizeof(new_path), "%s/%s", old_path, new_name);
+	if (fm_path_join(new_path, FM_PATH_MAX, old_path[0] != '\0' ? old_path : "/", new_name) != 0)
+		return;
 	old_there = lstat(app->rename_path, &status);
 	if (old_there == 0)
 		return;

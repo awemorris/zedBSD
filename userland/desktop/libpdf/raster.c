@@ -63,6 +63,9 @@
 /* How far past its recorded reach an item is still taken to touch the target, in pixels. */
 #define PDF_RASTER_REACH_MARGIN 2.0
 
+/* The sub-pixel grid page coordinates are snapped to before adding tile offsets. */
+#define PDF_RASTER_GRID 256.0
+
 /*
  * One edge of a flattened path, top to bottom in pixels.
  *
@@ -116,7 +119,7 @@ struct raster {
 	struct raster_edge *edges_spare;
 	size_t edges_spare_capacity;
 	float *coverage;
-	float *steps;
+	int *steps;
 	int row_left;
 	int row_right;
 	unsigned char *masks[PDF_RASTER_CLIPS_MAX];
@@ -128,6 +131,7 @@ static int misses_target(const struct raster *raster, const struct pdf_display_b
 static int build_edges(struct raster *raster, const struct pdf_display_item *item);
 static int add_edge(struct raster *raster, double x0, double y0, double x1, double y1);
 static int flatten_curve(struct raster *raster, const struct pdf_point *start, const struct pdf_point *controls, struct pdf_point *end);
+static double snap_coord(double value);
 static void to_pixel(const struct raster *raster, const struct pdf_point *point, struct pdf_point *pixel);
 static int sort_edges(struct raster *raster);
 static int fill_item(struct raster *raster, const struct pdf_display_item *item);
@@ -199,7 +203,7 @@ pdf_display_list_rasterize(
 	raster.coverage = calloc(width + 2, sizeof(float));
 	if (raster.coverage == NULL)
 		return ENOMEM;
-	raster.steps = calloc(width + 2, sizeof(float));
+	raster.steps = calloc(width + 2, sizeof(int));
 	if (raster.steps == NULL) {
 		free(raster.coverage);
 		return ENOMEM;
@@ -441,6 +445,14 @@ flatten_curve(
 	double bend;
 	double other_bend;
 	double pieces;
+	double px0;
+	double py0;
+	double px1;
+	double py1;
+	double px2;
+	double py2;
+	double px3;
+	double py3;
 	double t;
 	double u;
 	long count;
@@ -468,13 +480,23 @@ flatten_curve(
 	if (!(pieces <= (double)PDF_RASTER_CURVE_PIECES))
 		count = PDF_RASTER_CURVE_PIECES;
 
-	/* Adds an edge for each piece. */
+	/* Converts the control points back to page-pixel space so evaluation is tile-independent. */
+	px0 = start->x - raster->offset_x;
+	py0 = start->y - raster->offset_y;
+	px1 = first.x - raster->offset_x;
+	py1 = first.y - raster->offset_y;
+	px2 = second.x - raster->offset_x;
+	py2 = second.y - raster->offset_y;
+	px3 = end->x - raster->offset_x;
+	py3 = end->y - raster->offset_y;
+
+	/* Evaluates the curve in page-pixel space and snaps each point before adding the tile offset. */
 	previous = *start;
 	for (piece = 1; piece <= count; piece++) {
 		t = (double)piece / (double)count;
 		u = 1.0 - t;
-		next.x = u * u * u * start->x + 3.0 * u * u * t * first.x + 3.0 * u * t * t * second.x + t * t * t * end->x;
-		next.y = u * u * u * start->y + 3.0 * u * u * t * first.y + 3.0 * u * t * t * second.y + t * t * t * end->y;
+		next.x = snap_coord(u * u * u * px0 + 3.0 * u * u * t * px1 + 3.0 * u * t * t * px2 + t * t * t * px3) + raster->offset_x;
+		next.y = snap_coord(u * u * u * py0 + 3.0 * u * u * t * py1 + 3.0 * u * t * t * py2 + t * t * t * py3) + raster->offset_y;
 		error = add_edge(raster, previous.x, previous.y, next.x, next.y);
 		if (error != 0)
 			return error;
@@ -485,6 +507,20 @@ flatten_curve(
 	return 0;
 }
 
+/* Snaps a scaled page coordinate to the sub-pixel grid so tile offsets add without rounding drift. */
+static double
+snap_coord(
+	double value)
+{
+	double snapped;
+
+	/* Rounds to the nearest sub-pixel grid line. */
+	snapped = floor(value * PDF_RASTER_GRID + 0.5) / PDF_RASTER_GRID;
+
+	/* Reports the snapped coordinate. */
+	return snapped;
+}
+
 /* Maps a page point to the target's pixels. */
 static void
 to_pixel(
@@ -492,9 +528,9 @@ to_pixel(
 	const struct pdf_point *point,
 	struct pdf_point *pixel)
 {
-	/* Scales and moves. */
-	pixel->x = point->x * raster->scale + raster->offset_x;
-	pixel->y = point->y * raster->scale + raster->offset_y;
+	/* Scales, snaps to the grid, and moves by the tile offset. */
+	pixel->x = snap_coord(point->x * raster->scale) + raster->offset_x;
+	pixel->y = snap_coord(point->y * raster->scale) + raster->offset_y;
 }
 
 /*
@@ -817,10 +853,10 @@ row_coverage(
 	double scanline;
 	double left;
 	float weight;
-	float running;
 	size_t index;
 	size_t kept;
 	size_t crossing_count;
+	int running;
 	int sub;
 	int winding;
 	int inside;
@@ -831,7 +867,7 @@ row_coverage(
 	if (raster->row_left <= raster->row_right) {
 		for (x = raster->row_left; x <= raster->row_right + 1; x++) {
 			raster->coverage[x] = 0.0f;
-			raster->steps[x] = 0.0f;
+			raster->steps[x] = 0;
 		}
 	}
 
@@ -896,10 +932,11 @@ row_coverage(
 
 	/* Turns the steps of the whole pixels into coverage. */
 	if (raster->row_left <= raster->row_right) {
-		running = 0.0f;
+		running = 0;
 		for (x = raster->row_left; x <= raster->row_right; x++) {
 			running += raster->steps[x];
-			raster->coverage[x] += running;
+			if (running != 0)
+				raster->coverage[x] += (float)running / (float)PDF_RASTER_SUBSAMPLES;
 		}
 	}
 
@@ -951,8 +988,8 @@ add_span(
 	/* The partial pixels at both ends, and the whole ones between. */
 	raster->coverage[first] += (float)((double)(first + 1) - left) * weight;
 	raster->coverage[last] += (float)(right - (double)last) * weight;
-	raster->steps[first + 1] += weight;
-	raster->steps[last] -= weight;
+	raster->steps[first + 1] += 1;
+	raster->steps[last] -= 1;
 }
 
 /*

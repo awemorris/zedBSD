@@ -148,6 +148,7 @@ enum ir_op {
 	/* integer arithmetic (type = operand and result type) */
 	IR_ADD, IR_SUB, IR_MUL, IR_SDIV, IR_UDIV, IR_SREM, IR_UREM,
 	IR_AND, IR_OR, IR_XOR, IR_SHL, IR_LSHR, IR_ASHR, IR_NEG, IR_NOT,
+	IR_MULHU, IR_MULHS,
 	/* floating arithmetic */
 	IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV, IR_FNEG,
 	/* comparisons: result is I32 0 or 1; type = operand type */
@@ -1483,6 +1484,13 @@ unsigned ir_opt_release_slots(struct ir_func *func);
  * target and the symbols that calls refer to.
  */
 void ir_opt_function(const struct ir_module *module, struct ir_func *func);
+
+/*
+ * Rewrites integer divisions and remainders by constant divisors in func
+ * into shifts, masks and multiplication; returns the number of instructions
+ * replaced.
+ */
+unsigned ir_divide_function(const struct ir_module *module, struct ir_func *func);
 
 /*
  * Optimizes every function of the module, the callees before their callers,

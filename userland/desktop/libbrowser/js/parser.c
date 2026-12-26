@@ -243,6 +243,73 @@ js_parse_lazy(
 	return status;
 }
 
+/*
+ * Parses a source that must be one function expression and nothing after it,
+ * as the Function constructors require when checking parameters and body.
+ * Returns 0, EINVAL with *error describing the syntax error, or ENOMEM.
+ */
+int
+js_parse_function_expression(
+	const uint16_t *source,
+	size_t length,
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
+	struct js_parser *parser;
+	struct js_node *root;
+	int jumped;
+
+	/* An empty tree and no error yet. */
+	memset(program, 0, sizeof(*program));
+	memset(error, 0, sizeof(*error));
+	wb_arena_init(&program->arena, PARSER_ARENA_BLOCK);
+
+	/* The parser lives in the arena so its jump buffer outlives setjmp's frame. */
+	parser = wb_arena_zalloc(&program->arena, sizeof(*parser));
+	if (parser == NULL) {
+		wb_arena_release(&program->arena);
+		return ENOMEM;
+	}
+
+	/* Initializes the parser for a standalone non-strict script expression. */
+	parser->arena = &program->arena;
+	parser->error = error;
+	parser->stack_start = PORTABLE_FRAME_ADDRESS();
+	program->source = source;
+	program->source_length = length;
+
+	/* Initializes the lexer before the jump point so it is released on every exit. */
+	js_lexer_init(&parser->lexer, parser, source, length, 0, 1U, 1U);
+
+	/* A syntax error, or memory that ran out, comes back here. */
+	jumped = setjmp(parser->failure);
+	if (jumped) {
+		js_lexer_release(&parser->lexer);
+		wb_arena_release(&program->arena);
+		memset(&program->arena, 0, sizeof(program->arena));
+		if (error->out_of_memory)
+			return ENOMEM;
+		return EINVAL;
+	}
+
+	/* Reads the first token where an expression may start, then parses one assignment expression. */
+	js_lexer_next(&parser->lexer, 1);
+	root = js_parse_assignment(parser);
+
+	/* The source must be a single non-arrow function expression with nothing after it. */
+	if (root == NULL || root->kind != JS_NODE_FUNCTION || (root->flags & JS_FLAG_ARROW) != 0U)
+		js_fail(parser, "expected a function expression");
+	if (parser->lexer.token.kind != JS_TOKEN_END)
+		js_fail(parser, "unexpected token after function expression");
+
+	/* Releases the lexer and publishes the parsed function node. */
+	js_lexer_release(&parser->lexer);
+	program->root = root;
+
+	/* Succeeded: one complete function expression. */
+	return 0;
+}
+
 /* Parses the declaration of an exported default function, which may have no name: its prefix (async, function and *) and the function. */
 static struct js_node *
 parser_lazy_nameless(

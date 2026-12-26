@@ -378,12 +378,16 @@ struct notes_tools {
  * it, and the font its labels are drawn with.
  */
 struct notes_ui {
-	/* The font file and face (NULL without a font: the buttons are drawn without labels). */
-	void *font_data;
-	size_t font_size;
-	struct truetype_face *face;
+	/* The font and its scratch canvas (text_ready == 0 without a font: buttons are drawn without labels). */
+	struct kl_text text;
+	int text_ready;
 	unsigned font_pixels;
 	int ascent;
+	uint32_t *text_pixels;
+	int text_width;
+	int text_height;
+	struct kl_canvas text_canvas;
+	int text_canvas_ready;
 
 	/*
 	 * The picture: its size, its pixels (borrowed from the renderer) and

@@ -1139,6 +1139,8 @@ struct page {
 	int scripts_running;
 	/* How many of its external scripts came and are being prepared on a parse thread, to run once they are (page_scripts_prepared). */
 	unsigned scripts_preparing;
+	/* How many dynamically inserted module scripts wait for their own event-loop task turn (page_set_time). */
+	unsigned scripts_queued;
 	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
 	int ignore_writes;
 	/* A script-created parser of the document was opened while the window's load was being dispatched. */
@@ -1175,9 +1177,14 @@ struct page {
 	/* The program's clipboard (NULL: the page has none), with its context. */
 	const struct page_clipboard_host *clipboard;
 	void *clipboard_context;
-	/* The document a paste under way is for, and the control a cut under way is of (NULL: none), roots of the heap while they are set. */
+	/* The document a paste under way is for, and the control or editing host a cut under way is of (NULL: none), roots of the heap while they are set. */
 	struct dom_document *clipboard_document;
 	struct dom_element *clipboard_cut;
+	/* The selection endpoints when an editing-host cut began (NULL: form control or none), roots while set. */
+	struct dom_node *clipboard_cut_start;
+	struct dom_node *clipboard_cut_end;
+	uint32_t clipboard_cut_start_offset;
+	uint32_t clipboard_cut_end_offset;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
 	/* Whether the program can make its window fullscreen for the page's requests. */
@@ -1904,6 +1911,12 @@ int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
 int page_editing_press_ends(struct page *page, int x, int y);
 struct dom_element *page_editing_host_of_node(const struct dom_node *node);
+int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
+int page_editing_cut(struct page *page, struct dom_element *host, int script);
+struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
+int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
+int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);
+int page_editing_exec_insert_html(struct page *page, struct dom_element *host, const struct wb_units *html, int *done);
 
 /* Selecting with the pointer (selecting.c). */
 int page_selecting_press(struct page *page, const struct page_pointer *pointer, const struct dom_element *focus);
@@ -2233,6 +2246,9 @@ void page_press_mark_free(struct page *page, struct page_press_mark *mark);
 int page_control_selection(struct dom_element *element, struct wb_units *units, int *kept);
 int page_control_select_all(struct page *page, struct dom_element *element);
 int page_control_cut(struct page *page, struct dom_element *element, int script);
+int page_control_delete(struct page *page, struct dom_element *element, int forward, int *done);
+int page_control_insert_text(struct page *page, struct dom_element *element, const struct wb_units *text, int *done);
+int page_control_insert_html(struct page *page, struct dom_element *element, const struct wb_units *html, int *done);
 int page_control_paste(struct page *page, const struct dom_document *document, const struct wb_units *text);
 struct dom_element *page_focused_text(struct page *page);
 int page_control_types(const struct dom_element *element);
