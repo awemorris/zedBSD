@@ -148,6 +148,46 @@ check('registered vi vb', ['horizontal-tb', 'vertical-rl'].map(function(w) {
 	}).join(' ');
 }).join(' | '), '40px 30px 41px 30px | 30px 40px 31px 40px');
 
+/* A size condition is asked of the nearest container that has the axis it measures. */
+function ask(outer, inner, conditions, name) {
+	fo.innerHTML = '<style>' + conditions.map(function(c, i) {
+		return '@container ' + name + c + '{.k' + i + '{order:1}}';
+	}).join('') + '</style>' + (outer === '' ? '' : '<div style="width:400px;height:300px;' + outer + '">') +
+	    '<div style="width:200px;height:120px;' + inner + '">' + conditions.map(function(c, i) {
+		return '<p class="k' + i + '"></p>';
+	}).join('') + '</div>' + (outer === '' ? '' : '</div>');
+	return conditions.map(function(c, i) {
+		return g(fo.querySelector('.k' + i)).order;
+	}).join('');
+}
+var physical = ['(min-width:250px)', '(max-width:250px)', '(width<250px)', 'not (min-width:250px)', '(min-height:250px)', '(max-height:250px)', 'not (min-height:250px)'];
+var logical = ['(min-inline-size:150px)', '(max-inline-size:150px)', '(100px<inline-size<150px)', 'not (min-inline-size:150px)', '(min-block-size:150px)', '(max-block-size:150px)'];
+var both = ['(orientation:landscape)', '(min-width:250px) and (min-inline-size:50px)', '(min-width:250px) or (min-inline-size:50px)', '(min-inline-size:150px) and (min-block-size:50px)'];
+var vi = 'writing-mode:vertical-rl;container-type:inline-size';
+var vs = 'writing-mode:vertical-rl;container-type:size';
+check('vertical inline-size conditions', [physical, logical, both].map(function(c) { return ask('', vi, c, ''); }).join(' '), '0000011 011100 0000');
+check('vertical size conditions', [physical, logical, both].map(function(c) { return ask('', vs, c, ''); }).join(' '), '0111011 011110 1010');
+check('outer container has the other axis', [physical, logical, both].map(function(c) { return ask('container-type:size', vi, c, ''); }).join(' '), '1000011 011110 1111');
+check('outer container is horizontal inline-size', [physical, logical, both].map(function(c) { return ask('container-type:inline-size', vi, c, ''); }).join(' '), '1000011 011100 0110');
+check('named inner container alone', [physical, logical, both].map(function(c) { return ask('container-type:size', vi + ';container-name:A', c, 'A '); }).join(' '), '0000011 011100 0000');
+check('named outer container', [physical, logical, both].map(function(c) { return ask('container-type:size;container-name:A', vi, c, 'A '); }).join(' '), '1000100 100010 1111');
+check('horizontal inline-size conditions', [physical, logical, both].map(function(c) { return ask('', 'container-type:inline-size', c, ''); }).join(' '), '0111000 100000 0010');
+
+/* The conditions follow the container's size and writing mode when a script changes them. */
+fo.innerHTML = '<style>@container (min-inline-size:150px){#t{order:1}}@container (min-width:150px){#t{flex-grow:1}}</style><div id="c" style="width:200px;height:120px;' + vi + '"><div id="t"></div></div>';
+var cq = g(q('t'));
+var turns = [cq.order + cq.flexGrow];
+q('c').style.height = '160px';
+turns.push(cq.order + cq.flexGrow);
+q('c').style.width = '100px';
+turns.push(cq.order + cq.flexGrow);
+q('c').style.writingMode = 'horizontal-tb';
+turns.push(cq.order + cq.flexGrow);
+q('c').style.width = '200px';
+turns.push(cq.order + cq.flexGrow);
+check('conditions after changes', turns.join(' '), '00 10 10 00 11');
+check('media queries unchanged', [f.contentWindow.matchMedia('(min-width:800px)').matches, f.contentWindow.matchMedia('(max-width:799px)').matches, f.contentWindow.matchMedia('(min-inline-size:1px)').matches].join(' '), 'true false false');
+
 f.remove();
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>

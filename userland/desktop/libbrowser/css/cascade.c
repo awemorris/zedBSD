@@ -1405,6 +1405,8 @@ static struct css_length cascade_calc_top(struct css_engine *engine, const struc
 static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
 static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
 static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
+static int cascade_container_has_axes(const struct css_style *style, unsigned axes);
+static void cascade_container_hide_axis(const struct css_style *style, float *width, float *height);
 static int cascade_container_named(const struct vm_string *names, const struct vm_string *name);
 static void cascade_container_note(struct css_engine *engine, int found);
 static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
@@ -3282,6 +3284,7 @@ cascade_media_env(
 	env->rem = CSS_MEDIA_EM_PIXELS;
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
+	env->vertical = 0;
 }
 
 /*
@@ -6578,6 +6581,7 @@ cascade_compute(
 	float font_target;
 	float font_start;
 	int font_keyword;
+	int font_scaled;
 	int font_compared;
 	float root_font;
 	float root_zoom;
@@ -6931,6 +6935,12 @@ cascade_compute(
 			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
 
+	/* A size written as a keyword or initial is on the keyword scale, whatever size it is measured from. */
+	font_scaled = 0;
+	if (font_size != NULL &&
+	    (font_size->value.kind == CSS_VALUE_INITIAL || font_size->value.unit == CSS_DUNIT_FONT_KEYWORD))
+		font_scaled = 1;
+
 	/*
 	 * While the parent shows another font size than the one it goes to (a transition of its runs), the size the element shows is
 	 * measured from the one the parent shows, by the same declarations (the family applied twice is the same).
@@ -6948,8 +6958,7 @@ cascade_compute(
 			cascade_apply(engine, style, parent, font_family);
 
 		/* The size the parent shows is on no scale: only a keyword declared here has one. */
-		if (font_size != NULL &&
-		    (font_size->value.kind == CSS_VALUE_INITIAL || font_size->value.unit == CSS_DUNIT_FONT_KEYWORD))
+		if (font_scaled)
 			cascade_monospace_size(style, parent, font_size);
 		engine->work.font_parent_shown = 0;
 		font_shown = style->font_size;
@@ -6967,8 +6976,15 @@ cascade_compute(
 	if (font_family != NULL)
 		cascade_apply(engine, style, parent, font_family);
 
-	/* Rescales a keyword-scale size for a change to or from the monospace family. */
-	cascade_monospace_size(style, parent, font_size);
+	/*
+	 * Rescales a keyword-scale size for a change to or from the monospace family.  A pseudo-element's size measured from the
+	 * size its element shows on its way is on no scale, unless a keyword is declared here.
+	 */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE ||
+	    parent == NULL ||
+	    parent->font_size == parent->font_size_target ||
+	    font_scaled)
+		cascade_monospace_size(style, parent, font_size);
 
 	/*
 	 * The size the other lengths are measured from: the one the element shows when the cascade is made again for it (the
@@ -14934,6 +14950,7 @@ cascade_container_seek(
 	struct dom_node *node;
 	uint32_t passed;
 	int matches;
+	int has_axes;
 
 	/* A pseudo-element's container may be its element; the element's is above it. */
 	node = &engine->work.current->node;
@@ -14949,19 +14966,12 @@ cascade_container_seek(
 		if (cached->element == NULL)
 			continue;
 
-		/* The type the axes need: for container-relative units (sized), inline-size provides the container's own inline physical axis. */
-		if (axes != 0U && cached->style->container_type == CSS_CONTAINER_NORMAL)
+		/* The container has to have every axis asked (any type when none is). */
+		has_axes = 1;
+		if (axes != 0U)
+			has_axes = cascade_container_has_axes(cached->style, axes);
+		if (!has_axes)
 			continue;
-		if (sized && axes != 0U && cached->style->container_type == CSS_CONTAINER_INLINE_SIZE) {
-			unsigned provided;
-
-			provided = cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ?
-			    CSS_CONTAINER_AXIS_BLOCK : CSS_CONTAINER_AXIS_INLINE;
-			if ((axes & provided) != axes)
-				continue;
-		} else if (!sized && (axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE) {
-			continue;
-		}
 		if (sized && !cascade_container_sized(engine, node, cached->style))
 			continue;
 
@@ -15087,10 +15097,57 @@ cascade_container_sized(
 	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
+/* Tells whether a container has every axis asked (CSS_CONTAINER_AXIS_*). */
+static int
+cascade_container_has_axes(
+	const struct css_style *style,
+	unsigned axes)
+{
+	unsigned provided;
+
+	/* No type has none of them and a size container all of them. */
+	if (style->container_type == CSS_CONTAINER_NORMAL)
+		return 0;
+	if (style->container_type == CSS_CONTAINER_SIZE)
+		return 1;
+
+	/* An inline-size container has its own inline axis, which is physically the height when vertical. */
+	provided = CSS_CONTAINER_AXIS_OWN_INLINE;
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		provided |= CSS_CONTAINER_AXIS_BLOCK;
+	else
+		provided |= CSS_CONTAINER_AXIS_INLINE;
+
+	/* Any other axis asked is one it lacks. */
+	if ((axes & ~provided) != 0U)
+		return 0;
+
+	/* Succeeded: the container has all of them. */
+	return 1;
+}
+
+/* Sets the axis a container does not have to -1 (none for a size container). */
+static void
+cascade_container_hide_axis(
+	const struct css_style *style,
+	float *width,
+	float *height)
+{
+	/* A size container has both. */
+	if (style->container_type == CSS_CONTAINER_SIZE)
+		return;
+
+	/* Only the container's own inline axis is exposed. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		*width = -1.0f;
+	else
+		*height = -1.0f;
+}
+
 /*
  * Gives a query container's content box as the page's lookup knows it (the
- * height -1 for a container of the inline size only), and remembers it for
- * the page.  Returns 0, counting a miss, when the lookup does not know it.
+ * axis it does not have -1), and remembers it for the page.  Returns 0,
+ * counting a miss, when the lookup does not know it.
  */
 static int
 cascade_container_size(
@@ -15114,13 +15171,8 @@ cascade_container_size(
 		return 0;
 	}
 
-	/* An inline-size container exposes only its own inline physical axis; the other axis is -1. */
-	if (cached->style->container_type != CSS_CONTAINER_SIZE) {
-		if (cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-			*width = -1.0f;
-		else
-			*height = -1.0f;
-	}
+	/* An inline-size container exposes only its own inline physical axis. */
+	cascade_container_hide_axis(cached->style, width, height);
 
 	/* The size used is remembered (once for a container used again in a row). */
 	use.element = container;
@@ -15214,10 +15266,19 @@ cascade_container_layer_holds(
 		if (cached->style->zoom_eff > 0.0f)
 			zoom = cached->style->zoom_eff;
 		memset(&env, 0, sizeof(env));
-		env.width = width / zoom;
+
+		/* An axis the container does not have stays -1. */
+		env.width = width;
+		if (width >= 0.0f)
+			env.width = width / zoom;
 		env.height = height;
 		if (height >= 0.0f)
 			env.height = height / zoom;
+
+		/* The inline-size and block-size features follow the container's writing mode. */
+		if (cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			env.vertical = 1;
+
 		env.viewport_width = engine->viewport_width;
 		env.viewport_height = engine->viewport_height;
 		env.dark = engine->dark;
@@ -15286,12 +15347,7 @@ cascade_container_key(
 				height = -1.0f;
 			}
 		}
-		if (cached->style->container_type != CSS_CONTAINER_SIZE) {
-			if (cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-				width = -1.0f;
-			else
-				height = -1.0f;
-		}
+		cascade_container_hide_axis(cached->style, &width, &height);
 
 		/* The font units of a condition on one that has a size are measured in its font, which is not part of its size. */
 		font_bits = 0U;

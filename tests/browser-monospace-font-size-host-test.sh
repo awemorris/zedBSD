@@ -105,6 +105,29 @@ getComputedStyle(p).fontSize;
 p.style.fontSize = 'x-large';
 check('monospace in a transition', getComputedStyle(document.getElementById('t')).fontSize, '17px');
 
+/* A pseudo-element's size too is measured from the size its element shows on its way. */
+var style = document.createElement('style');
+style.textContent = '#p::before,#t::before{content:"x"}.m::before{font-family:monospace}.s::before{font-family:serif}.e::before{font:1.5em monospace}.k::before{font:medium monospace}';
+document.head.append(style);
+function pseudo(family, name) {
+	var r;
+
+	o.innerHTML = '<div id="p" class="' + name + '" style="font-family:' + family + ';font-size:medium;transition:font-size 1s linear -0.5s">a</div>';
+	p = document.getElementById('p');
+	r = getComputedStyle(p).fontSize + ' ' + getComputedStyle(p, '::before').fontSize;
+	p.style.fontSize = 'xx-large';
+	return r + ' ' + getComputedStyle(p).fontSize + ' ' + getComputedStyle(p, '::before').fontSize;
+}
+check('serif > ::before monospace in a transition', pseudo('serif', 'm'), '16px 13px 24px 24px');
+check('serif > ::before 1.5em monospace in a transition', pseudo('serif', 'e'), '16px 19.5px 24px 36px');
+check('serif > ::before medium monospace in a transition', pseudo('serif', 'k'), '16px 13px 24px 13px');
+check('monospace > ::before serif in a transition', pseudo('monospace', 's'), '13px 16px 19.5px 19.5px');
+o.innerHTML = '<div id="p" style="font-size:medium;transition:font-size 1s linear -0.5s"><b id="t" class="s" style="font-family:monospace">a</b></div>';
+p = document.getElementById('p');
+getComputedStyle(p).fontSize;
+p.style.fontSize = 'xx-large';
+check('serif > monospace > ::before serif in a transition', getComputedStyle(document.getElementById('t')).fontSize + ' ' + getComputedStyle(document.getElementById('t'), '::before').fontSize, '24px 24px');
+
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
 </body>

@@ -1114,9 +1114,16 @@ struct css_media {
 	const struct css_media *parent;
 };
 
-/* The axes of a query container a condition measures. */
+/*
+ * The axes of a query container a condition or a unit measures.  INLINE is
+ * the physical horizontal axis (the width) and BLOCK the physical vertical one
+ * (the height); OWN_INLINE and OWN_BLOCK are the inline and block axes of the
+ * container's own writing mode.
+ */
 #define CSS_CONTAINER_AXIS_INLINE	0x1U
 #define CSS_CONTAINER_AXIS_BLOCK	0x2U
+#define CSS_CONTAINER_AXIS_OWN_INLINE	0x4U
+#define CSS_CONTAINER_AXIS_OWN_BLOCK	0x8U
 
 /*
  * One query of an @container prelude: the container's name (NULL for any),
