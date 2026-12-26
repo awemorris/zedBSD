@@ -17,12 +17,13 @@
  * parser says so with each call.  A template's parts after the first are
  * read when the parser reaches the } that ends a substitution.
  *
- * The first pass takes any character from U+0080 on that is not white
- * space or a line terminator as an identifier character; the exact
- * ID_Start and ID_Continue sets arrive with the Unicode tables.
+ * Non-ASCII identifier characters are checked against the Unicode ID_Start
+ * and ID_Continue tables (UAX #31).
  */
 
 #include "js/internal.h"
+#include "js/regexp.h"
+#include "js/unicode-props.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -211,8 +212,8 @@ static uint32_t lexer_peek(const struct js_lexer *lexer, uint32_t ahead);
 static uint32_t lexer_code_point(const struct js_lexer *lexer, uint32_t at, uint32_t *size);
 static int lexer_is_line_terminator(uint32_t unit);
 static int lexer_is_space(uint32_t code_point);
-static int lexer_is_identifier_start(uint32_t code_point);
-static int lexer_is_identifier_part(uint32_t code_point);
+static int lexer_is_identifier_start(struct js_lexer *lexer, uint32_t code_point);
+static int lexer_is_identifier_part(struct js_lexer *lexer, uint32_t code_point);
 static void lexer_newline(struct js_lexer *lexer, uint32_t at);
 static void lexer_skip(struct js_lexer *lexer);
 static void lexer_skip_line(struct js_lexer *lexer);
@@ -379,7 +380,7 @@ lexer_next(
 
 	/* An identifier or a word. */
 	code_point = lexer_code_point(lexer, lexer->position, &size);
-	starts_identifier = lexer_is_identifier_start(code_point);
+	starts_identifier = lexer_is_identifier_start(lexer, code_point);
 	if (starts_identifier || unit == '\\') {
 		lexer_identifier(lexer, token);
 		return;
@@ -389,7 +390,7 @@ lexer_next(
 	if (unit == '#') {
 		lexer->position++;
 		code_point = lexer_code_point(lexer, lexer->position, &size);
-		starts_identifier = lexer_is_identifier_start(code_point);
+		starts_identifier = lexer_is_identifier_start(lexer, code_point);
 		unit = lexer_peek(lexer, 0);
 		if (!starts_identifier && unit != '\\')
 			lexer_fail(lexer, "Invalid or unexpected token");
@@ -718,13 +719,13 @@ lexer_is_space(
 	return 0;
 }
 
-/* Tells whether a code point may start an identifier. */
+/* Tells whether a code point may start an identifier (ASCII, $, _, or Unicode ID_Start). */
 static int
 lexer_is_identifier_start(
+	struct js_lexer *lexer,
 	uint32_t code_point)
 {
-	int space;
-	int terminator;
+	int has;
 
 	/* The ASCII letters, $ and _. */
 	if ((code_point >= 'a' && code_point <= 'z') || (code_point >= 'A' && code_point <= 'Z'))
@@ -736,35 +737,55 @@ lexer_is_identifier_start(
 	if (code_point < 0x80U)
 		return 0;
 
-	/* Beyond ASCII, anything that is not a blank or a line terminator (until the Unicode tables). */
-	space = lexer_is_space(code_point);
-	terminator = lexer_is_line_terminator(code_point);
-	if (space || terminator)
-		return 0;
-	if (code_point == LEXER_ZWNJ || code_point == LEXER_ZWJ)
+	/* Beyond ASCII, check Unicode ID_Start (cached on the lexer). */
+	if (lexer->id_start == NULL)
+		lexer->id_start = js_unicode_property(JS_PROPERTY_BINARY, "ID_Start");
+	if (lexer->id_start == NULL)
 		return 0;
 
-	/* A letter, as far as this pass can tell. */
-	return 1;
+	/* Reports whether the code point is in ID_Start. */
+	has = js_unicode_property_has(lexer->id_start, code_point);
+	if (has)
+		return 1;
+
+	/* Not an identifier start. */
+	return 0;
 }
 
-/* Tells whether a code point may continue an identifier. */
+/* Tells whether a code point may continue an identifier (ASCII, $, _, ZWNJ, ZWJ, or Unicode ID_Continue). */
 static int
 lexer_is_identifier_part(
+	struct js_lexer *lexer,
 	uint32_t code_point)
 {
-	int start;
+	int has;
 
-	/* What may start one, and the digits and the joiners. */
-	start = lexer_is_identifier_start(code_point);
-	if (start)
+	/* ASCII letters, digits, $ and _. */
+	if ((code_point >= 'a' && code_point <= 'z') || (code_point >= 'A' && code_point <= 'Z'))
 		return 1;
-	if (code_point >= '0' && code_point <= '9')
+	if ((code_point >= '0' && code_point <= '9') || code_point == '$' || code_point == '_')
 		return 1;
+
+	/* ASCII's other characters never continue one. */
+	if (code_point < 0x80U)
+		return 0;
+
+	/* The zero-width joiners may continue an identifier. */
 	if (code_point == LEXER_ZWNJ || code_point == LEXER_ZWJ)
 		return 1;
 
-	/* Nothing else. */
+	/* Beyond ASCII, check Unicode ID_Continue (cached on the lexer). */
+	if (lexer->id_continue == NULL)
+		lexer->id_continue = js_unicode_property(JS_PROPERTY_BINARY, "ID_Continue");
+	if (lexer->id_continue == NULL)
+		return 0;
+
+	/* Reports whether the code point is in ID_Continue. */
+	has = js_unicode_property_has(lexer->id_continue, code_point);
+	if (has)
+		return 1;
+
+	/* Not an identifier part. */
 	return 0;
 }
 
@@ -982,9 +1003,9 @@ lexer_identifier(
 			code_point = lexer_unicode_escape(lexer, &valid);
 			if (!valid)
 				lexer_fail(lexer, "'\\u' is not followed by a code point");
-			allowed = lexer_is_identifier_part(code_point);
+			allowed = lexer_is_identifier_part(lexer, code_point);
 			if (first)
-				allowed = lexer_is_identifier_start(code_point);
+				allowed = lexer_is_identifier_start(lexer, code_point);
 			if (!allowed)
 				lexer_fail(lexer, "a '\\u' escape names a character that cannot be in a name");
 			token->escaped = 1;
@@ -995,9 +1016,9 @@ lexer_identifier(
 
 		/* A plain character that continues the identifier. */
 		code_point = lexer_code_point(lexer, lexer->position, &size);
-		allowed = lexer_is_identifier_part(code_point);
+		allowed = lexer_is_identifier_part(lexer, code_point);
 		if (first)
-			allowed = lexer_is_identifier_start(code_point);
+			allowed = lexer_is_identifier_start(lexer, code_point);
 		if (lexer->position >= lexer->length || !allowed)
 			break;
 		lexer_append(lexer, units, &lexer->source[lexer->position], size);
@@ -1185,7 +1206,7 @@ lexer_number(
 
 	/* The numeral must not run into an identifier or a digit. */
 	next = lexer_code_point(lexer, lexer->position, &size);
-	follows = lexer_is_identifier_start(next);
+	follows = lexer_is_identifier_start(lexer, next);
 	if (next == '\\' || (next >= '0' && next <= '9'))
 		follows = 1;
 	if (follows)
@@ -1609,7 +1630,7 @@ lexer_regexp(
 	token->raw = &lexer->source[lexer->position];
 	for (;;) {
 		code_point = lexer_code_point(lexer, lexer->position, &size);
-		part = lexer_is_identifier_part(code_point);
+		part = lexer_is_identifier_part(lexer, code_point);
 		if (lexer->position >= lexer->length || !part)
 			break;
 		lexer->position += size;
