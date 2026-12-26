@@ -3454,6 +3454,17 @@ The keyword is read from C23 on; the spelling
 .B __typeof__
 is accepted in every revision and never reported.
 .TP
+.B __auto_type
+The type of the object is that of its initializer, in every revision and
+never reported.
+Unlike
+.B auto
+of C23, the name being declared is not in scope in its own initializer, so
+.B "__auto_type x = x;"
+reads an
+.B x
+declared outside.
+.TP
 .B __thread
 The storage-class specifier
 .BR _Thread_local ,
