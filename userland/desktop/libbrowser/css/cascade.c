@@ -26970,7 +26970,7 @@ cascade_animation_background_mix(
 	for (index = 0; mixes && index < count; index++)
 		mixes = cascade_animation_background_entry(holder, &from_sum, index % from_sum.count[list], &to_sum, index % to_sum.count[list], group, share, &mixed, index);
 	if (!mixes) {
-		nearer = share < 0.5f ? from : to;
+		nearer = share < 0.5f ? &from_sum : &to_sum;
 		for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
 			cascade_animation_background_take(out, index, nearer, index, group, nearer->count[list]);
 		return;
@@ -27260,7 +27260,7 @@ cascade_animation_mask_mix(
 
 	/* Falls back to the nearer keyframe's list when any layer pair cannot interpolate. */
 	if (!mixes) {
-		nearer = share < 0.5f ? from : to;
+		nearer = share < 0.5f ? &from_sum : &to_sum;
 		for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
 			cascade_animation_mask_take(out, index, nearer, index, group, nearer->count[list]);
 		return;
@@ -27431,6 +27431,7 @@ cascade_animation_others(
 	size_t declaration;
 	int group;
 	int mixed;
+	int composite;
 	int layered;
 	int mask_layered;
 	unsigned int bg_touched;
@@ -27550,10 +27551,19 @@ cascade_animation_others(
 				continue;
 			}
 
-			/* A value that does not mix is the nearer keyframe's. */
+			/* A value that does not mix is the nearer keyframe's, composed when additive. */
 			chosen = share < 0.5f ? from_frame : to_frame;
-			if (chosen != NULL)
+			if (chosen != NULL) {
+				work[0] = *style;
 				(void)cascade_animation_group_frame(engine, style, parent, chosen, group, 1);
+
+				/* Composes the chosen keyframe onto the underlying style when additive. */
+				composite = cascade_animation_composite(animation, chosen);
+				if (composite != 0) {
+					cascade_animation_compose(engine, group, &work[0], style);
+					cascade_svg_target(style, NULL, group);
+				}
+			}
 		}
 	}
 	if (layered) {
