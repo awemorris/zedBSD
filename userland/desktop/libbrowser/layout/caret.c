@@ -1320,8 +1320,11 @@ layout_position_at(
 				return 1;
 			}
 
-			/* Places the caret at the start of an empty non-zero block so a textless child does not lose it. */
-			if ((picked->kind == LAYOUT_BLOCK || picked->kind == LAYOUT_ANONYMOUS_BLOCK) &&
+			/* Searches the picked block first, before the enclosing ones. */
+			caret_scan(picked, root, x, y, &best, 0);
+
+			/* Places the caret at the start of a block with no line at all, not even in a float, so a textless child does not lose it. */
+			if (!best.found && (picked->kind == LAYOUT_BLOCK || picked->kind == LAYOUT_ANONYMOUS_BLOCK) &&
 			    picked->line_count == 0 && (picked->children_inline || picked->first_child == NULL) &&
 			    picked->node != NULL && picked->node->type == DOM_ELEMENT) {
 				*node = picked->node;
@@ -1330,9 +1333,6 @@ layout_position_at(
 				/* Succeeded: placed the caret inside the picked empty block. */
 				return 1;
 			}
-
-			/* Searches the picked block first, falling back to the enclosing scan if it yields no line. */
-			caret_scan(picked, root, x, y, &best, 0);
 		}
 
 		for (; around != NULL && !best.found; around = around->parent)
