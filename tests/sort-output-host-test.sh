@@ -30,9 +30,11 @@ $CC $CFLAGS -I"$ROOT" -include "$ROOT/tests/host-getprogname.h" \
 /usr/bin/python3 - "$WORK" <<'PYEOF'
 import os
 import resource
+import shutil
 import signal
 import subprocess
 import sys
+import time
 
 work = sys.argv[1]
 sort_bin = os.path.join(work, "sort")
@@ -181,6 +183,97 @@ p8 = subprocess.run([sort_bin, "-o", f8, f2], capture_output=True, text=True)
 check(p8.returncode == 0 and read_file(f8) == "a\nb\nc\n",
       "new output file succeeds",
       "rc=%d" % p8.returncode)
+
+# 9. Supplementary group is preserved when user belongs to another group.
+egid = os.getegid()
+alt_gids = [g for g in os.getgroups() if g != egid]
+if alt_gids:
+    alt_gid = alt_gids[0]
+    d9 = os.path.join(work, "case9")
+    os.mkdir(d9)
+    f9 = os.path.join(d9, "group.txt")
+    write_file(f9, "c\na\nb\n")
+    os.chown(f9, -1, alt_gid)
+    os.chmod(f9, 0o660)
+    p9 = subprocess.run([sort_bin, "-o", f9, f9], capture_output=True, text=True)
+    st9 = os.stat(f9)
+    check(p9.returncode == 0 and read_file(f9) == "a\nb\nc\n" and
+          st9.st_gid == alt_gid and (st9.st_mode & 0o777) == 0o660,
+          "supplementary group preserved",
+          "rc=%d gid=%d expected=%d mode=%o" % (
+              p9.returncode, st9.st_gid, alt_gid, st9.st_mode & 0o777))
+
+# 10. Owner and group are preserved under fakeroot (simulating root sorting another user's file).
+if shutil.which("fakeroot"):
+    d10 = os.path.join(work, "case10")
+    os.mkdir(d10)
+    f10 = os.path.join(d10, "owned.txt")
+    write_file(f10, "b\na\n")
+    script10 = (
+        "chown 1234:5678 \"$1\" && chmod 0640 \"$1\" && "
+        "\"$2\" -o \"$1\" \"$1\" && "
+        "stat -c '%u:%g:%a' \"$1\""
+    )
+    p10 = subprocess.run(["fakeroot", "--", "/bin/sh", "-c", script10, "sh", f10, sort_bin],
+                         capture_output=True, text=True)
+    check(p10.returncode == 0 and p10.stdout.strip() == "1234:5678:640" and
+          read_file(f10) == "a\nb\n",
+          "owner and group preserved under fakeroot",
+          "rc=%d out=%r err=%r content=%r" % (
+              p10.returncode, p10.stdout.strip(), p10.stderr.strip(), read_file(f10)))
+
+# 11. SIGTERM while writing temp file leaves original untouched and removes temp file.
+d11 = os.path.join(work, "case11")
+os.mkdir(d11)
+f11 = os.path.join(d11, "big.txt")
+orig11 = "".join("%06d %s\n" % (i, "y" * 60) for i in range(60000, 0, -1))
+write_file(f11, orig11)
+proc11 = subprocess.Popen([sort_bin, "-o", f11, f11],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+deadline = time.monotonic() + 10.0
+saw_temp = False
+while time.monotonic() < deadline:
+    if leftovers(d11):
+        saw_temp = True
+        proc11.send_signal(signal.SIGTERM)
+        break
+    if proc11.poll() is not None:
+        break
+    time.sleep(0.001)
+proc11.wait(timeout=10)
+check(saw_temp, "observed temp file before SIGTERM", "sort finished before temp file appeared")
+check(proc11.returncode == -signal.SIGTERM, "SIGTERM exits with signal disposition",
+      "rc=%d" % proc11.returncode)
+check(read_file(f11) == orig11, "SIGTERM preserves original file",
+      "len=%d expected=%d" % (len(read_file(f11)), len(orig11)))
+check(leftovers(d11) == [], "SIGTERM removes temporary file",
+      "leftovers=%r" % (leftovers(d11),))
+
+# 12. Ignored SIGTERM remains ignored while temp file is active.
+d12 = os.path.join(work, "case12")
+os.mkdir(d12)
+f12 = os.path.join(d12, "ign.txt")
+write_file(f12, orig11)
+
+
+def ignore_sigterm():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+proc12 = subprocess.Popen([sort_bin, "-o", f12, f12], preexec_fn=ignore_sigterm,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    if leftovers(d12):
+        proc12.send_signal(signal.SIGTERM)
+        break
+    if proc12.poll() is not None:
+        break
+    time.sleep(0.001)
+proc12.wait(timeout=10)
+check(proc12.returncode == 0 and leftovers(d12) == [],
+      "ignored SIGTERM stays ignored and completes",
+      "rc=%d leftovers=%r" % (proc12.returncode, leftovers(d12)))
 
 if failures == 0:
     print("sort-output-host-test: PASS")
