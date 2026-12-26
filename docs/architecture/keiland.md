@@ -761,6 +761,18 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: a picture, a sound or a video opened by itself
+
+A response of an image, audio or video type (`page/resource.c`) is not read
+as markup: the page makes its own small document with an `<img>`, or a
+`<video controls>` for a sound or a video, of the response's URL
+(`page/page.c`). The element takes the response's bytes once in place of a
+fetch, and only that read is outside the page's `img-src`: another URL, a
+frame and a CORS request are fetched and judged as usual. A local sound or
+video file is read by the media element, not by the page.
+A response with no byte of a sound or a video gets a line of text alone, with no
+element that would ask for it again.
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).

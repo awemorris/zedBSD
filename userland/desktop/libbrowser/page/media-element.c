@@ -64,6 +64,7 @@ static void media_element_open(struct page_media *media);
 static void media_element_ended_engine(struct page_media *media);
 static double media_element_limit(const struct page_media *media, double seconds);
 static int media_element_same_double(double a, double b);
+static void media_element_tell_page(struct page_media *media);
 
 /*
  * Gives a new media element its defaults: nothing loaded, paused, volume
@@ -535,6 +536,7 @@ media_element_fail(
 		media_engine_stop(media);
 		media_element_queue(media, "error");
 		media_element_settle(media, "NotSupportedError");
+		media_element_tell_page(media);
 		return;
 	}
 
@@ -1475,4 +1477,35 @@ media_element_same_double(
 	if (a == b)
 		return 1;
 	return 0;
+}
+
+/*
+ * Shows the line that says a sound or a video cannot be played, which a document made around one holds, hidden, after its
+ * element: a failure of any other element's media is its page's to tell.
+ */
+static void
+media_element_tell_page(
+	struct page_media *media)
+{
+	struct dom_node *next;
+	struct vm_string *hidden;
+	int paragraph;
+
+	/* Only the element of the document the page made around the media. */
+	if (!media->page->media_document || media->element->node.document != media->page->document)
+		return;
+
+	/* The line stands next to it. */
+	next = media->element->node.next;
+	if (next == NULL)
+		return;
+	paragraph = dom_element_is(next, DOM_NS_HTML, DOM_TAG_P);
+	if (!paragraph)
+		return;
+
+	/* The attribute that hides it goes; without memory the line stays hidden. */
+	hidden = vm_atom_from_ascii(media->page->heap, "hidden");
+	if (hidden == NULL)
+		return;
+	(void)dom_element_remove_attribute((struct dom_element *)next, hidden);
 }

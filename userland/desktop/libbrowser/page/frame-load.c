@@ -190,7 +190,6 @@ static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document, struct page_document_choice *choice);
-static int frame_load_media(const char *type);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
@@ -3630,8 +3629,8 @@ frame_load_parse(
 				return ENOTSUP;
 			}
 
-			/* An image, a sound or a video is not text to write out: no document here shows one. */
-			if (choice->kind == PAGE_DOCUMENT_TEXT && frame_load_media(choice->type))
+			/* A picture, a sound or a video is not text to write out: no document here shows one. */
+			if (choice->kind == PAGE_DOCUMENT_IMAGE || choice->kind == PAGE_DOCUMENT_MEDIA)
 				return ENOTSUP;
 			content = choice->kind == PAGE_DOCUMENT_TEXT ? DOM_CONTENT_HTML : choice->content;
 		}
@@ -3670,26 +3669,6 @@ frame_load_parse(
 		return error;
 
 	/* Succeeded: the actual native graph reflects full parse or explicit parse failure. */
-	return 0;
-}
-
-/* Tells whether a type, lowercase and with no parameter, is an image's, a sound's or a video's. */
-static int
-frame_load_media(
-	const char *type)
-{
-	static const char *const families[] = { "image/", "audio/", "video/" };
-	size_t index;
-	int differs;
-
-	/* The family is what comes before the slash. */
-	for (index = 0; index < sizeof(families) / sizeof(families[0]); index++) {
-		differs = strncmp(type, families[index], strlen(families[index]));
-		if (differs == 0)
-			return 1;
-	}
-
-	/* Any other type. */
 	return 0;
 }
 

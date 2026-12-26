@@ -855,6 +855,15 @@ struct page {
 	int frames_presented;
 	uint64_t frames;
 	char *base;
+	/*
+	 * The bytes of the response a document made around a picture or a media was given, and the location they are of
+	 * (its element asks for it): the element takes them once, in place of a fetch.  The page owns both; only the page's
+	 * thread reads them.  Empty and NULL when there is none.  media_document is set for a document made around a sound
+	 * or a video, whose bytes only a media element takes.
+	 */
+	struct wb_buffer given;
+	char *given_location;
+	int media_document;
 	/* The document's origin, fixed when it is loaded (a script changing its URL does not change it); its headers' sandbox without allow-same-origin gives it an opaque one. */
 	struct bind_origin origin;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
@@ -1459,6 +1468,7 @@ int page_create(struct page **page, const void *stack_base);
 int page_create_in(struct page **page, const void *stack_base, struct page_heap *shared);
 struct page *page_of_document(struct page *page, const struct dom_document *document);
 void page_destroy(struct page *page);
+void page_given_release(struct page *page);
 int page_load_html(struct page *page, const unsigned char *bytes, size_t length);
 /*
  * Loads the viewer of a PDF into the page (created and empty) for a URL.  body is taken over when the reader takes it;
@@ -2569,7 +2579,10 @@ int page_script_mime_javascript(const char *essence, size_t length);
 enum page_document_kind {
 	PAGE_DOCUMENT_HTML,
 	PAGE_DOCUMENT_XML,
-	PAGE_DOCUMENT_TEXT
+	PAGE_DOCUMENT_TEXT,
+	/* A picture, or a sound or a video, opened by itself: a document the page makes around it. */
+	PAGE_DOCUMENT_IMAGE,
+	PAGE_DOCUMENT_MEDIA
 };
 
 /*
