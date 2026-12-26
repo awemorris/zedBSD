@@ -82,10 +82,10 @@ name:uid:fido2:id:key:count:rp:label:date
 There must be exactly nine fields.
 .TP
 .I id
-The credential identifier, in base64.
+The credential identifier, in base64url without padding.
 .TP
 .I key
-The public key, in the COSE format, in base64.
+The public key, in the COSE format, in base64url without padding.
 .TP
 .I count
 The signature counter last seen, in decimal, up to 4294967295.

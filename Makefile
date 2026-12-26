@@ -129,6 +129,11 @@ ifeq ($(USERLAND_TOOLCHAIN),zcc)
 toolchain: toolchain-zcc
 endif
 
+# A kernel of zcc's reads the same host tools, so it waits for them too.
+ifeq ($(KERNEL_TOOLCHAIN),zcc)
+vmunix bootloader: toolchain-zcc
+endif
+
 .PHONY: toolchain-llvm
 toolchain-llvm:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-llvm $(EXPORT_LIST)

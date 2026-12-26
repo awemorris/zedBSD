@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -809,7 +810,7 @@ group_parse(
 	unsigned index;
 	char *field[4], *cursor;
 	char **members;
-	size_t length, strings, aligned, slots;
+	size_t length, strings, misaligned, aligned, slots;
 	uint32_t gid;
 
 	length = strlen(line) + 1U;
@@ -834,8 +835,13 @@ group_parse(
 	/* Handles the field condition. */
 	if (field[3][0] == '\0')
 		slots = 0;
+
+	/* The member pointers follow the line at the next address that suits a pointer; the caller's buffer may start at any. */
 	strings = length;
-	aligned = (strings + sizeof(char *) - 1U) & ~(sizeof(char *) - 1U);
+	misaligned = (size_t)(((uintptr_t)buffer + strings) & (sizeof(char *) - 1U));
+	aligned = strings;
+	if (misaligned != 0U)
+		aligned += sizeof(char *) - misaligned;
 
 	/* Handles the aligned condition. */
 	if (aligned > size || (slots + 1U) > (size - aligned) / sizeof(char *))

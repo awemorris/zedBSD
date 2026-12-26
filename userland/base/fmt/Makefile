@@ -6,6 +6,7 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 FMT_SOURCES := \
-	userland/base/fmt/main.c
+	userland/base/fmt/main.c \
+	userland/base/common/multibyte.c
 
 $(eval $(call USERLAND_PACKAGE,fmt,fmt,*,y,basic,$(FMT_SOURCES),y,base,,,,,,,usr/bin))

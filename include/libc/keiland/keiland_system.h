@@ -1404,12 +1404,12 @@ int kl_system_account_set_password(struct kl_system *system, const char *current
 int kl_system_account_administer(struct kl_system *system, const char *password, const char *operation, uint32_t *request);
 
 /*
- * Asks for the six-digit PIN of the user the desktop runs as to be set to
- * pin, or removed when pin is empty (KL_VERSION 34; the session manager keeps
- * it, in /etc/passkey on zedBSD), answered by a result
+ * Asks for the PIN (four to six digits) of the user the desktop runs as to be
+ * set to pin, or removed when pin is empty (KL_VERSION 34; the session manager
+ * keeps it, in /etc/passkey on zedBSD), answered by a result
  * (kl_system_take_result): 0, EPERM when current (the user's password) is
  * wrong (the refusal's word, as kl_system_account_refusal gives it, says why:
- * bad-secret, locked, ...), EINVAL when pin is not six digits, ENOTSUP
+ * bad-secret, locked, ...), EINVAL when pin is not four to six digits, ENOTSUP
  * without a session manager, EBUSY while another change is under way, EIO
  * when it failed.  Returns 0 when asked, ENOTSUP without KL_SYSTEM_HAS_PIN,
  * or EINVAL.  The caller wipes its copies; the library keeps none.

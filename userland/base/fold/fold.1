@@ -4,7 +4,7 @@ fold \- break long lines
 .SH SYNOPSIS
 \fBfold\fR [\fB\-bs\fR] [\fB\-w\fR \fIwidth\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Insert a newline wherever a line would pass \fIwidth\fR columns (80 by default) so that no output line is wider. Columns are counted as on a terminal: a tab moves to the next multiple of eight, a backspace goes back one, a carriage return returns to the start, and every other byte takes one column. A character too wide for an empty line is written alone on it.
+Insert a newline wherever a line would pass \fIwidth\fR columns (80 by default) so that no output line is wider. Columns are counted as on a terminal: a tab moves to the next multiple of eight, a backspace goes back one, a carriage return returns to the start, and every other character takes the display columns of the locale (a byte that is part of no character takes one column). A character too wide for an empty line is written alone on it.
 .SH OPTIONS
 .TP
 \fB\-w\fR \fIwidth\fR
@@ -15,6 +15,10 @@ Count every byte as one column.
 .TP
 \fB\-s\fR
 Break after the last blank within the width, if there is one.
+.SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters and column widths are used.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

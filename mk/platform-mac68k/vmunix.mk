@@ -17,6 +17,7 @@ include mk/kernel.mk
 
 KERN_CPPFLAGS := \
 	-nostdinc \
+	-I$(BUILD)/gen \
 	-Iinclude/libc \
 	-Iinclude \
 	-Isrc \

@@ -12,6 +12,10 @@ Convert every run of blanks in a line, not just leading ones. A single space jus
 .TP
 \fB\-t\fR \fItablist\fR
 Set the tab stops as \fBexpand \-t\fR does; this implies \fB\-a\fR. Blanks past the last stop of a list are left as they are.
+.SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters and column widths are used.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

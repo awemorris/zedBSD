@@ -11,6 +11,7 @@ REPO_ROOT    ?= $(abspath $(PLATFORM_DIR)/../..)
 KERN_CPPFLAGS := \
 	--target=riscv64-unknown-zedbsd \
 	-nostdlibinc \
+	-I$(BUILD)/gen \
 	-Iinclude \
 	-Isrc \
 	-I. \

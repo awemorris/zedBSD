@@ -314,7 +314,7 @@ rdp_run_helper(
 	return WEXITSTATUS(status);
 }
 
-/* Verifies the session user's password via /sbin/passkey. */
+/* Verifies the session user's password via /usr/sbin/passkey. */
 static int
 rdp_verify_password(
 	const char *user,

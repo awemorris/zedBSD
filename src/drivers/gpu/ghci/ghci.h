@@ -15,9 +15,10 @@
  * BOOT_CAPS, the extended capability list and the capability block its
  * command processor writes to memory say what it has.
  * Nothing in the driver names a vendor or branches on a minor version.
- * The bus glue (pci-attach.c) maps the register window, finds where the
- * optional local window is, and fills bus_ops, which the start calls to
- * take the interrupt and to turn on bus mastering once the GPU has been
+ * The bus glue (pci-attach.c, or fdt-attach.c for a device tree node) maps
+ * the register window, finds where the optional local window is, and fills
+ * bus_ops, which the start calls to take the interrupt and to turn on bus
+ * mastering once the GPU has been
  * reset; it then hands the device to ghci_device_start().  On a bus that delivers
  * no interrupt of the GPU's the device is polled: a thread does the
  * interrupt handler's work every GHCI_POLL_MS, and IRQ_ENABLE stays zero.
@@ -1070,6 +1071,7 @@ struct ghci_device {
 
 int ghci_device_start(struct ghci_device *device);
 int ghci_device_stop(struct ghci_device *device);
+void ghci_device_quiet(struct ghci_device *device);
 uint32_t ghci_read(struct ghci_device *device, uint32_t offset);
 void ghci_write(struct ghci_device *device, uint32_t offset, uint32_t value);
 void ghci_sleep_ms(unsigned milliseconds);
