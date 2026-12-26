@@ -54,7 +54,9 @@
  * stays where it is.
  */
 
+/* vm_string_tenure, which this file has, is of the older functions. */
 #define VM_SLOT_API 1
+#define VM_SLOT_API_OLDER 1
 
 #include "vm/internal.h"
 
@@ -897,34 +899,6 @@ vm_string_append_units(
 }
 
 /*
- * Allocates a string of length units in the narrow or the wide form; the
- * characters are left zero for the caller to fill.
- */
-struct vm_string *
-vm_string_alloc(
-	struct vm_heap *heap,
-	size_t length,
-	int wide)
-{
-	/* A string like any other cell. */
-	return string_alloc(heap, length, wide);
-}
-
-/*
- * Allocates a string as vm_string_alloc does, among the old cells: one that
- * becomes an atom, which is never moved.
- */
-struct vm_string *
-vm_string_alloc_old(
-	struct vm_heap *heap,
-	size_t length,
-	int wide)
-{
-	/* A string that is never young. */
-	return string_alloc_fixed(heap, length, wide);
-}
-
-/*
  * Reports a string with the same characters that is not young: the string
  * itself when it is old already, and a copy among the old cells otherwise.
  * It is for a C structure that keeps the string by its address for long: a
@@ -1138,7 +1112,7 @@ string_size(
 
 /*
  * Finds the bytes of a narrow string that is still being filled (an
- * ordinary string made by vm_string_alloc, never one with a buffer).
+ * ordinary string, never one with a buffer).
  */
 unsigned char *
 vm_string_latin1_mutable(
@@ -1152,7 +1126,7 @@ vm_string_latin1_mutable(
 
 /*
  * Finds the units of a wide string that is still being filled (an
- * ordinary string made by vm_string_alloc, never one with a buffer).
+ * ordinary string, never one with a buffer).
  */
 uint16_t *
 vm_string_units_mutable(

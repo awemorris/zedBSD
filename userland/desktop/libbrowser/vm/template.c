@@ -131,8 +131,9 @@ struct vm_template {
  * The cells a heap has made for the strings and the BigInts of a template,
  * by their numbers (string_count and bigint_count of them), so that a cell
  * the template holds twice is one cell of the heap.  The arrays keep the
- * cells' addresses while later cells are made, so they are cells that stay
- * where they are, which each collection is told of (template_memo_visit).
+ * cells' addresses while later cells are made, so each collection is told of
+ * the cells by their addresses, which keeps them where they are
+ * (template_memo_visit).
  */
 struct template_memo {
 	struct vm_string **strings;
@@ -972,7 +973,7 @@ template_code_cell(
 	return made;
 }
 
-/* Visits the cells the memo keeps by their addresses, all of which stay where they are. */
+/* Visits the cells the memo keeps by their addresses: none of them is moved while the memo has it. */
 static void
 template_memo_visit(
 	struct vm_visitor *visitor,

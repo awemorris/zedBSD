@@ -16,13 +16,11 @@
  * slot may be written as soon as the function below has begun.
  */
 
+/* vm_call_array and vm_promise_create, which this file calls, are of the older functions. */
 #define VM_SLOT_API 1
+#define VM_SLOT_API_OLDER 1
 
 #include "vm/bytecode.h"
-
-/* The two functions below this file, which vm/vm.h declares only to the files without VM_SLOT_API. */
-int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
-int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
 
 /*
  * Calls a function, or constructs with it, with the elements of an array as

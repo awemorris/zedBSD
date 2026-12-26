@@ -225,7 +225,7 @@ vm_shape_add(
 	if (added != NULL)
 		return added;
 
-	/* The new shape (the parent is on this frame, so a collection keeps it). */
+	/* The new shape (its parent lives as long as the root shape does, which leads to every shape). */
 	added = vm_heap_alloc(heap, &shape_type, sizeof(*added));
 	if (added == NULL)
 		return NULL;
