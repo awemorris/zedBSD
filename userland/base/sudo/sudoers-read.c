@@ -12,9 +12,9 @@
  * that no one but root and root's group may write, not larger than 64 KiB) is
  * the open descriptor the text is then read from, so it cannot be changed
  * between the check and the read.  Three failures are kept apart: there is no
- * file, the file is wrong (a link to no file among them), and it could not be
- * looked at.  The last one is never taken for one of the others, since a
- * caller can bring it about by giving sudo too few resources.
+ * file, the file is wrong (a name that leads to no file to read among them),
+ * and it could not be looked at.  The last one is never taken for one of the
+ * others, since a caller can bring it about by giving sudo too few resources.
  */
 
 #include "userland/base/sudo/sudoers.h"
@@ -39,7 +39,7 @@
  */
 static char sudoers_text[SUDOERS_FILE_MAX + 1U];
 
-static int sudoers_missing(const char *path, struct sudoers_error *error);
+static int sudoers_open_failed(const char *path, int reason, struct sudoers_error *error);
 static int sudoers_refuse(struct sudoers_error *error, int result, const char *reason);
 static int sudoers_text_read(int descriptor, size_t *length);
 
@@ -67,11 +67,7 @@ sudoers_load(
 	descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (descriptor < 0) {
 		reason = errno;
-		if (reason == ENOENT) {
-			result = sudoers_missing(path, error);
-			return result;
-		}
-		result = sudoers_status(reason, NULL, error);
+		result = sudoers_open_failed(path, reason, error);
 		return result;
 	}
 
@@ -180,31 +176,51 @@ sudoers_status(
 }
 
 /*
- * The open found no file.  A name that is there all the same is a link to
- * none: the file is wrong then, and the built-in rule does not come back.
+ * The open of the file failed with reason.  A name that is there but leads to
+ * no file to read (a link to none, or through a file, a socket, a name too
+ * long) is wrong: the built-in rule does not come back.  A lack of resources
+ * and the like says nothing about the file, which could not be looked at then.
  */
 static int
-sudoers_missing(
+sudoers_open_failed(
 	const char *path,
+	int reason,
 	struct sudoers_error *error)
 {
 	struct stat status;
-	int result;
+	int looked;
 	int failed;
+	int result;
 
-	/* The name itself. */
+	/* The name itself, not what it leads to. */
+	looked = 0;
 	failed = lstat(path, &status);
-	if (failed != 0 && errno != ENOENT) {
-		result = sudoers_refuse(error, SUDOERS_UNREADABLE, strerror(errno));
-		return result;
+	if (failed != 0)
+		looked = errno;
+
+	/* No file, or a link to none. */
+	if (reason == ENOENT) {
+		if (looked != 0 && looked != ENOENT) {
+			result = sudoers_refuse(error, SUDOERS_UNREADABLE, strerror(looked));
+			return result;
+		}
+		if (looked == 0 && S_ISLNK(status.st_mode)) {
+			result = sudoers_refuse(error, SUDOERS_BROKEN, "it is a link to a file that is not there");
+			return result;
+		}
+		return SUDOERS_ABSENT;
 	}
-	if (failed == 0 && S_ISLNK(status.st_mode)) {
-		result = sudoers_refuse(error, SUDOERS_BROKEN, "it is a link to a file that is not there");
+
+	/* What the name leads to cannot be a file of rules. */
+	if (looked == 0 &&
+	    (reason == ENOTDIR || reason == ENAMETOOLONG || reason == ENXIO || reason == ENODEV || reason == EOPNOTSUPP)) {
+		result = sudoers_refuse(error, SUDOERS_BROKEN, strerror(reason));
 		return result;
 	}
 
-	/* Succeeded: there is no file. */
-	return SUDOERS_ABSENT;
+	/* The rest as the failure says. */
+	result = sudoers_status(reason, NULL, error);
+	return result;
 }
 
 /* Keeps why a file is not used and returns result. */

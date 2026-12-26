@@ -716,7 +716,8 @@ user.
   one that was looked at, with its directory made canonical; a rule's path is
   made canonical the same way.
 - **The log** has one line per run and per refusal, written before the pause a
-  refusal costs. Names, paths and arguments have their control characters,
+  refusal costs; a command that cannot be found or taken is logged as a
+  refusal too. Names, paths and arguments have their control characters,
   spaces and backslashes escaped, so that no word of the caller's can look like
   another field or another line.
 
@@ -735,8 +736,8 @@ outcomes:
 
 - **Good:** the file decides. root may run anything whatever it says.
 - **Absent:** the built-in rule, root and `wheel`.
-- **Wrong** (owner, mode, type, size, a link to a file that is not there, or
-  any line): no rule of the file holds,
+- **Wrong** (owner, mode, type, size, a name that leads to no file to read
+  such as a link to none or a socket, or any line): no rule of the file holds,
   not even its good lines, so that a refusing line cannot vanish while others
   stay. Only a member of `wheel` may run `/usr/sbin/visudo` with no argument,
   as root, after that member's own password, with nothing remembered: without
@@ -753,7 +754,7 @@ A rule does not confine a member of `wheel`, who administers the system, and a
 `!authenticate` for a command without a tag (`-l`: one of the caller's rules;
 `-v`: all of them). A command the rules do not allow is logged and refused
 before any password, after a pause. Under a file, a command that is not found
-is said so to every caller; another reason a command was not taken is told
+is said so to every caller, and logged like a refusal (`command not found`); another reason a command was not taken is told
 only to a caller allowed any command (`ALL`). Without the file, someone not of
 `wheel` is refused the same way whether the command is there or not.
 

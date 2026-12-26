@@ -6,7 +6,7 @@ sudoers \- who may run what with sudo
 .SH DESCRIPTION
 The rules of \fBsudo\fR(1). The system comes without the file, and then \fBroot\fR and the members of the group \fBwheel\fR may run any command as any user, and nobody else may. When the file is there, it alone says who may run what; \fBroot\fR may always run anything, without a password.
 .PP
-Edit it with \fBvisudo\fR. It must be a regular file, or a symbolic link to one, owned by \fBroot\fR, not writable by others, writable by its group only when that group is group 0 (\fBroot\fR's), and at most 64 KiB. A link to a file that is not there is an error, not the absence of the file.
+Edit it with \fBvisudo\fR. It must be a regular file, or a symbolic link to one, owned by \fBroot\fR, not writable by others, writable by its group only when that group is group 0 (\fBroot\fR's), and at most 64 KiB. A link to a file that is not there, or through a file, or a socket in its place, is an error, not the absence of the file.
 .SH FORMAT
 Each line is empty, a setting or a rule. A \fB\e\fR at the end of a line joins the next line to it. \fB#\fR starts a comment up to the end of the line; a comment does not continue on the next line. Spaces and tabs separate words and may stand around \fB= , : ( )\fR.
 .SS Rules
@@ -45,7 +45,7 @@ A later value of a setting replaces an earlier one, and a setting holds for the 
 How long \fBsudo\fR does not ask for the password again; 5 by default. A decimal part may be given. With 0, or \fB!timestamp_timeout\fR, every time asks; a negative value remembers until the next boot.
 .TP
 \fBsecure_path\fR="\fIdir\fR[:\fIdir\fR...]"
-Where commands are looked for, and the \fBPATH\fR of the command. Each directory is absolute, without \fB.\fR or \fB..\fR.
+Where commands are looked for, and the \fBPATH\fR of the command. Each directory is absolute, without \fB.\fR or \fB..\fR. The quotes may be left out when no directory holds a space, \fB,\fR or \fB=\fR.
 .TP
 \fBauthenticate\fR, \fB!authenticate\fR
 With \fB!authenticate\fR, a command without a tag is run without a password, as with \fBNOPASSWD:\fR; \fBPASSWD:\fR still asks. \fBauthenticate\fR is the default.

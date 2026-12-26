@@ -141,6 +141,7 @@ static int number_read(const char *word, uint32_t *value);
 static int command_resolve(struct sudo_run *run);
 static int shell_resolve(struct sudo_run *run);
 static int command_failed(struct sudo_run *run, const char *before, const char *word, const char *after);
+static void command_log(struct sudo_run *run);
 static int rules_load(struct sudo_run *run);
 static int rule_check(struct sudo_run *run, int found);
 static void rules_answer_all(struct sudo_run *run);
@@ -261,8 +262,9 @@ main(
 	if (error != 0)
 		return SUDO_FAILED;
 
-	/* Why the command was not taken. */
+	/* Why the command was not taken: the log first, then the words. */
 	if (found != 0) {
+		command_log(run);
 		say_word(run->failure_before, run->failure_word, run->failure_after);
 		return SUDO_FAILED;
 	}
@@ -721,6 +723,22 @@ command_failed(
 	run->failure_word = word;
 	run->failure_after = after;
 	return -1;
+}
+
+/* Logs a command that was not taken, as a refusal: one not found by that name, another by its words. */
+static void
+command_log(
+	struct sudo_run *run)
+{
+	char reason[SUDO_REASON_MAX];
+
+	/* The word of a command not found is in the line's COMMAND. */
+	if (run->missing) {
+		refuse(run, "command not found");
+		return;
+	}
+	(void)snprintf(reason, sizeof(reason), "%s%s%s", run->failure_before, run->failure_word, run->failure_after);
+	refuse(run, reason);
 }
 
 /*

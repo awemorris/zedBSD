@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -332,6 +333,11 @@ test_grammar(void)
 	CHECK_TEXT(rules.text + rules.secure_path, "/a:/b/c.d");
 	CHECK(parse("Defaults secure_path=/opt/bin\n") == 0);
 	CHECK_TEXT(rules.text + rules.secure_path, "/opt/bin");
+
+	/* ":" needs no quotes in a value of Defaults; "," still ends it. */
+	CHECK(parse("Defaults secure_path=/sbin:/bin, timestamp_timeout=1 # x\n") == 0 &&
+	    rules.timeout == 60U * TEST_SECOND);
+	CHECK_TEXT(rules.text + rules.secure_path, "/sbin:/bin");
 	CHECK(parse("Defaults secure_path=\"/a#b\"\n") == 0);
 	CHECK_TEXT(rules.text + rules.secure_path, "/a#b");
 
@@ -424,7 +430,8 @@ test_errors(void)
 		{ "Defaults secure_path=\"/a:./b\"", "expected absolute directories separated by ':' in secure_path" },
 		{ "Defaults secure_path=\"/a:\"", "expected absolute directories separated by ':' in secure_path" },
 		{ "Defaults secure_path=\"/a::/b\"", "expected absolute directories separated by ':' in secure_path" },
-		{ "Defaults secure_path=/a:/b", "expected quotes around the value of secure_path" },
+		{ "Defaults secure_path=/a=b", "expected quotes around the value of secure_path" },
+		{ "Defaults secure_path=/a:b", "expected absolute directories separated by ':' in secure_path" },
 		{ "Defaults secure_path=\"/a", "expected '\"' at the end of the string" },
 		{ "kei ALL=ALL\r", "expected a line without a carriage return" },
 	};
@@ -829,8 +836,13 @@ static void
 test_load(void)
 {
 	struct sudoers_error error;
+	struct rlimit limit;
+	struct rlimit few;
 	char path[4096];
 	char link[4096];
+	char through[8192];
+	char long_name[300];
+	int result;
 	char *big;
 	const char *good = "root ALL=ALL\n%wheel ALL=ALL\n";
 	const char *wrong = "root ALL=ALL\nkei ALL=reboot\n";
@@ -875,6 +887,38 @@ test_load(void)
 	CHECK_TEXT(error.reason, "it has too many symbolic links");
 	CHECK(unlink(link) == 0);
 	write_file(path, good, strlen(good), 0440);
+
+	/* A name that is there and leads to no file to read is wrong: through a file, too long, a socket. */
+	(void)snprintf(link, sizeof(link), "%s/load-link", work);
+	(void)snprintf(through, sizeof(through), "%s/x", path);
+	CHECK(symlink(through, link) == 0);
+	CHECK(sudoers_load(link, &rules, &error) == SUDOERS_BROKEN);
+	CHECK_TEXT(error.reason, strerror(ENOTDIR));
+	CHECK(unlink(link) == 0);
+	memset(long_name, 'a', sizeof(long_name) - 1U);
+	long_name[sizeof(long_name) - 1U] = '\0';
+	CHECK(symlink(long_name, link) == 0);
+	CHECK(sudoers_load(link, &rules, &error) == SUDOERS_BROKEN);
+	CHECK_TEXT(error.reason, strerror(ENAMETOOLONG));
+	CHECK(unlink(link) == 0);
+	CHECK(mknod(link, S_IFSOCK | 0440, 0) == 0);
+	CHECK(sudoers_load(link, &rules, &error) == SUDOERS_BROKEN);
+	CHECK_TEXT(error.reason, strerror(ENXIO));
+	CHECK(unlink(link) == 0);
+
+	/* No name there: the failure says nothing of a file, which could not be looked at. */
+	CHECK(sudoers_load(through, &rules, &error) == SUDOERS_UNREADABLE);
+	CHECK_TEXT(error.reason, strerror(ENOTDIR));
+
+	/* Too few descriptors says nothing of the file either, although the name is there. */
+	CHECK(getrlimit(RLIMIT_NOFILE, &limit) == 0);
+	few = limit;
+	few.rlim_cur = 0;
+	CHECK(setrlimit(RLIMIT_NOFILE, &few) == 0);
+	result = sudoers_load(path, &rules, &error);
+	CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0);
+	CHECK(result == SUDOERS_UNREADABLE);
+	CHECK_TEXT(error.reason, strerror(EMFILE));
 
 	/* A directory and a FIFO. */
 	CHECK(sudoers_load(work, &rules, &error) == SUDOERS_BROKEN);

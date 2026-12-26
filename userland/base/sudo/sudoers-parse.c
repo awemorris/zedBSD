@@ -51,6 +51,9 @@
 #define PARSE_WORD_STOP		",:="
 #define PARSE_WORD_ESCAPES	",:=\\ \t#"
 
+/* The bytes a value of Defaults stops at; ":" is part of it, as in secure_path=/sbin:/bin. */
+#define PARSE_VALUE_STOP	",="
+
 /* One parse: the rules it fills, where it reports, and the logical line it reads. */
 struct parser {
 	struct sudoers *rules;
@@ -1011,10 +1014,10 @@ parse_value(
 
 	/* A word, or a string in quotes with every byte as it is. */
 	if (*parser->cursor != '"') {
-		failed = parse_word(parser, PARSE_WORD_STOP, PARSE_WORD_ESCAPES, offset);
+		failed = parse_word(parser, PARSE_VALUE_STOP, PARSE_WORD_ESCAPES, offset);
 		if (failed != 0)
 			return -1;
-		if (*parser->cursor == ':' || *parser->cursor == '=')
+		if (*parser->cursor == '=')
 			return parse_fail_name(parser, "expected quotes around the value of %s", name, length);
 		return 0;
 	}

@@ -656,11 +656,13 @@ test_commands(void)
 
 	truth = directory_of("/bin/true");
 
-	/* Not found: said, not logged, no password. */
+	/* Not found: logged as a refusal, then said; no password and no pause. */
 	reset();
 	CHECK(RUN("no-such-command-here", "x") == 1);
-	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
 	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], expected_log("kei : refused (command not found) ; |USER=root ; COMMAND=no-such-command-here x"));
 
 	/* The typed word is argv[0]; the path found is run and logged, its arguments escaped. */
 	reset();
@@ -762,6 +764,8 @@ test_shells(void)
 	CHECK_TEXT(exec_path, "/bin/sh");
 	CHECK(RUN("-u", "rel", "-s") == 1);
 	CHECK_TEXT(errors, "sudo: the shell of rel is not an absolute path\n");
+	CHECK(log_count == 1 && strstr(logs[0], "kei : refused (the shell of rel is not an absolute path) ; ") != NULL);
+	CHECK(strstr(logs[0], "USER=rel ; COMMAND=sh") != NULL);
 }
 
 /* What needs no run. */
@@ -855,8 +859,9 @@ test_hidden(void)
 	/* A member of wheel is told, before any password. */
 	reset();
 	CHECK(RUN(tool) == 1);
-	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
 	CHECK(strncmp(errors, "sudo: cannot look for the command: ", 35) == 0 || geteuid() == 0);
+	CHECK(strstr(logs[0], "kei : refused (cannot look for the command: ") != NULL || geteuid() == 0);
 	(void)chmod(directory, 0755);
 }
 
@@ -1427,14 +1432,16 @@ test_rules(void)
 	test_gid = 1001;
 	CHECK(RUN("no-such-command-here") == 1);
 	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
-	CHECK_TEXT(events, "prepare;openlog;shadow");
-	CHECK(log_count == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], expected_log("guest : refused (command not found) ; |USER=root ; COMMAND=no-such-command-here"));
 	reset();
 	CHECK(RUN("-n", "no-such-command-here") == 1);
 	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
 	CHECK(RUN("-l", "no-such-command-here") == 1);
 	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
-	CHECK(output[0] == '\0' && log_count == 0);
+	CHECK(output[0] == '\0');
+	CHECK(log_count == 1 && strstr(logs[0], "kei : refused (command not found) ; ") != NULL);
 	rules_write("kei ALL=ALL\n");
 	CHECK(RUN("no-such-command-here") == 1);
 	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
@@ -1453,6 +1460,7 @@ test_rules(void)
 	rules_write("kei ALL=(rel) ALL\n");
 	CHECK(RUN("-u", "rel", "-s") == 1);
 	CHECK_TEXT(errors, "sudo: the shell of rel is not an absolute path\n");
+	CHECK(log_count == 1 && strstr(logs[0], "kei : refused (the shell of rel is not an absolute path) ; ") != NULL);
 
 	/* -v and -l need a rule that names the caller. */
 	rules_write("guest ALL=(root) /bin/true\n");
