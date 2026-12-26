@@ -796,7 +796,8 @@ dom_editing_host_of(
 
 /*
  * Checks effective disabling of a form control: its own disabled attribute,
- * or a disabled fieldset ancestor that does not hold it in its first legend.
+ * a disabled optgroup parent for an option, or a disabled fieldset ancestor
+ * that does not hold it in its first legend.
  */
 int
 dom_element_disabled(
@@ -839,8 +840,23 @@ dom_element_disabled(
 	if (attribute != NULL)
 		return 1;
 
-	/* Options and optgroups do not inherit fieldset disabling like interactive controls. */
-	if (element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP)
+	/* An option is also disabled when it is a child of a disabled optgroup. */
+	if (element->tag == DOM_TAG_OPTION) {
+		node = element->node.parent;
+		if (node != NULL && node->type == DOM_ELEMENT) {
+			ancestor = (const struct dom_element *)node;
+			actual = form_html(ancestor, DOM_TAG_OPTGROUP);
+			if (actual) {
+				attribute = dom_attribute_ascii(ancestor, "disabled");
+				if (attribute != NULL)
+					return 1;
+			}
+		}
+		return 0;
+	}
+
+	/* Optgroups do not inherit fieldset disabling like interactive controls. */
+	if (element->tag == DOM_TAG_OPTGROUP)
 		return 0;
 
 	/* Each disabled ancestor independently decides whether its first legend exempts this node. */
