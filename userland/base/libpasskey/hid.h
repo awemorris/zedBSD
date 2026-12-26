@@ -15,6 +15,8 @@
  * transaction sends one message and reads reports until its own channel's
  * answer: other channels' reports are skipped, KEEPALIVE is handed to the
  * caller (the key waits for a touch), ERROR is an answer of its own.
+ *
+ * The security keys' programs and this library: docs/architecture/passkey.md.
  */
 
 #ifndef LIBPASSKEY_HID_H

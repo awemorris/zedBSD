@@ -6,15 +6,18 @@
  */
 
 /*
- * libpasskey's CTAP2 (ws161-p004; FIDO CTAP 2.1): the commands /usr/sbin/passkey
- * and the tools use, over any transport that carries one CBOR command and
- * its answer (CTAPHID over a raw HID node, or NFC over a smart card slot).
+ * libpasskey's CTAP2 (FIDO CTAP 2.1): the commands passkey-fido2,
+ * fidoctl and the compositor use, over any transport that carries one CBOR
+ * command and its answer (CTAPHID over a raw HID node, or NFC over a smart
+ * card slot).
  *
  * Every function answers 0, or an errno value: EPROTO when the key answered
  * with a CTAP2 status other than success (the status is then in the
  * device's last_status, and pk_ctap2_failure() says what it means for the
  * PIN), EBADMSG for an answer that is not well formed, or the transport's
  * error.
+ *
+ * The security keys' programs and this library: docs/architecture/passkey.md.
  */
 
 #ifndef LIBPASSKEY_CTAP2_H
