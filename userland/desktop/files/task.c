@@ -105,7 +105,7 @@ static int task_plan_removals(struct fm_task *task, size_t first);
 static int task_plan_syncs(struct fm_task *task, size_t first);
 static void task_plan_record(struct fm_task *task);
 static void task_sync_folder(struct fm_task *task, const struct fm_step *step);
-static void task_remove_moved(struct fm_task *task, const struct fm_step *step);
+static void task_remove_moved(struct fm_task *task, struct fm_step *step);
 static int task_unchanged(const struct fm_step *copy, const char *path, const struct stat *status);
 static void task_fail_changed(struct fm_task *task, size_t owner, const char *path);
 static int task_walk_finish(struct fm_task *task, int error);
@@ -369,6 +369,86 @@ fm_task_done(
 
 	/* The source is finished. */
 	return 1;
+}
+
+/*
+ * Lists the items of a partially-moved source that were copied and removed
+ * from the source, as (from, to) tables of pointers into task->steps (the
+ * caller frees the tables, not the strings).  A removed folder stands for
+ * its contents.  Returns 0, or ENOMEM.
+ */
+int
+fm_task_moved(
+	const struct fm_task *task,
+	size_t index,
+	char ***from,
+	char ***to,
+	size_t *count)
+{
+	const struct fm_step *step;
+	const struct fm_step *copy;
+	const char *source;
+	char **sources;
+	char **targets;
+	size_t at;
+	size_t kept;
+	size_t existing;
+	size_t prefix;
+	int covered;
+
+	*from = NULL;
+	*to = NULL;
+	*count = 0U;
+	if (index >= task->source_count || (task->kind != FM_TASK_MOVE && task->kind != FM_TASK_TRASH))
+		return 0;
+	if (fm_task_done(task, index) != 0 || task->step_count == 0U)
+		return 0;
+
+	/* Allocates pointer tables for the moved pairs. */
+	sources = calloc(task->step_count + 1U, sizeof(char *));
+	targets = calloc(task->step_count + 1U, sizeof(char *));
+	if (sources == NULL || targets == NULL) {
+		free(sources);
+		free(targets);
+		return ENOMEM;
+	}
+
+	/* Reverse order visits a removed parent folder before its children. */
+	kept = 0U;
+	for (at = task->step_count; at > 0U; at--) {
+		step = &task->steps[at - 1U];
+		if (step->owner != index || step->copied == 0U || step->done == 0)
+			continue;
+		copy = &task->steps[step->copied - 1U];
+		source = copy->link_source != NULL ? copy->link_source : copy->source;
+		if (source == NULL || copy->target == NULL)
+			continue;
+		covered = 0;
+		for (existing = 0U; existing < kept; existing++) {
+			prefix = strlen(sources[existing]);
+			if (strncmp(source, sources[existing], prefix) == 0 && source[prefix] == '/') {
+				covered = 1;
+				break;
+			}
+		}
+
+		if (covered != 0)
+			continue;
+		sources[kept] = (char *)source;
+		targets[kept] = copy->target;
+		kept++;
+	}
+
+	if (kept == 0U) {
+		free(sources);
+		free(targets);
+		return 0;
+	}
+
+	*from = sources;
+	*to = targets;
+	*count = kept;
+	return 0;
 }
 
 /*
@@ -2113,7 +2193,7 @@ task_sync_folder(
 static void
 task_remove_moved(
 	struct fm_task *task,
-	const struct fm_step *step)
+	struct fm_step *step)
 {
 	const struct fm_step *copy;
 	struct stat status;
@@ -2128,8 +2208,10 @@ task_remove_moved(
 	/* A folder, once empty. */
 	if (step->kind == FM_STEP_RMDIR) {
 		error = rmdir(step->source);
-		if (error == 0)
+		if (error == 0) {
+			step->done = 1;
 			return;
+		}
 		error = errno;
 
 		/* Left holding what failed, or else what came after the copy. */
@@ -2162,6 +2244,7 @@ task_remove_moved(
 	}
 
 	/* One more item is done. */
+	step->done = 1;
 	task->files_done++;
 }
 

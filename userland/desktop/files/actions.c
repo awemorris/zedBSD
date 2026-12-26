@@ -933,12 +933,18 @@ actions_record(
 	char **from;
 	char **to;
 	char **replaced;
+	char **part_from;
+	char **part_to;
+	size_t capacity;
 	size_t count;
+	size_t part_count;
+	size_t part_at;
 	size_t index;
 	unsigned kind;
 	int replacing;
 	int done;
 	int stayed;
+	int error;
 
 	/* An undo is not recorded again, nor a delete (it cannot be undone). */
 	if (task->undoing == 1 || task->kind == FM_TASK_DELETE)
@@ -953,15 +959,37 @@ actions_record(
 	else if (task->kind == FM_TASK_RESTORE)
 		kind = FM_UNDO_RESTORE;
 
-	/* The pairs of the sources carried out to their end, with where the items they replaced went. */
-	from = calloc(task->source_count + 1U, sizeof(char *));
-	to = calloc(task->source_count + 1U, sizeof(char *));
-	replaced = calloc(task->source_count + 1U, sizeof(char *));
+	/* Room for every source plus any individually-moved items of a partial failure. */
+	capacity = task->source_count + task->step_count + 1U;
+	from = calloc(capacity, sizeof(char *));
+	to = calloc(capacity, sizeof(char *));
+	replaced = calloc(capacity, sizeof(char *));
 	count = 0;
 	replacing = 0;
 	for (index = 0; from != NULL && to != NULL && replaced != NULL && index < task->source_count; index++) {
 		done = fm_task_done(task, index);
-		if (done == 0 || task->results[index] == NULL)
+		if (done == 0) {
+			/* Records the items of a partially-failed cross-device move or trash that actually moved. */
+			error = fm_task_moved(task, index, &part_from, &part_to, &part_count);
+			if (error != 0 || part_count == 0U)
+				continue;
+			if (task->kind == FM_TASK_TRASH) {
+				fm_undo_push(&app->undo, FM_UNDO_MOVE, part_count, part_from, part_to);
+			} else {
+				for (part_at = 0U; part_at < part_count && count < capacity; part_at++) {
+					from[count] = part_from[part_at];
+					to[count] = part_to[part_at];
+					replaced[count] = NULL;
+					count++;
+				}
+			}
+
+			free(part_from);
+			free(part_to);
+			continue;
+		}
+
+		if (task->results[index] == NULL)
 			continue;
 
 		/* An item already where it was asked to go changed nothing. */
@@ -1047,7 +1075,9 @@ actions_undo_item(
 {
 	char trash[FM_PATH_MAX];
 	char parent[FM_PATH_MAX];
-	char *one[1];
+	char **exdev_from;
+	char **exdev_to;
+	size_t exdev_count;
 	size_t index;
 	size_t order;
 	int status;
@@ -1074,7 +1104,10 @@ actions_undo_item(
 			break;
 		}
 
-		/* Each item back (or forward) by a rename, the newest first going back. */
+		/* Each item back (or forward) by a rename, the newest first going back; EXDEV items batch into one move task. */
+		exdev_from = calloc(item->count + 1U, sizeof(char *));
+		exdev_to = calloc(item->count + 1U, sizeof(char *));
+		exdev_count = 0U;
 		for (order = 0; order < item->count; order++) {
 			index = order;
 			if (redo == 0)
@@ -1108,18 +1141,24 @@ actions_undo_item(
 				continue;
 			}
 
-			/* Across file systems a rename cannot do it: a move task. */
-			if (redo != 0) {
-				actions_parent(item->to[index], parent, sizeof(parent));
-				one[0] = item->from[index];
-			} else {
-				actions_parent(item->from[index], parent, sizeof(parent));
-				one[0] = item->to[index];
+			/* Across file systems a rename cannot do it: collected for one batched move task. */
+			if (exdev_from != NULL && exdev_to != NULL) {
+				if (redo != 0) {
+					exdev_from[exdev_count] = item->from[index];
+					exdev_to[exdev_count] = item->to[index];
+				} else {
+					exdev_from[exdev_count] = item->to[index];
+					exdev_to[exdev_count] = item->from[index];
+				}
+				exdev_count++;
 			}
-
-			/* The task, not recorded again. */
-			(void)actions_start(app, FM_TASK_MOVE, one, 1, parent, 1);
 		}
+
+		/* Starts one move task for every cross-device item, regardless of FM_TASKS. */
+		if (exdev_count != 0U)
+			actions_redo_pairs(app, FM_TASK_MOVE, exdev_from, exdev_to, exdev_count);
+		free(exdev_from);
+		free(exdev_to);
 
 		/* The items the move replaced come back from the trash to their names. */
 		if (redo == 0 && item->replaced != NULL)
