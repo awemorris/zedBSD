@@ -30,6 +30,8 @@ cat <<'HTML' > "$work/test.html"
 @keyframes b2{from{background-position:0px 0px, 10px 10px}to{background-position:100px 0px}}
 @keyframes ma{from{mask-position:10px 20px}to{mask-position:50px 60px}}
 @keyframes ms{from{mask-size:10px 20px}to{mask-size:50px 60px}}
+@keyframes mt{to{mask-size:50px 60px}}
+@keyframes bt{to{background-size:50px 60px}}
 @keyframes mv{from{mask-position:revert-layer;mask-size:revert-layer}to{mask-position:21px 22px, 43px 44px;mask-size:21px 22px, 43px 44px}}
 @keyframes bv{from{background-position:revert-layer;background-size:revert-layer}to{background-position:21px 22px, 43px 44px;background-size:21px 22px, 43px 44px}}
 @keyframes bs{from{background-size:10px 20px}to{background-size:50px 60px}}
@@ -60,6 +62,10 @@ onload=function(){
     L('add_none_'+i,getComputedStyle(e).getPropertyValue(p[0]+'-size'));
   });
   ['mask','background'].forEach(function(p){
+    ['s','t'].forEach(function(k){
+      var e=E(p+'-image:'+m+';'+p+'-size:10px 20px, auto 40px;animation:'+p[0]+k+' 1s linear -0.25s paused both;animation-composition:add');
+      L('extra_layer_'+p+'_'+k,getComputedStyle(e).getPropertyValue(p+'-size'));
+    });
     var e=E(p+'-image:'+m+','+m+';'+p+'-position:1px 2px, 3px 4px;'+p+'-size:1px 2px, 3px 4px;animation:'+p[0]+'v 1s linear -0.25s paused both'),c=getComputedStyle(e);
     L('revert_layer_'+p,c.getPropertyValue(p+'-position')+' / '+c.getPropertyValue(p+'-size'));
   });
@@ -107,7 +113,11 @@ CASE add_none_0 = 20px 30px, 20px 30px
 CASE add_none_1 = 20px 30px, 20px 30px
 CASE add_none_2 = 20px 30px, 20px 30px
 CASE add_none_3 = 20px 30px, 20px 30px
+CASE extra_layer_mask_s = 30px 50px
+CASE extra_layer_mask_t = 22.5px 35px
 CASE revert_layer_mask = 6px 7px, 13px 14px / 6px 7px, 13px 14px
+CASE extra_layer_background_s = 30px 50px
+CASE extra_layer_background_t = 22.5px 35px
 CASE revert_layer_background = 6px 7px, 13px 14px / 6px 7px, 13px 14px
 CASE shared_anim = 25px 12.5% / 35px 20px / exclude
 CASE shared_plain = 10px 20px / 30px 40px / exclude

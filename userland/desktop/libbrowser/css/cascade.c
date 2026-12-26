@@ -1666,6 +1666,7 @@ static int cascade_animation_mask_entry(struct css_calc_holder *holder, const st
 static void cascade_animation_mask_take(struct css_mask_more *to, int to_slot, const struct css_mask_more *from, int from_slot, int group, int count);
 static void cascade_animation_mask_add(struct css_calc_holder *holder, const struct css_mask_more *under, int group, struct css_mask_more *value);
 static void cascade_animation_mask_mix(struct css_calc_holder *holder, const struct css_mask_more *from, const struct css_mask_more *to, const struct css_mask_more *under, int sum_from, int sum_to, int group, float share, struct css_mask_more *out);
+static void cascade_animation_mask_under(const struct css_mask_more *own, struct css_mask_more *under);
 static void cascade_animation_mask_frame(struct css_engine *engine, struct css_style *work, const struct css_style *parent, const struct css_keyframe *frame, int group, const struct css_mask_more *own, struct css_mask_more *out);
 static void cascade_animation_mask_keep(struct css_engine *engine, struct css_style *style, const struct css_mask_more *more);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
@@ -26718,6 +26719,22 @@ cascade_animation_background_mix(
 	*out = mixed;
 }
 
+/* Gives the lists of the background's layers a style has under an animation: as many entries as the style has images, for no other layer is there to add to. */
+static void
+cascade_animation_background_under(
+	const struct css_background_more *own,
+	struct css_background_more *under)
+{
+	int list;
+
+	/* A list longer than the images keeps the entries of the images. */
+	*under = *own;
+	for (list = 0; list < CSS_BG_LISTS; list++) {
+		if (under->count[list] > own->count[CSS_BG_LIST_IMAGE])
+			under->count[list] = own->count[CSS_BG_LIST_IMAGE];
+	}
+}
+
 /*
  * The lists of the background layers a style has with a keyframe's declarations of a background longhand applied (the lists own
  * stands for when the keyframe is NULL).  work is room for the style; the lists the declarations make are taken from the engine's
@@ -26743,10 +26760,14 @@ cascade_animation_background_frame(
 		engine->work.bg_pending = 0;
 		return;
 	}
+
+	/* Takes the lists the style keeps when the declaration left them alone (revert-layer). */
 	if (work->background_more != NULL) {
 		*out = *work->background_more;
 		return;
 	}
+
+	/* Otherwise its own fields are the only layer. */
 	cascade_background_fields(work, out);
 }
 
@@ -26990,6 +27011,22 @@ cascade_animation_mask_mix(
 	*out = mixed;
 }
 
+/* Gives the lists of the mask's layers a style has under an animation: as many entries as the style has images, for no other layer is there to add to. */
+static void
+cascade_animation_mask_under(
+	const struct css_mask_more *own,
+	struct css_mask_more *under)
+{
+	int list;
+
+	/* A list longer than the images keeps the entries of the images. */
+	*under = *own;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if (under->count[list] > own->count[CSS_MASK_LIST_IMAGE])
+			under->count[list] = own->count[CSS_MASK_LIST_IMAGE];
+	}
+}
+
 /* Evaluates a mask longhand's layer list for one keyframe without leaking pending work state. */
 static void
 cascade_animation_mask_frame(
@@ -27105,9 +27142,11 @@ cascade_animation_others(
 {
 	unsigned char seen[(CSS_PROP_COUNT + 7) / 8];
 	struct css_background_more layers;
+	struct css_background_more under_layers;
 	struct css_background_more from_layers;
 	struct css_background_more to_layers;
 	struct css_mask_more mask_layers;
+	struct css_mask_more mask_under;
 	struct css_mask_more from_mask;
 	struct css_mask_more to_mask;
 	const struct css_keyframe *frame;
@@ -27167,14 +27206,15 @@ cascade_animation_others(
 						mask_layers = *style->mask_more;
 					else
 						cascade_mask_fields(style, &mask_layers);
+					cascade_animation_mask_under(&mask_layers, &mask_under);
 					mask_layered = 1;
 				}
-				cascade_animation_mask_frame(engine, &work[0], parent, from_frame, group, &mask_layers, &from_mask);
-				cascade_animation_mask_frame(engine, &work[1], parent, to_frame, group, &mask_layers, &to_mask);
+				cascade_animation_mask_frame(engine, &work[0], parent, from_frame, group, &mask_under, &from_mask);
+				cascade_animation_mask_frame(engine, &work[1], parent, to_frame, group, &mask_under, &to_mask);
 				cascade_animation_mask_mix(&engine->home->calc_holder,
 							   &from_mask,
 							   &to_mask,
-							   &mask_layers,
+							   &mask_under,
 							   from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
 							   to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0,
 							   group,
@@ -27190,11 +27230,12 @@ cascade_animation_others(
 						layers = *style->background_more;
 					else
 						cascade_background_fields(style, &layers);
+					cascade_animation_background_under(&layers, &under_layers);
 					layered = 1;
 				}
-				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &layers, &from_layers);
-				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &layers, &to_layers);
-				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
+				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &under_layers, &from_layers);
+				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &under_layers, &to_layers);
+				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &under_layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
 				    to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0, group, share, &layers);
 				continue;
 			}
