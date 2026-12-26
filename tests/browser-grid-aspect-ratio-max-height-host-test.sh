@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks transferred max-height and min-height constraints through aspect-ratio
 # on grid items for both pixel and percentage limits, plus non-target guards,
-# the content minimum width of an item with vertical text, and a percentage
-# maximum height on items with content.
+# the content minimum width of an item with vertical text, a percentage
+# maximum height on items with content, and that nested such grids are laid
+# out in a time that does not double with each level.
 # Last line: browser-grid-aspect-ratio-max-height-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-grid-aspect-ratio-max-height-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -59,6 +60,32 @@ PAGE
 
 timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=800 "$work/page.html" > "$work/out" 2>&1
 grep -o 'AR .*' "$work/out" > "$work/actual"
+
+# Grids nested 14 deep: a second layout at each level would take thousands of
+# times as long as one, and pass the time limit.
+open='<div class="g" style="height:100px"><div class="i" style="aspect-ratio:2;max-height:20%;align-self:end">'
+nest=
+close=
+level=0
+while [ "$level" -lt 14 ]; do
+	nest=$nest$open
+	close=$close'</div></div>'
+	level=$((level + 1))
+done
+cat > "$work/nest.html" <<PAGE
+<!DOCTYPE html><meta charset="utf-8"><title>grid-nested</title>
+<style>body{margin:0;font:16px/20px monospace}.g{display:grid;width:300px}.b{width:50px;height:30px}</style>
+$nest<div class="b"></div>$close
+<script>
+const items = document.querySelectorAll('.i');
+for (const n of [0, items.length - 1]) {
+	const c = items[n].getBoundingClientRect();
+	console.log('AR nest' + n + ' ' + c.width.toFixed(1) + ',' + c.height.toFixed(1));
+}
+</script>
+PAGE
+timeout 10 "$browser" --run --settle-ms=300 --width=400 --height=800 "$work/nest.html" > "$work/nest.out" 2>&1
+grep -o 'AR nest.*' "$work/nest.out" >> "$work/actual"
 cat > "$work/expected" <<'EXPECTED'
 AR r1 0.0,0.0,150.0,75.0
 AR r2 0.0,0.0,150.0,75.0
@@ -77,6 +104,8 @@ AR r14 0.0,0.0,80.0,40.0
 AR r15 0.0,0.0,50.0,29.0
 AR r16 0.0,160.0,80.0,40.0
 AR r16-child 20.0
+AR nest0 60.0,30.0
+AR nest13 60.0,30.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-grid-aspect-ratio-max-height-host-test: PASS"

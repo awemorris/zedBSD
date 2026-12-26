@@ -147,6 +147,7 @@ static layout_unit grid_fixed_row_gap(const struct layout_tree *tree, const stru
 static int grid_ratio_width(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit gap, layout_unit *width);
 static int grid_ratio_width_floored(const struct layout_box *item);
 static int grid_ratio_content_width(struct layout_tree *tree, struct layout_box *item, struct css_style *own, layout_unit *width);
+static layout_unit grid_ratio_sized_height(const struct css_style *own, layout_unit sized_width, layout_unit frame);
 static int grid_content_stretches(int value);
 static int grid_ratio_floor(struct layout_tree *tree, struct layout_box *item, int grows, layout_unit frame, layout_unit margins, layout_unit *width);
 
@@ -4399,6 +4400,27 @@ grid_ratio_content_width(
 }
 
 /*
+ * Gives the content height a style's ratio makes of a width, which is measured in the box the style's box-sizing names; the
+ * frame is the item's padding and border down its height.
+ */
+static layout_unit
+grid_ratio_sized_height(
+	const struct css_style *own,
+	layout_unit sized_width,
+	layout_unit frame)
+{
+	layout_unit height;
+
+	/* The ratio relates the box the width is in. */
+	height = (layout_unit)((float)sized_width / own->aspect_ratio);
+	if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+		height -= frame;
+
+	/* Succeeded: the content box's height. */
+	return height;
+}
+
+/*
  * Lays an item out as a block in its area's width. An auto-width item
  * stretches by default; non-stretch self-alignment uses its max-content
  * width capped by the area. Its style is put back afterwards.
@@ -5296,11 +5318,16 @@ grid_relay_item(
 	}
 	/*
 	 * A box with a ratio keeps its automatic minimum at first, or the ratio's height would cut its content: a minimum of
-	 * nothing is what lets percentages inside resolve against that height, which the second layout below gives.
+	 * nothing is what lets percentages inside resolve against that height, which the second layout below gives.  A maximum
+	 * no taller than the ratio's height leaves the content nothing to make taller, so such a box is laid out once: two
+	 * layouts at every level of nested grids would take time that doubles with each.
 	 */
 	if (limited && own->aspect_ratio > 0.0f && saved.min_height.unit == CSS_UNIT_AUTO) {
-		own->min_height = saved.min_height;
-		auto_floor = 1;
+		ratio_floor = grid_ratio_sized_height(own, layout_from_px(own->width.value), frame);
+		if (saved.max_height.unit == CSS_UNIT_NONE || maximum_height > ratio_floor) {
+			own->min_height = saved.min_height;
+			auto_floor = 1;
+		}
 	}
 	own->margin[CSS_LEFT].unit = CSS_UNIT_PX;
 	own->margin[CSS_LEFT].value = layout_to_px(item->margin[CSS_LEFT]);
@@ -5318,10 +5345,10 @@ grid_relay_item(
 	/* A height the content did not make taller than the ratio's is laid out again with no minimum. */
 	if (error == 0 && auto_floor) {
 		/* The ratio relates the border boxes when the box was given in them. */
+		bound = item->width;
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
-			ratio_floor = (layout_unit)((float)(item->width + side) / own->aspect_ratio) - frame;
-		else
-			ratio_floor = (layout_unit)((float)item->width / own->aspect_ratio);
+			bound += side;
+		ratio_floor = grid_ratio_sized_height(own, bound, frame);
 		if (item->height <= ratio_floor) {
 			own->min_height.unit = CSS_UNIT_PX;
 			own->min_height.value = 0;
