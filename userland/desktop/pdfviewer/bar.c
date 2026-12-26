@@ -23,8 +23,13 @@
 
 #include "window.h"
 
+#include "userland/desktop/paths.h"
+
 #include <stdio.h>
 #include <string.h>
+
+/* The fallback font for characters the viewer's font lacks. */
+#define BAR_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
 /* The field's id among the panel's widgets. */
 #define BAR_FIELD		1U
@@ -56,8 +61,8 @@ pv_bar_open(
 	if (bar->ui == NULL)
 		return ENOMEM;
 
-	/* The font, the viewer's. */
-	error = kl_text_open(&bar->text, path, NULL);
+	/* The font, the viewer's, with the desktop's fallback. */
+	error = kl_text_open(&bar->text, path, BAR_FALLBACK_FONT);
 	if (error != 0) {
 		pv_log("BAR font-missing path=%s error=%d", path, error);
 		return 0;
