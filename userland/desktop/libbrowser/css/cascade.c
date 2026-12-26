@@ -535,6 +535,15 @@ struct cascade_animation_layers {
 	unsigned int mask_written;
 };
 
+/*
+ * One keyframe's offset and original index while grouping CSS keyframes
+ * that share an offset, timing function, and composition mode.
+ */
+struct cascade_keyframe_slot {
+	float offset;
+	size_t index;
+};
+
 /* The kinds of the texts kept parsed: one presentational hint's declaration, and a style attribute's. */
 enum cascade_hint_kind {
 	CASCADE_HINT_PRESENTATIONAL,
@@ -652,7 +661,7 @@ struct cascade_work {
 	const struct css_declaration *anim_customs[CASCADE_ANIM_CUSTOMS];
 	int anim_custom_count;
 	int anim_custom_again;
-	/* The values the animations mix of registered custom properties, as declarations anim_customs points at (by the same place). */
+	/* The declarations anim_customs points at, by the same place: a mix of a registered custom property's values, or a copy of a keyframe's. */
 	struct css_declaration anim_mixed[CASCADE_ANIM_CUSTOMS];
 	struct css_token anim_mixed_tokens[CASCADE_ANIM_CUSTOMS][CASCADE_ANIM_MIXED_TOKENS];
 	/*
@@ -1672,6 +1681,11 @@ static void cascade_animation_flush(struct css_engine *engine, struct css_style 
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
+static int cascade_keyframe_slot_cmp(const void *left, const void *right);
+static int cascade_keyframe_timing_equal(const struct vm_string *a, const struct vm_string *b);
+static void cascade_keyframe_meta(const struct css_keyframe *frame, const struct css_animation *animation, const struct vm_string **timing_out, int *composite_out);
+static int cascade_keyframes_written_later(const struct css_keyframes_rule *rule, size_t place, const struct css_declaration *declaration);
+static const struct css_keyframes_rule *cascade_keyframes_merged(const struct css_keyframes_rule *rule, const struct css_animation *animation, struct wb_arena *arena);
 static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
@@ -24948,6 +24962,7 @@ cascade_animation_opacity(
 {
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
+	const struct css_keyframe *to_frame;
 	float from;
 	float to;
 	float from_offset;
@@ -24963,6 +24978,9 @@ cascade_animation_opacity(
 	from_offset = 0.0f;
 	to_offset = 1.0f;
 	from_frame = NULL;
+	to_frame = NULL;
+
+	/* The interval begins at the last keyframe before the progress and ends at the first after it; a keyframe's later value wins. */
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
 		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
@@ -24977,13 +24995,14 @@ cascade_animation_opacity(
 			}
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
-			if (frame->offset <= progress && frame->offset >= from_offset) {
+			if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
 				from_offset = frame->offset;
 				from_frame = frame;
 				from = scratch->opacity;
 			}
-			if (frame->offset >= progress && frame->offset <= to_offset) {
+			if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset || frame == to_frame)) {
 				to_offset = frame->offset;
+				to_frame = frame;
 				to = scratch->opacity;
 			}
 		}
@@ -28200,7 +28219,10 @@ cascade_animation_customs(
 			shown = cascade_keyframe_custom(chosen, declaration->custom_name);
 			if (slot == engine->work.anim_custom_count)
 				engine->work.anim_custom_count++;
-			engine->work.anim_customs[slot] = shown;
+
+			/* The place holds the declaration by value, as a mix does; the cascade reads it when it is computed again. */
+			engine->work.anim_mixed[slot] = *shown;
+			engine->work.anim_customs[slot] = &engine->work.anim_mixed[slot];
 		}
 	}
 }
@@ -28267,6 +28289,378 @@ cascade_keyframes_resolved(
 		frames[index].declaration_count = list.count;
 	}
 	wb_vector_release(&list);
+	return copy;
+}
+
+/* Compares two keyframe slots by offset, preserving original index order on ties. */
+static int
+cascade_keyframe_slot_cmp(
+	const void *left,
+	const void *right)
+{
+	const struct cascade_keyframe_slot *a;
+	const struct cascade_keyframe_slot *b;
+
+	a = left;
+	b = right;
+	if (a->offset < b->offset)
+		return -1;
+	if (a->offset > b->offset)
+		return 1;
+	if (a->index < b->index)
+		return -1;
+	if (a->index > b->index)
+		return 1;
+
+	/* Equal slots preserve original order. */
+	return 0;
+}
+
+/* Reports whether two effective keyframe timing functions match (NULL is the default ease). */
+static int
+cascade_keyframe_timing_equal(
+	const struct vm_string *a,
+	const struct vm_string *b)
+{
+	if (a == b)
+		return 1;
+	if (a == NULL)
+		return vm_string_equal_ascii(b, "ease");
+	if (b == NULL)
+		return vm_string_equal_ascii(a, "ease");
+
+	/* Both pointers are non-NULL strings; compare their contents. */
+	return vm_string_equal(a, b);
+}
+
+/* Extracts a keyframe's effective timing function and explicit composition (-1 if unspecified). */
+static void
+cascade_keyframe_meta(
+	const struct css_keyframe *frame,
+	const struct css_animation *animation,
+	const struct vm_string **timing_out,
+	int *composite_out)
+{
+	const struct css_declaration *declaration;
+	const struct vm_string *timing;
+	size_t index;
+	int composite;
+
+	/* Unspecified timing inherits the animation's; unspecified composition stays distinct from replace. */
+	timing = animation->timing;
+	composite = -1;
+	for (index = 0; index < frame->declaration_count; index++) {
+		declaration = &frame->declarations[index];
+		if (declaration->property == CSS_PROP_ANIMATION_TIMING_FUNCTION && declaration->value.kind == CSS_VALUE_KEYWORD)
+			timing = declaration->value.keyword == 2 ? declaration->value.ident : NULL;
+		if (declaration->property == CSS_PROP_ANIMATION_COMPOSITION && declaration->value.kind == CSS_VALUE_KEYWORD)
+			composite = cascade_composite_item(declaration->value.keyword == 2 ? declaration->value.ident : NULL, 0);
+	}
+	*timing_out = timing;
+	*composite_out = composite;
+}
+
+/* Tells whether a keyframe written after the one at a place, at the same offset, writes a declaration's property (a custom property's by its name). */
+static int
+cascade_keyframes_written_later(
+	const struct css_keyframes_rule *rule,
+	size_t place,
+	const struct css_declaration *declaration)
+{
+	const struct css_declaration *later;
+	size_t index;
+	size_t at;
+
+	/* Every later keyframe of the offset counts, whatever its timing and composition. */
+	for (index = place + 1U; index < rule->frame_count; index++) {
+		if (rule->frames[index].offset != rule->frames[place].offset)
+			continue;
+		for (at = 0; at < rule->frames[index].declaration_count; at++) {
+			later = &rule->frames[index].declarations[at];
+			if (later->property != declaration->property)
+				continue;
+			if (declaration->property != CSS_PROP_CUSTOM)
+				return 1;
+			if (vm_string_equal(later->custom_name, declaration->custom_name))
+				return 1;
+		}
+	}
+
+	/* Succeeded: no later keyframe of the offset writes it. */
+	return 0;
+}
+
+/*
+ * Merges CSS keyframes in rule that share the same offset, effective timing
+ * function, and explicit composition into one keyframe placed at the last
+ * member's position.  A declaration of an earlier member gives way to any
+ * later keyframe of the offset that writes its property, except one that
+ * waits for var().  Returns rule unchanged when nothing merges or on OOM.
+ */
+static const struct css_keyframes_rule *
+cascade_keyframes_merged(
+	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
+	struct wb_arena *arena)
+{
+	struct cascade_keyframe_slot slots_buf[256];
+	size_t target_buf[256];
+	size_t head_buf[256];
+	size_t next_buf[256];
+	const struct vm_string *timing_buf[256];
+	int comp_buf[256];
+	unsigned char grouped_buf[256];
+	struct cascade_keyframe_slot *slots;
+	size_t *target;
+	size_t *head;
+	size_t *next;
+	const struct vm_string **timings;
+	int *comps;
+	unsigned char *grouped;
+	struct css_keyframes_rule *copy;
+	struct css_keyframe *frames;
+	struct css_declaration *declarations;
+	unsigned char seen_prop[(CSS_PROP_COUNT + 7) / 8];
+	size_t n;
+	size_t i;
+	size_t run_start;
+	size_t run_end;
+	size_t a;
+	size_t b;
+	size_t tail;
+	size_t merged_count;
+	size_t out;
+	size_t cur;
+	size_t total_decls;
+	size_t d;
+	size_t e;
+	size_t kept;
+	int strictly_increasing;
+	int non_decreasing;
+	int heap_alloc;
+	int dup;
+	int prop;
+
+	/* Fewer than two keyframes cannot have duplicate offsets. */
+	if (rule == NULL || rule->frame_count < 2U)
+		return rule;
+
+	/* Fast path: strictly increasing offsets have no duplicates to merge. */
+	n = rule->frame_count;
+	strictly_increasing = 1;
+	non_decreasing = 1;
+	for (i = 1U; i < n; i++) {
+		if (rule->frames[i].offset <= rule->frames[i - 1U].offset)
+			strictly_increasing = 0;
+		if (rule->frames[i].offset < rule->frames[i - 1U].offset)
+			non_decreasing = 0;
+	}
+	if (strictly_increasing)
+		return rule;
+
+	/* Uses stack scratch for typical rules and falls back to heap for large rules. */
+	heap_alloc = n > 256U;
+	if (!heap_alloc) {
+		slots = slots_buf;
+		target = target_buf;
+		head = head_buf;
+		next = next_buf;
+		timings = timing_buf;
+		comps = comp_buf;
+		grouped = grouped_buf;
+	} else {
+		slots = malloc(n * sizeof(*slots));
+		target = malloc(n * sizeof(*target));
+		head = malloc(n * sizeof(*head));
+		next = malloc(n * sizeof(*next));
+		timings = malloc(n * sizeof(*timings));
+		comps = malloc(n * sizeof(*comps));
+		grouped = malloc(n * sizeof(*grouped));
+		if (slots == NULL || target == NULL || head == NULL || next == NULL ||
+		    timings == NULL || comps == NULL || grouped == NULL) {
+			free(slots);
+			free(target);
+			free(head);
+			free(next);
+			free(timings);
+			free(comps);
+			free(grouped);
+			return rule;
+		}
+	}
+
+	/* Initializes per-frame grouping links and sorts slots by offset when out of order. */
+	for (i = 0U; i < n; i++) {
+		slots[i].offset = rule->frames[i].offset;
+		slots[i].index = i;
+		target[i] = i;
+		head[i] = i;
+		next[i] = n;
+		grouped[i] = 0;
+	}
+	if (!non_decreasing)
+		qsort(slots, n, sizeof(*slots), cascade_keyframe_slot_cmp);
+
+	/* Groups contiguous same-offset keyframes that share timing and explicit composition. */
+	merged_count = 0U;
+	for (run_start = 0U; run_start < n; run_start = run_end) {
+		run_end = run_start + 1U;
+		while (run_end < n && slots[run_end].offset == slots[run_start].offset)
+			run_end++;
+		if (run_end - run_start < 2U)
+			continue;
+
+		for (a = run_start; a < run_end; a++)
+			cascade_keyframe_meta(&rule->frames[slots[a].index], animation, &timings[a], &comps[a]);
+
+		for (a = run_start; a < run_end; a++) {
+			if (grouped[a])
+				continue;
+			tail = slots[a].index;
+			for (b = a + 1U; b < run_end; b++) {
+				if (grouped[b] || comps[b] != comps[a])
+					continue;
+				if (!cascade_keyframe_timing_equal(timings[a], timings[b]))
+					continue;
+				next[tail] = slots[b].index;
+				tail = slots[b].index;
+				grouped[b] = 1;
+				merged_count++;
+			}
+			if (tail != slots[a].index) {
+				head[tail] = slots[a].index;
+				for (cur = slots[a].index; cur != tail; cur = next[cur])
+					target[cur] = tail;
+			}
+		}
+	}
+
+	/* Returns the original rule when no keyframes actually merged. */
+	if (merged_count == 0U) {
+		if (heap_alloc) {
+			free(slots);
+			free(target);
+			free(head);
+			free(next);
+			free(timings);
+			free(comps);
+			free(grouped);
+		}
+		return rule;
+	}
+
+	/* Allocates the merged rule and frame array in the temporary cascade arena. */
+	copy = wb_arena_alloc(arena, sizeof(*copy));
+	frames = wb_arena_alloc(arena, (n - merged_count) * sizeof(*frames));
+	if (copy == NULL || frames == NULL) {
+		if (heap_alloc) {
+			free(slots);
+			free(target);
+			free(head);
+			free(next);
+			free(timings);
+			free(comps);
+			free(grouped);
+		}
+		return rule;
+	}
+
+	/* Emits surviving keyframes in order, merging declarations for grouped survivors. */
+	out = 0U;
+	for (i = 0U; i < n; i++) {
+		if (target[i] != i)
+			continue;
+		if (head[i] == i) {
+			frames[out++] = rule->frames[i];
+			continue;
+		}
+		total_decls = 0U;
+		for (cur = head[i]; cur != n; cur = next[cur])
+			total_decls += rule->frames[cur].declaration_count;
+		declarations = wb_arena_alloc(arena, total_decls * sizeof(*declarations) + 1U);
+		if (declarations == NULL) {
+			if (heap_alloc) {
+				free(slots);
+				free(target);
+				free(head);
+				free(next);
+				free(timings);
+				free(comps);
+				free(grouped);
+			}
+			return rule;
+		}
+		/* Copies the group's declarations in order, leaving out an earlier member's that a later keyframe of the offset writes. */
+		d = 0U;
+		for (cur = head[i]; cur != n; cur = next[cur]) {
+			for (a = 0U; a < rule->frames[cur].declaration_count; a++) {
+				prop = rule->frames[cur].declarations[a].property;
+				dup = 0;
+				if (cur != i && prop != CSS_PROP_PENDING)
+					dup = cascade_keyframes_written_later(rule, cur, &rule->frames[cur].declarations[a]);
+				if (!dup)
+					declarations[d++] = rule->frames[cur].declarations[a];
+			}
+		}
+		total_decls = d;
+
+		/* Drops earlier declarations of the same property except custom and pending ones. */
+		if (total_decls <= 8U) {
+			kept = 0U;
+			for (d = 0U; d < total_decls; d++) {
+				prop = declarations[d].property;
+				dup = 0;
+				if (prop != CSS_PROP_CUSTOM && prop != CSS_PROP_PENDING) {
+					for (e = d + 1U; e < total_decls; e++) {
+						if (declarations[e].property == prop) {
+							dup = 1;
+							break;
+						}
+					}
+				}
+				if (!dup)
+					declarations[kept++] = declarations[d];
+			}
+		} else {
+			memset(seen_prop, 0, sizeof(seen_prop));
+			for (d = total_decls; d > 0U; d--) {
+				prop = declarations[d - 1U].property;
+				if (prop == CSS_PROP_CUSTOM || prop == CSS_PROP_PENDING)
+					continue;
+				if (prop >= 0 && prop < CSS_PROP_COUNT) {
+					if ((seen_prop[prop / 8] & (1U << (prop % 8))) != 0)
+						declarations[d - 1U].property = CSS_PROP_COUNT;
+					else
+						seen_prop[prop / 8] |= (unsigned char)(1U << (prop % 8));
+				}
+			}
+			kept = 0U;
+			for (d = 0U; d < total_decls; d++) {
+				if (declarations[d].property != CSS_PROP_COUNT)
+					declarations[kept++] = declarations[d];
+			}
+		}
+
+		frames[out] = rule->frames[i];
+		frames[out].declarations = declarations;
+		frames[out].declaration_count = kept;
+		out++;
+	}
+
+	if (heap_alloc) {
+		free(slots);
+		free(target);
+		free(head);
+		free(next);
+		free(timings);
+		free(comps);
+		free(grouped);
+	}
+
+	/* Publishes the merged copy without modifying the original CSSOM rule. */
+	*copy = *rule;
+	copy->frames = frames;
+	copy->frame_count = out;
 	return copy;
 }
 
@@ -28358,8 +28752,16 @@ cascade_animation(
 	wb_arena_init(&resolved, 0);
 	for (index = 0; index < count; index++) {
 		given[index] = rules[index];
-		if (rules[index] != NULL)
+		if (rules[index] != NULL) {
 			rules[index] = cascade_keyframes_resolved(engine, style, rules[index], &resolved);
+			if (rules[index] == given[index]) {
+				rules[index] = cascade_keyframes_merged(rules[index], &animations[index], &resolved);
+				given[index] = rules[index];
+			} else {
+				rules[index] = cascade_keyframes_merged(rules[index], &animations[index], &resolved);
+				given[index] = cascade_keyframes_merged(given[index], &animations[index], &resolved);
+			}
+		}
 	}
 	for (index = count; index < total; index++)
 		given[index] = rules[index];
