@@ -1402,6 +1402,8 @@ static int cascade_write_token(struct wb_units *out, const struct css_token *tok
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
+static float cascade_zoom_factor(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, int *has_pending);
+static void cascade_zoom_scale_inherited(struct css_style *style, float factor);
 static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
 static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
@@ -6572,6 +6574,104 @@ cascade_author_decorates(
 	return 0;
 }
 
+/* Computes the winning zoom factor from the cascade list, honoring CSS-wide keywords and reverts. */
+static float
+cascade_zoom_factor(
+	struct css_engine *engine,
+	const struct css_style *style,
+	const struct css_style *parent,
+	const struct cascade_match *matches,
+	size_t count,
+	int *has_pending)
+{
+	const struct cascade_match *applied;
+	struct css_length zoom_ratio;
+	float basis_zoom;
+	float zoom_factor;
+	float zoom_rel;
+	size_t index;
+	int kind;
+
+	/* Walks the cascade list in order so later declarations override earlier ones. */
+	zoom_rel = 1.0f;
+	for (index = 0; index < count; index++) {
+		if (matches[index].declaration->property == CSS_PROP_PENDING) {
+			if (has_pending != NULL)
+				*has_pending = 1;
+			continue;
+		}
+		if (matches[index].declaration->property != CSS_PROP_ZOOM)
+			continue;
+
+		/* Resolves revert and revert-layer before inspecting the value. */
+		applied = cascade_reverted(style, matches, index);
+		kind = applied->declaration->value.kind;
+		if (kind == CSS_VALUE_INHERIT) {
+			zoom_rel = parent != NULL ? parent->zoom : 1.0f;
+		} else if (kind == CSS_VALUE_INITIAL ||
+		    kind == CSS_VALUE_UNSET ||
+		    cascade_reverts(applied)) {
+			zoom_rel = 1.0f;
+		} else if (kind == CSS_VALUE_LENGTH &&
+		    applied->declaration->value.unit == CSS_DUNIT_CALC &&
+		    applied->declaration->value.calc != NULL) {
+			basis_zoom = parent != NULL ? parent->zoom_eff : engine->base_zoom;
+			engine->work.zoom_eff = basis_zoom;
+			zoom_ratio = cascade_calc_top(engine, applied->declaration->value.calc, style->font_size, 0.0f);
+			zoom_factor = basis_zoom != 0.0f ? zoom_ratio.value / basis_zoom : zoom_ratio.value;
+			if (!isnan(zoom_factor) && zoom_factor > 0.0f) {
+				zoom_rel = zoom_factor;
+			} else {
+				zoom_rel = 1.0f;
+			}
+		} else if (applied->declaration->value.number > 0.0f) {
+			zoom_rel = applied->declaration->value.number;
+		}
+	}
+
+	/* Reports the winning relative zoom factor. */
+	return zoom_rel;
+}
+
+/* Scales inherited pixel lengths from the parent's zoom space into the element's own zoom space. */
+static void
+cascade_zoom_scale_inherited(
+	struct css_style *style,
+	float factor)
+{
+	int shadow;
+
+	/* Scales each inherited pixel-valued property by the relative zoom change. */
+	style->font_size *= factor;
+	if (style->line_height.unit == CSS_UNIT_PX)
+		style->line_height.value *= factor;
+	if (style->text_indent.unit == CSS_UNIT_PX)
+		style->text_indent.value *= factor;
+	if (style->letter_spacing.unit == CSS_UNIT_PX)
+		style->letter_spacing.value *= factor;
+	if (style->word_spacing.unit == CSS_UNIT_PX)
+		style->word_spacing.value *= factor;
+	if (style->text_underline_offset.unit == CSS_UNIT_PX)
+		style->text_underline_offset.value *= factor;
+	if (style->text_target.line_height.unit == CSS_UNIT_PX)
+		style->text_target.line_height.value *= factor;
+	if (style->text_target.text_indent.unit == CSS_UNIT_PX)
+		style->text_target.text_indent.value *= factor;
+	if (style->text_target.letter_spacing.unit == CSS_UNIT_PX)
+		style->text_target.letter_spacing.value *= factor;
+	if (style->text_target.word_spacing.unit == CSS_UNIT_PX)
+		style->text_target.word_spacing.value *= factor;
+	if (style->tab_size.unit == CSS_UNIT_PX)
+		style->tab_size.value *= factor;
+	style->border_spacing[0] *= factor;
+	style->border_spacing[1] *= factor;
+	for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
+		style->text_shadows[shadow].x *= factor;
+		style->text_shadows[shadow].y *= factor;
+		style->text_shadows[shadow].blur *= factor;
+	}
+}
+
 /* Computes the style of an element, or of one of its pseudo-elements, in the cascade. */
 static int
 cascade_compute(
@@ -6608,18 +6708,17 @@ cascade_compute(
 	float root_zoom;
 	float root_line;
 	float root_line_had;
-	struct css_length zoom_ratio;
-	float basis_zoom;
 	const struct css_style *body;
-	float zoom_factor;
+	float resolved_zoom;
+	float zoom_scale;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
 	int is_root;
+	int has_pending;
 	int error;
 	int side;
 	int kind;
-	int shadow;
 
 	/* The whole cascade and its parts are timed when the engine was told where to add the times. */
 	mark = cascade_clock(engine);
@@ -6829,25 +6928,9 @@ cascade_compute(
 	}
 
 	/* The zoom: the winning declaration's factor, and the product with the ancestors'. */
-	engine->work.zoom_rel = 1.0f;
 	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
-	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property != CSS_PROP_ZOOM ||
-		    matches[index].declaration->value.kind == CSS_VALUE_INHERIT)
-			continue;
-		if (matches[index].declaration->value.kind == CSS_VALUE_LENGTH &&
-		    matches[index].declaration->value.unit == CSS_DUNIT_CALC &&
-		    matches[index].declaration->value.calc != NULL) {
-			basis_zoom = parent != NULL ? parent->zoom_eff : engine->base_zoom;
-			engine->work.zoom_eff = basis_zoom;
-			zoom_ratio = cascade_calc_top(engine, matches[index].declaration->value.calc, style->font_size, 0.0f);
-			zoom_factor = basis_zoom != 0.0f ? zoom_ratio.value / basis_zoom : zoom_ratio.value;
-			if (!isnan(zoom_factor) && zoom_factor > 0.0f)
-				engine->work.zoom_rel = zoom_factor;
-		} else if (matches[index].declaration->value.number > 0.0f) {
-			engine->work.zoom_rel = matches[index].declaration->value.number;
-		}
-	}
+	has_pending = 0;
+	engine->work.zoom_rel = cascade_zoom_factor(engine, style, parent, matches, list.count, &has_pending);
 	engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
 	style->zoom_eff = engine->work.zoom_eff;
 	style->zoom_base = engine->base_zoom;
@@ -6864,37 +6947,8 @@ cascade_compute(
 	}
 	if ((engine->work.zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
 		style->font_size *= engine->work.zoom_rel * engine->base_zoom;
-	if (engine->work.zoom_rel != 1.0f && parent != NULL) {
-		/* What the element inherits is in the parent's zoom: it is scaled to its own. */
-		style->font_size *= engine->work.zoom_rel;
-		if (style->line_height.unit == CSS_UNIT_PX)
-			style->line_height.value *= engine->work.zoom_rel;
-		if (style->text_indent.unit == CSS_UNIT_PX)
-			style->text_indent.value *= engine->work.zoom_rel;
-		if (style->letter_spacing.unit == CSS_UNIT_PX)
-			style->letter_spacing.value *= engine->work.zoom_rel;
-		if (style->word_spacing.unit == CSS_UNIT_PX)
-			style->word_spacing.value *= engine->work.zoom_rel;
-		if (style->text_underline_offset.unit == CSS_UNIT_PX)
-			style->text_underline_offset.value *= engine->work.zoom_rel;
-		if (style->text_target.line_height.unit == CSS_UNIT_PX)
-			style->text_target.line_height.value *= engine->work.zoom_rel;
-		if (style->text_target.text_indent.unit == CSS_UNIT_PX)
-			style->text_target.text_indent.value *= engine->work.zoom_rel;
-		if (style->text_target.letter_spacing.unit == CSS_UNIT_PX)
-			style->text_target.letter_spacing.value *= engine->work.zoom_rel;
-		if (style->text_target.word_spacing.unit == CSS_UNIT_PX)
-			style->text_target.word_spacing.value *= engine->work.zoom_rel;
-		if (style->tab_size.unit == CSS_UNIT_PX)
-			style->tab_size.value *= engine->work.zoom_rel;
-		style->border_spacing[0] *= engine->work.zoom_rel;
-		style->border_spacing[1] *= engine->work.zoom_rel;
-		for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
-			style->text_shadows[shadow].x *= engine->work.zoom_rel;
-			style->text_shadows[shadow].y *= engine->work.zoom_rel;
-			style->text_shadows[shadow].blur *= engine->work.zoom_rel;
-		}
-	}
+	if (engine->work.zoom_rel != 1.0f && parent != NULL)
+		cascade_zoom_scale_inherited(style, engine->work.zoom_rel);
 
 	engine->work.line_px = cascade_line_pixels(style);
 
@@ -6920,6 +6974,30 @@ cascade_compute(
 
 	/* The list may have been rebuilt. */
 	matches = list.items;
+
+	/* Re-evaluates the zoom factor when a var() declaration resolved to zoom. */
+	if (has_pending != 0) {
+		resolved_zoom = cascade_zoom_factor(engine, style, parent, matches, list.count, NULL);
+		if (resolved_zoom != engine->work.zoom_rel) {
+			zoom_scale = resolved_zoom / engine->work.zoom_rel;
+			engine->work.zoom_rel = resolved_zoom;
+			engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
+			style->zoom_eff = engine->work.zoom_eff;
+			for (side = 0; side < 4; side++) {
+				style->border_width[side] = style->zoom_eff != 1.0f ? cascade_snap_line_width(3.0f * style->zoom_eff) : 3.0f;
+				style->border_width_cascaded[side] = style->border_width[side];
+			}
+			style->outline_width = style->zoom_eff != 1.0f ? cascade_snap_line_width(3.0f * style->zoom_eff) : 3.0f;
+			style->outline_width_cascaded = style->outline_width;
+			style->column_rule_width = style->zoom_eff != 1.0f ? cascade_snap_line_width(3.0f * style->zoom_eff) : 3.0f;
+			if (parent == NULL) {
+				style->font_size *= zoom_scale;
+			} else {
+				cascade_zoom_scale_inherited(style, zoom_scale);
+			}
+			engine->work.line_px = cascade_line_pixels(style);
+		}
+	}
 
 	/*
 	 * The final inherited flow determines which physical edge every logical margin uses, and the axes of
