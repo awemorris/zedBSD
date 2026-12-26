@@ -121,6 +121,7 @@ enum rv_op {
 	RV_TLS_LE, RV_TLS_IE, RV_TLS_GD,
 	RV_ASM,		/* an inline assembly statement: the description is cg_inst.inline_asm; no operands */
 	RV_TRAP,	/* ebreak: no operands */
+	RV_MULHU, RV_MULH,
 	RV_OP_LIMIT
 };
 

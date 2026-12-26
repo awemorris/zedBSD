@@ -47,7 +47,7 @@ static const char *const opcode_names[X64_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS", "FUCOMIP", "FPOP",
 	"FNSTCW", "FLDCW",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_ADD", "LOCK_AND", "LOCK_OR", "LOCK_XOR",
-	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2"
+	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2", "MUL1", "IMUL1"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3567,7 +3567,9 @@ static const struct info_row info_rows[] = {
 	{ X64_LOCK_XOR, 0, CG_USE, 0, 0, 0, 0, 0, 0 },
 	{ X64_MFENCE, 0, 0, 0, 0, 0, 0, 0, 0 },
 	{ X64_FS_BASE, CG_DEF, 0, 0, 0, 0, 0, 0, 0 },
-	{ X64_UD2, 0, 0, 0, 0, 0, 0, 0, 0 }
+	{ X64_UD2, 0, 0, 0, 0, 0, 0, 0, 0 },
+	{ X64_MUL1, CG_USE | CG_DEF, CG_DEF, CG_USE, X64_RAX, X64_RDX, 0, 0, 0 },
+	{ X64_IMUL1, CG_USE | CG_DEF, CG_DEF, CG_USE, X64_RAX, X64_RDX, 0, 0, 0 }
 };
 
 /* Counts the registers of a CG_REG_NONE-terminated list; a NULL list is empty. */
@@ -4197,6 +4199,23 @@ test_lower_retaddr(void)
 	};
 
 	expect_function("return address", ir, "f", -1, expected);
+	{
+		static const char *const mulh_ir[] = {
+			"func $h global (i64 v1, i64 v2) -> i64 {",
+			"b0:",
+			"  v3 = mulhu.i64 v1, v2",
+			"  v4 = mulhs.i64 v3, v2",
+			"  ret v4",
+			"}",
+			NULL
+		};
+		struct fixture fx;
+
+		fixture_parse(&fx, mulh_ir);
+		if (fx.parsed)
+			fixture_lower(&fx, "h");
+		fixture_close(&fx);
+	}
 }
 
 /* One operand a hand-written expectation of an inline assembly statement: its kind, register, size and constant. */

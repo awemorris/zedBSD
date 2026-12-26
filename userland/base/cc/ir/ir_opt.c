@@ -1581,6 +1581,8 @@ position_allows(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_ICMP:
 		return index < 2;
 
@@ -2094,6 +2096,8 @@ inst_has_side_effect(
 	case IR_ASHR:
 	case IR_NEG:
 	case IR_NOT:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:
@@ -3118,9 +3122,45 @@ int_binary_value(
 	enum zc_int_status status;
 	uint64_t minimum;
 	uint64_t result;
+	uint64_t a_lo;
+	uint64_t a_hi;
+	uint64_t b_lo;
+	uint64_t b_hi;
+	uint64_t p0;
+	uint64_t p1;
+	uint64_t p2;
+	uint64_t p3;
+	uint64_t mid;
 	unsigned width;
 	int is_signed;
 	int divides;
+
+	/* High-half 64x64->128 multiplication computed with four 32-bit products. */
+	if (op == IR_MULHU || op == IR_MULHS) {
+		if (type != IR_I64)
+			return 0;
+
+		a_lo = left & 0xffffffffUL;
+		a_hi = left >> 32;
+		b_lo = right & 0xffffffffUL;
+		b_hi = right >> 32;
+		p0 = a_lo * b_lo;
+		p1 = a_lo * b_hi;
+		p2 = a_hi * b_lo;
+		p3 = a_hi * b_hi;
+		mid = (p0 >> 32) + (p1 & 0xffffffffUL) + (p2 & 0xffffffffUL);
+		result = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+		if (op == IR_MULHS) {
+			if ((left >> 63) != 0)
+				result -= right;
+
+			if ((right >> 63) != 0)
+				result -= left;
+		}
+
+		*value = result;
+		return 1;
+	}
 
 	/* Chooses the arithmetic operation and whether the operands are read as signed. */
 	is_signed = 0;
@@ -3341,6 +3381,8 @@ fold_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_MULHU:
+	case IR_MULHS:
 		have_left = operand_constant(&inst->a[0], inst->type, known, is_known, &left);
 		have_right = operand_constant(&inst->a[1], inst->type, known, is_known, &right);
 		if (!have_left || !have_right)
@@ -3909,6 +3951,8 @@ canonicalize_commutative(
 	switch (inst->op) {
 	case IR_ADD:
 	case IR_MUL:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_AND:
 	case IR_OR:
 	case IR_XOR:
@@ -4422,6 +4466,8 @@ cse_is_candidate(
 	case IR_ASHR:
 	case IR_NEG:
 	case IR_NOT:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:

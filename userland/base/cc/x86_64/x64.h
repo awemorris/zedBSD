@@ -85,6 +85,8 @@ enum x64_op {
 	X64_ASM,
 	/* ud2: no operands; the trap of __builtin_trap */
 	X64_UD2,
+	/* One-operand 64-bit mul/imul (rax * op[2] -> rdx:rax). */
+	X64_MUL1, X64_IMUL1,
 	X64_OP_LIMIT
 };
 

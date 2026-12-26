@@ -426,6 +426,7 @@ tests/ppcdec.h
 tests/run-c90.sh
 tests/run-cmake.sh
 tests/run-diff.sh
+tests/run-divide.sh
 tests/run-host.sh
 tests/run-omp.sh
 tests/run-prog.sh

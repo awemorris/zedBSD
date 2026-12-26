@@ -31,6 +31,8 @@ static int rewrite_unsigned_pow2(struct ir_func *func, struct zc_vec *out, const
 static int rewrite_signed_pow2(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, uint64_t abs_divisor, int is_neg);
 static int rewrite_unsigned_narrow(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, unsigned width, uint64_t divisor);
 static int rewrite_signed_narrow(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, unsigned width, uint64_t abs_divisor, uint64_t raw_divisor, int is_neg);
+static int rewrite_unsigned_i64(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, uint64_t divisor);
+static int rewrite_signed_i64(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, uint64_t abs_divisor, uint64_t raw_divisor, int is_neg);
 static void emit_signed_min_divisor(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, unsigned width);
 static void divide_power(unsigned exponent, uint64_t divisor, uint64_t *high, uint64_t *low, uint64_t *rest);
 static unsigned log2_u64(uint64_t value);
@@ -144,6 +146,7 @@ rewrite_inst(
 	int is_int;
 	int size_only;
 	int is_64bit;
+	int has_mulh;
 	int rewritten;
 
 	/* Selects only integer division and remainder operations. */
@@ -172,8 +175,14 @@ rewrite_inst(
 		size_only = 1;
 
 	is_64bit = 0;
-	if (module != NULL && module->target != NULL && module->target->elf_class == ZC_ELFCLASS64)
-		is_64bit = 1;
+	has_mulh = 0;
+	if (module != NULL && module->target != NULL) {
+		if (module->target->elf_class == ZC_ELFCLASS64)
+			is_64bit = 1;
+
+		if (module->target->has_int128 != 0)
+			has_mulh = 1;
+	}
 
 	is_signed = 0;
 	if (inst->op == IR_SDIV || inst->op == IR_SREM)
@@ -188,6 +197,11 @@ rewrite_inst(
 
 		if (size_only == 0 && is_64bit != 0 && width < 64U) {
 			rewritten = rewrite_unsigned_narrow(func, out, inst, width, divisor);
+			return rewritten;
+		}
+
+		if (size_only == 0 && has_mulh != 0 && width == 64U) {
+			rewritten = rewrite_unsigned_i64(func, out, inst, divisor);
 			return rewritten;
 		}
 
@@ -216,6 +230,12 @@ rewrite_inst(
 	/* Non-power-of-two narrow signed division and remainder on 64-bit targets. */
 	if (size_only == 0 && is_64bit != 0 && width < 64U) {
 		rewritten = rewrite_signed_narrow(func, out, inst, width, abs_divisor, divisor, is_neg);
+		return rewritten;
+	}
+
+	/* Non-power-of-two 64-bit signed division and remainder on targets with high-half multiply. */
+	if (size_only == 0 && has_mulh != 0 && width == 64U) {
+		rewritten = rewrite_signed_i64(func, out, inst, abs_divisor, divisor, is_neg);
 		return rewritten;
 	}
 
@@ -696,6 +716,306 @@ rewrite_signed_narrow(
 		    &inst->loc);
 
 	/* Succeeded: replaced the narrow signed operation. */
+	return 1;
+}
+
+/* Rewrites 64-bit unsigned division or remainder using IR_MULHU. */
+static int
+rewrite_unsigned_i64(
+	struct ir_func *func,
+	struct zc_vec *out,
+	const struct ir_inst *inst,
+	uint64_t divisor)
+{
+	unsigned max_shift;
+	unsigned shift;
+	unsigned chosen_shift;
+	uint64_t q_high;
+	uint64_t q_low;
+	uint64_t rest;
+	uint64_t mult_high;
+	uint64_t mult_low;
+	uint64_t error;
+	uint64_t chosen_mult;
+	int found_small;
+	ir_vreg high_part;
+	ir_vreg diff;
+	ir_vreg half;
+	ir_vreg sum;
+	ir_vreg quot;
+	ir_vreg mul_back;
+
+	/* Searches for the smallest shift s <= ceil(log2(d)) with a 64-bit multiplier. */
+	max_shift = ceil_log2_u64(divisor);
+	found_small = 0;
+	chosen_shift = max_shift;
+	chosen_mult = 0;
+
+	for (shift = 0; shift <= max_shift; shift++) {
+		divide_power(64U + shift, divisor, &q_high, &q_low, &rest);
+		mult_low = q_low + 1U;
+		mult_high = q_high;
+		if (mult_low == 0)
+			mult_high++;
+
+		error = divisor - rest;
+		if (mult_high == 0) {
+			if (shift == 64U || error <= ((uint64_t)1U << shift)) {
+				found_small = 1;
+				chosen_shift = shift;
+				chosen_mult = mult_low;
+				break;
+			}
+		}
+	}
+
+	/* Emits the 64-bit multiplier sequence or the 65-bit overflow-free fallback. */
+	if (found_small != 0) {
+		if (inst->op == IR_UDIV && chosen_shift == 0) {
+			emit_binary(func,
+				    out,
+				    IR_MULHU,
+				    IR_I64,
+				    inst->result,
+				    inst->a[0],
+				    ir_opd_imm(chosen_mult),
+				    &inst->loc);
+			return 1;
+		}
+
+		high_part = emit_binary(func,
+					out,
+					IR_MULHU,
+					IR_I64,
+					0,
+					inst->a[0],
+					ir_opd_imm(chosen_mult),
+					&inst->loc);
+		if (chosen_shift == 0) {
+			quot = high_part;
+		} else if (inst->op == IR_UDIV) {
+			emit_binary(func,
+				    out,
+				    IR_LSHR,
+				    IR_I64,
+				    inst->result,
+				    ir_opd_vreg(high_part),
+				    ir_opd_imm((uint64_t)chosen_shift),
+				    &inst->loc);
+			return 1;
+		} else {
+			quot = emit_binary(func,
+					   out,
+					   IR_LSHR,
+					   IR_I64,
+					   0,
+					   ir_opd_vreg(high_part),
+					   ir_opd_imm((uint64_t)chosen_shift),
+					   &inst->loc);
+		}
+	} else {
+		divide_power(64U + max_shift, divisor, &q_high, &q_low, &rest);
+		chosen_mult = q_low + 1U;
+		high_part = emit_binary(func,
+					out,
+					IR_MULHU,
+					IR_I64,
+					0,
+					inst->a[0],
+					ir_opd_imm(chosen_mult),
+					&inst->loc);
+		diff = emit_binary(func,
+				   out,
+				   IR_SUB,
+				   IR_I64,
+				   0,
+				   inst->a[0],
+				   ir_opd_vreg(high_part),
+				   &inst->loc);
+		half = emit_binary(func,
+				   out,
+				   IR_LSHR,
+				   IR_I64,
+				   0,
+				   ir_opd_vreg(diff),
+				   ir_opd_imm(1U),
+				   &inst->loc);
+		sum = emit_binary(func,
+				  out,
+				  IR_ADD,
+				  IR_I64,
+				  0,
+				  ir_opd_vreg(half),
+				  ir_opd_vreg(high_part),
+				  &inst->loc);
+		if (inst->op == IR_UDIV) {
+			emit_binary(func,
+				    out,
+				    IR_LSHR,
+				    IR_I64,
+				    inst->result,
+				    ir_opd_vreg(sum),
+				    ir_opd_imm((uint64_t)(max_shift - 1U)),
+				    &inst->loc);
+			return 1;
+		}
+
+		quot = emit_binary(func,
+				   out,
+				   IR_LSHR,
+				   IR_I64,
+				   0,
+				   ir_opd_vreg(sum),
+				   ir_opd_imm((uint64_t)(max_shift - 1U)),
+				   &inst->loc);
+	}
+
+	/* Computes UREM as x - quot * d. */
+	mul_back = emit_binary(func,
+			       out,
+			       IR_MUL,
+			       IR_I64,
+			       0,
+			       ir_opd_vreg(quot),
+			       ir_opd_imm(divisor),
+			       &inst->loc);
+	emit_binary(func,
+		    out,
+		    IR_SUB,
+		    IR_I64,
+		    inst->result,
+		    inst->a[0],
+		    ir_opd_vreg(mul_back),
+		    &inst->loc);
+
+	/* Succeeded: replaced the 64-bit unsigned operation. */
+	return 1;
+}
+
+/* Rewrites 64-bit signed division or remainder using IR_MULHS. */
+static int
+rewrite_signed_i64(
+	struct ir_func *func,
+	struct zc_vec *out,
+	const struct ir_inst *inst,
+	uint64_t abs_divisor,
+	uint64_t raw_divisor,
+	int is_neg)
+{
+	unsigned ceil_log;
+	uint64_t q_high;
+	uint64_t q_low;
+	uint64_t rest;
+	uint64_t mult;
+	ir_vreg high_part;
+	ir_vreg shifted;
+	ir_vreg sign_fix;
+	ir_vreg quot;
+	ir_vreg mul_back;
+
+	/* Computes M = floor(2^(64 + l - 1) / a) + 1 (always < 2^64). */
+	ceil_log = ceil_log2_u64(abs_divisor);
+	divide_power(64U + ceil_log - 1U, abs_divisor, &q_high, &q_low, &rest);
+	mult = q_low + 1U;
+
+	/* Multiplies signed high; adds x when M >= 2^63 to compensate for signed M. */
+	high_part = emit_binary(func,
+				out,
+				IR_MULHS,
+				IR_I64,
+				0,
+				inst->a[0],
+				ir_opd_imm(mult),
+				&inst->loc);
+	if ((mult >> 63) != 0) {
+		high_part = emit_binary(func,
+					out,
+					IR_ADD,
+					IR_I64,
+					0,
+					ir_opd_vreg(high_part),
+					inst->a[0],
+					&inst->loc);
+	}
+
+	/* Shifts right arithmetically by l - 1 and corrects toward zero for negative x. */
+	shifted = emit_binary(func,
+			      out,
+			      IR_ASHR,
+			      IR_I64,
+			      0,
+			      ir_opd_vreg(high_part),
+			      ir_opd_imm((uint64_t)(ceil_log - 1U)),
+			      &inst->loc);
+	sign_fix = emit_binary(func,
+			       out,
+			       IR_ASHR,
+			       IR_I64,
+			       0,
+			       inst->a[0],
+			       ir_opd_imm(63U),
+			       &inst->loc);
+
+	if (inst->op == IR_SDIV && is_neg == 0) {
+		emit_binary(func,
+			    out,
+			    IR_SUB,
+			    IR_I64,
+			    inst->result,
+			    ir_opd_vreg(shifted),
+			    ir_opd_vreg(sign_fix),
+			    &inst->loc);
+		return 1;
+	}
+
+	quot = emit_binary(func,
+			   out,
+			   IR_SUB,
+			   IR_I64,
+			   0,
+			   ir_opd_vreg(shifted),
+			   ir_opd_vreg(sign_fix),
+			   &inst->loc);
+	if (is_neg != 0) {
+		if (inst->op == IR_SDIV) {
+			emit_unary(func,
+				   out,
+				   IR_NEG,
+				   IR_I64,
+				   inst->result,
+				   ir_opd_vreg(quot),
+				   &inst->loc);
+			return 1;
+		}
+
+		quot = emit_unary(func,
+				  out,
+				  IR_NEG,
+				  IR_I64,
+				  0,
+				  ir_opd_vreg(quot),
+				  &inst->loc);
+	}
+
+	/* Computes SREM as x - quot * d. */
+	mul_back = emit_binary(func,
+			       out,
+			       IR_MUL,
+			       IR_I64,
+			       0,
+			       ir_opd_vreg(quot),
+			       ir_opd_imm(raw_divisor),
+			       &inst->loc);
+	emit_binary(func,
+		    out,
+		    IR_SUB,
+		    IR_I64,
+		    inst->result,
+		    inst->a[0],
+		    ir_opd_vreg(mul_back),
+		    &inst->loc);
+
+	/* Succeeded: replaced the 64-bit signed operation. */
 	return 1;
 }
 

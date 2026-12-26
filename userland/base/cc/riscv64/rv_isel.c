@@ -458,6 +458,8 @@ rv_operand_info(
 	case RV_SLTU:
 	case RV_MUL:
 	case RV_MULW:
+	case RV_MULHU:
+	case RV_MULH:
 	case RV_DIV:
 	case RV_DIVU:
 	case RV_DIVW:
@@ -1170,6 +1172,8 @@ rv_lower_inst(
 	case IR_ADD:
 	case IR_SUB:
 	case IR_MUL:
+	case IR_MULHU:
+	case IR_MULHS:
 	case IR_AND:
 	case IR_OR:
 	case IR_XOR:
@@ -2245,6 +2249,16 @@ rv_lower_binary(
 		immediate_opcode = 0;
 		if (size == 4)
 			register_opcode = RV_MULW;
+		break;
+
+	case IR_MULHU:
+		register_opcode = RV_MULHU;
+		immediate_opcode = 0;
+		break;
+
+	case IR_MULHS:
+		register_opcode = RV_MULH;
+		immediate_opcode = 0;
 		break;
 
 	case IR_AND:

@@ -561,6 +561,12 @@ a64_mnemonic(
 	case A64_MUL:
 		return "mul";
 
+	case A64_UMULH:
+		return "umulh";
+
+	case A64_SMULH:
+		return "smulh";
+
 	case A64_SDIV:
 		return "sdiv";
 
