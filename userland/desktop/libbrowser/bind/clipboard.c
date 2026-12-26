@@ -193,12 +193,12 @@ bind_clipboard_fire(
 		return clipboard_take(left, written_text, written);
 	}
 
-	/* The page's selection, which no cut takes away. */
+	/* The page's selection: a copy reads it here, while a cut leaves the editing host to the page. */
 	if (target != NULL)
 		return 0;
-	*handled = command != BIND_CLIPBOARD_PASTE;
-	if (command != BIND_CLIPBOARD_COPY)
+	if (command == BIND_CLIPBOARD_PASTE || command == BIND_CLIPBOARD_CUT)
 		return 0;
+	*handled = 1;
 	status = clipboard_call(window, CLIPBOARD_TEXT, VM_VALUE_NULL, VM_VALUE_NULL, &left);
 	if (status == 0)
 		status = clipboard_take(left, written_text, written);
@@ -722,7 +722,9 @@ clipboard_selected(
 	vm_value *result)
 {
 	struct bind_window *window;
+	int focused;
 	int framed;
+	int active;
 	int cut;
 	int selected;
 
@@ -731,11 +733,23 @@ clipboard_selected(
 	*result = VM_VALUE_NULL;
 	if (window->detached || window->host.clipboard == NULL)
 		return 0;
+
+	/* Requires focus, same-origin frame access, and transient user activation. */
+	focused = window->host.clipboard->focused(window->host.context, window);
+	if (!focused)
+		return 0;
 	framed = clipboard_framed(window);
 	if (framed)
 		return 0;
+	active = bind_window_activation_take(window, 0);
+	if (!active)
+		return 0;
+
+	/* Queries the host for whether a copy or cut is enabled on the current selection. */
 	cut = js_argument(args, count, 0) == VM_VALUE_TRUE;
 	selected = window->host.clipboard->selected(window->host.context, window, cut);
 	*result = vm_value_boolean(selected);
+
+	/* Succeeded: reports whether the command is enabled. */
 	return 0;
 }
