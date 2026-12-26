@@ -58,6 +58,12 @@ SHEETS = {
     '/frame.css': '@import "frame-child.css"; .y{color:red}',
     '/frame-child.css': '.x{color:rgb(120,0,0)}',
     '/sand.css': '.sa{color:red}',
+    '/d1/r.css': '@import "in.css"; .ra{background-image:url("pic.png?q")} .rb{background-image:url("")}',
+    '/d2/r.css': '@import "in.css"; .ra{background-image:url("pic.png?q")} .rb{background-image:url("")}',
+    '/d1/in.css': '.in{color:rgb(121,0,0)}',
+    '/d2/in.css': '.in{color:rgb(122,0,0)}',
+    '/d3/r.css': '@import "in.css"; .rc{background-image:url("pic.png")}',
+    '/d3/in.css': '.ic{color:rgb(123,0,0)}',
 }
 
 
@@ -626,6 +632,48 @@ onload = function () {
 </script>
 ''', '2000')
 verdict('t10.html', run_10, 22)
+
+# 11. A redirected sheet's URLs and imports are against where the redirect ended, in the styles and the CSSOM, edited or not.
+run_11 = run('t11.html', r'''
+<link id=l rel=stylesheet href="/redir?to=/d1/r.css">
+<style id=s>@import "@B@/redir?to=@B@/d3/r.css"; @import "/redir?to=/d3/r.css";</style>
+<body><script>
+function image(cls) { var e = document.createElement('div'); e.className = cls; document.body.appendChild(e); return getComputedStyle(e).backgroundImage; }
+onload = function () {
+  var L = document.getElementById('l').sheet, I = document.getElementById('s').sheet.cssRules[1].styleSheet, late;
+  chk('link import', color('in'), 'rgb(121, 0, 0)');
+  chk('link url', image('ra'), 'url("' + A + '/d1/pic.png?q")');
+  chk('import import', color('ic'), 'rgb(123, 0, 0)');
+  chk('import url', image('rc'), 'url("' + A + '/d3/pic.png")');
+  chk('href', L.href, A + '/redir?to=/d1/r.css');
+  chk('nested href', t(function () { return L.cssRules[0].styleSheet.href; }), A + '/d1/in.css');
+  chk('nested rules', t(function () { return L.cssRules[0].styleSheet.cssRules[0].cssText; }), '.in { color: rgb(121, 0, 0); }');
+  chk('nested of import', t(function () { return I.cssRules[0].styleSheet.cssRules.length; }), '1');
+  L.insertRule('.new{background-image:url("new.png")}', L.cssRules.length);
+  chk('inserted url', image('new'), 'url("' + A + '/d1/new.png")');
+  chk('after an edit', color('in'), 'rgb(121, 0, 0)');
+  I.insertRule('.newer{background-image:url("newer.png")}', I.cssRules.length);
+  chk('inserted into an import', image('newer'), 'url("' + A + '/d3/newer.png")');
+  chk('after its edit', color('ic'), 'rgb(123, 0, 0)');
+
+  // The same text from another place is not taken for it.
+  late = document.createElement('link');
+  late.rel = 'stylesheet';
+  late.href = '/redir?to=/d2/r.css';
+  late.onload = function () {
+    setTimeout(function () {
+      chk('same text import', color('in'), 'rgb(122, 0, 0)');
+      chk('same text url', image('ra'), 'url("' + A + '/d2/pic.png?q")');
+      done();
+    }, 200);
+  };
+  document.head.appendChild(late);
+};
+</script>
+''', '2500')
+verdict('t11.html', run_11, 14)
+fetched('t11.html', port_a, '/in.css', 0)
+fetched('t11.html', port_b, '/d3/in.css', 1)
 
 sys.exit(failed)
 PY

@@ -80,15 +80,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-r = subprocess.run(
-    [sys.argv[1], '--run', '--async', '--settle-ms=4000', 'http://127.0.0.1:%d/' % srv.server_port],
-    capture_output=True, text=True, errors='replace', timeout=30
-)
-out = r.stdout + r.stderr
-if r.returncode != 0 or ('STATIC=' + expected) not in out or 'DYN=1' not in out:
-    print('WANT STATIC=' + expected)
-    print(out)
-    sys.exit(1)
+# With the loader, and with each sheet read at once.
+for mode in (['--async'], []):
+    r = subprocess.run(
+        [sys.argv[1], '--run'] + mode + ['--settle-ms=4000', 'http://127.0.0.1:%d/' % srv.server_port],
+        capture_output=True, text=True, errors='replace', timeout=30
+    )
+    out = r.stdout + r.stderr
+    if r.returncode != 0 or ('STATIC=' + expected) not in out or 'DYN=1' not in out:
+        print('MODE', mode)
+        print('WANT STATIC=' + expected)
+        print(out)
+        sys.exit(1)
 PY
 
 if /usr/bin/python3 -I "$work/run.py" "$browser"; then

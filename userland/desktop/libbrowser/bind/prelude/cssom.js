@@ -544,8 +544,12 @@
       get type() { return TYPES[this._kind] || (MARGIN_AT[this._kind] ? 9 : 0); }
       get cssText() { return this._text(); }
       set cssText(v) { }
-      get parentRule() { return this._parent || null; }
-      get parentStyleSheet() { return this._sheet || null; }
+      // A rule taken out of its list has neither, and the rules inside it have no sheet any more (_gone: taken out).
+      get parentRule() { return this._gone ? null : this._parent || null; }
+      get parentStyleSheet() {
+        for (var p = this; p; p = p._parent) if (p._gone) return null;
+        return this._sheet || null;
+      }
     }
     ['STYLE_RULE:1', 'CHARSET_RULE:2', 'IMPORT_RULE:3', 'MEDIA_RULE:4', 'FONT_FACE_RULE:5', 'PAGE_RULE:6', 'KEYFRAMES_RULE:7', 'KEYFRAME_RULE:8',
       'NAMESPACE_RULE:10', 'COUNTER_STYLE_RULE:11', 'SUPPORTS_RULE:12', 'FONT_FEATURE_VALUES_RULE:14'].forEach(function (p) {
@@ -700,6 +704,7 @@
       deleteRule(index) {
         index = index >>> 0;
         if (index >= this._children.length) throw new DOMException('The index is outside the rule list.', 'IndexSizeError');
+        hidden(this._children[index], '_gone', true);
         this._children.splice(index, 1);
         this._commit();
       }
@@ -1679,6 +1684,19 @@
       return arguments.length > 1 ? REFLECT_APPLY(nativeInsert, this, [rule, index]) : REFLECT_APPLY(nativeInsert, this, [rule]);
     };
     def(SheetProto, 'insertRule', SheetProto.insertRule);
+    // The object of a rule taken out, when a script has it, learns that it is in no sheet.
+    var nativeDelete = SheetProto.deleteRule;
+    SheetProto.deleteRule = function deleteRule(index) {
+      var map = sheets.get(this), info, id, rule;
+      if (map && map.size > 0 && arguments.length > 0) {
+        index = index >>> 0;
+        info = index < lengthOf(this) ? native.ruleInfo(this, index) : undefined;
+        if (info !== undefined) { id = parseInt(info, 10); rule = map.get(id); }
+      }
+      REFLECT_APPLY(nativeDelete, this, arguments.length > 0 ? [index] : []);
+      if (rule) { hidden(rule, '_gone', true); map.delete(id); }
+    };
+    def(SheetProto, 'deleteRule', SheetProto.deleteRule);
 
     [['CSSRule', CSSRule], ['CSSGroupingRule', CSSGroupingRule], ['CSSConditionRule', CSSConditionRule], ['CSSStyleRule', CSSStyleRule],
       ['CSSNestedDeclarations', CSSNestedDeclarations], ['CSSMediaRule', CSSMediaRule], ['CSSSupportsRule', CSSSupportsRule],
