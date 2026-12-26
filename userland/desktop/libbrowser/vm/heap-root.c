@@ -196,23 +196,29 @@ heap_roots_visit(
 		space->pin_peak = space->head.pin_count;
 
 	/* The pins of the running functions. */
+	visitor->root = "a pin";
 	root_visit_pins(visitor);
 
 	/* The slots that live long. */
+	visitor->root = "a global slot";
 	for (index = 0; index < space->globals.count; index++)
 		vm_visit_value(visitor, space->globals.items[index]);
 
 	/* The structures that visit their own slots; a copy moves none of the fixed cells. */
+	visitor->root = "a root function";
 	roots = space->roots.items;
 	for (index = 0; index < space->roots.count; index++) {
 		if (visitor->phase == HEAP_PHASE_COPY && (roots[index].flags & VM_ROOT_FIXED_ONLY) != 0U)
 			continue;
 
 		/* The function reads its structure. */
+		visitor->root_flags = roots[index].flags;
 		roots[index].visit(visitor, roots[index].context);
 	}
 
 	/* The roots the heap knows no table of. */
+	visitor->root = "the user's roots";
+	visitor->root_flags = 0;
 	if (space->hooks.roots != NULL)
 		space->hooks.roots(visitor, space->hooks.context);
 
@@ -297,7 +303,10 @@ vm_visit_values(
  * Visits a fixed cell by its address; NULL is passed over.
  *
  * A copy has nothing to do with one, for it neither moves nor frees it, and
- * finds what it refers to by the remember set.
+ * finds what it refers to by the remember set.  It does not even read the cell:
+ * to fetch it would take longer than all else that is done for the slot.  A
+ * body that is freed whether this refers to it or not is an error of who does,
+ * and the next marking, which comes to the same slots, tells of it.
  */
 void
 vm_visit_fixed(
@@ -310,16 +319,17 @@ vm_visit_fixed(
 	if (cell == NULL)
 		return;
 
-	/* A body that is freed whether this refers to it or not is an error of who does. */
-	kept = root_is_kept(visitor, cell);
-	assert(kept);
-	(void)kept;
-
 	/* What the walk does with it. */
 	switch (visitor->phase) {
 	case HEAP_PHASE_COPY:
 		break;
 	case HEAP_PHASE_MARK:
+		/* A copy would free the body with its object all the same. */
+		kept = root_is_kept(visitor, cell);
+		assert(kept);
+		(void)kept;
+
+		/* It is reached. */
 		heap_mark_fixed(visitor, cell);
 		break;
 	case HEAP_PHASE_CHECK:
@@ -921,6 +931,9 @@ root_is_kept(
 	const struct vm_native *native;
 	vm_value owner;
 	int owned;
+
+	/* An owned body that a copy has freed already is one that somebody else referred to. */
+	assert(cell->type != NULL);
 
 	/* Any other cell is freed when nothing refers to it. */
 	owned = vm_cell_is_owned(cell);

@@ -149,7 +149,7 @@ bind_document_window(
 	if (document->template_view != NULL)
 		return document->template_view;
 
-	/* A factory's document has none either; its snapshot keeps, past the prototypes, the global of their window. */
+	/* A factory's document has none either; its snapshot keeps, past the prototypes, the anchor of their window. */
 	if (document->binding_prototypes == NULL)
 		return NULL;
 	if (vm_object_get(document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
@@ -158,7 +158,7 @@ bind_document_window(
 	if (!vm_value_is_cell(global->internal))
 		return NULL;
 
-	/* Succeeded: the window of the global's realm (NULL once it released its host). */
+	/* Succeeded: the window of the anchor's realm (NULL once it released its host). */
 	return bind_window_of((struct vm_realm *)vm_value_as_cell(global->internal));
 }
 

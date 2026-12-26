@@ -55,6 +55,7 @@ static void old_hold_fixed(struct heap_space *space, struct vm_cell *cell, void 
 static void old_prune(struct heap_space *space);
 static void old_sweep_chunks(struct heap_space *space);
 static void old_sweep_chunk(struct heap_space *space, struct heap_chunk *chunk);
+static void old_free_stretch(struct heap_space *space, unsigned char *first, size_t bytes);
 static void old_sweep_larges(struct heap_space *space);
 static void old_finalize_fixed(struct heap_space *space, struct vm_cell *cell, void *context);
 static void old_free_fixed(struct heap_space *space, struct vm_cell *cell, void *context);
@@ -600,7 +601,7 @@ old_sweep_chunk(
 		if (marked) {
 			chunk->live += bytes;
 			if (dead != NULL) {
-				heap_piece_give(space, dead, (size_t)(place - dead));
+				old_free_stretch(space, dead, (size_t)(place - dead));
 				dead = NULL;
 			}
 		} else if (dead == NULL) {
@@ -613,10 +614,25 @@ old_sweep_chunk(
 
 	/* The last one ends with the chunk; heap_chunks_trim finds a use for a chunk that is nothing else. */
 	if (dead != NULL && chunk->live != 0U)
-		heap_piece_give(space, dead, (size_t)(end - dead));
+		old_free_stretch(space, dead, (size_t)(end - dead));
 
 	/* The bytes in use of all chunks. */
 	space->tenure_used += chunk->live;
+}
+
+/* Makes a stretch of dead cells and free places one free place. */
+static void
+old_free_stretch(
+	struct heap_space *space,
+	unsigned char *first,
+	size_t bytes)
+{
+	/* The next cells are made there. */
+	heap_piece_give(space, first, bytes);
+
+	/* A slot that was not visited leads to a cell that is no longer one; the lists need the first bytes. */
+	if (space->modes.poison != 0U && bytes > sizeof(struct heap_piece))
+		heap_poison(first + sizeof(struct heap_piece), bytes - sizeof(struct heap_piece));
 }
 
 /*

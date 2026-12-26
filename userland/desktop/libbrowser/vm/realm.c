@@ -804,11 +804,18 @@ realm_fill(
 		goto cleanup;
 	realm->lexicals = vm_object_of(made);
 
-	/* The global object, and globalThis on it. */
-	error = vm_object_new(heap, realm->object_prototype, &made);
+	/* The anchor, which refers to the realm alone (its internal is set once the realm is complete). */
+	error = vm_object_new(heap, NULL, &made);
+	if (error != 0)
+		goto cleanup;
+	realm->anchor = vm_object_of(made);
+
+	/* The global object, which is shown to scripts as it is, and globalThis on it. */
+	error = vm_object_new_window(heap, realm->object_prototype, &made);
 	if (error != 0)
 		goto cleanup;
 	realm->global = vm_object_of(made);
+	realm->shown = realm->global;
 	key = vm_key_from_ascii(heap, "globalThis");
 	if (key == VM_VALUE_EMPTY) {
 		error = ENOMEM;
@@ -945,6 +952,7 @@ realm_create(
 	/* Saved globals and bare prototype objects retain their child's lifetime. */
 	if (managed) {
 		vm_write(heap, made->global, &made->global->internal, vm_value_cell(made));
+		vm_write(heap, made->anchor, &made->anchor->internal, vm_value_cell(made));
 		vm_write(heap, made->object_prototype, &made->object_prototype->internal, vm_value_cell(made));
 	}
 
@@ -1060,6 +1068,10 @@ realm_trace(
 	/* The global object (made old and kept by C structures too, so as the intrinsic objects), the exception being thrown, and the native call's callee and new.target. */
 	if (realm->global != NULL)
 		VM_HEAP_TRACE_FIELD(heap, realm->global);
+	if (realm->shown != NULL)
+		VM_HEAP_TRACE_FIELD(heap, realm->shown);
+	if (realm->anchor != NULL)
+		VM_HEAP_TRACE_FIELD(heap, realm->anchor);
 	vm_heap_visit_value(heap, &realm->exception);
 	vm_heap_visit_value(heap, &realm->throw_value);
 	vm_heap_visit_value(heap, &realm->throw_source);

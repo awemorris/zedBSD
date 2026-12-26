@@ -37,6 +37,7 @@ main(
 {
 	char *buffer;
 	size_t size, capacity;
+	int status;
 	int tries;
 
 	(void)argv;
@@ -135,6 +136,11 @@ main(
 	}
 	free(buffer);
 
-	/* Reports successful completion. */
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the kernel message buffer was written. */
 	return 0;
 }

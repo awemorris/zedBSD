@@ -25,6 +25,8 @@
  *	-v	also print the subsystem identity and header type
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -128,6 +130,7 @@ main(
 	int domain = 0;
 	int driver = 0;
 	int verbose = 0;
+	int status;
 	int option;
 
 	/* Reads the options. */
@@ -195,7 +198,12 @@ main(
 		print_function(&functions[position], domain, driver, verbose);
 	free(functions);
 
-	/* Succeeded. */
+	/* Closes the device and writes out standard output. */
 	close(descriptor);
+	status = command_finish_output(0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the device list was written. */
 	return 0;
 }

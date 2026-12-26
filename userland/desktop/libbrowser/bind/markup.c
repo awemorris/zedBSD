@@ -1388,9 +1388,10 @@ markup_parse_xml(
 
 /*
  * Marks every script made by the fragment parser as already started, or
- * (started 0) lets each run again when it is inserted; a fragment parser's
- * script is not force-async either way.  Returns 0, or ENOMEM (the
- * caller drops the fragment).
+ * (started 0) lets each HTML one run again when it is inserted; an SVG one
+ * stays started either way.  A fragment parser's HTML script is not
+ * force-async either way.  Returns 0, or ENOMEM (the caller drops the
+ * fragment).
  */
 static int
 markup_mark_scripts(
@@ -1406,6 +1407,7 @@ markup_mark_scripts(
 	struct dom_node *walk;
 	struct dom_element *element;
 	int script;
+	int svg_script;
 
 	if (node == NULL)
 		return 0;
@@ -1427,6 +1429,11 @@ markup_mark_scripts(
 				if (!started)
 					walk->flags &= ~(uint32_t)DOM_NODE_SCRIPT_STARTED;
 			}
+
+			/* An SVG script made from text stays inert, whoever asked for the fragment; it is never ordered. */
+			svg_script = dom_element_is(walk, DOM_NS_SVG, DOM_TAG_SCRIPT);
+			if (svg_script)
+				walk->flags |= DOM_NODE_SCRIPT_STARTED;
 
 			/* Queues a template's separate contents and any attached shadow tree. */
 			if (walk->type == DOM_ELEMENT) {

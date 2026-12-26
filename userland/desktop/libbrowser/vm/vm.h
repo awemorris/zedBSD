@@ -1048,6 +1048,10 @@ struct vm_realm {
 	vm_tracer host_trace;
 	void (*host_release)(void *context);
 	struct vm_object *global;
+	/* The cell scripts are given as this realm's global: the global itself until vm_realm_give_over. */
+	struct vm_object *shown;
+	/* An object no script sees that names the realm, by which records kept for this window find it. */
+	struct vm_object *anchor;
 	struct vm_object *object_prototype;
 	struct vm_object *function_prototype;
 	struct vm_object *array_prototype;
@@ -1405,6 +1409,19 @@ int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const v
  * stale after it, and so is the value the caller gave.
  */
 int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+/*
+ * Adds a property by the shape that names it when its slot is there already:
+ * 1 when it added it, 0 when it has no room and left the object as it was.
+ * It is not a status, and it never collects.
+ */
+int vm_object_add_in_room(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+/*
+ * Adds a named property that the object lacks to an object that takes a new
+ * one (the caller makes sure of both), in slots the collector knows.  0, or
+ * ENOMEM with the object as it was.  It may collect: the caller takes the
+ * object out of its slot again.
+ */
+int vm_object_add_named(struct vm_heap *heap, const vm_value *object, vm_value key, const vm_value *value, uint32_t attributes);
 /* Gives a property's new attributes (vm_object_map_attributes), from its key and its attributes now. */
 typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attributes);
 /*
@@ -1458,6 +1475,8 @@ void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 struct vm_shape *vm_shape_root(struct vm_heap *heap);
 struct vm_shape *vm_shape_add(struct vm_heap *heap, struct vm_shape *shape, vm_value key, uint32_t attributes);
 int vm_shape_find(struct vm_shape *shape, vm_value key, uint32_t *slot, uint32_t *attributes);
+/* The shape made before from a shape by adding a key with attributes, or NULL; it makes nothing. */
+struct vm_shape *vm_shape_next(const struct vm_shape *shape, vm_value key, uint32_t attributes);
 /* The properties of a shape, and the slots it lays out (more when the path has deleted keys). */
 uint32_t vm_shape_count(const struct vm_shape *shape);
 uint32_t vm_shape_slot_count(const struct vm_shape *shape);

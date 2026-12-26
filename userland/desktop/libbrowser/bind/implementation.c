@@ -33,6 +33,7 @@ static int implementation_html_document(struct vm_realm *realm, vm_value this_va
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_xml_error(struct vm_heap *heap, struct xml_document *partial, const struct xml_error *failure, enum dom_document_content content, struct dom_document **document);
+static int implementation_script_has_source(struct dom_element *script);
 static int implementation_settle(struct dom_node *root, int connected, int xml, int depth);
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
@@ -276,8 +277,8 @@ implementation_snapshot(
 		}
 	}
 
-	/* Past the prototypes, the window's global, by which a document made from the snapshot finds that window. */
-	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->global), &written);
+	/* Past the prototypes, the window's anchor, by which a document made from the snapshot finds that window. */
+	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->anchor), &written);
 	if (status == 0 && !written)
 		status = EINVAL;
 	if (status != 0)
@@ -707,38 +708,30 @@ cleanup:
 /* The URI of the namespace a failed XML parse names its error element in. */
 #define IMPLEMENTATION_PARSER_ERROR_URI "http://www.mozilla.org/newlayout/xml/parsererror.xml"
 
-/* Whether a script element has something to run when it joins a document: a src or a non-empty text. */
+/* Whether a script element has something to run when it joins a document: a file it names or a non-empty text. */
 static int
 implementation_script_has_source(
-	struct dom_element *script,
-	int *has)
+	struct dom_element *script)
 {
 	struct dom_node *child;
-	struct vm_string *name;
+	struct vm_string *source;
 	const struct dom_character_data *data;
 
-	/* A src attribute names the source. */
-	*has = 0;
-	name = vm_atom_from_ascii(script->node.document->heap, "src");
-	if (name == NULL)
-		return ENOMEM;
-	if (dom_element_find_attribute(script, DOM_NS_NONE, name) != NULL) {
-		*has = 1;
-		return 0;
-	}
+	/* A file named by the element (an HTML one's src, an SVG one's href) is the source. */
+	source = dom_script_source(script);
+	if (source != NULL)
+		return 1;
 
 	/* Otherwise a text child with characters does. */
 	for (child = script->node.first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
 			continue;
 		data = (const struct dom_character_data *)child;
-		if (data->data.length != 0) {
-			*has = 1;
-			return 0;
-		}
+		if (data->data.length != 0)
+			return 1;
 	}
 
-	/* Succeeded: the script is empty. */
+	/* Nothing to run. */
 	return 0;
 }
 
@@ -777,9 +770,7 @@ implementation_settle(
 		/* A script with a source in the tree is already started; any other script is left for a later insertion. */
 		script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT) || dom_element_is(node, DOM_NS_SVG, DOM_TAG_SCRIPT);
 		if (script && connected) {
-			status = implementation_script_has_source(element, &has);
-			if (status != 0)
-				return status;
+			has = implementation_script_has_source(element);
 			if (has)
 				node->flags |= DOM_NODE_SCRIPT_STARTED;
 			else

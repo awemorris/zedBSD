@@ -555,6 +555,8 @@ struct bind_window {
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
+	/* Set once a frame's element is told of the load of this window's document. */
+	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
@@ -1316,6 +1318,12 @@ int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct 
 /* The origin a postMessage target origin other than '*' names (the sender's for '/'); a SyntaxError for text that is not a URL or names an opaque origin. */
 int bind_window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
+/* The judgement and the run of a javascript: URL, shared by the preludes' natives and by an iframe's source (prelude.c). */
+int bind_javascript_url_allowed(struct bind_window *window, const uint16_t *text, size_t length, int *allowed);
+int bind_javascript_url_run(struct bind_window *window, const uint16_t *source, size_t length, struct wb_units *made, int *string);
+int bind_window_javascript_url(struct bind_window *source, struct bind_window *target, const char *url, struct wb_units *made, int *string, int *ran);
+/* bind_run_script_source for an inline script of the document that also gives the string it ended with (made: NULL when not wanted). */
+int bind_run_script_made(struct bind_window *window, const uint16_t *source, size_t length, const char *name, struct wb_units *made, int *string);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
     struct bind_window **window);
@@ -1353,6 +1361,7 @@ int bind_window_frame_view(struct vm_realm *realm, struct bind_window *viewer, s
 /* The first iframe of a window's document whose browsing context has the name (NULL: none; a frame of another agent counts). */
 struct dom_element *bind_window_frame_named(struct bind_window *window, const struct vm_string *name);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
+int bind_remote_child_own(struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 int bind_remote_parent_of(struct bind_window *asker, struct bind_window *root, vm_value *result);
 /* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
@@ -1388,6 +1397,8 @@ void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
+/* Reads a message's tape into a window's heap: the value and the ports, held by a root slot of the caller's (left empty when the message is dropped, as anything failing on that side drops it). */
+int bind_remote_read(struct bind_window *window, const struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

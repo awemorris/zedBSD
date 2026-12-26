@@ -178,7 +178,7 @@ static int position_physical(int alignment, int rtl);
 static int position_self_aligned(int alignment);
 static int position_static_self_block(const struct layout_box *box, const struct css_style *own);
 static int position_static_self_x(const struct layout_box *box, const struct css_style *own, layout_unit frame, layout_unit area_width, layout_unit *x);
-static int position_static_self_y(const struct layout_box *box, const struct css_style *own, layout_unit *y);
+static int position_static_self_y(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *own, layout_unit *y);
 static layout_unit position_align(int alignment, int safe, int rtl, layout_unit start, layout_unit end, layout_unit margin_start, layout_unit margin_end, layout_unit size, layout_unit low, layout_unit high);
 static int position_auto_margins(const struct css_style *style, struct layout_box *box, int across, layout_unit room, int rtl);
 static uint32_t position_try_key(const struct css_style *style);
@@ -762,7 +762,9 @@ layout_shrink_to_fit(
 /*
  * Measures the width an orthogonal grid item takes: its block size, laid out
  * along the inline room its row gives (the row's height when the row has a
- * fixed one, otherwise the viewport's, as a fit-content size).
+ * fixed one, otherwise the viewport's, as a fit-content size).  The width is kept in the box as a max-content width is,
+ * under what this measurement reads: a nest of such items, each measured more than once, would otherwise measure its
+ * innermost one a number of times that is a power of its depth.
  */
 static int
 position_orthogonal_width(
@@ -772,8 +774,16 @@ position_orthogonal_width(
 {
 	struct layout_context context;
 	struct wb_vector floats;
+	struct layout_kept_width held;
+	uint64_t key;
+	uint64_t rest;
 	layout_unit saved_height;
 	int saved_definite;
+	int relative;
+	int relative_padding;
+	int relative_margin;
+	int narrow;
+	int index;
 	int error;
 
 	/* The room the row gives along the item's inline axis. */
@@ -781,6 +791,41 @@ position_orthogonal_width(
 	saved_definite = tree->containing_height_definite;
 	tree->containing_height_definite = box->grid_room >= 0;
 	tree->containing_height = box->grid_room >= 0 ? box->grid_room : 0;
+
+	/*
+	 * Whether the item was measured before under the same sizes, in the same kind of measurement.  One with a frame that
+	 * is a percentage is measured each time: its callers read the frame and the size the measurement leaves.
+	 */
+	relative = 0;
+	for (index = 0; index < 4; index++) {
+		relative_padding = css_length_relative(&box->style->padding[index]);
+		relative_margin = css_length_relative(&box->style->margin[index]);
+		if (relative_padding || relative_margin)
+			relative = 1;
+	}
+
+	/* What it was measured under: the sizes a max-content width reads, the writing mode, and whether no room was given. */
+	key = position_max_content_key(tree, box, &rest);
+	narrow = 0;
+	if (tree->narrowest != 0)
+		narrow = 1;
+	key = layout_trace_fold(key, (uint64_t)tree->logical_mode);
+	key = layout_trace_fold(key, (uint64_t)narrow);
+
+	/* Looks for the width among those kept. */
+	for (index = 0; index < LAYOUT_KEPT_WIDTHS && !relative; index++) {
+		if (!box->max_content[index].known || box->max_content[index].key != key)
+			continue;
+
+		/* It takes that width again, with its frame as the measurement would leave it. */
+		held = box->max_content[index];
+		position_keep_max_content(box, &held, index);
+		layout_box_model(box, 0);
+		tree->containing_height = saved_height;
+		tree->containing_height_definite = saved_definite;
+		*width = held.width;
+		return 0;
+	}
 
 	/* The item laid out in a context of its own. */
 	tree->measuring++;
@@ -793,8 +838,16 @@ position_orthogonal_width(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: its physical width is its block size. */
-	*width = box->width;
+	/* Its physical width is its block size, kept in the place of the one used longest ago. */
+	held.width = box->width;
+	held.known = 1;
+	held.key = key;
+	held.rest = key;
+	if (!relative)
+		position_keep_max_content(box, &held, LAYOUT_KEPT_WIDTHS - 1);
+
+	/* Succeeded: the width is measured. */
+	*width = held.width;
 	return 0;
 }
 
@@ -3158,6 +3211,7 @@ position_top_static(
 	box->static_x_align_from_right = 0;
 	box->static_y_area_height = 0;
 	box->static_y_align = CSS_ALIGN_AUTO;
+	box->static_line_height = 0;
 	box->static_unsafe = 0;
 	box->static_x_safe = 0;
 	box->static_y_safe = 0;
@@ -4165,7 +4219,7 @@ placed_x:
 		if (free_height < 0 && (!box->static_unsafe || box->static_y_safe))
 			free_height = 0;
 		y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
-	} else if (position_static_self_y(box, own, &y)) {
+	} else if (position_static_self_y(tree, box, own, &y)) {
 		/* Self-alignment within a zero-height block static-position rectangle. */
 	} else {
 		y = box->static_y + box->margin[CSS_TOP];
@@ -4244,13 +4298,18 @@ position_self_aligned(
 	    alignment != CSS_ALIGN_ANCHOR_CENTER;
 }
 
-/* Tells whether an auto-inset box uses a block container's static-position rectangle for self-alignment. */
+/*
+ * Classifies an auto-inset box's static-position rectangle for self-alignment:
+ * 0 for excluded, 1 for a block container's rectangle, 2 for an inline flow's rectangle.
+ */
 static int
 position_static_self_block(
 	const struct layout_box *box,
 	const struct css_style *own)
 {
 	const struct layout_box *parent;
+	const struct layout_box *block;
+	int in_inline;
 
 	/* Top-layer boxes, originally inline-level boxes and those at the start of lines do not use a block static-position rectangle. */
 	if (layout_in_top_layer(box) || box->static_before_lines)
@@ -4260,25 +4319,33 @@ position_static_self_block(
 	    own->display == CSS_DISPLAY_INLINE_FLEX)
 		return 0;
 
-	/* Boxes inside inline flow, vertical writing modes, or flex/grid containers are excluded. */
+	/* Walks past inline wrappers to inspect the enclosing formatting context container. */
+	in_inline = 0;
 	parent = box->parent;
-	if (parent != NULL) {
-		if (parent->kind == LAYOUT_INLINE)
-			return 0;
-		if (parent->children_inline && parent->line_count > 0)
-			return 0;
-		if (parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-			return 0;
-		if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
-		    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID)
-			return 0;
+	block = parent;
+	while (block != NULL && block->kind == LAYOUT_INLINE) {
+		in_inline = 1;
+		block = block->parent;
 	}
+	if (block != NULL) {
+		if (block->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			return 0;
+		if (block->style->display == CSS_DISPLAY_FLEX || block->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    block->style->display == CSS_DISPLAY_GRID || block->style->display == CSS_DISPLAY_INLINE_GRID)
+			return 0;
+		if (block->children_inline && block->line_count > 0)
+			in_inline = 1;
+	}
+
+	/* Reports whether the box aligns in an inline or block static-position rectangle. */
+	if (in_inline)
+		return 2;
 
 	/* Succeeded: horizontal block static-position rectangle. */
 	return 1;
 }
 
-/* Aligns an auto-inset box horizontally within its block parent's static-position rectangle. */
+/* Aligns an auto-inset box horizontally within its static-position rectangle. */
 static int
 position_static_self_x(
 	const struct layout_box *box,
@@ -4291,29 +4358,54 @@ position_static_self_x(
 	layout_unit static_width;
 	layout_unit static_left;
 	layout_unit free_width;
+	int kind;
 	int align;
 	int parent_rtl;
 	int self_rtl;
 	int safe;
 
-	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
+	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->justify_self))
 		return 0;
-	if (!position_static_self_block(box, own))
+	kind = position_static_self_block(box, own);
+	if (kind == 0)
 		return 0;
 	parent = box->parent;
+	while (parent != NULL && parent->kind == LAYOUT_INLINE)
+		parent = parent->parent;
 
-	/* Resolves logical alignment against the parent's direction (or the box's own for self-start/self-end). */
+	/*
+	 * Resolves logical alignment against the enclosing block's direction (or the box's own for self-start/self-end).  A box
+	 * of a vertical writing mode has its block axis along the line, so vertical-rl starts from the right whatever its
+	 * direction is.
+	 */
 	parent_rtl = parent != NULL && parent->style->direction == CSS_DIRECTION_RTL;
 	self_rtl = own->direction == CSS_DIRECTION_RTL;
+	if (own->writing_mode == CSS_WRITING_VERTICAL_RL)
+		self_rtl = 1;
+	if (own->writing_mode == CSS_WRITING_VERTICAL_LR)
+		self_rtl = 0;
 	if (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END)
 		align = position_physical(own->justify_self, self_rtl);
 	else
 		align = position_physical(own->justify_self, parent_rtl);
 
-	/* The block static-position rectangle is as wide as the parent block's content box. */
-	static_width = parent != NULL ? parent->width : area_width;
-	static_left = box->static_x - (box->static_x_from_right ? static_width : 0);
+	/*
+	 * In a right to left flow, browsers take left and right from the start side,
+	 * and in a line self-start and self-end as well.
+	 */
+	if (parent_rtl && (own->justify_self == CSS_ALIGN_LEFT || own->justify_self == CSS_ALIGN_RIGHT ||
+	    (kind == 2 && (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END))))
+		align = align == CSS_ALIGN_LEFT ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
+
+	/* Uses a zero-width static-position rectangle in inline flow, or the parent block's content width in block flow. */
+	if (kind == 2) {
+		static_width = 0;
+		static_left = box->static_x;
+	} else {
+		static_width = parent != NULL ? parent->width : area_width;
+		static_left = box->static_x - (box->static_x_from_right ? static_width : 0);
+	}
 	free_width = static_width - box->margin[CSS_LEFT] - (box->width + frame) - box->margin[CSS_RIGHT];
 	safe = (own->flex_keywords & 0x1000u) != 0;
 
@@ -4344,43 +4436,73 @@ position_static_self_x(
 	return 0;
 }
 
-/* Aligns an auto-inset box vertically within its zero-height block static-position rectangle. */
+/* Aligns an auto-inset box vertically within its static-position rectangle. */
 static int
 position_static_self_y(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct css_style *own,
 	layout_unit *y)
 {
+	layout_unit static_height;
 	layout_unit outer_height;
 	layout_unit free_height;
+	int kind;
 	int safe;
+	int align_self;
+	int upwards;
 
-	/* Only horizontal block static positions, not inline-level boxes, inline flow, top-layer, or flex/grid children. */
+	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->align_self))
 		return 0;
-	if (!position_static_self_block(box, own))
+	kind = position_static_self_block(box, own);
+	if (kind == 0)
 		return 0;
 
-	/* The block static-position rectangle has height zero at static_y. */
+	/* Uses the line box height in inline flow, or zero height at static_y in block flow. */
+	static_height = kind == 2 ? box->static_line_height : 0;
+	if (static_height < 0)
+		static_height = layout_empty_line_height(tree, box);
 	outer_height = position_outer_height(box);
-	free_height = -box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
+	free_height = static_height - box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
 	safe = (own->flex_keywords & 128u) != 0;
 
+	/*
+	 * A box of a vertical writing mode may run its inline axis upwards: sideways-lr when its direction is ltr, the other
+	 * vertical modes when it is rtl.
+	 */
+	upwards = 0;
+	if (own->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		if (own->writing_sideways == 1)
+			upwards = own->direction == CSS_DIRECTION_LTR;
+		else
+			upwards = own->direction == CSS_DIRECTION_RTL;
+	}
+
+	/* The own start and end of a box that runs upwards are swapped. */
+	align_self = own->align_self;
+	if (upwards) {
+		if (align_self == CSS_ALIGN_SELF_START)
+			align_self = CSS_ALIGN_SELF_END;
+		else if (align_self == CSS_ALIGN_SELF_END)
+			align_self = CSS_ALIGN_SELF_START;
+	}
+
 	/* Places the box centered on, above, or below the static position. */
-	if (own->align_self == CSS_ALIGN_CENTER) {
+	if (align_self == CSS_ALIGN_CENTER) {
 		if (free_height < 0 && safe)
 			free_height = 0;
 		*y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
 		return 1;
 	}
-	if (position_aligned(own->align_self)) {
+	if (position_aligned(align_self)) {
 		if (free_height < 0 && safe)
 			*y = box->static_y + box->margin[CSS_TOP];
 		else
-			*y = box->static_y - box->margin[CSS_BOTTOM] - outer_height;
+			*y = box->static_y + static_height - box->margin[CSS_BOTTOM] - outer_height;
 		return 1;
 	}
-	if (own->align_self == CSS_ALIGN_START || own->align_self == CSS_ALIGN_SELF_START || own->align_self == CSS_ALIGN_FLEX_START) {
+	if (align_self == CSS_ALIGN_START || align_self == CSS_ALIGN_SELF_START || align_self == CSS_ALIGN_FLEX_START) {
 		*y = box->static_y + box->margin[CSS_TOP];
 		return 1;
 	}

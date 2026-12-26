@@ -1714,6 +1714,7 @@ inline_cut_text(
 	int tab;
 	int apart;
 	int class;
+	int chinese;
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
@@ -1726,6 +1727,7 @@ inline_cut_text(
 	wrap_lines = 1;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
 		wrap_lines = 0;
+	chinese = box->style->language == CSS_LANGUAGE_CHINESE;
 
 	/* A new box or font ends the word before it (pieces have one font). */
 	font_changed = memcmp(&font, &cutter->font, sizeof(font));
@@ -1800,9 +1802,9 @@ inline_cut_text(
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
 		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-			opportunity = text_break_keep_all(cutter->previous, code_point);
+			opportunity = text_break_keep_all(cutter->previous, code_point, chinese);
 		else
-			opportunity = text_break_between(cutter->previous, code_point);
+			opportunity = text_break_between(cutter->previous, code_point, chinese);
 		inside = offset < ligature_end;
 		if (continues || inside)
 			opportunity = 0;
@@ -2387,10 +2389,14 @@ inline_wrap_before(
 	int continues)
 {
 	int opportunity;
+	int chinese;
 
 	/* A line starts with the first piece, whatever comes before it. */
 	if (cutter->previous_box == NULL)
 		return 0;
+
+	/* The language of the text before the place decides which marks may begin a line. */
+	chinese = cutter->previous_box->style->language == CSS_LANGUAGE_CHINESE;
 
 	/* A space breaks where its own box lets lines wrap. */
 	if (cutter->space_box != NULL)
@@ -2408,9 +2414,9 @@ inline_wrap_before(
 	if (atomic || cutter->previous_atomic)
 		opportunity = 1;
 	else if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-		opportunity = text_break_keep_all(cutter->previous, first);
+		opportunity = text_break_keep_all(cutter->previous, first, chinese);
 	else
-		opportunity = text_break_between(cutter->previous, first);
+		opportunity = text_break_between(cutter->previous, first, chinese);
 	if (!opportunity)
 		return 0;
 
@@ -2961,7 +2967,7 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
-		if (!letters || offset >= piece->length || text_break_letters(last, code_point)) {
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point, piece->box->style->language == CSS_LANGUAGE_CHINESE)) {
 			fit = offset;
 			fit_width = whole;
 		}
@@ -3677,6 +3683,7 @@ inline_finish_pieces(
 	struct layout_line line;
 	struct layout_fragment *fragment;
 	struct inline_reach *reach;
+	struct inline_reach strut;
 	struct inline_align_node node_room[INLINE_ALIGN_ROOM];
 	struct inline_align_node *nodes;
 	struct text_metrics metrics;
@@ -3685,6 +3692,7 @@ inline_finish_pieces(
 	struct css_length saved_line_height;
 	struct css_style *written;
 	const struct layout_box *marker_owner;
+	const struct layout_box *ruby;
 	const struct css_style *marker_style;
 	layout_unit above;
 	layout_unit below;
@@ -3827,10 +3835,21 @@ inline_finish_pieces(
 			continue;
 		}
 
-		/* The room beside a ruby's base reaches nowhere: its annotation is placed when the line is aligned. */
+		/*
+		 * The room beside a ruby's base reaches nowhere: its annotation is placed when the line is aligned.  It does
+		 * not keep the line up to the baseline either, where the ruby's own strut stops short of that.
+		 */
 		if (pieces[index].edge == LAYOUT_EDGE_RUBY_GAP || pieces[index].edge == LAYOUT_EDGE_RUBY) {
-			if (pieces[index].edge == LAYOUT_EDGE_RUBY)
+			ruby = pieces[index].box;
+			if (pieces[index].edge == LAYOUT_EDGE_RUBY) {
 				ruby_count++;
+				ruby = ruby->parent;
+			}
+			inline_box_strut(tree, box, first_line ? box->first_line_style : NULL, ruby, &strut);
+			if (strut.above < 0)
+				reach[line.fragment_count - 1U].above = strut.above;
+			if (strut.below < 0)
+				reach[line.fragment_count - 1U].below = strut.below;
 			x += pieces[index].width;
 			continue;
 		}
@@ -4116,9 +4135,9 @@ inline_finish_pieces(
 		}
 	}
 
-	/* What an annotation under the line reaches past its bottom. */
+	/* What an annotation under the line reaches past its bottom, which a small line height puts above the baseline. */
 	line.ruby_under = 0;
-	if (ruby_under > below)
+	if (ruby_under > 0 && ruby_under > below)
 		line.ruby_under = ruby_under - below;
 	line.y = *cursor + push;
 	*cursor = line.y + line.height;
@@ -4499,6 +4518,7 @@ inline_ruby_push(
 	layout_unit *push)
 {
 	layout_unit room;
+	layout_unit past;
 	layout_unit top;
 	layout_unit bottom;
 	layout_unit reach;
@@ -4506,9 +4526,14 @@ inline_ruby_push(
 	int found;
 	int error;
 
-	/* Nothing is over this line, and nothing under the line above. */
+	/* What is over the line past its top (nothing without an annotation, even when a small line height puts the top under the baseline). */
 	*push = 0;
-	if (over <= line->baseline && (above == NULL || above->ruby_under <= 0))
+	past = 0;
+	if (over > 0 && over > line->baseline)
+		past = over - line->baseline;
+
+	/* Nothing is over this line, and nothing under the line above. */
+	if (past == 0 && (above == NULL || above->ruby_under <= 0))
 		return 0;
 
 	/* The room over the line: under the text of the line above, or the block's own over its first line. */
@@ -4527,8 +4552,8 @@ inline_ruby_push(
 		room = 0;
 
 	/* What the room does not take moves the line down. */
-	if (over - line->baseline > room)
-		*push = over - line->baseline - room;
+	if (past > room)
+		*push = past - room;
 
 	/* The room this line leaves over its text, for the annotations under the line above. */
 	if (above == NULL || above->ruby_under <= 0)
@@ -4561,7 +4586,9 @@ inline_ruby_room_under(
 {
 	struct layout_fragment strut;
 	layout_unit up;
+	layout_unit down;
 	layout_unit bottom;
+	layout_unit least;
 	int found;
 	int error;
 
@@ -4570,15 +4597,28 @@ inline_ruby_room_under(
 	if (error != 0)
 		return error;
 
-	/* One of no text has the room its own font leaves. */
-	if (!found) {
-		memset(&strut, 0, sizeof(strut));
-		strut.edge = 1;
-		layout_font_of(tree, box->style, &strut.font);
-		error = layout_ruby_em(tree, &strut, &up, &bottom);
-		if (error != 0)
-			return error;
-	}
+	/* The block's own font. */
+	memset(&strut, 0, sizeof(strut));
+	strut.edge = 1;
+	layout_font_of(tree, box->style, &strut.font);
+	error = layout_ruby_em(tree, &strut, &up, &down);
+	if (error != 0)
+		return error;
+
+	/* One of no text has the room that font leaves. */
+	if (!found)
+		bottom = down;
+
+	/*
+	 * Text raised off the baseline leaves no more than the baseline does: the middle of the font in a vertical line of
+	 * upright-or-mixed text.
+	 */
+	least = 0;
+	if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		least = (down - up) / 2;
+	if (bottom < least)
+		bottom = least;
 
 	/* What is under the text, unless an annotation is there, and the gap below the line. */
 	*room = above->height - above->baseline - bottom;
@@ -6778,6 +6818,42 @@ layout_strut(
 		return;
 	*ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
 	*descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+}
+
+/*
+ * The height of a line with nothing on it around a box: the furthest reaches above and below the baseline of the struts of
+ * the inline boxes around the box and of the block containing them, added.  A line height smaller than the glyphs puts one
+ * of a strut's reaches on the other side of the baseline (it is negative), so the first strut is taken as it is.
+ */
+layout_unit
+layout_empty_line_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *owner;
+	layout_unit above;
+	layout_unit below;
+	layout_unit over;
+	layout_unit under;
+	int held;
+
+	/* The inline boxes around it, and the first box outside them. */
+	above = 0;
+	below = 0;
+	held = 0;
+	for (owner = box->parent; owner != NULL; owner = owner->parent) {
+		inline_line_height(tree, owner->style, &over, &under);
+		if (!held || over > above)
+			above = over;
+		if (!held || under > below)
+			below = under;
+		held = 1;
+		if (owner->kind != LAYOUT_INLINE)
+			break;
+	}
+
+	/* Succeeded: the two reaches together. */
+	return above + below;
 }
 
 /*

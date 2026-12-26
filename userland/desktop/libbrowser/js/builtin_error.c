@@ -1403,7 +1403,7 @@ error_stack_frame(
 	    (frame->flags & VM_FRAME_CONSTRUCT) == 0U &&
 	    receiver != VM_VALUE_UNDEFINED &&
 	    receiver != VM_VALUE_NULL &&
-	    receiver != vm_value_cell(realm->global))
+	    receiver != vm_value_cell(realm->shown))
 		method = 1;
 
 	/* Nor is a getter's or a setter's, which is named "get NAME" or "set NAME". */

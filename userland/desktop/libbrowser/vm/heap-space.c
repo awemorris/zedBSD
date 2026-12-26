@@ -14,8 +14,10 @@
  *
  * A new cell is the next bytes of the nursery, and that is all an allocation
  * does as a rule.  Everything else goes the long way (space_new_slow): a
- * nursery that is full, a cell too large for it, and the modes that look for
- * errors, which close the nursery so that every allocation comes there.
+ * nursery that is full, a cell too large for it, the modes that look for
+ * errors, and threads beside this one that must not make a cell.  The last two
+ * close the nursery, so that every allocation comes there; what they look for
+ * costs the others nothing.
  *
  * The long way for a full nursery is a copy, after which it is empty.  A
  * copy needs its spare chunks before it begins; where there is no memory for
@@ -72,6 +74,10 @@
  * Whether the calling thread is one that must not make a cell: a thread that
  * works beside others on data that is the heap's for all of them.  Each thread
  * has its own.
+ *
+ * In a shared library it takes a call to read it, about as long as all else an
+ * allocation in the nursery does.  So that one does not look at it, and who
+ * wants it looked at closes the nursery.
  */
 static PORTABLE_THREAD_LOCAL int space_forbidden;
 
@@ -85,6 +91,8 @@ static PORTABLE_ALWAYS_INLINE struct vm_cell *space_new_next(struct heap_space *
 static struct vm_cell *space_new_slow(struct heap_space *space, const struct vm_cell_type *type, size_t bytes);
 static int space_may_collect(const struct heap_space *space);
 static int space_collect(struct heap_space *space, int old, int release);
+static void space_verify(struct heap_space *space, const char *when, int marked);
+static int space_collect_counted(struct heap_space *space, int old, int release);
 static void space_short_collect(struct heap_space *space, size_t bytes, int small);
 static void space_short_settle(struct heap_space *space, uint64_t before);
 static int space_short_worth(const struct heap_space *space, int small);
@@ -170,6 +178,9 @@ heap_space_destroy(
 {
 	/* A finalize that made a cell would leave it to be freed without its own. */
 	assert(!space->collecting);
+
+	/* Nor does a thread read it any more. */
+	assert(space->closed == 0U);
 	space->collecting = 1;
 
 	/* What the bodies own outside the heap. */
@@ -262,6 +273,7 @@ heap_collect(
 	int error;
 
 	assert(!space->young_counted);
+	assert(!space_forbidden);
 
 	/* The program goes on after it, and what a marking counted is not so any more then. */
 	before = space_outside(space);
@@ -386,6 +398,48 @@ vm_cell_forbid(
 
 	/* The caller puts it back. */
 	return before;
+}
+
+/*
+ * Closes the nursery, for the thread that has the heap, until vm_nursery_open
+ * was called as often as this: every allocation goes the long way, where an
+ * assertion stops it, whoever makes it.
+ */
+void
+vm_nursery_close(
+	struct vm_heap *heap)
+{
+	struct heap_space *space;
+
+	/* The others only read. */
+	assert(!space_forbidden);
+
+	/* No allocation finds room. */
+	space = heap_space_of(heap);
+	space->closed++;
+	space_nursery_open(space);
+}
+
+/*
+ * Ends what vm_nursery_close began last, when nobody else reads the heap any
+ * more.
+ */
+void
+vm_nursery_open(
+	struct vm_heap *heap)
+{
+	struct heap_space *space;
+
+	/* The others only read. */
+	assert(!space_forbidden);
+
+	/* An end without its beginning would end a caller's. */
+	space = heap_space_of(heap);
+	assert(space->closed != 0U);
+
+	/* The last one opens what is left of the nursery. */
+	space->closed--;
+	space_nursery_open(space);
 }
 
 /* Tells whether the calling thread must not make a cell (vm_cell_forbid). */
@@ -550,8 +604,8 @@ space_finalize(
 
 /*
  * Makes a cell of the next bytes of the nursery, or reports NULL where that is
- * not to be: without room, for a large cell, and while a mode has the nursery
- * closed.  It never collects.
+ * not to be: without room, for a large cell, and while the nursery is closed.
+ * It never collects.
  */
 static PORTABLE_ALWAYS_INLINE struct vm_cell *
 space_new_next(
@@ -562,10 +616,9 @@ space_new_next(
 	struct vm_cell *cell;
 	size_t room;
 
-	/* A visit or a finalize makes no cell, nor does a thread that only reads. */
+	/* A visit or a finalize makes no cell. */
 	assert(!space->collecting);
 	assert(!space->young_counted);
-	assert(!space_forbidden);
 	assert(bytes >= HEAP_CELL_MIN);
 
 	/* The room and the least large size are multiples of 8, so that the size does as it is given. */
@@ -608,6 +661,13 @@ space_new_slow(
 	int worth;
 	int young;
 	int fail;
+
+	/* A thread that only reads makes no cell, and who has ephemerons is visited for them. */
+	assert(!space_forbidden);
+	assert(type->weak == NULL || (type->flags & (VM_CELL_LEAF | VM_CELL_NATIVE)) == 0U);
+
+	/* Nor does the one that has the heap while others read it, for a copy would move what they look at. */
+	assert(space->closed == 0U);
 
 	/* Refuses a size that would wrap when it is rounded up. */
 	if (bytes > SIZE_MAX - 7U)
@@ -723,21 +783,57 @@ space_collect(
 	int old,
 	int release)
 {
-	uint64_t began;
 	int error;
 
 	assert(space->no_gc == 0U);
 	assert(space->lent == 0U);
+	assert(space->closed == 0U);
 	assert(!space->collecting);
 
 	/* From here on an allocation is an error: a visit or a finalize has made it. */
 	space->collecting = 1;
 
-	/* What the program did since the last collection. */
-	if (space->modes.verify != 0U)
-		heap_verify(space, "before a collection");
+	/* The collection, or between two checks: of what the program did since the last one, and of what this one did. */
+	if (space->modes.verify == 0U) {
+		error = space_collect_counted(space, old, release);
+	} else {
+		space_verify(space, "before a collection", 0);
+		error = space_collect_counted(space, old, release);
+		space_verify(space, "after a collection", old);
+	}
 
-	/* Collects, and counts it and the time it took. */
+	/* The cells are made where the collection left the nursery. */
+	space->collecting = 0;
+	space_nursery_open(space);
+	return error;
+}
+
+/* Checks the heap, as heap_verify does, and leaves the time that takes out of what has gone by since the last collection of the old cells. */
+static void
+space_verify(
+	struct heap_space *space,
+	const char *when,
+	int marked)
+{
+	uint64_t began;
+
+	/* When to collect again is not to depend on the check. */
+	began = wb_os_monotonic_ns();
+	heap_verify(space, when, marked);
+	space->old_ended += wb_os_monotonic_ns() - began;
+}
+
+/* Runs a collection, and counts it and the time it took: 0, or ENOMEM for a copy that did not begin. */
+static int
+space_collect_counted(
+	struct heap_space *space,
+	int old,
+	int release)
+{
+	uint64_t began;
+	int error;
+
+	/* The time is that of the collection alone. */
 	began = wb_os_monotonic_ns();
 	error = 0;
 	if (old) {
@@ -763,13 +859,7 @@ space_collect(
 		}
 	}
 
-	/* What the collection did. */
-	if (space->modes.verify != 0U)
-		heap_verify(space, "after a collection");
-
-	/* The cells are made where the collection left the nursery. */
-	space->collecting = 0;
-	space_nursery_open(space);
+	/* Succeeded, or the copy found no memory. */
 	return error;
 }
 
@@ -1060,16 +1150,17 @@ space_unwritten(
 }
 
 /*
- * Lets the cells be made in what is left of the nursery, or keeps it closed
- * while a mode has something to do at each allocation: the inline functions
- * look at nothing but the room.
+ * Lets the cells be made in what is left of the nursery, or closes it while
+ * there is something to do at each allocation: the inline functions look at
+ * nothing but the room.
  */
 static void
 space_nursery_open(
 	struct heap_space *space)
 {
-	/* The modes that count the allocations, or fill the new cells. */
-	if (space->modes.move != 0U ||
+	/* The modes that count the allocations, or fill the new cells, and the threads that must not make any. */
+	if (space->closed != 0U ||
+	    space->modes.move != 0U ||
 	    space->modes.fail != 0U ||
 	    space->modes.poison != 0U) {
 		space->head.nursery_end = space->head.nursery_next;

@@ -1829,7 +1829,7 @@ timer_run(
 	 */
 	if (timer->incumbent != NULL)
 		vm_incumbent_enter(realm->heap, timer->incumbent, &saved);
-	status = vm_call(realm, timer->callback, vm_value_cell(realm->global), arguments, count, &returned);
+	status = vm_call(realm, timer->callback, vm_value_cell(realm->shown), arguments, count, &returned);
 	if (timer->incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");

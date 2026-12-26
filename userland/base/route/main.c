@@ -11,6 +11,7 @@
  * Implements the zedBSD route userland command.
  */
 
+#include "userland/base/common/command.h"
 #include "userland/base/net/netutil.h"
 
 #include <arpa/inet.h>
@@ -56,22 +57,34 @@ main(
 	if (descriptor < 0)
 		return 1;
 
-	/* -6: the IPv6 routes (ws130-p005). */
+	/* Handles IPv6 routes when -6 is specified. */
 	if (argc >= 2 && strcmp(argv[1], "-6") == 0) {
 		status = route6_main(descriptor, argc - 1, argv + 1);
 		close(descriptor);
-		return status;
+
+		/* Writes out standard output, reporting a write failure. */
+		status = command_finish_output(status);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the IPv6 route operation completed. */
+		return 0;
 	}
 
-	/* Handles the selected command-line operation. */
+	/* Displays the IPv4 routing table. */
 	if (argc == 1 || (argc == 2 && strcmp(argv[1], "show") == 0) ||
 	    (argc == 3 && strcmp(argv[1], "-n") == 0 &&
 	     strcmp(argv[2], "show") == 0)) {
 		status = show_routes(descriptor);
 		close(descriptor);
 
-		/* Returns the computed result. */
-		return status;
+		/* Writes out standard output, reporting a write failure. */
+		status = command_finish_output(status);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the routing table was written. */
+		return 0;
 	}
 
 	/* Handles the selected command-line operation. */
@@ -214,7 +227,12 @@ main(
 	}
 	close(descriptor);
 
-	/* Reports successful completion. */
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the route was updated. */
 	return 0;
 }
 

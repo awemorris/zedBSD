@@ -11,6 +11,7 @@
  * named semaphores.
  */
 
+#include "userland/base/common/command.h"
 #include "userland/base/common/lstable.h"
 #include "userland/base/lsipc/lsipc.h"
 
@@ -378,6 +379,7 @@ main(
 	time_t now;
 	struct tm *local;
 	int error;
+	int status;
 
 	/* Reads the command line. */
 	error = parse_options(argc, argv, &options);
@@ -413,6 +415,11 @@ main(
 			fprintf(stderr, "lsipc: write error\n");
 			return EXIT_FAILURE;
 		}
+
+		/* Writes out standard output, reporting a write failure. */
+		status = command_finish_output(EXIT_SUCCESS);
+		if (status != EXIT_SUCCESS)
+			return EXIT_FAILURE;
 
 		/* Succeeded: the help is written. */
 		return EXIT_SUCCESS;
@@ -450,6 +457,11 @@ main(
 		fprintf(stderr, "lsipc: write error\n");
 		return EXIT_FAILURE;
 	}
+
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(EXIT_SUCCESS);
+	if (status != EXIT_SUCCESS)
+		return EXIT_FAILURE;
 
 	/* Succeeded: the table is printed. */
 	return EXIT_SUCCESS;

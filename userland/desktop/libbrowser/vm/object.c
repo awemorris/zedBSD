@@ -91,7 +91,6 @@ static const struct vm_cell_type object_proxy_type = {
 
 static int object_grow_slots(struct vm_heap *heap, const vm_value *owner, uint32_t count);
 static int object_grow_elements(struct vm_heap *heap, const vm_value *owner, uint32_t index);
-static int object_store_named(struct vm_heap *heap, const vm_value *object, vm_key key, const vm_value *value, uint32_t attributes);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
 static int object_mark_deleted(struct vm_heap *heap, struct vm_object *object, vm_value key, uint32_t slot);
 static int object_pack_slots(struct vm_heap *heap, struct vm_object *object);
@@ -351,6 +350,54 @@ cleanup:
 }
 
 /*
+ * Makes a realm's global object: an empty object with a prototype, made among
+ * the old cells and large enough to become a Proxy in place
+ * (vm_realm_give_over).
+ */
+int
+vm_object_new_window(
+	struct vm_heap *heap,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	struct vm_object *object;
+	vm_value parent;
+	size_t mark;
+	int error;
+
+	/* The prototype is read after the allocation, which may collect. */
+	mark = vm_pin_enter(heap);
+	parent = vm_value_cell(prototype);
+	vm_pin_argument(heap, &parent);
+
+	/* The cell, the size of a Proxy's, old as the structures that keep a global by address require. */
+	vm_heap_pretenure_begin(heap);
+	object = vm_heap_alloc(heap, &vm_object_type, sizeof(struct vm_proxy));
+	vm_heap_pretenure_end(heap);
+	if (object == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Its empty shape and its prototype, which collects nothing. */
+	error = vm_object_init(heap, object, vm_object_of(parent));
+	if (error != 0)
+		goto cleanup;
+
+	/* Only a whole object is given to the caller. */
+	*result = vm_value_cell(object);
+
+cleanup:
+	/* The prototype is the object's now, or the caller's alone again. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the global object. */
+	return 0;
+}
+
+/*
  * Makes an empty array with a prototype.
  */
 int
@@ -391,7 +438,7 @@ vm_array_new(
 	/* Stores the zero length. */
 	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 	length = vm_value_int32(0);
-	error = object_store_named(heap, &made, key, &length, VM_PROPERTY_WRITABLE);
+	error = vm_object_add_named(heap, &made, key, &length, VM_PROPERTY_WRITABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -478,6 +525,125 @@ cleanup:
 		return status;
 
 	/* Succeeded: the caller has the Proxy. */
+	return 0;
+}
+
+/*
+ * Gives a realm a new global object and turns the old one into a Proxy, in
+ * the same cell, so that what holds the old one goes on holding the Proxy.
+ * The new cell takes what the old global held and becomes realm->global; the
+ * old one takes the fields of proxy (made by vm_proxy_new) and keeps its
+ * identity, by which maps find it.  realm->shown stays the old cell.  The
+ * caller keeps the realm.  Reports 0, EINVAL when the cells cannot trade
+ * places, or ENOMEM; a failure changes nothing.
+ */
+int
+vm_realm_give_over(
+	struct vm_realm *realm,
+	vm_value proxy)
+{
+	struct vm_heap *heap;
+	struct vm_cell *cell;
+	struct vm_object *global;
+	struct vm_object *taken;
+	struct vm_proxy *turned;
+	struct vm_proxy *from;
+	size_t mark;
+	int is_object;
+	int error;
+
+	/* The Proxy is a young cell, which the allocation below may move. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &proxy);
+	error = EINVAL;
+
+	/* A Proxy is wanted. */
+	is_object = vm_value_is_object(proxy);
+	if (!is_object)
+		goto cleanup;
+	cell = vm_value_as_cell(proxy);
+	if (cell->type != &object_proxy_type)
+		goto cleanup;
+
+	/* Only a plain global that is still the shown one can become it. */
+	if (realm->global->cell.type != &vm_object_type || realm->shown != realm->global)
+		goto cleanup;
+
+	/* A cell may change its type only when the collector sweeps both alike. */
+	if (object_proxy_type.finalize != vm_object_type.finalize || object_proxy_type.flags != vm_object_type.flags)
+		goto cleanup;
+
+	/* The new global, made old as a global is; nothing below allocates or collects. */
+	vm_heap_pretenure_begin(heap);
+	taken = vm_heap_alloc(heap, &vm_object_type, sizeof(*taken));
+	vm_heap_pretenure_end(heap);
+	if (taken == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+	vm_no_gc_begin(heap);
+
+	/* The cells are read only now, after the last collection. */
+	global = realm->global;
+	turned = (struct vm_proxy *)global;
+	from = (struct vm_proxy *)vm_value_as_cell(proxy);
+
+	/* The new global takes what the old one holds; it starts with no identity, which stays with the cell scripts hold. */
+	taken->shape = global->shape;
+	taken->prototype = global->prototype;
+	taken->slots = global->slots;
+	taken->slot_capacity = global->slot_capacity;
+	taken->elements = global->elements;
+	taken->length = global->length;
+	taken->element_capacity = global->element_capacity;
+	taken->kind = global->kind;
+	taken->reserved = global->reserved;
+	taken->internal = global->internal;
+	taken->native_operations = global->native_operations;
+	taken->flags = global->flags & ((1U << VM_OBJECT_IDENTITY_SHIFT) - 1U);
+
+	/* The old cell takes every field of a new Proxy but its identity, keeping nothing of the old global. */
+	turned->object.shape = from->object.shape;
+	turned->object.prototype = NULL;
+	turned->object.slots = NULL;
+	turned->object.slot_capacity = 0;
+	turned->object.elements = NULL;
+	turned->object.length = 0;
+	turned->object.element_capacity = 0;
+	turned->object.kind = VM_KIND_PROXY;
+	turned->object.reserved = 0;
+	turned->object.internal = VM_VALUE_UNDEFINED;
+	turned->object.native_operations = NULL;
+	turned->object.flags &= ~((1U << VM_OBJECT_IDENTITY_SHIFT) - 1U);
+	turned->target = from->target;
+	turned->handler = from->handler;
+	turned->callable = from->callable;
+	turned->constructor = from->constructor;
+
+	/* The type last, once every field reads as a Proxy's. */
+	turned->object.cell.type = &object_proxy_type;
+	realm->global = taken;
+
+	/*
+	 * The old cell's new references are recorded.  The new global, made just
+	 * now, needs none for its first stores (its card is dirty from its making,
+	 * and nothing is collected until they are done), and the realm's fields
+	 * take none (realm.c).
+	 */
+	vm_heap_barrier(heap, &turned->object.cell, turned->object.shape);
+	vm_heap_barrier_value(heap, &turned->object.cell, turned->target);
+	vm_heap_barrier_value(heap, &turned->object.cell, turned->handler);
+	vm_no_gc_end(heap);
+	error = 0;
+
+cleanup:
+	/* The old cell holds the target and the handler now, or nothing changed. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: realm->global is the new cell, realm->shown the Proxy. */
 	return 0;
 }
 
@@ -1128,7 +1294,7 @@ vm_property_put_own(
 		return EPERM;
 
 	/* A new named property. */
-	error = object_store_named(heap, object, key, value, attributes);
+	error = vm_object_add_named(heap, object, key, value, attributes);
 	if (error != 0)
 		return error;
 	owner = vm_object_of(*object);
@@ -2092,6 +2258,72 @@ vm_object_add_shaped(
 }
 
 /*
+ * Adds a property by the shape that names it when the slot for it is there
+ * already: 1, or 0 with the object as it was.  It never collects.
+ */
+int
+vm_object_add_in_room(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct vm_shape *shape,
+	uint32_t slot,
+	vm_value value)
+{
+	/* The slots have no room: the caller adds the property another way. */
+	if (slot >= object->slot_capacity)
+		return 0;
+
+	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
+	vm_write(heap, object, &object->slots[slot], value);
+	object->shape = shape;
+
+	/* Succeeded: the property is there. */
+	return 1;
+}
+
+/*
+ * Adds a new named property: its slot and the shape one property longer.
+ *
+ * The caller makes sure the object has no property of the key and takes a new
+ * one.  The object and the value are in slots the collector knows, for it may
+ * collect.  A failure leaves the object's shape and values as they were.
+ */
+int
+vm_object_add_named(
+	struct vm_heap *heap,
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value,
+	uint32_t attributes)
+{
+	struct vm_object *owner;
+	struct vm_shape *shape;
+	uint32_t slot;
+	int error;
+
+	/* Room for the slot, whose number is the count of slots before it. */
+	owner = vm_object_of(*object);
+	slot = vm_shape_slot_count(owner->shape);
+	error = object_grow_slots(heap, object, slot + 1U);
+	if (error != 0)
+		return error;
+
+	/* The shape with the property; nothing collects between making it and the store of it. */
+	owner = vm_object_of(*object);
+	shape = vm_shape_add(heap, owner->shape, key, attributes);
+	if (shape == NULL)
+		return ENOMEM;
+
+	/* The value, then the shape that names it (the value may be newer than the object, which the allocation may have kept; a shape is never young). */
+	owner = vm_object_of(*object);
+	vm_write(heap, owner, &owner->slots[slot], *value);
+	owner->shape = shape;
+
+	/* Succeeded: the property is there. */
+	return 0;
+}
+
+/*
  * Makes room in the elements for an index, the new ones holes, in the object
  * of a slot the collector knows.  It may collect: the caller takes the object
  * out of its slot again.
@@ -2136,45 +2368,6 @@ object_grow_elements(
 	object->element_capacity = capacity;
 
 	/* Succeeded: the index fits. */
-	return 0;
-}
-
-/*
- * Adds a new named property: the shape one property longer and its slot.  The
- * object and the value are in slots the collector knows, for making the room
- * may collect.
- */
-static int
-object_store_named(
-	struct vm_heap *heap,
-	const vm_value *object,
-	vm_key key,
-	const vm_value *value,
-	uint32_t attributes)
-{
-	struct vm_object *owner;
-	struct vm_shape *shape;
-	uint32_t slot;
-	int error;
-
-	/* The shape with the property, which lives through the owner's shape. */
-	owner = vm_object_of(*object);
-	shape = vm_shape_add(heap, owner->shape, key, attributes);
-	if (shape == NULL)
-		return ENOMEM;
-
-	/* The slot, whose number is the count of slots before it. */
-	slot = vm_shape_slot_count(shape) - 1U;
-	error = object_grow_slots(heap, object, slot + 1U);
-	if (error != 0)
-		return error;
-
-	/* The value, then the shape that names it (the value may be newer than the object, which the allocation may have kept; a shape is never young). */
-	owner = vm_object_of(*object);
-	vm_write(heap, owner, &owner->slots[slot], *value);
-	owner->shape = shape;
-
-	/* Succeeded: the property is there. */
 	return 0;
 }
 

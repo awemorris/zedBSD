@@ -398,6 +398,65 @@ command_finish_output(
 }
 
 /*
+ * Writes out a named output stream, closes it, and reports a write or close
+ * failure.
+ *
+ * A command calls this instead of a bare fclose() on an output file it opened,
+ * so that output the system could not take does not end in success.  fflush,
+ * ferror, and fclose are each called once, keeping the first failure reason.
+ *
+ * Returns status, or 1 in place of 0 when writing or closing the stream
+ * failed.  An existing non-zero status is never lowered.
+ */
+int
+command_finish_stream(
+	FILE *stream,
+	const char *name,
+	int status)
+{
+	const char *program;
+	int flushed;
+	int failed;
+	int closed;
+	int reason;
+
+	/* Writes out what is held; only a flush that fails here leaves a reason. */
+	reason = 0;
+	errno = 0;
+	flushed = fflush(stream);
+	if (flushed != 0)
+		reason = errno;
+
+	/* An earlier write may have failed although this flush did not. */
+	failed = ferror(stream);
+
+	/* Closes the stream, keeping the first failure reason if flush succeeded. */
+	errno = 0;
+	closed = fclose(stream);
+	if (closed != 0 && reason == 0)
+		reason = errno;
+
+	/* Succeeded when flush, earlier writes, and close all succeeded. */
+	if (flushed == 0 && failed == 0 && closed == 0)
+		return status;
+
+	/* Names the command and output file, with the reason when there is one. */
+	program = getprogname();
+	if (reason != 0) {
+		fprintf(stderr, "%s: %s: %s\n", program, name, strerror(reason));
+	} else {
+		fprintf(stderr, "%s: %s: write error\n", program, name);
+	}
+
+	/* A command that had succeeded has now failed. */
+	if (status == 0)
+		return 1;
+
+	/* Reports the failure the command already had. */
+	return status;
+}
+
+/*
  * Reads one arbitrarily sized line from a stream.
  */
 long

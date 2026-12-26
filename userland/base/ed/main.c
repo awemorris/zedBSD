@@ -150,8 +150,13 @@ main(
 	ed_buffer_free(&editor.undo);
 	free(editor.filename);
 
-	/* Returns the computed result. */
-	return status;
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(status);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the editor finished without error. */
+	return 0;
 }
 
 /* Supports the usage operation. */

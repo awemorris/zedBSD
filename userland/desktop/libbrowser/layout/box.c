@@ -151,6 +151,7 @@ static void box_transform_translation(const struct layout_box *box, const struct
 static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, struct box_static_walk *walk);
 static void box_static_line(const struct layout_box *block, struct layout_box *child, layout_unit x, layout_unit y, struct box_static_walk *walk);
 static int box_static_within(const struct layout_box *box, const struct layout_box *outer, const struct layout_box *block);
+static int box_static_opened(const struct layout_box *child, const struct layout_box *block, const struct layout_box *before);
 static int box_line_right(const struct layout_line *line, const struct layout_box *block, layout_unit *right);
 static layout_unit box_empty_line_start(const struct layout_box *block, int first, int *end);
 static int box_unskip_relative(const struct css_length *length);
@@ -7925,6 +7926,8 @@ box_static_inline(
 			child->static_y_align = CSS_ALIGN_AUTO;
 			child->static_y_area_height = 0;
 			child->static_y_safe = 0;
+			/* Inside an inline box a position on no line takes its height from the struts (-1). */
+			child->static_line_height = child->parent == block ? 0 : -1;
 			if (block->style->direction == CSS_DIRECTION_RTL && block->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 				/* In a right to left block it would have started at the right edge. */
 				child->static_x = x + block->width;
@@ -8031,6 +8034,7 @@ box_static_line(
 	int inline_level;
 	int hit;
 	int rtl;
+	int opened;
 	int end;
 	int bottom;
 
@@ -8241,6 +8245,17 @@ box_static_line(
 		child->static_x = x + pos;
 		child->static_x_from_right = end;
 		child->static_y = y + line->y + (after ? line->height : 0);
+
+		/*
+		 * The height the static position is aligned in: the line's, or the struts' (-1) for an empty line after a forced
+		 * break with an inline box opened on it; outside one such a line has no height.
+		 */
+		if (empty) {
+			opened = box_static_opened(child, block, walk->solid);
+			child->static_line_height = opened ? -1 : 0;
+		} else {
+			child->static_line_height = line->height;
+		}
 	} else {
 		child->static_x_from_right = 0;
 		child->static_x = x + line->y;
@@ -8326,6 +8341,33 @@ box_static_within(
 		if (box == outer)
 			return 1;
 	}
+	return 0;
+}
+
+/* Whether an inline box around a box, up to a block, holds none of the content before it, collapsible whitespace left out. */
+static int
+box_static_opened(
+	const struct layout_box *child,
+	const struct layout_box *block,
+	const struct layout_box *before)
+{
+	const struct layout_box *owner;
+	int depth;
+	int within;
+
+	/* The inline boxes around the box, from the innermost. */
+	owner = child->parent;
+	for (depth = 0; owner != NULL && owner != block && depth < 64; depth++, owner = owner->parent) {
+		if (owner->kind != LAYOUT_INLINE)
+			continue;
+		within = 0;
+		if (before != NULL)
+			within = box_static_within(before, owner, block);
+		if (!within)
+			return 1;
+	}
+
+	/* Every one of them was open before it. */
 	return 0;
 }
 
