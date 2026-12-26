@@ -122,7 +122,7 @@ static int grid_subgrid_preset(struct layout_tree *tree, struct layout_box *sub,
 static int grid_holds_grid(const struct layout_box *item);
 static int grid_relay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, layout_unit height, int align);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
-static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
+static layout_unit grid_area_content(const struct layout_box *item, layout_unit area, layout_unit frame);
 static layout_unit grid_outer_height(const struct layout_box *item);
 static layout_unit grid_percent_limit(layout_unit whole, const struct css_length *length);
 static int grid_row_baseline(const struct layout_box *box, const struct grid_item *item, layout_unit *above);
@@ -5136,15 +5136,15 @@ grid_relay_item(
 	    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 	limited = 0;
 	if (item->subgrid_row_span > 0) {
-		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+		content = grid_area_content(item, height, frame);
 	} else if (css_length_relative(&item->style->height)) {
 		content = layout_length_percent(height, &item->style->height);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
 	} else if (item->style->height.unit == CSS_UNIT_STRETCH) {
-		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+		content = grid_area_content(item, height, frame);
 	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
-		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+		content = grid_area_content(item, height, frame);
 	} else if (((item->style->height.unit == CSS_UNIT_PX ||
 	    (item->style->height.unit == CSS_UNIT_AUTO && !item->replaced)) &&
 	    (css_length_relative(&item->style->min_height) ||
@@ -5465,6 +5465,30 @@ grid_relay_item(
 	return error;
 }
 
+/*
+ * Reports the content height that fills an area of height area once the
+ * item's margins and its frame (border and padding) are taken out.  A sum
+ * past the range of a layout_unit is held at the end of the range.
+ */
+static layout_unit
+grid_area_content(
+	const struct layout_box *item,
+	layout_unit area,
+	layout_unit frame)
+{
+	int64_t content;
+
+	/* Extreme margins take the sum out of 32 bits. */
+	content = (int64_t)area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+	if (content > INT32_MAX)
+		return INT32_MAX;
+	if (content < INT32_MIN)
+		return INT32_MIN;
+
+	/* Reports the height, which may be negative. */
+	return (layout_unit)content;
+}
+
 /* Keeps a definite content height within the item's max-height and min-height (lengths and percentages of the area). */
 static layout_unit
 grid_clamp_height(
@@ -5488,7 +5512,7 @@ grid_clamp_height(
 		if (content > limit)
 			content = limit;
 	} else if (item->style->max_height.unit == CSS_UNIT_STRETCH) {
-		limit = area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+		limit = grid_area_content(item, area, frame);
 		if (limit < 0)
 			limit = 0;
 		if (content > limit)
@@ -5506,7 +5530,7 @@ grid_clamp_height(
 		if (limit > content)
 			content = limit;
 	} else if (item->style->min_height.unit == CSS_UNIT_STRETCH) {
-		limit = area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+		limit = grid_area_content(item, area, frame);
 		if (limit < 0)
 			limit = 0;
 		if (limit > content)
