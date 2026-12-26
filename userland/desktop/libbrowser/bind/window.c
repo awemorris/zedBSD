@@ -4135,7 +4135,7 @@ bind_window_post(
 	struct vm_string *type;
 	struct vm_string *target_origin;
 	struct vm_string *origin;
-	struct vm_cell *roots[5];
+	struct vm_cell *roots[6];
 	struct bind_origin wanted;
 	struct bind_tape tape;
 	vm_value message;
@@ -4152,36 +4152,38 @@ bind_window_post(
 	unsigned registered;
 	unsigned index;
 
-	/* The optional target origin is a string, or the field of the options overload. */
+	/*
+	 * The options value, origin, event, delivery function and copied message survive allocations until the timer owns
+	 * them.  The target's window is freed with a managed realm, which the page's code below can cut off from its frame.
+	 */
 	window = target;
+	for (index = 0; index < 6U; index++)
+		roots[index] = NULL;
+	if (window->realm->managed)
+		roots[5] = &window->realm->cell;
+	bind_tape_init(&tape);
+	registered = 0;
+	for (index = 0; index < 6U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The optional target origin is a string, or the field of the options overload. */
 	option = js_argument(args, count, 1);
 	target_origin = NULL;
 	is_object = vm_value_is_object(option);
 	if (count >= 2U && option != VM_VALUE_UNDEFINED && is_object) {
 		status = bind_get_option(realm, option, "targetOrigin", &present, &option);
 		if (status != 0)
-			return status;
+			goto cleanup;
 		if (!present)
 			option = VM_VALUE_UNDEFINED;
 	}
-
-	/* The options value, origin, event, delivery function and copied message survive allocations until the timer owns them. */
-	roots[0] = NULL;
 	option_cell = vm_value_is_cell(option);
 	if (option_cell)
 		roots[0] = vm_value_as_cell(option);
-	roots[1] = NULL;
-	roots[2] = NULL;
-	roots[3] = NULL;
-	roots[4] = NULL;
-	bind_tape_init(&tape);
-	registered = 0;
-	for (index = 0; index < 5U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
 
 	/* The string overload and the options field use the same origin syntax. */
 	if (option != VM_VALUE_UNDEFINED) {
