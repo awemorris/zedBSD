@@ -321,8 +321,9 @@ struct layout_tall {
 
 /* What one layout of an item was given, and what it made of the item's own box (struct layout_memo). */
 struct layout_memo_entry {
-	/* The pass it was made in (layout_tree.memo_epoch). */
+	/* The pass it was made in (layout_tree.memo_epoch), and the text system's font selection serial it was made under (0: not kept across trees). */
 	uint64_t epoch;
+	uint64_t font_prepared;
 	/* What the layout was given: the call, and everything of the tree and the box it can read (key), the part of that not the item's style or its flag (context). */
 	uint64_t key;
 	uint64_t context;
@@ -1745,6 +1746,27 @@ layout_memo_touch(
 			break;
 		}
 	}
+}
+
+/*
+ * Forgets every layout a flex container remembers of a box, when the box's
+ * content or marker changed in place.
+ */
+static inline void
+layout_memo_clear(
+	struct layout_box *box)
+{
+	struct layout_memo *record;
+
+	record = box->memo;
+	if (record == NULL)
+		return;
+	record->current = 0;
+	record->count = 0;
+	record->last = NULL;
+	record->lead = NULL;
+	record->applied = NULL;
+	record->stale = 0;
 }
 
 /* The operations a box's trace folds (layout_trace_operation). */
