@@ -766,6 +766,14 @@ struct page_text_drag {
 /* How often a drag held outside its text control goes on (milliseconds). */
 #define PAGE_TEXT_SCROLL_MS	50.0
 
+/*
+ * The levels of boxes the collector's walk of a layout holds a place for.  An element's level (LAYOUT_DEPTH_MAX of them) has
+ * at most the boxes of an svg and of a foreignObject in it, each with up to 14 boxes without an element before the next
+ * element's: the wrapper of a details' content, a table, a row, a cell, an anonymous block, a part of a cut inline box and an
+ * item of text, each at most twice.
+ */
+#define PAGE_TRACE_DEPTH	((LAYOUT_DEPTH_MAX + 1) * 32)
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1378,6 +1386,10 @@ struct page {
 	int vt_type_count;
 	/* The plans of the transition events (page.c). */
 	struct page_transition_cache *transition_cache;
+	/* The document's shape_generation as the work that made the layout began: while it is the document's, every node of the layout is in the document. */
+	uint32_t laid_out_shape;
+	/* The boxes still to visit as the collector walks a layout (page_trace_boxes), here for the walk to need no memory. */
+	const struct layout_box *trace_pending[PAGE_TRACE_DEPTH];
 };
 
 /*
