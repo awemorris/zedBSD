@@ -153,6 +153,14 @@ static char shutdown_said[512];
 static char flush_said[256];
 static unsigned flush_said_shown;
 
+/* The last line about blocks a removed medium took, how many such lines, and the screen then. */
+static char lost_said[256];
+static unsigned lost_lines_said;
+static unsigned lost_said_shown;
+
+/* What runs once when the cache next frees the data of a line. */
+static void (*during_release)(void);
+
 /* How many times the screen was taken back from a quiet start. */
 static unsigned screen_reveals;
 
@@ -829,6 +837,15 @@ kern_logf(
 		__builtin_va_end(arguments);
 	}
 
+	/* Keeps the last line of a removed medium, and counts them. */
+	if (strstr(format, "blocks of its cache lost") != NULL) {
+		lost_lines_said++;
+		lost_said_shown = screen_reveals;
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(lost_said, sizeof(lost_said), format, arguments);
+		__builtin_va_end(arguments);
+	}
+
 	/* Counts the lines about a stop, and reads the error of the read-only one. */
 	if (strstr(format, "after the volume stopped") != NULL)
 		stopped_syncs_said++;
@@ -950,7 +967,21 @@ int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t 
 int cache_memory_reserve(enum cache_memory_kind kind, size_t bytes, int optional) { (void)kind; (void)bytes; (void)optional; return 0; }
 void cache_memory_commit(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
 void cache_memory_cancel(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
-void cache_memory_release(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
+void
+cache_memory_release(
+	enum cache_memory_kind kind,
+	size_t bytes)
+{
+	void (*run)(void);
+
+	/* Runs what a scenario wants to happen while a line is being freed, once. */
+	(void)bytes;
+	run = during_release;
+	if (run != NULL && kind == CACHE_MEMORY_BUF_DATA) {
+		during_release = NULL;
+		run();
+	}
+}
 void *kern_boot_handoff(const char *name) { (void)name; return NULL; }
 int kern_boot_parameters_token_present(const char *text, const char *token) { (void)text; (void)token; return 0; }
 bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency) { (void)counter; (void)frequency; return false; }

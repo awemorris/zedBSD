@@ -298,8 +298,8 @@ static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
-static int page_xhtml_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
+static int page_script_has_source(const struct dom_element *script);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 static int page_load_chosen(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
@@ -2102,6 +2102,193 @@ page_load_location(
 		return error;
 
 	/* Succeeded: the page is loaded. */
+	return 0;
+}
+
+/*
+ * Runs the classic scripts, inline and external, of an XML document of a
+ * window, and gives the window the pragmas of its meta elements, in the
+ * document's order as a parser would: a policy governs the scripts after it.
+ * The hook runs one script as the window's HTML parser would.
+ *
+ * Every script is marked as the parser's before the first one runs: only its
+ * turn prepares it.  A module, which an XML document never runs, is marked
+ * already started.  Goes by a stable snapshot, so that self-removal, later
+ * removal and collection cannot corrupt the traversal.
+ */
+int
+page_xml_scripts_run(
+	struct bind_window *window,
+	struct dom_document *document,
+	html_script_hook hook,
+	void *context)
+{
+	struct wb_vector scripts;
+	struct dom_node *walk;
+	struct dom_node **entry;
+	struct dom_element *element;
+	struct vm_cell **roots;
+	struct vm_heap *heap;
+	unsigned char *ready;
+	size_t index;
+	size_t registered;
+	size_t total;
+	int eligible;
+	int meta;
+	int module;
+	int classic;
+	int source;
+	int connected;
+	int inert;
+	int error;
+
+	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
+	wb_vector_init(&scripts, sizeof(struct dom_node *));
+	walk = document->node.first_child;
+	error = 0;
+	while (walk != NULL) {
+		eligible = page_xhtml_eligible(walk, document);
+		if (eligible) {
+			error = wb_vector_push(&scripts, &walk);
+			if (error != 0)
+				break;
+		}
+
+		/* No callbacks run until every original candidate can be rooted. */
+		walk = bind_following(walk, &document->node);
+	}
+
+	/* Native snapshot failure never starts even the first script. */
+	if (error != 0) {
+		wb_vector_release(&scripts);
+		return error;
+	}
+
+	/* Script-free documents retain the old load path without any new root allocation. */
+	if (scripts.count == 0U) {
+		wb_vector_release(&scripts);
+		return 0;
+	}
+
+	/* calloc rejects any slot-table multiplication overflow before publication. */
+	total = scripts.count;
+	roots = calloc(total, sizeof(*roots));
+	ready = calloc(total, sizeof(*ready));
+	if (roots == NULL || ready == NULL) {
+		free(roots);
+		free(ready);
+		wb_vector_release(&scripts);
+		return ENOMEM;
+	}
+
+	/* A removed original candidate remains alive until the last earlier callback has finished. */
+	heap = window->realm->heap;
+	for (index = 0; index < scripts.count; index++) {
+		entry = wb_vector_at(&scripts, index);
+		roots[index] = &(*entry)->cell;
+	}
+
+	/* Each successful registration becomes an obligation for the shared cleanup path. */
+	registered = 0;
+	for (index = 0; index < total; index++) {
+		error = vm_heap_add_root(heap, &roots[index]);
+		if (error != 0)
+			break;
+		registered++;
+	}
+
+	/* Marks every script as the parser's before any of them runs. */
+	for (index = 0; error == 0 && index < scripts.count; index++) {
+		/* A meta is not a script. */
+		entry = wb_vector_at(&scripts, index);
+		meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+		if (meta)
+			continue;
+		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+
+		/* A module is marked started: an XML document never runs one. */
+		element = (struct dom_element *)*entry;
+		module = page_script_module(element);
+		if (module)
+			(*entry)->flags |= DOM_NODE_SCRIPT_STARTED;
+
+		/* Notes a classic one that has a file or text to run as the document is read. */
+		classic = page_script_classic(element);
+		source = page_script_has_source(element);
+		ready[index] = (unsigned char)(classic && source);
+	}
+
+	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
+	if (error == 0) {
+		for (index = 0; index < scripts.count; index++) {
+			/* A script that retired this owner cannot trigger further old-document execution. */
+			if (window->detached)
+				break;
+
+			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
+			entry = wb_vector_at(&scripts, index);
+			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			eligible = page_xhtml_eligible(*entry, document);
+			if (!eligible) {
+				/*
+				 * One that its turn finds in no tree may be prepared when it is put back, as the HTML parser's.
+				 * One in another document or in a template's contents stays the parser's, and so does every one
+				 * under a policy.
+				 */
+				if (meta || window->csp_count != 0U)
+					continue;
+				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
+					continue;
+				connected = dom_is_connected(*entry);
+				if (connected)
+					continue;
+				inert = bind_template_inert(*entry);
+				if (!inert)
+					(*entry)->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+				continue;
+			}
+
+			/* A meta gives its pragma, if it has one. */
+			if (meta) {
+				error = bind_csp_meta(window, (struct dom_element *)*entry);
+				if (error != 0)
+					break;
+				continue;
+			}
+
+			/* An XML document runs no module. */
+			element = (struct dom_element *)*entry;
+			module = page_script_module(element);
+			if (module) {
+				(*entry)->flags |= DOM_NODE_SCRIPT_STARTED;
+				continue;
+			}
+
+			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
+			error = hook(context, element, 1U, 1U);
+			if (error != 0)
+				break;
+
+			/* Under a policy, one that had something to run as the document was read remains the parser's. */
+			if (window->csp_count != 0U && ready[index] != 0U && ((*entry)->flags & DOM_NODE_SCRIPT_STARTED) == 0U)
+				(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+		}
+	}
+
+	/* Drop every successfully registered slot before releasing its native table. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+
+	/* Temporary ownership ends after execution or any root/evaluation failure. */
+	free(roots);
+	free(ready);
+	wb_vector_release(&scripts);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: only still-connected supported original inline candidates were prepared once. */
 	return 0;
 }
 
@@ -9543,7 +9730,7 @@ page_load_xml(
 		return error;
 
 	/* Validated connected classic scripts run as an HTML parser would run them, before document completion events. */
-	error = page_xhtml_scripts(page);
+	error = page_xml_scripts_run(page->window, page->document, page_run_script_element, page);
 	if (error != 0)
 		return error;
 
@@ -9621,128 +9808,30 @@ page_svg_fallback(
 	return 0;
 }
 
-/*
- * Runs the classic scripts, inline and external, and gives the window the pragmas of the meta elements, in the
- * document's order as a parser would: a policy governs the scripts after it.  Goes by a stable snapshot, so that
- * self-removal, later removal and collection cannot corrupt the traversal.
- */
+/* Tells whether a script element has something to run: a file it names, or text. */
 static int
-page_xhtml_scripts(
-	struct page *page)
+page_script_has_source(
+	const struct dom_element *script)
 {
-	struct wb_vector scripts;
-	struct dom_node *walk;
-	struct dom_node **entry;
-	struct vm_cell **roots;
-	struct bind_window *window;
-	size_t index;
-	size_t registered;
-	size_t total;
-	int eligible;
-	int meta;
-	int module;
-	int error;
+	const struct dom_node *child;
+	const struct dom_character_data *data;
+	const struct vm_string *source;
 
-	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
-	wb_vector_init(&scripts, sizeof(struct dom_node *));
-	walk = page->document->node.first_child;
-	error = 0;
-	while (walk != NULL) {
-		eligible = page_xhtml_eligible(walk, page->document);
-		if (eligible) {
-			error = wb_vector_push(&scripts, &walk);
-			if (error != 0)
-				break;
-		}
+	/* A file it names is something to run. */
+	source = dom_script_source(script);
+	if (source != NULL)
+		return 1;
 
-		/* No callbacks run until every original candidate can be rooted. */
-		walk = bind_following(walk, &page->document->node);
+	/* So is any text child that is not empty. */
+	for (child = script->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		data = (const struct dom_character_data *)child;
+		if (data->data.length != 0)
+			return 1;
 	}
 
-	/* Native snapshot failure never starts even the first script. */
-	if (error != 0) {
-		wb_vector_release(&scripts);
-		return error;
-	}
-
-	/* Script-free documents retain the old load path without any new root allocation. */
-	if (scripts.count == 0U) {
-		wb_vector_release(&scripts);
-		return 0;
-	}
-
-	/* calloc rejects any slot-table multiplication overflow before publication. */
-	total = scripts.count;
-	roots = calloc(total, sizeof(*roots));
-	if (roots == NULL) {
-		wb_vector_release(&scripts);
-		return ENOMEM;
-	}
-
-	/* A removed original candidate remains alive until the last earlier callback has finished. */
-	window = page->window;
-	for (index = 0; index < scripts.count; index++) {
-		entry = wb_vector_at(&scripts, index);
-		roots[index] = &(*entry)->cell;
-	}
-
-	/* Each successful registration becomes an obligation for the shared cleanup path. */
-	registered = 0;
-	for (index = 0; index < total; index++) {
-		error = vm_heap_add_root(page->heap, &roots[index]);
-		if (error != 0)
-			break;
-		registered++;
-	}
-
-	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
-	if (error == 0) {
-		for (index = 0; index < scripts.count; index++) {
-			/* A script that retired this owner cannot trigger further old-document execution. */
-			if (window->detached)
-				break;
-
-			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
-			entry = wb_vector_at(&scripts, index);
-			eligible = page_xhtml_eligible(*entry, page->document);
-			if (!eligible)
-				continue;
-
-			/* A meta gives its pragma, if it has one. */
-			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
-			if (meta) {
-				error = bind_csp_meta(window, (struct dom_element *)*entry);
-				if (error != 0)
-					break;
-				continue;
-			}
-
-			/* A sandbox without allow-scripts runs and fetches none; a module is not run in an XML document. */
-			module = page_script_module((struct dom_element *)*entry);
-			if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0 || module)
-				continue;
-
-			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
-			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
-			error = page_run_script_element(page, (struct dom_element *)*entry, 1U, 1U);
-			if (error != 0)
-				break;
-		}
-	}
-
-	/* Drop every successfully registered slot before releasing its native table. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(page->heap, &roots[registered]);
-	}
-
-	/* Temporary ownership ends after execution or any root/evaluation failure. */
-	free(roots);
-	wb_vector_release(&scripts);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: only still-connected supported original inline candidates were prepared once. */
+	/* Nothing to run. */
 	return 0;
 }
 
