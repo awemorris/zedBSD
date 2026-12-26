@@ -2,9 +2,9 @@
 # Checks aspect-ratio-only <svg> sizing in min-content/max-content and definite
 # containers, unresolved var() length attributes versus invalid tokens, and the
 # unitless numbers and px lengths var() gives width and height attributes (the
-# natural size), whatever the style says; a px length the style holds itself
-# is a CSS size like any other attribute's.  A side the viewBox's ratio gives is
-# not rounded first.
+# natural size), except where the attribute's presentational hint still holds a
+# length, which is a CSS size like any other attribute's.  A side the viewBox's
+# ratio gives is not rounded first.
 # Last line: browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-ratio-intrinsic-and-var-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -57,6 +57,9 @@ cat > "$work/page.html" <<'PAGE'
 <div id="r4" style="width:300px;--b:12.5"><svg width="var(--b)" viewBox="0 0 300 7" style="min-height:100px"></svg></div>
 <div id="u1" style="width:200px;--n:40"><svg width="var(--n)" height="var(--zz)" viewBox="0 0 40 20" style="width:50%;aspect-ratio:auto 3"></svg></div>
 <div id="u2" style="width:200px;--l:40px"><svg width="var(--l)" height="var(--zz)" viewBox="0 0 40 20" style="width:50%;aspect-ratio:auto 3"></svg></div>
+<div id="f1" style="width:200px;display:flex;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:auto"></svg></div>
+<div id="f2" style="width:200px;height:90px;display:flex;flex-direction:column;align-items:start;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:auto"></svg></div>
+<div id="f3" style="width:200px;display:flex;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:60px"></svg></div>
 <script>
 for (const d of document.querySelectorAll('div')) {
 	const r = d.firstElementChild.getBoundingClientRect();
@@ -105,6 +108,9 @@ SVG r3 240.0x720.0
 SVG r4 4285.7x100.0
 SVG u1 100.0x50.0
 SVG u2 100.0x50.0
+SVG f1 40.0x30.0
+SVG f2 40.0x30.0
+SVG f3 80.0x60.0
 SVG v12-changed 45.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then

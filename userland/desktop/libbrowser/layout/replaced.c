@@ -730,35 +730,23 @@ replaced_svg_length(
 
 /*
  * Gives what a var() gave an svg's width or height attribute (side 0 or 1) as css_style.svg_side says it, but nothing for a
- * length the style itself holds: that one is a CSS size like any other attribute's.
+ * length the attribute's presentational hint still holds: that one is a CSS size like any other attribute's.
  */
 static float
 replaced_svg_side(
 	const struct layout_box *box,
 	int side)
 {
-	const struct css_style *physical;
-	const struct css_length *length;
 	float value;
-	int from_length;
+	int hinted;
 
 	/* A number, nothing and no var() are what they are. */
 	value = box->style->svg_side[side];
-	from_length = box->style->svg_side_lengths & (1 << side);
-	if (value <= 0.0f || from_length == 0)
-		return value;
-
-	/* The attribute's side of the style, which in a vertical domain's logical coordinates is the physical one. */
-	physical = box->style;
-	if (box->physical_style != NULL)
-		physical = box->physical_style;
-	length = &physical->width;
-	if (side == 1)
-		length = &physical->height;
-	if (length->unit == CSS_UNIT_PX)
+	hinted = box->style->svg_side_hinted & (1 << side);
+	if (value > 0.0f && hinted != 0)
 		return 0.0f;
 
-	/* Succeeded: an overridden length is still the attribute's own size. */
+	/* Succeeded: what a later value left to the attribute is its own size. */
 	return value;
 }
 

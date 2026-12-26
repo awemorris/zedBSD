@@ -1577,6 +1577,7 @@ static int cascade_host_matches(struct css_engine *engine, struct dom_element *e
 static struct dom_element *cascade_previous_element(struct dom_element *element);
 static struct dom_element *cascade_next_element(struct dom_element *element);
 static void cascade_apply(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
+static void cascade_svg_side_taken(struct css_style *style, int property);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
@@ -7059,6 +7060,14 @@ cascade_compute(
 		engine->work.apply_tree = applied->tree;
 		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
+
+		/* A presentational hint that gives the width or the height a length holds that side until a later value takes it. */
+		if (applied->context == 0U && applied->declaration->value.kind == CSS_VALUE_LENGTH) {
+			if (applied->declaration->property == CSS_PROP_WIDTH)
+				style->svg_side_hinted |= 1;
+			if (applied->declaration->property == CSS_PROP_HEIGHT)
+				style->svg_side_hinted |= 2;
+		}
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
 		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
@@ -14402,7 +14411,7 @@ cascade_svg_sides(
 	/* No side waits for var() until a hint says so. */
 	style->svg_side[0] = 0.0f;
 	style->svg_side[1] = 0.0f;
-	style->svg_side_lengths = 0;
+	style->svg_side_hinted = 0;
 
 	/* The value parser's context: the heap's names, calculations in the scratch arena. */
 	parse.heap = engine->heap;
@@ -14429,7 +14438,6 @@ cascade_svg_sides(
 
 		/* A side that waits for var() has nothing until its value turns out to be a number or a length. */
 		style->svg_side[side] = -1.0f;
-		style->svg_side_lengths &= ~(1 << side);
 
 		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
 		wb_vector_clear(&tokens);
@@ -14457,10 +14465,8 @@ cascade_svg_sides(
 			error = css_parse_property(&parse, CSS_PROP_WIDTH, tokens.items, tokens.count, expanded, &made);
 			if (error == ENOMEM)
 				break;
-			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX) {
+			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX)
 				pixels = expanded[0].value.number;
-				style->svg_side_lengths |= 1 << side;
-			}
 		}
 
 		/* Anything else, and a size that is not above nothing, leaves the side marked as given nothing. */
@@ -14478,6 +14484,18 @@ cascade_svg_sides(
 
 	/* Succeeded: the sides hold the pixels the hints gave. */
 	return 0;
+}
+
+/* Takes the width or the height (a physical property) from the presentational hint that held it: a later value sets it. */
+static void
+cascade_svg_side_taken(
+	struct css_style *style,
+	int property)
+{
+	if (property == CSS_PROP_WIDTH)
+		style->svg_side_hinted &= ~1;
+	if (property == CSS_PROP_HEIGHT)
+		style->svg_side_hinted &= ~2;
 }
 
 /*
@@ -21843,6 +21861,7 @@ cascade_apply(
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+	cascade_svg_side_taken(style, property);
 
 	/* An outline-style the declarations set, other than a revert or a revert-layer that nothing below answers, replaces the focus ring. */
 	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword != 0))
@@ -26940,6 +26959,7 @@ cascade_animation_others(
 			cascade_lock_leave(engine);
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
+				cascade_svg_side_taken(style, cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways));
 				continue;
 			}
 
