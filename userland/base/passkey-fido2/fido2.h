@@ -6,7 +6,7 @@
  */
 
 /*
- * /usr/libexec/passkey-fido2 (ws172-p003; docs/architecture/security.md,
+ * /usr/libexec/passkey-fido2 (docs/architecture/security.md,
  * "Login authentication", "The security key"): the security key style of
  * /usr/sbin/passkey, started by it with the same request.
  *
@@ -19,6 +19,8 @@
  *   wire.c    the pure parts: base64url, hexadecimal, the helper's
  *             messages, a key's line of /etc/passkey, the client data
  *             hash (the host test runs them alone)
+ *   tap.c     the pure part that tells a card just put on a reader from
+ *             one left lying on it
  *
  * The helper's messages are lines on its pipe to passkey-fido2:
  *
@@ -28,7 +30,7 @@
  *   info N,CARD,INDEX,PIN,RETRIES,MIN  how many keys, and the one key: a
  *                                  card or a USB key, its place, whether
  *                                  it has a PIN, its retries, its PIN's
- *                                  fewest characters (ws199-p001)
+ *                                  fewest characters
  *   done                           the key's PIN set or changed
  *   reset MASK                     the key was reset; the credentials of
  *                                  the job it held (bits, hexadecimal)
@@ -36,7 +38,6 @@
  *                                  key holds (bits of the job's groups,
  *                                  hexadecimal), whether it is a card,
  *                                  and the first one's silent answer
- *                                  (ws199-p001 section 4.2)
  *   fail REASON                    one of passkey's reasons
  */
 
@@ -63,6 +64,20 @@
 #define FIDO2_TOUCH_MS		30000U
 #define FIDO2_HELPER_SECONDS	33U
 
+/*
+ * The wait for a card just put on a reader (sudo's request): the helper
+ * looks at each slot every STEP_MS; a card counts as new when the slot
+ * was seen empty for ABSENT_MS before it.  The reader's driver asks its
+ * slots every USB_CCID_POLL_MS (500 ms), so one look that misses a card
+ * lying there shows it gone for about 500 ms and two in a row for about
+ * 1000 ms: ABSENT_MS between them takes only a card away for longer than
+ * one miss.  A look more than GAP_MS after the one before (another card
+ * was being asked) starts the count of "empty" anew.
+ */
+#define FIDO2_TAP_STEP_MS	100U
+#define FIDO2_TAP_GAP_MS	300U
+#define FIDO2_TAP_ABSENT_MS	800U
+
 /* The longest helper's message line, with its end. */
 #define FIDO2_MESSAGE_MAX	8192U
 
@@ -78,7 +93,7 @@
 #define FIDO2_JOB_RESET		6
 #define FIDO2_JOB_OWNER		7
 
-/* The most credentials a job names (a reset asks for every account's, ws199-p001). */
+/* The most credentials a job names (a reset asks for every account's). */
 #define FIDO2_IDS_MAX		32U
 
 /* The messages. */
@@ -97,6 +112,8 @@
  * it) and a new PIN, the credentials (to allow, to exclude, or a reset's
  * or an owner's question's to look for, the latter with the account each
  * belongs to: its group, in order), the user's ID and name for a new one.
+ * With fresh_card (sudo's request) an assertion takes no card that was on
+ * a reader when the job began: only one put on it while it waits.
  */
 struct fido2_job {
 	int kind;
@@ -104,6 +121,7 @@ struct fido2_job {
 	char pin[72];
 	char new_pin[72];
 	int presence;
+	int fresh_card;
 	const uint8_t *ids[FIDO2_IDS_MAX];
 	size_t id_sizes[FIDO2_IDS_MAX];
 	size_t id_count;
@@ -155,8 +173,8 @@ struct fido2_record {
 
 /*
  * The nodes passkey-fido2 opened: the USB keys' handles and how many, and
- * the smart card slots attached (a key may be held to an NFC reader,
- * ws199-p001 section 5) and how many.
+ * the smart card slots attached (a key may be held to an NFC reader)
+ * and how many.
  */
 struct fido2_devices {
 	struct pk_os_hid handles[PK_OS_DEVICES_MAX];
@@ -166,6 +184,22 @@ struct fido2_devices {
 	char card_names[PK_OS_DEVICES_MAX][PK_OS_NAME_MAX];
 	size_t card_count;
 };
+
+/*
+ * What the wait for a card just put on a reader saw of one slot: when it
+ * looked last (once started), and since when the slot has been empty
+ * (while absent).  Zeroed before the first look.
+ */
+struct fido2_tap {
+	uint64_t last_ms;
+	uint64_t absent_ms;
+	int started;
+	int absent;
+};
+
+/* tap.c */
+/* One look at a slot.  Returns 1 when a card came after the reader was empty long enough. */
+int fido2_tap_step(struct fido2_tap *tap, int present, uint64_t now_ms);
 
 /* wire.c */
 int fido2_base64_encode(const uint8_t *bytes, size_t size, char *text, size_t capacity);
