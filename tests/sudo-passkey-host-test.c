@@ -15,8 +15,11 @@
  * stand-ins below; the log is a file.  Each run has a session and a pseudo
  * terminal of its own, sudo a process group of its own under the session's
  * leader (as under a shell, so that a stop would stop it), and the test types
- * at the terminal and signals sudo.  The expected values are worked out from
- * the rules.
+ * at the terminal, signals sudo and hangs the terminal up.  passkey.c's own
+ * fork, waitpid, sigaction, write and close go through the test, which can
+ * make a fork fail, interrupt a wait, send a signal while the signals are put
+ * back, and see that the request's buffer is wiped.  The expected values are
+ * worked out from the rules.
  *
  *   sudo-passkey-host-test FAKE_DIR
  *
@@ -71,6 +74,9 @@
 #define SIGNED			"w status touch\nw status touch\ns 100\nw ok uid=1000\nx 0\n"
 #define WAITING			"w status touch\nh\n"
 
+/* A step that hangs the terminal up: no text, this for the signal. */
+#define STEP_HANG_UP	(-1)
+
 /* What the test types or signals once the terminal shows a text (NULL: at once), after a while. */
 struct step {
 	const char *after;
@@ -84,6 +90,7 @@ struct run {
 	int result;		/* what passkey_authenticate returned, -1 when it did not return */
 	int status;		/* the process's wait status */
 	int stopped;		/* whether it was ever stopped */
+	int cpu;		/* sudo's own processor time in milliseconds, -1 when it did not return */
 	int echo;		/* whether the terminal echoes after it */
 	int milliseconds;
 	char terminal[8192];
@@ -93,12 +100,27 @@ struct run {
 	char facts[1024];
 	char request[1024];	/* auth-fido2's, empty when it was not asked */
 	char enrolled[256];	/* enrolled's request, empty when passkey was not run */
+	char wiped[256];	/* "seen" once the key's request was written, "dirty" for each look that found it left */
 	int left;		/* passkeys, and their children, still there */
 };
 
 static int checks;
 static int failures;
 static const char *work;
+
+/* What one run makes fail or go wrong; set before it, the run's process has them. */
+static int test_interrupted_waits;	/* how many waitpid calls for each child say EINTR first */
+static int test_signal_release;		/* at which putting back of the signals SIGTERM comes, 0 for none */
+static int test_fork_fails;		/* which fork fails, with SIGTERM waiting, 0 for none */
+static int test_fork_signal;		/* whether that fork has the signal */
+static int test_block_hang_up;		/* whether sudo runs with SIGHUP held */
+
+/* The run's process, and what was seen in it. */
+static pid_t test_sudo_pid;
+static int test_releases;
+static int test_forks;
+static const unsigned char *test_request;
+static size_t test_request_length;
 
 static void check(int good, int line, const char *text);
 static void check_text(const char *actual, const char *expected, int line);
@@ -111,6 +133,11 @@ static void test_answers(void);
 static void test_waits(void);
 static void test_signals(void);
 static void test_before(void);
+static void test_ended(void);
+static void test_interrupted(void);
+static void test_late_signals(void);
+static void test_end_of_file(void);
+static void request_look(void);
 static void run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int terminal, const struct step *steps);
 static void run_child(uid_t uid, int terminal, const char *slave);
 static void run_authenticate(uid_t uid);
@@ -128,6 +155,11 @@ int test_setuid(uid_t uid);
 void test_syslog(int priority, const char *format, ...);
 void test_openlog(const char *name, int option, int facility);
 void test_closelog(void);
+pid_t test_fork(void);
+pid_t test_waitpid(pid_t child, int *status, int options);
+int test_sigaction(int number, const struct sigaction *action, struct sigaction *old);
+ssize_t test_write(int descriptor, const void *bytes, size_t count);
+int test_close(int descriptor);
 
 int
 main(int argc, char **argv)
@@ -146,6 +178,10 @@ main(int argc, char **argv)
 	test_waits();
 	test_signals();
 	test_before();
+	test_ended();
+	test_interrupted();
+	test_late_signals();
+	test_end_of_file();
 	printf("sudo-passkey-host-test: %d checks, %d failures\n", checks, failures);
 	if (failures != 0) {
 		printf("sudo-passkey-host-test: FAIL\n");
@@ -383,6 +419,7 @@ test_signed(void)
 	    "argv0=passkey env=0 fds=0,1,2, cwd=/ leader=1 handlers=0 blocked=0 umask=077 null2=1\n");
 	CHECK(run.left == 0);
 	CHECK(run.echo);
+	CHECK_TEXT(run.wiped, "seen\n");
 }
 
 /* The PIN: asked when the account asks it, and what is sent. */
@@ -402,6 +439,7 @@ test_pin(void)
 	CHECK(strstr(run.terminal, "1234") == NULL);
 	CHECK_TEXT(run.errors, "");
 	CHECK_TEXT(run.log, "");
+	CHECK_TEXT(run.wiped, "seen\n");
 
 	/* Empty: the password, nothing said, the key not asked. */
 	steps[0].type = "\n";
@@ -660,6 +698,136 @@ test_before(void)
 	CHECK(rename(aside, program) == 0);
 }
 
+/* A passkey that had to be ended has not succeeded, whatever it wrote and however it then exits. */
+static void
+test_ended(void)
+{
+	static struct run run;
+	static const char *const answered = "e\nw status touch\nw ok uid=1000\nc\nh\n";
+	struct step cancel[] = { { TOUCH_SECOND, 200, NULL, SIGTERM }, { NULL, 0, NULL, 0 } };
+
+	/* Out of time (3 s here) after "ok": passkey exits with 0 on SIGTERM, and nobody is signed in. */
+	run_sudo(&run, ENROLLED_NO_PIN, answered, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK(strstr(run.log, "passkey: bad answer") != NULL);
+	CHECK(run.milliseconds >= 2900 && run.milliseconds < 6000);
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+
+	/* The same of "enrolled" (2 s here): the key is not asked. */
+	run_sudo(&run, "e\nw ok uid=1000 fido2=1 key-pin=0 key-touch=1 methods=7\nc\nh\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.request, "");
+	CHECK(run.left == 0);
+
+	/* Given up after "ok": sudo ends by the signal. */
+	run_sudo(&run, ENROLLED_NO_PIN, answered, 1000, RUN_TERMINAL, cancel);
+	CHECK(run.result == -1);
+	CHECK(WIFSIGNALED(run.status) && WTERMSIG(run.status) == SIGTERM);
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+}
+
+/* A wait that says EINTR is gone on with. */
+static void
+test_interrupted(void)
+{
+	static struct run run;
+
+	test_interrupted_waits = 3;
+
+	/* passkey ending on its own. */
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.errors, "");
+	CHECK(run.left == 0);
+
+	/* passkey being ended, one that ignores SIGTERM: it is still killed and waited for. */
+	run_sudo(&run, ENROLLED_NO_PIN, "t\nw status touch\nh\n", 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK(run.left == 0);
+	CHECK(run.milliseconds >= 3400);
+
+	test_interrupted_waits = 0;
+}
+
+/* A signal that comes while the signals are put back, or with a fork that fails, is not lost. */
+static void
+test_late_signals(void)
+{
+	static struct run run;
+	int which;
+
+	/* As "enrolled"'s run, then the key's, puts them back. */
+	for (which = 1; which <= 2; which++) {
+		test_signal_release = which;
+		run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
+		CHECK(run.result == -1);
+		CHECK(WIFSIGNALED(run.status) && WTERMSIG(run.status) == SIGTERM);
+		CHECK_TEXT(run.request, which == 1 ? "" : "auth-fido2\nkei\nsudo\n\n");
+		CHECK(run.left == 0);
+		CHECK(run.echo);
+	}
+	test_signal_release = 0;
+
+	/* The fork of either run fails: the password, or the signal that waited. */
+	for (which = 1; which <= 2; which++) {
+		test_fork_fails = which;
+		test_fork_signal = 0;
+		run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
+		CHECK(run.result == PASSKEY_USE_PASSWORD);
+		CHECK_TEXT(run.errors, SAID_UNUSABLE);
+		CHECK_TEXT(run.request, "");
+
+		test_fork_signal = 1;
+		run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
+		CHECK(run.result == -1);
+		CHECK(WIFSIGNALED(run.status) && WTERMSIG(run.status) == SIGTERM);
+		CHECK_TEXT(run.errors, "");
+	}
+	test_fork_fails = 0;
+	test_fork_signal = 0;
+}
+
+/* Ctrl-D leaves Enter watched for; a terminal that is gone is read no more; neither spins. */
+static void
+test_end_of_file(void)
+{
+	static struct run run;
+	struct step enter[] = { { TOUCH_SECOND, 200, "\004", 0 }, { NULL, 500, "\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step alone[] = { { TOUCH_SECOND, 200, "\004", 0 }, { NULL, 0, NULL, 0 } };
+	struct step gone[] = { { TOUCH_SECOND, 200, NULL, STEP_HANG_UP }, { NULL, 0, NULL, 0 } };
+
+	/* Enter after Ctrl-D still gives the key up. */
+	run_sudo(&run, ENROLLED_NO_PIN, WAITING, 1000, RUN_TERMINAL, enter);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.log, "");
+	CHECK(run.milliseconds < 2500);
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+
+	/* Waited out after Ctrl-D (3 s here), the processor hardly used. */
+	run_sudo(&run, ENROLLED_NO_PIN, WAITING, 1000, RUN_TERMINAL, alone);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK(run.milliseconds >= 2900);
+	CHECK(run.cpu >= 0 && run.cpu < 1000);
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+
+	/* The terminal gone, with SIGHUP held so that sudo goes on. */
+	test_block_hang_up = 1;
+	run_sudo(&run, ENROLLED_NO_PIN, WAITING, 1000, RUN_TERMINAL, gone);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK(run.milliseconds >= 2900);
+	CHECK(run.cpu >= 0 && run.cpu < 1000);
+	CHECK(run.left == 0);
+	test_block_hang_up = 0;
+}
+
 /*
  * Runs passkey_authenticate in a session of its own, with passkey's scripts,
  * the terminal and the steps (ended by one without a text or a signal).
@@ -694,6 +862,8 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 	file_clear("result");
 	file_clear("sudo-pid");
 	file_clear("stopped");
+	file_clear("cpu");
+	file_clear("wiped");
 	file_write("script-enrolled", enrolled, "w");
 	file_write("script-auth-fido2", auth, "w");
 
@@ -736,7 +906,10 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 				since = run_now_ms();
 			if (run_now_ms() - since >= steps[step].delay_ms) {
 				file_read("sudo-pid", text, sizeof(text));
-				if (steps[step].signal_number != 0 && atol(text) > 0)
+				if (steps[step].signal_number == STEP_HANG_UP) {
+					(void)close(master);
+					master = -1;
+				} else if (steps[step].signal_number != 0 && atol(text) > 0)
 					(void)kill((pid_t)atol(text), steps[step].signal_number);
 				else if (steps[step].signal_number == 0)
 					(void)!write(master, steps[step].type, strlen(steps[step].type));
@@ -771,8 +944,14 @@ run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int
 	if (tcgetattr(slave, &settings) == 0)
 		run->echo = (settings.c_lflag & ECHO) != 0;
 	(void)close(slave);
-	(void)close(master);
+	if (master >= 0)
+		(void)close(master);
 
+	file_read("cpu", text, sizeof(text));
+	run->cpu = -1;
+	if (text[0] != '\0')
+		run->cpu = atoi(text);
+	file_read("wiped", run->wiped, sizeof(run->wiped));
 	file_read("stopped", text, sizeof(text));
 	run->stopped = text[0] != '\0';
 	file_read("result", text, sizeof(text));
@@ -807,6 +986,13 @@ run_child(uid_t uid, int terminal, const char *slave)
 	none.rlim_cur = 0;
 	none.rlim_max = 0;
 	(void)setrlimit(RLIMIT_CORE, &none);
+	if (test_block_hang_up) {
+		sigset_t held;
+
+		(void)sigemptyset(&held);
+		(void)sigaddset(&held, SIGHUP);
+		(void)sigprocmask(SIG_BLOCK, &held, NULL);
+	}
 	if (setsid() < 0)
 		_exit(90);
 	descriptor = -1;
@@ -859,7 +1045,10 @@ run_authenticate(uid_t uid)
 	static const char *const variables[] = { "A=1" };
 	static char *arguments[] = { NULL };
 	struct sudo_record record;
-	char text[16];
+	struct rusage before;
+	struct rusage after;
+	char text[32];
+	long used;
 	int result;
 
 	memset(&record, 0, sizeof(record));
@@ -870,8 +1059,15 @@ run_authenticate(uid_t uid)
 	record.variables = variables;
 	record.path = "/bin/true";
 	record.arguments = arguments;
+	test_sudo_pid = getpid();
+	(void)getrusage(RUSAGE_SELF, &before);
 	result = passkey_authenticate("kei", uid, &record);
+	(void)getrusage(RUSAGE_SELF, &after);
+	used = (after.ru_utime.tv_sec - before.ru_utime.tv_sec + after.ru_stime.tv_sec - before.ru_stime.tv_sec) * 1000L +
+	    (after.ru_utime.tv_usec - before.ru_utime.tv_usec + after.ru_stime.tv_usec - before.ru_stime.tv_usec) / 1000L;
 	(void)fflush(stderr);
+	(void)snprintf(text, sizeof(text), "%ld\n", used);
+	file_write("cpu", text, "w");
 	(void)snprintf(text, sizeof(text), "%d\n", result);
 	file_write("result", text, "w");
 	_exit(0);
@@ -965,6 +1161,88 @@ count_of(const char *text, const char *part)
 	for (count = 0; (text = strstr(text, part)) != NULL; count++)
 		text += strlen(part);
 	return count;
+}
+
+/* passkey.c's fork: the chosen one fails, a signal waiting when the test says so. */
+pid_t
+test_fork(void)
+{
+	if (test_fork_fails != 0 && ++test_forks == test_fork_fails) {
+		if (test_fork_signal)
+			(void)raise(SIGTERM);
+		errno = EAGAIN;
+		return -1;
+	}
+	return fork();
+}
+
+/* passkey.c's waitpid: each child's first calls are interrupted when the test says so. */
+pid_t
+test_waitpid(pid_t child, int *status, int options)
+{
+	static pid_t last;
+	static int said;
+
+	request_look();
+	if (test_interrupted_waits != 0) {
+		if (child != last) {
+			last = child;
+			said = 0;
+		}
+		if (said < test_interrupted_waits) {
+			said++;
+			errno = EINTR;
+			return -1;
+		}
+	}
+	return waitpid(child, status, options);
+}
+
+/* passkey.c's sigaction: SIGTERM comes as the chosen run starts to put the signals back. */
+int
+test_sigaction(int number, const struct sigaction *action, struct sigaction *old)
+{
+	if (test_signal_release != 0 && getpid() == test_sudo_pid && number == SIGINT && action != NULL && old == NULL) {
+		if (++test_releases == test_signal_release)
+			(void)raise(SIGTERM);
+	}
+	return sigaction(number, action, old);
+}
+
+/* passkey.c's write: the key's request is remembered where it lies. */
+ssize_t
+test_write(int descriptor, const void *bytes, size_t count)
+{
+	if (test_request == NULL && count > 11U && memcmp(bytes, "auth-fido2\n", 11U) == 0) {
+		test_request = bytes;
+		test_request_length = count;
+		file_write("wiped", "seen\n", "a");
+	}
+	return write(descriptor, bytes, count);
+}
+
+/* passkey.c's close, the last one right after the key's run returns. */
+int
+test_close(int descriptor)
+{
+	request_look();
+	return close(descriptor);
+}
+
+/* Notes a request still in its buffer (passkey_authenticate's, alive while passkey.c runs). */
+static void
+request_look(void)
+{
+	size_t index;
+
+	if (test_request == NULL)
+		return;
+	for (index = 0U; index < test_request_length; index++) {
+		if (test_request[index] != 0U) {
+			file_write("wiped", "dirty\n", "a");
+			return;
+		}
+	}
 }
 
 /* The child's change to root, noted: the test runs without root. */

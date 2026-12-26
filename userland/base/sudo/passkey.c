@@ -456,6 +456,7 @@ passkey_run(
 	int status;
 	int wait;
 	int error;
+	short gone;
 	size_t index;
 
 	/* Nothing read yet. */
@@ -494,7 +495,10 @@ passkey_run(
 		(void)close(input[1]);
 		(void)close(output[0]);
 		passkey_signals_release(saved, &stop, &broken);
-		return PASSKEY_RUN_NONE;
+		if (passkey_signal == 0)
+			return PASSKEY_RUN_NONE;
+		(void)raise((int)passkey_signal);
+		return PASSKEY_RUN_SIGNAL;
 	}
 
 	/* The whole request, then nothing more; a passkey that is gone is found by its answer. */
@@ -569,10 +573,15 @@ passkey_run(
 				break;
 		}
 
-		/* A line typed at the terminal; a terminal that ends is watched no more. */
+		/* A line typed at the terminal; a terminal that is gone is watched no more. */
 		if (watching && waits[1].revents != 0) {
 			amount = read(terminal, typed, sizeof(typed));
 			if (amount < 0 && errno == EINTR)
+				continue;
+
+			/* An end of file typed (Ctrl-D) is read once and leaves the terminal there. */
+			gone = waits[1].revents & (POLLHUP | POLLERR | POLLNVAL);
+			if (amount == 0 && gone == 0)
 				continue;
 			if (amount <= 0) {
 				(void)tcsetattr(terminal, TCSAFLUSH, &original);
@@ -596,8 +605,6 @@ passkey_run(
 		count = 1;
 	status = passkey_end(child, count, deadline);
 	answer->status = status;
-	if (passkey_signal != 0)
-		outcome = PASSKEY_RUN_SIGNAL;
 
 	/* The terminal and the signals as before. */
 	if (watching)
@@ -605,9 +612,14 @@ passkey_run(
 	(void)close(output[0]);
 	passkey_signals_release(saved, &stop, &broken);
 
-	/* The signal ends sudo now, as it would have. */
-	if (outcome == PASSKEY_RUN_SIGNAL)
+	/*
+	 * A signal noted at any time up to here ends sudo now, as it would
+	 * have; one that comes later finds its own action again.
+	 */
+	if (passkey_signal != 0) {
+		outcome = PASSKEY_RUN_SIGNAL;
 		(void)raise((int)passkey_signal);
+	}
 
 	/* Succeeded in running it: how it ended. */
 	return outcome;
@@ -688,8 +700,9 @@ passkey_child(
 
 /*
  * Waits for passkey to be gone: until deadline when it is ending on its own,
- * else with SIGTERM to its group, SIGKILL after SUDO_PASSKEY_END_MS.
- * Returns its exit status, or -1 when it did not end with one.
+ * else with SIGTERM to its group, SIGKILL after SUDO_PASSKEY_END_MS.  Returns
+ * its exit status, or -1 when it did not end with one or had to be ended:
+ * out of time or given up, it has not succeeded, however it then exits.
  */
 static int
 passkey_end(
@@ -710,6 +723,8 @@ passkey_end(
 	if (!end_now) {
 		for (;;) {
 			reaped = waitpid(child, &status, WNOHANG);
+			if (reaped < 0 && errno == EINTR)
+				reaped = 0;
 			if (reaped != 0)
 				break;
 			now = passkey_now_ms();
@@ -726,6 +741,8 @@ passkey_end(
 		killed = 0;
 		for (;;) {
 			reaped = waitpid(child, &status, WNOHANG);
+			if (reaped < 0 && errno == EINTR)
+				reaped = 0;
 			if (reaped != 0)
 				break;
 			now = passkey_now_ms();
@@ -735,6 +752,9 @@ passkey_end(
 			}
 			(void)poll(NULL, 0, PASSKEY_REAP_MS);
 		}
+
+		/* Ended by sudo. */
+		return -1;
 	}
 
 	/* A status only when it was reaped and ended by exit. */

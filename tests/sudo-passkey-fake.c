@@ -15,6 +15,7 @@
  *   z        writes a NUL byte               b N     writes N bytes of 'a'
  *   s MS     sleeps                          x N     exits with N
  *   h        waits for ever                  t       ignores SIGTERM
+ *   e        exits with 0 on SIGTERM         c       closes its answer
  *   g        starts a child that waits for ever, its ID in FAKE_DIR/grandchild
  *
  * It runs with an empty environment, so FAKE_DIR is compiled in.
@@ -35,6 +36,7 @@ extern char **environ;
 static void note_facts(const char *zero);
 static void note(const char *name, const char *text, size_t length, const char *mode);
 static void pause_for(long milliseconds);
+static void leave(int number);
 
 int
 main(int argc, char **argv)
@@ -97,6 +99,10 @@ main(int argc, char **argv)
 			return (int)value;
 		} else if (line[0] == 't') {
 			(void)signal(SIGTERM, SIG_IGN);
+		} else if (line[0] == 'e') {
+			(void)signal(SIGTERM, leave);
+		} else if (line[0] == 'c') {
+			(void)close(1);
 		} else if (line[0] == 'g') {
 			child = fork();
 			if (child == 0) {
@@ -174,6 +180,14 @@ note(const char *name, const char *text, size_t length, const char *mode)
 		return;
 	(void)fwrite(text, 1U, length, file);
 	(void)fclose(file);
+}
+
+/* Ends with success when told to end. */
+static void
+leave(int number)
+{
+	(void)number;
+	_exit(0);
 }
 
 static void

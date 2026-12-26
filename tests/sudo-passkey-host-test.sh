@@ -41,6 +41,23 @@ void test_closelog(void);
 /* zedBSD's closefrom says whether it could; the host's returns nothing. */
 #define closefrom(low) (closefrom(low), 0)
 EOF
+# What the test sees of passkey.c alone, and may make fail.
+cat > "$out/include/passkey-hooks.h" <<'EOF' || exit 2
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+pid_t test_fork(void);
+pid_t test_waitpid(pid_t, int *, int);
+int test_sigaction(int, const struct sigaction *, struct sigaction *);
+ssize_t test_write(int, const void *, size_t);
+int test_close(int);
+#define fork() test_fork()
+#define waitpid(child, status, options) test_waitpid(child, status, options)
+#define sigaction(number, action, old) test_sigaction(number, action, old)
+#define write(descriptor, bytes, count) test_write(descriptor, bytes, count)
+#define close(descriptor) test_close(descriptor)
+EOF
 
 # The stand-in of passkey is built without the sanitizers: it reports what it was started with.
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -DFAKE_DIR="\"$out/fake\"" \
@@ -53,8 +70,10 @@ for source in userland/base/sudo/passkey userland/base/sudo/passkey-reply userla
     userland/base/sudo/record userland/base/common/account userland/base/login/verify \
     userland/base/passkey-fido2/tap src/libc/readpassphrase; do
 	object=$out/$(echo "$source" | tr / -).o
+	hooks=
+	[ "$source" = userland/base/sudo/passkey ] && hooks="-include $out/include/passkey-hooks.h"
 	# shellcheck disable=SC2086
-	${CC:-cc} $flags -I"$out/include" -include "$out/include/passkey-stand-ins.h" \
+	${CC:-cc} $flags -I"$out/include" -include "$out/include/passkey-stand-ins.h" $hooks \
 	    -DSUDO_PASSKEY_PROGRAM="\"$out/fake/passkey\"" -DSUDO_PASSKEY_ENROLLED_MS=2000 \
 	    -DSUDO_PASSKEY_KEY_MS=3000 -DSUDO_PASSKEY_END_MS=500 -c "$source.c" -o "$object" ||
 		{ echo "sudo-passkey-host-test.sh: FAIL (build)"; exit 2; }
