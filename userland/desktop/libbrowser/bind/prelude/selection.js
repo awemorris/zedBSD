@@ -11,7 +11,7 @@
                     range: function () { return null; }, host: function () { return null; }, pointer: null, unit: null,
                     anchor: function () { return null; } };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function' && typeof g.ShadowRoot === 'function') (function () {
-    var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
+    var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
         END_OFFSET = getter(AR, 'endOffset'), COLLAPSED = getter(AR, 'collapsed');
@@ -131,6 +131,7 @@
     function offset(v) { return v === undefined ? 0 : v >>> 0; }
     // A node of any window (the getter of Node refuses everything else).
     function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }
+    function isRange(v) { try { COMMON_ANCESTOR(v); } catch (e) { return false; } return true; }
     function Selection(token = undefined, tree, st) {
       var allowed = new SAFE_SET();
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
@@ -169,7 +170,7 @@
     });
     def(Selection.prototype, 'addRange', function addRange(range) {
       var st = state(this);
-      if (!(range instanceof SAFE_RANGE)) throw new TypeError("Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.");
+      if (!isRange(range)) throw new TypeError("Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.");
       if (!holdsNode(st, START_NODE(range)) || live(st)) return;
       set(st, range, false);
     });
@@ -257,7 +258,7 @@
     // Empties the selection, for the very Range it holds.
     def(Selection.prototype, 'removeRange', function removeRange(range) {
       var st = state(this);
-      if (!(range instanceof SAFE_RANGE)) throw new TypeError("Failed to execute 'removeRange' on 'Selection': parameter 1 is not of type 'Range'.");
+      if (!isRange(range)) throw new TypeError("Failed to execute 'removeRange' on 'Selection': parameter 1 is not of type 'Range'.");
       if (live(st) !== range) throw new SAFE_DOM_EXCEPTION("Failed to execute 'removeRange' on 'Selection': Range not found.", 'NotFoundError');
       set(st, null, false);
     });
@@ -307,7 +308,7 @@
     native.setSelectionHook(function (what, node, off, hit, how) {
       var s = selectionOf(g.document);
       if (!s) return '';
-      if (what === 0) { REFLECT_APPLY(collapse, s, [node, off]); return ''; }
+      if (what === 0) { collapse(s, node, off); return ''; }
       if (what === 3) { focused(node); return ''; }
       if (what === 2) return SELECTION.pointer ? SELECTION.pointer(node, off, hit, how) : 1;
       return rendered(live(state(s)));
@@ -320,7 +321,7 @@
       var s = selectionOf(doc), r = s && live(state(s));
       return r ? [START_NODE(r), START_OFFSET(r), END_NODE(r), END_OFFSET(r)] : null;
     };
-    SELECTION.put = function (doc, node, off) { var s = selectionOf(doc); if (s) REFLECT_APPLY(collapse, s, [node, off]); };
+    SELECTION.put = function (doc, node, off) { var s = selectionOf(doc); if (s) collapse(s, node, off); };
     var BASE_AND_EXTENT = Selection.prototype.setBaseAndExtent;
     SELECTION.span = function (doc, an, ao, fn, fo) { var s = selectionOf(doc); if (s) REFLECT_APPLY(BASE_AND_EXTENT, s, [an, ao, fn, fo]); };
     SELECTION.move = function (doc, alter, direction, granularity) {
