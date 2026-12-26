@@ -103,6 +103,7 @@ main(
 	FILE *input;
 	FILE *output;
 	const char *input_name;
+	const char *output_name;
 	int count;
 	int first;
 	int read;
@@ -139,10 +140,12 @@ main(
 
 	/* The output: standard output, or a file. */
 	output = stdout;
+	output_name = NULL;
 	if (first + 1 < argc) {
-		output = fopen(argv[first + 1], "w");
+		output_name = argv[first + 1];
+		output = fopen(output_name, "w");
 		if (output == NULL) {
-			fprintf(stderr, "uniq: %s: %s\n", argv[first + 1],
+			fprintf(stderr, "uniq: %s: %s\n", output_name,
 				strerror(errno));
 			return 1;
 		}
@@ -186,13 +189,17 @@ main(
 	if (input != stdin)
 		fclose(input);
 	if (output != stdout)
-		fclose(output);
+		status = command_finish_stream(output, output_name, status);
 
 	/* Writes standard output out, reporting output that could not be written. */
 	status = command_finish_output(status);
 
-	/* Reports whether the input was read and the output was written. */
-	return status;
+	/* Reports a read or write failure. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the input was read and the output was written. */
+	return 0;
 }
 
 /*

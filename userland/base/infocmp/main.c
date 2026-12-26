@@ -11,6 +11,7 @@
  * Implements the zedBSD infocmp userland command.
  */
 
+#include "userland/base/common/command.h"
 #include "userland/base/common/terminfo.h"
 
 #include <errno.h>
@@ -30,6 +31,7 @@ main(
 	const char *directory;
 	const char *name;
 	struct terminfo terminal;
+	int status;
 	int option;
 
 	directory = getenv("TERMINFO");
@@ -80,7 +82,12 @@ main(
 		return 1;
 	}
 
-	/* Reports successful completion. */
+	/* Writes out standard output, reporting a write failure. */
+	status = command_finish_output(0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the terminal entry was written. */
 	return 0;
 
 usage:

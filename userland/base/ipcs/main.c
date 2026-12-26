@@ -25,6 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "userland/base/common/command.h"
 #include "format.h"
 
 /* The most columns a report line has: the common ones and every optional one. */
@@ -223,8 +224,13 @@ main(
 			failed = 1;
 	}
 
-	/* Reports whether every table could be read. */
-	return failed;
+	/* Writes out standard output, reporting a write failure. */
+	failed = command_finish_output(failed);
+	if (failed != 0)
+		return failed;
+
+	/* Succeeded: every chosen table was written. */
+	return 0;
 }
 
 /* Writes the usage message. */
