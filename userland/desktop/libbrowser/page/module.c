@@ -480,9 +480,9 @@ module_add(
 	struct wb_buffer href;
 	struct wb_buffer base_text;
 	struct wb_buffer rules;
+	struct vm_string *source;
 	const char *base;
 	const char *fragment;
-	size_t index;
 	size_t integrity;
 	int blank;
 	int status;
@@ -508,98 +508,96 @@ module_add(
 	wb_buffer_init(&url);
 	status = 0;
 
-	/* An external root is the resolved src, which the graph fetches when it runs. */
-	for (index = 0; index < script->attribute_count; index++) {
-		if (script->attributes[index].ns == DOM_NS_NONE &&
-		    vm_string_equal_ascii(script->attributes[index].name, "src")) {
-			wb_buffer_init(&href);
-			status = vm_string_to_utf8(script->attributes[index].value, &href);
-			blank = status == 0 && page_url_blank(wb_buffer_string(&href));
+	/* An external root is the resolved src (an SVG script's href), which the graph fetches when it runs. */
+	source = dom_script_source(script);
+	if (source != NULL) {
+		wb_buffer_init(&href);
+		status = vm_string_to_utf8(source, &href);
+		blank = status == 0 && page_url_blank(wb_buffer_string(&href));
+		if (status == 0 && !blank)
+			status = page_resolve_location(base, wb_buffer_string(&href), &url);
+		wb_buffer_release(&href);
+		if (status == 0) {
+			entry->url = strdup(blank ? "" : wb_buffer_string(&url));
+			entry->external = 1;
+
+			/* An inserted script's entry in the page's script table keeps its element alive, not this one. */
+			if (!dynamic)
+				entry->element = script;
+			if (entry->url == NULL)
+				status = ENOMEM;
+
+			/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
 			if (status == 0 && !blank)
-				status = page_resolve_location(base, wb_buffer_string(&href), &url);
-			wb_buffer_release(&href);
-			if (status == 0) {
-				entry->url = strdup(blank ? "" : wb_buffer_string(&url));
-				entry->external = 1;
+				status = module_csp_check(m, script, entry->url, NULL, &entry->trusted);
 
-				/* An inserted script's entry in the page's script table keeps its element alive, not this one. */
-				if (!dynamic)
-					entry->element = script;
-				if (entry->url == NULL)
-					status = ENOMEM;
-
-				/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
-				if (status == 0 && !blank)
-					status = module_csp_check(m, script, entry->url, NULL, &entry->trusted);
-
-				/* What its redirects are asked of, as the policies are when it is named. */
-				if (status == 0 && !blank) {
-					wb_buffer_init(&rules);
-					status = bind_csp_script_rules(modules_window(m), script, &rules);
-					if (status == 0 && rules.length != 0) {
-						entry->rules = strdup(wb_buffer_string(&rules));
-						if (entry->rules == NULL)
-							status = ENOMEM;
-					}
-					wb_buffer_release(&rules);
-				}
-			}
-			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
-				if (script->attributes[integrity].ns != DOM_NS_NONE ||
-				    !vm_string_equal_ascii(script->attributes[integrity].name, "integrity"))
-					continue;
-				wb_buffer_init(&href);
-				status = vm_string_to_utf8(script->attributes[integrity].value, &href);
-				if (status == 0) {
-					entry->integrity = strdup(wb_buffer_string(&href));
-					if (entry->integrity == NULL)
+			/* What its redirects are asked of, as the policies are when it is named. */
+			if (status == 0 && !blank) {
+				wb_buffer_init(&rules);
+				status = bind_csp_script_rules(modules_window(m), script, &rules);
+				if (status == 0 && rules.length != 0) {
+					entry->rules = strdup(wb_buffer_string(&rules));
+					if (entry->rules == NULL)
 						status = ENOMEM;
 				}
-				wb_buffer_release(&href);
+				wb_buffer_release(&rules);
 			}
-			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
-				if (script->attributes[integrity].ns != DOM_NS_NONE ||
-				    !vm_string_equal_ascii(script->attributes[integrity].name, "crossorigin"))
-					continue;
-				wb_buffer_init(&href);
-				status = vm_string_to_utf8(script->attributes[integrity].value, &href);
-				if (status == 0)
-					entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
-				wb_buffer_release(&href);
-			}
-			if (status == 0 && copy != NULL) {
-				*copy = strdup(entry->url);
-				if (*copy == NULL)
+		}
+		for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
+			if (script->attributes[integrity].ns != DOM_NS_NONE ||
+			    !vm_string_equal_ascii(script->attributes[integrity].name, "integrity"))
+				continue;
+			wb_buffer_init(&href);
+			status = vm_string_to_utf8(script->attributes[integrity].value, &href);
+			if (status == 0) {
+				entry->integrity = strdup(wb_buffer_string(&href));
+				if (entry->integrity == NULL)
 					status = ENOMEM;
 			}
-
-			/* The script element is kept for the load or error it will hear; the entry is a separate allocation, so its slot stays put. */
-			if (status == 0 && entry->element != NULL)
-				status = vm_heap_add_root(m->page->heap, (struct vm_cell **)&entry->element);
-			if (status == 0) {
-				status = wb_vector_push(&m->scripts, &entry);
-				if (status != 0 && entry->element != NULL)
-					vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
-			}
-			wb_buffer_release(&url);
-			wb_buffer_release(&base_text);
-			if (status != 0) {
-				if (copy != NULL) {
-					free(*copy);
-					*copy = NULL;
-				}
-				wb_units_release(&entry->source);
-				free(entry->url);
-				free(entry->integrity);
-				free(entry->rules);
-				free(entry);
-			}
-
-			/* A src that does not resolve is no module to run. */
-			if (status == EINVAL || status == ENOENT || status == EACCES)
-				return 0;
-			return status;
+			wb_buffer_release(&href);
 		}
+		for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
+			if (script->attributes[integrity].ns != DOM_NS_NONE ||
+			    !vm_string_equal_ascii(script->attributes[integrity].name, "crossorigin"))
+				continue;
+			wb_buffer_init(&href);
+			status = vm_string_to_utf8(script->attributes[integrity].value, &href);
+			if (status == 0)
+				entry->credentials = module_ascii_equal(wb_buffer_string(&href), "use-credentials");
+			wb_buffer_release(&href);
+		}
+		if (status == 0 && copy != NULL) {
+			*copy = strdup(entry->url);
+			if (*copy == NULL)
+				status = ENOMEM;
+		}
+
+		/* The script element is kept for the load or error it will hear; the entry is a separate allocation, so its slot stays put. */
+		if (status == 0 && entry->element != NULL)
+			status = vm_heap_add_root(m->page->heap, (struct vm_cell **)&entry->element);
+		if (status == 0) {
+			status = wb_vector_push(&m->scripts, &entry);
+			if (status != 0 && entry->element != NULL)
+				vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
+		}
+		wb_buffer_release(&url);
+		wb_buffer_release(&base_text);
+		if (status != 0) {
+			if (copy != NULL) {
+				free(*copy);
+				*copy = NULL;
+			}
+			wb_units_release(&entry->source);
+			free(entry->url);
+			free(entry->integrity);
+			free(entry->rules);
+			free(entry);
+		}
+
+		/* A src that does not resolve is no module to run. */
+		if (status == EINVAL || status == ENOENT || status == EACCES)
+			return 0;
+		return status;
 	}
 	for (child = script->node.first_child; child != NULL && status == 0; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)

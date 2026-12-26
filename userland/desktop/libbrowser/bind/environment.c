@@ -1304,6 +1304,8 @@ bind_environment_attribute_mutation(
 	int existed;
 	int toggled;
 	int exclusive;
+	int linked;
+	int named;
 	int status;
 
 	window = document->view;
@@ -1318,6 +1320,17 @@ bind_environment_attribute_mutation(
 	if (ns == DOM_NS_NONE)
 		handler_type = bind_handler_attribute_type(element, name);
 	existed = old_value != NULL;
+
+	/* Whether an SVG script's file reference, href or xlink:href, is now set (a new value of one counts). */
+	linked = 0;
+	if ((ns == DOM_NS_NONE || ns == DOM_NS_XLINK) && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SCRIPT) {
+		/* The tag is looked up without case; the script is the one named in lower case. */
+		named = vm_string_equal_ascii(name, "href");
+		if (named)
+			named = vm_string_equal_ascii(element->local_name, "script");
+		if (named && dom_element_find_attribute(element, ns, name) != NULL)
+			linked = 1;
+	}
 
 	/* Whether a details element's open attribute came or went (not a new value of one it had), also decided first. */
 	toggled = 0;
@@ -1404,10 +1417,21 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/* An SVG script that gains or changes its file reference is prepared the same way. */
+	if (toggle_window != NULL && linked && toggle_window->host.node_inserted != NULL) {
+		status = toggle_window->host.node_inserted(toggle_window->host.context, &element->node);
+		if (status != 0)
+			return status;
+	}
+
 	/* One in a document whose window is gone is marked started. */
 	if (toggle_window == NULL && ns == DOM_NS_NONE && old_value == NULL &&
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SCRIPT) &&
 	    vm_string_equal_ascii(name, "src") && dom_is_connected(&element->node))
+		element->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
+	/* So is an SVG one there that gained or changed its file reference. */
+	if (toggle_window == NULL && linked && dom_is_connected(&element->node))
 		element->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
 	/* An event handler content attribute's change reaches its handler. */

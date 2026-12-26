@@ -2809,6 +2809,7 @@ csp_policy_decide(
 	unsigned flags;
 	int script;
 	int parser_created;
+	int svg_text;
 	int matches;
 	int differs;
 	int error;
@@ -2869,7 +2870,10 @@ csp_policy_decide(
 			parser_created = 1;
 			if (check->request->element != NULL && (check->request->element->node.flags & DOM_NODE_PARSER_CREATED) == 0U)
 				parser_created = 0;
-			if (!parser_created) {
+
+			/* The text of an SVG script is not trusted so: a nonce or a hash lets it in. */
+			svg_text = check->request->url == NULL && check->request->element != NULL && check->request->element->ns == DOM_NS_SVG;
+			if (!parser_created && !svg_text) {
 				*allowed = 1;
 				check->via_trust = 1;
 				return 0;

@@ -3848,7 +3848,7 @@ frame_load_inline(
 
 	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
 	source = dom_script_source(script);
-	if (script->ns != DOM_NS_SVG && page_script_module(script) && window->host.context != NULL) {
+	if (page_script_module(script) && window->host.context != NULL) {
 		struct dom_node *child;
 		int empty;
 
