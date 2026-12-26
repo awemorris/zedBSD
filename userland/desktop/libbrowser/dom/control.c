@@ -851,6 +851,7 @@ dom_input_set_value(
 	struct wb_units prepared;
 	struct wb_units previous;
 	int same;
+	int had_preedit;
 	int status;
 
 	/* The old value stays intact if preparing complete replacement storage fails. */
@@ -893,18 +894,19 @@ dom_input_set_value(
 	wb_units_release(&previous);
 
 	/*
-	 * A script's value ends what an input method was composing
-	 * (ws177-p019); the session's change tells the program that the input
-	 * method's own composing must go too.
+	 * A script's value ends what an input method was composing; the session's
+	 * change tells the program that the input method's own composing must go too.
 	 */
-	if (control->preedit.length != 0)
+	had_preedit = control->preedit.length != 0;
+	if (had_preedit)
 		element->node.document->compose_session++;
 	wb_units_clear(&control->preedit);
 	control->preedit_cursor = 0;
 	control->preedit_begin = 0;
 
-	/* Painting and submission must observe a script's new dirty text value. */
-	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	/* Painting and submission only need a state change when the visible text or preedit changed. */
+	if (!same || had_preedit)
+		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 
 	/* Succeeded: replacement storage is owned by the input and the old value is released. */
 	return 0;
