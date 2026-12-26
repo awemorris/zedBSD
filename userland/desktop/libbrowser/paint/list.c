@@ -10745,17 +10745,24 @@ list_background_layer(
 		fixed.height = walk->viewport_height;
 		positioning = &fixed;
 	} else if (local_scroll) {
-		/* A local image moves with the box's scrolled contents and is positioned against its scrollable overflow area. */
+		/*
+		 * A local image moves with the box's scrolled contents and is positioned against its scrollable overflow area.
+		 * Reversed containers expand from the opposite edge, so the origin shifts by the overflow beyond the padding box.
+		 */
 		scroll_x = 0.0;
 		scroll_y = 0.0;
 		(void)layout_scroll_offset(box, &scroll_x, &scroll_y);
 		moved_x = layout_from_px((float)scroll_x);
 		moved_y = layout_from_px((float)scroll_y);
 		layout_scroll_measure(box, moved_x, moved_y, &extent);
-		local.x = area->x - moved_x;
-		local.y = area->y - moved_y;
-		local.width = extent.width > area->width ? extent.width : area->width;
-		local.height = extent.height > area->height ? extent.height : area->height;
+		local.x = box->x + box->border[CSS_LEFT] - moved_x;
+		local.y = box->y + box->border[CSS_TOP] - moved_y;
+		local.width = extent.width;
+		local.height = extent.height;
+		if (extent.flip_x)
+			local.x += box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] - extent.width;
+		if (extent.flip_y)
+			local.y += box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] - extent.height;
 		positioning = &local;
 	}
 

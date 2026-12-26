@@ -163,22 +163,65 @@ body { margin: 0; background: #fff; }
 <body><div id="box"><div id="inner"></div></div></body>
 HTML
 
+cat > "$work/rtl_local.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+body { margin: 0; background: #fff; }
+#box {
+  width: 100px;
+  height: 100px;
+  direction: rtl;
+  overflow: hidden;
+  background-image: linear-gradient(to right, #ff0000 0%, #ff0000 50%, #0000ff 50%, #0000ff 100%);
+  background-attachment: local;
+  background-repeat: no-repeat;
+}
+#inner { width: 200px; height: 100px; }
+</style>
+<body><div id="box"><div id="inner"></div></div></body>
+HTML
+
+cat > "$work/colrev_local.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+body { margin: 0; background: #fff; }
+#box {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100px;
+  height: 100px;
+  overflow: hidden;
+  background-image: linear-gradient(to bottom, #ff0000 0%, #ff0000 50%, #0000ff 50%, #0000ff 100%);
+  background-attachment: local;
+  background-repeat: no-repeat;
+}
+#inner { flex: none; width: 100px; height: 200px; }
+</style>
+<body><div id="box"><div id="inner"></div></div></body>
+HTML
+
 failed=0
 for mode in single threads; do
 	tflag=""
 	[ "$mode" = "threads" ] && tflag="--threads"
 	if [ -n "$tflag" ]; then
 		timeout 60 "$browser" "$tflag" --run --settle-ms=300 --width=200 --height=200 "$work/computed.html" > "$work/${mode}_computed.out" 2>&1
-		for p in scroll0 scroll60 scroll100 nonscroll_local nonscroll_scroll overflow_clip; do
+		for p in scroll0 scroll60 scroll100 nonscroll_local nonscroll_scroll overflow_clip rtl_local colrev_local; do
 			timeout 60 "$browser" "$tflag" --render --settle-ms=300 --width=120 --height=120 --output="$work/${mode}_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
+		done
+		for p in rtl_local colrev_local; do
+			timeout 60 "$browser" "$tflag" --render-gpu --settle-ms=300 --width=120 --height=120 --output="$work/${mode}_gpu_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
 		done
 		for p in border_local border_scroll; do
 			timeout 60 "$browser" "$tflag" --render --settle-ms=300 --width=160 --height=160 --output="$work/${mode}_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
 		done
 	else
 		timeout 60 "$browser" --run --settle-ms=300 --width=200 --height=200 "$work/computed.html" > "$work/${mode}_computed.out" 2>&1
-		for p in scroll0 scroll60 scroll100 nonscroll_local nonscroll_scroll overflow_clip; do
+		for p in scroll0 scroll60 scroll100 nonscroll_local nonscroll_scroll overflow_clip rtl_local colrev_local; do
 			timeout 60 "$browser" --render --settle-ms=300 --width=120 --height=120 --output="$work/${mode}_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
+		done
+		for p in rtl_local colrev_local; do
+			timeout 60 "$browser" --render-gpu --settle-ms=300 --width=120 --height=120 --output="$work/${mode}_gpu_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
 		done
 		for p in border_local border_scroll; do
 			timeout 60 "$browser" --render --settle-ms=300 --width=160 --height=160 --output="$work/${mode}_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
@@ -264,6 +307,15 @@ if pbs(70, 10) != (255, 255, 255):
 else:
     print(f"[{mode}] FAIL border-scroll-paints-under-border: got {pbs(70, 10)}")
     ok = False
+
+for backend, prefix in [("sw", ""), ("gpu", "gpu_")]:
+    _, prtl = read_ppm(os.path.join(work, f"{mode}_{prefix}rtl_local.ppm"))
+    check_px(f"rtl-local-{backend}-x10-blue", prtl(10, 50), (0, 0, 255))
+    check_px(f"rtl-local-{backend}-x90-blue", prtl(90, 50), (0, 0, 255))
+
+    _, pcol = read_ppm(os.path.join(work, f"{mode}_{prefix}colrev_local.ppm"))
+    check_px(f"colrev-local-{backend}-y10-blue", pcol(50, 10), (0, 0, 255))
+    check_px(f"colrev-local-{backend}-y90-blue", pcol(50, 90), (0, 0, 255))
 
 sys.exit(0 if ok else 1)
 PY
