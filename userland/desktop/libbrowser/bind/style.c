@@ -117,14 +117,15 @@ struct style_starts {
 };
 
 /*
- * The text an element's declarations were last written as, with the places
- * of their parts (an array of the numbers style_starts holds), and a
- * declaration whose value or priority has changed since (changed); any
- * other that has changed is of its family.
+ * The text an element's declarations were last written as (VM_VALUE_EMPTY
+ * when it is not known), with the places of their parts (an array of the
+ * numbers style_starts holds), and a declaration whose value or priority has
+ * changed since (changed); any other that has changed is of its family.  The
+ * function that has it as a variable pins the two values.
  */
 struct style_previous {
-	const struct vm_string *text;
-	const struct vm_object *starts;
+	vm_value text;
+	vm_value starts;
 	uint32_t changed;
 };
 
@@ -182,14 +183,14 @@ struct style_memo {
  * The declarations of a style attribute while one is read or written:
  * three arrays of the same length, the names (lower case, but a custom
  * property's as it is), the values (trimmed, without !important) and the
- * priorities (true for !important).
+ * priorities (true for !important).  The function that has it as a variable
+ * pins the three before they are given values, and those it is passed to
+ * take an array out of its value anew after a call that may collect.
  */
 struct style_list {
-	struct vm_object *names;
-	struct vm_object *values;
-	struct vm_object *priorities;
-	struct vm_cell *roots[3];
-	unsigned rooted;
+	vm_value names;
+	vm_value values;
+	vm_value priorities;
 };
 
 /* The deepest blocks whose closing characters are told apart (deeper ones close at any). */
@@ -288,7 +289,6 @@ static int style_find(const struct style_list *list, const struct vm_string *nam
 static int style_set(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove(struct vm_realm *realm, struct dom_element *element, struct vm_string *name, vm_value *old_value);
 static int style_list_create(struct vm_realm *realm, struct style_list *list);
-static void style_list_release(struct vm_realm *realm, struct style_list *list);
 static int style_list_append(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_list_remove_at(struct vm_realm *realm, struct style_list *list, uint32_t index);
 static int style_list_collapse(struct vm_realm *realm, struct style_list *list);
@@ -846,7 +846,7 @@ style_element(
  * nothing until the change is written back.  exact (when given) tells
  * whether writing the declarations as text and reading it back gives the
  * same declarations, and key (when given) is the source they were read
- * from.
+ * from.  The caller has pinned the list's three values.
  */
 static int
 style_read(
@@ -863,7 +863,6 @@ style_read(
 	struct vm_object *cache;
 	struct wb_units units;
 	vm_value from;
-	unsigned index;
 	int clean;
 	int status;
 
@@ -888,19 +887,9 @@ style_read(
 	/* The declarations read before from the same source. */
 	cache = element->inline_style_cache;
 	if (cache != NULL && cache->elements[0] == from) {
-		list->rooted = 0;
-		for (index = 0; index < 3U; index++) {
-			list->roots[index] = vm_value_as_cell(cache->elements[index + 1U]);
-			status = vm_heap_add_root(realm->heap, &list->roots[index]);
-			if (status != 0) {
-				style_list_release(realm, list);
-				return status;
-			}
-			list->rooted++;
-		}
-		list->names = (struct vm_object *)list->roots[0];
-		list->values = (struct vm_object *)list->roots[1];
-		list->priorities = (struct vm_object *)list->roots[2];
+		list->names = cache->elements[1];
+		list->values = cache->elements[2];
+		list->priorities = cache->elements[3];
 		if (exact != NULL)
 			*exact = vm_to_boolean(cache->elements[4]);
 
@@ -923,10 +912,8 @@ style_read(
 		if (status == 0)
 			status = style_parse(realm, units.data, units.length, style_element_quirks(element), list, &clean);
 		wb_units_release(&units);
-		if (status != 0) {
-			style_list_release(realm, list);
+		if (status != 0)
 			return status;
-		}
 	}
 	if (exact != NULL)
 		*exact = clean;
@@ -934,10 +921,8 @@ style_read(
 	/* A reader shares them with the later readers (an element with no source has nothing worth keeping). */
 	if (!change && source != NULL) {
 		status = style_cache_store(realm, element, list, from, clean, NULL);
-		if (status != 0) {
-			style_list_release(realm, list);
+		if (status != 0)
 			return status;
-		}
 	}
 
 	/* Succeeded: the declarations. */
@@ -1002,7 +987,7 @@ style_cache_store(
 
 	/* Finds or makes the array that holds the places of the parts (it stays with the element from one writing to the next). */
 	status = 0;
-	count = list->names->length + 1U;
+	count = vm_object_of(list->names)->length + 1U;
 	if (keep) {
 		present = vm_value_is_object(cache->elements[5]);
 		if (present) {
@@ -1030,9 +1015,9 @@ style_cache_store(
 		places->elements[at] = vm_value_int32((int32_t)starts->at[at]);
 
 	/* Succeeded: the declarations and the source they stand for (stored with no allocation before the barrier). */
-	cache->elements[1] = vm_value_cell(list->names);
-	cache->elements[2] = vm_value_cell(list->values);
-	cache->elements[3] = vm_value_cell(list->priorities);
+	cache->elements[1] = list->names;
+	cache->elements[2] = list->values;
+	cache->elements[3] = list->priorities;
 	cache->elements[4] = vm_value_boolean(exact);
 	if (places != NULL)
 		cache->elements[6] = key;
@@ -1943,9 +1928,9 @@ style_write(
 		goto cleanup;
 	*readback = !lossy;
 	factors = 0;
-	for (index = 0; index < list->names->length && !factors; index++)
-		factors = style_number_maybe((const struct vm_string *)vm_value_as_cell(list->names->elements[index]),
-		    (const struct vm_string *)vm_value_as_cell(list->values->elements[index]));
+	for (index = 0; index < vm_object_of(list->names)->length && !factors; index++)
+		factors = style_number_maybe((const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]),
+		    (const struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]));
 	if (factors) {
 		status = style_serialize(realm, list, 1, &visible, NULL, NULL, NULL);
 		if (status != 0)
@@ -2023,6 +2008,8 @@ style_serialize(
 	static const uint16_t semicolon = ';';
 	static const uint16_t space = ' ';
 	uint8_t room[STYLE_CONSUMED_ROOM * 2U];
+	const struct vm_object *places_kept;
+	const struct vm_string *text;
 	const struct vm_string *name;
 	struct vm_string *value;
 	uint8_t *consumed;
@@ -2042,7 +2029,7 @@ style_serialize(
 	int status;
 
 	/* Decides whether the places of the parts are kept, which they are for a list that is not long. */
-	count = list->names->length;
+	count = vm_object_of(list->names)->length;
 	keep = 0;
 	if (starts != NULL && count <= STYLE_STARTS_ROOM)
 		keep = 1;
@@ -2052,13 +2039,15 @@ style_serialize(
 	/* Drops the earlier text unless its places were kept for as many declarations as there are now. */
 	if (previous != NULL) {
 		usable = 1;
+		places_kept = vm_object_of(previous->starts);
+		text = (const struct vm_string *)vm_value_as_cell(previous->text);
 		if (previous->changed >= count)
 			usable = 0;
-		else if (previous->starts->length <= count)
+		else if (places_kept->length <= count)
 			usable = 0;
-		else if (!vm_value_is_int32(previous->starts->elements[count]))
+		else if (!vm_value_is_int32(places_kept->elements[count]))
 			usable = 0;
-		else if ((uint32_t)vm_value_as_int32(previous->starts->elements[count]) != previous->text->length)
+		else if ((uint32_t)vm_value_as_int32(places_kept->elements[count]) != text->length)
 			usable = 0;
 		if (!usable)
 			previous = NULL;
@@ -2070,23 +2059,23 @@ style_serialize(
 	*lossy = 0;
 	spare = NULL;
 	consumed = room;
-	if (list->names->length > STYLE_CONSUMED_ROOM) {
-		spare = (uint8_t *)malloc((size_t)list->names->length * 2U);
+	if (vm_object_of(list->names)->length > STYLE_CONSUMED_ROOM) {
+		spare = (uint8_t *)malloc((size_t)vm_object_of(list->names)->length * 2U);
 		if (spare == NULL)
 			return ENOMEM;
 		consumed = spare;
 	}
-	families = consumed + list->names->length;
-	memset(consumed, 0, list->names->length);
-	for (index = 0; index < list->names->length; index++)
-		families[index] = style_name_family((const struct vm_string *)vm_value_as_cell(list->names->elements[index]));
+	families = consumed + vm_object_of(list->names)->length;
+	memset(consumed, 0, vm_object_of(list->names)->length);
+	for (index = 0; index < vm_object_of(list->names)->length; index++)
+		families[index] = style_name_family((const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]));
 
 	/* Writes each declaration, taking the ones that cannot have changed from the earlier text. */
 	family = STYLE_FAMILY_NONE;
 	if (previous != NULL)
 		family = families[previous->changed];
 	status = 0;
-	for (index = 0; index < list->names->length && status == 0; index++) {
+	for (index = 0; index < vm_object_of(list->names)->length && status == 0; index++) {
 		/* Notes where this declaration's part starts. */
 		if (keep)
 			starts->at[index] = (uint32_t)units->length;
@@ -2115,9 +2104,9 @@ style_serialize(
 			index = last - 1U;
 			continue;
 		}
-		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		value = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
-		priority = vm_to_boolean(list->priorities->elements[index]);
+		name = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
+		value = (struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]);
+		priority = vm_to_boolean(vm_object_of(list->priorities)->elements[index]);
 
 		/* Longhands of a shorthand are written together. */
 		status = style_serialize_at(realm, list, index, canonical, consumed, families, units, &grouped, lossy);
@@ -2177,6 +2166,8 @@ style_append_previous(
 	uint32_t *starts)
 {
 	static const uint16_t space = ' ';
+	const struct vm_object *places;
+	const struct vm_string *text;
 	const unsigned char *narrow;
 	const uint16_t *wide;
 	uint32_t start;
@@ -2188,10 +2179,14 @@ style_append_previous(
 	size_t base;
 	int status;
 
+	/* The places and the earlier text (nothing here collects, so the two stay where they are). */
+	places = vm_object_of(previous->starts);
+	text = (const struct vm_string *)vm_value_as_cell(previous->text);
+
 	/* Finds the parts in the earlier text. */
-	start = (uint32_t)vm_value_as_int32(previous->starts->elements[first]);
-	end = (uint32_t)vm_value_as_int32(previous->starts->elements[last]);
-	if (end > previous->text->length)
+	start = (uint32_t)vm_value_as_int32(places->elements[first]);
+	end = (uint32_t)vm_value_as_int32(places->elements[last]);
+	if (end > text->length)
 		return EINVAL;
 	if (start > end)
 		return EINVAL;
@@ -2199,10 +2194,10 @@ style_append_previous(
 	/* Reads the earlier text as it is stored. */
 	wide = NULL;
 	narrow = NULL;
-	if ((previous->text->flags & VM_STRING_WIDE) != 0)
-		wide = vm_string_units(previous->text);
+	if ((text->flags & VM_STRING_WIDE) != 0)
+		wide = vm_string_units(text);
 	else
-		narrow = vm_string_latin1(previous->text);
+		narrow = vm_string_latin1(text);
 
 	/* Leaves out the space that came before the parts. */
 	if (start < end) {
@@ -2240,7 +2235,7 @@ style_append_previous(
 	/* Tells where the later parts start (an empty part before the first that says something is at the space). */
 	if (starts != NULL) {
 		for (at = first + 1U; at < last; at++) {
-			place = (uint32_t)vm_value_as_int32(previous->starts->elements[at]);
+			place = (uint32_t)vm_value_as_int32(places->elements[at]);
 			if (place <= start)
 				starts[at] = (uint32_t)mark;
 			else
@@ -2264,8 +2259,8 @@ style_find(
 	int same;
 
 	/* Compares each name. */
-	for (at = 0; at < list->names->length; at++) {
-		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[at]);
+	for (at = 0; at < vm_object_of(list->names)->length; at++) {
+		other = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[at]);
 		same = vm_string_equal(other, name);
 		if (same) {
 			*index = at;
@@ -2295,16 +2290,17 @@ style_set(
 	const struct style_previous *earlier;
 	struct style_starts starts;
 	const struct style_expansion *expansion;
-	const struct vm_string *kept_text;
-	const struct vm_object *kept_starts;
 	struct vm_object *cache;
 	struct vm_string *written;
-	struct vm_cell *roots[2];
+	vm_value held_name;
+	vm_value held_value;
+	vm_value kept_text;
+	vm_value kept_starts;
+	size_t mark;
 	uint32_t index;
 	uint32_t later;
 	uint32_t length;
 	uint32_t place;
-	unsigned registered;
 	vm_value key;
 	int present;
 	int read_exact;
@@ -2319,88 +2315,93 @@ style_set(
 	int readback;
 	int status;
 
+	/* The declarations, and the text they were last written as with its places, are read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
+	vm_pin_local(realm->heap, &previous.text);
+	vm_pin_local(realm->heap, &previous.starts);
+	vm_pin_local(realm->heap, &kept_text);
+	vm_pin_local(realm->heap, &kept_starts);
+
 	/* Caller strings survive validation, list creation and attribute publication. */
-	roots[0] = &name->cell;
-	roots[1] = &value->cell;
-	registered = 0;
-	while (registered < 2U) {
-		status = vm_heap_add_root(realm->heap, &roots[registered]);
-		if (status != 0)
-			goto roots_cleanup;
-		registered++;
-	}
+	vm_pin_local(realm->heap, &held_name);
+	vm_pin_local(realm->heap, &held_value);
+	vm_keep(&held_name, name);
+	vm_keep(&held_value, value);
 
 	/* A value that is not one declaration's, or that the engine does not read, changes nothing. */
 	quirks = style_element_quirks(element);
 	status = style_value_close(realm, value, &value);
 	if (status != 0 || value == NULL)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
+		goto cleanup;
+	vm_keep(&held_value, value);
 	status = style_valid(realm, name, value, quirks, &valid);
 	if (status != 0)
-		goto roots_cleanup;
+		goto cleanup;
 	if (!valid)
-		goto roots_cleanup;
+		goto cleanup;
 	if (quirks) {
 		status = style_canonical_quirks(realm, name, value, &value);
 		if (status != 0)
-			goto roots_cleanup;
-		roots[1] = &value->cell;
+			goto cleanup;
+		vm_keep(&held_value, value);
 	}
 	status = style_mask_standard(realm, &name, &value);
 	if (status != 0)
-		goto roots_cleanup;
-	roots[0] = &name->cell;
-	roots[1] = &value->cell;
+		goto cleanup;
+	vm_keep(&held_name, name);
+	vm_keep(&held_value, value);
 	status = style_canonical_space(realm, name, value, &value);
 	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
+		goto cleanup;
+	vm_keep(&held_value, value);
 	status = style_canonical_comments(realm, name, value, &value);
 	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
+		goto cleanup;
+	vm_keep(&held_value, value);
 	status = style_webkit_column_break_standard(realm, &name, &value, NULL);
 	if (status != 0)
-		goto roots_cleanup;
-	roots[0] = &name->cell;
-	roots[1] = &value->cell;
+		goto cleanup;
+	vm_keep(&held_name, name);
+	vm_keep(&held_value, value);
 
 	/* A value of whitespace or comments alone is empty, which only a custom property's can be. */
 	if (value->length == 0U && !style_name_starts(name, "--"))
-		goto roots_cleanup;
+		goto cleanup;
 	status = style_canonical_value(realm, name, value, &value);
 	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
+		goto cleanup;
+	vm_keep(&held_value, value);
 
 	/* The declarations as they are, and whether they read back as they are written (the name and the value do). */
 	status = style_read(realm, element, &list, 1, &read_exact, &key);
 	if (status != 0)
-		goto roots_cleanup;
-	length = list.names->length;
+		goto cleanup;
+	length = vm_object_of(list.names)->length;
 	exact = read_exact;
 
 	/*
 	 * Finds the text these very declarations were last written as, which
 	 * the element keeps with the places of their parts when it can.
 	 */
-	previous.text = NULL;
-	kept_text = NULL;
-	kept_starts = NULL;
+	previous.text = VM_VALUE_EMPTY;
+	kept_text = VM_VALUE_EMPTY;
+	kept_starts = VM_VALUE_EMPTY;
 	cache = element->inline_style_cache;
 	kept = 0;
 	if (key != VM_VALUE_NULL && cache != NULL) {
 		if (cache->elements[6] != key)
 			kept = 0;
-		else if (cache->elements[1] != vm_value_cell(list.names))
+		else if (!vm_same_object(cache->elements[1], list.names))
 			kept = 0;
 		else
 			kept = vm_value_is_object(cache->elements[5]);
 	}
 	if (kept) {
-		kept_text = (const struct vm_string *)vm_value_as_cell(key);
-		kept_starts = (const struct vm_object *)vm_value_as_cell(cache->elements[5]);
+		kept_text = key;
+		kept_starts = cache->elements[5];
 	}
 
 	/* Tells whether the declaration set is the only thing that changes (the other changes are written whole). */
@@ -2425,7 +2426,7 @@ style_set(
 			}
 
 			/* Only longhands of the shorthand have taken values in place, and they are all of one family. */
-			if (untouched && kept_text != NULL) {
+			if (untouched && kept_text != VM_VALUE_EMPTY) {
 				previous.text = kept_text;
 				previous.starts = kept_starts;
 				previous.changed = place;
@@ -2453,10 +2454,10 @@ style_set(
 	 * gives way to its other longhands.
 	 */
 	if (expansion == NULL && style_whole_longhand(name) && !style_find(&list, name, &index)) {
-		place = style_whole_find(&list, name, list.names->length);
+		place = style_whole_find(&list, name, vm_object_of(list.names)->length);
 		changed = 0;
-		if (place != list.names->length) {
-			present = vm_to_boolean(list.priorities->elements[place]) != 0;
+		if (place != vm_object_of(list.names)->length) {
+			present = vm_to_boolean(vm_object_of(list.priorities)->elements[place]) != 0;
 			if (present == (important != 0)) {
 				status = style_whole_merge(realm, &list, place, name, value, &merged, &changed);
 				if (status == 0 && merged && changed)
@@ -2483,11 +2484,11 @@ style_set(
 
 	/* The only declaration of it with the same value and priority changes nothing (the element keeps it as read). */
 	present = style_find(&list, name, &index);
-	if (present && list.names->length == length &&
-	    (vm_to_boolean(list.priorities->elements[index]) != 0) == (important != 0) &&
-	    vm_string_equal((const struct vm_string *)vm_value_as_cell(list.values->elements[index]), value)) {
+	if (present && vm_object_of(list.names)->length == length &&
+	    (vm_to_boolean(vm_object_of(list.priorities)->elements[index]) != 0) == (important != 0) &&
+	    vm_string_equal((const struct vm_string *)vm_value_as_cell(vm_object_of(list.values)->elements[index]), value)) {
 		for (later = index + 1U; later < length; later++) {
-			if (vm_string_equal((const struct vm_string *)vm_value_as_cell(list.names->elements[later]), name))
+			if (vm_string_equal((const struct vm_string *)vm_value_as_cell(vm_object_of(list.names)->elements[later]), name))
 				break;
 		}
 		if (later == length) {
@@ -2504,12 +2505,11 @@ style_set(
 			goto cleanup;
 	} else {
 		/* Otherwise its first declaration takes the value and the later ones go. */
-		list.values->elements[index] = vm_value_cell(value);
-		vm_heap_barrier(realm->heap, &list.values->cell, value);
-		list.priorities->elements[index] = vm_value_boolean(important);
+		vm_write(realm->heap, vm_object_of(list.values), &vm_object_of(list.values)->elements[index], vm_value_cell(value));
+		vm_write(realm->heap, vm_object_of(list.priorities), &vm_object_of(list.priorities)->elements[index], vm_value_boolean(important));
 		later = index + 1U;
-		while (later < list.names->length) {
-			present = vm_string_equal((const struct vm_string *)vm_value_as_cell(list.names->elements[later]), name);
+		while (later < vm_object_of(list.names)->length) {
+			present = vm_string_equal((const struct vm_string *)vm_value_as_cell(vm_object_of(list.names)->elements[later]), name);
 			if (!present) {
 				later++;
 				continue;
@@ -2523,7 +2523,7 @@ style_set(
 		}
 
 		/* Nothing but this declaration has changed since the declarations were last written. */
-		if (untouched && kept_text != NULL) {
+		if (untouched && kept_text != VM_VALUE_EMPTY) {
 			previous.text = kept_text;
 			previous.starts = kept_starts;
 			previous.changed = index;
@@ -2536,22 +2536,15 @@ write:
 
 	/* Succeeded: the attribute holds the declarations, which the element keeps unless another change came in between. */
 	earlier = NULL;
-	if (previous.text != NULL)
+	if (previous.text != VM_VALUE_EMPTY)
 		earlier = &previous;
 	status = style_write(realm, element, &list, earlier, &starts, &written, &readback);
 	if (status == 0 && exact && readback && element->inline_style_source == written)
 		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1, &starts);
 
 cleanup:
-	/* The serialized attribute now owns the values; no caller root remains. */
-	style_list_release(realm, &list);
-
-roots_cleanup:
-	/* Inputs leave the root set after every validation or mutation outcome. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
+	/* The list and the inputs are let go after every validation or mutation outcome. */
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports a failed validation or attribute update. */
 	if (status != 0)
@@ -2573,21 +2566,21 @@ style_remove(
 	struct style_list list;
 	struct style_starts starts;
 	const struct style_expansion *expansion;
-	struct vm_cell *old_root;
 	struct vm_string *value;
-	struct vm_cell *name_root;
 	struct vm_string *written;
 	const struct vm_string *other;
 	uint32_t index;
+	vm_value held_name;
+	vm_value held_old;
 	vm_value key;
 	vm_value joined;
+	size_t mark;
 	int present;
 	int found;
 	int valid;
 	int removed;
 	int legacy_break;
 	int exact;
-	int old_registered;
 	int readback;
 	int status;
 
@@ -2600,30 +2593,24 @@ style_remove(
 	if (status != 0)
 		return status;
 
-	/* The requested property remains live while its declaration list is built. */
-	name_root = &name->cell;
-	status = vm_heap_add_root(realm->heap, &name_root);
-	if (status != 0)
-		return status;
+	/* The requested property and the last removed value remain live until the mutation returns, and so does the list. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
+	vm_pin_local(realm->heap, &held_old);
+	vm_pin_local(realm->heap, &held_name);
+	vm_keep(&held_name, name);
 
 	/* The declarations as they are. */
 	status = style_read(realm, element, &list, 1, &exact, &key);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &name_root);
-		return status;
-	}
+	if (status != 0)
+		goto cleanup;
 
-	/* The last removed value remains live until the mutation returns. */
-	old_root = NULL;
-	old_registered = 0;
-	status = vm_heap_add_root(realm->heap, &old_root);
+	/* The value of a property that has none. */
+	status = bind_string(realm, "", &held_old);
 	if (status != 0)
 		goto cleanup;
-	old_registered = 1;
-	status = bind_string(realm, "", old_value);
-	if (status != 0)
-		goto cleanup;
-	old_root = vm_value_as_cell(*old_value);
 	removed = 0;
 
 	/* A shorthand goes with its longhands, and reports the value they make together. */
@@ -2632,10 +2619,8 @@ style_remove(
 		status = style_expansion_get(realm, &list, name, &joined, &present);
 		if (status != 0)
 			goto cleanup;
-		if (present) {
-			*old_value = joined;
-			old_root = vm_value_as_cell(joined);
-		}
+		if (present)
+			held_old = joined;
 		status = style_remove_covered(realm, &list, expansion, 1, 1, &removed);
 		if (status != 0)
 			goto cleanup;
@@ -2643,8 +2628,8 @@ style_remove(
 
 	/* A shorthand kept whole goes with the declarations of the properties it sets. */
 	index = 0;
-	while (expansion == NULL && style_whole_of(name) != NULL && index < list.names->length) {
-		other = (const struct vm_string *)vm_value_as_cell(list.names->elements[index]);
+	while (expansion == NULL && style_whole_of(name) != NULL && index < vm_object_of(list.names)->length) {
+		other = (const struct vm_string *)vm_value_as_cell(vm_object_of(list.names)->elements[index]);
 		if (!style_whole_covers(name, other)) {
 			index++;
 			continue;
@@ -2662,12 +2647,11 @@ style_remove(
 			break;
 		/* The returned old value uses the same canonical view as its getter. */
 		if (!legacy_break) {
-			value = (struct vm_string *)vm_value_as_cell(list.values->elements[index]);
+			value = (struct vm_string *)vm_value_as_cell(vm_object_of(list.values)->elements[index]);
 			status = style_canonical_factor(realm, name, value, &value);
 			if (status != 0)
 				goto cleanup;
-			*old_value = vm_value_cell(value);
-			old_root = &value->cell;
+			held_old = vm_value_cell(value);
 		}
 		status = style_list_remove_at(realm, &list, index);
 		if (status != 0)
@@ -2680,12 +2664,10 @@ style_remove(
 		status = style_whole_part(realm, &list, name, &joined, &present, &found);
 		if (status != 0)
 			goto cleanup;
-		if (present && !removed) {
-			*old_value = joined;
-			old_root = vm_value_as_cell(joined);
-		}
-		for (index = list.names->length; index > 0U; index--) {
-			other = (const struct vm_string *)vm_value_as_cell(list.names->elements[index - 1U]);
+		if (present && !removed)
+			held_old = joined;
+		for (index = vm_object_of(list.names)->length; index > 0U; index--) {
+			other = (const struct vm_string *)vm_value_as_cell(vm_object_of(list.names)->elements[index - 1U]);
 			if (style_whole_of(other) == NULL || !style_whole_covers(other, name))
 				continue;
 			status = style_engine_reads(realm, name, &valid);
@@ -2714,74 +2696,42 @@ style_remove(
 		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1, &starts);
 
 cleanup:
-	/* The caller receives a value after the transient list is no longer used. */
-	style_list_release(realm, &list);
-	if (old_registered)
-		vm_heap_remove_root(realm->heap, &old_root);
-	vm_heap_remove_root(realm->heap, &name_root);
+	/* The caller receives the value before it and the transient list are let go. */
+	if (status == 0)
+		*old_value = held_old;
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 	return 0;
 }
 
-/* Makes three empty arrays for declarations. */
+/* Makes three empty arrays for declarations, in the values of a list its owner has pinned. */
 static int
 style_list_create(
 	struct vm_realm *realm,
 	struct style_list *list)
 {
-	unsigned index;
+	struct vm_object *made;
 	int status;
 
-	/* Stable caller slots protect each unpublished array during every allocation. */
-	list->names = NULL;
-	list->values = NULL;
-	list->priorities = NULL;
-	list->rooted = 0;
-	for (index = 0; index < 3U; index++) {
-		list->roots[index] = NULL;
-		status = vm_heap_add_root(realm->heap, &list->roots[index]);
-		if (status != 0)
-			goto failed;
-		list->rooted++;
-	}
-
-	/* The names. */
-	status = bind_array_create(realm, &list->names);
+	/* The names, in the list's own value before the next array is made. */
+	status = bind_array_create(realm, &made);
 	if (status != 0)
-		goto failed;
-	list->roots[0] = &list->names->cell;
+		return status;
+	list->names = vm_value_cell(made);
 
 	/* The values. */
-	status = bind_array_create(realm, &list->values);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
-		goto failed;
-	list->roots[1] = &list->values->cell;
+		return status;
+	list->values = vm_value_cell(made);
 
 	/* Succeeded: and the priorities. */
-	status = bind_array_create(realm, &list->priorities);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
-		goto failed;
-	list->roots[2] = &list->priorities->cell;
+		return status;
+	list->priorities = vm_value_cell(made);
 	return 0;
-
-failed:
-	/* A failed list factory leaves no registered caller stack slots. */
-	style_list_release(realm, list);
-	return status;
-}
-
-/* Releases all collector roots held by one temporary declaration list. */
-static void
-style_list_release(
-	struct vm_realm *realm,
-	struct style_list *list)
-{
-	/* Only registered slots can be removed after partial construction. */
-	while (list->rooted != 0U) {
-		list->rooted--;
-		vm_heap_remove_root(realm->heap, &list->roots[list->rooted]);
-	}
 }
 
 /* Appends one declaration. */
@@ -2793,56 +2743,54 @@ style_list_append(
 	struct vm_string *value,
 	int important)
 {
-	struct vm_cell *roots[2];
+	vm_value held_name;
+	vm_value held_value;
+	vm_value priority;
 	vm_value at;
-	unsigned registered;
+	size_t mark;
 	int status;
 
 	/* Keep both new strings live until their arrays own them. */
-	roots[0] = &name->cell;
-	roots[1] = &value->cell;
-	registered = 0;
-	while (registered < 2U) {
-		status = vm_heap_add_root(realm->heap, &roots[registered]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &held_name);
+	vm_pin_local(realm->heap, &held_value);
+	vm_keep(&held_name, name);
+	vm_keep(&held_value, value);
+
+	/* The value in the form a declaration keeps it. */
 	status = style_canonical_space(realm, name, value, &value);
 	if (status != 0)
 		goto cleanup;
-	roots[1] = &value->cell;
+	vm_keep(&held_value, value);
 	status = style_canonical_display(realm, name, value, &value);
 	if (status != 0)
 		goto cleanup;
-	roots[1] = &value->cell;
+	vm_keep(&held_value, value);
 	status = style_canonical_decoration_line(realm, name, value, &value);
 	if (status != 0)
 		goto cleanup;
-	roots[1] = &value->cell;
+	vm_keep(&held_value, value);
 
 	/* The place after the last. */
-	at = vm_value_int32((int32_t)list->names->length);
+	at = vm_value_int32((int32_t)vm_object_of(list->names)->length);
 
 	/* The name. */
-	status = vm_object_define(realm->heap, list->names, at, vm_value_cell(name), VM_PROPERTY_DEFAULT);
+	status = vm_property_put_own(realm->heap, &list->names, at, &held_name, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
 	/* The value. */
-	status = vm_object_define(realm->heap, list->values, at, vm_value_cell(value), VM_PROPERTY_DEFAULT);
+	status = vm_property_put_own(realm->heap, &list->values, at, &held_value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
 	/* Succeeded: and the priority. */
-	status = vm_object_define(realm->heap, list->priorities, at, vm_value_boolean(important), VM_PROPERTY_DEFAULT);
+	priority = vm_value_boolean(important);
+	status = vm_property_put_own(realm->heap, &list->priorities, at, &priority, VM_PROPERTY_DEFAULT);
 
 cleanup:
 	/* The list now owns any installed string on both success and partial failure. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports a failed array insertion. */
 	if (status != 0)
@@ -2857,32 +2805,43 @@ style_list_remove_at(
 	struct style_list *list,
 	uint32_t index)
 {
+	struct vm_object *names;
+	struct vm_object *values;
+	struct vm_object *priorities;
 	uint32_t at;
 	uint32_t length;
 	int status;
 
+	/* The arrays, which stay where they are until one is shortened. */
+	names = vm_object_of(list->names);
+	values = vm_object_of(list->values);
+	priorities = vm_object_of(list->priorities);
+
 	/* Each later declaration one place down. */
-	length = list->names->length;
+	length = names->length;
 	for (at = index; at + 1U < length; at++) {
-		list->names->elements[at] = list->names->elements[at + 1U];
-		list->values->elements[at] = list->values->elements[at + 1U];
-		list->priorities->elements[at] = list->priorities->elements[at + 1U];
+		names->elements[at] = names->elements[at + 1U];
+		values->elements[at] = values->elements[at + 1U];
+		priorities->elements[at] = priorities->elements[at + 1U];
 	}
-	vm_heap_barrier_owner(realm->heap, &list->names->cell);
-	vm_heap_barrier_owner(realm->heap, &list->values->cell);
+
+	/* The collector is told of the ones that moved. */
+	vm_write_range(realm->heap, names, names->elements + index, length - index);
+	vm_write_range(realm->heap, values, values->elements + index, length - index);
+	vm_write_range(realm->heap, priorities, priorities->elements + index, length - index);
 
 	/* The names are one shorter. */
-	status = vm_array_set_length(realm->heap, list->names, length - 1U);
+	status = vm_array_set_length(realm->heap, vm_object_of(list->names), length - 1U);
 	if (status != 0)
 		return status;
 
 	/* The values. */
-	status = vm_array_set_length(realm->heap, list->values, length - 1U);
+	status = vm_array_set_length(realm->heap, vm_object_of(list->values), length - 1U);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: and the priorities. */
-	status = vm_array_set_length(realm->heap, list->priorities, length - 1U);
+	status = vm_array_set_length(realm->heap, vm_object_of(list->priorities), length - 1U);
 	if (status != 0)
 		return status;
 	return 0;
@@ -2899,6 +2858,9 @@ style_list_collapse(
 	struct vm_realm *realm,
 	struct style_list *list)
 {
+	struct vm_object *names;
+	struct vm_object *values;
+	struct vm_object *priorities;
 	const struct vm_string *name;
 	const struct vm_string *other_name;
 	vm_value *kept;
@@ -2914,8 +2876,13 @@ style_list_collapse(
 	int pass;
 	int status;
 
+	/* The arrays, which stay where they are until one is shortened. */
+	names = vm_object_of(list->names);
+	values = vm_object_of(list->values);
+	priorities = vm_object_of(list->priorities);
+
 	/* One declaration has nothing to win over. */
-	length = list->names->length;
+	length = names->length;
 	if (length < 2U)
 		return 0;
 
@@ -2932,7 +2899,7 @@ style_list_collapse(
 	}
 	count = 0;
 	for (index = 0; index < length; index++) {
-		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+		name = (const struct vm_string *)vm_value_as_cell(names->elements[index]);
 		whole[index] = style_whole_of(name) != NULL || style_expansion_of(name) != NULL || vm_string_equal_ascii(name, "all");
 		count += whole[index];
 	}
@@ -2945,21 +2912,21 @@ style_list_collapse(
 	count = 0;
 	for (pass = 0; pass < 2; pass++) {
 		for (index = 0; index < length; index++) {
-			important = vm_to_boolean(list->priorities->elements[index]) != 0;
+			important = vm_to_boolean(priorities->elements[index]) != 0;
 			if (important != pass)
 				continue;
 
 			/* A declaration of the same property (or a shorthand that covers it) with a higher priority, or a later one with the same, beats it. */
-			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+			name = (const struct vm_string *)vm_value_as_cell(names->elements[index]);
 			beaten = 0;
 			for (other = 0; other < length && !beaten; other++) {
-				other_name = (const struct vm_string *)vm_value_as_cell(list->names->elements[other]);
+				other_name = (const struct vm_string *)vm_value_as_cell(names->elements[other]);
 				same = vm_string_equal(other_name, name);
 				if (!same && whole != NULL && whole[other])
 					same = style_whole_covers(other_name, name);
 				if (!same || other == index)
 					continue;
-				other_important = vm_to_boolean(list->priorities->elements[other]) != 0;
+				other_important = vm_to_boolean(priorities->elements[other]) != 0;
 				if (other_important > important)
 					beaten = 1;
 				else if (other_important == important && other > index)
@@ -2969,38 +2936,39 @@ style_list_collapse(
 				continue;
 
 			/* The winner. */
-			kept[count] = list->names->elements[index];
-			kept[length + count] = list->values->elements[index];
-			kept[length * 2U + count] = list->priorities->elements[index];
+			kept[count] = names->elements[index];
+			kept[length + count] = values->elements[index];
+			kept[length * 2U + count] = priorities->elements[index];
 			count++;
 		}
 	}
 
 	/* The winners in place of the declarations (nothing allocates until the arrays are shortened). */
 	for (index = 0; index < count; index++) {
-		list->names->elements[index] = kept[index];
-		list->values->elements[index] = kept[length + index];
-		list->priorities->elements[index] = kept[length * 2U + index];
+		names->elements[index] = kept[index];
+		values->elements[index] = kept[length + index];
+		priorities->elements[index] = kept[length * 2U + index];
 	}
 	free(kept);
 	free(whole);
-	vm_heap_barrier_owner(realm->heap, &list->names->cell);
-	vm_heap_barrier_owner(realm->heap, &list->values->cell);
+	vm_write_range(realm->heap, names, names->elements, count);
+	vm_write_range(realm->heap, values, values->elements, count);
+	vm_write_range(realm->heap, priorities, priorities->elements, count);
 	if (count == length)
 		return 0;
 
 	/* The names are as many as the winners. */
-	status = vm_array_set_length(realm->heap, list->names, count);
+	status = vm_array_set_length(realm->heap, vm_object_of(list->names), count);
 	if (status != 0)
 		return status;
 
 	/* The values. */
-	status = vm_array_set_length(realm->heap, list->values, count);
+	status = vm_array_set_length(realm->heap, vm_object_of(list->values), count);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: and the priorities. */
-	status = vm_array_set_length(realm->heap, list->priorities, count);
+	status = vm_array_set_length(realm->heap, vm_object_of(list->priorities), count);
 	if (status != 0)
 		return status;
 	return 0;
@@ -4892,10 +4860,16 @@ struct style_piece {
 	const char *literal;
 };
 
-/* The strings a shorthand's value is split into (their names, then their values, each kept alive). */
+/* The strings of a split: a name and a value for each longhand. */
+#define STYLE_SPLIT_STRINGS	(STYLE_SPLIT_MAX * 2U)
+
+/*
+ * The strings a shorthand's value is split into, each longhand's name (an
+ * atom) and then its value (a string that is never moved).  The function
+ * that has it as a variable fills it with VM_VALUE_EMPTY and pins it whole.
+ */
 struct style_split {
-	struct vm_cell *roots[STYLE_SPLIT_MAX * 2U];
-	unsigned rooted;
+	vm_value strings[STYLE_SPLIT_STRINGS];
 };
 
 struct style_view;
@@ -5283,16 +5257,15 @@ style_take_covered(
 	*changed = 0;
 	present = style_find(list, name, &index);
 	index = 0;
-	while (index < list->names->length) {
-		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	while (index < vm_object_of(list->names)->length) {
+		other = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
 		if (!style_whole_covers(name, other)) {
 			index++;
 			continue;
 		}
 		*changed = 1;
 		if (!present) {
-			list->names->elements[index] = vm_value_cell(name);
-			vm_heap_barrier(realm->heap, &list->names->cell, name);
+			vm_write(realm->heap, vm_object_of(list->names), &vm_object_of(list->names)->elements[index], vm_value_cell(name));
 			present = 1;
 			index++;
 			continue;
@@ -6086,37 +6059,25 @@ style_expand_plan(
 	return 1;
 }
 
-/* Releases the strings of a split. */
-static void
-style_split_release(
-	struct vm_realm *realm,
-	struct style_split *split)
-{
-	while (split->rooted != 0U) {
-		split->rooted--;
-		vm_heap_remove_root(realm->heap, &split->roots[split->rooted]);
-	}
-}
-
 /* The name of a split's longhand. */
 static struct vm_string *
 style_split_name(
 	const struct style_split *split,
 	unsigned at)
 {
-	return (struct vm_string *)split->roots[at * 2U];
+	return (struct vm_string *)vm_value_as_cell(split->strings[at * 2U]);
 }
 
-/* The value of a split's longhand. */
+/* The value of a split's longhand, which stays where it is for as long as the split is pinned. */
 static struct vm_string *
 style_split_value(
 	const struct style_split *split,
 	unsigned at)
 {
-	return (struct vm_string *)split->roots[at * 2U + 1U];
+	return (struct vm_string *)vm_value_as_cell(split->strings[at * 2U + 1U]);
 }
 
-/* Makes the string a piece of a shorthand's value gives a longhand (NULL when there is no room for it). */
+/* Makes the string a piece of a shorthand's value gives a longhand, which is never moved (NULL when there is no room for it). */
 static struct vm_string *
 style_piece_string(
 	struct vm_realm *realm,
@@ -6129,9 +6090,9 @@ style_piece_string(
 
 	/* A word of its own, or characters of the value. */
 	if (piece->literal != NULL)
-		return vm_string_from_latin1(realm->heap, (const unsigned char *)piece->literal, strlen(piece->literal));
+		return vm_string_fixed_latin1(realm->heap, (const unsigned char *)piece->literal, strlen(piece->literal));
 	if (piece->length2 == 0U)
-		return vm_string_from_units(realm->heap, piece->units, piece->length);
+		return vm_string_fixed_units(realm->heap, piece->units, piece->length);
 
 	/* Two runs of characters with a space between them. */
 	wb_units_init(&text);
@@ -6142,42 +6103,17 @@ style_piece_string(
 		status = wb_units_append(&text, piece->units2, piece->length2);
 	string = NULL;
 	if (status == 0)
-		string = vm_string_from_units(realm->heap, text.data, text.length);
+		string = vm_string_fixed_units(realm->heap, text.data, text.length);
 	wb_units_release(&text);
 	return string;
 }
 
-/* Makes places for every name and value of a split, kept alive until the caller is done. */
-static int
-style_split_roots(
-	struct vm_realm *realm,
-	const struct style_expansion *expansion,
-	struct style_split *split)
-{
-	unsigned at;
-	int status;
-
-	for (at = 0; at < (unsigned)expansion->count * 2U; at++) {
-		split->roots[at] = NULL;
-		status = vm_heap_add_root(realm->heap, &split->roots[at]);
-		if (status != 0) {
-			style_split_release(realm, split);
-			return status;
-		}
-		split->rooted++;
-	}
-	return 0;
-}
-
-/*
- * Tells whether every longhand of a split is a declaration the engine
- * reads (*ok), and releases the split when one is not.
- */
+/* Tells whether every longhand of a split is a declaration the engine reads (*ok). */
 static int
 style_split_check(
 	struct vm_realm *realm,
 	const struct style_expansion *expansion,
-	struct style_split *split,
+	const struct style_split *split,
 	int *ok)
 {
 	unsigned at;
@@ -6187,14 +6123,10 @@ style_split_check(
 	*ok = 0;
 	for (at = 0; at < expansion->count; at++) {
 		status = style_valid(realm, style_split_name(split, at), style_split_value(split, at), 0, &valid);
-		if (status != 0) {
-			style_split_release(realm, split);
+		if (status != 0)
 			return status;
-		}
-		if (!valid) {
-			style_split_release(realm, split);
+		if (!valid)
 			return 0;
-		}
 	}
 
 	/* Succeeded: the split is made. */
@@ -6220,14 +6152,10 @@ style_split_remembered(
 	size_t used;
 	size_t length;
 	unsigned at;
-	int status;
 
 	/* A value the engine's grammar does not share out stays whole. */
 	if (entry->result == 0)
 		return 0;
-	status = style_split_roots(realm, expansion, split);
-	if (status != 0)
-		return status;
 
 	/* Each longhand's name and value: the value's length, then its characters. */
 	used = 0;
@@ -6235,18 +6163,16 @@ style_split_remembered(
 		atom = vm_atom_from_ascii(realm->heap, expansion->longhands[at].name);
 		if (atom == NULL)
 			break;
-		split->roots[at * 2U] = &atom->cell;
+		split->strings[at * 2U] = vm_value_cell(atom);
 		length = entry->text[used++];
-		string = vm_string_from_units(realm->heap, entry->text + used, length);
+		string = vm_string_fixed_units(realm->heap, entry->text + used, length);
 		if (string == NULL)
 			break;
-		split->roots[at * 2U + 1U] = &string->cell;
+		split->strings[at * 2U + 1U] = vm_value_cell(string);
 		used += length;
 	}
-	if (at < expansion->count) {
-		style_split_release(realm, split);
+	if (at < expansion->count)
 		return ENOMEM;
-	}
 
 	/* Succeeded: the split is made. */
 	*ok = 1;
@@ -6308,7 +6234,6 @@ style_split_engine(
 
 	/* What the window remembers of this value. */
 	*ok = 0;
-	split->rooted = 0;
 	entry = NULL;
 	memo = style_memo_of(realm);
 	if (memo != NULL && length <= STYLE_SPLIT_KEY_UNITS) {
@@ -6353,7 +6278,6 @@ style_split_shared(
 
 	/* The shorthand's name as the style engine's helpers take it, kept alive. */
 	*ok = 0;
-	split->rooted = 0;
 	shorthand = vm_atom_from_ascii(realm->heap, expansion->name);
 	if (shorthand == NULL)
 		return ENOMEM;
@@ -6361,11 +6285,6 @@ style_split_shared(
 	status = vm_heap_add_root(realm->heap, &shorthand_root);
 	if (status != 0)
 		return status;
-	status = style_split_roots(realm, expansion, split);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &shorthand_root);
-		return status;
-	}
 
 	/* The parts of a flex value are all found at once. */
 	wb_units_init(&canonical);
@@ -6387,7 +6306,7 @@ style_split_shared(
 			status = ENOMEM;
 			break;
 		}
-		split->roots[at * 2U] = &atom->cell;
+		split->strings[at * 2U] = vm_value_cell(atom);
 		out.length = 0;
 		if (longhands != NULL) {
 			for (index = 0; longhands[index] != NULL; index++) {
@@ -6398,7 +6317,7 @@ style_split_shared(
 				found = 0;
 				break;
 			}
-			string = vm_string_from_units(realm->heap, parts[index].data, parts[index].length);
+			string = vm_string_fixed_units(realm->heap, parts[index].data, parts[index].length);
 		} else {
 			if (expansion->kind == STYLE_KIND_POSITION_TRY)
 				status = css_anchor_shorthand_part(realm->heap, value, expansion->longhands[at].name, &out, &found);
@@ -6408,13 +6327,13 @@ style_split_shared(
 				status = css_grid_shorthand_part(realm->heap, shorthand, value, expansion->longhands[at].name, &out, &found);
 			if (status != 0 || !found)
 				break;
-			string = vm_string_from_units(realm->heap, out.data, out.length);
+			string = vm_string_fixed_units(realm->heap, out.data, out.length);
 		}
 		if (string == NULL) {
 			status = ENOMEM;
 			break;
 		}
-		split->roots[at * 2U + 1U] = &string->cell;
+		split->strings[at * 2U + 1U] = vm_value_cell(string);
 	}
 	wb_units_release(&canonical);
 	wb_units_release(&out);
@@ -6423,17 +6342,16 @@ style_split_shared(
 	vm_heap_remove_root(realm->heap, &shorthand_root);
 
 	/* A value the engine's grammar does not share out stays whole. */
-	if (status != 0 || !found) {
-		style_split_release(realm, split);
+	if (status != 0 || !found)
 		return status;
-	}
 	return style_split_check(realm, expansion, split, ok);
 }
 
 /*
- * Splits a shorthand's value into the strings its longhands take.  *ok is 0
- * (and the split holds nothing the caller must release) when the value
- * stays whole: it cannot be split, or a longhand would not read back.
+ * Splits a shorthand's value into the strings its longhands take, in a split
+ * its owner has pinned.  *ok is 0 (and what is in the split means nothing)
+ * when the value stays whole: it cannot be split, or a longhand would not
+ * read back.
  */
 static int
 style_split_make(
@@ -6452,7 +6370,6 @@ style_split_make(
 
 	/* The value's characters. */
 	*ok = 0;
-	split->rooted = 0;
 	wb_units_init(&source);
 	status = vm_string_append_units(value, &source);
 	if (status != 0) {
@@ -6477,38 +6394,23 @@ style_split_make(
 		return 0;
 	}
 
-	/* Places for every name and value, kept alive until the caller is done. */
-	status = style_split_roots(realm, expansion, split);
-	if (status != 0) {
-		wb_units_release(&source);
-		return status;
-	}
-
 	/* Each longhand's name and value. */
 	for (at = 0; at < expansion->count; at++) {
 		atom = vm_atom_from_ascii(realm->heap, expansion->longhands[at].name);
-		if (atom == NULL) {
-			status = ENOMEM;
-			goto failed;
-		}
-		split->roots[at * 2U] = &atom->cell;
+		if (atom == NULL)
+			break;
+		split->strings[at * 2U] = vm_value_cell(atom);
 		string = style_piece_string(realm, &pieces[at]);
-		if (string == NULL) {
-			status = ENOMEM;
-			goto failed;
-		}
-		split->roots[at * 2U + 1U] = &string->cell;
+		if (string == NULL)
+			break;
+		split->strings[at * 2U + 1U] = vm_value_cell(string);
 	}
 	wb_units_release(&source);
+	if (at < expansion->count)
+		return ENOMEM;
 
 	/* Every one must be a declaration the engine reads, or the value stays whole. */
 	return style_split_check(realm, expansion, split, ok);
-
-failed:
-	/* Nothing is kept of a failed split. */
-	wb_units_release(&source);
-	style_split_release(realm, split);
-	return status;
 }
 
 /* Appends the characters of a word. */
@@ -7631,12 +7533,12 @@ style_expansion_gather(
 	/* The longhands in the order of the table, from a place (a property is declared once), are the first declarations of them. */
 	family = style_expansion_family(expansion);
 	filled = 0;
-	if (from != UINT32_MAX && families != NULL && from <= list->names->length &&
-	    list->names->length - from >= expansion->count) {
+	if (from != UINT32_MAX && families != NULL && from <= vm_object_of(list->names)->length &&
+	    vm_object_of(list->names)->length - from >= expansion->count) {
 		for (at = 0; at < expansion->count; at++) {
 			if (families[from + at] != family)
 				break;
-			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[from + at]);
+			name = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[from + at]);
 			style_probe_set(&probe, name);
 			if (!style_probe_is(&probe, &expansion->longhands[at]))
 				break;
@@ -7651,10 +7553,10 @@ style_expansion_gather(
 		for (at = 0; at < expansion->count; at++)
 			found[at] = UINT32_MAX;
 		filled = 0;
-		for (index = 0; index < list->names->length && filled < expansion->count; index++) {
+		for (index = 0; index < vm_object_of(list->names)->length && filled < expansion->count; index++) {
 			if (families != NULL && families[index] != family)
 				continue;
-			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+			name = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
 			style_probe_set(&probe, name);
 			slot = style_probe_member(expansion, &probe);
 			if (slot < 0 || found[slot] != UINT32_MAX)
@@ -7673,11 +7575,11 @@ style_expansion_gather(
 		index = found[at];
 		if (consumed != NULL && consumed[index])
 			return;
-		priority = vm_to_boolean(list->priorities->elements[index]) != 0;
+		priority = vm_to_boolean(vm_object_of(list->priorities)->elements[index]) != 0;
 		if (at != 0 && priority != *important)
 			return;
 		*important = priority;
-		values[at] = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
+		values[at] = (struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]);
 		if (places != NULL)
 			places[at] = index;
 		if (index < first)
@@ -7689,7 +7591,7 @@ style_expansion_gather(
 	/* A shorthand of a value that stays whole, among them, sets them after the ones before it. */
 	if (last - first + 1U != expansion->count) {
 		for (index = first + 1U; index < last; index++) {
-			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+			name = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
 			other = style_expansion_of(name);
 			if (other != NULL && style_expansion_overlaps(expansion, other))
 				return;
@@ -7795,28 +7697,28 @@ style_whole_part(
 
 	*present = 0;
 	*important = 0;
-	index = style_whole_find(list, name, list->names->length);
-	if (index == list->names->length) {
+	index = style_whole_find(list, name, vm_object_of(list->names)->length);
+	if (index == vm_object_of(list->names)->length) {
 		/* Without one, the all shorthand's keyword is the value of each property it sets. */
-		for (index = 0; index < list->names->length; index++) {
-			if (!vm_string_equal_ascii((const struct vm_string *)vm_value_as_cell(list->names->elements[index]), "all") || !style_all_covers(name))
+		for (index = 0; index < vm_object_of(list->names)->length; index++) {
+			if (!vm_string_equal_ascii((const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]), "all") || !style_all_covers(name))
 				continue;
 			*present = 1;
-			*important = vm_to_boolean(list->priorities->elements[index]);
+			*important = vm_to_boolean(vm_object_of(list->priorities)->elements[index]);
 			if (result != NULL)
-				*result = list->values->elements[index];
+				*result = vm_object_of(list->values)->elements[index];
 		}
 		return 0;
 	}
-	other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-	*important = vm_to_boolean(list->priorities->elements[index]);
+	other = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
+	*important = vm_to_boolean(vm_object_of(list->priorities)->elements[index]);
 	if (result == NULL) {
 		*present = 1;
 		return 0;
 	}
 
 	/* The part of its value the property takes: its position, or another longhand. */
-	value = (const struct vm_string *)vm_value_as_cell(list->values->elements[index]);
+	value = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]);
 	wb_units_init(&out);
 	status = css_position_part(other, value, name, &out, &found);
 	if (status == 0 && !found) {
@@ -8078,7 +7980,7 @@ style_whole_find(
 	uint32_t index;
 
 	for (index = before; index > 0U; index--) {
-		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index - 1U]);
+		other = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index - 1U]);
 		if (style_whole_of(other) != NULL && style_whole_covers(other, name))
 			return index - 1U;
 	}
@@ -8112,10 +8014,10 @@ style_whole_merge(
 	/* Its value with the longhand's in place (made again only when that is another one). */
 	*merged = 0;
 	*changed = 0;
-	shorthand = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	shorthand = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
 	css_whole_init(&whole);
 	wb_units_init(&text);
-	status = css_whole_split(shorthand, (const struct vm_string *)vm_value_as_cell(list->values->elements[index]), 0, &whole, &found);
+	status = css_whole_split(shorthand, (const struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]), 0, &whole, &found);
 	if (status == 0 && found)
 		status = css_whole_set(&whole, name, value, &found, changed);
 	*merged = status == 0 && found && !*changed;
@@ -8135,7 +8037,7 @@ style_whole_merge(
 		return status;
 
 	/* Another way of writing the longhand can make the value there already. */
-	if (vm_string_equal(made, (const struct vm_string *)vm_value_as_cell(list->values->elements[index]))) {
+	if (vm_string_equal(made, (const struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]))) {
 		*merged = 1;
 		*changed = 0;
 		return 0;
@@ -8148,8 +8050,7 @@ style_whole_merge(
 		return status;
 	status = style_valid(realm, shorthand, made, 0, &valid);
 	if (status == 0 && valid) {
-		list->values->elements[index] = vm_value_cell(made);
-		vm_heap_barrier(realm->heap, &list->values->cell, made);
+		vm_write(realm->heap, vm_object_of(list->values), &vm_object_of(list->values)->elements[index], vm_value_cell(made));
 		*merged = 1;
 	}
 	vm_heap_remove_root(realm->heap, &root);
@@ -8171,17 +8072,17 @@ style_whole_gather(
 
 	/* Each declaration after the first, against the shorthands before it. */
 	index = 1;
-	while (index < list->names->length) {
-		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	while (index < vm_object_of(list->names)->length) {
+		name = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
 		place = index;
 		if (style_whole_longhand(name))
 			place = style_whole_find(list, name, index);
 		merged = 0;
 		status = 0;
-		if (place != index && (vm_to_boolean(list->priorities->elements[place]) != 0) ==
-		    (vm_to_boolean(list->priorities->elements[index]) != 0))
+		if (place != index && (vm_to_boolean(vm_object_of(list->priorities)->elements[place]) != 0) ==
+		    (vm_to_boolean(vm_object_of(list->priorities)->elements[index]) != 0))
 			status = style_whole_merge(realm, list, place, name,
-			    (const struct vm_string *)vm_value_as_cell(list->values->elements[index]), &merged, &changed);
+			    (const struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]), &merged, &changed);
 		if (status == 0 && merged)
 			status = style_list_remove_at(realm, list, index);
 		if (status != 0)
@@ -8214,9 +8115,9 @@ style_whole_taken(
 			if (strcmp(whole->longhands[in], longhand) == 0)
 				return 1;
 		}
-		if (at >= list->names->length)
+		if (at >= vm_object_of(list->names)->length)
 			return 0;
-		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[at]);
+		other = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[at]);
 	}
 }
 
@@ -8247,6 +8148,9 @@ style_whole_break(
 	uint32_t place;
 	uint32_t at;
 	size_t part;
+	struct vm_object *names;
+	struct vm_object *values;
+	struct vm_object *priorities;
 	vm_value moved[3];
 	int important;
 	int found;
@@ -8255,9 +8159,9 @@ style_whole_break(
 
 	/* The values of its longhands, as each reads by itself. */
 	*broken = 0;
-	other = (struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-	value = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
-	important = vm_to_boolean(list->priorities->elements[index]) != 0;
+	other = (struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
+	value = (struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]);
+	important = vm_to_boolean(vm_object_of(list->priorities)->elements[index]) != 0;
 	roots[0] = &other->cell;
 	roots[1] = &value->cell;
 	roots[2] = NULL;
@@ -8320,20 +8224,24 @@ style_whole_break(
 			break;
 
 		/* From the end to its place. */
-		at = list->names->length - 1U;
-		moved[0] = list->names->elements[at];
-		moved[1] = list->values->elements[at];
-		moved[2] = list->priorities->elements[at];
+		names = vm_object_of(list->names);
+		values = vm_object_of(list->values);
+		priorities = vm_object_of(list->priorities);
+		at = names->length - 1U;
+		moved[0] = names->elements[at];
+		moved[1] = values->elements[at];
+		moved[2] = priorities->elements[at];
 		for (; at > place; at--) {
-			list->names->elements[at] = list->names->elements[at - 1U];
-			list->values->elements[at] = list->values->elements[at - 1U];
-			list->priorities->elements[at] = list->priorities->elements[at - 1U];
+			names->elements[at] = names->elements[at - 1U];
+			values->elements[at] = values->elements[at - 1U];
+			priorities->elements[at] = priorities->elements[at - 1U];
 		}
-		list->names->elements[place] = moved[0];
-		list->values->elements[place] = moved[1];
-		list->priorities->elements[place] = moved[2];
-		vm_heap_barrier_owner(realm->heap, &list->names->cell);
-		vm_heap_barrier_owner(realm->heap, &list->values->cell);
+		names->elements[place] = moved[0];
+		values->elements[place] = moved[1];
+		priorities->elements[place] = moved[2];
+		vm_write_range(realm->heap, names, names->elements + place, names->length - place);
+		vm_write_range(realm->heap, values, values->elements + place, values->length - place);
+		vm_write_range(realm->heap, priorities, priorities->elements + place, priorities->length - place);
 		place++;
 	}
 
@@ -8362,7 +8270,8 @@ style_list_append_declaration(
 {
 	const struct style_expansion *expansion;
 	struct style_split split;
-	struct vm_cell *root;
+	vm_value held_value;
+	size_t mark;
 	unsigned at;
 	int ok;
 	int status;
@@ -8371,27 +8280,30 @@ style_list_append_declaration(
 	status = style_canonical_space(realm, name, value, &value);
 	if (status != 0)
 		return status;
-	root = &value->cell;
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &held_value);
+	vm_keep(&held_value, value);
 	status = style_canonical_value(realm, name, value, &value);
-	root = &value->cell;
+	vm_keep(&held_value, value);
 
-	/* Any other property, or a value that stays whole, is one declaration. */
+	/* A shorthand that can be split is its longhands, each with the shorthand's priority. */
 	expansion = style_expansion_of(name);
 	ok = 0;
-	if (status == 0 && expansion != NULL)
+	if (status == 0 && expansion != NULL) {
+		for (at = 0; at < STYLE_SPLIT_STRINGS; at++)
+			split.strings[at] = VM_VALUE_EMPTY;
+		vm_pin_local_values(realm->heap, split.strings, STYLE_SPLIT_STRINGS);
 		status = style_split_make(realm, expansion, value, &split, &ok);
+		for (at = 0; ok && at < expansion->count && status == 0; at++)
+			status = style_list_append(realm, list, style_split_name(&split, at), style_split_value(&split, at), important);
+	}
+
+	/* Any other property, or a value that stays whole, is one declaration. */
 	if (status == 0 && !ok)
 		status = style_list_append(realm, list, name, value, important);
-	if (status == 0 && ok) {
-		/* Each longhand with the shorthand's priority. */
-		for (at = 0; at < expansion->count && status == 0; at++)
-			status = style_list_append(realm, list, style_split_name(&split, at), style_split_value(&split, at), important);
-		style_split_release(realm, &split);
-	}
-	vm_heap_remove_root(realm->heap, &root);
+
+	/* The list owns the strings now. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -8417,8 +8329,8 @@ style_remove_covered(
 
 	family = style_expansion_family(expansion);
 	index = 0;
-	while (index < list->names->length) {
-		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	while (index < vm_object_of(list->names)->length) {
+		name = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
 
 		/* The longhands and the smaller shorthands a shorthand covers are all of its family; only its own name may be of none. */
 		if (style_name_family(name) != family && (keep_own || !vm_string_equal_ascii(name, expansion->name))) {
@@ -8461,11 +8373,18 @@ style_set_shorthand(
 	struct style_split split;
 	struct vm_string *name;
 	struct vm_string *part;
+	size_t mark;
 	unsigned at;
 	uint32_t index;
 	int moved;
 	int ok;
 	int status;
+
+	/* The split's strings are read after calls that may collect. */
+	for (at = 0; at < STYLE_SPLIT_STRINGS; at++)
+		split.strings[at] = VM_VALUE_EMPTY;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, split.strings, STYLE_SPLIT_STRINGS);
 
 	/* The value's longhands. */
 	*changed = 0;
@@ -8473,12 +8392,13 @@ style_set_shorthand(
 	*place = UINT32_MAX;
 	status = style_split_make(realm, expansion, value, &split, &ok);
 	if (status != 0)
-		return status;
+		goto cleanup;
 
 	/* A value that stays whole replaces what it covers. */
 	if (!ok) {
 		*whole = 1;
-		return style_remove_covered(realm, list, expansion, 1, 1, changed);
+		status = style_remove_covered(realm, list, expansion, 1, 1, changed);
+		goto cleanup;
 	}
 
 	/* A split one replaces the shorthand, and the smaller ones it covers. */
@@ -8492,22 +8412,24 @@ style_set_shorthand(
 			moved = 1;
 			continue;
 		}
-		if ((vm_to_boolean(list->priorities->elements[index]) != 0) == (important != 0) &&
-		    vm_string_equal((const struct vm_string *)vm_value_as_cell(list->values->elements[index]), part))
+		if ((vm_to_boolean(vm_object_of(list->priorities)->elements[index]) != 0) == (important != 0) &&
+		    vm_string_equal((const struct vm_string *)vm_value_as_cell(vm_object_of(list->values)->elements[index]), part))
 			continue;
-		list->values->elements[index] = vm_value_cell(part);
-		vm_heap_barrier(realm->heap, &list->values->cell, part);
-		list->priorities->elements[index] = vm_value_boolean(important);
+		vm_write(realm->heap, vm_object_of(list->values), &vm_object_of(list->values)->elements[index], vm_value_cell(part));
+		vm_write(realm->heap, vm_object_of(list->priorities), &vm_object_of(list->priorities)->elements[index], vm_value_boolean(important));
 		*changed = 1;
 		*place = index;
 	}
-	style_split_release(realm, &split);
 
 	/* Declarations that went or were appended leave no one place that has changed. */
 	if (moved) {
 		*changed = 1;
 		*place = UINT32_MAX;
 	}
+
+cleanup:
+	/* The list owns the split's strings now. */
+	vm_pin_leave(realm->heap, mark);
 	return status;
 }
 
@@ -8551,7 +8473,7 @@ style_serialize_at(
 
 	/* Only a few names are longhands of a shorthand. */
 	*grouped = 0;
-	name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+	name = (const struct vm_string *)vm_value_as_cell(vm_object_of(list->names)->elements[index]);
 	family = families[index];
 	if (family == STYLE_FAMILY_NONE)
 		return 0;
@@ -9012,6 +8934,11 @@ style_css_text_get(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
+
+	/* They are read after calls that may collect. */
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
 	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
@@ -9019,7 +8946,6 @@ style_css_text_get(
 	/* Their text. */
 	wb_units_init(&units);
 	status = style_serialize(realm, &list, 1, &units, NULL, NULL, NULL);
-	style_list_release(realm, &list);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;
@@ -9053,13 +8979,10 @@ style_css_text_set(
 	struct vm_string *written;
 	struct vm_string *name;
 	struct vm_string *value;
-	struct vm_cell *text_root;
+	vm_value held_text;
 	struct wb_units units;
 	uint32_t index;
 	int clean;
-	int given_live;
-	int kept_live;
-	int text_live;
 	int important;
 	int valid;
 	int readback;
@@ -9073,59 +8996,50 @@ style_css_text_set(
 	status = bind_to_string(realm, js_argument(args, count, 0), &text);
 	if (status != 0)
 		return status;
-	text_root = &text->cell;
-	status = vm_heap_add_root(realm->heap, &text_root);
-	if (status != 0)
-		return status;
-	text_live = 1;
-	given_live = 0;
-	kept_live = 0;
+
+	/* The text's declarations, into a list of their own (the text itself is let go once its characters are copied). */
+	vm_pin_local(realm->heap, &held_text);
+	vm_keep(&held_text, text);
+	vm_pin_local(realm->heap, &given.names);
+	vm_pin_local(realm->heap, &given.values);
+	vm_pin_local(realm->heap, &given.priorities);
 	status = style_list_create(realm, &given);
 	if (status != 0)
-		goto cleanup;
-	given_live = 1;
+		return status;
 	wb_units_init(&units);
 	status = vm_string_append_units(text, &units);
-	vm_heap_remove_root(realm->heap, &text_root);
-	text_live = 0;
+	held_text = VM_VALUE_EMPTY;
 	if (status == 0)
 		status = style_parse(realm, units.data, units.length, style_element_quirks(element), &given, &clean);
 	wb_units_release(&units);
 	if (status != 0)
-		goto cleanup;
+		return status;
 
 	/* The ones the engine reads (the text's declarations have each property once). */
+	vm_pin_local(realm->heap, &kept.names);
+	vm_pin_local(realm->heap, &kept.values);
+	vm_pin_local(realm->heap, &kept.priorities);
 	status = style_list_create(realm, &kept);
 	if (status != 0)
-		goto cleanup;
-	kept_live = 1;
-	for (index = 0; index < given.names->length; index++) {
-		name = (struct vm_string *)vm_value_as_cell(given.names->elements[index]);
-		value = (struct vm_string *)vm_value_as_cell(given.values->elements[index]);
-		important = vm_to_boolean(given.priorities->elements[index]);
+		return status;
+	for (index = 0; index < vm_object_of(given.names)->length; index++) {
+		name = (struct vm_string *)vm_value_as_cell(vm_object_of(given.names)->elements[index]);
+		value = (struct vm_string *)vm_value_as_cell(vm_object_of(given.values)->elements[index]);
+		important = vm_to_boolean(vm_object_of(given.priorities)->elements[index]);
 		status = style_valid(realm, name, value, style_element_quirks(element), &valid);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (!valid)
 			continue;
 		status = style_list_append(realm, &kept, name, value, important);
 		if (status != 0)
-			goto cleanup;
+			return status;
 	}
 
 	/* Succeeded: the attribute holds them. */
 	status = style_write(realm, element, &kept, NULL, &starts, &written, &readback);
 	if (status == 0 && clean && readback && element->inline_style_source == written)
 		(void)style_cache_store(realm, element, &kept, vm_value_cell(written), 1, &starts);
-
-cleanup:
-	/* Each temporary list and converted input leaves the root set. */
-	if (kept_live)
-		style_list_release(realm, &kept);
-	if (given_live)
-		style_list_release(realm, &given);
-	if (text_live)
-		vm_heap_remove_root(realm->heap, &text_root);
 	if (status != 0)
 		return status;
 	return 0;
@@ -9159,13 +9073,17 @@ style_length(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
+
+	/* They are read after calls that may collect. */
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
 	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: how many. */
-	*result = vm_value_int32((int32_t)list.names->length);
-	style_list_release(realm, &list);
+	*result = vm_value_int32((int32_t)vm_object_of(list.names)->length);
 	return 0;
 }
 
@@ -9207,20 +9125,23 @@ style_item(
 	status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
 	if (status != 0)
 		return status;
+
+	/* They are read after calls that may collect. */
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
 	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
 
 	/* A place past the end has no name. */
-	if (index >= list.names->length) {
+	if (index >= vm_object_of(list.names)->length) {
 		status = bind_string(realm, "", result);
-		style_list_release(realm, &list);
 		return status;
 	}
 
 	/* Succeeded: the name. */
-	*result = list.names->elements[index];
-	style_list_release(realm, &list);
+	*result = vm_object_of(list.names)->elements[index];
 	return 0;
 }
 
@@ -9237,7 +9158,7 @@ style_get_property_value(
 	struct style_list list;
 	struct vm_string *name;
 	struct vm_string *value;
-	struct vm_cell *name_root;
+	vm_value held_name;
 	uint32_t index;
 	int present;
 	int important;
@@ -9250,12 +9171,9 @@ style_get_property_value(
 		status = style_property_name(realm, js_argument(args, count, 0), &name);
 		if (status != 0)
 			return status;
-		name_root = &name->cell;
-		status = vm_heap_add_root(realm->heap, &name_root);
-		if (status != 0)
-			return status;
+		vm_pin_local(realm->heap, &held_name);
+		vm_keep(&held_name, name);
 		status = bind_computed_value(realm, element, name, result);
-		vm_heap_remove_root(realm->heap, &name_root);
 		if (status != 0)
 			return status;
 
@@ -9273,15 +9191,16 @@ style_get_property_value(
 	status = style_mask_standard(realm, &name, NULL);
 	if (status != 0)
 		return status;
-	name_root = &name->cell;
-	status = vm_heap_add_root(realm->heap, &name_root);
+
+	/* The name and the declarations are read after calls that may collect. */
+	vm_pin_local(realm->heap, &held_name);
+	vm_keep(&held_name, name);
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list, 0, NULL, NULL);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &name_root);
-		return status;
-	}
 
 	/* A property not there is the empty string. */
 	present = style_find(&list, name, &index);
@@ -9289,26 +9208,17 @@ style_get_property_value(
 		status = style_expansion_get(realm, &list, name, result, &present);
 		if (status == 0 && !present)
 			status = style_whole_part(realm, &list, name, result, &present, &important);
-		if (status != 0) {
-			style_list_release(realm, &list);
-			vm_heap_remove_root(realm->heap, &name_root);
+		if (status != 0)
 			return status;
-		}
 
 		/* A synthesized shorthand already supplied the public value. */
-		if (present) {
-			style_list_release(realm, &list);
-			vm_heap_remove_root(realm->heap, &name_root);
+		if (present)
 			return 0;
-		}
 	}
 
-	/* Name classification is complete before an absent-value result is allocated. */
-	vm_heap_remove_root(realm->heap, &name_root);
 	/* An absent declaration yields the ordinary empty string. */
 	if (!present) {
 		status = bind_string(realm, "", result);
-		style_list_release(realm, &list);
 		if (status != 0)
 			return status;
 
@@ -9317,18 +9227,13 @@ style_get_property_value(
 	}
 
 	/* A canonical number view does not round the declaration used by later layout or CSSOM writes. */
-	value = (struct vm_string *)vm_value_as_cell(list.values->elements[index]);
+	value = (struct vm_string *)vm_value_as_cell(vm_object_of(list.values)->elements[index]);
 	status = style_canonical_factor(realm, name, value, &value);
-	if (status != 0) {
-		style_list_release(realm, &list);
+	if (status != 0)
 		return status;
-	}
-
-	/* Publish the selected string before releasing its transient declaration list. */
-	*result = vm_value_cell(value);
-	style_list_release(realm, &list);
 
 	/* Succeeded: the native declaration's public value is available. */
+	*result = vm_value_cell(value);
 	return 0;
 }
 
@@ -9344,7 +9249,7 @@ style_get_property_priority(
 	struct dom_element *element;
 	struct style_list list;
 	struct vm_string *name;
-	struct vm_cell *name_root;
+	vm_value held_name;
 	uint32_t index;
 	int present;
 	int important;
@@ -9371,26 +9276,26 @@ style_get_property_priority(
 	status = style_webkit_column_break_standard(realm, &name, NULL, NULL);
 	if (status != 0)
 		return status;
-	name_root = &name->cell;
-	status = vm_heap_add_root(realm->heap, &name_root);
+
+	/* The name and the declarations are read after calls that may collect. */
+	vm_pin_local(realm->heap, &held_name);
+	vm_keep(&held_name, name);
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
+	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
-	status = style_read(realm, element, &list, 0, NULL, NULL);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &name_root);
-		return status;
-	}
 
 	/* Whether the property is there and important. */
 	important = 0;
 	present = style_find(&list, name, &index);
 	if (present)
-		important = vm_to_boolean(list.priorities->elements[index]);
+		important = vm_to_boolean(vm_object_of(list.priorities)->elements[index]);
 	else
 		important = style_expansion_important(&list, name);
 	if (!present && !important)
 		(void)style_whole_part(realm, &list, name, NULL, &present, &important);
-	vm_heap_remove_root(realm->heap, &name_root);
 
 	/* The priority's word. */
 	if (important) {
@@ -9398,9 +9303,6 @@ style_get_property_priority(
 	} else {
 		status = bind_string(realm, "", result);
 	}
-
-	/* Temporary declarations are no longer needed after the word is allocated. */
-	style_list_release(realm, &list);
 
 	/* A string that could not be made. */
 	if (status != 0)
@@ -9544,6 +9446,7 @@ style_native_name(
 	struct vm_realm *realm;
 	struct style_list list;
 	struct dom_node *node;
+	size_t mark;
 	int status;
 
 	/* The element and a realm of its heap. */
@@ -9561,15 +9464,24 @@ style_native_name(
 			return 0;
 	}
 
-	/* Succeeded: the declarations item reads. */
+	/* The declarations item reads. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
 	status = style_read(realm, (struct dom_element *)node, &list, 0, NULL, NULL);
 	if (status != 0)
-		return status;
-	*length = list.names->length;
+		goto cleanup;
+
+	/* Succeeded: how many there are, and the name at the index. */
+	*length = vm_object_of(list.names)->length;
 	if (index < *length)
-		*name = list.names->elements[index];
-	style_list_release(realm, &list);
-	return 0;
+		*name = vm_object_of(list.names)->elements[index];
+
+cleanup:
+	/* The list is let go once its name is the caller's. */
+	vm_pin_leave(realm->heap, mark);
+	return status;
 }
 
 /* Supplies the read-only entry of an index that has a declaration, and leaves every other key to ordinary storage. */
@@ -9748,6 +9660,11 @@ style_member_get(
 	status = style_mask_standard(realm, &name, NULL);
 	if (status != 0)
 		return status;
+
+	/* They are read after calls that may collect. */
+	vm_pin_local(realm->heap, &list.names);
+	vm_pin_local(realm->heap, &list.values);
+	vm_pin_local(realm->heap, &list.priorities);
 	status = style_read(realm, element, &list, 0, NULL, NULL);
 	if (status != 0)
 		return status;
@@ -9758,22 +9675,17 @@ style_member_get(
 		status = style_expansion_get(realm, &list, name, result, &present);
 		if (status == 0 && !present)
 			status = style_whole_part(realm, &list, name, result, &present, &important);
-		if (status != 0) {
-			style_list_release(realm, &list);
+		if (status != 0)
 			return status;
-		}
 
 		/* A synthesized shorthand already supplied the public value. */
-		if (present) {
-			style_list_release(realm, &list);
+		if (present)
 			return 0;
-		}
 	}
 
 	/* An absent declaration yields the ordinary empty string. */
 	if (!present) {
 		status = bind_string(realm, "", result);
-		style_list_release(realm, &list);
 		if (status != 0)
 			return status;
 
@@ -9782,18 +9694,13 @@ style_member_get(
 	}
 
 	/* A canonical number view does not round the declaration used by later layout or CSSOM writes. */
-	value = (struct vm_string *)vm_value_as_cell(list.values->elements[index]);
+	value = (struct vm_string *)vm_value_as_cell(vm_object_of(list.values)->elements[index]);
 	status = style_canonical_factor(realm, name, value, &value);
-	if (status != 0) {
-		style_list_release(realm, &list);
+	if (status != 0)
 		return status;
-	}
-
-	/* Publish the selected string before releasing its transient declaration list. */
-	*result = vm_value_cell(value);
-	style_list_release(realm, &list);
 
 	/* Succeeded: the native declaration's public value is available. */
+	*result = vm_value_cell(value);
 	return 0;
 }
 
