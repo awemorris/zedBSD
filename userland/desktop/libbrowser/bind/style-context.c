@@ -855,7 +855,7 @@ style_context_told(
 
 /*
  * Tells the color schemes a Document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits, 0 for none): the first meta
- * among the children of the head of its <html> element with that name and a content that gives a scheme.
+ * in tree order in the document with that name and a content that gives a scheme.
  */
 unsigned
 bind_document_color_scheme(
@@ -863,8 +863,6 @@ bind_document_color_scheme(
 {
 	static const char name[] = "color-scheme";
 	const struct dom_node *walk;
-	const struct dom_node *head;
-	const struct dom_element *root;
 	const struct dom_element *element;
 	const struct vm_string *value;
 	uint16_t units[256];
@@ -874,46 +872,47 @@ bind_document_color_scheme(
 	unsigned c;
 	int same;
 
-	/* Only the children of the head of the <html> element count. */
-	root = bind_first_element_child(&document->node);
-	head = NULL;
-	if (root != NULL && dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML)) {
-		for (walk = root->node.first_child; walk != NULL && head == NULL; walk = walk->next) {
-			if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_HEAD))
-				head = walk;
+	/* Walks the document in tree order so color-scheme metas in body also apply. */
+	for (walk = document->node.first_child; walk != NULL; ) {
+		if (walk->type == DOM_ELEMENT) {
+			element = (const struct dom_element *)walk;
+			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_META) {
+				/* name is color-scheme, in any case. */
+				value = dom_attribute_ascii(element, "name");
+				if (value != NULL && value->length == sizeof(name) - 1U) {
+					same = 1;
+					for (index = 0; index < sizeof(name) - 1U && same; index++) {
+						c = vm_string_at(value, index);
+						if (c >= 'A' && c <= 'Z')
+							c += 'a' - 'A';
+						same = c == (unsigned)name[index];
+					}
+					if (same) {
+						/* The first one whose content gives a scheme decides; one that gives none is skipped. */
+						value = dom_attribute_ascii(element, "content");
+						if (value != NULL && value->length <= sizeof(units) / sizeof(units[0])) {
+							length = value->length;
+							for (index = 0; index < length; index++)
+								units[index] = vm_string_at(value, index);
+							bits = css_color_scheme_bits(units, length);
+							if (bits != 0U)
+								return bits;
+						}
+					}
+				}
+			}
 		}
-	}
-	for (walk = head == NULL ? NULL : head->first_child; walk != NULL; walk = walk->next) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		element = (const struct dom_element *)walk;
-		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_META)
-			continue;
 
-		/* name is color-scheme, in any case. */
-		value = dom_attribute_ascii(element, "name");
-		if (value == NULL || value->length != sizeof(name) - 1U)
-			continue;
-		same = 1;
-		for (index = 0; index < sizeof(name) - 1U && same; index++) {
-			c = vm_string_at(value, index);
-			if (c >= 'A' && c <= 'Z')
-				c += 'a' - 'A';
-			same = c == (unsigned)name[index];
+		/* Advances in tree order within the document. */
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+		} else {
+			while (walk != &document->node && walk->next == NULL)
+				walk = walk->parent;
+			if (walk == &document->node)
+				break;
+			walk = walk->next;
 		}
-		if (!same)
-			continue;
-
-		/* The first one whose content gives a scheme decides; one that gives none is skipped. */
-		value = dom_attribute_ascii(element, "content");
-		if (value == NULL || value->length > sizeof(units) / sizeof(units[0]))
-			continue;
-		length = value->length;
-		for (index = 0; index < length; index++)
-			units[index] = vm_string_at(value, index);
-		bits = css_color_scheme_bits(units, length);
-		if (bits != 0U)
-			return bits;
 	}
 
 	/* None asks for one. */
