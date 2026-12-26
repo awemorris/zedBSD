@@ -46,8 +46,9 @@
  *   long-gaps           10 minutes between the tries
  *   pass-cut            the writer is in a pass when the shutdown comes
  *   revoked-late        a request takes 163 s, then the disk is gone
- *   slow-recovery       every request takes 163 s: one longer than the limit
- *                       gives the volume up, although the disk comes back
+ *   slow-recovery       every request takes 163 s, longer than the limit: given
+ *                       up although the disk comes back, after a rest and
+ *                       two more requests where files are left to try
  *   slow-recovery-flush the same with the flush
  *   unmount-stuck       an unmount that never ends
  *   unmount-in-sync     an unmount that writes its volume when the shutdown comes
@@ -100,7 +101,8 @@
  *   each-once-slow      40 files each fail once after 6 s: all are written
  *   each-once           the same after 2 s
  *   each-once-few       10 such files of 6 s
- *   long-single         one request of 120 s gives the volume up, although the disk comes back
+ *   long-single         one request of 120 s: the volume rests for the files left, or is
+ *                       given up where the walk cannot tell that any is left
  *   fail-twice          40 files each fail twice after 1 s: all are written
  *   fail-twice-slow     the same after 2 s: nothing is written within the limit
  *   dead-many           400 files that never take their data are given up at 65 s
@@ -121,6 +123,8 @@
  *   broken-run            a run of 20 broken files before 20 healthy ones
  *   first-try-long        a long failure after the first try wrote on (also -once)
  *   first-request-dead    the first request takes longer than the limit
+ *   first-late-once       the first request times out once after 90 s: nothing is lost
+ *   first-late-broken     the first file times out after 90 s every time: it alone is lost
  *   dies-midway           the disk stops taking writes after 20
  *   two-walks             two walks in one preparation each take every file
  *   new-while-writing     a file appears, one is dirtied again and one goes while the walk writes
@@ -789,6 +793,8 @@ revoked_late(void)
 /*
  * Every request fails after 163 seconds and the disk comes back each time: one
  * request longer than the limit gives the volume up, although it comes back.
+ * The kernel's walk has files left to try then, so the volume rests once first,
+ * and is given up after the retried file and one more never tried have failed.
  */
 static void
 slow_recovery(void)
@@ -800,10 +806,10 @@ slow_recovery(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 163000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == BY_WALK(1, 2));
 
-	/* One request longer than the limit gives the volume up. */
-	CHECK(now_ms - first_prepare_ms == 163000);
+	/* Requests longer than the limit give the volume up. */
+	CHECK(now_ms - first_prepare_ms == BY_WALK(163000, 494000));
 	CHECK(dirty(TEST_TWO) == 0 && told == 1);
 }
 
@@ -944,7 +950,8 @@ short_revoked_late(void)
 
 /*
  * A shorter limit: the first request that fails takes more than it, and the
- * volume is given up there, although the disk comes back.
+ * volume is given up, although the disk comes back.  As in slow-recovery, the
+ * kernel's walk first rests once, for the files it has left to try.
  */
 static void
 short_slow_recovery(void)
@@ -957,9 +964,9 @@ short_slow_recovery(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 163000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == BY_WALK(1, 2));
 
-	CHECK(now_ms - first_prepare_ms == 163000);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(163000, 494000));
 	CHECK(dirty(TEST_TWO) == 0 && told == 1);
 }
 
@@ -1657,8 +1664,10 @@ each_once_few(void)
 }
 
 /*
- * The first request of a disk takes 120 s to fail, and the disk comes back:
- * a disk that stops for longer than the limit at a stretch is given up.
+ * The first request of a disk takes 120 s to fail, and the disk comes back.
+ * The kernel's walk has files left to try, so the volume rests and the next
+ * try writes them all; the test's own pass cannot tell that files are left,
+ * and gives the volume up there.
  */
 static void
 long_single(void)
@@ -1669,10 +1678,11 @@ long_single(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 120000;
 
-	CHECK(shut_down(0) == 1);
+	CHECK(shut_down(0) == BY_WALK(1, 2));
 
-	CHECK(now_ms - first_prepare_ms == 120000);
-	CHECK(GAVE_UP(TEST_ONE) && told == 1 && DROPPED(TEST_ONE) == 40);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(120000, 125000));
+	CHECK(GAVE_UP(TEST_ONE) == BY_WALK(1, 0) && told == BY_WALK(1, 0));
+	CHECK(DROPPED(TEST_ONE) == BY_WALK(40, 0));
 }
 
 /* Files that fail twice each: the second try fails them again, but the third writes them. */
@@ -1859,7 +1869,8 @@ dead_times_40_30(void)
 static void
 dead_times_40_90(void)
 {
-	dead_files(40, 90000, 90);
+	/* A request longer than the limit: the kernel's walk rests once for the files left. */
+	dead_files(40, 90000, BY_WALK(90, 275));
 }
 
 /*
@@ -2354,7 +2365,25 @@ first_try_long_once(void)
 static void
 first_request_dead(void)
 {
-	expect_run(runs('x', 40, '.', 0, '.', 0), ETIMEDOUT, 90000, 1, 90, 40);
+	/* Rests once for the 39 files left, then fails the retried one and one more. */
+	expect_run(runs('x', 40, '.', 0, '.', 0), ETIMEDOUT, 90000, 2, 275, 40);
+}
+
+/*
+ * One request that a driver retried within itself took longer than the limit:
+ * the volume rests for its files still to try, and the next try writes all.
+ */
+static void
+first_late_once(void)
+{
+	expect_run(runs('1', 1, '.', 39, '.', 0), ETIMEDOUT, 90000, 2, 95, 0);
+}
+
+/* The same from a file that stays broken: the files behind it are written, and it alone is lost. */
+static void
+first_late_broken(void)
+{
+	expect_run(runs('x', 1, '.', 39, '.', 0), ETIMEDOUT, 90000, 3, 280, 1);
 }
 
 static void
@@ -2694,6 +2723,8 @@ static const struct scenario scenarios[] = {
 	{ "first-try-long", first_try_long, ONLY_KERNEL, 0 },
 	{ "first-try-long-once", first_try_long_once, ONLY_KERNEL, 0 },
 	{ "first-request-dead", first_request_dead, ONLY_KERNEL, 0 },
+	{ "first-late-once", first_late_once, ONLY_KERNEL, 0 },
+	{ "first-late-broken", first_late_broken, ONLY_KERNEL, 0 },
 	{ "dies-midway", dies_midway, ONLY_KERNEL, 0 },
 	{ "two-walks", two_walks, ONLY_KERNEL, 0 },
 	{ "new-while-writing", new_while_writing, ONLY_KERNEL, 0 },

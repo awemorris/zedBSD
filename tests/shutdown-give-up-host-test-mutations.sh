@@ -455,6 +455,10 @@ mutate rest-unmarked "$LIMIT" 's/limit->rested = round_number;/limit->rested = 0
 # The walk keeps to one end of the files never tried.
 mutate no-turn "$OBJECTS" 's/walk->from_new = !walk->from_new;/walk->from_new = 0;/' \
     objects:one-broken objects:broken-run
+# A volume rests for the files left only once it has failed before.
+mutate rest-needs-failed "$LIMIT" 's/\} else if \(limit->more\) \{/} else if (limit->more \&\& limit->failed != 0) {/' \
+    objects:first-late-once objects:first-late-broken objects:slow-recovery objects:short-slow-recovery \
+    objects:dead-times-40-90 objects:long-single objects:first-request-dead
 # One retried file only.  one-broken-last-few takes as long with one: the
 # oldest file is then the one retried, and the walk still reaches the broken
 # file in the same try, after only files that pass.

@@ -18,11 +18,13 @@
  * that reaches the preparation's limit without having written anything more in
  * that preparation is stopped, and the shutdown goes on without it, unless
  * files of it are still to be tried: then the preparation ends there, and the
- * next one tries them.  That happens at most twice until the volume writes on
- * again, and after it the volume is not given up before the second of the two
- * files its walk retries.  A volume that did write on has its time counted
- * from the start again.  A request is never cut short, so a volume whose
- * requests never complete still holds the shutdown.
+ * next one tries them.  This holds at the first preparation too, where one
+ * request that a driver retries within itself can alone take longer than the
+ * limit.  It happens at most twice until the volume writes on again, and
+ * after it the volume is not given up before the second of the two files its
+ * walk retries.  A volume that did write on has its time counted from the
+ * start again.  A request is never cut short, so a volume whose requests
+ * never complete still holds the shutdown.
  *
  * The files of a volume are taken once each in one walk: those never tried
  * first, from the oldest, and from the other end after each of them that

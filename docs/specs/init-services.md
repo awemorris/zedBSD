@@ -328,10 +328,12 @@ and so is one whose writes pass when they are tried again: in the same sync,
 whose time is not counted, or at the next try, as long as the try in which
 its failures reach a minute wrote something more of it. A minute reached in a
 try that wrote nothing more, while files of the volume are still to be tried,
-leaves them to the next try, at most twice until the volume writes on;
-otherwise it gives the volume up. Files never tried are written before those
-that failed, and two of the failed ones with something left to write are tried
-again when the next try asks for it, or once no other file is left.
+leaves them to the next try, the first try included (where one request alone,
+retried within its driver, can take longer), at most twice until the volume
+writes on; otherwise it gives the volume up. Files never tried are written
+before those that failed, and two of the failed ones with something left to
+write are tried again when the next try asks for it, or once no other file is
+left.
 A shutdown preparation that fails, or a power cut that the platform cannot
 make, also shows the text console again, even after a quiet boot
 (`kmsg=quiet`), so that init's warning and the kernel's line can be read once

@@ -677,14 +677,20 @@ shutdown_limit_retry(
 	const char *unit;
 	const char *left_unit;
 	uint64_t now;
+	uint64_t first;
 	uint64_t seconds;
 	uint64_t written;
 	uint64_t left;
 	uint64_t files;
 
-	/* What this try wrote, and what the volumes that failed in it have left. */
+	/* The time since the first try; a clock set back before it counts none. */
 	now = clock_ticks();
-	seconds = kern_ticks_to_ms(now - atomic_u64_load_acquire(&first_started)) / 1000U;
+	first = atomic_u64_load_acquire(&first_started);
+	seconds = 0;
+	if (now > first)
+		seconds = kern_ticks_to_ms(now - first) / 1000U;
+
+	/* What this try wrote, and what the volumes that failed in it have left. */
 	written = size_of(atomic_u64_load_acquire(&written_bytes) - round_written, &unit);
 	left = size_of(round_left * KERN_PAGE_SIZE, &left_unit);
 
@@ -1029,7 +1035,7 @@ judge(
 	rest = 0;
 	if (early) {
 		rest = 1;
-	} else if (limit->more && limit->failed != 0) {
+	} else if (limit->more) {
 		if (limit->rested == 0)
 			rest = 1;
 		else if (fresh && !limit->retry_first)
