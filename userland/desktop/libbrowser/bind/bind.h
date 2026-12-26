@@ -1468,6 +1468,9 @@ int bind_window_child_styles(struct bind_window *window, struct css_engine **eng
 struct bind_style_context;
 int bind_window_child_styles_fresh(struct bind_window *window, struct css_engine **engine, struct bind_style_context **holder);
 void bind_window_child_styles_discard(struct bind_style_context *holder);
+/* A layout's hold of the cascade whose engine it is made with (NULL: not the window's now), and one more hold of one held. */
+struct bind_style_context *bind_window_child_styles_hold(struct bind_window *window, const struct css_engine *engine);
+void bind_window_child_styles_keep(struct bind_style_context *holder);
 struct dom_document *bind_window_child_document(struct bind_window *window);
 /* Appends actual inline source for primary or managed-child rendering without DOM mutation. */
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
