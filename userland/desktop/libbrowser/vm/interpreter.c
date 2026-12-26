@@ -175,7 +175,7 @@ static int interpreter_super_construct(struct interpreter *run, const vm_value *
 static int interpreter_super_construct_array(struct interpreter *run, const vm_value *array);
 static int interpreter_args_rest(struct interpreter *run, vm_value arguments, uint32_t first);
 static int interpreter_map_arguments(struct vm_realm *realm, const vm_value *arguments, const vm_value *env, const vm_value *slots, uint32_t count);
-static void interpreter_arguments_map_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void interpreter_arguments_map_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 struct interpreter_arguments_map;
 static int interpreter_arguments_slot(struct vm_object *object, vm_value key, uint32_t *index, vm_value **place, struct interpreter_arguments_map **owner);
 static void interpreter_arguments_unmap(struct vm_object *object, uint32_t index);
@@ -220,7 +220,7 @@ static int VM_JIT_ABI interpreter_op_for_of_next(struct interpreter *run, uint32
 static int VM_JIT_ABI interpreter_op_return(struct interpreter *run, uint32_t a);
 static void interpreter_note_stack(const struct interpreter *run);
 static void interpreter_log_throw(struct vm_realm *realm, const char *path);
-static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void interpreter_stack_trace_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int interpreter_walk(struct vm_realm *realm, vm_value skip, uint32_t limit, struct vm_stack_trace *trace, uint32_t *count);
 struct interpreter_walker;
 static void interpreter_walk_frame(struct interpreter_walker *walker, struct vm_function *function, vm_value receiver, uint32_t pc, uint32_t flags);
@@ -4782,7 +4782,7 @@ interpreter_bits(
 /* Marks what a captured call stack keeps: its text, and each frame's function name and source metadata. */
 static void
 interpreter_stack_trace_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_stack_trace *trace;
@@ -4790,17 +4790,17 @@ interpreter_stack_trace_trace(
 
 	/* The text, once the stack was read. */
 	trace = (struct vm_stack_trace *)cell;
-	vm_heap_visit_value(heap, &trace->text);
+	vm_visit_value(visitor, &trace->text);
 
 	/* The message the error was made with. */
-	vm_heap_visit_value(heap, &trace->message);
+	vm_visit_value(visitor, &trace->message);
 
 	/* The frames, until then. */
 	for (index = 0; index < trace->count; index++) {
-		vm_heap_visit_value(heap, &trace->frames[index].name);
-		vm_heap_visit_value(heap, &trace->frames[index].source);
-		vm_heap_visit_value(heap, &trace->frames[index].function);
-		vm_heap_visit_value(heap, &trace->frames[index].receiver);
+		vm_visit_value(visitor, &trace->frames[index].name);
+		vm_visit_value(visitor, &trace->frames[index].source);
+		vm_visit_value(visitor, &trace->frames[index].function);
+		vm_visit_value(visitor, &trace->frames[index].receiver);
 	}
 
 	/* Succeeded: what the stack names is kept. */
@@ -5174,14 +5174,14 @@ interpreter_map_arguments(
 /* Marks the environment an arguments map follows. */
 static void
 interpreter_arguments_map_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct interpreter_arguments_map *map;
 
 	map = (struct interpreter_arguments_map *)cell;
 	if (map->env != NULL)
-		VM_HEAP_VISIT_FIELD(heap, map->env);
+		VM_HEAP_VISIT_FIELD(visitor->heap, map->env);
 }
 
 /* Finds the environment slot a key of a following arguments object reads (0 when the key does not follow). */

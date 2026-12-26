@@ -39,6 +39,9 @@
 /* The length of that prefix. */
 #define QUERY_DATA_PREFIX_LENGTH	5U
 
+/* Selectors longer than this many UTF-16 code units bypass the 64-entry parse cache. */
+#define QUERY_CACHE_MAX_LENGTH		1024U
+
 /*
  * The kinds of DOMTokenList: the attribute a list reflects and the tokens
  * supports() knows (a table ending in NULL, or NULL for a list with none).
@@ -144,8 +147,8 @@ const struct bind_interface bind_dom_string_map_interface = {
 	"DOMStringMap", BIND_NO_PARENT, 0, NULL, NULL, NULL, NULL
 };
 
-static int query_parse(struct vm_realm *realm, vm_value argument, const char *method, struct css_query **query);
-static int query_engine(struct bind_window *window, const struct css_query *query, struct css_engine **engine);
+static uint32_t query_context_flags(const struct dom_node *root);
+static int query_prepare(struct vm_realm *realm, struct bind_window *window, const struct dom_node *root, vm_value argument, const char *method, struct css_engine **engine, const struct css_query **query, int *owned);
 static int query_root(struct vm_realm *realm, vm_value this_value, struct dom_node **root);
 static int query_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int query_find(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int all, vm_value *result);
@@ -258,7 +261,8 @@ bind_matches(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct css_engine *engine;
-	struct css_query *query;
+	const struct css_query *query;
+	int owned;
 	int matches;
 	int status;
 
@@ -272,17 +276,10 @@ bind_matches(
 	if (bind_document_window(element->node.document) != NULL)
 		window = bind_document_window(element->node.document);
 
-	/* The selector list, which must parse. */
-	status = query_parse(realm, js_argument(args, count, 0), "matches", &query);
+	/* Parses or looks up the selector list and readies the engine. */
+	status = query_prepare(realm, window, &element->node, js_argument(args, count, 0), "matches", &engine, &query, &owned);
 	if (status != 0)
 		return status;
-
-	/* The engine to match with. */
-	status = query_engine(window, query, &engine);
-	if (status != 0) {
-		css_query_destroy(query);
-		return status;
-	}
 
 	/* The element itself (and :scope); without an engine nothing matches. */
 	matches = 0;
@@ -291,7 +288,8 @@ bind_matches(
 		matches = css_engine_query_matches(engine, element, query);
 		css_engine_query_scope(engine, NULL);
 	}
-	css_query_destroy(query);
+	if (owned)
+		css_query_destroy((struct css_query *)query);
 
 	/* Succeeded: whether it matches. */
 	*result = vm_value_boolean(matches);
@@ -313,8 +311,9 @@ bind_closest(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct css_engine *engine;
-	struct css_query *query;
+	const struct css_query *query;
 	struct dom_node *walk;
+	int owned;
 	int matches;
 	int status;
 
@@ -328,17 +327,10 @@ bind_closest(
 	if (bind_document_window(element->node.document) != NULL)
 		window = bind_document_window(element->node.document);
 
-	/* The selector list, which must parse. */
-	status = query_parse(realm, js_argument(args, count, 0), "closest", &query);
+	/* Parses or looks up the selector list and readies the engine. */
+	status = query_prepare(realm, window, &element->node, js_argument(args, count, 0), "closest", &engine, &query, &owned);
 	if (status != 0)
 		return status;
-
-	/* The engine to match with. */
-	status = query_engine(window, query, &engine);
-	if (status != 0) {
-		css_query_destroy(query);
-		return status;
-	}
 
 	/* The element, then each ancestor element, until one matches (:scope is the element). */
 	matches = 0;
@@ -357,7 +349,8 @@ bind_closest(
 	}
 
 	/* The list is done with. */
-	css_query_destroy(query);
+	if (owned)
+		css_query_destroy((struct css_query *)query);
 	if (engine != NULL)
 		css_engine_query_scope(engine, NULL);
 
@@ -600,12 +593,12 @@ query_find(
 {
 	struct bind_window *window;
 	struct css_engine *engine;
-	struct css_query *query;
+	const struct css_query *query;
 	struct wb_vector found;
 	struct dom_node *root;
 	struct dom_node *walk;
 	const char *method;
-	int matches;
+	int owned;
 	int status;
 
 	/* The node whose descendants are searched. */
@@ -618,20 +611,13 @@ query_find(
 	if (bind_document_window(root->document) != NULL)
 		window = bind_document_window(root->document);
 
-	/* The selector list, which must parse. */
+	/* Parses or looks up the selector list and readies the engine. */
 	method = "querySelector";
 	if (all)
 		method = "querySelectorAll";
-	status = query_parse(realm, js_argument(args, count, 0), method, &query);
+	status = query_prepare(realm, window, root, js_argument(args, count, 0), method, &engine, &query, &owned);
 	if (status != 0)
 		return status;
-
-	/* The engine to match with. */
-	status = query_engine(window, query, &engine);
-	if (status != 0) {
-		css_query_destroy(query);
-		return status;
-	}
 
 	/* An element's query has the element as :scope. */
 	if (engine != NULL && root->type == DOM_ELEMENT)
@@ -640,35 +626,28 @@ query_find(
 	/* The matches querySelectorAll collects; no script runs while they are found. */
 	wb_vector_init(&found, sizeof(struct dom_node *));
 
-	/* Each descendant element in tree order; without an engine nothing matches. */
+	/* Walks root's descendants in tree order; without an engine nothing matches. */
 	walk = NULL;
-	if (engine != NULL)
-		walk = bind_following(root, root);
-	while (walk != NULL) {
-		matches = 0;
-		if (walk->type == DOM_ELEMENT)
-			matches = css_engine_query_matches(engine, (struct dom_element *)walk, query);
-
-		/* The first match ends querySelector's search. */
-		if (matches && !all)
-			break;
-
-		/* querySelectorAll lists every match. */
-		if (matches) {
-			status = wb_vector_push(&found, &walk);
+	if (engine != NULL) {
+		if (all) {
+			status = css_engine_query_all(engine, root, query, &found);
 			if (status != 0) {
 				wb_vector_release(&found);
-				css_query_destroy(query);
+				if (owned)
+					css_query_destroy((struct css_query *)query);
+				css_engine_query_scope(engine, NULL);
 				return status;
 			}
+		} else {
+			walk = css_engine_query_first(engine, root, query);
 		}
-
-		/* The next node. */
-		walk = bind_following(walk, root);
 	}
 
 	/* The list is done with. */
-	css_query_destroy(query);
+	if (owned)
+		css_query_destroy((struct css_query *)query);
+	if (engine != NULL)
+		css_engine_query_scope(engine, NULL);
 
 	/* querySelectorAll's list. */
 	if (all) {
@@ -685,24 +664,55 @@ query_find(
 	return 0;
 }
 
+/* Encodes shadow-tree membership and quirks mode into the selector cache key. */
+static uint32_t
+query_context_flags(
+	const struct dom_node *root)
+{
+	struct dom_shadow_root *shadow;
+	uint32_t flags;
+
+	/* Separates shadow-root queries from document queries and quirks modes. */
+	flags = 0U;
+	shadow = dom_shadow_of(root);
+	if (shadow != NULL)
+		flags |= 1U;
+
+	/* Includes the document's quirks mode when the node belongs to a document. */
+	if (root->document != NULL)
+		flags |= ((uint32_t)root->document->quirks & 0x3U) << 1;
+
+	/* Succeeded: reports the cache context key bits. */
+	return flags;
+}
+
 /*
- * Parses a script's selector list; one that does not parse throws a
- * SyntaxError DOMException.
+ * Parses or looks up a script's selector list and readies the style engine.
+ * Throws a SyntaxError DOMException on invalid selectors.  When *owned is 1,
+ * the caller must free *query with css_query_destroy.
  */
 static int
-query_parse(
+query_prepare(
 	struct vm_realm *realm,
+	struct bind_window *window,
+	const struct dom_node *root,
 	vm_value argument,
 	const char *method,
-	struct css_query **query)
+	struct css_engine **engine,
+	const struct css_query **query,
+	int *owned)
 {
 	struct vm_string *text;
 	struct vm_cell *text_root;
+	struct css_query *parsed_owned;
 	struct wb_units units;
 	struct wb_buffer message;
+	uint32_t flags;
+	unsigned states;
+	int cached;
 	int status;
 
-	/* The argument's characters. */
+	/* Converts the selector argument to a string first to preserve JS evaluation order. */
 	status = bind_to_string(realm, argument, &text);
 	if (status != 0)
 		return status;
@@ -710,86 +720,82 @@ query_parse(
 	status = vm_heap_add_root(realm->heap, &text_root);
 	if (status != 0)
 		return status;
-	wb_units_init(&units);
-	status = vm_string_append_units(text, &units);
-	if (status != 0) {
+
+	/* Obtains the window's selector engine (NULL when the host has none). */
+	*engine = NULL;
+	if (window->host.selector_engine == NULL) {
+		status = bind_style_context_query_engine(window, engine);
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &text_root);
+			return status;
+		}
+	} else {
+		*engine = window->host.selector_engine(window->host.context);
+		if (*engine == NULL) {
+			vm_heap_remove_root(realm->heap, &text_root);
+			return ENOMEM;
+		}
+	}
+
+	/* Looks up or parses through the engine's 64-entry cache when an engine exists and length fits the cap. */
+	text = (struct vm_string *)text_root;
+	cached = 0;
+	*owned = 0;
+	if (*engine != NULL && text->length <= QUERY_CACHE_MAX_LENGTH) {
+		flags = query_context_flags(root);
+		status = css_engine_query_parse(*engine, text, flags, query, &cached);
+	} else {
+		wb_units_init(&units);
+		status = vm_string_append_units(text, &units);
+		if (status == 0) {
+			parsed_owned = NULL;
+			status = css_query_parse(realm->heap, units.data, units.length, &parsed_owned);
+			*query = parsed_owned;
+			*owned = 1;
+		}
 		wb_units_release(&units);
-		vm_heap_remove_root(realm->heap, &text_root);
-		return status;
 	}
 
-	/* The list. */
-	status = css_query_parse(realm->heap, units.data, units.length, query);
-	wb_units_release(&units);
-	if (status == 0) {
-		vm_heap_remove_root(realm->heap, &text_root);
-		return 0;
-	}
-
-	/* Anything but a syntax error is the engine's failure. */
-	if (status != EINVAL) {
-		vm_heap_remove_root(realm->heap, &text_root);
-		return status;
-	}
-
-	/* The message names the method and the text, as other browsers do. */
-	wb_buffer_init(&message);
-	status = wb_buffer_printf(&message, "Failed to execute '%s': '", method);
-	if (status == 0)
-		status = vm_string_to_utf8(text, &message);
-	if (status == 0)
-		status = wb_buffer_append_string(&message, "' is not a valid selector.");
-	if (status != 0) {
+	/* Formats and throws SyntaxError on invalid selectors (reloads text after any GC). */
+	text = (struct vm_string *)text_root;
+	if (status == EINVAL) {
+		wb_buffer_init(&message);
+		status = wb_buffer_printf(&message, "Failed to execute '%s': '", method);
+		if (status == 0)
+			status = vm_string_to_utf8(text, &message);
+		if (status == 0)
+			status = wb_buffer_append_string(&message, "' is not a valid selector.");
+		if (status != 0) {
+			wb_buffer_release(&message);
+			vm_heap_remove_root(realm->heap, &text_root);
+			return status;
+		}
+		status = bind_throw_dom(realm, "SyntaxError", wb_buffer_string(&message));
 		wb_buffer_release(&message);
 		vm_heap_remove_root(realm->heap, &text_root);
 		return status;
 	}
-
-	/* The exception. */
-	status = bind_throw_dom(realm, "SyntaxError", wb_buffer_string(&message));
-	wb_buffer_release(&message);
 	vm_heap_remove_root(realm->heap, &text_root);
-	return status;
-}
+	if (status != 0)
+		return status;
 
-/*
- * Finds the style engine a script's selectors are matched with, readied
- * for a new query; NULL when the host has none.  A list that asks what
- * the user is doing has those states brought up to date first.
- */
-static int
-query_engine(
-	struct bind_window *window,
-	const struct css_query *query,
-	struct css_engine **engine)
-{
-	unsigned states;
-	int error;
-
-	/* The states of the elements may be older than the tree: nothing has drawn it since what moved or left it. */
-	states = css_query_user_states(query);
-	if (states != 0U && window->host.user_states_settle != NULL)
-		window->host.user_states_settle(window->host.context);
-
-	/* Initial children use their own selector engine when no page host was installed. */
-	*engine = NULL;
-	if (window->host.selector_engine == NULL) {
-		error = bind_style_context_query_engine(window, engine);
-		if (error != 0)
-			return error;
-	} else {
-		/* A primary host's missing engine reports failed preparation. */
-		*engine = window->host.selector_engine(window->host.context);
-		if (*engine == NULL)
-			return ENOMEM;
-	}
-
-	/* An unsupported empty host or retired child matches nothing. */
+	/* Without an engine, nothing can match; the caller still frees an owned query. */
 	if (*engine == NULL)
 		return 0;
 
-	/* Succeeded: the engine forgets class attributes split by an earlier query. */
-	css_engine_query_begin(*engine);
+	/* Settles user interaction states only when the selector list asks for them. */
+	states = css_engine_query_user_states(*query);
+	if (states != 0U && window->host.user_states_settle != NULL)
+		window->host.user_states_settle(window->host.context);
+
+	/* Clears the split-class cache after a fresh parse, or enforces the cap on a cache hit. */
+	if (!cached) {
+		css_engine_query_begin(*engine);
+	} else {
+		css_engine_query_reuse(*engine);
+	}
+
+	/* Succeeded: the engine and selector list are ready for matching. */
 	return 0;
 }
 

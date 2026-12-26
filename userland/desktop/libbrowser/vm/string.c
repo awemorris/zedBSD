@@ -74,7 +74,7 @@
 #define STRING_GROWTH_EXACT	8U
 
 static int string_fits_latin1(const uint16_t *units, size_t length);
-static void string_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void string_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void string_fill_units(struct vm_string *string, const uint16_t *units, size_t length);
 static int string_concat_flat(struct vm_heap *heap, vm_value left, vm_value right, size_t length, int is_wide, vm_value *result);
 static int string_concat_in_place(struct vm_heap *heap, vm_value left, vm_value right, size_t length, vm_value *result);
@@ -603,7 +603,7 @@ string_characters(
 /* Marks the buffer of a string that has one. */
 static void
 string_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_string_buffered *buffered;
@@ -614,7 +614,7 @@ string_trace(
 		return;
 
 	/* Keeps the characters. */
-	VM_HEAP_VISIT_FIELD(heap, buffered->buffer);
+	VM_HEAP_VISIT_FIELD(visitor->heap, buffered->buffer);
 }
 
 /*

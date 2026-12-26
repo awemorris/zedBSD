@@ -34,7 +34,7 @@ struct iterator_state {
 	int active;
 };
 
-static void iterator_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void iterator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void iterator_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int iterator_root(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_reference(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -201,24 +201,24 @@ bind_create_node_iterator(
 /* Traces permanent and in-flight nodes independently of the weak registration. */
 static void
 iterator_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct iterator_state *state;
 
 	/* Root and permanent reference retain their real Document and managed context. */
 	state = (struct iterator_state *)cell;
-	vm_heap_mark(heap, &state->root->cell);
-	vm_heap_mark(heap, &state->reference.node->cell);
-	VM_HEAP_TRACE_WORD(heap, state->filter);
+	vm_visit_fixed(visitor, &state->root->cell);
+	vm_visit_fixed(visitor, &state->reference.node->cell);
+	VM_HEAP_TRACE_WORD(visitor->heap, state->filter);
 
 	/* A removal callback may adjust the candidate before user filtering finishes. */
 	if (state->candidate.node != NULL)
-		vm_heap_mark(heap, &state->candidate.node->cell);
+		vm_visit_fixed(visitor, &state->candidate.node->cell);
 
 	/* The original callback argument remains independent of its adjusted position. */
 	if (state->pending != NULL)
-		vm_heap_mark(heap, &state->pending->cell);
+		vm_visit_fixed(visitor, &state->pending->cell);
 
 	/* Succeeded: all permanent and in-flight native edges are marked. */
 	return;

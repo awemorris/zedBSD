@@ -56,6 +56,8 @@ static void block_place_legend(struct layout_box *box, struct layout_box *legend
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_outer_height(const struct layout_box *box);
+static void block_reset_static(const struct layout_box *box, struct layout_box *child, layout_unit y);
+static void block_reset_inline_static(struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_has_descendant_line(const struct layout_box *box, int depth);
 static layout_unit block_marker_line_height(const struct layout_tree *tree, const struct layout_box *box);
@@ -1497,6 +1499,7 @@ block_content(
 	} else if (layout_multicol_wanted(box)) {
 		error = block_columns(tree, box);
 	} else if (box->children_inline) {
+		block_reset_inline_static(box);
 		error = layout_inline(tree, box);
 	} else {
 		error = block_children(tree, box);
@@ -1587,10 +1590,12 @@ block_columns(
 
 	/* The flow, and then the box's own width again. */
 	tree->in_columns++;
-	if (box->children_inline)
+	if (box->children_inline) {
+		block_reset_inline_static(box);
 		error = layout_inline(tree, box);
-	else
+	} else {
 		error = block_children(tree, box);
+	}
 	tree->in_columns--;
 	box->width = width;
 	if (error != 0)
@@ -2230,6 +2235,43 @@ block_beside_floats(
 	return 0;
 }
 
+/* Resets the static position fields of a direct out-of-flow child of a block. */
+static void
+block_reset_static(
+	const struct layout_box *box,
+	struct layout_box *child,
+	layout_unit y)
+{
+	child->static_x = 0;
+	child->static_y = y;
+	child->static_x_from_right = 0;
+	if (box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		/* In a right to left block the box would have started at the right edge. */
+		child->static_x = box->width;
+		child->static_x_from_right = 1;
+	}
+	child->static_x_area_width = 0;
+	child->static_y_area_height = 0;
+	child->static_x_align = CSS_ALIGN_AUTO;
+	child->static_y_align = CSS_ALIGN_AUTO;
+	child->static_x_align_from_right = 0;
+	child->static_x_safe = 0;
+	child->static_y_safe = 0;
+}
+
+/* Resets the static position fields of direct out-of-flow children before inline layout. */
+static void
+block_reset_inline_static(
+	struct layout_box *box)
+{
+	struct layout_box *child;
+
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			block_reset_static(box, child, 0);
+	}
+}
+
 /*
  * Lays out a block's block children one under another, collapsing the
  * margins that meet.
@@ -2293,23 +2335,7 @@ block_children(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		/* A box out of the flow takes no room; its static position is where the next block would start. */
 		if (child->out_of_flow) {
-			child->static_x = 0;
-			child->static_y = cursor + layout_margin_value(pending);
-			child->static_x_from_right = 0;
-			if (box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-				/* In a right to left block the box would have started at the right edge. */
-				child->static_x = box->width;
-				child->static_x_from_right = 1;
-			}
-			child->static_x_area_width = 0;
-			child->static_y_area_height = 0;
-			child->static_x_align = CSS_ALIGN_AUTO;
-			child->static_y_align = CSS_ALIGN_AUTO;
-			child->static_x_align_from_right = 0;
-			child->static_x_safe = 0;
-			child->static_y_safe = 0;
-			if (first && collapse_top)
-				child->static_y = 0;
+			block_reset_static(box, child, (first && collapse_top) ? 0 : cursor + layout_margin_value(pending));
 			continue;
 		}
 

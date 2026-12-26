@@ -3469,8 +3469,13 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 /* Maps the specified touch-action keyword bits to the CSS_TOUCH_ALLOW_* movements they allow: auto allows all, none allows none. */
 unsigned css_touch_action_allowed(unsigned specified);
 void css_engine_query_begin(struct css_engine *engine);
+void css_engine_query_reuse(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
+int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, const struct css_query **query, int *cached);
+unsigned css_engine_query_user_states(const struct css_query *query);
 int css_engine_query_matches(struct css_engine *engine, struct dom_element *element, const struct css_query *query);
+struct dom_node *css_engine_query_first(struct css_engine *engine, struct dom_node *root, const struct css_query *query);
+int css_engine_query_all(struct css_engine *engine, struct dom_node *root, const struct css_query *query, struct wb_vector *found);
 
 /* The keyword a font-family name is of a generic family (serif, sans-serif, monospace, cursive, fantasy, system-ui; in small letters), in any ASCII case, or NULL. */
 const char *css_family_generic(const struct vm_string *family);

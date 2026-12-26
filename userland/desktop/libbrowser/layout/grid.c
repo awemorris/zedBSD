@@ -122,6 +122,7 @@ static int grid_subgrid_preset(struct layout_tree *tree, struct layout_box *sub,
 static int grid_holds_grid(const struct layout_box *item);
 static int grid_relay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, layout_unit height, int align);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
+static layout_unit grid_clamp_unit(int64_t value);
 static layout_unit grid_area_content(const struct layout_box *item, layout_unit area, layout_unit frame);
 static layout_unit grid_outer_height(const struct layout_box *item);
 static layout_unit grid_percent_limit(layout_unit whole, const struct css_length *length);
@@ -1105,21 +1106,11 @@ grid_layout(
 			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = grid_normal_starts(child, box, 0, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
-		/* Definite horizontal rows distribute block-axis auto margins after sizing. */
+		/* Horizontal grid areas have their final height by now, so block-axis auto margins distribute any leftover space. */
 		auto_top = child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO;
 		auto_bottom = child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
 		auto_block_margin = 0;
-		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    item->row_span == 1 && item->row < box->style->row_count &&
-		    box->style->rows[item->row].kind == CSS_TRACK_LENGTH) {
-			if (box->style->rows[item->row].size.unit == CSS_UNIT_PX ||
-			    (css_length_relative(&box->style->rows[item->row].size) &&
-			    box->style->height.unit == CSS_UNIT_PX))
-				auto_block_margin = 1;
-		}
-		/* Any other row of one item has its final height by now too. */
-		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    item->row_span == 1)
+		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 			auto_block_margin = 1;
 		if (auto_block_margin)
 			align = CSS_ALIGN_START;
@@ -1166,10 +1157,11 @@ grid_layout(
 		}
 
 		/* A stretching item without a height of its own fills the area's height. */
-		frame = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+		frame = grid_clamp_unit((int64_t)child->border[CSS_TOP] + child->padding[CSS_TOP] +
+		    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM]);
 		if (align == CSS_ALIGN_STRETCH && child->style->height.unit == CSS_UNIT_AUTO &&
 		    (!grid_ratio_stretched(child, box, &ratio_fit) || !ratio_fit)) {
-			child->height = area_height - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
+			child->height = grid_area_content(child, area_height, frame);
 			if (child->height < 0)
 				child->height = 0;
 			if (child->subgrid_row_span == 0)
@@ -1177,7 +1169,7 @@ grid_layout(
 		}
 
 		/* Its place, moved down by the room it leaves when it is at the end or the center. */
-		child->x = x + child->margin[CSS_LEFT];
+		child->x = grid_clamp_unit((int64_t)x + child->margin[CSS_LEFT]);
 		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
@@ -1200,9 +1192,9 @@ grid_layout(
 				justify = child->style->direction == CSS_DIRECTION_RTL ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
 			if (justify == CSS_ALIGN_SELF_END)
 				justify = child->style->direction == CSS_DIRECTION_RTL ? CSS_ALIGN_LEFT : CSS_ALIGN_RIGHT;
-			outer_width = child->margin[CSS_LEFT] + child->border[CSS_LEFT] +
+			outer_width = grid_clamp_unit((int64_t)child->margin[CSS_LEFT] + child->border[CSS_LEFT] +
 			    child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
-			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT];
+			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT]);
 			/* An item wider than its area is aligned truly (it overflows on the end side) unless safe is asked for. */
 			justify_safe = (child->style->justify_self != CSS_ALIGN_AUTO ?
 			    (child->style->flex_keywords & 0x1000u) : (box->style->flex_keywords & 0x2000u)) != 0;
@@ -1210,9 +1202,9 @@ grid_layout(
 			    (justify == CSS_ALIGN_RIGHT ||
 			    (justify == CSS_ALIGN_END && box->style->direction == CSS_DIRECTION_LTR) ||
 			    (justify == CSS_ALIGN_START && box->style->direction == CSS_DIRECTION_RTL)))
-				child->x += area_width - outer_width;
+				child->x = grid_clamp_unit((int64_t)child->x + (int64_t)area_width - outer_width);
 			if ((area_width > outer_width || !justify_safe) && justify == CSS_ALIGN_CENTER)
-				child->x += (area_width - outer_width) / 2;
+				child->x = grid_clamp_unit((int64_t)child->x + ((int64_t)area_width - outer_width) / 2);
 		}
 		/* Vertical items of a column that align by baseline share it: the left group flush left, the right group flush right. */
 		if (grid_column_baseline(box, item, &col_before, &col_after, &col_right)) {
@@ -1235,29 +1227,29 @@ grid_layout(
 			}
 			child->x = x + area_width - shared_right_extent;
 		}
-		child->y = y + child->margin[CSS_TOP];
+		child->y = grid_clamp_unit((int64_t)y + child->margin[CSS_TOP]);
 		if (auto_block_margin) {
 			/* Auto margins absorb only positive space left in the final row. */
-			free_height = area_height - grid_outer_height(child);
+			free_height = grid_clamp_unit((int64_t)area_height - grid_outer_height(child));
 			if (free_height > 0 && auto_top)
-				child->y += auto_bottom ? free_height / 2 : free_height;
+				child->y = grid_clamp_unit((int64_t)child->y + (auto_bottom ? free_height / 2 : free_height));
 		}
 		if (baseline_group != 0) {
 			/* Members of the row share their group's baseline: the first group's below the row's top, the last's above its bottom. */
 			grid_row_baselines(box, &grid, baseline_group == 1 ? item->row : item->row + item->row_span - 1,
 			    &first_above, &first_below, &last_above, &last_below);
 			if (baseline_group == 1)
-				child->y += first_above - baseline;
+				child->y = grid_clamp_unit((int64_t)child->y + (int64_t)first_above - baseline);
 			else
-				child->y += area_height - last_below - baseline;
+				child->y = grid_clamp_unit((int64_t)child->y + (int64_t)area_height - last_below - baseline);
 		}
 		outer = grid_outer_height(child);
 		align_safe = (child->style->align_self != CSS_ALIGN_AUTO ?
 		    (child->style->flex_keywords & 128u) : (box->style->flex_keywords & 64u)) != 0;
 		if (align == CSS_ALIGN_END && (area_height > outer || !align_safe))
-			child->y += area_height - outer;
+			child->y = grid_clamp_unit((int64_t)child->y + (int64_t)area_height - outer);
 		if (align == CSS_ALIGN_CENTER && (area_height > outer || !align_safe))
-			child->y += (area_height - outer) / 2;
+			child->y = grid_clamp_unit((int64_t)child->y + ((int64_t)area_height - outer) / 2);
 	}
 
 	/* The boxes out of the flow deeper in the grid items that the grid contains are placed in their areas too (the items have their places now). */
@@ -3827,8 +3819,9 @@ grid_column_item_contribution(
 
 	/* The frame and margins around the content. */
 	layout_box_model(item, 0);
-	frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-	margins = item->margin[CSS_LEFT] + item->margin[CSS_RIGHT];
+	frame = grid_clamp_unit((int64_t)item->border[CSS_LEFT] + item->padding[CSS_LEFT] +
+	    item->padding[CSS_RIGHT] + item->border[CSS_RIGHT]);
+	margins = grid_clamp_unit((int64_t)item->margin[CSS_LEFT] + item->margin[CSS_RIGHT]);
 
 	/* A width the fixed rows and the ratio give (floored by min-content when automatic minimum applies). */
 	if (kind != GRID_CONTRIBUTION_MINIMUM &&
@@ -3843,7 +3836,7 @@ grid_column_item_contribution(
 	/* A replaced item with a percentage width or maximum width is compressible: its minimum contribution is nothing. */
 	if (kind == GRID_CONTRIBUTION_MINIMUM && item->replaced && item->style->min_width.unit == CSS_UNIT_AUTO &&
 	    (css_length_relative(&item->style->width) || css_length_relative(&item->style->max_width))) {
-		*outer = frame + margins;
+		*outer = grid_clamp_unit((int64_t)frame + margins);
 		return 0;
 	}
 
@@ -3858,7 +3851,7 @@ grid_column_item_contribution(
 				bound -= frame;
 			if (bound < 0)
 				bound = 0;
-			*outer = bound + frame + margins;
+			*outer = grid_clamp_unit((int64_t)bound + frame + margins);
 			return 0;
 		}
 
@@ -3869,11 +3862,11 @@ grid_column_item_contribution(
 			kind = GRID_CONTRIBUTION_MAX_CONTENT;
 		} else if (!automatic || item->style->min_width.unit != CSS_UNIT_AUTO || layout_item_scrolls(item, 1)) {
 			/* No automatic minimum: a scroll container keeps its frame and margins, and an item without an auto minimum contributes 0. */
-			*outer = layout_item_scrolls(item, 1) ? frame + margins : 0;
+			*outer = layout_item_scrolls(item, 1) ? grid_clamp_unit((int64_t)frame + margins) : 0;
 			return 0;
 		} else {
 			/* The automatic minimum is the content's min-content width, or the width the ratio gives. */
-			*fixed = frame + margins;
+			*fixed = grid_clamp_unit((int64_t)frame + margins);
 			if (grid_ratio_width(tree, item->parent, item_rows, grid_item, grid_fixed_row_gap(tree, item->parent), &ratio_width)) {
 				error = grid_ratio_floor(tree, item, grows, frame, margins, &ratio_width);
 				if (error != 0)
@@ -3922,8 +3915,8 @@ grid_column_item_contribution(
 		if (align == CSS_ALIGN_NORMAL)
 			align = grid_normal_starts(item, item->parent, 0, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		if (align == CSS_ALIGN_STRETCH) {
-			rows -= item->margin[CSS_TOP] + item->margin[CSS_BOTTOM] + item->border[CSS_TOP] + item->padding[CSS_TOP] +
-			    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+			rows = grid_area_content(item, rows, grid_clamp_unit((int64_t)item->border[CSS_TOP] +
+			    item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM]));
 			if (rows < 0)
 				rows = 0;
 			own->height.value = layout_to_px(rows);
@@ -3980,7 +3973,7 @@ grid_column_item_contribution(
 		content = 0;
 
 	/* Succeeded: the margin box. */
-	*outer = content + frame + margins;
+	*outer = grid_clamp_unit((int64_t)content + frame + margins);
 	return 0;
 }
 
@@ -4302,9 +4295,10 @@ grid_ratio_width(
 		    !grid_single_row_height(tree, box, row_count, item, &rows))
 			return 0;
 		layout_box_model(child, 0);
-		height = rows - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM];
+		height = grid_clamp_unit((int64_t)rows - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM]);
 		if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
-			height -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+			height = grid_clamp_unit((int64_t)height - child->border[CSS_TOP] - child->padding[CSS_TOP] -
+			    child->padding[CSS_BOTTOM] - child->border[CSS_BOTTOM]);
 		if (height < 0)
 			height = 0;
 	} else {
@@ -4339,7 +4333,7 @@ grid_ratio_width(
 	if (child->style->min_width.unit == CSS_UNIT_PX &&
 	    *width < layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
 		*width = layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
-	*width += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT];
+	*width = grid_clamp_unit((int64_t)*width + child->margin[CSS_LEFT] + child->margin[CSS_RIGHT]);
 
 	/* Succeeded: the width is known. */
 	return 1;
@@ -4540,8 +4534,8 @@ grid_lay_item(
 	}
 
 	/* What is left of the area for the content. */
-	content = width - item->margin[CSS_LEFT] - item->margin[CSS_RIGHT] - item->border[CSS_LEFT] - item->padding[CSS_LEFT] -
-	    item->padding[CSS_RIGHT] - item->border[CSS_RIGHT];
+	content = grid_clamp_unit((int64_t)width - item->margin[CSS_LEFT] - item->margin[CSS_RIGHT] -
+	    item->border[CSS_LEFT] - item->padding[CSS_LEFT] - item->padding[CSS_RIGHT] - item->border[CSS_RIGHT]);
 	if (content < 0)
 		content = 0;
 
@@ -4679,9 +4673,9 @@ grid_lay_item(
 	own->height = saved_height;
 	if (error == 0 && (left_auto || right_auto)) {
 		/* Auto margins absorb only the area left after the item's content-sized box. */
-		remaining = width - item->margin[CSS_LEFT] - item->border[CSS_LEFT] -
+		remaining = grid_clamp_unit((int64_t)width - item->margin[CSS_LEFT] - item->border[CSS_LEFT] -
 		    item->padding[CSS_LEFT] - item->width - item->padding[CSS_RIGHT] -
-		    item->border[CSS_RIGHT] - item->margin[CSS_RIGHT];
+		    item->border[CSS_RIGHT] - item->margin[CSS_RIGHT]);
 		if (remaining < 0)
 			remaining = 0;
 		if (left_auto && right_auto) {
@@ -4820,7 +4814,7 @@ grid_row_answer(
 
 	/* The item's margin box, with what a subgrid's edges and gap add. */
 	item = entry->box;
-	outer = grid_outer_height(item) + entry->extra;
+	outer = grid_clamp_unit((int64_t)grid_outer_height(item) + entry->extra);
 	if (outer < 0)
 		outer = 0;
 	if (kind != GRID_CONTRIBUTION_MINIMUM)
@@ -4832,20 +4826,23 @@ grid_row_answer(
 
 	/* A minimum height that is a length is the least. */
 	if (item->style->min_height.unit == CSS_UNIT_PX) {
-		frame = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+		frame = grid_clamp_unit((int64_t)item->border[CSS_TOP] + item->padding[CSS_TOP] +
+		    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM]);
 		bound = layout_from_px(item->style->min_height.value);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
-			bound -= frame;
+			bound = grid_clamp_unit((int64_t)bound - frame);
 		if (bound < 0)
 			bound = 0;
-		return bound + frame + item->margin[CSS_TOP] + item->margin[CSS_BOTTOM] + entry->extra;
+		return grid_clamp_unit((int64_t)bound + frame + item->margin[CSS_TOP] +
+		    item->margin[CSS_BOTTOM] + entry->extra);
 	}
 
 	/* What cannot shrink: the edges around the content. */
-	bound = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM] +
-	    item->margin[CSS_TOP] + item->margin[CSS_BOTTOM];
+	bound = grid_clamp_unit((int64_t)item->border[CSS_TOP] + item->padding[CSS_TOP] +
+	    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM] +
+	    item->margin[CSS_TOP] + item->margin[CSS_BOTTOM]);
 	if (entry->extra > 0)
-		bound += entry->extra;
+		bound = grid_clamp_unit((int64_t)bound + entry->extra);
 
 	/* A scroll container, or an item with another kind of minimum, has nothing more from its content. */
 	if (!automatic || item->style->min_height.unit != CSS_UNIT_AUTO || layout_item_scrolls(item, 0))
@@ -4972,9 +4969,9 @@ grid_size_rows(
 		if (css_length_relative(&track->size) || css_length_relative(&track->minimum) || track->kind == CSS_TRACK_FR)
 			percentages = 1;
 		grid_row_baselines(box, grid, row, &first_above, &first_below, &last_above, &last_below);
-		group_floor = first_above + first_below;
-		if (last_above + last_below > group_floor)
-			group_floor = last_above + last_below;
+		group_floor = grid_clamp_unit((int64_t)first_above + first_below);
+		if (grid_clamp_unit((int64_t)last_above + last_below) > group_floor)
+			group_floor = grid_clamp_unit((int64_t)last_above + last_below);
 		if (group_floor > 0)
 			error = grid_flat_add(&list, NULL, row, 1, 0, 1, 0, group_floor);
 	}
@@ -5465,6 +5462,21 @@ grid_relay_item(
 	return error;
 }
 
+/* Holds a 64-bit layout coordinate or size within the 32-bit layout_unit range. */
+static layout_unit
+grid_clamp_unit(
+	int64_t value)
+{
+	/* Values past the 32-bit range stay at the nearest end. */
+	if (value > INT32_MAX)
+		return INT32_MAX;
+	if (value < INT32_MIN)
+		return INT32_MIN;
+
+	/* Reports the value within layout_unit range. */
+	return (layout_unit)value;
+}
+
 /*
  * Reports the content height that fills an area of height area once the
  * item's margins and its frame (border and padding) are taken out.  A sum
@@ -5476,17 +5488,8 @@ grid_area_content(
 	layout_unit area,
 	layout_unit frame)
 {
-	int64_t content;
-
 	/* Extreme margins take the sum out of 32 bits. */
-	content = (int64_t)area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
-	if (content > INT32_MAX)
-		return INT32_MAX;
-	if (content < INT32_MIN)
-		return INT32_MIN;
-
-	/* Reports the height, which may be negative. */
-	return (layout_unit)content;
+	return grid_clamp_unit((int64_t)area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame);
 }
 
 /* Keeps a definite content height within the item's max-height and min-height (lengths and percentages of the area). */
@@ -5545,8 +5548,8 @@ grid_outer_height(
 	const struct layout_box *item)
 {
 	/* The content, paddings, borders and margins. */
-	return item->margin[CSS_TOP] + item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height +
-	    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM] + item->margin[CSS_BOTTOM];
+	return grid_clamp_unit((int64_t)item->margin[CSS_TOP] + item->border[CSS_TOP] + item->padding[CSS_TOP] +
+	    item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM] + item->margin[CSS_BOTTOM]);
 }
 
 /*
@@ -5807,13 +5810,13 @@ grid_row_baselines(
 		if (group == 1) {
 			if (above > *first_above)
 				*first_above = above;
-			if (span == 1 && outer - above > *first_below)
-				*first_below = outer - above;
+			if (span == 1 && grid_clamp_unit((int64_t)outer - above) > *first_below)
+				*first_below = grid_clamp_unit((int64_t)outer - above);
 		} else {
 			if (span == 1 && above > *last_above)
 				*last_above = above;
-			if (outer - above > *last_below)
-				*last_below = outer - above;
+			if (grid_clamp_unit((int64_t)outer - above) > *last_below)
+				*last_below = grid_clamp_unit((int64_t)outer - above);
 		}
 	}
 }

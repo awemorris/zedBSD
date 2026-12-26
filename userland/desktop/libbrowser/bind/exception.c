@@ -67,8 +67,8 @@ struct exception_name {
 	int code;
 };
 
-static void exception_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void exception_error_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void exception_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void exception_error_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int exception_create_named(struct bind_window *window, struct vm_string *name, struct vm_string *message, vm_value *value);
 static int exception_create(struct bind_window *window, struct vm_object *prototype, struct vm_string *name, struct vm_string *message, vm_value *value);
 static int exception_surface_prototype(struct bind_window *window, const char *name, struct vm_object **prototype);
@@ -436,7 +436,7 @@ bind_dom_error_message(
 /* Marks a DOMException's name and message. */
 static void
 exception_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct exception_state *state;
@@ -444,19 +444,19 @@ exception_trace(
 	/* The two strings and any captured stack state. */
 	state = (struct exception_state *)cell;
 	if (state->name != NULL)
-		vm_heap_mark(heap, &state->name->cell);
+		vm_heap_mark(visitor->heap, &state->name->cell);
 	if (state->message != NULL)
-		vm_heap_mark(heap, &state->message->cell);
+		vm_heap_mark(visitor->heap, &state->message->cell);
 	if (state->trace != NULL)
-		vm_heap_mark(heap, &state->trace->cell);
+		vm_heap_mark(visitor->heap, &state->trace->cell);
 	if (vm_value_is_cell(state->stack_override))
-		vm_heap_mark(heap, vm_value_as_cell(state->stack_override));
+		vm_heap_mark(visitor->heap, vm_value_as_cell(state->stack_override));
 }
 
 /* Marks a DOMError's name and message. */
 static void
 exception_error_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct exception_error *state;
@@ -464,9 +464,9 @@ exception_error_trace(
 	/* The two strings. */
 	state = (struct exception_error *)cell;
 	if (state->name != NULL)
-		vm_heap_mark(heap, &state->name->cell);
+		vm_heap_mark(visitor->heap, &state->name->cell);
 	if (state->message != NULL)
-		vm_heap_mark(heap, &state->message->cell);
+		vm_heap_mark(visitor->heap, &state->message->cell);
 }
 
 /*

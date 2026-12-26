@@ -44,7 +44,7 @@ struct async_record {
 	vm_value next;
 };
 
-static void async_record_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void async_record_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* The cell type of the record. */
 static const struct vm_cell_type async_record_type = {
@@ -54,15 +54,15 @@ static const struct vm_cell_type async_record_type = {
 /* Marks both protocol edges of a record. */
 static void
 async_record_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct async_record *record;
 
 	/* The iterator and its next method. */
 	record = (struct async_record *)cell;
-	vm_heap_visit_value(heap, &record->iterator);
-	vm_heap_visit_value(heap, &record->next);
+	vm_visit_value(visitor, &record->iterator);
+	vm_visit_value(visitor, &record->next);
 }
 
 /* Registers the slots of a step (all empty, the first the realm's cell); an errno value when one cannot be. */

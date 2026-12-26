@@ -20,7 +20,7 @@
 /* How deep shadow trees are walked into when the blocking element is looked for. */
 #define SHADOW_MODAL_DEPTH_MAX	64U
 
-static void adopted_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void adopted_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void shadow_modal_walk(struct dom_node *root, unsigned depth, struct dom_element **modal, struct dom_element **fullscreen);
 
 /* The list of the sheets a root adopted. */
@@ -735,7 +735,7 @@ dom_adopted_set(
 /* Marks the style elements of the sheets a root adopted. */
 static void
 adopted_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_adopted *adopted;
@@ -743,7 +743,7 @@ adopted_trace(
 
 	adopted = (struct dom_adopted *)cell;
 	for (index = 0; index < adopted->count; index++)
-		vm_heap_mark(heap, &adopted->elements[index]->node.cell);
+		vm_visit_fixed(visitor, &adopted->elements[index]->node.cell);
 }
 
 /*
