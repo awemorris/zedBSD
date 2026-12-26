@@ -1093,8 +1093,11 @@ dom_element_remove_attribute_record(
 	after = element->attribute_count - index - 1U;
 	memmove(&element->attributes[index], &element->attributes[index + 1U], after * sizeof(*record));
 	element->attribute_count--;
-	if (old_ns == DOM_NS_NONE)
+	if (old_ns == DOM_NS_NONE) {
+		if (vm_string_equal_ascii(old_name, "style"))
+			element->inline_style_cache = NULL;
 		dom_select_attribute_changed(element, old_name, 1, 0);
+	}
 	node_attribute_changed(element, old_ns, old_name, old_value);
 
 	/* The retired strings are borrowed only until the hook establishes its temporary roots. */
