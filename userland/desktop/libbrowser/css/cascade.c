@@ -15036,6 +15036,8 @@ cascade_container(
 	struct dom_element *container;
 	float found_width;
 	float found_height;
+	float container_zoom;
+	float scale;
 	unsigned axis;
 	int known;
 
@@ -15065,10 +15067,15 @@ cascade_container(
 		known = cascade_container_size(engine, cached, container, &found_width, &found_height);
 		if (!known)
 			continue;
-		if (axis == CSS_CONTAINER_AXIS_INLINE)
-			*width = found_width;
-		else
-			*height = found_height;
+
+		/* Converts the container's zoomed layout size into the element's own zoom space. */
+		container_zoom = cached->style->zoom_eff > 0.0f ? cached->style->zoom_eff : 1.0f;
+		scale = engine->work.zoom_eff / container_zoom;
+		if (axis == CSS_CONTAINER_AXIS_INLINE) {
+			*width = found_width * scale;
+		} else {
+			*height = found_height * scale;
+		}
 	}
 }
 
