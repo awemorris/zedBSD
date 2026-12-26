@@ -901,11 +901,12 @@ read_private(
 			break;
 		position = start + (size_t)last_number;
 
-		/* Decrypts it and drops its random bytes. */
-		decrypt_charstring(text + start, (size_t)last_number);
+		/* Decrypts it and drops its random bytes (lenIV -1 means unencrypted). */
 		skip = 0;
-		if (font->len_iv > 0)
+		if (font->len_iv >= 0) {
+			decrypt_charstring(text + start, (size_t)last_number);
 			skip = (size_t)font->len_iv;
+		}
 		if (skip > (size_t)last_number)
 			skip = (size_t)last_number;
 
