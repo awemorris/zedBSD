@@ -4389,6 +4389,7 @@ position_static_self_y(
 	int kind;
 	int safe;
 	int align_self;
+	int upwards;
 
 	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->align_self))
@@ -4403,9 +4404,21 @@ position_static_self_y(
 	free_height = static_height - box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
 	safe = (own->flex_keywords & 128u) != 0;
 
-	/* A box of a vertical writing mode whose direction is rtl runs its inline axis upwards: its own start and end are swapped. */
+	/*
+	 * A box of a vertical writing mode may run its inline axis upwards: sideways-lr when its direction is ltr, the other
+	 * vertical modes when it is rtl.
+	 */
+	upwards = 0;
+	if (own->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		if (own->writing_sideways == 1)
+			upwards = own->direction == CSS_DIRECTION_LTR;
+		else
+			upwards = own->direction == CSS_DIRECTION_RTL;
+	}
+
+	/* The own start and end of a box that runs upwards are swapped. */
 	align_self = own->align_self;
-	if (own->writing_mode != CSS_WRITING_HORIZONTAL_TB && own->direction == CSS_DIRECTION_RTL) {
+	if (upwards) {
 		if (align_self == CSS_ALIGN_SELF_START)
 			align_self = CSS_ALIGN_SELF_END;
 		else if (align_self == CSS_ALIGN_SELF_END)

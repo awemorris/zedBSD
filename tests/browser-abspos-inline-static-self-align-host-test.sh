@@ -2,7 +2,7 @@
 # Checks justify-self and align-self on absolutely positioned block boxes
 # with auto insets inside inline formatting contexts (LTR, RTL, explicit top,
 # safe overflow, multi-line, and block-sibling control), and self-start and
-# self-end on boxes with a vertical writing mode.
+# self-end on boxes with a vertical or sideways writing mode.
 # Last line: browser-abspos-inline-static-self-align-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-abspos-inline-static-self-align-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -47,6 +47,14 @@ body{margin:0;font:16px/20px monospace}
 <div class="d" id="d6"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:rtl;align-self:self-start"></div></div>
 <div class="d" id="d7"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:rtl;align-self:self-end"></div></div>
 <div class="d" id="d8"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:ltr;align-self:self-end"></div></div>
+<div class="d" id="s0"><i></i><br><i></i><div class="n" style="writing-mode:sideways-lr;direction:ltr;align-self:self-start"></div></div>
+<div class="d" id="s1"><i></i><br><i></i><div class="n" style="writing-mode:sideways-lr;direction:ltr;align-self:self-end"></div></div>
+<div class="d" id="s2"><i></i><br><i></i><div class="n" style="writing-mode:sideways-lr;direction:rtl;align-self:self-start"></div></div>
+<div class="d" id="s3"><i></i><br><i></i><div class="n" style="writing-mode:sideways-lr;direction:rtl;align-self:self-end"></div></div>
+<div class="d" id="s4"><i></i><br><i></i><div class="n" style="writing-mode:sideways-rl;direction:ltr;align-self:self-start"></div></div>
+<div class="d" id="s5"><i></i><br><i></i><div class="n" style="writing-mode:sideways-rl;direction:ltr;align-self:self-end"></div></div>
+<div class="d" id="s6"><i></i><br><i></i><div class="n" style="writing-mode:sideways-rl;direction:rtl;align-self:self-start"></div></div>
+<div class="d" id="s7"><i></i><br><i></i><div class="n" style="writing-mode:sideways-rl;direction:rtl;align-self:self-end"></div></div>
 <script>
 for (const t of document.querySelectorAll('.t')) {
 	const p = t.getBoundingClientRect();
@@ -83,6 +91,14 @@ ABS d5 170.0,0.0
 ABS d6 0.0,12.0
 ABS d7 0.0,0.0
 ABS d8 0.0,12.0
+ABS s0 0.0,12.0
+ABS s1 0.0,0.0
+ABS s2 0.0,0.0
+ABS s3 0.0,12.0
+ABS s4 0.0,0.0
+ABS s5 0.0,12.0
+ABS s6 0.0,12.0
+ABS s7 0.0,0.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-abspos-inline-static-self-align-host-test: PASS"
