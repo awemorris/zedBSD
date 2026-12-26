@@ -19,14 +19,29 @@
     // The callback of each observer: { f: the function, t: native.incumbent() of the script that made the observer }, the
     // realm of that script being the incumbent while f runs (HTML's callback context).
     var CALLBACKS = new SAFE_WEAK_MAP();
+    var ENTRY_FIELDS = new SAFE_WEAK_MAP();
+    if (Entry) {
+      var entryProps = ['name', 'entryType', 'startTime', 'duration'];
+      for (var ep = 0; ep < entryProps.length; ep++) (function (prop) {
+        var desc = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(Entry.prototype, prop);
+        var orig = desc && desc.get;
+        if (!orig) return;
+        OBJECT_DEFINE_PROPERTY(Entry.prototype, prop, {
+          __proto__: null,
+          get: function () {
+            var f = WEAK_MAP_GET(ENTRY_FIELDS, this);
+            if (f !== undefined) return f[prop];
+            return REFLECT_APPLY(orig, this, []);
+          },
+          enumerable: true, configurable: true
+        });
+      })(entryProps[ep]);
+    }
     class LargestContentfulPaint {
       constructor(key = undefined) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
-      get name() { return ''; }
-      get entryType() { return TYPE; }
-      get startTime() { return this._t; }
-      get duration() { return 0; }
       get renderTime() { return this._t; }
       get paintTime() { return this._t; }
+      get presentationTime() { return this._t; }
       get loadTime() { return this._l; }
       get size() { return this._s; }
       get id() { return this._i; }
@@ -37,18 +52,16 @@
           renderTime: this.renderTime, loadTime: this.loadTime, size: this.size, id: this.id, url: this.url };
       }
     }
-    if (Entry) Object.setPrototypeOf(LargestContentfulPaint.prototype, Entry.prototype);
+    if (Entry) OBJECT_SET_PROTOTYPE_OF(LargestContentfulPaint.prototype, Entry.prototype);
     tag(LargestContentfulPaint, 'LargestContentfulPaint');
     // Paint Timing: first-paint and first-contentful-paint, both at the frame that first shows content (the first candidate of the LCP).
     class PerformancePaintTiming {
       constructor(key = undefined) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
-      get name() { return this._n; }
-      get entryType() { return 'paint'; }
-      get startTime() { return this._t; }
-      get duration() { return 0; }
+      get paintTime() { return this._t; }
+      get presentationTime() { return this._t; }
       toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
     }
-    if (Entry) Object.setPrototypeOf(PerformancePaintTiming.prototype, Entry.prototype);
+    if (Entry) OBJECT_SET_PROTOTYPE_OF(PerformancePaintTiming.prototype, Entry.prototype);
     tag(PerformancePaintTiming, 'PerformancePaintTiming');
     var paints = [];
     function list(entries) {
@@ -247,6 +260,7 @@
         ['first-paint', 'first-contentful-paint'].forEach(function (n) {
           var pe = new PerformancePaintTiming(KEY);
           hidden(pe, '_n', n); hidden(pe, '_t', now);
+          WEAK_MAP_SET(ENTRY_FIELDS, pe, { __proto__: null, name: n, entryType: 'paint', startTime: now, duration: 0 });
           paints.push(pe);
           SET_FOR_EACH(observers, function (o) { if (o._paintWanted) { o._lcpPending.push(pe); deliver(o); } });
         });
@@ -257,6 +271,7 @@
         hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');
         hidden(e, '_u', best.url); hidden(e, '_e', best.element);
         hidden(e, '_l', best.url ? Math.min(loads.get(best.element) || now, now) : 0);
+        WEAK_MAP_SET(ENTRY_FIELDS, e, { __proto__: null, name: '', entryType: TYPE, startTime: now, duration: 0 });
         if (buffer.length < 150) buffer.push(e);
         SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { o._lcpPending.push(e); deliver(o); } });
       }

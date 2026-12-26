@@ -427,6 +427,8 @@ struct bind_window {
 	/* How many of a frame's scripts that run after its parse are running: a write of theirs has no insertion point and is ignored. */
 	int ignore_writes;
 	struct vm_object *prototypes[BIND_INTERFACES];
+	/* The accessor behind the "stack" property of every exception the engine throws in the window, or NULL until the first (exception.c makes it). */
+	struct vm_accessor *stack_accessor;
 	struct vm_object *console;
 	struct vm_cell *listeners;
 	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */

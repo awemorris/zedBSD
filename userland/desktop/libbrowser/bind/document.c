@@ -66,6 +66,8 @@ static int document_create_cdata_section(struct vm_realm *realm, vm_value this_v
 static int document_create_processing_instruction(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_create_made(struct vm_realm *realm, struct dom_document *document, struct dom_node *node, vm_value *result);
 static int document_require(struct vm_realm *realm, const char *operation, unsigned required, unsigned count);
+static int document_namespace_error(struct vm_realm *realm, const char *interface_name, const char *operation, const struct vm_string *uri, const struct vm_string *qualified);
+static int document_script_type_classic(const struct vm_string *value, int prefix_text);
 static int document_refuse_data(struct vm_realm *realm, const char *operation, const char *before, const struct vm_string *text, const char *after);
 static int document_last_modified(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *document_color_body(struct dom_document *document);
@@ -223,11 +225,30 @@ bind_validate_and_extract(
 	struct wb_units units;
 	size_t colon;
 	size_t end;
+	const char *interface_name;
+	const char *operation;
+	int is_attr;
 	int ns;
 	int valid;
 	int xml_prefix;
 	int xmlns_name;
 	int status;
+
+	/* Selects the calling interface and operation from the mode selector. */
+	is_attr = (attribute == 1 || attribute == 2);
+	if (attribute == 1) {
+		interface_name = "Document";
+		operation = "createAttributeNS";
+	} else if (attribute == 2) {
+		interface_name = "Element";
+		operation = "setAttributeNS";
+	} else if (attribute == 3) {
+		interface_name = "DOMImplementation";
+		operation = "createDocument";
+	} else {
+		interface_name = "Document";
+		operation = "createElementNS";
+	}
 
 	/* Copies both string representations into checked UTF-16 slice storage. */
 	*prefix_out = NULL;
@@ -293,7 +314,7 @@ bind_validate_and_extract(
 	}
 
 	/* Rejects malformed local names before checking reserved namespace bindings. */
-	if (attribute) {
+	if (is_attr) {
 		valid = bind_attribute_local_name_valid(local);
 	} else {
 		valid = document_element_name_valid(local);
@@ -305,10 +326,8 @@ bind_validate_and_extract(
 
 	/* A nonempty prefix cannot be bound to a missing namespace. */
 	ns = document_namespace_id(uri);
-	if (prefix != NULL && ns == DOM_NS_NONE) {
-		status = bind_throw_dom(realm, "NamespaceError", "A prefix requires a namespace.");
-		return status;
-	}
+	if (prefix != NULL && ns == DOM_NS_NONE)
+		return document_namespace_error(realm, interface_name, operation, uri, qualified);
 
 	/* The xml prefix is reserved for the exact XML namespace URI. */
 	xml_prefix = 0;
@@ -316,10 +335,8 @@ bind_validate_and_extract(
 		xml_prefix = vm_string_equal_ascii(prefix, "xml");
 
 	/* A reserved XML prefix cannot name any unrelated namespace. */
-	if (xml_prefix && ns != DOM_NS_XML) {
-		status = bind_throw_dom(realm, "NamespaceError", "The xml prefix requires the XML namespace.");
-		return status;
-	}
+	if (xml_prefix && ns != DOM_NS_XML)
+		return document_namespace_error(realm, interface_name, operation, uri, qualified);
 
 	/* The xmlns name or prefix is reserved for the XMLNS namespace URI. */
 	xmlns_name = vm_string_equal_ascii(qualified, "xmlns");
@@ -330,16 +347,12 @@ bind_validate_and_extract(
 	}
 
 	/* Namespace declarations cannot be represented in an unrelated namespace. */
-	if (xmlns_name && ns != DOM_NS_XMLNS) {
-		status = bind_throw_dom(realm, "NamespaceError", "The xmlns name requires the XMLNS namespace.");
-		return status;
-	}
+	if (xmlns_name && ns != DOM_NS_XMLNS)
+		return document_namespace_error(realm, interface_name, operation, uri, qualified);
 
 	/* The XMLNS namespace is reserved exclusively for xmlns names. */
-	if (ns == DOM_NS_XMLNS && !xmlns_name) {
-		status = bind_throw_dom(realm, "NamespaceError", "The XMLNS namespace requires the xmlns name.");
-		return status;
-	}
+	if (ns == DOM_NS_XMLNS && !xmlns_name)
+		return document_namespace_error(realm, interface_name, operation, uri, qualified);
 
 	/* Succeeded: the checked names are reported. */
 	*prefix_out = prefix;
@@ -462,6 +475,82 @@ bind_run_inline_script(
  * Executes the inline classic text as bind_run_inline_script does, the
  * text starting on line and in column (1-based) of the parser's input.
  */
+/* Tells whether a script type or language value matches a classic JavaScript MIME type essence. */
+static int
+document_script_type_classic(
+	const struct vm_string *value,
+	int prefix_text)
+{
+	static const char *const types[] = {
+		"application/ecmascript",
+		"application/javascript",
+		"application/x-ecmascript",
+		"application/x-javascript",
+		"text/ecmascript",
+		"text/javascript",
+		"text/javascript1.0",
+		"text/javascript1.1",
+		"text/javascript1.2",
+		"text/javascript1.3",
+		"text/javascript1.4",
+		"text/javascript1.5",
+		"text/jscript",
+		"text/livescript",
+		"text/x-ecmascript",
+		"text/x-javascript",
+		NULL
+	};
+	char folded[40];
+	size_t start;
+	size_t end;
+	size_t out_len;
+	size_t index;
+	uint16_t unit;
+
+	/* Strips leading and trailing ASCII whitespace for type attributes (not language). */
+	start = 0;
+	end = value->length;
+	if (!prefix_text) {
+		while (start < end) {
+			unit = vm_string_at(value, start);
+			if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\f' && unit != '\r')
+				break;
+			start++;
+		}
+		while (end > start) {
+			unit = vm_string_at(value, end - 1U);
+			if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\f' && unit != '\r')
+				break;
+			end--;
+		}
+	}
+
+	/* Folds ASCII uppercase letters and prepends "text/" for legacy language attributes. */
+	out_len = 0;
+	if (prefix_text) {
+		memcpy(folded, "text/", 5U);
+		out_len = 5U;
+	}
+	if (end - start + out_len >= sizeof(folded))
+		return 0;
+	for (index = start; index < end; index++) {
+		unit = vm_string_at(value, index);
+		if (unit > 0x7fU)
+			return 0;
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		folded[out_len++] = (char)unit;
+	}
+	folded[out_len] = '\0';
+
+	/* Matches against the standard JavaScript MIME type essence table. */
+	for (index = 0; types[index] != NULL; index++) {
+		if (strcmp(folded, types[index]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 int
 bind_run_inline_script_at(
 	struct bind_window *window,
@@ -470,49 +559,59 @@ bind_run_inline_script_at(
 	uint32_t column)
 {
 	struct dom_attribute *attribute;
+	struct dom_attribute *type_attr;
+	struct dom_attribute *lang_attr;
 	struct dom_node *child;
 	struct dom_character_data *data;
 	struct wb_units text;
 	struct bind_script_scope scope;
 	size_t index;
 	int runs;
-	int same;
+	int nomodule;
 	int allowed;
 	int trusted;
 	int status;
 
-	/* Mark parser preparation once, while treating external source as separate loading work. */
-	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-
-	/* The parser gives an SVG script only when it names a file, which is not this text path's work. */
-	if (script->ns == DOM_NS_SVG)
+	/* Already-started scripts do not run again. */
+	if ((script->node.flags & DOM_NODE_SCRIPT_STARTED) != 0)
 		return 0;
 
-	/* Its type attribute may say it is not a classic script. */
-	runs = 1;
+	/* The parser gives an SVG script only when it names a file, which is not this text path's work. */
+	if (script->ns == DOM_NS_SVG) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
+	/* Inspects src, type, language, and nomodule attributes. */
+	type_attr = NULL;
+	lang_attr = NULL;
+	nomodule = 0;
 	for (index = 0; index < script->attribute_count; index++) {
 		attribute = &script->attributes[index];
 		if (attribute->ns != DOM_NS_NONE)
 			continue;
-		same = vm_string_equal_ascii(attribute->name, "src");
-		if (same)
+		if (vm_string_equal_ascii(attribute->name, "src")) {
+			script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 			return 0;
-		same = vm_string_equal_ascii(attribute->name, "type");
-		if (!same || attribute->value->length == 0)
-			continue;
-
-		/* Supported classic MIME names are checked independently before parsing source. */
-		runs = vm_string_equal_ascii(attribute->value, "text/javascript");
-		if (!runs)
-			runs = vm_string_equal_ascii(attribute->value, "application/javascript");
-		if (!runs)
-			runs = vm_string_equal_ascii(attribute->value, "text/ecmascript");
-		if (!runs)
-			runs = vm_string_equal_ascii(attribute->value, "application/ecmascript");
+		}
+		if (vm_string_equal_ascii(attribute->name, "type"))
+			type_attr = attribute;
+		else if (vm_string_equal_ascii(attribute->name, "language"))
+			lang_attr = attribute;
+		else if (vm_string_equal_ascii(attribute->name, "nomodule"))
+			nomodule = 1;
 	}
 
-	/* Modules and nonclassic data do not execute in this child parser subset. */
-	if (!runs)
+	/* Evaluates classic script eligibility per HTML Standard prepare-the-script-element. */
+	runs = 1;
+	if (type_attr != NULL) {
+		if (type_attr->value->length != 0)
+			runs = document_script_type_classic(type_attr->value, 0);
+	} else if (lang_attr != NULL) {
+		if (lang_attr->value->length != 0)
+			runs = document_script_type_classic(lang_attr->value, 1);
+	}
+	if (!runs || nomodule)
 		return 0;
 
 	/* Copy only native text children before script execution can mutate the element. */
@@ -527,11 +626,19 @@ bind_run_inline_script_at(
 			break;
 	}
 
+	/* Empty inline scripts are not marked started so later text insertion can execute them. */
+	if (status != 0 || text.length == 0) {
+		wb_units_release(&text);
+		return status;
+	}
+
+	/* Marks the script started only when it actually prepares to execute. */
+	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
 	/* The actual child interpreter supplies native document globals and nested insertion writes. */
 	allowed = 1;
 	trusted = 0;
-	if (status == 0)
-		status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
+	status = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
 	if (status == 0 && allowed)
 		status = bind_window_enter_script(window, script, &scope);
 	if (status == 0 && allowed) {
@@ -2602,10 +2709,9 @@ document_create_element(
 
 	/* Rejects malformed local names before allocating or publishing any node. */
 	valid = document_element_name_valid(name);
-	if (!valid) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "No element can be given that tag name.");
-		return status;
-	}
+	if (!valid)
+		return document_refuse_data(realm, "createElement",
+		    "The tag name provided ('", name, "') is not a valid name.");
 
 	/* XHTML documents keep the HTML namespace while ordinary XML uses none. */
 	ns = DOM_NS_NONE;
@@ -2654,11 +2760,15 @@ document_import_node(
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
+	status = document_require(realm, "importNode", 1U, count);
+	if (status != 0)
+		return status;
 	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
 	if (status != 0)
 		return status;
 	if (node->type == DOM_DOCUMENT || dom_shadow_of(node) != NULL) {
-		status = bind_throw_dom(realm, "NotSupportedError", "The node to be imported is a document or a shadow root.");
+		status = bind_throw_dom(realm, "NotSupportedError",
+		    "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported.");
 		return status;
 	}
 
@@ -2713,6 +2823,9 @@ document_adopt_node(
 
 	/* The document and the node, which is neither a document nor a shadow root. */
 	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = document_require(realm, "adoptNode", 1U, count);
 	if (status != 0)
 		return status;
 	status = bind_argument_node(realm, js_argument(args, count, 0), &node);
@@ -2883,10 +2996,9 @@ document_create_attribute(
 
 	/* A name the syntax cannot carry makes no attribute. */
 	valid = bind_attribute_local_name_valid(name);
-	if (!valid) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "The attribute name is not a valid name.");
-		return status;
-	}
+	if (!valid)
+		return document_refuse_data(realm, "createAttribute",
+		    "The localName provided ('", name, "') contains an invalid character.");
 
 	/* The new Attr starts with the empty value. */
 	name_root = &name->cell;
@@ -3195,7 +3307,16 @@ document_create_comment(
 	unsigned count,
 	vm_value *result)
 {
+	struct dom_document *document;
 	int status;
+
+	/* Requires the comment data argument before creating the node. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = document_require(realm, "createComment", 1U, count);
+	if (status != 0)
+		return status;
 
 	/* A comment of the document. */
 	status = document_create_character_data(realm, this_value, DOM_COMMENT, args, count, result);
@@ -3277,7 +3398,7 @@ document_create_cdata_section(
 	/* An HTML document has no CDATA sections. */
 	if (document->content == DOM_CONTENT_HTML) {
 		status = bind_throw_dom(realm, "NotSupportedError",
-		    "Failed to execute 'createCDATASection' on 'Document': An HTML document has no CDATA sections.");
+		    "Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.");
 		return status;
 	}
 
@@ -3420,6 +3541,37 @@ document_create_made(
 
 	/* Succeeded: the object is made. */
 	return 0;
+}
+
+/* Throws a NamespaceError naming the interface, operation, namespace URI, and qualified name. */
+static int
+document_namespace_error(
+	struct vm_realm *realm,
+	const char *interface_name,
+	const char *operation,
+	const struct vm_string *uri,
+	const struct vm_string *qualified)
+{
+	struct wb_buffer message;
+	int status;
+
+	wb_buffer_init(&message);
+	status = wb_buffer_printf(&message,
+	    "Failed to execute '%s' on '%s': The namespace URI provided ('",
+	    operation, interface_name);
+	if (status == 0 && uri != NULL)
+		status = vm_string_to_utf8(uri, &message);
+	if (status == 0)
+		status = wb_buffer_append_string(&message,
+		    "') is not valid for the qualified name provided ('");
+	if (status == 0 && qualified != NULL)
+		status = vm_string_to_utf8(qualified, &message);
+	if (status == 0)
+		status = wb_buffer_append_string(&message, "').");
+	if (status == 0)
+		status = bind_throw_dom(realm, "NamespaceError", wb_buffer_string(&message));
+	wb_buffer_release(&message);
+	return status;
 }
 
 /* Throws the TypeError of an operation of Document that was called with too few arguments. */

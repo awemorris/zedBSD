@@ -81,17 +81,26 @@ dom_slot_first(
 	const struct dom_node *skip)
 {
 	const struct dom_node *node;
-	struct dom_element *found;
 
-	for (node = shadow->first_child; node != NULL; node = node->next) {
-		if (node == skip || node->type != DOM_ELEMENT)
-			continue;
-		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT) &&
-		    shadow_name_equal(shadow_slot_element_name((const struct dom_element *)node), name))
-			return (struct dom_element *)node;
-		found = dom_slot_first(node, name, skip);
-		if (found != NULL)
-			return found;
+	/* Walks the shadow tree iteratively in preorder so deep trees use O(1) stack. */
+	node = shadow->first_child;
+	while (node != NULL) {
+		if (node != skip && node->type == DOM_ELEMENT) {
+			if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT) &&
+			    shadow_name_equal(shadow_slot_element_name((const struct dom_element *)node), name))
+				return (struct dom_element *)node;
+			if (node->first_child != NULL) {
+				node = node->first_child;
+				continue;
+			}
+		}
+
+		/* Advances to the next sibling, ascending ancestors without leaving shadow. */
+		while (node != shadow && node->next == NULL)
+			node = node->parent;
+		if (node == shadow)
+			break;
+		node = node->next;
 	}
 	return NULL;
 }

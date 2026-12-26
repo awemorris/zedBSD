@@ -3806,6 +3806,18 @@ flex_ratio_main_size(
 	layout_unit back;
 	int keyword;
 
+	/* A ratio after auto applies to the content box whatever box-sizing says. */
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && box->style->aspect_auto) {
+		if (row) {
+			frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		} else {
+			frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		}
+		cross -= frame;
+		if (cross < 0)
+			cross = 0;
+	}
+
 	/* Apply the preferred width-to-height ratio in the main-axis direction. */
 	main = flex_ratio_apply(cross, box->style->aspect_ratio, row);
 
@@ -3817,8 +3829,8 @@ flex_ratio_main_size(
 			main++;
 	}
 
-	/* Border-box ratios include the main-axis frame in the converted size. */
-	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+	/* Border-box ratios without auto include the main-axis frame in the converted size. */
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 		if (row) {
 			frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 		} else {
@@ -4826,6 +4838,8 @@ flex_relay_column_item(
 	struct layout_box *child;
 	layout_unit frame;
 	layout_unit width;
+	layout_unit sizing;
+	layout_unit bound;
 	float ratio;
 	int measured;
 	int error;
@@ -4844,6 +4858,19 @@ flex_relay_column_item(
 		return 0;
 	frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 	width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
+	sizing = child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
+	if (child->style->max_width.unit == CSS_UNIT_PX ||
+	    (css_length_relative(&child->style->max_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+		bound = flex_length(&child->style->max_width, box->width) - sizing;
+		if (width > bound)
+			width = bound;
+	}
+	if (child->style->min_width.unit == CSS_UNIT_PX ||
+	    (css_length_relative(&child->style->min_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+		bound = flex_length(&child->style->min_width, box->width) - sizing;
+		if (width < bound)
+			width = bound;
+	}
 	if (width < 0)
 		width = 0;
 
@@ -5462,12 +5489,18 @@ flex_place_line(
 			frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 			child->width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
 			sizing = child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
-			if (child->style->max_width.unit == CSS_UNIT_PX &&
-			    child->width > layout_from_px(child->style->max_width.value) - sizing)
-				child->width = layout_from_px(child->style->max_width.value) - sizing;
-			if (child->style->min_width.unit == CSS_UNIT_PX &&
-			    child->width < layout_from_px(child->style->min_width.value) - sizing)
-				child->width = layout_from_px(child->style->min_width.value) - sizing;
+			if (child->style->max_width.unit == CSS_UNIT_PX ||
+			    (css_length_relative(&child->style->max_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+				limit = flex_length(&child->style->max_width, box->width) - sizing;
+				if (child->width > limit)
+					child->width = limit;
+			}
+			if (child->style->min_width.unit == CSS_UNIT_PX ||
+			    (css_length_relative(&child->style->min_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+				limit = flex_length(&child->style->min_width, box->width) - sizing;
+				if (child->width < limit)
+					child->width = limit;
+			}
 			if (child->width < 0)
 				child->width = 0;
 			cross_outer = flex_cross_outer(child, row);
@@ -5701,6 +5734,9 @@ flex_baseline_above(
 		    item->border[CSS_BOTTOM] - baseline;
 		last = !last;
 	}
+	/* wrap-reverse swaps cross-start and cross-end, so first-baseline aligns to the far edge and last-baseline to the near edge. */
+	if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
+		last = !last;
 	*above = item->margin[CSS_TOP] + baseline;
 	return last ? 2 : 1;
 }

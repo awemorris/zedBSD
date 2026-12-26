@@ -511,7 +511,7 @@ struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
 	unsigned char writable;
-	/* Whether the box's node was an element when the box was made (a tree keeps no node alive: the collector may free it later, and only the pointer is compared then). */
+	/* Whether the box's node was an element when the box was made (a tree keeps no node alive itself: a page does those of its layout, but once a new tree is being made of a previous one, only the pointer of a previous box's node is compared). */
 	unsigned char node_element;
 	/* Whether the box has content-visibility hidden and its content was made anyway (in a tree built to answer a script's question), laid out as a contained box. */
 	unsigned char unskipped;
@@ -567,6 +567,8 @@ struct layout_box {
 	/* The alignment written safe: an overflowing box starts at the area's start instead. */
 	int static_x_safe;
 	int static_y_safe;
+	/* The box is out of the flow and stands right before inline content that follows a block: at the start of its lines. */
+	int static_before_lines;
 	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
 	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */

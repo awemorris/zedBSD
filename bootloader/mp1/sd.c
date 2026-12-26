@@ -70,9 +70,13 @@
 /*
  * The fastest card clocks the loader uses.  The controller divides the
  * peripheral clock: rate = source / (2 * (divider + 1)).
+ *
+ * A card answers from the falling edge and the controller samples on the next
+ * rising edge.  The transfer limit is below the 25 MHz of the card, so that the
+ * answer has time to come back over the board: 16.7 MHz from a 100 MHz source.
  */
 #define SD_HZ_IDENTIFY		400000U
-#define SD_HZ_TRANSFER		25000000U
+#define SD_HZ_TRANSFER		17000000U
 
 /*
  * The hardware time limits in card clocks: a command without data or busy
@@ -141,7 +145,7 @@ static void sd_recover(const struct mp1_sd_card *card);
 /*
  * Initializes the card from a controller in any state.
  *
- * The card is left selected, four bits wide, at no more than 25 MHz.  A lost
+ * The card is left selected, four bits wide, at no more than 17 MHz.  A lost
  * or damaged response is not fatal: the whole sequence starts over, from the
  * reset of the controller, up to three times.
  */

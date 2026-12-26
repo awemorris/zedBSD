@@ -332,7 +332,7 @@ confirms the licenses of the selected firmware packages.
 | `rpi4` | arm64 / rpi4 | The Raspberry Pi firmware (`start4.elf` and others) reads the kernel (the flat binary `vmunix`) from the FAT partition of the SD card. `config.txt`, `cmdline.txt` and the device tree are generated | `make-rpi4-ufs-root-hdd-image.py` (`make-rpi4-hdd-image.py` builds an MBR/FAT32 boot partition, and the UFS root and swap are added) |
 | `rpi5` | arm64 / rpi5 | The EEPROM bootloader reads `config.txt`, the kernel and the device tree from FAT | Same tool as `rpi4` |
 | `vf2` | riscv64 / vf2 | The vendor U-Boot loads `BOOTRISCV64.EFI` from the EFI system partition. `boot.scr`, `uEnv.txt` and the device tree are also placed | `platform-vf2/tools/make-vf2-hdd-image.py` |
-| `mp1` | riscv64 / mp1 | The SoC's boot ROM starts the loader of `bootloader/mp1/` from the first blocks of the SD card; the loader takes the SBI firmware (`bootloader/sbi/`), the device tree, the kernel and the initial ramdisk from the card's FAT32 partition | `platform-mp1/tools/make-mp1-image.py` (MBR; FAT32 boot partition, UFS root, swap) |
+| `mp1` | riscv64 / mp1 | The SoC's boot ROM starts the loader of `bootloader/mp1/` from the first blocks of the SD card; the loader takes the SBI firmware (`bootloader/sbi/`), the device tree, the kernel and the initial ramdisk from the card's FAT32 partition | `platform-mp1/tools/make-mp1-image.py` (GPT; FAT32 boot partition, UFS root, swap) |
 | `macppc32` | ppc32 / mac99 | Open Firmware boots the kernel (`\vmunix`) from the CHRP script (`\ppc\bootinfo.txt`) on the HFS boot partition. No loader is built | `make-macppc32-image.py` (Apple partition map, HFS, UFS, swap) |
 | `macppc64` | ppc64 / macppc64 | Same form as `macppc32`. A 32-bit ELF container (`vmunix.elf32`) is handed to Open Firmware | `make-macppc32-image.py` |
 | `mac68k` | m68k / mac68k | The ROM reads the boot block through the disk driver, and the second stage `zedboot` reads the kernel (`bootloader/mac68k/`) | `make-mac68k-image.py` (Apple partition map, HFS, UFS, swap). It contains no disk driver; the one installed by Apple's tools is used |
@@ -380,17 +380,17 @@ platform).
 
 ### 4.4 The SD card of mp1
 
-The card has an MBR, not a GPT: the boot ROM's header is in block 0 and the two stages of the loader are in blocks 1
-to 2015 (`bootloader/mp1/README.md`), where a GPT would put its entries. Partition 1 is a FAT32 volume of
-`MP1_BOOT_MIB` MiB (256 by default, at least 129), partition 2 the UFS root (`ROOT_MIB`) and partition 3 the swap
-(`SWAP_MIB`; `0` leaves it out).
+The card has a GPT: the boot ROM's header is in block 0, its copy in block 64, and the two stages of the loader are
+in blocks 65 to 2015, behind the GPT's entries (`bootloader/mp1/README.md`). Partition 1 (`mp1-boot`) is a FAT32
+volume of `MP1_BOOT_MIB` MiB (256 by default, at least 129), partition 2 (`zedBSD-root-sd`) the UFS root (`ROOT_MIB`)
+and partition 3 (`zedBSD-swap`) the swap (`SWAP_MIB`; `0` leaves it out). The first usable block is 2048.
 
 Another computer can replace the files of the FAT32 partition: `sbi.bin`, `mp1.dtb`, `vmunix`, `zedbsd.cfg` and
 `ramdisk.img`. The loader takes `sbi.bin` up to 1 MiB, and checks only the file's size: a replacement firmware must
 also keep its code, data, stack and heap within that 1 MiB while it runs, as the device tree follows it in memory.
 
-A partition tool that rewrites the card may erase blocks 0 to 2047, after which the card no longer starts; write the
-loader again with
+A partition tool that writes block 0 anew (`fdisk` `g` or `o`, `sgdisk -Z`) erases the boot ROM's header, after
+which the card no longer starts; write the loader again with
 
     bootloader/mp1/tools/mp1-stage.py install --stage1 $(BUILD)/mp1-loader/stage1.bin \
         --stage2 $(BUILD)/mp1-loader/stage2.bin CARD_IMAGE

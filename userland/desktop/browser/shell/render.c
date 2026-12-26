@@ -91,6 +91,9 @@ static void render_requeue(struct shell_render *render, uint32_t serial);
 static void render_tell(struct shell_render *render);
 static int render_frame_fit(struct shell_cpu_frame *frame, uint32_t width, uint32_t height);
 static void render_take_overlay(struct shell_render *render);
+static void render_picture_give(struct shell_render *render, struct shell_overlay *picture, int *changed, const uint32_t *pixels, uint32_t width, uint32_t height);
+static void render_picture_take(struct shell_overlay *mine, const struct shell_overlay *theirs, int *changed);
+static void render_strip_blit(const struct shell_overlay *strip, struct shell_cpu_frame *frame);
 static int render_overlay_fit(struct shell_overlay *overlay, uint32_t width, uint32_t height);
 static void render_overlay_blit(const struct shell_overlay *overlay, struct shell_cpu_frame *frame);
 
@@ -129,7 +132,9 @@ shell_render_init(
 
 /*
  * Takes the tab whose view's frames are drawn from now on (NULL for none),
- * on the window's thread: a frame_wake of any other tab is dropped.
+ * on the window's thread: a frame_wake of any other tab is dropped.  What
+ * was said of another tab's frames is forgotten: nothing is committed until
+ * the new tab's view commits, and no frame of the other waits to be shown.
  */
 void
 shell_render_select(
@@ -140,6 +145,10 @@ shell_render_select(
 	kl_mutex_lock(&render->lock);
 
 	render->tab = tab;
+	render->committed = 0;
+	render->has_commit = 0;
+	render->wake_us = 0U;
+	render->fresh = 0;
 
 	kl_mutex_unlock(&render->lock);
 }
@@ -202,6 +211,10 @@ shell_render_start(
 	render->present = present;
 	render->wake = wake;
 	render->wake_context = wake_context;
+
+	/* A thread started again (for another view) begins neither stopped nor ended. */
+	render->stop = 0;
+	render->ended = 0;
 
 	/* The thread. */
 	memset(&options, 0, sizeof(options));
@@ -304,32 +317,25 @@ shell_render_overlay(
 	uint32_t width,
 	uint32_t height)
 {
-	int error;
+	/* The card's picture. */
+	render_picture_give(render, &render->overlay, &render->overlay_changed, pixels, width, height);
+}
 
-	/* None is a size 0. */
-	if (pixels == NULL || width == 0U || height == 0U) {
-		width = 0U;
-		height = 0U;
-	}
-
-	/* The picture, copied under the lock, and the drawing thread told. */
-	kl_mutex_lock(&render->lock);
-
-	error = render_overlay_fit(&render->overlay, width, height);
-	if (error == 0) {
-		if (width != 0U)
-			memcpy(render->overlay.pixels, pixels, (size_t)width * (size_t)height * sizeof(uint32_t));
-		render->overlay_changed = 1;
-		kl_cond_broadcast(&render->changed);
-	}
-
-	kl_mutex_unlock(&render->lock);
-
-	/* Memory that ran out. */
-	if (error != 0) {
-		printf("ZBROWSER ERROR overlay error=%d\n", error);
-		fflush(stdout);
-	}
+/*
+ * Gives the drawing thread the row of tabs to draw along the top of every
+ * frame from now on, the page drawn below it (pixels NULL or a size 0:
+ * none, and the page is drawn over the whole frame), on the window's thread,
+ * the same way as shell_render_overlay.
+ */
+void
+shell_render_strip(
+	struct shell_render *render,
+	const uint32_t *pixels,
+	uint32_t width,
+	uint32_t height)
+{
+	/* The row's picture. */
+	render_picture_give(render, &render->strip, &render->strip_changed, pixels, width, height);
 }
 
 /*
@@ -498,6 +504,8 @@ shell_render_close(
 	/* The pictures copied over the frames. */
 	free(render->overlay.pixels);
 	free(render->drawn_overlay.pixels);
+	free(render->strip.pixels);
+	free(render->drawn_strip.pixels);
 
 	/* The condition and the lock, and nothing is held any more. */
 	kl_cond_destroy(&render->changed);
@@ -651,7 +659,7 @@ render_wait(
 		if (render->stop)
 			break;
 		due = 0;
-		if (render->committed || render->sized || render->overlay_changed || retry)
+		if (render->committed || render->sized || render->overlay_changed || render->strip_changed || retry)
 			due = 1;
 		if (!render->has_commit)
 			due = 0;
@@ -766,8 +774,16 @@ render_gpu(
 	/* The configure acknowledged before the first frame of its size; a newer one taken meanwhile is the next round's. */
 	if (round->configure) {
 		error = render_ask_ack(render, round->serial);
-		if (error == EINVAL || error == ECANCELED)
+		if (error == EINVAL)
 			return 0;
+
+		/* Stopped before the answer: the configure waits for the thread started next. */
+		if (error == ECANCELED) {
+			render_requeue(render, round->serial);
+			return 0;
+		}
+
+		/* A failed frame is drawn again. */
 		if (error != 0) {
 			render_requeue(render, round->serial);
 			*retry = 1;
@@ -791,7 +807,7 @@ render_gpu(
 	}
 
 	/* The frame, with the video placed before it is presented. */
-	result = shell_present_frame(present, render->view, &render->drawn_overlay, render->video, &serial);
+	result = shell_present_frame(present, render->view, &render->drawn_strip, &render->drawn_overlay, render->video, &serial);
 
 	/* The waits for an image are counted whether or not one came, so the statistics hear of them now. */
 	kl_mutex_lock(&render->lock);
@@ -961,6 +977,7 @@ render_cpu(
 {
 	struct shell_video_frame stolen;
 	struct shell_cpu_frame *frame;
+	uint32_t top;
 	unsigned drawn;
 	int older;
 	int error;
@@ -979,8 +996,13 @@ render_cpu(
 		return 1;
 	}
 
-	/* The page's latest committed frame (none yet is no frame). */
-	error = browser_view_render_pixels(render->view, frame->pixels, frame->width, frame->height,
+	/* The rows the row of tabs takes above the page (none where it would leave the page no rows). */
+	top = 0U;
+	if (render->drawn_strip.width != 0U && render->drawn_strip.height < frame->height)
+		top = render->drawn_strip.height;
+
+	/* The page's latest committed frame, below them (none yet is no frame). */
+	error = browser_view_render_pixels(render->view, frame->pixels + (size_t)top * frame->width, frame->width, frame->height - top,
 	    (size_t)frame->width * sizeof(uint32_t));
 	if (error == ENOENT)
 		return 0;
@@ -995,6 +1017,7 @@ render_cpu(
 
 	/* The video's layers this frame drew, which the window's thread places as it shows the frame. */
 	if (render->video != NULL) {
+		render->video->top = (int)top;
 		shell_video_cpu_layers(render->video, &frame->video);
 
 		/* A frame that was not shown is replaced by this one: its pictures come along unless this has newer ones. */
@@ -1010,6 +1033,10 @@ render_cpu(
 		if (older)
 			shell_video_cpu_merge(&stolen, &frame->video);
 	}
+
+	/* The row of tabs above the page. */
+	if (top != 0U)
+		render_strip_blit(&render->drawn_strip, frame);
 
 	/* The picture over it (the question's card), when there is one. */
 	render_overlay_blit(&render->drawn_overlay, frame);
@@ -1150,31 +1177,86 @@ render_frame_fit(
 	return 0;
 }
 
-/* Takes the window's picture over the frames into the drawing thread's own copy, when it changed. */
+/* Takes the window's pictures over the frames into the drawing thread's own copies, when they changed. */
 static void
 render_take_overlay(
 	struct shell_render *render)
 {
-	struct shell_overlay *mine;
-	int error;
-
-	/* The window's picture, copied under the lock. */
-	mine = &render->drawn_overlay;
+	/* The card and the row, copied under the lock. */
 	kl_mutex_lock(&render->lock);
 
-	error = 0;
-	if (render->overlay_changed) {
-		error = render_overlay_fit(mine, render->overlay.width, render->overlay.height);
-		if (error == 0 && mine->width != 0U)
-			memcpy(mine->pixels, render->overlay.pixels, (size_t)mine->width * (size_t)mine->height * sizeof(uint32_t));
-		render->overlay_changed = 0;
+	render_picture_take(&render->drawn_overlay, &render->overlay, &render->overlay_changed);
+	render_picture_take(&render->drawn_strip, &render->strip, &render->strip_changed);
+
+	kl_mutex_unlock(&render->lock);
+}
+
+/* Copies a picture of the window's into the drawing thread's own, when it changed (under the lock). */
+static void
+render_picture_take(
+	struct shell_overlay *mine,
+	const struct shell_overlay *theirs,
+	int *changed)
+{
+	int error;
+
+	/* The same picture as before. */
+	if (!*changed)
+		return;
+
+	/* Taken. */
+	*changed = 0;
+
+	/* Its memory and its words; memory that ran out leaves no picture. */
+	error = render_overlay_fit(mine, theirs->width, theirs->height);
+	if (error != 0) {
+		mine->width = 0U;
+		return;
+	}
+
+	/* Its pixels, where it has any. */
+	if (mine->width != 0U)
+		memcpy(mine->pixels, theirs->pixels, (size_t)mine->width * (size_t)mine->height * sizeof(uint32_t));
+}
+
+/* Copies a picture for the drawing thread and tells it, on the window's thread. */
+static void
+render_picture_give(
+	struct shell_render *render,
+	struct shell_overlay *picture,
+	int *changed,
+	const uint32_t *pixels,
+	uint32_t width,
+	uint32_t height)
+{
+	int error;
+
+	/* None is a size 0. */
+	if (pixels == NULL || width == 0U || height == 0U) {
+		width = 0U;
+		height = 0U;
+	}
+
+	/* The picture, copied under the lock, and the drawing thread told. */
+	kl_mutex_lock(&render->lock);
+
+	error = render_overlay_fit(picture, width, height);
+	if (error == 0) {
+		if (width != 0U)
+			memcpy(picture->pixels, pixels, (size_t)width * (size_t)height * sizeof(uint32_t));
+
+		/* The drawing thread has a new picture. */
+		*changed = 1;
+		kl_cond_broadcast(&render->changed);
 	}
 
 	kl_mutex_unlock(&render->lock);
 
-	/* Memory that ran out leaves no picture. */
-	if (error != 0)
-		mine->width = 0U;
+	/* Memory that ran out. */
+	if (error != 0) {
+		printf("ZBROWSER ERROR overlay error=%d\n", error);
+		fflush(stdout);
+	}
 }
 
 /* Makes a picture's memory hold a size (0: none, the memory kept); 0, or ENOMEM. */
@@ -1229,5 +1311,34 @@ render_overlay_blit(
 	for (row = 0; row < place.height; row++) {
 		memcpy(frame->pixels + (size_t)(place.y + row) * frame->width + (size_t)place.x,
 		    overlay->pixels + (size_t)row * overlay->width, (size_t)place.width * sizeof(uint32_t));
+	}
+}
+
+/*
+ * Copies the row of tabs over the top rows of a CPU's frame.  A row
+ * narrower than the frame (one not drawn again yet after a resize) is
+ * carried on with each line's last word.
+ */
+static void
+render_strip_blit(
+	const struct shell_overlay *strip,
+	struct shell_cpu_frame *frame)
+{
+	uint32_t *line;
+	uint32_t width;
+	uint32_t row;
+	uint32_t column;
+
+	/* The part of the row's width that the frame has. */
+	width = strip->width;
+	if (width > frame->width)
+		width = frame->width;
+
+	/* Each line of it. */
+	for (row = 0U; row < strip->height && row < frame->height; row++) {
+		line = frame->pixels + (size_t)row * frame->width;
+		memcpy(line, strip->pixels + (size_t)row * strip->width, (size_t)width * sizeof(uint32_t));
+		for (column = width; column < frame->width; column++)
+			line[column] = line[width - 1U];
 	}
 }

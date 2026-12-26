@@ -23,6 +23,15 @@
 /* What stands for a hyphen that may be a minus sign (no code point). */
 #define LINEBREAK_MINUS		(0x80000000U | '-')
 
+/* What stands for the second Regional Indicator of a completed flag pair (no code point). */
+#define LINEBREAK_RI_PAIR	0x80000001U
+
+/* Inclusive Unicode code point range for binary search in line-break tables. */
+struct linebreak_range {
+	uint32_t first;
+	uint32_t last;
+};
+
 /*
  * Hangul line-break classes (UAX #14 LB26): leading, vowel and trailing
  * jamo, and two-jamo or three-jamo precomposed syllables.
@@ -38,6 +47,11 @@ enum linebreak_hangul_class {
 
 static int linebreak_is_cjk(uint32_t c);
 static int linebreak_is_cjk_letter(uint32_t c);
+static int linebreak_is_emoji(uint32_t c);
+static int linebreak_is_ri(uint32_t c);
+static int linebreak_is_emoji_extend(uint32_t c);
+static int linebreak_joins_ideograph(uint32_t before, uint32_t after);
+static int linebreak_is_ideographic(uint32_t c);
 static enum linebreak_hangul_class linebreak_hangul_class(uint32_t c);
 static int linebreak_hangul_no_break(enum linebreak_hangul_class before, enum linebreak_hangul_class after);
 static int linebreak_no_break_before(uint32_t c);
@@ -107,6 +121,14 @@ text_break_between(
 	if (linebreak_beside_dash(before, after))
 		return 1;
 
+	/* Never break before emoji modifiers, VS16, or combining enclosing keycap (UAX #14 LB9, LB30b). */
+	if (linebreak_is_emoji_extend(after))
+		return 0;
+
+	/* Never break inside a two-character Regional Indicator flag pair (UAX #14 LB30a). */
+	if (linebreak_is_ri(before) && linebreak_is_ri(after))
+		return 0;
+
 	/* Never break inside a Hangul syllable sequence (UAX #14 LB26). */
 	hangul_before = linebreak_hangul_class(before);
 	hangul_after = linebreak_hangul_class(after);
@@ -114,14 +136,18 @@ text_break_between(
 	if (forbidden)
 		return 0;
 
-	/* Between CJK or Hangul characters, or between one and other text. */
+	/* Between CJK, Hangul, or emoji/flag characters, or between one and other text. */
 	cjk_before = linebreak_is_cjk(before);
 	cjk_after = linebreak_is_cjk(after);
 	if (cjk_before || cjk_after ||
 	    hangul_before != LINEBREAK_HANGUL_NONE ||
-	    hangul_after != LINEBREAK_HANGUL_NONE) {
+	    hangul_after != LINEBREAK_HANGUL_NONE ||
+	    before == LINEBREAK_RI_PAIR ||
+	    linebreak_is_ri(before) || linebreak_is_ri(after) ||
+	    (before >= 0x1f3fbU && before <= 0x1f3ffU) ||
+	    linebreak_is_emoji(before) || linebreak_is_emoji(after)) {
 		space = text_is_space(after);
-		if (!space && after != '-')
+		if (!space && after != '-' && !linebreak_joins_ideograph(before, after))
 			return 1;
 	}
 
@@ -129,12 +155,22 @@ text_break_between(
 	return 0;
 }
 
-/* Gives what stands for a code point before the next: a sign's stand-in for a hyphen that follows no ASCII letter or digit. */
+/* Gives what stands for a code point before the next: tracks flag pairs, LB9 combining marks, and minus-like hyphens. */
 uint32_t
 text_break_previous(
 	uint32_t before,
 	uint32_t code_point)
 {
+	/* A second Regional Indicator completes a flag pair so a break may follow it. */
+	if (linebreak_is_ri(code_point)) {
+		if (linebreak_is_ri(before))
+			return LINEBREAK_RI_PAIR;
+		return code_point;
+	}
+
+	/* VS16, the combining enclosing keycap and the tags of a flag inherit the base character's line-break class (UAX #14 LB9). */
+	if (code_point == 0xfe0fU || code_point == 0x20e3U || (code_point >= 0xe0020U && code_point <= 0xe007fU))
+		return before;
 	if (code_point != '-' || (before >= '0' && before <= '9') || ((before | 0x20U) >= 'a' && (before | 0x20U) <= 'z'))
 		return code_point;
 	return LINEBREAK_MINUS;
@@ -229,6 +265,182 @@ linebreak_is_cjk(
 
 	/* Anything else is not CJK. */
 	return 0;
+}
+
+/*
+ * Emoji code points with UAX #14 Line_Break class ID or EB.
+ *
+ * Generated from Unicode 15.1.0 data (/usr/share/unicode/emoji/emoji-data.txt
+ * Extended_Pictographic intersected with /usr/share/unicode/LineBreak.txt
+ * classes ID and EB) by merging contiguous code points into sorted inclusive
+ * ranges.
+ */
+static const struct linebreak_range linebreak_emoji_ranges[] = {
+	{ 0x231aU, 0x231bU },
+	{ 0x23f0U, 0x23f3U },
+	{ 0x2600U, 0x2603U },
+	{ 0x2614U, 0x2615U },
+	{ 0x2618U, 0x2618U },
+	{ 0x261aU, 0x261fU },
+	{ 0x2639U, 0x263bU },
+	{ 0x2668U, 0x2668U },
+	{ 0x267fU, 0x267fU },
+	{ 0x26bdU, 0x26c8U },
+	{ 0x26cdU, 0x26cdU },
+	{ 0x26cfU, 0x26d1U },
+	{ 0x26d3U, 0x26d4U },
+	{ 0x26d8U, 0x26d9U },
+	{ 0x26dcU, 0x26dcU },
+	{ 0x26dfU, 0x26e1U },
+	{ 0x26eaU, 0x26eaU },
+	{ 0x26f1U, 0x26f5U },
+	{ 0x26f7U, 0x26faU },
+	{ 0x26fdU, 0x2704U },
+	{ 0x2708U, 0x270dU },
+	{ 0x2764U, 0x2764U },
+	{ 0x3030U, 0x3030U },
+	{ 0x303dU, 0x303dU },
+	{ 0x3297U, 0x3297U },
+	{ 0x3299U, 0x3299U },
+	{ 0x1f000U, 0x1f0ffU },
+	{ 0x1f10dU, 0x1f10fU },
+	{ 0x1f16dU, 0x1f16fU },
+	{ 0x1f1adU, 0x1f1e5U },
+	{ 0x1f201U, 0x1f20fU },
+	{ 0x1f21aU, 0x1f21aU },
+	{ 0x1f22fU, 0x1f22fU },
+	{ 0x1f232U, 0x1f23aU },
+	{ 0x1f23cU, 0x1f23fU },
+	{ 0x1f249U, 0x1f39bU },
+	{ 0x1f39eU, 0x1f3b4U },
+	{ 0x1f3b7U, 0x1f3bbU },
+	{ 0x1f3bdU, 0x1f3faU },
+	{ 0x1f400U, 0x1f49fU },
+	{ 0x1f4a1U, 0x1f4a1U },
+	{ 0x1f4a3U, 0x1f4a3U },
+	{ 0x1f4a5U, 0x1f4aeU },
+	{ 0x1f4b0U, 0x1f4b0U },
+	{ 0x1f4b3U, 0x1f4ffU },
+	{ 0x1f507U, 0x1f516U },
+	{ 0x1f525U, 0x1f531U },
+	{ 0x1f54aU, 0x1f5d3U },
+	{ 0x1f5dcU, 0x1f5f3U },
+	{ 0x1f5faU, 0x1f64fU },
+	{ 0x1f680U, 0x1f6ffU },
+	{ 0x1f774U, 0x1f77fU },
+	{ 0x1f7d5U, 0x1f7ffU },
+	{ 0x1f80cU, 0x1f80fU },
+	{ 0x1f848U, 0x1f84fU },
+	{ 0x1f85aU, 0x1f85fU },
+	{ 0x1f888U, 0x1f88fU },
+	{ 0x1f8aeU, 0x1f8ffU },
+	{ 0x1f90cU, 0x1f93aU },
+	{ 0x1f93cU, 0x1f945U },
+	{ 0x1f947U, 0x1f9ffU },
+	{ 0x1fa54U, 0x1faffU },
+	{ 0x1fc00U, 0x1fffdU }
+};
+
+/* Tells whether a code point is an emoji with ideographic or emoji-base line-break behavior. */
+static int
+linebreak_is_emoji(
+	uint32_t c)
+{
+	size_t low;
+	size_t high;
+	size_t mid;
+
+	/* Rejects code points below the lowest range quickly. */
+	if (c < 0x231aU)
+		return 0;
+
+	/* Binary search over the sorted Unicode ranges. */
+	low = 0U;
+	high = sizeof(linebreak_emoji_ranges) / sizeof(linebreak_emoji_ranges[0]);
+	while (low < high) {
+		mid = low + (high - low) / 2U;
+		if (c < linebreak_emoji_ranges[mid].first)
+			high = mid;
+		else if (c > linebreak_emoji_ranges[mid].last)
+			low = mid + 1U;
+		else
+			return 1;
+	}
+
+	/* Not in the emoji table. */
+	return 0;
+}
+
+/* Tells whether a code point is a Unicode Regional Indicator symbol. */
+static int
+linebreak_is_ri(
+	uint32_t c)
+{
+	return c >= 0x1f1e6U && c <= 0x1f1ffU;
+}
+
+/* Tells whether a code point extends an emoji sequence and must not break before it. */
+static int
+linebreak_is_emoji_extend(
+	uint32_t c)
+{
+	if (c >= 0x1f3fbU && c <= 0x1f3ffU)
+		return 1;
+	if (c == 0xfe0fU || c == 0x20e3U || (c >= 0xe0020U && c <= 0xe007fU))
+		return 1;
+	return 0;
+}
+
+/*
+ * Tells whether an ideograph or an emoji stays with the character beside it:
+ * a quotation mark on either side (UAX #14 LB19), a vertical bar or a zero
+ * width space after it (LB21, LB7), a currency, plus or backslash sign before
+ * it and a percent, degree or cent sign after it (LB23a).
+ */
+static int
+linebreak_joins_ideograph(
+	uint32_t before,
+	uint32_t after)
+{
+	/* The marks that stay whatever is on the other side. */
+	if (linebreak_is_quote(before) || linebreak_is_quote(after) || after == '|' || after == 0x200bU)
+		return 1;
+
+	/* The signs before a number, and those after one. */
+	switch (before) {
+	case '$':
+	case '+':
+	case '\\':
+	case 0x00a3U:	/* pound sign */
+	case 0x00a5U:	/* yen sign */
+	case 0x20acU:	/* euro sign */
+	case 0xff04U:	/* fullwidth dollar sign */
+		return linebreak_is_ideographic(after);
+	default:
+		break;
+	}
+	switch (after) {
+	case '%':
+	case 0x00a2U:	/* cent sign */
+	case 0x00b0U:	/* degree sign */
+	case 0x2030U:	/* per mille sign */
+	case 0xff05U:	/* fullwidth percent sign */
+		return linebreak_is_ideographic(before);
+	default:
+		break;
+	}
+
+	/* Nothing else keeps them together. */
+	return 0;
+}
+
+/* Tells whether a code point is an ideograph, a kana, a hangul syllable or an emoji with its modifier (not a flag's half). */
+static int
+linebreak_is_ideographic(
+	uint32_t c)
+{
+	return linebreak_is_cjk_letter(c) || linebreak_hangul_class(c) != LINEBREAK_HANGUL_NONE || linebreak_is_emoji(c) ||
+	    (c >= 0x1f3fbU && c <= 0x1f3ffU);
 }
 
 /* Tells whether a CJK code point is a letter (an ideograph, kana, hangul or a fullwidth letter or digit), not punctuation. */

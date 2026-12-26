@@ -230,14 +230,16 @@
     }
   }
   function fillHeaders(self, init) {
+    var i, p;
     if (init === undefined || init === null) return;
     if (init instanceof Headers) {
       // A guarded object takes the entries as append does, which drops the forbidden ones and (here) any a Headers object
       // would refuse; an unguarded one copies them as they are.
-      init._list.forEach(function (p) {
-        if (self._guard === 'none') { headersPush(self, p[0], p[1]); return; }
+      for (i = 0; i < init._list.length; i++) {
+        p = init._list[i];
+        if (self._guard === 'none') { headersPush(self, p[0], p[1]); continue; }
         try { headersAppend(self, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
-      });
+      }
       return;
     }
     if (typeof init[Symbol.iterator] === 'function') {
@@ -910,7 +912,7 @@
   }
   class Request {
     constructor(input, init = undefined) {
-      var src = input instanceof Request ? input : null, b, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
+      var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
       var givenBody, givenCache, givenCredentials, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,
           givenReferrerPolicy, givenSignal;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
@@ -956,7 +958,21 @@
       headers = requestHeaders(givenHeaders !== undefined ? givenHeaders : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
-      b = givenBody !== undefined ? extractBody(givenBody) : (src ? { src: src._body, type: null } : { src: null, type: null });
+      if (givenBody !== undefined) {
+        if (STREAMS && STREAMS.is(givenBody)) {
+          if (STREAMS.unusable(givenBody)) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Request body object should not be disturbed or locked");
+          stream = givenBody;
+          b = { src: STREAM_BODY, type: null };
+        } else {
+          b = extractBody(givenBody);
+        }
+      } else if (src && src._body !== null) {
+        if (src._used || (src._stream && (src._stream.locked || src._stream._disturbed)))
+          throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
+        b = { src: src._body, type: null };
+      } else {
+        b = { src: null, type: null };
+      }
       if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))
@@ -968,12 +984,12 @@
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
-      hidden(this, '_stream', null);
+      hidden(this, '_stream', stream);
       hidden(this, '_owned', false);
       hidden(this, '_cloned', false);
       hidden(this, '_aborted', false);
       hidden(this, '_abortReason', undefined);
-      if (src && b.src !== null && givenBody === undefined) src._cloned = this._cloned = true;
+      if (src && b.src !== null && givenBody === undefined) this._cloned = true;
       credentials = givenCredentials !== undefined ? givenCredentials : (src ? SAFE_STRING(src._credentials) : 'same-origin');
       hidden(this, '_credentials', credentials);
       hidden(this, '_mode', mode);
@@ -995,6 +1011,18 @@
       // A request that may outlive its page has its whole body at once.
       if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
+      // Only after every check succeeds is the source Request's body marked used/transferred.
+      if (src && src._body !== null) {
+        if (givenBody === undefined && src._body === STREAM_BODY) {
+          this._stream = src._stream;
+          src._stream = null;
+          src._body = '';
+        } else if (src._stream) {
+          if (!src._stream.locked) src._stream.getReader();
+          src._stream._disturbed = true;
+        }
+        src._used = true;
+      }
     }
     get url() { return this._url; }
     get method() { return this._method; }
@@ -1009,7 +1037,37 @@
     get keepalive() { return this._keepalive; }
     get destination() { return ''; }
     get integrity() { return ''; }
-    clone() { return new Request(this); }
+    clone() {
+      var r, branches;
+      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))
+        throw new SAFE_TYPE_ERROR("Failed to execute 'clone' on 'Request': Request body is already used");
+      r = OBJECT_CREATE(Request.prototype);
+      hidden(r, '_url', this._url);
+      hidden(r, '_method', this._method);
+      hidden(r, '_headers', requestHeaders(this._headers, this._headers._guard));
+      hidden(r, '_body', this._body);
+      hidden(r, '_used', false);
+      hidden(r, '_stream', null);
+      hidden(r, '_owned', false);
+      hidden(r, '_cloned', this._body !== null);
+      hidden(r, '_aborted', false);
+      hidden(r, '_abortReason', undefined);
+      hidden(r, '_credentials', this._credentials);
+      hidden(r, '_mode', this._mode);
+      hidden(r, '_cache', this._cache);
+      hidden(r, '_redirect', this._redirect);
+      hidden(r, '_referrer', this._referrer);
+      hidden(r, '_referrerPolicy', this._referrerPolicy);
+      hidden(r, '_signal', this._signal);
+      hidden(r, '_keepalive', this._keepalive);
+      if (this._body !== null) this._cloned = true;
+      if (this._body === STREAM_BODY) {
+        branches = STREAMS.tee(this._stream);
+        this._stream = branches[0];
+        r._stream = branches[1];
+      }
+      return r;
+    }
   }
   bodyMixin(Request);
   tag(Request, 'Request');

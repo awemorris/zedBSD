@@ -4928,6 +4928,7 @@ box_build_child(
 	struct layout_box *text_box;
 	struct layout_box *target;
 	uint16_t saved[8];
+	uint16_t *units;
 	size_t saved_length;
 	int64_t started;
 	int error;
@@ -4972,7 +4973,13 @@ box_build_child(
 	text_box = box_new(tree, LAYOUT_TEXT, child, style, LAYOUT_WRITABLE_NO);
 	if (text_box == NULL)
 		return ENOMEM;
-	text_box->text = text->data.data;
+
+	/* The characters are copied into the tree's arena: the tree is read after a script changed the node's, until the next layout. */
+	units = wb_arena_alloc(&tree->arena, text->data.length * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	memcpy(units, text->data.data, text->data.length * sizeof(uint16_t));
+	text_box->text = units;
 	text_box->text_length = text->data.length;
 	box_append(box, text_box);
 	if (tree->construct_profile)
@@ -5687,7 +5694,8 @@ box_styles_paint_same(
 
 	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
 	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
-	    style->outline_style_declared != with->outline_style_declared)
+	    style->outline_style_declared != with->outline_style_declared ||
+	    style->outline_style_auto != with->outline_style_auto)
 		return 0;
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
@@ -5756,6 +5764,7 @@ box_patch_colors(
 	style->outline_width_cascaded = from->outline_width_cascaded;
 	style->outline_style = from->outline_style;
 	style->outline_style_declared = from->outline_style_declared;
+	style->outline_style_auto = from->outline_style_auto;
 	style->outline_offset = from->outline_offset;
 	style->current_colors = from->current_colors;
 	memcpy(style->radius, from->radius, sizeof(style->radius));
@@ -6487,11 +6496,13 @@ box_fix_children(
 	int seen_block;
 	int lead_text;
 	struct layout_box *scan;
+	struct layout_box *waiting;
 
 	/* Looks at the kinds of children (those out of the flow and floats count as neither). */
 	has_block = 0;
 	has_inline = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		child->static_before_lines = 0;
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
 		inline_level = box_is_inline_level(child);
@@ -6577,6 +6588,7 @@ box_fix_children(
 	}
 	seen_block = 0;
 	lead_text = 0;
+	waiting = NULL;
 
 	/* The text of a cut box before its first block continues its parent's line, so the whitespace in it is kept. */
 	if (split) {
@@ -6600,6 +6612,8 @@ box_fix_children(
 				box_append(anonymous, child);
 			} else {
 				box_append(box, child);
+				if (waiting == NULL)
+					waiting = child;
 			}
 
 			/* On to the next child. */
@@ -6610,6 +6624,7 @@ box_fix_children(
 		/* A block ends the anonymous block before it. */
 		if (!inline_level) {
 			anonymous = NULL;
+			waiting = NULL;
 			seen_block = 1;
 			box_append(box, child);
 			child = next;
@@ -6629,6 +6644,10 @@ box_fix_children(
 			if (anonymous == NULL)
 				return ENOMEM;
 			anonymous->children_inline = 1;
+
+			/* The boxes out of the flow since the last block stand where its lines start. */
+			for (; waiting != NULL; waiting = waiting->next)
+				waiting->static_before_lines = 1;
 			box_append(box, anonymous);
 		}
 

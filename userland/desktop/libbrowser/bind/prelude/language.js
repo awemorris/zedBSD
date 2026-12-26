@@ -3,13 +3,6 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- Language additions
-  if (!Object.fromEntries) {
-    hidden(Object, 'fromEntries', function fromEntries(entries) {
-      var o = {}, e;
-      for (e of entries) o[e[0]] = e[1];
-      return o;
-    });
-  }
   if (!String.prototype.matchAll) {
     hidden(String.prototype, 'matchAll', function matchAll(re) {
       var s = String(this), r, out = [], m;
