@@ -27069,6 +27069,8 @@ cascade_animation_length(
 	case CSS_PROP_OFFSET_DISTANCE:
 		*nonnegative = 0;
 		return &style->offset_distance;
+	case CSS_PROP_TAB_SIZE:
+		return &style->tab_size;
 	default:
 		return NULL;
 	}
