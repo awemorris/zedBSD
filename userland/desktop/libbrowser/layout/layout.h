@@ -1909,6 +1909,10 @@ struct layout_box *layout_rendered_legend(const struct layout_box *box);
 /* Tells whether a box starts a block formatting context of its own (block.c). */
 int layout_owns_context(const struct layout_box *box);
 
+/* Resolves stretch content sizes against a definite room or height (block.c). */
+layout_unit layout_stretch_width(const struct layout_box *box, layout_unit room);
+layout_unit layout_stretch_height(const struct layout_box *box, layout_unit containing_height);
+
 /* Collapsed vertical margin helpers and empty-block pass-through check (block.c). */
 struct layout_margin_collapse layout_margin_from(layout_unit margin);
 struct layout_margin_collapse layout_margin_zero(void);

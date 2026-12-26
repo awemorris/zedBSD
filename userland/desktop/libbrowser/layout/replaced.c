@@ -163,8 +163,12 @@ layout_replaced_size(
 	/* A percentage width has no basis while the content is measured in a very wide room: it is auto there. */
 	if (containing_width >= LAYOUT_MEASURE_ROOM && css_length_relative(&box->style->width))
 		width_given = 0;
-	if (width_given)
+	if (width_given) {
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
+	} else if (box->style->width.unit == CSS_UNIT_STRETCH && containing_width < LAYOUT_MEASURE_ROOM) {
+		width = layout_stretch_width(box, room);
+		width_given = 1;
+	}
 
 	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
 	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
@@ -179,14 +183,18 @@ layout_replaced_size(
 		width_given = 1;
 	}
 
-	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
+	/* The height: the style's (a percentage or stretch only with a definite containing height), or the attribute's. */
 	height = 0;
 	height_given = 0;
 	if (box->style->height.unit == CSS_UNIT_PX ||
-	    (css_length_relative(&box->style->height) && height_definite))
+	    (css_length_relative(&box->style->height) && height_definite)) {
 		height_given = replaced_length(&box->style->height, containing_height, &height);
-	if (height_given)
-		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
+		if (height_given)
+			height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
+	} else if (box->style->height.unit == CSS_UNIT_STRETCH && height_definite) {
+		height = layout_stretch_height(box, containing_height);
+		height_given = 1;
+	}
 
 	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
 	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
@@ -432,6 +440,16 @@ layout_replaced_size(
 				max_width = 0;
 		}
 	}
+	/* Stretch limits resolve directly to content-box sizes regardless of box-sizing. */
+	if (box->style->min_width.unit == CSS_UNIT_STRETCH && containing_width < LAYOUT_MEASURE_ROOM)
+		min_width = layout_stretch_width(box, room);
+	if (box->style->max_width.unit == CSS_UNIT_STRETCH && containing_width < LAYOUT_MEASURE_ROOM)
+		max_width = layout_stretch_width(box, room);
+	if (box->style->min_height.unit == CSS_UNIT_STRETCH && height_definite)
+		min_height = layout_stretch_height(box, containing_height);
+	if (box->style->max_height.unit == CSS_UNIT_STRETCH && height_definite)
+		max_height = layout_stretch_height(box, containing_height);
+
 	if (max_width >= 0 && max_width < min_width)
 		max_width = min_width;
 	if (max_height >= 0 && max_height < min_height)
