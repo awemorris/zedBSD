@@ -474,10 +474,16 @@ layout_replaced_size(
 			height = max_height;
 		}
 
-		/* The minimums hold each side, and carry the side that was not given along through the ratio. */
+		/*
+		 * The minimums hold each side, and carry the side that was not given along through the ratio; a height min-width
+		 * carries still stops at max-height.
+		 */
 		if (width < min_width) {
-			if (!height_given && width > 0 && (has_ratio || ratio_override))
+			if (!height_given && width > 0 && (has_ratio || ratio_override)) {
 				height = (layout_unit)replaced_follow(height, min_width, width, view_inverse);
+				if (max_height >= 0 && height > max_height)
+					height = max_height;
+			}
 			width = min_width;
 		}
 		if (height < min_height) {
