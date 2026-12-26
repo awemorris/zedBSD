@@ -114,6 +114,18 @@
   function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
   var STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
   var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase), STRING_TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
+  var STRING_REPEAT = UNCURRY(String.prototype.repeat);
+  // Each match of a global expression replaced with what by gives for it.  The expression runs by the built-in exec, so that no
+  // text is handed to a method a page may replace.
+  function substitute(re, s, by) {
+    var out = '', from = 0, m;
+    while ((m = REGEXP_EXEC(re, s)) !== null) {
+      out += STRING_SLICE(s, from, m.index) + by(m[0]);
+      from = re.lastIndex;
+    }
+    return out + STRING_SLICE(s, from);
+  }
+  function blank() { return ' '; }
   // What the loader of import() uses (a page may replace these globals while a script of it is running).
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
   // What the prelude's own interfaces construct their objects and round their numbers with (a page may replace these globals).

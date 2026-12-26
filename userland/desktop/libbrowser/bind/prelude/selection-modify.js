@@ -10,7 +10,7 @@
         NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling');
     var ROOT = UNCURRY(N.getRootNode), HOST = getter(g.ShadowRoot.prototype, 'host');
     var DATA = getter(g.CharacterData.prototype, 'data'), NAME = getter(g.Element.prototype, 'localName');
-    var STYLE = g.getComputedStyle, ABS = Math.abs, REPLACE = UNCURRY(String.prototype.replace);
+    var STYLE = g.getComputedStyle, ABS = Math.abs;
     // The displays whose boxes start and end a paragraph.
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
     // The elements whose contents have no caret places.
@@ -239,7 +239,7 @@
         starts[starts.length] = text.length;
         if (!isText(leaf)) text += '\n';
         else if (!collapses(v, leaf)) text += DATA(leaf);
-        else text += REPLACE(DATA(leaf), BREAKS, ' ');
+        else text += substitute(BREAKS, DATA(leaf), blank);
         if (cut && !isText(leaf)) break;
       }
       return { leaves: leaves, starts: starts, text: text };
@@ -398,7 +398,7 @@
       return n;
     }
     // A text leaf's characters, its collapsed line breaks as spaces.
-    function textOf(v, leaf) { return collapses(v, leaf) ? REPLACE(DATA(leaf), BREAKS, ' ') : DATA(leaf); }
+    function textOf(v, leaf) { return collapses(v, leaf) ? substitute(BREAKS, DATA(leaf), blank) : DATA(leaf); }
     // The text of a place's paragraph on one side of it: {leaves, edge}, the leaves beyond the place's own in the order met
     // ([leaf, text]) and where the text stops, [leaf, offset], or null at the paragraph's edge.  It stops at the nearest
     // line break the text keeps, and for a word, narrow, once it is past a whole word and the white space after it.
