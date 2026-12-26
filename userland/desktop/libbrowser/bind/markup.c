@@ -62,7 +62,7 @@ static int markup_xml_append_escaped(struct wb_units *out, const uint16_t *units
 static int markup_xml_seen(const struct wb_vector *seen, const struct vm_string *prefix);
 static int markup_xml_scopes(struct dom_element *context, struct wb_units *out);
 static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots);
-static void markup_mark_scripts(struct dom_node *node, int started);
+static int markup_mark_scripts(struct dom_node *node, int started);
 static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
 static int markup_position(struct vm_realm *realm, const char *operation, vm_value value, int *position);
@@ -303,7 +303,9 @@ bind_markup_contextual_fragment(
 	status = markup_parse(realm, context, text, 0, fragment);
 	if (status != 0)
 		return status;
-	markup_mark_scripts(*fragment, 0);
+	status = markup_mark_scripts(*fragment, 0);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the fragment. */
 	return 0;
@@ -1070,7 +1072,9 @@ markup_parse(
 	vm_heap_remove_root(realm->heap, &context_root);
 
 	/* Fragment-created scripts are inert, including after they are moved later. */
-	markup_mark_scripts(made, 1);
+	status = markup_mark_scripts(made, 1);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the fragment. */
 	*fragment = made;
@@ -1373,7 +1377,9 @@ markup_parse_xml(
 		return status;
 
 	/* Fragment-created scripts are inert unless the caller clears the flag. */
-	markup_mark_scripts(made, 1);
+	status = markup_mark_scripts(made, 1);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the XML fragment. */
 	*fragment = made;
@@ -1383,9 +1389,10 @@ markup_parse_xml(
 /*
  * Marks every script made by the fragment parser as already started, or
  * (started 0) lets each run again when it is inserted; a fragment parser's
- * script is not force-async either way.
+ * script is not force-async either way.  Returns 0, or ENOMEM (some scripts
+ * are not marked, so the fragment must not be used).
  */
-static void
+static int
 markup_mark_scripts(
 	struct dom_node *node,
 	int started)
@@ -1401,7 +1408,7 @@ markup_mark_scripts(
 	int script;
 
 	if (node == NULL)
-		return;
+		return 0;
 
 	roots = inline_roots;
 	capacity = sizeof(inline_roots) / sizeof(inline_roots[0]);
@@ -1443,8 +1450,12 @@ markup_mark_scripts(
 						} else {
 							grown = realloc(roots, next_cap * sizeof(*grown));
 						}
-						if (grown == NULL)
-							continue;
+						if (grown == NULL) {
+							if (roots != inline_roots)
+								free(roots);
+							return ENOMEM;
+						}
+
 						roots = grown;
 						capacity = next_cap;
 					}
@@ -1466,6 +1477,9 @@ markup_mark_scripts(
 
 	if (roots != inline_roots)
 		free(roots);
+
+	/* Succeeded: every script of the fragment is marked. */
+	return 0;
 }
 
 /*
