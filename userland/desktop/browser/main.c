@@ -172,6 +172,8 @@ enum main_mode {
 /*
  * What the command line asked for.
  */
+#define MAIN_CLICKS 16U
+
 struct main_options {
 	enum main_mode mode;
 	struct shell_options shell;
@@ -190,9 +192,10 @@ struct main_options {
 	int dark;
 	double device_scale;
 	double rescale;
-	int click;
-	float click_x;
-	float click_y;
+	unsigned click_count;
+	float click_x[MAIN_CLICKS];
+	float click_y[MAIN_CLICKS];
+	uint32_t click_modifiers[MAIN_CLICKS];
 	const char *keys;
 	const char *gestures[MAIN_GESTURES];
 	int gesture_kind[MAIN_GESTURES];
@@ -585,7 +588,7 @@ main_run_page(
 	}
 
 	/* The input that follows may move the page over several frames: a view of its own threads goes on being drawn. */
-	if (options->threads && (options->click || options->gesture_count != 0U || options->keys != NULL)) {
+	if (options->threads && (options->click_count != 0U || options->gesture_count != 0U || options->keys != NULL)) {
 		status = main_drawer_start(&page);
 		if (status != 0) {
 			fprintf(stderr, "browser: cannot start the drawing: %s\n", wb_os_error_text(status));
@@ -594,12 +597,13 @@ main_run_page(
 		}
 	}
 
-	/* The pointer, pressed and let go at the place --click gave, and the wheel turned there, then the page settles again. */
-	if (options->click) {
-		(void)browser_view_pointer_move(page.view, options->click_x, options->click_y, 0U);
-		(void)browser_view_pointer_button(page.view, options->click_x, options->click_y, BROWSER_BUTTON_PRIMARY, 1, 0U);
-		(void)browser_view_pointer_button(page.view, options->click_x, options->click_y, BROWSER_BUTTON_PRIMARY, 0, 0U);
-		(void)browser_view_wheel(page.view, options->click_x, options->click_y, 0.0f, 40.0f, 0U);
+	/* The pointer, pressed and let go at each place --click gave, with the page settling after each. */
+	for (index = 0U; index < options->click_count; index++) {
+		(void)browser_view_pointer_move(page.view, options->click_x[index], options->click_y[index], options->click_modifiers[index]);
+		(void)browser_view_pointer_button(page.view, options->click_x[index], options->click_y[index], BROWSER_BUTTON_PRIMARY, 1, options->click_modifiers[index]);
+		(void)browser_view_pointer_button(page.view, options->click_x[index], options->click_y[index], BROWSER_BUTTON_PRIMARY, 0, options->click_modifiers[index]);
+		if (options->click_count == 1U && options->click_modifiers[0] == 0U)
+			(void)browser_view_wheel(page.view, options->click_x[0], options->click_y[0], 0.0f, 40.0f, 0U);
 		status = main_settle(&page, 0U);
 		if (status != 0) {
 			main_close(&page);
@@ -2186,9 +2190,43 @@ main_parse_click(
 	const char *text,
 	struct main_options *options)
 {
+	static const char *const names[] = { "shift", "ctrl", "alt", "meta" };
+	static const uint32_t bits[] = { BROWSER_MOD_SHIFT, BROWSER_MOD_CTRL, BROWSER_MOD_ALT, BROWSER_MOD_META };
+	const char *plus;
 	double x;
 	double y;
 	char *end;
+	uint32_t modifiers;
+	size_t length;
+	unsigned index;
+	int matched;
+
+	if (options->click_count >= MAIN_CLICKS) {
+		fprintf(stderr, "browser: too many --click options\n");
+		return EINVAL;
+	}
+
+	/* Optional modifier prefixes separated by '+', before X,Y. */
+	modifiers = 0U;
+	for (;;) {
+		plus = strchr(text, '+');
+		if (plus == NULL)
+			break;
+		length = (size_t)(plus - text);
+		matched = 0;
+		for (index = 0U; index < sizeof(names) / sizeof(names[0]); index++) {
+			if (strlen(names[index]) == length && strncmp(text, names[index], length) == 0) {
+				modifiers |= bits[index];
+				matched = 1;
+				break;
+			}
+		}
+		if (!matched) {
+			fprintf(stderr, "browser: %s is not a click modifier\n", text);
+			return EINVAL;
+		}
+		text = plus + 1;
+	}
 
 	/* Two numbers with a comma between. */
 	errno = 0;
@@ -2204,10 +2242,11 @@ main_parse_click(
 		return EINVAL;
 	}
 
-	/* Succeeded: the place. */
-	options->click = 1;
-	options->click_x = (float)x;
-	options->click_y = (float)y;
+	/* Succeeded: the place and modifiers. */
+	options->click_x[options->click_count] = (float)x;
+	options->click_y[options->click_count] = (float)y;
+	options->click_modifiers[options->click_count] = modifiers;
+	options->click_count++;
 	return 0;
 }
 
