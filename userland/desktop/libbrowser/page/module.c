@@ -1572,7 +1572,7 @@ module_fetch_json(
 	return status;
 }
 
-/* Recognizes a JSON MIME type: application/json, or any type that ends in +json. */
+/* Recognizes a JSON MIME type: application/json, text/json, or any type that ends in +json. */
 static int
 module_json_mime(
 	const struct wb_buffer *type)
@@ -1603,7 +1603,7 @@ module_json_mime(
 		lower[index] = (char)unit;
 	}
 	lower[end - start] = '\0';
-	if (strcmp(lower, "application/json") == 0)
+	if (strcmp(lower, "application/json") == 0 || strcmp(lower, "text/json") == 0)
 		return 1;
 	if (end - start > 5U && strcmp(lower + (end - start) - 5U, "+json") == 0)
 		return 1;

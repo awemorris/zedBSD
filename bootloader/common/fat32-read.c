@@ -523,6 +523,12 @@ zbl_fat32_result_name(
 	case ZBL_FAT32_OUT_OF_RANGE:
 		name = "read past the end of the file";
 		break;
+	case ZBL_FAT32_BAD_GPT:
+		name = "no usable GPT";
+		break;
+	case ZBL_FAT32_NO_PARTITION:
+		name = "no FAT32 partition in the GPT";
+		break;
 	default:
 		name = "unknown error";
 		break;

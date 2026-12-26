@@ -37,6 +37,15 @@ struct audiod_stream {
 	struct audiod_shm_header *shm;
 	uint8_t *ring;
 	size_t shm_bytes;
+
+	/* The ring's shape, fixed when it is made; the header holds a copy for the client. */
+	uint32_t format;
+	uint32_t channels;
+	uint32_t rate;
+	uint32_t frame_bytes;
+	uint32_t capacity_frames;
+	uint32_t period_frames;
+
 	unsigned running;
 	unsigned draining;
 	unsigned broken;
@@ -215,6 +224,7 @@ void audiod_route_events(void);
 
 /* mix.c */
 uint32_t audiod_frame_bytes(uint32_t format, uint32_t channels);
+uint32_t audiod_stream_frame_bytes(uint32_t format, uint32_t channels);
 void audiod_mix_period(struct audiod_device *device, uint8_t *out);
 void audiod_capture_period(struct audiod_device *device, const uint8_t *in);
 void audiod_stream_rates(struct audiod_stream *stream, const struct audiod_device *device);

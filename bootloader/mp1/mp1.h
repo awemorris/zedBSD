@@ -40,25 +40,28 @@
 
 /*
  * The SysRegs report the clock rates.  A report outside this range is not
- * believed, and a rate above the current one is assumed instead: the time
- * limits then come out longer and the card clock slower, never the other way.
+ * believed: the loader assumes a rate above the current one instead, so that
+ * the time limits come out longer and the card clock slower, never the other
+ * way, and the device tree keeps the rate it has.
  *
  * Values referenced: Lumiere GPU b74b1723
  * boards/soc-mp1-xcku5p/lib/moonphaser_clk.v (CPU_DIVIDE and PER_DIVIDE, the
  * current 200 MHz and 100 MHz).
  */
 #define MP1_CLOCK_HZ_MIN		10000000U
-#define MP1_CLOCK_HZ_MAX		2000000000U
+#define MP1_CLOCK_HZ_MAX		1000000000U
 #define MP1_CPU_HZ_ASSUMED		400000000U
 #define MP1_PERIPH_HZ_ASSUMED		200000000U
 
 /*
- * The card layout in 512-byte blocks: stage 2 at 32, its copy at 1024, each
- * slot up to 992 blocks, and the first partition at 2048.
+ * The card layout in 512-byte blocks: the ROM's blocks 64 to 95 (stage 1),
+ * stage 2 at 96, its copy at 1056, each slot up to 960 blocks, and the first
+ * partition at 2048.  All of it lies past the entries of a GPT of 128
+ * partitions.
  */
-#define MP1_STAGE2_LBA			32U
-#define MP1_STAGE2_COPY_LBA		1024U
-#define MP1_STAGE2_MAX_BYTES		507904U
+#define MP1_STAGE2_LBA			96U
+#define MP1_STAGE2_COPY_LBA		1056U
+#define MP1_STAGE2_MAX_BYTES		491520U
 #define MP1_PARTITION_LBA		2048U
 #define MP1_BLOCK_BYTES			512U
 

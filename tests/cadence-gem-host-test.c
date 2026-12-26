@@ -43,6 +43,7 @@
  */
 #define FAKE_NETCTL			0x0000U
 #define FAKE_NETCTL_RXEN		(1U << 2)
+#define FAKE_NETCTL_STARTTX		(1U << 9)
 #define FAKE_NETCFG			0x0004U
 #define FAKE_NETCFG_FDEN		(1U << 1)
 #define FAKE_NETCFG_100			(1U << 0)
@@ -236,6 +237,7 @@ static void fill_received(unsigned words, unsigned slot, uint32_t status, size_t
 static void check(int condition, const char *what);
 static int log_contains(const char *text);
 static unsigned count_accesses(unsigned offset);
+static unsigned count_starts(unsigned from);
 static int find_write(unsigned from, unsigned offset, uint32_t value);
 static int last_write(unsigned offset, uint32_t *value);
 static int guard_intact(unsigned allocation);
@@ -724,6 +726,27 @@ count_accesses(
 	return count;
 }
 
+/* Counts the transmitter starts written from an access on. */
+static unsigned
+count_starts(
+	unsigned from)
+{
+	unsigned index;
+	unsigned count;
+
+	/* A start is a write of the control register with its bit. */
+	count = 0;
+	for (index = from; index < access_count; index++) {
+		if (accesses[index].write &&
+		    accesses[index].offset == FAKE_NETCTL &&
+		    (accesses[index].value & FAKE_NETCTL_STARTTX) != 0)
+			count++;
+	}
+
+	/* Reports the count. */
+	return count;
+}
+
 /* Finds a write of a value to a register from an access on, or -1. */
 static int
 find_write(
@@ -1032,6 +1055,48 @@ check_32_bit(
 	check(found >= 0, "both receive interrupts unmasked");
 	descriptors = allocations[0].address;
 	check(descriptors[0] == (uint32_t)allocations[1].device_address, "receive descriptor handed back");
+
+	/* A second frame is queued, and the controller stops after the first. */
+	descriptors += (FAKE_RING_COUNT + 1U) * 2U;
+	packet = make_frame(60U, 9U);
+	error = net->ops->transmit(net, packet);
+	check(error == 0, "second 32-bit transmit");
+	((uint32_t *)descriptors)[1] |= FAKE_TXD_USED;
+
+	/* The first one's interrupt starts the transmitter again, once. */
+	mark = access_count;
+	pending_interrupts = FAKE_IXR_TXDONE;
+	hooks.handler(hooks.argument);
+	count = count_starts(mark);
+	check(count == 1U, "transmit started again after a sent frame");
+
+	/* So does a service pass without an interrupt. */
+	mark = access_count;
+	(void)net->ops->poll_receive(net, 8U);
+	count = count_starts(mark);
+	check(count == 1U, "transmit started again by a service pass");
+
+	/* With both frames sent, neither writes a start. */
+	((uint32_t *)descriptors)[3] |= FAKE_TXD_USED;
+	mark = access_count;
+	pending_interrupts = FAKE_IXR_TXDONE;
+	hooks.handler(hooks.argument);
+	(void)net->ops->poll_receive(net, 8U);
+	count = count_starts(mark);
+	check(count == 0, "no start for an empty ring");
+
+	/* A frame left at a DMA error is not started, nor after the close. */
+	packet = make_frame(60U, 10U);
+	error = net->ops->transmit(net, packet);
+	check(error == 0, "third 32-bit transmit");
+	mark = access_count;
+	pending_interrupts = FAKE_IXR_HRESP | FAKE_IXR_TXDONE;
+	hooks.handler(hooks.argument);
+	(void)net->ops->poll_receive(net, 8U);
+	net->ops->close(net);
+	(void)net->ops->poll_receive(net, 8U);
+	count = count_starts(mark);
+	check(count == 0, "no start after a DMA error or a close");
 
 	/* Nothing in the whole case reached the upper-address registers. */
 	count = count_accesses(FAKE_RXQBASEHI);
@@ -1433,7 +1498,7 @@ sched_ticks(
  * Returns at once; the service thread never runs on the host.
  */
 void
-sched_sleep(
+kern_thread_sleep_until(
 	uint64_t timeout_tick)
 {
 	/* The service thread never runs on the host. */

@@ -2047,6 +2047,8 @@ page_start_scripts(
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
+	host.css_animations = page_css_animations;
+	host.css_animation_control = page_css_animation_control;
 	host.script_animation = page_script_animation;
 	host.transition_change = page_transition_change;
 	host.view_transition_time_of = page_view_transition_time_of;
@@ -2054,6 +2056,7 @@ page_start_scripts(
 	host.view_transition_names = page_view_transition_names;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
+	host.import_sheet_state = page_sheets_import_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
 

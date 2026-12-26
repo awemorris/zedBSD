@@ -26,9 +26,24 @@
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
-  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController;
+  var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController,
+      SYMBOL_ITERATOR = Symbol.iterator,
+      SAFE_ABORT_SIGNAL_ANY = g.AbortSignal && typeof g.AbortSignal.any === 'function' ? g.AbortSignal.any.bind(g.AbortSignal) : null;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, Symbol.toStringTag, { __proto__: null, value: name, configurable: true }); }
+  // A signal of its own that aborts when signal does (SAFE_ABORT_SIGNAL_ANY of it alone, which walks no Array iterator of the page).
+  function followSignal(signal) {
+    var list = { __proto__: null }, given = false;
+    if (signal === null || SAFE_ABORT_SIGNAL_ANY === null) return new SAFE_ABORT_CONTROLLER().signal;
+    list[SYMBOL_ITERATOR] = function () {
+      return { __proto__: null, next: function () {
+        var done = given;
+        given = true;
+        return { __proto__: null, done: done, value: done ? undefined : signal };
+      } };
+    };
+    return SAFE_ABORT_SIGNAL_ANY(list);
+  }
   function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }
   // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
   function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
@@ -230,14 +245,16 @@
     }
   }
   function fillHeaders(self, init) {
+    var i, p;
     if (init === undefined || init === null) return;
     if (init instanceof Headers) {
       // A guarded object takes the entries as append does, which drops the forbidden ones and (here) any a Headers object
       // would refuse; an unguarded one copies them as they are.
-      init._list.forEach(function (p) {
-        if (self._guard === 'none') { headersPush(self, p[0], p[1]); return; }
+      for (i = 0; i < init._list.length; i++) {
+        p = init._list[i];
+        if (self._guard === 'none') { headersPush(self, p[0], p[1]); continue; }
         try { headersAppend(self, normName(p[0]), normValue(p[1])); } catch (e) { /* an entry the Headers object refuses is dropped */ }
-      });
+      }
       return;
     }
     if (typeof init[Symbol.iterator] === 'function') {
@@ -910,9 +927,9 @@
   }
   class Request {
     constructor(input, init = undefined) {
-      var src = input instanceof Request ? input : null, b, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
-      var givenBody, givenCache, givenCredentials, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,
-          givenReferrerPolicy, givenSignal;
+      var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
+      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,
+          givenReferrerPolicy, givenSignal, baseSignal;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
@@ -923,6 +940,12 @@
       if (givenCache !== undefined) givenCache = SAFE_STRING(givenCache);
       givenCredentials = init.credentials;
       if (givenCredentials !== undefined) givenCredentials = SAFE_STRING(givenCredentials);
+      givenDuplex = init.duplex;
+      if (givenDuplex !== undefined) {
+        givenDuplex = SAFE_STRING(givenDuplex);
+        if (givenDuplex !== 'half')
+          throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'duplex' property from 'RequestInit': The provided value '" + givenDuplex + "' is not a valid enum value of type RequestDuplex.");
+      }
       givenHeaders = init.headers;
       givenKeepalive = init.keepalive;
       givenMethod = init.method;
@@ -956,8 +979,24 @@
       headers = requestHeaders(givenHeaders !== undefined ? givenHeaders : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');
       hidden(this, '_method', method);
       hidden(this, '_headers', headers);
-      b = givenBody !== undefined ? extractBody(givenBody) : (src ? { src: src._body, type: null } : { src: null, type: null });
+      if (givenBody !== undefined) {
+        if (STREAMS && STREAMS.is(givenBody)) {
+          if (STREAMS.unusable(givenBody)) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Request body object should not be disturbed or locked");
+          stream = givenBody;
+          b = { src: STREAM_BODY, type: null };
+        } else {
+          b = extractBody(givenBody);
+        }
+      } else if (src && src._body !== null) {
+        if (src._used || (src._stream && (src._stream.locked || src._stream._disturbed)))
+          throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
+        b = { src: src._body, type: null };
+      } else {
+        b = { src: null, type: null };
+      }
       if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+      if (stream !== null && givenDuplex === undefined)
+        throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body");
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenCredentials + "' is not a valid enum value of type RequestCredentials.");
@@ -968,12 +1007,12 @@
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
-      hidden(this, '_stream', null);
+      hidden(this, '_stream', stream);
       hidden(this, '_owned', false);
       hidden(this, '_cloned', false);
       hidden(this, '_aborted', false);
       hidden(this, '_abortReason', undefined);
-      if (src && b.src !== null && givenBody === undefined) src._cloned = this._cloned = true;
+      if (src && b.src !== null && givenBody === undefined) this._cloned = true;
       credentials = givenCredentials !== undefined ? givenCredentials : (src ? SAFE_STRING(src._credentials) : 'same-origin');
       hidden(this, '_credentials', credentials);
       hidden(this, '_mode', mode);
@@ -990,11 +1029,24 @@
       hidden(this, '_referrerPolicy', referrerPolicy);
       if (givenSignal !== undefined && givenSignal !== null && !IS_SIGNAL(givenSignal))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'signal' property from 'RequestInit': Failed to convert value to 'AbortSignal'.");
-      hidden(this, '_signal', givenSignal !== undefined && givenSignal !== null ? givenSignal : (src ? src._signal : new SAFE_ABORT_CONTROLLER().signal));
+      baseSignal = givenSignal !== undefined ? givenSignal : (src ? src._signal : null);
+      hidden(this, '_signal', followSignal(baseSignal));
       hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
       if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
+      // Only after every check succeeds is the source Request's body marked used/transferred.
+      if (src && src._body !== null) {
+        if (givenBody === undefined && src._body === STREAM_BODY) {
+          this._stream = src._stream;
+          src._stream = null;
+          src._body = '';
+        } else if (src._stream) {
+          if (!src._stream.locked) src._stream.getReader();
+          src._stream._disturbed = true;
+        }
+        src._used = true;
+      }
     }
     get url() { return this._url; }
     get method() { return this._method; }
@@ -1007,9 +1059,40 @@
     get referrerPolicy() { return this._referrerPolicy; }
     get signal() { return this._signal; }
     get keepalive() { return this._keepalive; }
+    get duplex() { return 'half'; }
     get destination() { return ''; }
     get integrity() { return ''; }
-    clone() { return new Request(this); }
+    clone() {
+      var r, branches;
+      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))
+        throw new SAFE_TYPE_ERROR("Failed to execute 'clone' on 'Request': Request body is already used");
+      r = OBJECT_CREATE(Request.prototype);
+      hidden(r, '_url', this._url);
+      hidden(r, '_method', this._method);
+      hidden(r, '_headers', requestHeaders(this._headers, this._headers._guard));
+      hidden(r, '_body', this._body);
+      hidden(r, '_used', false);
+      hidden(r, '_stream', null);
+      hidden(r, '_owned', false);
+      hidden(r, '_cloned', this._body !== null);
+      hidden(r, '_aborted', false);
+      hidden(r, '_abortReason', undefined);
+      hidden(r, '_credentials', this._credentials);
+      hidden(r, '_mode', this._mode);
+      hidden(r, '_cache', this._cache);
+      hidden(r, '_redirect', this._redirect);
+      hidden(r, '_referrer', this._referrer);
+      hidden(r, '_referrerPolicy', this._referrerPolicy);
+      hidden(r, '_signal', followSignal(this._signal));
+      hidden(r, '_keepalive', this._keepalive);
+      if (this._body !== null) this._cloned = true;
+      if (this._body === STREAM_BODY) {
+        branches = STREAMS.tee(this._stream);
+        this._stream = branches[0];
+        r._stream = branches[1];
+      }
+      return r;
+    }
   }
   bodyMixin(Request);
   tag(Request, 'Request');

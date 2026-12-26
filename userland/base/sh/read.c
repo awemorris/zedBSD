@@ -19,6 +19,7 @@
  */
 
 #include "userland/base/sh/shell.h"
+#include "userland/base/sh/glob.h"
 #include "userland/base/sh/vars.h"
 
 #include <errno.h>
@@ -30,6 +31,7 @@
 #define READ_FIELD	0	/* part of a field (or quoted) */
 #define READ_WHITE	1	/* IFS whitespace */
 #define READ_OTHER	2	/* another IFS character */
+#define READ_OTHER_CONT	3	/* continuation byte of a multibyte IFS character */
 
 /* The line read: its characters, which were quoted, and their classes. */
 struct read_line {
@@ -44,6 +46,8 @@ static int read_options(int argc, char **argv, int *index, int *raw, char *delim
 static int read_line(struct read_line *line, int raw, char delimiter);
 static void read_append(struct read_line *line, char value, int escaped);
 static void read_classify(struct read_line *line);
+static int read_ifs_is_ascii(const char *ifs);
+static int read_ifs_contains(const char *ifs, size_t ifs_length, const char *character, size_t step);
 static void read_assign(struct read_line *line, char **names, int count);
 static size_t read_skip_white(const struct read_line *line, size_t position);
 static size_t read_field_end(const struct read_line *line, size_t position);
@@ -250,6 +254,52 @@ read_append(
 	line->length++;
 }
 
+/* Reports whether every byte of IFS is ASCII, allowing single-byte matching. */
+static int
+read_ifs_is_ascii(
+	const char *ifs)
+{
+	const unsigned char *cursor;
+
+	/* Any byte with the high bit set needs character-level matching. */
+	for (cursor = (const unsigned char *)ifs; *cursor != '\0'; cursor++) {
+		if (*cursor >= 0x80U)
+			return 0;
+	}
+
+	/* Succeeded: all bytes are ASCII. */
+	return 1;
+}
+
+/* Reports whether the character of step bytes appears as a character in IFS. */
+static int
+read_ifs_contains(
+	const char *ifs,
+	size_t ifs_length,
+	const char *character,
+	size_t step)
+{
+	size_t position;
+	size_t item_step;
+	int different;
+
+	/* Walks IFS character by character, stepping broken sequences one byte at a time. */
+	position = 0;
+	while (position < ifs_length) {
+		item_step = sh_character_length(ifs + position,
+						ifs_length - position);
+		if (item_step == step) {
+			different = memcmp(ifs + position, character, step);
+			if (different == 0)
+				return 1;
+		}
+		position += item_step;
+	}
+
+	/* Not present in IFS. */
+	return 0;
+}
+
 /* Classifies each character of the line by IFS. */
 static void
 read_classify(
@@ -257,28 +307,78 @@ read_classify(
 {
 	const char *ifs;
 	const char *found;
+	size_t ifs_length;
 	size_t position;
+	size_t step;
+	size_t offset;
 	char value;
+	int ascii_ifs;
+	int escaped;
+	int present;
 
 	/* IFS, or its default when it is unset. */
 	ifs = sh_var_get("IFS");
 	if (ifs == NULL)
 		ifs = " \t\n";
+	ifs_length = strlen(ifs);
+	ascii_ifs = read_ifs_is_ascii(ifs);
 
-	/* Each character: quoted ones and those not in IFS are field text. */
+	/* Fast path when IFS holds ASCII bytes only. */
 	line->class = sh_temp_own(sh_malloc(line->length + 1U));
-	for (position = 0; position < line->length; position++) {
-		value = line->text[position];
-		line->class[position] = READ_FIELD;
-		if (line->escaped[position])
-			continue;
-		found = strchr(ifs, value);
-		if (found == NULL)
-			continue;
-		if (value == ' ' || value == '\t' || value == '\n')
-			line->class[position] = READ_WHITE;
-		else
-			line->class[position] = READ_OTHER;
+	if (ascii_ifs) {
+		for (position = 0; position < line->length; position++) {
+			value = line->text[position];
+			line->class[position] = READ_FIELD;
+			if (line->escaped[position] || ifs_length == 0)
+				continue;
+			if ((unsigned char)value >= 0x80U)
+				continue;
+			found = strchr(ifs, value);
+			if (found == NULL)
+				continue;
+			if (value == ' ' || value == '\t' || value == '\n')
+				line->class[position] = READ_WHITE;
+			else
+				line->class[position] = READ_OTHER;
+		}
+		return;
+	}
+
+	/* Character-level classification when IFS has non-ASCII characters. */
+	position = 0;
+	while (position < line->length) {
+		step = sh_character_length(line->text + position,
+					   line->length - position);
+
+		/* Marks the whole character as field text initially. */
+		escaped = 0;
+		for (offset = 0; offset < step; offset++) {
+			line->class[position + offset] = READ_FIELD;
+			if (line->escaped[position + offset])
+				escaped = 1;
+		}
+
+		/* An unescaped character matching IFS becomes a separator. */
+		if (!escaped && ifs_length > 0) {
+			present = read_ifs_contains(ifs, ifs_length,
+						    line->text + position,
+						    step);
+			if (present) {
+				value = line->text[position];
+				if (step == 1U &&
+				    (value == ' ' || value == '\t' ||
+				     value == '\n')) {
+					line->class[position] = READ_WHITE;
+				} else {
+					line->class[position] = READ_OTHER;
+					for (offset = 1U; offset < step; offset++)
+						line->class[position + offset] = READ_OTHER_CONT;
+				}
+			}
+		}
+
+		/* Advances past the entire character. */
+		position += step;
 	}
 }
 
@@ -363,9 +463,13 @@ read_separator_end(
 	/* The whitespace. */
 	position = read_skip_white(line, position);
 
-	/* One other IFS character. */
-	if (position < line->length && line->class[position] == READ_OTHER)
+	/* One other IFS character, including any continuation bytes. */
+	if (position < line->length && line->class[position] == READ_OTHER) {
 		position++;
+		while (position < line->length &&
+		       line->class[position] == READ_OTHER_CONT)
+			position++;
+	}
 
 	/* Succeeded: the start of what follows. */
 	return position;

@@ -63,6 +63,7 @@ static int pointer_event(struct page *page, struct page_pointer_state *state, st
 static int pointer_mouse_event(struct page *page, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
 static int pointer_process_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
+static int pointer_cancel(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static size_t pointer_user_chain(struct page *page, struct dom_node *target, struct dom_element **items);
 static void pointer_user_set(struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
@@ -129,6 +130,9 @@ page_pointer_mouse(
 		break;
 	case PAGE_POINTER_LEAVE:
 		error = pointer_leave(page, state, pointer);
+		break;
+	case PAGE_POINTER_CANCEL:
+		error = pointer_cancel(page, state, pointer);
 		break;
 	default:
 		error = EINVAL;
@@ -2184,4 +2188,36 @@ pointer_touch_lifted(
 
 	/* A finger the page did not see lifted. */
 	return NULL;
+}
+
+/*
+ * The press of the mouse is given up with no mouseup: the element it went
+ * down on gets no click, and a capture it held is given up (the element is
+ * told with lostpointercapture, and a slider's drag ends).
+ */
+static int
+pointer_cancel(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *input)
+{
+	int error;
+
+	/* No button is held, and no click waits for a release. */
+	state->buttons = 0U;
+	state->prevent_mouse = 0;
+	state->pressed = NULL;
+	state->down = NULL;
+	state->down_drags = 0;
+	state->click = NULL;
+	state->click_captured = 0;
+	state->link = NULL;
+
+	/* The capture goes, a script's or a slider thumb's. */
+	error = pointer_release_capture(page, state, input, -1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is given up. */
+	return 0;
 }

@@ -249,6 +249,8 @@ struct page_media {
 	/* The layer was refused (a picture the compositor cannot show), or the decoder gives no pictures the GPU holds: not asked for again until the next engine. */
 	int layer_refused;
 	int gpu_denied;
+	/* The log was told that the video is larger than the largest layer; once until the next engine. */
+	int layer_too_large;
 	/* The scaler of the pictures in the CPU's memory taken. */
 	struct media_scaler *scaler;
 	/*

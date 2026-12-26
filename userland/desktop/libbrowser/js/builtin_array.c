@@ -2550,6 +2550,13 @@ array_each(
 	/* Each present element. */
 	kept = 0;
 	for (index = 0; index < length; index++) {
+		/* The step before keeps nothing alive while this one runs a script. */
+		value = VM_VALUE_UNDEFINED;
+		answer = VM_VALUE_UNDEFINED;
+		call_args[0] = VM_VALUE_UNDEFINED;
+		vm_stack_settle(realm->heap);
+
+		/* The element, when it is there. */
 		status = array_has(realm, &object, index, &found);
 		if (status == 0 && found)
 			status = array_get(realm, &object, index, &value);
@@ -2651,6 +2658,13 @@ array_search(
 	if (what == ARRAY_FIND_INDEX)
 		*result = vm_value_int32(-1);
 	for (step = 0; step < length; step++) {
+		/* The step before keeps nothing alive while this one runs a script. */
+		value = VM_VALUE_UNDEFINED;
+		answer = VM_VALUE_UNDEFINED;
+		call_args[0] = VM_VALUE_UNDEFINED;
+		vm_stack_settle(realm->heap);
+
+		/* The element in the direction asked. */
 		index = step;
 		if (backwards)
 			index = length - 1U - step;
@@ -2743,6 +2757,12 @@ array_flatten(
 
 	/* Each present element. */
 	for (index = 0; index < source_length; index++) {
+		/* The step before keeps nothing alive while this one runs a script. */
+		value = VM_VALUE_UNDEFINED;
+		call_args[0] = VM_VALUE_UNDEFINED;
+		vm_stack_settle(realm->heap);
+
+		/* The element, when it is there. */
 		status = array_has(realm, source, index, &found);
 		if (status == 0 && found)
 			status = array_get(realm, source, index, &value);
@@ -3114,6 +3134,12 @@ array_join_with(
 	wb_units_init(&text);
 	status = 0;
 	for (index = 0; status == 0 && index < length; index++) {
+		/* The step before keeps nothing alive while this one runs a script. */
+		value = VM_VALUE_UNDEFINED;
+		part = VM_VALUE_UNDEFINED;
+		vm_stack_settle(realm->heap);
+
+		/* The separator, then the element. */
 		if (index > 0)
 			status = vm_string_room(realm, text.length, separator_length);
 		if (index > 0 && status == 0)

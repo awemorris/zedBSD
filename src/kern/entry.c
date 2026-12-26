@@ -12,12 +12,15 @@
  * in dependency order, starts the secondary CPUs, and hands device discovery
  * over to kernel_main()'s worker. Small allocations come from a
  * fixed heap in the kernel image and large ones from page-backed physical
- * memory, both under the one kernel heap lock.
+ * memory, both under the one kernel heap lock.  A large one is one physical
+ * run; when none is left that long it comes from the reserve, on a machine
+ * where a driver asked for one (kern_memory_reserve()).
  */
 
 #include <stddef.h>
 #include <stdint.h>
 #include <kern/kcrt.h>
+#include <uapi/errno.h>
 
 #include "heap.h"
 #include "hal/hal.h"
@@ -108,6 +111,13 @@ static struct kern_heap kernel_heap;
 static atomic_uint_t kernel_heap_lock;
 static struct kernel_large_allocation *kernel_large_allocations;
 
+/* The reserve, empty until kern_memory_reserve(), under kernel_heap_lock too. */
+static struct kern_heap kernel_reserve;
+
+/* Whether the reserve's first block and its first refusal were noted, under kernel_heap_lock; each is logged once. */
+static bool kernel_reserve_served;
+static bool kernel_reserve_refused;
+
 #ifdef KERN_KERNEL_HEAP_TRACE
 /* Private QMP-readable provenance; all writers hold kernel_heap_lock. */
 struct kernel_heap_trace_entry {
@@ -152,6 +162,8 @@ static bool kernel_heap_lock_enter(void);
 static void kernel_heap_lock_leave(bool enabled);
 static void *kernel_allocate(size_t size, enum kernel_large_kind kind);
 static void *kern_malloc_uncharged(size_t size);
+static void *kernel_reserve_allocate(size_t pages, size_t size);
+static void kernel_free_invalid(uintptr_t address, void *caller);
 
 /*
  * Allocates kernel memory.
@@ -160,7 +172,9 @@ static void *kern_malloc_uncharged(size_t size);
  * the fragmented heap cannot serve, get page-backed physical memory with a
  * hidden header that records the allocation for kern_free().  The pages of
  * a large one are counted as pinned kernel memory and stay above the floor
- * of the kernel.
+ * of the kernel.  A large one that finds no free run of physical memory long
+ * enough comes from the reserve, on a machine that has one: any caller's
+ * does, one kept for long too.
  */
 void *
 kern_malloc(
@@ -249,7 +263,13 @@ kernel_allocate(
 			   &memory.paddr) != HAL_OK) {
 		if (kind == KERNEL_LARGE_CHARGED)
 			vm_phys_kernel_cancel(pages);
-		return NULL;
+
+		/* The reserve is for long runs of the kernel's own. */
+		if (kind != KERNEL_LARGE_CHARGED || size < KERNEL_LARGE_THRESHOLD)
+			return NULL;
+
+		result = kernel_reserve_allocate(pages, size);
+		return result;
 	}
 	if (kind == KERNEL_LARGE_CHARGED)
 		vm_phys_kernel_settle(pages);
@@ -303,10 +323,86 @@ kern_calloc(
 }
 
 /*
+ * Allocates a block of whole pages from the reserve; NULL without a reserve
+ * or without room.  size is the caller's, for the log: the first block and
+ * the first refusal are each logged once.
+ */
+static void *
+kernel_reserve_allocate(
+	size_t pages,
+	size_t size)
+{
+	void *result;
+	bool enabled;
+	bool first;
+
+	/* The size takes in the hidden header, so that no block shares a cache line with the next one's header. */
+	enabled = kernel_heap_lock_enter();
+
+	result = kern_heap_alloc(&kernel_reserve, pages * KERN_PAGE_SIZE - KERNEL_LARGE_HEADER);
+	first = false;
+	if (result != NULL) {
+		first = !kernel_reserve_served;
+		kernel_reserve_served = true;
+	} else if (kernel_reserve.first != NULL) {
+		first = !kernel_reserve_refused;
+		kernel_reserve_refused = true;
+	}
+
+	kernel_heap_lock_leave(enabled);
+
+	/* Says so the first time of each, outside the lock. */
+	if (first && result != NULL)
+		kern_logf("kernel: no free run for %lu KiB; large allocations use the reserve\n", (unsigned long)(size / 1024U));
+	if (first && result == NULL)
+		kern_logf("kernel: no free run for %lu KiB, and the reserve has no room for it\n", (unsigned long)(size / 1024U));
+
+	/* Reports the block, or that there is none. */
+	return result;
+}
+
+/*
+ * Sets the reserve for large allocations aside (<kern/kmem.h>).
+ */
+int
+kern_memory_reserve(
+	size_t size)
+{
+	void *storage;
+	bool enabled;
+	bool taken;
+
+	/* The storage is one ordinary large allocation, counted once and never given back. */
+	if (size < KERNEL_LARGE_THRESHOLD)
+		return EINVAL;
+	storage = kern_malloc(size);
+	if (storage == NULL)
+		return ENOMEM;
+
+	/* It becomes a heap of its own, unless there is a reserve already. */
+	enabled = kernel_heap_lock_enter();
+
+	taken = kernel_reserve.first != NULL;
+	if (!taken)
+		kern_heap_init(&kernel_reserve, storage, size);
+
+	kernel_heap_lock_leave(enabled);
+	if (taken) {
+		kern_free(storage);
+		return EBUSY;
+	}
+
+	/* Succeeded: a large allocation without a run comes from the reserve from now on. */
+	return 0;
+}
+
+/*
  * Frees kernel memory from either allocator.
  *
- * A pointer inside the fixed heap goes back to it; anything else must be a
- * recorded large allocation, and freeing an unknown pointer is fatal.  A
+ * A pointer inside the fixed heap goes back to it, and one inside the
+ * reserve to the reserve; anything else must be a recorded large
+ * allocation.  Freeing an unknown pointer is fatal, and so is one inside the
+ * reserve that is not a live block's (a second release, for one).  A
  * large allocation's header sits just before the block at the start of its
  * page, so it is found without searching the list: a driver that holds many
  * page-backed blocks freed them in time growing with their number.
@@ -321,6 +417,7 @@ kern_free(
 	size_t charged;
 	unsigned kind;
 	bool enabled;
+	bool invalid;
 
 	large = NULL;
 	charged = 0;
@@ -338,6 +435,19 @@ kern_free(
 	    address < (uintptr_t)kernel_heap.end) {
 		kern_heap_free(&kernel_heap, pointer);
 		kernel_heap_lock_leave(enabled);
+		return;
+	}
+
+	/* Returns a block of the reserve, whose pages stay counted, to it. */
+	if (address >= (uintptr_t)kernel_reserve.begin &&
+	    address < (uintptr_t)kernel_reserve.end) {
+		kern_heap_free(&kernel_reserve, pointer);
+		invalid = kernel_reserve.errors != 0;
+		kernel_heap_lock_leave(enabled);
+
+		/* The heap only counts a pointer it did not hand out; such a release stops the kernel. */
+		if (invalid)
+			kernel_free_invalid(address, __builtin_return_address(0));
 		return;
 	}
 
@@ -362,13 +472,9 @@ kern_free(
 
 	kernel_heap_lock_leave(enabled);
 
-	/* An unknown pointer stops the kernel; the line before the stop names it and the code that freed it. */
-	if (large == NULL) {
-		hal_printf("\nkern_free: %lx is not a kernel allocation (freed from %lx)\n",
-			   (unsigned long)address,
-			   (unsigned long)(uintptr_t)__builtin_return_address(0));
-		HAL_FATAL("invalid kernel allocation free");
-	}
+	/* An unknown pointer stops the kernel. */
+	if (large == NULL)
+		kernel_free_invalid(address, __builtin_return_address(0));
 
 	/* A slot of a token's arena goes back to the token, not to the HAL. */
 	if (kind == KERNEL_LARGE_TOKEN)
@@ -383,6 +489,18 @@ kern_free(
 		vm_phys_kernel_freed(charged);
 	else
 		vm_phys_freed(memory.size / KERN_PAGE_SIZE + ((memory.size % KERN_PAGE_SIZE) != 0));
+}
+
+/* Stops the kernel for the release of a pointer that is no allocation; the line before the stop names it and the code that freed it. */
+static void
+kernel_free_invalid(
+	uintptr_t address,
+	void *caller)
+{
+	hal_printf("\nkern_free: %lx is not a kernel allocation (freed from %lx)\n",
+		   (unsigned long)address,
+		   (unsigned long)(uintptr_t)caller);
+	HAL_FATAL("invalid kernel allocation free");
 }
 
 /*

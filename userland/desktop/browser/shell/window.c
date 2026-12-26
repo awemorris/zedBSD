@@ -234,6 +234,42 @@ shell_window_take(
 }
 
 /*
+ * Takes the input method's texts out of the queued inputs, which were for a
+ * field the window no longer shows; the other inputs keep their order.
+ */
+void
+shell_window_drop_text(
+	struct shell_window *window)
+{
+	const struct shell_event *event;
+	unsigned kept;
+	unsigned index;
+	unsigned from;
+	unsigned to;
+
+	/* Each input, moved up over the texts taken out before it. */
+	kept = 0U;
+	for (index = 0U; index < window->event_count; index++) {
+		/* A text is left out. */
+		from = (window->event_first + index) % SHELL_WINDOW_EVENTS;
+		event = &window->events[from];
+		if (event->type == SHELL_EVENT_TEXT_COMMIT || event->type == SHELL_EVENT_TEXT_PREEDIT || event->type == SHELL_EVENT_TEXT_DELETE)
+			continue;
+
+		/* Another input moves to its new place. */
+		to = (window->event_first + kept) % SHELL_WINDOW_EVENTS;
+		if (to != from)
+			window->events[to] = *event;
+
+		/* Kept. */
+		kept++;
+	}
+
+	/* The queue holds the inputs kept. */
+	window->event_count = kept;
+}
+
+/*
  * Changes the title the compositor shows.
  */
 void

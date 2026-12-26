@@ -299,6 +299,7 @@ static int mdio_write(void *context, unsigned phy, unsigned reg, uint16_t data);
 static int read_link(struct drv_cadence_gem *gem, struct drv_mii_link *link);
 static void update_link(struct drv_cadence_gem *gem);
 static void reclaim_transmitted(struct drv_cadence_gem *gem);
+static void restart_transmitter(struct drv_cadence_gem *gem);
 static unsigned receive_packets(struct net_device *net, unsigned budget);
 static void restart_receiver(struct drv_cadence_gem *gem);
 static void gem_interrupt(void *argument);
@@ -1451,6 +1452,38 @@ reclaim_transmitted(
 }
 
 /*
+ * Takes back the sent slots and starts the transmitter again when frames
+ * are left.
+ *
+ * The controller stops when it reaches a descriptor it does not own yet,
+ * and a start written while it is finishing the frame before can be lost.
+ * A frame queued in that moment would wait in the ring until the next one
+ * is sent.  The start is therefore written again when a frame is done and
+ * at each service pass; while the controller sends it is harmless, as
+ * gem_transmit() writes it then as well.  The caller holds the lock.
+ *
+ * Procedure referenced: Linux v6.12
+ * drivers/net/ethernet/cadence/macb_main.c (macb_tx_restart(): the start
+ * written again while frames are left).
+ */
+static void
+restart_transmitter(
+	struct drv_cadence_gem *gem)
+{
+	/* Takes back the sent slots; an empty ring needs no start. */
+	reclaim_transmitted(gem);
+	if (gem->tx_consumer == gem->tx_producer)
+		return;
+
+	/* A transmitter turned off by a close or a DMA error stays off. */
+	if ((gem->netctl & GEM_NETCTL_TXEN) == 0)
+		return;
+
+	/* The start again, for a controller that stopped before it saw them. */
+	write_register(gem, GEM_NETCTL, gem->netctl | GEM_NETCTL_STARTTX);
+}
+
+/*
  * Reads the link through the board's hook, or through the PHY's standard
  * registers when the board has none.  The caller holds the lock.
  */
@@ -1655,7 +1688,7 @@ receive_packets(
 	return count;
 }
 
-/* Serves the link, sent frames and received frames, then re-enables receive interrupts. */
+/* Serves the link, sent, waiting and received frames, then re-enables receive interrupts. */
 static unsigned
 gem_poll(
 	struct net_device *net,
@@ -1666,14 +1699,14 @@ gem_poll(
 	unsigned link;
 	unsigned count;
 
-	/* Samples the link and takes back sent slots under the lock. */
+	/* Samples the link, takes back sent slots and sends on under the lock. */
 	gem = net->driver_data;
 	irq = spin_lock_irqsave(&gem->lock);
 
 	/* A closed interface has no link to follow and no slots in flight. */
 	if (gem->opened != 0) {
 		update_link(gem);
-		reclaim_transmitted(gem);
+		restart_transmitter(gem);
 	}
 
 	/* Takes the link for the announcement outside the lock. */
@@ -1723,8 +1756,8 @@ restart_receiver(
 /*
  * Serves the controller's interrupt: clears what it raised, holds receive
  * interrupts until the network worker has drained the ring, restarts a
- * stopped receiver on a board that needs it, and stops the interface on
- * a DMA error.
+ * stopped receiver on a board that needs it, stops the interface on a DMA
+ * error, and sends the frames left when one is done.
  */
 static void
 gem_interrupt(
@@ -1755,10 +1788,6 @@ gem_interrupt(
 		schedule = 1;
 	}
 
-	/* Has the worker take back sent slots. */
-	if (gem->opened != 0 && (pending & GEM_IXR_TXDONE) != 0)
-		schedule = 1;
-
 	/* Counts a frame lost to a full ring. */
 	if ((pending & GEM_IXR_RXOVR) != 0 && gem->net != NULL)
 		gem->net->rx_errors++;
@@ -1770,6 +1799,12 @@ gem_interrupt(
 		write_register(gem, GEM_NETCTL, gem->netctl);
 		write_register(gem, GEM_IDR, 0xffffffffU);
 		kern_logf("gem: DMA error, interface stopped\n");
+	}
+
+	/* Sends on when the controller stopped before the last frames; the worker looks once more. */
+	if (gem->opened != 0 && (pending & GEM_IXR_TXDONE) != 0) {
+		restart_transmitter(gem);
+		schedule = 1;
 	}
 
 	spin_unlock_irqrestore(&gem->lock, enabled);

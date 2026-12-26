@@ -84,6 +84,7 @@ struct grid_sizes {
 };
 
 static int grid_fixed_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
+static int grid_single_row_height(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit *height);
 static int grid_normal_starts(const struct layout_box *box, const struct layout_box *grid, int inline_axis, int height_known);
 static int grid_ratio_stretched(const struct layout_box *box, const struct layout_box *grid, int *fit);
 static int grid_ratio_outgrows(struct layout_box *box, const struct grid_state *grid, const struct grid_item *item, layout_unit column_gap, layout_unit row_gap);
@@ -141,8 +142,9 @@ static int grid_collapse_tracks(struct layout_box *box, struct grid_state *grid)
 static void grid_distribute(int value, int reversed, layout_unit free_space, int tracks, layout_unit *offset, layout_unit *extra);
 static int grid_live_tracks(const unsigned char *collapsed, int count);
 static layout_unit grid_fixed_row_gap(const struct layout_tree *tree, const struct layout_box *box);
-static int grid_ratio_width(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *width);
+static int grid_ratio_width(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit gap, layout_unit *width);
 static int grid_content_stretches(int value);
+static int grid_ratio_floor(struct layout_tree *tree, struct layout_box *item, int grows, layout_unit frame, layout_unit margins, layout_unit *width);
 
 /* The size one track of a repeat is counted at: its definite maximum, else its minimum. */
 static layout_unit
@@ -927,6 +929,13 @@ grid_layout(
 		saved_definite = tree->containing_height_definite;
 		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 			tree->containing_height_definite = grid_fixed_area_height(box, item, row_gap, &tree->containing_height);
+			if (!tree->containing_height_definite && item->box->style->aspect_ratio > 0.0f &&
+			    css_length_relative(&item->box->style->height) &&
+			    grid_single_row_height(tree, box, grid.row_count, item, &known_height) &&
+			    (float)area_width / item->box->style->aspect_ratio <= (float)known_height + (float)LAYOUT_UNIT) {
+				tree->containing_height = known_height;
+				tree->containing_height_definite = 1;
+			}
 			if (!tree->containing_height_definite && item->box->grid_orthogonal && item->box->grid_room >= 0) {
 				/* An orthogonal item's lines run along the row, which a grid with a height of its own stretches to. */
 				tree->containing_height = item->box->grid_room;
@@ -983,6 +992,7 @@ grid_layout(
 		for (again = 0; again < grid.item_count; again++) {
 			item = &grid.items[again];
 			if (item->box->style->width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
+			    !(grid_single_row_height(tree, box, grid.row_count, item, &area_height) && grid.row_count == 1 && grid.rows[0] == area_height) &&
 			    ((css_length_relative(&item->box->style->height) &&
 			    (item->box->replaced || item->box->style->aspect_ratio > 0.0f ||
 			    item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || grid_percent_below(item->box, 0))) ||
@@ -3773,6 +3783,8 @@ grid_item_bound(
 static int
 grid_column_item_contribution(
 	struct layout_tree *tree,
+	const struct layout_box *grid_box,
+	int row_count,
 	const struct grid_item *grid_item,
 	int kind,
 	int automatic,
@@ -3791,20 +3803,29 @@ grid_column_item_contribution(
 	struct css_length saved_height;
 	int definite;
 	int error;
+	int item_rows;
+	int grows;
+	int basis_definite;
 
 	/* A percentage maximum depends on the area the contribution decides, so it counts as none; a percentage minimum counts as one of zero. */
 	item = grid_item->box;
 	*fixed = -1;
 	basis = -1;
+	item_rows = item->parent == grid_box ? row_count : 0;
+	grows = (item->style->height.unit == CSS_UNIT_AUTO || (css_length_relative(&item->style->height) && item->style->height.value >= 100.0f)) &&
+	    !grid_fixed_rows_height(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &rows);
 
 	/* The frame and margins around the content. */
 	layout_box_model(item, 0);
 	frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
 	margins = item->margin[CSS_LEFT] + item->margin[CSS_RIGHT];
 
-	/* A width the fixed rows and the ratio give. */
+	/* A width the fixed rows and the ratio give (floored by min-content when automatic minimum applies). */
 	if (kind != GRID_CONTRIBUTION_MINIMUM &&
-	    grid_ratio_width(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &ratio_width)) {
+	    grid_ratio_width(tree, item->parent, item_rows, grid_item, grid_fixed_row_gap(tree, item->parent), &ratio_width)) {
+		error = grid_ratio_floor(tree, item, grows, frame, margins, &ratio_width);
+		if (error != 0)
+			return error;
 		*outer = ratio_width;
 		return 0;
 	}
@@ -3843,7 +3864,10 @@ grid_column_item_contribution(
 		} else {
 			/* The automatic minimum is the content's min-content width, or the width the ratio gives. */
 			*fixed = frame + margins;
-			if (grid_ratio_width(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &ratio_width)) {
+			if (grid_ratio_width(tree, item->parent, item_rows, grid_item, grid_fixed_row_gap(tree, item->parent), &ratio_width)) {
+				error = grid_ratio_floor(tree, item, grows, frame, margins, &ratio_width);
+				if (error != 0)
+					return error;
 				*outer = ratio_width;
 				return 0;
 			}
@@ -3855,12 +3879,23 @@ grid_column_item_contribution(
 	if (own == NULL)
 		return ENOMEM;
 
-	/* A percentage height resolves against the fixed rows the item spans, which are known before the columns are. */
+	/*
+	 * A percentage height resolves against the fixed rows (or a single
+	 * stretched definite row) the item spans, which are known before the
+	 * columns are.  Other rows are no basis yet, nor is the height around
+	 * the grid.
+	 */
 	saved_height = own->height;
-	if (css_length_relative(&own->height) && grid_fixed_rows_height(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &rows)) {
+	basis_definite = tree->containing_height_definite;
+	if (css_length_relative(&own->height) &&
+	    (grid_fixed_rows_height(item->parent, grid_item, grid_fixed_row_gap(tree, item->parent), &rows) ||
+	    grid_single_row_height(tree, item->parent, item_rows, grid_item, &rows))) {
 		own->height.value = layout_to_px(layout_length_percent(rows, &own->height));
 		own->height.offset = 0;
 		own->height.unit = CSS_UNIT_PX;
+	} else if (css_length_relative(&own->height) && !item->replaced &&
+	    (item->parent->style->height.unit != CSS_UNIT_PX || grid_item->row != 0 || grid_item->row_span < item_rows)) {
+		tree->containing_height_definite = 0;
 	}
 
 	/* An item that stretches to rows the first pass sized (or a subgrid was given) has their height, which its percentages resolve against. */
@@ -3912,6 +3947,7 @@ grid_column_item_contribution(
 	}
 	item->table_wrapper_height = 0;
 	own->height = saved_height;
+	tree->containing_height_definite = basis_definite;
 	if (error != 0)
 		return error;
 
@@ -3938,9 +3974,61 @@ grid_column_item_contribution(
 	return 0;
 }
 
+/*
+ * Holds the outer width a ratio gives an item at its content's least width,
+ * which its own maximum limits, while the automatic minimum applies.  A row
+ * that grows with its content (grows) is as high as the ratio makes the
+ * content's whole width, so an item stretched to it has that width.
+ */
+static int
+grid_ratio_floor(
+	struct layout_tree *tree,
+	struct layout_box *item,
+	int grows,
+	layout_unit frame,
+	layout_unit margins,
+	layout_unit *width)
+{
+	layout_unit bound;
+	layout_unit least;
+	int error;
+
+	/* Only a box with content that shows its overflow has the minimum. */
+	if (item->replaced || item->first_child == NULL)
+		return 0;
+	if (grows) {
+		if ((item->style->overflow_x != CSS_OVERFLOW_VISIBLE && item->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+		    (item->style->overflow_y != CSS_OVERFLOW_VISIBLE && item->style->overflow_y != CSS_OVERFLOW_CLIP))
+			return 0;
+		error = layout_max_content_unlimited(tree, item, &least);
+	} else {
+		if (!layout_ratio_floors(item))
+			return 0;
+		error = layout_min_content(tree, item, &least);
+	}
+	if (error != 0)
+		return error;
+
+	/* Its border box, no wider than the maximum. */
+	layout_box_model(item, 0);
+	least += frame;
+	bound = grid_item_bound(&item->style->max_width, 0);
+	if (bound >= 0 && item->style->box_sizing != CSS_BOX_SIZING_BORDER)
+		bound += frame;
+	if (bound >= 0 && least > bound)
+		least = bound;
+	if (*width < least + margins)
+		*width = least + margins;
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* What the callback of the column sizing needs to answer for an entry. */
 struct grid_column_context {
 	struct layout_tree *tree;
+	const struct layout_box *box;
+	int row_count;
 	const struct grid_flat *flat;
 	layout_unit whole;
 	int error;
@@ -3978,7 +4066,7 @@ grid_column_answer(
 	stand_in.column_span = entry->span;
 	stand_in.row = entry->row < 0 ? 0 : entry->row;
 	stand_in.row_span = entry->row_span < 1 ? 1 : entry->row_span;
-	error = grid_column_item_contribution(state->tree, &stand_in, kind, automatic, fixed, &outer);
+	error = grid_column_item_contribution(state->tree, state->box, state->row_count, &stand_in, kind, automatic, fixed, &outer);
 	if (error != 0) {
 		state->error = error;
 		return 0;
@@ -4058,7 +4146,7 @@ grid_size_columns(
 	for (index = 0; error == 0 && index < grid->item_count; index++) {
 		if (!grid->items[index].box->grid_orthogonal || grid->items[index].column_span != 1)
 			continue;
-		error = grid_column_item_contribution(tree, &grid->items[index], GRID_CONTRIBUTION_MAX_CONTENT, 0, &floor_unused, &outer_unused);
+		error = grid_column_item_contribution(tree, box, grid->row_count, &grid->items[index], GRID_CONTRIBUTION_MAX_CONTENT, 0, &floor_unused, &outer_unused);
 	}
 	for (column = 0; error == 0 && column < grid->column_count; column++) {
 		grid_column_baselines(box, grid, column, &left_before, &left_after, &right_before, &right_after);
@@ -4089,6 +4177,8 @@ grid_size_columns(
 	/* The sizing. */
 	memset(&context, 0, sizeof(context));
 	context.tree = tree;
+	context.box = box;
+	context.row_count = grid->row_count;
 	context.flat = list.entries;
 	context.whole = whole;
 	memset(&input, 0, sizeof(input));
@@ -4150,7 +4240,9 @@ grid_fixed_row_gap(
  */
 static int
 grid_ratio_width(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
+	int row_count,
 	const struct grid_item *item,
 	layout_unit gap,
 	layout_unit *width)
@@ -4159,11 +4251,13 @@ grid_ratio_width(
 	layout_unit rows;
 	layout_unit height;
 	layout_unit frame_x;
+	layout_unit limit;
 	layout_unit frame_y;
 	float ratio;
 
 	/* An auto width and a ratio: the style's for a box that is not replaced, the picture's for one that is. */
 	child = item->box;
+	rows = -1;
 	ratio = child->style->aspect_ratio;
 	if (child->replaced) {
 		if (child->style->aspect_ratio > 0.0f || !layout_replaced_ratio(child, &ratio))
@@ -4172,11 +4266,12 @@ grid_ratio_width(
 	if (child->style->width.unit != CSS_UNIT_AUTO || ratio <= 0.0f)
 		return 0;
 
-	/* The height: a length, or a percentage of the fixed rows the item spans. */
+	/* The height: a length, or a percentage of the fixed rows (or a single stretched definite row) the item spans. */
 	if (child->style->height.unit == CSS_UNIT_PX) {
 		height = layout_from_px(child->style->height.value);
 	} else if (css_length_relative(&child->style->height)) {
-		if (!grid_fixed_rows_height(box, item, gap, &rows))
+		if (!grid_fixed_rows_height(box, item, gap, &rows) &&
+		    !grid_single_row_height(tree, box, row_count, item, &rows))
 			return 0;
 		height = layout_length_percent(rows, &child->style->height);
 	} else if (child->style->height.unit == CSS_UNIT_AUTO && child->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
@@ -4191,7 +4286,8 @@ grid_ratio_width(
 			align = CSS_ALIGN_STRETCH;
 		if (align != CSS_ALIGN_STRETCH)
 			return 0;
-		if (!grid_fixed_rows_height(box, item, gap, &rows))
+		if (!grid_fixed_rows_height(box, item, gap, &rows) &&
+		    !grid_single_row_height(tree, box, row_count, item, &rows))
 			return 0;
 		layout_box_model(child, 0);
 		height = rows - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM];
@@ -4208,13 +4304,13 @@ grid_ratio_width(
 	frame_x = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 	frame_y = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
-	/* The height keeps within its pixel limits first, and the width within its own after. */
-	if (child->style->max_height.unit == CSS_UNIT_PX &&
-	    height > layout_from_px(child->style->max_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
-		height = layout_from_px(child->style->max_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
-	if (child->style->min_height.unit == CSS_UNIT_PX &&
-	    height < layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0))
-		height = layout_from_px(child->style->min_height.value) - (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0);
+	/* The height keeps within its limits first (a percentage is of the rows), and the width within its own after. */
+	limit = grid_item_bound(&child->style->max_height, rows);
+	if (limit >= 0 && height > limit)
+		height = limit;
+	limit = grid_item_bound(&child->style->min_height, rows);
+	if (limit >= 0 && height < limit)
+		height = limit;
 	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER && !child->style->aspect_auto) {
 		*width = (layout_unit)((float)height * ratio);
 	} else if (child->style->box_sizing == CSS_BOX_SIZING_BORDER) {
@@ -4231,7 +4327,6 @@ grid_ratio_width(
 	if (child->style->min_width.unit == CSS_UNIT_PX &&
 	    *width < layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x))
 		*width = layout_from_px(child->style->min_width.value) + (child->style->box_sizing == CSS_BOX_SIZING_BORDER ? 0 : frame_x);
-	(void)frame_y;
 	*width += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT];
 
 	/* Succeeded: the width is known. */
@@ -4798,6 +4893,7 @@ grid_relay_item(
 		content = grid_clamp_height(item, content, height, frame);
 
 	/* A box with a ratio that its area stretches is no narrower than its content's least width while it shows its overflow. */
+	fit = 0;
 	stretched = align == CSS_ALIGN_STRETCH && item->subgrid_row_span == 0 && grid_ratio_stretched(item, item->parent, &fit);
 
 	/* Nor is one whose height the area or its limits make definite: that height gives its width, unless it is asked to stretch along the row. */
@@ -4890,7 +4986,7 @@ grid_relay_item(
 		/* A box with a ratio takes its width from the stretched height (border boxes under border-box unless auto is present), within its limits. */
 		side = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
 		sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? side : 0;
-		if (sizing != 0 && !own->aspect_auto)
+		if (saved.box_sizing == CSS_BOX_SIZING_BORDER && !own->aspect_auto)
 			ratio_width = (layout_unit)((float)(content + frame) * own->aspect_ratio) - side;
 		else
 			ratio_width = (layout_unit)((float)content * own->aspect_ratio);
@@ -4924,7 +5020,7 @@ grid_relay_item(
 
 		/* A normal alignment's height comes back from that width through the ratio. */
 		if (fit) {
-			if (sizing != 0 && !own->aspect_auto)
+			if (saved.box_sizing == CSS_BOX_SIZING_BORDER && !own->aspect_auto)
 				content = (layout_unit)((float)(ratio_width + side) / own->aspect_ratio) - frame;
 			else
 				content = (layout_unit)((float)ratio_width / own->aspect_ratio);
@@ -5613,7 +5709,7 @@ grid_ratio_outgrows(
 	/* Its contribution with the first pass's rows. */
 	box->grid_row_hint = grid->rows;
 	box->grid_row_hint_count = grid->row_count;
-	known = grid_ratio_width(box, item, row_gap, &width);
+	known = grid_ratio_width(NULL, box, 0, item, row_gap, &width);
 	box->grid_row_hint = NULL;
 	box->grid_row_hint_count = 0;
 	if (!known)
@@ -5714,5 +5810,98 @@ grid_fixed_rows_height(
 		rows += layout_from_px(track->size.value);
 	}
 	*height = rows;
+	return 1;
+}
+
+/* Finds the definite height of a single stretched auto/fr row in a definite-height horizontal grid before row sizing. */
+static int
+grid_single_row_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	int row_count,
+	const struct grid_item *item,
+	layout_unit *height)
+{
+	const struct layout_box *child;
+	const struct css_track *track;
+	int based;
+	int parent_display;
+	layout_unit basis;
+	layout_unit content;
+	layout_unit frame;
+	layout_unit limit;
+	layout_unit outer;
+
+	/* Only a single-row horizontal grid whose lone auto/fr row stretches to the container's definite height. */
+	if (tree == NULL || box == NULL || row_count != 1 || item->row != 0 || item->row_span != 1)
+		return 0;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (!grid_content_stretches(box->style->align_content))
+		return 0;
+	track = grid_row_track(box->style, 0);
+	if (track->kind != CSS_TRACK_AUTO && track->kind != CSS_TRACK_FR)
+		return 0;
+
+	/* The tree's containing height is no basis for a flex item. */
+	parent_display = box->parent != NULL ? box->parent->style->display : CSS_DISPLAY_BLOCK;
+	based = parent_display != CSS_DISPLAY_FLEX && parent_display != CSS_DISPLAY_INLINE_FLEX;
+
+	/* Resolves the grid's own definite height (px, or percentage against a definite containing height). */
+	basis = tree->containing_height_definite && tree->containing_height >= 0 ? tree->containing_height : -1;
+	if (box->style->height.unit == CSS_UNIT_PX)
+		content = layout_from_px(box->style->height.value);
+	else if (css_length_relative(&box->style->height) && basis >= 0 && based && !box->height_indefinite)
+		content = layout_length_percent(basis, &box->style->height);
+	else
+		return 0;
+
+	/* Converts border-box sizing to content height and applies max-height / min-height limits. */
+	frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+		content -= frame;
+		if (content < 0)
+			content = 0;
+	}
+	limit = grid_item_bound(&box->style->max_height, basis);
+	if (limit >= 0) {
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+			limit -= frame;
+			if (limit < 0)
+				limit = 0;
+		}
+		if (content > limit)
+			content = limit;
+	}
+	limit = grid_item_bound(&box->style->min_height, basis);
+	if (limit >= 0) {
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+			limit -= frame;
+			if (limit < 0)
+				limit = 0;
+		}
+		if (content < limit)
+			content = limit;
+	}
+	if (content < 0)
+		content = 0;
+
+	/*
+	 * An item whose height is a percentage makes the row as high as its
+	 * width asks for: when it asks for more than the row, or the grid is
+	 * wide enough for that, the row is only known once it is sized.
+	 */
+	child = item->box;
+	if (tree->measuring == 0 && css_length_relative(&child->style->height) &&
+	    child->style->aspect_ratio > 0.0f && !child->replaced) {
+		outer = layout_length_percent(content, &child->style->height) + child->margin[CSS_TOP] + child->margin[CSS_BOTTOM];
+		if (child->style->box_sizing != CSS_BOX_SIZING_BORDER)
+			outer += child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+		if (outer > content + LAYOUT_UNIT || (float)box->width / child->style->aspect_ratio > (float)content + (float)LAYOUT_UNIT)
+			return 0;
+	}
+
+	/* Succeeded: single row height is known in Pass 1. */
+	*height = content;
 	return 1;
 }

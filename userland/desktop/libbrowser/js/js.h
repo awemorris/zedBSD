@@ -315,6 +315,8 @@ void js_module_graph_release(struct js_module_graph *graph);
 
 /* The built-in objects (builtin.c). */
 int js_install_builtins(struct vm_realm *realm);
+/* JSON.parse(text) with no reviver (builtin_json.c), whatever a script made of JSON.parse: 0, VM_THROWN or an errno value. */
+int js_json_parse_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *result);
 
 /*
  * The language's built-in names whose values are made at their first read

@@ -1562,7 +1562,8 @@ check_names(void)
 	static const enum zbl_fat32_result all[] = {
 		ZBL_FAT32_OK, ZBL_FAT32_INVALID_ARGUMENT, ZBL_FAT32_IO, ZBL_FAT32_BAD_MBR,
 		ZBL_FAT32_NOT_FAT32, ZBL_FAT32_BAD_BPB, ZBL_FAT32_BAD_CHAIN, ZBL_FAT32_NOT_FOUND,
-		ZBL_FAT32_WRONG_TYPE, ZBL_FAT32_OUT_OF_RANGE,
+		ZBL_FAT32_WRONG_TYPE, ZBL_FAT32_OUT_OF_RANGE, ZBL_FAT32_BAD_GPT,
+		ZBL_FAT32_NO_PARTITION,
 	};
 	size_t count = sizeof(all) / sizeof(all[0]);
 	size_t i;
@@ -1575,6 +1576,8 @@ check_names(void)
 	}
 
 	expect(strcmp(zbl_fat32_result_name(ZBL_FAT32_BAD_CHAIN), "bad cluster chain") == 0, "the chain's name");
+	expect(strcmp(zbl_fat32_result_name(ZBL_FAT32_BAD_GPT), "no usable GPT") == 0, "the GPT's name");
+	expect(strcmp(zbl_fat32_result_name(ZBL_FAT32_NO_PARTITION), "no FAT32 partition in the GPT") == 0, "the GPT's partition name");
 }
 
 /* Damages the boot sector, one field at a time. */

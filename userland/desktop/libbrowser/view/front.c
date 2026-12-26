@@ -96,6 +96,7 @@ enum front_kind {
 	FRONT_MOVE,
 	FRONT_BUTTON,
 	FRONT_LEAVE,
+	FRONT_CANCEL_PRESS,
 	FRONT_WHEEL,
 	FRONT_WHEEL_NOTIFY,
 	FRONT_TOUCH,
@@ -989,6 +990,25 @@ view_front_pointer_leave(
 		return error;
 
 	/* Succeeded: the leave is queued. */
+	return 0;
+}
+
+/* Queues the giving up of the press under way. */
+int
+view_front_cancel_press(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_CANCEL_PRESS;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cancel is queued. */
 	return 0;
 }
 
@@ -2655,6 +2675,9 @@ front_execute(
 	case FRONT_LEAVE:
 		error = browser_view_pointer_leave(view);
 		break;
+	case FRONT_CANCEL_PRESS:
+		error = browser_view_cancel_press(view);
+		break;
 	case FRONT_WHEEL:
 		error = browser_view_wheel(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
 		break;
@@ -3603,6 +3626,7 @@ front_input_kind(
 	case FRONT_MOVE:
 	case FRONT_BUTTON:
 	case FRONT_LEAVE:
+	case FRONT_CANCEL_PRESS:
 	case FRONT_WHEEL:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:

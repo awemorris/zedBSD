@@ -1428,6 +1428,16 @@ int browser_view_key(struct browser_view *view, const char *key, const char *cod
 int browser_view_focus(struct browser_view *view, int focused);
 
 /*
+ * Gives up the press under way of the mouse, or of Space, without a click:
+ * the page hears no mouseup and no keyup, a capture and a drag in the page
+ * (a slider, a list box, a selection) end, and no button is held.  For a
+ * program that takes the input away, such as one that hides the view while
+ * a button is held.  Reports 0, or an errno value as the calls above do.
+ * The view's options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+int browser_view_cancel_press(struct browser_view *view);
+
+/*
  * A finger on the view, apart from the pointer: the finger the program calls contact (a number it gives each
  * finger that goes down, never 0, and not used again while the finger is down) goes down, moves, is lifted, or is
  * taken away (BROWSER_TOUCH_*), at a place of the view's pixels from its top left.  The page gets the pointer

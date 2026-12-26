@@ -766,6 +766,14 @@ struct page_text_drag {
 /* How often a drag held outside its text control goes on (milliseconds). */
 #define PAGE_TEXT_SCROLL_MS	50.0
 
+/*
+ * The levels of boxes the collector's walk of a layout holds a place for.  An element's level (LAYOUT_DEPTH_MAX of them) has
+ * at most the boxes of an svg and of a foreignObject in it, each with up to 14 boxes without an element before the next
+ * element's: the wrapper of a details' content, a table, a row, a cell, an anonymous block, a part of a cut inline box and an
+ * item of text, each at most twice.
+ */
+#define PAGE_TRACE_DEPTH	((LAYOUT_DEPTH_MAX + 1) * 32)
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1021,6 +1029,8 @@ struct page {
 	int frame_links_scanned;
 	/* The number the last external sheet of the table was given (a frame's cascade names the sheets it waits for by theirs). */
 	uint32_t sheet_numbers;
+	/* page_sheets_fetch_deferred is walking the table (it does not walk it inside itself). */
+	int sheets_reading;
 	uint32_t styled_sheets;
 	/* How many times the sheets were gathered, and the count the layout was made with (a gathering outside a layout makes it stale). */
 	uint32_t gathered;
@@ -1381,6 +1391,10 @@ struct page {
 	int vt_type_count;
 	/* The plans of the transition events (page.c). */
 	struct page_transition_cache *transition_cache;
+	/* The document's shape_generation as the work that made the layout began: while it is the document's, every node of the layout is in the document. */
+	uint32_t laid_out_shape;
+	/* The boxes still to visit as the collector walks a layout (page_trace_boxes), here for the walk to need no memory. */
+	const struct layout_box *trace_pending[PAGE_TRACE_DEPTH];
 };
 
 /*
@@ -1411,6 +1425,7 @@ struct page_pointer {
 #define PAGE_POINTER_PRESS 1
 #define PAGE_POINTER_RELEASE 2
 #define PAGE_POINTER_LEAVE 3
+#define PAGE_POINTER_CANCEL 4
 
 /* What a finger did, for page_pointer_touch (the numbers of BROWSER_TOUCH_*, which the view passes on). */
 #define PAGE_TOUCH_DOWN 0
@@ -1608,6 +1623,8 @@ void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
+/* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */
+int page_sheets_import_state(void *context, struct dom_element *element, const char *base, const char *url, struct bind_link_state *state, struct wb_buffer *href);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
@@ -2054,6 +2071,8 @@ int page_animation_tick(void *context, int *rest);
 void page_animation_catch_up(void *context);
 double page_animation_time(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
+int page_css_animations(void *context, const struct dom_node *root, struct wb_vector *out);
+int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
@@ -2569,5 +2588,7 @@ const char *page_file_mime(const char *path);
 
 /* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
 void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
+/* Tells whether a type, lowercase and with no parameter, is one of JSON. */
+int page_json_type(const char *type);
 
 #endif

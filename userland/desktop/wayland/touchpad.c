@@ -35,7 +35,7 @@
  *   - two fingers of which one (or both) touches within EDGE_UM of the
  *     bottom edge and that move up, of the left edge and move right, or of
  *     the right edge and move left, are a gesture (BOTTOM2, LEFT2, RIGHT2)
- *     rather than a scroll (one finger in the band is enough, ws181-p008):
+ *     rather than a scroll (one finger in the band is enough):
  *     the first DECIDE_UM of their mean travel decides, and is held back
  *     meanwhile (a touch that turns out to be a scroll scrolls by it then);
  *   - the band is judged where each finger landed, measured from the
@@ -48,7 +48,7 @@
  *     edge as several millimetres in.  One finger that far in is not
  *     enough, so an ordinary scroll keeps scrolling;
  *   - two fingers of which one touches within EDGE_TOP_Y_UM of the top edge
- *     (or both within EDGE_BOTH_TOP_Y_UM) and that move down are TOP2 (ws142-p009; Wiseview in the shell, the
+ *     (or both within EDGE_BOTH_TOP_Y_UM) and that move down are TOP2 (Wiseview in the shell, the
  *     2026-10-13 user's instruction, BOTTOM2 being App Home);
  *   - while the shell asks for it (kwl_touchpad_set_down: App Home shows,
  *     ws181-p012, the 2026-10-13 user's instruction that two fingers swiped
@@ -58,7 +58,7 @@
  *     held back when it goes otherwise (App Home's pages turn by it);
  *   - the end of a touch of two fingers that scrolled (all of them lifted,
  *     or one of them) is told as SWIPE2's end, after its scrolling, so
- *     that the shell can make one swipe one step (ws142-p009);
+ *     that the shell can make one swipe one step;
  *   - three fingers that move up (DECIDE3_UM, mostly up) are UP3; three
  *     fingers moving otherwise do nothing (they move no pointer);
  *   - a tap of three fingers is TAP3 (the switcher), not the middle button,
@@ -962,8 +962,7 @@ fingers_changed(
 /*
  * Tells the edges the fingers on the pad landed in (EDGE_* bits; none
  * while the pad's size is not known).  One finger of the two in an edge's
- * band is enough (ws181-p008, the 2026-10-07 UAT: fingers seldom land side
- * by side along an edge); beside the left, the right and the top edges a
+ * band is enough (fingers seldom land side by side along an edge); beside the left, the right and the top edges a
  * wider band counts when both fingers are in it.  Each band is measured inward from its own end
  * of the axis, the least place for the left and the top edges and the
  * largest for the right and the bottom ones, and a finger is judged where

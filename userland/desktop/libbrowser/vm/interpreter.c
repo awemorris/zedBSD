@@ -755,6 +755,23 @@ vm_stack_capture(
 }
 
 /*
+ * Clears the unused C stack below the caller while a collection or a large
+ * owner is recent, as the interpreter does around its calls.
+ *
+ * A native function that calls scripts step after step does this before each
+ * step: its own calls would otherwise stand on what the step before left
+ * there, and the collector would take that for values in use until the step
+ * ends.
+ */
+PORTABLE_NOINLINE void
+vm_stack_settle(
+	struct vm_heap *heap)
+{
+	/* The words below this frame, which are those of the frames that ended. */
+	interpreter_settle_stack(heap);
+}
+
+/*
  * Enters the interpreter from C with an entry frame for a function; the
  * result slot says whether it is a construction.  run is the caller's
  * (its generator, when it has one, is kept); its result is the function's
@@ -4296,10 +4313,16 @@ interpreter_spread_body(
 		status = vm_object_rest(realm, registers[words[2]], registers[words[3]], &value);
 		break;
 	case VM_OP_CALL_ARRAY:
+		/* The C stack is cleared around it as around a call without a spread (interpreter_call_native). */
+		interpreter_settle_stack(realm->heap);
 		status = vm_call_array(realm, registers[words[2]], registers[words[3]], registers[words[4]], 0, &value);
+		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_CONSTRUCT_ARRAY:
+		/* The same around a construction. */
+		interpreter_settle_stack(realm->heap);
 		status = vm_call_array(realm, registers[words[2]], VM_VALUE_UNDEFINED, registers[words[3]], 1, &value);
+		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_CHECK_COERCIBLE:
 		/* An object pattern cannot take its properties from undefined or null. */
@@ -4420,11 +4443,18 @@ interpreter_class_body(
 		}
 		return 0;
 	case VM_OP_SUPER_CONSTRUCT:
+		/* The C stack is cleared around it as around new (interpreter_construct_apart), and value held an earlier one's object. */
+		value = VM_VALUE_UNDEFINED;
+		interpreter_settle_stack(realm->heap);
 		status = interpreter_super_construct(run, &registers[words[2]], words[3], &value);
+		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
 		/* Copied argument values stay rooted across later element getters. */
+		value = VM_VALUE_UNDEFINED;
+		interpreter_settle_stack(realm->heap);
 		status = interpreter_super_construct_array(run, registers[words[2]], &value);
+		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_NEW_PRIVATE_NAME:
 		/* A symbol marked as a private name, described by the constant. */
@@ -4715,11 +4745,13 @@ interpreter_clear_stack(
 	struct vm_heap *heap)
 {
 	volatile uintptr_t below[INTERPRETER_CLEAR_WORDS];
+	volatile uintptr_t *word;
 	size_t index;
 
 	/* The words of this function's own frame, which are those of the frames that ended. */
+	word = below;
 	for (index = 0; index < INTERPRETER_CLEAR_WORDS; index++)
-		below[index] = 0;
+		word[index] = 0;
 
 	/* One clearing less until the next collection, or the next large owner. */
 	heap->stack_stale--;

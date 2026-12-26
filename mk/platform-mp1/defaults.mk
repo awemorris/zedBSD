@@ -29,9 +29,10 @@ CONFIG_MP1_QEMU_VIRT              := n
 MP1_USER_ARCH                     := -march=rv64g -mabi=lp64d -ffp-contract=off
 
 # The kernel's command line, which zedbsd.cfg carries a word a line: the root
-# and one hart.  The card has an MBR, so its root partition is named by the
-# disk signature and the partition number; the ramdisk's root by its GPT name.
-MP1_ROOT                           = $(if $(filter 0,$(RAMDISK_ROOT_MIB)),PARTUUID=4d503153-02,PARTLABEL=zedBSD-root)
+# and one hart.  The ramdisk's root and the card's root are named by their GPT
+# names, which differ, as the kernel chooses no root of a name that two
+# partitions have.
+MP1_ROOT                           = PARTLABEL=$(if $(filter 0,$(RAMDISK_ROOT_MIB)),zedBSD-root-sd,zedBSD-root)
 MP1_BOOTARGS                       = rootpart=$(MP1_ROOT) cpus=1
 
 # The size of the small root in the initial ramdisk, or 0 for no ramdisk.

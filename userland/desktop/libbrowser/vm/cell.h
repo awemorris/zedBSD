@@ -24,7 +24,9 @@
  * A cell that is not young is not looked at by a collection of the young
  * cells unless it is in the remember set.  Every store of a value in a cell
  * therefore goes through vm_write or vm_write_range (or vm_native_write),
- * which put it there.
+ * which put it there.  The maker of a cell alone may store in it as in any
+ * memory, up to the next thing that may collect: a cell that is not made
+ * young is in the set from the start (but for a body, see vm_native_new).
  *
  * An object that needs more room is replaced by a larger one, and stays as a
  * stale object that says which: a value in a slot may be that of a stale
@@ -68,7 +70,10 @@ struct vm_weak_table_type;
 /* The cell is never moved, and C code may keep its address. */
 #define VM_GC_FIXED		0x08U
 
-/* The cell is never freed, and refers only to cells that are not either. */
+/*
+ * The cell is never freed, and refers only to cells that are not either.  No
+ * marking looks at it, so that COLOR and SCANNED say nothing of it.
+ */
 #define VM_GC_PERMANENT		0x10U
 
 /* What the cell refers to has been marked, when the bit is the heap's. */
@@ -93,7 +98,7 @@ struct vm_weak_table_type;
 /* The flags of a type: the cell begins with struct vm_object_head. */
 #define VM_CELL_OBJECT		0x1U
 
-/* The cell refers to nothing, and the type has no visit. */
+/* The cell refers to nothing, and the type has no visit; a shared body refers to its object all the same. */
 #define VM_CELL_LEAF		0x2U
 
 /* The cell is a body, and the type begins its struct vm_native_class. */
@@ -221,6 +226,11 @@ struct vm_weak {
  * many bytes outside the heap a body keeps.  Either may be NULL, and both
  * work on a body that is all zero after the header.  The flags of cell have
  * VM_CELL_NATIVE; flags are the VM_NATIVE_ ones.
+ *
+ * The visit of cell visits the slots of the class alone, and not object: that
+ * one the collector visits, or keeps right, for every body.  A class without
+ * slots is a leaf, whether its bodies have an object or not.  A body has no
+ * ephemerons: the weak of cell is NULL.
  */
 struct vm_native_class {
 	struct vm_cell_type cell;
@@ -304,6 +314,11 @@ extern const vm_value vm_null_slot;
  * and its gc word; what follows the header is indeterminate, and the caller
  * writes all of it before anything that may collect.
  *
+ * The size in the header may be up to 15 bytes more than was asked for, and may
+ * grow when the cell moves; nothing says what is in those.  How many slots a
+ * cell has, for its visit as for its owner, is told by a field of its own and
+ * never by that size.
+ *
  * Returns NULL without memory.  Either may collect first; the second keeps
  * the count values from first on through that, for a caller that has not
  * pinned them.
@@ -311,7 +326,11 @@ extern const vm_value vm_null_slot;
 void *vm_cell_new(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
 void *vm_cell_new_keeping(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes, vm_value *first, size_t count);
 
-/* Makes a fixed cell, all zero after the header, or reports NULL.  It never collects. */
+/*
+ * Makes a fixed cell, all zero after the header, or reports NULL.  It never
+ * collects.  A cell that may refer to others is in the remember set from the
+ * start, for its maker fills it without telling of each store.
+ */
 void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
 
 /*
@@ -333,18 +352,46 @@ void vm_heap_remember(struct vm_heap *heap, struct vm_cell *owner, const vm_valu
 int vm_weak_add(struct vm_heap *heap, struct vm_weak *weak, vm_value value);
 void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
 
-/* Makes a body of bytes bytes without an object, all zero after the header, or reports NULL.  It never collects. */
+/*
+ * Makes a body of bytes bytes without an object, all zero after the header, or
+ * reports NULL.  It never collects.
+ *
+ * A shared body is in the remember set from the start like any fixed cell,
+ * but for one that every copy visits anyway, and one of a class without slots,
+ * which the tie to a young object puts there.
+ *
+ * An owned one never is in the set: the collections visit it together with its
+ * object.  Between its making and its tie nothing may collect, for a copy does
+ * not find the slots of an owned body without an object, and a marking frees
+ * it; what is in it and takes a collection to make is made before the body, or
+ * stored after the tie.
+ */
 struct vm_native *vm_native_new(struct vm_heap *heap, const struct vm_native_class *class, size_t bytes);
 
 /*
- * Ties a body to the object that shows it: one made just before, or the one
- * that replaces the body's.  It never collects and cannot fail; for an owned
- * body vm_native_room made its place before the object was made.
+ * Ties a body to the object that shows it, or to the one that replaces the
+ * body's, which becomes stale only after that.  It never collects and cannot
+ * fail; for an owned body, and for no other, vm_native_room made its place
+ * before.
+ *
+ * The object may be of any age.  A collection may have come since it was made,
+ * if a pin or another slot kept it and says where it is now.
  */
 void vm_native_tie(struct vm_heap *heap, struct vm_native *native, struct vm_cell *object);
 
-/* Makes room for one more owned body of a young object: 0, or ENOMEM. */
+/*
+ * Makes room for one more owned body of a young object: 0, or ENOMEM.
+ *
+ * Only the tie of an owned body takes a place: who ties a shared one, or makes
+ * or replaces an object without a body, does not ask for any.
+ *
+ * Every vm_native_tie of an owned body takes a place that a call of its own
+ * has promised.  A caller that does not come to the tie, for the object, the
+ * body or what is in it could not be made, gives the place back with
+ * vm_native_room_end, once; one that was given back too often is an error.
+ */
 int vm_native_room(struct vm_heap *heap);
+void vm_native_room_end(struct vm_heap *heap);
 
 /* Reports the body of an object's value when it is of a class, or of one that begins with it; otherwise NULL. */
 struct vm_native *vm_native_of(vm_value value, const struct vm_native_class *class);
@@ -445,6 +492,9 @@ vm_pin_local_values(
 	vm_value *first,
 	size_t count)
 {
+	/* The two largest counts say something else (struct vm_pin_entry). */
+	assert(count < (size_t)-2);
+
 	/* One entry stands for all of them. */
 	vm_pin_push(heap, first, count);
 }

@@ -130,6 +130,7 @@ io_getline(
 	FILE *file;
 	int named;
 	int read;
+	int failed;
 
 	/* The stream, opened when the name is new. */
 	stream = find_stream(name, length, 1);
@@ -155,8 +156,15 @@ io_getline(
 		}
 	}
 
-	/* Succeeded: the record, or the end. */
+	/* The record, the end, or -1 on a read failure. */
 	read = record_read(stream->file, buffer, &stream->reader);
+	if (!read) {
+		failed = ferror(stream->file);
+		if (failed)
+			return -1;
+	}
+
+	/* Succeeded: 1 for a record, 0 at end of file. */
 	return read;
 }
 

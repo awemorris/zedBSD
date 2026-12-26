@@ -24,13 +24,13 @@
  * and it has no style, so currentColor is black, an em 10 pixels and the
  * inherited direction left to right.
  *
- * The pixels and records of the pictures are memory outside the heap, which
- * the cells that own them tell it of (bind_external_tell), so that the dead
- * canvases bring a collection; where pixels cannot be had, the heap is
- * collected and they are tried once more (bind_reclaim).  When they still
- * cannot be had, no collection is run for them for a while, so that drawing
- * into such a canvas again and again does not collect the whole heap each
- * time.
+ * The pixels and records of the pictures, and the commands and points of the
+ * Path2Ds, are memory outside the heap, which the cells that own them tell it
+ * of (bind_external_tell), so that the dead ones bring a collection.  Where
+ * pixels cannot be had, the heap is collected and they are tried once more
+ * (bind_reclaim).  When they still cannot be had, no collection is run for
+ * them for a while, so that drawing into such a canvas again and again does
+ * not collect the whole heap each time.
  *
  * The prelude (prelude/canvas.js) makes what is easier to say in script:
  * ImageData, TextMetrics, measureText, getImageData, putImageData,
@@ -133,6 +133,8 @@ struct canvas_picture_source {
 struct canvas_path_cell {
 	struct vm_cell cell;
 	struct vec_path path;
+	/* The bytes of the path's arrays the heap was told of (bind_external_tell). */
+	size_t told;
 };
 
 /* The native a table of this file's lists: its name, the arguments it takes and its function. */
@@ -214,6 +216,7 @@ enum canvas_rect_kind {
 };
 
 static void canvas_path_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static void canvas_path_tell(struct vm_heap *heap, struct canvas_path_cell *cell);
 static struct canvas_path_cell *canvas_path_cell_of(vm_value value);
 static int canvas_path_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_path_build(struct vec_path *path, const struct vec_matrix *matrix, int operation, const double n[]);
@@ -749,10 +752,26 @@ canvas_path_finalize(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	UNUSED_PARAMETER(heap);
+	struct canvas_path_cell *owner;
 
-	/* Frees the arrays of the path's commands and points. */
-	vec_path_release(&((struct canvas_path_cell *)cell)->path);
+	/* The arrays of the path's commands and points go, and the heap no longer counts them. */
+	owner = (struct canvas_path_cell *)cell;
+	bind_external_tell(heap, &owner->told, 0);
+	vec_path_release(&owner->path);
+}
+
+/* Tells the heap the bytes a Path2D's arrays take now, after anything that may have changed them; it does not collect. */
+static void
+canvas_path_tell(
+	struct vm_heap *heap,
+	struct canvas_path_cell *cell)
+{
+	size_t bytes;
+
+	/* What was allocated, not only what is in use. */
+	bytes = cell->path.verb_capacity * sizeof(*cell->path.verbs);
+	bytes += cell->path.point_capacity * sizeof(*cell->path.points);
+	bind_external_tell(heap, &cell->told, bytes);
 }
 
 /* Finds the Path2D a script value stands for; NULL for any other value.  A Path2D of another realm counts too. */
@@ -878,6 +897,9 @@ canvas_path_construct(
 			status = 0;
 		}
 	}
+
+	/* The heap counts the path, whether it was made whole or not. */
+	canvas_path_tell(realm->heap, cell);
 
 	/* Gives the object when the path was made. */
 	if (status == 0)
@@ -1054,6 +1076,7 @@ canvas_native_path_op(
 
 	/* Appends to the path in the user's space; an operation that does not build is nothing. */
 	(void)canvas_path_build(&cell->path, &canvas_path_identity, (int)operation, n);
+	canvas_path_tell(realm->heap, cell);
 
 	/* Succeeded: the path was built on. */
 	return 0;
@@ -1105,6 +1128,7 @@ canvas_native_path_add(
 
 	/* Appends the other path's commands. */
 	canvas_path_add(&cell->path, &from->path, &matrix);
+	canvas_path_tell(realm->heap, cell);
 
 	/* Succeeded: the commands were added. */
 	return 0;

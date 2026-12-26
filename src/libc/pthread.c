@@ -140,6 +140,9 @@ static struct atfork_handler atfork_handlers[ATFORK_MAX];
 static unsigned atfork_count;
 static unsigned atfork_active_count;
 
+/* Whether the fork in progress took the environment and heap locks; atfork_lock guards it. */
+static unsigned atfork_heap_held;
+
 /*
  * The lock over the state of system() in stdlib-extra.c, and the function
  * that puts that state right in the child of a fork.
@@ -1038,6 +1041,24 @@ __pthread_fork_prepare(
 
 	/* Keeps system() from changing its signals until the process is copied. */
 	word_lock(&system_lock);
+
+	/*
+	 * Holds the environment and heap locks across fork() so the child
+	 * inherits consistent tables and allocator state.  Environment precedes
+	 * heap because setenv/putenv allocate under environment_lock.  Only
+	 * __libc_atomic_fork_prepare() runs after heap_lock is taken.
+	 *
+	 * A process that never created a thread takes neither: nothing changes
+	 * the tables meanwhile, and a signal handler that forks may have
+	 * interrupted malloc() or setenv() in this thread, whose lock would
+	 * never be released.  The handlers above may create the first thread, so
+	 * this looks only after them.
+	 */
+	atfork_heap_held = __atomic_load_n(&threads_created, __ATOMIC_ACQUIRE);
+	if (atfork_heap_held != 0) {
+		word_lock(&environment_lock);
+		word_lock(&heap_lock);
+	}
 }
 
 /*
@@ -1049,7 +1070,11 @@ __pthread_fork_parent(
 {
 	unsigned index;
 
-	/* Lets system() go on in the other threads. */
+	/* Releases internal locks in reverse acquisition order (also on failed fork). */
+	if (atfork_heap_held != 0) {
+		word_unlock(&heap_lock);
+		word_unlock(&environment_lock);
+	}
 	word_unlock(&system_lock);
 
 	/* Gives the loader's lock back before the handlers, as it was taken after them. */
@@ -1080,8 +1105,12 @@ __pthread_fork_child(
 	count = atfork_active_count;
 
 	/*
- * Only the calling thread exists in the child.  Internal locks and the
-	 * detached-thread reaper belonged to threads that were not copied. */
+	 * Only the calling thread exists in the child.  Internal locks (including
+	 * heap_lock and environment_lock) and the detached-thread reaper belonged
+	 * to threads that were not copied, so they are reset to zero here before
+	 * the loader's fork_child hook and before any user atfork child handlers
+	 * run.
+	 */
 	registry_lock = 0;
 	heap_lock = 0;
 	environment_lock = 0;
