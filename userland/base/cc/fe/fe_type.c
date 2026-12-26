@@ -86,13 +86,13 @@ static int params_survive_promotion(const struct fe_func_info *info);
 static int old_style_matches(const struct fe_func_info *prototype, const struct fe_func_info *old_style);
 static void layout_struct(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
 static void layout_union(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
-static int place_bitfield(struct fe_ctx *ctx, struct fe_member *member, uint64_t *bit_cursor, unsigned *record_align, int packed);
+static int place_bitfield(struct fe_ctx *ctx, struct fe_member *member, uint64_t *bit_cursor, unsigned *record_align, int packed, unsigned pack_align);
 static void place_window_bitfield(struct fe_member *member, uint64_t *bit_cursor, uint64_t unit_bytes, unsigned align);
 static int bitfield_uses_window(struct fe_ctx *ctx, const struct fe_member *member);
 static void choose_window_units(struct fe_ctx *ctx, const struct fe_record *record, struct fe_member *members, unsigned count);
 static void bitfield_room(struct fe_ctx *ctx, const struct fe_record *record, const struct fe_member *members, unsigned count, unsigned index, uint64_t *low, uint64_t *high);
 static unsigned covering_unit(uint64_t span);
-static int place_union_bitfield(struct fe_ctx *ctx, struct fe_member *member, int packed);
+static int place_union_bitfield(struct fe_ctx *ctx, struct fe_member *member, int packed, unsigned pack_align);
 static int member_has_const(const struct fe_type *type);
 static void agg_collect(struct fe_ctx *ctx, const struct fe_type *type, uint64_t base, struct zc_vec *leaves);
 static void agg_sort(struct zc_vec *leaves);
@@ -105,7 +105,7 @@ static unsigned rank_standard_order(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
 static unsigned type_natural_align(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned atomic_size_align(struct fe_ctx *ctx, const struct fe_type *type);
-static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
+static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed, unsigned pack_align);
 static int member_packed(const struct fe_record *record, const struct fe_member *member);
 static const struct fe_record *record_holding(const struct fe_record *record, const struct fe_member *member);
 static int types_match(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
@@ -1110,15 +1110,21 @@ fe_member_align(
 {
 	const struct fe_record *holder;
 	unsigned align;
+	unsigned pack_align;
 	int packed;
 
 	/* Finds the record whose list the member is in. */
 	holder = record_holding(record_type->record, member);
 	packed = 0;
-	if (holder != NULL && holder->packed != 0)
-		packed = 1;
+	pack_align = 0;
+	if (holder != NULL) {
+		if (holder->packed != 0)
+			packed = 1;
 
-	align = member_alignment(ctx, member, packed);
+		pack_align = holder->pack_align;
+	}
+
+	align = member_alignment(ctx, member, packed, pack_align);
 
 	/* Succeeded: the alignment of the member. */
 	return align;
@@ -2445,12 +2451,12 @@ layout_struct(
 		}
 
 		if (member->is_bitfield != 0) {
-			place_bitfield(ctx, member, &cursor, &record->align, member_packed(record, member));
+			place_bitfield(ctx, member, &cursor, &record->align, member_packed(record, member), record->pack_align);
 			continue;
 		}
 
 		/* An ordinary member takes the lowest offset that has its alignment. */
-		align = member_alignment(ctx, member, record->packed);
+		align = member_alignment(ctx, member, record->packed, record->pack_align);
 		status = type_size_status(ctx, member->type, &size);
 		if (status != SIZE_OK)
 			size = 0;
@@ -2511,7 +2517,7 @@ layout_union(
 		if (member->is_bitfield != 0) {
 			/* A bit-field counts the bytes of its bits; only a named one sets the alignment, except on arm64, where the container type counts without exception for an unnamed bit-field ([AAPCS64] "Bit-fields"); in a packed union only a zero-width one on arm64 does. */
 			size = (member->bit_width + 7) / 8;
-			place_union_bitfield(ctx, member, member_packed(record, member));
+			place_union_bitfield(ctx, member, member_packed(record, member), record->pack_align);
 			affects_align = 0;
 			if (member->name != NULL || ctx->target->arch == ZC_ARCH_ARM64)
 				affects_align = 1;
@@ -2521,15 +2527,24 @@ layout_union(
 
 			if (affects_align != 0) {
 				align = fe_type_align(ctx, member->type);
+				if (member->bit_width != 0 && record->pack_align != 0 && align > record->pack_align)
+					align = record->pack_align;
+
 				if (align > record->align)
 					record->align = align;
 			}
 
-			/* An alignment asked for on a named field is the union's too. */
-			if (member->name != NULL && member->forced_align > record->align)
-				record->align = member->forced_align;
+			/* An alignment asked for on a named field is the union's too, capped by #pragma pack. */
+			if (member->name != NULL && member->forced_align != 0) {
+				align = member->forced_align;
+				if (record->pack_align != 0 && align > record->pack_align)
+					align = record->pack_align;
+
+				if (align > record->align)
+					record->align = align;
+			}
 		} else {
-			align = member_alignment(ctx, member, record->packed);
+			align = member_alignment(ctx, member, record->packed, record->pack_align);
 			status = type_size_status(ctx, member->type, &size);
 			if (status != SIZE_OK)
 				size = 0;
@@ -2619,13 +2634,15 @@ place_bitfield(
 	struct fe_member *member,
 	uint64_t *bit_cursor,
 	unsigned *record_align,
-	int packed)
+	int packed,
+	unsigned pack_align)
 {
 	uint64_t unit_bytes;
 	uint64_t unit_bits;
 	uint64_t unit_start;
 	uint64_t start;
 	unsigned align;
+	unsigned forced;
 	unsigned width;
 	int affects_align;
 	int uses_window;
@@ -2670,19 +2687,30 @@ place_bitfield(
 		return 0;
 	}
 
-	/* An alignment asked for on the field moves its first bit to a multiple of it, packed or not; a named field gives that alignment to the struct. */
+	/* An alignment asked for on the field moves its first bit to a multiple of it, packed or not, capped by #pragma pack; a named field gives that alignment to the struct. */
 	if (member->forced_align != 0) {
-		*bit_cursor = round_up(*bit_cursor, (uint64_t)member->forced_align * 8);
-		if (member->name != NULL && member->forced_align > *record_align)
-			*record_align = member->forced_align;
+		forced = member->forced_align;
+		if (pack_align != 0 && forced > pack_align)
+			forced = pack_align;
+
+		*bit_cursor = round_up(*bit_cursor, (uint64_t)forced * 8);
+		if (member->name != NULL && forced > *record_align)
+			*record_align = forced;
 	}
 
-	/* A packed field starts at the next bit; its unit is chosen with the size of the struct. */
-	if (packed != 0) {
+	/* A packed field or one under #pragma pack starts at the next bit; its unit is chosen with the size of the struct. */
+	if (packed != 0 || pack_align != 0) {
 		member->offset = *bit_cursor / 8;
 		member->bit_offset = (unsigned)(*bit_cursor % 8);
 		member->bit_unit = 1;
 		*bit_cursor = *bit_cursor + width;
+		if (packed == 0 && affects_align != 0) {
+			if (align > pack_align)
+				align = pack_align;
+
+			if (align > *record_align)
+				*record_align = align;
+		}
 
 		/* Succeeded: the bit-field is placed. */
 		return 0;
@@ -2848,9 +2876,9 @@ choose_window_units(
 		if (member->is_bitfield == 0 || member->bit_width == 0 || member->name == NULL)
 			continue;
 
-		/* A windowed or packed bit-field has only its first bit; any other has the unit it was placed in. */
+		/* A windowed, packed or #pragma pack bit-field has only its first bit; any other has the unit it was placed in. */
 		provisional = bitfield_uses_window(ctx, member);
-		if (member_packed(record, member) != 0)
+		if (member_packed(record, member) != 0 || record->pack_align != 0)
 			provisional = 1;
 
 		if (provisional == 0 && record->kind != FE_TY_STRUCT)
@@ -3031,7 +3059,8 @@ static int
 place_union_bitfield(
 	struct fe_ctx *ctx,
 	struct fe_member *member,
-	int packed)
+	int packed,
+	unsigned pack_align)
 {
 	uint64_t unit_bytes;
 	unsigned unit;
@@ -3051,9 +3080,9 @@ place_union_bitfield(
 		return -1;
 	}
 
-	/* A windowed type or a packed union gets the unit from choose_window_units, which knows the size of the union. */
+	/* A windowed type or a packed or #pragma pack union gets the unit from choose_window_units, which knows the size of the union. */
 	uses_window = bitfield_uses_window(ctx, member);
-	if ((uses_window != 0 || packed != 0) && member->bit_width != 0) {
+	if ((uses_window != 0 || packed != 0 || pack_align != 0) && member->bit_width != 0) {
 		member->bit_unit = 1;
 		return 0;
 	}
@@ -3341,6 +3370,9 @@ layout_flexible_member(
 	if (member->forced_align > align)
 		align = member->forced_align;
 
+	if (record->pack_align != 0 && align > record->pack_align)
+		align = record->pack_align;
+
 	/* Starts at the first offset that has the alignment, and counts the padding before it in the size. */
 	offset = round_up((*bit_cursor + 7) / 8, align);
 	member->offset = offset;
@@ -3484,12 +3516,13 @@ type_size_status(
 	return SIZE_OK;
 }
 
-/* Returns the alignment of a member in a struct or union: its type's, 1 when the record or the member is packed, raised by its own request. */
+/* Returns the alignment of a member in a struct or union: its type's, 1 when the record or the member is packed, raised by its own request, capped by #pragma pack. */
 static unsigned
 member_alignment(
 	struct fe_ctx *ctx,
 	const struct fe_member *member,
-	int packed)
+	int packed,
+	unsigned pack_align)
 {
 	unsigned align;
 
@@ -3501,6 +3534,10 @@ member_alignment(
 	/* An alignment requested on the member raises it, packed or not. */
 	if (member->forced_align > align)
 		align = member->forced_align;
+
+	/* #pragma pack caps the alignment of a member, including _Alignas and aligned. */
+	if (pack_align != 0 && align > pack_align)
+		align = pack_align;
 
 	/* Succeeded: the alignment. */
 	return align;

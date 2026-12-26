@@ -3363,6 +3363,100 @@ test_builtin_math(void)
 	CHECK_I64(pp_builtin_value("__builtin_choose_expr"), 1);
 }
 
+/* Tests #pragma pack layout, stack, macro expansion, attributes, bit-fields and warnings. */
+static void
+test_pragma_pack(void)
+{
+	static const char *const targets[] = { "x86_64", "arm64", "riscv64" };
+	struct fe_test_unit unit;
+	const struct fe_record *record;
+	const char *t;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		t = targets[index];
+
+		/* Basic pack(N), pack(0), pack() and _Pragma("pack(...)"). */
+		check_record(t, "#pragma pack(1)\nstruct A { char c; int x; };\n", "A", 5, 1);
+		check_record(t, "#pragma pack(2)\nstruct A { char c; int x; };\n", "A", 6, 2);
+		check_record(t, "#pragma pack(4)\nstruct A { char c; long long x; };\n", "A", 12, 4);
+		check_record(t, "#pragma pack(1)\n#pragma pack(0)\nstruct A { char c; int x; };\n", "A", 8, 4);
+		check_record(t, "#pragma pack(1)\n#pragma pack()\nstruct A { char c; int x; };\n", "A", 8, 4);
+		CHECK_U64(errors_of_c17(t, "_Pragma(\"pack(1)\") struct A { char c; int x; }; _Static_assert(sizeof(struct A) == 5, \"\");\n"), 0);
+
+		/* Macro expansion in pack(N) and push. */
+		check_record(t, "#define P 1\n#pragma pack(P)\nstruct A { char c; int x; };\n", "A", 5, 1);
+		check_record(t, "#define P 2\n#pragma pack(push, tag1, P)\nstruct A { char c; int x; };\n#pragma pack(pop, tag1)\n", "A", 6, 2);
+
+		/* Stack push/pop with and without identifiers. */
+		check_record(t,
+			"#pragma pack(1)\n"
+			"#pragma pack(push, a, 2)\n"
+			"#pragma pack(push, 4)\n"
+			"#pragma pack(pop, a)\n"
+			"struct A { char c; int x; };\n",
+			"A", 5, 1);
+
+		/* Pragma inside a struct body: the value at the closing brace applies. */
+		check_record(t,
+			"struct A { char c;\n#pragma pack(1)\nint x; };\n",
+			"A", 5, 1);
+		check_record(t,
+			"struct Outer { char a;\n#pragma pack(1)\nstruct Inner { char b; int y; } in;\n#pragma pack()\nint z; };\n",
+			"Outer", 12, 4);
+
+		/* Member aligned/_Alignas capped, tag aligned not capped, packed wins. */
+		check_record(t, "#pragma pack(1)\nstruct A { char c; int x __attribute__((aligned(8))); };\n", "A", 5, 1);
+		check_record(t, "#pragma pack(2)\nstruct A { char c; int x __attribute__((aligned(8))); };\n", "A", 6, 2);
+		check_record(t, "#pragma pack(1)\nstruct __attribute__((aligned(8))) A { char c; int x; };\n", "A", 8, 8);
+		check_record(t, "#pragma pack(2)\nstruct A { char c; int x __attribute__((packed)); };\n", "A", 5, 1);
+
+		/* Bit-fields under #pragma pack (including zero-width, which is not capped). */
+		check_record(t, "#pragma pack(1)\nstruct A { char c; unsigned x : 12; };\n", "A", 3, 1);
+		check_record(t, "#pragma pack(2)\nstruct A { char c; unsigned x : 28; char d; };\n", "A", 6, 2);
+		check_record(t, "#pragma pack(1)\nunion U { char c; unsigned x : 12; };\n", "U", 2, 1);
+	}
+
+	/* Zero-width bit-field alignment differs on arm64 vs x86_64/riscv64, even under pack(1). */
+	check_record("x86_64", "#pragma pack(1)\nstruct A { char c; unsigned : 0; char d; };\n", "A", 5, 1);
+	check_record("riscv64", "#pragma pack(1)\nstruct A { char c; unsigned : 0; char d; };\n", "A", 5, 1);
+	check_record("arm64", "#pragma pack(1)\nstruct A { char c; unsigned : 0; char d; };\n", "A", 8, 4);
+
+	/* Invalid alignments, unknown pop id and malformed lines warn and are ignored; trailing tokens warn and apply. */
+	CHECK_U64(warnings_of("x86_64", "#pragma pack(32)\nstruct A { char c; int x; };\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma pack(pop)\nstruct A { int x; };\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma pack(show)\nstruct A { int x; };\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma pack\nstruct A { int x; };\n", FE_TEST_NO_CODEGEN), 1);
+
+	status = open_unit(&unit, "x86_64", "#pragma pack(3)\nstruct A { char c; int x; };\n", FE_TEST_NO_CODEGEN);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.warning_count, 1);
+		record = tag_record_of(&unit, "A");
+		CHECK(record != NULL && record->size == 8 && record->align == 4);
+		fe_test_close(&unit);
+	}
+
+	status = open_unit(&unit, "x86_64", "#pragma pack(push, 1)\n#pragma pack(pop, nope)\nstruct A { char c; int x; };\n", FE_TEST_NO_CODEGEN);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.warning_count, 1);
+		record = tag_record_of(&unit, "A");
+		CHECK(record != NULL && record->size == 5 && record->align == 1);
+		fe_test_close(&unit);
+	}
+
+	status = open_unit(&unit, "x86_64", "#pragma pack(1) extra\nstruct A { char c; int x; };\n", FE_TEST_NO_CODEGEN);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag.warning_count, 1);
+		record = tag_record_of(&unit, "A");
+		CHECK(record != NULL && record->size == 5 && record->align == 1);
+		fe_test_close(&unit);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -3391,6 +3485,7 @@ main(void)
 	test_default_visibility();
 	test_visibility_conflict();
 	test_visibility_pragma();
+	test_pragma_pack();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_builtin");

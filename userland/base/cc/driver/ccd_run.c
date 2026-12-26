@@ -683,6 +683,7 @@ front_end_options(
 	fe->openmp = openmp_in_effect(options);
 	fe->freestanding = options->freestanding;
 	fe->default_visibility = options->default_visibility;
+	fe->no_warn_pragmas = options->no_warn_pragmas;
 }
 
 /*

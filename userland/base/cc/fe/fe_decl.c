@@ -2153,6 +2153,10 @@ parse_member_declarations(
 	if (is_brace != 0)
 		fe_advance(&ctx->lexer);
 
+	/* Carries out #pragma pack lines seen up to the closing brace, then records the active packing alignment. */
+	fe_builtin_carry_out_options(ctx);
+	record->pack_align = ctx->pack_align;
+
 	/* Attributes after the closing brace change the layout, so they are applied before the record is completed. */
 	memset(&trailing, 0, sizeof(trailing));
 	status = parse_attributes_if_present(ctx, &trailing);

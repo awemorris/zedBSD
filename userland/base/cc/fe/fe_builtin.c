@@ -747,6 +747,8 @@ static void read_x86_word(const struct fe_ctx *ctx, const char *word, size_t len
 static void read_arm64_word(const char *word, size_t length, struct fe_target *target);
 static void carry_out_options_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
 static void carry_out_visibility_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
+static int parse_pack_number(const struct pp_token *token, unsigned *value);
+static void carry_out_pack_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
 static void target_ask(struct fe_target *target, unsigned lost, unsigned restored);
 static const char *target_lost_word(const struct fe_target *target);
 static int target_word_in(const char *word, size_t length, const char *const *names, size_t count);
@@ -3162,6 +3164,13 @@ carry_out_options_pragma(
 	unsigned count;
 	int different;
 
+	/* #pragma pack keeps its own alignment and stack. */
+	different = strcmp(pragma->name, "pack");
+	if (different == 0) {
+		carry_out_pack_pragma(ctx, pragma);
+		return;
+	}
+
 	/* The word after GCC names the pragma. */
 	name = pragma->tokens[0].spelling;
 
@@ -3209,6 +3218,142 @@ carry_out_options_pragma(
 
 	ctx->pragma_target = ctx->target_stack->target;
 	ctx->target_stack = ctx->target_stack->next;
+}
+
+/* Parses a decimal integer token of #pragma pack: 1, or 0 if not digits. */
+static int
+parse_pack_number(
+	const struct pp_token *token,
+	unsigned *value)
+{
+	size_t index;
+	unsigned result;
+	char ch;
+
+	if (token->kind != PP_TOKEN_PP_NUMBER || token->length == 0)
+		return 0;
+
+	result = 0;
+	for (index = 0; index < token->length; index++) {
+		ch = token->spelling[index];
+		if (ch < '0' || ch > '9')
+			return 0;
+		if (result < 1000)
+			result = result * 10 + (unsigned)(ch - '0');
+	}
+
+	*value = result;
+	return 1;
+}
+
+/* Carries out #pragma pack(), pack(N), pack(show), pack(push[, id][, N]) and pack(pop[, id]). */
+static void
+carry_out_pack_pragma(
+	struct fe_ctx *ctx,
+	const struct fe_pragma *pragma)
+{
+	const struct pp_token *tokens;
+	struct fe_pack_saved *entry;
+	struct fe_pack_saved *saved;
+	const char *id;
+	unsigned count;
+	unsigned index;
+	unsigned value;
+	int has_value;
+	int warn;
+
+	tokens = pragma->tokens;
+	count = pragma->token_count;
+	warn = (ctx->options->no_warn_pragmas == 0);
+	if (count < 2 || strcmp(tokens[0].spelling, "(") != 0)
+		goto malformed;
+
+	if (strcmp(tokens[1].spelling, ")") == 0) {
+		ctx->pack_align = 0;
+		index = 2;
+	} else if (strcmp(tokens[1].spelling, "show") == 0) {
+		if (count < 3 || strcmp(tokens[2].spelling, ")") != 0)
+			goto malformed;
+		if (warn != 0)
+			zc_warning(ctx->diag, &pragma->loc, "value of #pragma pack(show) == %u", ctx->pack_align != 0 ? ctx->pack_align : 8U);
+		index = 3;
+	} else if (strcmp(tokens[1].spelling, "push") == 0) {
+		id = NULL;
+		has_value = 0;
+		value = 0;
+		index = 2;
+		if (index < count && strcmp(tokens[index].spelling, ",") == 0) {
+			index++;
+			if (index >= count || strcmp(tokens[index].spelling, ")") == 0)
+				goto malformed;
+			if (tokens[index].kind == PP_TOKEN_IDENTIFIER) {
+				id = tokens[index++].spelling;
+				if (index < count && strcmp(tokens[index].spelling, ",") == 0) {
+					index++;
+					if (index >= count || strcmp(tokens[index].spelling, ")") == 0)
+						goto malformed;
+				}
+			}
+			if (index < count && strcmp(tokens[index].spelling, ")") != 0) {
+				if (parse_pack_number(&tokens[index++], &value) == 0)
+					goto malformed;
+				has_value = 1;
+			}
+		}
+		if (index >= count || strcmp(tokens[index++].spelling, ")") != 0)
+			goto malformed;
+		if (has_value != 0 && value != 0 && value != 1 && value != 2 && value != 4 && value != 8 && value != 16) {
+			if (warn != 0)
+				zc_warning(ctx->diag, &pragma->loc, "alignment must be a small power of two, not %u", value);
+			return;
+		}
+		saved = zc_arena_alloc(&ctx->arena, sizeof(*saved), 8);
+		saved->id = id;
+		saved->align = ctx->pack_align;
+		saved->next = ctx->pack_stack;
+		ctx->pack_stack = saved;
+		if (has_value != 0)
+			ctx->pack_align = value;
+	} else if (strcmp(tokens[1].spelling, "pop") == 0) {
+		id = NULL;
+		index = 2;
+		if (index < count && strcmp(tokens[index].spelling, ",") == 0) {
+			index++;
+			if (index >= count || tokens[index].kind != PP_TOKEN_IDENTIFIER)
+				goto malformed;
+			id = tokens[index++].spelling;
+		}
+		if (index >= count || strcmp(tokens[index++].spelling, ")") != 0)
+			goto malformed;
+		entry = ctx->pack_stack;
+		while (id != NULL && entry != NULL && (entry->id == NULL || strcmp(entry->id, id) != 0))
+			entry = entry->next;
+		if (entry == NULL) {
+			if (warn != 0)
+				zc_warning(ctx->diag, &pragma->loc, "'#pragma pack(pop)' encountered without matching push - ignored");
+			return;
+		}
+		ctx->pack_align = entry->align;
+		ctx->pack_stack = entry->next;
+	} else {
+		if (parse_pack_number(&tokens[1], &value) == 0 || count < 3 || strcmp(tokens[2].spelling, ")") != 0)
+			goto malformed;
+		if (value != 0 && value != 1 && value != 2 && value != 4 && value != 8 && value != 16) {
+			if (warn != 0)
+				zc_warning(ctx->diag, &pragma->loc, "alignment must be a small power of two, not %u", value);
+			return;
+		}
+		ctx->pack_align = value;
+		index = 3;
+	}
+
+	if (index < count && warn != 0)
+		zc_warning(ctx->diag, &tokens[index].loc, "junk at end of '#pragma pack'");
+	return;
+
+malformed:
+	if (warn != 0)
+		zc_warning(ctx->diag, &pragma->loc, "malformed '#pragma pack' - ignored");
 }
 
 /*
