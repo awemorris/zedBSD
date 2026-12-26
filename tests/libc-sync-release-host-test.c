@@ -42,6 +42,8 @@
 #define RWLOCK_WAITERS		0x80000000U
 #define ROBUST_DEPTH_SHIFT	8
 #define SEM_MAGIC		0x5a53454dU
+#define SEM_WAITERS_BIT		0x80000000U
+#define SEM_COUNT_MASK		0x7fffffffU
 #undef SEM_VALUE_MAX
 #define SEM_VALUE_MAX		2147483647U
 #undef PTHREAD_MUTEX_RECURSIVE
@@ -86,6 +88,7 @@ struct zed_sem {
 
 /* What the C library calls on its way through the included functions. */
 static uint32_t test_exchange(volatile uint32_t *word, uint32_t value);
+static int test_compare_exchange(volatile uint32_t *word, uint32_t *expected, uint32_t desired);
 static intptr_t test_syscall(uintptr_t address, uintptr_t operation, uintptr_t value, uintptr_t timeout, uintptr_t count, uintptr_t flags);
 static intptr_t syscall_result(intptr_t result);
 static void test_testcancel(void);
@@ -93,7 +96,6 @@ static int test_relock(struct zed_mutex *m);
 static int __pthread_cancel_enabled(void);
 static int cancel_pending(void);
 static void rwlock_guard_lock(struct zed_rwlock *lock);
-static void sem_lock(struct zed_sem *sem);
 static int usync_wait_word_flags_cancelable(volatile uint32_t *address, uint32_t value, const struct timespec *timeout, int pshared, int cancelable, unsigned timeout_flags);
 static intptr_t call(uint32_t number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f);
 int zed_robust_unlock(struct zed_mutex *m);
@@ -120,6 +122,8 @@ static struct kern_robust_head robust_head;
 #define __pthread_robust_wake		zed_robust_wake
 #define __pthread_robust_head()		(&robust_head)
 #define __atomic_exchange_n(word, value, order)	test_exchange(word, value)
+#define __atomic_compare_exchange_n(word, expected, desired, weak, success, failure) \
+	test_compare_exchange(word, expected, desired)
 #define __syscall6(number, a, b, c, d, e, f)	((void)(number), test_syscall(a, b, c, d, e, f))
 #include SECTION_INC
 #undef pthread_mutex_t
@@ -127,6 +131,7 @@ static struct kern_robust_head robust_head;
 #undef pthread_rwlock_t
 #undef sem_t
 #undef __atomic_exchange_n
+#undef __atomic_compare_exchange_n
 
 /* The name of the running case, and how many of its checks have failed. */
 static const char *case_name;
@@ -188,6 +193,37 @@ test_exchange(
 	released = 1;
 
 	return old;
+}
+
+/* Compares and stores a word; the one that frees the object takes its page away as well. */
+static int
+test_compare_exchange(
+	volatile uint32_t *word,
+	uint32_t *expected,
+	uint32_t desired)
+{
+	int swapped;
+	int error;
+
+	/* Performs the compare-and-exchange on the target word. */
+	swapped = __atomic_compare_exchange_n(word,
+					      expected,
+					      desired,
+					      0,
+					      __ATOMIC_SEQ_CST,
+					      __ATOMIC_SEQ_CST);
+
+	/* Leaves the page intact unless this exchange released the object. */
+	if (swapped == 0 || word != release_word)
+		return swapped;
+
+	/* Takes the object's page away right after the release store. */
+	error = mprotect(page, page_size, PROT_NONE);
+	check(error == 0, "the page is taken away");
+	released = 1;
+
+	/* Succeeded: reports that the compare-and-exchange stored the new word. */
+	return swapped;
 }
 
 /* Stands for the kernel, which finds no memory where the object was. */
@@ -272,14 +308,6 @@ rwlock_guard_lock(
 	struct zed_rwlock *lock)
 {
 	lock->guard = 2U;
-}
-
-/* The guard of a semaphore, taken in the same way. */
-static void
-sem_lock(
-	struct zed_sem *sem)
-{
-	sem->guard = 2U;
 }
 
 /* Checks a wake that came after the release. */
@@ -408,17 +436,26 @@ sem_case(
 	struct zed_sem *sem;
 	int result;
 
+	/* Sets the sticky waiter bit when sleepers are present. */
 	sem = page;
+	sem->value = waiters != 0U ? SEM_WAITERS_BIT : 0U;
 	sem->waiters = waiters;
 	sem->pshared = pshared;
 	sem->magic = SEM_MAGIC;
-	release_word = &sem->guard;
+	release_word = &sem->value;
+
+	/* Posts the semaphore; the CAS on value takes the page away. */
 	result = zed_sem_post(sem);
 	check(result == 0, "a post");
 
-	/* The guard has a waiter; the value has one or none. */
-	check(wakes == 1 + (int)waiters, "the wakes");
-	check_wake(waiters != 0U ? &sem->value : &sem->guard, 1U, pshared ? 0U : KERN_USYNC_PRIVATE);
+	/* A post wakes a sleeper only when the sticky waiter bit was set. */
+	if (waiters != 0U) {
+		check(wakes == 1, "one wake");
+		check_wake(&sem->value, 1U, pshared ? 0U : KERN_USYNC_PRIVATE);
+	} else {
+		check(wakes == 0, "no wake without waiters");
+		check(errno == 0, "errno is left alone");
+	}
 }
 
 /* A semaphore with a sleeper. */

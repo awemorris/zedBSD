@@ -81,6 +81,8 @@ struct pthread_tcb {
 static struct atfork_handler atfork_handlers[2];
 static unsigned atfork_count;
 static unsigned atfork_active_count;
+static unsigned atfork_heap_held;
+static volatile uint32_t threads_created;
 static volatile uint32_t atfork_lock;
 static volatile uint32_t registry_lock;
 static volatile uint32_t heap_lock;
