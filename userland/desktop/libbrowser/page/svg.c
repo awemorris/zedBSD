@@ -136,6 +136,7 @@
 
 /* The most patterns drawn at once, each inside the content of the one before. */
 #define SVG_PATTERN_DEPTH	8
+#define SVG_MARKER_DEPTH	8
 
 /* The most pixels of a side of a pattern's tile. */
 #define SVG_PATTERN_SIDE	4096
@@ -402,6 +403,9 @@ struct svg_run {
 	/* The patterns being drawn: none is drawn inside itself. */
 	const struct dom_element *patterns[SVG_PATTERN_DEPTH];
 	int pattern_count;
+	/* The markers being drawn: none is drawn inside itself. */
+	const struct dom_element *markers[SVG_MARKER_DEPTH];
+	int marker_count;
 	/* The tiles kept, and the one replaced next. */
 	struct svg_kept_tile tiles[SVG_TILES_KEPT];
 	int tiles_next;
@@ -13377,7 +13381,167 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 	return 0;
 }
 
-/* Stage 1 marker painter: places referenced markers at computed vertices and orientations. */
+/* Parses a marker's orient attribute (auto, auto-start-reverse, or angle in deg/rad/grad/turn). */
+static float
+svg_marker_orient(const struct dom_element *marker, float auto_angle, enum svg_marker_role role)
+{
+	struct wb_buffer buf;
+	const char *text, *p;
+	float num, angle = 0.0f;
+
+	wb_buffer_init(&buf);
+	text = svg_attribute(marker, "orient", &buf);
+	if (text != NULL) {
+		p = text;
+		svg_skip(&p);
+		if (strcmp(p, "auto") == 0) {
+			angle = auto_angle;
+		} else if (strcmp(p, "auto-start-reverse") == 0) {
+			angle = auto_angle + (role == SVG_MARKER_START ? 3.14159265f : 0.0f);
+		} else if (svg_lone_number(&p, &num)) {
+			if (*p == '\0' || strcmp(p, "deg") == 0)
+				angle = num * 3.14159265f / 180.0f;
+			else if (strcmp(p, "rad") == 0)
+				angle = num;
+			else if (strcmp(p, "grad") == 0)
+				angle = num * 3.14159265f / 200.0f;
+			else if (strcmp(p, "turn") == 0)
+				angle = num * 6.2831853f;
+		}
+	}
+	wb_buffer_release(&buf);
+	return angle;
+}
+
+/* Parses refX or refY (keywords left/center/right/top/bottom or length/number in viewBox/viewport coordinates). */
+static float
+svg_marker_ref(const struct dom_element *marker, const char *name, float origin, float extent, float font_size, int vertical)
+{
+	struct wb_buffer buf;
+	const char *text, *p;
+	float val = 0.0f, num;
+	int valid = 0;
+
+	wb_buffer_init(&buf);
+	text = svg_attribute(marker, name, &buf);
+	if (text != NULL) {
+		p = text;
+		svg_skip(&p);
+		if ((!vertical && strcmp(p, "left") == 0) || (vertical && strcmp(p, "top") == 0))
+			val = origin;
+		else if (strcmp(p, "center") == 0)
+			val = origin + extent * 0.5f;
+		else if ((!vertical && strcmp(p, "right") == 0) || (vertical && strcmp(p, "bottom") == 0))
+			val = origin + extent;
+		else {
+			num = svg_length(p, font_size, &valid);
+			if (valid)
+				val = num;
+			else if (svg_lone_number(&p, &num) && *p == '%' && svg_at_end(p + 1))
+				val = extent * num / 100.0f;
+		}
+	}
+	wb_buffer_release(&buf);
+	return val;
+}
+
+/* Renders a single <marker> at (vx, vy) with markerUnits, markerWidth/Height, refX/Y, viewBox, orient and overflow (SVG 2 §11.6.1–§11.6.3). */
+static int
+svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, const struct svg_matrix *matrix,
+    const struct svg_style *style, float vx, float vy, float auto_angle, enum svg_marker_role role)
+{
+	struct svg_matrix vp, fit, local, dev_vp, dev_content;
+	struct svg_style child_style;
+	struct svg_aspect aspect;
+	struct svg_canvas layer, mask;
+	struct svg_shape clip_shape;
+	struct wb_buffer buf;
+	const char *units;
+	float mw, mh, unit_scale, vb[4], rx, ry, rvx, rvy, angle, ca, sa;
+	float saved_w, saved_h;
+	int have_vb, clips, k, error = 0;
+
+	if (canvas->run->marker_count >= SVG_MARKER_DEPTH)
+		return 0;
+	for (k = 0; k < canvas->run->marker_count; k++) {
+		if (canvas->run->markers[k] == marker)
+			return 0;
+	}
+	memset(&child_style, 0, sizeof(child_style));
+	svg_content_start(canvas->run, marker, &child_style);
+	mw = svg_parse_attribute_number(marker, "markerWidth", child_style.font_size, 3.0f);
+	mh = svg_parse_attribute_number(marker, "markerHeight", child_style.font_size, 3.0f);
+	if (mw <= 0.0f || mh <= 0.0f)
+		return 0;
+
+	unit_scale = style->stroke_width;
+	wb_buffer_init(&buf);
+	units = svg_attribute(marker, "markerUnits", &buf);
+	if (units != NULL && strcmp(units, "userSpaceOnUse") == 0)
+		unit_scale = 1.0f;
+	wb_buffer_release(&buf);
+	if (unit_scale <= 0.0f)
+		return 0;
+
+	have_vb = svg_view_box_read(marker, vb);
+	if (have_vb < 0)
+		return 0;
+	if (have_vb > 0) {
+		svg_aspect_read(marker, &aspect);
+		svg_view_box_matrix(vb, mw, mh, &aspect, &fit);
+	} else {
+		fit.a = 1.0f; fit.b = 0.0f; fit.c = 0.0f; fit.d = 1.0f; fit.e = 0.0f; fit.f = 0.0f;
+	}
+	rx = svg_marker_ref(marker, "refX", have_vb > 0 ? vb[0] : 0.0f, have_vb > 0 ? vb[2] : mw, child_style.font_size, 0);
+	ry = svg_marker_ref(marker, "refY", have_vb > 0 ? vb[1] : 0.0f, have_vb > 0 ? vb[3] : mh, child_style.font_size, 1);
+	rvx = fit.a * rx + fit.e;
+	rvy = fit.d * ry + fit.f;
+
+	angle = svg_marker_orient(marker, auto_angle, role);
+	ca = cosf(angle) * unit_scale;
+	sa = sinf(angle) * unit_scale;
+	vp.a = ca; vp.b = sa;
+	vp.c = -sa; vp.d = ca;
+	vp.e = vx - (ca * rvx - sa * rvy);
+	vp.f = vy - (sa * rvx + ca * rvy);
+	svg_matrix_multiply(&local, &vp, &fit);
+	svg_matrix_multiply(&dev_vp, matrix, &vp);
+	svg_matrix_multiply(&dev_content, matrix, &local);
+
+	canvas->run->markers[canvas->run->marker_count++] = marker;
+	saved_w = svg_view_width;
+	saved_h = svg_view_height;
+	svg_view_width = have_vb > 0 ? vb[2] : mw;
+	svg_view_height = have_vb > 0 ? vb[3] : mh;
+	clips = svg_overflow_clips(marker) && svg_layers_allowed(canvas, 2);
+	if (!clips) {
+		error = svg_walk(canvas, &marker->node, &dev_content, &child_style, 1);
+	} else {
+		error = canvas->sink->apart(&layer, canvas);
+		if (error == 0) {
+			error = svg_walk(&layer, &marker->node, &dev_content, &child_style, 1);
+			if (error == 0)
+				error = canvas->sink->apart(&mask, canvas);
+			if (error == 0) {
+				memset(&clip_shape, 0, sizeof(clip_shape));
+				error = svg_shape_rect(&clip_shape, &dev_vp, 0.0f, 0.0f, mw, mh, 0.0f, 0.0f);
+				if (error == 0)
+					error = svg_fill(&mask, &clip_shape, 0xffffffffU, 1.0f, SVG_NONZERO);
+				free(clip_shape.points);
+				if (error == 0)
+					error = canvas->sink->join(canvas, &layer, &mask, 1.0f);
+				canvas->sink->drop(&mask);
+			}
+			canvas->sink->drop(&layer);
+		}
+	}
+	svg_view_width = saved_w;
+	svg_view_height = saved_h;
+	canvas->run->marker_count--;
+	return error;
+}
+
+/* Paints marker-start, marker-mid and marker-end along a markable element's vertices. */
 static int
 svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style)
 {
@@ -13385,8 +13549,6 @@ svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, 
 	size_t count = 0, i;
 	const struct dom_node *top;
 	const struct dom_element *root, *marker;
-	struct svg_matrix placed, local;
-	struct svg_style child_style;
 	int error;
 
 	error = svg_marker_vertices(element, style->font_size, &verts, &count);
@@ -13403,27 +13565,7 @@ svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, 
 		marker = svg_find_id(&root->node, ref, 0);
 		if (marker == NULL || !svg_name_is(marker, "marker"))
 			continue;
-		{
-			float a = verts[i].angle;
-			struct wb_buffer obuf;
-			const char *orient;
-			wb_buffer_init(&obuf);
-			orient = svg_attribute(marker, "orient", &obuf);
-			if (orient != NULL && strcmp(orient, "auto-start-reverse") == 0) {
-				if (verts[i].role == SVG_MARKER_START)
-					a += 3.14159265f;
-			} else if (orient == NULL || strcmp(orient, "auto") != 0) {
-				a = 0.0f;
-			}
-			wb_buffer_release(&obuf);
-			local.a = cosf(a); local.b = sinf(a);
-			local.c = -sinf(a); local.d = cosf(a);
-			local.e = verts[i].x; local.f = verts[i].y;
-		}
-		svg_matrix_multiply(&placed, matrix, &local);
-		memset(&child_style, 0, sizeof(child_style));
-		svg_content_start(canvas->run, marker, &child_style);
-		error = svg_walk(canvas, &marker->node, &placed, &child_style, 1);
+		error = svg_draw_marker(canvas, marker, matrix, style, verts[i].x, verts[i].y, verts[i].angle, verts[i].role);
 	}
 	free(verts);
 	return error;
