@@ -1768,7 +1768,7 @@ shm_spare_object(
 
 #if defined(__linux__)
 	/* No size or byte of it changes again. */
-	status = fcntl(descriptor, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE);
+	status = fcntl(descriptor, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
 	if (status != 0) {
 		error = errno;
 		close(descriptor);
