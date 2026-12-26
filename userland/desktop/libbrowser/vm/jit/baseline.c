@@ -221,9 +221,12 @@ vm_jit_baseline_compile(
 	made->word_count = bl.word_count;
 	made->consts = bl.consts;
 	made->const_count = bl.const_count;
+	made->loops = bl.loops;
+	made->loop_count = bl.loop_count;
 	made->islands = bl.islands;
 	bl.pcmap = NULL;
 	bl.consts = NULL;
+	bl.loops = NULL;
 
 	/* The calls to link when the code is placed. */
 	made->sites = bl.masm.sites;
@@ -935,6 +938,7 @@ vm_jit_bl_release(
 	free(bl->pcmap);
 	free(bl->consts);
 	free(bl->slows);
+	free(bl->loops);
 }
 
 /* Makes a label at every instruction's head: 0, ENOMEM, or ENOTSUP for words that are no instructions (the unit was checked when it was made). */
@@ -2042,6 +2046,33 @@ vm_jit_run(
 #endif
 
 /*
+ * Links the head of the loop at pc of a unit's baseline code to a version
+ * of the optimizing compiler, or unlinks it with NULL: the head reads its
+ * entry of the constant table each time round.  A unit with no baseline code
+ * or no head of that kind at pc is left alone.
+ */
+void
+vm_jit_baseline_link(
+	struct vm_jit_baseline *baseline,
+	uint32_t pc,
+	const struct vm_jit_opt *version)
+{
+	uint32_t index;
+
+	/* A unit whose baseline code is gone has no head to write. */
+	if (baseline == NULL)
+		return;
+
+	/* The head's entry of the table, the one at pc. */
+	for (index = 0; index < baseline->loop_count; index++) {
+		if (baseline->loops[index].pc == pc) {
+			baseline->consts[baseline->loops[index].index] = (uint64_t)(uintptr_t)version;
+			return;
+		}
+	}
+}
+
+/*
  * Frees what runs a unit's baseline machine code (NULL for none).  The code
  * itself stays in the region, which gives its bytes back whole.
  */
@@ -2053,9 +2084,10 @@ vm_jit_baseline_free(
 	if (baseline == NULL)
 		return;
 
-	/* The map, the constant table and the calls, then the record. */
+	/* The map, the constant table, the loops' heads and the calls, then the record. */
 	free(baseline->pcmap);
 	free(baseline->consts);
+	free(baseline->loops);
 	free(baseline->sites);
 	free(baseline);
 }
