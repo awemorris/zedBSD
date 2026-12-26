@@ -218,6 +218,13 @@ bind_window_view(
 	owner = target->frame != NULL ? target->frame->node.document->view : NULL;
 	if (owner != NULL && !owner->detached && owner->frame_proxy_maker != NULL && bind_window_reachable(viewer, owner) &&
 	    !bind_window_reachable(owner, target)) {
+		/* A window the element's scripts kept goes on following the frame. */
+		if (target->frame->frame_window != NULL) {
+			*result = vm_value_cell(target->frame->frame_window);
+			return 0;
+		}
+
+		/* Else the element's one proxy, once it is made. */
 		if (target->frame->frame_proxy != NULL) {
 			*result = vm_value_cell(target->frame->frame_proxy);
 			return 0;
@@ -2343,6 +2350,7 @@ frame_remove_subtree(
 			element->frame_listeners = NULL;
 			element->frame_listeners_origin = NULL;
 			element->frame_proxy = NULL;
+			element->frame_window = NULL;
 			element->frame_refused = 0;
 			element->frame_name = NULL;
 			element->frame_named = 0;

@@ -1895,10 +1895,11 @@
     // acts on the other only through the natives, which give back primitives and objects of this window.
     // Whether k is the index of one of the frames of the window w.
     function viewIndex(w, k) { return typeof k === 'string' && String(+k >>> 0) === k && +k < native.windowFrame(w); }
-    function viewShown(w, k) {
-      return viewIndex(w, k) || k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
+    function viewNamed(k) {
+      return k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
         k === 'focus' || k === 'blur' || k === 'close' || k === 'location';
     }
+    function viewShown(w, k) { return viewIndex(w, k) || viewNamed(k); }
     function viewBlocked() { return new SAFE_DOM_EXCEPTION('A frame may not reach into a cross-origin frame.', 'SecurityError'); }
     function viewNoop() {}
     // Location's navigation of the window w, as the window whose script asked (what names the setter or the method for the error).
@@ -1963,12 +1964,29 @@
     }
     // The window an <iframe> element gives when its document is of another origin, or of an opaque one (contentWindow, and the source of the
     // messages its document posts), is one proxy that follows the element's current document and shows postMessage and little else.
-    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.
+    // The element keeps its proxy (bind/frame.c), and the proxy keeps the methods it binds to its current window.  Once the element has
+    // given the proxy as the frame's window, it goes on following the frame when the frame is of another agent too.
     (function () {
-      native.setFrameProxyMaker(function (element) {
-        var proxy, last = null, boundWindow = null, bound = null, post, locWindow = null, locView = null;
-        // The window of the element's document now; after the frame is removed, the last one it had (a window kept by a script goes on).
-        function current() { var w = native.frameGlobal(element); if (w !== null) last = w; return w !== null ? w : last; }
+      // shown is the window that already stands for the frame in scripts (none: the proxy made here).
+      native.setFrameProxyMaker(function (element, shown) {
+        var proxy, me, far = null, boundWindow = null, bound = null, post, locWindow = null, locView = null;
+        // The window of this heap the frame shows now, or null; far is then its proxy of another agent's window, or null.
+        function current() {
+          var r, w = null;
+          far = null;
+          // False once the element left its document, was put back, or the parent's document ended.
+          if (native.frameHolds(element, me)) {
+            r = native.frameRemote(element);
+            if (r !== undefined) far = r;
+            else w = native.frameGlobal(element);
+          }
+          // What was kept for a window the frame no longer shows here is let go.
+          if (w === null) {
+            boundWindow = bound = null;
+            if (locWindow !== null) locWindow = locView = null;
+          }
+          return w;
+        }
         // Whether the element's window now (w) is out of this window's reach: a frame that is gone shows the same as one of another origin.
         function outside(w) { return w === null || native.windowOutOfReach(w); }
         // A method of the window, bound to it (the same function each time while the window stays the frame's).
@@ -1981,32 +1999,56 @@
           if (!b) { b = function () { return REFLECT_APPLY(v, w, arguments); }; MAP_SET(bound, v, b); }
           return b;
         }
-        // The location of a window it may not reach (the same while the window stays the frame's).
-        function location(w) { if (locWindow !== w) { locWindow = w; locView = viewLocation(w); } return locView; }
+        // The location of a window it may not reach, or of none (w is null): the same while the window stays the frame's.
+        function location(w) { if (locView === null || locWindow !== w) { locWindow = w; locView = viewLocation(w); } return locView; }
         // The postMessage this window gives for a window it may not reach: it posts to whichever window the element shows when it is called.
         post = function postMessage(message, options) {
-          var w = current();
-          if (w !== null) native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined);
+          var w = current(), r = far;
+          if (r !== null) REFLECT_APPLY(REFLECT_GET(r, 'postMessage'), r, arguments);
+          else if (w !== null) native.windowPost(w, message, options, arguments.length > 2 ? arguments[2] : undefined);
         };
+        // What a frame that shows no window here gives: what a closed window does, and postMessage that does nothing.
+        function absent(k) {
+          if (k === 'closed') return !native.frameHolds(element, me);
+          if (k === 'postMessage') return post;
+          if (k === 'window' || k === 'self' || k === 'frames') return me;
+          if (k === 'length') return 0;
+          if (k === 'parent' || k === 'top' || k === 'opener') return null;
+          if (k === 'location') return location(null);
+          if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;
+          if (k === 'then') return undefined;
+          if (k === SYMBOL_TO_STRING_TAG) return 'Window';
+          throw viewBlocked();
+        }
+        // Each trap asks for the window first; a proxy of another agent's window is copied at once, as later reads may run script.
         proxy = new SAFE_PROXY(OBJECT_CREATE(null), {
           __proto__: null,
           get: function (t, k) {
-            var w = current();
-            if (w === null) return k === 'closed' ? true : (k === 'postMessage' ? post : ((k === 'parent' || k === 'top') ? null : undefined));
-            if (native.windowOutOfReach(w)) return viewGet(w, k, proxy, post, location);
-            if (k === 'window' || k === 'self' || k === 'frames') return proxy;
+            var w = current(), r = far;
+            if (r !== null) return (k === 'window' || k === 'self' || k === 'frames') ? me : REFLECT_GET(r, k);
+            if (w === null) return absent(k);
+            if (native.windowOutOfReach(w)) return viewGet(w, k, me, post, location);
+            if (k === 'window' || k === 'self' || k === 'frames') return me;
             return method(w, REFLECT_GET(w, k));
           },
           set: function (t, k, v) {
-            var w = current();
-            if (w === null) return true;
+            var w = current(), r = far;
+            if (r !== null) return REFLECT_SET(r, k, v);
+            // With no window, a location is only read as text.
+            if (w === null) { if (k === 'location') `${v}`; return true; }
             if (native.windowOutOfReach(w)) return viewSet(w, k, v);
             return REFLECT_SET(w, k, v);
           },
-          has: function (t, k) { var w = current(); if (w === null) return false; return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k); },
+          has: function (t, k) {
+            var w = current(), r = far;
+            if (r !== null) return REFLECT_HAS(r, k);
+            if (w === null) return viewNamed(k);
+            return native.windowOutOfReach(w) ? viewShown(w, k) : REFLECT_HAS(w, k);
+          },
           ownKeys: function () { var w = current(); return outside(w) ? [] : REFLECT_OWN_KEYS(w); },
           getOwnPropertyDescriptor: function (t, k) {
             var w = current(), d;
+            if (far !== null) throw viewBlocked();
             if (outside(w)) return undefined;
             d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(w, k);
             if (d) d.configurable = true;
@@ -2019,6 +2061,7 @@
           preventExtensions: function () { return false; },
           isExtensible: function () { return true; }
         });
+        me = shown || proxy;
         return proxy;
       });
     })();
@@ -2026,6 +2069,7 @@
     // a restricted view: postMessage, closed and the window's own names.  The same view is the event source of the messages one sends the other.
     (function () {
       var views = new SAFE_WEAK_MAP();
+      // w itself is only given to the natives; none of its properties is read here.
       function wrap(w) {
         var view = WEAK_MAP_GET(views, w), post, loc = null;
         if (view) return view;

@@ -360,9 +360,10 @@ bind_frame_location(
 /*
  * Retires the context an iframe element shows (it is to show a frame of
  * another agent): its window is detached, as when it is replaced by
- * another of this agent, and the element keeps no proxy of it.  An iframe
- * that shows a frame of another agent already has no such context, and keeps
- * its proxy, which names the frame and not the document it shows.
+ * another of this agent, and the element keeps no proxy of it, but a proxy
+ * its scripts were given stays the frame's window.  An iframe that shows a
+ * frame of another agent already has no such context, and keeps its proxy,
+ * which names the frame and not the document it shows.
  */
 void
 bind_frame_retire(
@@ -377,6 +378,13 @@ bind_frame_retire(
 	if (previous == NULL)
 		return;
 	element->child_context = NULL;
+
+	/* A proxy the element's scripts were given goes on as the frame's window. */
+	if (element->frame_window == NULL && element->frame_proxy != NULL) {
+		element->frame_window = element->frame_proxy;
+		dom_node_barrier(&element->node, element->frame_window);
+	}
+
 	element->frame_proxy = NULL;
 	retired = previous->host;
 	if (retired != NULL) {

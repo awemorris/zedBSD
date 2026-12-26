@@ -1352,6 +1352,7 @@ int bind_window_frame_view(struct vm_realm *realm, struct bind_window *viewer, s
 /* The first iframe of a window's document whose browsing context has the name (NULL: none; a frame of another agent counts). */
 struct dom_element *bind_window_frame_named(struct bind_window *window, const struct vm_string *name);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
+int bind_remote_child_own(struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 int bind_remote_parent_of(struct bind_window *asker, struct bind_window *root, vm_value *result);
 /* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */

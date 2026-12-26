@@ -1871,6 +1871,8 @@ element_trace(
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
 		VM_HEAP_TRACE_FIELD(heap, element->frame_proxy);
+	if (element->frame_window != NULL)
+		VM_HEAP_TRACE_FIELD(heap, element->frame_window);
 
 	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)

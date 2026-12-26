@@ -648,6 +648,11 @@ struct dom_element {
 	/* The window proxy a frame element gives for a document its parent cannot reach, kept until the element leaves its document. */
 	struct vm_cell *frame_proxy;
 	/*
+	 * The window the element's scripts were given that follows the frame, given again while the parent cannot reach
+	 * the frame's document, and kept until the element leaves its document (NULL: none).
+	 */
+	struct vm_cell *frame_window;
+	/*
 	 * The thread an iframe's browsing context runs its tasks on, the
 	 * embedder's (NULL: its document's thread), and whether the embedder
 	 * refused it one (it has no browsing context then, until it leaves its
