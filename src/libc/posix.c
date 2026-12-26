@@ -114,6 +114,86 @@ extern void __libc_sigev_fork_child(void) __attribute__((weak));
 extern void __stdlib_fork_prepare(void) __attribute__((weak));
 extern void __stdlib_fork_parent(void) __attribute__((weak));
 extern void __stdlib_fork_child(void) __attribute__((weak));
+extern unsigned __libc_threads_created(void) __attribute__((weak));
+
+void __random_fork_lock(void);
+void __random_fork_unlock(void);
+void __random48_fork_lock(void);
+void __random48_fork_unlock(void);
+void __locale_fork_lock(void);
+void __locale_fork_unlock(void);
+void __resolver_fork_lock(void);
+void __resolver_fork_unlock(void);
+void __resolver_fork_child(void);
+
+/*
+ * Defaults for the fork hooks of the objects that own a lock or a state of
+ * their own.  A static program that does not use such an object does not
+ * link it, and then there is nothing to hold.  An object that is linked
+ * replaces the default with its own function.
+ */
+__attribute__((weak)) void
+__random_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__random_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__random48_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__random48_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__locale_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__locale_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__resolver_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__resolver_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__resolver_fork_child(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
 
 /*
  * The atomic runtime's fork hooks (atomic-runtime.c).  They hold and give
@@ -3937,20 +4017,45 @@ vfork(
 
 /*
  * Implements the fork operation.
+ *
+ * Lock acquisition order across fork() (released in exact reverse order in
+ * both the child and the parent, including on failed fork):
+ *   1. __pthread_fork_prepare(): atfork_lock -> user prepare handlers ->
+ *      rtld -> system_lock -> [environment_lock -> heap_lock if threads exist]
+ *   2. __stdlib_fork_prepare(): [handler_lock -> random_lock if threads exist]
+ *   3. Leaf libc locks (only when __libc_threads_created() != 0):
+ *      timezone_lock -> random state_lock -> random48 global_lock ->
+ *      locale_lock_word -> resolver_counter_lock
+ *   4. __libc_atomic_fork_prepare(): atomic_locks[]
  */
 pid_t
 fork(
 	void)
 {
 	pid_t result;
+	unsigned leaf_locks_held;
 
 	/* Handles the pthread fork prepare availability. */
 	if (__pthread_fork_prepare != NULL)
 		__pthread_fork_prepare();
 
-	/* Holds the stdlib spin locks after user atfork prepare handlers and before atomic-runtime locks. */
+	/* Holds the stdlib spin locks after user atfork prepare handlers and before leaf locks. */
 	if (__stdlib_fork_prepare != NULL)
 		__stdlib_fork_prepare();
+
+	/* Decides once after user prepare handlers whether leaf libc locks must be held. */
+	leaf_locks_held = 0U;
+	if (__libc_threads_created != NULL && __libc_threads_created() != 0U)
+		leaf_locks_held = 1U;
+
+	/* Acquires the leaf libc locks in fixed order when secondary threads exist. */
+	if (leaf_locks_held != 0U) {
+		timezone_acquire();
+		__random_fork_lock();
+		__random48_fork_lock();
+		__locale_fork_lock();
+		__resolver_fork_lock();
+	}
 
 	/* Holds the atomic runtime's lock words last, after the handlers that may still use them. */
 	__libc_atomic_fork_prepare();
@@ -3961,12 +4066,27 @@ fork(
 	/* Gives the lock words back first, before the handlers that may use them (a failed fork is the parent's). */
 	if (result == 0) {
 		__libc_atomic_fork_child();
+		if (leaf_locks_held != 0U) {
+			__resolver_fork_unlock();
+			__locale_fork_unlock();
+			__random48_fork_unlock();
+			__random_fork_unlock();
+			timezone_release();
+		}
+		__resolver_fork_child();
 		if (__stdlib_fork_child != NULL)
 			__stdlib_fork_child();
 		alarm_fork_child();
 		__atomic_store_n(&__libc_program_threads, 1U, __ATOMIC_RELEASE);
 	} else {
 		__libc_atomic_fork_parent();
+		if (leaf_locks_held != 0U) {
+			__resolver_fork_unlock();
+			__locale_fork_unlock();
+			__random48_fork_unlock();
+			__random_fork_unlock();
+			timezone_release();
+		}
 		if (__stdlib_fork_parent != NULL)
 			__stdlib_fork_parent();
 	}

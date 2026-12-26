@@ -235,3 +235,28 @@ l64a(long value)
 	/* Returns the per-thread buffer. */
 	return output;
 }
+
+void __random_fork_lock(void);
+void __random_fork_unlock(void);
+
+/*
+ * Acquires the random() state spin lock before fork().
+ */
+void
+__random_fork_lock(
+	void)
+{
+	/* Holds state_lock across fork() so the child sees consistent state. */
+	lock_random();
+}
+
+/*
+ * Releases the random() state spin lock after fork().
+ */
+void
+__random_fork_unlock(
+	void)
+{
+	/* Gives state_lock back in both parent and child. */
+	unlock_random();
+}
