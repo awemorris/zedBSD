@@ -173,6 +173,7 @@ static size_t skip_blanks(const struct line *line, size_t position, size_t end);
 static int compare_spans(struct span left, struct span right, int flags);
 static int compare_text(struct span left, struct span right, int flags);
 static void ensure_text_room(int which, size_t needed);
+static size_t counted_text_multibyte(struct span span, int flags, int which, size_t index, size_t count);
 static size_t counted_text(struct span span, int flags, int which);
 static int collate_bytes(const char *left, size_t left_length, const char *right, size_t right_length);
 static int compare_version(struct span left, struct span right);
@@ -1065,22 +1066,22 @@ ensure_text_room(
 }
 
 /*
- * Copies the characters of a span that count into a buffer (0 or 1) that
- * ends with a NUL; returns how many.
+ * Copies the remaining characters of a multibyte span starting at index into
+ * text_buffer[which] at count and terminates it with a NUL.
  */
 static size_t
-counted_text(
+counted_text_multibyte(
 	struct span span,
 	int flags,
-	int which)
+	int which,
+	size_t index,
+	size_t count)
 {
 	mbstate_t state;
 	char encoded[MB_LEN_MAX];
 	wchar_t wide;
 	wint_t folded;
-	size_t index;
 	size_t next;
-	size_t count;
 	size_t out_len;
 	size_t unit_len;
 	unsigned char byte;
@@ -1088,41 +1089,14 @@ counted_text(
 	int alnum;
 	int printable;
 
-	/* Initial room for the span and its terminating NUL. */
-	ensure_text_room(which, span.length + 1U);
-
-	/* Without -d, -f or -i, copies the span directly. */
-	if ((flags & (KEY_DICTIONARY | KEY_FOLD | KEY_PRINTABLE)) == 0) {
-		if (span.length > 0)
-			memcpy(text_buffer[which], span.text, span.length);
-		text_buffer[which][span.length] = '\0';
-		return span.length;
-	}
-
-	/* In a single-byte locale, applies ASCII filtering and folding directly. */
-	if (!sorting->multibyte) {
-		count = 0;
-		for (index = 0; index < span.length; index++) {
-			skip = ignored((unsigned char)span.text[index], flags);
-			if (skip)
-				continue;
-			text_buffer[which][count] = (char)fold(
-			    (unsigned char)span.text[index], flags);
-			count++;
-		}
-		text_buffer[which][count] = '\0';
-		return count;
-	}
-
-	/* In a multibyte locale, decodes each character and grows the buffer as needed. */
-	count = 0;
-	index = 0;
+	/* Decodes each remaining character and grows the buffer as needed. */
 	while (index < span.length) {
 		byte = (unsigned char)span.text[index];
 		if (byte < 0x80U) {
 			skip = ignored(byte, flags);
 			if (!skip) {
-				ensure_text_room(which, count + 2U);
+				if (text_capacity[which] < count + 2U)
+					ensure_text_room(which, count + 2U);
 				text_buffer[which][count] = (char)fold(byte, flags);
 				count++;
 			}
@@ -1135,7 +1109,8 @@ counted_text(
 		if (wide == 0) {
 			/* Invalid bytes are ignored by -d/-i and kept unchanged by -f. */
 			if ((flags & (KEY_DICTIONARY | KEY_PRINTABLE)) == 0) {
-				ensure_text_room(which, count + 2U);
+				if (text_capacity[which] < count + 2U)
+					ensure_text_room(which, count + 2U);
 				text_buffer[which][count] = span.text[index];
 				count++;
 			}
@@ -1190,8 +1165,106 @@ counted_text(
 	}
 
 	/* Terminates the filtered key string. */
-	ensure_text_room(which, count + 1U);
+	if (text_capacity[which] < count + 1U)
+		ensure_text_room(which, count + 1U);
 	text_buffer[which][count] = '\0';
+
+	/* Succeeded. */
+	return count;
+}
+
+/*
+ * Copies the characters of a span that count into a buffer (0 or 1) that
+ * ends with a NUL; returns how many.
+ */
+static size_t
+counted_text(
+	struct span span,
+	int flags,
+	int which)
+{
+	char *out;
+	size_t index;
+	size_t count;
+	unsigned char byte;
+	int text_flags;
+	int skip;
+
+	/* Initial room for the span and its terminating NUL. */
+	if (text_capacity[which] < span.length + 1U)
+		ensure_text_room(which, span.length + 1U);
+	out = text_buffer[which];
+
+	/* Without -d, -f or -i, copies the span directly. */
+	text_flags = flags & (KEY_DICTIONARY | KEY_FOLD | KEY_PRINTABLE);
+	if (text_flags == 0) {
+		if (span.length > 0)
+			memcpy(out, span.text, span.length);
+		out[span.length] = '\0';
+		return span.length;
+	}
+
+	/* In a single-byte locale, applies ASCII filtering and folding directly. */
+	if (!sorting->multibyte) {
+		count = 0;
+		for (index = 0; index < span.length; index++) {
+			skip = ignored((unsigned char)span.text[index], flags);
+			if (skip)
+				continue;
+			out[count] = (char)fold(
+			    (unsigned char)span.text[index], flags);
+			count++;
+		}
+		out[count] = '\0';
+		return count;
+	}
+
+	/* Fast path for ASCII prefix: each ASCII byte produces at most one byte. */
+	count = 0;
+	if (text_flags == KEY_FOLD) {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			if (byte >= 'a' && byte <= 'z')
+				byte = (unsigned char)(byte - 'a' + 'A');
+			out[count] = (char)byte;
+			count++;
+		}
+	} else if (text_flags == KEY_PRINTABLE) {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			if (byte >= 0x20U && byte < 0x7fU) {
+				out[count] = (char)byte;
+				count++;
+			}
+		}
+	} else {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			skip = ignored(byte, flags);
+			if (skip)
+				continue;
+			out[count] = (char)fold(byte, flags);
+			count++;
+		}
+	}
+
+	/* Terminates the filtered key string. */
+	out[count] = '\0';
 
 	/* Succeeded. */
 	return count;

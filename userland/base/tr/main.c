@@ -95,6 +95,7 @@ struct set {
 	size_t run_capacity;
 	long fill_at;
 	uint32_t fill;
+	uint32_t non_ascii_classes;
 };
 
 /*
@@ -151,10 +152,10 @@ static const struct class_name classes[] = {
 
 static void *allocate(void *memory, size_t size);
 static void parse_tokens(const char *text, int multibyte, struct token **out_tokens, size_t *out_count);
-static void expand(const char *text, struct set *set, int second, int keep_case_class, int multibyte);
-static size_t read_bracket(const struct token *tokens, size_t count, size_t index, struct set *set, int second, int keep_case_class, int multibyte);
+static void expand(const char *text, struct set *set, int second, int ascii_align, int multibyte);
+static size_t read_bracket(const struct token *tokens, size_t count, size_t index, struct set *set, int second, int ascii_align, int multibyte);
 static size_t read_repeat(const struct token *tokens, size_t count, size_t index, struct set *set, int second);
-static void add_class(const char *name, size_t length, struct set *set, int keep_case_class, int multibyte);
+static void add_class(const char *name, size_t length, struct set *set, int ascii_align, int multibyte);
 static void add_class_runs(const struct class_name *cls, struct set *set, int multibyte);
 static void add_range(struct set *set, uint32_t start, uint32_t end, int multibyte);
 static void add_run(struct set *set, uint32_t first, size_t count, uint32_t step, int kind);
@@ -162,12 +163,12 @@ static void insert_run(struct set *set, size_t at, struct run run);
 static size_t set_length(const struct set *set);
 static uint32_t set_last_code(const struct set *set);
 static void truncate_set(struct set *set, size_t limit);
-static void expand_case_classes_in_set(struct set *set, const unsigned char *paired, int multibyte);
-static void resolve_case_classes(struct set *first, struct set *second, int multibyte);
 static void complement(struct set *set, uint32_t code_limit, int multibyte);
 static void fill_set(struct set *set, size_t target_length);
 static void apply_case_map(uint32_t *target, int to_upper, int multibyte);
-static void build_translation(const struct set *first, const struct set *second, uint32_t *target, int multibyte);
+static void apply_case_identity(uint32_t *target, int is_upper, int multibyte);
+static void map_class_non_ascii_tail(uint32_t *target, const char *name, uint32_t dst);
+static void build_translation(const struct set *first, const struct set *second, uint32_t *target, int truncate, int multibyte);
 static void mark_set(const struct set *set, unsigned char *marks, unsigned char flag, int multibyte);
 static void write_code(uint32_t code, int multibyte);
 static void fatal(const char *message);
@@ -201,7 +202,7 @@ main(
 	int squeezing;
 	int truncate;
 	int translate;
-	int keep_case;
+	int ascii_align;
 	int code;
 	int operands;
 	int argument;
@@ -266,23 +267,22 @@ main(
 		usage();
 
 	/* Expands the operand strings into run arrays. */
-	keep_case = translate && !invert;
-	expand(argv[argument], &first, 0, keep_case, multibyte);
+	ascii_align = translate && !invert;
+	expand(argv[argument], &first, 0, ascii_align, multibyte);
 	if (invert)
 		complement(&first, code_limit, multibyte);
 	memset(&second, 0, sizeof(second));
 	second.fill_at = -1;
 	if (operands == 2)
-		expand(argv[argument + 1], &second, 1, keep_case, multibyte);
-
-	/* Resolves paired [:lower:]/[:upper:] classes before sizing the sets. */
-	if (keep_case)
-		resolve_case_classes(&first, &second, multibyte);
+		expand(argv[argument + 1], &second, 1, ascii_align, multibyte);
 
 	/* Allocates the zero-initialized translation and action tables. */
-	target = calloc(code_limit, sizeof(*target));
-	if (target == NULL)
-		fatal("out of memory");
+	target = NULL;
+	if (translate) {
+		target = calloc(code_limit, sizeof(*target));
+		if (target == NULL)
+			fatal("out of memory");
+	}
 	marks = calloc(code_limit, sizeof(*marks));
 	if (marks == NULL)
 		fatal("out of memory");
@@ -298,7 +298,7 @@ main(
 		if (second_len == 0 && second.fill_at < 0 && !truncate)
 			fatal("when not truncating set1, string2 must be non-empty");
 		fill_set(&second, first_len);
-		build_translation(&first, &second, target, multibyte);
+		build_translation(&first, &second, target, truncate, multibyte);
 	}
 
 	/* Marks characters to delete (-d) and squeeze (-s). */
@@ -315,10 +315,58 @@ main(
 	last = CODE_NONE;
 	read_result = 0;
 	for (;;) {
-		/* Fast path for ASCII and single-byte locales when no bytes wait. */
+		/* Tight ASCII / single-byte fast loops when no multibyte bytes wait. */
 		if (reader.count == 0 && !reader.ended) {
-			byte = getc(stdin);
-			if (byte == EOF) {
+			if (delete && !squeezing) {
+				while ((byte = getc(stdin)) != EOF) {
+					if (multibyte && byte >= 0x80) {
+						reader.pending[0] = (unsigned char)byte;
+						reader.count = 1U;
+						break;
+					}
+					if ((marks[byte] & MARK_DELETE) == 0)
+						putchar(byte);
+				}
+			} else if (!translate && !delete && squeezing) {
+				while ((byte = getc(stdin)) != EOF) {
+					if (multibyte && byte >= 0x80) {
+						reader.pending[0] = (unsigned char)byte;
+						reader.count = 1U;
+						break;
+					}
+					if ((marks[byte] & MARK_SQUEEZE) == 0 ||
+					    (uint32_t)byte != last) {
+						putchar(byte);
+						last = (uint32_t)byte;
+					}
+				}
+			} else {
+				while ((byte = getc(stdin)) != EOF) {
+					if (multibyte && byte >= 0x80) {
+						reader.pending[0] = (unsigned char)byte;
+						reader.count = 1U;
+						break;
+					}
+					if (delete &&
+					    (marks[byte] & MARK_DELETE) != 0)
+						continue;
+					mapped = (uint32_t)byte;
+					if (target != NULL && target[byte] != 0)
+						mapped = target[byte] - 1U;
+					if (squeezing &&
+					    (marks[mapped] & MARK_SQUEEZE) != 0 &&
+					    mapped == last)
+						continue;
+					if (!multibyte || mapped < 0x80U)
+						putchar((int)mapped);
+					else
+						write_code(mapped, multibyte);
+					last = mapped;
+				}
+			}
+
+			/* Stops on EOF or read error when no non-ASCII byte was buffered. */
+			if (reader.count == 0) {
 				saved_errno = errno;
 				failed = ferror(stdin);
 				if (failed) {
@@ -328,24 +376,6 @@ main(
 				reader.ended = 1;
 				break;
 			}
-			if (byte < 0x80 || !multibyte) {
-				if ((marks[byte] & MARK_DELETE) != 0)
-					continue;
-				mapped = (uint32_t)byte;
-				if (target[byte] != 0)
-					mapped = target[byte] - 1U;
-				if ((marks[mapped] & MARK_SQUEEZE) != 0 &&
-				    mapped == last)
-					continue;
-				if (mapped < 0x80U || !multibyte)
-					putchar((int)mapped);
-				else
-					write_code(mapped, multibyte);
-				last = mapped;
-				continue;
-			}
-			reader.pending[0] = (unsigned char)byte;
-			reader.count = 1U;
 		}
 
 		/* Decodes the next multibyte character or invalid byte. */
@@ -359,7 +389,7 @@ main(
 		if ((marks[input_code] & MARK_DELETE) != 0)
 			continue;
 		mapped = input_code;
-		if (target[input_code] != 0)
+		if (target != NULL && target[input_code] != 0)
 			mapped = target[input_code] - 1U;
 		if ((marks[mapped] & MARK_SQUEEZE) != 0 && mapped == last)
 			continue;
@@ -550,7 +580,7 @@ expand(
 	const char *text,
 	struct set *set,
 	int second,
-	int keep_case_class,
+	int ascii_align,
 	int multibyte)
 {
 	struct token *tokens;
@@ -570,7 +600,7 @@ expand(
 	while (index < count) {
 		if (!tokens[index].escaped && tokens[index].code == '[') {
 			used = read_bracket(tokens, count, index, set, second,
-					    keep_case_class, multibyte);
+					    ascii_align, multibyte);
 			if (used > 0) {
 				index += used;
 				continue;
@@ -609,7 +639,7 @@ read_bracket(
 	size_t index,
 	struct set *set,
 	int second,
-	int keep_case_class,
+	int ascii_align,
 	int multibyte)
 {
 	char name[64];
@@ -626,7 +656,7 @@ read_bracket(
 			if (!tokens[cursor].escaped && tokens[cursor].code == ':' &&
 			    !tokens[cursor + 1U].escaped &&
 			    tokens[cursor + 1U].code == ']') {
-				add_class(name, name_len, set, keep_case_class,
+				add_class(name, name_len, set, ascii_align,
 					  multibyte);
 				return (cursor + 2U) - index;
 			}
@@ -639,7 +669,6 @@ read_bracket(
 			}
 			cursor++;
 		}
-		return 0;
 	}
 
 	/* [=c=]. */
@@ -670,8 +699,10 @@ read_repeat(
 {
 	uint32_t value;
 	size_t cursor;
-	unsigned long repeat_count;
+	size_t repeat_count;
 	unsigned base;
+	unsigned digit;
+	int overflow;
 
 	/* Needs at least [x*]. */
 	if (index + 3U >= count)
@@ -688,10 +719,15 @@ read_repeat(
 	    tokens[cursor].code == '0')
 		base = 8U;
 	repeat_count = 0;
+	overflow = 0;
 	while (cursor < count && !tokens[cursor].escaped &&
 	       tokens[cursor].code >= '0' && tokens[cursor].code <= '9') {
-		repeat_count = repeat_count * base +
-		    (unsigned long)(tokens[cursor].code - '0');
+		digit = (unsigned)(tokens[cursor].code - '0');
+		if (repeat_count > (SIZE_MAX - (size_t)digit) / (size_t)base)
+			overflow = 1;
+		else
+			repeat_count = repeat_count * (size_t)base +
+			    (size_t)digit;
 		cursor++;
 	}
 
@@ -699,6 +735,10 @@ read_repeat(
 	if (cursor >= count || tokens[cursor].escaped ||
 	    tokens[cursor].code != ']')
 		return 0;
+
+	/* Rejects a repeat count that overflowed size_t. */
+	if (overflow)
+		fatal("string too long");
 
 	/* [x*] and [x*0] fill string2; elsewhere they are errors. */
 	if (repeat_count == 0) {
@@ -710,17 +750,17 @@ read_repeat(
 	}
 
 	/* Adds a single step-0 run for the repeated character. */
-	add_run(set, value, (size_t)repeat_count, 0U, RUN_KIND_CHARS);
+	add_run(set, value, repeat_count, 0U, RUN_KIND_CHARS);
 	return (cursor + 1U) - index;
 }
 
-/* Adds a character class, deferring lower/upper when case pairing is active. */
+/* Adds a character class, using ASCII lengths when translating without -c/-C. */
 static void
 add_class(
 	const char *name,
 	size_t length,
 	struct set *set,
-	int keep_case_class,
+	int ascii_align,
 	int multibyte)
 {
 	size_t index;
@@ -736,21 +776,30 @@ add_class(
 		if (compare != 0)
 			continue;
 
-		/* Defers lower/upper so paired classes can map by case conversion. */
-		if (keep_case_class) {
+		/*
+		 * For translation without -c/-C, aligns by ASCII length and
+		 * records classes whose non-ASCII members are handled later.
+		 */
+		if (ascii_align) {
+			if (multibyte)
+				set->non_ascii_classes |= (1U << index);
 			compare = strcmp(classes[index].name, "lower");
 			if (compare == 0) {
-				add_run(set, 0U, 1U, 0U, RUN_KIND_LOWER);
+				add_run(set, (uint32_t)'a', 26U, 1U,
+					RUN_KIND_LOWER);
 				return;
 			}
 			compare = strcmp(classes[index].name, "upper");
 			if (compare == 0) {
-				add_run(set, 0U, 1U, 0U, RUN_KIND_UPPER);
+				add_run(set, (uint32_t)'A', 26U, 1U,
+					RUN_KIND_UPPER);
 				return;
 			}
+			add_class_runs(&classes[index], set, 0);
+			return;
 		}
 
-		/* Expands the class into code-ordered runs. */
+		/* Expands the full class into code-ordered runs. */
 		add_class_runs(&classes[index], set, multibyte);
 		return;
 	}
@@ -911,10 +960,13 @@ set_length(
 	size_t index;
 	size_t total;
 
-	/* Sums each run's count. */
+	/* Sums each run's count, checking for overflow. */
 	total = 0;
-	for (index = 0; index < set->run_count; index++)
+	for (index = 0; index < set->run_count; index++) {
+		if (set->runs[index].count > SIZE_MAX - total)
+			fatal("string too long");
 		total += set->runs[index].count;
+	}
 
 	/* Reports the total element count. */
 	return total;
@@ -929,6 +981,10 @@ set_last_code(
 
 	/* Reads the final element of the final run. */
 	last = &set->runs[set->run_count - 1U];
+	if (last->kind == RUN_KIND_UPPER)
+		return (uint32_t)'Z';
+	if (last->kind == RUN_KIND_LOWER)
+		return (uint32_t)'z';
 	if (last->step == 0)
 		return last->first;
 
@@ -954,142 +1010,12 @@ truncate_set(
 		}
 		if (kept + set->runs[index].count > limit) {
 			set->runs[index].count = limit - kept;
+			set->runs[index].kind = RUN_KIND_CHARS;
 			set->run_count = index + 1U;
 			return;
 		}
 		kept += set->runs[index].count;
 	}
-}
-
-/* Expands any unpaired case-class runs in a set into concrete character runs. */
-static void
-expand_case_classes_in_set(
-	struct set *set,
-	const unsigned char *paired,
-	int multibyte)
-{
-	struct set rebuilt;
-	size_t index;
-	size_t cls_index;
-	const char *target_name;
-	int compare;
-
-	/* Builds a new run array with unpaired case classes expanded in place. */
-	memset(&rebuilt, 0, sizeof(rebuilt));
-	rebuilt.fill_at = -1;
-	rebuilt.fill = set->fill;
-	for (index = 0; index < set->run_count; index++) {
-		if (set->fill_at == (long)index)
-			rebuilt.fill_at = (long)rebuilt.run_count;
-		if (set->runs[index].kind == RUN_KIND_CHARS ||
-		    (paired != NULL && paired[index])) {
-			add_run(&rebuilt, set->runs[index].first,
-				set->runs[index].count, set->runs[index].step,
-				set->runs[index].kind);
-			continue;
-		}
-		target_name = "upper";
-		if (set->runs[index].kind == RUN_KIND_LOWER)
-			target_name = "lower";
-		for (cls_index = 0; classes[cls_index].name != NULL; cls_index++) {
-			compare = strcmp(classes[cls_index].name, target_name);
-			if (compare == 0) {
-				add_class_runs(&classes[cls_index], &rebuilt,
-					       multibyte);
-				break;
-			}
-		}
-	}
-	if (set->fill_at == (long)set->run_count)
-		rebuilt.fill_at = (long)rebuilt.run_count;
-
-	/* Replaces the old run array with the rebuilt one. */
-	free(set->runs);
-	*set = rebuilt;
-}
-
-/*
- * Pairs [:lower:] and [:upper:] runs that occur at the same position in
- * string1 and string2, and expands all unpaired case classes into code order.
- */
-static void
-resolve_case_classes(
-	struct set *first,
-	struct set *second,
-	int multibyte)
-{
-	unsigned char *first_paired;
-	unsigned char *second_paired;
-	size_t fi;
-	size_t si;
-	size_t foff;
-	size_t soff;
-	size_t frem;
-	size_t srem;
-	size_t take;
-	int has_case;
-
-	/* Skips work when neither set contains a deferred case class. */
-	has_case = 0;
-	for (fi = 0; fi < first->run_count; fi++) {
-		if (first->runs[fi].kind != RUN_KIND_CHARS)
-			has_case = 1;
-	}
-	for (si = 0; si < second->run_count; si++) {
-		if (second->runs[si].kind != RUN_KIND_CHARS)
-			has_case = 1;
-	}
-	if (!has_case)
-		return;
-
-	/* Walks both sets in lockstep to mark aligned lower/upper pairs. */
-	first_paired = calloc(first->run_count + 1U, 1);
-	second_paired = calloc(second->run_count + 1U, 1);
-	if (first_paired == NULL || second_paired == NULL)
-		fatal("out of memory");
-	fi = 0;
-	si = 0;
-	foff = 0;
-	soff = 0;
-	while (fi < first->run_count && si < second->run_count) {
-		if (second->fill_at == (long)si && soff == 0)
-			break;
-		if (foff == 0 && soff == 0 &&
-		    ((first->runs[fi].kind == RUN_KIND_LOWER &&
-		      second->runs[si].kind == RUN_KIND_UPPER) ||
-		     (first->runs[fi].kind == RUN_KIND_UPPER &&
-		      second->runs[si].kind == RUN_KIND_LOWER))) {
-			first_paired[fi] = 1;
-			second_paired[si] = 1;
-			fi++;
-			si++;
-			continue;
-		}
-		if (first->runs[fi].kind != RUN_KIND_CHARS ||
-		    second->runs[si].kind != RUN_KIND_CHARS)
-			break;
-		frem = first->runs[fi].count - foff;
-		srem = second->runs[si].count - soff;
-		take = frem;
-		if (srem < take)
-			take = srem;
-		foff += take;
-		soff += take;
-		if (foff == first->runs[fi].count) {
-			fi++;
-			foff = 0;
-		}
-		if (soff == second->runs[si].count) {
-			si++;
-			soff = 0;
-		}
-	}
-
-	/* Expands every case class that was not paired. */
-	expand_case_classes_in_set(first, first_paired, multibyte);
-	expand_case_classes_in_set(second, second_paired, multibyte);
-	free(first_paired);
-	free(second_paired);
 }
 
 /* Replaces a set with all codes not in it, in ascending code order. */
@@ -1204,7 +1130,10 @@ apply_case_map(
 		return;
 
 	/* Non-ASCII code points use iswctype and towupper/towlower. */
-	desc = wctype(to_upper ? "lower" : "upper");
+	if (to_upper)
+		desc = wctype("lower");
+	else
+		desc = wctype("upper");
 	if (desc == (wctype_t)0)
 		return;
 	for (code = 0x80U; code <= 0x10FFFFU; code++) {
@@ -1223,12 +1152,82 @@ apply_case_map(
 	}
 }
 
+/* Writes an identity mapping for aligned [:lower:]->[:lower:] or [:upper:]->[:upper:]. */
+static void
+apply_case_identity(
+	uint32_t *target,
+	int is_upper,
+	int multibyte)
+{
+	wctype_t desc;
+	uint32_t code;
+	int member;
+
+	/* ASCII (< 0x80) maps each letter to itself. */
+	for (code = 0; code < 0x80U; code++) {
+		if (is_upper && code >= 'A' && code <= 'Z')
+			target[code] = code + 1U;
+		else if (!is_upper && code >= 'a' && code <= 'z')
+			target[code] = code + 1U;
+	}
+	if (!multibyte)
+		return;
+
+	/* Non-ASCII members map to themselves. */
+	if (is_upper)
+		desc = wctype("upper");
+	else
+		desc = wctype("lower");
+	if (desc == (wctype_t)0)
+		return;
+	for (code = 0x80U; code <= 0x10FFFFU; code++) {
+		if (code >= SURROGATE_START && code <= SURROGATE_END) {
+			code = SURROGATE_END;
+			continue;
+		}
+		member = iswctype((wint_t)code, desc);
+		if (member)
+			target[code] = code + 1U;
+	}
+}
+
+/* Maps unmapped non-ASCII members of a string1 class to the final code of string2. */
+static void
+map_class_non_ascii_tail(
+	uint32_t *target,
+	const char *name,
+	uint32_t dst)
+{
+	wctype_t desc;
+	uint32_t code;
+	int member;
+
+	/* Looks up the wide character class. */
+	desc = wctype(name);
+	if (desc == (wctype_t)0)
+		return;
+
+	/* Maps non-ASCII members not already mapped by an explicit or paired entry. */
+	for (code = 0x80U; code <= 0x10FFFFU; code++) {
+		if (code >= SURROGATE_START && code <= SURROGATE_END) {
+			code = SURROGATE_END;
+			continue;
+		}
+		if (target[code] != 0)
+			continue;
+		member = iswctype((wint_t)code, desc);
+		if (member)
+			target[code] = dst + 1U;
+	}
+}
+
 /* Walks string1 and string2 runs in parallel to populate target[]; later entries win. */
 static void
 build_translation(
 	const struct set *first,
 	const struct set *second,
 	uint32_t *target,
+	int truncate,
 	int multibyte)
 {
 	size_t fi;
@@ -1239,40 +1238,83 @@ build_translation(
 	size_t srem;
 	size_t take;
 	size_t step;
+	size_t cls_index;
 	uint32_t src;
 	uint32_t dst;
+	uint32_t last_dst;
+	int unpaired_lower;
+	int unpaired_upper;
+	int cmp_lower;
+	int cmp_upper;
 
 	/* Advances both run cursors together until string1 ends. */
 	fi = 0;
 	si = 0;
 	foff = 0;
 	soff = 0;
+	unpaired_lower = 0;
+	unpaired_upper = 0;
 	while (fi < first->run_count && si < second->run_count) {
-		if (first->runs[fi].kind == RUN_KIND_LOWER &&
-		    second->runs[si].kind == RUN_KIND_UPPER) {
-			apply_case_map(target, 1, multibyte);
-			fi++;
-			si++;
-			continue;
+		if (foff == 0 && soff == 0) {
+			if (first->runs[fi].kind == RUN_KIND_LOWER &&
+			    second->runs[si].kind == RUN_KIND_UPPER) {
+				apply_case_map(target, 1, multibyte);
+				fi++;
+				si++;
+				continue;
+			}
+			if (first->runs[fi].kind == RUN_KIND_UPPER &&
+			    second->runs[si].kind == RUN_KIND_LOWER) {
+				apply_case_map(target, 0, multibyte);
+				fi++;
+				si++;
+				continue;
+			}
+			if (first->runs[fi].kind == RUN_KIND_LOWER &&
+			    second->runs[si].kind == RUN_KIND_LOWER) {
+				apply_case_identity(target, 0, multibyte);
+				fi++;
+				si++;
+				continue;
+			}
+			if (first->runs[fi].kind == RUN_KIND_UPPER &&
+			    second->runs[si].kind == RUN_KIND_UPPER) {
+				apply_case_identity(target, 1, multibyte);
+				fi++;
+				si++;
+				continue;
+			}
 		}
-		if (first->runs[fi].kind == RUN_KIND_UPPER &&
-		    second->runs[si].kind == RUN_KIND_LOWER) {
-			apply_case_map(target, 0, multibyte);
-			fi++;
-			si++;
-			continue;
-		}
+
+		/* Records unpaired case classes in string1 for tail mapping. */
+		if (first->runs[fi].kind == RUN_KIND_LOWER)
+			unpaired_lower = 1;
+		else if (first->runs[fi].kind == RUN_KIND_UPPER)
+			unpaired_upper = 1;
+
+		/* Maps the overlapping slice of the two runs, fast-skipping step-0 runs. */
 		frem = first->runs[fi].count - foff;
 		srem = second->runs[si].count - soff;
 		take = frem;
 		if (srem < take)
 			take = srem;
-		for (step = 0; step < take; step++) {
-			src = first->runs[fi].first +
-			    (uint32_t)(foff + step) * first->runs[fi].step;
+		if (first->runs[fi].step == 0U && second->runs[si].step == 0U) {
+			target[first->runs[fi].first] =
+			    second->runs[si].first + 1U;
+		} else if (first->runs[fi].step == 0U) {
 			dst = second->runs[si].first +
-			    (uint32_t)(soff + step) * second->runs[si].step;
-			target[src] = dst + 1U;
+			    (uint32_t)(soff + take - 1U) * second->runs[si].step;
+			target[first->runs[fi].first] = dst + 1U;
+		} else {
+			for (step = 0; step < take; step++) {
+				src = first->runs[fi].first +
+				    (uint32_t)(foff + step) *
+				    first->runs[fi].step;
+				dst = second->runs[si].first +
+				    (uint32_t)(soff + step) *
+				    second->runs[si].step;
+				target[src] = dst + 1U;
+			}
 		}
 		foff += take;
 		soff += take;
@@ -1284,6 +1326,27 @@ build_translation(
 			si++;
 			soff = 0;
 		}
+	}
+
+	/* Maps non-ASCII tail members of unpaired string1 classes to string2's last code. */
+	if (!multibyte || truncate || second->run_count == 0)
+		return;
+	last_dst = set_last_code(second);
+	if (unpaired_lower)
+		map_class_non_ascii_tail(target, "lower", last_dst);
+	if (unpaired_upper)
+		map_class_non_ascii_tail(target, "upper", last_dst);
+	if (first->non_ascii_classes == 0)
+		return;
+	for (cls_index = 0; classes[cls_index].name != NULL; cls_index++) {
+		if ((first->non_ascii_classes & (1U << cls_index)) == 0)
+			continue;
+		cmp_lower = strcmp(classes[cls_index].name, "lower");
+		cmp_upper = strcmp(classes[cls_index].name, "upper");
+		if (cmp_lower == 0 || cmp_upper == 0)
+			continue;
+		map_class_non_ascii_tail(target, classes[cls_index].name,
+					 last_dst);
 	}
 }
 
@@ -1298,44 +1361,38 @@ mark_set(
 	wctype_t desc;
 	size_t index;
 	size_t offset;
+	size_t cls_index;
 	uint32_t code;
 	int member;
 
-	/* Marks every run, including any deferred case-class runs. */
+	/* Marks every concrete run in the set. */
 	for (index = 0; index < set->run_count; index++) {
-		if (set->runs[index].kind != RUN_KIND_CHARS) {
-			for (code = 0; code < 0x80U; code++) {
-				if (set->runs[index].kind == RUN_KIND_LOWER)
-					member = is_lower((int)code);
-				else
-					member = is_upper((int)code);
-				if (member)
-					marks[code] |= flag;
-			}
-			if (!multibyte)
-				continue;
-			desc = wctype(set->runs[index].kind == RUN_KIND_LOWER ?
-				      "lower" : "upper");
-			if (desc == (wctype_t)0)
-				continue;
-			for (code = 0x80U; code <= 0x10FFFFU; code++) {
-				if (code >= SURROGATE_START &&
-				    code <= SURROGATE_END) {
-					code = SURROGATE_END;
-					continue;
-				}
-				member = iswctype((wint_t)code, desc);
-				if (member)
-					marks[code] |= flag;
-			}
-			continue;
-		}
 		if (set->runs[index].step == 0) {
 			marks[set->runs[index].first] |= flag;
 		} else {
 			for (offset = 0; offset < set->runs[index].count; offset++) {
 				marks[set->runs[index].first + (uint32_t)offset] |= flag;
 			}
+		}
+	}
+
+	/* Marks non-ASCII members of classes whose runs were ASCII-aligned. */
+	if (!multibyte || set->non_ascii_classes == 0)
+		return;
+	for (cls_index = 0; classes[cls_index].name != NULL; cls_index++) {
+		if ((set->non_ascii_classes & (1U << cls_index)) == 0)
+			continue;
+		desc = wctype(classes[cls_index].name);
+		if (desc == (wctype_t)0)
+			continue;
+		for (code = 0x80U; code <= 0x10FFFFU; code++) {
+			if (code >= SURROGATE_START && code <= SURROGATE_END) {
+				code = SURROGATE_END;
+				continue;
+			}
+			member = iswctype((wint_t)code, desc);
+			if (member)
+				marks[code] |= flag;
 		}
 	}
 }
