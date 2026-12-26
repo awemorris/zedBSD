@@ -42,14 +42,6 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Where the records are, and whose they must be; a test names its own. */
-#ifndef REMEMBER_DIRECTORY
-#define REMEMBER_DIRECTORY	"/run/sudo"
-#endif
-#ifndef REMEMBER_OWNER
-#define REMEMBER_OWNER		0
-#endif
-
 /* The first word of a record; a change of its layout takes another. */
 #define REMEMBER_MAGIC		0x53554432U
 
@@ -59,7 +51,6 @@
 /* The file's layout is its size: any other size is no record. */
 typedef char remember_record_size_check[sizeof(struct remember_record) == 32 ? 1 : -1];
 
-static int remember_open_directory(int create, int private);
 static int remember_open_record(int directory, const struct remember_key *key, int flags);
 static int remember_file_good(int descriptor, struct stat *status);
 static void remember_name(const struct remember_key *key, char *name, size_t size);
@@ -314,11 +305,12 @@ remember_forget_all(
 }
 
 /*
- * Opens the directory of the records, making it first when create says.  It
- * must be root's and no link; private also asks that no one else may reach it.
- * Returns the descriptor, or -1 with errno saying why (ENOENT: there is none).
+ * Opens the directory of the records, which visudo also keeps its lock and its
+ * copy in, making it first when create says.  It must be root's and no link;
+ * private also asks that no one else may reach it.  Returns the descriptor, or
+ * -1 with errno saying why (ENOENT: there is none).
  */
-static int
+int
 remember_open_directory(
 	int create,
 	int private)

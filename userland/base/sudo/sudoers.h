@@ -29,6 +29,14 @@
 #define SUDOERS_PATH		"/etc/sudoers"
 #endif
 
+/* Whose the file must be, and the one group that may write it; a test names its own. */
+#ifndef SUDOERS_OWNER
+#define SUDOERS_OWNER		0
+#endif
+#ifndef SUDOERS_GROUP
+#define SUDOERS_GROUP		0
+#endif
+
 /* The one command a member of wheel may run while the file is wrong; a test names its own. */
 #ifndef SUDOERS_REPAIR_PATH
 #define SUDOERS_REPAIR_PATH	"/usr/sbin/visudo"

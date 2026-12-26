@@ -282,6 +282,14 @@ int command_find(const char *word, const char *search, struct sudo_command *comm
  */
 int command_canonical(const char *path, char *result, size_t size);
 
+/* Where the records are, and whose they must be; a test names its own. */
+#ifndef REMEMBER_DIRECTORY
+#define REMEMBER_DIRECTORY	"/run/sudo"
+#endif
+#ifndef REMEMBER_OWNER
+#define REMEMBER_OWNER		0
+#endif
+
 /* The kinds of a memory: one record is of one kind, and never stands for another. */
 #define REMEMBER_TERMINAL	1U	/* a controlling terminal and its session */
 #define REMEMBER_PARENT		2U	/* without a terminal, the parent process */
@@ -324,5 +332,12 @@ int remember_forget(const struct remember_key *key);
 
 /* Removes every record of a user.  Returns 0 when there is none left, or an errno value. */
 int remember_forget_all(uid_t uid);
+
+/*
+ * Opens the directory of the records, making it first when create says; private
+ * also asks that no one else may reach it.  Returns the descriptor, or -1 with
+ * errno.
+ */
+int remember_open_directory(int create, int private);
 
 #endif

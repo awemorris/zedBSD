@@ -24,14 +24,6 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Whose the file must be, and the one group that may write it; a test names its own. */
-#ifndef SUDOERS_OWNER
-#define SUDOERS_OWNER		0
-#endif
-#ifndef SUDOERS_GROUP
-#define SUDOERS_GROUP		0
-#endif
-
 /*
  * The text of the file while it is read and parsed.  It is static because of
  * its size; sudo has one thread, and nothing keeps it after the parse.  One

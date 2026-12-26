@@ -805,6 +805,17 @@ without a terminal, any program of the same parent process; with
 A rule that allows a command someone else can rewrite lets that person become
 root.
 
+### visudo
+
+`/usr/sbin/visudo` (`userland/base/sudo/visudo.c`) is not set-user-ID: the
+caller's own permissions decide what it may read and write. It edits a private
+copy and installs the very bytes it checked, as a new file renamed over the old
+one, so a half-written `/etc/sudoers` is never read. The new `/etc/sudoers` is
+root's, group 0, mode 0440; another file named with `-f` keeps its owner, group
+and mode. A symbolic link is followed and stays. One editor at a time holds
+`/run/sudo/visudo.lock`, and the copy is in `/run/sudo`, which only root
+reaches ([visudo(8)](../../userland/base/sudo/visudo.8)).
+
 ## Security keys for applications
 
 Applications sign in and register with a security key (WebAuthn) through the

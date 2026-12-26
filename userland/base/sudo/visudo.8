@@ -1,0 +1,63 @@
+.TH VISUDO 8
+.SH NAME
+visudo \- edit the rules of sudo
+.SH SYNOPSIS
+\fBvisudo\fR [\fB\-c\fR] [\fB\-f\fR \fIfile\fR]
+.SH DESCRIPTION
+\fBvisudo\fR edits \fB/etc/sudoers\fR (see \fBsudoers\fR(5)) and installs what the editor left only after checking it. It is not set\-user\-ID: what the caller may read and write decides what it may do, so editing \fB/etc/sudoers\fR takes \fBroot\fR, as with \fBsudo visudo\fR.
+.PP
+It locks the file, copies it to a private file and runs the editor on the copy. When there is no file, the copy begins with the built\-in rule written out: \fBroot\fR and the group \fBwheel\fR may run anything. After the editor, the text is checked. A wrong line is shown with its number, and \fBvisudo\fR asks \fBWhat now?\fR
+.TP
+\fBe\fR
+Edit the text again.
+.TP
+\fBx\fR
+Leave the file as it was. The end of the input is taken as \fBx\fR.
+.TP
+\fBQ\fR
+Install the text all the same, errors and all.
+.PP
+A right text is installed in one step, so that the file is always either the old one or the new one. \fB/etc/sudoers\fR becomes \fBroot\fR's, of group 0, with the mode 0440; another file keeps its owner, group and mode, and a new one gets the mode 0440. A text that is the same as before is not installed again, unless \fB/etc/sudoers\fR is not as described here, which putting it in place corrects.
+.PP
+A symbolic link is followed, and the file it names is edited, or made; the link stays.
+.PP
+If the editor cannot be started, or a signal ends it, the file is left as it was. Its exit status is otherwise not looked at.
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Check only. Without \fB\-f\fR, \fB/etc/sudoers\fR is checked as \fBsudo\fR takes it, its owner and mode as well as its lines; with \fB\-f\fR, the lines of the file.
+.TP
+\fB\-f\fR \fIfile\fR
+Edit or check \fIfile\fR instead of \fB/etc/sudoers\fR.
+.SH ENVIRONMENT
+.TP
+SUDO_EDITOR, VISUAL, EDITOR
+The editor: the first of the three that is not empty, split into words at blanks (quotes are not special), with the file as its last word. Without one, or when the program it names is not there, \fB/usr/bin/vi\fR. \fBsudo\fR passes these to \fBvisudo\fR only when asked to, with \fB\-E\fR or \fIVAR\fR=\fIvalue\fR.
+.SH FILES
+.TP
+.I /etc/sudoers
+The rules.
+.TP
+.I /run/sudo/visudo.lock
+Held while a file is edited, so that one \fBvisudo\fR edits at a time.
+.TP
+.I /run/sudo/sudoers.edit
+The copy the editor works on. A caller who is not \fBroot\fR gets a copy beside the file instead. When the file cannot be written, the copy is kept and named.
+.SH EXIT STATUS
+.TP
+0
+The file is checked and right, installed (also with \fBQ\fR), or unchanged.
+.TP
+1
+An error, a wrong file with \fB\-c\fR, or \fBx\fR.
+.SH EXAMPLES
+.RS
+.EX
+sudo visudo
+sudo visudo \-c
+visudo \-c \-f rules.new
+.EE
+.RE
+.SH SEE ALSO
+.BR sudo (1),
+.BR sudoers (5)
