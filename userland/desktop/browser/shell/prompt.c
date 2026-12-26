@@ -523,6 +523,25 @@ shell_prompt_language(
 }
 
 /*
+ * The window shows another page from now on: a question about the page
+ * before goes away (the About card stays), and the rule starts over for the
+ * page shown next.
+ */
+void
+shell_prompt_switch(
+	struct shell_prompt *prompt,
+	struct shell_render *render)
+{
+	/* The About card is not about a page. */
+	if (prompt->about)
+		return;
+
+	/* The question and what its rule watched. */
+	prompt_hide(prompt, render, "switched");
+	shell_unresponsive_init(&prompt->rule);
+}
+
+/*
  * Releases the question (the drawing thread's copy of the card is the
  * drawing thread's).
  */

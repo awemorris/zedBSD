@@ -1,3 +1,4 @@
+# The browser domain's texts in es (mk/tools/tr.py update).
 # userland/desktop/locale/browser.keys:4
 msg	This page isn't responding	Esta página no responde
 # userland/desktop/locale/browser.keys:5
@@ -8,3 +9,5 @@ msg	Wait	Esperar
 msg	Stop script	Detener script
 # userland/desktop/locale/browser.keys:8
 msg	this page	esta página
+# userland/desktop/browser/shell/tabs.c:470
+msg	New Tab	Nueva pestaña
