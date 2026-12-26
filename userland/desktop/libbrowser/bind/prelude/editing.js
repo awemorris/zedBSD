@@ -16,7 +16,7 @@
         NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling'), OWNER = getter(N, 'ownerDocument');
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
-    var NAME = getter(g.Element.prototype, 'localName');
+    var NAME = getter(g.Element.prototype, 'localName'), HAS_ATTR = UNCURRY(g.Element.prototype.hasAttribute);
     var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = UNCURRY(D.createElement), CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
@@ -554,6 +554,28 @@
         write(node, end, 1, '');
       }
     }
+    // Moves a typing boundary out of an <a href> when it sits at the link's edge (or in one emptied at the block's start).
+    function isLink(node) { return isElement(node) && NAME(node) === 'a' && HAS_ATTR(node, 'href'); }
+    function exitLink(host, node, offset, collapsed) {
+      var start, end, cur, parent, link = null, after = false;
+      if (isText(node)) { start = offset === 0; end = offset === length(node); }
+      else if (isElement(node)) { start = !shownFrom(childAt(node, offset - 1), false); end = !shownFrom(childAt(node, offset), true); }
+      else return [node, offset];
+      if (!start && !end) return [node, offset];
+      for (cur = node; cur && cur !== host; cur = parent) {
+        if (isBlock(cur)) break;
+        if (isLink(cur)) { link = cur; after = !start; }
+        parent = PARENT(cur);
+        if (!parent || parent === host) break;
+        if (start && shownFrom(PREVIOUS(cur), false)) start = false;
+        if (end && shownFrom(NEXT(cur), true)) end = false;
+        if (!start && !end) break;
+      }
+      if (!link) return [node, offset];
+      if (collapsed) return [PARENT(link), index(link) + (after ? 1 : 0)];
+      if (!filled(link) && nothing(host, PARENT(link), index(link), false)) return prune(host, node) || [PARENT(link), index(link)];
+      return [node, offset];
+    }
     // Puts text at a boundary of the host, in a text there when there is one; gives the boundary after it.
     function insert(host, node, offset, text) {
       var at = textAt(host, node, offset), end, t, open;
@@ -660,8 +682,10 @@
         // A line emptied by taking out the selection gets its line break before it is split.
         if (!collapsed) at = tidy(host, at[0], at[1]);
         if (at) at = kind === PARAGRAPH ? EDITING.paragraph(host, at[0], at[1]) : EDITING.lineBreak(host, at[0], at[1]);
-      } else if (kind === INSERT) placed = at = insert(host, at[0], at[1], text);
-      else at = tidy(host, at[0], at[1]);
+      } else if (kind === INSERT) {
+        at = exitLink(host, at[0], at[1], collapsed);
+        placed = at = insert(host, at[0], at[1], text);
+      } else at = tidy(host, at[0], at[1]);
       if (at) SELECTION.put(g.document, at[0], at[1]);
       return true;
     }
