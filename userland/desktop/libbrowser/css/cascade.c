@@ -26495,7 +26495,13 @@ static const struct {
 	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_X, "border-bottom-right-radius" },
 	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_Y, "border-bottom-right-radius" },
 	{ CSS_PROP_RADIUS_BOTTOM_LEFT_X, "border-bottom-left-radius" },
-	{ CSS_PROP_RADIUS_BOTTOM_LEFT_Y, "border-bottom-left-radius" }
+	{ CSS_PROP_RADIUS_BOTTOM_LEFT_Y, "border-bottom-left-radius" },
+	{ CSS_PROP_DISPLAY, "display" },
+	{ CSS_PROP_FLOAT, "float" },
+	{ CSS_PROP_CLEAR, "clear" },
+	{ CSS_PROP_POSITION, "position" },
+	{ CSS_PROP_OVERFLOW_X, "overflow-x" },
+	{ CSS_PROP_OVERFLOW_Y, "overflow-y" }
 };
 
 /*
@@ -26818,9 +26824,6 @@ cascade_animation_group(
 	case CSS_PROP_BACKDROP_FILTER:
 	case CSS_PROP_GRID_TEMPLATE_COLUMNS:
 	case CSS_PROP_GRID_TEMPLATE_ROWS:
-	case CSS_PROP_DISPLAY:
-	case CSS_PROP_POSITION:
-	case CSS_PROP_FLOAT:
 	case CSS_PROP_DIRECTION:
 	case CSS_PROP_WRITING_MODE:
 	case CSS_PROP_CONTENT:
