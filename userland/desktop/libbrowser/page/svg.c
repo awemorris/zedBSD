@@ -626,7 +626,7 @@ static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
 static void svg_bounds_union(float bounds[4], int *has, const float rect[4]);
 static void svg_bounds_transform(float bounds[4], int *has, const float rect[4], const struct svg_matrix *matrix);
-static int svg_reference_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, int with_stroke, float box[4]);
+static int svg_reference_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, int with_stroke, float box[4], int *found);
 static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct dom_element *use, const struct svg_style *style, int with_stroke, float box[4], int *has, int depth);
 static int svg_shape_stroke_bbox(const struct svg_shape *shape, const struct svg_style *style, float box[4]);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
@@ -649,14 +649,14 @@ static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element 
 static int svg_draw_shape_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_shape *clip_shape, float opacity, int depth);
 static float svg_shape_css_length(const struct css_length *length, float reference, float zoom);
 static int svg_clip_shape_build(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, const struct css_shape *spec, const struct svg_matrix *matrix, struct svg_shape *out, enum svg_rule *rule);
-static int svg_hit_in_clip(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
+static int svg_hit_in_clip(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth, int *inside);
 static int svg_clip_content(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static void svg_content_start(struct svg_run *run, const struct dom_element *holder, struct svg_style *style);
 static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
-static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, const struct svg_style *style, float region[4]);
+static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, const struct svg_style *style, float region[4], int *regional);
 static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
 static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
@@ -1721,7 +1721,9 @@ svg_walk(
 		if (mask != NULL) {
 			boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
 			if (boxed) {
-				boxed = svg_reference_box(canvas->run, element, &style, 0, box);
+				error = svg_reference_box(canvas->run, element, &style, 0, box, &boxed);
+				if (error != 0)
+					break;
 				if (!boxed || canvas->run->box_unknown)
 					mask = NULL;
 			}
@@ -5725,7 +5727,8 @@ svg_transform_of(
 	if (computed != NULL && computed->transform_box != CSS_TRANSFORM_BOX_VIEW) {
 		memset(&plain, 0, sizeof(plain));
 		plain.font_size = font_size;
-		boxed = svg_reference_box(NULL, element, &plain, 0, box);
+		if (svg_reference_box(NULL, element, &plain, 0, box, &boxed) != 0)
+			boxed = 0;
 	}
 
 	/* A drawing without the page's style reads the attribute, and so does an element with no bounding box here (a group, a text, a use). */
@@ -6203,6 +6206,7 @@ svg_reference_box_walk(
  * Finds the object bounding box (fill or stroke) of an element in its own user
  * space: shapes, paths, and text by outline, containers (<g>, <a>, <switch>,
  * <svg>, <symbol>) and <use> by the union of their rendered children's boxes.
+ * Reports 0 or an error (ENOMEM); *found is 1 when a box was found.
  */
 static int
 svg_reference_box(
@@ -6210,11 +6214,13 @@ svg_reference_box(
 	const struct dom_element *element,
 	const struct svg_style *style,
 	int with_stroke,
-	float box[4])
+	float box[4],
+	int *found)
 {
 	int has;
 	int error;
 
+	*found = 0;
 	has = 0;
 	if (run != NULL) {
 		run->box_unknown = 0;
@@ -6223,13 +6229,15 @@ svg_reference_box(
 			box[1] = run->root_box[1];
 			box[2] = run->root_box[2];
 			box[3] = run->root_box[3];
-			return box[2] > 0.0f && box[3] > 0.0f;
+			*found = box[2] > 0.0f && box[3] > 0.0f;
+			return 0;
 		}
 	}
 	error = svg_reference_box_walk(run, element, NULL, style, with_stroke, box, &has, 0);
-	if (error != 0 || !has)
-		return 0;
-	return 1;
+	if (error != 0)
+		return error;
+	*found = has;
+	return 0;
 }
 
 /* Adds a point to a shape, transformed into device space; flags are SVG_POINT_BEGIN and SVG_POINT_SMOOTH. */
@@ -10474,7 +10482,9 @@ svg_clip_content(
 	/* objectBoundingBox clips everything out when the target has no non-empty box; an unknown box leaves it unclipped. */
 	clip_boxed = 0;
 	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, style, 0, box);
+		error = svg_reference_box(canvas->run, element, style, 0, box, &boxed);
+		if (error != 0)
+			return error;
 		if (canvas->run->box_unknown)
 			return 0;
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
@@ -10624,7 +10634,9 @@ svg_clip_shape_build(
 		with_stroke = spec->box != CSS_SHAPE_FILL_BOX &&
 		    spec->box != CSS_SHAPE_CONTENT_BOX &&
 		    spec->box != CSS_SHAPE_PADDING_BOX;
-		boxed = svg_reference_box(run, element, style, with_stroke, box);
+		error = svg_reference_box(run, element, style, with_stroke, box, &boxed);
+		if (error != 0)
+			return error;
 	}
 	if (!boxed || run->box_unknown)
 		return 0;
@@ -10883,7 +10895,9 @@ svg_draw_clipped(
 	 */
 	masks = svg_name_is(clip, "mask");
 	if (!masks && svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, style, 0, box);
+		error = svg_reference_box(canvas->run, element, style, 0, box, &boxed);
+		if (error != 0)
+			return error;
 		if (canvas->run->box_unknown) {
 			plain = *style;
 			plain.opacity *= opacity;
@@ -10930,21 +10944,23 @@ svg_draw_clipped(
 	/* A mask's region and the matrix of its content, which can be in the units of the element's box. */
 	covered = NULL;
 	content = *matrix;
-	if (masks) {
-		regional = svg_mask_region(canvas->run, clip, element, style, region);
-		if (regional)
+	if (error == 0 && masks) {
+		error = svg_mask_region(canvas->run, clip, element, style, region, &regional);
+		if (error == 0 && regional)
 			covered = region;
-		boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
-		if (boxed)
-			boxed = svg_reference_box(canvas->run, element, style, 0, box);
-		if (boxed && !canvas->run->box_unknown) {
-			unit.a = box[2];
-			unit.b = 0.0f;
-			unit.c = 0.0f;
-			unit.d = box[3];
-			unit.e = box[0];
-			unit.f = box[1];
-			svg_matrix_multiply(&content, matrix, &unit);
+		if (error == 0) {
+			boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
+			if (boxed)
+				error = svg_reference_box(canvas->run, element, style, 0, box, &boxed);
+			if (error == 0 && boxed && !canvas->run->box_unknown) {
+				unit.a = box[2];
+				unit.b = 0.0f;
+				unit.c = 0.0f;
+				unit.d = box[3];
+				unit.e = box[0];
+				unit.f = box[1];
+				svg_matrix_multiply(&content, matrix, &unit);
+			}
 		}
 	}
 
@@ -11101,24 +11117,31 @@ svg_mask_region(
 	const struct dom_element *mask,
 	const struct dom_element *element,
 	const struct svg_style *style,
-	float region[4])
+	float region[4],
+	int *regional)
 {
 	float box[4];
 	int boxed;
 	int found;
+	int error;
+
+	*regional = 0;
 
 	/* In bounding box units, of the element's box. */
 	memset(box, 0, sizeof(box));
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (boxed) {
-		found = svg_reference_box(run, element, style, 0, box);
+		error = svg_reference_box(run, element, style, 0, box, &found);
+		if (error != 0)
+			return error;
 		if (!found || run->box_unknown)
 			return 0;
 	}
 	svg_mask_region_in(mask, box, style->font_size, region);
 
 	/* Succeeded: the region. */
-	return 1;
+	*regional = 1;
+	return 0;
 }
 
 /*
@@ -11407,7 +11430,7 @@ svg_needs_layer(
 	    svg_name_is(element, "foreignObject");
 }
 
-/* Tells whether the current hit point falls inside a clipPath (including its own clip-path). */
+/* Tells whether the current hit point falls inside a clipPath (including its own clip-path).  Returns 0 or an error (ENOMEM). */
 static int
 svg_hit_in_clip(
 	struct svg_canvas *canvas,
@@ -11415,7 +11438,8 @@ svg_hit_in_clip(
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
 	const struct svg_style *style,
-	int depth)
+	int depth,
+	int *inside)
 {
 	struct svg_style plain;
 	struct svg_matrix content;
@@ -11432,15 +11456,21 @@ svg_hit_in_clip(
 	int clip_boxed;
 	int styled;
 	int saved_covered;
-	int inside;
+	int hit_inside;
+	int error;
 
+	*inside = 0;
 	if (canvas->run->clip_count >= SVG_CLIP_DEPTH)
 		return 0;
 	clip_boxed = 0;
 	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, style, 0, box);
-		if (canvas->run->box_unknown)
-			return 1;
+		error = svg_reference_box(canvas->run, element, style, 0, box, &boxed);
+		if (error != 0)
+			return error;
+		if (canvas->run->box_unknown) {
+			*inside = 1;
+			return 0;
+		}
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
 			return 0;
 		clip_boxed = 1;
@@ -11481,15 +11511,18 @@ svg_hit_in_clip(
 	saved_covered = canvas->run->hit_covered;
 	saved_hit = canvas->run->hit;
 	canvas->run->hit_covered = 0;
-	svg_walk(canvas, &clip->node, &content, &plain, depth + 1);
-	inside = canvas->run->hit_covered;
+	error = svg_walk(canvas, &clip->node, &content, &plain, depth + 1);
+	hit_inside = canvas->run->hit_covered;
 	canvas->run->hit_covered = saved_covered;
 	canvas->run->hit = saved_hit;
-	if (inside && outer != NULL)
-		inside = svg_hit_in_clip(canvas, outer, element, &placed, style, depth + 1);
+	if (error == 0 && hit_inside && outer != NULL)
+		error = svg_hit_in_clip(canvas, outer, element, &placed, style, depth + 1, &hit_inside);
 	canvas->run->use_styled = styled;
 	canvas->run->clip_count--;
-	return inside;
+	if (error != 0)
+		return error;
+	*inside = hit_inside;
+	return 0;
 }
 
 /*
@@ -11520,6 +11553,7 @@ svg_draw_faded(
 	float opacity;
 	float use_x;
 	float use_y;
+	int inside;
 	int covered;
 	int error;
 
@@ -11541,13 +11575,23 @@ svg_draw_faded(
 
 	opacity = style->opacity * inherited;
 	if (canvas->run->hit_mode) {
-		if (clip != NULL && !svg_hit_in_clip(canvas, clip, element, matrix, style, depth))
-			return 0;
+		if (clip != NULL) {
+			inside = 0;
+			error = svg_hit_in_clip(canvas, clip, element, matrix, style, depth, &inside);
+			if (error != 0)
+				return error;
+			if (!inside)
+				return 0;
+		}
 		if (clip_shape != NULL) {
 			memset(&hit_shape, 0, sizeof(hit_shape));
 			error = svg_clip_shape_build(canvas->run, element, style, clip_shape, matrix, &hit_shape, &hit_rule);
-			covered = error == 0 && (canvas->run->box_unknown || (hit_shape.count > 0U &&
-			    svg_shape_covers(&hit_shape, canvas->run->hit_x, canvas->run->hit_y, hit_rule)));
+			if (error != 0) {
+				free(hit_shape.points);
+				return error;
+			}
+			covered = canvas->run->box_unknown || (hit_shape.count > 0U &&
+			    svg_shape_covers(&hit_shape, canvas->run->hit_x, canvas->run->hit_y, hit_rule));
 			free(hit_shape.points);
 			if (!covered)
 				return 0;
