@@ -1668,7 +1668,11 @@ bind_event_construct_prototype(
 	if (status != 0)
 		return status;
 
-	/* A class that extends the interface gets its own prototype (new.target's); a cross-realm non-object prototype falls back to new.target's realm. */
+	/*
+	 * A class that extends the interface gets its own prototype (new.target's).  When that is not an object and new.target is
+	 * of another realm, the fallback is that realm's Object.prototype: this follows what browsers in wide use do, not the
+	 * text of Web IDL, which names the interface's prototype in that realm.
+	 */
 	event_object = (struct vm_object *)vm_value_as_cell(*result);
 	if (fallback == NULL)
 		fallback = event_object->prototype;
