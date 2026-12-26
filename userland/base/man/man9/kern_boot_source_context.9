@@ -122,7 +122,7 @@ if that is not null, or else given by the disk
 .IR loader_origin .
 A slot other than 0 that is not named stays empty.
 .IP
-A slot whose partition is absent also stays empty, with one line in the log,
+A slot whose partition is absent also stays empty, with a line in the log,
 unless
 .BR overlay\-root ,
 .B overlay\-data
@@ -133,7 +133,11 @@ The partition is absent when the selector matches no disk
 .RB ( ENOENT ),
 or, for a slot 0 without any selector, when
 .I loader_origin
-is null or is known to hold another file system than FAT.
+is null or is known to hold another file system than FAT, or a swap area.
+Nothing is then mounted at
+.IR /boot/boot n ,
+though an empty directory that an earlier boot made there may remain on the
+root file system.
 When a parameter does take a file from the slot, the slot fails: with the stage
 .B KERN_BOOT_SOURCE_FAILURE_RESOLVE
 and

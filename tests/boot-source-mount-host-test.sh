@@ -85,19 +85,28 @@ mutate M2 's/if \(absent && !used\)/if (0 && absent && !used)/'
 # M3: a disk that cannot be read, or a second match, counts as absence.
 mutate M3 's/if \(error == ENOENT\)\n\t\t\t\tabsent = 1;/if (error != 0)\n\t\t\t\tabsent = 1;/'
 # M4: the overlay root does not count as a use.
-mutate M4 's/key = KERN_BOOT_PARAMETER_OVERLAY_ROOT; key/key = KERN_BOOT_PARAMETER_OVERLAY_DATA; key/'
+mutate M4 's/values\[0\] = kern_boot_parameters_overlay_root\(parameters\);/values[0] = NULL;/'
 # M5: the last swap source does not count as a use.
-mutate M5 's/key <= KERN_BOOT_PARAMETER_SWAP3/key < KERN_BOOT_PARAMETER_SWAP3/'
+mutate M5 's/values\[2U \+ index\] = kern_boot_parameters_swap\(parameters, index\);/values[2U + index] = index == 3U ? NULL : kern_boot_parameters_swap(parameters, index);/'
 # M6: a file of any slot counts as a use of every slot.
 mutate M6 's/error == 0 && reference.slot == slot/error == 0 \&\& reference.slot < slot + 4U/'
 # M7: the reference to the skipped origin disk is not given back.
-mutate M7 's/if \(absent && !used\) \{\n\t\t\tdisk_release\(disk\);/if (absent && !used) {/'
+mutate M7 's/if one was taken. \*\/\n\t\t\tdisk_release\(disk\);/if one was taken. *\/\n/'
 # M8: an origin whose contents are not known counts as no FAT.
 mutate M8 's/\(identity.flags & KERN_BLKID_TYPE\) != 0U/1/'
 # M9: an origin that is a FAT counts as absent.
 mutate M9 's/kern_strcmp\(identity.type, "vfat"\) != 0/1/'
 # M10: an origin whose identity cannot be read stops the boot.
 mutate M10 's/\n\t\t\terror = 0;\n\t\t\} else \{\n\t\t\tabsent = 1;/\n\t\t} else {\n\t\t\tabsent = 1;/'
+
+# M11: the third swap source does not count as a use.
+mutate M11 's/values\[2U \+ index\] = kern_boot_parameters_swap\(parameters, index\);/values[2U + index] = index == 2U ? NULL : kern_boot_parameters_swap(parameters, index);/'
+# M12: an origin that holds a swap area does not count as absent.
+mutate M12 's/kern_strcmp\(identity.type, "vfat"\) != 0/kern_strcmp(identity.type, "ufs") == 0/'
+# M13: a use of a slot with a smaller number counts as a use of this one.
+mutate M13 's/reference.slot == slot/reference.slot <= slot/'
+# M14: contents that could not be identified count as absence.
+mutate M14 's/if \(error == ENOENT\)\n\t\t\t\tabsent = 1;/if (error == ENOENT || error == EINVAL)\n\t\t\t\tabsent = 1;/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"

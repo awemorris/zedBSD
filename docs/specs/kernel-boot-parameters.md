@@ -151,13 +151,21 @@ matches more than one device is an ambiguity error.
 - A slot whose partition is not there stops the boot only when
   `overlay-root=`, `overlay-data=` or a `swapN=` takes a file from it.
   Otherwise the kernel writes one line to the log, leaves the slot empty and
-  goes on: there is no `/boot/bootN`, and a later `bootN:PATH` is not found.
+  goes on: nothing is mounted at `/boot/bootN`, and a later `bootN:PATH` is not
+  found. An earlier boot may have made the directory `/boot/bootN` on the root;
+  it then stays there, empty, and what is written into it goes to the root
+  filesystem. A kernel or a `zedbsd.cfg` copied there by hand in such a boot
+  does not reach the loader's FAT and updates nothing, so check first that
+  `mount` lists `/boot/bootN`.
   "Not there" means that the selector matches no disk (a kernel without the
   driver of the disk that holds the loader's FAT is such a case) or, for a
   slot 0 that neither `boot0=` nor a selector of the loader's names, that the
-  loader's partition is unknown or holds another filesystem. A malformed or
-  ambiguous selector, a disk that cannot be read, a named partition that is
-  not a FAT and a partition named twice always stop the boot.
+  loader's partition is unknown or holds another filesystem or a swap area. A
+  malformed or ambiguous selector, a named partition that is not a FAT and a
+  partition named twice always stop the boot. So does a disk that cannot be
+  read while a `UUID=` or `LABEL=` is looked for on it. A disk whose partition
+  table cannot be read has no partitions, though, and a FAT whose boot sector
+  is lost has no `UUID=`: such a partition is not there.
 - A file reference is `bootN:PATH`, with the path rooted at that filesystem
   (one leading `/` is optional). A reference to an undefined slot is an
   error. An empty path, a `.` or `..` component, a backslash, a control
@@ -216,9 +224,13 @@ swap0=boot0:swapfile   swap1=/dev/sda5   swap2=UUID=89ABCDEF01234567
   64-bit capacity fields ([block-and-storage](block-and-storage.md) shows how
   they are made).
 - A FAT swap file may have at most 1024 extents.
-- Activation is atomic: if any named source is missing, ambiguous, read-only,
-  malformed, duplicated or cannot be opened, no source is activated and the
-  boot fails visibly. With no `swapN=` the kernel runs without swap.
+- A source that is missing, ambiguous, read-only, malformed, named twice,
+  overlapping the root or cannot be opened is left out, and the boot goes on
+  with the others. The log says why, for example
+  `swap: swap1=/dev/sda5 not used: no zedBSD swap header (error 3); the boot
+  continues without it`, and how many of the configured sources are active.
+  Only a `bootN:FILE` whose slot N cannot be mounted stops the boot, in the
+  slot (section 3). With no source, the kernel runs without swap.
 - The active sources form one pool. Pages are taken from `swap0` first, then
   `swap1`, `swap2`, `swap3`, and a freed page returns to its own source.
   Flush and shutdown visit every source in order and keep the first error. An
@@ -958,6 +970,11 @@ These are errors:
 rootpart=/dev/sda2 overlay-root=boot0:rootfs.img overlay-data=boot0:data.img   # two root modes
 overlay-root=boot2:rootfs.img overlay-data=boot0:data.img                      # boot2 undefined
 boot1=UUID=1111-2222 boot2=UUID=1111-2222                                      # one partition, two slots
-swap0=/dev/sda5 swap1=UUID=<the UUID of sda5>                                  # one source twice
 init=bin/sh                                                                    # not absolute
+```
+
+This is not an error, but the second source is left out:
+
+```text
+swap0=/dev/sda5 swap1=UUID=<the UUID of sda5>                                  # one source twice
 ```

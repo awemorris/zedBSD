@@ -48,6 +48,7 @@ enum fixture_index {
 	FIXTURE_BLANK,
 	FIXTURE_WHOLE,
 	FIXTURE_FAT12,
+	FIXTURE_SWAP,
 	FIXTURE_COUNT
 };
 
@@ -65,7 +66,7 @@ struct fixture {
 	enum bootfat_type fat_type;
 };
 
-/* The machine's disks: two FATs, a UFS root, a blank partition, a whole disk and a FAT12. */
+/* The machine's disks: two FATs, a UFS root, a blank partition, a whole disk, a FAT12 and a swap area. */
 static const struct fixture fixtures[FIXTURE_COUNT] = {
 	{ "UUID=1111-1111", "vfat", DISK_PARTITION, 0, KERN_FAT32 },
 	{ "UUID=2222-2222", "vfat", DISK_PARTITION, 0, KERN_FAT16 },
@@ -73,6 +74,7 @@ static const struct fixture fixtures[FIXTURE_COUNT] = {
 	{ "PARTLABEL=blank", NULL, DISK_PARTITION, EIO, KERN_FAT32 },
 	{ "/dev/ram0", "vfat", 0, 0, KERN_FAT32 },
 	{ "UUID=1212-1212", "vfat", DISK_PARTITION, 0, KERN_FAT12 },
+	{ "PARTLABEL=swap", "swap", DISK_PARTITION, EIO, KERN_FAT32 },
 };
 
 /* The disk records behind fixtures[], set up by main(). */
@@ -139,16 +141,16 @@ test_absent(void)
 {
 	expect_empty("A1 the loader's FAT has no driver",
 	    "boot0=UUID=4D50-3146 rootpart=PARTLABEL=zedBSD-root cpus=1", &disks[FIXTURE_ROOT], NULL,
-	    "boot0 (UUID=4D50-3146) is not found");
+	    "boot0 (UUID=4D50-3146): no disk has it; /boot/boot0 is not mounted");
 	expect_empty("A2 a raw swap does not use a slot",
 	    "boot0=UUID=4D50-3146 rootpart=PARTLABEL=zedBSD-root swap0=/dev/sda3", NULL, NULL,
-	    "boot0 (UUID=4D50-3146) is not found");
+	    "boot0 (UUID=4D50-3146): no disk has it; /boot/boot0 is not mounted");
 	expect_empty("A3 the loader's selector",
 	    "rootpart=PARTLABEL=zedBSD-root", NULL, "UUID=4D50-3146",
-	    "boot0 (UUID=4D50-3146) is not found");
+	    "boot0 (UUID=4D50-3146): no disk has it; /boot/boot0 is not mounted");
 	expect_empty("A4 slots 1 to 3 as well",
 	    "boot0=UUID=9 boot1=UUID=9 boot3=UUID=9 rootpart=PARTLABEL=zedBSD-root", NULL, NULL,
-	    "boot3 (UUID=9) is not found");
+	    "boot3 (UUID=9): no disk has it; /boot/boot3 is not mounted");
 }
 
 /* A slot whose file a parameter takes stops the boot when it is absent. */
@@ -163,6 +165,8 @@ test_used(void)
 	    NULL, NULL, 0, KERN_BOOT_SOURCE_FAILURE_RESOLVE, ENOENT);
 	expect_stop("U4 the last swap file", "boot0=UUID=1111-1111 boot3=UUID=9 rootpart=PARTLABEL=zedBSD-root swap3=boot3:/swapfile",
 	    NULL, NULL, 3, KERN_BOOT_SOURCE_FAILURE_RESOLVE, ENOENT);
+	expect_stop("U9 the third swap file", "boot0=UUID=1111-1111 boot2=UUID=9 rootpart=PARTLABEL=zedBSD-root swap2=boot2:swapfile",
+	    NULL, NULL, 2, KERN_BOOT_SOURCE_FAILURE_RESOLVE, ENOENT);
 	expect_stop("U5 no origin", "overlay-root=boot0:rootfs.img overlay-data=boot0:data.img",
 	    NULL, NULL, 0, KERN_BOOT_SOURCE_FAILURE_RESOLVE, ENXIO);
 	expect_stop("U6 an origin that is not FAT", "rootpart=PARTLABEL=zedBSD-root swap0=boot0:swapfile",
@@ -200,6 +204,9 @@ test_other_failures(void)
 	resolve_error = ENXIO;
 	expect_stop("F8 a disk that went away", "boot0=UUID=1111-1111 rootpart=PARTLABEL=zedBSD-root",
 	    NULL, NULL, 0, KERN_BOOT_SOURCE_FAILURE_RESOLVE, ENXIO);
+	resolve_error = EINVAL;
+	expect_stop("F9 a disk whose contents are damaged", "boot0=UUID=1111-1111 rootpart=PARTLABEL=zedBSD-root",
+	    NULL, NULL, 0, KERN_BOOT_SOURCE_FAILURE_RESOLVE, EINVAL);
 	resolve_error = 0;
 }
 
@@ -208,9 +215,11 @@ static void
 test_unnamed(void)
 {
 	expect_empty("N1 no origin", "rootpart=PARTLABEL=zedBSD-root", NULL, NULL,
-	    "boot0 (the loader's partition) is not found");
+	    "boot0: the loader's partition is not known; /boot/boot0 is not mounted");
 	expect_empty("N2 a ramdisk's root", "rootpart=PARTLABEL=zedBSD-root cpus=1", &disks[FIXTURE_ROOT], NULL,
-	    "boot0 (the loader's partition) is not found");
+	    "boot0: the loader's partition holds ufs, not a FAT; /boot/boot0 is not mounted");
+	expect_empty("N5 a swap area", "rootpart=PARTLABEL=zedBSD-root", &disks[FIXTURE_SWAP], NULL,
+	    "boot0: the loader's partition holds swap, not a FAT; /boot/boot0 is not mounted");
 
 	/* Contents that are not known to be another file system may be a damaged FAT. */
 	expect_stop("N3 an origin of unknown contents", "rootpart=PARTLABEL=zedBSD-root", &disks[FIXTURE_BLANK], NULL,
@@ -280,6 +289,11 @@ test_later_steps(void)
 	expect(error == 0, "L1", "the context is published");
 	error = kern_boot_source_runtime_lookup(&context, "boot1:swapfile", &path);
 	expect(error == ENOENT, "L1", "a runtime lookup in boot1 gives ENOENT");
+
+	/* A used slot does not make an absent one after it used. */
+	error = run("L3", "boot0=UUID=1111-1111 boot1=UUID=9 rootpart=PARTLABEL=zedBSD-root swap0=boot0:swapfile", NULL, NULL, &context);
+	expect(error == 0 && mounted == 1, "L3", "the used slot is mounted and the boot goes on");
+	expect(strstr(log_text, "boot1 (UUID=9)") != NULL, "L3", "the log names boot1");
 
 	/* The same with no slot mounted at all, and the undo of such a context. */
 	error = run("L2", "boot0=UUID=9 rootpart=PARTLABEL=zedBSD-root", NULL, NULL, &context);

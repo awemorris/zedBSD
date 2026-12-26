@@ -23,6 +23,7 @@
 #include "kern/klog.h"
 #include "kern/namei.h"
 #include "kern/panic.h"
+#include "kern/swap-source.h"
 
 #include <uapi/errno.h>
 
@@ -1630,13 +1631,20 @@ kern_boot_source_context_mount(
 		/* The boot goes on without an absent partition that no parameter takes a file from. */
 		used = slot_used(parameters, slot);
 		if (absent && !used) {
+			/* Says why the slot is empty, and that its files cannot be reached in this boot. */
+			if (selector != NULL)
+				kern_logf("boot: boot%u (%s): no disk has it; /boot/boot%u is not mounted, and the boot goes on, as no parameter uses it\n", slot, selector, slot);
+			else if (disk != NULL)
+				kern_logf("boot: boot%u: the loader's partition holds %s, not a FAT; /boot/boot%u is not mounted, and the boot goes on, as no parameter uses it\n", slot, identity.type, slot);
+			else
+				kern_logf("boot: boot%u: the loader's partition is not known; /boot/boot%u is not mounted, and the boot goes on, as no parameter uses it\n", slot, slot);
+
+			/* Gives back the reference to the origin disk, if one was taken. */
 			disk_release(disk);
-			kern_logf("boot: boot%u (%s) is not found and no parameter uses it; the boot goes on without it\n",
-				  slot,
-				  selector != NULL ? selector : "the loader's partition");
 			continue;
 		}
 
+		/* A slot that is used, or that failed for any other reason than absence, stops the boot. */
 		if (error != 0) {
 			error = context_fail(context, slot,
 			    KERN_BOOT_SOURCE_FAILURE_RESOLVE, error);
@@ -2165,14 +2173,19 @@ slot_used(
 	unsigned slot)
 {
 	struct kern_boot_source_reference reference;
-	const char *value;
-	unsigned key;
+	const char *values[2U + KERN_SWAP_SOURCE_COUNT];
+	unsigned index;
 	int error;
 
-	/* Looks at overlay-root= to swap3=, the parameters that take a bootN: file. */
-	for (key = KERN_BOOT_PARAMETER_OVERLAY_ROOT; key <= KERN_BOOT_PARAMETER_SWAP3; key++) {
-		value = kern_boot_parameters_value(parameters, (enum kern_boot_parameter_key)key);
-		error = kern_boot_source_reference_parse(value, &reference);
+	/* Collects the values of the parameters that take a bootN: file. */
+	values[0] = kern_boot_parameters_overlay_root(parameters);
+	values[1] = kern_boot_parameters_overlay_data(parameters);
+	for (index = 0; index < KERN_SWAP_SOURCE_COUNT; index++)
+		values[2U + index] = kern_boot_parameters_swap(parameters, index);
+
+	/* Looks for one that names a file of the slot; an absent value is no reference. */
+	for (index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+		error = kern_boot_source_reference_parse(values[index], &reference);
 		if (error == 0 && reference.slot == slot)
 			return 1;
 	}
