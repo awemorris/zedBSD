@@ -399,7 +399,10 @@ process_set_limits(void)
 	return 0;
 }
 
-/* Notes the controlling terminal and the session, both 0 when the kernel does not say. */
+/*
+ * Notes the controlling terminal and the session.  Both are 0 when the kernel
+ * does not say, and terminal_error says why.
+ */
 static void
 process_terminal(
 	struct sudo_caller *caller)
@@ -411,21 +414,27 @@ process_terminal(
 
 	/* The kernel's list of processes. */
 	descriptor = open("/dev/system", O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0)
+	if (descriptor < 0) {
+		caller->terminal_error = errno;
 		return;
+	}
 
 	/* The first process after pid - 1, which is this one. */
 	pid = getpid();
 	memset(&info, 0, sizeof(info));
 	info.pid = (int32_t)(pid - 1);
 	asked = ioctl(descriptor, KERN_SYSTEM_GET_PROCESS, &info);
+	if (asked != 0)
+		caller->terminal_error = errno;
 	(void)close(descriptor);
 	if (asked != 0)
 		return;
 
 	/* Only an answer of this layout, about this process. */
-	if (info.version != KERN_SYSTEM_PROCESS_INFO_VERSION || info.struct_size != sizeof(info) || info.pid != (int32_t)pid)
+	if (info.version != KERN_SYSTEM_PROCESS_INFO_VERSION || info.struct_size != sizeof(info) || info.pid != (int32_t)pid) {
+		caller->terminal_error = EIO;
 		return;
+	}
 
 	/* The terminal (its device number) and the session. */
 	caller->terminal = info.has_controlling_terminal;

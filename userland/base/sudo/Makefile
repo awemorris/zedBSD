@@ -19,6 +19,7 @@ SUDO_SOURCES := \
 	userland/base/sudo/process.c \
 	userland/base/sudo/command.c \
 	userland/base/sudo/authenticate.c \
+	userland/base/sudo/remember.c \
 	userland/base/common/account.c \
 	userland/base/login/verify.c
 

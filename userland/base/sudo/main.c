@@ -13,12 +13,16 @@
  *   sudo ... -s [command [argument ...]]   the target's shell
  *   sudo ... -i [command [argument ...]]   the target's login shell, in its home
  *   sudo -l [command [argument ...]]       what may be run
+ *   sudo -v                                authenticate, and remember it
+ *   sudo -k | -K                           forget this session's, or all
  *
  * The rule, without a sudoers file: root, and the members of the group wheel
  * (their primary group, or named in it), may run any command as any user;
  * nobody else may.  A member gives the member's own password, from the
  * terminal (three tries) or with -S from standard input; a locked or expired
- * account is refused before it is asked.  Every refusal and run goes to the
+ * account is refused before it is asked.  For five minutes after, the same
+ * session on the same terminal is not asked again (remember.c); the account
+ * and the rule are still read every time.  Every refusal and run goes to the
  * system log (auth).
  *
  * The order is fixed: sudo makes itself safe, reads the command line, the
@@ -93,6 +97,9 @@ struct sudo_run {
 
 static struct sudo_run sudo_run;
 
+static int forget_alone(const struct sudo_options *options);
+static int memory_key(const struct sudo_caller *caller, struct remember_key *key);
+static int forget_session(const struct sudo_caller *caller);
 static int caller_find(struct sudo_run *run);
 static int target_find(struct sudo_run *run);
 static int user_lookup(struct sudo_run *run, const char *word, int *known);
@@ -123,6 +130,7 @@ main(
 {
 	struct sudo_run *run;
 	uid_t effective;
+	int forgetting;
 	int status;
 	int found;
 	int error;
@@ -161,6 +169,28 @@ main(
 		return 0;
 	}
 
+	/* -K, and -k alone, only forget: nothing is read and nobody is asked. */
+	forgetting = forget_alone(&run->options);
+	if (run->options.remove_all || forgetting) {
+		/* Without knowing its terminal, -k cannot tell which memory is this one. */
+		if (!run->options.remove_all && run->caller.terminal_error != 0) {
+			fprintf(stderr, "sudo: cannot forget the memory: the terminal is not known: %s\n",
+			    strerror(run->caller.terminal_error));
+			return SUDO_FAILED;
+		}
+		if (run->options.remove_all)
+			error = remember_forget_all(run->caller.uid);
+		else
+			error = forget_session(&run->caller);
+
+		/* A memory left behind would still stand for the password. */
+		if (error != 0) {
+			fprintf(stderr, "sudo: cannot forget the memory in /run/sudo: %s\n", strerror(error));
+			return SUDO_FAILED;
+		}
+		return 0;
+	}
+
 	/* Who asks. */
 	error = caller_find(run);
 	if (error != 0)
@@ -190,6 +220,10 @@ main(
 	if (error != 0)
 		return SUDO_FAILED;
 
+	/* -v only asks, and remembers. */
+	if (run->options.validate)
+		return 0;
+
 	/* -l only tells. */
 	if (run->options.list) {
 		list_print(run);
@@ -199,6 +233,60 @@ main(
 	/* The command. */
 	status = command_run(run);
 	return status;
+}
+
+/* Tells whether -k was given without anything to run or to ask about. */
+static int
+forget_alone(
+	const struct sudo_options *options)
+{
+	/* A command, a shell, -l or -v make -k mean "ask anew" instead. */
+	if (!options->forget || options->command != NULL)
+		return 0;
+	if (options->shell || options->login || options->list || options->validate)
+		return 0;
+
+	/* Succeeded: -k stands alone. */
+	return 1;
+}
+
+/*
+ * Makes the key of the memory: the caller, its controlling terminal and its
+ * session.  Returns 1, or 0 when either is not known and nothing is remembered.
+ */
+static int
+memory_key(
+	const struct sudo_caller *caller,
+	struct remember_key *key)
+{
+	/* The kernel's own answer about this process, never a descriptor's name. */
+	if (caller->terminal == 0U || caller->session <= 0)
+		return 0;
+	key->uid = (uint32_t)caller->uid;
+	key->terminal = caller->terminal;
+	key->session = (uint32_t)caller->session;
+
+	/* Succeeded: the key is made. */
+	return 1;
+}
+
+/* -k alone: removes this session's memory, when there is a session to have one. */
+static int
+forget_session(
+	const struct sudo_caller *caller)
+{
+	struct remember_key key;
+	int known;
+	int error;
+
+	/* Without a terminal there is no memory to remove. */
+	known = memory_key(caller, &key);
+	if (!known)
+		return 0;
+	error = remember_forget(&key);
+
+	/* Succeeded or not: the failure says. */
+	return error;
 }
 
 /* Finds who runs sudo, the groups and the shadow line, and begins the line of the log.  Returns 0, or -1 said. */
@@ -428,7 +516,7 @@ number_read(
 }
 
 /*
- * Finds what is run and its arguments; -l without a command finds nothing.
+ * Finds what is run and its arguments; -v, and -l without a command, find nothing.
  * The line of the log gets the command as typed until it is found.  Returns 0,
  * or -1 with the message kept for later.
  */
@@ -439,8 +527,8 @@ command_resolve(
 	const char *word;
 	int error;
 
-	/* Only what may be run is asked. */
-	if (run->options.list && run->options.command == NULL)
+	/* -v asks only whether, and -l alone what may be run: there is no command. */
+	if (run->options.validate || (run->options.list && run->options.command == NULL))
 		return 0;
 
 	/* A shell, or the command looked for in the secure PATH. */
@@ -574,16 +662,23 @@ rule_check(
 	return 0;
 }
 
-/* Makes sure the caller is who the user ID says: the account, then the password.  Returns 0, or -1 said. */
+/*
+ * Makes sure the caller is who the user ID says: the account, then what this
+ * terminal's session remembers, then the password.  Returns 0, or -1 said.
+ */
 static int
 identity_check(
 	struct sudo_run *run)
 {
 	struct sudo_record failure;
+	struct remember_key key;
 	struct sudo_names names;
 	char host[SUDO_HOST_MAX];
 	char prompt[SUDO_PROMPT_MAX];
 	const char *format;
+	uint64_t timeout;
+	int remembering;
+	int valid;
 	int error;
 
 	/* root is not asked. */
@@ -591,11 +686,32 @@ identity_check(
 	if (run->caller.uid == 0)
 		return 0;
 
-	/* A locked or expired account is refused before it is asked anything. */
+	/* A locked or expired account is refused before anything, whatever is remembered. */
 	if (run->state != ACCOUNT_STATE_GOOD) {
 		refuse(run, "account locked or expired");
 		fprintf(stderr, "sudo: the account is locked or has expired\n");
 		return -1;
+	}
+
+	/* -k neither reads nor writes the memory. */
+	timeout = SUDO_REMEMBER_NANOSECONDS;
+	remembering = memory_key(&run->caller, &key);
+	if (run->options.forget || timeout == 0U)
+		remembering = 0;
+
+	/*
+	 * A memory of this session stands for the password, and lasts from now.
+	 * -S never uses it: the line of standard input it would not read would go
+	 * to the command.
+	 */
+	valid = 0;
+	if (remembering && !run->options.from_stdin)
+		valid = remember_valid(&key, timeout);
+	if (valid) {
+		/* It only renews: a record removed meanwhile stays removed. */
+		run->record.method = "remembered";
+		remember_store(&key, 0);
+		return 0;
 	}
 
 	/* -n asks nothing. */
@@ -629,6 +745,8 @@ identity_check(
 		return -1;
 	}
 	run->record.method = "password";
+	if (remembering)
+		remember_store(&key, 1);
 
 	/* Succeeded: the caller is known. */
 	return 0;
@@ -925,8 +1043,10 @@ usage(
 	FILE *stream)
 {
 	/* A command, a shell, or the questions. */
-	fputs("usage: sudo [-bEHnS] [-g group] [-p prompt] [-u user] [VAR=value] command [argument ...]\n"
-		"       sudo [-bEHnS] [-g group] [-p prompt] [-u user] [VAR=value] -s | -i [command [argument ...]]\n"
-		"       sudo -l [-HnS] [-g group] [-p prompt] [-u user] [command [argument ...]]\n"
+	fputs("usage: sudo [-bEHknS] [-g group] [-p prompt] [-u user] [VAR=value] command [argument ...]\n"
+		"       sudo [-bEHknS] [-g group] [-p prompt] [-u user] [VAR=value] -s | -i [command [argument ...]]\n"
+		"       sudo -l [-HknS] [-g group] [-p prompt] [-u user] [command [argument ...]]\n"
+		"       sudo -v [-HknS] [-p prompt]\n"
+		"       sudo -k | -K\n"
 		"       sudo -h | --help | -V | --version\n", stream);
 }

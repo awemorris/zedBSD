@@ -238,6 +238,47 @@ test_options(void)
 	REFUSED("-l and -i cannot be used together", "-l", "-i", "cmd");
 	REFUSED("-l and VAR=value cannot be used together", "-l", "A=1", "cmd");
 
+	/* -k alone or with what runs or asks, -K alone, -v without anything to run. */
+	CHECK(PARSE("-k") == 0 && o.forget == 1 && o.command == NULL);
+	CHECK(PARSE("-K") == 0 && o.remove_all == 1);
+	CHECK(PARSE("-v") == 0 && o.validate == 1);
+	CHECK(PARSE("-k", "cmd") == 0 && o.forget == 1 && strcmp(o.command[0], "cmd") == 0);
+	CHECK(PARSE("-ks") == 0 && o.forget == 1 && o.shell == 1);
+	CHECK(PARSE("-k", "-i") == 0);
+	CHECK(PARSE("-k", "-l") == 0);
+	CHECK(PARSE("-kv") == 0);
+	CHECK(PARSE("-kn") == 0);
+	CHECK(PARSE("-k", "-u", "root") == 0);
+	CHECK(PARSE("-vnSk") == 0);
+	CHECK(PARSE("-v", "-p", "x") == 0);
+	REFUSED("", "-k", "-E");
+	REFUSED("", "-k", "A=1");
+	REFUSED("", "-k", "-b");
+	REFUSED("-K and -b cannot be used together", "-K", "-b");
+	REFUSED("-K and -E cannot be used together", "-K", "-E");
+	REFUSED("-K and -k cannot be used together", "-k", "-K");
+	REFUSED("-K and -l cannot be used together", "-K", "-l");
+	REFUSED("-K and -n cannot be used together", "-nK");
+	REFUSED("-K and -S cannot be used together", "-K", "-S");
+	REFUSED("-K and -s cannot be used together", "-K", "-s");
+	REFUSED("-K and -i cannot be used together", "-K", "-i");
+	REFUSED("-K and -v cannot be used together", "-K", "-v");
+	REFUSED("-K and -g cannot be used together", "-K", "-g", "video");
+	REFUSED("-K and -p cannot be used together", "-K", "-p", "x");
+	REFUSED("-K and -u cannot be used together", "-K", "-u", "root");
+	REFUSED("-K and VAR=value cannot be used together", "-K", "A=1");
+	REFUSED("-K and a command cannot be used together", "-K", "cmd");
+	REFUSED("-v and -u cannot be used together", "-v", "-u", "root");
+	REFUSED("-v and -g cannot be used together", "-v", "-g", "video");
+	REFUSED("-v and -b cannot be used together", "-v", "-b");
+	REFUSED("-v and -s cannot be used together", "-v", "-s");
+	REFUSED("-v and -i cannot be used together", "-v", "-i");
+	REFUSED("-v and -l cannot be used together", "-v", "-l");
+	REFUSED("-v and -E cannot be used together", "-v", "-E");
+	REFUSED("-v and VAR=value cannot be used together", "-v", "A=1");
+	REFUSED("-v and a command cannot be used together", "-v", "cmd");
+	CHECK(PARSE("-K", "-h") == 0 && o.help == 1);
+
 	/* A value missing. */
 	REFUSED("option requires an argument -- u", "-u");
 	REFUSED("option requires an argument -- g", "-g");
@@ -245,9 +286,6 @@ test_options(void)
 	REFUSED("option requires an argument -- u", "-nu");
 
 	/* Unknown options, the ones not there yet among them. */
-	REFUSED("unknown option -- k", "-k", "cmd");
-	REFUSED("unknown option -- K", "-K");
-	REFUSED("unknown option -- v", "-v");
 	REFUSED("unknown option -- A", "-A", "cmd");
 	REFUSED("unknown option -- Z", "-nZ", "cmd");
 	REFUSED("unknown option --passkey", "--passkey", "cmd");

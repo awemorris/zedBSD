@@ -18,6 +18,7 @@
 #include "userland/base/sudo/sudo.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -178,6 +179,7 @@ test_prepare(void)
 	CHECK(caller.uid == 1000 && caller.gid == 1001 && caller.mask == 022);
 	CHECK(caller.session_group_count == 2 && caller.session_groups[0] == 1001 && caller.session_groups[1] == 82);
 	CHECK(caller.terminal == 0x8803U && caller.session == 77);
+	CHECK(caller.terminal_error == 0);
 	CHECK(handlers[SIGPIPE] == SIG_IGN);
 	for (number = 1; number < NSIG; number++) {
 		if (number != SIGPIPE)
@@ -204,12 +206,33 @@ test_prepare(void)
 	environ = saved;
 	CHECK(strncmp(calls, "open /dev/null;getgroups;", 25) == 0);
 
+	/* One that cannot be opened refuses, before anything else. */
+	reset();
+	test_closed_descriptor = 2;
+	fail_call = "open /dev/null";
+	CHECK(process_prepare(&caller) == EIO);
+	environ = saved;
+	CHECK_TEXT(calls, "open /dev/null");
+
 	/* An answer about another process is not believed. */
 	reset();
 	test_answer_pid = 501;
 	CHECK(process_prepare(&caller) == 0);
 	environ = saved;
 	CHECK(caller.terminal == 0U && caller.session == 0);
+	CHECK(caller.terminal_error == EIO);
+
+	/* A kernel that cannot be asked: none, and why. */
+	reset();
+	fail_call = "open /dev/system";
+	CHECK(process_prepare(&caller) == 0);
+	environ = saved;
+	CHECK(caller.terminal == 0U && caller.terminal_error == EIO);
+	reset();
+	fail_call = "ioctl";
+	CHECK(process_prepare(&caller) == 0);
+	environ = saved;
+	CHECK(caller.terminal == 0U && caller.terminal_error == EIO);
 }
 
 /* Without root nothing is done; a step that fails stops there. */
@@ -430,7 +453,9 @@ test_fcntl(int descriptor, int command, ...)
 int
 test_open(const char *path, int flags, ...)
 {
-	(void)flags;
+	/* A closed standard descriptor is opened for reading and writing. */
+	if (strcmp(path, "/dev/null") == 0)
+		CHECK(flags == O_RDWR);
 	if (note("open %s", path))
 		return -1;
 	return 7;
