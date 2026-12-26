@@ -195,10 +195,11 @@ grid_expand_axis(
 	layout_unit gap,
 	int at_least)
 {
-	layout_unit others;
-	layout_unit pattern;
-	layout_unit denominator;
-	layout_unit numerator;
+	int64_t others;
+	int64_t pattern;
+	int64_t denominator;
+	int64_t numerator;
+	int64_t fitting;
 	int others_count;
 	int times;
 	int index;
@@ -217,8 +218,8 @@ grid_expand_axis(
 	}
 	repeat->count = 1;
 
-	/* The repeats that fit: the other tracks and the gaps come out of the room first. */
-	times = 1;
+	/* The repeats that fit: the other tracks and the gaps come out of the room first (a layout unit does not hold every sum of them). */
+	fitting = 1;
 	if (available >= 0) {
 		others = 0;
 		others_count = 0;
@@ -231,19 +232,20 @@ grid_expand_axis(
 		pattern = 0;
 		for (index = repeat->at; index < repeat->at + repeat->length; index++)
 			pattern += grid_repeat_track(&tracks[index], available);
-		denominator = pattern + gap * (layout_unit)repeat->length;
-		numerator = available - others - gap * (layout_unit)(others_count - 1);
+		denominator = pattern + (int64_t)gap * repeat->length;
+		numerator = (int64_t)available - others - (int64_t)gap * (others_count - 1);
 		if (denominator > 0 && numerator > denominator)
-			times = (int)(numerator / denominator);
+			fitting = numerator / denominator;
 
 		/* Sized by a minimum alone, the room has to be reached: the next repeat that covers it. */
-		if (at_least && denominator > 0 && numerator > 0 && numerator > denominator * (layout_unit)times)
-			times++;
-		if (times < 1)
-			times = 1;
+		if (at_least && denominator > 0 && numerator > denominator * fitting)
+			fitting++;
 	}
-	if ((*count - repeat->length) + times * repeat->length > CSS_TRACKS)
-		times = (CSS_TRACKS - (*count - repeat->length)) / repeat->length;
+
+	/* No more repeats than the template has room for beside its other tracks. */
+	times = (CSS_TRACKS - (*count - repeat->length)) / repeat->length;
+	if (fitting < times)
+		times = (int)fitting;
 	if (times <= 1)
 		return;
 
