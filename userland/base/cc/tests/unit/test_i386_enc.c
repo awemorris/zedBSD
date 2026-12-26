@@ -549,6 +549,22 @@ static const struct i386_vector shift_vectors[] = {
 	{ "shrdl $4, %edx, %eax", "0F AC D0 04", "SHRD r/m32,r32,imm8 = 0F AC /r ib" },
 	{ "shldl $31, %ebx, (%ecx)", "0F A4 19 1F", "reg=ebx(3) rm=(ecx): ModRM 00 011 001" },
 	{ "shrdl $1, %esi, %edi", "0F AC F7 01", "reg=esi(6) rm=edi(7): ModRM 11 110 111" },
+	{ "shld %cl, %edx, %eax", "0F A5 D0", "the bytes of GNU as --32" },
+	{ "shrd %cl, %eax, (%ebx)", "0F AD 03", "the bytes of GNU as --32" },
+	{ "shldw $3, %ax, %bx", "66 0F A4 C3 03", "the bytes of GNU as --32" },
+	{ "shrdw %cl, %ax, %bx", "66 0F AD C3", "the bytes of GNU as --32" },
+	{ "shld $5, %eax, %ebx", "0F A4 C3 05", "the bytes of GNU as --32" },
+	{ "sal %eax", "D1 E0", "the bytes of GNU as --32" },
+	{ "sal $2, %ecx", "C1 E1 02", "the bytes of GNU as --32" },
+	{ "salb %cl, %al", "D2 E0", "the bytes of GNU as --32" },
+	{ "salw $1, %bx", "66 D1 E3", "the bytes of GNU as --32" },
+	{ "sall (%eax)", "D1 20", "the bytes of GNU as --32" },
+	{ "bt $3, (%eax)", "0F BA 20 03", "the bytes of GNU as --32" },
+	{ "btsl $3, (%eax)", "0F BA 28 03", "the bytes of GNU as --32" },
+	{ "btr %ax, (%eax)", "66 0F B3 00", "the bytes of GNU as --32" },
+	{ ".code16\nbt $3, (%eax)", "67 0F BA 20 03", "the bytes of GNU as --32" },
+	{ ".code16\nbtc $3, %ax", "0F BA F8 03", "the bytes of GNU as --32" },
+	{ ".code16\nshrd $3, %ax, %bx", "0F AC C3 03", "the bytes of GNU as --32" },
 };
 
 /*
@@ -744,6 +760,13 @@ static const struct i386_vector condition_vectors[] = {
 	{ "cmovnlel %ecx, %eax", "0F 4F C1", "CMOVcc r32,r/m32 = 0F 40+cc /r; cc nle = 15; reg=eax rm=ecx: ModRM 11 000 001" },
 	{ "cmovel (%ebx), %edx", "0F 44 13", "reg=edx(2) rm=(ebx): ModRM 00 010 011" },
 	{ "cmovnel 8(%esp), %ecx", "0F 45 4C 24 08", "ModRM 01 001 100; SIB 24; disp8 08" },
+	{ "cmovew %ax, %bx", "66 0F 44 D8", "the bytes of GNU as --32" },
+	{ "cmovne %eax, %ebx", "0F 45 D8", "the bytes of GNU as --32" },
+	{ "cmovl %eax, %ebx", "0F 4C D8", "the bytes of GNU as --32" },
+	{ "cmovnl %ax, %bx", "66 0F 4D D8", "the bytes of GNU as --32" },
+	{ "cmovll (%eax), %ecx", "0F 4C 08", "the bytes of GNU as --32" },
+	{ "cmovnbew (%ebx), %dx", "66 0F 47 13", "the bytes of GNU as --32" },
+	{ ".code16\ncmovg %eax, %ebx", "66 0F 4F D8", "the bytes of GNU as --32" },
 };
 
 /*
@@ -1092,7 +1115,7 @@ static const struct fixup_case fixup_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* An unknown mnemonic or condition. */
-	"foo %eax", "setfoo %al", "jfoo bar", "cmovfool %eax, %ebx", "cmovex %eax, %ebx", "cmoveq %eax, %ebx", "cmovew %ax, %bx", "lockk addl $1, (%eax)", "cmovl %eax, %ebx", "fild (%eax)", "fldt (%eax)",
+	"foo %eax", "setfoo %al", "jfoo bar", "cmovfool %eax, %ebx", "cmovex %eax, %ebx", "cmoveq %eax, %ebx", "lockk addl $1, (%eax)", "fild (%eax)", "fldt (%eax)",
 	"addq %eax, %ebx", "movq %eax, %ebx", "movsbq %al, %eax",
 
 	/* An operand of the wrong kind or size for every form of the mnemonic. */
@@ -1101,7 +1124,7 @@ static const char *const rejected_texts[] = {
 	"setl %eax", "leal %eax, %ebx", "leal (%eax)", "pushl %ax", "pushl %al", "popl $1",
 	"imull $1, %eax, %ebx, %ecx", "movl %eax, %ebx, %ecx", "shll $1", "shll %eax, %ebx",
 	"shll %ch, %eax", "shll %cx, %eax", "fnstsw %al", "fnstsw %eax", "testl (%eax), %eax", "cmovel %eax, (%ebx)",
-	"bswapw %ax", "bswapl (%eax)", "shldl %cl, %eax, %ebx", "movl %eax, %st", "int %al", "ret %eax",
+	"bswapw %ax", "bswapl (%eax)", "movl %eax, %st", "int %al", "ret %eax",
 
 	/* A register that does not exist in 32-bit code, or one that does not exist. */
 	"movl %rax, %ebx", "movl %eax, %rbx", "movl %r8d, %eax", "movb %sil, %al", "movb %al, %dil", "movl %rip, %eax",

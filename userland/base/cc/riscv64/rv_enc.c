@@ -53,6 +53,7 @@ static unsigned rv_as_modifier(const char *name);
 static int rv_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static uint32_t rv_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int rv_as_fill_code(unsigned char *out, size_t size);
+static int rv_as_is_tls_reloc(uint32_t type);
 
 /*
  * The numbers of the modifiers in as_expr.modifier.  1 is the number every
@@ -743,8 +744,34 @@ const struct as_target_ops rv_as_target_ops = {
 	rv_as_data_reloc,
 	rv_as_fill_code,
 	0,
-	NULL
+	NULL,
+	rv_as_is_tls_reloc
 };
+
+/* Tells whether a riscv64 relocation type requires its target symbol to have type STT_TLS. */
+static int
+rv_as_is_tls_reloc(
+	uint32_t type)
+{
+	/* TPREL_HI20/LO12_I/LO12_S/ADD, TLS_GOT/TLS_GD, and TLS data relocations. */
+	switch (type) {
+	case ZC_R_RISCV_TLS_DTPMOD32:
+	case ZC_R_RISCV_TLS_DTPMOD64:
+	case ZC_R_RISCV_TLS_DTPREL32:
+	case ZC_R_RISCV_TLS_DTPREL64:
+	case ZC_R_RISCV_TLS_TPREL32:
+	case ZC_R_RISCV_TLS_TPREL64:
+	case ZC_R_RISCV_TLS_GOT_HI20:
+	case ZC_R_RISCV_TLS_GD_HI20:
+	case ZC_R_RISCV_TPREL_HI20:
+	case ZC_R_RISCV_TPREL_LO12_I:
+	case ZC_R_RISCV_TPREL_LO12_S:
+	case ZC_R_RISCV_TPREL_ADD:
+		return 1;
+	default:
+		return 0;
+	}
+}
 
 static const struct rv_form *rv_find_form(const char *mnemonic, unsigned *aq, unsigned *rl);
 static const struct rv_pseudo *rv_find_pseudo(const char *mnemonic);

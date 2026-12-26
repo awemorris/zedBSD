@@ -966,11 +966,11 @@ Any other value, and the option without one, is an error.
 Set the same limit and make this warning an error; the other warnings stay
 warnings.
 .B \-Wno\-error
-and
+does not make it a warning again.
 .B \-Wno\-error=frame\-larger\-than
-do not make it a warning again: the second is accepted and does nothing, under
-.B \-Werror
-too.
+and
+.B \-Wno\-error=frame\-larger\-than=
+make it a warning again while keeping the limit; the last of these words wins.
 .B \-Werror=frame\-larger\-than
 without a value is accepted and does nothing.
 .TP
@@ -982,6 +982,9 @@ Cancel an earlier
 or
 .BR \-Werror=frame-larger-than= ;
 the last of these words wins.
+Giving a value after
+.B \-Wno-frame-larger-than=
+is an error.
 .TP
 .B \-fopenmp
 Accept the OpenMP option.
@@ -1188,7 +1191,10 @@ When none of these four pairs is given, the code is position independent
 exactly when the link that
 .B cc
 would do is not static, even with
-.BR \-c .
+.BR \-c ,
+.BR \-S ,
+or
+.BR \-r .
 A dynamic link of i386 or ppc32 code that is not position independent is an
 error.
 In a link with
@@ -1552,6 +1558,23 @@ writes the version line of the linker before the link.
 Pass the next word to the linker, like a word of
 .BR \-Wl, .
 The argument is always the next word.
+.TP
+.BI \-u " symbol"
+.TQ
+.BI \-u symbol
+Pass
+.B \-u
+.I symbol
+to the linker in command-line order, entering
+.I symbol
+as an undefined symbol.
+.TP
+.BI \-e " entry"
+Pass
+.B \-e
+.I entry
+to the linker in command-line order, setting the entry point to
+.IR entry .
 .SS Target
 .TP
 .BI \-\-target= name
@@ -3431,6 +3454,17 @@ The keyword is read from C23 on; the spelling
 .B __typeof__
 is accepted in every revision and never reported.
 .TP
+.B __auto_type
+The type of the object is that of its initializer, in every revision and
+never reported.
+Unlike
+.B auto
+of C23, the name being declared is not in scope in its own initializer, so
+.B "__auto_type x = x;"
+reads an
+.B x
+declared outside.
+.TP
 .B __thread
 The storage-class specifier
 .BR _Thread_local ,
@@ -4092,6 +4126,8 @@ accepts are
 .BR weak ,
 .BR visibility ,
 .BR section ,
+.BR persistent ,
+.BR retain ,
 .BR used ,
 .BR unused ,
 .BR deprecated ,
@@ -4172,6 +4208,31 @@ An enumeration ignores
 .B aligned
 with a warning.
 The declarations of the parameters of an old-style definition are not checked.
+.PP
+.B persistent
+puts an initialized, writable object with static storage (a variable of a
+file or a static one of a block) in the section
+.BR .persistent .
+Anywhere else it is ignored with a warning: on an object without an
+initializer, a const or thread-local one, an automatic one, a function, a
+typedef name, a parameter or a member.
+With
+.B section
+the one written first is kept and the other is ignored with a warning.
+.B retain
+puts a function or an object with static storage in a section of its own
+marked
+.BR SHF_GNU_RETAIN ,
+which
+.B ld
+.B \-\-gc\-sections
+of this system keeps even when nothing refers to it.
+Neither takes an argument.
+On a typedef name, an automatic object, a parameter or a member
+.B retain
+is ignored without a warning, and a retained definition and one that is
+not may name one section without a warning, which makes two sections of
+that name in the object.
 .PP
 When a later declaration of a name gives another
 .B visibility
@@ -4270,6 +4331,20 @@ and
 .B m68k_rtd
 on m68k.
 Any other name gives a warning and is skipped.
+.PP
+Some of the refused ones are accepted with no effect when their argument
+asks for nothing that the compiler does not do already:
+.B patchable_function_entry(0)
+or
+.BR (0,\ 0) ,
+.BR address_space(0) ,
+.B strub
+of \(lqdisabled\(rq or \(lqcallable\(rq,
+.B scalar_storage_order
+of the byte order of the target (\(lqlittle\-endian\(rq or
+\(lqbig\-endian\(rq) and
+.B target_version
+of \(lqdefault\(rq.
 .PP
 Those that clang spells with the prefix
 .B clang

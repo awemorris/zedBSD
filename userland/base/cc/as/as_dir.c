@@ -2514,7 +2514,7 @@ as_parse_section_flags(
 			break;
 
 		case 'R':
-			/* Accepted and dropped. */
+			result |= ZC_SHF_GNU_RETAIN;
 			break;
 
 		default:
@@ -2555,7 +2555,11 @@ as_parse_section_type(
 
 /*
  * Returns the object section of a name in the group of an index, or in none (ZC_OBJ_NONE), creating it with its
- * defaults or the given flags: sections of one name in different groups are different sections.
+ * defaults or the given flags.
+ *
+ * Sections of one name in different groups are different sections, and so are
+ * a retained one (the flag R) and one that is not.  A directive without flags
+ * means the one that is not retained, as in GNU as.
  */
 static uint32_t
 as_section_get(
@@ -2571,7 +2575,11 @@ as_section_get(
 	const struct zc_obj_section *existing;
 	struct zc_obj_section *group;
 	uint32_t index;
+	uint64_t retain;
 	int different;
+
+	/* The linker keeps a retained section whatever refers to it, so its bytes never share a section with others. */
+	retain = flags & ZC_SHF_GNU_RETAIN;
 
 	/* A section that exists is reused; naming it again with other flags is a mistake. */
 	for (index = 1;
@@ -2580,6 +2588,8 @@ as_section_get(
 		existing = zc_obj_section_at(ctx->obj, index);
 		different = strcmp(existing->name, name);
 		if (different != 0 || existing->group != group_index)
+			continue;
+		if ((existing->flags & ZC_SHF_GNU_RETAIN) != retain)
 			continue;
 		if (explicit_flags) {
 			if (existing->type != type || existing->flags != flags) {

@@ -215,6 +215,7 @@ enum fe_keyword {
 	/* GNU */
 	FE_KW_LABEL,		/* __label__: a local label declaration at the start of a block */
 	FE_KW_INT128,		/* __int128 */
+	FE_KW_AUTO_TYPE,	/* __auto_type */
 	FE_KW_COUNT
 };
 
@@ -324,6 +325,7 @@ struct fe_token {
 	size_t element_count;		/* FE_T_STRING: elements including the terminating zero */
 	unsigned element_size;		/* FE_T_STRING: 1, or the wchar_t size */
 	int from_system_header;		/* the pp token carried PP_TOKEN_SYSTEM_HEADER */
+	int preceded_by_space;		/* white space, a comment or the start of a line came before the pp token (PP_TOKEN_LEADING_SPACE or PP_TOKEN_LINE_START) */
 	struct fe_pragma *pragmas;	/* the pragma lines met just before this token, in source order; NULL for none */
 };
 
@@ -824,6 +826,7 @@ const struct ir_agg *fe_type_agg(struct fe_ctx *ctx, const struct fe_type *type)
  * Direct members, then through unnamed struct/union members (depth first, declaration order); *offset gets the total byte offset.
  */
 const struct fe_member *fe_record_find_member(const struct fe_record *record, const char *name, uint64_t *offset);
+unsigned fe_record_member_quals(const struct fe_record *record, const char *name);
 
 /*
  * "pointer to const int" for diagnostics and tests.
@@ -1063,6 +1066,9 @@ struct fe_attrs {
 	const char *section;		/* interned, or NULL */
 	const char *alias;		/* interned; the target of alias("..."), or NULL */
 	int used;
+	int retain;			/* __attribute__((retain)): marks the section with SHF_GNU_RETAIN */
+	int persistent;			/* __attribute__((persistent)): as written, until the declaration decides whether it places the object in .persistent; 0 once it does not */
+	int persistent_after_section;	/* a section attribute was written before persistent, so the section wins */
 	int noreturn;			/* __attribute__((noreturn)), [[noreturn]] or [[_Noreturn]] */
 	int deprecated;			/* [[deprecated]] (C23 6.7.13.5): a use of the name warns */
 	const char *deprecated_message;	/* the string of [[deprecated("...")]], interned without quotes; NULL without one */
@@ -1261,6 +1267,7 @@ enum fe_builtin {
 	FE_BUILTIN_INFF, FE_BUILTIN_INF, FE_BUILTIN_INFL,
 	FE_BUILTIN_HUGE_VALF, FE_BUILTIN_HUGE_VAL, FE_BUILTIN_HUGE_VALL,
 	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
+	FE_BUILTIN_NANSF, FE_BUILTIN_NANS, FE_BUILTIN_NANSL,
 	FE_BUILTIN_ALLOCA,
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
 	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */
@@ -1780,6 +1787,7 @@ struct fe_ctx {
 	const char *main_file;		/* interned path of the translation unit's own file, for diagnostics that skip included files; NULL when unknown */
 	struct zc_arena arena;		/* types, AST, symbols: freed at the end of fe_translate */
 	struct fe_lexer lexer;
+	unsigned extension_depth;	/* nesting depth of __extension__ suppressing pedantic diagnostics */
 	const struct fe_type *basic[FE_TY_COUNT];	/* unqualified basic types; POINTER..UNION unused */
 	const struct fe_type *size_type;	/* the unsigned type of the target's size_t */
 	const struct fe_type *ptrdiff_type;	/* the signed type of the target's ptrdiff_t */
@@ -2082,6 +2090,17 @@ void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol,
 void fe_builtin_check_place(struct fe_ctx *ctx, const struct zc_loc *loc, struct fe_attrs *attrs, enum fe_entity_place place, const char *name, int from_system);
 
 /*
+ * Decides what persistent asks of one declaration of an object of static
+ * storage, after fe_builtin_check_place: placing it in .persistent, or nothing
+ * with a warning.
+ *
+ * earlier holds the attributes of the name's earlier declarations, or NULL.
+ * A section attribute and persistent exclude each other; the one written
+ * first wins.
+ */
+void fe_builtin_resolve_persistent(struct fe_ctx *ctx, const struct zc_loc *loc, struct fe_attrs *attrs, const struct fe_attrs *earlier, int has_initializer, int is_const, int is_thread_local, const char *name, int from_system);
+
+/*
  * FE_BUILTIN_NONE for an ordinary name.
  */
 enum fe_builtin fe_builtin_lookup(struct fe_ctx *ctx, const char *name);
@@ -2116,6 +2135,13 @@ const char *fe_builtin_attribute_name(size_t index, int *supported);
  * out, so it has to be an error: 1 or 0.
  */
 int fe_builtin_prefixed_attribute_unsupported(struct fe_ctx *ctx, const char *prefix, const char *name);
+
+/*
+ * Checks whether an unsupported attribute's argument clause is a harmless no-op.
+ * Returns 1 when accepted (clause consumed), -1 when not harmless (clause consumed),
+ * or 0 when no clause was consumed.
+ */
+int fe_builtin_attribute_is_harmless_noop(struct fe_ctx *ctx, const char *name);
 
 /*
  * Types a FE_E_BUILTIN_CALL.
