@@ -513,6 +513,7 @@ static int list_point_borders(struct list_walk *walk, const struct layout_box *b
 static void list_inline_floats(struct list_walk *walk, const struct layout_box *block, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, size_t from, size_t to);
 static int list_marker_baseline(const struct layout_box *box, int vertical, int depth, layout_unit *baseline);
+static layout_unit list_marker_relative_shift(const struct layout_box *box, int vertical);
 static void list_block_marker(struct list_walk *walk, const struct layout_box *box);
 static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
 static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
@@ -5270,6 +5271,57 @@ list_block_turn(
 	return block == walk->inline_block ? walk->inline_turn : NULL;
 }
 
+/* Computes a box's own relative-positioning shift along the block axis so an outside marker stays at the unshifted flow baseline. */
+static layout_unit
+list_marker_relative_shift(
+	const struct layout_box *box,
+	int vertical)
+{
+	const struct css_length *offset;
+	const struct layout_box *parent;
+	layout_unit basis;
+	int definite;
+
+	/* Only a relatively positioned box shifts from its normal-flow position. */
+	if (box->style->position != CSS_POSITION_RELATIVE)
+		return 0;
+	offset = box->style->offset;
+	parent = box->parent;
+
+	/* In vertical writing modes the block axis is horizontal (left/right). */
+	if (vertical != 0) {
+		basis = parent != NULL ? parent->width : 0;
+		if (offset[CSS_LEFT].unit == CSS_UNIT_PX)
+			return layout_from_px(offset[CSS_LEFT].value);
+		if (css_length_relative(&offset[CSS_LEFT]))
+			return layout_length_percent(basis, &offset[CSS_LEFT]);
+		if (offset[CSS_RIGHT].unit == CSS_UNIT_PX)
+			return -layout_from_px(offset[CSS_RIGHT].value);
+		if (css_length_relative(&offset[CSS_RIGHT]))
+			return -layout_length_percent(basis, &offset[CSS_RIGHT]);
+		return 0;
+	}
+
+	/* In horizontal writing modes the block axis is vertical (top/bottom). */
+	basis = 0;
+	definite = 0;
+	if (parent != NULL) {
+		basis = parent->height;
+		definite = parent->style->height.unit == CSS_UNIT_PX || css_length_relative(&parent->style->height);
+	}
+	if (offset[CSS_TOP].unit == CSS_UNIT_PX)
+		return layout_from_px(offset[CSS_TOP].value);
+	if (css_length_relative(&offset[CSS_TOP]) && definite)
+		return layout_length_percent(basis, &offset[CSS_TOP]);
+	if (offset[CSS_BOTTOM].unit == CSS_UNIT_PX)
+		return -layout_from_px(offset[CSS_BOTTOM].value);
+	if (css_length_relative(&offset[CSS_BOTTOM]) && definite)
+		return -layout_length_percent(basis, &offset[CSS_BOTTOM]);
+
+	/* Reports no relative shift along the block axis. */
+	return 0;
+}
+
 /* Finds the baseline coordinate of the first in-flow line or replaced block inside a list item, for placing its outside marker. */
 static int
 list_marker_baseline(
@@ -5282,6 +5334,7 @@ list_marker_baseline(
 	const struct layout_line *line;
 	layout_unit content_left;
 	layout_unit content_top;
+	layout_unit shift;
 	int found;
 
 	/* Guards against deep trees. */
@@ -5297,18 +5350,21 @@ list_marker_baseline(
 		if (child->pseudo != CSS_PSEUDO_ELEMENT_NONE && child->style->display == CSS_DISPLAY_LIST_ITEM)
 			continue;
 
+		/* Tracks any relative shift on this child so the marker remains at its unshifted flow baseline. */
+		shift = list_marker_relative_shift(child, vertical);
+
 		/* Uses the first line's baseline when the child has laid out lines. */
 		if (child->line_count != 0) {
 			line = &child->lines[0];
 			if (vertical == 2) {
 				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
-				*baseline = content_left + line->y + line->baseline;
+				*baseline = content_left + line->y + line->baseline - shift;
 			} else if (vertical != 0) {
 				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
-				*baseline = content_left + line->y + line->height - line->baseline;
+				*baseline = content_left + line->y + line->height - line->baseline - shift;
 			} else {
 				content_top = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP];
-				*baseline = content_top + line->y + line->baseline;
+				*baseline = content_top + line->y + line->baseline - shift;
 			}
 
 			/* Reports the baseline found on this child's first line. */
@@ -5319,23 +5375,27 @@ list_marker_baseline(
 		if (child->replaced || child->control != DOM_CONTROL_NONE) {
 			if (vertical != 0) {
 				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
-				*baseline = content_left + child->width / 2;
+				*baseline = content_left + child->width / 2 - shift;
 			} else {
 				content_top = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP];
 				if (child->has_baseline)
-					*baseline = content_top + child->control_baseline;
+					*baseline = content_top + child->control_baseline - shift;
 				else
-					*baseline = content_top + child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+					*baseline = content_top + child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM] - shift;
 			}
 
-			/* Reports the baseline found on this replaced or control block. */
-			return 1;
+			/* Reports 1 for a control with a text baseline, 2 for a replaced box using its bottom edge. */
+			if (child->has_baseline)
+				return 1;
+			return 2;
 		}
 
 		/* Recurses into block descendants. */
 		found = list_marker_baseline(child, vertical, depth + 1, baseline);
-		if (found != 0)
-			return 1;
+		if (found != 0) {
+			*baseline -= shift;
+			return found;
+		}
 	}
 
 	/* Reports that no descendant line or replaced block was found. */
@@ -5357,6 +5417,9 @@ list_block_marker(
 	layout_unit content_left;
 	layout_unit content_top;
 	layout_unit baseline;
+	layout_unit strut_ascent;
+	layout_unit strut_descent;
+	layout_unit strut_above;
 	layout_unit marker_x;
 	layout_unit marker_y;
 	layout_unit width;
@@ -5416,12 +5479,16 @@ list_block_marker(
 	content_left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	content_top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	vertical = box->vertical_inline;
+	layout_strut(walk->source != NULL ? walk->source : walk->tree, owner->style, &strut_ascent, &strut_descent, &strut_above);
 	found = list_marker_baseline(box, vertical, 0, &baseline);
 	if (found == 0) {
 		if (vertical != 0)
 			baseline = content_left + box->width / 2;
 		else
-			baseline = content_top + fragment.ascent;
+			baseline = content_top + strut_above;
+	} else if (found == 2 && vertical == 0 && baseline < content_top + strut_above) {
+		/* Keeps a short replaced child (such as a 10px block image) from pulling the marker above the item's strut baseline. */
+		baseline = content_top + strut_above;
 	}
 
 	/* Places the marker outside the start edge in the active writing mode. */

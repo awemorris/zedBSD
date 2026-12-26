@@ -854,7 +854,7 @@ change_watch_append(
 	return length;
 }
 
-/* Marks the <img> children of a <picture> for a new layout (the <source>s before them pick their picture). */
+/* Marks the <img> children of a <picture> for restyle and layout (the <source>s before them pick their picture and dimension hints). */
 static void
 change_mark_picture_images(
 	struct dom_node *picture)
@@ -863,7 +863,7 @@ change_mark_picture_images(
 
 	for (child = picture->first_child; child != NULL; child = child->next) {
 		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_IMG))
-			change_mark(child, DOM_CHANGED_LAYOUT);
+			change_mark(child, DOM_CHANGED_STYLE | DOM_CHANGED_LAYOUT);
 	}
 }
 

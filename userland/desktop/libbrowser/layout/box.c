@@ -7464,14 +7464,23 @@ box_marker_target(
 		if (child == NULL)
 			break;
 
-		/* A nested list item, table, flex or grid container keeps the outer marker on the outer list item. */
+		/* A nested list item, table, flex, grid, control, replaced, button, fieldset or relative/sticky box keeps the outer marker on the outer list item. */
 		if (child->style->display == CSS_DISPLAY_LIST_ITEM ||
 		    child->style->display == CSS_DISPLAY_TABLE ||
 		    child->style->display == CSS_DISPLAY_INLINE_TABLE ||
 		    child->style->display == CSS_DISPLAY_FLEX ||
 		    child->style->display == CSS_DISPLAY_INLINE_FLEX ||
 		    child->style->display == CSS_DISPLAY_GRID ||
-		    child->style->display == CSS_DISPLAY_INLINE_GRID)
+		    child->style->display == CSS_DISPLAY_INLINE_GRID ||
+		    child->control != DOM_CONTROL_NONE ||
+		    child->replaced ||
+		    child->style->position == CSS_POSITION_RELATIVE ||
+		    child->style->position == CSS_POSITION_STICKY)
+			break;
+		if (child->node_element &&
+		    ((const struct dom_element *)child->node)->ns == DOM_NS_HTML &&
+		    (((const struct dom_element *)child->node)->tag == DOM_TAG_BUTTON ||
+		     ((const struct dom_element *)child->node)->tag == DOM_TAG_FIELDSET))
 			break;
 
 		/* The marker moves one block down. */
@@ -7573,16 +7582,16 @@ box_marker(
 			length++;
 		} while (magnitude > 0 && sign + length < 7U);
 
-		/* In horizontal right-to-left lists, the trailing period stands to the left of the number. */
+		/* In horizontal right-to-left lists, the visual order is period, digits, and trailing minus sign. */
 		if (item->style->direction == CSS_DIRECTION_RTL &&
 		    item->physical_style == NULL &&
 		    item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 			box->marker[0] = '.';
-			if (sign != 0)
-				box->marker[1] = '-';
 			for (index = 0; index < length; index++)
-				box->marker[1U + sign + index] = (uint16_t)digits[length - 1U - index];
-			box->marker_length = 1U + sign + length;
+				box->marker[1U + index] = (uint16_t)digits[length - 1U - index];
+			if (sign != 0)
+				box->marker[1U + length] = '-';
+			box->marker_length = 1U + length + sign;
 		} else {
 			if (sign != 0)
 				box->marker[0] = '-';
