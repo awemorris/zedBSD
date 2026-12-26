@@ -556,9 +556,11 @@ heap_turn_end(
 	/* The table of pins grows here, where a refusal ends nothing. */
 	(void)vm_pin_ready((struct vm_heap *)(void *)space);
 
-	/* What was asked for. */
+	/* This is one of the places a test counts. */
 	if (release)
 		heap_place_count(space);
+
+	/* What was asked for. */
 	wanted = heap_due_look(space, release);
 
 	/* What will be asked for soon, in the middle of a script perhaps. */
@@ -627,6 +629,8 @@ heap_soft_set(
 			least = live;
 			if (least < space->config.old_floor_bytes)
 				least = space->config.old_floor_bytes;
+
+			/* A fourth of what the heap may be without a reason. */
 			if (room > least / 4U)
 				room = least / 4U;
 		}
@@ -707,10 +711,10 @@ heap_limit_allows(
 	uint64_t used;
 	uint64_t most;
 
-	/* What there is, and the new ones. */
+	/* What there is, and the new ones, whose size may be any. */
 	most = space_limit_most(space);
 	used = space_outside(space);
-	if (used + bytes > most)
+	if (bytes > most || used > most - bytes)
 		return 0;
 
 	/* They may. */
@@ -1516,6 +1520,8 @@ space_limit_keep(
 			heap_due_raise(space, HEAP_DUE_SIZE);
 		else
 			heap_short_raise(space);
+
+		/* It is made, or not. */
 		return allowed;
 	}
 
@@ -1539,6 +1545,8 @@ space_limit_keep(
 			/* The caches go at the first step; what they kept comes free where fixed cells may. */
 			if (allowed)
 				(void)space_pressure(space);
+
+			/* That place is asked for. */
 			heap_due_raise(space, HEAP_DUE_BODY);
 		}
 	}
