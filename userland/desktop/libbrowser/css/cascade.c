@@ -1661,6 +1661,14 @@ static void cascade_animation_apply_decl(struct css_engine *engine, struct css_s
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
+static int cascade_animation_layer_size(struct css_calc_holder *holder, int from_keyword, const struct css_length *from_width, const struct css_length *from_height, int to_keyword, const struct css_length *to_width, const struct css_length *to_height, float share, int *out_keyword, struct css_length *out_width, struct css_length *out_height);
+static int cascade_animation_mask_entry(struct css_calc_holder *holder, const struct css_mask_more *from, int a, const struct css_mask_more *to, int b, int group, float share, struct css_mask_more *out, int slot);
+static void cascade_animation_mask_take(struct css_mask_more *to, int to_slot, const struct css_mask_more *from, int from_slot, int group, int count);
+static void cascade_animation_mask_add(struct css_calc_holder *holder, const struct css_mask_more *under, int group, struct css_mask_more *value);
+static void cascade_animation_mask_mix(struct css_calc_holder *holder, const struct css_mask_more *from, const struct css_mask_more *to, const struct css_mask_more *under, int sum_from, int sum_to, int group, float share, struct css_mask_more *out);
+static void cascade_animation_mask_under(const struct css_mask_more *own, struct css_mask_more *under);
+static void cascade_animation_mask_frame(struct css_engine *engine, struct css_style *work, const struct css_style *parent, const struct css_keyframe *frame, int group, const struct css_mask_more *own, struct css_mask_more *out);
+static void cascade_animation_mask_keep(struct css_engine *engine, struct css_style *style, const struct css_mask_more *more);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
 static int cascade_painted_reads_same(const struct css_style *kept, const struct css_style *style);
@@ -25468,6 +25476,9 @@ cascade_animation_group(
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
 		/* background-size is one value of a width and a height. */
 		return CSS_PROP_BACKGROUND_SIZE_WIDTH;
+	case CSS_PROP_MASK_SIZE_HEIGHT:
+		/* mask-size is one value of a width and a height. */
+		return CSS_PROP_MASK_SIZE_WIDTH;
 	default:
 		return property;
 	}
@@ -26457,6 +26468,89 @@ cascade_animation_background_size(
 	return cascade_length_mix(holder, a, b, share, 1, out);
 }
 
+/* Mixes one layer's size pair (keyword plus width and height) at a share.  Returns 0 when the pair does not mix. */
+static int
+cascade_animation_layer_size(
+	struct css_calc_holder *holder,
+	int from_keyword,
+	const struct css_length *from_width,
+	const struct css_length *from_height,
+	int to_keyword,
+	const struct css_length *to_width,
+	const struct css_length *to_height,
+	float share,
+	int *out_keyword,
+	struct css_length *out_width,
+	struct css_length *out_height)
+{
+	int width_ok;
+	int height_ok;
+
+	/* contain and cover mix only with the same keyword. */
+	if (from_keyword != to_keyword)
+		return 0;
+
+	/* Matching non-length keywords copy unchanged. */
+	*out_keyword = from_keyword;
+	if (from_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
+		*out_width = *from_width;
+		*out_height = *from_height;
+
+		/* Succeeded: both layers share the same size keyword. */
+		return 1;
+	}
+
+	/* Mixes the width component. */
+	width_ok = cascade_animation_background_size(holder, from_width, to_width, share, out_width);
+	if (!width_ok)
+		return 0;
+
+	/* Mixes the height component. */
+	height_ok = cascade_animation_background_size(holder, from_height, to_height, share, out_height);
+	if (!height_ok)
+		return 0;
+
+	/* Succeeded: both dimensions mixed. */
+	return 1;
+}
+
+/* Adds one layer's underlying size to a keyframe's, an axis that is auto in both staying auto.  Returns 0 when the two do not add. */
+static int
+cascade_animation_layer_size_add(
+	struct css_calc_holder *holder,
+	int below_keyword,
+	const struct css_length *below_width,
+	const struct css_length *below_height,
+	int keyword,
+	struct css_length *width,
+	struct css_length *height)
+{
+	int added;
+
+	/* contain and cover add only to the same keyword, which stays. */
+	if (below_keyword != keyword)
+		return 0;
+	if (keyword != CSS_BACKGROUND_SIZE_LENGTHS)
+		return 1;
+
+	/* Adds the width component. */
+	if (below_width->unit != CSS_UNIT_AUTO || width->unit != CSS_UNIT_AUTO) {
+		added = cascade_length_add(holder, below_width, width);
+		if (!added)
+			return 0;
+	}
+
+	/* Adds the height component. */
+	if (below_height->unit != CSS_UNIT_AUTO || height->unit != CSS_UNIT_AUTO) {
+		added = cascade_length_add(holder, below_height, height);
+		if (!added)
+			return 0;
+	}
+
+	/* Succeeded: both dimensions added. */
+	return 1;
+}
+
 /*
  * Mixes an entry of a background longhand's list in two sets of lists (slot a of one, slot b of the other) at a share into a slot
  * of lists.  Returns 0 for a pair that does not mix (and for the longhands that change only at once: image, repeat, attachment, clip).
@@ -26482,16 +26576,17 @@ cascade_animation_background_entry(
 		return cascade_length_mix(holder, &from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
 		/* The width and the height together; contain and cover only with the same keyword. */
-		if (from->size_keyword[a] != to->size_keyword[b])
-			return 0;
-		out->size_keyword[slot] = from->size_keyword[a];
-		if (from->size_keyword[a] != CSS_BACKGROUND_SIZE_LENGTHS) {
-			out->size[0][slot] = from->size[0][a];
-			out->size[1][slot] = from->size[1][a];
-			return 1;
-		}
-		return cascade_animation_background_size(holder, &from->size[0][a], &to->size[0][b], share, &out->size[0][slot]) &&
-		    cascade_animation_background_size(holder, &from->size[1][a], &to->size[1][b], share, &out->size[1][slot]);
+		return cascade_animation_layer_size(holder,
+						    from->size_keyword[a],
+						    &from->size[0][a],
+						    &from->size[1][a],
+						    to->size_keyword[b],
+						    &to->size[0][b],
+						    &to->size[1][b],
+						    share,
+						    &out->size_keyword[slot],
+						    &out->size[0][slot],
+						    &out->size[1][slot]);
 	default:
 		return 0;
 	}
@@ -26532,7 +26627,7 @@ cascade_animation_background_take(
 
 /*
  * Adds a group's list of the background layers under another to it (animation-composition): each list repeated as for mixing, and each
- * entry of a position, or of a size of lengths, added; an entry that does not add, and the longhands that change only at once, are replaced.
+ * entry of a position or a size added; a list with an entry that does not add, and the longhands that change only at once, are replaced.
  */
 static void
 cascade_animation_background_add(
@@ -26561,10 +26656,11 @@ cascade_animation_background_add(
 			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
 			continue;
 		}
-		if (added.size_keyword[index] != CSS_BACKGROUND_SIZE_LENGTHS || under->size_keyword[below] != CSS_BACKGROUND_SIZE_LENGTHS)
-			continue;
-		(void)cascade_length_add(holder, &under->size[0][below], &added.size[0][index]);
-		(void)cascade_length_add(holder, &under->size[1][below], &added.size[1][index]);
+
+		/* A layer whose size does not add leaves the keyframe's whole list as written. */
+		if (!cascade_animation_layer_size_add(holder, under->size_keyword[below], &under->size[0][below], &under->size[1][below],
+						      added.size_keyword[index], &added.size[0][index], &added.size[1][index]))
+			return;
 	}
 	*value = added;
 }
@@ -26623,6 +26719,22 @@ cascade_animation_background_mix(
 	*out = mixed;
 }
 
+/* Gives the lists of the background's layers a style has under an animation: as many entries as the style has images, for no other layer is there to add to. */
+static void
+cascade_animation_background_under(
+	const struct css_background_more *own,
+	struct css_background_more *under)
+{
+	int list;
+
+	/* A list longer than the images keeps the entries of the images. */
+	*under = *own;
+	for (list = 0; list < CSS_BG_LISTS; list++) {
+		if (under->count[list] > own->count[CSS_BG_LIST_IMAGE])
+			under->count[list] = own->count[CSS_BG_LIST_IMAGE];
+	}
+}
+
 /*
  * The lists of the background layers a style has with a keyframe's declarations of a background longhand applied (the lists own
  * stands for when the keyframe is NULL).  work is room for the style; the lists the declarations make are taken from the engine's
@@ -26648,6 +26760,14 @@ cascade_animation_background_frame(
 		engine->work.bg_pending = 0;
 		return;
 	}
+
+	/* Takes the lists the style keeps when the declaration left them alone (revert-layer). */
+	if (work->background_more != NULL) {
+		*out = *work->background_more;
+		return;
+	}
+
+	/* Otherwise its own fields are the only layer. */
 	cascade_background_fields(work, out);
 }
 
@@ -26695,6 +26815,297 @@ cascade_animation_background_keep(
 	style->background_size[1] = more->size[1][0];
 }
 
+/* Mixes one entry of a mask longhand's list at a share; returns 0 for pairs or longhands that flip discretely. */
+static int
+cascade_animation_mask_entry(
+	struct css_calc_holder *holder,
+	const struct css_mask_more *from,
+	int a,
+	const struct css_mask_more *to,
+	int b,
+	int group,
+	float share,
+	struct css_mask_more *out,
+	int slot)
+{
+	int axis;
+	int mixed;
+
+	/* Selects the mask longhand that supports interpolation. */
+	switch (group) {
+	case CSS_PROP_MASK_POSITION_X:
+	case CSS_PROP_MASK_POSITION_Y:
+		axis = group - CSS_PROP_MASK_POSITION_X;
+
+		/* Mixes one position axis length. */
+		mixed = cascade_length_mix(holder, &from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
+		if (!mixed)
+			return 0;
+
+		/* Succeeded: position axis mixed. */
+		return 1;
+	case CSS_PROP_MASK_SIZE_WIDTH:
+		/* Mixes width and height together via the shared layer-size helper. */
+		mixed = cascade_animation_layer_size(holder,
+						     from->size_keyword[a],
+						     &from->size[0][a],
+						     &from->size[1][a],
+						     to->size_keyword[b],
+						     &to->size[0][b],
+						     &to->size[1][b],
+						     share,
+						     &out->size_keyword[slot],
+						     &out->size[0][slot],
+						     &out->size[1][slot]);
+		if (!mixed)
+			return 0;
+
+		/* Succeeded: mask size pair mixed. */
+		return 1;
+	default:
+		break;
+	}
+
+	/* All other mask longhands switch discretely at 50%. */
+	return 0;
+}
+
+/* Copies one mask longhand's entry (and both size axes for mask-size) and sets its list count. */
+static void
+cascade_animation_mask_take(
+	struct css_mask_more *to,
+	int to_slot,
+	const struct css_mask_more *from,
+	int from_slot,
+	int group,
+	int count)
+{
+	/* Copies the primary longhand slot and records the resulting count. */
+	cascade_mask_copy(to, to_slot, from, from_slot, group);
+	to->count[cascade_mask_list(group)] = count;
+
+	/* mask-size also owns the height list. */
+	if (group != CSS_PROP_MASK_SIZE_WIDTH)
+		return;
+
+	/* Copies the paired height slot and records its count. */
+	cascade_mask_copy(to, to_slot, from, from_slot, CSS_PROP_MASK_SIZE_HEIGHT);
+	to->count[CSS_MASK_LIST_SIZE_HEIGHT] = count;
+}
+
+/* Adds the underlying mask layer list onto a keyframe's list for animation-composition: add. */
+static void
+cascade_animation_mask_add(
+	struct css_calc_holder *holder,
+	const struct css_mask_more *under,
+	int group,
+	struct css_mask_more *value)
+{
+	struct css_mask_more added;
+	int list;
+	int count;
+	int index;
+	int axis;
+	int below;
+
+	/* Only mask-position and mask-size support additive composition. */
+	if (group != CSS_PROP_MASK_POSITION_X &&
+	    group != CSS_PROP_MASK_POSITION_Y &&
+	    group != CSS_PROP_MASK_SIZE_WIDTH)
+		return;
+
+	/* Expands both lists to their repeated common layer count. */
+	list = cascade_mask_list(group);
+	count = cascade_animation_background_count(under->count[list], value->count[list]);
+	added = *value;
+
+	/* Adds each underlying layer entry onto the corresponding keyframe layer. */
+	for (index = 0; index < count; index++) {
+		cascade_animation_mask_take(&added, index, value, index % value->count[list], group, count);
+		below = index % under->count[list];
+		if (group != CSS_PROP_MASK_SIZE_WIDTH) {
+			axis = group - CSS_PROP_MASK_POSITION_X;
+			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
+			continue;
+		}
+
+		/* A layer whose size does not add leaves the keyframe's whole list as written. */
+		if (!cascade_animation_layer_size_add(holder,
+						      under->size_keyword[below],
+						      &under->size[0][below],
+						      &under->size[1][below],
+						      added.size_keyword[index],
+						      &added.size[0][index],
+						      &added.size[1][index]))
+			return;
+	}
+
+	/* Publishes the composed mask list. */
+	*value = added;
+}
+
+/* Mixes one mask longhand's layer list between two keyframes at a share, falling back discretely on mismatch. */
+static void
+cascade_animation_mask_mix(
+	struct css_calc_holder *holder,
+	const struct css_mask_more *from,
+	const struct css_mask_more *to,
+	const struct css_mask_more *under,
+	int sum_from,
+	int sum_to,
+	int group,
+	float share,
+	struct css_mask_more *out)
+{
+	static const struct css_mask_more none;
+	struct css_mask_more mixed;
+	struct css_mask_more from_sum;
+	struct css_mask_more to_sum;
+	const struct css_mask_more *nearer;
+	int list;
+	int count;
+	int index;
+	int mixes;
+
+	/* Composes additive keyframes onto the underlying mask layers first. */
+	from_sum = *from;
+	to_sum = *to;
+	if (sum_from)
+		cascade_animation_mask_add(holder, under, group, &from_sum);
+	if (sum_to)
+		cascade_animation_mask_add(holder, under, group, &to_sum);
+
+	/* Repeats both lists to their common layer count and mixes each slot. */
+	list = cascade_mask_list(group);
+	count = cascade_animation_background_count(from_sum.count[list], to_sum.count[list]);
+	mixed = *out;
+	mixes = 1;
+	for (index = 0; mixes && index < count; index++) {
+		mixes = cascade_animation_mask_entry(holder,
+						     &from_sum,
+						     index % from_sum.count[list],
+						     &to_sum,
+						     index % to_sum.count[list],
+						     group,
+						     share,
+						     &mixed,
+						     index);
+	}
+
+	/* Falls back to the nearer keyframe's list when any layer pair cannot interpolate. */
+	if (!mixes) {
+		nearer = share < 0.5f ? from : to;
+		for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
+			cascade_animation_mask_take(out, index, nearer, index, group, nearer->count[list]);
+		return;
+	}
+
+	/* Zeroes trailing slots past the mixed layer count so byte comparisons stay canonical. */
+	for (index = count; index < CSS_BACKGROUND_LAYERS; index++)
+		cascade_animation_mask_take(&mixed, index, &none, 0, group, count);
+
+	/* Records the mixed counts and publishes the result. */
+	mixed.count[list] = count;
+	if (group == CSS_PROP_MASK_SIZE_WIDTH)
+		mixed.count[CSS_MASK_LIST_SIZE_HEIGHT] = count;
+	*out = mixed;
+}
+
+/* Gives the lists of the mask's layers a style has under an animation: as many entries as the style has images, for no other layer is there to add to. */
+static void
+cascade_animation_mask_under(
+	const struct css_mask_more *own,
+	struct css_mask_more *under)
+{
+	int list;
+
+	/* A list longer than the images keeps the entries of the images. */
+	*under = *own;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if (under->count[list] > own->count[CSS_MASK_LIST_IMAGE])
+			under->count[list] = own->count[CSS_MASK_LIST_IMAGE];
+	}
+}
+
+/* Evaluates a mask longhand's layer list for one keyframe without leaking pending work state. */
+static void
+cascade_animation_mask_frame(
+	struct css_engine *engine,
+	struct css_style *work,
+	const struct css_style *parent,
+	const struct css_keyframe *frame,
+	int group,
+	const struct css_mask_more *own,
+	struct css_mask_more *out)
+{
+	/* A missing endpoint reuses the underlying style's mask layers. */
+	if (frame == NULL) {
+		*out = *own;
+		return;
+	}
+
+	/* Applies the keyframe's declarations for this mask group onto the scratch style. */
+	(void)cascade_animation_group_frame(engine, work, parent, frame, group, 1);
+
+	/* Takes the pending multi-layer work buffer when the declaration touched it. */
+	if (engine->work.mask_pending) {
+		memcpy(out, &engine->work.mask_work, sizeof(*out));
+		engine->work.mask_pending = 0;
+		return;
+	}
+
+	/* Takes the lists the style keeps when the declaration left them alone (revert-layer). */
+	if (work->mask_more != NULL) {
+		*out = *work->mask_more;
+		return;
+	}
+
+	/* Otherwise builds a single-layer list from the scratch style's direct fields. */
+	cascade_mask_fields(work, out);
+}
+
+/* Stores the animation's mixed mask layers back into the style without mutating any shared mask_more. */
+static void
+cascade_animation_mask_keep(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_mask_more *more)
+{
+	const struct css_mask_more *kept;
+	int list;
+	int plain;
+
+	/* Checks whether the style's direct fields represent the entire mask state. */
+	plain = 1;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if (more->count[list] > 1)
+			plain = 0;
+	}
+	if (more->origin[0] != 0 || more->clip[0] != 0 || more->composite[0] != 0 || more->mode[0] != 0)
+		plain = 0;
+
+	/* Interns a shared copy when any extra layers or non-initial listed fields exist. */
+	kept = NULL;
+	if (!plain) {
+		kept = cascade_keep(engine, more, sizeof(*more));
+		if (kept == NULL)
+			return;
+	}
+
+	/* Publishes the first layer's direct fields and the shared multi-layer pointer. */
+	style->mask_more = kept;
+	style->mask_image = more->image[0];
+	style->mask_density = more->density[0];
+	style->mask_gradient = more->gradient[0];
+	style->mask_repeat = more->repeat[0];
+	style->mask_repeat_axes = more->repeat_axes[0];
+	style->mask_position[0] = more->position[0][0];
+	style->mask_position[1] = more->position[1][0];
+	style->mask_size_keyword = more->size_keyword[0];
+	style->mask_size[0] = more->size[0][0];
+	style->mask_size[1] = more->size[1][0];
+}
+
 /* Whether an @keyframes rule sets a property cascade_animation_others mixes. */
 static int
 cascade_animation_has_others(
@@ -26731,8 +27142,13 @@ cascade_animation_others(
 {
 	unsigned char seen[(CSS_PROP_COUNT + 7) / 8];
 	struct css_background_more layers;
+	struct css_background_more under_layers;
 	struct css_background_more from_layers;
 	struct css_background_more to_layers;
+	struct css_mask_more mask_layers;
+	struct css_mask_more mask_under;
+	struct css_mask_more from_mask;
+	struct css_mask_more to_mask;
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
@@ -26747,9 +27163,11 @@ cascade_animation_others(
 	int group;
 	int mixed;
 	int layered;
+	int mask_layered;
 
 	memset(seen, 0, sizeof(seen));
 	layered = 0;
+	mask_layered = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
@@ -26781,13 +27199,27 @@ cascade_animation_others(
 			work[0] = *style;
 			work[1] = *style;
 
-			/* A mask's longhands do not mix: the nearer keyframe's value is applied to the style itself, whose lists take it at once. */
+			/* A mask longhand mixes its list of layers into the lists the animation ends with, which the style takes at the end. */
 			if (cascade_mask_property(group)) {
-				chosen = share < 0.5f ? from_frame : to_frame;
-				if (chosen != NULL) {
-					(void)cascade_animation_group_frame(engine, style, parent, chosen, group, 1);
-					cascade_mask_flush(engine, style);
+				if (!mask_layered) {
+					if (style->mask_more != NULL)
+						mask_layers = *style->mask_more;
+					else
+						cascade_mask_fields(style, &mask_layers);
+					cascade_animation_mask_under(&mask_layers, &mask_under);
+					mask_layered = 1;
 				}
+				cascade_animation_mask_frame(engine, &work[0], parent, from_frame, group, &mask_under, &from_mask);
+				cascade_animation_mask_frame(engine, &work[1], parent, to_frame, group, &mask_under, &to_mask);
+				cascade_animation_mask_mix(&engine->home->calc_holder,
+							   &from_mask,
+							   &to_mask,
+							   &mask_under,
+							   from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
+							   to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0,
+							   group,
+							   share,
+							   &mask_layers);
 				continue;
 			}
 
@@ -26798,11 +27230,12 @@ cascade_animation_others(
 						layers = *style->background_more;
 					else
 						cascade_background_fields(style, &layers);
+					cascade_animation_background_under(&layers, &under_layers);
 					layered = 1;
 				}
-				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &layers, &from_layers);
-				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &layers, &to_layers);
-				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
+				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &under_layers, &from_layers);
+				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &under_layers, &to_layers);
+				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &under_layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
 				    to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0, group, share, &layers);
 				continue;
 			}
@@ -26845,6 +27278,8 @@ cascade_animation_others(
 	}
 	if (layered)
 		cascade_animation_background_keep(engine, style, &layers);
+	if (mask_layered)
+		cascade_animation_mask_keep(engine, style, &mask_layers);
 }
 
 /*
