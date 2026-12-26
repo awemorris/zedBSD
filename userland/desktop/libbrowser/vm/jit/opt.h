@@ -285,7 +285,7 @@ struct vm_jit_opt {
 	uint32_t stress_deopts;		/* and those the stress forced */
 	uint8_t stress;			/* the stress forced some of its exits */
 	uint8_t sealed;			/* the dispatcher saw the code sealed */
-	uint8_t linked;			/* a loop's head in the baseline code jumps straight into it */
+	uint8_t linked;			/* the code goes into it by itself: a loop's head jumps, or a call's entrance does */
 	struct vm_jit_opt *next;	/* the unit's versions (vm_jit_versions' all) */
 };
 
@@ -319,6 +319,7 @@ struct vm_jit_versions {
 	int32_t given;			/* the budget the unit was given last */
 	struct vm_jit_opt_entry entries[VM_JIT_OPT_ENTRIES_MAX];	/* the instructions that were hot, in the order they came */
 	struct vm_jit_opt *all;		/* every version made of the region's generation */
+	struct vm_jit_opt *called;	/* the sealed version of the first instruction, which a call's entrance goes into, or NULL */
 };
 
 /* The numbers the states' steps go by (vm_jit_opt_rules_make). */

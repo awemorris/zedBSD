@@ -341,14 +341,18 @@ run their functions. A function that pushes the frame of a bytecode function
 of the same realm, or returns to a caller's frame, reports
 `INTERPRETER_AGAIN`, and so does a loop head's when the compilers say to look
 at the frame again. The unit's way out for a status then goes, not back to the
-loop, but to its `enter` sequence. That asks `jit_bl_enter`, which asks
-`jit_bl_at` about the frame now running. When there is code to run,
-`vm_masm_enter_unit` loads `REGS` and `CONSTS` of that frame's unit (`RUN` and
-`TAG` are the same for all) and jumps to the machine code of `run->pc`. The
-native stack does not grow: whichever unit leaves last returns from the call
-`vm_jit_run` made into the first. Otherwise the code returns `0`, and the loop
-reads the frame and asks `vm_jit_run`, which gets the same answer and acts on
-it.
+loop, but to its `enter` sequence. That asks `jit_bl_enter` about the frame
+now running. Its short way, which most calls and returns take, is a unit whose
+baseline code is sealed and of the region's generation, with no stress: the
+version of the unit's first instruction at `run->pc` 0 (kept in the versions'
+`called` field, as a loop head's link is kept in its table), else the baseline
+code of `run->pc`, whose loop head jumps into its own version. Anything else is
+left to `jit_bl_at`. When there is code to run, `vm_masm_enter_unit` loads
+`REGS` and `CONSTS` of that code (`RUN` and `TAG` are the same for all) and
+jumps to it. The native stack does not grow: whichever unit leaves last returns
+from the call `vm_jit_run` made into the first. Otherwise the code returns `0`,
+and the loop reads the frame and asks `vm_jit_run`, which gets the same answer
+and acts on it.
 
 So the code goes on directly only where the table above says "code to run"; a
 flush and a disabled heap both move the generation on. A callee compiled by
@@ -590,7 +594,9 @@ points to the version (`vm_jit_baseline_link`, in `baseline.c`). When it is not
 0 the code counts the entry, writes `run->pc`, puts the registers and the
 version's constants into the two scratch slots and jumps to the version's
 address, in the frame the baseline code has (every unit builds the same one).
-A version given up is unlinked (0 again) before anything else is done with it,
+A version of the first instruction is not linked into code but kept in the
+unit's `called` field, which the entrance of a call reads. A version given up
+is unlinked (0 again, or `called` NULL) before anything else is done with it,
 and a flush throws away the code, the versions and the table together. The
 stress (`BROWSER_JIT_STRESS_EXIT`) links nothing, for it refuses entries at the
 dispatcher that a jump from the code would go around.

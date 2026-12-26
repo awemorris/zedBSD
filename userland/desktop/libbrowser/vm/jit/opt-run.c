@@ -382,6 +382,7 @@ vm_jit_opt_dropped(
 
 	opt_run_give_back(versions->all);
 	versions->all = NULL;
+	versions->called = NULL;
 	for (index = 0; index < versions->count; index++) {
 		row = &versions->entries[index];
 		if (row->state != VM_JIT_OPT_READY)
@@ -558,8 +559,10 @@ opt_run_give_back(
 
 /*
  * Notes in the rows' versions the seals that came since they were placed, and
- * links the loops' heads of the unit's baseline code to the sealed versions of
- * those loops.  Under the stress no head is linked.
+ * links the sealed versions to the code that goes into them by itself: a
+ * loop's version to its head in the unit's baseline code, the first
+ * instruction's version to the calls' entrance.  Under the stress nothing is
+ * linked.
  */
 static void
 opt_run_refresh(
@@ -571,7 +574,7 @@ opt_run_refresh(
 	uint32_t index;
 	int sealed;
 
-	/* Each row's version that a head is not linked to yet. */
+	/* Each row's version that the code does not go into yet. */
 	versions = state->versions;
 	for (index = 0; index < versions->count; index++) {
 		if (versions->entries[index].state != VM_JIT_OPT_READY)
@@ -588,10 +591,15 @@ opt_run_refresh(
 			version->sealed = 1;
 		}
 
-		/* A call's version is the dispatcher's, and the stress refuses entries, which a link would go around. */
-		if (version->pc == 0U || jit->config.stress_exit != 0U)
+		/* The stress refuses entries, which a link or the entrance's short way would go around. */
+		if (jit->config.stress_exit != 0U)
 			continue;
-		vm_jit_baseline_link(state->baseline, version->pc, version);
+
+		/* A call's version is the entrance's, and a loop's is its head's. */
+		if (version->pc == 0U)
+			versions->called = version;
+		else
+			vm_jit_baseline_link(state->baseline, version->pc, version);
 		version->linked = 1;
 	}
 }
@@ -622,8 +630,10 @@ opt_run_abandon(
 	struct vm_jit_code *state,
 	const struct vm_jit_opt *version)
 {
-	/* The head that jumped into it goes by its budget again, in old code too. */
+	/* The head that jumped into it goes by its budget again, in old code too, and no call's entrance goes into it. */
 	vm_jit_baseline_link(state->baseline, version->pc, NULL);
+	if (state->versions->called == version)
+		state->versions->called = NULL;
 
 	/* Code of an old generation is gone with it. */
 	if (state->generation != jit->region.generation)
