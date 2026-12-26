@@ -1139,6 +1139,8 @@ struct page {
 	int scripts_running;
 	/* How many of its external scripts came and are being prepared on a parse thread, to run once they are (page_scripts_prepared). */
 	unsigned scripts_preparing;
+	/* How many dynamically inserted module scripts wait for their own event-loop task turn (page_set_time). */
+	unsigned scripts_queued;
 	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
 	int ignore_writes;
 	/* A script-created parser of the document was opened while the window's load was being dispatched. */

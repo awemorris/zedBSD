@@ -71,6 +71,7 @@ struct page_script {
 	struct wb_units source;
 	struct net_request *request;
 	int ready;
+	int queued;
 	int failed;
 	int done;
 	int rooted;
@@ -420,6 +421,7 @@ static int script_prepare_external(struct page *page, struct bind_window *window
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
+static int script_run_queued(struct page *page);
 static void script_load_resume(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
 static struct bind_window *script_entry_window(struct page_script *entry);
@@ -4891,9 +4893,9 @@ script_document_write(
 	struct page *page;
 	int error;
 
-	/* A file's script that runs after the parse ignores the write, as the standard's counter says. */
+	/* A script whose ignore-destructive-writes counter is active ignores document.write. */
 	page = context;
-	if (page->parser == NULL && page->ignore_writes > 0) {
+	if (page->ignore_writes > 0) {
 		bind_console(page->window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
 		return 0;
 	}
@@ -5925,7 +5927,9 @@ script_prepare_module(
 		script_release(entry);
 		return error;
 	}
-	entry->ready = 1;
+	/* Queues the module script to run in a separate task turn rather than during the current checkpoint. */
+	entry->queued = 1;
+	page->scripts_queued++;
 	return 0;
 }
 
@@ -6080,6 +6084,47 @@ script_run_ready(
 	return error;
 }
 
+/* Promotes module scripts queued for a separate task and runs them. */
+static int
+script_run_queued(
+	struct page *page)
+{
+	struct page_script *entry;
+	size_t count;
+	size_t index;
+	int found;
+	int error;
+
+	/* Nothing to do when no module script waits for a task turn. */
+	if (page->scripts_queued == 0)
+		return 0;
+
+	/* Promotes only entries already queued before this task runs. */
+	count = page->scripts.count;
+	found = 0;
+	for (index = 0; index < count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (entry->done || !entry->queued)
+			continue;
+		entry->queued = 0;
+		if (page->scripts_queued != 0)
+			page->scripts_queued--;
+		entry->ready = 1;
+		found = 1;
+	}
+	if (!found)
+		return 0;
+
+	/* Runs the promoted entries and resumes any load that waited for them. */
+	error = script_run_ready(page);
+	script_load_resume(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: queued module scripts ran. */
+	return 0;
+}
+
 /* Judges the URL an external script's redirects reached (NULL: none) by what its fetch was asked of; *refused is 1 when the script must not run.  Returns 0, or ENOMEM. */
 static int
 script_judge_redirect(
@@ -6166,6 +6211,11 @@ script_complete(
 {
 	entry->done = 1;
 	entry->ready = 0;
+	if (entry->queued) {
+		entry->queued = 0;
+		if (entry->page != NULL && entry->page->scripts_queued != 0)
+			entry->page->scripts_queued--;
+	}
 	if (entry->waiting_on != NULL) {
 		/* The preload it waited for is left for a later script of its URL. */
 		entry->waiting_on->waiter = NULL;
@@ -6543,6 +6593,11 @@ script_release(
 {
 	if (entry == NULL)
 		return;
+	if (entry->queued) {
+		entry->queued = 0;
+		if (entry->page != NULL && entry->page->scripts_queued != 0)
+			entry->page->scripts_queued--;
+	}
 	net_request_cancel(entry->request);
 	if (entry->waiting_on != NULL) {
 		entry->waiting_on->waiter = NULL;
@@ -7014,6 +7069,11 @@ page_set_time(
 	/* The scripts prepared on a parse thread by now, as if they had come now. */
 	page_scripts_prepared(page);
 
+	/* Dynamically inserted module scripts queued for their own task turn. */
+	error = script_run_queued(page);
+	if (error != 0)
+		return error;
+
 	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
@@ -7124,8 +7184,9 @@ page_next_timer(
 		found = 1;
 	}
 
-	/* What a layout left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due || page->fonts_held || page->fonts_start_due) {
+	/* What a layout or queued module script left for page_set_time is due at once. */
+	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
+	    page->fonts_held || page->fonts_start_due || page->scripts_queued != 0) {
 		if (!found || *due > page->now)
 			*due = page->now;
 		found = 1;
