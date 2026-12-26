@@ -4358,7 +4358,8 @@ grid_ratio_width_floored(
 
 /*
  * Measures an item's narrowest content width without its ratio, which would give the width from the height, and without
- * a width the caller has written.  The style and the box's size and margins are left as they were.
+ * a width the caller has written.  The style and the box's size, margins and padding are left as they were.  A percentage
+ * padding counts as nothing in that width, so what the box takes for it comes out of the width given.
  */
 static int
 grid_ratio_content_width(
@@ -4369,17 +4370,19 @@ grid_ratio_content_width(
 {
 	struct css_length given;
 	layout_unit margin[4];
+	layout_unit padding[4];
 	layout_unit kept_width;
 	layout_unit kept_height;
 	float ratio;
 	int error;
 
-	/* What the measurement writes: the sizes of the style, and of the box itself (percentage margins resolve in no room). */
+	/* What the measurement writes: the sizes of the style, and of the box itself (percentages of an edge resolve in no room). */
 	given = own->width;
 	ratio = own->aspect_ratio;
 	kept_width = item->width;
 	kept_height = item->height;
 	memcpy(margin, item->margin, sizeof(margin));
+	memcpy(padding, item->padding, sizeof(padding));
 	own->width.unit = CSS_UNIT_AUTO;
 	own->aspect_ratio = 0.0f;
 
@@ -4390,10 +4393,19 @@ grid_ratio_content_width(
 	item->width = kept_width;
 	item->height = kept_height;
 	memcpy(item->margin, margin, sizeof(margin));
+	memcpy(item->padding, padding, sizeof(padding));
 
 	/* Reports a measurement that failed. */
 	if (error != 0)
 		return error;
+
+	/* The percentage padding along the width comes out of the content's share. */
+	if (own->padding[CSS_LEFT].unit == CSS_UNIT_PERCENT)
+		*width -= padding[CSS_LEFT];
+	if (own->padding[CSS_RIGHT].unit == CSS_UNIT_PERCENT)
+		*width -= padding[CSS_RIGHT];
+	if (*width < 0)
+		*width = 0;
 
 	/* Succeeded: the content's width. */
 	return 0;
