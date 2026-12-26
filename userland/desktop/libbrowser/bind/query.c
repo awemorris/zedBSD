@@ -39,6 +39,9 @@
 /* The length of that prefix. */
 #define QUERY_DATA_PREFIX_LENGTH	5U
 
+/* Selectors longer than this many UTF-16 code units bypass the 64-entry parse cache. */
+#define QUERY_CACHE_MAX_LENGTH		1024U
+
 /*
  * The kinds of DOMTokenList: the attribute a list reflects and the tokens
  * supports() knows (a table ending in NULL, or NULL for a list with none).
@@ -661,7 +664,7 @@ query_find(
 	return 0;
 }
 
-	/* Encodes shadow-tree membership and quirks mode into the selector cache key. */
+/* Encodes shadow-tree membership and quirks mode into the selector cache key. */
 static uint32_t
 query_context_flags(
 	const struct dom_node *root)
@@ -734,11 +737,11 @@ query_prepare(
 		}
 	}
 
-	/* Looks up or parses through the engine's 64-entry cache when an engine exists. */
+	/* Looks up or parses through the engine's 64-entry cache when an engine exists and length fits the cap. */
 	text = (struct vm_string *)text_root;
 	cached = 0;
 	*owned = 0;
-	if (*engine != NULL) {
+	if (*engine != NULL && text->length <= QUERY_CACHE_MAX_LENGTH) {
 		flags = query_context_flags(root);
 		status = css_engine_query_parse(*engine, text, flags, query, &cached);
 	} else {
@@ -785,11 +788,11 @@ query_prepare(
 	if (states != 0U && window->host.user_states_settle != NULL)
 		window->host.user_states_settle(window->host.context);
 
-	/* Clears the split-class cache only after a fresh parse that may have interned new atoms. */
+	/* Clears the split-class cache after a fresh parse, or enforces the cap on a cache hit. */
 	if (!cached) {
 		css_engine_query_begin(*engine);
 	} else {
-		css_engine_query_scope(*engine, NULL);
+		css_engine_query_reuse(*engine);
 	}
 
 	/* Succeeded: the engine and selector list are ready for matching. */

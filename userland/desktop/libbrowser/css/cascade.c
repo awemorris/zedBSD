@@ -741,6 +741,10 @@ struct cascade_work {
 #define CASCADE_QUERY_CACHE_WAYS	4U
 #define CASCADE_QUERY_CACHE_ENTRIES	(CASCADE_QUERY_CACHE_SETS * CASCADE_QUERY_CACHE_WAYS)
 
+/* Upper bounds on split-class table entries and stored bytes kept across selector cache hits. */
+#define CASCADE_QUERY_CLASS_MAX_COUNT	1024U
+#define CASCADE_QUERY_CLASS_MAX_BYTES	(64U * 1024U)
+
 /*
  * One cached selector parse result in a css_engine's query cache.
  *
@@ -7691,6 +7695,25 @@ css_engine_query_begin(
 	engine->home->class_count = 0;
 	engine->home->class_atoms.count = 0;
 	wb_buffer_clear(&engine->home->class_text);
+	engine->work.scope_root = NULL;
+}
+
+/*
+ * Prepares an engine for a cached selector list without discarding its split
+ * class table unless the table has grown past its entry or byte cap.
+ */
+void
+css_engine_query_reuse(
+	struct css_engine *engine)
+{
+	/* Clears the split-class table when entries or text bytes reach the cap. */
+	if (engine->home->class_count >= CASCADE_QUERY_CLASS_MAX_COUNT ||
+	    engine->home->class_text.length >= CASCADE_QUERY_CLASS_MAX_BYTES) {
+		css_engine_query_begin(engine);
+		return;
+	}
+
+	/* Resets :scope while keeping the bounded split-class table warm. */
 	engine->work.scope_root = NULL;
 }
 

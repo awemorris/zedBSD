@@ -3469,6 +3469,7 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 /* Maps the specified touch-action keyword bits to the CSS_TOUCH_ALLOW_* movements they allow: auto allows all, none allows none. */
 unsigned css_touch_action_allowed(unsigned specified);
 void css_engine_query_begin(struct css_engine *engine);
+void css_engine_query_reuse(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
 int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, const struct css_query **query, int *cached);
 unsigned css_engine_query_user_states(const struct css_query *query);
