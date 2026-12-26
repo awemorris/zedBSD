@@ -20,6 +20,8 @@ work=${1:-$root/build/tmp/browser-transition-keyframes}
 [ -x "$browser" ] || { echo "browser-transition-keyframes-host-test: FAIL (build)"; exit 1; }
 rm -rf "$work"
 mkdir -p "$work" || exit 1
+# The page and the whole output of what fails, in a directory of its own for each run: a later run does not take it away.
+kept=$work-failed/$(date +%Y%m%d-%H%M%S)-$$
 failures=0
 
 # Writes a page: its style, then the script that calls act() (when the page has one) at the fourth tick and counts the events.
@@ -39,9 +41,14 @@ JS
 # Runs a page in both modes (or the ones given) and compares its counts with the ones expected.
 check() {
 	for mode in "" ${3---threads}; do
-		got=$(timeout 60 "$browser" --run $mode ${BROWSER_FONT:+"--font=$BROWSER_FONT"} "$work/$1.html" 2>&1 | sed -n 's/.*RESULT \({.*}\).*/\1/p' | head -n 1)
+		timeout 60 "$browser" --run $mode ${BROWSER_FONT:+"--font=$BROWSER_FONT"} "$work/$1.html" > "$work/out.log" 2>&1
+		status=$?
+		got=$(sed -n 's/.*RESULT \({.*}\).*/\1/p' "$work/out.log" | head -n 1)
 		if [ "$got" != "$2" ]; then
-			echo "FAIL: $1 ${mode:-(one thread)}: $got, not $2"
+			echo "FAIL: $1 ${mode:-(one thread)}: $got, not $2 (exit $status, kept in $kept)"
+			mkdir -p "$kept"
+			cp "$work/$1.html" "$kept/"
+			{ echo "exit $status, wanted $2, got $got, load $(cat /proc/loadavg 2>/dev/null)"; cat "$work/out.log"; } > "$kept/$1${mode:---one-thread}.log"
 			failures=$((failures + 1))
 		fi
 	done
