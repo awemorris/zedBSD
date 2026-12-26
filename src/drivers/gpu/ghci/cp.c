@@ -57,6 +57,7 @@ static void record_fault(struct ghci_device *device, uint32_t irq_status, uint64
 static void take_fence(struct ghci_device *device, uint32_t irq_status, uint64_t generation);
 static enum ghci_ticket_state ticket_state(struct ghci_device *device, const struct ghci_ticket *ticket);
 static void log_registers(struct ghci_device *device, const char *what);
+static void log_fw_failure(struct ghci_device *device, const char *when, uint32_t status);
 
 /*
  * Starts the command processor: the ring, the fence page and
@@ -1084,7 +1085,7 @@ ghci_cp_fw_start(
 	/* An image must be present and the core must not have faulted. */
 	status = ghci_read(device, GHCI_REG_CPFW_STATUS);
 	if ((status & GHCI_CP_FW_STATUS_READY) == 0U || (status & GHCI_CP_FW_STATUS_FAULT) != 0U) {
-		kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+		log_fw_failure(device, "before RUN", status);
 		return EIO;
 	}
 
@@ -1108,7 +1109,7 @@ ghci_cp_fw_start(
 	}
 
 	/* The core faulted or never ran. */
-	kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+	log_fw_failure(device, "after RUN", status);
 	return EIO;
 }
 
@@ -1893,4 +1894,25 @@ log_registers(
 	    (unsigned)address_high,
 	    (unsigned)address_low,
 	    (unsigned)rptr);
+}
+
+/*
+ * Logs a firmware core that did not start: when it was seen, CPFW_STATUS
+ * and the version the firmware wrote, then the fault registers, whose
+ * address is the core's program counter when the core faulted.
+ */
+static void
+log_fw_failure(
+	struct ghci_device *device,
+	const char *when,
+	uint32_t status)
+{
+	uint32_t version;
+
+	/* The status that ended the start, and how far the firmware came. */
+	version = ghci_read(device, GHCI_REG_CPFW_VERSION);
+	kern_logf("ghci: CP firmware did not start %s (CPFW_STATUS %08x, version %08x)\n", when, (unsigned)status, (unsigned)version);
+
+	/* The fault and its address. */
+	log_registers(device, "CP firmware");
 }
