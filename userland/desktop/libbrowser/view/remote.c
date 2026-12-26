@@ -591,6 +591,7 @@ static struct view_remote *remote_find(struct view_remotes *remotes, uint64_t nu
 static int remote_queue(struct view_remote *remote, struct remote_entry *entry, int bounded);
 static int remote_make_room(struct view_remote *remote, const struct remote_entry *entry);
 static int remote_entry_moves(const struct remote_entry *entry);
+static int remote_move_join(struct view_remote *remote, const struct remote_entry *entry);
 static int remote_up(struct view_remote *remote, struct remote_up *up);
 static void remote_up_free(struct remote_up *up);
 static int remote_deliver_open(struct bind_window *window, const struct remote_up *up);
@@ -1925,6 +1926,7 @@ view_remotes_pointer(
 {
 	struct view_remote *remote;
 	struct remote_entry entry;
+	int joined;
 	int press;
 	int error;
 
@@ -1940,14 +1942,17 @@ view_remotes_pointer(
 	if (press)
 		entry.serial = remote_press_begin(remotes, frame);
 
-	/* To the frame, if it is there. */
+	/* To the frame, if it is there: a move joins the one that waits last. */
 	error = ENOENT;
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
 	if (remote != NULL) {
 		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
-		error = remote_queue(remote, &entry, 1);
+		error = 0;
+		joined = remote_move_join(remote, &entry);
+		if (!joined)
+			error = remote_queue(remote, &entry, 1);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -4279,6 +4284,50 @@ remote_entry_moves(
 	if (entry->kind == REMOTE_ENTRY_POINTER)
 		return strcmp(entry->type, "mousemove") == 0;
 	return 0;
+}
+
+/*
+ * Puts a later move of the mouse in the place of the move that waits last in
+ * the frame's inbox, as the view's own mailbox does: 1, or 0 when the entry
+ * is no move or none waits there with the same buttons and modifiers.  The
+ * later one stands for both; whatever came between (a press, a release, a
+ * wheel, a key, the mouse leaving) keeps them apart, as only the last entry
+ * is looked at.
+ */
+static int
+remote_move_join(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	struct remote_entry *last;
+	int order;
+	int moves;
+	int joined;
+
+	/* Only a move of the mouse (a finger's is another kind of entry). */
+	if (entry->kind != REMOTE_ENTRY_POINTER)
+		return 0;
+	order = strcmp(entry->type, "mousemove");
+	if (order != 0)
+		return 0;
+
+	/* The inbox's last entry, under the frame's lock (the frame's thread was woken for it). */
+	joined = 0;
+	wb_mutex_lock(&remote->lock);
+
+	if (remote->inbox.count > 0) {
+		last = wb_vector_at(&remote->inbox, remote->inbox.count - 1U);
+		moves = last->kind == REMOTE_ENTRY_POINTER && strcmp(last->type, "mousemove") == 0;
+		if (moves && last->pointer.buttons == entry->pointer.buttons && last->pointer.modifiers == entry->pointer.modifiers &&
+		    last->pointer.contact == entry->pointer.contact) {
+			last->pointer = entry->pointer;
+			last->still = entry->still;
+			joined = 1;
+		}
+	}
+
+	wb_mutex_unlock(&remote->lock);
+	return joined;
 }
 
 /*

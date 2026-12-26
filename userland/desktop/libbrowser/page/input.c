@@ -2031,27 +2031,6 @@ input_click_activate(
 	return 0;
 }
 
-/*
- * Carries out the activation of the form control a click landed on at a
- * point of the page (the click itself was fired and not canceled).
- */
-int
-page_click_control(
-	struct page *page,
-	int x,
-	int y,
-	struct wb_buffer *href,
-	int *found)
-{
-	struct dom_node *node;
-	int activated;
-
-	/* The element under the point. */
-	*found = 0;
-	node = page_input_element_at(page, x, y, 0);
-	return input_click_control(page, node, x, y, href, found, &activated);
-}
-
 /* Follows the link a click landed in (the one around anchor, NULL for none) by the activation of its own window. */
 static int
 input_click_follow(
@@ -2084,22 +2063,6 @@ input_click_follow(
 	if (anchor == NULL || anchor->type != DOM_ELEMENT)
 		return 0;
 	return bind_click_follow(page_input_window(page, anchor), (struct dom_element *)anchor, 1);
-}
-
-/* Follows the link a click landed in by the activation of the clicked element's own window. */
-int
-page_click_follow(
-	struct page *page,
-	int x,
-	int y,
-	int frames_only,
-	int *handled)
-{
-	struct dom_node *target;
-
-	*handled = 0;
-	target = page_input_element_at(page, x, y, 1);
-	return input_click_follow(page, target, target, frames_only, handled);
 }
 
 /*
