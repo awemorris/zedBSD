@@ -286,7 +286,10 @@ layout_replaced_size(
 	/* An svg's side whose attribute is a var() of nothing is nothing, unless the other side gives it through a ratio. */
 	ratio = ratio_override || has_ratio || layout_replaced_fills(box);
 
-	/* Beside a width a var() gave in horizontal writing, a height whose var() gave nothing is only auto where a ratio gives it. */
+	/*
+	 * Beside a number a var() gave the width in horizontal writing (the height in vertical), the other side whose var()
+	 * gave nothing is only auto where a ratio gives it.
+	 */
 	if (svg_given && ratio) {
 		width_void = 0;
 		height_void = 0;
@@ -782,8 +785,8 @@ replaced_svg_void(
 
 /*
  * Gives the pixels an svg's width and height attributes give it, 0 for none, with a number a var() gave standing for its
- * attribute.  Reports 1 when a side has a value and no side is a var() that gave nothing, except a height beside a width a
- * var() gave in horizontal writing.
+ * attribute.  Reports 1 when a side has a value and no side is a var() that gave nothing, except the block-axis side (the
+ * height in horizontal writing, the width in vertical) beside an inline-axis side a var() gave a number.
  */
 static int
 replaced_svg_sides(
@@ -798,11 +801,17 @@ replaced_svg_sides(
 	float number;
 	size_t side;
 	int unresolved;
-	int width_numbered;
+	int horizontal;
+	int leading;
+	int numbered;
+
+	/* The side whose number lets the other be auto where its var() gave nothing: the width in horizontal writing, else the height. */
+	horizontal = box->physical_style == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+	leading = horizontal ? 0 : 1;
+	numbered = replaced_svg_side(box, leading) > 0.0f;
 
 	/* Each side in turn, in the attributes' order. */
 	unresolved = 0;
-	width_numbered = 0;
 	for (side = 0; side < 2U; side++) {
 		sides[side] = 0;
 		number = replaced_svg_side(box, (int)side);
@@ -812,8 +821,6 @@ replaced_svg_sides(
 			if (number > 1000000.0f)
 				number = 1000000.0f;
 			sides[side] = layout_from_px(number);
-			if (side == 0U && box->physical_style == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-				width_numbered = 1;
 			continue;
 		}
 
@@ -825,8 +832,8 @@ replaced_svg_sides(
 		if (side == 1U)
 			length = &physical->height;
 		if (number < 0.0f && length->unit != CSS_UNIT_PX) {
-			/* Beside a width a var() gave in horizontal writing, a height whose var() gave nothing is only auto. */
-			if (side == 0U || !width_numbered)
+			/* Beside a number for the leading side, the other side whose var() gave nothing is only auto. */
+			if ((int)side == leading || !numbered)
 				unresolved = 1;
 			continue;
 		}

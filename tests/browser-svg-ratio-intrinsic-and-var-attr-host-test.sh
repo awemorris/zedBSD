@@ -60,6 +60,7 @@ cat > "$work/page.html" <<'PAGE'
 <div id="u1" style="width:200px;--n:40"><svg width="var(--n)" height="var(--zz)" viewBox="0 0 40 20" style="width:50%;aspect-ratio:auto 3"></svg></div>
 <div id="u2" style="width:200px;--l:40px"><svg width="var(--l)" height="var(--zz)" viewBox="0 0 40 20" style="width:50%;aspect-ratio:auto 3"></svg></div>
 <div id="u3" style="width:200px;--n:40"><svg width="var(--n)" height="var(--zz)" viewBox="0 0 40 20" style="max-width:20px"></svg></div>
+<div id="u4" style="width:200px;--n:40"><svg width="var(--none)" height="var(--n)" viewBox="0 0 40 20" style="writing-mode:vertical-rl;max-width:20px"></svg></div>
 <div id="f1" style="width:200px;display:flex;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:auto"></svg></div>
 <div id="f2" style="width:200px;height:90px;display:flex;flex-direction:column;align-items:start;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:auto"></svg></div>
 <div id="f3" style="width:200px;display:flex;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:60px"></svg></div>
@@ -126,6 +127,7 @@ SVG r4 4285.7x100.0
 SVG u1 100.0x50.0
 SVG u2 100.0x50.0
 SVG u3 20.0x10.0
+SVG u4 20.0x10.0
 SVG f1 40.0x30.0
 SVG f2 40.0x30.0
 SVG f3 80.0x60.0
