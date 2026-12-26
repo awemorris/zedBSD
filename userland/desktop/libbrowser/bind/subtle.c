@@ -266,7 +266,7 @@ subtle_own_object(
 	key = vm_key_from_ascii(realm->heap, name);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	found = vm_object_get_own(object, key, &property);
+	found = vm_object_get_own(realm->heap, object, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)

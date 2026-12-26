@@ -1335,7 +1335,7 @@ spread_iterators_intact(
 	key = vm_key_from_ascii(realm->heap, "next");
 	if (key == VM_VALUE_EMPTY)
 		return 0;
-	found = vm_object_get_own(object, key, &property);
+	found = vm_object_get_own(realm->heap, object, key, &property);
 	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || *property.value != vm_value_cell(next))
 		return 0;
 
@@ -1346,7 +1346,7 @@ spread_iterators_intact(
 	for (; object != NULL; object = object->prototype) {
 		if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
 			return 0;
-		found = vm_object_get_own(object, key, &property);
+		found = vm_object_get_own(realm->heap, object, key, &property);
 		if (found != 0)
 			return 0;
 	}
