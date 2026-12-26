@@ -6267,6 +6267,8 @@ box_fonts_prepare_box(
 		if (box->kind == LAYOUT_TEXT && box->text != NULL && box->text_length != 0)
 			text_want_faces(tree->text, &font, box->text, box->text_length);
 		if (box->marker_length != 0) {
+			if (box->marker_style != NULL)
+				layout_font_of(tree, box->marker_style, &font);
 			text_want_faces(tree->text, &font, box->marker, box->marker_length);
 			text_want_faces(tree->text, &font, &space, 1);
 		}
@@ -7425,19 +7427,27 @@ box_marker_target(
 	/* The marker goes on the first line of the item: its own when its children are inline, otherwise that of its first block. */
 	box = item;
 	while (!box->children_inline && box->first_child != NULL) {
-		/* Skips leading list-item pseudo-elements so they do not hide the host item's own marker. */
+		/* Skips leading list-item pseudo-elements, floats and out-of-flow boxes so they do not hide the host item's own marker. */
 		child = box->first_child;
 		while (child != NULL &&
-		       child->pseudo != CSS_PSEUDO_ELEMENT_NONE &&
-		       child->style->display == CSS_DISPLAY_LIST_ITEM)
+		       ((child->pseudo != CSS_PSEUDO_ELEMENT_NONE &&
+			 child->style->display == CSS_DISPLAY_LIST_ITEM) ||
+			child->out_of_flow ||
+			child->floating != CSS_FLOAT_NONE))
 			child = child->next;
 
-		/* Stops when no non-pseudo child remains to carry the marker. */
+		/* Stops when no in-flow non-pseudo child remains to carry the marker. */
 		if (child == NULL)
 			break;
 
-		/* A nested list item keeps its own marker. */
-		if (child->style->display == CSS_DISPLAY_LIST_ITEM)
+		/* A nested list item, table, flex or grid container keeps the outer marker on the outer list item. */
+		if (child->style->display == CSS_DISPLAY_LIST_ITEM ||
+		    child->style->display == CSS_DISPLAY_TABLE ||
+		    child->style->display == CSS_DISPLAY_INLINE_TABLE ||
+		    child->style->display == CSS_DISPLAY_FLEX ||
+		    child->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		    child->style->display == CSS_DISPLAY_GRID ||
+		    child->style->display == CSS_DISPLAY_INLINE_GRID)
 			break;
 
 		/* The marker moves one block down. */

@@ -512,6 +512,8 @@ static void list_gradient_scale(const struct css_gradient *gradient, float facto
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_floats(struct list_walk *walk, const struct layout_box *block, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, size_t from, size_t to);
+static int list_marker_baseline(const struct layout_box *box, int vertical, int depth, layout_unit *baseline);
+static void list_block_marker(struct list_walk *walk, const struct layout_box *box);
 static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
 static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
@@ -3411,6 +3413,14 @@ list_box_own(
 	if (clips)
 		list_clip(walk, box);
 
+	/* Paints an outside marker carried by a block that has no lines of its own (such as a list item wrapping a nested list or replaced block). */
+	if (box->marker_length != 0 &&
+	    box->line_count == 0 &&
+	    !box->style->list_style_inside &&
+	    walk->inline_turn == NULL &&
+	    (part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE))
+		list_block_marker(walk, box);
+
 	/* One phase of a block of a flow paints that phase of its content. */
 	if (part == LIST_FLOW_BLOCKS || part == LIST_FLOW_FLOATS || part == LIST_FLOW_INLINE) {
 		list_flow(walk, box, layer, depth, part);
@@ -5258,6 +5268,173 @@ list_block_turn(
 	const struct layout_box *block)
 {
 	return block == walk->inline_block ? walk->inline_turn : NULL;
+}
+
+/* Finds the baseline coordinate of the first in-flow line or replaced block inside a list item, for placing its outside marker. */
+static int
+list_marker_baseline(
+	const struct layout_box *box,
+	int vertical,
+	int depth,
+	layout_unit *baseline)
+{
+	const struct layout_box *child;
+	const struct layout_line *line;
+	layout_unit content_left;
+	layout_unit content_top;
+	int found;
+
+	/* Guards against deep trees. */
+	if (depth >= 64)
+		return 0;
+
+	/* Searches in-flow children in document order. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+			continue;
+
+		/* Skips leading list-item pseudo-elements so the host item aligns to its own content. */
+		if (child->pseudo != CSS_PSEUDO_ELEMENT_NONE && child->style->display == CSS_DISPLAY_LIST_ITEM)
+			continue;
+
+		/* Uses the first line's baseline when the child has laid out lines. */
+		if (child->line_count != 0) {
+			line = &child->lines[0];
+			if (vertical == 2) {
+				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
+				*baseline = content_left + line->y + line->baseline;
+			} else if (vertical != 0) {
+				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
+				*baseline = content_left + line->y + line->height - line->baseline;
+			} else {
+				content_top = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP];
+				*baseline = content_top + line->y + line->baseline;
+			}
+
+			/* Reports the baseline found on this child's first line. */
+			return 1;
+		}
+
+		/* Uses a replaced block's or control's baseline when no line precedes it. */
+		if (child->replaced || child->control != DOM_CONTROL_NONE) {
+			if (vertical != 0) {
+				content_left = child->x + child->border[CSS_LEFT] + child->padding[CSS_LEFT];
+				*baseline = content_left + child->width / 2;
+			} else {
+				content_top = child->y + child->border[CSS_TOP] + child->padding[CSS_TOP];
+				if (child->has_baseline)
+					*baseline = content_top + child->control_baseline;
+				else
+					*baseline = content_top + child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+			}
+
+			/* Reports the baseline found on this replaced or control block. */
+			return 1;
+		}
+
+		/* Recurses into block descendants. */
+		found = list_marker_baseline(child, vertical, depth + 1, baseline);
+		if (found != 0)
+			return 1;
+	}
+
+	/* Reports that no descendant line or replaced block was found. */
+	return 0;
+}
+
+/* Paints an outside marker stored on a list item that has no lines of its own, aligned to its first descendant baseline. */
+static void
+list_block_marker(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_box *owner;
+	const struct css_style *marker_style;
+	struct layout_fragment fragment;
+	struct text_font font;
+	struct text_glyph glyph;
+	struct text_metrics metrics;
+	layout_unit content_left;
+	layout_unit content_top;
+	layout_unit baseline;
+	layout_unit marker_x;
+	layout_unit marker_y;
+	layout_unit width;
+	layout_unit gap;
+	size_t index;
+	int vertical;
+	int found;
+	int error;
+
+	/* Resolves the owning list item and its ::marker style when present. */
+	owner = box;
+	while (owner != NULL && owner->style->display != CSS_DISPLAY_LIST_ITEM)
+		owner = owner->parent;
+	if (owner == NULL)
+		owner = box;
+	marker_style = owner->marker_style != NULL ? owner->marker_style : owner->style;
+
+	/* Selects the marker's font and measures its glyph advances. */
+	list_style_font(walk, marker_style, &font);
+	width = 0;
+	for (index = 0; index < box->marker_length; index++) {
+		error = text_glyph(walk->text, &font, box->marker[index], 0, &glyph);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		width += glyph.advance_units;
+	}
+
+	/* Measures the space separating the outside marker from the content edge. */
+	error = text_glyph(walk->text, &font, 0x20U, 0, &glyph);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	gap = glyph.advance_units;
+
+	/* Reads the font metrics for the marker fragment and empty-item fallback. */
+	error = text_font_metrics(walk->text, &font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+
+	/* Builds the marker fragment from the list item's marker buffer and style. */
+	memset(&fragment, 0, sizeof(fragment));
+	fragment.box = (struct layout_box *)box;
+	fragment.text = box->marker;
+	fragment.length = box->marker_length;
+	fragment.font = font;
+	fragment.color = marker_style->text_fill_set ? marker_style->text_fill_color : marker_style->paint_color;
+	fragment.width = width;
+	fragment.ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	fragment.descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+
+	/* Computes the box's content origin and finds the first descendant baseline. */
+	content_left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	content_top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	vertical = box->vertical_inline;
+	found = list_marker_baseline(box, vertical, 0, &baseline);
+	if (found == 0) {
+		if (vertical != 0)
+			baseline = content_left + box->width / 2;
+		else
+			baseline = content_top + fragment.ascent;
+	}
+
+	/* Places the marker outside the start edge in the active writing mode. */
+	if (vertical == 2) {
+		marker_y = content_top + box->height + width + gap;
+		list_fragment(walk, &fragment, baseline, marker_y, 2);
+	} else if (vertical != 0) {
+		marker_y = content_top - (width + gap);
+		list_fragment(walk, &fragment, baseline, marker_y, 1);
+	} else {
+		marker_x = content_left - (width + gap);
+		list_fragment(walk, &fragment, marker_x, baseline, 0);
+	}
 }
 
 /* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
