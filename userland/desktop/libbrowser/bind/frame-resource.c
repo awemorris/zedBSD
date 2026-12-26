@@ -735,6 +735,7 @@ frame_follow_prepare(
 	vm_value arguments[2];
 	vm_value proxy;
 	int is_object;
+	size_t mark;
 	int status;
 	int error;
 
@@ -758,6 +759,12 @@ frame_follow_prepare(
 		follow->registered++;
 	}
 
+	/* The maker's arguments and result are pinned while it is made. */
+	mark = vm_pin_enter(follow->heap);
+	vm_pin_local(follow->heap, &arguments[0]);
+	vm_pin_local(follow->heap, &arguments[1]);
+	vm_pin_local(follow->heap, &proxy);
+
 	/* The parent's prelude makes it, of the element and the window it follows. */
 	status = bind_wrap(parent, &element->node, &arguments[0]);
 	if (status == 0) {
@@ -766,16 +773,16 @@ frame_follow_prepare(
 	}
 
 	/* The load goes on without it when it cannot be made. */
-	if (status != 0) {
+	is_object = status == 0 && vm_value_is_object(proxy);
+	if (is_object)
+		follow->roots[2] = vm_value_as_cell(proxy);
+	vm_pin_leave(follow->heap, mark);
+	if (status != 0)
 		parent->realm->exception = VM_VALUE_UNDEFINED;
-		return;
-	}
-	is_object = vm_value_is_object(proxy);
 	if (!is_object)
 		return;
 
 	/* Succeeded: the window can be turned into the proxy. */
-	follow->roots[2] = vm_value_as_cell(proxy);
 	follow->realm = retired->realm;
 }
 

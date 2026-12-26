@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks the window a script kept of an iframe as the frame moves between
 # documents, on the Linux host, with the frames on the page's thread and on
-# their own (--threads).  The window of a blank, this origin's, a data: and a
+# their own (--threads), and with each mode of the JavaScript compiler.  The window of a blank, this origin's, a data: and a
 # sandboxed document goes on being the frame's window when the frame moves to a
 # page of another origin, and takes messages wherever the frame goes; once the
 # frame is removed it is closed, keeps one Location and takes only a location.
@@ -128,6 +128,16 @@ function removed(name, w) {
   removed('S removed', w);
   [f, w] = await make(S + 'child.html?15');
   await go(f, DATA); await row('S>data', f, w);
+  f.remove();
+  // An object whose prototype is the window, and collections keyed by it, made before the move, in warmed loops.
+  [f, w] = await make(S + 'child.html?16');
+  var o = Object.create(w), map = new Map([[w, 'map']]), set = new Set([w]), weak = new WeakMap([[w, 'weak']]);
+  var read = () => o.tag, seen = '', i;
+  for (i = 0; i < 3000; i++) { o.own = i; seen = read() + ' ' + o.own; }
+  L('keyed before', seen);
+  await go(f, X + 'child.html?17');
+  for (i = 0; i < 3000; i++) { o.own = i; seen = o.own + ' ' + (Object.getPrototypeOf(o) === f.contentWindow); }
+  L('keyed after', map.get(f.contentWindow), set.has(f.contentWindow), weak.get(f.contentWindow), seen);
   L('end');
 })();
 </script>"""
@@ -201,6 +211,8 @@ CHK S>X>S>X same true frames true answer c13 source-is-current true source-is-ke
 CHK S>X location same true frames true answer c14 source-is-current true source-is-kept true closed false
 CHK S removed closed true location-same true href throws SecurityError self true length 0 parent null post sent set throws SecurityError go set
 CHK S>data same true frames true answer data source-is-current true source-is-kept true closed false
+CHK keyed before c16 2999
+CHK keyed after map true weak 2999 true
 CHK end
 EOF
 
@@ -220,6 +232,13 @@ run() {
 }
 run one-thread
 run threads --threads
+
+# The same with the compiler off and up to its two tiers.
+for jit in 0 1 2; do
+	BROWSER_JIT=$jit
+	export BROWSER_JIT
+	run "jit$jit"
+done
 
 if [ "$failed" -eq 0 ]; then
 	echo "browser-frame-window-host-test: PASS"

@@ -4107,7 +4107,7 @@ prelude_frame_global(
 
 	UNUSED_PARAMETER(this_value);
 	child = prelude_frame_window(realm, args, count);
-	*result = child != NULL && !child->detached ? vm_value_cell(child->realm->global) : VM_VALUE_NULL;
+	*result = child != NULL && !child->detached ? vm_value_cell(child->realm->shown) : VM_VALUE_NULL;
 	return 0;
 }
 

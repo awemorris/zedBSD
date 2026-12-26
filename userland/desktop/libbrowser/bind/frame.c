@@ -261,7 +261,7 @@ bind_window_view(
 	if (viewer->window_wrapper == NULL)
 		return frame_view_refused(realm);
 	call_realm = viewer->realm;
-	argument = vm_value_cell(target->realm->global);
+	argument = vm_value_cell(target->realm->shown);
 	status = vm_call(call_realm, vm_value_cell(viewer->window_wrapper), VM_VALUE_UNDEFINED, &argument, 1, result);
 	if (status == VM_THROWN) {
 		call_realm->exception = VM_VALUE_UNDEFINED;
@@ -283,7 +283,7 @@ frame_view_valid(
 	vm_value value,
 	struct bind_window *target)
 {
-	return vm_value_is_object(value) && value != vm_value_cell(target->realm->global);
+	return vm_value_is_object(value) && value != vm_value_cell(target->realm->shown);
 }
 
 /* Throws what a script sees when its window may not be shown the other (in the realm of the script that asked). */
