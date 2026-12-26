@@ -2171,10 +2171,8 @@ hit_reach_box(
 		hit_reach_add(from, to, top, bottom);
 	}
 
-	/* A block the painting maps is searched where the map puts its points; only a block maps what is inside it. */
-	own_map = 0;
-	if (block)
-		own_map = layout_paint_map(box, &map);
+	/* A box the painting maps (a block, or a replaced piece, which may hold boxes as an svg holds a foreignObject's) is searched where the map puts its points. */
+	own_map = layout_paint_map(box, &map);
 
 	/* Content a block clips up and down, with no margin to its clip, is not hit outside its border box. */
 	cut = 0;
@@ -2218,7 +2216,7 @@ hit_reach_box(
 		}
 	}
 
-	/* A block the painting maps is hit where no run of its own coordinates tells. */
+	/* A box the painting maps is hit where no run of its own coordinates tells. */
 	if (own_map) {
 		*top = INT32_MIN;
 		*bottom = INT32_MAX;
