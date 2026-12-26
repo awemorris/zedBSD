@@ -812,8 +812,10 @@ caller's own permissions decide what it may read and write. It edits a private
 copy and installs the very bytes it checked, as a new file renamed over the old
 one, so a half-written `/etc/sudoers` is never read. The new `/etc/sudoers` is
 root's, group 0, mode 0440; another file named with `-f` keeps its owner, group
-and mode. A symbolic link is followed and stays. One editor at a time holds
-`/run/sudo/visudo.lock`, and the copy is in `/run/sudo`, which only root
+and mode. A symbolic link is followed and stays. The file itself is locked
+while it is edited, and checked after the lock to be still the one at its
+name; a file that was not there is linked to its name, so that one made
+meanwhile is not replaced. Root's copy is in `/run/sudo`, which only root
 reaches ([visudo(8)](../../userland/base/sudo/visudo.8)).
 
 ## Security keys for applications

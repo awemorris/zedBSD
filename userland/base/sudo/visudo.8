@@ -2,11 +2,11 @@
 .SH NAME
 visudo \- edit the rules of sudo
 .SH SYNOPSIS
-\fBvisudo\fR [\fB\-c\fR] [\fB\-f\fR \fIfile\fR]
+\fBvisudo\fR [\fB\-c\fR] [\fB\-f\fR \fIfile\fR | \fIfile\fR]
 .SH DESCRIPTION
 \fBvisudo\fR edits \fB/etc/sudoers\fR (see \fBsudoers\fR(5)) and installs what the editor left only after checking it. It is not set\-user\-ID: what the caller may read and write decides what it may do, so editing \fB/etc/sudoers\fR takes \fBroot\fR, as with \fBsudo visudo\fR.
 .PP
-It locks the file, copies it to a private file and runs the editor on the copy. When there is no file, the copy begins with the built\-in rule written out: \fBroot\fR and the group \fBwheel\fR may run anything. After the editor, the text is checked. A wrong line is shown with its number, and \fBvisudo\fR asks \fBWhat now?\fR
+It locks the file it edits, so that another \fBvisudo\fR of the same file says the file is busy, while other files can be edited meanwhile. Then it copies the file to a private file of a new name and runs the editor on the copy. When there is no \fB/etc/sudoers\fR, the copy begins with the built\-in rule written out: \fBroot\fR and the group \fBwheel\fR may run anything. Another file that is not there begins empty. A file that was not there is made only when the editor wrote the copy. After the editor, the text is checked. A wrong line is shown with its number, and \fBvisudo\fR asks \fBWhat now?\fR
 .TP
 \fBe\fR
 Edit the text again.
@@ -28,7 +28,7 @@ If the editor cannot be started, or a signal ends it, the file is left as it was
 Check only. Without \fB\-f\fR, \fB/etc/sudoers\fR is checked as \fBsudo\fR takes it, its owner and mode as well as its lines; with \fB\-f\fR, the lines of the file.
 .TP
 \fB\-f\fR \fIfile\fR
-Edit or check \fIfile\fR instead of \fB/etc/sudoers\fR.
+Edit or check \fIfile\fR instead of \fB/etc/sudoers\fR. The file may also be given alone, without \fB\-f\fR.
 .SH ENVIRONMENT
 .TP
 SUDO_EDITOR, VISUAL, EDITOR
@@ -38,11 +38,8 @@ The editor: the first of the three that is not empty, split into words at blanks
 .I /etc/sudoers
 The rules.
 .TP
-.I /run/sudo/visudo.lock
-Held while a file is edited, so that one \fBvisudo\fR edits at a time.
-.TP
-.I /run/sudo/sudoers.edit
-The copy the editor works on. A caller who is not \fBroot\fR gets a copy beside the file instead. When the file cannot be written, the copy is kept and named.
+.I /run/sudo/sudoers.XXXXXX
+The copy the editor works on, with a new name each time. A caller who is not \fBroot\fR gets a copy beside the file instead. When the file cannot be written, or another made it meanwhile, the copy is kept and named.
 .SH EXIT STATUS
 .TP
 0

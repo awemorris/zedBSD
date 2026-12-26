@@ -26,15 +26,21 @@ extern uid_t sudo_test_owner;
 extern gid_t sudo_test_group;
 #define syslog(...) ((void)0)
 EOT
+# visudo.c's lock goes through the test, which can move the file just before it.
+cat > "$out/visudo-lock.h" <<'EOT' || exit 2
+#include <sys/file.h>
+int sudo_test_flock(int, int);
+#define flock(descriptor, operation) sudo_test_flock(descriptor, operation)
+EOT
 defines="-DSUDOERS_PATH=sudo_test_sudoers -DSUDOERS_OWNER=sudo_test_owner -DSUDOERS_GROUP=sudo_test_group
     -DREMEMBER_DIRECTORY=sudo_test_memory -DREMEMBER_OWNER=sudo_test_owner -DVISUDO_DEFAULT_EDITOR=sudo_test_editor"
 objects=
 for source in visudo remember sudoers-read sudoers-parse; do
 	object=$out/$source.o
-	main=
-	[ "$source" = visudo ] && main=-Dmain=visudo_main
+	only=
+	[ "$source" = visudo ] && only="-Dmain=visudo_main -include $out/visudo-lock.h"
 	# shellcheck disable=SC2086
-	${CC:-cc} $flags $defines $main -include "$out/visudo-stand-ins.h" -c "userland/base/sudo/$source.c" -o "$object" ||
+	${CC:-cc} $flags $defines -include "$out/visudo-stand-ins.h" $only -c "userland/base/sudo/$source.c" -o "$object" ||
 		{ echo "sudo-visudo-host-test: FAIL (build)"; exit 2; }
 	objects="$objects $object"
 done

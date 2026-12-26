@@ -334,9 +334,9 @@ int remember_forget(const struct remember_key *key);
 int remember_forget_all(uid_t uid);
 
 /*
- * Opens the directory of the records, making it first when create says; private
- * also asks that no one else may reach it.  Returns the descriptor, or -1 with
- * errno.
+ * Opens the directory of the records, which visudo also keeps root's copy in,
+ * making it first when create says; private also asks that no one else may
+ * reach it.  Returns the descriptor, or -1 with errno.
  */
 int remember_open_directory(int create, int private);
 

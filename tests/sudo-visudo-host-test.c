@@ -9,8 +9,8 @@
  * Host test of visudo (visudo.c): each case runs it in a process of its own,
  * with an editor that is a shell script of the test and the answers on its
  * standard input, and looks at the exit status, what it says, and the files.
- * The file of rules, its owner and group, /run/sudo and the default editor
- * are the test's.  The expected values are worked out from the manual page.
+ * The file of rules, its owner and group, /run/sudo, the default editor and
+ * visudo's lock are the test's.  The expected values are worked out from the manual page.
  *
  *   sudo-visudo-host-test WORKDIR
  *
@@ -44,6 +44,7 @@ uid_t sudo_test_owner;
 gid_t sudo_test_group;
 
 int visudo_main(int argc, char **argv);
+int sudo_test_flock(int descriptor, int operation);
 
 static int checks;
 static int failures;
@@ -51,6 +52,8 @@ static const char *work;
 static char out_text[TEXT_MAX];
 static char err_text[TEXT_MAX];
 static gid_t other_group;	/* a group of the tester's besides the first, or the first */
+static const char *move_from;	/* a file moved to move_to just before the lock, or NULL */
+static const char *move_to;
 
 static const char good_one[] = "root ALL=(ALL:ALL) ALL\n";
 static const char good_two[] = "root ALL=(ALL:ALL) ALL\nkei ALL=ALL\n";
@@ -73,6 +76,7 @@ static int run(const char *input, const char *first, const char *second, const c
 static int said(const char *text);
 static int printed(const char *text);
 static int left_over(const char *directory);
+static const char *copy_of(void);
 static void test_template(void);
 static void test_install(void);
 static void test_unchanged(void);
@@ -142,6 +146,16 @@ main(int argc, char **argv)
 	printf("sudo-visudo-host-test: %d checks, %d failures\n", checks, failures);
 	printf("sudo-visudo-host-test: %s\n", failures == 0 ? "PASS" : "FAIL");
 	return failures == 0 ? 0 : 1;
+}
+
+/* The lock, after another visudo has put a new file at the name, when the case asks. */
+int
+sudo_test_flock(int descriptor, int operation)
+{
+	if (move_from != NULL && rename(move_from, move_to) != 0)
+		return -1;
+	move_from = NULL;
+	return flock(descriptor, operation);
 }
 
 static void
@@ -425,7 +439,27 @@ left_over(const char *directory)
 	return found;
 }
 
-/* A file that is not there begins with the built-in rule. */
+/* The name in the work directory of a copy left in /run/sudo, or "run/sudo/none". */
+static const char *
+copy_of(void)
+{
+	static char name[512];
+	struct dirent *entry;
+	DIR *stream;
+
+	(void)strcpy(name, "run/sudo/none");
+	stream = opendir(path_of("run/sudo"));
+	if (stream == NULL)
+		return name;
+	while ((entry = readdir(stream)) != NULL) {
+		if (strncmp(entry->d_name, "sudoers.", 8) == 0)
+			(void)snprintf(name, sizeof(name), "run/sudo/%s", entry->d_name);
+	}
+	(void)closedir(stream);
+	return name;
+}
+
+/* /etc/sudoers that is not there begins with the built-in rule, made once the copy is written. */
 static void
 test_template(void)
 {
@@ -437,16 +471,27 @@ test_template(void)
 	size_t i;
 	struct stat status;
 
+	/* An editor that writes nothing makes nothing. */
 	start();
-	editor_is("edit", "cp \"$f\" \"$W/seen\"; stat -c %a \"$f\" > \"$W/count\"");
+	editor_is("edit", "cp \"$f\" \"$W/seen\"");
+	CHECK(run("", NULL, NULL, NULL) == 0);
+	CHECK(printed("unchanged"));
+	CHECK(strstr(read_file("seen"), "%wheel") != NULL);
+	CHECK(!exists("etc/sudoers"));
+	CHECK(!exists(copy_of()));
+
+	/* One that writes the same text again makes the file. */
+	start();
+	editor_is("edit", "cp \"$f\" \"$W/seen\"; stat -c %a \"$f\" > \"$W/count\"; cat \"$W/seen\" > \"$f\"");
 	CHECK(run("", NULL, NULL, NULL) == 0);
 	text = read_file("etc/sudoers");
 	CHECK(holds("seen", text));
 	/* The copy is in /run/sudo and the caller's alone; /run/sudo is made private. */
-	CHECK(strstr(read_file("log"), "/run/sudo/sudoers.edit") != NULL);
+	CHECK(strstr(read_file("log"), "/run/sudo/sudoers.") != NULL);
 	CHECK(holds("count", "600\n"));
 	CHECK((status_of("run/sudo").st_mode & 0777) == 0700);
-	CHECK(!exists("run/sudo/sudoers.edit"));
+	CHECK(!exists(copy_of()));
+	CHECK(!left_over("etc"));
 	status = status_of("etc/sudoers");
 	CHECK(S_ISREG(status.st_mode) && (status.st_mode & 07777) == 0440);
 	CHECK(status.st_uid == sudo_test_owner && status.st_gid == sudo_test_group);
@@ -491,7 +536,7 @@ test_install(void)
 	CHECK(after.st_ino != before.st_ino);
 	CHECK((after.st_mode & 07777) == 0440);
 	CHECK(after.st_uid == sudo_test_owner && after.st_gid == sudo_test_group);
-	CHECK(!exists("run/sudo/sudoers.edit"));
+	CHECK(!exists(copy_of()));
 	CHECK(!left_over("etc"));
 	CHECK(!said("What now?"));
 
@@ -526,7 +571,7 @@ test_unchanged(void)
 	CHECK(run("", NULL, NULL, NULL) == 0);
 	CHECK(printed("unchanged"));
 	CHECK(status_of("etc/sudoers").st_ino == before.st_ino);
-	CHECK(!exists("run/sudo/sudoers.edit"));
+	CHECK(!exists(copy_of()));
 
 	/* Another mode, a second name, another group: put right. */
 	start();
@@ -572,7 +617,7 @@ test_question(void)
 	CHECK(said("What now? "));
 	CHECK(!said("Options are:"));
 	CHECK(holds("etc/sudoers", good_one));
-	CHECK(!exists("run/sudo/sudoers.edit"));
+	CHECK(!exists(copy_of()));
 
 	start();
 	sudoers_put(good_one, 0440);
@@ -682,11 +727,56 @@ test_named(void)
 	CHECK(printed("unchanged"));
 	CHECK(status_of("other").st_ino == before.st_ino);
 
+	/* A new file begins empty, and is not made by an editor that writes nothing. */
 	start();
-	editor_is("edit", ":");
+	editor_is("edit", "cp \"$f\" \"$W/seen\"");
 	CHECK(run("", "-f", file, NULL) == 0);
+	CHECK(printed("unchanged"));
+	CHECK(holds("seen", ""));
+	CHECK(!exists("other"));
+
+	/* Writing it, even with nothing, makes it. */
+	editor_is("edit", ": > \"$f\"");
+	CHECK(run("", "-f", file, NULL) == 0);
+	CHECK(holds("other", ""));
 	CHECK((status_of("other").st_mode & 07777) == 0440);
-	CHECK(strstr(read_file("other"), "%wheel") != NULL);
+	CHECK(status_of("other").st_gid == getgid());
+
+	start();
+	editor_is("edit", "printf 'root ALL=(ALL:ALL) ALL\\n' > \"$f\"");
+	CHECK(run("", "-f", file, NULL) == 0);
+	CHECK(holds("other", good_one));
+	CHECK((status_of("other").st_mode & 07777) == 0440);
+	CHECK(status_of("other").st_nlink == 1);
+	CHECK(!left_over("."));
+
+	/* A wrong text in a new file: x makes nothing. */
+	start();
+	editor_is("edit", "printf 'nonsense\\n' > \"$f\"");
+	CHECK(run("x\n", "-f", file, NULL) == 1);
+	CHECK(!exists("other"));
+
+	/* A file made while the editor ran is not replaced. */
+	start();
+	editor_is("edit", "printf 'root ALL=(ALL:ALL) ALL\\nkei ALL=ALL\\n' > \"$f\"; "
+	    "printf 'root ALL=(ALL:ALL) ALL\\n' > \"$W/other\"");
+	CHECK(run("", "-f", file, NULL) == 1);
+	CHECK(said("busy, try again later"));
+	CHECK(said("run/sudo/sudoers."));
+	CHECK(holds(copy_of(), good_two));
+	CHECK(holds("other", good_one));
+	CHECK(!left_over("."));
+
+	/* The file given without -f is the same. */
+	start();
+	write_file("other", good_one, 0640);
+	editor_is("edit", "printf 'root ALL=(ALL:ALL) ALL\\nkei ALL=ALL\\n' > \"$f\"");
+	CHECK(run("", file, NULL, NULL) == 0);
+	CHECK(holds("other", good_two));
+	CHECK((status_of("other").st_mode & 07777) == 0640);
+	CHECK(run("", "-c", file, NULL) == 0);
+	CHECK(printed("other: parsed OK"));
+	CHECK(!exists("etc/sudoers"));
 
 	/* /etc/sudoers by -f is /etc/sudoers. */
 	start();
@@ -715,7 +805,7 @@ test_links(void)
 	/* A link to nothing: the file is made where it points. */
 	start();
 	CHECK(symlink(path_of("other"), path_of("etc/sudoers")) == 0);
-	editor_is("edit", ":");
+	editor_is("edit", "cp \"$f\" \"$W/seen\"; cat \"$W/seen\" > \"$f\"");
 	CHECK(run("", NULL, NULL, NULL) == 0);
 	CHECK(S_ISLNK(status_of("etc/sudoers").st_mode));
 	CHECK(S_ISREG(status_of("other").st_mode));
@@ -806,8 +896,9 @@ test_editors(void)
 	(void)snprintf(value, sizeof(value), "  sh \t %s  one two ", path_of("edit"));
 	variables(NULL, NULL, value);
 	CHECK(run("", NULL, NULL, NULL) == 0);
-	(void)snprintf(value, sizeof(value), "one two %s/run/sudo/sudoers.edit\n", work);
-	CHECK(holds("log", value));
+	(void)snprintf(value, sizeof(value), "one two %s/run/sudo/sudoers.", work);
+	CHECK(strncmp(read_file("log"), value, strlen(value)) == 0);
+	CHECK(strlen(read_file("log")) == strlen(value) + 7);
 
 	/* No variable, blanks alone, or a program that is not there: the default one. */
 	start();
@@ -829,7 +920,7 @@ test_editors(void)
 	CHECK(run("", NULL, NULL, NULL) == 1);
 	CHECK(said("cannot run the editor"));
 	CHECK(holds("etc/sudoers", good_one));
-	CHECK(!exists("run/sudo/sudoers.edit"));
+	CHECK(!exists(copy_of()));
 
 	/* One that may not be run is not replaced by the default. */
 	start();
@@ -855,26 +946,47 @@ test_editors(void)
 	CHECK(run("", NULL, NULL, NULL) == 1);
 	CHECK(said("signal 15"));
 	CHECK(holds("etc/sudoers", good_one));
-	CHECK(!exists("run/sudo/sudoers.edit"));
+	CHECK(!exists(copy_of()));
 }
 
-/* One visudo at a time. */
+/* One visudo of a file at a time, and others of other files meanwhile. */
 static void
 test_lock(void)
 {
+	char file[4096];
+	char moved[4096];
+	static char names[4096];
 	int descriptor;
 
 	start();
 	sudoers_put(good_one, 0440);
-	CHECK(mkdir(path_of("run/sudo"), 0700) == 0);
-	descriptor = open(path_of("run/sudo/visudo.lock"), O_RDWR | O_CREAT, 0600);
+	write_file("other", good_one, 0600);
+	(void)snprintf(file, sizeof(file), "%s", path_of("other"));
+	descriptor = open(path_of("etc/sudoers"), O_RDONLY);
 	CHECK(descriptor >= 0 && flock(descriptor, LOCK_EX) == 0);
 	editor_is("edit", ":");
 	CHECK(run("", NULL, NULL, NULL) == 1);
 	CHECK(said("busy, try again later"));
 	CHECK(!exists("log"));
+	CHECK(run("", "-f", file, NULL) == 0);
+	CHECK(exists("log"));
 	(void)close(descriptor);
 	CHECK(run("", NULL, NULL, NULL) == 0);
+
+	/* A new file put at the name between the open and the lock: nothing is edited. */
+	start();
+	sudoers_put(good_one, 0440);
+	write_file("other", good_two, 0440);
+	(void)snprintf(names, sizeof(names), "%s", path_of("etc/sudoers"));
+	(void)snprintf(moved, sizeof(moved), "%s", path_of("other"));
+	move_from = moved;
+	move_to = names;
+	editor_is("edit", "printf 'root ALL=(ALL:ALL) ALL\\n' > \"$f\"");
+	CHECK(run("", NULL, NULL, NULL) == 1);
+	move_from = NULL;
+	CHECK(said("busy, try again later"));
+	CHECK(!exists("log"));
+	CHECK(holds("etc/sudoers", good_two));
 }
 
 /* Without /run/sudo, a caller who is not root edits a copy beside the file. */
@@ -931,8 +1043,8 @@ test_failures(void)
 	editor_is("edit", "printf 'root ALL=(ALL:ALL) ALL\\nkei ALL=ALL\\n' > \"$f\"; chmod 0500 \"$W/etc/closed\"");
 	CHECK(run("", "-f", file, NULL) == 1);
 	CHECK(said("cannot write"));
-	CHECK(said("run/sudo/sudoers.edit"));
-	CHECK(holds("run/sudo/sudoers.edit", good_two));
+	CHECK(said("run/sudo/sudoers."));
+	CHECK(holds(copy_of(), good_two));
 	CHECK(holds("etc/closed/rules", good_one));
 	CHECK(chmod(path_of("etc/closed"), 0700) == 0);
 
@@ -953,10 +1065,12 @@ test_usage(void)
 {
 	start();
 	editor_is("edit", ":");
-	CHECK(run("", "extra", NULL, NULL) == 1);
-	CHECK(said("usage: visudo [-c] [-f file]"));
 	CHECK(run("", "-x", NULL, NULL) == 1);
-	CHECK(said("usage: visudo [-c] [-f file]"));
+	CHECK(said("usage: visudo [-c] [-f file | file]"));
+	CHECK(run("", "extra", "more", NULL) == 1);
+	CHECK(said("usage: visudo [-c] [-f file | file]"));
+	CHECK(run("", "-f", "one", "two") == 1);
+	CHECK(said("usage: visudo [-c] [-f file | file]"));
 	CHECK(run("", "-f", NULL, NULL) == 1);
 	CHECK(!exists("log"));
 	CHECK(!exists("etc/sudoers"));

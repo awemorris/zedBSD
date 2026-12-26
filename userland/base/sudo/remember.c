@@ -305,8 +305,8 @@ remember_forget_all(
 }
 
 /*
- * Opens the directory of the records, which visudo also keeps its lock and its
- * copy in, making it first when create says.  It must be root's and no link;
+ * Opens the directory of the records, which visudo also keeps root's copy in,
+ * making it first when create says.  It must be root's and no link;
  * private also asks that no one else may reach it.  Returns the descriptor, or
  * -1 with errno saying why (ENOENT: there is none).
  */

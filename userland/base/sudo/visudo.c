@@ -9,23 +9,24 @@
  * visudo: edits /etc/sudoers, or another file of rules, and installs what the
  * editor left only after checking it.
  *
- *   visudo [-f file]       edit
- *   visudo -c [-f file]    check only
+ *   visudo [-f file | file]       edit
+ *   visudo -c [-f file | file]    check only
  *
  * The program is not set-user-ID: what the caller may read and write decides
  * what it may do.
  *
  * A symbolic link is followed, and the file it names is edited; the link
- * stays.  The text is copied to a private file and the editor runs on the
- * copy: SUDO_EDITOR, VISUAL or EDITOR, split at blanks, else /usr/bin/vi.
- * The copy is /run/sudo/sudoers.edit under the lock of /run/sudo/visudo.lock;
- * a caller who cannot use /run/sudo, and is not root, gets a copy beside the
- * file and locks the file itself.  What the editor left is read once and
- * checked, and that very text is installed: a new file of the same directory
- * renamed over the old one, so the old one or the new one is always there.
- * /etc/sudoers becomes root's, group 0, mode 0440; another file keeps its
- * owner, group and mode.  About a wrong text the caller is asked: e edits it
- * again, x leaves the file as it was, Q installs it all the same.
+ * stays.  That file itself is locked while it is edited, and read under the
+ * lock.  The text is copied to a private file of a new name, in /run/sudo for
+ * root and beside the file for another, and the editor runs on the copy:
+ * SUDO_EDITOR, VISUAL or EDITOR, split at blanks, else /usr/bin/vi.  What the
+ * editor left is read once and checked, and that very text is installed: a
+ * new file of the same directory renamed over the old one, so the old one or
+ * the new one is always there.  A file that was not there begins empty (the
+ * built-in rule for /etc/sudoers) and is made only when the editor wrote the
+ * copy.  /etc/sudoers becomes root's, group 0, mode 0440; another file keeps
+ * its owner, group and mode.  About a wrong text the caller is asked: e edits
+ * it again, x leaves the file as it was, Q installs it all the same.
  *
  * The exit status is 0 when the file is as the caller asked (or the check
  * found no error), 1 otherwise.
@@ -50,9 +51,9 @@
 #define VISUDO_DEFAULT_EDITOR	"/usr/bin/vi"
 #endif
 
-/* The names of the lock and of root's copy in /run/sudo. */
-#define VISUDO_LOCK_NAME	"visudo.lock"
-#define VISUDO_COPY_NAME	"sudoers.edit"
+/* The names of the copies: in /run/sudo for root, beside the file for another (mkstemp). */
+#define VISUDO_COPY_NAME	"sudoers.XXXXXX"
+#define VISUDO_BESIDE_NAME	".visudo.XXXXXX"
 
 /* The most links followed to the file. */
 #define VISUDO_LINKS_MAX	40
@@ -60,7 +61,7 @@
 /* The first room of a text read whole; it grows as needed. */
 #define VISUDO_TEXT_FIRST	4096U
 
-/* The text a new file begins with: the built-in rule, written out. */
+/* The text a new /etc/sudoers begins with: the built-in rule, written out. */
 #define VISUDO_TEMPLATE \
 	"# /etc/sudoers: who may run what with sudo.  Edit it with visudo; see sudoers(5).\n" \
 	"#\n" \
@@ -84,8 +85,9 @@ struct visudo_file {
 	int exists;
 	int system;			/* it is /etc/sudoers */
 	struct stat status;		/* of the file, when it exists */
-	struct visudo_text original;	/* its text, or the template */
+	struct visudo_text original;	/* its text; the template or nothing when there is none */
 	char copy[PATH_MAX];		/* the file the editor works on */
+	struct stat copy_status;	/* of the copy, before the editor */
 };
 
 /* The rules of the text being checked, static because of their size. */
@@ -96,10 +98,11 @@ static int check_file(const char *name, int given);
 static int edit_file(const char *name);
 static int link_follow(const char *path, char *target, size_t size);
 static int directory_check(const char *path);
-static int original_read(struct visudo_file *file, int *descriptor);
+static int original_lock(struct visudo_file *file, int *descriptor);
 static int file_is_system(const struct visudo_file *file);
-static int file_lock(const struct visudo_file *file, int directory, int original);
-static int copy_make(struct visudo_file *file, int directory);
+static int original_read(struct visudo_file *file, int descriptor);
+static int copy_make(struct visudo_file *file);
+static int copy_written(const struct visudo_file *file);
 static int editor_run(const char *path);
 static void editor_child(char **words, char *path, int report);
 static int text_read(int descriptor, struct visudo_text *text);
@@ -122,7 +125,7 @@ main(
 	int option;
 	int status;
 
-	/* -c and -f, and nothing else. */
+	/* -c, and the file by -f or alone. */
 	name = SUDOERS_PATH;
 	check = 0;
 	given = 0;
@@ -140,9 +143,13 @@ main(
 			return 1;
 		}
 	}
-	if (optind != argc) {
+	if (argc - optind > 1 || (given && optind != argc)) {
 		usage();
 		return 1;
+	}
+	if (optind != argc) {
+		name = argv[optind];
+		given = 1;
 	}
 
 	/* The check alone, or the edit. */
@@ -157,12 +164,12 @@ main(
 static void
 usage(void)
 {
-	fputs("usage: visudo [-c] [-f file]\n", stderr);
+	fputs("usage: visudo [-c] [-f file | file]\n", stderr);
 }
 
 /*
  * -c: checks a file.  /etc/sudoers is checked as sudo reads it, its owner and
- * mode among the rest; a file named with -f by its text.  Returns 0 or 1.
+ * mode among the rest; a file the caller names by its text.  Returns 0 or 1.
  */
 static int
 check_file(
@@ -232,11 +239,11 @@ edit_file(
 	static struct visudo_file file;
 	struct sudoers_error error_of_load;
 	struct visudo_text text;
-	int directory;
 	int original;
 	int answer;
 	int unchanged;
 	int formed;
+	int written;
 	int saved_wrong;
 	int result;
 	int error;
@@ -251,32 +258,17 @@ edit_file(
 		return 1;
 	}
 
-	/* The lock of /run/sudo, when the caller can have it; root must. */
-	directory = remember_open_directory(1, 1);
-	if (directory < 0) {
-		error = errno;
-		if (geteuid() == 0) {
-			fprintf(stderr, "visudo: cannot use %s: %s\n", REMEMBER_DIRECTORY, strerror(error));
-			return 1;
-		}
-	}
-	error = file_lock(&file, directory, -1);
-	if (error != 0)
-		return 1;
-
-	/* What the file says now, or the template when there is none. */
-	error = original_read(&file, &original);
+	/* The lock on the file, when there is one, and what it says under it. */
+	error = original_lock(&file, &original);
 	if (error != 0)
 		return 1;
 	file.system = file_is_system(&file);
-	if (directory < 0) {
-		error = file_lock(&file, directory, original);
-		if (error != 0)
-			return 1;
-	}
+	error = original_read(&file, original);
+	if (error != 0)
+		return 1;
 
 	/* The copy the editor works on. */
-	error = copy_make(&file, directory);
+	error = copy_make(&file);
 	if (error != 0)
 		return 1;
 
@@ -287,6 +279,16 @@ edit_file(
 		if (error != 0) {
 			(void)unlink(file.copy);
 			return 1;
+		}
+
+		/* A file that was not there is not made when the editor wrote nothing. */
+		if (!file.exists) {
+			written = copy_written(&file);
+			if (!written) {
+				printf("visudo: %s unchanged\n", name);
+				(void)unlink(file.copy);
+				return 0;
+			}
 		}
 		error = copy_read(file.copy, &text);
 		if (error != 0) {
@@ -328,6 +330,10 @@ edit_file(
 
 	/* The new file; on a failure the copy stays, so that the work is not lost. */
 	error = file_install(&file, &text);
+	if (error == EEXIST && !file.exists) {
+		fprintf(stderr, "visudo: %s busy, try again later; the edited text is in %s\n", name, file.copy);
+		return 1;
+	}
 	if (error != 0) {
 		fprintf(stderr, "visudo: cannot write %s: %s; the edited text is in %s\n",
 		    name, strerror(error), file.copy);
@@ -433,54 +439,6 @@ directory_check(
 	return 0;
 }
 
-/*
- * Reads the file, or takes the template when there is none.  *descriptor is the
- * open file, or -1.  Returns 0, or -1 said.
- */
-static int
-original_read(
-	struct visudo_file *file,
-	int *descriptor)
-{
-	int failed;
-	int error;
-
-	/* The file behind the links, never waiting on a FIFO. */
-	file->exists = 0;
-	*descriptor = open(file->target, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-	if (*descriptor < 0 && errno == ENOENT) {
-		file->original.bytes = strdup(VISUDO_TEMPLATE);
-		if (file->original.bytes == NULL) {
-			fprintf(stderr, "visudo: %s\n", strerror(ENOMEM));
-			return -1;
-		}
-		file->original.length = sizeof(VISUDO_TEMPLATE) - 1U;
-		return 0;
-	}
-	if (*descriptor < 0) {
-		fprintf(stderr, "visudo: unable to open %s: %s\n", file->name, strerror(errno));
-		return -1;
-	}
-
-	/* A file, and nothing else. */
-	failed = fstat(*descriptor, &file->status);
-	if (failed != 0 || !S_ISREG(file->status.st_mode)) {
-		fprintf(stderr, "visudo: %s: not a regular file\n", file->name);
-		return -1;
-	}
-	file->exists = 1;
-
-	/* The whole of it, however large: the check says when it is too large. */
-	error = text_read(*descriptor, &file->original);
-	if (error != 0) {
-		fprintf(stderr, "visudo: cannot read %s: %s\n", file->name, strerror(error));
-		return -1;
-	}
-
-	/* Succeeded: the text is read. */
-	return 0;
-}
-
 /* Tells whether the file is /etc/sudoers, whatever name the caller gave it. */
 static int
 file_is_system(
@@ -512,80 +470,147 @@ file_is_system(
 }
 
 /*
- * Takes the lock of the edit without waiting: visudo.lock in the directory, or,
- * without one, the file itself when it is there (original).  Returns 0, or -1
- * said.
+ * Opens the file behind the links and takes its lock without waiting; the lock
+ * is held until the program ends.  *descriptor is the locked file, or -1 when
+ * there is none.  Returns 0, or -1 said.
  */
 static int
-file_lock(
-	const struct visudo_file *file,
-	int directory,
-	int original)
+original_lock(
+	struct visudo_file *file,
+	int *descriptor)
 {
-	int descriptor;
+	struct stat named;
 	int failed;
 
-	/* Which file carries the lock; without one there is nothing to hold yet. */
-	descriptor = original;
-	if (directory >= 0) {
-		descriptor = openat(directory, VISUDO_LOCK_NAME, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-		if (descriptor < 0) {
-			fprintf(stderr, "visudo: cannot lock %s: %s\n", file->name, strerror(errno));
-			return -1;
-		}
-	}
-	if (descriptor < 0)
+	/* Never waiting on a FIFO; a file that is not there has nothing to lock. */
+	file->exists = 0;
+	*descriptor = open(file->target, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (*descriptor < 0 && errno == ENOENT)
 		return 0;
-
-	/* Held until the program ends. */
-	failed = flock(descriptor, LOCK_EX | LOCK_NB);
-	if (failed != 0) {
-		if (errno == EWOULDBLOCK)
-			fprintf(stderr, "visudo: %s busy, try again later\n", file->name);
-		else
-			fprintf(stderr, "visudo: cannot lock %s: %s\n", file->name, strerror(errno));
+	if (*descriptor < 0) {
+		fprintf(stderr, "visudo: unable to open %s: %s\n", file->name, strerror(errno));
 		return -1;
 	}
+
+	/* A file, and nothing else. */
+	failed = fstat(*descriptor, &file->status);
+	if (failed != 0 || !S_ISREG(file->status.st_mode)) {
+		fprintf(stderr, "visudo: %s: not a regular file\n", file->name);
+		return -1;
+	}
+
+	/* Another visudo that edits it holds the lock. */
+	failed = flock(*descriptor, LOCK_EX | LOCK_NB);
+	if (failed != 0 && errno != EWOULDBLOCK) {
+		fprintf(stderr, "visudo: cannot lock %s: %s\n", file->name, strerror(errno));
+		return -1;
+	}
+
+	/*
+	 * One that just finished may have put a new file at the name between
+	 * the open and the lock; the old file's text must not be edited then.
+	 */
+	if (failed == 0)
+		failed = stat(file->target, &named);
+	if (failed == 0)
+		failed = fstat(*descriptor, &file->status);
+	if (failed != 0 || named.st_dev != file->status.st_dev || named.st_ino != file->status.st_ino) {
+		fprintf(stderr, "visudo: %s busy, try again later\n", file->name);
+		return -1;
+	}
+	file->exists = 1;
 
 	/* Succeeded: no other visudo edits it now. */
 	return 0;
 }
 
-/* Makes the copy the editor works on, holding the original text.  Returns 0, or -1 said. */
+/*
+ * Reads the locked file, or takes what a new one begins with: the built-in rule
+ * for /etc/sudoers, nothing for another.  Returns 0, or -1 said.
+ */
 static int
-copy_make(
+original_read(
 	struct visudo_file *file,
-	int directory)
+	int descriptor)
 {
-	const char *slash;
-	int descriptor;
-	int written;
+	const char *first;
 	int error;
 
-	/* In /run/sudo, or beside the file. */
+	/* The beginning of a new file. */
+	if (!file->exists) {
+		first = file->system ? VISUDO_TEMPLATE : "";
+		file->original.bytes = strdup(first);
+		if (file->original.bytes == NULL) {
+			fprintf(stderr, "visudo: %s\n", strerror(ENOMEM));
+			return -1;
+		}
+		file->original.length = strlen(first);
+		return 0;
+	}
+
+	/* The whole of it, however large: the check says when it is too large. */
+	error = text_read(descriptor, &file->original);
+	if (error != 0) {
+		fprintf(stderr, "visudo: cannot read %s: %s\n", file->name, strerror(error));
+		return -1;
+	}
+
+	/* Succeeded: the text is read. */
+	return 0;
+}
+
+/*
+ * Makes the copy the editor works on, holding the original text: in /run/sudo,
+ * which root must have, else beside the file.  Its time is set far back, so that
+ * any write of the editor shows.  Returns 0, or -1 said.
+ */
+static int
+copy_make(
+	struct visudo_file *file)
+{
+	static const struct timespec long_ago[2];
+	const char *slash;
+	int directory;
+	int descriptor;
+	int written;
+	int failed;
+	int error;
+
+	/* Where the copy goes. */
+	directory = remember_open_directory(1, 1);
+	if (directory < 0 && geteuid() == 0) {
+		fprintf(stderr, "visudo: cannot use %s: %s\n", REMEMBER_DIRECTORY, strerror(errno));
+		return -1;
+	}
 	slash = strrchr(file->target, '/');
-	if (directory >= 0)
+	if (directory >= 0) {
+		(void)close(directory);
 		written = snprintf(file->copy, sizeof(file->copy), "%s/%s", REMEMBER_DIRECTORY, VISUDO_COPY_NAME);
-	else
-		written = snprintf(file->copy, sizeof(file->copy), "%.*s/.visudo.XXXXXX",
-		    (int)(slash - file->target), file->target);
+	} else {
+		written = snprintf(file->copy, sizeof(file->copy), "%.*s/%s",
+		    (int)(slash - file->target), file->target, VISUDO_BESIDE_NAME);
+	}
 	if (written < 0 || (size_t)written >= sizeof(file->copy)) {
 		fprintf(stderr, "visudo: %s: %s\n", file->name, strerror(ENAMETOOLONG));
 		return -1;
 	}
 
-	/* The new file, the caller's alone. */
-	if (directory >= 0)
-		descriptor = openat(directory, VISUDO_COPY_NAME, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-	else
-		descriptor = mkstemp(file->copy);
+	/* A new file, the caller's alone. */
+	descriptor = mkstemp(file->copy);
 	if (descriptor < 0) {
 		fprintf(stderr, "visudo: cannot make %s: %s\n", file->copy, strerror(errno));
 		return -1;
 	}
 
-	/* The original text. */
+	/* The original text, and the time and place of the copy as it is now. */
 	error = write_all(descriptor, file->original.bytes, file->original.length);
+	if (error == 0) {
+		failed = futimens(descriptor, long_ago);
+		if (failed == 0)
+			failed = fstat(descriptor, &file->copy_status);
+		if (failed != 0)
+			error = errno;
+	}
 	(void)close(descriptor);
 	if (error != 0) {
 		fprintf(stderr, "visudo: cannot write %s: %s\n", file->copy, strerror(error));
@@ -595,6 +620,28 @@ copy_make(
 
 	/* Succeeded: the copy is there. */
 	return 0;
+}
+
+/* Tells whether the editor wrote the copy: another file at its name, another size or time. */
+static int
+copy_written(
+	const struct visudo_file *file)
+{
+	const struct stat *before;
+	struct stat status;
+	int failed;
+
+	/* A copy that is gone is for the read to say. */
+	failed = lstat(file->copy, &status);
+	if (failed != 0)
+		return 1;
+
+	/* Succeeded or not: anything that differs from before the editor. */
+	before = &file->copy_status;
+	return status.st_ino != before->st_ino ||
+	    status.st_size != before->st_size ||
+	    status.st_mtim.tv_sec != before->st_mtim.tv_sec ||
+	    status.st_mtim.tv_nsec != before->st_mtim.tv_nsec;
 }
 
 /*
@@ -890,7 +937,9 @@ good_form(
  * Installs the text over the file.  /etc/sudoers becomes root's, group 0, mode
  * 0440; another file keeps its owner, group and mode; a new one is 0440, and
  * root's when root makes it.  The new file gets all of that before it takes the
- * name, so a failure leaves the old file.  Returns 0, or an errno value.
+ * name, so a failure leaves the old file.  A file that was not there takes the
+ * name only while it is still free: EEXIST says another made it meanwhile.
+ * Returns 0, or an errno value.
  */
 static int
 file_install(
@@ -923,7 +972,7 @@ file_install(
 
 	/* The new file, in the directory of the file it takes the place of. */
 	slash = strrchr(file->target, '/');
-	written = snprintf(path, sizeof(path), "%.*s/.visudo.XXXXXX", (int)(slash - file->target), file->target);
+	written = snprintf(path, sizeof(path), "%.*s/%s", (int)(slash - file->target), file->target, VISUDO_BESIDE_NAME);
 	if (written < 0 || (size_t)written >= sizeof(path))
 		return ENAMETOOLONG;
 	descriptor = mkstemp(path);
@@ -949,9 +998,12 @@ file_install(
 	}
 	(void)close(descriptor);
 
-	/* Over the old file. */
+	/* Over the old file, or at a name that is still free. */
 	if (error == 0) {
-		failed = rename(path, file->target);
+		if (file->exists)
+			failed = rename(path, file->target);
+		else
+			failed = link(path, file->target);
 		if (failed != 0)
 			error = errno;
 	}
@@ -961,6 +1013,10 @@ file_install(
 		(void)unlink(path);
 		return error;
 	}
+
+	/* The new file keeps only the name it was made for. */
+	if (!file->exists)
+		(void)unlink(path);
 
 	/* Succeeded: the file is in place. */
 	return 0;
