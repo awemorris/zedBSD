@@ -186,31 +186,62 @@ function_call_constructor(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_heap *heap;
 	struct wb_units source;
 	struct wb_units param_check;
+	struct wb_units display;
+	struct vm_function *callee;
+	struct vm_function *made;
+	struct vm_object *fallback;
+	struct vm_object *prototype;
 	struct vm_string *part;
 	struct vm_string *text;
-	struct vm_cell *text_root;
+	struct vm_string *display_text;
+	struct vm_string *anon_name;
+	vm_value new_target;
+	vm_value text_val;
+	vm_value made_val;
+	vm_value display_val;
+	vm_value name_val;
+	vm_value name_key;
+	size_t mark;
 	size_t params_start;
 	size_t params_end;
 	size_t body_start;
 	unsigned index;
+	int kind;
 	int simple_params;
-	int rooted;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* Initializes the native source buffers and GC root tracking. */
+	/* Captures the constructor kind and new.target before any argument conversion or script runs. */
+	heap = realm->heap;
+	callee = js_builtin_callee(realm);
+	kind = vm_value_as_int32(callee->data);
+	new_target = realm->new_target;
+	if (new_target == VM_VALUE_UNDEFINED)
+		new_target = vm_value_cell(callee);
+
+	/* Pins every heap value that must survive argument conversion, evaluation, and prototype lookup. */
 	wb_units_init(&source);
 	wb_units_init(&param_check);
-	text_root = NULL;
-	rooted = 0;
+	wb_units_init(&display);
+	text_val = VM_VALUE_UNDEFINED;
+	made_val = VM_VALUE_UNDEFINED;
+	display_val = VM_VALUE_UNDEFINED;
+	name_val = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &new_target);
+	vm_pin_local(heap, &text_val);
+	vm_pin_local(heap, &made_val);
+	vm_pin_local(heap, &display_val);
+	vm_pin_local(heap, &name_val);
 
-	/* The source: (function anonymous(p1,...,pn\n) {\nbody\n}), with async and * by the kind. */
-	status = function_append_text(&source, function_kind_starts[vm_value_as_int32(js_builtin_callee(realm)->data)]);
+	/* Builds an anonymous function expression without an inner name binding: (function (p1,...,pn\n) {\nbody\n}). */
+	status = function_append_text(&source, function_kind_starts[kind]);
 	if (status == 0)
-		status = function_append_text(&source, " anonymous(");
+		status = function_append_text(&source, " (");
 	if (status != 0)
 		goto cleanup;
 	params_start = source.length;
@@ -258,18 +289,15 @@ function_call_constructor(
 	if (status != 0)
 		goto cleanup;
 
-	/* Builds and roots the UTF-16 source string for policy checks and evaluation. */
+	/* Builds and pins the UTF-16 source string for policy checks and evaluation. */
 	status = vm_units_string(realm, source.data, source.length, &text);
 	if (status != 0)
 		goto cleanup;
-	text_root = &text->cell;
-	status = vm_heap_add_root(realm->heap, &text_root);
-	if (status != 0)
-		goto cleanup;
-	rooted = 1;
+	text_val = vm_value_cell(text);
 
 	/* Checks the host's compile-strings policy before parsing parameters and body. */
 	if (realm->compile_strings != NULL) {
+		text = (struct vm_string *)vm_value_as_cell(text_val);
 		status = realm->compile_strings(realm, text);
 		if (status != 0)
 			goto cleanup;
@@ -293,18 +321,84 @@ function_call_constructor(
 	if (status != 0)
 		goto cleanup;
 
-	/* Evaluation reads the completed UTF-16 source and publishes its result. */
-	text = (struct vm_string *)text_root;
-	status = js_builtin_evaluate_dynamic(realm, text, 0, result);
+	/* Evaluates the anonymous function expression in the global scope. */
+	text = (struct vm_string *)vm_value_as_cell(text_val);
+	status = js_builtin_evaluate_dynamic(realm, text, 0, &made_val);
+	if (status != 0)
+		goto cleanup;
+
+	/* Materializes a lazy stub before replacing its source text with the anonymous display form. */
+	made = vm_function_of(made_val);
+	if (made->code != NULL && (made->code->flags & VM_CODE_LAZY) != 0U && realm->lazy_compile != NULL) {
+		status = realm->lazy_compile(realm, made->code);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Resolves the prototype from new.target after parsing succeeds, with the kind's fallback. */
+	if (kind == 0)
+		fallback = realm->function_prototype;
+	else
+		fallback = realm->intrinsics[function_kind_prototypes[kind]];
+	status = vm_construct_prototype(realm, new_target, fallback, &prototype);
+	if (status != 0)
+		goto cleanup;
+
+	/* Installs the resolved prototype on the constructed function. */
+	made = vm_function_of(made_val);
+	made->object.prototype = prototype;
+	vm_heap_barrier(heap, &made->object.cell, &prototype->cell);
+
+	/* Builds the display source text with "anonymous" for Function.prototype.toString. */
+	status = function_append_text(&display, function_kind_starts[kind] + 1U);
+	if (status == 0)
+		status = function_append_text(&display, " anonymous(");
+	if (status == 0)
+		status = wb_units_append(&display, source.data + params_start, source.length - params_start - 1U);
+	if (status != 0)
+		goto cleanup;
+	status = vm_units_string(realm, display.data, display.length, &display_text);
+	if (status != 0)
+		goto cleanup;
+	display_val = vm_value_cell(display_text);
+
+	/* Attaches the display source text to the function's code unit. */
+	made = vm_function_of(made_val);
+	display_text = (struct vm_string *)vm_value_as_cell(display_val);
+	made->code->source = display_text;
+	made->code->source_start = 0U;
+	made->code->source_end = display_text->length;
+	vm_heap_barrier(heap, &made->code->cell, &display_text->cell);
+
+	/* Sets the function's own name property and debug name to "anonymous" without an inner binding. */
+	status = js_builtin_string(realm, "anonymous", &name_val);
+	if (status != 0)
+		goto cleanup;
+	made = vm_function_of(made_val);
+	anon_name = (struct vm_string *)vm_value_as_cell(name_val);
+	made->code->name = anon_name;
+	vm_heap_barrier(heap, &made->code->cell, &anon_name->cell);
+	made->object.flags &= ~VM_OBJECT_DEFAULT_NAME;
+	name_key = vm_key_from_ascii(heap, "name");
+	if (name_key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_property_put_own(heap, &made_val, name_key, &name_val, VM_PROPERTY_CONFIGURABLE);
+	if (status != 0)
+		goto cleanup;
+
+	/* Publishes the completed function. */
+	*result = made_val;
 
 cleanup:
-	/* Releases the GC root and native source buffers on success and every failure. */
-	if (rooted)
-		vm_heap_remove_root(realm->heap, &text_root);
+	/* Releases GC pins and native source buffers on success and every failure. */
+	vm_pin_leave(heap, mark);
+	wb_units_release(&display);
 	wb_units_release(&param_check);
 	wb_units_release(&source);
 
-	/* Parsing or evaluation failure cannot publish a constructed function. */
+	/* Parsing, prototype lookup, or evaluation failure cannot publish a constructed function. */
 	if (status != 0)
 		return status;
 
