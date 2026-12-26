@@ -10426,6 +10426,10 @@ svg_clip_shape_build(
 	enum svg_rule *rule)
 {
 	struct svg_matrix placed;
+	struct vec_path vec_path;
+	struct vec_path_view view;
+	struct vec_lines lines;
+	const struct vec_contour *contour;
 	float box[4];
 	float left;
 	float top;
@@ -10446,6 +10450,9 @@ svg_clip_shape_build(
 	float scale;
 	float sum;
 	float zoom;
+	size_t begin;
+	size_t contour_index;
+	size_t vertex;
 	unsigned index;
 	int with_stroke;
 	int boxed;
@@ -10589,6 +10596,33 @@ svg_clip_shape_build(
 		if (error == 0 && out->count >= 3U)
 			out->points[out->count - 1U].closed = 1;
 		return error;
+	case CSS_SHAPE_PATH:
+		*rule = spec->evenodd ? SVG_EVENODD : SVG_NONZERO;
+		vec_path_init(&vec_path);
+		vec_lines_init(&lines);
+		error = layout_shape_path(spec, left * zoom, top * zoom, ref_w * zoom, ref_h * zoom, &vec_path);
+		if (error == 0) {
+			vec_path_view_of(&vec_path, &view);
+			error = vec_flatten(&view, NULL, VEC_TOLERANCE_DEFAULT, &lines);
+		}
+		if (error == 0) {
+			for (contour_index = 0; contour_index < lines.contour_count && error == 0; contour_index++) {
+				contour = &lines.contours[contour_index];
+				if (contour->count < 3U)
+					continue;
+				begin = out->count;
+				for (vertex = 0; vertex < contour->count && error == 0; vertex++) {
+					x = lines.vertices[contour->first + vertex].x / zoom;
+					y = lines.vertices[contour->first + vertex].y / zoom;
+					error = svg_shape_point(out, matrix, x, y, vertex == 0U ? SVG_POINT_BEGIN : 0);
+				}
+				if (error == 0 && out->count > begin)
+					out->points[begin].closed = 1;
+			}
+		}
+		vec_lines_release(&lines);
+		vec_path_release(&vec_path);
+		return error == ENOMEM ? ENOMEM : 0;
 	default:
 		run->box_unknown = 1;
 		return 0;
