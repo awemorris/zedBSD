@@ -24443,7 +24443,6 @@ cascade_try_styles(
 		result.position_anchor = copy->position_anchor;
 		result.justify_self = copy->justify_self;
 		result.align_self = copy->align_self;
-		result.svg_side_hinted = copy->svg_side_hinted;
 		style->try_styles[entry] = cascade_keep(engine, &result, sizeof(result));
 	}
 	free(copy);

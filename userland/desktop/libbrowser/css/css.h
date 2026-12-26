@@ -1314,8 +1314,6 @@ struct css_try_style {
 	struct vm_string *position_anchor;
 	int justify_self;
 	int align_self;
-	/* Which of the width and the height an svg's presentational hint still holds (css_style.svg_side_hinted). */
-	int svg_side_hinted;
 };
 
 

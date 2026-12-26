@@ -7,8 +7,8 @@
 # ratio gives is not rounded first.  An auto height follows the ratio of an <svg>
 # or an <img> up to its min-width, and no further than its max-height; a width
 # min-height carries stops at max-width, and a viewBox's ratio carries a limit
-# to a side a var() gave nothing.  A @position-try fallback and its flip-start
-# take the hint's hold with the sizes.
+# to a side a var() gave nothing.  Under a named @position-try fallback the
+# hints hold neither side; flip-start alone swaps the hold with the sizes.
 # Last line: browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-ratio-intrinsic-and-var-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -76,6 +76,8 @@ cat > "$work/page.html" <<'PAGE'
 <style>@position-try --wa{width:auto;left:0}</style>
 <div id="y1" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--none)" viewBox="0 0 40 20" style="position:absolute;left:190px;top:0;position-try-fallbacks:--wa"></svg></div>
 <div id="y2" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg height="var(--l2)" style="position:absolute;left:190px;top:0;position-try-fallbacks:--wa flip-start"></svg></div>
+<div id="y3" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="position:absolute;left:190px;top:0;position-try-fallbacks:--wa"></svg></div>
+<div id="y4" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg height="var(--l2)" style="position:absolute;left:10px;top:0;position-try-fallbacks:flip-start"></svg></div>
 <style>@keyframes widen{to{width:80px}}</style>
 <div id="k1" style="width:200px;--n:40"><svg width="var(--none)" height="var(--n)" viewBox="0 0 40 20" style="height:60px;aspect-ratio:auto 3"></svg></div>
 <div id="k2" style="width:200px;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="height:auto;animation:widen 100s -50s linear paused"></svg></div>
@@ -148,6 +150,8 @@ SVG m6 60.0x15.0
 SVG m7 120.0x60.0
 SVG y1 40.0x20.0
 SVG y2 30.0x30.0
+SVG y3 40.0x30.0
+SVG y4 30.0x30.0
 SVG k1 120.0x60.0
 SVG k2 60.0x45.0
 SVG n1 80.0x40.0

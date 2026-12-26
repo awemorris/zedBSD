@@ -1119,7 +1119,9 @@ layout_anchor_try(
 		style->position_anchor = rule->position_anchor;
 		style->justify_self = rule->justify_self;
 		style->align_self = rule->align_self;
-		style->svg_side_hinted = rule->svg_side_hinted;
+
+		/* Under a named fallback an svg's presentational hint holds neither side: what var() gave an attribute is its size. */
+		style->svg_side_hinted = 0;
 	}
 	if (item->area >= 0)
 		style->position_area = item->area;
