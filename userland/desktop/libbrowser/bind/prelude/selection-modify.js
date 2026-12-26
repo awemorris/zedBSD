@@ -5,7 +5,7 @@
   // ---- What Selection.modify() (selection.js) moves a caret by: the drawn places of the page in document order (those of one editing region), and the lines, words, sentences and paragraphs made of them
   if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
-    var N = g.Node.prototype;
+    var N = g.Node.prototype, STRING_LAST_INDEX_OF = UNCURRY(String.prototype.lastIndexOf);
     var KIND = getter(N, 'nodeType'), PARENT = getter(N, 'parentNode'), FIRST = getter(N, 'firstChild'), LAST = getter(N, 'lastChild'),
         NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling');
     var DATA = getter(g.CharacterData.prototype, 'data'), NAME = getter(g.Element.prototype, 'localName');
@@ -18,9 +18,12 @@
     var CLUSTER = /\r\n|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
     // A word: a line break; a run of Han, of hiragana or of katakana; other letters and digits (a soft hyphen among them,
     // an apostrophe between letters, a dot or a comma between digits); or a run of other marks.
-    var WORD = /\n|[\p{Script=Han}\u3006]+|\p{Script=Hiragana}+|[\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F]+|(?:(?![\p{Script=Han}\u3006\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F])(?:[\p{L}\p{N}\p{M}_\u00AD]|(?<=\p{L})['\u2019](?=\p{L})|(?<=\p{N})[.,'](?=\p{N})))+|[^\s\p{L}\p{N}_]+/gu;
+    var WORD = /\n|(?:[\p{Script=Han}\u3006]\p{M}*)+|(?:\p{Script=Hiragana}\p{M}*)+|(?:[\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F]\p{M}*)+|(?:(?![\p{Script=Han}\u3006\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF70\uFF9E\uFF9F])(?:[\p{L}\p{N}\p{M}_\u00AD]|(?<=\p{L})['\u2019](?=\p{L})|(?<=\p{N})[.,'](?=\p{N})))+|[^\s\p{L}\p{N}_]+/gu;
     // What a word of letters and digits starts with (else it is a run of other marks), and white space.
     var LETTERS = /^[\p{L}\p{N}\p{M}_\u00AD]/u, WHITE = /\s/;
+    // Text that has white space after or before a character that is not (a point has passed a word there), a character that
+    // is not white space, and one that joins what is before it (a mark or the second half of a pair).
+    var WORD_THEN_WHITE = /\S\s/, WHITE_THEN_WORD = /\s\S/, NOT_WHITE = /\S/, JOINED = /[\p{M}\uDC00-\uDFFF]/u;
     // What may end a sentence: its stop, what closes after it, and the white space; or a line break.
     var STOP = /[.!?。！？]+["'”’)\]]*\s*|\n/g;
     // What tells that it does not (Unicode's sentence boundaries): the sentence goes on with a comma and the like or another
@@ -78,7 +81,7 @@
       data = DATA(node);
       parent = PARENT(node);
       if (data.length === 0 || !parent || KIND(parent) !== 1 || styleOf(v, parent).visibility !== 'visible') return false;
-      if (!REGEXP_TEST(BLANK, data)) return true;
+      if (v.loose || !REGEXP_TEST(BLANK, data)) return true;
       // White space alone may have collapsed to nothing.
       list = native.textRects ? native.textRects(node, 0, data.length) : null;
       for (i = 0; list && i + 3 < list.length; i += 4) if (list[i + 2] > 0) return true;
@@ -365,17 +368,109 @@
       var x = boundary(a), y = boundary(b);
       return [x[0], x[1], y[0], y[1]];
     }
+    // The view the units of a press are found in: it takes white space alone as drawn without asking the layout, which
+    // costs a walk of the paragraph's lines for each, and reaches every region from outside the editing hosts.
+    function loose(v) {
+      return { root: v.root, region: v.region === null ? ANY : v.region, regions: v.regions, styles: v.styles, clusters: v.clusters, loose: true };
+    }
+    // The button a node is in, within its paragraph, or null.
+    function buttonOf(node, block) {
+      for (node = PARENT(node); node && node !== block; node = PARENT(node)) if (NAME(node) === 'button') return node;
+      return null;
+    }
+    // The next text of a paragraph from a leaf in a direction (all is loose(v)): null at the paragraph's edge (no leaf, a
+    // block's edge or a br), false where the text stops without it (before an editable box from outside every editing host,
+    // and for a word, narrow, at a drawn image or field or at a button's edge).
+    function beyond(v, all, leaf, block, forward, narrow) {
+      var n = forward ? following(all, leaf) : preceding(all, leaf), name;
+      while (n && !reached(all, n)) {
+        name = narrow && KIND(n) === 1 ? NAME(n) : '';
+        if ((name === 'img' || name === 'input') && styleOf(v, n).display !== 'none' && shown(v, n)) return false;
+        n = forward ? following(all, n) : preceding(all, n);
+      }
+      if (!n || !isText(n) || blockOf(v, n) !== block) return null;
+      if (v.region === null && regionOf(v, PARENT(n)) !== null) return false;
+      if (narrow && buttonOf(n, block) !== buttonOf(leaf, block)) return false;
+      return n;
+    }
+    // A text leaf's characters, its collapsed line breaks as spaces.
+    function textOf(v, leaf) { return collapses(v, leaf) ? REPLACE(DATA(leaf), BREAKS, ' ') : DATA(leaf); }
+    // The text of a place's paragraph on one side of it: {leaves, edge}, the leaves beyond the place's own in the order met
+    // ([leaf, text]) and where the text stops, [leaf, offset], or null at the paragraph's edge.  It stops at the nearest
+    // line break the text keeps, and for a word, narrow, once it is past a whole word and the white space after it.
+    function sideOf(v, all, p, block, forward, narrow) {
+      var leaves = [], edge = null, seen = false, leaf = p.n, last = p.n, text, part, at;
+      while (leaf) {
+        text = textOf(v, leaf);
+        // The part seen from the place: the place's own leaf is cut at it.
+        part = leaf !== p.n ? text : forward ? STRING_SLICE(text, p.o) : STRING_SLICE(text, 0, p.o);
+        if (leaf !== p.n) leaves[leaves.length] = [leaf, text];
+        at = collapses(v, leaf) ? -1 : forward ? STRING_INDEX_OF(part, '\n') : STRING_LAST_INDEX_OF(part, '\n');
+        if (at >= 0) {
+          edge = [leaf, forward ? at + (leaf === p.n ? p.o : 0) : at + 1];
+          break;
+        }
+        if (narrow) {
+          if (REGEXP_TEST(forward ? WORD_THEN_WHITE : WHITE_THEN_WORD, part) || (seen && REGEXP_TEST(WHITE, part))) {
+            edge = [leaf, forward ? text.length : 0];
+            break;
+          }
+          seen = seen || REGEXP_TEST(NOT_WHITE, part);
+        }
+        last = leaf;
+        leaf = beyond(v, all, leaf, block, forward, narrow);
+      }
+      // Stopped within the paragraph: the text ends at the last leaf's end, its white space kept.
+      if (leaf === false) edge = [last, forward ? size(last) : 0];
+      return { leaves: leaves, edge: edge };
+    }
+    // The text of a paragraph around a place, {leaves, starts, text, lo, hi, index}: the leaves and where each starts in the
+    // text, what a unit may take of it (lo to hi) and where the place is; null without any.  narrow takes only what the word
+    // at the place needs, so that a press in a long paragraph does not walk all of it.
+    function around(v, p, narrow) {
+      var all = loose(v), block = blockOf(v, p.n), back, ahead, leaf, i, lo, hi, index = 0;
+      var leaves = [], starts = [], text = '';
+      // A line break's place is the end of the text before it.
+      if (!isText(p.n)) {
+        leaf = beyond(v, all, p.n, block, false, narrow);
+        if (!leaf) return null;
+        p = endOf(leaf);
+      }
+      back = sideOf(v, all, p, block, false, narrow);
+      ahead = sideOf(v, all, p, block, true, narrow);
+      function add(leaf, part) {
+        if (back.edge && back.edge[0] === leaf) lo = text.length + back.edge[1];
+        if (ahead.edge && ahead.edge[0] === leaf) hi = text.length + ahead.edge[1];
+        if (leaf === p.n) index = text.length + p.o;
+        leaves[leaves.length] = leaf;
+        starts[starts.length] = text.length;
+        text += part;
+      }
+      for (i = back.leaves.length - 1; i >= 0; i--) add(back.leaves[i][0], back.leaves[i][1]);
+      add(p.n, textOf(v, p.n));
+      for (i = 0; i < ahead.leaves.length; i++) add(ahead.leaves[i][0], ahead.leaves[i][1]);
+      // At the paragraph's own edges, the collapsed white space is left out.
+      if (lo === undefined) for (lo = 0; collapses(v, leaves[0]) && lo < text.length && REGEXP_TEST(SPACE, text[lo]); lo++);
+      if (hi === undefined) for (hi = text.length; collapses(v, leaves[leaves.length - 1]) && hi > lo && REGEXP_TEST(SPACE, text[hi - 1]); hi--);
+      return hi > lo ? { leaves: leaves, starts: starts, text: text, lo: lo, hi: hi, index: index } : null;
+    }
     // The word at an index of a paragraph's text from lo to hi: the white space there, one of a run of other marks, or the word.
     function wordAt(r, index, lo, hi) {
-      var start = index, end = index + 1, m, c;
+      var start = index, end = index + 1, m, c, back, from;
       if (REGEXP_TEST(WHITE, r.text[index])) {
         while (start > lo && REGEXP_TEST(WHITE, r.text[start - 1])) start--;
         while (end < hi && REGEXP_TEST(WHITE, r.text[end])) end++;
         return between(before(r, start), after(r, end - 1));
       }
-      WORD.lastIndex = lo;
-      while ((m = REGEXP_EXEC(WORD, r.text)) !== null && WORD.lastIndex <= index);
-      if (!m) return null;
+      // The words are cut from a little before the index, and from further back while the word found may have begun earlier.
+      for (back = 256; ; back *= 2) {
+        from = index - back > lo ? index - back : lo;
+        while (from > lo && REGEXP_TEST(JOINED, r.text[from])) from--;
+        WORD.lastIndex = from;
+        while ((m = REGEXP_EXEC(WORD, r.text)) !== null && WORD.lastIndex <= index);
+        if (!m) return null;
+        if (m.index > from || from === lo) break;
+      }
       start = m.index;
       end = WORD.lastIndex;
       if (!REGEXP_TEST(LETTERS, m[0])) {
@@ -465,16 +560,13 @@
       if (!unit) return null;
       p = placeOf(v, node, offset);
       if (!p) return null;
-      a = paragraphEdge(v, p, false);
-      b = paragraphEdge(v, p, true);
-      if (unit === 4) return between(a, b);
-      r = run(v, p.n, true);
-      lo = indexIn(r, a);
-      hi = indexIn(r, b);
-      if (hi <= lo) return null;
+      r = around(v, p, unit !== 4);
+      if (!r) return null;
+      lo = r.lo;
+      hi = r.hi;
+      if (unit === 4) return between(before(r, lo), after(r, hi - 1));
       // Right of a line's end the last word is taken: at the paragraph's end, and where the point is at the space a line wrapped at.
-      index = indexIn(r, p);
-      index = index < lo ? lo : index >= hi ? hi - 1 : index;
+      index = r.index < lo ? lo : r.index >= hi ? hi - 1 : r.index;
       if (index > lo && REGEXP_TEST(WHITE, r.text[index])) {
         x = rectOf(before(r, index));
         y = rectOf(after(r, index));

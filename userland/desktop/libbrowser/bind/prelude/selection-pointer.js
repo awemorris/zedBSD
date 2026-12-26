@@ -17,9 +17,9 @@
         CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), ROOT = UNCURRY(g.Node.prototype.getRootNode),
         PREVIOUS = getter(g.Node.prototype, 'previousSibling'), LAST = getter(g.Node.prototype, 'lastChild'),
         HOST = getter(g.ShadowRoot.prototype, 'host');
-    // What the drag started with (a collapsed range for a caret), what it extends by (0 places, 2 words, 4 paragraphs), and
-    // the ends of the selection the pointer last made.
-    var base = null, unit = 0, made = null;
+    // What the drag started with (a collapsed range for a caret), what it extends by (0 places, 2 words, 4 paragraphs), the
+    // ends of the selection the pointer last made, and the unit the drag reached last (a live range, or null).
+    var base = null, unit = 0, made = null, reach = null;
     function unchanged(doc) {
       var now = SELECTION.points(doc);
       return !!now && !!made && SELECTION.same(now, made);
@@ -104,18 +104,25 @@
       if (!range || COLLAPSED(range) || COMPARE_POINT(range, at[0], at[1]) !== 0) return false;
       return at[0] !== END_NODE(range) || at[1] !== END_OFFSET(range);
     }
+    // Whether a unit kept as a range still answers for a point: a word not at its end, a paragraph at either.
+    function covers(range, at) {
+      if (!range || COLLAPSED(range) || ROOT(START_NODE(range)) !== g.document) return false;
+      return unit === 4 ? COMPARE_POINT(range, at[0], at[1]) === 0 : inside(range, at);
+    }
     // how: 8 begins at the point (with 1, a press with shift: extends from what the selection started with; with 2 or 4, the
     // word or the paragraph there; with 16, a point inside the selection keeps it), 1 extends to it from the start, 32 is the
     // release of a press that kept the selection.  The answer: 0 done, 1 refused (selectstart canceled, or nothing to
     // select), 2 the selection kept.
     SELECTION.pointer = function (node, offset, hit, how) {
-      var doc = g.document, at, range, from, extend, kept, keptUnit, s;
-      // A press that is refused leaves what the one before started.
+      var doc = g.document, at, range, from, extend, kept, keptUnit, s, held;
+      // A refused press with shift leaves what the one before started; a refused plain press leaves nothing, so that no drag
+      // extends from it.
       function refused() {
         if (extend) { base = kept; unit = keptUnit; }
         return 1;
       }
       if (how & 8) {
+        reach = null;
         kept = base;
         keptUnit = unit;
         extend = false;
@@ -161,7 +168,15 @@
       if (!base || !unchanged(doc) || ROOT(START_NODE(base)) !== doc) return 1;
       at = outside(node, offset, START_NODE(base), base);
       if (!at) return 0;
-      extendTo(doc, spanAt(doc, node, offset, at, unit, null));
+      // A move within the unit the drag started with or reached last finds no unit anew.
+      held = unit && covers(base, at) ? base : unit && covers(reach, at) ? reach : null;
+      if (held) {
+        s = [START_NODE(held), START_OFFSET(held), END_NODE(held), END_OFFSET(held)];
+      } else {
+        s = spanAt(doc, node, offset, at, unit, null);
+        reach = unit ? rangeOf(s) : null;
+      }
+      extendTo(doc, s);
       return 0;
     };
   })();

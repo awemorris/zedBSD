@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks where Selection.modify() stops by words (marks apart from letters,
-# numbers with their dots and commas, Japanese by kind of character) and by
-# the line breaks of pre-formatted text (paragraphboundary).
+# numbers with their dots and commas, Japanese by kind of character, its marks
+# with what they join) and by the line breaks of pre-formatted text
+# (paragraphboundary).
 # Last line: browser-selection-modify-units-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-selection-modify-units-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -20,6 +21,8 @@ cat > "$work/test.html" <<'HTML'
 <p id="numbers">don't 1,234.5 a@b.c x</p>
 <p id="japanese">東京に行きました。Hello世界です</p>
 <p id="kana">ﾊﾞｽに乗る</p>
+<p id="decomposed">&#x306F;&#x304B;&#x3099;&#x304D;</p>
+<p id="variant">&#x845B;&#xE0100;&#x57CE;&#x5E02;</p>
 <pre id="pre">one two
 three four
 five</pre>
@@ -53,6 +56,9 @@ check('numbers-backward', moves('numbers', 'backward'), '20 18 17 16 15 14 6 0')
 check('japanese-forward', moves('japanese', 'forward'), '2 3 4 8 9 14 16 18');
 check('japanese-backward', moves('japanese', 'backward'), '16 14 9 8 4 3 2 0');
 check('kana-forward', moves('kana', 'forward'), '3 4 5 6');
+// A voiced mark on its own stays with its kana; a variation selector with its Han character.
+check('decomposed-forward', moves('decomposed', 'forward'), '4');
+check('variant-forward', moves('variant', 'forward'), '5');
 
 var pre = document.getElementById('pre').firstChild;
 function edge(offset, direction) {
