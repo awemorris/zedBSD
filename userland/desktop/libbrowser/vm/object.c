@@ -627,8 +627,9 @@ vm_realm_give_over(
 
 	/*
 	 * The old cell's new references are recorded.  The new global, made just
-	 * now, needs none for its first stores, and the realm's fields take none
-	 * (realm.c).
+	 * now, needs none for its first stores (its card is dirty from its making,
+	 * and nothing is collected until they are done), and the realm's fields
+	 * take none (realm.c).
 	 */
 	vm_heap_barrier(heap, &turned->object.cell, turned->object.shape);
 	vm_heap_barrier_value(heap, &turned->object.cell, turned->target);
