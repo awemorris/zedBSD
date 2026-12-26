@@ -46,23 +46,18 @@
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <truetype/truetype.h>
-#include <unistd.h>
 
-/* The labels' size in pixels. */
+/* The labels' size in pixels, and the fallback font for characters the main font lacks. */
 #define UI_FONT_PIXELS		15U
+#define UI_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
-/* The largest font file read, in bytes. */
-#define UI_FONT_MAX		(32U * 1024U * 1024U)
-
-/* The largest glyph drawn, in pixels a side. */
-#define UI_GLYPH_MAX		64U
+/* Horizontal and vertical padding around a rendered string in the scratch canvas. */
+#define UI_TEXT_PAD_X		4
+#define UI_TEXT_PAD_Y		8
 
 /* The glass card: its top, height and corner radius, and the room inside its ends, in pixels. */
 #define UI_CARD_TOP		8
@@ -144,7 +139,8 @@ static int32_t ui_eraser_button(struct notes_ui *ui, int32_t x, const struct not
 static int32_t ui_text_controls(struct notes_ui *ui, int32_t x, const struct notes_ui_state *state);
 static int32_t ui_eraser_slack(struct notes_ui *ui, const struct notes_ui_state *state);
 static void ui_add_button(struct notes_ui *ui, int32_t x, int32_t y, int32_t width, int32_t height, uint32_t action);
-static uint32_t ui_codepoint(char byte);
+static int ui_text_scratch(struct notes_ui *ui, int width, int height);
+static void ui_over_premultiplied(struct notes_ui *ui, int32_t x, int32_t y, uint32_t pixel);
 
 /* The pen's colours as 0xRRGGBBAA: black, blue, red, green, orange. */
 static const uint32_t ui_pen_colors[NOTES_COLORS] = {
@@ -183,89 +179,42 @@ notes_ui_open(
 	struct notes_ui *ui,
 	const char *font_path)
 {
-	struct truetype_metrics metrics;
-	struct stat status;
-	ssize_t got;
-	size_t done;
-	int descriptor;
+	struct kl_text_line metrics;
 	int error;
 
 	/* Nothing is open yet. */
 	memset(ui, 0, sizeof(*ui));
 
-	/* The font file, which must be of a sane size. */
-	descriptor = open(font_path, O_RDONLY);
-	if (descriptor < 0)
-		return errno;
-	error = fstat(descriptor, &status);
-	if (error != 0 ||
-	    status.st_size <= 0 ||
-	    (unsigned long)status.st_size > UI_FONT_MAX) {
-		(void)close(descriptor);
-		return EINVAL;
-	}
-
-	/* Reads it whole; the face uses the bytes for as long as it is open. */
-	ui->font_data = malloc((size_t)status.st_size);
-	if (ui->font_data == NULL) {
-		(void)close(descriptor);
-		return ENOMEM;
-	}
-
-	/* Reads it all. */
-	done = 0;
-	while (done < (size_t)status.st_size) {
-		got = read(descriptor, (unsigned char *)ui->font_data + done, (size_t)status.st_size - done);
-		if (got <= 0)
-			break;
-		done += (size_t)got;
-	}
-
-	/* The file is not needed any more. */
-	(void)close(descriptor);
-	ui->font_size = done;
-
-	/* The face at the labels' size. */
-	error = truetype_open(ui->font_data, ui->font_size, 0U, &ui->face);
-	if (error != 0) {
-		notes_ui_close(ui);
+	/* Opens the desktop font with its fallback for non-ASCII characters. */
+	error = kl_text_open(&ui->text, font_path, UI_FALLBACK_FONT);
+	if (error != 0)
 		return error;
-	}
 
-	/* Its companions: Mahora Bold, and the monospaced fallback for the signs it lacks (ws090-p020). */
-	(void)truetype_open_companions(ui->face, KEILAND_FONT_BOLD, KEILAND_FONT_FALLBACK_MONO);
-
-	/* The labels' size. */
-	error = truetype_set_pixel_size(ui->face, UI_FONT_PIXELS);
-	if (error != 0) {
-		notes_ui_close(ui);
-		return error;
-	}
-
-	/* The ascent, which places the baseline in a button. */
-	error = truetype_metrics(ui->face, &metrics);
-	if (error != 0) {
-		notes_ui_close(ui);
-		return error;
-	}
+	/* Measures the ascent at the labels' pixel size to place button baselines. */
+	kl_text_metrics(&ui->text, UI_FONT_PIXELS, &metrics);
 
 	/* Succeeded: labels can be drawn. */
+	ui->text_ready = 1;
 	ui->font_pixels = UI_FONT_PIXELS;
 	ui->ascent = metrics.ascent;
 	return 0;
 }
 
 /*
- * Closes the font.
+ * Closes the font and releases the text scratch canvas.
  */
 void
 notes_ui_close(
 	struct notes_ui *ui)
 {
-	/* The face before the bytes it reads. */
-	if (ui->face != NULL)
-		truetype_close(ui->face);
-	free(ui->font_data);
+	/* Releases the scratch canvas and its pixels when allocated. */
+	if (ui->text_canvas_ready)
+		kl_canvas_release(&ui->text_canvas);
+	free(ui->text_pixels);
+
+	/* Closes the font when opened. */
+	if (ui->text_ready)
+		kl_text_close(&ui->text);
 	memset(ui, 0, sizeof(*ui));
 }
 
@@ -1061,28 +1010,17 @@ ui_text_width(
 	struct notes_ui *ui,
 	const char *text)
 {
-	struct truetype_glyph glyph;
-	uint32_t codepoint;
-	unsigned index;
-	int32_t width;
-	int error;
+	int width;
 
 	/* Nothing to measure without the font. */
-	if (ui->face == NULL)
+	if (!ui->text_ready)
 		return 0;
 
-	/* The sum of the characters' advances. */
-	width = 0;
-	for (; *text != '\0'; text++) {
-		codepoint = ui_codepoint(*text);
-		index = truetype_glyph_index(ui->face, codepoint);
-		error = truetype_glyph_metrics(ui->face, index, &glyph);
-		if (error == 0)
-			width += glyph.advance;
-	}
+	/* Measures the full UTF-8 string at the toolbar's pixel size. */
+	width = kl_text_width(&ui->text, text, strlen(text), ui->font_pixels, 0);
 
 	/* Reports the width. */
-	return width;
+	return (int32_t)width;
 }
 
 /* Draws a text with its top at a point, in a colour. */
@@ -1094,45 +1032,53 @@ ui_text(
 	const char *text,
 	uint32_t rgb)
 {
-	unsigned char bitmap[UI_GLYPH_MAX * UI_GLYPH_MAX];
-	struct truetype_glyph glyph;
-	uint32_t codepoint;
-	unsigned index;
-	unsigned row;
-	unsigned column;
-	int32_t baseline;
+	size_t length;
+	int width;
+	int draw_width;
+	int draw_height;
+	int baseline;
+	int row;
+	int column;
+	uint32_t pixel;
+	uint32_t *line;
 	int error;
 
 	/* Nothing to draw without the font, or while only measuring. */
-	if (ui->face == NULL || !ui->drawing)
+	if (!ui->text_ready || !ui->drawing)
 		return;
 
-	/* The baseline, centring the text in a button's height. */
-	baseline = y + (UI_BUTTON_HEIGHT - (int32_t)ui->font_pixels) / 2 + ui->ascent - 2;
+	/* Nothing to draw for an empty string. */
+	length = strlen(text);
+	if (length == 0U)
+		return;
 
-	/* Each character, one after another. */
-	for (; *text != '\0'; text++) {
-		/* The glyph's coverage; one that does not fit is only advanced over. */
-		codepoint = ui_codepoint(*text);
-		index = truetype_glyph_index(ui->face, codepoint);
-		error = truetype_render_glyph(ui->face, index, &glyph, bitmap, UI_GLYPH_MAX, sizeof(bitmap));
-		if (error != 0) {
-			error = truetype_glyph_metrics(ui->face, index, &glyph);
-			if (error == 0)
-				x += glyph.advance;
-			continue;
+	/* Ensures the premultiplied scratch canvas fits the string with padding. */
+	width = kl_text_width(&ui->text, text, length, ui->font_pixels, 0);
+	draw_width = width + 2 * UI_TEXT_PAD_X + 8;
+	draw_height = UI_BUTTON_HEIGHT + 2 * UI_TEXT_PAD_Y;
+	error = ui_text_scratch(ui, draw_width, draw_height);
+	if (error != 0)
+		return;
+
+	/* Clears only the active rectangle of the scratch canvas. */
+	for (row = 0; row < draw_height; row++) {
+		line = ui->text_pixels + (size_t)row * (size_t)ui->text_width;
+		memset(line, 0, (size_t)draw_width * sizeof(uint32_t));
+	}
+
+	/* Draws the UTF-8 string into the scratch canvas with full alpha. */
+	baseline = UI_TEXT_PAD_Y + (UI_BUTTON_HEIGHT - (int)ui->font_pixels) / 2 + ui->ascent - 2;
+	(void)kl_text_draw(&ui->text, &ui->text_canvas, UI_TEXT_PAD_X, baseline, text, length, ui->font_pixels, 0, 0xff000000U | (rgb & 0x00ffffffU));
+
+	/* Composites each non-empty glyph pixel onto the straight-alpha toolbar. */
+	for (row = 0; row < draw_height; row++) {
+		line = ui->text_pixels + (size_t)row * (size_t)ui->text_width;
+		for (column = 0; column < draw_width; column++) {
+			pixel = line[column];
+			if ((pixel >> 24) == 0U)
+				continue;
+			ui_over_premultiplied(ui, x - UI_TEXT_PAD_X + column, y - UI_TEXT_PAD_Y + row, pixel);
 		}
-
-		/* Its pixels laid over the picture by their coverage. */
-		for (row = 0; row < glyph.height; row++) {
-			for (column = 0; column < glyph.width; column++) {
-				ui_over(ui, x + glyph.left + (int32_t)column, baseline - glyph.top + (int32_t)row, rgb,
-					bitmap[row * UI_GLYPH_MAX + column]);
-			}
-		}
-
-		/* The next character's place. */
-		x += glyph.advance;
 	}
 }
 
@@ -1175,7 +1121,7 @@ ui_label_button_at(
 
 	/* The label's width with room on both sides (a fixed width without the font). */
 	width = ui_text_width(ui, label) + 24;
-	if (ui->face == NULL)
+	if (!ui->text_ready)
 		width = 44;
 
 	/* The chosen tool's pale blue pill, and the label's colour. */
@@ -1257,7 +1203,7 @@ ui_eraser_button(
 	if (state->erase_parts)
 		label = "Part Eraser";
 	width = ui_text_width(ui, label) + 24;
-	if (ui->face == NULL)
+	if (!ui->text_ready)
 		width = 44;
 
 	/* The chosen tool's pale blue pill, and the label's colour. */
@@ -1302,7 +1248,7 @@ ui_draw_button(
 			widest = width;
 	}
 	width = widest + 24 + UI_MARK_ROOM;
-	if (ui->face == NULL)
+	if (!ui->text_ready)
 		width = 44 + UI_MARK_ROOM;
 
 	/* The chosen tool's pale blue pill, and the label's colour. */
@@ -1343,7 +1289,7 @@ ui_strip(
 	/* Measures the strip from its buttons' labels. */
 	width = 2 * UI_STRIP_PADDING - 2;
 	for (index = 0; index < UI_DRAW_TOOLS; index++) {
-		if (ui->face == NULL)
+		if (!ui->text_ready)
 			width += 44 + 2;
 		else
 			width += ui_text_width(ui, ui_draw_label(ui_draw_actions[index])) + 24 + 2;
@@ -1473,7 +1419,7 @@ ui_eraser_slack(
 	int32_t widest;
 
 	/* Without the font every button is as wide, and so is the eraser's in either mode. */
-	if (ui->face == NULL)
+	if (!ui->text_ready)
 		return 0;
 
 	/* "Part Eraser" is the longer label; while it shows there is no room left. */
@@ -1520,15 +1466,97 @@ ui_add_button(
 	ui->button_count++;
 }
 
-/* Gives the character a byte of a label draws: itself when it is ASCII, '?' otherwise. */
-static uint32_t
-ui_codepoint(
-	char byte)
+/* Ensures the premultiplied text scratch canvas is at least width by height pixels. */
+static int
+ui_text_scratch(
+	struct notes_ui *ui,
+	int width,
+	int height)
 {
-	/* A byte past ASCII is part of a character the toolbar does not draw. */
-	if ((unsigned char)byte >= 0x80U)
-		return (uint32_t)'?';
+	uint32_t *pixels;
+	int new_width;
+	int new_height;
+	int error;
 
-	/* Reports the ASCII character. */
-	return (uint32_t)(unsigned char)byte;
+	/* Reuses the existing scratch canvas when it already fits. */
+	if (ui->text_canvas_ready && width <= ui->text_width && height <= ui->text_height)
+		return 0;
+
+	/* Grows to at least the requested size without shrinking the other axis. */
+	new_width = ui->text_width;
+	if (width > new_width)
+		new_width = width;
+	new_height = ui->text_height;
+	if (height > new_height)
+		new_height = height;
+
+	/* Allocates the new scratch pixel buffer. */
+	pixels = calloc((size_t)new_width * (size_t)new_height, sizeof(uint32_t));
+	if (pixels == NULL)
+		return ENOMEM;
+
+	/* Releases any previous canvas wrapper and initializes the new one. */
+	if (ui->text_canvas_ready) {
+		kl_canvas_release(&ui->text_canvas);
+		ui->text_canvas_ready = 0;
+	}
+	free(ui->text_pixels);
+	ui->text_pixels = pixels;
+	ui->text_width = new_width;
+	ui->text_height = new_height;
+	error = kl_canvas_init(&ui->text_canvas, ui->text_pixels, (size_t)new_width, new_width, new_height);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the scratch canvas is ready for text rendering. */
+	ui->text_canvas_ready = 1;
+	return 0;
+}
+
+/* Composites one premultiplied 0xAARRGGBB pixel over a straight-alpha toolbar pixel. */
+static void
+ui_over_premultiplied(
+	struct notes_ui *ui,
+	int32_t x,
+	int32_t y,
+	uint32_t pixel)
+{
+	unsigned char *dest;
+	unsigned alpha;
+	unsigned channel;
+	unsigned source;
+	unsigned below;
+	unsigned below_alpha;
+	unsigned result_alpha;
+	unsigned value;
+
+	/* Ignores pixels outside the toolbar picture. */
+	if (x < 0 ||
+	    y < 0 ||
+	    x >= (int32_t)ui->width ||
+	    y >= (int32_t)ui->height)
+		return;
+
+	/* Computes the resulting straight alpha. */
+	alpha = (pixel >> 24) & 0xffU;
+	if (alpha == 0U)
+		return;
+	dest = ui->pixels + (size_t)y * ui->pitch + (size_t)x * 4U;
+	below_alpha = dest[3];
+	result_alpha = alpha + (below_alpha * (255U - alpha) + 127U) / 255U;
+	if (result_alpha == 0U)
+		return;
+
+	/* Blends blue, green and red from the premultiplied source over the straight destination. */
+	for (channel = 0U; channel < 3U; channel++) {
+		source = (pixel >> (channel * 8U)) & 0xffU;
+		below = dest[channel];
+		value = (source * 255U * 255U + below * below_alpha * (255U - alpha) + result_alpha * 127U) / (result_alpha * 255U);
+		if (value > 255U)
+			value = 255U;
+		dest[channel] = (unsigned char)value;
+	}
+
+	/* Stores the new straight alpha. */
+	dest[3] = (unsigned char)result_alpha;
 }
