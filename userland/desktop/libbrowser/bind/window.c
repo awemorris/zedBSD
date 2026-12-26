@@ -54,7 +54,9 @@ static struct bind_window *window_top(struct bind_window *window);
 static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int window_message_transfer(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *list);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
+static int window_message_write(struct vm_realm *realm, struct bind_window *sender, struct bind_window *target, const vm_value *args, unsigned count, struct bind_tape *tape);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3972,10 +3974,41 @@ window_queue_microtask(
 }
 
 /*
- * Makes the array of the objects a postMessage call transfers: the list of its second argument (when it is not a
- * target origin string), or the transfer option of its options.  The objects are kept as they are (a transferred
- * port stays usable in both windows); an empty array when there are none.  The list is read in the realm of the script
- * that asked, and the array is made in the home realm (the receiver's: the receiver must not get an object of the sender's realm).
+ * Reads the transfer list of a postMessage call: the list of its third argument, or the transfer option of its options;
+ * undefined when there is none.  The options are read in the realm of the script that asked.
+ */
+static int
+window_message_transfer(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	vm_value *list)
+{
+	int present;
+	int status;
+
+	/* The list given by itself, else the one of the options. */
+	*list = VM_VALUE_UNDEFINED;
+	if (count >= 3U && vm_value_is_object(js_argument(args, count, 2))) {
+		*list = js_argument(args, count, 2);
+	} else if (count >= 2U && vm_value_is_object(js_argument(args, count, 1))) {
+		/* The options overload: the transfer option, or (the second argument itself being the list) an array. */
+		status = bind_get_option(realm, js_argument(args, count, 1), "transfer", &present, list);
+		if (status != 0)
+			return status;
+		if (!present)
+			*list = VM_VALUE_UNDEFINED;
+	}
+
+	/* Succeeded: the list, or none. */
+	return 0;
+}
+
+/*
+ * Makes the array of the objects a postMessage call transfers to a window of the sender's own origin.  The objects are
+ * kept as they are (a transferred port stays usable in both windows); an empty array when there are none.  The list is
+ * read in the realm of the script that asked, and the array is made in the home realm (the receiver's: the receiver must
+ * not get an object of the sender's realm).
  */
 static int
 window_message_ports(
@@ -3992,20 +4025,12 @@ window_message_ports(
 	double length;
 	size_t used;
 	size_t index;
-	int present;
 	int status;
 
-	list = VM_VALUE_UNDEFINED;
-	if (count >= 3U && vm_value_is_object(js_argument(args, count, 2))) {
-		list = js_argument(args, count, 2);
-	} else if (count >= 2U && vm_value_is_object(js_argument(args, count, 1))) {
-		/* The options overload: the transfer option, or (the second argument itself being the list) an array. */
-		status = bind_get_option(realm, js_argument(args, count, 1), "transfer", &present, &list);
-		if (status != 0)
-			return status;
-		if (!present)
-			list = VM_VALUE_UNDEFINED;
-	}
+	/* The list the call gave, then its items. */
+	status = window_message_transfer(realm, args, count, &list);
+	if (status != 0)
+		return status;
 	used = 0;
 	if (vm_value_is_object(list)) {
 		status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
@@ -4022,6 +4047,51 @@ window_message_ports(
 		}
 	}
 	return js_builtin_array(home, used != 0 ? items : NULL, used, ports);
+}
+
+/*
+ * Writes a message for a window of another origin into a tape: the value and the transfer list are written by the
+ * sender's remote prelude, as a message to a window of another agent is.  A value that cannot be cloned throws.
+ */
+static int
+window_message_write(
+	struct vm_realm *realm,
+	struct bind_window *sender,
+	struct bind_window *target,
+	const vm_value *args,
+	unsigned count,
+	struct bind_tape *tape)
+{
+	struct vm_cell *root;
+	vm_value pass[2];
+	int list_cell;
+	int status;
+
+	/* Both windows' preludes run before anything of the message is looked at. */
+	status = bind_remote_ready(sender);
+	if (status != 0)
+		return status;
+	status = bind_remote_ready(target);
+	if (status != 0)
+		return status;
+
+	/* The value and the transfer list the call gave; a list read from the options is kept while it is written. */
+	pass[0] = js_argument(args, count, 0);
+	status = window_message_transfer(realm, args, count, &pass[1]);
+	if (status != 0)
+		return status;
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	list_cell = vm_value_is_cell(pass[1]);
+	if (list_cell)
+		root = vm_value_as_cell(pass[1]);
+
+	/* The writer is the sender's: what it throws is thrown in the realm that handles the call. */
+	status = bind_remote_write(realm, sender, pass, 2U, tape);
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
 }
 
 /*
@@ -4048,7 +4118,8 @@ window_post_message(
 
 /*
  * Queues a message for the target Window, which the sender posts: the event, the timer and the origin are the
- * target's, the options and the ports are read in the realm given (the one whose script asked).
+ * target's, the options and the ports are read in the realm given (the one whose script asked).  Unless the sender,
+ * the window of that realm and the target are of one origin, the value and the ports are copied into the target's heap.
  */
 int
 bind_window_post(
@@ -4064,8 +4135,11 @@ bind_window_post(
 	struct vm_string *type;
 	struct vm_string *target_origin;
 	struct vm_string *origin;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[5];
 	struct bind_origin wanted;
+	struct bind_tape tape;
+	vm_value message;
+	vm_value message_ports;
 	vm_value option;
 	vm_value event_value;
 	vm_value source;
@@ -4073,6 +4147,7 @@ bind_window_post(
 	int is_object;
 	int option_cell;
 	int allowed;
+	int copied;
 	int status;
 	unsigned registered;
 	unsigned index;
@@ -4090,7 +4165,7 @@ bind_window_post(
 			option = VM_VALUE_UNDEFINED;
 	}
 
-	/* The options value, origin, event and delivery function survive allocations until the timer owns them. */
+	/* The options value, origin, event, delivery function and copied message survive allocations until the timer owns them. */
 	roots[0] = NULL;
 	option_cell = vm_value_is_cell(option);
 	if (option_cell)
@@ -4098,8 +4173,10 @@ bind_window_post(
 	roots[1] = NULL;
 	roots[2] = NULL;
 	roots[3] = NULL;
+	roots[4] = NULL;
+	bind_tape_init(&tape);
 	registered = 0;
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 5U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
@@ -4122,7 +4199,31 @@ bind_window_post(
 			goto cleanup;
 		allowed = bind_origin_same(&wanted, &window->origin);
 	}
-	if (!allowed) {
+
+	/*
+	 * Unless the sender, the window of the realm that handles the call and the target are all of one origin, the target
+	 * gets a copy made of its own objects.  A value that cannot be cloned throws whatever the target origin is, and the
+	 * ports and buffers of the transfer list leave the sender before the origin is judged.
+	 */
+	message = js_argument(args, count, 0);
+	message_ports = VM_VALUE_UNDEFINED;
+	copied = !bind_origin_same(&sender->origin, &window->origin) || !bind_origin_same(&bind_window_of(realm)->origin, &window->origin);
+	if (copied) {
+		status = window_message_write(realm, sender, window, args, count, &tape);
+		if (status != 0)
+			goto cleanup;
+
+		/* The writer ran the page's code, which may have taken either window away. */
+		if (sender->detached || window->detached || !allowed) {
+			bind_port_drop(sender, &tape);
+			goto cleanup;
+		}
+
+		/* Read at once, into the target's realm: nothing of the page runs between, and no port is left on its way. */
+		status = bind_remote_read(window, &tape, &roots[4], &message, &message_ports);
+		if (status != 0 || roots[4] == NULL)
+			goto cleanup;
+	} else if (!allowed) {
 		status = 0;
 		goto cleanup;
 	}
@@ -4145,7 +4246,7 @@ bind_window_post(
 	if (status != 0)
 		goto cleanup;
 	roots[2] = vm_value_as_cell(event_value);
-	event->detail = js_argument(args, count, 0);
+	event->detail = message;
 	vm_heap_barrier_value(realm->heap, &event->cell, event->detail);
 
 	/* The event names the sender's origin and its global. */
@@ -4167,7 +4268,11 @@ bind_window_post(
 	event->trusted = 1;
 
 	/* The ports transferred with the message (the second argument's transfer list, or the options' transfer). */
-	status = window_message_ports(realm, window->realm, args, count, &event->ports);
+	if (copied) {
+		event->ports = message_ports;
+	} else {
+		status = window_message_ports(realm, window->realm, args, count, &event->ports);
+	}
 	vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
 	if (status != 0)
 		goto cleanup;
@@ -4186,17 +4291,18 @@ bind_window_post(
 	status = bind_timer_start(window->realm, vm_value_cell(deliver), 0.0, 0U);
 
 cleanup:
-	/* Release exactly the temporary roots registered by this call. */
+	/* Release exactly the temporary roots registered by this call, and the copy's tape. */
 	while (registered > 0U) {
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+	bind_tape_release(&tape);
 
 	/* Return any error after releasing every temporary root. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the message is waiting in the task queue. */
+	/* Succeeded: the message is waiting in the task queue (or was dropped). */
 	return 0;
 }
 

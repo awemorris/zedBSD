@@ -741,10 +741,8 @@ bind_remote_deliver(
 	struct bind_window *sender;
 	struct bind_event *event;
 	struct vm_string *type;
-	struct vm_cell *roots[3];
+	struct vm_cell *roots[2];
 	struct wb_buffer own;
-	vm_value array;
-	vm_value read;
 	vm_value value;
 	vm_value ports;
 	vm_value event_value;
@@ -777,12 +775,11 @@ bind_remote_deliver(
 		return status;
 	}
 
-	/* The temporary roots: the tape's array, what the reader made of it (the value and the ports) and the event. */
+	/* The temporary roots: what the reader made of the tape (the value and the ports) and the event. */
 	roots[0] = NULL;
 	roots[1] = NULL;
-	roots[2] = NULL;
 	registered = 0;
-	for (index = 0; index < 3U; index++) {
+	for (index = 0; index < 2U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0) {
 			bind_port_drop(window, tape);
@@ -792,29 +789,8 @@ bind_remote_deliver(
 	}
 
 	/* The value and the ports, read in the window's heap (one it cannot read is dropped, the console told). */
-	status = bind_remote_tape_read(realm, tape, &array);
-	if (status != 0) {
-		bind_port_drop(window, tape);
-		goto done;
-	}
-	roots[0] = vm_value_as_cell(array);
-	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
-	if (status == VM_THROWN) {
-		realm->exception = VM_VALUE_UNDEFINED;
-		bind_console(window, BIND_CONSOLE_ERROR, "A message from a frame of another origin could not be read");
-		bind_port_drop(window, tape);
-		status = 0;
-		goto done;
-	}
-	if (status != 0) {
-		bind_port_drop(window, tape);
-		goto done;
-	}
-	roots[1] = vm_value_as_cell(read);
-	status = vm_get(realm, read, vm_value_int32(0), &value);
-	if (status == 0)
-		status = vm_get(realm, read, vm_value_int32(1), &ports);
-	if (status != 0)
+	status = bind_remote_read(window, tape, &roots[0], &value, &ports);
+	if (status != 0 || roots[0] == NULL)
 		goto done;
 
 	/* The source as the window sees it. */
@@ -849,7 +825,7 @@ bind_remote_deliver(
 	status = bind_event_create(window, BIND_MESSAGE_EVENT, type, &event_value, &event);
 	if (status != 0)
 		goto done;
-	roots[2] = vm_value_as_cell(event_value);
+	roots[1] = vm_value_as_cell(event_value);
 	event->detail = value;
 	event->source = source;
 	event->trusted = 1;
@@ -877,6 +853,69 @@ done:
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+	return status;
+}
+
+/*
+ * Reads a message's tape into a window's heap with the window's reader (the
+ * window's remote prelude has run): its value, and the array of the ports it
+ * carries.  The array the reader gives, which holds both, goes into a root
+ * slot of the caller's, so both live while the caller keeps it.  A message the
+ * reader cannot read is dropped, its ports closed and the console told; the
+ * slot stays empty then.  Reports 0, or a fatal error (the ports closed too).
+ */
+int
+bind_remote_read(
+	struct bind_window *window,
+	const struct bind_tape *tape,
+	struct vm_cell **holder,
+	vm_value *value,
+	vm_value *ports)
+{
+	struct vm_realm *realm;
+	struct vm_cell *root;
+	vm_value array;
+	vm_value read;
+	int status;
+
+	/* The tape's array is a temporary root while the reader runs. */
+	*value = VM_VALUE_UNDEFINED;
+	*ports = VM_VALUE_UNDEFINED;
+	realm = window->realm;
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0) {
+		bind_port_drop(window, tape);
+		return status;
+	}
+	status = bind_remote_tape_read(realm, tape, &array);
+	if (status != 0) {
+		bind_port_drop(window, tape);
+		goto done;
+	}
+	root = vm_value_as_cell(array);
+
+	/* The reader's answer: the value and the ports. */
+	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		bind_console(window, BIND_CONSOLE_ERROR, "A message from a frame of another origin could not be read");
+		bind_port_drop(window, tape);
+		status = 0;
+		goto done;
+	}
+	if (status != 0) {
+		bind_port_drop(window, tape);
+		goto done;
+	}
+	*holder = vm_value_as_cell(read);
+	status = vm_get(realm, read, vm_value_int32(0), value);
+	if (status == 0)
+		status = vm_get(realm, read, vm_value_int32(1), ports);
+
+done:
+	/* The temporary root goes on either outcome. */
+	vm_heap_remove_root(realm->heap, &root);
 	return status;
 }
 
