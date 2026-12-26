@@ -28,16 +28,34 @@
 /* Maximum number of test dividends checked for one divisor. */
 #define MAX_DIVIDENDS 512
 
+/* Number of divisor functions combined into one module batch. */
+#define BATCH_SIZE 256
+
+/*
+ * One (op, type, divisor) entry queued into a batched interpreter module.
+ */
+struct div_case {
+	enum ir_op op;
+	enum ir_type type;
+	uint64_t divisor;
+	int in_place;
+	int expect_rewritten;
+};
+
 static uint64_t next_rand(uint64_t *state);
 static uint64_t c_reference(enum ir_op op, enum ir_type type, uint64_t x, uint64_t d);
 static int func_has_divrem(const struct ir_func *func);
-static void check_case(const struct zc_target *target, enum ir_op op, enum ir_type type, uint64_t divisor, const uint64_t *dividends, size_t dividend_count, int in_place, uint32_t passes, int expect_rewritten);
-static size_t collect_dividends(enum ir_type type, int is_signed, uint64_t divisor, uint64_t *out, size_t capacity, uint64_t *rng);
-static void test_pow2_i8(const struct zc_target *target);
-static void test_pow2_width(const struct zc_target *target, enum ir_type type, uint64_t *rng);
-static void test_in_place_and_loc(const struct zc_target *target);
-static void test_preserved_and_levels(const struct zc_target *target);
-static void test_all_targets_pow2(void);
+static unsigned count_op_type(const struct ir_func *func, enum ir_op op, enum ir_type type);
+static size_t collect_dividends(enum ir_type type, int is_signed, uint64_t divisor, uint64_t *out, size_t capacity, uint64_t *rng, size_t rand_count);
+static void run_batch(const struct zc_target *target, const struct div_case *cases, size_t case_count, uint32_t passes, int exhaustive_i8, uint64_t *rng);
+static void test_all_i8(const struct zc_target *target, uint64_t *rng);
+static void test_all_i16(const struct zc_target *target, uint64_t *rng);
+static void test_divisors_i32(const struct zc_target *target, uint64_t *rng);
+static void test_pow2_i64(const struct zc_target *target, uint64_t *rng);
+static void test_in_place_and_loc(const struct zc_target *target, uint64_t *rng);
+static void test_cse_div_rem(const struct zc_target *target);
+static void test_preserved_and_levels(const struct zc_target *target, uint64_t *rng);
+static void test_targets(uint64_t *rng);
 
 /*
  * Runs all constant-division strength-reduction unit tests.
@@ -56,16 +74,17 @@ main(void)
 
 	rng = ((uint64_t)0x51a7f3c9UL << 32) | (uint64_t)0xd2e40b17UL;
 
-	/* Exhaustive 8-bit powers of two, then 16/32/64-bit powers of two. */
-	test_pow2_i8(target);
-	test_pow2_width(target, IR_I16, &rng);
-	test_pow2_width(target, IR_I32, &rng);
-	test_pow2_width(target, IR_I64, &rng);
+	/* Exhaustive 8-bit, all 16-bit divisors, boundary+random 32-bit, and 64-bit powers of two. */
+	test_all_i8(target, &rng);
+	test_all_i16(target, &rng);
+	test_divisors_i32(target, &rng);
+	test_pow2_i64(target, &rng);
 
-	/* Checks non-SSA in-place destination, source locations, preserved traps and pass levels. */
-	test_in_place_and_loc(target);
-	test_preserved_and_levels(target);
-	test_all_targets_pow2();
+	/* Checks non-SSA in-place destination, source locations, CSE sharing, traps, levels and targets. */
+	test_in_place_and_loc(target, &rng);
+	test_cse_div_rem(target);
+	test_preserved_and_levels(target, &rng);
+	test_targets(&rng);
 
 	/* Reports the overall test result. */
 	return check_report("test_ir_divide");
@@ -225,138 +244,40 @@ func_has_divrem(
 	return 0;
 }
 
-/* Builds a module for (op, type, divisor), runs ir_divide_function, verifies and interprets it. */
-static void
-check_case(
-	const struct zc_target *target,
+/* Counts instructions in func matching op and type. */
+static unsigned
+count_op_type(
+	const struct ir_func *func,
 	enum ir_op op,
-	enum ir_type type,
-	uint64_t divisor,
-	const uint64_t *dividends,
-	size_t dividend_count,
-	int in_place,
-	uint32_t passes,
-	int expect_rewritten)
+	enum ir_type type)
 {
-	struct zc_diag diag;
-	struct ir_module module;
-	struct ir_builder builder;
-	struct ir_func *callee;
-	struct ir_func *entry;
-	struct ir_block *block;
-	struct ir_block *fail_block;
-	struct ir_block *next_block;
-	struct ir_inst *div_inst;
-	struct ir_call *call;
-	struct ir_interp_options options;
-	struct ir_interp_result result;
-	uint32_t callee_sym;
-	uint32_t main_sym;
-	ir_vreg param_vreg;
-	ir_vreg res_vreg;
-	ir_vreg got_vreg;
-	ir_vreg cmp_vreg;
-	unsigned changed;
-	unsigned width;
-	int verify_status;
-	int run_status;
-	int has_divrem;
-	size_t index;
-	uint64_t expected;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	unsigned count;
 
-	/* Initializes the module and diagnostic sink. */
-	zc_diag_init(&diag, "test_ir_divide", stderr);
-	ir_module_init(&module, target, &diag);
-
-	/* Builds f(x): returns x op divisor. */
-	callee_sym = ir_symbol_get(&module, "f", IR_SYM_FUNCTION);
-	callee = ir_func_new(&module, callee_sym, type, NULL, 0);
-	callee->passes = passes;
-	(void)ir_param_add(callee, type, NULL);
-	param_vreg = ir_param_at(callee, 0)->vreg;
-	block = ir_block_new(callee);
-
-	ir_builder_init(&builder, &module, callee);
-	ir_builder_set_block(&builder, block);
-	builder.loc.file = "div_test.c";
-	builder.loc.line = 42;
-	builder.loc.column = 7;
-
-	width = ir_type_size(type) * 8U;
-	div_inst = ir_emit(&builder, op, type);
-	if (in_place != 0)
-		res_vreg = param_vreg;
-	else
-		res_vreg = ir_vreg_new(callee, type);
-
-	div_inst->result = res_vreg;
-	div_inst->a[0] = ir_opd_vreg(param_vreg);
-	div_inst->a[1] = ir_opd_imm(zc_int_wrap(divisor, width, 0));
-	ir_emit_ret(&builder, ir_opd_vreg(res_vreg));
-
-	/* Builds main(): calls f(dividend) for each dividend and checks against C / and %. */
-	main_sym = ir_symbol_get(&module, "main", IR_SYM_FUNCTION);
-	entry = ir_func_new(&module, main_sym, IR_I32, NULL, 0);
-	block = ir_block_new(entry);
-	fail_block = ir_block_new(entry);
-
-	ir_builder_init(&builder, &module, entry);
-	ir_builder_set_block(&builder, fail_block);
-	ir_emit_ret(&builder, ir_opd_imm(1U));
-
-	ir_builder_set_block(&builder, block);
-	for (index = 0;
-	     index < dividend_count;
-	     index++) {
-		expected = c_reference(op, type, dividends[index], divisor);
-		call = ir_call_new(&module, 1U);
-		call->callee = ir_opd_global(callee_sym, 0);
-		call->arg_count = 1U;
-		call->fixed_count = 1U;
-		call->ret_type = type;
-		call->args[0].value = ir_opd_imm(zc_int_wrap(dividends[index], width, 0));
-		call->args[0].type = type;
-
-		got_vreg = ir_emit_call(&builder, call);
-		cmp_vreg = ir_emit_compare(&builder,
-					   IR_ICMP,
-					   IR_EQ,
-					   type,
-					   ir_opd_vreg(got_vreg),
-					   ir_opd_imm(zc_int_wrap(expected, width, 0)));
-		next_block = ir_block_new(entry);
-		ir_emit_cbr(&builder, ir_opd_vreg(cmp_vreg), next_block, fail_block);
-		ir_builder_set_block(&builder, next_block);
+	/* Tallies matching instructions across every block. */
+	count = 0;
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op == op && inst->type == type)
+				count++;
+		}
 	}
 
-	ir_emit_ret(&builder, ir_opd_imm(0U));
-
-	/* Runs the divide pass and checks whether the instruction was rewritten as expected. */
-	changed = ir_divide_function(&module, callee);
-	has_divrem = func_has_divrem(callee);
-	if (expect_rewritten != 0) {
-		CHECK_U64(changed, 1U);
-		CHECK_I64(has_divrem, 0);
-	} else {
-		CHECK_U64(changed, 0U);
-		CHECK_I64(has_divrem, 1);
-	}
-
-	/* Verifies the transformed module. */
-	verify_status = ir_verify(&module, &diag);
-	CHECK_I64(verify_status, 0);
-
-	/* Runs the transformed module in the IR interpreter when dividends are supplied. */
-	if (dividend_count != 0 && verify_status == 0) {
-		ir_interp_options_init(&options);
-		run_status = ir_interp_run(&module, &options, &result);
-		CHECK_I64(run_status, 0);
-		CHECK_I64((int64_t)result.status, (int64_t)IR_INTERP_EXIT);
-		CHECK_I64(result.exit_code, 0);
-		ir_interp_result_free(&result);
-	}
-
-	ir_module_free(&module);
+	/* Succeeded: reports the count of matching instructions. */
+	return count;
 }
 
 /* Collects boundary, multiple-adjacent and random dividends for one divisor. */
@@ -367,7 +288,8 @@ collect_dividends(
 	uint64_t divisor,
 	uint64_t *out,
 	size_t capacity,
-	uint64_t *rng)
+	uint64_t *rng,
+	size_t rand_count)
 {
 	unsigned width;
 	uint64_t min_val;
@@ -426,95 +348,623 @@ collect_dividends(
 	}
 
 	/* Adds deterministic pseudo-random dividends. */
-	for (idx = 0; idx < 32 && count < capacity; idx++)
+	for (idx = 0; idx < rand_count && count < capacity; idx++)
 		out[count++] = zc_int_wrap(next_rand(rng), width, 0);
 
 	/* Succeeded: reports how many dividends were placed in out. */
 	return count;
 }
 
-/* Tests all 8-bit powers of two exhaustively across all 256 dividends. */
+/* Builds one module for a batch of cases, rewrites, verifies, and interprets it. */
 static void
-test_pow2_i8(
-	const struct zc_target *target)
-{
-	uint64_t all_dividends[256];
-	unsigned shift;
-	uint64_t val;
-	uint64_t divisor;
-
-	/* Populates all 256 8-bit dividend bit patterns. */
-	for (val = 0; val < 256U; val++)
-		all_dividends[val] = val;
-
-	/* Tests unsigned 2^0 .. 2^7 for both UDIV and UREM. */
-	for (shift = 0; shift < 8U; shift++) {
-		divisor = (uint64_t)1U << shift;
-		check_case(target, IR_UDIV, IR_I8, divisor, all_dividends, 256U, 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_UREM, IR_I8, divisor, all_dividends, 256U, 0, IR_PASS_CONST_ARITH, 1);
-	}
-
-	/* Tests signed +2^0 .. +2^6 and -2^1 .. -2^7 for both SDIV and SREM. */
-	for (shift = 0; shift < 7U; shift++) {
-		divisor = (uint64_t)1U << shift;
-		check_case(target, IR_SDIV, IR_I8, divisor, all_dividends, 256U, 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_SREM, IR_I8, divisor, all_dividends, 256U, 0, IR_PASS_CONST_ARITH, 1);
-	}
-
-	for (shift = 1; shift < 8U; shift++) {
-		divisor = zc_int_wrap((uint64_t)0 - ((uint64_t)1U << shift), 8U, 0);
-		check_case(target, IR_SDIV, IR_I8, divisor, all_dividends, 256U, 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_SREM, IR_I8, divisor, all_dividends, 256U, 0, IR_PASS_CONST_ARITH, 1);
-	}
-}
-
-/* Tests all powers of two for a given integer width (I16, I32 or I64). */
-static void
-test_pow2_width(
+run_batch(
 	const struct zc_target *target,
-	enum ir_type type,
+	const struct div_case *cases,
+	size_t case_count,
+	uint32_t passes,
+	int exhaustive_i8,
 	uint64_t *rng)
 {
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_builder builder;
+	struct ir_func *callee;
+	struct ir_func *entry;
+	struct ir_block *block;
+	struct ir_block *fail_block;
+	struct ir_block *next_block;
+	struct ir_inst *div_inst;
+	struct ir_call *call;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
 	uint64_t dividends[MAX_DIVIDENDS];
+	uint32_t callee_syms[BATCH_SIZE];
+	char name[32];
+	uint32_t main_sym;
+	ir_vreg param_vreg;
+	ir_vreg res_vreg;
+	ir_vreg got_vreg;
+	ir_vreg cmp_vreg;
+	unsigned changed;
 	unsigned width;
+	int is_signed;
+	int verify_status;
+	int run_status;
+	int has_divrem;
+	int all_ok;
+	size_t ci;
+	size_t di;
+	size_t div_count;
+	uint64_t expected;
+
+	/* Initializes the module for the batch. */
+	zc_diag_init(&diag, "test_ir_divide", stderr);
+	ir_module_init(&module, target, &diag);
+
+	/* Emits one helper function per case and runs ir_divide_function on it. */
+	all_ok = 1;
+	for (ci = 0; ci < case_count; ci++) {
+		sprintf(name, "f_%lu", (unsigned long)ci);
+		callee_syms[ci] = ir_symbol_get(&module, name, IR_SYM_FUNCTION);
+		callee = ir_func_new(&module, callee_syms[ci], cases[ci].type, NULL, 0);
+		callee->passes = passes;
+		(void)ir_param_add(callee, cases[ci].type, NULL);
+		param_vreg = ir_param_at(callee, 0)->vreg;
+		block = ir_block_new(callee);
+
+		ir_builder_init(&builder, &module, callee);
+		ir_builder_set_block(&builder, block);
+		builder.loc.file = "div_test.c";
+		builder.loc.line = 42;
+		builder.loc.column = 7;
+
+		width = ir_type_size(cases[ci].type) * 8U;
+		div_inst = ir_emit(&builder, cases[ci].op, cases[ci].type);
+		if (cases[ci].in_place != 0)
+			res_vreg = param_vreg;
+		else
+			res_vreg = ir_vreg_new(callee, cases[ci].type);
+
+		div_inst->result = res_vreg;
+		div_inst->a[0] = ir_opd_vreg(param_vreg);
+		div_inst->a[1] = ir_opd_imm(zc_int_wrap(cases[ci].divisor, width, 0));
+		ir_emit_ret(&builder, ir_opd_vreg(res_vreg));
+
+		changed = ir_divide_function(&module, callee);
+		has_divrem = func_has_divrem(callee);
+		if (cases[ci].expect_rewritten != 0) {
+			if (changed != 1U || has_divrem != 0) {
+				CHECK_U64(changed, 1U);
+				CHECK_I64(has_divrem, 0);
+				all_ok = 0;
+			}
+		} else {
+			if (changed != 0U || has_divrem != 1) {
+				CHECK_U64(changed, 0U);
+				CHECK_I64(has_divrem, 1);
+				all_ok = 0;
+			}
+		}
+	}
+
+	CHECK_I64(all_ok, 1);
+
+	/* Builds main() calling every case function across its test dividends. */
+	main_sym = ir_symbol_get(&module, "main", IR_SYM_FUNCTION);
+	entry = ir_func_new(&module, main_sym, IR_I32, NULL, 0);
+	block = ir_block_new(entry);
+	fail_block = ir_block_new(entry);
+
+	ir_builder_init(&builder, &module, entry);
+	ir_builder_set_block(&builder, fail_block);
+	ir_emit_ret(&builder, ir_opd_imm(1U));
+
+	ir_builder_set_block(&builder, block);
+	for (ci = 0; ci < case_count; ci++) {
+		width = ir_type_size(cases[ci].type) * 8U;
+		is_signed = 0;
+		if (cases[ci].op == IR_SDIV || cases[ci].op == IR_SREM)
+			is_signed = 1;
+
+		/* Skips interpreting cases whose divisor would trap (0 or signed -1). */
+		if (zc_int_wrap(cases[ci].divisor, width, 0) == 0)
+			continue;
+
+		if (is_signed != 0 && zc_int_wrap(cases[ci].divisor, width, 1) == ~(uint64_t)0)
+			continue;
+
+		if (exhaustive_i8 != 0 && cases[ci].type == IR_I8) {
+			div_count = 256U;
+			for (di = 0; di < 256U; di++)
+				dividends[di] = (uint64_t)di;
+		} else {
+			div_count = collect_dividends(cases[ci].type,
+						      is_signed,
+						      cases[ci].divisor,
+						      dividends,
+						      MAX_DIVIDENDS,
+						      rng,
+						      8U);
+		}
+
+		for (di = 0; di < div_count; di++) {
+			expected = c_reference(cases[ci].op, cases[ci].type, dividends[di], cases[ci].divisor);
+			call = ir_call_new(&module, 1U);
+			call->callee = ir_opd_global(callee_syms[ci], 0);
+			call->arg_count = 1U;
+			call->fixed_count = 1U;
+			call->ret_type = cases[ci].type;
+			call->args[0].value = ir_opd_imm(zc_int_wrap(dividends[di], width, 0));
+			call->args[0].type = cases[ci].type;
+
+			got_vreg = ir_emit_call(&builder, call);
+			cmp_vreg = ir_emit_compare(&builder,
+						   IR_ICMP,
+						   IR_EQ,
+						   cases[ci].type,
+						   ir_opd_vreg(got_vreg),
+						   ir_opd_imm(zc_int_wrap(expected, width, 0)));
+			next_block = ir_block_new(entry);
+			ir_emit_cbr(&builder, ir_opd_vreg(cmp_vreg), next_block, fail_block);
+			ir_builder_set_block(&builder, next_block);
+		}
+	}
+
+	ir_emit_ret(&builder, ir_opd_imm(0U));
+
+	/* Verifies and interprets the batch module. */
+	verify_status = ir_verify(&module, &diag);
+	CHECK_I64(verify_status, 0);
+
+	if (verify_status == 0) {
+		ir_interp_options_init(&options);
+		run_status = ir_interp_run(&module, &options, &result);
+		CHECK_I64(run_status, 0);
+		CHECK_I64((int64_t)result.status, (int64_t)IR_INTERP_EXIT);
+		CHECK_I64(result.exit_code, 0);
+		ir_interp_result_free(&result);
+	}
+
+	ir_module_free(&module);
+}
+
+/* Tests all 8-bit divisors exhaustively across all 256 dividends. */
+static void
+test_all_i8(
+	const struct zc_target *target,
+	uint64_t *rng)
+{
+	struct div_case batch[BATCH_SIZE];
+	size_t count;
+	unsigned divisor;
+
+	/* Runs all 255 unsigned and 254 signed 8-bit divisors for both div and rem. */
+	count = 0;
+	for (divisor = 1U; divisor < 256U; divisor++) {
+		batch[count].op = IR_UDIV;
+		batch[count].type = IR_I8;
+		batch[count].divisor = (uint64_t)divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_UREM;
+		batch[count].type = IR_I8;
+		batch[count].divisor = (uint64_t)divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (divisor != 255U) {
+			batch[count].op = IR_SDIV;
+			batch[count].type = IR_I8;
+			batch[count].divisor = (uint64_t)divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			batch[count].op = IR_SREM;
+			batch[count].type = IR_I8;
+			batch[count].divisor = (uint64_t)divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+		}
+
+		if (count + 4U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 1, rng);
+			count = 0;
+		}
+	}
+
+	if (count != 0)
+		run_batch(target, batch, count, IR_PASS_CONST_ARITH, 1, rng);
+}
+
+/* Tests all 16-bit divisors (1..65535 unsigned, excluding -1 for signed). */
+static void
+test_all_i16(
+	const struct zc_target *target,
+	uint64_t *rng)
+{
+	struct div_case batch[BATCH_SIZE];
+	size_t count;
+	unsigned divisor;
+
+	/* Batches every 16-bit divisor across UDIV, UREM, SDIV and SREM. */
+	count = 0;
+	for (divisor = 1U; divisor < 65536U; divisor++) {
+		batch[count].op = IR_UDIV;
+		batch[count].type = IR_I16;
+		batch[count].divisor = (uint64_t)divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_UREM;
+		batch[count].type = IR_I16;
+		batch[count].divisor = (uint64_t)divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (divisor != 65535U) {
+			batch[count].op = IR_SDIV;
+			batch[count].type = IR_I16;
+			batch[count].divisor = (uint64_t)divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			batch[count].op = IR_SREM;
+			batch[count].type = IR_I16;
+			batch[count].divisor = (uint64_t)divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+		}
+
+		if (count + 4U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
+	}
+
+	if (count != 0)
+		run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+}
+
+/* Tests 32-bit boundary, structured and 10,000 random divisors. */
+static void
+test_divisors_i32(
+	const struct zc_target *target,
+	uint64_t *rng)
+{
+	struct div_case batch[BATCH_SIZE];
+	size_t count;
+	uint64_t divisor;
+	uint64_t base;
+	unsigned idx;
+	unsigned shift;
+	int delta;
+
+	count = 0;
+
+	/* Small divisors 1..400 and their negatives. */
+	for (idx = 1U; idx <= 400U; idx++) {
+		divisor = (uint64_t)idx;
+		batch[count].op = IR_UDIV;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_UREM;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_SDIV;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_SREM;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (idx > 1U) {
+			divisor = zc_int_wrap((uint64_t)0 - (uint64_t)idx, 32U, 0);
+			batch[count].op = IR_SDIV;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			batch[count].op = IR_SREM;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+		}
+
+		if (count + 6U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
+	}
+
+	/* 2^k, 2^k +/- 1..3, 3*2^k, 10*2^k for all k < 32. */
+	for (shift = 0; shift < 32U; shift++) {
+		base = (uint64_t)1U << shift;
+		for (delta = -3; delta <= 3; delta++) {
+			divisor = zc_int_wrap(base + (uint64_t)(int64_t)delta, 32U, 0);
+			if (divisor == 0)
+				continue;
+
+			batch[count].op = IR_UDIV;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			batch[count].op = IR_UREM;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			if (divisor != 0xffffffffUL) {
+				batch[count].op = IR_SDIV;
+				batch[count].type = IR_I32;
+				batch[count].divisor = divisor;
+				batch[count].in_place = 0;
+				batch[count].expect_rewritten = 1;
+				count++;
+
+				batch[count].op = IR_SREM;
+				batch[count].type = IR_I32;
+				batch[count].divisor = divisor;
+				batch[count].in_place = 0;
+				batch[count].expect_rewritten = 1;
+				count++;
+			}
+
+			if (count + 4U > BATCH_SIZE) {
+				run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+				count = 0;
+			}
+		}
+
+		/* 3 * 2^k and 10 * 2^k (when nonzero in 32 bits). */
+		divisor = zc_int_wrap(base * 3U, 32U, 0);
+		if (divisor != 0 && divisor != 0xffffffffUL) {
+			batch[count].op = IR_UDIV;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			batch[count].op = IR_SDIV;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+		}
+
+		divisor = zc_int_wrap(base * 10U, 32U, 0);
+		if (divisor != 0 && divisor != 0xffffffffUL) {
+			batch[count].op = IR_UDIV;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			batch[count].op = IR_SDIV;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+		}
+
+		if (count + 4U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
+	}
+
+	/* 400 divisors near UINT32_MAX and INT32_MAX. */
+	for (idx = 0; idx < 400U; idx++) {
+		divisor = 0xffffffffUL - (uint64_t)idx;
+		batch[count].op = IR_UDIV;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_UREM;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		divisor = 0x7fffffffUL - (uint64_t)idx;
+		batch[count].op = IR_SDIV;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_SREM;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (count + 4U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
+	}
+
+	/* 10,000 deterministic random 32-bit divisors. */
+	for (idx = 0; idx < 10000U; idx++) {
+		divisor = zc_int_wrap(next_rand(rng), 32U, 0);
+		if (divisor == 0)
+			divisor = 3U;
+
+		batch[count].op = IR_UDIV;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_UREM;
+		batch[count].type = IR_I32;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (divisor != 0xffffffffUL) {
+			batch[count].op = IR_SDIV;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+
+			batch[count].op = IR_SREM;
+			batch[count].type = IR_I32;
+			batch[count].divisor = divisor;
+			batch[count].in_place = 0;
+			batch[count].expect_rewritten = 1;
+			count++;
+		}
+
+		if (count + 4U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
+	}
+
+	if (count != 0)
+		run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+}
+
+/* Tests all 64-bit powers of two. */
+static void
+test_pow2_i64(
+	const struct zc_target *target,
+	uint64_t *rng)
+{
+	struct div_case batch[BATCH_SIZE];
+	size_t count;
 	unsigned shift;
 	uint64_t divisor;
-	size_t count;
 
-	/* Iterates over every power of two representable at width bits. */
-	width = ir_type_size(type) * 8U;
-	for (shift = 0; shift < width; shift++) {
+	count = 0;
+
+	/* Unsigned 2^0 .. 2^63. */
+	for (shift = 0; shift < 64U; shift++) {
 		divisor = (uint64_t)1U << shift;
-		count = collect_dividends(type, 0, divisor, dividends, MAX_DIVIDENDS, rng);
-		check_case(target, IR_UDIV, type, divisor, dividends, count, 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_UREM, type, divisor, dividends, count, 0, IR_PASS_CONST_ARITH, 1);
+		batch[count].op = IR_UDIV;
+		batch[count].type = IR_I64;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_UREM;
+		batch[count].type = IR_I64;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (count + 2U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
 	}
 
-	/* Positive signed powers of two: +1 .. +2^(width-2). */
-	for (shift = 0; shift + 1U < width; shift++) {
+	/* Signed +2^0 .. +2^62 and -2^1 .. -2^63. */
+	for (shift = 0; shift < 63U; shift++) {
 		divisor = (uint64_t)1U << shift;
-		count = collect_dividends(type, 1, divisor, dividends, MAX_DIVIDENDS, rng);
-		check_case(target, IR_SDIV, type, divisor, dividends, count, 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_SREM, type, divisor, dividends, count, 0, IR_PASS_CONST_ARITH, 1);
+		batch[count].op = IR_SDIV;
+		batch[count].type = IR_I64;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_SREM;
+		batch[count].type = IR_I64;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (count + 2U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
 	}
 
-	/* Negative signed powers of two: -2 .. -2^(width-1). */
-	for (shift = 1; shift < width; shift++) {
-		divisor = zc_int_wrap((uint64_t)0 - ((uint64_t)1U << shift), width, 0);
-		count = collect_dividends(type, 1, divisor, dividends, MAX_DIVIDENDS, rng);
-		check_case(target, IR_SDIV, type, divisor, dividends, count, 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_SREM, type, divisor, dividends, count, 0, IR_PASS_CONST_ARITH, 1);
+	for (shift = 1U; shift < 64U; shift++) {
+		divisor = (uint64_t)0 - ((uint64_t)1U << shift);
+		batch[count].op = IR_SDIV;
+		batch[count].type = IR_I64;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		batch[count].op = IR_SREM;
+		batch[count].type = IR_I64;
+		batch[count].divisor = divisor;
+		batch[count].in_place = 0;
+		batch[count].expect_rewritten = 1;
+		count++;
+
+		if (count + 2U > BATCH_SIZE) {
+			run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
+			count = 0;
+		}
 	}
+
+	if (count != 0)
+		run_batch(target, batch, count, IR_PASS_CONST_ARITH, 0, rng);
 }
 
 /* Verifies non-SSA in-place rewrites (result == a[0]) and source location preservation. */
 static void
 test_in_place_and_loc(
-	const struct zc_target *target)
+	const struct zc_target *target,
+	uint64_t *rng)
 {
-	static const uint64_t sample[] = {
-		0U, 1U, 7U, 8U, 9U, 0x7fffffffU, 0x80000000U, 0xffffffffU
-	};
+	struct div_case cases[14];
 	struct zc_diag diag;
 	struct ir_module module;
 	struct ir_builder builder;
@@ -527,16 +977,22 @@ test_in_place_and_loc(
 	ir_vreg param;
 	unsigned changed;
 
-	/* Checks x = x op d where result and a[0] are the same vreg. */
-	check_case(target, IR_SDIV, IR_I32, 8U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_SREM, IR_I32, 8U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_SDIV, IR_I32, zc_int_wrap((uint64_t)0 - 8U, 32U, 0), sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_SDIV, IR_I32, 0x80000000U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_SREM, IR_I32, 0x80000000U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_UDIV, IR_I32, 8U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_UREM, IR_I32, 8U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_SDIV, IR_I32, 1U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
-	check_case(target, IR_SREM, IR_I32, 1U, sample, ZC_COUNTOF(sample), 1, IR_PASS_CONST_ARITH, 1);
+	/* Checks x = x op d where result and a[0] are the same vreg (powers of two and non-powers). */
+	cases[0].op = IR_SDIV; cases[0].type = IR_I32; cases[0].divisor = 8U; cases[0].in_place = 1; cases[0].expect_rewritten = 1;
+	cases[1].op = IR_SREM; cases[1].type = IR_I32; cases[1].divisor = 8U; cases[1].in_place = 1; cases[1].expect_rewritten = 1;
+	cases[2].op = IR_SDIV; cases[2].type = IR_I32; cases[2].divisor = zc_int_wrap((uint64_t)0 - 8U, 32U, 0); cases[2].in_place = 1; cases[2].expect_rewritten = 1;
+	cases[3].op = IR_SDIV; cases[3].type = IR_I32; cases[3].divisor = 0x80000000UL; cases[3].in_place = 1; cases[3].expect_rewritten = 1;
+	cases[4].op = IR_SREM; cases[4].type = IR_I32; cases[4].divisor = 0x80000000UL; cases[4].in_place = 1; cases[4].expect_rewritten = 1;
+	cases[5].op = IR_UDIV; cases[5].type = IR_I32; cases[5].divisor = 8U; cases[5].in_place = 1; cases[5].expect_rewritten = 1;
+	cases[6].op = IR_UREM; cases[6].type = IR_I32; cases[6].divisor = 8U; cases[6].in_place = 1; cases[6].expect_rewritten = 1;
+	cases[7].op = IR_SDIV; cases[7].type = IR_I32; cases[7].divisor = 10U; cases[7].in_place = 1; cases[7].expect_rewritten = 1;
+	cases[8].op = IR_SREM; cases[8].type = IR_I32; cases[8].divisor = 10U; cases[8].in_place = 1; cases[8].expect_rewritten = 1;
+	cases[9].op = IR_SDIV; cases[9].type = IR_I32; cases[9].divisor = zc_int_wrap((uint64_t)0 - 10U, 32U, 0); cases[9].in_place = 1; cases[9].expect_rewritten = 1;
+	cases[10].op = IR_UDIV; cases[10].type = IR_I32; cases[10].divisor = 10U; cases[10].in_place = 1; cases[10].expect_rewritten = 1;
+	cases[11].op = IR_UREM; cases[11].type = IR_I32; cases[11].divisor = 10U; cases[11].in_place = 1; cases[11].expect_rewritten = 1;
+	cases[12].op = IR_UDIV; cases[12].type = IR_I32; cases[12].divisor = 7U; cases[12].in_place = 1; cases[12].expect_rewritten = 1;
+	cases[13].op = IR_UREM; cases[13].type = IR_I32; cases[13].divisor = 7U; cases[13].in_place = 1; cases[13].expect_rewritten = 1;
+	run_batch(target, cases, ZC_COUNTOF(cases), IR_PASS_CONST_ARITH, 0, rng);
 
 	/* Verifies that every emitted instruction preserves the original instruction's loc. */
 	zc_diag_init(&diag, "test_ir_divide", stderr);
@@ -556,7 +1012,7 @@ test_in_place_and_loc(
 	inst = ir_emit(&builder, IR_SDIV, IR_I32);
 	inst->result = param;
 	inst->a[0] = ir_opd_vreg(param);
-	inst->a[1] = ir_opd_imm(zc_int_wrap((uint64_t)0 - 16U, 32U, 0));
+	inst->a[1] = ir_opd_imm(10U);
 
 	builder.loc.line = 124;
 	ir_emit_ret(&builder, ir_opd_vreg(param));
@@ -575,38 +1031,85 @@ test_in_place_and_loc(
 	ir_module_free(&module);
 }
 
-/* Verifies that divisor 0, signed -1, -O1 and -Os behave according to the rules. */
+/* Verifies that x / 10 and x % 10 share one I64 magic multiplication after post-pass CSE. */
 static void
-test_preserved_and_levels(
+test_cse_div_rem(
 	const struct zc_target *target)
 {
-	static const enum ir_type types[] = { IR_I8, IR_I16, IR_I32, IR_I64 };
 	struct zc_diag diag;
 	struct ir_module module;
 	struct ir_builder builder;
 	struct ir_func *func;
 	struct ir_block *block;
-	struct ir_inst *inst;
+	uint32_t sym;
+	ir_vreg param;
+	ir_vreg quot;
+	ir_vreg rem;
+	ir_vreg sum;
+	unsigned mul64_count;
+
+	/* Builds f(x) = (x / 10) + (x % 10) and optimizes at -O2. */
+	zc_diag_init(&diag, "test_ir_divide", stderr);
+	ir_module_init(&module, target, &diag);
+	module.passes = ir_passes_for(2, 0);
+	sym = ir_symbol_get(&module, "divrem10", IR_SYM_FUNCTION);
+	func = ir_func_new(&module, sym, IR_I32, NULL, 0);
+	(void)ir_param_add(func, IR_I32, NULL);
+	param = ir_param_at(func, 0)->vreg;
+	block = ir_block_new(func);
+
+	ir_builder_init(&builder, &module, func);
+	ir_builder_set_block(&builder, block);
+	quot = ir_emit_binary(&builder, IR_SDIV, IR_I32, ir_opd_vreg(param), ir_opd_imm(10U));
+	rem = ir_emit_binary(&builder, IR_SREM, IR_I32, ir_opd_vreg(param), ir_opd_imm(10U));
+	sum = ir_emit_binary(&builder, IR_ADD, IR_I32, ir_opd_vreg(quot), ir_opd_vreg(rem));
+	ir_emit_ret(&builder, ir_opd_vreg(sum));
+
+	ir_opt_run(&module, 2);
+	CHECK_I64(func_has_divrem(func), 0);
+	mul64_count = count_op_type(func, IR_MUL, IR_I64);
+	CHECK_U64(mul64_count, 1U);
+	CHECK_I64(ir_verify(&module, &diag), 0);
+	ir_module_free(&module);
+}
+
+/* Verifies that divisor 0, signed -1, -O1 and -Os behave according to the rules. */
+static void
+test_preserved_and_levels(
+	const struct zc_target *target,
+	uint64_t *rng)
+{
+	static const enum ir_type types[] = { IR_I8, IR_I16, IR_I32, IR_I64 };
+	struct div_case cases[24];
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_builder builder;
+	struct ir_func *func;
+	struct ir_block *block;
 	uint32_t sym;
 	ir_vreg param;
 	ir_vreg res;
 	size_t idx;
+	size_t count;
 	unsigned width;
 	uint64_t neg_one;
 
 	/* Divisor 0 and signed -1 must always remain untouched. */
+	count = 0;
 	for (idx = 0; idx < ZC_COUNTOF(types); idx++) {
 		width = ir_type_size(types[idx]) * 8U;
 		neg_one = zc_int_wrap(~(uint64_t)0, width, 0);
-		check_case(target, IR_SDIV, types[idx], 0U, NULL, 0U, 0, IR_PASS_CONST_ARITH, 0);
-		check_case(target, IR_UDIV, types[idx], 0U, NULL, 0U, 0, IR_PASS_CONST_ARITH, 0);
-		check_case(target, IR_SREM, types[idx], 0U, NULL, 0U, 0, IR_PASS_CONST_ARITH, 0);
-		check_case(target, IR_UREM, types[idx], 0U, NULL, 0U, 0, IR_PASS_CONST_ARITH, 0);
-		check_case(target, IR_SDIV, types[idx], neg_one, NULL, 0U, 0, IR_PASS_CONST_ARITH, 0);
-		check_case(target, IR_SREM, types[idx], neg_one, NULL, 0U, 0, IR_PASS_CONST_ARITH, 0);
+		cases[count].op = IR_SDIV; cases[count].type = types[idx]; cases[count].divisor = 0U; cases[count].in_place = 0; cases[count].expect_rewritten = 0; count++;
+		cases[count].op = IR_UDIV; cases[count].type = types[idx]; cases[count].divisor = 0U; cases[count].in_place = 0; cases[count].expect_rewritten = 0; count++;
+		cases[count].op = IR_SREM; cases[count].type = types[idx]; cases[count].divisor = 0U; cases[count].in_place = 0; cases[count].expect_rewritten = 0; count++;
+		cases[count].op = IR_UREM; cases[count].type = types[idx]; cases[count].divisor = 0U; cases[count].in_place = 0; cases[count].expect_rewritten = 0; count++;
+		cases[count].op = IR_SDIV; cases[count].type = types[idx]; cases[count].divisor = neg_one; cases[count].in_place = 0; cases[count].expect_rewritten = 0; count++;
+		cases[count].op = IR_SREM; cases[count].type = types[idx]; cases[count].divisor = neg_one; cases[count].in_place = 0; cases[count].expect_rewritten = 0; count++;
 	}
 
-	/* Without IR_PASS_CONST_ARITH (-O1), ir_opt_run must leave x / 8 untouched. */
+	run_batch(target, cases, count, IR_PASS_CONST_ARITH, 0, rng);
+
+	/* Without IR_PASS_CONST_ARITH (-O1), ir_opt_run must leave x / 8 and x / 10 untouched. */
 	zc_diag_init(&diag, "test_ir_divide", stderr);
 	ir_module_init(&module, target, &diag);
 	module.passes = ir_passes_for(1, 0);
@@ -618,12 +1121,13 @@ test_preserved_and_levels(
 	ir_builder_init(&builder, &module, func);
 	ir_builder_set_block(&builder, block);
 	res = ir_emit_binary(&builder, IR_SDIV, IR_I32, ir_opd_vreg(param), ir_opd_imm(8U));
+	res = ir_emit_binary(&builder, IR_SDIV, IR_I32, ir_opd_vreg(res), ir_opd_imm(10U));
 	ir_emit_ret(&builder, ir_opd_vreg(res));
 	ir_opt_run(&module, 1);
-	CHECK_I64(func_has_divrem(func), 1);
+	CHECK_U64(count_op_type(func, IR_SDIV, IR_I32), 2U);
 	ir_module_free(&module);
 
-	/* With -Os (IR_PASS_CONST_ARITH | IR_PASS_SIZE_INLINE), powers of two are rewritten. */
+	/* With -Os (IR_PASS_CONST_ARITH | IR_PASS_SIZE_INLINE), powers of two are rewritten and / 10 stays. */
 	zc_diag_init(&diag, "test_ir_divide", stderr);
 	ir_module_init(&module, target, &diag);
 	module.passes = ir_passes_for(2, 1);
@@ -634,41 +1138,51 @@ test_preserved_and_levels(
 	block = ir_block_new(func);
 	ir_builder_init(&builder, &module, func);
 	ir_builder_set_block(&builder, block);
-	inst = ir_emit(&builder, IR_SDIV, IR_I32);
-	res = ir_vreg_new(func, IR_I32);
-	inst->result = res;
-	inst->a[0] = ir_opd_vreg(param);
-	inst->a[1] = ir_opd_imm(8U);
+	res = ir_emit_binary(&builder, IR_SDIV, IR_I32, ir_opd_vreg(param), ir_opd_imm(8U));
+	res = ir_emit_binary(&builder, IR_SDIV, IR_I32, ir_opd_vreg(res), ir_opd_imm(10U));
 	ir_emit_ret(&builder, ir_opd_vreg(res));
 	ir_opt_run(&module, 2);
-	CHECK_I64(func_has_divrem(func), 0);
+	CHECK_U64(count_op_type(func, IR_SDIV, IR_I32), 1U);
 	CHECK_I64(ir_verify(&module, &diag), 0);
 	ir_module_free(&module);
 }
 
-/* Verifies power-of-two lowering works on every supported target architecture. */
+/* Verifies target gating: 64-bit targets rewrite narrow non-powers, 32-bit targets do powers of two only. */
 static void
-test_all_targets_pow2(void)
+test_targets(
+	uint64_t *rng)
 {
-	static const char *const names[] = {
-		"x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k"
+	static const struct {
+		const char *name;
+		int is_64bit;
+	} rows[] = {
+		{ "x86_64", 1 },
+		{ "arm64", 1 },
+		{ "riscv64", 1 },
+		{ "ppc64", 1 },
+		{ "i386", 0 },
+		{ "ppc32", 0 },
+		{ "m68k", 0 }
 	};
-	static const uint64_t sample[] = {
-		0U, 1U, 15U, 16U, 0x80000000U, 0xffffffffU
-	};
+	struct div_case cases[8];
 	const struct zc_target *target;
 	size_t idx;
 
-	/* Checks both 32-bit and 64-bit targets rewrite powers of two. */
-	for (idx = 0; idx < ZC_COUNTOF(names); idx++) {
-		target = zc_target_find(names[idx]);
+	/* Checks power-of-two (always rewritten) and /10 (64-bit targets only). */
+	for (idx = 0; idx < ZC_COUNTOF(rows); idx++) {
+		target = zc_target_find(rows[idx].name);
 		CHECK(target != NULL);
 		if (target == NULL)
 			continue;
 
-		check_case(target, IR_SDIV, IR_I32, 16U, sample, ZC_COUNTOF(sample), 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_SREM, IR_I32, 16U, sample, ZC_COUNTOF(sample), 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_UDIV, IR_I32, 16U, sample, ZC_COUNTOF(sample), 0, IR_PASS_CONST_ARITH, 1);
-		check_case(target, IR_UREM, IR_I32, 16U, sample, ZC_COUNTOF(sample), 0, IR_PASS_CONST_ARITH, 1);
+		cases[0].op = IR_SDIV; cases[0].type = IR_I32; cases[0].divisor = 16U; cases[0].in_place = 0; cases[0].expect_rewritten = 1;
+		cases[1].op = IR_SREM; cases[1].type = IR_I32; cases[1].divisor = 16U; cases[1].in_place = 0; cases[1].expect_rewritten = 1;
+		cases[2].op = IR_UDIV; cases[2].type = IR_I32; cases[2].divisor = 16U; cases[2].in_place = 0; cases[2].expect_rewritten = 1;
+		cases[3].op = IR_UREM; cases[3].type = IR_I32; cases[3].divisor = 16U; cases[3].in_place = 0; cases[3].expect_rewritten = 1;
+		cases[4].op = IR_SDIV; cases[4].type = IR_I32; cases[4].divisor = 10U; cases[4].in_place = 0; cases[4].expect_rewritten = rows[idx].is_64bit;
+		cases[5].op = IR_SREM; cases[5].type = IR_I32; cases[5].divisor = 10U; cases[5].in_place = 0; cases[5].expect_rewritten = rows[idx].is_64bit;
+		cases[6].op = IR_UDIV; cases[6].type = IR_I32; cases[6].divisor = 10U; cases[6].in_place = 0; cases[6].expect_rewritten = rows[idx].is_64bit;
+		cases[7].op = IR_UREM; cases[7].type = IR_I32; cases[7].divisor = 10U; cases[7].in_place = 0; cases[7].expect_rewritten = rows[idx].is_64bit;
+		run_batch(target, cases, 8U, IR_PASS_CONST_ARITH, 0, rng);
 	}
 }

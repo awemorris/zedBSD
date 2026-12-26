@@ -424,6 +424,8 @@ ir_opt_run(
 	uint32_t symbol_count;
 	uint32_t symbol_number;
 	unsigned divide_changes;
+	unsigned cleanup_changes;
+	unsigned cleanup_round;
 	int optimizes;
 
 	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
@@ -459,9 +461,14 @@ ir_opt_run(
 		if ((symbol->func->passes & IR_PASS_CONST_ARITH) != 0) {
 			divide_changes = ir_divide_function(module, symbol->func);
 			if (divide_changes != 0) {
-				(void)ir_opt_cse(symbol->func);
-				(void)ir_opt_copy_propagate(symbol->func);
-				(void)ir_opt_dead_code(symbol->func);
+				/* Collapses shared quotient chains (such as x / d alongside x % d). */
+				for (cleanup_round = 0; cleanup_round < 8U; cleanup_round++) {
+					cleanup_changes = ir_opt_cse(symbol->func);
+					cleanup_changes += ir_opt_copy_propagate(symbol->func);
+					cleanup_changes += ir_opt_dead_code(symbol->func);
+					if (cleanup_changes == 0)
+						break;
+				}
 			}
 		}
 
