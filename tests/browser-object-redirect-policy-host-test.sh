@@ -157,6 +157,8 @@ def make_handler(origin_name):
 
                 if elem == "object":
                     tag = '<object data="%s" width="64" height="64"></object>' % target
+                elif elem == "embed":
+                    tag = '<embed src="%s" width="64" height="64">' % target
                 elif elem == "iframe":
                     tag = (
                         '<iframe src="%s" width="64" height="64" style="border:0"></iframe>'
@@ -175,7 +177,7 @@ def make_handler(origin_name):
                     "</script>"
                     + tag
                     + '<script>setTimeout(function() {'
-                    '  var el = document.querySelector("object,iframe");'
+                    '  var el = document.querySelector("object,embed,iframe");'
                     '  var txt = "";'
                     '  try { if (el && el.contentDocument && el.contentDocument.body) txt = el.contentDocument.body.textContent.trim(); } catch (e) {}'
                     '  console.log("DOC_TEXT " + txt);'
@@ -228,6 +230,19 @@ CASES = [
     ("object", "direct", "block", "html", False, True, 0, ""),
     ("object", "direct", "block", "svg", False, True, 0, ""),
     ("object", "direct", "block", "png", False, True, 0, ""),
+    # embed: 4 types with redirect blocked by frame-src 'self'
+    ("embed", "redir", "block", "html", False, False, 1, "frame-src"),
+    ("embed", "redir", "block", "svg", False, False, 1, "frame-src"),
+    ("embed", "redir", "block", "png", False, False, 1, "frame-src"),
+    ("embed", "redir", "block", "unknown", False, False, 1, "frame-src"),
+    # embed: 4 types with redirect allowed by frame-src *
+    ("embed", "redir", "allow", "html", True, False, 0, ""),
+    ("embed", "redir", "allow", "svg", True, True, 0, ""),
+    ("embed", "redir", "allow", "png", True, True, 0, ""),
+    ("embed", "redir", "allow", "unknown", True, False, 0, ""),
+    # embed: direct (no redirect) under frame-src 'self'
+    ("embed", "direct", "block", "svg", False, True, 0, ""),
+    ("embed", "direct", "block", "png", False, True, 0, ""),
     # iframe parity on blocked and allowed redirect
     ("iframe", "redir", "block", "html", False, False, 1, "frame-src"),
     ("iframe", "redir", "allow", "html", True, True, 0, ""),
@@ -296,7 +311,7 @@ try:
         with lock:
             hit_b_ren = any(o == "B" for o, _ in reqs)
         red = ppm_red_pixels(out) if os.path.exists(out) else -1
-        if elem == "object" and kind == "html":
+        if (elem == "object" or elem == "embed") and kind == "html":
             shown = doc_text == "OK"
         else:
             shown = red > 10

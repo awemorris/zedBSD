@@ -2883,7 +2883,7 @@ box_build_element(
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL) {
+	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED) && tree->image_lookup != NULL) {
 		started = 0;
 		if (tree->construct_profile)
 			started = layout_profile_construct_start();

@@ -2482,7 +2482,8 @@ ahead_children_wanted(
 	}
 
 	/* An <svg> or an <object> may be shown as an image, which only the pass knows (its children are left to it). */
-	imaged_kind = (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) || (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT);
+	imaged_kind = (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) ||
+	    (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED));
 	if (ahead->images && imaged_kind)
 		return AHEAD_BELOW_NONE;
 

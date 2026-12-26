@@ -745,7 +745,9 @@ page_image_of(
 	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
 	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
 	 */
-	if (element->node.document != page->document && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT))
+	if (element->node.document != page->document &&
+	    (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED)))
 		(void)images_load(page, element);
 
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
@@ -1020,7 +1022,7 @@ images_collect(
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
 		if ((element->ns == DOM_NS_HTML &&
-		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) ||
+		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED || element->tag == DOM_TAG_IFRAME)) ||
 		    (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) ||
 		    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use"))) {
 			error = wb_vector_push(&page->images_list, &element);
@@ -1093,8 +1095,8 @@ images_element(
 		}
 	}
 
-	/* An object tries its data as an image independently of an image before it. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
+	/* An object or embed tries its resource as an image independently of an image before it. */
+	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)) {
 		error = images_load(page, element);
 		if (error != 0)
 			return error;
@@ -1307,8 +1309,8 @@ images_element_governed(
 {
 	struct bind_window *window;
 
-	/* An <object>'s data under a window policy is kept separate from <img> entries. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
+	/* An <object>'s data or <embed>'s src under a window policy is kept separate from <img> entries. */
+	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)) {
 		window = element->node.document->view;
 		if (element->node.document == page->document)
 			window = page->window;
@@ -2137,9 +2139,9 @@ images_object_refused(
 	int allowed;
 	int error;
 
-	/* Only an HTML <object> of a window under a policy is judged. */
+	/* Only an HTML <object> or <embed> of a window under a policy is judged. */
 	*refused = 0;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED))
 		return 0;
 	window = element->node.document->view;
 	if (window == NULL || window->csp_count == 0)
@@ -2148,7 +2150,7 @@ images_object_refused(
 	/* The policies the data was judged by; all of them for data that never was. */
 	policies = 0;
 	noted = 0;
-	data = dom_attribute_ascii(element, "data");
+	data = dom_attribute_ascii(element, element->tag == DOM_TAG_OBJECT ? "data" : "src");
 	if (data != NULL && element->object_data != NULL)
 		noted = vm_string_equal(data, element->object_data);
 	if (noted) {
@@ -2209,9 +2211,9 @@ images_object_frame_refused(
 	int verdict;
 	int error;
 
-	/* Only an HTML <object> is subject to framing policies on SVG documents. */
+	/* Only an HTML <object> or <embed> is subject to framing policies on SVG documents. */
 	*refused = 0;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED))
 		return 0;
 
 	/* A response sent as an attachment is not shown in an <object>. */
@@ -2635,6 +2637,8 @@ images_initiator(
 		return "input";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
 		return "object";
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_EMBED)
+		return "embed";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return "video";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
@@ -5500,11 +5504,11 @@ page_object_note_policies(
 	struct vm_string *data;
 	int noted;
 
-	/* Only an HTML <object>'s data that a window's policies can judge. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	/* Only an HTML <object>'s data or <embed>'s src that a window's policies can judge. */
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED))
 		return;
 	window = element->node.document->view;
-	data = dom_attribute_ascii(element, "data");
+	data = dom_attribute_ascii(element, element->tag == DOM_TAG_OBJECT ? "data" : "src");
 	if (window == NULL || data == NULL)
 		return;
 
