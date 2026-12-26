@@ -2047,6 +2047,7 @@ static int values_content(struct css_parse *parse, const struct css_token *token
 static int values_counters(struct css_parse *parse, const struct css_token *tokens, size_t count, int fallback, struct css_value *value);
 static int values_quotes(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_pair(struct css_parse *parse, int first, int second, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_marker(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_columns(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_webkit_column_break(int property, int inside, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_calc(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -2761,27 +2762,8 @@ css_parse_property(
 		return values_webkit_column_break(CSS_PROP_BREAK_INSIDE, 1, tokens, count, out, out_count);
 	case SHORT_GAP:
 		return values_pair(parse, CSS_PROP_ROW_GAP, CSS_PROP_COLUMN_GAP, tokens, count, out, out_count);
-	case SHORT_MARKER: {
-		struct css_value parsed;
-		int err;
-
-		memset(&parsed, 0, sizeof(parsed));
-		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
-			parsed.kind = CSS_VALUE_KEYWORD;
-			parsed.keyword = 0;
-			err = 0;
-		} else if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"))) {
-			err = values_url(parse, tokens, count, &parsed);
-		} else {
-			err = EINVAL;
-		}
-		if (err != 0)
-			return err;
-		values_add(out, out_count, CSS_PROP_MARKER_START, &parsed);
-		values_add(out, out_count, CSS_PROP_MARKER_MID, &parsed);
-		values_add(out, out_count, CSS_PROP_MARKER_END, &parsed);
-		return 0;
-	}
+	case SHORT_MARKER:
+		return values_marker(parse, tokens, count, out, out_count);
 	case SHORT_BORDER_RADIUS:
 		return values_border_radius(parse, tokens, count, out, out_count);
 	case SHORT_RADIUS_TOP_LEFT:
@@ -19201,6 +19183,40 @@ values_intrinsic_size(
 	values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, &values[1]);
 
 	/* Succeeded: two longhands. */
+	return 0;
+}
+
+/* Parses the marker shorthand (none or url()) into marker-start, marker-mid and marker-end. */
+static int
+values_marker(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value parsed;
+	int error;
+
+	/* Accepts none or a url() reference. */
+	memset(&parsed, 0, sizeof(parsed));
+	if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+		parsed.kind = CSS_VALUE_KEYWORD;
+		parsed.keyword = 0;
+		error = 0;
+	} else if (tokens[0].type == CSS_TOKEN_URL ||
+	    (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"))) {
+		error = values_url(parse, tokens, count, &parsed);
+	} else {
+		error = EINVAL;
+	}
+	if (error != 0)
+		return error;
+
+	/* Expands the parsed reference to all three marker longhands. */
+	values_add(out, made, CSS_PROP_MARKER_START, &parsed);
+	values_add(out, made, CSS_PROP_MARKER_MID, &parsed);
+	values_add(out, made, CSS_PROP_MARKER_END, &parsed);
 	return 0;
 }
 

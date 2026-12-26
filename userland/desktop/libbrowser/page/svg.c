@@ -13104,72 +13104,184 @@ svg_draw_viewport(
 	return error;
 }
 
-/* Marker placement roles and vertex/orientation records (SVG 2 §11.6). */
-enum svg_marker_role { SVG_MARKER_START, SVG_MARKER_MID, SVG_MARKER_END };
-struct svg_marker_seg { float x0, y0, x1, y1, out_a, in_a; int has_dir, start, closed; };
-struct svg_marker_vertex { float x, y, angle; enum svg_marker_role role; };
+/* Placement roles for markers along a markable shape's vertices. */
+enum svg_marker_role {
+	SVG_MARKER_START,
+	SVG_MARKER_MID,
+	SVG_MARKER_END
+};
 
+/* One user-space segment of a markable shape with its start and end tangent angles. */
+struct svg_marker_seg {
+	float x0;
+	float y0;
+	float x1;
+	float y1;
+	float out_a;
+	float in_a;
+	int has_dir;
+	int start;
+	int closed;
+};
+
+/* One user-space vertex where a marker may be placed, with its auto-orient angle and role. */
+struct svg_marker_vertex {
+	float x;
+	float y;
+	float angle;
+	enum svg_marker_role role;
+};
+
+static float svg_marker_bisect(float a_in, float a_out);
+static int svg_marker_push_seg(struct svg_marker_seg **segs, size_t *count, size_t *cap, const struct svg_marker_seg *seg);
+static int svg_marker_dir(float dx, float dy, float *angle);
+static int svg_marker_arc_tangents(float x0, float y0, float rx, float ry, float rot, int large, int sweep, float x1, float y1, float *out_a, float *in_a);
+static int svg_marker_vertices(const struct dom_element *element, float font_size, struct svg_marker_vertex **out, size_t *count_out);
+static float svg_marker_orient(const struct dom_element *marker, float auto_angle, enum svg_marker_role role);
+static float svg_marker_ref(const struct dom_element *marker, const char *name, float origin, float extent, float font_size, int vertical);
+static int svg_marker_fits_viewport(struct svg_run *run, const struct dom_element *marker, const struct svg_style *child_style, const struct svg_matrix *fit, float mw, float mh);
+static int svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, const struct svg_matrix *matrix, const struct svg_style *style, float vx, float vy, float auto_angle, enum svg_marker_role role);
+
+/* Tells whether an element is a markable shape that references at least one marker. */
 static int
-svg_has_markers(const struct dom_element *element, const struct svg_style *style)
+svg_has_markers(
+	const struct dom_element *element,
+	const struct svg_style *style)
 {
-	if (style->marker_start[0] == '\0' && style->marker_mid[0] == '\0' && style->marker_end[0] == '\0')
+	/* Requires at least one active marker reference. */
+	if (style->marker_start[0] == '\0' &&
+	    style->marker_mid[0] == '\0' &&
+	    style->marker_end[0] == '\0')
 		return 0;
-	return svg_name_is(element, "path") || svg_name_is(element, "line") ||
-	    svg_name_is(element, "polyline") || svg_name_is(element, "polygon");
-}
 
-/* Bisects two tangent angles in radians per SVG 2 §11.6.4. */
-static float
-svg_marker_bisect(float a_in, float a_out)
-{
-	float cx = cosf(a_in) + cosf(a_out);
-	float sy = sinf(a_in) + sinf(a_out);
-	if (cx * cx + sy * sy < 1e-10f)
-		return a_in + 1.5707963f;
-	return atan2f(sy, cx);
-}
+	/* Only path, line, polyline and polygon are markable elements. */
+	if (svg_name_is(element, "path"))
+		return 1;
+	if (svg_name_is(element, "line"))
+		return 1;
+	if (svg_name_is(element, "polyline"))
+		return 1;
+	if (svg_name_is(element, "polygon"))
+		return 1;
 
-static int
-svg_marker_push_seg(struct svg_marker_seg **segs, size_t *count, size_t *cap, const struct svg_marker_seg *s)
-{
-	struct svg_marker_seg *grown;
-	if (*count >= SVG_POINTS_MAX)
-		return 0;
-	if (*count == *cap) {
-		size_t n = *cap == 0 ? 16U : *cap * 2U;
-		grown = realloc(*segs, n * sizeof(*grown));
-		if (grown == NULL)
-			return ENOMEM;
-		*segs = grown;
-		*cap = n;
-	}
-	(*segs)[(*count)++] = *s;
 	return 0;
 }
 
-/* Computes direction angle of a non-zero displacement. */
-static int
-svg_marker_dir(float dx, float dy, float *angle)
+/* Bisects an incoming and outgoing tangent angle in radians. */
+static float
+svg_marker_bisect(
+	float a_in,
+	float a_out)
 {
+	float cx;
+	float sy;
+
+	/* Sums the two unit tangent vectors; opposite vectors bisect to +90 degrees. */
+	cx = cosf(a_in) + cosf(a_out);
+	sy = sinf(a_in) + sinf(a_out);
+	if (cx * cx + sy * sy < 1e-10f)
+		return a_in + 1.5707963f;
+
+	return atan2f(sy, cx);
+}
+
+/* Appends one segment to a growing marker-segment array up to SVG_POINTS_MAX. */
+static int
+svg_marker_push_seg(
+	struct svg_marker_seg **segs,
+	size_t *count,
+	size_t *cap,
+	const struct svg_marker_seg *seg)
+{
+	struct svg_marker_seg *grown;
+	size_t next_cap;
+
+	/* Stops appending once the per-shape point bound is reached. */
+	if (*count >= SVG_POINTS_MAX)
+		return 0;
+
+	/* Grows the array exponentially when full. */
+	if (*count == *cap) {
+		next_cap = *cap == 0U ? 16U : *cap * 2U;
+		grown = realloc(*segs, next_cap * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		*segs = grown;
+		*cap = next_cap;
+	}
+
+	/* Stores the segment at the end of the array. */
+	(*segs)[*count] = *seg;
+	(*count)++;
+	return 0;
+}
+
+/* Computes the direction angle of a non-zero displacement vector; 0 when zero-length. */
+static int
+svg_marker_dir(
+	float dx,
+	float dy,
+	float *angle)
+{
+	/* Rejects zero-length displacements. */
 	if (dx * dx + dy * dy <= 1e-12f)
 		return 0;
+
 	*angle = atan2f(dy, dx);
 	return 1;
 }
 
-/* Computes exact start/end tangent angles for an SVG elliptical arc segment. */
+/* Computes exact start and end tangent angles for an SVG elliptical arc segment. */
 static int
-svg_marker_arc_tangents(float x0, float y0, float rx, float ry, float rot, int large, int sweep, float x1, float y1, float *out_a, float *in_a)
+svg_marker_arc_tangents(
+	float x0,
+	float y0,
+	float rx,
+	float ry,
+	float rot,
+	int large,
+	int sweep,
+	float x1,
+	float y1,
+	float *out_a,
+	float *in_a)
 {
-	double cp, sp, dx, dy, x1p, y1p, lam, num, den, fac, cxp, cyp, ux, uy, vx, vy, th, dt, sgn;
+	double cp;
+	double sp;
+	double dx;
+	double dy;
+	double x1p;
+	double y1p;
+	double lam;
+	double num;
+	double den;
+	double fac;
+	double cxp;
+	double cyp;
+	double ux;
+	double uy;
+	double vx;
+	double vy;
+	double th;
+	double dt;
+	double sgn;
+	double tx0;
+	double ty0;
+	double tx1;
+	double ty1;
+
+	/* Zero-length arcs have no direction; zero-radius arcs degenerate to straight lines. */
 	rx = fabsf(rx);
 	ry = fabsf(ry);
 	if (x0 == x1 && y0 == y1)
 		return 0;
 	if (rx == 0.0f || ry == 0.0f) {
-		*out_a = *in_a = atan2f(y1 - y0, x1 - x0);
+		*out_a = atan2f(y1 - y0, x1 - x0);
+		*in_a = *out_a;
 		return 1;
 	}
+
+	/* Converts endpoint parameterization to center parameterization. */
 	cp = cos((double)rot * 3.14159265358979 / 180.0);
 	sp = sin((double)rot * 3.14159265358979 / 180.0);
 	dx = ((double)x0 - (double)x1) / 2.0;
@@ -13177,29 +13289,38 @@ svg_marker_arc_tangents(float x0, float y0, float rx, float ry, float rot, int l
 	x1p = cp * dx + sp * dy;
 	y1p = -sp * dx + cp * dy;
 	lam = (x1p * x1p) / ((double)rx * rx) + (y1p * y1p) / ((double)ry * ry);
-	if (lam > 1.0) { rx = (float)((double)rx * sqrt(lam)); ry = (float)((double)ry * sqrt(lam)); }
+	if (lam > 1.0) {
+		rx = (float)((double)rx * sqrt(lam));
+		ry = (float)((double)ry * sqrt(lam));
+	}
 	num = (double)rx * rx * ry * ry - (double)rx * rx * y1p * y1p - (double)ry * ry * x1p * x1p;
 	den = (double)rx * rx * y1p * y1p + (double)ry * ry * x1p * x1p;
-	fac = (den != 0.0 && num > 0.0) ? sqrt(num / den) : 0.0;
+	fac = 0.0;
+	if (den != 0.0 && num > 0.0)
+		fac = sqrt(num / den);
 	if (large == sweep)
 		fac = -fac;
 	cxp = fac * (double)rx * y1p / (double)ry;
 	cyp = -fac * (double)ry * x1p / (double)rx;
+
+	/* Computes the start angle, sweep delta and rotated endpoint derivatives. */
 	ux = (x1p - cxp) / (double)rx;
 	uy = (y1p - cyp) / (double)ry;
 	vx = (-x1p - cxp) / (double)rx;
 	vy = (-y1p - cyp) / (double)ry;
 	th = atan2(uy, ux);
 	dt = atan2(ux * vy - uy * vx, ux * vx + uy * vy);
-	if (!sweep && dt > 0.0) dt -= 6.283185307179586;
-	if (sweep && dt < 0.0) dt += 6.283185307179586;
+	if (!sweep && dt > 0.0)
+		dt -= 6.283185307179586;
+	if (sweep && dt < 0.0)
+		dt += 6.283185307179586;
 	sgn = dt >= 0.0 ? 1.0 : -1.0;
-	{
-		double tx0 = -rx * sin(th) * sgn, ty0 = ry * cos(th) * sgn;
-		double tx1 = -rx * sin(th + dt) * sgn, ty1 = ry * cos(th + dt) * sgn;
-		*out_a = (float)atan2(sp * tx0 + cp * ty0, cp * tx0 - sp * ty0);
-		*in_a = (float)atan2(sp * tx1 + cp * ty1, cp * tx1 - sp * ty1);
-	}
+	tx0 = -rx * sin(th) * sgn;
+	ty0 = ry * cos(th) * sgn;
+	tx1 = -rx * sin(th + dt) * sgn;
+	ty1 = ry * cos(th + dt) * sgn;
+	*out_a = (float)atan2(sp * tx0 + cp * ty0, cp * tx0 - sp * ty0);
+	*in_a = (float)atan2(sp * tx1 + cp * ty1, cp * tx1 - sp * ty1);
 	return 1;
 }
 
