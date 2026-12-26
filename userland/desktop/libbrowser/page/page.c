@@ -3419,24 +3419,27 @@ page_lend_layout(
 /*
  * Lays the document out into a tree of the caller's with the content of the boxes whose content-visibility is hidden made
  * too, at the page's viewport and scroll, with an engine that kept nothing (made apart: page->css stays what it was, and
- * nothing the page's engine calls back on is told of the styles the hidden content gets).  The tree answers what a script
+ * nothing the page's engine calls back on is told of the styles the hidden content gets).  The tree's styles point into
+ * that engine, given in *engine, which the caller destroys after the tree.  The tree answers what a script
  * asks of a node in skipped content; it is not painted.  With a holder (a box of the page's layout whose content is
  * skipped), the tree has only holder's content when it can be laid out apart (layout_build_unskipped_within): its root
  * goes up into the page's layout, which must stay as it is while the tree is kept; *whole tells whether the whole
- * document was laid out instead.  Reports 0 or the error (nothing is left then).
+ * document was laid out instead.  Reports 0 or the error (nothing is left then, *engine NULL).
  */
 int
 page_lend_layout_unskipped(
 	struct page *page,
 	struct layout_tree *tree,
 	const struct layout_box *holder,
-	int *whole)
+	int *whole,
+	struct css_engine **engine)
 {
 	struct page_tree_args args;
 	struct css_engine *fresh;
 	int error;
 
 	/* The engine that kept nothing, which stands for the page's while the tree is made (in the work, so what the lend does after it is done with the page's own). */
+	*engine = NULL;
 	fresh = NULL;
 	error = page_engine_fresh(page, &fresh);
 	if (error != 0) {
@@ -3457,11 +3460,18 @@ page_lend_layout_unskipped(
 	args.whole = 1;
 	error = page_lend(page, page_unskip_work, &args);
 	page_images_engine_moved(page, fresh, page->css);
-	if (error != 0)
-		layout_release(tree);
-	css_engine_destroy(fresh);
 	*whole = args.whole;
-	return error;
+
+	/* A failure leaves nothing: the tree goes, then the engine it was made with. */
+	if (error != 0) {
+		layout_release(tree);
+		css_engine_destroy(fresh);
+		return error;
+	}
+
+	/* Succeeded: the engine stays with the tree. */
+	*engine = fresh;
+	return 0;
 }
 
 /* Paints a laid out tree into a list of the caller's, on the style thread; reports 0 or paint_build's error. */
