@@ -19,11 +19,13 @@
  * report and not in the midst of what is no cell.  It writes nothing in the
  * heap.
  *
- * Three things it cannot tell are taken as they are: that a record the heap
- * itself links (of a chunk, a large cell or a block) is there at all, what such
- * a record says of its size, and that a type is there when its address may be
- * one: outside the heap, a multiple of an address's size, and not too low or too
- * high.
+ * Four things it cannot tell are taken as they are: that a record the heap
+ * itself links (of a chunk, a large cell or a block) is there at all; what such
+ * a record says of its size, unless that leaves no place for a cell; that a type
+ * is there when its address may be one: outside the heap, a multiple of an
+ * address's size, and not too low or too high; and what the visit of a type
+ * reads in a cell to find its slots, such as how many there are and where a list
+ * outside the cell is.
  *
  * It looks at the slots of all the cells that are not young, reached or not:
  * the dead ones among them are whole until a collection of the old cells
@@ -439,9 +441,15 @@ verify_begin(
 	/* An address is looked for among them by halves. */
 	qsort(check->places, check->place_count, sizeof(*check->places), verify_place_order);
 
-	/* The places are numbered in that order. */
+	/* The places are numbered in that order; a record with a size of nothing has none to number. */
 	count = 0;
 	for (index = 0; index < check->place_count; index++) {
+		if (check->places[index].step == 0 || check->places[index].end < check->places[index].first) {
+			verify_fault(check, "a record has no place for a cell", NULL, (const void *)check->places[index].first, check->places[index].step);
+			return EINVAL;
+		}
+
+		/* As many as there are steps in it. */
 		check->places[index].unit = count;
 		count += (size_t)(check->places[index].end - check->places[index].first) / check->places[index].step;
 	}
@@ -536,7 +544,7 @@ verify_place_order(
 	if (first->first > second->first)
 		return 1;
 
-	/* No two begin at the same address, but the C library may compare one with itself. */
+	/* The same one, which the C library may compare with itself, or two at one address, which verify_apart tells of. */
 	return 0;
 }
 
