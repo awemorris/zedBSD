@@ -213,8 +213,8 @@ read_file_at(
 		if (line[length - 1] == '\n')
 			line[--length] = '\0';
 
-		/* Handles a failed ed buffer insert operation. */
-		if (ed_buffer_insert(&editor->buffer, position++, line) != 0) {
+		/* Inserts the line with its exact byte length, preserving NULs. */
+		if (ed_buffer_insert(&editor->buffer, position++, line, (size_t)length) != 0) {
 			status = -1;
 			break;
 		}
@@ -967,7 +967,7 @@ search_address(
 				index = 0;
 		}
 
-		status = regexec(&editor->pattern, editor->buffer.line[index],
+		status = regexec(&editor->pattern, editor->buffer.line[index].text,
 				 0, NULL, 0);
 		if (status == 0) {
 			*address = index;
@@ -1039,12 +1039,12 @@ read_input_lines(
 		if (length != 0 && line[length - 1] == '\n')
 			line[--length] = '\0';
 
-		/* Selects the matching value. */
-		if (strcmp(line, ".") == 0)
+		/* A single dot ends input; a dot followed by NUL is data. */
+		if (length == 1 && line[0] == '.')
 			break;
 
-		/* Handles a failed ed buffer insert operation. */
-		if (ed_buffer_insert(&editor->buffer, position++, line) != 0) {
+		/* Inserts the line with its exact byte length, preserving NULs. */
+		if (ed_buffer_insert(&editor->buffer, position++, line, (size_t)length) != 0) {
 			free(line);
 
 			/* Reports operation failure. */
@@ -1061,7 +1061,7 @@ read_input_lines(
 	return length < 0 ? -1 : 0;
 }
 
-/* Supports the print range operation. */
+/* Writes the inclusive range [first, last] to standard output, optionally numbered. */
 static int
 print_range(
 	struct editor *editor,
@@ -1070,27 +1070,38 @@ print_range(
 	int numbered)
 {
 	size_t index;
+	size_t written;
+	int status;
 
-	/* Handles the editor condition. */
+	/* Refuses an empty buffer or an invalid range. */
 	if (editor->buffer.count == 0 || first > last ||
 	    last >= editor->buffer.count)
-
-		/* Reports operation failure. */
 		return -1;
 
-	/* Process each remaining element. */
+	/* Writes each line's exact bytes followed by a newline. */
 	for (index = first; index <= last; index++) {
-		/* Handles a failed printf operation. */
-		if (numbered && printf("%zu\t", index + 1) < 0)
-			return -1;
+		if (numbered) {
+			status = printf("%zu\t", index + 1);
+			if (status < 0)
+				return -1;
+		}
 
-		/* Handles the end-of-file condition. */
-		if (puts(editor->buffer.line[index]) == EOF)
+		if (editor->buffer.line[index].length != 0) {
+			written = fwrite(editor->buffer.line[index].text,
+					 1,
+					 editor->buffer.line[index].length,
+					 stdout);
+			if (written != editor->buffer.line[index].length)
+				return -1;
+		}
+
+		status = fputc('\n', stdout);
+		if (status == EOF)
 			return -1;
 	}
 	editor->buffer.current = last;
 
-	/* Reports successful completion. */
+	/* Succeeded: the addressed lines were written. */
 	return 0;
 }
 
@@ -1336,7 +1347,7 @@ substitute_line(
 	int flags;
 	regmatch_t matches[10];
 	int status;
-	const char *line = editor->buffer.line[index];
+	const char *line = editor->buffer.line[index].text;
 	size_t offset = 0;
 	size_t length;
 	size_t match_start;
@@ -1428,8 +1439,8 @@ substitute_line(
 	if (builder_append(&output, line + offset, strlen(line + offset)) != 0)
 		goto fail;
 
-	/* Handles a failed ed buffer replace operation. */
-	if (ed_buffer_replace(&editor->buffer, index, output.text) != 0)
+	/* Replaces the line with the built output bytes. */
+	if (ed_buffer_replace(&editor->buffer, index, output.text, output.length) != 0)
 		goto fail;
 	free(output.text);
 
@@ -1559,7 +1570,7 @@ global_command(
 	if (editor->buffer.count != 0) {
 		for (index = start; index <= end; index++) {
 			status = regexec(&editor->pattern,
-					 editor->buffer.line[index],
+					 editor->buffer.line[index].text,
 					 0, NULL, 0);
 			matched = 0;
 			if (status == 0)
@@ -1753,8 +1764,8 @@ write_file(
 	/* Writes each line and its newline, as long as nothing failed. */
 	bytes = 0;
 	for (index = first; error == 0 && index <= last; index++) {
-		length = strlen(editor->buffer.line[index]);
-		error = command_write_all(descriptor, editor->buffer.line[index], length);
+		length = editor->buffer.line[index].length;
+		error = command_write_all(descriptor, editor->buffer.line[index].text, length);
 		if (error == 0)
 			error = command_write_all(descriptor, "\n", 1);
 		bytes += length + 1;
