@@ -4,7 +4,7 @@ login \- begin a session on the system
 .SH SYNOPSIS
 \fBlogin\fR [\fIname\fR]
 .SH DESCRIPTION
-Ask for a user name (unless \fIname\fR is given) and a password, and start a login shell for the user. \fBlogin\fR must be run by the superuser, as \fBgetty\fR runs it.
+Ask for a user name (unless \fIname\fR is given; an empty line asks again) and a password, and start a login shell for the user. \fBlogin\fR must be run by the superuser, as \fBgetty\fR runs it.
 .PP
 An account may log in when it is in both the password and shadow databases, its shadow entry is not locked (beginning with \fB!\fR or \fB*\fR), its expiry day has not come (see \fBshadow\fR(5)), and the password matches: an empty shadow password accepts only an empty password; any other accepts the password whose \fBcrypt\fR hash is stored. The password is overwritten in memory whatever the answer. On failure, \fBlogin\fR writes \fBLogin incorrect\fR and exits; for an expired account the system log (facility \fBauth\fR) says why.
 .PP

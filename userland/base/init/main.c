@@ -108,6 +108,18 @@
 #define ACTION_QUICK_RETRY_SECONDS 5U
 #define ACTION_SLOW_RETRY_SECONDS 60U
 
+/* A service that ran this long was up: its end does not count with the ones before. */
+#define SERVICE_STEADY_MS 60000U
+
+/* An exit with 127 this soon after the start is a program that could not be run. */
+#define SERVICE_UNRUNNABLE_MS 1000U
+
+/* The ends in a row after which a service is given up, or a respawn one is started more slowly. */
+#define SERVICE_QUICK_ENDS_MAX 5U
+
+/* The seconds before each of those slower starts. */
+#define SERVICE_SLOW_PAUSE_SECONDS 5U
+
 enum service_type { SERVICE_DAEMON, SERVICE_ONESHOT, SERVICE_RESPAWN };
 
 enum service_state {
@@ -143,7 +155,11 @@ struct service {
 	int restart_failure;
 	int notify_fd3;
 	unsigned notify_timeout;
+	/* The ends in a row that came soon after a start; see note_service_ended(). */
 	unsigned failures;
+	/* When it was last up, and whether its program could not be run at all. */
+	uint64_t up_since;
+	int unrunnable;
 	/*
 	 * The service this one stands in for (replaces=): while
 	 * this one is enabled the other is not started; when this one ends and
@@ -308,7 +324,7 @@ static int start_already_done(const struct deferred_request *deferred);
 static int wait_for_notification(struct service *service, int descriptor);
 static uint64_t monotonic_milliseconds(void);
 static int valid_failure_record(const char *record);
-static void note_service_ended(struct service *service, int success);
+static int note_service_ended(struct service *service, int status);
 static void collect_other_child(pid_t child, int status, void *context);
 static void reap_children(void);
 static void settle_ended_service(struct service *service, int success);
@@ -1538,6 +1554,7 @@ spawn_service(
 	if (service->type != SERVICE_ONESHOT) {
 		service->state = SERVICE_RUNNING;
 		service->starts++;
+		service->up_since = monotonic_milliseconds();
 		printf("init: started %s pid %ld\n", service->name,
 		       (long)child);
 		timeline_record("running", service->name);
@@ -2007,14 +2024,32 @@ valid_failure_record(
 	return 1;
 }
 
-/* Writes down that a service's process ended: it runs no more, and how it ended. */
-static void
+/*
+ * Writes down that a service's process ended: it runs no more, and how it
+ * ended.  The end of one that ran for a good while starts the count of the
+ * quick ends anew.  Reports whether the end was a success.
+ */
+static int
 note_service_ended(
 	struct service *service,
-	int success)
+	int status)
 {
+	uint64_t lived;
+	int success;
+
+	success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
 	service->pid = 0;
 	service->state = success ? SERVICE_STOPPED : SERVICE_FAILED;
+
+	lived = monotonic_milliseconds() - service->up_since;
+	if (lived >= SERVICE_STEADY_MS)
+		service->failures = 0;
+
+	/* A shell can also end with 127, but not at once: a login comes before it. */
+	service->unrunnable = WIFEXITED(status) && WEXITSTATUS(status) == 127 &&
+	    lived < SERVICE_UNRUNNABLE_MS;
+
+	return success;
 }
 
 /*
@@ -2042,8 +2077,7 @@ collect_other_child(
 		if (services[index].pid != child)
 			continue;
 
-		success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-		note_service_ended(&services[index], success);
+		success = note_service_ended(&services[index], status);
 
 		/* Leaves the restart, and the service stood in for, to reap_children. */
 		services[index].end_undecided = 1;
@@ -2073,8 +2107,7 @@ reap_children(
 			if (service->pid != child)
 				continue;
 
-			success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-			note_service_ended(service, success);
+			success = note_service_ended(service, status);
 
 #if 0
 
@@ -2114,22 +2147,36 @@ reap_children(
  * again after a pause when its restart says so, or else the service it stands
  * in for is started (replaces=).  Nothing is started once a halt, power-off or
  * reboot was asked for.
+ *
+ * A service that keeps ending soon after its start is given up.  A respawn one,
+ * such as the getty of the console, is not: its ends are what people do at the
+ * terminal, so it is only started more slowly, unless its program cannot be run.
  */
 static void
 settle_ended_service(
 	struct service *service,
 	int success)
 {
+	unsigned pause_left;
+	int given_up;
+
+	given_up = service->failures >= SERVICE_QUICK_ENDS_MAX &&
+	    (service->type != SERVICE_RESPAWN || service->unrunnable);
+
 	/* Starts it again after a pause, unless a halt, power-off or reboot was asked for. */
 	if (action_requested == 0 &&
-	    service->enabled && service->failures < 5 &&
+	    service->enabled && !given_up &&
 	    (service->restart_always ||
 	     (service->restart_failure && !success))) {
+		pause_left = service->failures < SERVICE_QUICK_ENDS_MAX ? 1U : SERVICE_SLOW_PAUSE_SECONDS;
 		service->failures++;
-		sleep(1);
 
 		/* A request that came in the pause is not held behind the restarts. */
-		serve_while_waiting();
+		while (pause_left > 0 && action_requested == 0) {
+			sleep(1);
+			serve_while_waiting();
+			pause_left--;
+		}
 		(void)spawn_service(service);
 	} else {
 		/* Not started again: the service it stands in for starts now (replaces=). */
