@@ -277,6 +277,6 @@
       if (c === undefined || this !== g.document) return false;
       if (c === SELECT_ALL) return true;
       selected = native.clipboardSelected(c === CUT);   // null: the script may copy nothing from here
-      return selected !== null && (selected || (c === COPY && SELECTION.text(g.document) !== ''));
+      return selected === true;
     } }.queryCommandEnabled);
   })();

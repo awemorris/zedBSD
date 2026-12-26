@@ -16239,7 +16239,7 @@ static const char prelude_source_55[] =
 	"    var STYLE = g.getComputedStyle;\n"
 	"    var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);\n"
 	"    // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).\n"
-	"    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;\n"
+	"    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, LEFT = 0, RIGHT = 1, HOME = 2;\n"
 	"    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;\n"
 	"    // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a\n"
 	"    // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.\n"
@@ -16584,6 +16584,7 @@ static const char prelude_source_56[] =
 	"      var points = SELECTION.points(g.document), at;\n"
 	"      // A focused host with no selection takes the edit at its start.\n"
 	"      if (!points) {\n"
+	"        if (kind === CUT) return null;\n"
 	"        at = canonical(host, host, 0);\n"
 	"        SELECTION.put(g.document, at[0], at[1]);\n"
 	"        points = SELECTION.points(g.document);\n"
@@ -16591,6 +16592,7 @@ static const char prelude_source_56[] =
 	"      }\n"
 	"      if (!editableAt(host, points[0]) || !editableAt(host, points[2])) return null;\n"
 	"      if (points[0] !== points[2] || points[1] !== points[3]) return whole(deep(points));\n"
+	"      if (kind === CUT) return null;\n"
 	"      at = canonical(host, points[0], points[1]);\n"
 	"      // A caret in the middle of a surrogate pair goes after it, and one in a run of white space where the run is drawn.\n"
 	"      if (isText(at[0])) {\n"
@@ -16761,10 +16763,10 @@ static const char prelude_source_56[] =
 	"    // What held an empty line open goes now that the line has the text put up to an offset: the block's last line break, or the\n"
 	"    // block's last kept line break.\n"
 	"    function release(host, node, end) {\n"
-	"      var br, near;\n"
-	"      if (end === length(node)) {\n"
-	"        br = NEXT(node);\n";
+	"      var br, near;\n";
 static const char prelude_source_57[] =
+	"      if (end === length(node)) {\n"
+	"        br = NEXT(node);\n"
 	"        if (isBreak(br) && nothing(host, PARENT(br), index(br) + 1, true)) pull(br);\n"
 	"        else if (br && isText(br) && DATA(br) === '\\n' && broken(br) && nothing(host, br, 1, true)) write(br, 0, 1, '');\n"
 	"      } else if (length(node) === end + 1 && DATA(node)[end] === '\\n' && broken(node) && nothing(host, node, end + 1, true)) {\n"
@@ -17091,9 +17093,9 @@ static const char prelude_source_57[] =
 	"    function move(host, kind, extend) {\n"
 	"      var points = SELECTION.points(g.document);\n"
 	"      if (!points || !editableAt(host, points[0]) || !editableAt(host, points[2])) return false;\n"
-	"      SELECTION.move(g.document, extend ? 'extend' : 'move',\n"
-	"          kind === LEFT ? 'left' : kind === RIGHT ? 'right' : kind === HOME ? 'backward' : 'forward',\n";
+	"      SELECTION.move(g.document, extend ? 'extend' : 'move',\n";
 static const char prelude_source_58[] =
+	"          kind === LEFT ? 'left' : kind === RIGHT ? 'right' : kind === HOME ? 'backward' : 'forward',\n"
 	"          kind === LEFT || kind === RIGHT ? 'character' : 'lineboundary');\n"
 	"      return true;\n"
 	"    }\n"
@@ -19009,7 +19011,7 @@ static const char prelude_source_64[] =
 	"      if (c === undefined || this !== g.document) return false;\n"
 	"      if (c === SELECT_ALL) return true;\n"
 	"      selected = native.clipboardSelected(c === CUT);   // null: the script may copy nothing from here\n"
-	"      return selected !== null && (selected || (c === COPY && SELECTION.text(g.document) !== ''));\n"
+	"      return selected === true;\n"
 	"    } }.queryCommandEnabled);\n"
 	"  })();\n"
 	"  // ---- ReadableStream: the default stream, with its default reader and default controller ; WritableStream, TransformStream, piping and the text and queuing strategy classes follow it\n"
@@ -19073,9 +19075,9 @@ static const char prelude_source_64[] =
 	"      if (stream._state === 'errored') return rsReject(stream._storedError);\n"
 	"      rsClose(stream);\n"
 	"      c._queue = [];\n"
-	"      c._queueTotalSize = 0;\n";
+	"      c._queueTotalSize = 0;\n"
+	"      try { result = u.cancel ? native.callAs(u.t, u.cancel, u.source, reason) : undefined; } catch (e) { return rsReject(e); }\n";
 static const char prelude_source_65[] =
-	"      try { result = u.cancel ? native.callAs(u.t, u.cancel, u.source, reason) : undefined; } catch (e) { return rsReject(e); }\n"
 	"      return PROMISE_THEN(PROMISE_RESOLVE(result), function () { return undefined; });\n"
 	"    }\n"
 	"    // Reads a chunk and hands the result to resolve({ value, done }) or reject(e), with no promise in between.\n"
@@ -19376,9 +19378,9 @@ static const char prelude_source_65[] =
 	"        s._state = 'closed';\n"
 	"        if (s._writer) dResolve(s._writer._closed, undefined);\n"
 	"      }, function (e) {\n"
-	"        dReject(s._inFlightCloseRequest, e);\n";
+	"        dReject(s._inFlightCloseRequest, e);\n"
+	"        s._inFlightCloseRequest = null;\n";
 static const char prelude_source_66[] =
-	"        s._inFlightCloseRequest = null;\n"
 	"        if (s._pendingAbortRequest !== null) { dReject(s._pendingAbortRequest.d, e); s._pendingAbortRequest = null; }\n"
 	"        wsDealWithRejection(s, e);\n"
 	"      });\n"
@@ -19712,9 +19714,9 @@ static const char prelude_source_66[] =
 	"        hidden(this, '_finish', null);\n"
 	"        brand(this, B_TS_CONTROLLER);\n"
 	"      }\n"
-	"      get desiredSize() { checkBrand(this, B_TS_CONTROLLER); return desiredSize(this._stream._rc); }\n";
+	"      get desiredSize() { checkBrand(this, B_TS_CONTROLLER); return desiredSize(this._stream._rc); }\n"
+	"      enqueue(chunk = undefined) { checkBrand(this, B_TS_CONTROLLER); tsEnqueue(this, chunk); }\n";
 static const char prelude_source_67[] =
-	"      enqueue(chunk = undefined) { checkBrand(this, B_TS_CONTROLLER); tsEnqueue(this, chunk); }\n"
 	"      error(e = undefined) { checkBrand(this, B_TS_CONTROLLER); tsError(this._stream, e); }\n"
 	"      terminate() {\n"
 	"        var s;\n"
@@ -20035,11 +20037,11 @@ static const char prelude_source_67[] =
 	"        rsReadWith(st.reader, function (r) {\n"
 	"          st.ongoing = null;\n"
 	"          if (!r.done) { resolve(iterResult(r.value, false)); return; }\n"
-	"          st.finished = true;\n";
-static const char prelude_source_68[] =
+	"          st.finished = true;\n"
 	"          rsReleaseReader(st.reader);\n"
 	"          resolve(iterResult(undefined, true));\n"
-	"        }, function (e) {\n"
+	"        }, function (e) {\n";
+static const char prelude_source_68[] =
 	"          st.ongoing = null;\n"
 	"          st.finished = true;\n"
 	"          rsReleaseReader(st.reader);\n"
@@ -20344,13 +20346,13 @@ static const char prelude_source_68[] =
 	"  class TextTrackList extends EventTarget {\n"
 	"    constructor(token = undefined) {\n"
 	"      if (token !== mediaTracksToken) throw new TypeError('Illegal constructor');\n"
-	"      super();\n";
-static const char prelude_source_69[] =
+	"      super();\n"
 	"      this.onchange = null;\n"
 	"      this.onaddtrack = null;\n"
 	"      this.onremovetrack = null;\n"
 	"    }\n"
-	"    get length() { return 0; }\n"
+	"    get length() { return 0; }\n";
+static const char prelude_source_69[] =
 	"    getTrackById(id) { return null; }\n"
 	"  }\n"
 	"  tag(TextTrackList, 'TextTrackList');\n"
@@ -20622,12 +20624,12 @@ static const char prelude_source_69[] =
 	"    list._n = list._items.length;\n"
 	"  }\n"
 	"  class SourceBufferList extends EventTarget {\n"
-	"    constructor(token = undefined) {\n";
-static const char prelude_source_70[] =
+	"    constructor(token = undefined) {\n"
 	"      if (token !== mseListToken) throw new TypeError('Illegal constructor');\n"
 	"      super();\n"
 	"      hidden(this, '_items', []);\n"
-	"      hidden(this, '_n', 0);\n"
+	"      hidden(this, '_n', 0);\n";
+static const char prelude_source_70[] =
 	"    }\n"
 	"    get length() { return this._items.length; }\n"
 	"  }\n"
@@ -20914,10 +20916,10 @@ static const char prelude_source_70[] =
 	"      }\n"
 	"      if (this._state !== 'open' || mseUpdating(this)) throw mseDOM(\"Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's readyState is not 'open', or a SourceBuffer is updating.\", 'InvalidStateError');\n"
 	"      mseEndSteps(this, error === 'network' ? 1 : error === 'decode' ? 2 : 0);\n"
-	"    }\n";
-static const char prelude_source_71[] =
+	"    }\n"
 	"    setLiveSeekableRange(start, end) {\n"
-	"      var begin, finish;\n"
+	"      var begin, finish;\n";
+static const char prelude_source_71[] =
 	"      if (arguments.length < 2) throw new TypeError(\"Failed to execute 'setLiveSeekableRange' on 'MediaSource': 2 arguments required, but only \" + arguments.length + ' present.');\n"
 	"      begin = Number(start);\n"
 	"      finish = Number(end);\n"
@@ -21227,9 +21229,9 @@ static const char prelude_source_71[] =
 	"    if (user.id === undefined || user.name === undefined || user.displayName === undefined)\n"
 	"      throw new TypeError(\"The 'id', 'name' and 'displayName' members of PublicKeyCredentialUserEntity are required.\");\n"
 	"    var userId = waBytes(user.id, 'id');\n"
-	"    if (userId.length < 1 || userId.length > 64) throw new TypeError('The user handle must be between 1 and 64 bytes.');\n";
+	"    if (userId.length < 1 || userId.length > 64) throw new TypeError('The user handle must be between 1 and 64 bytes.');\n"
+	"    waItem(out, 2, waBytes(pk.challenge, 'challenge'));\n";
 static const char prelude_source_72[] =
-	"    waItem(out, 2, waBytes(pk.challenge, 'challenge'));\n"
 	"    if (rp.id !== undefined) waItem(out, 1, waUtf8(waText(rp.id)));\n"
 	"    waItem(out, 15, waUtf8(waText(rp.name)));\n"
 	"    waItem(out, 9, userId);\n"

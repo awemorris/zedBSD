@@ -24,7 +24,7 @@
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
-    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;
+    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, LEFT = 0, RIGHT = 1, HOME = 2;
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
@@ -368,6 +368,7 @@
       var points = SELECTION.points(g.document), at;
       // A focused host with no selection takes the edit at its start.
       if (!points) {
+        if (kind === CUT) return null;
         at = canonical(host, host, 0);
         SELECTION.put(g.document, at[0], at[1]);
         points = SELECTION.points(g.document);
@@ -375,6 +376,7 @@
       }
       if (!editableAt(host, points[0]) || !editableAt(host, points[2])) return null;
       if (points[0] !== points[2] || points[1] !== points[3]) return whole(deep(points));
+      if (kind === CUT) return null;
       at = canonical(host, points[0], points[1]);
       // A caret in the middle of a surrogate pair goes after it, and one in a run of white space where the run is drawn.
       if (isText(at[0])) {

@@ -727,6 +727,142 @@ page_box_seen(
 	return 1;
 }
 
+/*
+ * Reads the non-collapsed editable selection within an editing host.
+ *
+ * Appends the selected text to text when non-NULL and stores the endpoints
+ * when their output pointers are non-NULL.  Leaves text empty and endpoints
+ * NULL when the selection is absent, collapsed, or outside editable content
+ * of host.
+ */
+int
+page_editing_selection(
+	struct page *page,
+	struct dom_element *host,
+	struct wb_units *text,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset)
+{
+	struct dom_node *sel_start;
+	struct dom_node *sel_end;
+	uint32_t sel_start_offset;
+	uint32_t sel_end_offset;
+	struct dom_element *start_host;
+	struct dom_element *end_host;
+	struct bind_window *window;
+	int backward;
+	int found;
+	int error;
+
+	/* Clears output pointers up front. */
+	if (start != NULL)
+		*start = NULL;
+	if (start_offset != NULL)
+		*start_offset = 0U;
+	if (end != NULL)
+		*end = NULL;
+	if (end_offset != NULL)
+		*end_offset = 0U;
+
+	/* Queries the document selection for non-collapsed endpoints. */
+	window = page_input_window(page, &host->node);
+	found = bind_selection_points(window, &sel_start, &sel_start_offset, &sel_end, &sel_end_offset, &backward);
+	if (!found)
+		return 0;
+	if (sel_start == sel_end && sel_start_offset == sel_end_offset)
+		return 0;
+
+	/* Confirms both endpoints belong to editable content of host. */
+	start_host = page_editing_host_of_node(sel_start);
+	if (start_host != host)
+		return 0;
+	end_host = page_editing_host_of_node(sel_end);
+	if (end_host != host)
+		return 0;
+
+	/* Publishes the verified endpoints. */
+	if (start != NULL)
+		*start = sel_start;
+	if (start_offset != NULL)
+		*start_offset = sel_start_offset;
+	if (end != NULL)
+		*end = sel_end;
+	if (end_offset != NULL)
+		*end_offset = sel_end_offset;
+
+	/* Reads the selected text when requested by the caller. */
+	if (text != NULL) {
+		error = bind_selection_text(window, text);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: host selection was read. */
+	return 0;
+}
+
+/*
+ * Deletes the selected range of an editing host for a cut.
+ *
+ * A user-initiated cut (script == 0) fires a cancelable beforeinput event
+ * with inputType "deleteByCut" before deleting; a script-initiated cut
+ * (execCommand) skips beforeinput and fires only input after deleting.
+ */
+int
+page_editing_cut(
+	struct page *page,
+	struct dom_element *host,
+	int script)
+{
+	struct vm_cell *range;
+	int canceled;
+	int takes;
+	int error;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Verifies that host still accepts editing after compositionend. */
+	takes = editing_takes(page, host);
+	if (!takes)
+		return 0;
+
+	/* Fires cancelable beforeinput for user-initiated cut only. */
+	if (!script) {
+		range = NULL;
+		error = vm_heap_add_root(page->heap, &range);
+		if (error != 0)
+			return error;
+		error = editing_target(page, host, BIND_EDIT_CUT, &range);
+
+		canceled = 1;
+		if (error == 0 && range != NULL)
+			error = editing_before(page, host, BIND_EDIT_CUT, NULL, 0, range, &canceled);
+		vm_heap_remove_root(page->heap, &range);
+		if (error != 0)
+			return error;
+		if (canceled)
+			return 0;
+
+		/* Re-checks host ownership after beforeinput listeners ran. */
+		takes = editing_takes(page, host);
+		if (!takes)
+			return 0;
+	}
+
+	/* Deletes the selected range and fires input with deleteByCut. */
+	error = editing_change(page, host, BIND_EDIT_CUT, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cut deletion completed. */
+	return 0;
+}
+
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(
@@ -1870,11 +2006,13 @@ editing_input_type(
 	int edit,
 	int composing)
 {
-	/* A deletion by its direction. */
+	/* A deletion by its direction or cut. */
 	if (edit == BIND_EDIT_BACKWARD)
 		return "deleteContentBackward";
 	if (edit == BIND_EDIT_FORWARD)
 		return "deleteContentForward";
+	if (edit == BIND_EDIT_CUT)
+		return "deleteByCut";
 
 	/* A break of the paragraph or of the line. */
 	if (edit == BIND_EDIT_PARAGRAPH)
