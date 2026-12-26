@@ -223,9 +223,10 @@ struct vm_weak {
  * parent is the class whose bodies this one's begin with, or NULL.  finalize
  * frees what a dead body owns outside the heap; it allocates nothing in the
  * heap and reads the C fields of other bodies at most.  external reports how
- * many bytes outside the heap a body keeps.  Either may be NULL, and both
- * work on a body that is all zero after the header.  The flags of cell have
- * VM_CELL_NATIVE; flags are the VM_NATIVE_ ones.
+ * many bytes outside the heap a body keeps, and only that: it is called while
+ * a collection runs.  Either may be NULL, and both work on a body that is all
+ * zero after the header.  The flags of cell have VM_CELL_NATIVE; flags are the
+ * VM_NATIVE_ ones.
  *
  * The visit of cell visits the slots of the class alone, and not object: that
  * one the collector visits, or keeps right, for every body.  A class without
@@ -330,6 +331,9 @@ void *vm_cell_new_keeping(struct vm_heap *heap, const struct vm_cell_type *type,
  * Makes a fixed cell, all zero after the header, or reports NULL.  It never
  * collects.  A cell that may refer to others is in the remember set from the
  * start, for its maker fills it without telling of each store.
+ *
+ * The size in the header is that of the place, which may be nearly twice what
+ * was asked for: as for the other cells, no slots are counted by it.
  */
 void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
 
@@ -354,7 +358,8 @@ void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
 
 /*
  * Makes a body of bytes bytes without an object, all zero after the header, or
- * reports NULL.  It never collects.
+ * reports NULL.  It never collects.  The size in the header is that of its
+ * place, as for any fixed cell: what it has is told by its own fields.
  *
  * A shared body is in the remember set from the start like any fixed cell,
  * but for one that every copy visits anyway, and one of a class without slots,
