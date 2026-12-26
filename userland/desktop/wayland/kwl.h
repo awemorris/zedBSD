@@ -2432,12 +2432,13 @@ struct kwl_server {
 	enum kwl_contact_source shell_source;
 	/*
 	 * The clipboard (data.c): the wl_data_source set as the selection (NULL
-	 * for an empty clipboard), and the number of the client last told it
-	 * (the keyboard's client; 0 for none), so a focus change tells the new
-	 * one.
+	 * for an empty clipboard), the number of the client last told it (the
+	 * keyboard's client; 0 for none) so a focus change tells the new one,
+	 * and the serial of the latest accepted selection (0 before any).
 	 */
 	struct kwl_object *selection;
 	uint64_t selection_client;
+	uint32_t selection_serial;
 	/* Whether the selection is the compositor's own, an item of the clipboard's history (clipboard.c, ws102-p018; selection is NULL then). */
 	unsigned selection_offered;
 	/*
