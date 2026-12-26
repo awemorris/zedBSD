@@ -89,6 +89,7 @@ layout_replaced_size(
 	float view_shape;
 	float view_inverse;
 	int view_shaped;
+	int view_kept;
 	int64_t canvas_width;
 	int64_t canvas_height;
 	layout_unit limit;
@@ -270,7 +271,10 @@ layout_replaced_size(
 	ratio_override = 0;
 	frame_x = 0;
 	frame_y = 0;
-	if (box->style->aspect_ratio > 0.0f && (!box->style->aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
+
+	/* A var() side that gave nothing leaves the viewBox's ratio, which auto keeps too. */
+	view_kept = box->style->aspect_auto && !svg_given && view_ratio > 0.0f;
+	if (box->style->aspect_ratio > 0.0f && !view_kept && (!box->style->aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
 		ratio_override = 1;
 		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];

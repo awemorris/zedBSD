@@ -55,6 +55,8 @@ cat > "$work/page.html" <<'PAGE'
 <div id="r2" style="width:300px;--b:12.5"><svg width="var(--b)" viewBox="0 0 300 7" style="height:200px"></svg></div>
 <div id="r3" style="width:300px;--b:12.5"><svg height="var(--b)" viewBox="0 0 10 30" style="min-width:240px"></svg></div>
 <div id="r4" style="width:300px;--b:12.5"><svg width="var(--b)" viewBox="0 0 300 7" style="min-height:100px"></svg></div>
+<div id="u1" style="width:200px;--n:40"><svg width="var(--n)" height="var(--zz)" viewBox="0 0 40 20" style="width:50%;aspect-ratio:auto 3"></svg></div>
+<div id="u2" style="width:200px;--l:40px"><svg width="var(--l)" height="var(--zz)" viewBox="0 0 40 20" style="width:50%;aspect-ratio:auto 3"></svg></div>
 <script>
 for (const d of document.querySelectorAll('div')) {
 	const r = d.firstElementChild.getBoundingClientRect();
@@ -101,6 +103,8 @@ SVG r1 200.0x600.0
 SVG r2 8571.4x200.0
 SVG r3 240.0x720.0
 SVG r4 4285.7x100.0
+SVG u1 100.0x50.0
+SVG u2 100.0x50.0
 SVG v12-changed 45.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
