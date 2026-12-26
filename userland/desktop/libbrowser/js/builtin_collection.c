@@ -1344,6 +1344,7 @@ collection_put(
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &key);
 	vm_pin_argument(heap, &value);
+	vm_pin_local_values(heap, (vm_value *)(void *)&table, 1U);
 
 	/* Room for one more entry. */
 	if (table->count == table->capacity) {
