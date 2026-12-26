@@ -60,6 +60,7 @@ static void test_files(void);
 static void test_bad_files(void);
 static void test_bad_directory(void);
 static void test_forget(void);
+static void test_renew(void);
 
 int
 main(int argc, char **argv)
@@ -82,6 +83,7 @@ main(int argc, char **argv)
 	test_bad_directory();
 	test_files();
 	test_bad_files();
+	test_renew();
 	test_forget();
 	empty_directory();
 	printf("sudo-remember-host-test: %d checks, %d failures\n", checks, failures);
@@ -253,7 +255,7 @@ test_bad_directory(void)
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	CHECK(log_count == 1 && strstr(log_line, "is not private; nothing is remembered") != NULL);
 	test_now += TEST_SECOND;
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(log_count == 1);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	CHECK(chmod(memory, 0700) == 0);
@@ -264,10 +266,10 @@ test_bad_directory(void)
 
 	/* Group or others alone are enough. */
 	CHECK(chmod(memory, 0710) == 0);
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(!exists(path_of(record_name(&key))));
 	CHECK(chmod(memory, 0701) == 0);
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(!exists(path_of(record_name(&key))));
 
 	/* A link to a private directory: nothing is read, written or removed through it. */
@@ -275,7 +277,7 @@ test_bad_directory(void)
 	(void)snprintf(elsewhere, sizeof(elsewhere), "%s/elsewhere", work);
 	(void)mkdir(elsewhere, 0700);
 	CHECK(symlink(elsewhere, memory) == 0);
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	{
 		char through[8192];
@@ -293,7 +295,7 @@ test_bad_directory(void)
 	/* A file in its place. */
 	empty_directory();
 	write_bytes(memory, "x", 1U, 0600);
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	CHECK(remember_forget(&key) != 0);
 	CHECK(remember_forget_all((uid_t)key.uid) != 0);
@@ -303,7 +305,7 @@ test_bad_directory(void)
 	empty_directory();
 	CHECK(mkdir(memory, 0700) == 0);
 	sudo_test_owner = getuid() + 1U;
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(!exists(path_of(record_name(&key))));
 	write_bytes(path_of(record_name(&key)), &record, sizeof(record), 0600);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
@@ -336,7 +338,7 @@ test_files(void)
 	CHECK(lstat(memory, &status) == 0 && (status.st_mode & 0777) == 0700);
 
 	/* Stored: 24 bytes, only root's to read, and the fields. */
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(lstat(path_of(record_name(&key)), &status) == 0 && (status.st_mode & 0777) == 0600 && status.st_size == 24);
 	memset(&record, 0, sizeof(record));
 	descriptor = open(path_of(record_name(&key)), O_RDONLY);
@@ -352,7 +354,7 @@ test_files(void)
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 
 	/* Stored again, it holds again; a time before it does not. */
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
 	test_now -= 1U;
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
@@ -374,14 +376,14 @@ test_files(void)
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	other = key;
 	other.session = 7U;
-	remember_store(&other);
+	remember_store(&other, 1);
 	CHECK(!exists(path_of(record_name(&other))));
 	test_clock_fails = 0;
 
 	/* Its own session's removal leaves another's. */
 	other = key;
 	other.session = 7U;
-	remember_store(&other);
+	remember_store(&other, 1);
 	remember_forget(&key);
 	CHECK(!exists(path_of(record_name(&key))) && exists(path_of(record_name(&other))));
 }
@@ -414,7 +416,7 @@ test_bad_files(void)
 	write_bytes(path, bytes, 24U, 0640);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	test_now += TEST_SECOND;
-	remember_store(&key);
+	remember_store(&key, 1);
 	test_now -= TEST_SECOND;
 	CHECK(size_of(path) == 24);
 	CHECK(chmod(path, 0600) == 0);
@@ -446,17 +448,43 @@ test_bad_files(void)
 	CHECK(unlink(path) == 0 && symlink(target, path) == 0);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	write_bytes(target, "abc", 3U, 0600);
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(size_of(target) == 3);
 	CHECK(unlink(target) == 0);
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(!exists(target));
 
 	/* A pipe does not make sudo wait. */
 	CHECK(unlink(path) == 0 && mkfifo(path, 0600) == 0);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
-	remember_store(&key);
+	remember_store(&key, 1);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
+}
+
+/* Renewing writes into a record that is there and makes none, so what -k removed stays removed. */
+static void
+test_renew(void)
+{
+	/* Read as holding, removed, renewed: no file. */
+	empty_directory();
+	remember_store(&key, 1);
+	CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
+	CHECK(remember_forget(&key) == 0);
+	remember_store(&key, 0);
+	CHECK(!exists(path_of(record_name(&key))));
+	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
+
+	/* One that is there is renewed. */
+	remember_store(&key, 1);
+	test_now += 200U * TEST_SECOND;
+	remember_store(&key, 0);
+	test_now += 200U * TEST_SECOND;
+	CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
+
+	/* No directory is made for it. */
+	empty_directory();
+	remember_store(&key, 0);
+	CHECK(!exists(memory));
 }
 
 /* -K takes a user's records and nothing else. */
@@ -511,7 +539,7 @@ test_forget(void)
 	/* A record that cannot be removed goes on holding, so it has to be told (not as root, whom no mode stops). */
 	if (getuid() != 0) {
 		empty_directory();
-		remember_store(&key);
+		remember_store(&key, 1);
 		CHECK(chmod(memory, 0500) == 0);
 		CHECK(remember_forget(&key) == EACCES);
 		CHECK(remember_forget_all((uid_t)key.uid) == EACCES);

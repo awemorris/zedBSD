@@ -179,6 +179,7 @@ test_prepare(void)
 	CHECK(caller.uid == 1000 && caller.gid == 1001 && caller.mask == 022);
 	CHECK(caller.session_group_count == 2 && caller.session_groups[0] == 1001 && caller.session_groups[1] == 82);
 	CHECK(caller.terminal == 0x8803U && caller.session == 77);
+	CHECK(caller.terminal_error == 0);
 	CHECK(handlers[SIGPIPE] == SIG_IGN);
 	for (number = 1; number < NSIG; number++) {
 		if (number != SIGPIPE)
@@ -219,6 +220,19 @@ test_prepare(void)
 	CHECK(process_prepare(&caller) == 0);
 	environ = saved;
 	CHECK(caller.terminal == 0U && caller.session == 0);
+	CHECK(caller.terminal_error == EIO);
+
+	/* A kernel that cannot be asked: none, and why. */
+	reset();
+	fail_call = "open /dev/system";
+	CHECK(process_prepare(&caller) == 0);
+	environ = saved;
+	CHECK(caller.terminal == 0U && caller.terminal_error == EIO);
+	reset();
+	fail_call = "ioctl";
+	CHECK(process_prepare(&caller) == 0);
+	environ = saved;
+	CHECK(caller.terminal == 0U && caller.terminal_error == EIO);
 }
 
 /* Without root nothing is done; a step that fails stops there. */

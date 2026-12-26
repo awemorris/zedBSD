@@ -150,11 +150,14 @@ remember_valid(
 }
 
 /*
- * Writes the session's record, with the time of now.
+ * Writes the session's record, with the time of now.  Without create it only
+ * renews one that is there, writing into it: a record removed meanwhile, as by
+ * -k, stays removed.
  */
 void
 remember_store(
-	const struct remember_key *key)
+	const struct remember_key *key,
+	int create)
 {
 	struct remember_record record;
 	struct stat status;
@@ -162,6 +165,7 @@ remember_store(
 	int directory;
 	int descriptor;
 	int good;
+	int flags;
 	int error;
 
 	/* The time the record stands for. */
@@ -170,12 +174,15 @@ remember_store(
 		return;
 
 	/* The directory, private to root. */
-	directory = remember_open_directory(1, 1);
+	directory = remember_open_directory(create, 1);
 	if (directory < 0)
 		return;
 
-	/* The session's file, made when there is none. */
-	descriptor = remember_open_record(directory, key, O_WRONLY | O_CREAT);
+	/* The session's file, made when there is none only if create says. */
+	flags = O_WRONLY;
+	if (create)
+		flags |= O_CREAT;
+	descriptor = remember_open_record(directory, key, flags);
 	(void)close(directory);
 	if (descriptor < 0)
 		return;

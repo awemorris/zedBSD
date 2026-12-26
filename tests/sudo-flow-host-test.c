@@ -80,6 +80,9 @@ static uint32_t test_terminal;
 static pid_t test_session;		/* 0: nothing is remembered */
 static long test_clock;			/* the monotonic clock, seconds */
 static int test_clock_fails;
+static int test_clock_reads;		/* how often the clock was read */
+static int test_forget_at_read;		/* the read at which the session's record is removed, 0: none */
+static int test_terminal_error;
 static int test_wheel_empty;
 static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", NULL };
 
@@ -236,6 +239,9 @@ reset(void)
 	test_session = 0;
 	test_clock = 1000;
 	test_clock_fails = 0;
+	test_clock_reads = 0;
+	test_forget_at_read = 0;
+	test_terminal_error = 0;
 	test_wheel_empty = 0;
 }
 
@@ -993,6 +999,16 @@ test_memory(void)
 	CHECK(RUN("-l") == 0);
 	CHECK_TEXT(events, "prepare;openlog;shadow");
 
+	/* A -k between the reading and the renewing: what it removed is not made again. */
+	test_clock_reads = 0;
+	test_forget_at_read = 2;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(!memory_has(4242));
+	test_forget_at_read = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+
 	/* The record is 24 bytes and has no password in it. */
 	(void)snprintf(path, sizeof(path), "%s/1000.4242", sudo_test_memory);
 	file = fopen(path, "r");
@@ -1071,6 +1087,16 @@ test_memory(void)
 	CHECK(RUN("-k") == 0);
 	CHECK_TEXT(events, "prepare;openlog");
 	test_terminal = 0x8801U;
+
+	/* A terminal the kernel will not tell of: -k says so; -K needs none; a run asks. */
+	test_terminal_error = EIO;
+	(void)snprintf(told, sizeof(told), "sudo: cannot forget the memory: the terminal is not known: %s\n", strerror(EIO));
+	CHECK(RUN("-k") == 1);
+	CHECK_TEXT(errors, told);
+	CHECK(RUN("-K") == 0);
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	test_terminal_error = 0;
 
 	/* Nothing to forget is not a failure. */
 	memory_clear();
@@ -1249,6 +1275,11 @@ process_prepare(struct sudo_caller *caller)
 	caller->gid = test_gid;
 	caller->terminal = test_terminal;
 	caller->session = test_session;
+	if (test_terminal_error != 0) {
+		caller->terminal = 0;
+		caller->session = 0;
+		caller->terminal_error = test_terminal_error;
+	}
 	caller->environment = test_environment_of_caller;
 	return test_prepare_error;
 }
@@ -1526,7 +1557,14 @@ test_execve(const char *path, char *const argv[], char *const envp[])
 int
 test_clock_gettime(clockid_t clock, struct timespec *time)
 {
+	char path[8192];
+
 	CHECK(clock == CLOCK_MONOTONIC);
+	test_clock_reads++;
+	if (test_clock_reads == test_forget_at_read) {
+		(void)snprintf(path, sizeof(path), "%s/1000.%ld", sudo_test_memory, (long)test_session);
+		CHECK(unlink(path) == 0);
+	}
 	if (test_clock_fails) {
 		errno = EINVAL;
 		return -1;

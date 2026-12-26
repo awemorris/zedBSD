@@ -172,6 +172,12 @@ main(
 	/* -K, and -k alone, only forget: nothing is read and nobody is asked. */
 	forgetting = forget_alone(&run->options);
 	if (run->options.remove_all || forgetting) {
+		/* Without knowing its terminal, -k cannot tell which memory is this one. */
+		if (!run->options.remove_all && run->caller.terminal_error != 0) {
+			fprintf(stderr, "sudo: cannot forget the memory: the terminal is not known: %s\n",
+			    strerror(run->caller.terminal_error));
+			return SUDO_FAILED;
+		}
 		if (run->options.remove_all)
 			error = remember_forget_all(run->caller.uid);
 		else
@@ -702,8 +708,9 @@ identity_check(
 	if (remembering && !run->options.from_stdin)
 		valid = remember_valid(&key, timeout);
 	if (valid) {
+		/* It only renews: a record removed meanwhile stays removed. */
 		run->record.method = "remembered";
-		remember_store(&key);
+		remember_store(&key, 0);
 		return 0;
 	}
 
@@ -739,7 +746,7 @@ identity_check(
 	}
 	run->record.method = "password";
 	if (remembering)
-		remember_store(&key);
+		remember_store(&key, 1);
 
 	/* Succeeded: the caller is known. */
 	return 0;

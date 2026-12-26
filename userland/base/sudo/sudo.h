@@ -150,6 +150,7 @@ struct sudo_caller {
 	gid_t gid;
 	uint32_t terminal;	/* the controlling terminal's device number, 0 without one */
 	pid_t session;
+	int terminal_error;	/* why the terminal is not known (an errno value), 0 when the kernel said */
 	char **environment;	/* the caller's, kept while sudo's own is empty */
 };
 
@@ -292,8 +293,12 @@ int remember_record_good(const void *bytes, size_t size, const struct remember_k
 /* Tells whether the session's record lets the caller go unasked.  Returns 1, or 0: ask. */
 int remember_valid(const struct remember_key *key, uint64_t timeout);
 
-/* Writes the session's record with the time of now; a failure only means that the next run asks. */
-void remember_store(const struct remember_key *key);
+/*
+ * Writes the session's record with the time of now.  Only create, after the
+ * password, makes a record that is not there; a failure only means that the
+ * next run asks.
+ */
+void remember_store(const struct remember_key *key, int create);
 
 /* Removes the session's record.  Returns 0 when there is none left, or an errno value. */
 int remember_forget(const struct remember_key *key);

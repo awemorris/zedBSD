@@ -18,7 +18,7 @@ Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. The rule is fixed and th
 .PP
 A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try). A locked or expired account is refused before it is asked anything. A wrong password, and the refusal of a user outside \fBwheel\fR, cost two seconds. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
 .PP
-After the password, \fBsudo\fR does not ask again for five minutes in the same session on the same controlling terminal, and each run that goes unasked starts the five minutes anew. The memory is a small file in \fB/run/sudo\fR, which only \fBroot\fR reaches; it holds no password and is gone after a reboot. Nothing is remembered without a controlling terminal. With \fB\-S\fR the password is always read, and the memory is not used: unlike the \fBsudo\fR of other systems, because a password line left unread would go to the command. A locked or expired account, and a user no longer in \fBwheel\fR, are refused all the same.
+After the password, \fBsudo\fR does not ask again for five minutes in the same session on the same controlling terminal, and each run that goes unasked starts the five minutes anew, so a memory used at least once in five minutes does not run out. The memory is a small file in \fB/run/sudo\fR, which only \fBroot\fR reaches; it holds no password and is gone after a reboot. Nothing is remembered without a controlling terminal. With \fB\-S\fR the password is always read, and the memory is not used: unlike the \fBsudo\fR of other systems, because a password line left unread would go to the command. A locked or expired account, and a user no longer in \fBwheel\fR, are refused all the same.
 .PP
 Every run and every refusal is written to the system log (facility \fBauth\fR) with the terminal, the directory, the user and the command. Spaces, backslashes and control characters inside the directory, the command and its arguments are written as \fB\e\fR\fIooo\fR.
 .PP
@@ -49,7 +49,7 @@ Run the target's login shell, in its home directory (\fB/\fR if that cannot be e
 Forget the memory of every session of the caller. No other option that does something, and no command, can be given with it. Every memory is tried; if one cannot be removed, \fBsudo\fR says why and fails.
 .TP
 \fB\-k\fR
-Alone, forget the memory of this session, without asking anything; if it cannot be removed, \fBsudo\fR says why and fails. Having no memory is not a failure. With a command, \fB\-s\fR, \fB\-i\fR, \fB\-l\fR or \fB\-v\fR, ask for the password and neither use nor change the memory.
+Alone, forget the memory of this session, without asking anything; if it cannot be removed, or the terminal of the session cannot be told, \fBsudo\fR says why and fails. Having no terminal or no memory is not a failure. With a command, \fB\-s\fR, \fB\-i\fR, \fB\-l\fR or \fB\-v\fR, ask for the password and neither use nor change the memory.
 .TP
 \fB\-l\fR
 Ask for the password, then show what the caller may run. With a command, show its path and arguments if it may be run; run nothing.
@@ -73,7 +73,7 @@ Run as \fIuser\fR, given by name or as \fB#\fIuid\fR. The user must be in the pa
 Show the version.
 .TP
 \fB\-v\fR
-Ask for the password, unless it is remembered, and remember it; run nothing. It cannot be given with a command or with \fB\-b\fR, \fB\-E\fR, \fB\-g\fR, \fB\-i\fR, \fB\-l\fR, \fB\-s\fR, \fB\-u\fR or \fIVAR\fR=\fIvalue\fR.
+Ask for the password, unless it is remembered, and remember it; run nothing. It succeeds also when nothing can be remembered, such as without a controlling terminal. It cannot be given with a command or with \fB\-b\fR, \fB\-E\fR, \fB\-g\fR, \fB\-i\fR, \fB\-l\fR, \fB\-s\fR, \fB\-u\fR or \fIVAR\fR=\fIvalue\fR.
 .TP
 \fB\-\-\fR
 End the options.
