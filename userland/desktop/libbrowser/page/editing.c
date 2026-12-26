@@ -863,6 +863,96 @@ page_editing_cut(
 	return 0;
 }
 
+/*
+ * Finds the editing host in document that holds the current editable selection.
+ *
+ * Returns the host only when the document has an active selection whose start
+ * and end both lie inside editable content of the same editing host; returns
+ * NULL otherwise.
+ */
+struct dom_element *
+page_editing_target_host(
+	struct page *page,
+	const struct dom_document *document)
+{
+	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	struct dom_element *start_host;
+	struct dom_element *end_host;
+	int backward;
+	int found;
+
+	/* Resolves the window that holds document's selection. */
+	window = page->window;
+	if (document != page->document)
+		window = document->view;
+	if (window == NULL)
+		return NULL;
+
+	/* Requires an active selection inside document. */
+	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+	if (!found)
+		return NULL;
+
+	/* Confirms both selection endpoints belong to the same editing host in document. */
+	start_host = page_editing_host_of_node(start);
+	if (start_host == NULL || start_host->node.document != document)
+		return NULL;
+	end_host = page_editing_host_of_node(end);
+	if (end_host != start_host)
+		return NULL;
+
+	/* Reports the resolved editing host. */
+	return start_host;
+}
+
+/*
+ * Executes a script-initiated backward or forward deletion in an editing host.
+ *
+ * Ends any active IME composition first, skips beforeinput, applies the edit,
+ * and fires input only when the DOM changed.  Sets *done to 1 when the host
+ * remains editable with a selection inside it even if nothing was deleted.
+ */
+int
+page_editing_exec_delete(
+	struct page *page,
+	struct dom_element *host,
+	int edit,
+	int *done)
+{
+	struct dom_element *target;
+	int connected;
+	int error;
+
+	/* Clears the completion flag up front. */
+	*done = 0;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Re-verifies that host is still connected and owns the editable selection. */
+	connected = dom_is_connected(&host->node);
+	if (!connected)
+		return 0;
+	target = page_editing_target_host(page, host->node.document);
+	if (target != host)
+		return 0;
+
+	/* Applies the deletion and fires input if the DOM changed. */
+	*done = 1;
+	error = editing_change(page, host, edit, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the script deletion completed. */
+	return 0;
+}
+
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(

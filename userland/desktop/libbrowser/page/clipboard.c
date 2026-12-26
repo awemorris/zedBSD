@@ -43,7 +43,7 @@ static int clipboard_focused(void *context, struct bind_window *window);
 static int clipboard_write(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
 static void clipboard_forget(void *context, uint64_t id);
 static int clipboard_script_command(void *context, struct bind_window *window, int command, int *done);
-static int clipboard_selected(void *context, struct bind_window *window, int cut);
+static int clipboard_selected(void *context, struct bind_window *window, int command);
 
 /* What a window's scripts may ask (its context is the page). */
 const struct bind_clipboard_calls page_clipboard_calls = {
@@ -391,6 +391,7 @@ clipboard_run(
 	struct dom_element *host;
 	struct wb_units selected;
 	struct wb_units text;
+	int edit;
 	int writer;
 	int written;
 	int handled;
@@ -408,6 +409,32 @@ clipboard_run(
 			return error;
 
 		/* Succeeded: the control's text is selected. */
+		return 0;
+	}
+
+	/* Script-initiated delete and forwardDelete bypass clipboard events and work on password fields too. */
+	if (command == BIND_CLIPBOARD_DELETE || command == BIND_CLIPBOARD_FORWARD_DELETE) {
+		*done = 0;
+		if (element != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+			if (error != 0)
+				return error;
+			error = page_control_delete(page, element, command == BIND_CLIPBOARD_FORWARD_DELETE, done);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+			return error;
+		}
+		host = page_editing_target_host(page, document);
+		if (host != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+			if (error != 0)
+				return error;
+			edit = BIND_EDIT_BACKWARD;
+			if (command == BIND_CLIPBOARD_FORWARD_DELETE)
+				edit = BIND_EDIT_FORWARD;
+			error = page_editing_exec_delete(page, host, edit, done);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+			return error;
+		}
 		return 0;
 	}
 
@@ -824,12 +851,12 @@ clipboard_script_command(
 	return 0;
 }
 
-/* Tells whether the focused control, editing host, or document selection supports a copy or cut. */
+/* Tells whether the focused control, editing host, or document selection supports a clipboard or editing command. */
 static int
 clipboard_selected(
 	void *context,
 	struct bind_window *window,
-	int cut)
+	int command)
 {
 	struct page *page;
 	struct dom_element *element;
@@ -838,12 +865,26 @@ clipboard_selected(
 	struct wb_units selected;
 	int kind;
 	int types;
+	int cut;
 	int enabled;
 	int error;
 
-	/* Checks the focused form control first; passwords never allow copy or cut. */
+	/* Checks delete and forwardDelete against an editable control or editing host with a selection. */
 	page = context;
 	element = clipboard_control(page, window->document);
+	if (command == BIND_CLIPBOARD_DELETE || command == BIND_CLIPBOARD_FORWARD_DELETE) {
+		if (element != NULL)
+			return page_control_types(element);
+		host = page_editing_target_host(page, window->document);
+		if (host != NULL)
+			return 1;
+		return 0;
+	}
+
+	/* Checks the focused form control first; passwords never allow copy or cut. */
+	cut = 0;
+	if (command == BIND_CLIPBOARD_CUT)
+		cut = 1;
 	if (element != NULL) {
 		kind = dom_control_kind(element);
 		if (kind == DOM_CONTROL_PASSWORD)

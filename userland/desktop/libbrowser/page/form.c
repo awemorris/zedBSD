@@ -414,6 +414,123 @@ page_control_cut(
 }
 
 /*
+ * Deletes the selection or one grapheme cluster backward or forward in a text control
+ * for execCommand.
+ *
+ * Finishes any active composition first, skips beforeinput, updates the value
+ * and caret, and fires input only when the value changed.  Sets *done to 1 when
+ * the control is editable even if the caret was already at the boundary.
+ */
+int
+page_control_delete(
+	struct page *page,
+	struct dom_element *element,
+	int forward,
+	int *done)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	const char *input_type;
+	size_t caret;
+	size_t start;
+	size_t end;
+	size_t selected_start;
+	size_t selected_end;
+	int backward;
+	int types;
+	int keeps;
+	int kind;
+	int changed;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Finishes any active IME composition before deleting. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+
+	/* Confirms the control still keeps focus and accepts edits after compositionend. */
+	keeps = form_keeps_focus(page, element);
+	if (!keeps)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Reads the current value and caret state. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+
+	/* Computes the range to remove: the active selection, or one cluster in the requested direction. */
+	caret = control->caret;
+	if (caret > value.length)
+		caret = value.length;
+	start = caret;
+	end = caret;
+	dom_control_selection(control, value.length, &selected_start, &selected_end, &backward);
+	kind = dom_control_kind(element);
+	if (selected_end > selected_start) {
+		caret = selected_start;
+		start = selected_start;
+		end = selected_end;
+	} else if (!forward) {
+		if (kind == DOM_CONTROL_PASSWORD)
+			start = form_step_back(&value, start);
+		else
+			start = form_erase_back(&value, start);
+	} else {
+		if (kind == DOM_CONTROL_PASSWORD)
+			end = form_step_on(&value, end);
+		else if (end < value.length)
+			end = text_cluster_end(value.data, value.length, end);
+	}
+
+	/* Removes the range and updates the control value when non-empty. */
+	changed = 0;
+	if (end > start) {
+		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
+		value.length -= end - start;
+		error = dom_control_set_value(element, value.data, value.length);
+		caret = start;
+		changed = 1;
+	}
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Collapses the caret and schedules repaint. */
+	dom_control_collapse(control, caret);
+	page->focus_generation++;
+	form_textarea_reveal(page, element);
+	*done = 1;
+
+	/* Fires input only when the value actually changed. */
+	if (changed) {
+		input_type = "deleteContentBackward";
+		if (forward)
+			input_type = "deleteContentForward";
+		error = form_changed(page, element, input_type, NULL, 0, 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the control deletion completed. */
+	return 0;
+}
+
+/*
  * Pastes text into the focused text control (nothing when none takes
  * typing, or when it is not of the document named): beforeinput and
  * textInput offer the text as it was copied; a field gets a space for each
