@@ -1511,7 +1511,6 @@ frame_load_scan(
 	return 0;
 }
 
-/* Tells whether a source names nothing: every unit is an HTML space (TAB, LF, FF, CR, SPACE), or there are none. */
 /* Tells whether an embedder element is an HTML <object> or <embed>. */
 static int
 frame_load_is_object(
@@ -1523,6 +1522,7 @@ frame_load_is_object(
 	return 0;
 }
 
+/* Tells whether a source names nothing: every unit is an HTML space (TAB, LF, FF, CR, SPACE), or there are none. */
 static int
 frame_load_blank(
 	const struct vm_string *source)
