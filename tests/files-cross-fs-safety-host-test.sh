@@ -12,9 +12,37 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
-out=${1:-build/tmp/files-cross-fs}
+tree="$(pwd -P)"
+if [ $# -ge 1 ]; then
+	out="$1"
+else
+	out="$tree/build/tmp/files-cross-fs"
+fi
+if [ -z "$out" ]; then
+	echo "FAIL (empty build dir)"
+	exit 1
+fi
+case "$out" in
+	/*) ;;
+	*)
+		echo "FAIL (build dir is not absolute: $out)"
+		exit 1
+		;;
+esac
+resolved="$(realpath -m -- "$out" 2>/dev/null)" || {
+	echo "FAIL (cannot resolve build dir: $out)"
+	exit 1
+}
+case "$resolved" in
+	"$tree/build/tmp/"?*) ;;
+	*)
+		echo "FAIL (build dir is not below $tree/build/tmp: $resolved)"
+		exit 1
+		;;
+esac
 second=${2:-/dev/shm}
-mkdir -p "$out"
+mkdir -p "$resolved"
+out="$resolved"
 if [ ! -d "$second" ] || [ ! -w "$second" ] ||
     [ "$(stat -c %d "$out")" = "$(stat -c %d "$second")" ]; then
 	echo "SKIPPED (no second file system at $second)"

@@ -978,10 +978,29 @@ task_plan_source(
 		return -1;
 	}
 
-	/* What the source is. */
+	/* What the source is (a deleted trash item whose record alone was left cleans up that record). */
 	error = lstat(source, &status);
 	if (error != 0) {
-		task_fail(task, owner, errno, source);
+		error = errno;
+		if (error == ENOENT && task->kind == FM_TASK_DELETE) {
+			if (fm_trash_of(source, trash, sizeof(trash)) == 0) {
+				snprintf(target, sizeof(target), "%s/info/%s.trashinfo", trash, task_base(source));
+				if (lstat(target, &target_status) == 0) {
+					task->results[owner] = strdup(source);
+					task->record = strdup(target);
+					task->record_owner = owner;
+					if (task->record == NULL) {
+						task_fail(task, owner, ENOMEM, target);
+						return -1;
+					}
+
+					/* Succeeded: only the leftover record remains to remove. */
+					return 0;
+				}
+			}
+		}
+
+		task_fail(task, owner, error, source);
 		return -1;
 	}
 
@@ -1123,9 +1142,18 @@ task_plan_source(
 			error = ENOMEM;
 		break;
 	case FM_TASK_DELETE:
-		/* The tree, children before their folders. */
+		/* The tree, children before their folders; a trashed item's record goes once all of it is gone. */
 		task->results[owner] = strdup(source);
 		error = task_plan_delete(task, source, &status);
+		if (error == 0 && fm_trash_of(source, trash, sizeof(trash)) == 0) {
+			snprintf(target, sizeof(target), "%s/info/%s.trashinfo", trash, task_base(source));
+			if (lstat(target, &target_status) == 0) {
+				task->record = strdup(target);
+				task->record_owner = owner;
+				if (task->record == NULL)
+					error = ENOMEM;
+			}
+		}
 		break;
 	case FM_TASK_LINK:
 		/* A symbolic link to the source under a free name. */
@@ -1869,10 +1897,14 @@ task_run(
 			return 1;
 		task->step_index++;
 
-		/* The time is up: the rest in the next slice. */
+		/* The time is up: the rest in the next slice, except a trash record right after its item. */
 		now = fm_ops_clock();
-		if (now >= deadline)
+		if (now >= deadline) {
+			if (task->step_index < task->step_count &&
+			    task->steps[task->step_index].kind == FM_STEP_UNTRASHINFO)
+				continue;
 			return task->step_index < task->step_count;
+		}
 	}
 
 	/* Every step is done. */

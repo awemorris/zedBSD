@@ -304,13 +304,7 @@ fm_action_confirm(
 	struct fm_app *app,
 	int confirmed)
 {
-	char trash[FM_PATH_MAX];
-	char path[2 * FM_PATH_MAX + 32];
-	const char *name;
-	size_t index;
 	unsigned dialog;
-	int trash_error;
-	int error;
 
 	/* A question about a taken name: Enter merges two folders or keeps both (ws035-p115), Esc stops the operation. */
 	if (app->dialog == FM_DIALOG_COLLISION) {
@@ -344,26 +338,9 @@ fm_action_confirm(
 	app->dirty = 1;
 	fm_log("DIALOG answer=%d", confirmed);
 
-	/* Confirmed: a delete task over the paths. */
-	if (confirmed != 0 && dialog != FM_DIALOG_NONE) {
-		error = actions_start(app, FM_TASK_DELETE, app->dialog_paths, app->dialog_count, NULL, 0);
-
-		/*
-		 * Items deleted from a trash (the home trash or a volume's,
-		 * ws127-p003) take their records with them (the records are
-		 * small, removed at once).
-		 */
-		for (index = 0; error == 0 && index < app->dialog_count; index++) {
-			trash_error = fm_trash_of(app->dialog_paths[index], trash, sizeof(trash));
-			if (trash_error != 0)
-				continue;
-
-			/* The record of the item by its name in the trash's files (the trash has a slash before it). */
-			name = strrchr(app->dialog_paths[index], '/') + 1;
-			snprintf(path, sizeof(path), "%s/info/%s.trashinfo", trash, name);
-			(void)unlink(path);
-		}
-	}
+	/* Confirmed: a delete task over the paths (each trashed item's record goes once its contents are gone). */
+	if (confirmed != 0 && dialog != FM_DIALOG_NONE)
+		(void)actions_start(app, FM_TASK_DELETE, app->dialog_paths, app->dialog_count, NULL, 0);
 
 	/* The paths asked about are let go. */
 	fm_paths_free(app->dialog_paths, app->dialog_count);
