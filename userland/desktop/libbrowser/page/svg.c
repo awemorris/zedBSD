@@ -9070,9 +9070,9 @@ svg_cover_texel(
 
 /*
  * Finds the element of a kind (a clipPath or a mask) that an element's property of a name (clip-path or mask) names with
- * url(#id): the computed style's (a sheet's rule or the style attribute's) before the attribute's; with no computed
- * style (NULL), the style attribute's before the attribute's.  NULL for none, and for one that is being drawn, which is
- * not applied inside itself.
+ * url(#id): when a computed style is present, it already includes presentation attributes, sheets and style attributes
+ * so a missing url means none; with no computed style (NULL), the style attribute's is read before the attribute's.
+ * NULL for none, and for one that is being drawn, which is not applied inside itself.
  */
 static const struct dom_element *
 svg_effect_of(
@@ -9094,7 +9094,7 @@ svg_effect_of(
 	int other;
 	int error;
 
-	/* The url the computed style holds. */
+	/* The url the computed style holds; when CSS ran, NULL already means none. */
 	url = NULL;
 	if (computed != NULL) {
 		other = strcmp(name, "mask");
@@ -9102,9 +9102,11 @@ svg_effect_of(
 			url = computed->mask_image;
 		else
 			url = computed->clip_url;
+		if (url == NULL)
+			return NULL;
 	}
 
-	/* The value as text: the computed url, or else the style attribute's declaration (none too) or the attribute. */
+	/* The value as text: the computed url, or else (without CSS) the style attribute's declaration or the attribute. */
 	found = NULL;
 	text = NULL;
 	wb_buffer_init(&buffer);
@@ -9116,9 +9118,9 @@ svg_effect_of(
 			text = wb_buffer_string(&buffer);
 	} else {
 		text = svg_style_declaration(element, name, &buffer);
+		if (text == NULL)
+			text = svg_attribute(element, name, &buffer);
 	}
-	if (url == NULL && text == NULL)
-		text = svg_attribute(element, name, &buffer);
 	if (text == NULL) {
 		wb_buffer_release(&buffer);
 		return NULL;
