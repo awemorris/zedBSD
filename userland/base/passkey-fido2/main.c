@@ -120,6 +120,7 @@ static int main_file(size_t *length, int need_private);
 static int main_keys(const char *name, uid_t uid, struct main_keys *keys);
 static int main_helper_account(uid_t *uid, gid_t *gid);
 static int main_auth(const char *name, uid_t uid, char *pin, int unlock, int optional, int fresh_card);
+static int main_probe_verify(void *context, const struct fido2_message *message);
 static int main_enroll(const char *name, uid_t uid, const char *label, char *pin);
 static int main_remove(const char *name, uid_t uid, const char *id);
 static int main_change(const char *name, const char *field, const char *added);
@@ -531,7 +532,9 @@ main_auth(
 	static struct fido2_job job;
 	static struct fido2_message message;
 	struct pk_credential allowed[PASSKEY_FIDO2_MAX];
+	struct pk_credential probe_allowed[PASSKEY_FIDO2_MAX];
 	struct pk_expectation expectation;
+	struct pk_expectation probe_expectation;
 	struct pk_assertion assertion;
 	struct main_keys *keys;
 	char line[MAIN_LINE_MAX];
@@ -581,6 +584,7 @@ main_auth(
 		pin_given = 1;
 
 	/* What the key is asked and what its answer must carry; an empty PIN the account asks for is refused. */
+	memset(&job, 0, sizeof(job));
 	error = fido2_auth_flags(options.key_pin, options.key_touch, unlock, pin_given, &required, &job.presence);
 	if (error != 0)
 		return main_fail("bad-request");
@@ -594,9 +598,26 @@ main_auth(
 		return main_fail("internal");
 	}
 
-	/* The helper's job: the credentials allowed and the key's PIN. */
+	/* Prepare the silent probe expectation so the helper sends the PIN only to a verified key. */
+	memset(&probe_expectation, 0, sizeof(probe_expectation));
+	for (index = 0U; index < keys->count; index++) {
+		probe_allowed[index].id = keys->records[index].id;
+		probe_allowed[index].id_size = keys->records[index].id_size;
+		probe_allowed[index].cose_key = keys->records[index].cose_key;
+		probe_allowed[index].cose_key_size = keys->records[index].cose_key_size;
+		probe_allowed[index].sign_count = 0U;
+	}
+	probe_expectation.rp_id = FIDO2_RP;
+	memcpy(probe_expectation.client_data_hash, job.client_data_hash, sizeof(probe_expectation.client_data_hash));
+	probe_expectation.required_flags = 0U;
+	probe_expectation.credentials = probe_allowed;
+	probe_expectation.credential_count = keys->count;
+
+	/* The helper's job: the credentials allowed, the verifier callback, and the key's PIN. */
 	job.kind = FIDO2_JOB_ASSERT;
 	job.fresh_card = fresh_card;
+	job.probe_check = main_probe_verify;
+	job.probe_context = &probe_expectation;
 	(void)snprintf(job.pin, sizeof(job.pin), "%s", pin);
 	passkey_wipe(pin, strlen(pin));
 	for (index = 0U; index < keys->count; index++) {
@@ -659,6 +680,34 @@ main_auth(
 
 	/* Succeeded: the account's key. */
 	return main_ok(uid, NULL);
+}
+
+/* Verifies a key's silent probe signature against the account's stored public keys. */
+static int
+main_probe_verify(
+	void *context,
+	const struct fido2_message *message)
+{
+	const struct pk_expectation *expectation;
+	struct pk_assertion assertion;
+	size_t matched;
+	uint32_t count;
+	int error;
+
+	/* Check the signature against the account's registered credentials (no UP/UV required for the silent probe). */
+	expectation = context;
+	assertion.credential_id = message->id;
+	assertion.credential_id_size = message->id_size;
+	assertion.auth_data = message->auth_data;
+	assertion.auth_data_size = message->auth_data_size;
+	assertion.signature = message->signature;
+	assertion.signature_size = message->signature_size;
+	error = pk_verify_assertion(expectation, &assertion, &matched, &count);
+	if (error != 0)
+		return 0;
+
+	/* Verified: the helper may proceed with this key. */
+	return 1;
 }
 
 /*

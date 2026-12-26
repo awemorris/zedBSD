@@ -281,6 +281,20 @@ fido2_message_parse(
 		return 0;
 	}
 
+	/* probe ID AUTH-DATA SIGNATURE (silent answer checked by the parent before sending the PIN). */
+	same = strcmp(words[0], "probe") == 0;
+	if (same && count == 4U) {
+		error = wire_hex_decode(words[1], message->id, sizeof(message->id), &message->id_size);
+		if (error == 0)
+			error = wire_hex_decode(words[2], message->auth_data, sizeof(message->auth_data), &message->auth_data_size);
+		if (error == 0)
+			error = wire_hex_decode(words[3], message->signature, sizeof(message->signature), &message->signature_size);
+		if (error != 0)
+			return EINVAL;
+		message->kind = FIDO2_MESSAGE_PROBE;
+		return 0;
+	}
+
 	/* assertion ID AUTH-DATA SIGNATURE. */
 	same = strcmp(words[0], "assertion") == 0;
 	if (!same || count != 4U)

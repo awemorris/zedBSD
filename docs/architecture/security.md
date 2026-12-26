@@ -540,12 +540,13 @@ chose otherwise (below).
 
 **Choosing the key.** The key's PIN goes to one key only, never to every key
 that is plugged in: a key that does not know the PIN would count it as a
-wrong one, and a rogue device would learn it. passkey-fido2 first asks every
-key present, without user presence or verification, whether it holds one of
-the account's credentials. When one key does, that key is used; when several
-do, the user touches the one to use (the key's selection command). Only then
-does the helper agree a PIN/UV secret with that key, send it the PIN and ask
-for the assertion. A key that holds none of the credentials answers `no-key`
+wrong one, and an unregistered device must not receive it. passkey-fido2 first
+asks each key present, without user presence or verification, whether it holds
+one of the account's credentials, and checks each answer's signature against
+the account's stored public keys before proceeding. When a key's answer
+verifies (the first such key when several registered keys are present), only
+then does the helper agree a PIN/UV secret with that key, send it the PIN and
+ask for the assertion. A key that holds none of the credentials answers `no-key`
 without ever seeing the PIN. A card tapped during the attempt is asked when
 no key had answered before it; a USB key plugged in after the attempt started
 is not asked.

@@ -25,6 +25,7 @@
  * The helper's messages are lines on its pipe to passkey-fido2:
  *
  *   touch                          the key waits for the user's touch
+ *   probe ID AUTH-DATA SIG         a key's silent answer for the parent to check
  *   assertion ID AUTH-DATA SIG     the chosen key's answer (hexadecimal)
  *   made AUTH-DATA                 a new credential's authenticator data
  *   info N,CARD,INDEX,PIN,RETRIES,MIN  how many keys, and the one key: a
@@ -106,6 +107,12 @@
 #define FIDO2_MESSAGE_DONE	6
 #define FIDO2_MESSAGE_RESET	7
 #define FIDO2_MESSAGE_OWNER	8
+#define FIDO2_MESSAGE_PROBE	9
+
+struct fido2_message;
+
+/* Checks a key's silent probe answer in the parent; returns 1 when accepted. */
+typedef int (*fido2_probe_check_fn)(void *context, const struct fido2_message *message);
 
 /*
  * The helper's job, made by passkey-fido2 before the helper starts: what
@@ -129,6 +136,8 @@ struct fido2_job {
 	unsigned groups[FIDO2_IDS_MAX];
 	uint8_t user_id[FIDO2_USER_ID_SIZE];
 	const char *user_name;
+	fido2_probe_check_fn probe_check;
+	void *probe_context;
 };
 
 /*
@@ -225,6 +234,6 @@ int fido2_run_helper(struct fido2_devices *devices, const struct fido2_job *job,
     struct fido2_message *message);
 
 /* helper.c */
-void fido2_helper(struct fido2_devices *devices, const struct fido2_job *job, int pipe_out, uid_t uid, gid_t gid);
+void fido2_helper(struct fido2_devices *devices, const struct fido2_job *job, int pipe_in, int pipe_out, uid_t uid, gid_t gid);
 
 #endif
