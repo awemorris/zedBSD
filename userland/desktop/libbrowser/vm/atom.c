@@ -32,37 +32,39 @@ static int atom_matches_units(const struct vm_string *atom, const uint16_t *unit
 static int atom_insert(struct vm_heap *heap, struct vm_string *string);
 
 /*
- * Finds or makes the atom with the characters of string.
+ * Finds or makes the atom with a string's characters; NULL without memory.
  *
- * When no atom has them yet, string itself becomes the atom, or a copy of
- * it among the old cells when string is young (an atom is never moved):
- * the caller uses what this returns.
+ * When no atom has them yet, a string that was made to stay where it is
+ * becomes the atom itself.  Any other is copied, for an atom is never moved:
+ * the caller uses what this returns, and its own string is still its own.
+ * No cell that moves is made.
  */
 struct vm_string *
-vm_atom(
+vm_atom_from_text(
 	struct vm_heap *heap,
-	struct vm_string *string)
+	const struct vm_text *text)
 {
 	struct vm_atom_table *table;
 	struct vm_string *candidate;
+	struct vm_string *string;
 	uint32_t hash;
 	size_t slot;
 	int same;
 	int error;
 
 	/* An atom is its own atom. */
-	if ((string->flags & VM_STRING_ATOM) != 0)
-		return string;
+	if ((text->string.flags & VM_STRING_ATOM) != 0)
+		return (struct vm_string *)&text->string;
 
 	/* Probes the table from the string's hash for a string with its characters. */
 	table = &heap->atoms;
-	hash = vm_string_hash(string);
+	hash = vm_text_hash(text);
 	if (table->capacity != 0) {
 		slot = hash & (table->capacity - 1U);
 		while (table->slots[slot] != NULL) {
 			candidate = table->slots[slot];
 			if (candidate->hash == hash) {
-				same = vm_string_equal(candidate, string);
+				same = vm_text_equal(vm_text_of_string(candidate), text);
 				if (same)
 					return candidate;
 			}
@@ -72,12 +74,10 @@ vm_atom(
 		}
 	}
 
-	/* A young string is copied among the old cells first (allocating may collect, which leaves the table's slots valid). */
-	if (vm_heap_is_young(heap, string)) {
-		string = vm_string_copy_old(heap, string);
-		if (string == NULL)
-			return NULL;
-	}
+	/* The string, or its copy, stays where it is from here on (the copy has the hash, and making it leaves the table as it is). */
+	string = vm_string_fix(heap, vm_value_cell(text));
+	if (string == NULL)
+		return NULL;
 
 	/* The string becomes the atom for its characters. */
 	error = atom_insert(heap, string);
@@ -135,11 +135,11 @@ vm_atom_from_ascii(
 		}
 	}
 
-	/* Makes a string of the name among the old cells and interns it. */
-	string = vm_string_from_latin1_old(heap, (const unsigned char *)ascii, length);
+	/* Makes a string of the name that stays where it is and interns it. */
+	string = vm_string_fixed_latin1(heap, (const unsigned char *)ascii, length);
 	if (string == NULL)
 		return NULL;
-	atom = vm_atom(heap, string);
+	atom = vm_atom_from_text(heap, vm_text_of_string(string));
 	if (atom == NULL)
 		return NULL;
 
@@ -148,35 +148,38 @@ vm_atom_from_ascii(
 }
 
 /*
- * Finds or makes the one-unit string of unit.
+ * Finds or makes the string of one UTF-16 unit.
  *
  * A unit below 256 is an atom kept in the heap's cache, so asking again
  * allocates nothing; a larger unit makes a new string each time.
  */
-struct vm_string *
-vm_string_from_unit(
+int
+vm_string_new_unit(
 	struct vm_heap *heap,
-	uint16_t unit)
+	uint16_t unit,
+	vm_value *result)
 {
 	struct vm_string *atom;
+	int error;
 
 	/* A unit above the cache's range is a plain string. */
-	if (unit >= VM_CHAR_ATOMS)
-		return vm_string_from_units(heap, &unit, 1);
+	if (unit >= VM_CHAR_ATOMS) {
+		error = vm_string_new_units(heap, &unit, 1, result);
+		return error;
+	}
 
-	/* A unit seen before has its atom (the atom table keeps it alive). */
+	/* A unit not seen before gets its atom, which the atom table keeps alive. */
 	atom = heap->char_atoms[unit];
-	if (atom != NULL)
-		return atom;
-
-	/* Makes the atom and remembers it. */
-	atom = vm_atom_from_units(heap, &unit, 1);
-	if (atom == NULL)
-		return NULL;
-	heap->char_atoms[unit] = atom;
+	if (atom == NULL) {
+		atom = vm_atom_from_units(heap, &unit, 1);
+		if (atom == NULL)
+			return ENOMEM;
+		heap->char_atoms[unit] = atom;
+	}
 
 	/* Succeeded: the atom is the unit's string. */
-	return atom;
+	*result = vm_value_cell(atom);
+	return 0;
 }
 
 /*
@@ -199,13 +202,13 @@ vm_atom_from_units(
 	if (atom != NULL)
 		return atom;
 
-	/* Makes a string of the units among the old cells and interns it. */
-	string = vm_string_from_units_old(heap, units, length);
+	/* Makes a string of the units that stays where it is. */
+	string = vm_string_fixed_units(heap, units, length);
 	if (string == NULL)
 		return NULL;
 
 	/* Interns it. */
-	atom = vm_atom(heap, string);
+	atom = vm_atom_from_text(heap, vm_text_of_string(string));
 	if (atom == NULL)
 		return NULL;
 

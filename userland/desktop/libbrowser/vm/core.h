@@ -14,7 +14,10 @@
  * of them may collect, as often as it likes, so a value the caller holds in
  * no slot the collector knows (vm/gc.h) is of no use after the call.  They
  * are called by their names only: nothing takes the address of one.  The
- * vm_text_ functions only read, and none of them collects.
+ * vm_text_ functions only read, and none of them collects.  The two that
+ * make a key or an atom of a string's characters (vm_key_from_text, and
+ * vm_atom_from_text, which reports the atom) make no cell that moves: what
+ * the caller holds, the characters too, is as good after them as before.
  *
  * What a caller gives:
  *
@@ -29,7 +32,7 @@
  *   moved and is kept alive otherwise (an atom): the collector has nothing to
  *   change in it.
  * - A key is an atom, a symbol, or an array index as a number.  Any other
- *   string goes through vm_key_from_string first: the functions compare a key
+ *   string goes through vm_key_from_text first: the functions compare a key
  *   by its address, and do not find the property of a string that is no atom.
  * - A vm_value or a pointer to a cell given by value is kept by the function
  *   itself for as long as it needs it.
@@ -59,8 +62,9 @@
  * one.
  *
  * vm/vm.h includes this file at its end, after vm/gc.h; the bodies are in
- * vm/object.c, vm/access.c, vm/function.c and vm/core.c.  The two makers of
- * bytecode functions and environments are declared in vm/bytecode.h.
+ * vm/object.c, vm/access.c, vm/function.c, vm/operation.c, vm/atom.c and
+ * vm/core.c.  The two makers of bytecode functions and environments are
+ * declared in vm/bytecode.h.
  */
 
 #ifndef KEILAND_BROWSER_VM_CORE_H
@@ -184,6 +188,18 @@ int vm_string_new_utf8(struct vm_heap *heap, const char *bytes, size_t length, v
 int vm_string_new_unit(struct vm_heap *heap, uint16_t unit, vm_value *result);
 /* Makes the string of one string's characters followed by another's. */
 int vm_string_new_concat(struct vm_heap *heap, vm_value left, vm_value right, vm_value *result);
+
+/* Converts a value to a string, as JavaScript's ToString does: an object's methods run, and a symbol is a TypeError. */
+int vm_value_to_string(struct vm_realm *realm, vm_value value, vm_value *string);
+/* Makes the string of one string's characters followed by another's; one too long is a RangeError. */
+int vm_value_concat(struct vm_realm *realm, vm_value left, vm_value right, vm_value *result);
+/* Makes a string of UTF-16 units; one too long is a RangeError. */
+int vm_value_from_units(struct vm_realm *realm, const uint16_t *units, size_t length, vm_value *result);
+
+/* Makes the key of a string: the number of an array index, the string's atom otherwise.  key needs no pin. */
+int vm_key_from_text(struct vm_heap *heap, const struct vm_text *text, vm_key *key);
+/* Finds or makes the atom with a string's characters, never the string itself unless it stays where it is; NULL without memory. */
+struct vm_string *vm_atom_from_text(struct vm_heap *heap, const struct vm_text *text);
 
 /* Reports the characters of a string's value, good until the next call that may collect. */
 static __inline const struct vm_text *
@@ -787,6 +803,138 @@ vm_function_create_native(
 
 	/* Succeeded: the caller has the function. */
 	return vm_function_of(made);
+}
+
+/* Makes the string of one UTF-16 unit; NULL when out of memory. */
+static __inline struct vm_string *
+vm_string_from_unit(
+	struct vm_heap *heap,
+	uint16_t unit)
+{
+	vm_value made;
+	int error;
+
+	/* A common character's string is one the heap keeps. */
+	error = vm_string_new_unit(heap, unit, &made);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the string. */
+	return (struct vm_string *)(void *)vm_value_as_cell(made);
+}
+
+/* Finds or makes the atom with the characters of a string; NULL when out of memory. */
+static __inline struct vm_string *
+vm_atom(
+	struct vm_heap *heap,
+	const struct vm_string *string)
+{
+	struct vm_string *atom;
+
+	/* The string itself becomes no atom, unless it stays where it is. */
+	atom = vm_atom_from_text(heap, vm_text_of_string(string));
+	if (atom == NULL)
+		return NULL;
+
+	/* Succeeded: the caller has the atom. */
+	return atom;
+}
+
+/* Makes the property key of a string. */
+static __inline int
+vm_key_from_string(
+	struct vm_heap *heap,
+	const struct vm_string *string,
+	vm_value *key)
+{
+	int error;
+
+	/* An array index as a number, or the string's atom. */
+	error = vm_key_from_text(heap, vm_text_of_string(string), key);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the key. */
+	return 0;
+}
+
+/* Reports the name a function is known by in a call stack, or NULL when it has none. */
+static __inline struct vm_string *
+vm_function_debug_name(
+	struct vm_heap *heap,
+	struct vm_function *function)
+{
+	vm_value name;
+
+	/* No name is the empty value. */
+	name = vm_function_debug_value(heap, function);
+	if (name == VM_VALUE_EMPTY)
+		return NULL;
+
+	/* The name where it is now. */
+	return (struct vm_string *)(void *)vm_value_as_cell(name);
+}
+
+/* Converts a value to a string (ToString). */
+static __inline int
+vm_to_string(
+	struct vm_realm *realm,
+	vm_value value,
+	struct vm_string **string)
+{
+	vm_value made;
+	int status;
+
+	/* An object's methods run; the string is this frame's until the return. */
+	status = vm_value_to_string(realm, value, &made);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the string. */
+	*string = (struct vm_string *)(void *)vm_value_as_cell(made);
+	return 0;
+}
+
+/* Makes the string of left followed by right: the RangeError of a result too long, or ENOMEM. */
+static __inline int
+vm_concat(
+	struct vm_realm *realm,
+	const struct vm_string *left,
+	const struct vm_string *right,
+	struct vm_string **result)
+{
+	vm_value joined;
+	int status;
+
+	/* The two as values, which are this frame's while they are joined. */
+	status = vm_value_concat(realm, vm_value_cell(left), vm_value_cell(right), &joined);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the string. */
+	*result = (struct vm_string *)(void *)vm_value_as_cell(joined);
+	return 0;
+}
+
+/* Makes a string of length UTF-16 units: the RangeError of a string too long, or ENOMEM. */
+static __inline int
+vm_units_string(
+	struct vm_realm *realm,
+	const uint16_t *units,
+	size_t length,
+	struct vm_string **result)
+{
+	vm_value made;
+	int status;
+
+	/* The units are copied. */
+	status = vm_value_from_units(realm, units, length, &made);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the string. */
+	*result = (struct vm_string *)(void *)vm_value_as_cell(made);
+	return 0;
 }
 #endif
 

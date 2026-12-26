@@ -1184,7 +1184,6 @@ array_join(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
 	vm_value object;
 	vm_value separator;
 	vm_value separator_value;
@@ -1205,10 +1204,9 @@ array_join(
 		if (status != 0)
 			return status;
 	} else {
-		status = vm_to_string(realm, args[0], &string);
+		status = vm_value_to_string(realm, args[0], &separator);
 		if (status != 0)
 			return status;
-		separator = vm_value_cell(string);
 	}
 
 	/* The joined text. */
@@ -2861,9 +2859,9 @@ array_compare(
 	const vm_value *pair,
 	int *order)
 {
-	struct vm_string *string;
 	vm_value answer;
 	vm_value left;
+	vm_value right;
 	double number;
 	size_t mark;
 	int status;
@@ -2903,14 +2901,14 @@ array_compare(
 	/* Otherwise the strings by code units; the left one survives the right one's conversion. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &left);
-	status = vm_to_string(realm, pair[0], &string);
+	vm_pin_local(realm->heap, &right);
+	status = vm_value_to_string(realm, pair[0], &left);
 	if (status != 0)
 		goto cleanup;
-	left = vm_value_cell(string);
-	status = vm_to_string(realm, pair[1], &string);
+	status = vm_value_to_string(realm, pair[1], &right);
 	if (status != 0)
 		goto cleanup;
-	*order = vm_text_compare(vm_text_of(left), vm_text_of(vm_value_cell(string)));
+	*order = vm_text_compare(vm_text_of(left), vm_text_of(right));
 
 cleanup:
 	/* The strings were only compared. */
@@ -3097,7 +3095,6 @@ array_join_with(
 	vm_value *result)
 {
 	struct wb_units text;
-	struct vm_string *string;
 	vm_value value;
 	vm_value method;
 	vm_value part;
@@ -3160,11 +3157,9 @@ array_join_with(
 
 		/* Its string. */
 		if (status == 0)
-			status = vm_to_string(realm, value, &string);
-		if (status == 0) {
-			part = vm_value_cell(string);
-			status = vm_string_room(realm, text.length, string->length);
-		}
+			status = vm_value_to_string(realm, value, &part);
+		if (status == 0)
+			status = vm_string_room(realm, text.length, vm_text_length(vm_text_of(part)));
 		if (status == 0)
 			status = vm_text_append_units(vm_text_of(part), &text);
 	}
@@ -3174,10 +3169,8 @@ array_join_with(
 
 	/* The text as a string; a failure leaves nothing. */
 	if (status == 0)
-		status = vm_units_string(realm, text.data, text.length, &string);
+		status = vm_value_from_units(realm, text.data, text.length, result);
 	wb_units_release(&text);
-	if (status == 0)
-		*result = vm_value_cell(string);
 	vm_pin_leave(realm->heap, mark);
 	return status;
 }
