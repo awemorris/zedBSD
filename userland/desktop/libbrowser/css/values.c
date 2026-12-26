@@ -78,6 +78,7 @@ enum values_shorthand {
 	SHORT_BACKGROUND,
 	SHORT_BACKGROUND_POSITION,
 	SHORT_BACKGROUND_SIZE,
+	SHORT_WEBKIT_BACKGROUND_SIZE,
 	SHORT_FONT,
 	SHORT_FONT_VARIANT,
 	SHORT_TEXT_DECORATION,
@@ -574,7 +575,7 @@ static const struct values_name values_names[] = {
 	{ "background", SHORT_BACKGROUND },
 	{ "background-position", SHORT_BACKGROUND_POSITION },
 	{ "background-size", SHORT_BACKGROUND_SIZE },
-	{ "-webkit-background-size", SHORT_BACKGROUND_SIZE },
+	{ "-webkit-background-size", SHORT_WEBKIT_BACKGROUND_SIZE },
 	{ "mask-image", CSS_PROP_MASK_IMAGE },
 	{ "-webkit-mask-image", CSS_PROP_MASK_IMAGE },
 	{ "mask-repeat", CSS_PROP_MASK_REPEAT },
@@ -2018,7 +2019,7 @@ static int values_object_position(struct css_parse *parse, int first_property, c
 static int values_size_side(struct css_parse *parse, const struct values_part *part, struct css_value *value);
 static int values_size_parts(struct css_parse *parse, const struct values_part *parts, size_t count, struct css_value *width, struct css_value *height);
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
-static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, int duplicate_single, struct css_declaration *out, size_t *made);
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_mask_property(int property);
@@ -2615,7 +2616,9 @@ css_parse_property(
 	case SHORT_BACKGROUND_POSITION:
 		return values_background_position(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_SIZE:
-		return values_background_size(parse, tokens, count, out, out_count);
+		return values_background_size(parse, tokens, count, 0, out, out_count);
+	case SHORT_WEBKIT_BACKGROUND_SIZE:
+		return values_background_size(parse, tokens, count, 1, out, out_count);
 	case SHORT_MASK:
 		return values_mask(parse, tokens, count, out, out_count);
 	case SHORT_MASK_POSITION:
@@ -12438,6 +12441,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, value);
 		return;
 	case SHORT_BACKGROUND_SIZE:
+	case SHORT_WEBKIT_BACKGROUND_SIZE:
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, value);
 		return;
@@ -14849,8 +14853,10 @@ values_background_pair_entry(
 	if (found == 0 || found > 2)
 		return EINVAL;
 
-	/* The two sides. */
+	/* The two sides; legacy -webkit-background-size duplicates a single length or percentage to both axes. */
 	error = values_size_parts(parse, places, found, first, second);
+	if (error == 0 && size == 2 && found == 1 && first->kind != CSS_VALUE_KEYWORD)
+		*second = *first;
 	return error;
 }
 
@@ -14943,11 +14949,12 @@ values_background_size(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
+	int duplicate_single,
 	struct css_declaration *out,
 	size_t *made)
 {
 	/* The two sides, for each layer. */
-	return values_background_pairs(parse, tokens, count, 1, CSS_PROP_BACKGROUND_SIZE_WIDTH, CSS_PROP_BACKGROUND_SIZE_HEIGHT, out, made);
+	return values_background_pairs(parse, tokens, count, duplicate_single ? 2 : 1, CSS_PROP_BACKGROUND_SIZE_WIDTH, CSS_PROP_BACKGROUND_SIZE_HEIGHT, out, made);
 }
 
 /*
