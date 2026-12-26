@@ -1274,7 +1274,8 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("clip-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
-	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
+	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN),
+	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -5384,6 +5385,7 @@ css_style_svg_paint_take(
 	style->stroke_linejoin = from->stroke_linejoin;
 	style->fill_rule = from->fill_rule;
 	style->clip_rule = from->clip_rule;
+	style->mask_type = from->mask_type;
 	style->text_anchor = from->text_anchor;
 	style->dominant_baseline = from->dominant_baseline;
 	style->fill_url = from->fill_url;
@@ -5404,6 +5406,7 @@ css_style_svg_paint_same(
 	    memcmp(&style->stroke_width, &from->stroke_width, sizeof(style->stroke_width)) == 0 && style->stroke_miterlimit == from->stroke_miterlimit &&
 	    style->stroke_linecap == from->stroke_linecap && style->stroke_linejoin == from->stroke_linejoin && style->fill_rule == from->fill_rule &&
 	    style->clip_rule == from->clip_rule &&
+	    style->mask_type == from->mask_type &&
 	    style->text_anchor == from->text_anchor && style->dominant_baseline == from->dominant_baseline && style->fill_url == from->fill_url &&
 	    style->stroke_url == from->stroke_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
 	    style->stroke_url_fallback == from->stroke_url_fallback;
@@ -23140,6 +23143,9 @@ cascade_apply(
 	case CSS_PROP_CLIP_RULE:
 		style->clip_rule = value->keyword;
 		break;
+	case CSS_PROP_MASK_TYPE:
+		style->mask_type = value->keyword;
+		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = value->keyword;
 		break;
@@ -24330,6 +24336,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CLIP_RULE:
 		style->clip_rule = parent->clip_rule;
+		break;
+	case CSS_PROP_MASK_TYPE:
+		style->mask_type = parent->mask_type;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = parent->text_anchor;
