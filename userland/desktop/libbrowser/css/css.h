@@ -2208,6 +2208,10 @@ struct css_style {
 	uint8_t font_variant_caps;
 	float font_stretch;
 	uint16_t font_non_shorthand;
+	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
+	struct vm_string *font_feature_settings;
+	struct vm_string *font_variation_settings;
+	struct vm_string *font_size_adjust;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;

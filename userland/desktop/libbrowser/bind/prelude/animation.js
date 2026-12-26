@@ -161,6 +161,8 @@
         hidden(this, '_replace', 'active');
         hidden(this, '_nid', nextNativeId++);
         hidden(this, '_shownOn', null);
+        // What drives it: -1 this timeline, 0 a CSS animation, 1 a CSS transition (the page's styles; the cssAnim functions).
+        hidden(this, '_cssKind', -1);
         this.id = '';
         this._ready.resolve(this);
         PROMISE_THEN(this._finished.promise, undefined, function () {});
@@ -170,8 +172,8 @@
       get _keyframes() { return this._effect ? this._effect._keyframes : []; }
       get _timing() { return this._effect ? this._effect._timing : NO_TIMING; }
       get _composite() { return this._effect ? this._effect._composite : 'replace'; }
-      get effect() { return this._effect; }
-      set effect(e) { setEffect(this, e); }
+      get effect() { return this._cssKind >= 0 ? cssAnimEffect(this) : this._effect; }
+      set effect(e) { if (!(this._cssKind >= 0)) setEffect(this, e); }
       // The animation's end moved (its timing or effect changed): a finished one runs again if time is left, and the end of one that is on is set anew.
       _retime() {
         var total = this._total();
@@ -215,19 +217,28 @@
         finishedRelevance(this);
         nativeSync(this);
       }
-      get playState() { return this._state; }
-      get pending() { return this._pending !== 0; }
+      get playState() {
+        if (!(this._cssKind >= 0)) return this._state;
+        cssAnimToldRun();
+        return this._cssState;
+      }
+      get pending() { return this._cssKind >= 0 ? this._cssPending : this._pending !== 0; }
       get replaceState() { return this._replace; }
       get ready() { return this._ready.promise; }
       get finished() { cssAnimToldRun(); return this._finished.promise; }
-      get startTime() { return this._state === 'idle' ? null : this._start; }
+      get startTime() {
+        if (this._cssKind >= 0) return cssAnimStartTime(this);
+        return this._state === 'idle' ? null : this._start;
+      }
       get currentTime() {
+        if (this._cssKind >= 0) return cssAnimCurrentTime(this);
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
         if (this._start === null) return null;
         return timelineNow() - this._start;
       }
       set currentTime(v) {
+        if (this._cssKind >= 0) { cssAnimSetCurrentTime(this, v); return; }
         if (this._hold !== null || this._pending === 2) { this._hold = v; if (this._pending === 2) this._start = null; }
         else this._start = timelineNow() - v;
         if (this._pending === 2) settlePending(this);
@@ -235,10 +246,14 @@
         nativeSync(this);
       }
       get timeline() { return this._timeline === undefined ? null : this._timeline; }
-      play() { playAnimation(this); }
+      play() {
+        if (this._cssKind >= 0) cssAnimPlay(this);
+        else playAnimation(this);
+      }
       // A pause waits for the next frame (pending): the time runs on until then, unless a play still waited for its frame.
       // A pending play or pause has a new ready promise (one that already waits stays).
       pause() {
+        if (this._cssKind >= 0) { cssAnimPause(this); return; }
         if (this._state !== 'running') return;
         if (this._pending === 0) this._ready = deferred();
         this._pending = 2;
@@ -248,6 +263,7 @@
         nativeSync(this);
       }
       finish() {
+        if (this._cssKind >= 0) { cssAnimFinish(this); return; }
         if (this._state === 'idle' || this._state === 'finished') return;
         if (!isFinite(this._total())) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
         this._start = timelineNow() - this._total();
@@ -256,6 +272,7 @@
         if (this._pending !== 0) settlePending(this);
       }
       cancel() {
+        if (this._cssKind >= 0) { cssAnimCancel(this); return; }
         if (this._state === 'idle') return;
         // A pending play or pause is called off: its ready promise is rejected, and a resolved one takes its place.
         if (this._pending !== 0) {
@@ -617,7 +634,7 @@
       if (self._cssEndTimer) { CLEAR_TIMEOUT(self._cssEndTimer); self._cssEndTimer = 0; }
     }
     function cssAnimTotal(self) {
-      var t = self.effect ? self.effect.getTiming() : NO_TIMING, d = t.duration === 'auto' ? 0 : +t.duration;
+      var t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING, d = t.duration === 'auto' ? 0 : +t.duration;
       if (d <= 0) return t.delay;
       return t.iterations === Infinity ? Infinity : t.delay + d * t.iterations;
     }
@@ -753,7 +770,7 @@
       cssAnimClearTimer(self);
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 4, 0) : 0;
       if (r === -2) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
-      t = self.effect ? self.effect.getTiming() : NO_TIMING;
+      t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
       total = t.delay + (t.duration === 'auto' ? 0 : +t.duration) * t.iterations;
       self._cssCurrentTime = total;
       self._cssState = 'finished';
@@ -800,16 +817,6 @@
         cssAnimInit(this, 0);
       }
       get animationName() { return this._cssName; }
-      get effect() { return cssAnimEffect(this); }
-      get playState() { cssAnimToldRun(); return this._cssState; }
-      get pending() { return this._cssPending; }
-      get startTime() { return cssAnimStartTime(this); }
-      get currentTime() { return cssAnimCurrentTime(this); }
-      set currentTime(v) { cssAnimSetCurrentTime(this, v); }
-      pause() { cssAnimPause(this); }
-      play() { cssAnimPlay(this); }
-      finish() { cssAnimFinish(this); }
-      cancel() { cssAnimCancel(this); }
     }
     tag(CSSAnimation, 'CSSAnimation');
     def(g, 'CSSAnimation', CSSAnimation);
@@ -820,16 +827,6 @@
         cssAnimInit(this, 1);
       }
       get transitionProperty() { return this._cssProp; }
-      get effect() { return cssAnimEffect(this); }
-      get playState() { cssAnimToldRun(); return this._cssState; }
-      get pending() { return this._cssPending; }
-      get startTime() { return cssAnimStartTime(this); }
-      get currentTime() { return cssAnimCurrentTime(this); }
-      set currentTime(v) { cssAnimSetCurrentTime(this, v); }
-      pause() { cssAnimPause(this); }
-      play() { cssAnimPlay(this); }
-      finish() { cssAnimFinish(this); }
-      cancel() { cssAnimCancel(this); }
     }
     tag(CSSTransition, 'CSSTransition');
     def(g, 'CSSTransition', CSSTransition);
@@ -837,7 +834,7 @@
       var t, total;
       if (self._cssState === 'finished' || self._cssState === 'idle') return;
       cssAnimClearTimer(self);
-      t = self.effect ? self.effect.getTiming() : NO_TIMING;
+      t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
       total = t.delay + (t.duration === 'auto' ? 0 : +t.duration) * t.iterations;
       self._cssCurrentTime = isFinite(total) ? total : self._cssCurrentTime;
       self._cssState = 'finished';
