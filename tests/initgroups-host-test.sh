@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds src/libc/account.c for the host and runs tests/initgroups-host-test.c
-# against its initgroups.
+# against its initgroups and getgrgid_r.
 #
 #   sh tests/initgroups-host-test.sh [ACCOUNT_C [WORKDIR]]
 #
