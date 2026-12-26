@@ -139,6 +139,7 @@ enum values_shorthand {
 	SHORT_SCALE,
 	SHORT_TRANSITION,
 	SHORT_MASK,
+	SHORT_WEBKIT_MASK,
 	SHORT_MASK_POSITION,
 	SHORT_MASK_SIZE,
 	SHORT_WEBKIT_MASK_CLIP,
@@ -210,7 +211,9 @@ struct values_bg_layer {
 enum values_layer_kind {
 	VALUES_LAYER_BACKGROUND,
 	VALUES_LAYER_MASK,
-	VALUES_LAYER_MASK_LATER
+	VALUES_LAYER_MASK_LATER,
+	VALUES_LAYER_WEBKIT_MASK,
+	VALUES_LAYER_WEBKIT_MASK_LATER
 };
 
 /*
@@ -584,7 +587,7 @@ static const struct values_name values_names[] = {
 	{ "mask-size", SHORT_MASK_SIZE },
 	{ "-webkit-mask-size", SHORT_MASK_SIZE },
 	{ "mask", SHORT_MASK },
-	{ "-webkit-mask", SHORT_MASK },
+	{ "-webkit-mask", SHORT_WEBKIT_MASK },
 	{ "mask-clip", CSS_PROP_MASK_CLIP },
 	{ "-webkit-mask-clip", SHORT_WEBKIT_MASK_CLIP },
 	{ "mask-origin", CSS_PROP_MASK_ORIGIN },
@@ -2020,7 +2023,7 @@ static int values_size_parts(struct css_parse *parse, const struct values_part *
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
-static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, int webkit, struct css_declaration *out, size_t *made);
 static int values_mask_property(int property);
 static int values_mask_word(const struct values_keyword *table, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_mask_word_list(struct css_parse *parse, int property, const struct values_keyword *table, const struct css_token *tokens,
@@ -2617,7 +2620,9 @@ css_parse_property(
 	case SHORT_BACKGROUND_SIZE:
 		return values_background_size(parse, tokens, count, out, out_count);
 	case SHORT_MASK:
-		return values_mask(parse, tokens, count, out, out_count);
+		return values_mask(parse, tokens, count, 0, out, out_count);
+	case SHORT_WEBKIT_MASK:
+		return values_mask(parse, tokens, count, 1, out, out_count);
 	case SHORT_MASK_POSITION:
 	case SHORT_MASK_SIZE:
 		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
@@ -12373,6 +12378,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_MASK_SIZE_HEIGHT, value);
 		return;
 	case SHORT_MASK:
+	case SHORT_WEBKIT_MASK:
 		values_add(out, made, CSS_PROP_MASK_IMAGE, value);
 		values_add(out, made, CSS_PROP_MASK_REPEAT, value);
 		values_add(out, made, CSS_PROP_MASK_POSITION_X, value);
@@ -12659,9 +12665,12 @@ values_layer_of(
 	size_t position_end;
 	size_t size_count;
 	size_t repeat_count;
+	size_t repeat_end;
 	size_t between;
 	size_t index;
 	size_t rest;
+	int is_webkit_mask;
+	int is_later_mask;
 	int after_slash;
 	int slash_seen;
 	int sized;
@@ -12707,6 +12716,9 @@ values_layer_of(
 	position_end = 0;
 	size_count = 0;
 	repeat_count = 0;
+	repeat_end = 0;
+	is_webkit_mask = mask == VALUES_LAYER_WEBKIT_MASK || mask == VALUES_LAYER_WEBKIT_MASK_LATER;
+	is_later_mask = mask == VALUES_LAYER_MASK_LATER || mask == VALUES_LAYER_WEBKIT_MASK_LATER;
 	after_slash = 0;
 	slash_seen = 0;
 	attachment_seen = 0;
@@ -12769,7 +12781,7 @@ values_layer_of(
 		}
 
 		/* A function that makes an image and is not read here is a layer of no image past a mask's first. */
-		if (mask == VALUES_LAYER_MASK_LATER) {
+		if (is_later_mask) {
 			error = values_mask_unread_image(parse, &tokens[index], rest);
 			if (error == ENOMEM)
 				return error;
@@ -12838,8 +12850,10 @@ values_layer_of(
 			continue;
 		}
 
-		/* A mask's box: the first is the origin and, unless another follows, the clip as well; no-clip is a clip only. */
+		/* A mask's box: the first is the origin and, unless another follows, the clip as well; no-clip is standard mask only. */
 		if (mask && values_keyword(values_mask_shorthand_boxes, &tokens[index], &keyword)) {
+			if (is_webkit_mask && keyword == CSS_MASK_NO_CLIP)
+				return EINVAL;
 			if (!origin_seen && keyword != CSS_MASK_NO_CLIP) {
 				origin_seen = 1;
 				origin = keyword;
@@ -12873,8 +12887,11 @@ values_layer_of(
 			continue;
 		}
 
-		/* The -webkit- form clips to the text, too. */
-		if (mask == VALUES_LAYER_MASK_LATER && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
+		/* The -webkit-mask shorthand accepts text as a clip box in any layer. */
+		if (is_webkit_mask && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
+			if (clip_seen)
+				return EINVAL;
+			clip_seen = 1;
 			index += rest;
 			continue;
 		}
@@ -12915,12 +12932,19 @@ values_layer_of(
 			continue;
 		}
 
-		/* A repeat keyword. */
+		/* A repeat keyword (two repeat keywords must be adjacent, with only whitespace between them). */
 		found = values_keyword(values_repeat, &tokens[index], &keyword);
 		if (found && repeat_count < 2) {
+			if (repeat_count > 0) {
+				for (between = repeat_end; between < index; between++) {
+					if (tokens[between].type != CSS_TOKEN_WHITESPACE)
+						return EINVAL;
+				}
+			}
 			repeats[repeat_count] = &tokens[index];
 			repeat_count++;
 			index += rest;
+			repeat_end = index;
 			continue;
 		}
 
@@ -14912,6 +14936,7 @@ values_mask(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
+	int webkit,
 	struct css_declaration *out,
 	size_t *made)
 {
@@ -14959,9 +14984,10 @@ values_mask(
 	next = 0;
 	entry = 0;
 	while (values_list_next(tokens, count, &next, &start, &length)) {
-		kind = VALUES_LAYER_MASK;
-		if (entry > 0)
-			kind = VALUES_LAYER_MASK_LATER;
+		if (webkit)
+			kind = entry > 0 ? VALUES_LAYER_WEBKIT_MASK_LATER : VALUES_LAYER_WEBKIT_MASK;
+		else
+			kind = entry > 0 ? VALUES_LAYER_MASK_LATER : VALUES_LAYER_MASK;
 		error = values_layer_of(parse, tokens + start, length, 0, kind, &layer);
 		if (error != 0)
 			return error;
