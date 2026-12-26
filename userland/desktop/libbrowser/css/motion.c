@@ -6146,6 +6146,12 @@ timing_bezier(
 	float x;
 	int step;
 
+	/* A curve's ends are its end points exactly, which the bisection only comes near. */
+	if (progress == 0.0f)
+		return 0.0f;
+	if (progress == 1.0f)
+		return 1.0f;
+
 	/* Solves x(t) = progress by bisection; then y(t). */
 	low = 0.0f;
 	high = 1.0f;

@@ -3257,6 +3257,7 @@ box_first_line(
 			kept->shadow_count = 0;
 			kept->background_more = NULL;
 			kept->mask_more = NULL;
+			kept->offset_path = NULL;
 			box->first_line_style = kept;
 			box_mark_first_line(box);
 		}
@@ -3310,6 +3311,7 @@ box_marker_pseudo(
 			kept->shadow_count = 0;
 			kept->background_more = NULL;
 			kept->mask_more = NULL;
+			kept->offset_path = NULL;
 			box->marker_style = kept;
 		}
 	}
@@ -5306,7 +5308,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background and mask lists and generated content in the tree's arena (the engine may sweep these shared values while it lives; what else the style points at stays in the engine, which the tree's owner keeps as long as the tree).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background and mask lists, offset-path and generated content in the tree's arena (the engine may sweep these shared values while it lives; what else the style points at stays in the engine, which the tree's owner keeps as long as the tree).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -5319,6 +5321,9 @@ box_own_effects(
 	struct css_mask_more *masks;
 	struct css_content *content;
 	struct css_content_item *items;
+	struct css_offset_path *path;
+	char *data;
+	size_t length;
 
 	/* The filters. */
 	if (style->filters != NULL && style->filter_count > 0) {
@@ -5372,6 +5377,25 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(masks, style->mask_more, sizeof(*masks));
 		style->mask_more = masks;
+	}
+
+	/* The offset-path, with the text of its path(); its shape and url() stay in the engine. */
+	if (style->offset_path != NULL) {
+		path = wb_arena_alloc(&tree->arena, sizeof(*path));
+		if (path == NULL)
+			return ENOMEM;
+		*path = *style->offset_path;
+
+		/* The text of a path() goes with it. */
+		if (path->kind == CSS_OFFSET_PATH_DATA && path->data != NULL) {
+			length = strlen(path->data) + 1U;
+			data = wb_arena_alloc(&tree->arena, length);
+			if (data == NULL)
+				return ENOMEM;
+			memcpy(data, path->data, length);
+			path->data = data;
+		}
+		style->offset_path = path;
 	}
 
 	/* The generated content, which a paint patch reads again for the picture of an element's url() (its strings are atoms). */

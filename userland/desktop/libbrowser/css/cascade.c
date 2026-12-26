@@ -1681,6 +1681,9 @@ static void cascade_animation_flush(struct css_engine *engine, struct css_style 
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
+static void cascade_offset_path_add(struct css_engine *engine, const struct css_offset_path *under, struct css_style *value);
+static int cascade_offset_path_mix(struct css_intern *intern, struct css_calc_holder *holder, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
+static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
 static int cascade_keyframe_slot_cmp(const void *left, const void *right);
 static int cascade_keyframe_timing_equal(const struct vm_string *a, const struct vm_string *b);
 static void cascade_keyframe_meta(const struct css_keyframe *frame, const struct css_animation *animation, const struct vm_string **timing_out, int *composite_out);
@@ -1692,6 +1695,7 @@ static int cascade_animation_held(const struct css_engine *engine, const struct 
 static void cascade_animation_apply_decl(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
+static int cascade_length_mix(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_animation_layer_size(struct css_calc_holder *holder, int from_keyword, const struct css_length *from_width, const struct css_length *from_height, int to_keyword, const struct css_length *to_width, const struct css_length *to_height, float share, int *out_keyword, struct css_length *out_width, struct css_length *out_height);
 static int cascade_animation_mask_entry(struct css_calc_holder *holder, const struct css_mask_more *from, int a, const struct css_mask_more *to, int b, int group, float share, struct css_mask_more *out, int slot);
@@ -3507,7 +3511,8 @@ css_engine_container_unkept(
  * kept styles, the stale ones too (their values are what a recomputed style
  * is compared with), and the styles moved aside for what a change starts
  * from, are the only owners it marks; the layout trees keep copies of their
- * own of these values, and hold the engine for the others.
+ * own of these values (a box's effects and its offset-path), and hold the
+ * engine for the others.
  */
 size_t
 css_engine_sweep_values(
@@ -25762,6 +25767,12 @@ cascade_animation_group(
 	case CSS_PROP_MASK_SIZE_HEIGHT:
 		/* mask-size is one value of a width and a height. */
 		return CSS_PROP_MASK_SIZE_WIDTH;
+	case CSS_PROP_OFFSET_ANCHOR_Y:
+		/* offset-anchor is one value of an x and a y position. */
+		return CSS_PROP_OFFSET_ANCHOR_X;
+	case CSS_PROP_OFFSET_POSITION_Y:
+		/* offset-position is one value of an x and a y position. */
+		return CSS_PROP_OFFSET_POSITION_X;
 	default:
 		return property;
 	}
@@ -25974,6 +25985,9 @@ cascade_animation_length(
 		return &style->shape_margin;
 	case CSS_PROP_PERSPECTIVE:
 		return &style->perspective;
+	case CSS_PROP_OFFSET_DISTANCE:
+		*nonnegative = 0;
+		return &style->offset_distance;
 	default:
 		return NULL;
 	}
@@ -26284,6 +26298,28 @@ cascade_animation_compose(
 				(void)cascade_length_add(&engine->home->calc_holder, &under->clip_edges[index], &value->clip_edges[index]);
 		}
 		return;
+	case CSS_PROP_OFFSET_ROTATE:
+		/* Adds angles only when both values share auto vs fixed. */
+		if (under->offset_rotate_fixed == value->offset_rotate_fixed)
+			value->offset_rotate += under->offset_rotate;
+		return;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+		/* Adds x and y when both values are explicit positions (not auto). */
+		if (under->offset_anchor_set && value->offset_anchor_set) {
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_anchor[0], &value->offset_anchor[0]);
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_anchor[1], &value->offset_anchor[1]);
+		}
+		return;
+	case CSS_PROP_OFFSET_POSITION_X:
+		/* Adds x and y when both values are explicit positions (not auto/normal). */
+		if (under->offset_position_kind == 2 && value->offset_position_kind == 2) {
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_position[0], &value->offset_position[0]);
+			(void)cascade_length_add(&engine->home->calc_holder, &under->offset_position[1], &value->offset_position[1]);
+		}
+		return;
+	case CSS_PROP_OFFSET_PATH:
+		cascade_offset_path_add(engine, under->offset_path, value);
+		return;
 	default:
 		break;
 	}
@@ -26303,6 +26339,225 @@ cascade_animation_compose(
 	if (length == NULL || !cascade_animation_lengths(under, group) || !cascade_animation_lengths(value, group))
 		return;
 	(void)cascade_length_add(&engine->home->calc_holder, below, length);
+}
+
+/*
+ * Adds an offset-path under another's: two ray() values of one size add their angles and, where either wrote "at", their
+ * centers (a missing one is 50% 50%); two basic shapes of one reference box add their lengths.  A path() replaces.
+ */
+static void
+cascade_offset_path_add(
+	struct css_engine *engine,
+	const struct css_offset_path *under,
+	struct css_style *value)
+{
+	const struct css_offset_path *path;
+	const struct css_offset_path *kept;
+	const struct css_shape *shape;
+	struct css_offset_path added;
+	struct css_length center;
+	struct css_length below;
+	int error;
+	int index;
+
+	/* Only two of one kind and reference box compose. */
+	path = value->offset_path;
+	if (under == NULL || path == NULL)
+		return;
+	if (under->kind != path->kind || under->box != path->box)
+		return;
+
+	/* Two basic shapes add as their lengths do, into one the engine keeps. */
+	if (path->kind == CSS_OFFSET_SHAPE) {
+		shape = cascade_animation_shape(engine, under->shape, path->shape, 1.0f, 1);
+		if (shape == NULL)
+			return;
+		memset(&added, 0, sizeof(added));
+		added.kind = CSS_OFFSET_SHAPE;
+		added.box = path->box;
+		added.shape = shape;
+		kept = cascade_keep(engine, &added, sizeof(added));
+		if (kept != NULL)
+			value->offset_path = kept;
+		return;
+	}
+
+	/* Only rays of one size and containment add further. */
+	if (path->kind != CSS_OFFSET_RAY)
+		return;
+	if (under->size != path->size || under->contain != path->contain)
+		return;
+
+	/* The sum of the angles; zeroed first, for the comparison of kept values. */
+	memset(&added, 0, sizeof(added));
+	added.kind = CSS_OFFSET_RAY;
+	added.box = path->box;
+	added.size = path->size;
+	added.contain = path->contain;
+	added.angle = path->angle + under->angle;
+
+	/* The centers, when either ray wrote one. */
+	added.at_given = path->at_given;
+	if (under->at_given)
+		added.at_given = 1;
+	center.value = 50.0f;
+	center.unit = CSS_UNIT_PERCENT;
+	center.offset = 0.0f;
+	for (index = 0; added.at_given && index < 2; index++) {
+		added.at[index] = center;
+		if (path->at_given)
+			added.at[index] = path->at[index];
+		below = center;
+		if (under->at_given)
+			below = under->at[index];
+		(void)cascade_length_add(&engine->home->calc_holder, &below, &added.at[index]);
+	}
+
+	/* The sum is one the shared table keeps; with no memory for it the value stays as it is. */
+	cascade_lock_enter(engine);
+	error = css_intern_offset_path(engine->intern, &added, &kept);
+	cascade_lock_leave(engine);
+	if (error == 0)
+		value->offset_path = kept;
+}
+
+/*
+ * Mixes two path() or two ray() values of one reference box into the style, as a value the shared table keeps.  Returns 0
+ * for values that do not mix.  The caller holds the engine's lock.
+ */
+static int
+cascade_offset_path_mix(
+	struct css_intern *intern,
+	struct css_calc_holder *holder,
+	const struct css_offset_path *from,
+	const struct css_offset_path *to,
+	float share,
+	struct css_style *style)
+{
+	const struct css_offset_path *kept;
+	const struct css_length *at_from;
+	const struct css_length *at_to;
+	const char *kept_data;
+	struct css_offset_path mixed;
+	struct css_length center;
+	char *data;
+	size_t length;
+	int at_given;
+	int index;
+	int error;
+
+	/* Only two of one kind and reference box mix. */
+	if (from == NULL || to == NULL)
+		return 0;
+	if (from->kind != to->kind || from->box != to->box)
+		return 0;
+
+	/* Zeroed first, for the comparison of kept values. */
+	memset(&mixed, 0, sizeof(mixed));
+	mixed.kind = from->kind;
+	mixed.box = from->box;
+	if (from->kind == CSS_OFFSET_PATH_DATA) {
+		/* Two paths of the same commands mix their numbers; with no memory the style keeps its own. */
+		error = css_offset_path_data_mix(from->data, to->data, share, &data, &length);
+		if (error == EINVAL)
+			return 0;
+		if (error != 0)
+			return 1;
+		error = css_intern_offset_data(intern, data, length, &kept_data);
+		free(data);
+		if (error != 0)
+			return 1;
+		mixed.data = kept_data;
+	} else if (from->kind == CSS_OFFSET_RAY) {
+		/* Two rays of one size and containment mix their angles. */
+		if (from->size != to->size || from->contain != to->contain)
+			return 0;
+		mixed.size = from->size;
+		mixed.contain = from->contain;
+		mixed.angle = from->angle + (to->angle - from->angle) * share;
+
+		/* The centers; at an end of the interval "at" is written only as that end wrote it. */
+		if (share == 0.0f) {
+			at_given = from->at_given;
+		} else if (share == 1.0f) {
+			at_given = to->at_given;
+		} else {
+			at_given = from->at_given;
+			if (to->at_given)
+				at_given = 1;
+		}
+		center.value = 50.0f;
+		center.unit = CSS_UNIT_PERCENT;
+		center.offset = 0.0f;
+		for (index = 0; at_given && index < 2; index++) {
+			at_from = &center;
+			if (from->at_given)
+				at_from = &from->at[index];
+			at_to = &center;
+			if (to->at_given)
+				at_to = &to->at[index];
+			if (!cascade_length_mix(holder, at_from, at_to, share, 0, &mixed.at[index]))
+				return 0;
+		}
+		mixed.at_given = at_given;
+	} else {
+		return 0;
+	}
+
+	/* The mixed value; with no memory for it the style keeps its own. */
+	error = css_intern_offset_path(intern, &mixed, &kept);
+	if (error == 0)
+		style->offset_path = kept;
+	return 1;
+}
+
+/* Mixes two basic shapes of offset-path into one the engine keeps for the style.  Returns 0 for values that do not mix. */
+static int
+cascade_offset_shape_mix(
+	struct css_engine *engine,
+	const struct css_offset_path *from,
+	const struct css_offset_path *to,
+	float share,
+	struct css_style *style)
+{
+	const struct css_offset_path *kept;
+	const struct css_shape *shape;
+	const struct css_shape *end;
+	struct css_shape ended;
+	struct css_offset_path mixed;
+
+	/* Only two shapes of one reference box mix. */
+	if (from == NULL || to == NULL)
+		return 0;
+	if (from->kind != CSS_OFFSET_SHAPE || to->kind != CSS_OFFSET_SHAPE || from->box != to->box)
+		return 0;
+	shape = cascade_animation_shape(engine, from->shape, to->shape, share, 0);
+	if (shape == NULL)
+		return 0;
+
+	/* At an end of the interval "at" is written only as that end wrote it (the copy keeps the padding zero). */
+	end = NULL;
+	if (share == 0.0f)
+		end = from->shape;
+	else if (share == 1.0f)
+		end = to->shape;
+	if (end != NULL && end->at_given != shape->at_given) {
+		memcpy(&ended, shape, sizeof(ended));
+		ended.at_given = end->at_given;
+		shape = cascade_keep(engine, &ended, sizeof(ended));
+		if (shape == NULL)
+			return 1;
+	}
+
+	/* Zeroed first, for the comparison of kept values; with no memory for it the style keeps its own. */
+	memset(&mixed, 0, sizeof(mixed));
+	mixed.kind = CSS_OFFSET_SHAPE;
+	mixed.box = from->box;
+	mixed.shape = shape;
+	kept = cascade_keep(engine, &mixed, sizeof(mixed));
+	if (kept != NULL)
+		style->offset_path = kept;
+	return 1;
 }
 
 /* Adds a length under another to it (pixels, percentages and kept calculations; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
@@ -26668,6 +26923,38 @@ cascade_animation_mix(
 		if (turns_a || turns_b)
 			style->transform_own |= CSS_OWN_ROTATE;
 		return 1;
+	case CSS_PROP_OFFSET_ROTATE:
+		/* Mixes angles when both values share auto vs fixed. */
+		if (from->offset_rotate_fixed != to->offset_rotate_fixed)
+			return 0;
+		style->offset_rotate_fixed = from->offset_rotate_fixed;
+		style->offset_rotate = from->offset_rotate + (to->offset_rotate - from->offset_rotate) * share;
+		return 1;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+		/* Mixes x and y when both values are explicit positions (not auto). */
+		if (!from->offset_anchor_set || !to->offset_anchor_set)
+			return 0;
+		if (!cascade_length_mix(holder, &from->offset_anchor[0], &to->offset_anchor[0], share, 0, &edges[0]) ||
+		    !cascade_length_mix(holder, &from->offset_anchor[1], &to->offset_anchor[1], share, 0, &edges[1]))
+			return 0;
+		style->offset_anchor_set = 1;
+		style->offset_anchor[0] = edges[0];
+		style->offset_anchor[1] = edges[1];
+		return 1;
+	case CSS_PROP_OFFSET_POSITION_X:
+		/* Mixes x and y when both values are explicit positions (not normal/auto). */
+		if (from->offset_position_kind != 2 || to->offset_position_kind != 2)
+			return 0;
+		if (!cascade_length_mix(holder, &from->offset_position[0], &to->offset_position[0], share, 0, &edges[0]) ||
+		    !cascade_length_mix(holder, &from->offset_position[1], &to->offset_position[1], share, 0, &edges[1]))
+			return 0;
+		style->offset_position_kind = 2;
+		style->offset_position[0] = edges[0];
+		style->offset_position[1] = edges[1];
+		return 1;
+	case CSS_PROP_OFFSET_PATH:
+		/* Two path() or two ray() values mix into one the shared table keeps. */
+		return cascade_offset_path_mix(intern, holder, from->offset_path, to->offset_path, share, style);
 	default:
 		break;
 	}
@@ -27482,11 +27769,15 @@ cascade_animation_others(
 					from_offset = frame->offset;
 					from_frame = frame;
 				}
-				if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset)) {
+				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
 					to_offset = frame->offset;
 					to_frame = frame;
 				}
 			}
+
+			/* An interval of no width, at the end, is the last keyframe's value alone, in its own units. */
+			if (from_frame != NULL && to_offset <= from_offset)
+				to_frame = from_frame;
 			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
 			share = cascade_animation_ease(animation, from_frame, share);
 			work[0] = *style;
@@ -27559,6 +27850,8 @@ cascade_animation_others(
 				style->shape_outside = shape;
 				continue;
 			}
+			if (group == CSS_PROP_OFFSET_PATH && cascade_offset_shape_mix(engine, work[0].offset_path, work[1].offset_path, share, style))
+				continue;
 
 			/* Mixing may add a list of shadows to the shared table of values, so it is done under the engine's lock. */
 			cascade_lock_enter(engine);
@@ -28185,7 +28478,7 @@ cascade_animation_customs(
 					from_offset = frame->offset;
 					from_frame = frame;
 				}
-				if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset)) {
+				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
 					to_offset = frame->offset;
 					to_frame = frame;
 				}
