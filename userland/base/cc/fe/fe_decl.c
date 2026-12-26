@@ -2079,6 +2079,12 @@ parse_member_declarations(
 
 			/* An unnamed struct or union brings its members into the enclosing one. */
 			if (is_anonymous != 0) {
+				/* restrict is for pointers and inline for functions; the members are kept, so later uses of them are not errors too. */
+				if ((spec.quals & FE_QUAL_RESTRICT) != 0)
+					zc_error(ctx->diag, &loc, "restrict requires a pointer type");
+				if (spec.is_inline != 0)
+					zc_error(ctx->diag, &loc, "a function specifier in a declaration that declares no function");
+
 				count = (unsigned)members.count;
 				collides = anonymous_names_collide(ctx, (const struct fe_member *)members.items, count, spec.named->record);
 				if (collides != 0) {
@@ -9350,6 +9356,10 @@ same_tag_content(
 
 		if (old_member->is_anonymous != 0) {
 			if (old_member->type->kind != new_member->type->kind)
+				return 0;
+
+			/* The qualifiers are part of the member's type, as of any member's. */
+			if (old_member->type->quals != new_member->type->quals)
 				return 0;
 
 			same = same_tag_content(ctx, old_member->type->record, new_member->type->record);
