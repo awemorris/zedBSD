@@ -106,6 +106,27 @@
  *   advanced-then-broken  the first file fails once, the 399 behind it for ever
  *   flush-after-progress  a flush longer than the limit, in a try that wrote on
  *
+ * The scenarios below run over the kernel's write-back alone.  Their files are
+ * named by a pattern from the oldest: '.' healthy, '1' and '2' fail that many
+ * writes, 'x' fails for ever.  After each, what the medium holds of each file
+ * is checked against what was stored.
+ *
+ *   one-broken            a broken file first: it alone is lost (also -timeout and -slow)
+ *   one-broken-last       a broken file last, the others failing once (also -last-few)
+ *   twice-then-once       a file that fails twice before 39 that fail once
+ *   two-broken-late       two broken files the first retries meet
+ *   mapped-files          two files left mapped take no retry
+ *   many-pages            files of 32 pages apart, all broken
+ *   broken-run            a run of 20 broken files before 20 healthy ones
+ *   first-try-long        a long failure after the first try wrote on (also -once)
+ *   first-request-dead    the first request takes longer than the limit
+ *   dies-midway           the disk stops taking writes after 20
+ *   two-walks             two walks in one preparation each take every file
+ *   new-while-writing     a file appears, one is dirtied again and one goes while the walk writes
+ *   one-broken-anywhere N the broken file at each place, the others failing once
+ *   random-orders N       orders made from a number: every one ends, and what is lost is summed
+ *   lines-adversary N     pages and lines that change at random at every try, over the test's own pass
+ *
  * Build and run it with tests/shutdown-give-up-host-test.sh.
  */
 
@@ -148,6 +169,7 @@ char *strstr(const char *, const char *);
 void *malloc(size_t);
 void *calloc(size_t, size_t);
 void free(void *);
+unsigned long strtoul(const char *, char **, int);
 int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 int pthread_mutex_lock(void *);
 int pthread_mutex_unlock(void *);
@@ -169,14 +191,27 @@ int pthread_cond_broadcast(void *);
 #define FAILING(disk)	(roots[disk].i_mount->m_shutdown.failing)
 #define DROPPED(disk)	(atomic_u64_load_acquire(&roots[disk].i_mount->m_pages_dropped))
 
+/* The most pages a file of a scenario holds. */
+#define FILE_PAGES	32U
+
 /* More tries than any scenario needs. */
-#define TRIES		100U
+#define TRIES		3000U
 
 /* The most dirty pages a volume holds, one to a file. */
 #define PAGES		400U
 
 /* The most writer threads the writeback makes. */
 #define WRITERS		8U
+
+/*
+ * What a scenario gives over the test's own pass, which takes the files from
+ * the oldest, and over the kernel's walk, which has an order of its own.
+ */
+#ifdef GIVE_UP_REAL_OBJECTS
+#define BY_WALK(own, kernel)	(kernel)
+#else
+#define BY_WALK(own, kernel)	(own)
+#endif
 
 enum test_disk { TEST_ROOT, TEST_ONE, TEST_TWO, TEST_PART1, TEST_PART2, TEST_DISKS };
 
@@ -221,13 +256,22 @@ struct volume {
 };
 
 #ifdef GIVE_UP_REAL_OBJECTS
-/* A file of one page, as the VM object holds it. */
+/* What a page of a file holds: which page it is and how often it was changed. */
+struct content {
+	unsigned disk;
+	unsigned file;
+	unsigned page;
+	unsigned version;
+};
+
+/* A file as the VM object holds it: one page, or pages every other one apart. */
 struct file_page {
 	struct vm_object object;
-	struct vm_object_page page;
+	struct vm_object_page page[FILE_PAGES];
+	unsigned char resident[FILE_PAGES];
+	unsigned pages;
 	struct inode inode;
 	struct file file;
-	int resident;
 };
 
 /* The first inode number of the files. */
@@ -241,8 +285,26 @@ atomic_uint_t object_pages;
 
 static struct file_page files[TEST_DISKS][PAGES];
 static struct file_ops file_operations;
-static char contents[KERN_PAGE_SIZE];
+
+/* What the medium took of each page; a page never written holds nothing. */
+static struct content medium[TEST_DISKS][PAGES][FILE_PAGES];
+
+/* The files written, in the order they were, and what a write of one does first. */
+static unsigned written_order[4096];
+static unsigned written_count;
+static void (*page_meanwhile)(unsigned index);
+
+/* How many pages each file stored holds, and how many of the oldest are left mapped. */
+static unsigned pages_each = 1;
+static unsigned mapped_files;
+
+/* A file whose object is on the heap, so that its last reference frees it. */
+static struct file_page *doomed_file;
 #endif
+
+/* The number a numbered scenario was given. */
+static unsigned long argument_number;
+static unsigned long random_state;
 
 static struct disk disks[TEST_DISKS];
 static struct inode roots[TEST_DISKS];
@@ -327,6 +389,9 @@ int disk_media_status(const struct disk *disk);
 static void setup(void);
 static void add(enum test_disk disk, const char *name, int writer_wanted);
 static void store(enum test_disk disk, unsigned count, unsigned bad);
+#ifdef GIVE_UP_REAL_OBJECTS
+static void publish(enum test_disk disk, unsigned index, struct writeback_budget *budget);
+#endif
 static void heal(enum test_disk disk);
 static void redirty(enum test_disk disk, unsigned index);
 static unsigned dirty(enum test_disk disk);
@@ -385,11 +450,11 @@ slow_failure(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	/* The first preparation ends at the first file, the second tries them all. */
-	CHECK(shut_down(0) == 2);
+	/* The first preparation ends at the first file, the second tries them all, or rests once. */
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
 	/* Given up within the limit, with every page dropped and counted. */
-	CHECK(now_ms - first_prepare_ms <= 90000);
+	CHECK(now_ms - first_prepare_ms <= BY_WALK(90000, 130000));
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1 && dirty(TEST_ONE) == 0);
 	CHECK(DROPPED(TEST_ONE) == 40);
 }
@@ -403,9 +468,9 @@ slow_failure_plain(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
-	CHECK(now_ms - first_prepare_ms <= 90000);
+	CHECK(now_ms - first_prepare_ms <= BY_WALK(90000, 130000));
 	CHECK(volumes[TEST_ONE].stops == 1 && told == 1);
 	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 40);
 }
@@ -562,9 +627,9 @@ no_stop_slow(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 30000;
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
-	CHECK(now_ms - first_prepare_ms <= 90000);
+	CHECK(now_ms - first_prepare_ms <= BY_WALK(90000, 130000));
 	CHECK(FAILING(TEST_ROOT) + FAILING(TEST_TWO) + FAILING(TEST_PART1) == 0);
 	CHECK(dirty(TEST_ONE) == 40 && told == 1);
 }
@@ -944,6 +1009,9 @@ static void
 writing_again_kept(void)
 {
 	unsigned index;
+#ifdef GIVE_UP_REAL_OBJECTS
+	unsigned tries;
+#endif
 
 	add(TEST_ONE, "one", 0);
 	store(TEST_ONE, 100, 100);
@@ -960,10 +1028,26 @@ writing_again_kept(void)
 		volumes[TEST_ONE].page[index].bad = 1;
 	volumes[TEST_ONE].page_ms = 15000;
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#ifdef GIVE_UP_REAL_OBJECTS
+	/* The first retried file is a broken one, and the volume rests for the files still to try. */
+	CHECK(!GAVE_UP(TEST_ONE) && dirty(TEST_ONE) == 100);
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#endif
 
 	CHECK(!GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 0);
 	CHECK(dirty(TEST_ONE) == 3);
 	CHECK(roots[TEST_ONE].i_mount->m_shutdown.waiting == 0);
+
+#ifdef GIVE_UP_REAL_OBJECTS
+	/* It goes on to the end, and loses the 3 broken files alone. */
+	for (tries = 13; tries <= TRIES; tries++) {
+		now_ms += tries - 1U <= 12U ? 5000 : 60000;
+		if (system_shutdown_prepare() == 0)
+			break;
+	}
+	CHECK(tries == 15 && DROPPED(TEST_ONE) == 3);
+#endif
 }
 
 /* Ending the writeback before a shutdown, after a volume was given up and after success does no harm. */
@@ -981,10 +1065,18 @@ finish_again(void)
 	/* Before anything began. */
 	writeback_shutdown_finish(0);
 
-	/* The first volume is given up at the second preparation, and the second still fails. */
+	/*
+	 * The first volume is given up at the second preparation, or the third
+	 * after a rest, and the second still fails.
+	 */
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
 	now_ms += 5000;
 	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#ifdef GIVE_UP_REAL_OBJECTS
+	CHECK(!GAVE_UP(TEST_ONE));
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+#endif
 	CHECK(GAVE_UP(TEST_ONE) && !GAVE_UP(TEST_TWO));
 	writeback_shutdown_finish(0);
 
@@ -1168,7 +1260,7 @@ passing_then_broken(void)
 	volumes[TEST_ONE].page_ms = 6000;
 	volumes[TEST_ONE].stop_ms = 10000;
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
 	/* What the stop waited for is not charged to a volume given up. */
 	CHECK(GAVE_UP(TEST_ONE) && volumes[TEST_ONE].stops == 1 && told == 1);
@@ -1239,7 +1331,7 @@ stopped_barrier_slow(void)
 	volumes[TEST_ONE].page_ms = 6000;
 	volumes[TEST_ONE].barrier_ms = 16000;
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
 	CHECK(GAVE_UP(TEST_ONE) && volumes[TEST_ONE].barriers == 0);
 	CHECK(preparing_ms <= 72000);
@@ -1458,9 +1550,9 @@ each_once_slow(void)
 {
 	each_fails(40, 1, 6000);
 
-	CHECK(shut_down(0) == 6);
+	CHECK(shut_down(0) == BY_WALK(6, 7));
 
-	CHECK(now_ms - first_prepare_ms == 265000);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(265000, 270000));
 	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
 }
 
@@ -1470,9 +1562,9 @@ each_once(void)
 {
 	each_fails(40, 1, 2000);
 
-	CHECK(shut_down(0) == 4);
+	CHECK(shut_down(0) == BY_WALK(4, 5));
 
-	CHECK(now_ms - first_prepare_ms == 95000);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(95000, 100000));
 	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
 }
 
@@ -1482,9 +1574,9 @@ each_once_few(void)
 {
 	each_fails(10, 1, 6000);
 
-	CHECK(shut_down(0) == 3);
+	CHECK(shut_down(0) == BY_WALK(3, 4));
 
-	CHECK(now_ms - first_prepare_ms == 70000);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(70000, 75000));
 	CHECK(dirty(TEST_ONE) == 0 && DROPPED(TEST_ONE) == 0 && told == 0);
 }
 
@@ -1525,9 +1617,9 @@ fail_twice_slow(void)
 {
 	each_fails(40, 2, 2000);
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
-	CHECK(now_ms - first_prepare_ms == 65000);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(65000, 66000));
 	CHECK(GAVE_UP(TEST_ONE) && told == 1 && DROPPED(TEST_ONE) == 40);
 }
 
@@ -1538,9 +1630,9 @@ dead_many(void)
 	each_fails(400, 0, 6000);
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 
-	CHECK(shut_down(0) == 2);
+	CHECK(shut_down(0) == BY_WALK(2, 3));
 
-	CHECK(now_ms - first_prepare_ms == 65000);
+	CHECK(now_ms - first_prepare_ms == BY_WALK(65000, 70000));
 	CHECK(GAVE_UP(TEST_ONE) && told == 1);
 }
 
@@ -1554,10 +1646,13 @@ advanced_then_broken(void)
 	volumes[TEST_ONE].page_error = ETIMEDOUT;
 	volumes[TEST_ONE].page_ms = 6000;
 
-	CHECK(shut_down(0) == 3);
+	CHECK(shut_down(0) == BY_WALK(3, 5));
 
-	/* 6 s, 54 s with one file written, 60 s with none, and two gaps. */
-	CHECK(now_ms - first_prepare_ms == 130000);
+	/*
+	 * 6 s, 54 s with one file written, 60 s with none, and two gaps; the
+	 * kernel's walk rests once more on the way.
+	 */
+	CHECK(now_ms - first_prepare_ms == BY_WALK(130000, 140000));
 	CHECK(GAVE_UP(TEST_ONE) && told == 1);
 }
 
@@ -1676,13 +1771,13 @@ dead_times_one_90(void)
 static void
 dead_times_40_6(void)
 {
-	dead_files(40, 6000, 65);
+	dead_files(40, 6000, BY_WALK(65, 70));
 }
 
 static void
 dead_times_40_30(void)
 {
-	dead_files(40, 30000, 65);
+	dead_files(40, 30000, BY_WALK(65, 130));
 }
 
 static void
@@ -1764,95 +1859,552 @@ notice_two_tries(void)
 	notice_lines = 0;
 	shutdown_limit_retry();
 	CHECK(notice_lines == 1);
-	CHECK(strstr(notice_line[0], "after 65 s, this try wrote 4 KiB and about 156 KiB are left;") != NULL);
+	CHECK(strstr(notice_line[0], BY_WALK("after 65 s, this try wrote 4 KiB and about 156 KiB are left;",
+					     "after 53 s, this try wrote 0 KiB and about 160 KiB are left;")) != NULL);
 }
 
-/* A scenario by name, and whether it runs over the kernel's page write-back too. */
+/* A number from 0 to below, from the state the order's number started. */
+static unsigned
+draw(
+	unsigned below)
+{
+	random_state = random_state * 1103515245UL + 12345UL;
+	return (unsigned)((random_state >> 16) & 0x7fffU) % below;
+}
+
+#ifdef GIVE_UP_REAL_OBJECTS
+
+/* A file for each mark of a pattern, on the first volume; returns how many. */
+static unsigned
+files_as(
+	const char *pattern,
+	int error,
+	uint64_t ms)
+{
+	struct page_state *page;
+	unsigned count;
+	unsigned index;
+
+	count = (unsigned)kern_strlen(pattern);
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, count, 0);
+	for (index = 0; index < count; index++) {
+		page = &volumes[TEST_ONE].page[index];
+		page->bad = pattern[index] != '.';
+		page->once = 0;
+		if (pattern[index] == '1')
+			page->once = 1;
+		if (pattern[index] == '2')
+			page->once = 2;
+	}
+	for (index = 0; index < mapped_files; index++)
+		files[TEST_ONE][index].object.store_mapped = 1;
+	volumes[TEST_ONE].page_error = error;
+	volumes[TEST_ONE].page_ms = ms;
+	return count;
+}
+
+/* What the medium holds of each file is what was stored, but for the pages dropped. */
+static void
+check_medium(
+	unsigned count)
+{
+	const struct content *content;
+	unsigned long differ;
+	unsigned index;
+	unsigned k;
+
+	differ = 0;
+	for (index = 0; index < count; index++) {
+		for (k = 0; k < files[TEST_ONE][index].pages; k++) {
+			content = (const struct content *)(uintptr_t)files[TEST_ONE][index].page[k].pmem.paddr;
+			if (kern_memcmp(content, &medium[TEST_ONE][index][k], sizeof(*content)) != 0)
+				differ++;
+		}
+	}
+	CHECK(differ == DROPPED(TEST_ONE));
+}
+
+/* Runs the shutdown of a pattern's files: so many tries, seconds and pages lost. */
+static void
+expect_run(
+	const char *pattern,
+	int error,
+	uint64_t ms,
+	unsigned tries,
+	unsigned seconds,
+	unsigned lost)
+{
+	unsigned count;
+	unsigned took;
+
+	count = files_as(pattern, error, ms);
+	took = shut_down(0);
+	printf("tries %u seconds %llu lost %llu\n", took,
+	       (unsigned long long)((now_ms - first_prepare_ms) / 1000U),
+	       (unsigned long long)DROPPED(TEST_ONE));
+	CHECK(took == tries);
+	CHECK((now_ms - first_prepare_ms) / 1000U == seconds);
+	CHECK(DROPPED(TEST_ONE) == lost);
+	check_medium(count);
+}
+
+/* Adds so many of one mark to a pattern. */
+static char *
+repeat(
+	char *end,
+	char mark,
+	unsigned count)
+{
+	while (count-- != 0)
+		*end++ = mark;
+	*end = '\0';
+	return end;
+}
+
+/* A pattern of up to four runs of marks. */
+static const char *
+runs(
+	char mark1,
+	unsigned count1,
+	char mark2,
+	unsigned count2,
+	char mark3,
+	unsigned count3)
+{
+	static char pattern[PAGES + 1];
+	char *end;
+
+	end = repeat(pattern, mark1, count1);
+	end = repeat(end, mark2, count2);
+	(void)repeat(end, mark3, count3);
+	return pattern;
+}
+
+static void
+one_broken(void)
+{
+	expect_run(runs('x', 1, '1', 8, '.', 31), EIO, 6000, 4, 81, 1);
+}
+
+static void
+one_broken_timeout(void)
+{
+	expect_run(runs('x', 1, '1', 7, '.', 32), ETIMEDOUT, 6000, 9, 136, 1);
+}
+
+static void
+one_broken_slow(void)
+{
+	expect_run(runs('x', 1, '.', 39, '.', 0), ETIMEDOUT, 30000, 4, 135, 1);
+}
+
+static void
+one_broken_last(void)
+{
+	expect_run(runs('1', 39, 'x', 1, '.', 0), EIO, 10000, 10, 465, 1);
+}
+
+static void
+one_broken_last_few(void)
+{
+	expect_run("111...................................1x", EIO, 10000, 5, 90, 1);
+}
+
+static void
+twice_then_once(void)
+{
+	expect_run(runs('2', 1, '1', 39, '.', 0), ETIMEDOUT, 6000, 8, 281, 0);
+}
+
+static void
+two_broken_late(void)
+{
+	expect_run("11111x11111............................x", ETIMEDOUT, 30000, 24, 1740, 2);
+}
+
+/* Two healthy files left mapped, whose mappings stay after they are written. */
+static void
+mapped_kept(void)
+{
+	mapped_files = 2;
+	expect_run(runs('.', 2, '1', 37, 'x', 1), ETIMEDOUT, 6000, 12, 331, 1);
+}
+
+static void
+many_pages(void)
+{
+	pages_each = FILE_PAGES;
+	expect_run(runs('x', 40, '.', 0, '.', 0), EIO, 9000, 3, 100, 40U * FILE_PAGES);
+}
+
+static void
+broken_run(void)
+{
+	expect_run(runs('x', 20, '.', 20, '.', 0), ETIMEDOUT, 6000, 4, 135, 20);
+}
+
+static void
+first_try_long(void)
+{
+	expect_run(runs('.', 20, 'x', 1, '.', 19), ETIMEDOUT, 90000, 3, 280, 1);
+}
+
+static void
+first_try_long_once(void)
+{
+	expect_run(runs('.', 20, '1', 1, '.', 19), ETIMEDOUT, 90000, 2, 95, 0);
+}
+
+static void
+first_request_dead(void)
+{
+	expect_run(runs('x', 40, '.', 0, '.', 0), ETIMEDOUT, 90000, 1, 90, 40);
+}
+
+static void
+dies_midway(void)
+{
+	expect_run(runs('.', 20, 'x', 20, '.', 0), ETIMEDOUT, 30000, 3, 130, 20);
+}
+
+/* Two walks of one volume in one preparation each take its broken file. */
+static void
+two_walks(void)
+{
+	struct mount *mountp;
+	int first;
+	int second;
+
+	(void)files_as("x", ETIMEDOUT, 1000);
+	mountp = roots[TEST_ONE].i_mount;
+	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
+	shutdown_limit_volume(mountp);
+	first = vm_object_sync_mount_buffer(mountp, NULL, 0);
+	second = vm_object_sync_mount_buffer(mountp, NULL, 0);
+	CHECK(first == ETIMEDOUT && second == ETIMEDOUT);
+	CHECK(volumes[TEST_ONE].tried == 2);
+}
+
+/* Moves the third file's object to the heap, in its place in the registry. */
+static void
+move_to_heap(void)
+{
+	struct file_page *old;
+	struct vm_object **link;
+	unsigned k;
+
+	old = &files[TEST_ONE][2];
+	doomed_file = malloc(sizeof(*doomed_file));
+	CHECK(doomed_file != NULL);
+	kern_memcpy(doomed_file, old, sizeof(*doomed_file));
+	for (link = &shared_objects; *link != &old->object; link = &(*link)->next)
+		CHECK(*link != NULL);
+	*link = &doomed_file->object;
+	for (link = &object_hash[0]; *link != &old->object; link = &(*link)->hash_next)
+		CHECK(*link != NULL);
+	*link = &doomed_file->object;
+	doomed_file->object.dirty_pages = NULL;
+	for (k = 0; k < doomed_file->pages; k++) {
+		doomed_file->page[k].owner = &doomed_file->object;
+		doomed_file->page[k].flags = 0;
+		doomed_file->page[k].dirty_linked = 0;
+		doomed_file->page[k].dirty_generation = 0;
+		vm_object_page_dirty_mark(&doomed_file->page[k]);
+	}
+	for (k = 0; k < old->pages; k++)
+		old->resident[k] = 0;
+}
+
+/*
+ * While the third file is written, a fifth appears, the second is changed and
+ * dirty again, and the third's last other reference goes.
+ */
+static void
+other_work(
+	unsigned index)
+{
+	if (index != 2)
+		return;
+	page_meanwhile = NULL;
+	volumes[TEST_ONE].page[4].dirty = 1;
+	publish(TEST_ONE, 4, NULL);
+	redirty(TEST_ONE, 1);
+	CHECK(!refcount_put(&doomed_file->object.refs));
+}
+
+static void
+new_while_writing(void)
+{
+	unsigned index;
+	unsigned count;
+
+	count = files_as("...1", ETIMEDOUT, 1000);
+	move_to_heap();
+	page_meanwhile = other_work;
+	CHECK(system_shutdown_prepare() == ETIMEDOUT);
+	for (index = 0; index < written_count; index++)
+		printf("written %u\n", written_order[index]);
+
+	/* The walk wrote the three there when it began, and not the one that came. */
+	CHECK(written_count == 3 && written_order[0] == 0 && written_order[1] == 1 && written_order[2] == 2);
+	CHECK(doomed_file == NULL);
+	CHECK(files[TEST_ONE][4].object.shutdown_tries == 0 && files[TEST_ONE][1].object.shutdown_tries == 1);
+
+	/* The next walk takes the new one first, then the ones tried. */
+	now_ms += 5000;
+	CHECK(system_shutdown_prepare() == 0);
+	for (index = 3; index < written_count; index++)
+		printf("then %u\n", written_order[index]);
+	CHECK(written_count == 6 && written_order[3] == 4 && written_order[4] == 3 && written_order[5] == 1);
+	CHECK(medium[TEST_ONE][1][0].version == 2);
+	CHECK(DROPPED(TEST_ONE) == 0);
+	check_medium(count + 1U);
+}
+
+/* The broken file at one place, the others failing once: the number gives place, time and error. */
+static void
+one_broken_anywhere(void)
+{
+	unsigned place;
+	unsigned count;
+	uint64_t ms;
+	int error;
+
+	place = (unsigned)(argument_number % 40U);
+	ms = (argument_number / 40U) % 2U != 0 ? 10000 : 6000;
+	error = argument_number / 80U != 0 ? EIO : ETIMEDOUT;
+	count = files_as(runs('1', place, 'x', 1, '1', 39U - place), error, ms);
+	CHECK(shut_down(0) <= TRIES);
+	CHECK(DROPPED(TEST_ONE) == 1);
+	check_medium(count);
+}
+
+/*
+ * An order made from the number: 5 to 40 files, some broken for ever, others
+ * failing once.  Prints the time of a request, the healthy files lost, the
+ * healthy and the broken ones, and the seconds.
+ */
+static void
+random_orders(void)
+{
+	static const uint64_t times[] = { 6000, 10000, 20000, 30000 };
+	static const unsigned counts[] = { 5, 10, 20, 40 };
+	static char pattern[PAGES + 1];
+	unsigned count;
+	unsigned broken;
+	unsigned once;
+	unsigned bad;
+	unsigned index;
+	uint64_t ms;
+	int error;
+
+	random_state = argument_number;
+	ms = times[argument_number % 4U];
+	(void)draw(2);
+	count = counts[draw(4)];
+	broken = draw(100);
+	broken = broken * broken / 100U;
+	once = draw(100);
+	error = draw(2) != 0 ? EIO : ETIMEDOUT;
+	bad = 0;
+	for (index = 0; index < count; index++) {
+		if (draw(100) < broken) {
+			pattern[index] = 'x';
+			bad++;
+		} else {
+			pattern[index] = draw(100) < once ? '1' : '.';
+		}
+	}
+	pattern[count] = '\0';
+	(void)files_as(pattern, error, ms);
+	CHECK(shut_down(0) <= TRIES);
+	CHECK(DROPPED(TEST_ONE) >= bad);
+	check_medium(count);
+	printf("ORDER %llu lost %llu good %u bad %u s %llu %s\n",
+	       (unsigned long long)ms,
+	       (unsigned long long)(DROPPED(TEST_ONE) - bad),
+	       count - bad,
+	       bad,
+	       (unsigned long long)((now_ms - first_prepare_ms) / 1000U),
+	       pattern);
+}
+
+#endif /* GIVE_UP_REAL_OBJECTS */
+
+/*
+ * The flush fails for ever, at once or after 70 s, while the pages that are
+ * dirty and the dirty lines of the disk change at random at every try: it
+ * ends all the same.  One that fails at once gives up after 8 to 60 tries, as
+ * the waits add up.  One that fails after 70 s is past the limit at every try,
+ * and goes on only after a try that left fewer pages or lines.  The number
+ * gives the pages, the time and the order.
+ */
+static void
+lines_adversary(void)
+{
+	struct shutdown_limit *limit;
+	uint64_t least;
+	uint64_t least_lines;
+	unsigned pages;
+	unsigned index;
+	unsigned tries;
+	int slow;
+
+	pages = (argument_number / 60U) % 2U != 0 ? 12U : 5U;
+	random_state = argument_number;
+	add(TEST_ONE, "one", 0);
+	store(TEST_ONE, pages, 0);
+	volumes[TEST_ONE].flush_error = ETIMEDOUT;
+	slow = argument_number / 120U != 0;
+	volumes[TEST_ONE].flush_ms = slow ? 70000 : 0;
+	limit = &roots[TEST_ONE].i_mount->m_shutdown;
+
+	for (tries = 1; tries <= TRIES; tries++) {
+		for (index = 0; index < pages; index++) {
+			if (draw(2) != 0)
+				redirty(TEST_ONE, index);
+			else
+				volumes[TEST_ONE].page[index].dirty = 0;
+		}
+		volumes[TEST_ONE].lines = draw(21);
+
+		/* What the try has to get under: at the first, what is dirty now. */
+		least = limit->least;
+		least_lines = limit->least_lines;
+		if (tries == 1) {
+			least = dirty(TEST_ONE);
+			least_lines = 0;
+		}
+		if (system_shutdown_prepare() == 0)
+			break;
+		if (slow)
+			CHECK(limit->least < least || limit->least_lines < least_lines);
+		now_ms += 5000;
+	}
+
+	printf("adversary tries %u\n", tries);
+	CHECK(tries <= 60);
+	if (!slow)
+		CHECK(tries >= 8);
+	CHECK(GAVE_UP(TEST_ONE));
+}
+
+/*
+ * A scenario by name, which page write-back it runs over (ONLY_OWN, BOTH or
+ * ONLY_KERNEL), and whether it takes a number.
+ */
 struct scenario {
 	const char *name;
 	void (*run)(void);
 	int real;
+	int numbered;
 };
 
+#define ONLY_OWN	0
+#define BOTH		1
+#define ONLY_KERNEL	2
+
 static const struct scenario scenarios[] = {
-	{ "healthy", healthy, 1 },
-	{ "slow-failure", slow_failure, 1 },
-	{ "slow-failure-plain", slow_failure_plain, 1 },
-	{ "others-written", others_written, 1 },
-	{ "quick-failure", quick_failure, 1 },
-	{ "quick-flush", quick_flush, 1 },
+	{ "healthy", healthy, 1, 0 },
+	{ "slow-failure", slow_failure, 1, 0 },
+	{ "slow-failure-plain", slow_failure_plain, 1, 0 },
+	{ "others-written", others_written, 1, 0 },
+	{ "quick-failure", quick_failure, 1, 0 },
+	{ "quick-flush", quick_flush, 1, 0 },
 	/* The kernel's pass cannot be held to one good page a try. */
-	{ "progress", progress, 0 },
-	{ "other-slow", other_slow, 1 },
+	{ "progress", progress, 0, 0 },
+	{ "other-slow", other_slow, 1, 0 },
 	/* The kernel's pass writes one file at a time, so no requests end together. */
-	{ "parallel", parallel, 0 },
-	{ "parallel-success", parallel_success, 1 },
-	{ "no-stop", no_stop, 1 },
-	{ "no-stop-slow", no_stop_slow, 1 },
-	{ "late-reads", late_reads, 1 },
-	{ "other-thread", other_thread, 1 },
-	{ "long-gaps", long_gaps, 1 },
-	{ "pass-cut", pass_cut, 1 },
-	{ "revoked-late", revoked_late, 1 },
-	{ "slow-recovery", slow_recovery, 1 },
-	{ "slow-recovery-flush", slow_recovery_flush, 1 },
-	{ "unmount-stuck", unmount_stuck, 1 },
-	{ "unmount-in-sync", unmount_in_sync, 1 },
-	{ "readers-stuck", readers_stuck, 1 },
-	{ "sync-only", sync_only, 1 },
-	{ "short-revoked-late", short_revoked_late, 1 },
-	{ "short-slow-recovery", short_slow_recovery, 1 },
-	{ "short-recovered", short_recovered, 1 },
-	{ "lines-in-turn", lines_in_turn, 1 },
-	{ "lines-after-pages", lines_after_pages, 1 },
-	{ "dead-times-one-6", dead_times_one_6, 1 },
-	{ "dead-times-one-30", dead_times_one_30, 1 },
-	{ "dead-times-one-90", dead_times_one_90, 1 },
-	{ "dead-times-40-6", dead_times_40_6, 1 },
-	{ "dead-times-40-30", dead_times_40_30, 1 },
-	{ "dead-times-40-90", dead_times_40_90, 1 },
-	{ "short-after-long", short_after_long, 1 },
-	{ "short-after-long-stuck", short_after_long_stuck, 1 },
-	{ "recovered-kept", recovered_kept, 1 },
-	{ "writing-again-kept", writing_again_kept, 1 },
-	{ "finish-again", finish_again, 1 },
-	{ "unflushed-lines", unflushed_lines, 1 },
-	{ "nomem-keeps-eio", nomem_keeps_eio, 1 },
-	{ "nomem-keeps-eio-backend", nomem_keeps_eio_backend, 1 },
-	{ "healthy-first", healthy_first, 1 },
-	{ "known-last", known_last, 1 },
-	{ "rest-next-time", rest_next_time, 1 },
-	{ "retried-kept", retried_kept, 1 },
-	{ "retried-beside-broken", retried_beside_broken, 1 },
-	{ "passing-then-broken", passing_then_broken, 1 },
-	{ "passing-kept", passing_kept, 1 },
-	{ "private-writer", private_writer, 1 },
-	{ "given-up-skipped", given_up_skipped, 1 },
-	{ "stopped-barrier-slow", stopped_barrier_slow, 1 },
-	{ "failing-in-turn", failing_in_turn, 1 },
-	{ "late-single-failure", late_single_failure, 1 },
-	{ "told-once", told_once, 1 },
-	{ "stop-waits", stop_waits, 1 },
-	{ "notice-quick", notice_quick, 1 },
-	{ "notice-long", notice_long, 1 },
-	{ "notice-early-wake", notice_early_wake, 1 },
-	{ "notice-names", notice_names, 1 },
-	{ "notice-late-end", notice_late_end, 1 },
-	{ "notice-flush", notice_flush, 1 },
-	{ "notice-retry", notice_retry, 1 },
-	{ "notice-written", notice_written, 1 },
-	{ "notice-next-try", notice_next_try, 1 },
-	{ "notice-two-tries", notice_two_tries, 1 },
-	{ "notice-no-thread", notice_no_thread, 1 },
-	{ "each-once-slow", each_once_slow, 1 },
-	{ "each-once", each_once, 1 },
-	{ "each-once-few", each_once_few, 1 },
-	{ "long-single", long_single, 1 },
-	{ "fail-twice", fail_twice, 1 },
-	{ "fail-twice-slow", fail_twice_slow, 1 },
-	{ "dead-many", dead_many, 1 },
-	{ "advanced-then-broken", advanced_then_broken, 1 },
-	{ "flush-after-progress", flush_after_progress, 1 }
+	{ "parallel", parallel, 0, 0 },
+	{ "parallel-success", parallel_success, 1, 0 },
+	{ "no-stop", no_stop, 1, 0 },
+	{ "no-stop-slow", no_stop_slow, 1, 0 },
+	{ "late-reads", late_reads, 1, 0 },
+	{ "other-thread", other_thread, 1, 0 },
+	{ "long-gaps", long_gaps, 1, 0 },
+	{ "pass-cut", pass_cut, 1, 0 },
+	{ "revoked-late", revoked_late, 1, 0 },
+	{ "slow-recovery", slow_recovery, 1, 0 },
+	{ "slow-recovery-flush", slow_recovery_flush, 1, 0 },
+	{ "unmount-stuck", unmount_stuck, 1, 0 },
+	{ "unmount-in-sync", unmount_in_sync, 1, 0 },
+	{ "readers-stuck", readers_stuck, 1, 0 },
+	{ "sync-only", sync_only, 1, 0 },
+	{ "short-revoked-late", short_revoked_late, 1, 0 },
+	{ "short-slow-recovery", short_slow_recovery, 1, 0 },
+	{ "short-recovered", short_recovered, 1, 0 },
+	{ "lines-in-turn", lines_in_turn, 1, 0 },
+	{ "lines-after-pages", lines_after_pages, 1, 0 },
+	{ "dead-times-one-6", dead_times_one_6, 1, 0 },
+	{ "dead-times-one-30", dead_times_one_30, 1, 0 },
+	{ "dead-times-one-90", dead_times_one_90, 1, 0 },
+	{ "dead-times-40-6", dead_times_40_6, 1, 0 },
+	{ "dead-times-40-30", dead_times_40_30, 1, 0 },
+	{ "dead-times-40-90", dead_times_40_90, 1, 0 },
+	{ "short-after-long", short_after_long, 1, 0 },
+	{ "short-after-long-stuck", short_after_long_stuck, 1, 0 },
+	{ "recovered-kept", recovered_kept, 1, 0 },
+	{ "writing-again-kept", writing_again_kept, 1, 0 },
+	{ "finish-again", finish_again, 1, 0 },
+	{ "unflushed-lines", unflushed_lines, 1, 0 },
+	{ "nomem-keeps-eio", nomem_keeps_eio, 1, 0 },
+	{ "nomem-keeps-eio-backend", nomem_keeps_eio_backend, 1, 0 },
+	{ "healthy-first", healthy_first, 1, 0 },
+	{ "known-last", known_last, 1, 0 },
+	{ "rest-next-time", rest_next_time, 1, 0 },
+	{ "retried-kept", retried_kept, 1, 0 },
+	{ "retried-beside-broken", retried_beside_broken, 1, 0 },
+	{ "passing-then-broken", passing_then_broken, 1, 0 },
+	{ "passing-kept", passing_kept, 1, 0 },
+	{ "private-writer", private_writer, 1, 0 },
+	{ "given-up-skipped", given_up_skipped, 1, 0 },
+	{ "stopped-barrier-slow", stopped_barrier_slow, 1, 0 },
+	{ "failing-in-turn", failing_in_turn, 1, 0 },
+	{ "late-single-failure", late_single_failure, 1, 0 },
+	{ "told-once", told_once, 1, 0 },
+	{ "stop-waits", stop_waits, 1, 0 },
+	{ "notice-quick", notice_quick, 1, 0 },
+	{ "notice-long", notice_long, 1, 0 },
+	{ "notice-early-wake", notice_early_wake, 1, 0 },
+	{ "notice-names", notice_names, 1, 0 },
+	{ "notice-late-end", notice_late_end, 1, 0 },
+	{ "notice-flush", notice_flush, 1, 0 },
+	{ "notice-retry", notice_retry, 1, 0 },
+	{ "notice-written", notice_written, 1, 0 },
+	{ "notice-next-try", notice_next_try, 1, 0 },
+	{ "notice-two-tries", notice_two_tries, 1, 0 },
+	{ "notice-no-thread", notice_no_thread, 1, 0 },
+	{ "each-once-slow", each_once_slow, 1, 0 },
+	{ "each-once", each_once, 1, 0 },
+	{ "each-once-few", each_once_few, 1, 0 },
+	{ "long-single", long_single, 1, 0 },
+	{ "fail-twice", fail_twice, 1, 0 },
+	{ "fail-twice-slow", fail_twice_slow, 1, 0 },
+	{ "dead-many", dead_many, 1, 0 },
+	{ "advanced-then-broken", advanced_then_broken, 1, 0 },
+	{ "flush-after-progress", flush_after_progress, 1, 0 },
+#ifdef GIVE_UP_REAL_OBJECTS
+	{ "one-broken", one_broken, ONLY_KERNEL, 0 },
+	{ "one-broken-timeout", one_broken_timeout, ONLY_KERNEL, 0 },
+	{ "one-broken-slow", one_broken_slow, ONLY_KERNEL, 0 },
+	{ "one-broken-last", one_broken_last, ONLY_KERNEL, 0 },
+	{ "one-broken-last-few", one_broken_last_few, ONLY_KERNEL, 0 },
+	{ "twice-then-once", twice_then_once, ONLY_KERNEL, 0 },
+	{ "two-broken-late", two_broken_late, ONLY_KERNEL, 0 },
+	{ "mapped-files", mapped_kept, ONLY_KERNEL, 0 },
+	{ "many-pages", many_pages, ONLY_KERNEL, 0 },
+	{ "broken-run", broken_run, ONLY_KERNEL, 0 },
+	{ "first-try-long", first_try_long, ONLY_KERNEL, 0 },
+	{ "first-try-long-once", first_try_long_once, ONLY_KERNEL, 0 },
+	{ "first-request-dead", first_request_dead, ONLY_KERNEL, 0 },
+	{ "dies-midway", dies_midway, ONLY_KERNEL, 0 },
+	{ "two-walks", two_walks, ONLY_KERNEL, 0 },
+	{ "new-while-writing", new_while_writing, ONLY_KERNEL, 0 },
+	{ "one-broken-anywhere", one_broken_anywhere, ONLY_KERNEL, 1 },
+	{ "random-orders", random_orders, ONLY_KERNEL, 1 },
+#endif
+	{ "lines-adversary", lines_adversary, ONLY_OWN, 1 }
 };
 
 #include "disk-media-status.inc"
@@ -1865,13 +2417,18 @@ main(
 {
 	unsigned index;
 
+	if (argc >= 3)
+		argument_number = strtoul(argv[2], NULL, 10);
+
 	for (index = 0; index < sizeof(scenarios) / sizeof(scenarios[0]); index++) {
 #ifdef GIVE_UP_REAL_OBJECTS
-		if (!scenarios[index].real)
+		if (scenarios[index].real == ONLY_OWN)
 			continue;
 #endif
+		/* The names listed are those that run without a number. */
 		if (argc < 2) {
-			printf("%s\n", scenarios[index].name);
+			if (!scenarios[index].numbered)
+				printf("%s\n", scenarios[index].name);
 			continue;
 		}
 		if (kern_strcmp(argv[1], scenarios[index].name) != 0)
@@ -1985,35 +2542,59 @@ store(
 		}
 
 #ifdef GIVE_UP_REAL_OBJECTS
-		{
-			struct file_page *file;
-
-			/* Publishes the file, with its one page dirty. */
-			file = &files[disk][index];
-			file->inode.i_mount = roots[disk].i_mount;
-			file->inode.i_ino = FIRST_INO + index;
-			refcount_init(&file->inode.i_refs, 1);
-			file->file.f_ops = &file_operations;
-			file->object.inode = &file->inode;
-			file->object.file = &file->file;
-			file->object.write_file = &file->file;
-			file->object.logical_size = KERN_PAGE_SIZE;
-			file->object.registry_generation = ++object_registry_generation;
-			refcount_init(&file->object.refs, 1);
-			file->object.next = shared_objects;
-			shared_objects = &file->object;
-			file->object.hash_next = object_hash[0];
-			object_hash[0] = &file->object;
-			file->page.owner = &file->object;
-			file->page.pmem.paddr = (hal_physaddr_t)(uintptr_t)contents;
-			file->page.pmem.size = KERN_PAGE_SIZE;
-			file->page.writeback_budget = page->budget;
-			file->resident = 1;
-			vm_object_page_dirty_mark(&file->page);
-		}
+		publish(disk, index, page->budget);
 #endif
 	}
 }
+
+#ifdef GIVE_UP_REAL_OBJECTS
+/* Publishes a file of pages_each dirty pages, each with a content of its own. */
+static void
+publish(
+	enum test_disk disk,
+	unsigned index,
+	struct writeback_budget *budget)
+{
+	struct file_page *file;
+	struct vm_object_page *page;
+	struct content *content;
+	unsigned k;
+
+	file = &files[disk][index];
+	file->pages = pages_each;
+	file->inode.i_mount = roots[disk].i_mount;
+	file->inode.i_ino = FIRST_INO + index;
+	refcount_init(&file->inode.i_refs, 1);
+	file->file.f_ops = &file_operations;
+	file->object.inode = &file->inode;
+	file->object.file = &file->file;
+	file->object.write_file = &file->file;
+	file->object.logical_size = (off_t)(file->pages * 2U - 1U) * (off_t)KERN_PAGE_SIZE;
+	file->object.registry_generation = ++object_registry_generation;
+	refcount_init(&file->object.refs, 1);
+	file->object.next = shared_objects;
+	shared_objects = &file->object;
+	file->object.hash_next = object_hash[0];
+	object_hash[0] = &file->object;
+
+	for (k = 0; k < file->pages; k++) {
+		content = calloc(1, KERN_PAGE_SIZE);
+		CHECK(content != NULL);
+		content->disk = (unsigned)disk;
+		content->file = index;
+		content->page = k;
+		content->version = 1;
+		page = &file->page[k];
+		page->owner = &file->object;
+		page->offset = (off_t)(k * 2U) * (off_t)KERN_PAGE_SIZE;
+		page->pmem.paddr = (hal_physaddr_t)(uintptr_t)content;
+		page->pmem.size = KERN_PAGE_SIZE;
+		page->writeback_budget = k == 0 ? budget : NULL;
+		file->resident[k] = 1;
+		vm_object_page_dirty_mark(page);
+	}
+}
+#endif
 
 /* Leaves a page of a volume dirty again, after it was written. */
 static void
@@ -2023,8 +2604,9 @@ redirty(
 {
 	volumes[disk].page[index].dirty = 1;
 #ifdef GIVE_UP_REAL_OBJECTS
-	files[disk][index].page.dirty_generation = 0;
-	vm_object_page_dirty_mark(&files[disk][index].page);
+	((struct content *)(uintptr_t)files[disk][index].page[0].pmem.paddr)->version++;
+	files[disk][index].page[0].dirty_generation = 0;
+	vm_object_page_dirty_mark(&files[disk][index].page[0]);
 #endif
 }
 
@@ -2050,9 +2632,13 @@ dirty(
 	count = 0;
 	for (index = 0; index < PAGES; index++) {
 #ifdef GIVE_UP_REAL_OBJECTS
-		if (files[disk][index].resident &&
-		    (files[disk][index].page.flags & VM_OBJECT_PAGE_DIRTY) != 0)
-			count++;
+		unsigned k;
+
+		for (k = 0; k < files[disk][index].pages; k++) {
+			if (files[disk][index].resident[k] &&
+			    (files[disk][index].page[k].flags & VM_OBJECT_PAGE_DIRTY) != 0)
+				count++;
+		}
 #else
 		if (volumes[disk].page[index].dirty)
 			count++;
@@ -2263,7 +2849,7 @@ pass(
 		}
 
 		/* The shutdown may end the pass here. */
-		over = shutdown_limit_file(mountp, error);
+		over = shutdown_limit_file(mountp, error, 0);
 		if (over)
 			return first_error;
 
@@ -2345,13 +2931,30 @@ vm_object_io_write_pages(
 	vm_object_write_fallback fallback,
 	void *argument)
 {
-	(void)run;
+	struct content *content;
+	unsigned disk;
+	unsigned index;
+	int error;
+
 	(void)length;
 	(void)context;
 	(void)fallback;
 	(void)argument;
-	CHECK(base == 0 && count == 1);
-	return page_write(target->i_mount, (unsigned)(target->i_ino - FIRST_INO));
+	CHECK(count == 1 && base == run[0]->offset);
+	disk = number_of(target->i_mount);
+	index = (unsigned)(target->i_ino - FIRST_INO);
+	if (page_meanwhile != NULL)
+		page_meanwhile(index);
+
+	/* The medium takes the content of a write that succeeds. */
+	error = page_write(target->i_mount, index);
+	if (error == 0) {
+		content = (struct content *)(uintptr_t)run[0]->pmem.paddr;
+		medium[disk][index][content->page] = *content;
+		CHECK(written_count < sizeof(written_order) / sizeof(written_order[0]));
+		written_order[written_count++] = index;
+	}
+	return error;
 }
 
 int
@@ -2387,11 +2990,14 @@ vm_object_page_at_or_after(
 	uint64_t offset)
 {
 	struct file_page *file;
+	unsigned k;
 
 	file = file_of_page(object);
-	if (offset != 0 || !file->resident)
-		return NULL;
-	return &file->page;
+	for (k = 0; k < file->pages; k++) {
+		if (file->resident[k] && (uint64_t)file->page[k].offset >= offset)
+			return &file->page[k];
+	}
+	return NULL;
 }
 
 struct vm_object_page *
@@ -2409,9 +3015,8 @@ vm_object_page_index_remove(
 {
 	struct file_page *file;
 
-	(void)page;
 	file = file_of_page(object);
-	file->resident = 0;
+	file->resident[page - file->page] = 0;
 }
 
 int
@@ -2436,7 +3041,7 @@ vm_object_clear_page_dirty_locked(
 }
 
 int vm_object_has_dirty_pages_locked(struct vm_object *object) { return object->dirty_pages != NULL; }
-void vm_object_sync_inode_end(struct vm_object *object, int error) { (void)error; vm_object_operation_end(object); (void)refcount_put(&object->refs); }
+void vm_object_sync_inode_end(struct vm_object *object, int error) { (void)error; vm_object_operation_end(object); if (refcount_put(&object->refs)) vm_object_destroy(object); }
 int vm_object_operation_begin(struct vm_object *object) { object->active_operations++; return 0; }
 void vm_object_operation_end(struct vm_object *object) { CHECK(object->active_operations != 0); object->active_operations--; }
 unsigned vm_object_operation_end_locked(struct vm_object *object) { vm_object_operation_end(object); return 0; }
@@ -2459,7 +3064,25 @@ void vm_metadata_leave(void) { }
 void vm_object_free_page(struct vm_object_page *page) { CHECK((page->flags & VM_OBJECT_PAGE_DIRTY) == 0); }
 int vm_object_wait_resize(struct vm_object *object) { (void)object; CHECK(0); return 0; }
 int vm_object_wait_registry_transition(struct vm_object *object, uint64_t sequence) { (void)object; (void)sequence; CHECK(0); return 0; }
-void vm_object_destroy(struct vm_object *object) { (void)object; CHECK(0); }
+
+/* Only the doomed object goes: it is unlinked from the registry and freed. */
+void
+vm_object_destroy(
+	struct vm_object *object)
+{
+	struct vm_object **link;
+
+	CHECK(doomed_file != NULL && object == &doomed_file->object);
+	for (link = &shared_objects; *link != object; link = &(*link)->next)
+		CHECK(*link != NULL);
+	*link = object->next;
+	for (link = &object_hash[0]; *link != object; link = &(*link)->hash_next)
+		CHECK(*link != NULL);
+	*link = object->hash_next;
+	free(doomed_file);
+	doomed_file = NULL;
+}
+
 int vm_object_cache_discard_inode(struct inode *target) { (void)target; CHECK(0); return 0; }
 int vmspace_object_page_revoke(struct vm_object_page *page, uint32_t *observed) { page->mapping_count = 0; *observed = 0; return 0; }
 void *kern_malloc(size_t size) { return malloc(size); }
@@ -2791,9 +3414,13 @@ vm_object_discard_mount(
 		if (!volumes[disk].page[index].dirty)
 			continue;
 #ifdef GIVE_UP_REAL_OBJECTS
-		if (files[disk][index].resident) {
-			vm_object_clear_page_dirty_locked(&files[disk][index].page);
-			*bytes += KERN_PAGE_SIZE;
+		unsigned k;
+
+		for (k = 0; k < files[disk][index].pages; k++) {
+			if (files[disk][index].resident[k]) {
+				vm_object_clear_page_dirty_locked(&files[disk][index].page[k]);
+				*bytes += KERN_PAGE_SIZE;
+			}
 		}
 #else
 		clean(mountp, &volumes[disk].page[index], 0);

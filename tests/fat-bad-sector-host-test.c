@@ -1428,7 +1428,7 @@ write_dirty_pages(void)
 			error = barrier;
 		if (pages_error == 0)
 			pages_error = error;
-		if (shutdown_limit_file(volume, error))
+		if (shutdown_limit_file(volume, error, 0))
 			return;
 	}
 }

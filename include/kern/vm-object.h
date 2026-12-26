@@ -365,6 +365,14 @@ struct vm_object {
 	 */
 	int lost_error;
 
+	/*
+	 * Under the object registry lock, for a shutdown that writes a mount's
+	 * files: the number of the walk that last took the file, and how many
+	 * walks have taken it, 0 for a file no walk has tried yet.
+	 */
+	unsigned shutdown_pass;
+	unsigned shutdown_tries;
+
 	/* The registry list: the next and previous published objects. */
 	struct vm_object *next;
 	struct vm_object *previous;

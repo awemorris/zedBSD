@@ -45,9 +45,10 @@ for file in "$LIMIT" "$MOUNT" "$SHUTDOWN" "$WRITEBACK" "$OBJECTS" \
 	cp "$ROOT/$file" "$TREE/$file"
 done
 
-# run_test NAME: runs the whole test against the copy; its status is the test's.
+# run_test NAME [SCENARIOS]: runs the test against the copy, all of it or the
+# scenarios named; its status is the test's.
 run_test() {
-	TREE=$TREE sh "$ROOT/tests/shutdown-give-up-host-test.sh" "$WORK/$1" >"$WORK/$1.log" 2>&1
+	ONLY=${2:-} TREE=$TREE sh "$ROOT/tests/shutdown-give-up-host-test.sh" "$WORK/$1" >"$WORK/$1.log" 2>&1
 }
 
 # mutate ID FILE PERL-EXPRESSION SCENARIO...: applies the expression to the
@@ -64,7 +65,7 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	run_test "$id"
+	run_test "$id" "$*"
 	missed=""
 	for scenario in "$@"; do
 		grep -q "^${scenario%%:*} ${scenario#*:}: FAIL" "$WORK/$id.log" ||
@@ -224,7 +225,7 @@ mutate judged-without-failure "$LIMIT" 's/if \(error == 0 \|\| limit->gave_up\)/
 mutate give-up-without-count "$LIMIT" 's/advanced = note_progress\(mount, limit\);\n\tif \(advanced\)/advanced = 0;\n\tif (advanced)/' \
     pass:writing-again-kept objects:writing-again-kept pass:advanced-then-broken pass:flush-after-progress
 # That a volume wrote on in this preparation is forgotten once looked at.
-mutate progress-forgotten "$LIMIT" 's/if \(limit->advanced != round_number\)\n/if (limit->advanced != round_number || (limit->advanced = 0))\n/' \
+mutate progress-forgotten "$LIMIT" 's/if \(limit->advanced != round_number\) \{\n/if (limit->advanced != round_number || (limit->advanced = 0)) {\n/' \
     pass:writing-again-kept pass:flush-after-progress
 # The time of a success is not taken out of a failure beside it.
 mutate success-not-accounted "$LIMIT" 's/\t(\/\* Success or not[^\n]*\n)\tcounted_until = now;\n/\t$1\tif (error != 0)\n\t\tcounted_until = now;\n/' \
@@ -358,17 +359,76 @@ mutate notice-ends-early "$SHUTDOWN" 's/(\tshutdown_disks_flush\(\);\n)/\tshutdo
 mutate rest-keeps-failing "$LIMIT" 's/limit->failing = 0;\n\t\treturn JUDGED_REST;/return JUDGED_REST;/' \
     pass:each-once-slow objects:each-once-slow
 # A volume that wrote on goes on with its pass.
-mutate rest-walks-on "$LIMIT" 's/return JUDGED_REST;/return 0;/' \
+mutate rest-walks-on "$LIMIT" 's/(limit->failing = 0;\n\t\t)return JUDGED_REST;/$1return 0;/' \
     pass:advanced-then-broken objects:advanced-then-broken
 # The first failure counts as progress.
-mutate first-advances "$LIMIT" 's/(limit->least_lines = lines;\n)\t\treturn 0;\n/$1\t\tlimit->advanced = round_number;\n/' \
+mutate first-advances "$LIMIT" 's/(limit->least_lines = lines;\n)(\t\t\}\n\t\treturn 0;)/$1\t\t\tlimit->advanced = round_number;\n$2/' \
     pass:slow-recovery pass:slow-recovery-flush pass:short-slow-recovery pass:told-once pass:long-single
 # A volume that wrote on is taken as written.
 mutate rest-is-written "$LIMIT" 's/over == JUDGED_GIVEN_UP/over != 0/' \
     pass:flush-after-progress objects:flush-after-progress
 # A volume that wrote no more starts its time again too.
-mutate always-rest "$LIMIT" 's/if \(advanced\) \{\n\t\tlimit->failing = 0;/if (advanced >= 0) {\n\t\tlimit->failing = 0;/' \
+mutate always-rest "$LIMIT" 's/if \(advanced\) \{\n(\t\t\/\* One that is only late)/if (advanced >= 0) {\n$1/' \
     pass:slow-failure pass:dead-many
+
+# The order of a shutdown's walk and the rests.
+# The files are taken in their own order.
+mutate walk-unnumbered "$OBJECTS" 's/walk\.number = shutdown_limit_pass\(mount, &walk\.retry_first\);/walk.number = 0;/' \
+    objects:one-broken objects:one-broken-slow objects:broken-run
+# No walk is ended early.
+mutate no-early-rest "$LIMIT" 's/early = 1;/early = 0;/' \
+    objects:broken-run objects:twice-then-once objects:advanced-then-broken
+# No rest at the limit.
+mutate no-rest "$LIMIT" 's/if \(rest\) \{/if (rest \&\& early) {/' \
+    objects:writing-again-kept objects:two-broken-late objects:random-orders
+# No second rest.
+mutate no-second-rest "$LIMIT" 's/fresh && !limit->retry_first/fresh \&\& !limit->retry_first \&\& limit->rested == 0/' \
+    objects:two-broken-late objects:random-orders
+# A second rest after a retried file that failed too.
+mutate second-rest-any "$LIMIT" 's/else if \(fresh && !limit->retry_first\)/else if (!limit->retry_first)/' \
+    objects:random-orders
+# A second rest even when retries go first.
+mutate second-rest-retrying "$LIMIT" 's/else if \(fresh && !limit->retry_first\)/else if (fresh)/' \
+    objects:fail-twice-slow objects:passing-then-broken
+# A file left mapped is taken to have something left.
+mutate mapped-left "$OBJECTS" 's/if \(object->writeback_error != 0\)\n\t\treturn 1;/if (object->writeback_error != 0 || object->store_mapped != 0)\n\t\treturn 1;/' \
+    objects:mapped-files
+# Rests without end.
+mutate rest-unmarked "$LIMIT" 's/limit->rested = round_number;/limit->rested = 0;/' \
+    objects:random-orders objects:dies-midway
+# The walk keeps to one end of the files never tried.
+mutate no-turn "$OBJECTS" 's/walk->from_new = !walk->from_new;/walk->from_new = 0;/' \
+    objects:one-broken objects:broken-run
+# One retried file only.
+mutate one-retry "$OBJECTS" 's/walk\.retries = 2;/walk.retries = 1;/' \
+    objects:one-broken-last objects:one-broken-last-few objects:one-broken-anywhere
+# The walk does not wait for its second retry.
+mutate no-retry-wait "$LIMIT" 's/\(what & SHUTDOWN_FILE_RETRY\) != 0/(what \& SHUTDOWN_FILE_RETRY) != 0 \&\& allowed == 0/' \
+    objects:one-broken-last objects:one-broken-last-few objects:one-broken-anywhere objects:many-pages objects:random-orders
+# It waits after any file.
+mutate any-retry-wait "$OBJECTS" 's/if \(walk->first_retry\)\n\t\t\twhat \|= SHUTDOWN_FILE_RETRY;/what |= SHUTDOWN_FILE_RETRY;/' \
+    objects:broken-run objects:dead-times-40-6
+# A volume that wrote on does not rest again.
+mutate rest-kept "$LIMIT" 's/limit->rested = 0;\n\t\tlimit->retry_first = 0;\n\t\tif/limit->retry_first = 0;\n\t\tif/' \
+    objects:advanced-then-broken objects:random-orders
+# The files never tried always go first.
+mutate untried-first "$OBJECTS" 's/\(walk->retry_first \|\| untried == NULL\)/(untried == NULL)/' \
+    objects:twice-then-once objects:one-broken-last objects:each-once
+# The walk leaves no mark.
+mutate no-mark "$OBJECTS" 's/object->shutdown_tries\+\+;/object->shutdown_tries += 0;/' \
+    objects:one-broken-slow objects:first-try-long objects:new-while-writing
+# A rest starts the time again.
+mutate rest-restarts "$LIMIT" 's/limit->rested = round_number;/limit->rested = round_number;\n\t\tlimit->failing = 0;/' \
+    objects:broken-run objects:dead-times-40-6
+# The first try is not measured from what the volume had.
+mutate no-start-count "$LIMIT" 's/if \(left < limit->least \|\| lines < limit->least_lines\)/if (limit->failed != 0 \&\& (left < limit->least || lines < limit->least_lines))/' \
+    objects:first-try-long objects:first-try-long-once
+# Progress of the first try asks the retries to go first.
+mutate first-retries "$LIMIT" 's/limit->retry_first = 0;\n\t\tif \(limit->failed != 0\)\n\t\t\tlimit->retry_first = 1;/limit->retry_first = 1;/' \
+    objects:first-try-long objects:new-while-writing
+# A walk is numbered by its preparation.
+mutate walk-by-preparation "$LIMIT" 's/pass_number\+\+;\n\treturn pass_number;/return round_number + pass_number * 0U;/' \
+    objects:two-walks
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

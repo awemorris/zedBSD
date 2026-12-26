@@ -16,10 +16,18 @@
  * between two preparations it failed in without writing anything more; what
  * passed when written again within the same sync is not charged.  A volume
  * that reaches the preparation's limit without having written anything more in
- * that preparation is stopped, and the shutdown goes on without it; one that
- * did write on has its time counted from the start again.  A request is never
- * cut short, so a volume whose requests never complete still holds the
- * shutdown.
+ * that preparation is stopped, and the shutdown goes on without it, unless
+ * files of it are still to be tried: then the preparation ends there, and the
+ * next one tries them.  That happens at most twice until the volume writes on
+ * again, and after it the volume is not given up before the second of the two
+ * files its walk retries.  A volume that did write on has its time counted
+ * from the start again.  A request is never cut short, so a volume whose
+ * requests never complete still holds the shutdown.
+ *
+ * The files of a volume are taken once each in one walk: those never tried
+ * first, from the oldest, and from the other end after each of them that
+ * fails; once the walk is to retry, or nothing is left untried, two files that
+ * were tried and still have something to write come before them.
  *
  * What a caller of the preparation may rely on:
  *
@@ -52,6 +60,16 @@ struct mount;
 #define SHUTDOWN_LIMIT_GAP_MS	10000ULL
 
 /*
+ * What the walk over a volume's files says of the file whose result it
+ * reports: it had never been tried before; files the walk has not taken yet
+ * still have something to write (looked at only after a failure); and it was
+ * the first of the two retried files, with such files left.
+ */
+#define SHUTDOWN_FILE_FRESH	2U
+#define SHUTDOWN_FILE_MORE	4U
+#define SHUTDOWN_FILE_RETRY	8U
+
+/*
  * What a volume was charged, over every preparation that saw it.
  *
  * It lives in the mount, and only the thread that prepares the shutdown reads
@@ -61,7 +79,7 @@ struct shutdown_limit {
 	/* The ticks its failing requests took, and those between tries while it only failed. */
 	uint64_t failing;
 	uint64_t waiting;
-	/* The fewest pages it had left at a failure, those given up included. */
+	/* The fewest pages it had left at a failure or at the start of the first preparation, those given up included. */
 	uint64_t least;
 	/* The fewest dirty lines its disk had since it had that few pages. */
 	uint64_t least_lines;
@@ -75,6 +93,14 @@ struct shutdown_limit {
 	unsigned seen;
 	unsigned failed;
 	unsigned advanced;
+	/*
+	 * The last preparation that ended its walk for the files still to be
+	 * tried, 0 since it last wrote on; whether its walks take retried files
+	 * first; and whether files were left untaken at its last failed file.
+	 */
+	unsigned rested;
+	unsigned retry_first;
+	unsigned more;
 	/* Whether the shutdown goes on without it, and whether the log says so. */
 	unsigned gave_up;
 	unsigned told;
@@ -100,8 +126,11 @@ void shutdown_limit_retry(void);
 /* Begins one volume's part of a preparation. */
 void shutdown_limit_volume(struct mount *mount);
 
+/* Numbers a walk over a volume's files for a preparation, or reports 0 for any other walk. */
+unsigned shutdown_limit_pass(struct mount *mount, int *retry_first);
+
 /* Takes a file's sync result and tells whether the pass over its volume ends there. */
-int shutdown_limit_file(struct mount *mount, int error);
+int shutdown_limit_file(struct mount *mount, int error, unsigned what);
 
 /* Tells whether a volume failed at the last preparation. */
 int shutdown_limit_failed(const struct mount *mount);

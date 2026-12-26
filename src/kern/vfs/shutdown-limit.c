@@ -20,6 +20,13 @@
  * one that failed at the last preparation too tries every file.  A volume
  * given up is left alone from then on.
  *
+ * A walk over a volume's files takes each of them once, those never tried
+ * first: from the oldest, and from the other end of those left after each of
+ * them that fails, so that a run of broken files is stepped out of.  Two files
+ * tried before with something still to write go ahead of them when the walk
+ * retries first, or when none is left untried: the one tried the fewest times
+ * and the newest of those, then the oldest.  The tried files left come last.
+ *
  * A volume is charged for what failed: the time the failing requests of a
  * file, or of the file system's sync, took where it ended in an error, and
  * the time between two preparations it failed in without leaving fewer pages
@@ -34,10 +41,19 @@
  * wait for the next preparation: files that fail once each and pass at the
  * next try are all written, however many they are.
  *
+ * A volume that did not advance but has files left to try rests until the next
+ * preparation instead, without its time starting again: once, and once more if
+ * a file never tried fails after a rest that a retried one caused, so that
+ * until it writes on there are two rests at most.  After a rest, the walk also
+ * waits for the second of the two retried files.  A file never tried that
+ * fails once three quarters of the time are spent ends the walk early, before
+ * the first rest, so that the retries of the next try have time.
+ *
  * Progress is fewer dirty pages of files than ever, those given up included, or
  * fewer dirty lines of the buffer cache than since the pages last reached a new
- * least, even if more pages are dirty now.  A line written and dirtied over
- * again is no progress.
+ * least, even if more pages are dirty now; before a volume's first failure,
+ * what it had when the preparation began is the measure.  A line written and
+ * dirtied over again is no progress.
  *
  * A preparation that lasts is said on the screen by a thread made for it, so
  * that nobody takes the machine as stopped and turns it off: 5 s after it
@@ -109,6 +125,13 @@ static uint64_t round_limit;
 static uint64_t pending;
 static uint64_t counted_until;
 
+/*
+ * The number the last walk over a volume's files was given.  Each walk gets
+ * its own, so that two walks in one preparation each take every file; only the
+ * preparing thread reads and writes it.
+ */
+static unsigned pass_number;
+
 /* What judging a volume past its time answers; 0 while it has time left. */
 #define JUDGED_REST		1	/* it wrote on: the rest waits for the next preparation */
 #define JUDGED_GIVEN_UP		2	/* the shutdown goes on without it */
@@ -142,8 +165,9 @@ static void notice_say(uint64_t now);
 static uint64_t size_of(uint64_t bytes, const char **unit);
 static int notice_current(unsigned round);
 static int preparing(void);
-static int judge(struct mount *mount);
+static int judge(struct mount *mount, unsigned what);
 static int note_progress(struct mount *mount, struct shutdown_limit *limit);
+static void count_left(struct mount *mount, struct shutdown_limit *limit, uint64_t *left, uint64_t *lines);
 
 /*
  * Starts measuring the current thread for one preparation.
@@ -281,6 +305,8 @@ shutdown_limit_volume(
 	struct shutdown_limit *limit;
 	const char *disk;
 	uint64_t left;
+	uint64_t pages;
+	uint64_t lines;
 	int failed;
 	int measured;
 
@@ -297,14 +323,6 @@ shutdown_limit_volume(
 	kern_strncpy(writing_path, mount->m_path, sizeof(writing_path) - 1U);
 	kern_strncpy(writing_disk, disk, sizeof(writing_disk) - 1U);
 
-	/* What it had left is known only if it failed at the last try. */
-	left = 0;
-	failed = shutdown_limit_failed(mount);
-	if (failed)
-		left = mount->m_shutdown.dirty_left;
-	atomic_u64_store_release(&writing_left, left);
-	__atomic_store_n(&writing, mount, __ATOMIC_RELEASE);
-
 	/* What failed before this volume's turn is not its own. */
 	limit = &mount->m_shutdown;
 	pending = 0;
@@ -318,7 +336,62 @@ shutdown_limit_volume(
 		limit->failing = 0;
 		limit->waiting = 0;
 		limit->failed = 0;
+		limit->rested = 0;
+		limit->retry_first = 0;
 	}
+
+	/* No file of this walk has failed yet. */
+	limit->more = 0;
+
+	/* Counts what it has; before its first failure, that is what progress is measured from. */
+	count_left(mount, limit, &pages, &lines);
+	if (limit->failed == 0) {
+		limit->least = pages;
+		limit->least_lines = 0;
+	}
+
+	/* What it has left is said only if it failed at the last try. */
+	left = 0;
+	failed = shutdown_limit_failed(mount);
+	if (failed)
+		left = limit->dirty_left;
+	atomic_u64_store_release(&writing_left, left);
+	__atomic_store_n(&writing, mount, __ATOMIC_RELEASE);
+}
+
+/*
+ * Numbers a walk over a volume's files for the preparation, and says whether
+ * the walk retries before it tries files never tried.
+ *
+ * Reports 0 for a walk that is not the preparation's, or of a volume given up:
+ * such a walk keeps no marks on the files and takes them in their own order.
+ */
+unsigned
+shutdown_limit_pass(
+	struct mount *mount,
+	int *retry_first)
+{
+	int measured;
+
+	/* Only the preparing thread's walk of a volume is numbered. */
+	if (mount == NULL)
+		return 0;
+	measured = preparing();
+	if (!measured)
+		return 0;
+
+	/* A volume given up is only emptied. */
+	if (mount->m_shutdown.gave_up)
+		return 0;
+
+	/* The order the volume's last rest asked for. */
+	*retry_first = 0;
+	if (mount->m_shutdown.retry_first)
+		*retry_first = 1;
+
+	/* Succeeded: the walk has a number of its own. */
+	pass_number++;
+	return pass_number;
 }
 
 /*
@@ -328,13 +401,15 @@ shutdown_limit_volume(
  * A volume that fails for the first time ends its pass, so that its other
  * files are tried at the next preparation, after the volumes that take their
  * data; one that failed at the last preparation too goes on to every file.
- * The caller holds none of the file system's locks, as the stop may take them.
- * Reports 0 outside a preparation.
+ * The mark is what the walk says of the file (SHUTDOWN_FILE_*), 0 from a walk
+ * without a number.  The caller holds none of the file system's locks, as the
+ * stop may take them.  Reports 0 outside a preparation.
  */
 int
 shutdown_limit_file(
 	struct mount *mount,
-	int error)
+	int error,
+	unsigned what)
 {
 	struct shutdown_limit *limit;
 	int measured;
@@ -355,8 +430,13 @@ shutdown_limit_file(
 		return 0;
 	}
 
+	/* Notes whether files were left for the walk at this failure. */
+	limit->more = 0;
+	if ((what & SHUTDOWN_FILE_MORE) != 0)
+		limit->more = 1;
+
 	/* Charges what failed; a volume that has had its time ends its pass. */
-	over = judge(mount);
+	over = judge(mount, what);
 	if (over)
 		return 1;
 
@@ -440,7 +520,7 @@ shutdown_limit_settle(
 	}
 
 	/* Holds the shutdown only while the volume has time left. */
-	over = judge(mount);
+	over = judge(mount, 0);
 	if (over == JUDGED_GIVEN_UP)
 		return 0;
 
@@ -719,17 +799,24 @@ preparing(
 }
 
 /*
- * Charges a volume what failed since the last look.  Past its time, it starts
- * again with a volume that advanced in this preparation, and gives up one that
- * did not.
+ * Charges a volume what failed since the last look.  Past its time, it goes on
+ * to the next preparation with a volume that advanced in this one, or that
+ * still has files to try and has not rested twice since it wrote on, and gives
+ * up one that has neither.  The mark is what the walk said of the failed file,
+ * 0 for the volume's own sync.
  */
 static int
 judge(
-	struct mount *mount)
+	struct mount *mount,
+	unsigned what)
 {
 	struct shutdown_limit *limit;
 	uint64_t allowed;
+	uint64_t spent;
 	int advanced;
+	int fresh;
+	int early;
+	int rest;
 
 	/* A volume given up keeps the time it was given up with. */
 	limit = &mount->m_shutdown;
@@ -741,16 +828,58 @@ judge(
 	/* Charges what failed since the last look. */
 	limit->failing += pending;
 	pending = 0;
+	allowed = kern_ms_to_ticks(round_limit);
+	spent = limit->failing + limit->waiting;
+
+	/* A file never tried that failed late, before the first rest, ends the walk early. */
+	fresh = 0;
+	if ((what & SHUTDOWN_FILE_FRESH) != 0)
+		fresh = 1;
+	early = 0;
+	if (fresh && limit->rested == 0 && limit->failed != 0 && spent >= allowed - allowed / 4U)
+		early = 1;
 
 	/* A volume within its time still holds the shutdown. */
-	allowed = kern_ms_to_ticks(round_limit);
-	if (limit->failing + limit->waiting < allowed)
+	if (spent < allowed && !early)
 		return 0;
+
+	/* A walk that was ended at this preparation stays ended. */
+	if (limit->rested == round_number)
+		return JUDGED_REST;
 
 	/* Counts what is left again before it gives up; a volume that wrote on waits for nothing more. */
 	advanced = note_progress(mount, limit);
 	if (advanced) {
+		/* One that is only late for an early end goes on within its time. */
+		if (spent < allowed)
+			return 0;
 		limit->failing = 0;
+		return JUDGED_REST;
+	}
+
+	/* After a rest, the walk also waits for the second of its retried files. */
+	if (limit->rested != 0 && (what & SHUTDOWN_FILE_RETRY) != 0)
+		return 0;
+
+	/*
+	 * A volume with files left to try rests until the next preparation: at
+	 * first, and once more when a file never tried fails although the
+	 * retries did not go first.
+	 */
+	rest = 0;
+	if (early) {
+		rest = 1;
+	} else if (limit->more && limit->failed != 0) {
+		if (limit->rested == 0)
+			rest = 1;
+		else if (fresh && !limit->retry_first)
+			rest = 1;
+	}
+
+	/* The next walk retries first if the file that ended this one had never been tried. */
+	if (rest) {
+		limit->rested = round_number;
+		limit->retry_first = (unsigned)fresh;
 		return JUDGED_REST;
 	}
 
@@ -776,32 +905,11 @@ note_progress(
 	struct mount *mount,
 	struct shutdown_limit *limit)
 {
-	uint64_t dropped;
-	uint64_t pages;
 	uint64_t left;
 	uint64_t lines;
 
-	/* What it gave up is still not written. */
-	dropped = atomic_u64_load_acquire(&mount->m_pages_dropped) - limit->dropped_before;
-	pages = 0;
-	if (vm_object_mount_dirty_pages != NULL)
-		pages = vm_object_mount_dirty_pages(mount);
-	left = dropped + pages;
-
-	/* The lines of the buffer cache still to be written. */
-	lines = 0;
-	if (buf_dirty_lines != NULL && mount->m_disk != NULL)
-		lines = buf_dirty_lines(mount->m_disk);
-
-	/* What the screen says is left of it: not what it gave up, which is not tried again. */
-	limit->dirty_left = pages + lines;
-
-	/* The first failure only notes what is left; there is nothing to compare it with. */
-	if (limit->failed == 0) {
-		limit->least = left;
-		limit->least_lines = lines;
-		return 0;
-	}
+	/* The pages and the lines still to be written. */
+	count_left(mount, limit, &left, &lines);
 
 	/* Fewer pages than ever before, or fewer lines since: it advanced in this preparation. */
 	if (left < limit->least || lines < limit->least_lines) {
@@ -809,11 +917,54 @@ note_progress(
 			limit->least = left;
 		limit->least_lines = lines;
 		limit->advanced = round_number;
+
+		/* It wrote on, so it may rest again, and one that had failed retries first. */
+		limit->rested = 0;
+		limit->retry_first = 0;
+		if (limit->failed != 0)
+			limit->retry_first = 1;
 	}
-	if (limit->advanced != round_number)
+
+	/* A volume that did not advance; before its first failure, the measure moves with it. */
+	if (limit->advanced != round_number) {
+		if (limit->failed == 0) {
+			limit->least = left;
+			limit->least_lines = lines;
+		}
 		return 0;
+	}
 
 	/* Succeeded: it advanced, and waits for nothing. */
 	limit->waiting = 0;
 	return 1;
+}
+
+/*
+ * Counts the pages of a volume still to be written with those it gave up, and
+ * the dirty lines of its disk, and keeps what the screen says is left.
+ */
+static void
+count_left(
+	struct mount *mount,
+	struct shutdown_limit *limit,
+	uint64_t *left,
+	uint64_t *lines)
+{
+	uint64_t dropped;
+	uint64_t pages;
+
+	/* What it gave up is still not written. */
+	dropped = atomic_u64_load_acquire(&mount->m_pages_dropped) - limit->dropped_before;
+	pages = 0;
+	if (vm_object_mount_dirty_pages != NULL)
+		pages = vm_object_mount_dirty_pages(mount);
+	*left = dropped + pages;
+
+	/* The lines of the buffer cache still to be written. */
+	*lines = 0;
+	if (buf_dirty_lines != NULL && mount->m_disk != NULL)
+		*lines = buf_dirty_lines(mount->m_disk);
+
+	/* What the screen says is left of it: not what it gave up, which is not tried again. */
+	limit->dirty_left = pages + *lines;
 }

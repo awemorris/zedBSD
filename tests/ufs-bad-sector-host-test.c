@@ -3230,7 +3230,7 @@ scenario_line_shutdown_bio(void)
 	ANSWER(bio_submit(volume_disk, &bad), 0);
 	pass_time(10000);
 	ANSWER(bio_wait(&bad), ETIMEDOUT);
-	CHECK(shutdown_limit_file(volume, ETIMEDOUT) == 1);
+	CHECK(shutdown_limit_file(volume, ETIMEDOUT, 0) == 1);
 	CHECK(volume->m_shutdown.failing >= 10000 && volume->m_shutdown.failing < 10100);
 
 	/* A success submitted with a failure and waited for first covers the time they shared. */
@@ -3246,7 +3246,7 @@ scenario_line_shutdown_bio(void)
 	pass_time(5000);
 	ANSWER(bio_wait(&good), 0);
 	ANSWER(bio_wait(&bad), ETIMEDOUT);
-	CHECK(shutdown_limit_file(volume, ETIMEDOUT) == 1);
+	CHECK(shutdown_limit_file(volume, ETIMEDOUT, 0) == 1);
 	CHECK(volume->m_shutdown.failing - before < 100);
 
 	/* What the screen says was written: not a read, a write that failed part way, or a flush. */
