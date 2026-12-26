@@ -27134,6 +27134,10 @@ cascade_animation_number(
 	case CSS_PROP_FLEX_SHRINK:
 		*most = FLT_MAX;
 		return &style->flex_shrink;
+	case CSS_PROP_FONT_WEIGHT:
+		*least = 1.0f;
+		*most = 1000.0f;
+		return &style->font_weight;
 	default:
 		return NULL;
 	}
@@ -28057,6 +28061,8 @@ cascade_animation_mix(
 		mixed = *cascade_animation_number(from, group, &least, &most);
 		mixed += (*cascade_animation_number(to, group, &least, &most) - mixed) * share;
 		*number = mixed < least ? least : mixed > most ? most : mixed;
+		if (group == CSS_PROP_FONT_WEIGHT)
+			style->text_target.font_weight = style->font_weight;
 		return 1;
 	}
 	length = cascade_animation_length(style, group, &nonnegative);
