@@ -818,6 +818,7 @@ flex_pack_box(
 	int depth)
 {
 	struct layout_box copy;
+	struct css_style style_copy;
 	struct layout_line line;
 	const struct layout_box *child;
 	size_t index;
@@ -928,7 +929,37 @@ flex_pack_box(
 	copy.subgrid_columns = NULL;
 	copy.subgrid_rows = NULL;
 	copy.subgrid_baselines = NULL;
+
+	/*
+	 * Multicolumn continuation boxes and their cloned styles are re-allocated from the arena on each layout:
+	 * normalize links to continuation boxes to a sentinel while preserving null vs non-null, and compare the
+	 * continuation's style struct and owned track arrays by value below.
+	 */
+	if (copy.first_child != NULL && copy.first_child->continuation)
+		copy.first_child = (struct layout_box *)(uintptr_t)1;
+	if (copy.last_child != NULL && copy.last_child->continuation)
+		copy.last_child = (struct layout_box *)(uintptr_t)1;
+	if (copy.next != NULL && copy.next->continuation)
+		copy.next = (struct layout_box *)(uintptr_t)1;
+	if (box->continuation) {
+		copy.style = NULL;
+		copy.own_style = NULL;
+		copy.own_columns = NULL;
+		copy.own_rows = NULL;
+	}
 	flex_pack_add(pack, &copy, sizeof(copy));
+	if (box->continuation && box->style != NULL) {
+		style_copy = *box->style;
+		if (box->own_columns != NULL) {
+			style_copy.columns = NULL;
+			style_copy.rows = NULL;
+		}
+		flex_pack_add(pack, &style_copy, sizeof(style_copy));
+		if (box->own_columns != NULL && box->style->column_count > 0)
+			flex_pack_add(pack, box->own_columns, (size_t)box->style->column_count * sizeof(*box->own_columns));
+		if (box->own_rows != NULL && box->style->row_count > 0)
+			flex_pack_add(pack, box->own_rows, (size_t)box->style->row_count * sizeof(*box->own_rows));
+	}
 	if (box->grid_used_columns != NULL && box->grid_used_column_count > 0)
 		flex_pack_add(pack, box->grid_used_columns, (size_t)box->grid_used_column_count * sizeof(*box->grid_used_columns));
 	if (box->grid_used_rows != NULL && box->grid_used_row_count > 0)

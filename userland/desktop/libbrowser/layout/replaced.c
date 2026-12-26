@@ -22,15 +22,23 @@
 #define REPLACED_VIDEO_WIDTH	300
 #define REPLACED_VIDEO_HEIGHT	150
 
+/* The greatest size a ratio gives a side, in layout units: a frame or a margin added to it still fits a layout_unit. */
+#define REPLACED_MOST	((float)(1 << 30))
+
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
+static float replaced_svg_side(const struct layout_box *box, int side);
+static int replaced_svg_void(const struct layout_box *box, int side);
+static int replaced_svg_sides(const struct layout_box *box, layout_unit *width, layout_unit *height);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
 static int replaced_is_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
-static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height);
+static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height, float shape);
+static int64_t replaced_follow(int64_t side, int64_t to, int64_t from, float per);
+static layout_unit replaced_units(float units);
 
 /*
  * Sets a replaced box's content width and height within its containing block.
@@ -62,13 +70,30 @@ layout_replaced_size(
 	int has_ratio;
 	int width_given;
 	int height_given;
+	int width_void;
+	int height_void;
+	int ratio;
 	int video;
 	int flex;
 	int sideways;
 	int pages;
+	int svg;
+	int svg_numbers;
+	float var_width;
+	float var_height;
+	int svg_given;
+	int svg_fills;
+	layout_unit svg_width;
+	layout_unit svg_height;
+	float view_ratio;
+	float view_shape;
+	float view_inverse;
+	int view_shaped;
+	int view_kept;
 	int64_t canvas_width;
 	int64_t canvas_height;
 	layout_unit limit;
+	float shape;
 
 	/* The image's own size, which gives the ratio too. */
 	natural_width = 0;
@@ -144,6 +169,9 @@ layout_replaced_size(
 	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
 	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
+	width_void = 0;
+	if (!width_given && box->style->width.unit == CSS_UNIT_AUTO)
+		width_void = replaced_svg_void(box, sideways ? 1 : 0);
 
 	/* A standalone SVG document's root <svg> without an explicit width fills the viewport. */
 	if (!width_given && box->parent == NULL && replaced_is_svg(box) && containing_width < LAYOUT_MEASURE_ROOM) {
@@ -163,11 +191,75 @@ layout_replaced_size(
 	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
 	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
+	height_void = 0;
+	if (!height_given && box->style->height.unit == CSS_UNIT_AUTO)
+		height_void = replaced_svg_void(box, sideways ? 0 : 1);
 
 	/* A standalone SVG document's root <svg> without an explicit height fills the viewport. */
 	if (!height_given && box->parent == NULL && replaced_is_svg(box) && height_definite) {
 		height = replaced_content_size(box, containing_height, CSS_TOP, CSS_BOTTOM);
 		height_given = 1;
+	}
+
+	/*
+	 * A number an svg's width or height attribute gives through var() is part of its natural size, and the ratio comes from
+	 * the two sides (with one side, from its viewBox).  A picture that fills its room while a side is unresolved stays one.
+	 */
+	svg_given = 0;
+	svg_width = 0;
+	svg_height = 0;
+	svg_numbers = 0;
+	svg_fills = 0;
+	view_shaped = 0;
+	view_ratio = 0.0f;
+	svg = replaced_is_svg(box);
+	if (svg) {
+		var_width = replaced_svg_side(box, 0);
+		var_height = replaced_svg_side(box, 1);
+		svg_numbers = var_width > 0.0f || var_height > 0.0f;
+	}
+	if (svg_numbers) {
+		svg_given = replaced_svg_sides(box, &svg_width, &svg_height);
+		if (!svg_given)
+			svg_fills = layout_replaced_fills(box);
+
+		/* In a vertical domain's logical coordinates the attributes' width is the block size. */
+		if (sideways) {
+			limit = svg_width;
+			svg_width = svg_height;
+			svg_height = limit;
+		}
+
+		/* A side that has a value is that natural side, and no longer nothing. */
+		if (svg_width > 0) {
+			natural_width = svg_width;
+			if (!svg_fills)
+				width_void = 0;
+		}
+		if (svg_height > 0) {
+			natural_height = svg_height;
+			if (!svg_fills)
+				height_void = 0;
+		}
+		has_ratio = 0;
+
+		/* The ratio the viewBox gives a side that has no value of its own, in logical coordinates. */
+		if (box->image != NULL && box->image->view_ratio > 0.0f)
+			view_ratio = box->image->view_ratio;
+		if (sideways && view_ratio > 0.0f)
+			view_ratio = 1.0f / view_ratio;
+
+		/* The ratio is the two sides', or the viewBox's when one side alone has a value. */
+		if (svg_given && svg_width > 0 && svg_height > 0) {
+			has_ratio = 1;
+		} else if (svg_given && view_ratio > 0.0f) {
+			if (svg_width > 0)
+				natural_height = replaced_units((float)natural_width / view_ratio);
+			else
+				natural_width = replaced_units((float)natural_height * view_ratio);
+			has_ratio = 1;
+			view_shaped = 1;
+		}
 	}
 
 	/*
@@ -178,7 +270,10 @@ layout_replaced_size(
 	ratio_override = 0;
 	frame_x = 0;
 	frame_y = 0;
-	if (box->style->aspect_ratio > 0.0f && (!box->style->aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
+
+	/* A var() side that gave nothing leaves the viewBox's ratio, which auto keeps too. */
+	view_kept = box->style->aspect_auto && !svg_given && view_ratio > 0.0f;
+	if (box->style->aspect_ratio > 0.0f && !view_kept && (!box->style->aspect_auto || !has_ratio || natural_width <= 0 || natural_height <= 0)) {
 		ratio_override = 1;
 		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -188,11 +283,39 @@ layout_replaced_size(
 	if (!ratio_override && (natural_width <= 0 || natural_height <= 0))
 		has_ratio = 0;
 
+	/* An svg's side whose attribute is a var() of nothing is nothing, unless the other side gives it through a ratio. */
+	ratio = ratio_override || has_ratio || layout_replaced_fills(box);
+
+	/*
+	 * Beside a number a var() gave the width in horizontal writing (the height in vertical), the other side whose var()
+	 * gave nothing is only auto where a ratio gives it.
+	 */
+	if (svg_given && ratio) {
+		width_void = 0;
+		height_void = 0;
+	}
+	if (width_void && !ratio)
+		width_given = 1;
+	if (height_void && !ratio)
+		height_given = 1;
+
+	/*
+	 * Where one side of such an svg is left to a var() that gave nothing and the style sizes the other, the limits still
+	 * carry the one to the other through the viewBox's ratio.
+	 */
+	if (svg_numbers && !svg_given && !ratio_override && !has_ratio && view_ratio > 0.0f && width_given != height_given) {
+		has_ratio = 1;
+		view_shaped = 1;
+	}
+
 	/* What is not given comes from the other side through the ratio, or from the image. */
 	if (width_given && !height_given) {
 		height = natural_height;
 		if (ratio_override) {
 			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
+		} else if (view_shaped) {
+			/* The viewBox's own ratio: the natural sides are rounded to whole units, which a large size would carry. */
+			height = replaced_units((float)width / view_ratio);
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		} else if (layout_replaced_fills(box)) {
@@ -204,6 +327,8 @@ layout_replaced_size(
 		width = natural_width;
 		if (ratio_override) {
 			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+		} else if (view_shaped) {
+			width = replaced_units((float)height * view_ratio);
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		} else if (layout_replaced_fills(box)) {
@@ -214,7 +339,14 @@ layout_replaced_size(
 	} else if (!width_given && !height_given) {
 		width = natural_width;
 		height = natural_height;
-		if (ratio_override) {
+		if (ratio_override && svg_given) {
+			/* The side the attributes give stays and the other follows it through the ratio. */
+			if (svg_width > 0) {
+				height = replaced_units(((float)width + (float)frame_x) / box->style->aspect_ratio) - frame_y;
+			} else {
+				width = replaced_units(((float)height + (float)frame_y) * box->style->aspect_ratio) - frame_x;
+			}
+		} else if (ratio_override) {
 			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
 			if (natural_height <= 0)
 				height = layout_from_px(150.0f * box->style->zoom_eff);
@@ -225,8 +357,11 @@ layout_replaced_size(
 			}
 		}
 
-		/* An svg with a viewBox but no width or height has a ratio only: it fills its containing block's width, less its frame.  Its content's width is nothing while it is measured. */
-		if (layout_replaced_fills(box)) {
+		/* An svg with only a viewBox or an explicit aspect-ratio and no explicit size has a ratio only: it fills its containing block's width, and measures as zero. */
+		if (width_void || height_void) {
+			width = 0;
+			height = 0;
+		} else if (layout_replaced_fills(box)) {
 			width = 0;
 			if (containing_width >= LAYOUT_MEASURE_ROOM && css_length_relative(&box->style->width))
 				width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
@@ -302,6 +437,25 @@ layout_replaced_size(
 	if (max_height >= 0 && max_height < min_height)
 		max_height = min_height;
 
+	/* One with a ratio only that has no room, or no size, starts from what its minimums ask for. */
+	if (!width_given && !height_given && width == 0 && layout_replaced_fills(box) && (min_width > 0 || min_height > 0)) {
+		shape = box->style->aspect_ratio;
+		if (!ratio_override)
+			shape = sideways ? 1.0f / box->image->view_ratio : box->image->view_ratio;
+		width = (layout_unit)((float)(min_height + frame_y) * shape) - frame_x;
+		if (width < min_width)
+			width = min_width;
+		height = (layout_unit)((float)(width + frame_x) / shape) - frame_y;
+	}
+
+	/* The limits follow a viewBox's ratio as it is, rather than by the rounded sides (0 where they do not). */
+	view_shape = 0.0f;
+	view_inverse = 0.0f;
+	if (view_shaped && !ratio_override) {
+		view_shape = view_ratio;
+		view_inverse = 1.0f / view_ratio;
+	}
+
 	/*
 	 * Both sides auto with a ratio: the limits keep the ratio where they can
 	 * (a flex item's limits along the main axis come later, from the flex
@@ -316,34 +470,46 @@ layout_replaced_size(
 			min_height = 0;
 			max_height = -1;
 		}
-		replaced_limit_ratio(&width, &height, min_width, max_width, min_height, max_height);
+		replaced_limit_ratio(&width, &height, min_width, max_width, min_height, max_height, view_shape);
 	} else {
 		/* max-width shrinks a wider box, and its height with it when that was not given. */
 		if (max_width >= 0 && width > max_width) {
 			if (!height_given && width > 0 && (has_ratio || ratio_override))
-				height = (layout_unit)((int64_t)height * max_width / width);
+				height = (layout_unit)replaced_follow(height, max_width, width, view_inverse);
 			width = max_width;
 		}
 
 		/* max-height shrinks a taller box, and its width with it when that was not given. */
 		if (max_height >= 0 && height > max_height) {
 			if (!width_given && height > 0 && (has_ratio || ratio_override))
-				width = (layout_unit)((int64_t)width * max_height / height);
+				width = (layout_unit)replaced_follow(width, max_height, height, view_shape);
 			height = max_height;
 		}
 
-		/* The minimums hold each side, and carry the side that was not given along through the ratio. */
+		/*
+		 * The minimums hold each side, and carry the side that was not given along through the ratio; a side one minimum
+		 * carries so still stops at its own maximum.
+		 */
 		if (width < min_width) {
-			if (!height_given && width > 0 && has_ratio && !ratio_override)
-				height = (layout_unit)((int64_t)height * min_width / width);
+			if (!height_given && width > 0 && (has_ratio || ratio_override)) {
+				height = (layout_unit)replaced_follow(height, min_width, width, view_inverse);
+				if (max_height >= 0 && height > max_height)
+					height = max_height;
+			}
 			width = min_width;
 		}
 		if (height < min_height) {
 			if (!width_given && height > 0 && has_ratio && !ratio_override)
-				width = (layout_unit)((int64_t)width * min_height / height);
+				width = (layout_unit)replaced_follow(width, min_height, height, view_shape);
 			else if (!width_given && height == 0 && !ratio_override && layout_replaced_fills(box))
 				width = (layout_unit)((float)min_height * box->image->view_ratio);
 			height = min_height;
+
+			/* The width that was not given stays within its own limits, the minimum last. */
+			if (!width_given && max_width >= 0 && width > max_width)
+				width = max_width;
+			if (!width_given && width < min_width)
+				width = min_width;
 		}
 	}
 
@@ -591,6 +757,118 @@ replaced_svg_length(
 	return 1;
 }
 
+/*
+ * Gives what a var() gave an svg's width or height attribute (side 0 or 1) as css_style.svg_side says it, but nothing for a
+ * length the attribute's presentational hint still holds: that one is a CSS size like any other attribute's.
+ */
+static float
+replaced_svg_side(
+	const struct layout_box *box,
+	int side)
+{
+	float value;
+	int hinted;
+
+	/* A number, nothing and no var() are what they are. */
+	value = box->style->svg_side[side];
+	hinted = box->style->svg_side_hinted & (1 << side);
+	if (value > 0.0f && hinted != 0)
+		return 0.0f;
+
+	/* Succeeded: what a later value left to the attribute is its own size. */
+	return value;
+}
+
+/* Tells whether an svg's width or height attribute (side 0 or 1) holds a var() reference, as the cascade found. */
+static int
+replaced_svg_void(
+	const struct layout_box *box,
+	int side)
+{
+	float value;
+	int svg;
+
+	/* Only an <svg> has it. */
+	svg = replaced_is_svg(box);
+	if (!svg)
+		return 0;
+
+	/* Succeeded: the attribute waits for var(), whatever it gave. */
+	value = replaced_svg_side(box, side);
+	return value != 0.0f;
+}
+
+/*
+ * Gives the pixels an svg's width and height attributes give it, 0 for none, with a number a var() gave standing for its
+ * attribute.  Reports 1 when a side has a value and no side is a var() that gave nothing, except the block-axis side (the
+ * height in horizontal writing, the width in vertical) beside an inline-axis side a var() gave a number.
+ */
+static int
+replaced_svg_sides(
+	const struct layout_box *box,
+	layout_unit *width,
+	layout_unit *height)
+{
+	static const char names[2][7] = { "width", "height" };
+	const struct css_length *length;
+	const struct css_style *physical;
+	layout_unit sides[2];
+	float number;
+	size_t side;
+	int unresolved;
+	int horizontal;
+	int leading;
+	int numbered;
+
+	/* The side whose number lets the other be auto where its var() gave nothing: the width in horizontal writing, else the height. */
+	horizontal = box->physical_style == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+	leading = horizontal ? 0 : 1;
+	numbered = replaced_svg_side(box, leading) > 0.0f;
+
+	/* Each side in turn, in the attributes' order. */
+	unresolved = 0;
+	for (side = 0; side < 2U; side++) {
+		sides[side] = 0;
+		number = replaced_svg_side(box, (int)side);
+		if (number > 0.0f) {
+			/* The pixels a var() gave, held after the zoom within what no page needs. */
+			number *= box->style->zoom_eff;
+			if (number > 1000000.0f)
+				number = 1000000.0f;
+			sides[side] = layout_from_px(number);
+			continue;
+		}
+
+		/* A reference that gave no pixels leaves the side unresolved, unless the style holds a length from it. */
+		physical = box->style;
+		if (box->physical_style != NULL)
+			physical = box->physical_style;
+		length = &physical->width;
+		if (side == 1U)
+			length = &physical->height;
+		if (number < 0.0f && length->unit != CSS_UNIT_PX) {
+			/* Beside a number for the leading side, the other side whose var() gave nothing is only auto. */
+			if ((int)side == leading || !numbered)
+				unresolved = 1;
+			continue;
+		}
+		(void)replaced_attribute(box, names[side], &sides[side]);
+	}
+
+	/* Publishes what each side has. */
+	*width = sides[0];
+	*height = sides[1];
+
+	/* Reports sides that cannot give a natural size. */
+	if (unresolved)
+		return 0;
+	if (sides[0] <= 0 && sides[1] <= 0)
+		return 0;
+
+	/* Succeeded: the attributes give a natural size. */
+	return 1;
+}
+
 /* Resolves pixels or a percentage with a known containing size, leaving other units unresolved. */
 static int
 replaced_length(
@@ -612,6 +890,44 @@ replaced_length(
 
 	/* Succeeded: auto, none or an unresolved containing size supplies no explicit length. */
 	return 0;
+}
+
+/*
+ * Gives what a side becomes as the other goes from one size to another: by a ratio given as the side per unit of the other,
+ * or, with none (0), by the sides' own.
+ */
+static int64_t
+replaced_follow(
+	int64_t side,
+	int64_t to,
+	int64_t from,
+	float per)
+{
+	/* The ratio as it was given. */
+	if (per > 0.0f)
+		return replaced_units((float)to * per);
+
+	/* Succeeded: the side scaled with the other. */
+	return side * to / from;
+}
+
+/* Converts a size in layout units a ratio gave, held within what a layout_unit can hold (an extreme ratio goes far past it). */
+static layout_unit
+replaced_units(
+	float units)
+{
+	/* What is no number is no size. */
+	if (units != units)
+		return 0;
+
+	/* The bounds, then the size cut off to whole units. */
+	if (units > REPLACED_MOST)
+		return (layout_unit)REPLACED_MOST;
+	if (units < -REPLACED_MOST)
+		return -(layout_unit)REPLACED_MOST;
+
+	/* Succeeded: the whole units. */
+	return (layout_unit)units;
 }
 
 /* Removes both sides' borders and paddings from a border-box size without making it negative. */
@@ -686,12 +1002,39 @@ layout_replaced_ratio(
 	return 0;
 }
 
-/* Tells whether a box shows a picture that has a ratio but no size of its own (an inline <svg>, or a picture of one, with a viewBox only), which fills the width it is given when its sizes are auto. */
+/* Tells whether a box shows a picture that has a ratio but no size of its own (an inline <svg>, or a picture of one, with a viewBox or an aspect-ratio only), which fills the width it is given when its sizes are auto. */
 int
 layout_replaced_fills(
 	const struct layout_box *box)
 {
-	return box->replaced && box->control == DOM_CONTROL_NONE && box->image != NULL && box->image->view_ratio > 0.0f;
+	layout_unit svg_width;
+	layout_unit svg_height;
+	int svg;
+	int svg_given;
+	float var_width;
+	float var_height;
+
+	/* Only a replaced box that is no control. */
+	if (!box->replaced || box->control != DOM_CONTROL_NONE)
+		return 0;
+
+	/* An svg whose attributes give it a natural size through var() has one. */
+	svg = replaced_is_svg(box);
+	if (svg) {
+		var_width = replaced_svg_side(box, 0);
+		var_height = replaced_svg_side(box, 1);
+		if (var_width > 0.0f || var_height > 0.0f) {
+			svg_given = replaced_svg_sides(box, &svg_width, &svg_height);
+			if (svg_given)
+				return 0;
+		}
+	}
+
+	/* The ratio of a picture's viewBox, or an svg's own aspect-ratio with no natural size. */
+	if (box->image != NULL && box->image->view_ratio > 0.0f)
+		return 1;
+	return box->style->aspect_ratio > 0.0f && replaced_is_svg(box) &&
+	    (!box->style->aspect_auto || box->image == NULL || box->image->no_ratio);
 }
 
 /* Tells whether a percentage width makes a box's narrowest width nothing: a picture, a frame or a control, but not a button or a check. */
@@ -756,16 +1099,23 @@ replaced_limit_ratio(
 	layout_unit min_width,
 	layout_unit max_width,
 	layout_unit min_height,
-	layout_unit max_height)
+	layout_unit max_height,
+	float shape)
 {
 	int64_t w;
 	int64_t h;
 	int64_t used_w;
 	int64_t used_h;
+	float inverse;
 	int wide;
 	int tall;
 	int narrow;
 	int short_;
+
+	/* With a shape (width over height) given, a side follows the other by it; 0 follows by the sides' own ratio. */
+	inverse = 0.0f;
+	if (shape > 0.0f)
+		inverse = 1.0f / shape;
 
 	/* Where the size breaks the limits. */
 	w = *width;
@@ -781,24 +1131,24 @@ replaced_limit_ratio(
 	if (wide && tall) {
 		if ((int64_t)max_width * h <= (int64_t)max_height * w) {
 			used_w = max_width;
-			used_h = max_width * h / w;
+			used_h = replaced_follow(h, max_width, w, inverse);
 			if (used_h < min_height)
 				used_h = min_height;
 		} else {
 			used_h = max_height;
-			used_w = max_height * w / h;
+			used_w = replaced_follow(w, max_height, h, shape);
 			if (used_w < min_width)
 				used_w = min_width;
 		}
 	} else if (narrow && short_) {
 		if ((int64_t)min_width * h <= (int64_t)min_height * w) {
 			used_h = min_height;
-			used_w = min_height * w / h;
+			used_w = replaced_follow(w, min_height, h, shape);
 			if (max_width >= 0 && used_w > max_width)
 				used_w = max_width;
 		} else {
 			used_w = min_width;
-			used_h = min_width * h / w;
+			used_h = replaced_follow(h, min_width, w, inverse);
 			if (max_height >= 0 && used_h > max_height)
 				used_h = max_height;
 		}
@@ -810,22 +1160,22 @@ replaced_limit_ratio(
 		used_h = min_height;
 	} else if (wide) {
 		used_w = max_width;
-		used_h = max_width * h / w;
+		used_h = replaced_follow(h, max_width, w, inverse);
 		if (used_h < min_height)
 			used_h = min_height;
 	} else if (narrow) {
 		used_w = min_width;
-		used_h = min_width * h / w;
+		used_h = replaced_follow(h, min_width, w, inverse);
 		if (max_height >= 0 && used_h > max_height)
 			used_h = max_height;
 	} else if (tall) {
 		used_h = max_height;
-		used_w = max_height * w / h;
+		used_w = replaced_follow(w, max_height, h, shape);
 		if (used_w < min_width)
 			used_w = min_width;
 	} else if (short_) {
 		used_h = min_height;
-		used_w = min_height * w / h;
+		used_w = replaced_follow(w, min_height, h, shape);
 		if (max_width >= 0 && used_w > max_width)
 			used_w = max_width;
 	}

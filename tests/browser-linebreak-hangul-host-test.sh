@@ -71,7 +71,7 @@ check_lines "reg-h2-h2"        "&#xac00;&#xac00;"         2
 check_lines "reg-h3-h2"        "&#xac01;&#xac00;"         2
 check_lines "reg-cjk-cjk"      "&#x6f22;&#x5b57;"         2
 check_lines "reg-kana-kana"    "&#x3042;&#x3044;"         2
-check_lines "reg-kana-small"   "&#x3042;&#x3063;"         1
+check_lines "reg-kana-small"   "&#x3042;&#x3063;"         2
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"

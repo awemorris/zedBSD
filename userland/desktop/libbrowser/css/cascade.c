@@ -1402,6 +1402,7 @@ static int cascade_write_token(struct wb_units *out, const struct css_token *tok
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
+static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
 static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
@@ -1591,6 +1592,7 @@ static int cascade_host_matches(struct css_engine *engine, struct dom_element *e
 static struct dom_element *cascade_previous_element(struct dom_element *element);
 static struct dom_element *cascade_next_element(struct dom_element *element);
 static void cascade_apply(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct css_declaration *declaration);
+static void cascade_svg_side_taken(struct css_style *style, int property);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
@@ -6902,6 +6904,8 @@ cascade_compute(
 	if (error == 0)
 		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
 	if (error == 0)
+		error = cascade_svg_sides(engine, style, matches, list.count, &scratch);
+	if (error == 0)
 		error = cascade_resolve_pending(engine, style, &list, &scratch);
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
@@ -7102,6 +7106,14 @@ cascade_compute(
 		engine->work.apply_tree = applied->tree;
 		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
+
+		/* A presentational hint that gives the width or the height a length holds that side until a later value takes it. */
+		if (applied->context == 0U && applied->declaration->value.kind == CSS_VALUE_LENGTH) {
+			if (applied->declaration->property == CSS_PROP_WIDTH)
+				style->svg_side_hinted |= 1;
+			if (applied->declaration->property == CSS_PROP_HEIGHT)
+				style->svg_side_hinted |= 2;
+		}
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
 		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
@@ -14424,6 +14436,118 @@ cascade_scheme_tokens(
 }
 
 /*
+ * Keeps the pixels an element's width and height attribute hints give through var(), from a unitless number or a length in
+ * px: for an <svg> they are its natural size, whatever the CSS widths say.  A side whose var() gives anything else is marked.
+ */
+static int
+cascade_svg_sides(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count,
+	struct wb_arena *scratch)
+{
+	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	const struct css_declaration *declaration;
+	struct css_parse parse;
+	struct wb_vector tokens;
+	size_t index;
+	size_t made;
+	int side;
+	int error;
+	float pixels;
+
+	/* No side waits for var() until a hint says so. */
+	style->svg_side[0] = 0.0f;
+	style->svg_side[1] = 0.0f;
+	style->svg_side_hinted = 0;
+
+	/* The value parser's context: the heap's names, calculations in the scratch arena. */
+	parse.heap = engine->heap;
+	parse.arena = scratch;
+
+	/* Reads each width and height hint that waits for var(), in cascade order, so the later one of a side wins. */
+	wb_vector_init(&tokens, sizeof(struct css_token));
+	error = 0;
+	for (index = 0; index < count; index++) {
+		/* Only a presentational hint. */
+		if (matches[index].context != 0U)
+			continue;
+		declaration = matches[index].declaration;
+		if (declaration->property != CSS_PROP_PENDING)
+			continue;
+
+		/* Only of a width or a height. */
+		if (declaration->pending_property == CSS_PROP_WIDTH)
+			side = 0;
+		else if (declaration->pending_property == CSS_PROP_HEIGHT)
+			side = 1;
+		else
+			continue;
+
+		/* A side that waits for var() has nothing until its value turns out to be a number or a length. */
+		style->svg_side[side] = -1.0f;
+
+		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
+		wb_vector_clear(&tokens);
+		made = 0;
+		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
+		if (error == ENOMEM)
+			break;
+
+		/* A reference that cannot be substituted gives the side nothing. */
+		if (error != 0) {
+			error = 0;
+			continue;
+		}
+		error = css_parse_property(&parse, CSS_PROP_FLEX_GROW, tokens.items, tokens.count, expanded, &made);
+		if (error == ENOMEM)
+			break;
+
+		/* A number is the pixels. */
+		pixels = 0.0f;
+		if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_NUMBER) {
+			pixels = expanded[0].value.number;
+		} else {
+			/* A value that is no number is read as a length, of which one in pixels counts. */
+			made = 0;
+			error = css_parse_property(&parse, CSS_PROP_WIDTH, tokens.items, tokens.count, expanded, &made);
+			if (error == ENOMEM)
+				break;
+			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX)
+				pixels = expanded[0].value.number;
+		}
+
+		/* Anything else, and a size that is not above nothing, leaves the side marked as given nothing. */
+		if (pixels > 0.0f)
+			style->svg_side[side] = pixels;
+		error = 0;
+	}
+
+	/* The substituted tokens are no longer needed. */
+	wb_vector_release(&tokens);
+
+	/* Reports that there was no memory. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sides hold the pixels the hints gave. */
+	return 0;
+}
+
+/* Takes the width or the height (a physical property) from the presentational hint that held it: a later value sets it. */
+static void
+cascade_svg_side_taken(
+	struct css_style *style,
+	int property)
+{
+	if (property == CSS_PROP_WIDTH)
+		style->svg_side_hinted &= ~1;
+	if (property == CSS_PROP_HEIGHT)
+		style->svg_side_hinted &= ~2;
+}
+
+/*
  * Replaces each declaration that waits for var() in a sorted list of
  * matches by the declarations its value makes once the element's custom
  * properties are substituted (in the scratch arena), in the same place of
@@ -15992,16 +16116,22 @@ cascade_language_declared(
 	return NULL;
 }
 
-/* Tells which css_language a declared language is, by its primary subtag (ASCII folded). */
+/*
+ * Tells which css_language a declared language is, by its primary subtag (ASCII folded): ja, ko, and zh or zho, which may
+ * also end at an underscore.
+ */
 static int
 cascade_language_kind(
 	const struct vm_string *language)
 {
 	uint16_t first;
 	uint16_t second;
+	uint16_t third;
+	uint16_t boundary;
+	size_t end;
 
-	/* Only a two-letter primary subtag names one of the languages that choose the kanji's forms. */
-	if (language->length < 2 || (language->length > 2 && vm_string_at(language, 2) != '-'))
+	/* Only these two- and three-letter primary subtags name a language that matters here. */
+	if (language->length < 2)
 		return CSS_LANGUAGE_DEFAULT;
 	first = vm_string_at(language, 0);
 	second = vm_string_at(language, 1);
@@ -16010,11 +16140,32 @@ cascade_language_kind(
 	if (second >= 'A' && second <= 'Z')
 		second += 'a' - 'A';
 
-	/* Japanese, or Chinese and Korean. */
+	/* Chinese: zh or zho, up to the end, a hyphen or an underscore. */
+	if (first == 'z' && second == 'h') {
+		end = 2;
+		if (language->length > 2) {
+			third = vm_string_at(language, 2);
+			if (third == 'o' || third == 'O')
+				end = 3;
+		}
+		if (language->length > end) {
+			boundary = vm_string_at(language, end);
+			if (boundary != '-' && boundary != '_')
+				return CSS_LANGUAGE_DEFAULT;
+		}
+		return CSS_LANGUAGE_CHINESE;
+	}
+
+	/* Japanese and Korean: the two letters, up to the end or a hyphen. */
+	if (language->length > 2) {
+		boundary = vm_string_at(language, 2);
+		if (boundary != '-')
+			return CSS_LANGUAGE_DEFAULT;
+	}
 	if (first == 'j' && second == 'a')
 		return CSS_LANGUAGE_JAPANESE;
-	if ((first == 'z' && second == 'h') || (first == 'k' && second == 'o'))
-		return CSS_LANGUAGE_OTHER_HAN;
+	if (first == 'k' && second == 'o')
+		return CSS_LANGUAGE_KOREAN;
 	return CSS_LANGUAGE_DEFAULT;
 }
 
@@ -21848,6 +21999,7 @@ cascade_apply(
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+	cascade_svg_side_taken(style, property);
 
 	/* An outline-style the declarations set, other than a revert or a revert-layer that nothing below answers, replaces the focus ring. */
 	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword != 0))
@@ -27394,6 +27546,7 @@ cascade_animation_others(
 			cascade_lock_leave(engine);
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
+				cascade_svg_side_taken(style, cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways));
 				continue;
 			}
 

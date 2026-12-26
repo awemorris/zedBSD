@@ -1714,6 +1714,7 @@ inline_cut_text(
 	int tab;
 	int apart;
 	int class;
+	int chinese;
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
@@ -1726,6 +1727,7 @@ inline_cut_text(
 	wrap_lines = 1;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
 		wrap_lines = 0;
+	chinese = box->style->language == CSS_LANGUAGE_CHINESE;
 
 	/* A new box or font ends the word before it (pieces have one font). */
 	font_changed = memcmp(&font, &cutter->font, sizeof(font));
@@ -1800,9 +1802,9 @@ inline_cut_text(
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
 		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-			opportunity = text_break_keep_all(cutter->previous, code_point);
+			opportunity = text_break_keep_all(cutter->previous, code_point, chinese);
 		else
-			opportunity = text_break_between(cutter->previous, code_point);
+			opportunity = text_break_between(cutter->previous, code_point, chinese);
 		inside = offset < ligature_end;
 		if (continues || inside)
 			opportunity = 0;
@@ -2387,10 +2389,14 @@ inline_wrap_before(
 	int continues)
 {
 	int opportunity;
+	int chinese;
 
 	/* A line starts with the first piece, whatever comes before it. */
 	if (cutter->previous_box == NULL)
 		return 0;
+
+	/* The language of the text before the place decides which marks may begin a line. */
+	chinese = cutter->previous_box->style->language == CSS_LANGUAGE_CHINESE;
 
 	/* A space breaks where its own box lets lines wrap. */
 	if (cutter->space_box != NULL)
@@ -2408,9 +2414,9 @@ inline_wrap_before(
 	if (atomic || cutter->previous_atomic)
 		opportunity = 1;
 	else if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-		opportunity = text_break_keep_all(cutter->previous, first);
+		opportunity = text_break_keep_all(cutter->previous, first, chinese);
 	else
-		opportunity = text_break_between(cutter->previous, first);
+		opportunity = text_break_between(cutter->previous, first, chinese);
 	if (!opportunity)
 		return 0;
 
@@ -2961,7 +2967,7 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
-		if (!letters || offset >= piece->length || text_break_letters(last, code_point)) {
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point, piece->box->style->language == CSS_LANGUAGE_CHINESE)) {
 			fit = offset;
 			fit_width = whole;
 		}
@@ -6778,6 +6784,38 @@ layout_strut(
 		return;
 	*ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
 	*descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+}
+
+/*
+ * The height of a line with nothing on it around a box: the furthest reaches above and below the baseline of the struts of
+ * the inline boxes around the box and of the block containing them, added.
+ */
+layout_unit
+layout_empty_line_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *owner;
+	layout_unit above;
+	layout_unit below;
+	layout_unit over;
+	layout_unit under;
+
+	/* The inline boxes around it, and the first box outside them. */
+	above = 0;
+	below = 0;
+	for (owner = box->parent; owner != NULL; owner = owner->parent) {
+		inline_line_height(tree, owner->style, &over, &under);
+		if (over > above)
+			above = over;
+		if (under > below)
+			below = under;
+		if (owner->kind != LAYOUT_INLINE)
+			break;
+	}
+
+	/* Succeeded: the two reaches together. */
+	return above + below;
 }
 
 /*
