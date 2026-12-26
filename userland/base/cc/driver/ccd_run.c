@@ -489,6 +489,9 @@ open_preprocessor(
 	pp_options->openmp = openmp_in_effect(options);
 	pp_options->warn_unknown_pragmas = (options->warn_unknown_pragmas == 1);
 
+	/* #pragma pack is warned about unless -Wno-pragmas stops it. */
+	pp_options->no_warn_pragmas = options->no_warn_pragmas;
+
 	/* -ffreestanding tells the program that it runs without the C library. */
 	pp_options->freestanding = options->freestanding;
 

@@ -64,6 +64,10 @@
  * 27. .i input with a pragma using N: N is not expanded.
  * 28. 1000 random pragma lines from a fixed-seed xorshift under ASan: no
  *     crash, it ends, BEGIN and END pair up and never nest.
+ *
+ * #pragma pack (warned about unless -Wno-pragmas), numbered in main:
+ * 33-37. every form, the _Pragma operator and a macro of it, a system
+ *     header, the two warning options, and -E.
  */
 
 #include <stdio.h>
@@ -133,6 +137,7 @@ struct run_config {
 	int openmp;
 	int loop_pragmas;
 	int warn_unknown_pragmas;
+	int no_warn_pragmas;
 	int keep_pragmas;
 	int preprocessed;
 	const char *const *options;
@@ -212,6 +217,7 @@ harness_open(
 	harness->options.openmp = config->openmp;
 	harness->options.loop_pragmas = config->loop_pragmas;
 	harness->options.warn_unknown_pragmas = config->warn_unknown_pragmas;
+	harness->options.no_warn_pragmas = config->no_warn_pragmas;
 	harness->options.preprocessed = config->preprocessed;
 
 	/* Adds the directories, in order. */
@@ -533,6 +539,7 @@ tree_setup(void)
 	tree_write(tree_user, "omp.h", "#pragma omp barrier\nHDR\n");
 	tree_write(tree_system, "sys.h", "#pragma foo\nSYSTOK\n");
 	tree_write(tree_system, "sysp.h", "#define SYSP _Pragma(\"foo\")\n#pragma omp barrier\n");
+	tree_write(tree_system, "pack.h", "#pragma pack(1)\nSYSPACK\n");
 }
 
 /*
@@ -1125,6 +1132,65 @@ main(void)
 	config.openmp = 1;
 	run_write(&config, &result);
 	expect_text(&result, "#pragma omp (1)\n#pragma omp parallel num_threads(2)\n", 0, 0);
+
+	/*
+	 * 33. Every form of #pragma pack warns by default, one warning a line.
+	 * Expected from the rule that packing is not carried out: six directive
+	 * lines give six warnings and the token after them passes.
+	 */
+	config_init(&config, "#pragma pack(1)\n#pragma pack(push)\n#pragma pack(push, 4)\n#pragma pack(pop)\n#pragma pack()\n#pragma pack\nx\n");
+	run_tokens(&config, &result);
+	expect_text(&result, "x", 0, 6);
+	CHECK(has_message(&result, "#pragma pack ignored: the layout of structures and unions is not packed"));
+
+	/*
+	 * 34. The same from the _Pragma operator, written in the text or in a macro.
+	 * Expected from the rule that _Pragma is a #pragma line: one warning each.
+	 */
+	config_init(&config, "_Pragma(\"pack(1)\") x\n");
+	run_tokens(&config, &result);
+	expect_text(&result, "x", 0, 1);
+	config_init(&config, "#define PACKED _Pragma(\"pack(push, 1)\")\nPACKED y\n");
+	run_tokens(&config, &result);
+	expect_text(&result, "y", 0, 1);
+
+	/*
+	 * 35. In a system header a pack line warns too.
+	 * Expected from the same rule: the layout there changes as silently.
+	 */
+	config_init(&config, "#include <pack.h>\n");
+	config.system_dirs = system_dirs;
+	config.system_count = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "SYSPACK", 0, 1);
+
+	/*
+	 * 36. -Wno-pragmas stops the warning, and -Wunknown-pragmas still reports
+	 * the line as before.
+	 * Expected from the two options' rules: none; then the pack warning and
+	 * the unknown one; then the unknown one alone.
+	 */
+	config_init(&config, "#pragma pack(1)\n_Pragma(\"pack()\") x\n");
+	config.no_warn_pragmas = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "x", 0, 0);
+	config_init(&config, "#pragma pack(1)\nx\n");
+	config.warn_unknown_pragmas = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "x", 0, 2);
+	CHECK(has_message(&result, "unknown pragma ignored"));
+	config.no_warn_pragmas = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK(has_message(&result, "unknown pragma ignored"));
+
+	/*
+	 * 37. -E keeps the line for the compiler of its output, which warns then.
+	 * Expected from the rule that -E lays nothing out: no warning.
+	 */
+	config_init(&config, "#pragma pack(1)\n_Pragma(\"pack\")\nint x;\n");
+	run_write(&config, &result);
+	expect_text(&result, "#pragma pack(1)\n#pragma pack\nint x;\n", 0, 0);
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_pp_omp");

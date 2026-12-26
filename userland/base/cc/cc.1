@@ -949,6 +949,20 @@ The last of the two options wins.
 .B \-Wno-unknown-pragmas
 Do not warn about unknown pragma lines.
 .TP
+.B \-Wpragmas
+Warn about each
+.B "#pragma pack"
+line, whose packing is not carried out.
+This is the default.
+The last of this option and
+.B \-Wno-pragmas
+wins.
+.TP
+.B \-Wno-pragmas
+Do not warn about
+.B "#pragma pack"
+lines.
+.TP
 .BI \-Wframe-larger-than= bytes
 Warn about each function whose stack frame is larger than
 .IR bytes ,
@@ -3254,6 +3268,23 @@ without its
 and a
 .B target
 without a string are ignored with a warning.
+.PP
+.B "#pragma pack"
+in any form is not carried out: the structures and unions after it are laid
+out as without it.
+Every such line, in a system header too, draws the warning
+.RB \(lq "#pragma pack ignored: the layout of structures and unions is not packed" \(rq
+unless
+.B \-Wno-pragmas
+or
+.B \-w
+is given; under
+.B \-Werror
+it is an error.
+The
+.B packed
+attribute packs a structure.
+.PP
 Every other pragma, including those whose first word is
 .B omp
 and
