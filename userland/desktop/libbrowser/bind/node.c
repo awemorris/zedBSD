@@ -649,6 +649,10 @@ node_notify_owned_script(
 	view = document->view;
 	if (view == NULL || view->detached || !view->owned || !dom_is_connected(node->parent))
 		return 0;
+
+	/* A script waiting for its parser's turn is the parser's to run. */
+	if ((node->parent->flags & DOM_NODE_PARSER_CREATED) != 0)
+		return 0;
 	return bind_run_inline_script_at(view, (struct dom_element *)node->parent, 1U, 1U);
 }
 

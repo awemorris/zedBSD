@@ -1484,6 +1484,8 @@ void page_pdf_resume(struct page *page);
 int page_pdf_lost(const struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
+/* Runs the scripts and meta pragmas of an XML document of a window in document order, each script through the hook (context is the hook's). */
+int page_xml_scripts_run(struct bind_window *window, struct dom_document *document, html_script_hook hook, void *context);
 /* Tells whether the path of an about: URL is about:blank's. */
 int page_path_blank(const char *path);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
