@@ -25,6 +25,9 @@
 #include <stdint.h>
 
 #include <hal/hal.h>
+#if CONFIG_DRIVER_FDT_GHCI
+#include "drivers/gpu/ghci/fdt-attach.h"
+#endif
 #include <drivers/disklabel/disklabel.h>
 #include <drivers/generic/fdt.h>
 #include <drivers/generic/ramdisk.h>
@@ -101,6 +104,9 @@ static int publish_ramdisk(void);
 #if CONFIG_DRIVER_MP1_SDIO
 static void attach_sd_card(void);
 #endif
+#if CONFIG_DRIVER_FDT_GHCI
+static void attach_gpu(void);
+#endif
 static void console_uart_putc(int character);
 
 /*
@@ -162,6 +168,11 @@ kern_platform_init(
 	/* Without the ramdisk the board has no boot device. */
 	if (error != 0)
 		return 0;
+#endif
+
+#if CONFIG_DRIVER_FDT_GHCI
+	/* Starts the GPU the device tree describes, after the disks. */
+	attach_gpu();
 #endif
 
 	/* Describes the boot device the handoff names. */
@@ -335,6 +346,20 @@ kern_platform_panic_reset(
 	for (;;)
 		hal_halt();
 }
+
+#if CONFIG_DRIVER_FDT_GHCI
+/*
+ * Stops the GPU before a shutdown or reboot, so that it no longer reads or
+ * writes memory when the machine resets.
+ */
+void
+kern_platform_shutdown_prepare(
+	void)
+{
+	/* The display, the interrupts and the processor of the GPU stop. */
+	drv_ghci_fdt_shutdown();
+}
+#endif
 
 /*
  * Opens the device tree the hardware layer kept.
@@ -524,5 +549,30 @@ attach_sd_card(
 
 	/* Succeeded: the card is a disk. */
 	kern_logf("mp1: SD card is %s\n", sd_card->d_name);
+}
+#endif
+
+#if CONFIG_DRIVER_FDT_GHCI
+/*
+ * Starts the GPU the device tree describes.
+ *
+ * A tree without one, or with it switched off, says nothing; a GPU that does
+ * not start is reported and leaves the board without it.  The boot goes on
+ * either way.
+ */
+static void
+attach_gpu(
+	void)
+{
+	int error;
+
+	/* Without the tree there is no GPU to find. */
+	if (!tree_open)
+		return;
+
+	/* Starts the GPU. */
+	error = drv_ghci_fdt_attach(&tree);
+	if (error != 0 && error != ENOENT)
+		kern_logf("mp1: no GPU (%d)\n", error);
 }
 #endif
