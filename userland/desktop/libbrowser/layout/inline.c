@@ -3683,6 +3683,7 @@ inline_finish_pieces(
 	struct layout_line line;
 	struct layout_fragment *fragment;
 	struct inline_reach *reach;
+	struct inline_reach strut;
 	struct inline_align_node node_room[INLINE_ALIGN_ROOM];
 	struct inline_align_node *nodes;
 	struct text_metrics metrics;
@@ -3691,6 +3692,7 @@ inline_finish_pieces(
 	struct css_length saved_line_height;
 	struct css_style *written;
 	const struct layout_box *marker_owner;
+	const struct layout_box *ruby;
 	const struct css_style *marker_style;
 	layout_unit above;
 	layout_unit below;
@@ -3833,10 +3835,21 @@ inline_finish_pieces(
 			continue;
 		}
 
-		/* The room beside a ruby's base reaches nowhere: its annotation is placed when the line is aligned. */
+		/*
+		 * The room beside a ruby's base reaches nowhere: its annotation is placed when the line is aligned.  It does
+		 * not keep the line up to the baseline either, where the ruby's own strut stops short of that.
+		 */
 		if (pieces[index].edge == LAYOUT_EDGE_RUBY_GAP || pieces[index].edge == LAYOUT_EDGE_RUBY) {
-			if (pieces[index].edge == LAYOUT_EDGE_RUBY)
+			ruby = pieces[index].box;
+			if (pieces[index].edge == LAYOUT_EDGE_RUBY) {
 				ruby_count++;
+				ruby = ruby->parent;
+			}
+			inline_box_strut(tree, box, first_line ? box->first_line_style : NULL, ruby, &strut);
+			if (strut.above < 0)
+				reach[line.fragment_count - 1U].above = strut.above;
+			if (strut.below < 0)
+				reach[line.fragment_count - 1U].below = strut.below;
 			x += pieces[index].width;
 			continue;
 		}
@@ -4122,9 +4135,9 @@ inline_finish_pieces(
 		}
 	}
 
-	/* What an annotation under the line reaches past its bottom. */
+	/* What an annotation under the line reaches past its bottom, which a small line height puts above the baseline. */
 	line.ruby_under = 0;
-	if (ruby_under > below)
+	if (ruby_under > 0 && ruby_under > below)
 		line.ruby_under = ruby_under - below;
 	line.y = *cursor + push;
 	*cursor = line.y + line.height;
@@ -4505,6 +4518,7 @@ inline_ruby_push(
 	layout_unit *push)
 {
 	layout_unit room;
+	layout_unit past;
 	layout_unit top;
 	layout_unit bottom;
 	layout_unit reach;
@@ -4512,9 +4526,14 @@ inline_ruby_push(
 	int found;
 	int error;
 
-	/* Nothing is over this line, and nothing under the line above. */
+	/* What is over the line past its top (nothing without an annotation, even when a small line height puts the top under the baseline). */
 	*push = 0;
-	if (over <= line->baseline && (above == NULL || above->ruby_under <= 0))
+	past = 0;
+	if (over > 0 && over > line->baseline)
+		past = over - line->baseline;
+
+	/* Nothing is over this line, and nothing under the line above. */
+	if (past == 0 && (above == NULL || above->ruby_under <= 0))
 		return 0;
 
 	/* The room over the line: under the text of the line above, or the block's own over its first line. */
@@ -4533,8 +4552,8 @@ inline_ruby_push(
 		room = 0;
 
 	/* What the room does not take moves the line down. */
-	if (over - line->baseline > room)
-		*push = over - line->baseline - room;
+	if (past > room)
+		*push = past - room;
 
 	/* The room this line leaves over its text, for the annotations under the line above. */
 	if (above == NULL || above->ruby_under <= 0)
@@ -6788,7 +6807,8 @@ layout_strut(
 
 /*
  * The height of a line with nothing on it around a box: the furthest reaches above and below the baseline of the struts of
- * the inline boxes around the box and of the block containing them, added.
+ * the inline boxes around the box and of the block containing them, added.  A line height smaller than the glyphs puts one
+ * of a strut's reaches on the other side of the baseline (it is negative), so the first strut is taken as it is.
  */
 layout_unit
 layout_empty_line_height(
@@ -6800,16 +6820,19 @@ layout_empty_line_height(
 	layout_unit below;
 	layout_unit over;
 	layout_unit under;
+	int held;
 
 	/* The inline boxes around it, and the first box outside them. */
 	above = 0;
 	below = 0;
+	held = 0;
 	for (owner = box->parent; owner != NULL; owner = owner->parent) {
 		inline_line_height(tree, owner->style, &over, &under);
-		if (over > above)
+		if (!held || over > above)
 			above = over;
-		if (under > below)
+		if (!held || under > below)
 			below = under;
+		held = 1;
 		if (owner->kind != LAYOUT_INLINE)
 			break;
 	}
