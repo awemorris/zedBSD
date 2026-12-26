@@ -55,6 +55,10 @@ const char *sudo_test_group_file = "/nonexistent/group";
 const char *sudo_test_memory = "/nonexistent/memory";
 uid_t sudo_test_owner;
 
+/* The file of rules (none, until a test writes one) and the program that may repair it. */
+const char *sudo_test_sudoers = "/nonexistent/sudoers";
+const char *sudo_test_repair = "/nonexistent/visudo";
+
 static int checks;
 static int failures;
 static const char *work;
@@ -77,7 +81,8 @@ static int test_setpgid_error;
 static int test_become_error;
 static uid_t test_effective;
 static uint32_t test_terminal;
-static pid_t test_session;		/* 0: nothing is remembered */
+static pid_t test_session;		/* with a terminal, 0: nothing is remembered */
+static pid_t test_parent;		/* without one, 0: nothing is remembered */
 static long test_clock;			/* the monotonic clock, seconds */
 static int test_clock_fails;
 static int test_clock_reads;		/* how often the clock was read */
@@ -124,8 +129,16 @@ static void test_hidden(void);
 static void test_memory(void);
 static void memory_clear(void);
 static int memory_has(long session);
+static int memory_has_name(const char *name);
+static void test_memory_parent(void);
+static void test_rules_settings(void);
 static void test_command_find(void);
 static void test_account_core(void);
+static void test_rules(void);
+static void test_rules_password(void);
+static void test_rules_broken(void);
+static void rules_write(const char *text);
+static void rules_remove(void);
 
 int
 main(int argc, char **argv)
@@ -161,8 +174,13 @@ main(int argc, char **argv)
 	test_others();
 	test_hidden();
 	test_memory();
+	test_memory_parent();
 	test_command_find();
 	test_account_core();
+	test_rules();
+	test_rules_password();
+	test_rules_settings();
+	test_rules_broken();
 	printf("sudo-flow-host-test: %d checks, %d failures\n", checks, failures);
 	if (failures != 0) {
 		printf("sudo-flow-host-test: FAIL\n");
@@ -237,6 +255,7 @@ reset(void)
 	test_effective = 1000;
 	test_terminal = 0x8801U;
 	test_session = 0;
+	test_parent = 0;
 	test_clock = 1000;
 	test_clock_fails = 0;
 	test_clock_reads = 0;
@@ -637,11 +656,13 @@ test_commands(void)
 
 	truth = directory_of("/bin/true");
 
-	/* Not found: said, not logged, no password. */
+	/* Not found: logged as a refusal, then said; no password and no pause. */
 	reset();
 	CHECK(RUN("no-such-command-here", "x") == 1);
-	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
 	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], expected_log("kei : refused (command not found) ; |USER=root ; COMMAND=no-such-command-here x"));
 
 	/* The typed word is argv[0]; the path found is run and logged, its arguments escaped. */
 	reset();
@@ -743,6 +764,8 @@ test_shells(void)
 	CHECK_TEXT(exec_path, "/bin/sh");
 	CHECK(RUN("-u", "rel", "-s") == 1);
 	CHECK_TEXT(errors, "sudo: the shell of rel is not an absolute path\n");
+	CHECK(log_count == 1 && strstr(logs[0], "kei : refused (the shell of rel is not an absolute path) ; ") != NULL);
+	CHECK(strstr(logs[0], "USER=rel ; COMMAND=sh") != NULL);
 }
 
 /* What needs no run. */
@@ -836,8 +859,9 @@ test_hidden(void)
 	/* A member of wheel is told, before any password. */
 	reset();
 	CHECK(RUN(tool) == 1);
-	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
 	CHECK(strncmp(errors, "sudo: cannot look for the command: ", 35) == 0 || geteuid() == 0);
+	CHECK(strstr(logs[0], "kei : refused (cannot look for the command: ") != NULL || geteuid() == 0);
 	(void)chmod(directory, 0755);
 }
 
@@ -1020,13 +1044,13 @@ test_memory(void)
 	CHECK(RUN("true") == 1);
 	CHECK_TEXT(events, asked);
 
-	/* The record is 24 bytes and has no password in it. */
-	(void)snprintf(path, sizeof(path), "%s/1000.4242", sudo_test_memory);
+	/* The record is 32 bytes and has no password in it. */
+	(void)snprintf(path, sizeof(path), "%s/1000.t.4242", sudo_test_memory);
 	file = fopen(path, "r");
 	size = file == NULL ? 0U : fread(bytes, 1U, sizeof(bytes), file);
 	if (file != NULL)
 		(void)fclose(file);
-	CHECK(size == 24U && memmem(bytes, size, "secret", 6U) == NULL);
+	CHECK(size == 32U && memmem(bytes, size, "secret", 6U) == NULL);
 
 	/* -S reads the password all the same; -S -n cannot, so it is refused. */
 	CHECK(RUN("-S", "true") == 1);
@@ -1120,7 +1144,7 @@ test_memory(void)
 	test_session = 4243;
 	CHECK(RUN("true") == 1);
 	test_session = 4242;
-	(void)snprintf(path, sizeof(path), "%s/1000.4242", sudo_test_memory);
+	(void)snprintf(path, sizeof(path), "%s/1000.t.4242", sudo_test_memory);
 	CHECK(unlink(path) == 0 && mkdir(path, 0700) == 0);
 	(void)snprintf(told, sizeof(told), "sudo: cannot forget the memory in /run/sudo: %s\n", strerror(EISDIR));
 	CHECK(RUN("-k") == 1);
@@ -1195,7 +1219,7 @@ test_memory(void)
 	CHECK(RUN("-n", "true") == 1);
 	CHECK_TEXT(events, unasked);
 
-	/* Without a session, a terminal or a clock nothing is remembered. */
+	/* With a terminal and no session, without both, or without a clock nothing is remembered. */
 	reset();
 	memory_clear();
 	CHECK(RUN("true") == 1);
@@ -1265,14 +1289,547 @@ memory_clear(void)
 	(void)rmdir(sudo_test_memory);
 }
 
-/* Whether the record of kei's session is there. */
+/* Whether the record of kei's session on a terminal is there. */
 static int
 memory_has(long session)
 {
+	char name[64];
+
+	(void)snprintf(name, sizeof(name), "1000.t.%ld", session);
+	return memory_has_name(name);
+}
+
+/* Whether a file of the memory is there. */
+static int
+memory_has_name(const char *name)
+{
 	char path[8192];
 
-	(void)snprintf(path, sizeof(path), "%s/1000.%ld", sudo_test_memory, session);
+	(void)snprintf(path, sizeof(path), "%s/%s", sudo_test_memory, name);
 	return access(path, F_OK) == 0;
+}
+
+/* Without a terminal the parent process is remembered, apart from a terminal's record of the same number. */
+static void
+test_memory_parent(void)
+{
+	const char *asked = "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec";
+	const char *unasked = "prepare;openlog;shadow;log;become;closelog;before;exec";
+	const char *required = "sudo: a password is required\n";
+
+	/* A terminal's record does not stand for a parent of the same number. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	CHECK(memory_has(4242));
+	test_terminal = 0;
+	test_parent = 4242;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* The parent is asked once, whatever the session; another parent is asked. */
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(memory_has_name("1000.p.4242") && memory_has(4242));
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(strstr(logs[0], "METHOD=remembered") != NULL);
+	test_session = 77;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	test_parent = 4343;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	test_parent = 4242;
+
+	/* -S reads the password all the same. */
+	CHECK(RUN("-S", "true") == 1);
+	CHECK_TEXT(events, asked);
+
+	/* -k alone removes this parent's alone; -K every kind. */
+	test_parent = 4343;
+	CHECK(RUN("true") == 1);
+	test_parent = 4242;
+	CHECK(RUN("-k") == 0);
+	CHECK_TEXT(events, "prepare;openlog");
+	CHECK(!memory_has_name("1000.p.4242") && memory_has_name("1000.p.4343") && memory_has(4242));
+	CHECK(RUN("-K") == 0);
+	CHECK(!memory_has_name("1000.p.4343") && !memory_has(4242));
+
+	/* No parent known, or a kernel that would not say: nothing is remembered. */
+	test_parent = 0;
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	test_parent = 4242;
+	test_terminal_error = EIO;
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(!memory_has_name("1000.p.4242"));
+	memory_clear();
+}
+
+/* Makes the file of rules this text, mode 0440. */
+static void
+rules_write(const char *text)
+{
+	static char path[4096];
+
+	(void)snprintf(path, sizeof(path), "%s/flow-sudoers", work);
+	(void)unlink(path);
+	write_file(path, text, strlen(text), 0440);
+	sudo_test_sudoers = path;
+}
+
+/* No file of rules again. */
+static void
+rules_remove(void)
+{
+	sudo_test_sudoers = "/nonexistent/sudoers";
+}
+
+/* A file of rules: who may run what, the refusals, -l, -v, the shell and the settings. */
+static void
+test_rules(void)
+{
+	const char *truth;
+	const char *falsity;
+	char text[8192];
+	char expected[8192];
+	char directory[4096];
+	char tool[8192];
+
+	truth = directory_of("/bin/true");
+	falsity = directory_of("/bin/false");
+	memory_clear();
+
+	/* The file alone says who: guest may, kei of wheel may not. */
+	rules_write("root ALL=ALL\nguest ALL=(root) /bin/true\n");
+	reset();
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec");
+	CHECK_TEXT(exec_path, truth);
+	CHECK(became.uid == 0);
+	CHECK(RUN("false") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	(void)snprintf(expected, sizeof(expected), "sudo: guest may not run %s as root on host1.example.org; this is logged\n",
+	    falsity);
+	CHECK_TEXT(errors, expected);
+	CHECK_TEXT(logs[0], expected_log("guest : refused (not allowed) ; |USER=root ; COMMAND=%s", falsity));
+	CHECK(RUN("-u", "kei", "true") == 1);
+	CHECK(exec_path[0] == '\0' && strstr(logs[0], "guest : refused (not allowed) ; ") != NULL);
+	reset();
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	CHECK(exec_path[0] == '\0');
+
+	/* A command not found is said so to everyone, without a pause, under a rule of theirs or not. */
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("no-such-command-here") == 1);
+	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], expected_log("guest : refused (command not found) ; |USER=root ; COMMAND=no-such-command-here"));
+	reset();
+	CHECK(RUN("-n", "no-such-command-here") == 1);
+	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
+	CHECK(RUN("-l", "no-such-command-here") == 1);
+	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
+	CHECK(output[0] == '\0');
+	CHECK(log_count == 1 && strstr(logs[0], "kei : refused (command not found) ; ") != NULL);
+	rules_write("kei ALL=ALL\n");
+	CHECK(RUN("no-such-command-here") == 1);
+	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
+
+	/* A command that is there is still refused to one without a rule for it. */
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("true") == 1);
+	CHECK(strstr(errors, "guest may not run ") != NULL);
+
+	/* Another reason is told only to those who may run any: a relative shell of the target. */
+	rules_write("kei ALL=(rel) /bin/true\n");
+	reset();
+	CHECK(RUN("-u", "rel", "-s") == 1);
+	CHECK(strstr(errors, "kei may not run ") != NULL && strstr(errors, "is not an absolute path") == NULL);
+	rules_write("kei ALL=(rel) ALL\n");
+	CHECK(RUN("-u", "rel", "-s") == 1);
+	CHECK_TEXT(errors, "sudo: the shell of rel is not an absolute path\n");
+	CHECK(log_count == 1 && strstr(logs[0], "kei : refused (the shell of rel is not an absolute path) ; ") != NULL);
+
+	/* -v and -l need a rule that names the caller. */
+	rules_write("guest ALL=(root) /bin/true\n");
+	reset();
+	CHECK(RUN("-v") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	CHECK_TEXT(errors, "sudo: kei may not run sudo on host1.example.org; this is logged\n");
+	CHECK(RUN("-l") == 1);
+	CHECK(output[0] == '\0');
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("-v") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow");
+	CHECK(RUN("-l") == 0);
+	CHECK_TEXT(output, "User guest may run the following commands on host1.example.org:\n    (root) /bin/true\n");
+	CHECK(RUN("-l", "true") == 0);
+	(void)snprintf(expected, sizeof(expected), "%s\n", truth);
+	CHECK_TEXT(output, expected);
+	CHECK(RUN("-l", "false") == 1);
+	CHECK(output[0] == '\0' && errors[0] == '\0');
+	CHECK(strstr(logs[0], "guest : refused (not allowed) ; ") != NULL);
+
+	/* The variables are the caller's to choose only under a rule for ALL. */
+	rules_write("guest ALL=(root) /bin/true\nkei ALL=ALL\n");
+	reset();
+	CHECK(RUN("LD_X=1", "true") == 1);
+	CHECK(strstr(exec_environment, "\nLD_X=1\n") != NULL);
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("LANG=C", "true") == 1);
+	CHECK(strstr(exec_environment, "\nLANG=C\n") != NULL);
+	CHECK(RUN("LD_X=1", "true") == 1);
+	CHECK_TEXT(errors, "sudo: may not set LD_X\n");
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-E", "true") == 1);
+	CHECK_TEXT(errors, "sudo: you may not preserve the environment\n");
+	CHECK(exec_path[0] == '\0');
+
+	/* The shell is matched as a command, and -g by its own run-as list. */
+	rules_write("guest ALL=/bin/sh\nkei ALL=(:video) /bin/true\n");
+	CHECK(RUN("-s") == 1);
+	CHECK_TEXT(exec_path, directory_of("/bin/sh"));
+	reset();
+	CHECK(RUN("-g", "video", "true") == 1);
+	CHECK(became.uid == 1000 && became.gid == 44);
+	CHECK(RUN("true") == 1);
+	CHECK(exec_path[0] == '\0');
+
+	/* secure_path is where commands are looked for, and the PATH of the command. */
+	(void)snprintf(directory, sizeof(directory), "%s/rules-bin", work);
+	(void)mkdir(directory, 0755);
+	(void)snprintf(tool, sizeof(tool), "%s/rules-tool", directory);
+	write_file(tool, "x", 1U, 0755);
+	(void)snprintf(text, sizeof(text), "Defaults secure_path=\"%s\"\nkei ALL=ALL\n", directory);
+	rules_write(text);
+	reset();
+	CHECK(RUN("rules-tool") == 1);
+	CHECK_TEXT(exec_path, directory_of(tool));
+	(void)snprintf(expected, sizeof(expected), "\nPATH=%s\n", directory);
+	CHECK(strstr(exec_environment, expected) != NULL);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(errors, "sudo: true: command not found\n");
+
+	/* A lookup that fails refuses, whatever another line allows. */
+	rules_write("%broken ALL=!ALL\nkei ALL=ALL\n");
+	reset();
+	CHECK(RUN("true") == 1);
+	(void)snprintf(expected, sizeof(expected), "sudo: cannot apply %s: %s\n", sudo_test_sudoers, strerror(EMFILE));
+	CHECK_TEXT(errors, expected);
+	CHECK(strstr(events, "prompt") == NULL && strstr(events, "exec") == NULL);
+	rules_remove();
+}
+
+/* NOPASSWD: asks nothing and writes no memory, and the settings of the memory's time. */
+static void
+test_rules_password(void)
+{
+	const char *unasked = "prepare;openlog;shadow;log;become;closelog;before;exec";
+	const char *asked = "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec";
+	const char *required = "sudo: a password is required\n";
+
+	/* A run by NOPASSWD: is not asked, and leaves no memory. */
+	rules_write("kei ALL=NOPASSWD: /bin/true, PASSWD: /bin/false\n");
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(strstr(logs[0], "METHOD=none") != NULL);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("-n", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+	CHECK(RUN("-S", "true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(RUN("-k", "true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(RUN("-n", "false") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* Nor does it make an older one last longer. */
+	CHECK(RUN("false") == 1);
+	CHECK_TEXT(events, asked);
+	test_clock += 200;
+	CHECK(RUN("true") == 1);
+	test_clock += 200;
+	CHECK(RUN("-n", "false") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* -l asks nothing when one spec has NOPASSWD:, -v only when all of them have it. */
+	memory_clear();
+	CHECK(RUN("-l") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK_TEXT(output,
+	    "User kei may run the following commands on host1.example.org:\n"
+	    "    (root) NOPASSWD: /bin/true\n"
+	    "    (root) /bin/false\n");
+	CHECK(RUN("-n", "-v") == 1);
+	CHECK_TEXT(errors, required);
+	rules_write("kei ALL=NOPASSWD: /bin/true, /bin/false\n");
+	CHECK(RUN("-v") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK(!memory_has(4242));
+
+	/* It lets a locked account through, never an expired one. */
+	test_shadow_hash = "!";
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	test_shadow_expire = 1;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK(exec_path[0] == '\0');
+
+	/* timestamp_timeout: 0 asks every time, 1 is a minute. */
+	rules_write("Defaults timestamp_timeout=0\nkei ALL=ALL\n");
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(!memory_has(4242));
+	rules_write("Defaults timestamp_timeout=-1\nkei ALL=ALL\n");
+	CHECK(RUN("true") == 1);
+	test_clock += 1000000;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+	memory_clear();
+	rules_write("Defaults timestamp_timeout=1\nkei ALL=ALL\n");
+	CHECK(RUN("true") == 1);
+	test_clock += 59;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+	test_clock += 60;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	memory_clear();
+	rules_remove();
+}
+
+/* The settings of authentication and of the places of the memory, and a file of rules that is a link. */
+static void
+test_rules_settings(void)
+{
+	const char *unasked = "prepare;openlog;shadow;log;become;closelog;before;exec";
+	const char *asked = "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec";
+	const char *required = "sudo: a password is required\n";
+	static char link[4096];
+	static char nothing[4096];
+	static char absent[4096];
+	char told[8192];
+
+	/* !authenticate makes a command without a tag ask nothing, wherever the line stands; PASSWD: still asks. */
+	rules_write("kei ALL=/bin/true, PASSWD: /bin/false\nDefaults !authenticate\n");
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(strstr(logs[0], "METHOD=none") != NULL);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("-n", "false") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* -v asks nothing when every command is without a password; a later authenticate asks again. */
+	rules_write("Defaults !authenticate\nkei ALL=ALL\n");
+	CHECK(RUN("-v") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK(!memory_has(4242));
+	rules_write("Defaults !authenticate\nDefaults authenticate\nkei ALL=ALL\n");
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* !timestamp_timeout asks every time. */
+	rules_write("Defaults !timestamp_timeout\nkei ALL=ALL\n");
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(!memory_has(4242));
+
+	/* !tty_tickets: one memory for the user, from any terminal or none. */
+	rules_write("Defaults !tty_tickets\nkei ALL=ALL\n");
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(memory_has_name("1000.u.0") && !memory_has(4242));
+	test_terminal = 0x8802U;
+	test_session = 4243;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+	test_terminal = 0;
+	test_parent = 77;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	test_terminal_error = EIO;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	test_terminal_error = 0;
+	CHECK(RUN("-k") == 0);
+	CHECK(!memory_has_name("1000.u.0"));
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* Without !tty_tickets, or after a later tty_tickets, the user's one is not used. */
+	CHECK(RUN("true") == 1);
+	CHECK(memory_has_name("1000.u.0"));
+	test_terminal = 0x8801U;
+	rules_write("kei ALL=ALL\n");
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	rules_write("Defaults !tty_tickets\nDefaults tty_tickets\nkei ALL=ALL\n");
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* A link to a good file is followed; a link to nothing is wrong, not the absent file's rule. */
+	rules_write("guest ALL=(root) /bin/true\n");
+	(void)snprintf(link, sizeof(link), "%s/flow-sudoers-link", work);
+	(void)unlink(link);
+	CHECK(symlink(sudo_test_sudoers, link) == 0);
+	sudo_test_sudoers = link;
+	reset();
+	memory_clear();
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+	(void)unlink(link);
+	(void)snprintf(absent, sizeof(absent), "%s/flow-sudoers-absent", work);
+	CHECK(symlink(absent, link) == 0);
+	(void)snprintf(nothing, sizeof(nothing), "%s/flow-sudoers-link", work);
+	sudo_test_sudoers = nothing;
+	reset();
+	CHECK(RUN("true") == 1);
+	(void)snprintf(told, sizeof(told),
+	    "sudo: %s: it is a link to a file that is not there\n"
+	    "sudo: no command is allowed until it is corrected; run \"sudo visudo\"\n", nothing);
+	CHECK_TEXT(errors, told);
+	CHECK(exec_path[0] == '\0');
+	(void)unlink(link);
+	rules_remove();
+	memory_clear();
+}
+
+/* A wrong file of rules permits visudo to wheel and nothing else; one that cannot be read, nothing. */
+static void
+test_rules_broken(void)
+{
+	const char *truth;
+	const char *repair;
+	static char directory[4096];
+	static char program[8192];
+	char told[8192];
+	char expected[16384];
+	char reason[16384];
+
+	truth = directory_of("/bin/true");
+	(void)snprintf(directory, sizeof(directory), "%s/rules-repair", work);
+	(void)mkdir(directory, 0755);
+	(void)snprintf(program, sizeof(program), "%s/visudo", directory);
+	write_file(program, "x", 1U, 0755);
+	sudo_test_repair = program;
+	repair = directory_of(program);
+
+	/* A memory from before the file was broken. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	CHECK(memory_has(4242));
+	rules_write("kei ALL=ALL\nkei ALL=reboot\n");
+	(void)snprintf(told, sizeof(told), "%s:2: expected a command: ALL or an absolute path", sudo_test_sudoers);
+	(void)snprintf(reason, sizeof(reason), "sudoers broken: %s", told);
+
+	/* Not of wheel: refused, the repair too. */
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	(void)snprintf(expected, sizeof(expected), "sudo: %s\nsudo: no command is allowed until it is corrected\n", told);
+	CHECK_TEXT(errors, expected);
+	CHECK_TEXT(logs[0], expected_log("guest : refused (%s) ; |USER=root ; COMMAND=%s", reason, truth));
+	CHECK(RUN(program) == 1);
+	CHECK(exec_path[0] == '\0');
+
+	/* Of wheel: told how to mend it, and visudo alone runs, after the password, the memory left alone. */
+	reset();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	(void)snprintf(expected, sizeof(expected),
+	    "sudo: %s\nsudo: no command is allowed until it is corrected; run \"sudo visudo\"\n", told);
+	CHECK_TEXT(errors, expected);
+	CHECK(RUN(program) == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec");
+	CHECK_TEXT(exec_path, repair);
+	(void)snprintf(expected, sizeof(expected), "sudo: %s\n", told);
+	CHECK(strncmp(errors, expected, strlen(expected)) == 0 && strstr(errors, "no command is allowed") == NULL);
+	CHECK(strstr(logs[0], "METHOD=password") != NULL);
+	memory_clear();
+	CHECK(RUN(program) == 1);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("-n", program) == 1);
+	CHECK(exec_path[0] == '\0');
+
+	/* Nothing added to it. */
+	CHECK(RUN(program, "-c") == 1);
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-u", "guest", program) == 1);
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-g", "video", program) == 1);
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("A=1", program) == 1);
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-E", program) == 1);
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-s", program) == 1);
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-l") == 1);
+	CHECK(output[0] == '\0');
+	CHECK(RUN("-v") == 1);
+	CHECK(strstr(events, "prompt") == NULL);
+
+	/* root goes on as ever. */
+	test_uid = 0;
+	test_gid = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(exec_path, truth);
+
+	/* A file that cannot be read: nothing for anyone but root, the repair neither. */
+	if (geteuid() != 0) {
+		rules_write("kei ALL=ALL\n");
+		(void)chmod(sudo_test_sudoers, 0);
+		reset();
+		CHECK(RUN(program) == 1);
+		CHECK_TEXT(events, "prepare;openlog;shadow;log");
+		(void)snprintf(expected, sizeof(expected), "sudo: cannot read %s: %s\n", sudo_test_sudoers, strerror(EACCES));
+		CHECK_TEXT(errors, expected);
+		CHECK(exec_path[0] == '\0');
+		test_uid = 0;
+		test_gid = 0;
+		CHECK(RUN("true") == 1);
+		CHECK_TEXT(exec_path, truth);
+		(void)chmod(sudo_test_sudoers, 0440);
+	}
+	rules_remove();
+	sudo_test_repair = "/nonexistent/visudo";
+	memory_clear();
 }
 
 /* The stand-ins. */
@@ -1286,6 +1843,7 @@ process_prepare(struct sudo_caller *caller)
 	caller->gid = test_gid;
 	caller->terminal = test_terminal;
 	caller->session = test_session;
+	caller->parent = test_parent;
 	if (test_terminal_error != 0) {
 		caller->terminal = 0;
 		caller->session = 0;
@@ -1406,6 +1964,11 @@ test_getgrnam_r(const char *name, struct group *entry, char *buffer, size_t size
 {
 	(void)buffer;
 	(void)size;
+
+	/* A group whose lookup fails. */
+	*result = NULL;
+	if (strcmp(name, "broken") == 0)
+		return EMFILE;
 	return fill_group(name, 0, 1, entry, result);
 }
 
@@ -1573,7 +2136,7 @@ test_clock_gettime(clockid_t clock, struct timespec *time)
 	CHECK(clock == CLOCK_MONOTONIC);
 	test_clock_reads++;
 	if (test_clock_reads == test_forget_at_read) {
-		(void)snprintf(path, sizeof(path), "%s/1000.%ld", sudo_test_memory, (long)test_session);
+		(void)snprintf(path, sizeof(path), "%s/1000.t.%ld", sudo_test_memory, (long)test_session);
 		CHECK(unlink(path) == 0);
 	}
 	if (test_clock_fails) {

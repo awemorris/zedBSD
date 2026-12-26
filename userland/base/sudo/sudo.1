@@ -14,15 +14,17 @@ sudo \- run a command as another user
 .br
 \fBsudo\fR \fB\-h\fR | \fB\-\-help\fR | \fB\-V\fR | \fB\-\-version\fR
 .SH DESCRIPTION
-Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. The rule is fixed and there is no sudoers file: \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may.
+Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. Who may run what is written in \fB/etc/sudoers\fR (see \fBsudoers\fR(5)). The system comes without that file, and then \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may. \fBroot\fR may always run anything.
 .PP
-A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try). A locked or expired account is refused before it is asked anything. A wrong password, and the refusal of a user outside \fBwheel\fR, cost two seconds. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
+The caller gives the caller's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try), unless the caller is \fBroot\fR or the rule says \fBNOPASSWD:\fR. A locked or expired account is refused before it is asked anything; a \fBNOPASSWD:\fR rule lets a locked account through, never an expired one. A command the rules do not allow is refused before any password is asked, and the refusal, like a wrong password, costs two seconds. When \fB/etc/sudoers\fR is there, a command that cannot be found is said so to every caller, as \fIcommand\fR\fB: command not found\fR; without the file, someone not of \fBwheel\fR is told the same whether the command is there or not. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
 .PP
-After the password, \fBsudo\fR does not ask again for five minutes in the same session on the same controlling terminal, and each run that goes unasked starts the five minutes anew, so a memory used at least once in five minutes does not run out. The memory is a small file in \fB/run/sudo\fR, which only \fBroot\fR reaches; it holds no password and is gone after a reboot. Nothing is remembered without a controlling terminal. With \fB\-S\fR the password is always read, and the memory is not used: unlike the \fBsudo\fR of other systems, because a password line left unread would go to the command. A locked or expired account, and a user no longer in \fBwheel\fR, are refused all the same.
+If \fB/etc/sudoers\fR is wrong, nobody but \fBroot\fR may run anything, except that a member of \fBwheel\fR may run \fB/usr/sbin/visudo\fR without arguments to correct it. If it cannot be read, nobody but \fBroot\fR may run anything.
 .PP
-Every run and every refusal is written to the system log (facility \fBauth\fR) with the terminal, the directory, the user and the command. Spaces, backslashes and control characters inside the directory, the command and its arguments are written as \fB\e\fR\fIooo\fR.
+After the password, \fBsudo\fR does not ask again for five minutes (\fBtimestamp_timeout\fR in \fBsudoers\fR(5)) in the same session on the same controlling terminal; without a controlling terminal, it does not ask again from the same parent process; with \fB!tty_tickets\fR, not from anywhere as the same user. Each run that goes by the memory starts the time anew, so a memory used often enough does not run out. A run that asks no password because of \fBNOPASSWD:\fR, or by \fBroot\fR, neither makes a memory nor extends one. The memory is a small file in \fB/run/sudo\fR, which only \fBroot\fR reaches; it holds no password and is gone after a reboot. Nothing is remembered when the system cannot tell the terminal of the process. With \fB\-S\fR the memory is not used, and a password that is needed is always read: unlike the \fBsudo\fR of other systems, because a password line left unread would go to the command. A locked or expired account, and a user the rules no longer allow, are refused all the same.
 .PP
-The command runs with the target's groups, as the database has them, its group ID and its user ID; with \fB\-g\fR the named group is the primary one and the target's own stays among the others. A command without a slash is looked for in the safe \fBPATH\fR, never in the caller's. The directory of the command is made canonical before it is run.
+Every run and every refusal, a command that cannot be found or taken among them, is written to the system log (facility \fBauth\fR) with the terminal, the directory, the user and the command. Spaces, backslashes and control characters inside the directory, the command and its arguments are written as \fB\e\fR\fIooo\fR.
+.PP
+The command runs with the target's groups, as the database has them, its group ID and its user ID; with \fB\-g\fR the named group is the primary one and the target's own stays among the others. A command without a slash is looked for in the safe \fBPATH\fR (\fBsecure_path\fR in \fBsudoers\fR(5)), never in the caller's. The directory of the command is made canonical before it is run.
 .PP
 The program runs with the set\-user\-ID bit. It starts from a safe state: the caller's signal settings, timers and environment are not used. The command gets only the descriptors 0, 1 and 2, default signals, the caller's umask with writing by group and others not allowed, and resource limits at least as high as a root command needs (no limit on the file size, the CPU time and the data). Because the ignoring of hangup is not passed on, write \fBsudo nohup\fR \fIcommand\fR, not \fBnohup sudo\fR \fIcommand\fR.
 .SH OPTIONS
@@ -31,7 +33,7 @@ The program runs with the set\-user\-ID bit. It starts from a safe state: the ca
 Run the command in the background, after the password; \fBsudo\fR ends at once.
 .TP
 \fB\-E\fR
-Keep the caller's other variables too, \fBHOME\fR and \fBSHELL\fR among them. Left out are \fBLD_*\fR, \fBIFS\fR, \fBCDPATH\fR, \fBPS4\fR, \fBGLOBIGNORE\fR, the variables a shell starts by (\fBENV\fR, \fBBASH_ENV\fR, \fBSHELLOPTS\fR, \fBBASHOPTS\fR) and values starting with \fB()\fR; \fBPATH\fR, \fBUSER\fR and \fBLOGNAME\fR are set as always. With \fB\-i\fR nothing more is kept.
+Allowed only when the rule that allows the command says \fBALL\fR. Keep the caller's other variables too, \fBHOME\fR and \fBSHELL\fR among them. Left out are \fBLD_*\fR, \fBIFS\fR, \fBCDPATH\fR, \fBPS4\fR, \fBGLOBIGNORE\fR, the variables a shell starts by (\fBENV\fR, \fBBASH_ENV\fR, \fBSHELLOPTS\fR, \fBBASHOPTS\fR) and values starting with \fB()\fR; \fBPATH\fR, \fBUSER\fR and \fBLOGNAME\fR are set as always. With \fB\-i\fR nothing more is kept.
 .TP
 \fB\-g\fR \fIgroup\fR
 Run with \fIgroup\fR as the primary group, given by name or as \fB#\fIgid\fR. Without \fB\-u\fR the command runs as the caller.
@@ -46,13 +48,13 @@ Show the usage.
 Run the target's login shell, in its home directory (\fB/\fR if that cannot be entered); with a command, the shell runs it.
 .TP
 \fB\-K\fR
-Forget the memory of every session of the caller. No other option that does something, and no command, can be given with it. Every memory is tried; if one cannot be removed, \fBsudo\fR says why and fails.
+Forget all of the caller's memories. No other option that does something, and no command, can be given with it. Every memory is tried; if one cannot be removed, \fBsudo\fR says why and fails.
 .TP
 \fB\-k\fR
-Alone, forget the memory of this session, without asking anything; if it cannot be removed, or the terminal of the session cannot be told, \fBsudo\fR says why and fails. Having no terminal or no memory is not a failure. With a command, \fB\-s\fR, \fB\-i\fR, \fB\-l\fR or \fB\-v\fR, ask for the password and neither use nor change the memory.
+Alone, forget the memory of this session on its terminal, or without a terminal of the parent process, and the one \fB!tty_tickets\fR keeps, without asking anything; if it cannot be removed, or the terminal of the process cannot be told, \fBsudo\fR says why and fails. Having no memory is not a failure. With a command, \fB\-s\fR, \fB\-i\fR, \fB\-l\fR or \fB\-v\fR, neither use nor change the memory: a password that is needed is asked for.
 .TP
 \fB\-l\fR
-Ask for the password, then show what the caller may run. With a command, show its path and arguments if it may be run; run nothing.
+Ask for the password, unless one of the caller's rules says \fBNOPASSWD:\fR, then show what the caller may run, one line for each command of the caller's rules. With a command, show its path and arguments if it may be run; run nothing.
 .TP
 \fB\-n\fR
 Ask nothing. If a password is needed, fail.
@@ -61,7 +63,7 @@ Ask nothing. If a password is needed, fail.
 The password's prompt. \fB%u\fR and \fB%p\fR are the caller, \fB%U\fR the target user, \fB%h\fR the host name up to its first dot, \fB%H\fR the whole host name and \fB%%\fR a percent sign. An empty prompt shows nothing.
 .TP
 \fB\-S\fR
-Read the password from standard input.
+Read the password from standard input. When no password is asked for, as with \fBNOPASSWD:\fR, nothing is read, and the whole input goes to the command.
 .TP
 \fB\-s\fR
 Run the target's shell, taken from the password file (\fB/bin/sh\fR if empty); with a command, the shell runs it. The caller's \fBSHELL\fR is not used.
@@ -73,7 +75,7 @@ Run as \fIuser\fR, given by name or as \fB#\fIuid\fR. The user must be in the pa
 Show the version.
 .TP
 \fB\-v\fR
-Ask for the password, unless it is remembered, and remember it; run nothing. It succeeds also when nothing can be remembered, such as without a controlling terminal. It cannot be given with a command or with \fB\-b\fR, \fB\-E\fR, \fB\-g\fR, \fB\-i\fR, \fB\-l\fR, \fB\-s\fR, \fB\-u\fR or \fIVAR\fR=\fIvalue\fR.
+Ask for the password, unless it is remembered or all of the caller's rules say \fBNOPASSWD:\fR, and remember it; run nothing. It succeeds also when nothing can be remembered. It cannot be given with a command or with \fB\-b\fR, \fB\-E\fR, \fB\-g\fR, \fB\-i\fR, \fB\-l\fR, \fB\-s\fR, \fB\-u\fR or \fIVAR\fR=\fIvalue\fR.
 .TP
 \fB\-\-\fR
 End the options.
@@ -82,17 +84,20 @@ With \fB\-s\fR or \fB\-i\fR, the words of the command are given to \fBshell \-c\
 .SH ENVIRONMENT
 The command gets a new environment: the caller's \fBTERM\fR, \fBCOLORTERM\fR, \fBLANG\fR, \fBLANGUAGE\fR, \fBLC_*\fR and \fBTZ\fR; what \fB\-E\fR keeps; the target's \fBHOME\fR and \fBSHELL\fR, unless \fB\-E\fR keeps the caller's; the target's \fBUSER\fR and \fBLOGNAME\fR; a safe \fBPATH\fR; the given \fIVAR\fR=\fIvalue\fR; and the variables below. A terminal or locale value with \fB/\fR, \fB%\fR or a control character, one too long and one starting with \fB()\fR are dropped, as is a \fBTZ\fR that could name a file.
 .PP
-\fIVAR\fR=\fIvalue\fR may set any variable, \fBLD_*\fR and \fBHOME\fR included; only the \fBSUDO_*\fR variables below are \fBsudo\fR's own.
+A caller whose rule says \fBALL\fR may set any variable with \fIVAR\fR=\fIvalue\fR, \fBLD_*\fR and \fBHOME\fR included; another may set only \fBTERM\fR, \fBCOLORTERM\fR, \fBLANG\fR, \fBLANGUAGE\fR, \fBLC_*\fR and \fBTZ\fR, with values as above. Only the \fBSUDO_*\fR variables below are \fBsudo\fR's own.
 .TP
 SUDO_USER, SUDO_UID, SUDO_GID, SUDO_COMMAND
 Set for the command: who asked, and what.
 .SH FILES
 .TP
+.I /etc/sudoers
+The rules; see \fBsudoers\fR(5).
+.TP
 .I /etc/passwd, /etc/group, /etc/shadow
-The users, the \fBwheel\fR group, the passwords and the expiry of accounts.
+The users and groups, the passwords and the expiry of accounts.
 .TP
 .I /run/sudo
-The memory of authentications, one file for each session.
+The memory of authentications, one file for each session on a terminal, parent process or user.
 .SH EXIT STATUS
 .TP
 0
@@ -130,8 +135,10 @@ sudo \-s echo a b
 .SH BUGS
 The command shares the caller's terminal. Another program of the same user on that terminal can read what is typed to the command or change the terminal's settings.
 .PP
-For the five minutes, any other program in the same session on the same terminal, such as one left in the background, can use \fBsudo\fR without the password. \fBsudo \-k\fR ends it.
+While the memory lasts, any other program in the same session on the same terminal, such as one left in the background, can use \fBsudo\fR without the password; without a terminal, any program of the same parent process; with \fB!tty_tickets\fR, any program of the user. \fBsudo \-k\fR ends it.
 .SH SEE ALSO
 .BR su (1),
 .BR login (1),
-.BR id (1)
+.BR id (1),
+.BR sudoers (5),
+.BR visudo (8)

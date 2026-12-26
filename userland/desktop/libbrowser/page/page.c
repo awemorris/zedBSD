@@ -753,6 +753,7 @@ page_trace(
 		page_trace_slot(heap, (struct vm_cell **)&pointer->pending);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->pressed);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->down);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->down_root);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->click);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->link);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->slider);

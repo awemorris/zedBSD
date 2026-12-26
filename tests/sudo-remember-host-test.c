@@ -56,6 +56,7 @@ static int exists(const char *path);
 static const char *record_name(const struct remember_key *which);
 static void empty_directory(void);
 static void test_record(void);
+static void test_kinds(void);
 static void test_files(void);
 static void test_bad_files(void);
 static void test_bad_directory(void);
@@ -75,11 +76,13 @@ main(int argc, char **argv)
 	sudo_test_owner = getuid();
 	(void)umask(077);
 	key.uid = (uint32_t)getuid();
+	key.kind = REMEMBER_TERMINAL;
 	key.terminal = 0x8801U;
-	key.session = 4242U;
+	key.process = 4242U;
 	test_now = 1000U * TEST_SECOND;
 	empty_directory();
 	test_record();
+	test_kinds();
 	test_bad_directory();
 	test_files();
 	test_bad_files();
@@ -153,8 +156,14 @@ static const char *
 record_name(const struct remember_key *which)
 {
 	static char name[64];
+	char letter;
 
-	(void)snprintf(name, sizeof(name), "%u.%u", which->uid, which->session);
+	letter = 'u';
+	if (which->kind == REMEMBER_TERMINAL)
+		letter = 't';
+	else if (which->kind == REMEMBER_PARENT)
+		letter = 'p';
+	(void)snprintf(name, sizeof(name), "%u.%c.%u", which->uid, letter, which->process);
 	return name;
 }
 
@@ -184,45 +193,57 @@ static void
 test_record(void)
 {
 	struct remember_record record;
-	unsigned char bytes[32];
+	unsigned char bytes[40];
 
-	CHECK(sizeof(record) == 24U);
+	CHECK(sizeof(record) == 32U);
 	memset(&record, 0, sizeof(record));
-	record.magic = 0x53554431U;
+	record.magic = 0x53554432U;
 	record.uid = key.uid;
+	record.kind = key.kind;
 	record.terminal = key.terminal;
-	record.session = key.session;
+	record.process = key.process;
 	record.when = 1000U * TEST_SECOND;
 	memset(bytes, 0, sizeof(bytes));
 	memcpy(bytes, &record, sizeof(record));
-	CHECK(remember_record_good(bytes, 24U, &key, record.when, TEST_TIMEOUT) == 1);
-	CHECK(remember_record_good(bytes, 24U, &key, record.when + TEST_TIMEOUT - 1U, TEST_TIMEOUT) == 1);
-	CHECK(remember_record_good(bytes, 24U, &key, record.when + TEST_TIMEOUT, TEST_TIMEOUT) == 0);
-	CHECK(remember_record_good(bytes, 24U, &key, record.when - 1U, TEST_TIMEOUT) == 0);
-	CHECK(remember_record_good(bytes, 24U, &key, record.when, 0U) == 0);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 1);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when + TEST_TIMEOUT - 1U, TEST_TIMEOUT) == 1);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when + TEST_TIMEOUT, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when - 1U, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, 0U) == 0);
 	CHECK(remember_record_good(bytes, 0U, &key, record.when, TEST_TIMEOUT) == 0);
-	CHECK(remember_record_good(bytes, 23U, &key, record.when, TEST_TIMEOUT) == 0);
-	CHECK(remember_record_good(bytes, 25U, &key, record.when, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 31U, &key, record.when, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 33U, &key, record.when, TEST_TIMEOUT) == 0);
 
 	/* Each field on its own. */
 	record.magic ^= 1U;
 	memcpy(bytes, &record, sizeof(record));
-	CHECK(remember_record_good(bytes, 24U, &key, record.when, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 0);
 	record.magic ^= 1U;
 	record.uid++;
 	memcpy(bytes, &record, sizeof(record));
-	CHECK(remember_record_good(bytes, 24U, &key, record.when, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 0);
 	record.uid--;
 	record.terminal++;
 	memcpy(bytes, &record, sizeof(record));
-	CHECK(remember_record_good(bytes, 24U, &key, record.when, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 0);
 	record.terminal--;
-	record.session++;
+	record.process++;
 	memcpy(bytes, &record, sizeof(record));
-	CHECK(remember_record_good(bytes, 24U, &key, record.when, TEST_TIMEOUT) == 0);
-	record.session--;
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 0);
+	record.process--;
+	record.kind = REMEMBER_PARENT;
 	memcpy(bytes, &record, sizeof(record));
-	CHECK(remember_record_good(bytes, 24U, &key, record.when, TEST_TIMEOUT) == 1);
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 0);
+	record.kind = REMEMBER_USER;
+	memcpy(bytes, &record, sizeof(record));
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 0);
+	record.kind = REMEMBER_TERMINAL;
+	record.magic = 0x53554431U;
+	memcpy(bytes, &record, sizeof(record));
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 0);
+	record.magic = 0x53554432U;
+	memcpy(bytes, &record, sizeof(record));
+	CHECK(remember_record_good(bytes, 32U, &key, record.when, TEST_TIMEOUT) == 1);
 }
 
 /* A directory that is not private, a link or a file is not used; said once. */
@@ -245,10 +266,11 @@ test_bad_directory(void)
 	empty_directory();
 	CHECK(mkdir(memory, 0755) == 0 && chmod(memory, 0755) == 0);
 	memset(&record, 0, sizeof(record));
-	record.magic = 0x53554431U;
+	record.magic = 0x53554432U;
 	record.uid = key.uid;
+	record.kind = key.kind;
 	record.terminal = key.terminal;
-	record.session = key.session;
+	record.process = key.process;
 	record.when = test_now;
 	write_bytes(path_of(record_name(&key)), &record, sizeof(record), 0600);
 	log_count = 0;
@@ -337,15 +359,16 @@ test_files(void)
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	CHECK(lstat(memory, &status) == 0 && (status.st_mode & 0777) == 0700);
 
-	/* Stored: 24 bytes, only root's to read, and the fields. */
+	/* Stored: 32 bytes, only root's to read, and the fields. */
 	remember_store(&key, 1);
-	CHECK(lstat(path_of(record_name(&key)), &status) == 0 && (status.st_mode & 0777) == 0600 && status.st_size == 24);
+	CHECK(lstat(path_of(record_name(&key)), &status) == 0 && (status.st_mode & 0777) == 0600 && status.st_size == 32);
 	memset(&record, 0, sizeof(record));
 	descriptor = open(path_of(record_name(&key)), O_RDONLY);
-	CHECK(descriptor >= 0 && read(descriptor, &record, sizeof(record)) == 24);
+	CHECK(descriptor >= 0 && read(descriptor, &record, sizeof(record)) == 32);
 	(void)close(descriptor);
-	CHECK(record.magic == 0x53554431U && record.uid == key.uid && record.terminal == key.terminal &&
-	    record.session == key.session && record.when == test_now);
+	CHECK(record.magic == 0x53554432U && record.uid == key.uid && record.kind == REMEMBER_TERMINAL &&
+	    record.terminal == key.terminal && record.process == key.process && record.zero == 0U &&
+	    record.when == test_now);
 
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
 	test_now += TEST_TIMEOUT - 1U;
@@ -360,12 +383,21 @@ test_files(void)
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	test_now += 1U;
 
-	/* Another terminal, session or user. */
+	/* Another terminal, session, kind or user. */
 	other = key;
 	other.terminal++;
 	CHECK(remember_valid(&other, TEST_TIMEOUT) == 0);
 	other = key;
-	other.session++;
+	other.process++;
+	CHECK(remember_valid(&other, TEST_TIMEOUT) == 0);
+	other = key;
+	other.kind = REMEMBER_PARENT;
+	other.terminal = 0U;
+	CHECK(remember_valid(&other, TEST_TIMEOUT) == 0);
+	other = key;
+	other.kind = REMEMBER_USER;
+	other.terminal = 0U;
+	other.process = 0U;
 	CHECK(remember_valid(&other, TEST_TIMEOUT) == 0);
 	other = key;
 	other.uid++;
@@ -375,14 +407,14 @@ test_files(void)
 	test_clock_fails = 1;
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	other = key;
-	other.session = 7U;
+	other.process = 7U;
 	remember_store(&other, 1);
 	CHECK(!exists(path_of(record_name(&other))));
 	test_clock_fails = 0;
 
 	/* Its own session's removal leaves another's. */
 	other = key;
-	other.session = 7U;
+	other.process = 7U;
 	remember_store(&other, 1);
 	remember_forget(&key);
 	CHECK(!exists(path_of(record_name(&key))) && exists(path_of(record_name(&other))));
@@ -393,7 +425,7 @@ static void
 test_bad_files(void)
 {
 	struct remember_record record;
-	unsigned char bytes[25];
+	unsigned char bytes[33];
 	char target[4096];
 	char second[8192];
 	const char *path;
@@ -402,36 +434,37 @@ test_bad_files(void)
 	CHECK(mkdir(memory, 0700) == 0);
 	path = path_of(record_name(&key));
 	memset(&record, 0, sizeof(record));
-	record.magic = 0x53554431U;
+	record.magic = 0x53554432U;
 	record.uid = key.uid;
+	record.kind = key.kind;
 	record.terminal = key.terminal;
-	record.session = key.session;
+	record.process = key.process;
 	record.when = test_now;
 	memset(bytes, 0, sizeof(bytes));
 	memcpy(bytes, &record, sizeof(record));
-	write_bytes(path, bytes, 24U, 0600);
+	write_bytes(path, bytes, 32U, 0600);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
 
 	/* Reachable by the group or others: not used, not written. */
-	write_bytes(path, bytes, 24U, 0640);
+	write_bytes(path, bytes, 32U, 0640);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	test_now += TEST_SECOND;
 	remember_store(&key, 1);
 	test_now -= TEST_SECOND;
-	CHECK(size_of(path) == 24);
+	CHECK(size_of(path) == 32);
 	CHECK(chmod(path, 0600) == 0);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
-	write_bytes(path, bytes, 24U, 0604);
+	write_bytes(path, bytes, 32U, 0604);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 
 	/* Of another size. */
-	write_bytes(path, bytes, 23U, 0600);
+	write_bytes(path, bytes, 31U, 0600);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
-	write_bytes(path, bytes, 25U, 0600);
+	write_bytes(path, bytes, 33U, 0600);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 
 	/* With another name too. */
-	write_bytes(path, bytes, 24U, 0600);
+	write_bytes(path, bytes, 32U, 0600);
 	(void)snprintf(second, sizeof(second), "%s/second", memory);
 	CHECK(link(path, second) == 0);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
@@ -444,7 +477,7 @@ test_bad_files(void)
 
 	/* A link to a good record, or to a file that must not be written. */
 	(void)snprintf(target, sizeof(target), "%s/target", work);
-	write_bytes(target, bytes, 24U, 0600);
+	write_bytes(target, bytes, 32U, 0600);
 	CHECK(unlink(path) == 0 && symlink(target, path) == 0);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	write_bytes(target, "abc", 3U, 0600);
@@ -487,51 +520,55 @@ test_renew(void)
 	CHECK(!exists(memory));
 }
 
-/* -K takes a user's records and nothing else. */
+/* -K takes a user's records, of every kind, and nothing else. */
 static void
 test_forget(void)
 {
 	static const char *const kept[] = { "visudo.lock", "x", "other" };
+	static const char letters[] = { 't', 'p', 'u' };
+	static const char *const tails[] = { "x", "", "1", "t", "t.", "t.x", "q.1", "tt1", "t-1" };
 	char name[64];
-	char others[3][64];
+	char others[10][64];
+	size_t count;
 	size_t index;
-	int session;
+	int number;
 
 	empty_directory();
 	CHECK(mkdir(memory, 0700) == 0);
-	for (session = 1; session <= 40; session++) {
-		(void)snprintf(name, sizeof(name), "%u.%d", key.uid, session);
+	for (number = 1; number <= 40; number++) {
+		(void)snprintf(name, sizeof(name), "%u.%c.%d", key.uid, letters[number % 3], number);
 		write_bytes(path_of(name), "x", 1U, 0600);
 	}
-	(void)snprintf(others[0], sizeof(others[0]), "%u.x", key.uid);
-	(void)snprintf(others[1], sizeof(others[1]), "%u.", key.uid);
-	(void)snprintf(others[2], sizeof(others[2]), "%u.1", key.uid * 10U + 1U);
-	for (index = 0; index < 3U; index++) {
+	count = sizeof(tails) / sizeof(tails[0]);
+	for (index = 0; index < count; index++)
+		(void)snprintf(others[index], sizeof(others[index]), "%u.%s", key.uid, tails[index]);
+	(void)snprintf(others[count], sizeof(others[count]), "%u.t.1", key.uid * 10U + 1U);
+	for (index = 0; index <= count; index++)
 		write_bytes(path_of(others[index]), "x", 1U, 0600);
+	for (index = 0; index < 3U; index++)
 		write_bytes(path_of(kept[index]), "x", 1U, 0600);
-	}
 	CHECK(remember_forget_all((uid_t)key.uid) == 0);
-	for (session = 1; session <= 40; session++) {
-		(void)snprintf(name, sizeof(name), "%u.%d", key.uid, session);
+	for (number = 1; number <= 40; number++) {
+		(void)snprintf(name, sizeof(name), "%u.%c.%d", key.uid, letters[number % 3], number);
 		CHECK(!exists(path_of(name)));
 	}
-	for (index = 0; index < 3U; index++) {
+	for (index = 0; index <= count; index++)
 		CHECK(exists(path_of(others[index])));
+	for (index = 0; index < 3U; index++)
 		CHECK(exists(path_of(kept[index])));
-	}
 
 	/* One that cannot be removed (a directory of its name): the rest still go, and it is told. */
 	empty_directory();
 	CHECK(mkdir(memory, 0700) == 0);
 	CHECK(mkdir(path_of(record_name(&key)), 0700) == 0);
-	for (session = 1; session <= 20; session++) {
-		(void)snprintf(name, sizeof(name), "%u.%d", key.uid, session);
+	for (number = 1; number <= 20; number++) {
+		(void)snprintf(name, sizeof(name), "%u.p.%d", key.uid, number);
 		write_bytes(path_of(name), "x", 1U, 0600);
 	}
 	CHECK(remember_forget(&key) != 0);
 	CHECK(remember_forget_all((uid_t)key.uid) != 0);
-	for (session = 1; session <= 20; session++) {
-		(void)snprintf(name, sizeof(name), "%u.%d", key.uid, session);
+	for (number = 1; number <= 20; number++) {
+		(void)snprintf(name, sizeof(name), "%u.p.%d", key.uid, number);
 		CHECK(!exists(path_of(name)));
 	}
 	CHECK(exists(path_of(record_name(&key))));
@@ -548,6 +585,56 @@ test_forget(void)
 		CHECK(remember_forget(&key) == 0);
 		CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	}
+}
+
+/* Each kind is its own file, and a record of one kind never stands for another. */
+static void
+test_kinds(void)
+{
+	struct remember_key terminal;
+	struct remember_key parent;
+	struct remember_key user;
+	struct remember_record record;
+	unsigned char bytes[32];
+
+	/* The same number as a session, a parent and the user's. */
+	terminal = key;
+	terminal.process = 0U;
+	parent = terminal;
+	parent.kind = REMEMBER_PARENT;
+	user = terminal;
+	user.kind = REMEMBER_USER;
+
+	/* A record of each kind, with the other fields the same: only its own kind takes it. */
+	memset(&record, 0, sizeof(record));
+	record.magic = 0x53554432U;
+	record.uid = key.uid;
+	record.terminal = key.terminal;
+	record.when = 1000U * TEST_SECOND;
+	record.kind = REMEMBER_PARENT;
+	memcpy(bytes, &record, sizeof(record));
+	CHECK(remember_record_good(bytes, 32U, &parent, record.when, TEST_TIMEOUT) == 1);
+	CHECK(remember_record_good(bytes, 32U, &terminal, record.when, TEST_TIMEOUT) == 0);
+	CHECK(remember_record_good(bytes, 32U, &user, record.when, TEST_TIMEOUT) == 0);
+
+	/* Stored under one kind, read under the others: the names differ too. */
+	empty_directory();
+	terminal.process = 4242U;
+	parent = terminal;
+	parent.kind = REMEMBER_PARENT;
+	parent.terminal = 0U;
+	user = parent;
+	user.kind = REMEMBER_USER;
+	user.process = 0U;
+	remember_store(&parent, 1);
+	CHECK(exists(path_of(record_name(&parent))) && !exists(path_of(record_name(&terminal))));
+	CHECK(remember_valid(&parent, TEST_TIMEOUT) == 1);
+	CHECK(remember_valid(&terminal, TEST_TIMEOUT) == 0);
+	CHECK(remember_valid(&user, TEST_TIMEOUT) == 0);
+	remember_store(&user, 1);
+	CHECK(remember_valid(&user, TEST_TIMEOUT) == 1);
+	CHECK(remember_forget(&user) == 0);
+	CHECK(remember_valid(&parent, TEST_TIMEOUT) == 1);
 }
 
 /* The stand-ins. */

@@ -147,7 +147,7 @@ static int command_selected(struct state *state, struct sed_command *command);
 static int range_selected(struct state *state, struct sed_command *command);
 static int address_matches(struct state *state, const struct sed_address *address);
 static int step_matches(unsigned long line, const struct sed_address *address);
-static int regex_match(struct state *state, regex_t *regex, const char *text, regmatch_t *matches, int flags);
+static int regex_match(struct state *state, regex_t *regex, const char *text, size_t groups, regmatch_t *matches, int flags);
 static void substitute(struct state *state, struct sed_command *command);
 static void add_replacement(struct buffer *out, const char *replacement, const char *text, const regmatch_t *matches);
 static void add_converted(struct buffer *out, const char *text, size_t length, struct case_state *conversion);
@@ -664,6 +664,7 @@ address_matches(
 	struct state *state,
 	const struct sed_address *address)
 {
+	regmatch_t match;
 	int matched;
 
 	/* The address of its kind. */
@@ -677,7 +678,9 @@ address_matches(
 		matched = is_last(state);
 		break;
 	case SED_ADDRESS_REGEX:
-		matched = regex_match(state, address->regex, state->space.data, NULL, 0);
+		match.rm_so = 0;
+		match.rm_eo = (regoff_t)state->space.length;
+		matched = regex_match(state, address->regex, state->space.data, 1, &match, REG_STARTEND);
 		break;
 	case SED_ADDRESS_STEP:
 		matched = step_matches(state->line, address);
@@ -720,18 +723,18 @@ step_matches(
 
 /*
  * Matches a regex (NULL for the last one used) against text; matches, when
- * given, receives the groups.
+ * given, receives up to groups entries.
  */
 static int
 regex_match(
 	struct state *state,
 	regex_t *regex,
 	const char *text,
+	size_t groups,
 	regmatch_t *matches,
 	int flags)
 {
 	int result;
-	size_t groups;
 
 	/* The empty regex is the last one used. */
 	if (regex == NULL)
@@ -741,9 +744,6 @@ regex_match(
 	state->last_regex = regex;
 
 	/* Succeeded: whether it matched. */
-	groups = 0;
-	if (matches != NULL)
-		groups = MATCH_GROUPS;
 	result = regexec(regex, text, groups, matches, flags);
 	if (result != 0)
 		return 0;
@@ -798,7 +798,7 @@ substitute(
 			flags |= REG_NOTBOL;
 		matches[0].rm_so = (regoff_t)start;
 		matches[0].rm_eo = (regoff_t)length;
-		matched = regex_match(state, s->regex, text, matches, flags);
+		matched = regex_match(state, s->regex, text, MATCH_GROUPS, matches, flags);
 		if (!matched)
 			break;
 		match_start = (size_t)matches[0].rm_so;

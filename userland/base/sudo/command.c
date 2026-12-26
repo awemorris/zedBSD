@@ -12,7 +12,8 @@
  * absolute directory of the search path, never in the current one.  The first
  * regular file someone may execute is the command.  Its directory is made
  * canonical and its own name kept, and the path so made is the one that is
- * logged and run.
+ * logged and run.  A command of /etc/sudoers is made the same way, so that the
+ * two compare byte for byte.
  */
 
 #include "userland/base/sudo/sudo.h"
@@ -86,37 +87,29 @@ command_find(
 	return ENOENT;
 }
 
-/* Takes a path as the command when it is one.  Returns 0, ENOENT when not, or the errno of a failed look. */
-static int
-command_try(
+/*
+ * Makes a path canonical as a command's is: its directory resolved, its own
+ * name kept.  Returns 0, ENOENT when the directory part cannot be resolved or
+ * the result does not fit, or the errno value of a failed look; path must hold
+ * a slash.
+ */
+int
+command_canonical(
 	const char *path,
-	struct sudo_command *command)
+	char *result,
+	size_t size)
 {
 	char directory[PATH_MAX];
 	char resolved[PATH_MAX];
 	const char *name;
 	const char *separator;
-	struct stat status;
 	char *canonical;
 	size_t length;
 	int missing;
 	int written;
-	int error;
-
-	/* The file must be there. */
-	error = stat(path, &status);
-	if (error != 0) {
-		missing = command_missing(errno);
-		if (missing)
-			return ENOENT;
-		return errno;
-	}
-
-	/* A regular file with an execute bit. */
-	if (!S_ISREG(status.st_mode) || (status.st_mode & 0111) == 0)
-		return ENOENT;
 
 	/* The directory part, up to the last slash; "/" for a file of the root. */
+	result[0] = '\0';
 	name = strrchr(path, '/');
 	if (name == NULL)
 		return ENOENT;
@@ -141,11 +134,43 @@ command_try(
 	separator = "/";
 	if (resolved[1] == '\0')
 		separator = "";
-	written = snprintf(command->path, sizeof(command->path), "%s%s%s", resolved, separator, name + 1);
-	if (written < 0 || (size_t)written >= sizeof(command->path)) {
-		command->path[0] = '\0';
+	written = snprintf(result, size, "%s%s%s", resolved, separator, name + 1);
+	if (written < 0 || (size_t)written >= size) {
+		result[0] = '\0';
 		return ENOENT;
 	}
+
+	/* Succeeded: the canonical path. */
+	return 0;
+}
+
+/* Takes a path as the command when it is one.  Returns 0, ENOENT when not, or the errno of a failed look. */
+static int
+command_try(
+	const char *path,
+	struct sudo_command *command)
+{
+	struct stat status;
+	int missing;
+	int error;
+
+	/* The file must be there. */
+	error = stat(path, &status);
+	if (error != 0) {
+		missing = command_missing(errno);
+		if (missing)
+			return ENOENT;
+		return errno;
+	}
+
+	/* A regular file with an execute bit. */
+	if (!S_ISREG(status.st_mode) || (status.st_mode & 0111) == 0)
+		return ENOENT;
+
+	/* Its directory made canonical. */
+	error = command_canonical(path, command->path, sizeof(command->path));
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the command is found. */
 	return 0;
