@@ -1094,6 +1094,7 @@ form_reset_control(
 	control = element->control;
 	if (control != NULL) {
 		control->dirty = 0;
+		control->value_initialized = 0;
 		control->user_edited = 0;
 		wb_units_clear(&control->value);
 		control->checked_dirty = 0;
