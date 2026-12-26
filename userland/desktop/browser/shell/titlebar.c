@@ -337,8 +337,9 @@ titlebar_state(
 		else
 			snprintf(url, sizeof(url), "%s/%s", TITLEBAR_FILE_SCHEME, copy);
 	} else {
+		/* A page with no location yet (a new tab's) has none to show, not a scheme alone. */
 		scheme_length = titlebar_scheme_length(path);
-		if (scheme_length != 0U) {
+		if (scheme_length != 0U || path[0] == '\0') {
 			snprintf(url, sizeof(url), "%s", path);
 		} else {
 			snprintf(url, sizeof(url), "%s%s", TITLEBAR_FILE_SCHEME, path);
