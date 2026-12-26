@@ -18,12 +18,15 @@
  *
  * The C stack is scanned while a case builds its heap and not while the cells
  * trade places, so that only the roots named here and the pins of the engine
- * keep and fix a cell then.
+ * keep and fix a cell then.  Every case runs with a realm the program owns and
+ * again with a managed one, a cell of its heap, as a child frame's is.
  */
 
 #include "vm/internal.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,11 +44,13 @@ struct cells {
 	struct vm_cell *proxy;
 	struct vm_cell *global;
 	struct vm_cell *fresh;
+	struct vm_cell *realm;
 };
 
 static unsigned checks;
 static unsigned failures;
 static unsigned traps;
+static int managed;
 static struct vm_cell *fill[FILL_ROOTS];
 
 /*
@@ -108,6 +113,20 @@ object_of(
 }
 
 /*
+ * Lets go of a case's realm and heap.  A managed realm is the heap's and goes
+ * with it.
+ */
+static void
+close_realm(
+	struct vm_heap *heap,
+	struct vm_realm *realm)
+{
+	if (!managed)
+		vm_realm_destroy(realm);
+	vm_heap_destroy(heap);
+}
+
+/*
  * Makes a heap and a realm, scanning the C stack below base while they are made.
  */
 static void
@@ -139,9 +158,16 @@ open_realm(
 	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->proxy);
 	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->global);
 	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->fresh);
+	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->realm);
 	need(error == 0, "roots");
-	error = vm_realm_create(*heap, realm);
-	need(error == 0, "realm");
+	if (managed) {
+		error = vm_realm_create_managed(*heap, realm);
+		need(error == 0, "managed realm");
+		cells->realm = &(*realm)->cell;
+	} else {
+		error = vm_realm_create(*heap, realm);
+		need(error == 0, "realm");
+	}
 	cells->global = &(*realm)->global->cell;
 }
 
@@ -286,8 +312,7 @@ case_fields(
 	check((turned->object.flags & 0xffU) == (model->object.flags & 0xffU), "fields: the Proxy's flags");
 	check(turned->target == model->target && turned->handler == model->handler, "fields: the Proxy's target and handler");
 	check(turned->callable == model->callable && turned->constructor == model->constructor, "fields: the Proxy's call and construct");
-	vm_realm_destroy(realm);
-	vm_heap_destroy(heap);
+	close_realm(heap, realm);
 }
 
 /*
@@ -322,8 +347,7 @@ case_identity(
 	check(kept != given, "identity: the two cells differ");
 	if (before)
 		check(kept == old, "identity: the old cell is found by the same one");
-	vm_realm_destroy(realm);
-	vm_heap_destroy(heap);
+	close_realm(heap, realm);
 }
 
 /*
@@ -355,8 +379,7 @@ case_refusals(
 	error = vm_realm_give_over(realm, vm_value_cell(cells.proxy));
 	check(error == EINVAL, "refusals: a second time is EINVAL");
 	check(realm->global == global && &realm->shown->cell == cells.global, "refusals: nothing changed the second time");
-	vm_realm_destroy(realm);
-	vm_heap_destroy(heap);
+	close_realm(heap, realm);
 }
 
 /*
@@ -389,8 +412,7 @@ case_young(
 	check(marked(heap, realm->global, vm_value_int32(3), 101), "young: the element's object lives");
 	vm_heap_collect(heap);
 	check(marked(heap, realm->global, vm_key_from_ascii(heap, "given"), 100), "young: and after a whole collection");
-	vm_realm_destroy(realm);
-	vm_heap_destroy(heap);
+	close_realm(heap, realm);
 }
 
 /*
@@ -424,8 +446,64 @@ case_young_proxy(
 	found = 0;
 	error = vm_has_property(realm, object_of(cells.global), key, &found);
 	check(error == 0 && found && traps == 1U, "young proxy: the handler's trap answers");
-	vm_realm_destroy(realm);
-	vm_heap_destroy(heap);
+	close_realm(heap, realm);
+}
+
+/*
+ * The global is given over while the heap has stopped making young cells; when
+ * they start again, what the two cells refer to from then on lives through
+ * minor collections.
+ */
+static void
+case_young_restart(
+	const void *base)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct cells cells;
+	vm_value key;
+	vm_value value;
+	int found;
+	int done;
+	int error;
+
+	open_realm(0U, 1, base, &heap, &realm, &cells);
+	vm_heap_collect(heap);
+	make_proxy(realm, &cells);
+
+	/* The stop, as the heap stops them itself, held past the next whole collection. */
+	heap->young_off = 1;
+	heap->young_retry = INT64_MAX;
+	vm_heap_collect(heap);
+	key = vm_key_from_ascii(heap, "anything");
+	vm_heap_set_stack_base(heap, NULL);
+	error = vm_realm_give_over(realm, vm_value_cell(cells.proxy));
+	check(error == 0, "young restart: give over reports 0");
+	cells.target = NULL;
+	cells.handler = NULL;
+	cells.proxy = NULL;
+
+	/* The start again, at the end of a whole collection. */
+	heap->young_retry = 0;
+	heap->young_from = 0U;
+	vm_heap_collect(heap);
+	check(heap->young_off == 0, "young restart: young cells are made again");
+	error = vm_object_new(heap, NULL, &value);
+	need(error == 0, "young value");
+	cells.fresh = vm_value_as_cell(value);
+	error = vm_object_set(heap, realm->global, vm_key_from_ascii(heap, "later"), value, &done);
+	need(error == 0 && done, "later property");
+	cells.fresh = NULL;
+	vm_heap_minor_collect(heap);
+	vm_heap_minor_collect(heap);
+	traps = 0U;
+	found = 0;
+	error = vm_has_property(realm, object_of(cells.global), key, &found);
+	check(error == 0 && found && traps == 1U, "young restart: the handler's trap answers");
+	found = 0;
+	error = vm_has_property(realm, realm->global, vm_key_from_ascii(heap, "later"), &found);
+	check(error == 0 && found, "young restart: the later property lives");
+	close_realm(heap, realm);
 }
 
 /*
@@ -460,8 +538,7 @@ case_moved(
 	found = 0;
 	error = vm_has_property(realm, object_of(cells.global), key, &found);
 	check(error == 0 && found && traps == 1U, "moved: the handler's trap answers");
-	vm_realm_destroy(realm);
-	vm_heap_destroy(heap);
+	close_realm(heap, realm);
 }
 
 /*
@@ -474,7 +551,6 @@ case_memory(
 	struct vm_heap *heap;
 	struct vm_realm *realm;
 	struct cells cells;
-	struct vm_object *global;
 	const struct vm_cell_type *ordinary;
 	const struct vm_cell_type *proxy_type;
 	vm_value value;
@@ -483,8 +559,7 @@ case_memory(
 
 	open_realm(SMALL_LIMIT, 0, base, &heap, &realm, &cells);
 	make_proxy(realm, &cells);
-	global = realm->global;
-	ordinary = global->cell.type;
+	ordinary = realm->global->cell.type;
 	proxy_type = cells.proxy->type;
 
 	/* Fills the heap with cells of the new global's size. */
@@ -501,25 +576,32 @@ case_memory(
 
 	error = vm_realm_give_over(realm, vm_value_cell(cells.proxy));
 	check(error == ENOMEM, "memory: give over reports ENOMEM");
-	check(realm->global == global && realm->shown == global, "memory: the realm keeps its global");
-	check(global->cell.type == ordinary && cells.proxy->type == proxy_type, "memory: neither cell changed");
-	vm_realm_destroy(realm);
-	vm_heap_destroy(heap);
+	/* The root slot follows the global, should a collection move it. */
+	check(realm->global == object_of(cells.global) && realm->shown == realm->global, "memory: the realm keeps its global");
+	check(realm->global->cell.type == ordinary && cells.proxy->type == proxy_type, "memory: neither cell changed");
+	close_realm(heap, realm);
 }
 
 int
 main(void)
 {
-	char base;
+	const void *base;
 
-	case_fields(&base + 1);
-	case_identity(1, &base + 1);
-	case_identity(0, &base + 1);
-	case_refusals(&base + 1);
-	case_young(&base + 1);
-	case_young_proxy(&base + 1);
-	case_moved(&base + 1);
-	case_memory(&base + 1);
+	/* The frame's own address: a sanitizer may move a local to a stack of its own, which is no stack base. */
+	base = PORTABLE_FRAME_ADDRESS();
+
+	/* A realm the program owns, then a managed one. */
+	for (managed = 0; managed < 2; managed++) {
+		case_fields(base);
+		case_identity(1, base);
+		case_identity(0, base);
+		case_refusals(base);
+		case_young(base);
+		case_young_proxy(base);
+		case_young_restart(base);
+		case_moved(base);
+		case_memory(base);
+	}
 	printf("%u checks, %u failed: %s\n", checks, failures, failures == 0U ? "PASS" : "FAIL");
 	return failures == 0U ? 0 : 1;
 }
