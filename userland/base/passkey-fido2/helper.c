@@ -8,10 +8,10 @@
 /*
  * The device helper (fido2.h; docs/architecture/security.md,
  * "The parts", "The security key").  A child of passkey-fido2: it gives up
- * root for _passkey inside the empty root /var/empty, may start no
- * process, and holds only the keys' descriptors (opened and claimed by
- * passkey-fido2) and its pipe.  It never reads /etc/passkey, does not make
- * the challenge and does not judge the answer.
+ * root for _passkey inside the empty root /var/empty, limits its descriptor
+ * table to the descriptors it holds, and holds only the keys' descriptors
+ * (opened and claimed by passkey-fido2) and its pipe.  It never reads
+ * /etc/passkey, does not make the challenge and does not judge the answer.
  *
  * To log in, it first asks every key, without the user and without the
  * PIN, whether it holds one of the account's credentials; the PIN goes to
@@ -76,7 +76,7 @@ static volatile sig_atomic_t helper_ended;
 /* The longest the reset's look for the credentials the key holds may take (the key takes the reset only a few seconds after it is powered). */
 #define HELPER_RESET_LOOK_MS	1500U
 
-static int helper_sandbox(uid_t uid, gid_t gid);
+static int helper_sandbox(const struct fido2_devices *devices, int pipe_out, uid_t uid, gid_t gid);
 static int helper_open(struct fido2_devices *devices, size_t index, struct helper_key *key);
 static int helper_open_card(struct fido2_devices *devices, size_t index, struct helper_key *key);
 static int helper_ready(struct helper_key *key);
@@ -118,7 +118,7 @@ fido2_helper(
 	/* The pipe, the time, and the sandbox. */
 	helper_pipe = pipe_out;
 	helper_started_ms = helper_now_ms();
-	error = helper_sandbox(uid, gid);
+	error = helper_sandbox(devices, pipe_out, uid, gid);
 	if (error != 0) {
 		helper_fail("internal");
 		_exit(2);
@@ -159,15 +159,22 @@ fido2_helper(
 
 /*
  * Gives up everything but the keys and the pipe: the standard descriptors
- * on /dev/null, no core file, an alarm, the empty root (no program to
- * start in it), and _passkey's group and user.  Returns 0 or an errno value.
+ * on /dev/null, no core file, a descriptor limit matching the descriptors
+ * held, an alarm, the empty root (no program to start in it), and
+ * _passkey's group and user.  Returns 0 or an errno value.
  */
 static int
 helper_sandbox(
+	const struct fido2_devices *devices,
+	int pipe_out,
 	uid_t uid,
 	gid_t gid)
 {
 	struct rlimit none;
+	struct rlimit files;
+	struct rlimit current;
+	rlim_t used;
+	size_t index;
 	int descriptor;
 	int result;
 
@@ -181,10 +188,40 @@ helper_sandbox(
 	if (descriptor > 2)
 		(void)close(descriptor);
 
-	/* No core file, and an end of its own (the empty root has no program to start). */
+	/* Count the active descriptors: standard descriptors, pipe, and open device nodes. */
+	used = 3U;
+	if (pipe_out > 2)
+		used++;
+	for (index = 0U; index < devices->count; index++) {
+		if (devices->handles[index].descriptor > 2)
+			used++;
+	}
+	for (index = 0U; index < devices->card_count; index++) {
+		if (devices->cards[index].descriptor > 2)
+			used++;
+	}
+
+	/* No core file, a descriptor limit matching the active count, and an alarm. */
 	none.rlim_cur = 0;
 	none.rlim_max = 0;
-	(void)setrlimit(RLIMIT_CORE, &none);
+	result = setrlimit(RLIMIT_CORE, &none);
+	if (result != 0)
+		return errno;
+	result = getrlimit(RLIMIT_NOFILE, &current);
+	if (result != 0)
+		return errno;
+	if (used > current.rlim_max)
+		used = current.rlim_max;
+	files.rlim_cur = used;
+	files.rlim_max = used;
+	result = setrlimit(RLIMIT_NOFILE, &files);
+	if (result != 0)
+		return errno;
+#ifdef RLIMIT_NPROC
+	result = setrlimit(RLIMIT_NPROC, &none);
+	if (result != 0)
+		return errno;
+#endif
 	(void)alarm(FIDO2_HELPER_SECONDS);
 
 	/* The empty root. */

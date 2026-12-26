@@ -880,6 +880,10 @@ main_run(
 	if (error != 0)
 		return error;
 
+	/* Clear the file buffers before starting the helper so no account secrets stay in its address space. */
+	passkey_wipe(main_text, sizeof(main_text));
+	passkey_wipe(main_output, sizeof(main_output));
+
 	/* The helper's answer, the keys given back. */
 	error = fido2_run_helper(&main_devices, job, uid, gid, message);
 	fido2_devices_close(&main_devices);

@@ -397,10 +397,12 @@ device helper (_passkey, chroot /var/empty)  -- talks CTAP to the security key
   that links the cryptography library a security key needs. It makes the
   challenge, starts the device helper, and checks the key's answer itself.
 - **The device helper** is a child of passkey-fido2. It runs as the
-  `_passkey` account inside an empty root directory, may open no files and
-  start no processes, and holds only the descriptors of the security keys'
-  device nodes, which passkey-fido2 opened, and of its two pipes. It sends
-  the keys their requests and returns the chosen key's answer as bytes. It
+  `_passkey` account inside an empty root directory, cannot open files by name
+  or raise its descriptor limit above the descriptors it already holds, keeps
+  no core file, and holds only the descriptors of the security keys' device
+  nodes, which passkey-fido2 opened, and of its pipe. Before starting it,
+  passkey-fido2 erases the file and password-check buffers it read. The helper
+  sends the keys their requests and returns the chosen key's answer as bytes. It
   does not read `/etc/passkey`, does not choose the challenge and does not
   decide whether the answer is good. It ends when its parent's pipe closes.
 
