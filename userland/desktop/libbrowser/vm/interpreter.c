@@ -3146,7 +3146,7 @@ interpreter_direct_eval(
 	} else {
 		this_value = realm->stack[run->base + FRAME_THIS];
 		if (!interpreter_is_strict(run) && (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL)) {
-			this_value = vm_value_cell(realm->global);
+			this_value = vm_value_cell(realm->shown);
 		} else if (!interpreter_is_strict(run) && this_value != VM_VALUE_EMPTY) {
 			status = vm_to_object(realm, this_value, &this_value);
 			if (status != 0)
@@ -3366,7 +3366,7 @@ interpreter_scope_body(
 		/* Sloppy code sees the global object for undefined and null, and an object for a primitive. */
 		status = 0;
 		if (!strict && (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)) {
-			value = vm_value_cell(realm->global);
+			value = vm_value_cell(realm->shown);
 		} else if (!strict) {
 			status = vm_to_object(realm, value, &value);
 		}

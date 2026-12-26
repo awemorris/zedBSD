@@ -203,7 +203,7 @@ bind_window_view(
 	/* Nothing is shown unless a rule below shows it: the target's own global goes only to a window that may reach it. */
 	*result = VM_VALUE_NULL;
 	if (viewer == target) {
-		*result = vm_value_cell(target->realm->global);
+		*result = vm_value_cell(target->realm->shown);
 		return 0;
 	}
 
@@ -255,7 +255,7 @@ bind_window_view(
 
 	/* A window of another origin (or of an opaque one) is seen only through a restricted view. */
 	if (bind_window_reachable(viewer, target)) {
-		*result = vm_value_cell(target->realm->global);
+		*result = vm_value_cell(target->realm->shown);
 		return 0;
 	}
 	if (viewer->window_wrapper == NULL)
@@ -1243,7 +1243,7 @@ bind_frame_self(
 	status = frame_window_this(realm, this_value, &window);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(window->realm->global);
+	*result = vm_value_cell(window->realm->shown);
 
 	/* Succeeded: the receiver's frames identity is reported. */
 	return 0;

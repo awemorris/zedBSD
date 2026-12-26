@@ -683,7 +683,7 @@ global_eval(
 
 	/* The string as global code, with the global object as this. */
 	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source), NULL, VM_VALUE_UNDEFINED,
-	    vm_value_cell(realm->global), NULL, result);
+	    vm_value_cell(realm->shown), NULL, result);
 	if (status != 0)
 		return status;
 

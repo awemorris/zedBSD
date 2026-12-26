@@ -160,6 +160,10 @@ int vm_function_call_array(struct vm_realm *realm, const vm_value *function, con
 
 /* Makes an empty object with a prototype (NULL for none). */
 int vm_object_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
+/* Makes a realm's global object, an empty object whose cell can later become a Proxy (vm_realm_give_over). */
+int vm_object_new_window(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
+/* Gives a realm a new global holding what its old one held, whose cell becomes the Proxy given; the caller keeps the realm. */
+int vm_realm_give_over(struct vm_realm *realm, vm_value proxy);
 /* Makes an empty array with a prototype. */
 int vm_array_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
 /* Makes a pending promise with a prototype (NULL for the realm's own). */
