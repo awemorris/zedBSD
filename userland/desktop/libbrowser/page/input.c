@@ -3353,6 +3353,83 @@ page_input_target_at(
 }
 
 /*
+ * Finds the element under a point within one shown document without entering
+ * its child iframes.
+ *
+ * When the point lies outside an iframe's viewport box, or no box covers it,
+ * the document's root element is returned instead.
+ */
+struct dom_node *
+page_input_target_in_document(
+	struct page *page,
+	struct dom_document *document,
+	int x,
+	int y)
+{
+	struct layout_tree *tree;
+	struct dom_node *node;
+	layout_unit px;
+	layout_unit py;
+	layout_unit left;
+	layout_unit top;
+	layout_unit doc_x;
+	layout_unit doc_y;
+	layout_unit client_x;
+	layout_unit client_y;
+	int found;
+	int inside;
+
+	/* A missing document has no target element. */
+	if (document == NULL)
+		return NULL;
+
+	/* Resolves the document's layout tree and maps the point into its coordinates. */
+	node = NULL;
+	px = (layout_unit)x * LAYOUT_UNIT;
+	py = (layout_unit)y * LAYOUT_UNIT;
+	found = page_frame_tree_at(page, document, px, py, &tree, &left, &top);
+	if (found) {
+		doc_x = px - left;
+		doc_y = py - top;
+		inside = 1;
+
+		/* Outside an iframe's viewport box, scrolled overflow content is not hit. */
+		if (document != page->document) {
+			client_x = doc_x - tree->scroll_x;
+			client_y = doc_y - tree->scroll_y;
+			if (client_x < 0 ||
+			    client_y < 0 ||
+			    client_x >= tree->viewport_width ||
+			    client_y >= tree->viewport_height)
+				inside = 0;
+		}
+
+		/* Hit-tests within this document's layout without descending into child iframes. */
+		if (inside) {
+			node = layout_hit_node(tree, doc_x, doc_y);
+			node = page_hit_svg(tree, node, doc_x, doc_y);
+			node = page_hit_list_box(tree, node, doc_x, doc_y);
+			node = page_hit_image_map(tree, node, doc_x, doc_y);
+		}
+	}
+
+	/* Text nodes target their enclosing element in the flat tree. */
+	while (node != NULL && node->type != DOM_ELEMENT)
+		node = dom_flat_parent(node);
+
+	/* Outside the document's box or over no box, falls back to the root element. */
+	if (node == NULL) {
+		for (node = document->node.first_child; node != NULL; node = node->next) {
+			if (node->type == DOM_ELEMENT)
+				break;
+		}
+	}
+
+	/* Succeeded: reports the target element in the document. */
+	return node;
+}
+
+/*
  * Tells whether a key belongs to a shortcut: it is pressed with Control, Alt
  * or Meta held, or it is one of those keys itself (the seat tells the
  * modifiers after the key, so its own press comes without them).

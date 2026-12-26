@@ -55,7 +55,9 @@ static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
 static int pointer_connected(const struct dom_node *node);
 static int pointer_shown_document(struct page *page, const struct dom_document *document);
 static int pointer_shown(struct page *page, const struct dom_node *node);
-static int pointer_target(struct page *page, const struct page_pointer_state *state, const struct page_pointer *input, int make, struct dom_node **target, int *blank);
+static struct dom_node *pointer_document_root(struct dom_document *document);
+static struct dom_document *pointer_down_document(struct page *page, struct page_pointer_state *state);
+static int pointer_target(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int make, struct dom_node **target, int *blank);
 static double pointer_pressure(unsigned buttons);
 static int pointer_held_button(unsigned buttons);
 static int pointer_send(struct page *page, const struct page_pointer_state *state, struct dom_node *target, const char *type, unsigned flags, const struct page_pointer *input, int button, unsigned buttons, struct dom_node *related, int *canceled);
@@ -393,6 +395,50 @@ pointer_shown(
 	return pointer_connected(node) && pointer_shown_document(page, node->document);
 }
 
+/* Finds the root element (documentElement) of a document, or NULL when it has none. */
+static struct dom_node *
+pointer_document_root(
+	struct dom_document *document)
+{
+	struct dom_node *node;
+
+	/* A missing document has no root element. */
+	if (document == NULL)
+		return NULL;
+
+	/* Walks the document's children to find its element child. */
+	for (node = document->node.first_child; node != NULL; node = node->next) {
+		if (node->type == DOM_ELEMENT)
+			return node;
+	}
+
+	/* Succeeded: the document has no root element. */
+	return NULL;
+}
+
+/* Returns the pressed document while its root element is still connected and shown by the page, clearing stale state otherwise. */
+static struct dom_document *
+pointer_down_document(
+	struct page *page,
+	struct page_pointer_state *state)
+{
+	int shown;
+
+	/* No document is held when no press recorded one. */
+	if (state->down_root == NULL)
+		return NULL;
+
+	/* Clears the held document once its iframe is removed, navigated, or replaced via document.open(). */
+	shown = pointer_shown(page, state->down_root);
+	if (!shown) {
+		state->down_root = NULL;
+		return NULL;
+	}
+
+	/* Succeeded: the pressed document is still live and shown. */
+	return state->down_root->document;
+}
+
 /*
  * Finds the element a pointer's events go to: the one that captures it, or the one under the place.  *blank says the
  * place is in a blank document whose context is not made yet, where nothing listens: the element is its iframe, which
@@ -402,16 +448,29 @@ pointer_shown(
 static int
 pointer_target(
 	struct page *page,
-	const struct page_pointer_state *state,
+	struct page_pointer_state *state,
 	const struct page_pointer *input,
 	int make,
 	struct dom_node **target,
 	int *blank)
 {
-	/* The capturing element, while it is in a document. */
+	struct dom_document *document;
+	int connected;
+
+	/* Explicit setPointerCapture takes precedence while the capturing element stays connected. */
 	*blank = 0;
-	if (state->capture != NULL && pointer_connected(&state->capture->node)) {
-		*target = &state->capture->node;
+	if (state->capture != NULL) {
+		connected = pointer_connected(&state->capture->node);
+		if (connected) {
+			*target = &state->capture->node;
+			return 0;
+		}
+	}
+
+	/* While any mouse button is held, events stay within the first button's pressed document. */
+	document = pointer_down_document(page, state);
+	if (document != NULL) {
+		*target = page_input_target_in_document(page, document, input->x, input->y);
 		return 0;
 	}
 
@@ -1393,6 +1452,8 @@ pointer_move(
 
 	/* A capture asked for takes hold first, and decides where the events go. */
 	state->buttons = input->buttons;
+	if (state->buttons == 0U)
+		state->down_root = NULL;
 	error = pointer_process_capture(page, state, input, -1);
 	if (error != 0)
 		return error;
@@ -1420,10 +1481,17 @@ pointer_move(
 	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &pointer_canceled);
 	if (error != 0)
 		return error;
+
+	/* Drops the held pressed document if a pointermove handler detached, navigated, or reopened it. */
+	if (state->down_root != NULL && !pointer_shown(page, state->down_root))
+		state->down_root = NULL;
+
 	if (state->prevent_mouse) {
 		*canceled = 1;
 		return 0;
 	}
+	if (!pointer_shown_document(page, target->document))
+		return 0;
 	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, pointer_held_button(state->buttons), state->buttons, NULL, canceled);
 	if (error != 0)
 		return error;
@@ -1458,6 +1526,8 @@ pointer_press(
 	/* The buttons held now; a capture asked for takes hold first.  A press goes into a blank document (its context is made). */
 	before = state->buttons;
 	state->buttons = input->buttons;
+	if (before == 0U)
+		state->down_root = NULL;
 	state->down = NULL;
 	state->click = NULL;
 	state->link = NULL;
@@ -1467,6 +1537,10 @@ pointer_press(
 	error = pointer_target(page, state, input, 1, &target, &blank);
 	if (error != 0 || target == NULL)
 		return error;
+
+	/* The first button's press binds subsequent moves and releases to its document until all buttons are released. */
+	if (before == 0U && !blank)
+		state->down_root = pointer_document_root(target->document);
 
 	/* The press moves the focus to the element it landed on (not one the pointer's capture chose), and its click needs it. */
 	if (state->capture == NULL && !blank)
@@ -1528,6 +1602,10 @@ pointer_press(
 	if (input->button == 0 && !*canceled)
 		state->down_drags = pointer_drags(state->down);
 
+	/* Drops the held pressed document if a press handler detached, navigated, or reopened it. */
+	if (state->down_root != NULL && !pointer_shown(page, state->down_root))
+		state->down_root = NULL;
+
 done:
 	pointer_let_go(page, chain, count);
 	return error;
@@ -1542,12 +1620,16 @@ pointer_release(
 	int *canceled)
 {
 	struct dom_node *target;
+	struct dom_node *natural;
 	struct dom_node *old;
+	struct dom_document *down_document;
 	int pointer_canceled;
 	int captured;
+	int held_in_document;
 	int ended;
 	int held;
 	int blank;
+	int natural_blank;
 	int error;
 
 	/* The buttons held now; a capture asked for takes hold first. */
@@ -1556,11 +1638,24 @@ pointer_release(
 	state->click_captured = 0;
 	state->link = NULL;
 	state->buttons = input->buttons;
+	held_in_document = 0;
 	error = pointer_process_capture(page, state, input, input->button);
-	if (error == 0)
+	if (error == 0) {
+		down_document = NULL;
+		if (state->capture == NULL)
+			down_document = pointer_down_document(page, state);
 		error = pointer_target(page, state, input, 0, &target, &blank);
+		if (error == 0 && down_document != NULL && target != NULL && !blank) {
+			/* Checks whether the release crossed out of the pressed document and was held inside it. */
+			error = page_input_target_at(page, input->x, input->y, 0, &natural, &natural_blank);
+			if (error == 0 && (natural == NULL || natural_blank || natural->document != down_document))
+				held_in_document = 1;
+		}
+	}
 	if (error != 0 || target == NULL || blank) {
 		state->down = NULL;
+		if (state->buttons == 0U)
+			state->down_root = NULL;
 		if (error != 0 || target == NULL)
 			return error;
 	}
@@ -1613,14 +1708,19 @@ pointer_release(
 		state->click = pointer_click_target(page, state->down, target, captured);
 	state->down = NULL;
 
-	/* A captured mouse's click comes wherever the release was, but not when the move was for a drag and drop. */
-	if (captured && state->click != NULL && !state->down_drags)
+	/* A captured mouse's click, or one held in the pressed document across a frame boundary, comes regardless of distance (single-document slop is unchanged). */
+	if ((captured || held_in_document) && state->click != NULL && !state->down_drags)
 		state->click_captured = 1;
 
-	/* The last button up ends the press: the mouse events come again. */
+	/* The last button up ends the press: the mouse events come again and the pressed document is released. */
 	ended = 0;
+	held = 0;
 	if (state->buttons == 0U) {
 		state->prevent_mouse = 0;
+		if (state->down_root != NULL) {
+			state->down_root = NULL;
+			held = 1;
+		}
 		ended = 1;
 	}
 
@@ -1628,7 +1728,8 @@ pointer_release(
 	if (state->capture_thumb && state->pending == NULL)
 		ended = 1;
 	if (ended) {
-		held = state->capture != NULL;
+		if (state->capture != NULL)
+			held = 1;
 		error = pointer_release_capture(page, state, input, input->button);
 		if (error != 0)
 			goto done;
@@ -1667,6 +1768,8 @@ pointer_leave(
 	/* The view lets the buttons go with the pointer. */
 	state->buttons = 0U;
 	state->prevent_mouse = 0;
+	state->down = NULL;
+	state->down_root = NULL;
 
 	/* No release of a slider that is dragged will come: its thumb gives up the mouse, or no longer asks for it, and the drag ends. */
 	if (state->capture_thumb || state->pending_thumb) {
@@ -2077,6 +2180,7 @@ pointer_touch_free(
 	state->pending = NULL;
 	state->pressed = NULL;
 	state->down = NULL;
+	state->down_root = NULL;
 	state->click = NULL;
 	state->link = NULL;
 	state->slider = NULL;
@@ -2161,6 +2265,17 @@ page_pointer_put_away(
 {
 	size_t index;
 
+	/* Clears any active mouse press state so a restored page never retains a stale pressed document. */
+	page->pointers[0].buttons = 0U;
+	page->pointers[0].prevent_mouse = 0;
+	page->pointers[0].pressed = NULL;
+	page->pointers[0].down = NULL;
+	page->pointers[0].down_root = NULL;
+	page->pointers[0].down_drags = 0;
+	page->pointers[0].click = NULL;
+	page->pointers[0].click_captured = 0;
+	page->pointers[0].link = NULL;
+
 	/* Each pointer but the mouse's, which stays. */
 	for (index = 1; index < PAGE_POINTERS_MAX; index++)
 		pointer_touch_free(&page->pointers[index]);
@@ -2208,6 +2323,7 @@ pointer_cancel(
 	state->prevent_mouse = 0;
 	state->pressed = NULL;
 	state->down = NULL;
+	state->down_root = NULL;
 	state->down_drags = 0;
 	state->click = NULL;
 	state->click_captured = 0;
