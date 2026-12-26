@@ -222,8 +222,7 @@ layout_replaced_size(
 		svg_given = replaced_svg_sides(box, &svg_width, &svg_height);
 		if (!svg_given)
 			svg_fills = layout_replaced_fills(box);
-	}
-	if (svg_numbers) {
+
 		/* In a vertical domain's logical coordinates the attributes' width is the block size. */
 		if (sideways) {
 			limit = svg_width;
@@ -286,6 +285,12 @@ layout_replaced_size(
 
 	/* An svg's side whose attribute is a var() of nothing is nothing, unless the other side gives it through a ratio. */
 	ratio = ratio_override || has_ratio || layout_replaced_fills(box);
+
+	/* Beside a width a var() gave in horizontal writing, a height whose var() gave nothing is only auto where a ratio gives it. */
+	if (svg_given && ratio) {
+		width_void = 0;
+		height_void = 0;
+	}
 	if (width_void && !ratio)
 		width_given = 1;
 	if (height_void && !ratio)
@@ -771,7 +776,8 @@ replaced_svg_void(
 
 /*
  * Gives the pixels an svg's width and height attributes give it, 0 for none, with a number a var() gave standing for its
- * attribute.  Reports 1 when a side has a value and no side is a var() that gave nothing.
+ * attribute.  Reports 1 when a side has a value and no side is a var() that gave nothing, except a height beside a width a
+ * var() gave in horizontal writing.
  */
 static int
 replaced_svg_sides(
@@ -786,9 +792,11 @@ replaced_svg_sides(
 	float number;
 	size_t side;
 	int unresolved;
+	int width_numbered;
 
 	/* Each side in turn, in the attributes' order. */
 	unresolved = 0;
+	width_numbered = 0;
 	for (side = 0; side < 2U; side++) {
 		sides[side] = 0;
 		number = replaced_svg_side(box, (int)side);
@@ -798,6 +806,8 @@ replaced_svg_sides(
 			if (number > 1000000.0f)
 				number = 1000000.0f;
 			sides[side] = layout_from_px(number);
+			if (side == 0U && box->physical_style == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+				width_numbered = 1;
 			continue;
 		}
 
@@ -809,7 +819,9 @@ replaced_svg_sides(
 		if (side == 1U)
 			length = &physical->height;
 		if (number < 0.0f && length->unit != CSS_UNIT_PX) {
-			unresolved = 1;
+			/* Beside a width a var() gave in horizontal writing, a height whose var() gave nothing is only auto. */
+			if (side == 0U || !width_numbered)
+				unresolved = 1;
 			continue;
 		}
 		(void)replaced_attribute(box, names[side], &sides[side]);
