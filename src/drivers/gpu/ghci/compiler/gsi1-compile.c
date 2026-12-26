@@ -53,6 +53,9 @@
 /* The instructions of the fragment program of a pipeline without a fragment stage. */
 #define GSI1_EMPTY_FRAGMENT_INSTRUCTIONS 3U
 
+/* The trailing nop instructions (64 bytes) appended after every program's end. */
+#define GSI1_END_PADDING_INSTRUCTIONS	8U
+
 /* All ones: the Boolean true of the IR and of GSI1. */
 #define GSI1_TRUE			UINT32_MAX
 
@@ -329,13 +332,16 @@ ghci_gsi1_empty_fragment(
 	struct ghci_gsi1_program *made;
 	struct gsi1_extra extra;
 	uint64_t code[GSI1_EMPTY_FRAGMENT_INSTRUCTIONS];
+	uint64_t nop;
+	uint32_t total;
 	uint32_t index;
 
-	/* The record and its code. */
+	/* The record and its code, including the 64-byte post-end nop padding. */
+	total = GSI1_EMPTY_FRAGMENT_INSTRUCTIONS + GSI1_END_PADDING_INSTRUCTIONS;
 	made = kern_calloc(1U, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
-	made->words = kern_calloc(GSI1_EMPTY_FRAGMENT_INSTRUCTIONS * GSI1_WORDS_PER_INSTRUCTION, sizeof(*made->words));
+	made->words = kern_calloc(total * GSI1_WORDS_PER_INSTRUCTION, sizeof(*made->words));
 	if (made->words == NULL) {
 		kern_free(made);
 		return ENOMEM;
@@ -351,14 +357,21 @@ ghci_gsi1_empty_fragment(
 	code[0] = gsi1_encode_i(GSI1_OP_OPIMM, GSI1_F3_ADD, 0U, GSI1_ZERO, -1, 0U);
 	code[1] = gsi1_encode_s(GSI1_OP_CUSTOM1, GSI1_F3_EXP, 0U, 0U, (int32_t)GSI1_EXP_SAMPLE_MASK);
 	code[2] = gsi1_encode_r(GSI1_OP_CUSTOM0, GSI1_F3_END, 0U, 0U, 0U, 0U, &extra);
+	nop = gsi1_encode_r(GSI1_OP_CUSTOM3, GSI1_F3_NOP, 0U, 0U, 0U, 0U, &extra);
 
 	/* The code, word0 then word1 of each instruction. */
 	for (index = 0U; index < GSI1_EMPTY_FRAGMENT_INSTRUCTIONS; index++) {
 		made->words[2U * index] = (uint32_t)code[index];
 		made->words[2U * index + 1U] = (uint32_t)(code[index] >> 32);
 	}
-	made->word_count = GSI1_EMPTY_FRAGMENT_INSTRUCTIONS * GSI1_WORDS_PER_INSTRUCTION;
-	made->instruction_count = GSI1_EMPTY_FRAGMENT_INSTRUCTIONS;
+
+	/* Eight trailing nops (64 bytes) after end so line fills stay in valid code. */
+	for (index = 0U; index < GSI1_END_PADDING_INSTRUCTIONS; index++) {
+		made->words[2U * (GSI1_EMPTY_FRAGMENT_INSTRUCTIONS + index)] = (uint32_t)nop;
+		made->words[2U * (GSI1_EMPTY_FRAGMENT_INSTRUCTIONS + index) + 1U] = (uint32_t)(nop >> 32);
+	}
+	made->word_count = total * GSI1_WORDS_PER_INSTRUCTION;
+	made->instruction_count = total;
 
 	/* A fragment program with the rasterizer's inputs and nothing else. */
 	made->stage = DRV_GPU_STAGE_FRAGMENT;
@@ -4290,8 +4303,11 @@ build_program(
 	struct ghci_gsi1_program *program)
 {
 	const struct drv_gpu_shader_ir *ir;
+	struct gsi1_extra extra;
 	uint32_t group[3];
 	uint32_t *words;
+	uint64_t nop;
+	uint32_t total_instructions;
 	uint32_t total;
 	uint32_t index;
 	uint32_t registers;
@@ -4324,8 +4340,9 @@ build_program(
 		}
 	}
 
-	/* Allocates the code: two words per instruction. */
-	total = lowering->count * GSI1_WORDS_PER_INSTRUCTION;
+	/* Allocates the code: two words per instruction, plus eight trailing nops (64 bytes) after end. */
+	total_instructions = lowering->count + GSI1_END_PADDING_INSTRUCTIONS;
+	total = total_instructions * GSI1_WORDS_PER_INSTRUCTION;
 	words = kern_calloc(total, sizeof(*words));
 	if (words == NULL)
 		return ENOMEM;
@@ -4350,9 +4367,17 @@ build_program(
 		words[2U * index] = (uint32_t)lowering->code[index];
 		words[2U * index + 1U] = (uint32_t)(lowering->code[index] >> 32);
 	}
+
+	/* Eight trailing nops (64 bytes) after end so line fills stay in valid code. */
+	kern_memset(&extra, 0, sizeof(extra));
+	nop = gsi1_encode_r(GSI1_OP_CUSTOM3, GSI1_F3_NOP, 0U, 0U, 0U, 0U, &extra);
+	for (index = 0U; index < GSI1_END_PADDING_INSTRUCTIONS; index++) {
+		words[2U * (lowering->count + index)] = (uint32_t)nop;
+		words[2U * (lowering->count + index) + 1U] = (uint32_t)(nop >> 32);
+	}
 	program->words = words;
 	program->word_count = total;
-	program->instruction_count = lowering->count;
+	program->instruction_count = total_instructions;
 
 	/* The pipeline state's numbers. */
 	program->used_regs = registers;

@@ -215,7 +215,11 @@ struct ghci_gsi1_program {
 	/* The stage the program runs in. */
 	enum drv_gpu_shader_stage stage;
 
-	/* The code, two 32-bit words to an instruction (word0, then word1). */
+	/*
+	 * The code, two 32-bit words to an instruction (word0, then word1),
+	 * with eight trailing nop instructions (64 bytes) after end.  Both
+	 * counts include that trailing padding (word_count == 2 * instruction_count).
+	 */
 	uint32_t *words;
 	uint32_t word_count;
 	uint32_t instruction_count;
