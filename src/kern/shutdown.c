@@ -261,6 +261,7 @@ shutdown_disks_flush(
 	unsigned index;
 	int flushable;
 	int flush_error;
+	int media;
 	int error;
 
 	/* Visits the live disks in registration order. */
@@ -268,9 +269,9 @@ shutdown_disks_flush(
 	disk = disk_at(index);
 	while (disk != NULL) {
 		/*
-		 * Flushes a whole writable disk, and logs one that did not flush;
-		 * of one whose medium is gone, only what its cache lost is said,
-		 * and only once.  A partition shares its disk's cache.
+		 * Flushes a whole writable disk, and logs one that did not flush
+		 * unless it answered ENXIO; what the cache of a disk whose medium
+		 * is gone lost is said once.  A partition shares its disk's cache.
 		 */
 		flushable = shutdown_disk_flushable(disk);
 		if (flushable) {
@@ -302,12 +303,19 @@ shutdown_disks_flush(
 					  error);
 			}
 
-			/* A medium that is gone takes what its cache held with it. */
-			if (error == ENXIO && buf_take_lost_lines != NULL) {
+			/*
+			 * A medium that is gone takes what its cache held with it.
+			 * A write under way as it went is answered ESTALE, so the
+			 * disk is asked too where the flush failed.
+			 */
+			media = 0;
+			if (error != 0)
+				media = disk_media_status(disk);
+			if ((error == ENXIO || media != 0) && buf_take_lost_lines != NULL) {
 				lines = buf_take_lost_lines(disk);
 				if (lines != 0) {
 					kern_text_reveal();
-					kern_logf("shutdown: %s: the medium was removed; blocks of its cache lost: %llu\n",
+					kern_logf("shutdown: %s: the medium is gone; blocks of its cache lost: %llu\n",
 						  disk->d_name,
 						  (unsigned long long)lines);
 				}

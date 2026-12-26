@@ -159,6 +159,7 @@
  *   lost-lines-said-once  a discard that ends after the shutdown said it says nothing
  *   lost-lines-during  a shutdown while the cache is being emptied says every line once
  *   lost-lines-taken-once  the number of a disk is given out once, whoever asks again
+ *   lost-lines-mid-write  a medium that goes during the shutdown's writes takes every line
  *   left-not-live  the same for a partition that is no longer live
  *   left-edge  a shared line's writes take the partition's own blocks
  *   left-again  later writes try a line that failed again
@@ -316,6 +317,7 @@ static void scenario_lost_lines_stopped_left(void);
 static void scenario_lost_lines_said_once(void);
 static void scenario_lost_lines_during(void);
 static void scenario_lost_lines_taken_once(void);
+static void scenario_lost_lines_mid_write(void);
 static void scenario_left_not_live(void);
 static void scenario_left_edge(void);
 static void scenario_left_again(void);
@@ -521,6 +523,7 @@ static const struct scenario scenarios[] = {
 	{ "lost-lines-said-once", scenario_lost_lines_said_once },
 	{ "lost-lines-during", scenario_lost_lines_during },
 	{ "lost-lines-taken-once", scenario_lost_lines_taken_once },
+	{ "lost-lines-mid-write", scenario_lost_lines_mid_write },
 	{ "left-not-live", scenario_left_not_live },
 	{ "left-edge", scenario_left_edge },
 	{ "left-again", scenario_left_again },
@@ -4630,7 +4633,7 @@ scenario_lost_lines_discard(void)
 	CHECK(buf_discard_media(volume_disk) == 0);
 	CHECK(dirty_bytes() == clean);
 	CHECK(lost_lines_said == 1);
-	CHECK(kern_strcmp(lost_said, "disk: sda: the medium was removed; blocks of its cache lost: 3\n") == 0);
+	CHECK(kern_strcmp(lost_said, "disk: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
 
 	/* Nothing is left to say a second time. */
 	CHECK(buf_discard_media(volume_disk) == 0);
@@ -4653,7 +4656,7 @@ scenario_lost_lines_partition(void)
 	disk_media_revoke(volume_disk);
 	CHECK(buf_discard_media(volume_disk) == 0);
 	CHECK(lost_lines_said == 1);
-	CHECK(kern_strcmp(lost_said, "disk: sda: the medium was removed; blocks of its cache lost: 1\n") == 0);
+	CHECK(kern_strcmp(lost_said, "disk: sda: the medium is gone; blocks of its cache lost: 1\n") == 0);
 }
 
 /* Lines the medium took are not lost. */
@@ -4708,7 +4711,7 @@ scenario_lost_lines_held(void)
 	CHECK(buf_discard_media(volume_disk) == 0);
 	CHECK(dirty_bytes() == clean);
 	CHECK(lost_lines_said == 1);
-	CHECK(kern_strcmp(lost_said, "disk: sda: the medium was removed; blocks of its cache lost: 3\n") == 0);
+	CHECK(kern_strcmp(lost_said, "disk: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
 }
 
 /* A shutdown meets a removed disk whose lines nothing has given up yet. */
@@ -4720,7 +4723,7 @@ scenario_lost_lines_shutdown(void)
 	disk_media_revoke(volume_disk);
 	(void)shutdown_until_done();
 	CHECK(lost_lines_said == 1);
-	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium was removed; blocks of its cache lost: 3\n") == 0);
+	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
 	CHECK(lost_said_shown != 0);
 	CHECK(flush_said[0] == '\0');
 }
@@ -4759,7 +4762,7 @@ static void
 check_shutdown_said_three(void)
 {
 	CHECK(lost_lines_said == 1);
-	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium was removed; blocks of its cache lost: 3\n") == 0);
+	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
 	CHECK(lost_said_shown != 0);
 }
 
@@ -4824,6 +4827,19 @@ scenario_lost_lines_taken_once(void)
 	volume_disk->d_lost_lines = 3;
 	CHECK(buf_take_lost_lines(volume_disk) == 3);
 	CHECK(buf_take_lost_lines(volume_disk) == 0);
+}
+
+/* The write under way as the medium goes is answered ESTALE, not ENXIO. */
+static void
+scenario_lost_lines_mid_write(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	dirty_lines(TEST_LINE, 10);
+	during_write = lose_medium_now;
+	(void)shutdown_until_done();
+	CHECK(lost_lines_said == 1);
+	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium is gone; blocks of its cache lost: 10\n") == 0);
+	CHECK(lost_said_shown != 0);
 }
 
 /*

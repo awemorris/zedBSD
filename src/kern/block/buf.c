@@ -1865,7 +1865,7 @@ buf_discard_media(
 	/* Says how much the medium never took, unless that was said already. */
 	blocks = buf_take_lost_lines(disk);
 	if (blocks != 0) {
-		kern_logf("disk: %s: the medium was removed; blocks of its cache lost: %llu\n",
+		kern_logf("disk: %s: the medium is gone; blocks of its cache lost: %llu\n",
 			  disk->d_name,
 			  (unsigned long long)blocks);
 	}
