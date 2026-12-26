@@ -615,6 +615,22 @@ static const char *const svg_fast_style_names[] = {
 	"text-anchor", "dominant-baseline", "alignment-baseline", "visibility"
 };
 
+/*
+ * The declarations of a style attribute that change what is drawn only
+ * through the CSS engine.  Any other name svg_style_read does not read
+ * (enable-background, font-variant, -inkscape-stroke and the like, which
+ * drawing programs write on every element) draws nothing either way, so it
+ * is not worth an engine.
+ */
+static const char *const svg_css_style_names[] = {
+	"transform", "-webkit-transform", "transform-origin", "-webkit-transform-origin", "transform-box",
+	"translate", "rotate", "scale", "font", "all",
+	"mask-image", "-webkit-mask-image", "-webkit-mask"
+};
+
+/* The same for the lengths of a shape, which the svg element itself does not take here. */
+static const char *const svg_css_geometry_names[] = { "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "d" };
+
 static const char *svg_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
@@ -709,8 +725,8 @@ static int svg_image_dashed(const struct dom_node *root);
 static int svg_comment_names_sheet(const struct dom_character_data *comment);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
-static int svg_fast_style_handles(const struct vm_string *text, size_t name_start, size_t name_length, size_t value_start, size_t value_length);
-static int svg_style_attr_needs_css(const struct vm_string *style);
+static int svg_fast_style_handles(const struct vm_string *text, size_t name_start, size_t name_length, size_t value_start, size_t value_length, int root);
+static int svg_style_attr_needs_css(const struct vm_string *style, int root);
 static int svg_image_needs_css(const struct dom_node *node, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
 static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const struct dom_element *named, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
@@ -8523,7 +8539,8 @@ svg_fast_style_handles(
 	size_t name_start,
 	size_t name_length,
 	size_t value_start,
-	size_t value_length)
+	size_t value_length,
+	int root)
 {
 	static const char *const extra_names[] = { "display", "mask-type", "stop-color", "stop-opacity" };
 	uint16_t name_buf[32];
@@ -8533,9 +8550,9 @@ svg_fast_style_handles(
 	size_t at;
 	int matched;
 
-	/* A property name longer than our fast-path buffer is left to CSS. */
+	/* No name as long as this is one that matters. */
 	if (name_length == 0U || name_length > sizeof(name_buf) / sizeof(name_buf[0]))
-		return 0;
+		return 1;
 
 	/* Copies the property name into a small stack buffer for matching. */
 	for (index = 0; index < name_length; index++)
@@ -8583,14 +8600,34 @@ svg_fast_style_handles(
 		return 0;
 	}
 
-	/* Unhandled property name (such as transform, translate, rotate, scale, or custom properties). */
-	return 0;
+	/* A slant is the engine's to read; the upright font is what there is without it. */
+	if (svg_word_is(name_buf, name_length, "font-style")) {
+		for (index = 0; index < value_length && index < sizeof(name_buf) / sizeof(name_buf[0]); index++)
+			name_buf[index] = vm_string_at(text, value_start + index);
+		return svg_word_is(name_buf, index, "normal");
+	}
+
+	/* The names only the engine reads. */
+	for (index = 0; index < sizeof(svg_css_style_names) / sizeof(svg_css_style_names[0]); index++) {
+		matched = svg_word_is(name_buf, name_length, svg_css_style_names[index]);
+		if (matched)
+			return 0;
+	}
+	for (index = 0; !root && index < sizeof(svg_css_geometry_names) / sizeof(svg_css_geometry_names[0]); index++) {
+		matched = svg_word_is(name_buf, name_length, svg_css_geometry_names[index]);
+		if (matched)
+			return 0;
+	}
+
+	/* Any other name draws nothing with the engine either. */
+	return 1;
 }
 
 /* Tells whether an element's style attribute contains any declaration that the fast path cannot handle. */
 static int
 svg_style_attr_needs_css(
-	const struct vm_string *style)
+	const struct vm_string *style,
+	int root)
 {
 	size_t pos;
 	size_t end;
@@ -8653,7 +8690,8 @@ svg_style_attr_needs_css(
 								 name_start,
 								 name_end - name_start,
 								 value_start,
-								 value_end - value_start);
+								 value_end - value_start,
+								 root);
 				if (!handled)
 					return 1;
 			}
@@ -8722,7 +8760,7 @@ svg_image_needs_css(
 							return 1;
 					}
 				} else if (svg_same_name(attr_name, "style")) {
-					needs = svg_style_attr_needs_css(attr_value);
+					needs = svg_style_attr_needs_css(attr_value, depth == 0);
 					if (needs)
 						return 1;
 				}
