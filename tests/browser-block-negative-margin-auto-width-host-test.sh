@@ -20,6 +20,7 @@ fi
 
 cat > "$work/page.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><title>neg-margin-auto-width</title>
+<style>body{margin:0}</style>
 <div id="d1" style="margin-left:-1e38px">x</div>
 <div id="d2" style="margin-right:-1e38px">y</div>
 <div id="d3" dir="rtl" style="margin-right:-1e38px">z</div>
