@@ -28,7 +28,7 @@ else
 	blocks="$*"
 fi
 
-VERILATOR=${VERILATOR:-$(command -v verilator 2>/dev/null)}
+VERILATOR=${VERILATOR:-$(command -v verilator 2>/dev/null || :)}
 if [ ! -x "$VERILATOR" ]; then
 	echo "NOT RUN: verilator not found"
 	exit 77
