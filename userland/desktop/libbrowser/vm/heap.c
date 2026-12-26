@@ -278,6 +278,7 @@ static void heap_test_stack(struct vm_heap *heap, const void *base);
 static void heap_test_thread(const struct vm_heap *heap);
 static void heap_refuse_move(void);
 #endif
+static int heap_stack_look(struct vm_realm *realm, size_t used);
 static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
 static void heap_free_pins(struct vm_block *block);
@@ -662,7 +663,7 @@ vm_heap_stack_base(
  *
  * Returns 0 when it has (or when no stack base is known), and VM_THROWN
  * with a RangeError when the distance from the heap's stack base is past
- * the budget.
+ * the budget, or when the pins of the running functions have no more room.
  */
 PORTABLE_NOINLINE int
 vm_stack_check(
@@ -671,7 +672,6 @@ vm_stack_check(
 	uintptr_t here;
 	uintptr_t base;
 	size_t used;
-	size_t budget;
 
 	/* Without a base nothing can be measured. */
 	if (realm->heap->stack_base == NULL)
@@ -688,20 +688,12 @@ vm_stack_check(
 	if (here > base)
 		used = (size_t)(here - base);
 
-	/* The budget for the address space, and more while the realm has its headroom. */
-	budget = HEAP_STACK_BUDGET_64;
-	if (realm->headroom)
-		budget += HEAP_STACK_RESERVE_64;
-	if (sizeof(void *) < 8U) {
-		budget = HEAP_STACK_BUDGET_32;
-		if (realm->headroom)
-			budget += HEAP_STACK_RESERVE_32;
-	}
-	if (used <= budget)
+	/* Within the budget, which is 0 when there is more to look at. */
+	if (used <= realm->heap->stack_budget)
 		return 0;
 
-	/* Past it: a stack overflow for the script. */
-	return vm_throw_range_error(realm, "Maximum call stack size exceeded");
+	/* The headroom, the pins or the heap's first check: 0, or what is thrown. */
+	return heap_stack_look(realm, used);
 }
 
 /*
@@ -4300,6 +4292,45 @@ heap_report_stale(
 	fprintf(stderr, "browser: gc: %s %p (%s%s), held by %s (tracer %p, cell %p)\n", what, (const void *)cell, was, dead, owner,
 	    (void *)(uintptr_t)heap->tracing_tracer, (const void *)heap->tracing);
 	abort();
+}
+
+/*
+ * Tells whether a realm has room for one more nested native step when used
+ * bytes of the C stack are past the heap's budget, or the heap has none now.
+ * Returns what vm_stack_check does.
+ */
+static PORTABLE_NOINLINE int
+heap_stack_look(
+	struct vm_realm *realm,
+	size_t used)
+{
+	size_t budget;
+	int is_short;
+
+	/* The budget for the address space. */
+	budget = HEAP_STACK_BUDGET_64;
+	if (sizeof(void *) < 8U)
+		budget = HEAP_STACK_BUDGET_32;
+
+	/* It is the heap's as long as the pins of the running functions have room. */
+	is_short = heap_pins_short(realm->heap);
+	if (!is_short)
+		realm->heap->stack_budget = budget;
+
+	/* A realm with its headroom has more of the stack, and goes on without the room for pins: only built-ins run. */
+	if (realm->headroom) {
+		is_short = 0;
+		budget += HEAP_STACK_RESERVE_64;
+		if (sizeof(void *) < 8U)
+			budget = HEAP_STACK_BUDGET_32 + HEAP_STACK_RESERVE_32;
+	}
+
+	/* Room for one more step. */
+	if (used <= budget && !is_short)
+		return 0;
+
+	/* Past it: a stack overflow for the script. */
+	return vm_throw_range_error(realm, "Maximum call stack size exceeded");
 }
 
 /*

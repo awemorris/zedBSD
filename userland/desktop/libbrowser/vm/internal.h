@@ -386,6 +386,9 @@ struct vm_heap {
 	/* The bottom of the C stack the collector scans up to. */
 	const void *stack_base;
 
+	/* How many bytes of the C stack from its base may be used without a closer look (vm_stack_check); 0 until the first look, and while pins_short. */
+	size_t stack_budget;
+
 	/* The compiled code of the embedder's own sources, kept to run again in other realms of this heap (keyed by the source's address). */
 	const void *kept_keys[VM_KEPT_CODE_MAX];
 	struct vm_code *kept_codes[VM_KEPT_CODE_MAX];
@@ -674,9 +677,12 @@ struct vm_heap {
 	 * the pins of the running functions, which are in the head: the
 	 * highest their stack was at a collection; how many stretches that
 	 * must not collect the running code is in; the slots that live long;
-	 * and the functions that visit a structure's slots.
+	 * and the functions that visit a structure's slots.  pins_short is set
+	 * while the running functions have the pins kept back for a stack of
+	 * pins that cannot grow (heap_pins_short).
 	 */
 	size_t pin_peak;
+	int pins_short;
 	unsigned no_gc;
 	struct wb_vector pin_globals;
 	struct wb_vector pin_roots;
@@ -1033,6 +1039,7 @@ void vm_atom_table_release(struct vm_heap *heap);
 int heap_pins_create(struct vm_heap *heap);
 void heap_pins_destroy(struct vm_heap *heap);
 void heap_pins_visit(struct vm_heap *heap);
+int heap_pins_short(struct vm_heap *heap);
 
 /* Frees the memory vm_heap_free_later took (heap.c). */
 void heap_later_free(struct vm_heap *heap);
