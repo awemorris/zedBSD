@@ -65,6 +65,7 @@ textarea{width:32px;font:16px/20px monospace;padding:0;border:0;overflow:hidden}
 <div class="n" id="close_yen">&#x300D;&#xFFE5;</div>
 <div lang="zh"><div class="n" id="inherit">&#x6F22;&#x301C;</div></div>
 <div lang="zh"><div class="n" id="override" lang="ja">&#x6F22;&#x301C;</div></div>
+<div class="n" id="keep_zh" lang="zh" style="word-break:keep-all">&#x6F22;&#x301C;</div>
 <textarea id="ta_zh" rows="1" lang="zh">&#x6F22;&#x6F22;&#x301C;&#x6F22;</textarea>
 <textarea id="ta_none" rows="1">&#x6F22;&#x6F22;&#x301C;&#x6F22;</textarea>
 <div class="n" id="change" lang="ko">&#x6F22;&#x301C;</div>
@@ -124,6 +125,7 @@ LN celsius 1
 LN close_yen 2
 LN inherit 2
 LN override 1
+LN keep_zh 2
 LN change 1
 LN ta_zh 40
 LN ta_none 60

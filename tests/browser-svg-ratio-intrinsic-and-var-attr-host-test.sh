@@ -71,6 +71,9 @@ cat > "$work/page.html" <<'PAGE'
 <style>@position-try --wa{width:auto;left:0}</style>
 <div id="y1" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--none)" viewBox="0 0 40 20" style="position:absolute;left:190px;top:0;position-try-fallbacks:--wa"></svg></div>
 <div id="y2" style="position:relative;width:200px;height:120px;--l:40px;--l2:30px"><svg height="var(--l2)" style="position:absolute;left:190px;top:0;position-try-fallbacks:--wa flip-start"></svg></div>
+<style>@keyframes widen{to{width:80px}}</style>
+<div id="k1" style="width:200px;--n:40"><svg width="var(--none)" height="var(--n)" viewBox="0 0 40 20" style="height:60px;aspect-ratio:auto 3"></svg></div>
+<div id="k2" style="width:200px;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="height:auto;animation:widen 100s -50s linear paused"></svg></div>
 <div id="n1" style="width:200px"><svg width="80" height="var(--none)" viewBox="0 0 40 20" style="display:block"></svg></div>
 <div id="n2" style="width:200px"><svg width="var(--none)" height="30" viewBox="0 0 40 20" style="display:block"></svg></div>
 <div id="n3" style="width:200px"><svg width="80" height="var(--none)" style="display:block;aspect-ratio:4"></svg></div>
@@ -137,6 +140,8 @@ SVG m3 100.0x15.0
 SVG m4 100.0x15.0
 SVG y1 40.0x20.0
 SVG y2 30.0x30.0
+SVG k1 120.0x60.0
+SVG k2 60.0x45.0
 SVG n1 80.0x40.0
 SVG n2 60.0x30.0
 SVG n3 80.0x20.0
