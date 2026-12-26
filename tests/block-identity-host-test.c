@@ -31,6 +31,7 @@
 #define KERN_KERN_SWAP_H
 #define KERN_KERN_KCRT_H
 
+#define DISK_MAX		80U
 #define DISK_PARTITION		0x00000004U
 #define DISK_FILE_BACKED	0x00000010U
 #define DISK_IDENTITY_TEXT_MAX	64U
@@ -93,6 +94,10 @@ struct disk {
 	uint64_t writes;
 	uint64_t completed;
 	uint64_t media_epoch;
+
+	/* Reference count and detach-on-probe hook for resolve tests. */
+	int refs;
+	int detach_on_probe;
 };
 
 #define kern_malloc(size)	malloc(size)
@@ -152,6 +157,21 @@ disk_read_direct(
 	void *data)
 {
 	(void)count;
+
+	/* Removes this disk from the live list if requested, simulating hot-unplug mid-scan. */
+	if (disk->detach_on_probe) {
+		unsigned k;
+
+		disk->detach_on_probe = 0;
+		for (k = 0; k < fixture_disk_count; k++) {
+			if (fixture_disks[k] == disk) {
+				memmove(&fixture_disks[k], &fixture_disks[k + 1],
+				    (fixture_disk_count - k - 1U) * sizeof(fixture_disks[0]));
+				fixture_disk_count--;
+				break;
+			}
+		}
+	}
 
 	/* Fails the read when the fixture's device does. */
 	if (disk->read_error != 0)
@@ -216,23 +236,31 @@ swap_header_uuid_format(
 }
 
 static unsigned
-disk_count(void)
+disk_snapshot(
+	struct disk **out,
+	unsigned capacity)
 {
-	return fixture_disk_count;
-}
+	unsigned i;
+	unsigned n;
 
-static struct disk *
-disk_at(
-	unsigned index)
-{
-	return fixture_disks[index];
+	if (out == NULL || capacity == 0U)
+		return 0U;
+	n = fixture_disk_count;
+	if (n > capacity)
+		n = capacity;
+	for (i = 0; i < n; i++) {
+		fixture_disks[i]->refs++;
+		out[i] = fixture_disks[i];
+	}
+	return n;
 }
 
 static void
 disk_release(
 	struct disk *disk)
 {
-	(void)disk;
+	if (disk != NULL)
+		disk->refs--;
 }
 
 static struct disk *
@@ -500,6 +528,76 @@ test_resolve(void)
 }
 
 /*
+ * Detaching an earlier disk during block_identity_resolve must not skip the
+ * next disk, and an EEXIST early exit must release every remaining reference.
+ */
+static void
+test_resolve_detach_and_refs(void)
+{
+	struct disk d0;
+	struct disk d1;
+	struct disk d2;
+	struct disk *match;
+	int error;
+
+	memset(&d0, 0, sizeof(d0));
+	memset(&d1, 0, sizeof(d1));
+	memset(&d2, 0, sizeof(d2));
+	d0.d_block_size = 512U;
+	d0.d_block_count = 1024U;
+	d0.detach_on_probe = 1;
+	d1.d_block_size = 512U;
+	d1.d_block_count = 1024U;
+	d1.fs_type = "ufs";
+	d1.fs_uuid = "TARGET-UUID";
+	d2.d_block_size = 512U;
+	d2.d_block_count = 1024U;
+
+	fixture_disks[0] = &d0;
+	fixture_disks[1] = &d1;
+	fixture_disks[2] = &d2;
+	fixture_disk_count = 3U;
+
+	match = NULL;
+	error = block_identity_resolve("UUID=TARGET-UUID", &match);
+	CHECK(error == 0);
+	CHECK(match == &d1);
+	if (match != NULL)
+		disk_release(match);
+	CHECK(d0.refs == 0);
+	CHECK(d1.refs == 0);
+	CHECK(d2.refs == 0);
+
+	/* Duplicate match returns EEXIST and releases every unvisited reference. */
+	memset(&d0, 0, sizeof(d0));
+	memset(&d1, 0, sizeof(d1));
+	memset(&d2, 0, sizeof(d2));
+	d0.d_block_size = 512U;
+	d0.d_block_count = 1024U;
+	d0.fs_type = "ufs";
+	d0.fs_uuid = "DUP-UUID";
+	d1.d_block_size = 512U;
+	d1.d_block_count = 1024U;
+	d1.fs_type = "ufs";
+	d1.fs_uuid = "DUP-UUID";
+	d2.d_block_size = 512U;
+	d2.d_block_count = 1024U;
+
+	fixture_disks[0] = &d0;
+	fixture_disks[1] = &d1;
+	fixture_disks[2] = &d2;
+	fixture_disk_count = 3U;
+
+	match = NULL;
+	error = block_identity_resolve("UUID=DUP-UUID", &match);
+	CHECK(error == EEXIST);
+	CHECK(match == NULL);
+	CHECK(d0.refs == 0);
+	CHECK(d1.refs == 0);
+	CHECK(d2.refs == 0);
+}
+
+/*
  * Runs the block identity host tests.
  */
 int
@@ -513,6 +611,7 @@ main(void)
 	test_unsettled_not_cached();
 	test_file_backed_fixed();
 	test_resolve();
+	test_resolve_detach_and_refs();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
