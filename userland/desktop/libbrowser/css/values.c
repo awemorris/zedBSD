@@ -11084,6 +11084,8 @@ values_families(
 	const char *generic;
 	size_t index;
 	int quoted;
+	int parts;
+	int first_generic;
 	int face;
 	int error;
 
@@ -11094,12 +11096,18 @@ values_families(
 	value->family_generics = 0;
 	value->family_face = CSS_FAMILY_SERIF;
 	quoted = 0;
+	parts = 0;
+	first_generic = 0;
 	face = -1;
 	wb_units_init(&name);
 	index = 0;
 	while (index <= count) {
 		/* A comma or the end finishes the name gathered. */
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
+			if (parts == 0) {
+				wb_units_release(&name);
+				return EINVAL;
+			}
 			while (name.length > 0 && name.data[name.length - 1U] == ' ')
 				name.length--;
 
@@ -11132,14 +11140,46 @@ values_families(
 			/* The next name starts empty. */
 			wb_units_clear(&name);
 			quoted = 0;
+			parts = 0;
+			first_generic = 0;
 			index++;
 			continue;
 		}
 
-		/* Identifiers and strings make the name; whitespace between words is one space. */
-		if (tokens[index].type == CSS_TOKEN_STRING)
+		/* A quoted family name stands alone; unquoted identifiers cannot follow a generic family keyword. */
+		if (tokens[index].type == CSS_TOKEN_STRING) {
+			if (parts != 0) {
+				wb_units_release(&name);
+				return EINVAL;
+			}
 			quoted = 1;
-		if (tokens[index].type == CSS_TOKEN_IDENT || tokens[index].type == CSS_TOKEN_STRING) {
+			parts = 1;
+			error = wb_units_append(&name, tokens[index].text, tokens[index].length);
+			if (error != 0) {
+				wb_units_release(&name);
+				return ENOMEM;
+			}
+		} else if (tokens[index].type == CSS_TOKEN_IDENT) {
+			if (quoted || first_generic) {
+				wb_units_release(&name);
+				return EINVAL;
+			}
+			if (parts == 0 &&
+			    (css_ident_equal(&tokens[index], "serif") ||
+			     css_ident_equal(&tokens[index], "sans-serif") ||
+			     css_ident_equal(&tokens[index], "monospace") ||
+			     css_ident_equal(&tokens[index], "cursive") ||
+			     css_ident_equal(&tokens[index], "fantasy") ||
+			     css_ident_equal(&tokens[index], "system-ui") ||
+			     css_ident_equal(&tokens[index], "ui-serif") ||
+			     css_ident_equal(&tokens[index], "ui-sans-serif") ||
+			     css_ident_equal(&tokens[index], "ui-monospace") ||
+			     css_ident_equal(&tokens[index], "ui-rounded") ||
+			     css_ident_equal(&tokens[index], "math") ||
+			     css_ident_equal(&tokens[index], "emoji") ||
+			     css_ident_equal(&tokens[index], "fangsong")))
+				first_generic = 1;
+			parts++;
 			error = wb_units_append(&name, tokens[index].text, tokens[index].length);
 			if (error != 0) {
 				wb_units_release(&name);
