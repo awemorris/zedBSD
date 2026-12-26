@@ -5918,8 +5918,10 @@ parse_init_declarators(
 			}
 
 			/*
-			 * The name hides the outer one while its initializer is read, and
-			 * a use of it there is an error.
+			 * The name of an auto or constexpr object hides the outer one while
+			 * its initializer is read, and a use of it there is an error; a
+			 * __auto_type name is declared only afterwards, so its initializer
+			 * still sees the outer one, as GCC does.
 			 *
 			 * Procedure referenced: [C23] 6.2.1p7 (the scope of an
 			 * identifier whose type is inferred begins after the
@@ -5931,7 +5933,7 @@ parse_init_declarators(
 				skip_initializer(ctx);
 			} else {
 				existing = fe_scope_lookup_current(ctx, declarator->name);
-				if (existing == NULL) {
+				if (existing == NULL && spec->is_auto_type == 0) {
 					marker = fe_scope_declare(ctx, declarator->name, FE_SYM_OBJECT, &loc);
 					marker->type = ctx->basic[FE_TY_INT];
 					marker->in_own_initializer = 1;

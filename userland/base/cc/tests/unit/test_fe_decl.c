@@ -2314,7 +2314,14 @@ test_decl_auto_type(void)
 	CHECK(errors_of("int f(void) { __auto_type x; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { __auto_type x = 1, y = 2; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
-	CHECK(errors_of("int x = 1; int f(void) { __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	/* The name of a __auto_type object begins after its initializer, which sees the outer one; a C23 auto name does not. */
+	CHECK_U64(errors_of("int x = 1; int f(void) { __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN), 0);
+	diagnostics_of("double x = 2.5; int f(void) { __auto_type x = x; _Static_assert(sizeof x == sizeof(double), \"\"); return (int)x; }\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(errors, 0);
+	CHECK(errors_of("int f(void) { __auto_type x = (int)sizeof x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { int x = 1; __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	diagnostics_of("int x = 1; int f(void) { auto x = x; return x; }\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK(errors > 0);
 	CHECK(errors_of("int f(void) { int a = 1; __auto_type *p = &a; return *p; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { __auto_type int x = 1; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { typedef __auto_type t = 1; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);

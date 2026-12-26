@@ -722,7 +722,10 @@ test_irgen_stmt_expr(void)
 		/* A label on the last statement is looked through: 6, 7 under two labels, and 1 + 4 when the goto skips i = 9. */
 		{"int main(void) { return ({ l: 6; }); }", 6},
 		{"int main(void) { return ({ a: b: 7; }); }", 7},
-		{"int main(void) { return ({ int i = 1; goto l; i = 9; l: i + 4; ; }); }", 5}
+		{"int main(void) { return ({ int i = 1; goto l; i = 9; l: i + 4; ; }); }", 5},
+		/* A __auto_type initializer reads the outer x of the same name: 2.5 of 8 bytes, 5 + 80; then 3 + 1. */
+		{"double x = 2.5; int main(void) { __auto_type x = x; return (int)(x * 2) + (int)sizeof x * 10; }", 85},
+		{"int x = 3; int main(void) { __auto_type x = x + 1; return x; }", 4}
 	};
 	struct fe_test_unit unit;
 	int status;
