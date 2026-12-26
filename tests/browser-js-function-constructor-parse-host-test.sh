@@ -137,6 +137,26 @@ else
 	status=1
 fi
 
+# One string is reported once, with the source under the name anonymous.
+cat > "$work/csp-once.html" <<'HTML'
+<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline' 'report-sample'">
+<script>
+document.addEventListener('securitypolicyviolation', function (e) {
+	console.log('report ' + e.blockedURI + ' ' + JSON.stringify(e.sample));
+});
+try { Function('a', 'return a'); } catch (e) { console.log('refused ' + e.name); }
+</script>
+HTML
+output=$(timeout 60 "$browser" --run "$work/csp-once.html" 2>/dev/null | grep -E '^(report|refused) ')
+if [ "$output" = 'refused EvalError
+report eval "(function anonymous(a\n) {\nreturn a\n})"' ]; then
+	echo "PASS csp-once"
+else
+	printf '%s\n' "$output"
+	echo "FAIL csp-once"
+	status=1
+fi
+
 if [ "$status" -eq 0 ]; then
 	echo "$name: PASS"
 else

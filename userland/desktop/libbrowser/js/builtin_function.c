@@ -289,16 +289,28 @@ function_call_constructor(
 	if (status != 0)
 		goto cleanup;
 
-	/* Builds and pins the UTF-16 source string for policy checks and evaluation. */
+	/* Builds and pins the UTF-16 source string for evaluation. */
 	status = vm_units_string(realm, source.data, source.length, &text);
 	if (status != 0)
 		goto cleanup;
 	text_val = vm_value_cell(text);
 
-	/* Checks the host's compile-strings policy before parsing parameters and body. */
+	/* Builds the source under the name "anonymous", which the policy's report and Function.prototype.toString show. */
+	status = function_append_text(&display, function_kind_starts[kind]);
+	if (status == 0)
+		status = function_append_text(&display, " anonymous(");
+	if (status == 0)
+		status = wb_units_append(&display, source.data + params_start, source.length - params_start);
+	if (status != 0)
+		goto cleanup;
+	status = vm_units_string(realm, display.data, display.length, &display_text);
+	if (status != 0)
+		goto cleanup;
+	display_val = vm_value_cell(display_text);
+
+	/* Checks the host's compile-strings policy once, before parsing parameters and body. */
 	if (realm->compile_strings != NULL) {
-		text = (struct vm_string *)vm_value_as_cell(text_val);
-		status = realm->compile_strings(realm, text);
+		status = realm->compile_strings(realm, display_text);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -349,25 +361,12 @@ function_call_constructor(
 	made->object.prototype = prototype;
 	vm_heap_barrier(heap, &made->object.cell, &prototype->cell);
 
-	/* Builds the display source text with "anonymous" for Function.prototype.toString. */
-	status = function_append_text(&display, function_kind_starts[kind] + 1U);
-	if (status == 0)
-		status = function_append_text(&display, " anonymous(");
-	if (status == 0)
-		status = wb_units_append(&display, source.data + params_start, source.length - params_start - 1U);
-	if (status != 0)
-		goto cleanup;
-	status = vm_units_string(realm, display.data, display.length, &display_text);
-	if (status != 0)
-		goto cleanup;
-	display_val = vm_value_cell(display_text);
-
-	/* Attaches the display source text to the function's code unit. */
+	/* Attaches the display source text, without its outer parentheses, to the function's code unit. */
 	made = vm_function_of(made_val);
 	display_text = (struct vm_string *)vm_value_as_cell(display_val);
 	made->code->source = display_text;
-	made->code->source_start = 0U;
-	made->code->source_end = display_text->length;
+	made->code->source_start = 1U;
+	made->code->source_end = display_text->length - 1U;
 	vm_heap_barrier(heap, &made->code->cell, &display_text->cell);
 
 	/* Sets the function's own name property and debug name to "anonymous" without an inner binding. */
