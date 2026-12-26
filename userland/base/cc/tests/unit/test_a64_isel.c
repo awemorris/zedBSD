@@ -4525,23 +4525,34 @@ test_a64_lower_retaddr(void)
 	};
 
 	expect_function("return address", ir, "f", expected);
-	{
-		static const char *const mulh_ir[] = {
-			"func $h global (i64 v1, i64 v2) -> i64 {",
-			"b0:",
-			"  v3 = mulhu.i64 v1, v2",
-			"  v4 = mulhs.i64 v3, v2",
-			"  ret v4",
-			"}",
-			NULL
-		};
-		struct fixture fx;
+}
 
-		fixture_parse(&fx, mulh_ir);
-		if (fx.parsed)
-			fixture_lower(&fx, "h");
-		fixture_close(&fx);
-	}
+/* Checks unsigned and signed 64-bit high-multiply lowering to UMULH and SMULH. */
+static void
+test_a64_lower_mulh(void)
+{
+	static const char *const ir[] = {
+		"func $h global (i64 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = mulhu.i64 v1, v2",
+		"  v4 = mulhs.i64 v3, v2",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: UMULH v2.8, v0.8, v1.8",
+		"1: SMULH v3.8, v2.8, v1.8",
+		"1: MOV %x0.8, v3.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	/* Verifies the exact lowered UMULH/SMULH instructions and operands. */
+	expect_function("high multiply", ir, "h", expected);
 }
 
 /* Returns the first instruction of a machine function with an opcode, or NULL. */
@@ -5100,6 +5111,7 @@ main(void)
 	test_a64_lower_c17_operations();
 	test_a64_lower_frameaddr();
 	test_a64_lower_retaddr();
+	test_a64_lower_mulh();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
