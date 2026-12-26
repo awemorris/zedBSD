@@ -6,8 +6,36 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
-out=${1:-build/tmp/files-drop-names}
-mkdir -p "$out"
+tree="$(pwd -P)"
+if [ $# -ge 1 ]; then
+	out="$1"
+else
+	out="$tree/build/tmp/files-drop-names"
+fi
+if [ -z "$out" ]; then
+	echo "FAIL (empty build dir)"
+	exit 1
+fi
+case "$out" in
+	/*) ;;
+	*)
+		echo "FAIL (build dir is not absolute: $out)"
+		exit 1
+		;;
+esac
+resolved="$(realpath -m -- "$out" 2>/dev/null)" || {
+	echo "FAIL (cannot resolve build dir: $out)"
+	exit 1
+}
+case "$resolved" in
+	"$tree/build/tmp/"?*) ;;
+	*)
+		echo "FAIL (build dir is not below $tree/build/tmp: $resolved)"
+		exit 1
+		;;
+esac
+mkdir -p "$resolved"
+out="$resolved"
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. -Iapps/keiland/include -Iuserland/desktop/files \
