@@ -86,6 +86,11 @@ st.textContent = '@media all { @top-left { color: red; } b { color: red; } } @pa
 check('margin-only-in-page', String(st.sheet.cssRules[0].cssRules.length), '1');
 check('margin-malformed-dropped', st.sheet.cssRules[1].cssText, '@page { @top-right { color: red; } }');
 
+/* A string set as a margin rule's style replaces its declarations. */
+var marginStyle = st.sheet.cssRules[1].cssRules[0];
+marginStyle.style = 'content: "z"; color: blue';
+check('margin-style-set', marginStyle.cssText, '@top-right { content: "z"; color: blue; }');
+
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
 </body>

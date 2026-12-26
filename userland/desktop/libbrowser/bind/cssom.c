@@ -50,7 +50,7 @@ static const struct bind_attribute cssom_sheet_attributes[] = {
 	{ "href", bind_cssom_href, NULL },
 	{ "title", bind_cssom_title, NULL },
 	{ "type", bind_cssom_type, NULL },
-	{ "parentStyleSheet", bind_cssom_null, NULL },
+	{ "parentStyleSheet", bind_cssom_parent, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -128,6 +128,7 @@ static int cssom_make(struct vm_realm *realm, struct dom_document *document, str
 static int cssom_make_root(struct vm_realm *realm, struct dom_document *document, struct dom_node *root, struct bind_style_sheet *source, enum cssom_kind kind, struct vm_object **out);
 static int cssom_this(struct vm_realm *realm, vm_value receiver, enum cssom_kind kind, struct cssom_state **out);
 static int cssom_wrap(struct vm_realm *realm, struct dom_element *element, vm_value *result);
+static int cssom_wrap_source(struct vm_realm *realm, struct dom_document *document, struct bind_style_sheet *source, vm_value *result);
 static struct dom_node *cssom_next(struct dom_node *root, struct dom_node *node);
 static int cssom_member(struct dom_node *node);
 static int cssom_is_style(struct dom_node *node);
@@ -273,7 +274,9 @@ bind_cssom_owner(
 		return status;
 	*result = VM_VALUE_NULL;
 	owner = state->source->owner;
-	if (owner->style_sheet != &state->source->cell)
+
+	/* The sheet of an @import has no element. */
+	if (owner == NULL || owner->style_sheet != &state->source->cell)
 		return 0;
 	connected = dom_is_connected(&owner->node);
 	if (!connected)
@@ -1011,7 +1014,6 @@ cssom_wrap(
 	vm_value *result)
 {
 	struct bind_style_sheet *source;
-	struct vm_object *wrapper;
 	int status;
 
 	/* A disconnected style owns no current source or public sheet association. */
@@ -1023,15 +1025,35 @@ cssom_wrap(
 		return 0;
 
 	/* Each actual source owns one public sheet wrapper regardless of borrowed getter realm. */
+	status = cssom_wrap_source(realm, element->node.document, source, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: source retirement cannot redirect this saved wrapper to a later model. */
+	return 0;
+}
+
+/* Gives a source's one public sheet wrapper, made when first asked. */
+static int
+cssom_wrap_source(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	struct bind_style_sheet *source,
+	vm_value *result)
+{
+	struct vm_object *wrapper;
+	int status;
+
+	/* Made once; the source keeps it. */
 	if (source->wrapper == NULL) {
-		status = cssom_make(realm, element->node.document, source, CSSOM_SHEET, &wrapper);
+		status = cssom_make(realm, document, source, CSSOM_SHEET, &wrapper);
 		if (status != 0)
 			return status;
 		source->wrapper = wrapper;
-		vm_heap_barrier(element->node.document->heap, &source->cell, wrapper);
+		vm_heap_barrier(document->heap, &source->cell, wrapper);
 	}
 
-	/* Succeeded: source retirement cannot redirect this saved wrapper to a later model. */
+	/* Succeeded: the source's wrapper. */
 	*result = vm_value_cell(source->wrapper);
 	return 0;
 }
@@ -1503,6 +1525,10 @@ bind_cssom_title(
 	if (status != 0)
 		return status;
 	*result = VM_VALUE_NULL;
+
+	/* The sheet of an @import has no element, and so no title. */
+	if (state->source->owner == NULL)
+		return 0;
 	title = dom_attribute_ascii(state->source->owner, "title");
 	if (title != NULL && title->length != 0)
 		*result = vm_value_cell(&title->cell);
@@ -1555,6 +1581,145 @@ bind_cssom_null(
 	return 0;
 }
 
+/* StyleSheet.parentStyleSheet: the sheet that holds the @import rule of this one, while it lists the rule; null otherwise. */
+int
+bind_cssom_parent(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	struct bind_style_sheet *source;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+
+	/* An element's sheet has no parent, and a deleted rule unlinks its sheet. */
+	*result = VM_VALUE_NULL;
+	source = state->source;
+	if (source->parent == NULL)
+		return 0;
+	present = css_rule_model_present(source->parent->model, source->parent_rule);
+	if (!present)
+		return 0;
+	status = cssom_wrap_source(realm, state->document, source->parent, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the parent's one wrapper. */
+	return 0;
+}
+
+/*
+ * The sheet of the @import rule with identity args[0] of a sheet (the
+ * script-side CSSImportRule.styleSheet): null while there is none.  Only a
+ * sheet whose rules the document may read gives its rules' sheets.
+ */
+int
+bind_cssom_import_sheet(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	struct bind_style_sheet *sheet;
+	uint32_t rule;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+	if (!state->source->clean)
+		return bind_throw_dom(realm, "SecurityError", "Cannot access rules");
+	if (count == 0 || !vm_value_is_number(args[0]))
+		return 0;
+	status = vm_to_uint32(realm, args[0], &rule);
+	if (status != 0)
+		return status;
+
+	/* The rule's sheet, made when first asked. */
+	status = bind_import_sheet_get(state->document, state->source, rule, &sheet);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_NULL;
+	if (sheet == NULL)
+		return 0;
+	status = cssom_wrap_source(realm, state->document, sheet, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the same wrapper for the same rule. */
+	return 0;
+}
+
+/*
+ * Writes a changed @import rule (args: its identity and its new text, of the
+ * same URL) back to the sheet; true when the engine took it.
+ */
+int
+bind_cssom_import_rewrite(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct cssom_state *state;
+	struct vm_string *string;
+	struct wb_units units;
+	uint32_t rule;
+	size_t offset;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
+	if (status != 0)
+		return status;
+	if (!state->source->clean)
+		return bind_throw_dom(realm, "SecurityError", "Cannot access rules");
+	if (count < 2U)
+		return vm_throw_type_error(realm, "importRewrite requires a rule and its text.");
+	status = vm_to_uint32(realm, args[0], &rule);
+	if (status != 0)
+		return status;
+	status = vm_to_string(realm, args[1], &string);
+	if (status != 0)
+		return status;
+
+	/* The text's units, then the rewrite. */
+	wb_units_init(&units);
+	status = wb_units_reserve(&units, string->length);
+	if (status == 0) {
+		for (offset = 0; offset < string->length; offset++)
+			units.data[offset] = vm_string_at(string, offset);
+		units.length = string->length;
+		status = css_rule_model_rewrite_import(state->source->model, units.data, units.length, rule);
+		if (status == 0)
+			bind_style_sheet_changed(state->source);
+	}
+	wb_units_release(&units);
+
+	/* A text the rule cannot take is refused, not thrown. */
+	*result = vm_value_boolean(status == 0);
+	if (status == EINVAL || status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rule has the new text. */
+	return 0;
+}
+
 /* The sheet's media text for the prelude's MediaList (empty without one). */
 int
 bind_cssom_media_text(
@@ -1600,7 +1765,7 @@ bind_cssom_media_set(
 	status = cssom_this(realm, receiver, CSSOM_SHEET, &state);
 	if (status != 0)
 		return status;
-	if (count == 0)
+	if (count == 0 || state->source->owner == NULL)
 		return 0;
 	status = vm_to_string(realm, args[0], &text);
 	if (status != 0)

@@ -522,6 +522,7 @@ bind_frame_install(
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
 		host.link_sheet_state = parent->host.link_sheet_state;
+		host.import_sheet_state = parent->host.import_sheet_state;
 		host.sheets_generation = parent->host.sheets_generation;
 		host.sheets_came = parent->host.sheets_came;
 		host.keep_styles = parent->host.keep_styles;

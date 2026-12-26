@@ -728,7 +728,11 @@ kwl_compose_output_take(
 	return 0;
 }
 
-/* Recreates headless offscreen image, framebuffer, and encoder on RESIZE. */
+/*
+ * Recreates headless offscreen image, framebuffer, and encoder on RESIZE.
+ * An image that cannot be made leaves the output at the size it had; with
+ * no image or framebuffer at all, no frame is drawn until the next RESIZE.
+ */
 void
 kwl_compose_headless_resize(
 	struct kwl_server *server,
@@ -737,6 +741,8 @@ kwl_compose_headless_resize(
 {
 	struct kwl_compose *compose;
 	VkImage new_img;
+	VkResult result;
+	int error;
 
 	compose = server->compose;
 	if (compose == NULL || !compose->headless)
@@ -744,11 +750,22 @@ kwl_compose_headless_resize(
 
 	kwl_compose_park(server);
 	kwl_rdp_clamp_size(&width, &height);
-	new_img = VK_NULL_HANDLE;
-	if (kwl_rdp_resize(server, width, height, &new_img) != 0 ||
-	    new_img == VK_NULL_HANDLE) {
+
+	/* The size shown already: only a key frame is asked for. */
+	if (!compose->output_lost && width == compose->output.width && height == compose->output.height) {
+		(void)kwl_rdp_resize(server, width, height, NULL);
 		kwl_compose_unpark(server);
 		return;
+	}
+
+	/* The image of the new size, or else of the one before; the old image is gone in any case. */
+	new_img = VK_NULL_HANDLE;
+	error = kwl_rdp_resize(server, width, height, &new_img);
+	if (error != 0) {
+		printf("KWL RDP resize failed width=%u height=%u errno=%d\n", width, height, error);
+		width = compose->output.width;
+		height = compose->output.height;
+		error = kwl_rdp_resize(server, width, height, &new_img);
 	}
 
 	compose_targets_destroy(compose);
@@ -757,7 +774,21 @@ kwl_compose_headless_resize(
 	compose->output.height = height;
 	compose->mode_width = width;
 	compose->mode_height = height;
-	(void)compose_targets(compose);
+	result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	if (error == 0)
+		result = compose_targets(compose);
+
+	/* Nothing to draw into: no frame is drawn, as when a display is lost. */
+	if (result != VK_SUCCESS) {
+		printf("KWL OUTPUT none: headless errno=%d result=%d\n", error, (int)result);
+		compose_targets_destroy(compose);
+		compose->output_lost = 2U;
+		kwl_compose_unpark(server);
+		return;
+	}
+
+	/* Frames are drawn (again) into the image made. */
+	compose->output_lost = 0U;
 
 	/* Resets frame history and size-dependent caches for the new offscreen image. */
 	memset(compose->image_frames, 0, sizeof(compose->image_frames));
