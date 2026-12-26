@@ -194,6 +194,7 @@ static int form_new_line(struct page *page, struct dom_element *element);
 static int form_offer(struct page *page, struct dom_element *element, const struct wb_units *text, int *refused);
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
 static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, int is_newline);
+static int form_collect_fragment_text(const struct dom_node *root, struct wb_units *out);
 static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, unsigned modifiers, int edit, int *handled);
 static int form_move(struct page *page, struct dom_element *element, int edit, int extend);
 static int form_turned(struct page *page, struct dom_element *element, const struct wb_units *value, int edit);
@@ -637,6 +638,75 @@ page_control_insert_text(
 	}
 
 	/* Succeeded: the control text insertion completed. */
+	return 0;
+}
+
+/*
+ * Inserts HTML into a text control for execCommand('insertHTML').
+ *
+ * Parses the HTML in a detached div context, extracts its plain text while
+ * skipping <style> subtrees, and delegates insertion to page_control_insert_text.
+ */
+int
+page_control_insert_html(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *html,
+	int *done)
+{
+	struct dom_element *context;
+	struct vm_string *tag_name;
+	struct html_parser *parser;
+	struct dom_element *root;
+	struct wb_units text;
+	int types;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Handles empty HTML directly. */
+	if (html == NULL || html->length == 0)
+		return page_control_insert_text(page, element, html, done);
+
+	/* Parses the HTML fragment in a detached div context. */
+	tag_name = vm_string_from_utf8(page->heap, "div", 3);
+	if (tag_name == NULL)
+		return ENOMEM;
+	context = dom_element_create(element->node.document, DOM_NS_HTML, tag_name, NULL);
+	if (context == NULL)
+		return ENOMEM;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&context);
+	if (error != 0)
+		return error;
+	error = html_parser_create_fragment(&parser, context, 0);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&context);
+		return error;
+	}
+	error = html_parser_feed(parser, html->data, html->length);
+	if (error == 0)
+		error = html_parser_finish(parser);
+
+	/* Extracts text nodes from the parsed fragment, skipping <style> elements. */
+	wb_units_init(&text);
+	if (error == 0) {
+		root = html_parser_fragment_root(parser);
+		if (root != NULL)
+			error = form_collect_fragment_text(&root->node, &text);
+	}
+	html_parser_destroy(parser);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&context);
+	if (error == 0)
+		error = page_control_insert_text(page, element, &text, done);
+	wb_units_release(&text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parsed text was inserted into the control. */
 	return 0;
 }
 
@@ -3305,6 +3375,40 @@ form_exec_insert_chunk(
 		return error;
 
 	/* Succeeded: the chunk was applied. */
+	return 0;
+}
+
+/* Collects text node contents from a parsed fragment while skipping <style> subtrees. */
+static int
+form_collect_fragment_text(
+	const struct dom_node *root,
+	struct wb_units *out)
+{
+	const struct dom_node *child;
+	const struct dom_character_data *cdata;
+	int is_style;
+	int error;
+
+	/* Walks children in tree order. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_TEXT) {
+			cdata = (const struct dom_character_data *)child;
+			if (cdata->data.length > 0) {
+				error = wb_units_append(out, cdata->data.data, cdata->data.length);
+				if (error != 0)
+					return error;
+			}
+		} else if (child->type == DOM_ELEMENT) {
+			is_style = dom_element_is(child, DOM_NS_HTML, DOM_TAG_STYLE);
+			if (!is_style) {
+				error = form_collect_fragment_text(child, out);
+				if (error != 0)
+					return error;
+			}
+		}
+	}
+
+	/* Succeeded: text collected. */
 	return 0;
 }
 

@@ -651,6 +651,7 @@ struct bind_authenticator_calls {
 #define BIND_CLIPBOARD_DELETE		4
 #define BIND_CLIPBOARD_FORWARD_DELETE	5
 #define BIND_CLIPBOARD_INSERT_TEXT	6
+#define BIND_CLIPBOARD_INSERT_HTML	7
 
 /* The longest text that goes to the clipboard or comes from it, in bytes (and so in UTF-16 units). */
 #define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
@@ -1642,6 +1643,7 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_EDIT_PARAGRAPH	3
 #define BIND_EDIT_LINE_BREAK	4
 #define BIND_EDIT_CUT		5
+#define BIND_EDIT_INSERT_HTML	6
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2

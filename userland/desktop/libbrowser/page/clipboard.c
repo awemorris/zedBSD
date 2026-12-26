@@ -416,7 +416,8 @@ clipboard_run(
 	/* Script-initiated editing commands bypass clipboard events and work on password fields too. */
 	if (command == BIND_CLIPBOARD_DELETE ||
 	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
-	    command == BIND_CLIPBOARD_INSERT_TEXT) {
+	    command == BIND_CLIPBOARD_INSERT_TEXT ||
+	    command == BIND_CLIPBOARD_INSERT_HTML) {
 		*done = 0;
 		if (element != NULL) {
 			error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -424,6 +425,8 @@ clipboard_run(
 				return error;
 			if (command == BIND_CLIPBOARD_INSERT_TEXT)
 				error = page_control_insert_text(page, element, value, done);
+			else if (command == BIND_CLIPBOARD_INSERT_HTML)
+				error = page_control_insert_html(page, element, value, done);
 			else
 				error = page_control_delete(page, element, command == BIND_CLIPBOARD_FORWARD_DELETE, done);
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
@@ -436,6 +439,8 @@ clipboard_run(
 				return error;
 			if (command == BIND_CLIPBOARD_INSERT_TEXT) {
 				error = page_editing_exec_insert_text(page, host, value, done);
+			} else if (command == BIND_CLIPBOARD_INSERT_HTML) {
+				error = page_editing_exec_insert_html(page, host, value, done);
 			} else {
 				edit = BIND_EDIT_BACKWARD;
 				if (command == BIND_CLIPBOARD_FORWARD_DELETE)
@@ -885,7 +890,8 @@ clipboard_selected(
 	element = clipboard_control(page, window->document);
 	if (command == BIND_CLIPBOARD_DELETE ||
 	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
-	    command == BIND_CLIPBOARD_INSERT_TEXT) {
+	    command == BIND_CLIPBOARD_INSERT_TEXT ||
+	    command == BIND_CLIPBOARD_INSERT_HTML) {
 		if (element != NULL)
 			return page_control_types(element);
 		host = page_editing_target_host(page, window->document);

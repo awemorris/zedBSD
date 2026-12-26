@@ -696,7 +696,8 @@ clipboard_command(
 	    command != BIND_CLIPBOARD_SELECT_ALL &&
 	    command != BIND_CLIPBOARD_DELETE &&
 	    command != BIND_CLIPBOARD_FORWARD_DELETE &&
-	    command != BIND_CLIPBOARD_INSERT_TEXT)
+	    command != BIND_CLIPBOARD_INSERT_TEXT &&
+	    command != BIND_CLIPBOARD_INSERT_HTML)
 		return 0;
 
 	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
@@ -715,7 +716,7 @@ clipboard_command(
 	/* Extracts the string value for commands that accept one. */
 	wb_units_init(&value);
 	given = NULL;
-	if (command == BIND_CLIPBOARD_INSERT_TEXT) {
+	if (command == BIND_CLIPBOARD_INSERT_TEXT || command == BIND_CLIPBOARD_INSERT_HTML) {
 		text_argument = js_argument(args, count, 1);
 		if (vm_value_is_string(text_argument)) {
 			status = vm_string_append_units((struct vm_string *)vm_value_as_cell(text_argument), &value);
@@ -776,7 +777,8 @@ clipboard_selected(
 			return 0;
 	} else if (command != BIND_CLIPBOARD_DELETE &&
 		   command != BIND_CLIPBOARD_FORWARD_DELETE &&
-		   command != BIND_CLIPBOARD_INSERT_TEXT) {
+		   command != BIND_CLIPBOARD_INSERT_TEXT &&
+		   command != BIND_CLIPBOARD_INSERT_HTML) {
 		return 0;
 	}
 

@@ -1056,6 +1056,69 @@ page_editing_exec_insert_text(
 	return 0;
 }
 
+/*
+ * Executes a script-initiated insertHTML command in an editing host.
+ *
+ * Ends any active IME composition first, skips beforeinput, parses and inserts
+ * the HTML fragment through the editing hook (keeping <script> elements marked
+ * already-started and stripping <style>), and fires input with empty inputType
+ * and NULL data.
+ */
+int
+page_editing_exec_insert_html(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *html,
+	int *done)
+{
+	struct bind_window *window;
+	struct dom_element *target;
+	const uint16_t *data;
+	size_t length;
+	int connected;
+	int changed;
+	int error;
+
+	/* Clears the completion flag up front. */
+	*done = 0;
+
+	/* Ends any active IME composition before mutating the host. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Re-verifies that host is still connected and owns the editable selection. */
+	connected = dom_is_connected(&host->node);
+	if (!connected)
+		return 0;
+	target = page_editing_target_host(page, host->node.document);
+	if (target != host)
+		return 0;
+
+	/* Applies the HTML insertion through the editing hook. */
+	*done = 1;
+	data = editing_empty;
+	length = 0;
+	if (html != NULL && html->length > 0) {
+		data = html->data;
+		length = html->length;
+	}
+	window = page_input_window(page, &host->node);
+	error = bind_editing_apply(window, &host->node, BIND_EDIT_INSERT_HTML, data, length, &changed);
+	if (error != 0)
+		return error;
+	if (!changed)
+		return 0;
+
+	/* Fires input with empty inputType and NULL data. */
+	error = editing_input(page, host, BIND_EDIT_INSERT_HTML, NULL, 0, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the HTML insertion completed. */
+	return 0;
+}
+
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(
@@ -2212,6 +2275,10 @@ editing_input_type(
 		return "insertParagraph";
 	if (edit == BIND_EDIT_LINE_BREAK)
 		return "insertLineBreak";
+
+	/* insertHTML reports an empty inputType. */
+	if (edit == BIND_EDIT_INSERT_HTML)
+		return "";
 
 	/* A text, typed or composed. */
 	if (composing)
