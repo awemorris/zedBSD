@@ -15,6 +15,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +55,9 @@ main(
 	struct zc_args args;
 	char message[1024];
 	int status;
+
+	/* Uses the locale from the environment for archive timestamp formatting. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The @file arguments are read before anything is made of the words. */
 	status = zc_args_expand(&args, argc, argv, message, sizeof(message));
@@ -114,6 +118,15 @@ run_ar(
 	failed = 0;
 	deterministic = 1;
 	argi = 1;
+
+	/* Writes the version and exits when --version is requested. */
+	if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+		printf("ar (" ZEDBSD_OS_NAME ") 1.0\n");
+		output_status = command_finish_output(0);
+
+		/* Reports whether the version was written. */
+		return output_status;
+	}
 
 	/* Validates the command-line arguments. */
 	if (argc < 3) {

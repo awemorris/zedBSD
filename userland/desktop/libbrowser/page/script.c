@@ -360,6 +360,7 @@ static struct page_prefetched *script_prefetched_find(const struct page *page, c
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
+static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static void script_fetch_progress(void *context, struct net_request *request);
 static int script_access_readable(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *url, const char *headers, size_t length, int *opaque, int *cors);
@@ -1958,6 +1959,7 @@ page_start_scripts(
 	host.cookie_get = script_cookie_get;
 	host.cookie_set = script_cookie_set;
 	host.selector_engine = page_selector_engine;
+	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
 	host.node_scroll_box = page_node_scroll_box;
 	host.node_local_point = page_node_local_point;
@@ -2016,6 +2018,7 @@ page_start_scripts(
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
 	host.mse = &page_mse_calls;
+	host.sounding = page_media_sounding;
 	host.authenticator = &page_authenticator_calls;
 	host.clipboard = &page_clipboard_calls;
 	host.window_opener = script_window_opener;
@@ -2044,6 +2047,8 @@ page_start_scripts(
 	host.animation_catch_up = page_animation_catch_up;
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
+	host.css_animations = page_css_animations;
+	host.css_animation_control = page_css_animation_control;
 	host.script_animation = page_script_animation;
 	host.transition_change = page_transition_change;
 	host.view_transition_time_of = page_view_transition_time_of;
@@ -2051,6 +2056,7 @@ page_start_scripts(
 	host.view_transition_names = page_view_transition_names;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
+	host.import_sheet_state = page_sheets_import_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
 
@@ -2063,6 +2069,10 @@ page_start_scripts(
 	vm_heap_pretenure_end(page->heap);
 	if (error != 0)
 		return error;
+
+	/* A page whose view is not seen is hidden from its first script. */
+	if (page->background)
+		bind_window_start_background(page->window);
 
 	/* Succeeded: the page can run scripts. */
 	return 0;
@@ -3821,6 +3831,25 @@ script_hops_now(
 }
 
 /*
+ * Formats the single Content-Type header line for a local or data: response
+ * (the Fetch Standard's scheme fetch).  A data: URL carries its parsed MIME
+ * type; a file: URL carries the type page_file_mime knows for its extension
+ * and omits the header when the extension is unknown (application/octet-stream).
+ */
+static int
+script_local_headers(
+	const char *url,
+	const char *mime,
+	struct wb_buffer *out)
+{
+	if (url == NULL || mime == NULL || mime[0] == '\0')
+		return 0;
+	if (strncmp(url, "data:", 5U) != 0 && strcmp(mime, "application/octet-stream") == 0)
+		return 0;
+	return wb_buffer_printf(out, "Content-Type: %s\r\n", mime);
+}
+
+/*
  * Makes a script's request and waits for it (a synchronous XMLHttpRequest):
  * the method, headers and body go with it, done is called before this
  * returns, with the response or the error.  A local or data resource is
@@ -3874,6 +3903,8 @@ script_request_sync(
 		send.credentials = NET_CREDENTIALS_INCLUDE;
 		net_response_init(&response);
 		error = page_send_response_now(page, wb_buffer_string(&location), NET_FETCH_SCRIPT_API, &send, &response);
+		if (error == 0)
+			error = script_local_headers(wb_buffer_string(&response.url), wb_buffer_string(&response.content_type), &response.headers);
 	}
 	opaque = 0;
 	cors = 0;
@@ -3918,8 +3949,7 @@ script_request(
 	struct page_fetch_request *entry;
 	struct script_access access;
 	struct wb_buffer location;
-	struct wb_buffer bytes;
-	struct wb_buffer final_url;
+	struct net_response local_response;
 	const char *response_url;
 	int response_status;
 	int kept;
@@ -4018,8 +4048,7 @@ script_request(
 	}
 
 	/* Local and data resources complete in this task (only a GET reads them). */
-	wb_buffer_init(&bytes);
-	wb_buffer_init(&final_url);
+	net_response_init(&local_response);
 	if (error == 0 && !plain)
 		error = ENOTSUP;
 	if (error == 0) {
@@ -4028,19 +4057,27 @@ script_request(
 	}
 	if (error == 0 && request->origin != NULL && strncmp(wb_buffer_string(&location), "data:", 5U) != 0)
 		error = EACCES;
+	if (error == 0 && !page_may_open(page->base, wb_buffer_string(&location)))
+		error = EACCES;
 	if (error == 0)
-		error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), &bytes, &final_url);
+		error = page_fetch_response(page_cookies(page), page->base, wb_buffer_string(&location), &local_response);
+	if (error == 0)
+		error = script_local_headers(wb_buffer_string(&local_response.url),
+		    wb_buffer_string(&local_response.content_type), &local_response.headers);
 	response_status = 0;
 	response_url = NULL;
 	if (error == 0) {
-		response_status = 200;
-		response_url = wb_buffer_string(&final_url);
+		response_status = local_response.status;
+		response_url = wb_buffer_string(&local_response.url);
 	}
 
 	/* The binding copies the bytes before the temporary buffers go away. */
-	done(done_context, error, response_status, response_url, "", bytes.data, bytes.length, BIND_RESPONSE_BASIC);
-	wb_buffer_release(&bytes);
-	wb_buffer_release(&final_url);
+	done(done_context, error, response_status, response_url,
+	    error == 0 ? wb_buffer_string(&local_response.headers) : "",
+	    error == 0 ? local_response.body.data : NULL,
+	    error == 0 ? local_response.body.length : 0U,
+	    BIND_RESPONSE_BASIC);
+	net_response_release(&local_response);
 	wb_buffer_release(&location);
 	return 0;
 }
@@ -6643,8 +6680,12 @@ page_page_transition(
 		page->showing = 1;
 	}
 
-	/* What an input method was composing in a page put in the kept ones goes into the value: no input method goes on with it when the page comes back. */
+	/*
+	 * A page put in the kept ones hears no release, so its drags end.  What an input method was composing goes into the value:
+	 * no input method goes on with it when the page comes back.
+	 */
 	if (not_hide == 0 && persisted) {
+		page_selecting_forget(page);
 		element = page_focused_element(page);
 		error = page_compose_commit(page, element);
 		if (error != 0)
@@ -6695,6 +6736,60 @@ page_page_transition(
 
 	/* Succeeded: the event has run. */
 	return 0;
+}
+
+/*
+ * Tells the page whether its view is seen.  Hidden, its document and its
+ * frames' are not visible (visibilitychange, then the microtasks it queued),
+ * its scripts' timers run less often and no animation frame runs until it is
+ * seen again.  The same value again does nothing.  Returns 0, or the first
+ * error of firing the events (every window of the page has the new state
+ * then, too; the listeners left when a script was stopped do not run).
+ */
+int
+page_set_visible(
+	struct page *page,
+	int visible)
+{
+	int background;
+	int first;
+	int error;
+
+	/* Nothing changes. */
+	background = !visible;
+	if (page->background == background)
+		return 0;
+	page->background = background;
+
+	/* A page without a window has no listeners; its window is made with the state. */
+	if (page->window == NULL)
+		return 0;
+
+	/* Every window of the page and its frames has the state before any listener runs. */
+	bind_window_mark_background(page->window, background);
+
+	/* The document, then the microtasks it queued, then the frames' documents: an error at one does not stop the others. */
+	first = bind_window_set_background(page->window, background);
+	error = bind_checkpoint(page->window);
+	if (first == 0)
+		first = error;
+	error = bind_window_frames_set_background(page->window, background);
+	if (first == 0)
+		first = error;
+	return first;
+}
+
+/*
+ * Makes a page whose view is not seen start hidden, without an event: its
+ * scripts find it hidden from the first.
+ */
+void
+page_start_hidden(
+	struct page *page)
+{
+	page->background = 1;
+	if (page->window != NULL)
+		bind_window_start_background(page->window);
 }
 
 /*
@@ -6861,10 +6956,12 @@ page_set_time(
 	/* The scripts prepared on a parse thread by now, as if they had come now. */
 	page_scripts_prepared(page);
 
-	/* The timers due by then, and the step of a list box's scroll under a drag. */
+	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
 		error = page_list_box_scroll(page);
+	if (error == 0 && page->text_drag.due != 0.0 && page->text_drag.due <= page->now)
+		error = page_text_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
 	if (error != 0)
@@ -6954,6 +7051,12 @@ page_next_timer(
 	/* The next step of a list box's scroll under a drag. */
 	if (page->list_scroll_due != 0.0 && (!found || page->list_scroll_due < *due)) {
 		*due = page->list_scroll_due;
+		found = 1;
+	}
+
+	/* The next step of a text control's selection under a drag held outside it. */
+	if (page->text_drag.due != 0.0 && (!found || page->text_drag.due < *due)) {
+		*due = page->text_drag.due;
 		found = 1;
 	}
 

@@ -127,31 +127,37 @@ ROWS += [
     ("header values", r"fetch('/x?q=\u65e5 1',{method:'put',headers:{'x-none':'','x-text':' a:\tb '},body:'\u65e5'})",
      [("A", b"PUT /x?q=%E6%97%A5%201 HTTP/1.1\r\n", b"\r\nx-none: \r\nx-text: a:\tb\r\n")]),
 ]
-# A page whose test() lets a header of two lines through the prelude's own checks, so that only the native ones stand.
-TRICK = (r"var T=RegExp.prototype.test;RegExp.prototype.test=function(s){var c=this.source;"
-         r"if(c.indexOf('connect')>=0||c.indexOf('\\r\\n')>=0)return false;if(c.indexOf('^[!#')===0)return true;"
-         r"return T.call(this,s)};")
+# A page whose push() rewrites a pair of a Headers object after the prelude has looked at it, so that only the native
+# check stands.
+def rewritten(name, pair):
+    return ("var P=Array.prototype.push;Array.prototype.push=function(p){if(p&&p[0]==='%s'){var n=%s;p[0]=n[0];p[1]=n[1]}"
+            "return P.apply(this,arguments)};" % (name, pair))
+
+
 # The page tells the server the name of what was thrown: the one request a refused header may leave.
 TOLD = "function R(e){fetch('/err/'+e.name)}"
 REFUSED = [("A", b"GET /err/TypeError HTTP/1.1\r\n", b"")]
-for text, pair in (("value", r"['x-a','1\r\nX-Added: 1']"), ("name", r"['x-b: 1\r\nX-Added','2']")):
+for text, name, pair in (("value", "x-a", r"['x-a','1\r\nX-Added: 1']"), ("name", "x-b", r"['x-b: 1\r\nX-Added','2']")):
+    given = "{'%s':'1'}" % name
     ROWS.append(("header " + text + " of two lines, fetch",
-                 TOLD + TRICK + "var p=%s,h={};h[p[0]]=p[1];fetch('/x',{headers:h}).catch(R)" % pair, REFUSED))
-    ROWS.append(("header " + text + " of two lines written into a Request, fetch",
-                 TOLD + TRICK + "var r=new Request('/x');r.headers._list.push(%s);fetch(r).catch(R)" % pair, REFUSED))
+                 TOLD + rewritten(name, pair) + "fetch('/x',{headers:%s}).catch(R)" % given, REFUSED))
     ROWS.append(("header " + text + " written into a Request that is copied, fetch",
                  "var r=new Request('/x');r.headers._list.push(%s);fetch(r)" % pair, [("A", b"GET /x HTTP/1.1\r\n", b"")]))
     for wait in ("true", "false"):
         ROWS.append(("header " + text + " of two lines, async " + wait,
-                     TOLD + TRICK + "var p=%s,q=new XMLHttpRequest;q.open('GET','/x',%s);q.setRequestHeader(p[0],p[1]);"
-                     "try{q.send()}catch(e){R(e)}" % (pair, wait), REFUSED))
+                     TOLD + rewritten(name, pair) + "var q=new XMLHttpRequest;q.open('GET','/x',%s);q.setRequestHeader('%s','1');"
+                     "try{q.send()}catch(e){R(e)}" % (wait, name), REFUSED))
         ROWS.append(("header " + text + " of two lines written into the list, async " + wait,
                      TOLD + "var q=new XMLHttpRequest;q.open('GET','/x',%s);q._headers._list.push(%s);"
                      "try{q.send()}catch(e){R(e)}" % (wait, pair), REFUSED))
 for place in ("'/x'", "OTHER+'/x'"):
     ROWS.append(("beacon type of two lines to " + place,
-                 TOLD + TRICK + r"var b=new Blob(['z'],{type:'text/plain'});b._type='text/plain\r\nX-Added: 1';"
-                 "try{navigator.sendBeacon(%s,b)}catch(e){R(e)}" % place, REFUSED))
+                 TOLD + rewritten("content-type", r"['content-type','text/plain\r\nX-Added: 1']") +
+                 "try{navigator.sendBeacon(%s,new Blob(['z'],{type:'text/plain'}))}catch(e){R(e)}" % place, REFUSED))
+# A page whose test() says yes to everything the prelude might ask it: the prelude does not ask it.
+ROWS.append(("replaced test(), a header of two lines given to setRequestHeader",
+             TOLD + r"RegExp.prototype.test=function(){return this.source.indexOf('connect')<0&&this.source.indexOf('\\r\\n')<0};"
+             r"var q=new XMLHttpRequest;q.open('GET','/x');try{q.setRequestHeader('x-a','1\r\nX-Added: 1')}catch(e){R(e)}", REFUSED))
 # An empty value, a tab, a character above U+007F and a name given twice go out as they are.
 ADDED = (r"add('x-none','');add('x-tab','a\tb');add('x-high','caf\u00e9');add('x-two','1');add('x-two','2');")
 LINES = b"\r\nx-none: \r\nx-tab: a\tb\r\nx-high: caf\xc3\xa9\r\nx-two: 1, 2\r\n"
@@ -185,6 +191,43 @@ for wait in ("true", "false"):
                  "var q=new XMLHttpRequest;q.open('GET','/named',%s);q.onload=function(){fetch('/got/'+encodeURIComponent("
                  "q.getResponseHeader('content-disposition')))};q.send()" % wait,
                  [("A", b"GET /named HTTP/1.1\r\n", b""), ("A", b"GET /got/" + NAME + b" HTTP/1.1\r\n", b"")]))
+# A page whose built-ins throw: what the prelude checks a request with is what it took before the page ran.
+BROKEN = ("function T(){throw new Error('replaced')}RegExp.prototype.test=T;String.prototype.toLowerCase=T;"
+          "String.prototype.toUpperCase=T;String.prototype.replace=T;String.prototype.split=T;Array.prototype.indexOf=T;"
+          "Array.prototype.some=T;")
+ROWS.append(("replaced built-ins, fetch",
+             BROKEN + "fetch('/x',{method:'put',body:'z',headers:{'X-A':' v\\t','x-method-override':'PATCH'}})",
+             [("A", b"PUT /x HTTP/1.1\r\n",
+               b"\r\nx-a: v\r\nx-method-override: PATCH\r\ncontent-type: text/plain;charset=UTF-8\r\n")]))
+ROWS.append(("replaced built-ins, the headers a Request keeps",
+             BROKEN + "var h=new Request('/x',{headers:{cookie:'a=b','Sec-X':'1','Proxy-X':'1','x-http-method':'GET, trace ',"
+             "'x-method-override':'PATCH'}}).headers;fetch('/got/'+[h.has('cookie'),h.has('sec-x'),h.has('proxy-x'),"
+             "h.has('x-http-method'),h.has('x-method-override')].join(','))",
+             [("A", b"GET /got/false,false,false,false,true HTTP/1.1\r\n", b"")]))
+ROWS.append(("replaced built-ins, no-cors fetch",
+             BROKEN + "var r=new Request(OTHER+'/x',{method:'post',mode:'no-cors',body:'z',headers:{accept:'text/x','x-gone':'1',"
+             "'content-language':'en','content-type':'Text/Plain ; a=1'}});fetch('/got/'+[r.headers.has('x-gone'),"
+             "r.headers.has('content-type')].join(','));fetch(r)",
+             [("A", b"GET /got/false,true HTTP/1.1\r\n", b""),
+              ("B", b"POST /x HTTP/1.1\r\n", b"\r\naccept: text/x\r\ncontent-language: en\r\ncontent-type: Text/Plain ; a=1\r\n")]))
+ROWS.append(("replaced built-ins, a Blob's type",
+             BROKEN + "fetch('/x',{method:'post',body:new Blob(['z'],{type:'Text/X-Y'})})",
+             [("A", b"POST /x HTTP/1.1\r\n", b"\r\ncontent-type: text/x-y\r\n")]))
+for wait in ("true", "false"):
+    ROWS.append(("replaced built-ins, async " + wait,
+                 BROKEN + "var q=new XMLHttpRequest;q.open('get','/x',%s);q.setRequestHeader('X-B',' w ');"
+                 "q.setRequestHeader('cookie','c=1');q.send()" % wait,
+                 [("A", b"GET /x HTTP/1.1\r\n", b"\r\nx-b: w\r\n")]))
+ROWS.append(("replaced built-ins, what open() refuses",
+             BROKEN + "DOMException=T;String=function(){return 'TRACE'};var a=[];['GET /x','TRACE','G\\tT','get'].forEach("
+             "function(m){try{new XMLHttpRequest().open(m,'/x');a.push('open')}catch(e){a.push(e.name)}});fetch('/got/'+a.join(','))",
+             [("A", b"GET /got/SyntaxError,SecurityError,SyntaxError,open HTTP/1.1\r\n", b"")]))
+ROWS.append(("each member of a RequestInit is read once",
+             "var v={body:'z',cache:'no-store',credentials:'omit',headers:{'x-a':'1'},keepalive:false,method:'post',"
+             "mode:'same-origin',redirect:'follow',referrer:'',referrerPolicy:'no-referrer',signal:new AbortController().signal},"
+             "n={},init={};Object.keys(v).forEach(function(k){n[k]=0;Object.defineProperty(init,k,{get:function(){n[k]++;return v[k]}})});"
+             "new Request('/x',init);fetch('/got/'+Object.keys(n).map(function(k){return n[k]}).join(''))",
+             [("A", b"GET /got/11111111111 HTTP/1.1\r\n", b"")]))
 failed = 0
 for flags in ([], ["--async"]):
     for name, script, wanted in ROWS:

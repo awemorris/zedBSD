@@ -200,6 +200,7 @@ js_parse_function(
 	struct js_node *function;
 	struct js_node *name;
 	uint32_t state;
+	int reserved;
 
 	/* The node, a declaration or an expression; it keeps the context it is parsed in (an expression after a parenthesis or a ! is likely called at once). */
 	function = js_node_new(parser, JS_NODE_FUNCTION);
@@ -217,6 +218,7 @@ js_parse_function(
 		function->flags |= JS_FLAG_EAGER;
 
 	/* The name, checked where the function is declared, or (an expression's) in the function itself. */
+	name = NULL;
 	if (parser->lexer.token.punctuator != JS_P_LPAREN) {
 		if (declaration) {
 			name = js_parse_identifier_reference(parser);
@@ -240,6 +242,16 @@ js_parse_function(
 	js_enter_function(parser, &saved, flags, 0);
 	js_parse_parameters(parser, function);
 	js_parse_function_body(parser, function);
+
+	/* A strict body makes the function's own name strict too. */
+	if (name != NULL && (function->flags & JS_FLAG_STRICT) != 0U) {
+		reserved = js_word_is_reserved(name->text, name->text_length, 1);
+		if (reserved)
+			js_fail_at(parser, name->line, name->column, "a reserved word cannot be a function name in strict code");
+		js_check_binding_name(parser, name);
+	}
+
+	/* Restores the enclosing context. */
 	parser->context = saved;
 
 	/* Its source text, from its first keyword to its closing brace. */
@@ -335,12 +347,16 @@ js_enter_function(
 		parser->context.in_async = 1;
 	parser->context.in_class_field = 0;
 	parser->context.in_static_block = 0;
+	parser->context.in_parameters = 0;
 	parser->context.no_arguments = 0;
 	parser->context.super_call = 0;
 	parser->context.super_property = method;
 	parser->context.new_target = 1;
 	parser->context.in_iteration = 0;
 	parser->context.in_switch = 0;
+	parser->context.last_yield = 0;
+	parser->context.last_await = 0;
+	parser->context.last_await_ident = 0;
 	parser->context.labels = NULL;
 }
 
@@ -355,9 +371,12 @@ js_parse_parameters(
 	struct js_node *last;
 	struct js_node *parameter;
 	struct js_node *element;
+	int in_parameters;
 
-	/* The list between the parentheses. */
+	/* The list between the parentheses (yield and await expressions are forbidden inside). */
 	js_expect(parser, JS_P_LPAREN);
+	in_parameters = parser->context.in_parameters;
+	parser->context.in_parameters = 1;
 	last = NULL;
 	while (parser->lexer.token.punctuator != JS_P_RPAREN) {
 		/* A rest parameter ends the list. */
@@ -390,7 +409,8 @@ js_parse_parameters(
 		js_next(parser);
 	}
 
-	/* The closing parenthesis. */
+	/* Restores the parameter flag and consumes the closing parenthesis. */
+	parser->context.in_parameters = in_parameters;
 	js_expect(parser, JS_P_RPAREN);
 }
 
@@ -427,6 +447,10 @@ js_parse_identifier_reference(
 	word = token->word == JS_W_ARGUMENTS;
 	if (word && parser->context.no_arguments)
 		js_fail(parser, "arguments cannot be used in a class field or a static block");
+
+	/* Remember await as an identifier in case this becomes an async arrow's parameters. */
+	if (token->word == JS_W_AWAIT)
+		parser->context.last_await_ident = token->start + 1U;
 
 	/* The node. */
 	node = js_node_new(parser, JS_NODE_IDENTIFIER);
@@ -572,8 +596,8 @@ js_to_pattern(
 			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
 		return node;
 	case JS_NODE_CALL:
-		/* A call only as a sloppy for-in or for-of head (Annex B), never in a destructuring. */
-		if (binding || parser->context.strict || (node->flags & JS_FLAG_OPTIONAL) != 0U || parser->no_in != 2)
+		/* A call only as a sloppy for-in or for-of head (Annex B), never in a destructuring or for import(). */
+		if (binding || parser->context.strict || (node->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) != 0U || parser->no_in != 2)
 			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
 		return node;
 	case JS_NODE_PARENTHESIZED:
@@ -611,10 +635,11 @@ js_to_pattern(
 		node->kind = JS_NODE_OBJECT_PATTERN;
 		for (item = node->first; item != NULL; item = item->next) {
 			if (item->op == JS_PROPERTY_SPREAD) {
-				if (item->next != NULL)
+				if (item->next != NULL || (item->flags & JS_FLAG_DEFAULT) != 0U)
 					js_fail_at(parser, item->line, item->column, "a rest property must be last");
 				if (item->second->kind != JS_NODE_IDENTIFIER && (binding || item->second->kind != JS_NODE_MEMBER))
 					js_fail_at(parser, item->line, item->column, "invalid rest property");
+				item->flags &= ~JS_FLAG_DEFAULT;
 				item->kind = JS_NODE_REST;
 				item->first = js_to_pattern(parser, item->second, binding);
 				continue;
@@ -656,6 +681,7 @@ expr_assignment_cover(
 {
 	struct js_node *target;
 	struct js_node *assign;
+	struct js_node *place;
 	struct js_token *token;
 	uint32_t start;
 	int outer;
@@ -697,6 +723,18 @@ expr_assignment_cover(
 		parser->cover_pending = outer;
 	} else {
 		expr_check_simple_target(parser, target, 0);
+	}
+
+	/* Logical assignments never accept a call as a target, even in sloppy code or in parentheses. */
+	if (op == JS_P_AND_ASSIGN || op == JS_P_OR_ASSIGN || op == JS_P_NULLISH_ASSIGN) {
+		/* Unwraps parentheses around the target. */
+		place = target;
+		while (place->kind == JS_NODE_PARENTHESIZED)
+			place = place->first;
+
+		/* Refuses a call target. */
+		if (place->kind == JS_NODE_CALL)
+			js_fail_at(parser, place->line, place->column, "invalid assignment target");
 	}
 
 	/* The assignment (at its operator, where V8 reports a write that fails) and its value. */
@@ -797,8 +835,11 @@ expr_yield(
 	struct js_token *token;
 	int ends;
 
-	/* The yield. */
+	/* The yield (forbidden inside formal parameters). */
+	if (parser->context.in_parameters)
+		js_fail(parser, "yield expression is not allowed in parameters");
 	node = js_node_new(parser, JS_NODE_YIELD);
+	parser->context.last_yield = node->offset + 1U;
 	js_next(parser);
 	token = &parser->lexer.token;
 
@@ -822,10 +863,10 @@ expr_yield(
 		}
 	}
 
-	/* Nor before in and of (a for head's yield). */
+	/* Nor before in and of (a for head's yield); a line break ends yield even before *. */
 	if (parser->lexer.token.keyword == JS_W_IN || parser->lexer.token.keyword == JS_W_OF)
 		ends = 1;
-	if (ends && parser->lexer.token.punctuator != JS_P_STAR)
+	if (ends)
 		return node;
 
 	/* yield* delegates. */
@@ -1046,9 +1087,10 @@ expr_unary(
 
 	/* await in an async function or a module's top level. */
 	if (parser->lexer.token.keyword == JS_W_AWAIT && (parser->context.in_async || (parser->module && !parser->context.in_function))) {
-		if (parser->context.in_class_field || parser->context.in_static_block)
+		if (parser->context.in_class_field || parser->context.in_static_block || parser->context.in_parameters)
 			js_fail(parser, "await is not allowed here");
 		node = js_node_new(parser, JS_NODE_AWAIT);
+		parser->context.last_await = node->offset + 1U;
 		if (parser->module && !parser->context.in_function)
 			parser->top_await = 1;
 		js_next(parser);
@@ -1362,11 +1404,15 @@ expr_member_name(
 	member->column = object->column;
 	member->first = object;
 
-	/* The name: a word (reserved words included) or a private name. */
+	/* The name: a word (reserved words included) or a private name (not on super). */
 	token = &parser->lexer.token;
 	if (token->kind == JS_TOKEN_IDENTIFIER) {
 		name = js_node_new(parser, JS_NODE_IDENTIFIER);
 	} else if (token->kind == JS_TOKEN_PRIVATE_NAME) {
+		if (object->kind == JS_NODE_SUPER) {
+			js_fail(parser, "private names cannot be accessed on super");
+			return NULL;
+		}
 		name = js_node_new(parser, JS_NODE_PRIVATE_NAME);
 	} else {
 		js_fail_unexpected(parser);
@@ -1673,7 +1719,7 @@ expr_word(
 		if (parser->lexer.token.kind == JS_TOKEN_IDENTIFIER && !parser->lexer.token.newline_before && can_arrow) {
 			arrow = expr_peek_is_arrow(parser);
 			if (arrow) {
-				if (parser->lexer.token.keyword == JS_W_AWAIT)
+				if (parser->lexer.token.word == JS_W_AWAIT)
 					js_fail(parser, "await cannot be an async arrow's parameter");
 				parameter = js_parse_identifier_reference(parser);
 				js_check_binding_name(parser, parameter);
@@ -1686,14 +1732,25 @@ expr_word(
 		if (parser->lexer.token.punctuator == JS_P_LPAREN && !parser->lexer.token.newline_before && can_arrow) {
 			arguments = expr_arguments(parser);
 			if (parser->lexer.token.punctuator == JS_P_ARROW && !parser->lexer.token.newline_before) {
+				if (parser->context.last_yield > start)
+					js_fail_at(parser, line, column, "yield expression is not allowed in arrow parameters");
+				if (parser->context.last_await > start)
+					js_fail_at(parser, line, column, "await expression is not allowed in arrow parameters");
+				if (parser->context.last_await_ident > start)
+					js_fail_at(parser, line, column, "await cannot be used in async arrow parameters");
 				last = NULL;
 				parameter = NULL;
 				for (item = arguments; item != NULL; item = next) {
 					next = item->next;
 					item->next = NULL;
 					if (item->kind == JS_NODE_SPREAD) {
+						if (next != NULL || (item->flags & JS_FLAG_DEFAULT) != 0U)
+							js_fail_at(parser, item->line, item->column, "a rest parameter must be last");
+						item->flags &= ~JS_FLAG_DEFAULT;
 						item->kind = JS_NODE_REST;
 						item->first = js_to_pattern(parser, item->first, 1);
+						if (item->first->kind == JS_NODE_ASSIGNMENT_PATTERN)
+							js_fail_at(parser, item->line, item->column, "a rest parameter cannot have a default");
 					} else {
 						item = js_to_pattern(parser, item, 1);
 					}
@@ -1771,9 +1828,11 @@ expr_arguments(
 		/* The argument joins the list. */
 		js_append(&first, &last, argument);
 
-		/* A comma, or the end. */
+		/* A comma, or the end (a comma after a spread forbids a rest parameter if this becomes an async arrow's head). */
 		if (parser->lexer.token.punctuator != JS_P_COMMA)
 			break;
+		if (argument->kind == JS_NODE_SPREAD)
+			argument->flags |= JS_FLAG_DEFAULT;
 		js_next(parser);
 	}
 
@@ -1860,6 +1919,10 @@ expr_parenthesized(
 
 	/* => makes the elements an arrow's parameters. */
 	if (parser->lexer.token.punctuator == JS_P_ARROW && can_arrow) {
+		if (parser->context.last_yield > start)
+			js_fail_at(parser, line, column, "yield expression is not allowed in arrow parameters");
+		if (parser->context.last_await > start)
+			js_fail_at(parser, line, column, "await expression is not allowed in arrow parameters");
 		parameters = NULL;
 		last = NULL;
 		for (element = first; element != NULL; element = next) {
@@ -1988,9 +2051,11 @@ expr_object(
 				property->flags |= JS_FLAG_ALL;
 		}
 
-		/* A comma, or the end. */
+		/* A comma, or the end (a comma after a spread forbids a rest property if this becomes a pattern). */
 		if (parser->lexer.token.punctuator != JS_P_COMMA)
 			break;
+		if (property->op == JS_PROPERTY_SPREAD)
+			property->flags |= JS_FLAG_DEFAULT;
 		js_next(parser);
 	}
 
@@ -2105,8 +2170,10 @@ js_parse_property_definition(
 		js_fail_at(parser, key->line, key->column, "a reserved word cannot be a shorthand property");
 	if (key->word == JS_W_YIELD && (parser->context.in_generator || parser->context.strict))
 		js_fail_at(parser, key->line, key->column, "yield cannot be a shorthand property here");
-	if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module))
+	if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
 		js_fail_at(parser, key->line, key->column, "await cannot be a shorthand property here");
+	if (key->word == JS_W_AWAIT)
+		parser->context.last_await_ident = key->offset + 1U;
 	property->flags |= JS_FLAG_SHORTHAND;
 	value = js_node_new(parser, JS_NODE_IDENTIFIER);
 	*value = *key;
@@ -2288,8 +2355,8 @@ expr_check_simple_target(
 	if (target->kind == JS_NODE_MEMBER && !binding && (target->flags & JS_FLAG_OPTIONAL) == 0U)
 		return;
 
-	/* A call in sloppy code (it throws a ReferenceError when run: Annex B's web compatibility). */
-	if (target->kind == JS_NODE_CALL && !binding && !parser->context.strict && (target->flags & JS_FLAG_OPTIONAL) == 0U)
+	/* A call in sloppy code (it throws a ReferenceError when run: Annex B's web compatibility); import() is never a target. */
+	if (target->kind == JS_NODE_CALL && !binding && !parser->context.strict && (target->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) == 0U)
 		return;
 
 	/* A call as a target is a runtime error only in sloppy code for web compatibility; refused here. */

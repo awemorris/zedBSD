@@ -185,9 +185,10 @@ static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
-static int frame_load_parse(struct frame_load *load, struct dom_document **document);
-static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
-static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent);
+static int frame_load_parse(struct frame_load *load, struct dom_document **document, struct page_document_choice *choice);
+static int frame_load_media(const char *type);
+static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
+static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
@@ -2936,17 +2937,22 @@ frame_load_activate(
 		window = NULL;
 
 		/* Strict XML projection finishes before realm publication or script execution. */
-		error = frame_load_parse(load, &document);
+		memset(&choice, 0, sizeof(choice));
+		error = frame_load_parse(load, &document, &choice);
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
-				nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
-				page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
-				error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
-				decided = choice.type;
-				if (error == EINVAL)
-					decided = NULL;
+				if (load->element->tag == DOM_TAG_OBJECT) {
+					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
+					error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+					decided = choice.type;
+					if (error == EINVAL)
+						decided = NULL;
+				} else {
+					decided = error == EINVAL ? NULL : choice.type;
+				}
 				frame_load_unshown(load, decided);
 				error = 0;
 				frame_load_drop_handover(load);
@@ -2957,7 +2963,7 @@ frame_load_activate(
 		/* Publishes the parsed Document root before metadata allocates VM strings. */
 		roots[0] = &document->node.cell;
 		if (!load->blank) {
-			error = frame_load_metadata(load, document);
+			error = frame_load_metadata(load, document, choice.shown ? &choice : NULL);
 			if (error != 0)
 				goto release_roots;
 
@@ -3069,7 +3075,7 @@ frame_load_activate(
 				content_type = "text/html;charset=utf-8";
 				content_type_length = strlen(content_type);
 			}
-			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding);
+			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding, choice.shown ? &choice : NULL);
 		} else {
 			error = frame_load_xml_scripts(window);
 		}
@@ -3440,27 +3446,45 @@ page_remote_navigate(
 	return page_frames_checkpoint(page);
 }
 
-/* Selects HTML or strictly parses the full XML input before publishing any native graph. */
+/* Selects HTML, text, or strictly parses the full XML input before publishing any native graph. */
 static int
 frame_load_parse(
 	struct frame_load *load,
-	struct dom_document **document)
+	struct dom_document **document,
+	struct page_document_choice *choice)
 {
 	struct xml_document *model;
 	struct xml_error failure;
 	enum dom_document_content content;
+	int nosniff;
 	int error;
 
-	/* Missing or unsupported declaration is a real refusal, not content sniffing. */
+	/* Missing or unsupported declaration is a real refusal, not content sniffing for object fallbacks. */
 	*document = NULL;
+	memset(choice, 0, sizeof(*choice));
 	content = DOM_CONTENT_HTML;
-	if (!load->blank) {
-		error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
-		if (error != 0)
-			return error;
+	if (!load->blank && !load->srcdoc) {
+		if (load->element->tag == DOM_TAG_OBJECT) {
+			error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+			if (error != 0)
+				return error;
+		} else {
+			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, choice);
+			if (!choice->shown) {
+				if (choice->type[0] == '\0')
+					return EINVAL;
+				return ENOTSUP;
+			}
+
+			/* An image, a sound or a video is not text to write out: no document here shows one. */
+			if (choice->kind == PAGE_DOCUMENT_TEXT && frame_load_media(choice->type))
+				return ENOTSUP;
+			content = choice->kind == PAGE_DOCUMENT_TEXT ? DOM_CONTENT_HTML : choice->content;
+		}
 	}
 
-	/* HTML owns an initially empty native Document before production parser activation. */
+	/* HTML and text documents own an initially empty native Document before parser activation. */
 	if (content == DOM_CONTENT_HTML) {
 		*document = dom_document_create(load->page->heap);
 		if (*document == NULL)
@@ -3496,11 +3520,32 @@ frame_load_parse(
 	return 0;
 }
 
-/* Stores the actual final URL and lowercase declared MIME essence as traced native metadata. */
+/* Tells whether a type, lowercase and with no parameter, is an image's, a sound's or a video's. */
+static int
+frame_load_media(
+	const char *type)
+{
+	static const char *const families[] = { "image/", "audio/", "video/" };
+	size_t index;
+	int differs;
+
+	/* The family is what comes before the slash. */
+	for (index = 0; index < sizeof(families) / sizeof(families[0]); index++) {
+		differs = strncmp(type, families[index], strlen(families[index]));
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Any other type. */
+	return 0;
+}
+
+/* Stores the actual final URL and lowercase decided or declared MIME essence as traced native metadata. */
 static int
 frame_load_metadata(
 	struct frame_load *load,
-	struct dom_document *document)
+	struct dom_document *document,
+	const struct page_document_choice *choice)
 {
 	struct wb_buffer essence;
 	const unsigned char *mime;
@@ -3514,6 +3559,14 @@ frame_load_metadata(
 	document->resource_url = vm_string_from_utf8(document->heap, wb_buffer_string(&load->response.url), load->response.url.length);
 	if (document->resource_url == NULL)
 		return ENOMEM;
+
+	/* When page_document_choose decided the type, document.contentType reflects it directly. */
+	if (choice != NULL && choice->shown && choice->type[0] != '\0') {
+		document->resource_mime = vm_string_from_utf8(document->heap, choice->type, strlen(choice->type));
+		if (document->resource_mime == NULL)
+			return ENOMEM;
+		return 0;
+	}
 
 	/* MIME validation already succeeded; retain its exact declared essence rather than an enum alias. */
 	mime = load->response.content_type.data;
@@ -3570,18 +3623,22 @@ frame_load_metadata(
 	return 0;
 }
 
-/* Feeds real HTML input under traced active-parser ownership in the actual child realm. */
+/* Feeds real HTML or plain-text input under traced active-parser ownership in the actual child realm. */
 static int
 frame_load_html(
 	struct bind_window *window,
 	const struct wb_buffer *body,
 	const char *content_type,
 	size_t content_type_length,
-	int parent)
+	int parent,
+	const struct page_document_choice *choice)
 {
 	struct wb_units units;
 	struct html_parser *parser;
 	int encoding;
+	int charset;
+	int json;
+	int text_document;
 	int used;
 	int error;
 	int active;
@@ -3590,9 +3647,18 @@ frame_load_html(
 	wb_units_init(&units);
 	parser = NULL;
 	active = 0;
+	text_document = choice != NULL && choice->kind == PAGE_DOCUMENT_TEXT;
 
 	/* Decodes in the encoding the document is in; a byte order mark wins and is dropped. */
-	encoding = html_encoding_determine(body->data, body->length, content_type, content_type_length, parent);
+	if (text_document) {
+		encoding = html_encoding_determine_text(body->data, body->length, choice->declared, choice->declared_length);
+		charset = wb_encoding_from_content_type(choice->declared, choice->declared_length);
+		json = page_json_type(choice->type);
+		if (json && charset == WB_ENCODING_NONE)
+			encoding = WB_ENCODING_UTF_8;
+	} else {
+		encoding = html_encoding_determine(body->data, body->length, content_type, content_type_length, parent);
+	}
 	error = wb_encoding_decode(encoding, body->data, body->length, &units, &used);
 	if (error != 0)
 		goto release_parser;
@@ -3613,6 +3679,11 @@ frame_load_html(
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 	window->document_parser_depth++;
 	active = 1;
+	if (text_document) {
+		error = html_parser_begin_text(parser);
+		if (error != 0)
+			goto release_parser;
+	}
 	error = html_parser_feed(parser, units.data, units.length);
 	if (error != 0)
 		goto release_parser;

@@ -483,6 +483,7 @@ bind_frame_install(
 		host.context = parent->host.context;
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
+		host.user_states_settle = parent->host.user_states_settle;
 		host.pseudo_box = parent->host.pseudo_box;
 		host.grid_tracks = parent->host.grid_tracks;
 		host.node_scroll_box = parent->host.node_scroll_box;
@@ -521,6 +522,7 @@ bind_frame_install(
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
 		host.link_sheet_state = parent->host.link_sheet_state;
+		host.import_sheet_state = parent->host.import_sheet_state;
 		host.sheets_generation = parent->host.sheets_generation;
 		host.sheets_came = parent->host.sheets_came;
 		host.keep_styles = parent->host.keep_styles;
@@ -540,6 +542,7 @@ bind_frame_install(
 		host.media = parent->host.media;
 		host.media_ranges = parent->host.media_ranges;
 		host.media_text = parent->host.media_text;
+		host.sounding = parent->host.sounding;
 		host.mse = parent->host.mse;
 
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
@@ -635,6 +638,8 @@ bind_frame_install(
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);
+		if (parent->background)
+			bind_window_start_background(made);
 		made->base_now = parent->base_now;
 		made->base_ns = parent->base_ns;
 

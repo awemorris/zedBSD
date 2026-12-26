@@ -57,6 +57,8 @@ struct parser_state {
 	struct wb_vector rules;
 	struct wb_vector imports;
 	struct wb_vector import_media;
+	/* The text offset of each @import's at-keyword (size_t), in step with imports. */
+	struct wb_vector import_starts;
 	struct wb_vector font_faces;
 	struct wb_vector try_rules;
 	struct wb_vector keyframes;
@@ -231,8 +233,8 @@ struct parser_pseudo_name {
 };
 
 /*
- * The pseudo-classes this pass reads: the ones it evaluates, then the state pseudo-classes (:hover, :focus and the
- * like) and the others it never matches, since it draws a page at rest.  Any other name makes the selector invalid.
+ * The pseudo-classes this pass reads: the ones it evaluates (the states the page gives elements, :hover and the
+ * focus's, among them) and the others it never matches.  Any other name makes the selector invalid.
  */
 static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "root", CSS_PSEUDO_ROOT },
@@ -271,8 +273,8 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "user-invalid", CSS_PSEUDO_USER_INVALID },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
-	{ "hover", CSS_PSEUDO_HOVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
-	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER },
+	{ "hover", CSS_PSEUDO_HOVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_FOCUS },
+	{ "focus-visible", CSS_PSEUDO_FOCUS_VISIBLE }, { "focus-within", CSS_PSEUDO_FOCUS_WITHIN },
 	{ "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
 	{ "fullscreen", CSS_PSEUDO_FULLSCREEN }, { "-webkit-full-screen", CSS_PSEUDO_FULLSCREEN },
 	{ "-webkit-full-screen-ancestor", CSS_PSEUDO_NEVER }, { "-webkit-full-page-media", CSS_PSEUDO_NEVER },
@@ -323,6 +325,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
 static int parser_block_closer(int type);
 static int parser_declaration_value(struct token_range value);
+static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_rules_list(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -331,7 +334,7 @@ static int parser_at_rule(struct parser_state *state, const struct css_token *to
 static int parser_keep_imports(struct parser_state *state);
 static int parser_supports(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_supports_group(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
-static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count);
+static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count, size_t start);
 static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
@@ -344,11 +347,11 @@ static int parser_font_weight(const struct css_token *token, int *weight);
 static int parser_font_style(const struct css_token *tokens, size_t count, int *italic);
 static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
+static int parser_font_tech_list(const struct css_token *tokens, size_t count);
 static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
 static int parser_selectors(struct vm_heap *heap, struct wb_arena *arena, struct token_range prelude, struct css_selector **selectors, size_t *count);
-static int parser_layer_valid(const struct css_token *tokens, size_t count);
 static int parser_layer_name(struct parser_state *state, int parent, struct vm_string *name, const struct css_media *media, int *layer);
 static int parser_layer_path(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media, int *layer);
 static int parser_layer_names(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -513,6 +516,7 @@ parser_sheet_back(
 	wb_vector_init(&state.rules, sizeof(struct css_rule));
 	wb_vector_init(&state.imports, sizeof(struct vm_string *));
 	wb_vector_init(&state.import_media, sizeof(struct css_media *));
+	wb_vector_init(&state.import_starts, sizeof(size_t));
 	wb_vector_init(&state.font_faces, sizeof(struct css_font_face));
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
@@ -544,6 +548,7 @@ parser_sheet_back(
 	}
 	wb_vector_release(&state.imports);
 	wb_vector_release(&state.import_media);
+	wb_vector_release(&state.import_starts);
 	wb_vector_release(&state.font_faces);
 	if (error == 0 && state.keyframes.count != 0) {
 		sheet->keyframes = wb_arena_alloc(&sheet->arena, state.keyframes.count * sizeof(struct css_keyframes_rule));
@@ -1069,6 +1074,19 @@ css_sheet_import(
 }
 
 /*
+ * Gives where the at-keyword of one of a sheet's @import rules is in the text
+ * the sheet was parsed from (a UTF-16 offset).
+ */
+size_t
+css_sheet_import_start(
+	const struct css_sheet *sheet,
+	size_t index)
+{
+	/* The import's place. */
+	return sheet->import_starts[index];
+}
+
+/*
  * Gives the media list of one of a sheet's @import rules (NULL: none, the
  * sheet applies to every medium).
  */
@@ -1389,6 +1407,10 @@ parser_declaration_value(
 			return 0;
 		if (type == CSS_TOKEN_DELIM && value.tokens[index].delim == '!' && depth == 0)
 			return 0;
+		if (type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "var")) {
+			if (!parser_var_arguments(value.tokens, value.count, index))
+				return 0;
+		}
 		closer = parser_block_closer(type);
 		if (closer >= 0) {
 			if (depth < PARSER_NEST_MAX)
@@ -1402,6 +1424,46 @@ parser_declaration_value(
 	}
 
 	/* Succeeded: blocks the end leaves open are closed by it. */
+	return 1;
+}
+
+/*
+ * Tells whether a var() function's arguments start with a custom property
+ * name (-- followed by at least one character) and then end or have a comma
+ * before the fallback value.
+ */
+static int
+parser_var_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index)
+{
+	size_t pos;
+	size_t limit;
+	size_t end;
+
+	/* Finds the closing parenthesis of this var(). */
+	end = parser_skip_block(tokens, count, index);
+	limit = end;
+	if (end > index + 1U && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		limit = end - 1U;
+
+	/* Skips leading white space before the custom property name. */
+	pos = index + 1U;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos >= limit || tokens[pos].type != CSS_TOKEN_IDENT)
+		return 0;
+	if (tokens[pos].length <= 2U || tokens[pos].text[0] != '-' || tokens[pos].text[1] != '-')
+		return 0;
+
+	/* After the name, only optional white space and either the end or a comma may follow. */
+	pos++;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos < limit && tokens[pos].type != CSS_TOKEN_COMMA)
+		return 0;
+
 	return 1;
 }
 
@@ -1587,8 +1649,8 @@ parser_rules_list(
  * Tells whether tokens are a layer's name: identifiers joined by dots with nothing between them (whitespace may be around the
  * whole).
  */
-static int
-parser_layer_valid(
+int
+css_layer_name_valid(
 	const struct css_token *tokens,
 	size_t count)
 {
@@ -1684,7 +1746,7 @@ parser_layer_name(
 	return 0;
 }
 
-/* Names the layers of a path that is a layer's name (parser_layer_valid), from the outermost, under the layer being read; reports the last. */
+/* Names the layers of a path that is a layer's name (css_layer_name_valid), from the outermost, under the layer being read; reports the last. */
 static int
 parser_layer_path(
 	struct parser_state *state,
@@ -1737,7 +1799,7 @@ parser_layer_names(
 	for (at = 0; at <= count; at++) {
 		if (at < count && tokens[at].type != CSS_TOKEN_COMMA)
 			continue;
-		valid = parser_layer_valid(tokens + start, at - start);
+		valid = css_layer_name_valid(tokens + start, at - start);
 		if (!valid)
 			return 0;
 		start = at + 1U;
@@ -1832,6 +1894,7 @@ parser_at_rule(
 	int is_keyframes;
 	int is_property;
 	int is_starting;
+	int is_kept;
 	int outer_starting;
 	int holds;
 	int valid;
@@ -1845,7 +1908,7 @@ parser_at_rule(
 		    state->imports_state == PARSER_IMPORTS_OVER)
 			return 0;
 		state->imports_state = PARSER_IMPORTS_SEEN;
-		error = parser_import(state, tokens + 1, count - 1U);
+		error = parser_import(state, tokens + 1, count - 1U, tokens[0].source_start);
 		if (error == ENOMEM)
 			return error;
 		return 0;
@@ -1862,8 +1925,13 @@ parser_at_rule(
 	is_keyframes = css_ident_equal(&tokens[0], "keyframes") || css_ident_equal(&tokens[0], "-webkit-keyframes");
 	is_property = css_ident_equal(&tokens[0], "property");
 	is_starting = css_ident_equal(&tokens[0], "starting-style");
+
+	/* The rules the CSSOM keeps that are not acted on here: their block ends the place of an @import all the same. */
+	is_kept = css_ident_equal(&tokens[0], "page") || css_ident_equal(&tokens[0], "counter-style") ||
+	    css_ident_equal(&tokens[0], "font-feature-values") || css_ident_equal(&tokens[0], "font-palette-values") ||
+	    css_ident_equal(&tokens[0], "view-transition");
 	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes &&
-	    !is_property && !is_starting)
+	    !is_property && !is_starting && !is_kept)
 		return 0;
 	open = 1;
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY) {
@@ -1882,6 +1950,12 @@ parser_at_rule(
 		return 0;
 	}
 
+	/* Nothing more of a rule that only the CSSOM keeps. */
+	if (is_kept) {
+		state->imports_state = PARSER_IMPORTS_OVER;
+		return 0;
+	}
+
 	/* In a style rule, and right in an @scope nested in one, only the blocks that group rules count. */
 	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try))
 		return 0;
@@ -1891,13 +1965,14 @@ parser_at_rule(
 	prelude.count = open - 1U;
 	prelude = parser_trim(prelude);
 	if (is_layer && prelude.count != 0) {
-		valid = parser_layer_valid(prelude.tokens, prelude.count);
+		valid = css_layer_name_valid(prelude.tokens, prelude.count);
 		if (!valid)
 			return 0;
 	}
 
-	/* No @import may follow a block. */
-	state->imports_state = PARSER_IMPORTS_OVER;
+	/* No @import may follow a block; an @scope or @container whose prelude does not read is as if it were not there. */
+	if (!is_scope && !is_container)
+		state->imports_state = PARSER_IMPORTS_OVER;
 
 	/* The block's rules, without its closing brace. */
 	body_count = count - open - 1U;
@@ -2156,6 +2231,7 @@ parser_scope(
 	struct token_range range;
 	size_t index;
 	size_t end;
+	size_t limit;
 	int is_to;
 	int error;
 
@@ -2210,6 +2286,10 @@ parser_scope(
 		state->scope = outer;
 		if (error != 0)
 			return error == ENOMEM ? error : 0;
+		for (limit = 0; limit < scope->limit_count; limit++) {
+			if (parser_holds_pseudo_element(&scope->limits[limit]))
+				return 0;
+		}
 		index = end;
 		while (index < prelude_count && prelude[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
@@ -2217,7 +2297,8 @@ parser_scope(
 			return 0;
 	}
 
-	/* The block's rules, read in the scope. */
+	/* The block's rules, read in the scope; no @import may follow it. */
+	state->imports_state = PARSER_IMPORTS_OVER;
 	outer = state->scope;
 	state->scope = scope;
 	error = parser_rules(state, body, body_count, media);
@@ -2241,21 +2322,22 @@ parser_scope_selectors(
 	size_t *count)
 {
 	struct css_selector *list;
+	size_t index;
 	int error;
 
-	/* Nested in another scope, relative to its root. */
-	if (state->scope != NULL) {
+	/* Nested in another scope, relative to its root; otherwise ordinary selectors. */
+	if (state->scope != NULL)
 		error = parser_scoped_selectors(state, range, &list, count);
-		if (error != 0)
-			return error;
-		*selectors = list;
-		return 0;
-	}
-
-	/* Otherwise ordinary selectors. */
-	error = parser_selectors(state->heap, &state->sheet->arena, range, &list, count);
+	else
+		error = parser_selectors(state->heap, &state->sheet->arena, range, &list, count);
 	if (error != 0)
 		return error;
+
+	/* A scope's root or limit holds no pseudo-element: such an @scope is no rule. */
+	for (index = 0; index < *count; index++) {
+		if (parser_holds_pseudo_element(&list[index]))
+			return EINVAL;
+	}
 
 	/* Succeeded: the roots are parsed. */
 	*selectors = list;
@@ -2549,6 +2631,12 @@ parser_keep_imports(
 		return ENOMEM;
 	memcpy(sheet->import_media, state->import_media.items, count * sizeof(struct css_media *));
 
+	/* Where each is in the text. */
+	sheet->import_starts = wb_arena_alloc(&sheet->arena, count * sizeof(size_t));
+	if (sheet->import_starts == NULL)
+		return ENOMEM;
+	memcpy(sheet->import_starts, state->import_starts.items, count * sizeof(size_t));
+
 	/* Succeeded: the sheet has its imports. */
 	sheet->import_count = count;
 	return 0;
@@ -2772,7 +2860,8 @@ static int
 parser_import(
 	struct parser_state *state,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	size_t start)
 {
 	struct vm_heap *heap;
 	struct vm_string *url;
@@ -2857,7 +2946,7 @@ parser_import(
 		layer_count = end - layer_start;
 		if (layer_count != 0 && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
 			layer_count--;
-		valid = parser_layer_valid(tokens + layer_start, layer_count);
+		valid = css_layer_name_valid(tokens + layer_start, layer_count);
 		if (valid) {
 			layered = 1;
 			index = end;
@@ -2900,6 +2989,11 @@ parser_import(
 	if (error != 0)
 		return ENOMEM;
 	error = wb_vector_push(&state->import_media, &media);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Keeps where the rule is in the text. */
+	error = wb_vector_push(&state->import_starts, &start);
 	if (error != 0)
 		return ENOMEM;
 
@@ -2981,6 +3075,9 @@ parser_container(
 		return error;
 	if (error != 0)
 		return 0;
+
+	/* No @import may follow the block. */
+	state->imports_state = PARSER_IMPORTS_OVER;
 	saved = state->container;
 	state->container = condition;
 	error = parser_group(state, body, body_count, media);
@@ -3948,6 +4045,13 @@ parser_pseudo(
 		/* The user agent's own pseudo-class is unknown anywhere else. */
 		if (simple->pseudo == CSS_PSEUDO_NATIVE_LOOK && !parser_user_agent)
 			return EINVAL;
+
+		/* What a pseudo-element draws has no focus of its own, so the focus of the element it is in does not reach it. */
+		if (parser_after != 0 &&
+		    (simple->pseudo == CSS_PSEUDO_FOCUS ||
+		     simple->pseudo == CSS_PSEUDO_FOCUS_VISIBLE ||
+		     simple->pseudo == CSS_PSEUDO_FOCUS_WITHIN))
+			simple->pseudo = CSS_PSEUDO_NEVER;
 
 		/* A pseudo-class counts as a class. */
 		*specificity += 1U << 8;
@@ -5283,23 +5387,38 @@ parser_atom(
 {
 	struct vm_string *atom;
 	uint16_t folded[256];
+	uint16_t *buffer;
+	uint16_t *dynamic;
 	size_t index;
 
-	/* Long names and names kept as they are are interned directly. */
-	if (!lower || token->length > 256U) {
+	/* Names kept as they are need no case folding. */
+	if (!lower) {
 		atom = css_atom_from_units(heap, token->text, token->length);
 		return atom;
 	}
 
-	/* Folds ASCII upper case and interns the folded name. */
-	for (index = 0; index < token->length; index++) {
-		folded[index] = token->text[index];
-		if (folded[index] >= 'A' && folded[index] <= 'Z')
-			folded[index] = (uint16_t)(folded[index] + 0x20U);
+	/* Uses the small stack buffer for ordinary names and allocates for longer ones. */
+	dynamic = NULL;
+	buffer = folded;
+	if (token->length > 256U) {
+		if (token->length > SIZE_MAX / sizeof(*dynamic))
+			return NULL;
+		dynamic = malloc(token->length * sizeof(*dynamic));
+		if (dynamic == NULL)
+			return NULL;
+		buffer = dynamic;
 	}
 
-	/* Interns the folded name. */
-	atom = css_atom_from_units(heap, folded, token->length);
+	/* Folds ASCII upper case and interns the folded name. */
+	for (index = 0; index < token->length; index++) {
+		buffer[index] = token->text[index];
+		if (buffer[index] >= 'A' && buffer[index] <= 'Z')
+			buffer[index] = (uint16_t)(buffer[index] + 0x20U);
+	}
+
+	/* Interns the folded name and releases any temporary buffer. */
+	atom = css_atom_from_units(heap, buffer, token->length);
+	free(dynamic);
 
 	/* Reports the atom (NULL when memory ran out). */
 	return atom;
@@ -5779,24 +5898,34 @@ parser_font_sources(
 {
 	struct vm_string *url;
 	struct vm_string *sources[CSS_FONT_SOURCES];
-	const struct css_token *format;
+	const struct css_token *arg;
 	size_t index;
 	size_t inner;
+	size_t close;
+	size_t end;
 	size_t used;
 	int formats[CSS_FONT_SOURCES];
 	int is_url;
+	int is_local;
 	int is_format;
+	int is_tech;
 	int format_kind;
+	int seen_format;
+	int seen_tech;
+	int invalid;
 
 	/* Walks the list, one source up to each comma. */
 	used = 0;
 	index = 0;
 	url = NULL;
 	format_kind = CSS_FONT_FORMAT_UNKNOWN;
+	seen_format = 0;
+	seen_tech = 0;
+	invalid = 0;
 	while (index <= count) {
-		/* A comma, or the end, ends the source: a URL is kept with its format. */
+		/* A comma, or the end, ends the source: a valid URL is kept with its format. */
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
-			if (url != NULL && format_kind != CSS_FONT_FORMAT_OTHER && used < CSS_FONT_SOURCES) {
+			if (!invalid && url != NULL && format_kind != CSS_FONT_FORMAT_OTHER && used < CSS_FONT_SOURCES) {
 				sources[used] = url;
 				formats[used] = format_kind;
 				used++;
@@ -5805,48 +5934,105 @@ parser_font_sources(
 			/* The next source starts empty. */
 			url = NULL;
 			format_kind = CSS_FONT_FORMAT_UNKNOWN;
+			seen_format = 0;
+			seen_tech = 0;
+			invalid = 0;
+			index++;
+			continue;
+		}
+
+		/* Ignores white space between components. */
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
 			index++;
 			continue;
 		}
 
 		/* An unquoted url(...). */
 		if (tokens[index].type == CSS_TOKEN_URL) {
-			url = css_atom_from_units(state->heap, tokens[index].text, tokens[index].length);
-			if (url == NULL)
-				return ENOMEM;
+			if (url != NULL || seen_format || seen_tech) {
+				invalid = 1;
+			} else {
+				url = css_atom_from_units(state->heap, tokens[index].text, tokens[index].length);
+				if (url == NULL)
+					return ENOMEM;
+			}
 			index++;
 			continue;
 		}
 
-		/* Other things than functions (whitespace) are passed by. */
+		/* Anything other than a function in a source is invalid. */
 		if (tokens[index].type != CSS_TOKEN_FUNCTION) {
+			invalid = 1;
 			index++;
 			continue;
 		}
 
-		/* A function: url("..."), or format("...") or format(name), and its argument. */
-		is_url = css_ident_equal(&tokens[index], "url");
-		is_format = css_ident_equal(&tokens[index], "format");
-		inner = index + 1U;
-		while (inner < count && tokens[inner].type == CSS_TOKEN_WHITESPACE)
-			inner++;
-		format = NULL;
-		if (inner < count && (tokens[inner].type == CSS_TOKEN_STRING || (is_format && tokens[inner].type == CSS_TOKEN_IDENT)))
-			format = &tokens[inner];
-		if (is_url && format != NULL) {
-			url = css_atom_from_units(state->heap, format->text, format->length);
-			if (url == NULL)
-				return ENOMEM;
-		}
+		/* Finds the function's closing parenthesis. */
+		close = index + 1U;
+		while (close < count && tokens[close].type != CSS_TOKEN_CLOSE_PAREN)
+			close++;
 
-		/* The format's name. */
-		if (is_format && format != NULL)
-			format_kind = parser_font_format(format);
+		/* Classifies the function: url(), local(), format() or tech(). */
+		is_url = css_ident_equal(&tokens[index], "url");
+		is_local = css_ident_equal(&tokens[index], "local");
+		is_format = css_ident_equal(&tokens[index], "format");
+		is_tech = css_ident_equal(&tokens[index], "tech");
+
+		if (is_url) {
+			if (url != NULL || seen_format || seen_tech) {
+				invalid = 1;
+			} else {
+				inner = index + 1U;
+				while (inner < close && tokens[inner].type == CSS_TOKEN_WHITESPACE)
+					inner++;
+				end = close;
+				while (end > inner && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+					end--;
+				if (end == inner + 1U && tokens[inner].type == CSS_TOKEN_STRING) {
+					url = css_atom_from_units(state->heap, tokens[inner].text, tokens[inner].length);
+					if (url == NULL)
+						return ENOMEM;
+				} else {
+					invalid = 1;
+				}
+			}
+		} else if (is_local) {
+			/* local() sources are skipped without error. */
+			if (url != NULL || seen_format || seen_tech)
+				invalid = 1;
+		} else if (is_format) {
+			if (url == NULL || seen_format || seen_tech) {
+				invalid = 1;
+			} else {
+				seen_format = 1;
+				inner = index + 1U;
+				while (inner < close && tokens[inner].type == CSS_TOKEN_WHITESPACE)
+					inner++;
+				end = close;
+				while (end > inner && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+					end--;
+				if (end == inner + 1U &&
+				    (tokens[inner].type == CSS_TOKEN_STRING || tokens[inner].type == CSS_TOKEN_IDENT)) {
+					arg = &tokens[inner];
+					format_kind = parser_font_format(arg);
+				} else {
+					format_kind = CSS_FONT_FORMAT_OTHER;
+				}
+			}
+		} else if (is_tech) {
+			if (url == NULL || seen_tech) {
+				invalid = 1;
+			} else {
+				seen_tech = 1;
+				if (!parser_font_tech_list(tokens + index + 1U, close - (index + 1U)))
+					format_kind = CSS_FONT_FORMAT_OTHER;
+			}
+		} else {
+			invalid = 1;
+		}
 
 		/* Past the function's closing parenthesis. */
-		while (index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN)
-			index++;
-		index++;
+		index = close < count ? close + 1U : count;
 	}
 
 	/* A list without a url() source leaves what an earlier src gave. */
@@ -5867,28 +6053,75 @@ static int
 parser_font_format(
 	const struct css_token *format)
 {
-	int same;
+	int is_string;
 
-	/* WOFF. */
-	same = css_units_equal_ascii(format->text, format->length, "woff");
-	if (same)
+	is_string = format->type == CSS_TOKEN_STRING;
+
+	/* WOFF, and the legacy quoted variations form. */
+	if (css_units_equal_ascii(format->text, format->length, "woff") ||
+	    (is_string && css_units_equal_ascii(format->text, format->length, "woff-variations")))
 		return CSS_FONT_FORMAT_WOFF;
 
-	/* WOFF 2. */
-	same = css_units_equal_ascii(format->text, format->length, "woff2");
-	if (same)
+	/* WOFF 2, and the legacy quoted variations form. */
+	if (css_units_equal_ascii(format->text, format->length, "woff2") ||
+	    (is_string && css_units_equal_ascii(format->text, format->length, "woff2-variations")))
 		return CSS_FONT_FORMAT_WOFF2;
 
-	/* TrueType, and OpenType (which this pass reads when its outlines are TrueType's). */
-	same = css_units_equal_ascii(format->text, format->length, "truetype");
-	if (same)
-		return CSS_FONT_FORMAT_TRUETYPE;
-	same = css_units_equal_ascii(format->text, format->length, "opentype");
-	if (same)
+	/* TrueType, OpenType, collection, and the legacy quoted variations forms. */
+	if (css_units_equal_ascii(format->text, format->length, "truetype") ||
+	    css_units_equal_ascii(format->text, format->length, "opentype") ||
+	    css_units_equal_ascii(format->text, format->length, "collection") ||
+	    (is_string && css_units_equal_ascii(format->text, format->length, "truetype-variations")) ||
+	    (is_string && css_units_equal_ascii(format->text, format->length, "opentype-variations")))
 		return CSS_FONT_FORMAT_TRUETYPE;
 
 	/* Any other format. */
 	return CSS_FONT_FORMAT_OTHER;
+}
+
+/* Tells whether tech()'s arguments are a non-empty comma-separated list of the font technologies that are supported (not SVG glyphs, Graphite nor incremental transfer). */
+static int
+parser_font_tech_list(
+	const struct css_token *tokens,
+	size_t count)
+{
+	static const char *const techs[] = {
+		"features-opentype", "features-aat",
+		"color-colrv0", "color-colrv1", "color-sbix", "color-cbdt",
+		"variations", "palettes"
+	};
+	size_t index;
+	size_t entry;
+	int expect_ident;
+	int known;
+
+	expect_ident = 1;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (expect_ident) {
+			if (tokens[index].type != CSS_TOKEN_IDENT)
+				return 0;
+			known = 0;
+			for (entry = 0; entry < sizeof(techs) / sizeof(techs[0]); entry++) {
+				if (css_units_equal_ascii(tokens[index].text, tokens[index].length, techs[entry])) {
+					known = 1;
+					break;
+				}
+			}
+			if (!known)
+				return 0;
+			expect_ident = 0;
+		} else {
+			if (tokens[index].type != CSS_TOKEN_COMMA)
+				return 0;
+			expect_ident = 1;
+		}
+	}
+	if (expect_ident)
+		return 0;
+
+	return 1;
 }
 
 /* Reads a weight: a number from 1 to 1000, normal (400) or bold (700). */

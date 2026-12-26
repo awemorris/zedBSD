@@ -21,8 +21,12 @@
 
 #include "bind/internal.h"
 #include "html/html.h"
+#include "xml/dom.h"
+
+#include <stdlib.h>
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 /*
@@ -36,14 +40,32 @@ enum markup_position {
 };
 
 static int markup_template_content(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
+static int markup_template_bool_get(struct vm_realm *realm, vm_value this_value, const char *attr, vm_value *result);
+static int markup_template_bool_set(struct vm_realm *realm, vm_value this_value, const char *attr, vm_value value, vm_value *result);
+static int markup_template_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_mode_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_delegates_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_delegates_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_clonable_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_clonable_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_serializable_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_serializable_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_slot_assignment_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int markup_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int markup_serialize(struct vm_realm *realm, const struct dom_node *node, int self, vm_value *result);
 static int markup_parse(struct vm_realm *realm, struct dom_element *context, vm_value text, int shadow_roots, struct dom_node **fragment);
+static int markup_parse_xml(struct vm_realm *realm, struct dom_element *context, const uint16_t *units, size_t length, struct dom_node **fragment);
+static int markup_xml_append_ascii(struct wb_units *out, const char *ascii);
+static int markup_xml_append_escaped(struct wb_units *out, const uint16_t *units, size_t length);
+static int markup_xml_seen(const struct wb_vector *seen, const struct vm_string *prefix);
+static int markup_xml_scopes(struct dom_element *context, struct wb_units *out);
 static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots);
-static void markup_mark_scripts(struct dom_node *node, int depth, int started);
+static void markup_mark_scripts(struct dom_node *node, int started);
 static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
-static int markup_position(struct vm_realm *realm, vm_value value, int *position);
+static int markup_position(struct vm_realm *realm, const char *operation, vm_value value, int *position);
 static int markup_insert(struct vm_realm *realm, struct dom_element *element, int position, struct dom_node *node, int *inserted);
 
 /*
@@ -52,6 +74,11 @@ static int markup_insert(struct vm_realm *realm, struct dom_element *element, in
  */
 static const struct bind_attribute template_attributes[] = {
 	{ "content", markup_template_content, NULL },
+	{ "shadowRootMode", markup_template_mode_get, markup_template_mode_set },
+	{ "shadowRootDelegatesFocus", markup_template_delegates_get, markup_template_delegates_set },
+	{ "shadowRootClonable", markup_template_clonable_get, markup_template_clonable_set },
+	{ "shadowRootSerializable", markup_template_serializable_get, markup_template_serializable_set },
+	{ "shadowRootSlotAssignment", markup_template_slot_assignment_get, markup_template_slot_assignment_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -260,9 +287,9 @@ bind_markup_contextual_fragment(
 	    node->type == DOM_PROCESSING_INSTRUCTION)
 		element = node->parent;
 
-	/* A node without an element, and the html element, stand for a body element. */
+	/* A node without an element, and the html element in HTML documents, stand for a body element. */
 	html = 0;
-	if (element != NULL && element->type == DOM_ELEMENT)
+	if (element != NULL && element->type == DOM_ELEMENT && node->document->content == DOM_CONTENT_HTML)
 		html = dom_element_is(element, DOM_NS_HTML, DOM_TAG_HTML);
 	if (element != NULL && element->type == DOM_ELEMENT && !html) {
 		context = (struct dom_element *)element;
@@ -276,7 +303,7 @@ bind_markup_contextual_fragment(
 	status = markup_parse(realm, context, text, 0, fragment);
 	if (status != 0)
 		return status;
-	markup_mark_scripts(*fragment, 0, 0);
+	markup_mark_scripts(*fragment, 0);
 
 	/* Succeeded: the fragment. */
 	return 0;
@@ -349,7 +376,8 @@ bind_outer_html_set(
 	if (parent == NULL)
 		return 0;
 	if (parent->type == DOM_DOCUMENT) {
-		status = bind_throw_dom(realm, "NoModificationAllowedError", "The element's parent is the document.");
+		status = bind_throw_dom(realm, "NoModificationAllowedError",
+		    "Failed to set the 'outerHTML' property on 'Element': This element's parent is a Document, which may not be modified.");
 		return status;
 	}
 
@@ -406,7 +434,7 @@ bind_insert_adjacent_html(
 	status = markup_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = markup_position(realm, js_argument(args, count, 0), &position);
+	status = markup_position(realm, "insertAdjacentHTML", js_argument(args, count, 0), &position);
 	if (status != 0)
 		return status;
 
@@ -415,7 +443,8 @@ bind_insert_adjacent_html(
 	if (position == MARKUP_BEFORE_BEGIN || position == MARKUP_AFTER_END) {
 		place = element->node.parent;
 		if (place == NULL || place->type == DOM_DOCUMENT) {
-			status = bind_throw_dom(realm, "NoModificationAllowedError", "The element has no parent.");
+			status = bind_throw_dom(realm, "NoModificationAllowedError",
+			    "Failed to execute 'insertAdjacentHTML' on 'Element': The element has no parent.");
 			return status;
 		}
 	}
@@ -459,7 +488,7 @@ bind_insert_adjacent_element(
 	status = markup_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = markup_position(realm, js_argument(args, count, 0), &position);
+	status = markup_position(realm, "insertAdjacentElement", js_argument(args, count, 0), &position);
 	if (status != 0)
 		return status;
 	given = js_argument(args, count, 1);
@@ -512,7 +541,7 @@ bind_insert_adjacent_text(
 	status = markup_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = markup_position(realm, js_argument(args, count, 0), &position);
+	status = markup_position(realm, "insertAdjacentText", js_argument(args, count, 0), &position);
 	if (status != 0)
 		return status;
 	status = bind_to_string(realm, js_argument(args, count, 1), &data);
@@ -538,6 +567,335 @@ bind_insert_adjacent_text(
 	if (status != 0)
 		return status;
 	return 0;
+}
+
+/* Validates that this_value is an HTML template element. */
+static int
+markup_template_this(
+	struct vm_realm *realm,
+	vm_value this_value,
+	struct dom_element **element)
+{
+	int status;
+
+	status = markup_element_this(realm, this_value, element);
+	if (status != 0)
+		return status;
+	if (!dom_element_is(&(*element)->node, DOM_NS_HTML, DOM_TAG_TEMPLATE))
+		return bind_throw_illegal(realm);
+	return 0;
+}
+
+/* Reads a reflected boolean content attribute on an HTMLTemplateElement. */
+static int
+markup_template_bool_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const char *attr,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	status = markup_template_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	*result = dom_attribute_ascii(element, attr) != NULL ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
+
+/* Sets or removes a reflected boolean content attribute on an HTMLTemplateElement. */
+static int
+markup_template_bool_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const char *attr,
+	vm_value value,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	struct vm_string *empty;
+	struct vm_cell *roots[2];
+	int on;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = markup_template_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	on = vm_to_boolean(value);
+	roots[0] = &element->node.cell;
+	roots[1] = NULL;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+	name = vm_atom_from_ascii(realm->heap, attr);
+	if (name == NULL) {
+		status = ENOMEM;
+	} else {
+		roots[1] = &name->cell;
+		element = (struct dom_element *)roots[0];
+		if (!on) {
+			dom_element_remove_attribute(element, (struct vm_string *)roots[1]);
+			status = 0;
+		} else {
+			empty = vm_atom_from_ascii(realm->heap, "");
+			if (empty == NULL)
+				status = ENOMEM;
+			else
+				status = dom_element_set_attribute((struct dom_element *)roots[0], (struct vm_string *)roots[1], empty);
+		}
+	}
+	vm_heap_remove_root(realm->heap, &roots[1]);
+	vm_heap_remove_root(realm->heap, &roots[0]);
+	return status;
+}
+
+/* Compares a VM string to an ASCII lowercase keyword case-insensitively. */
+static int
+markup_ascii_folded_equal(
+	const struct vm_string *value,
+	const char *lower)
+{
+	size_t index;
+	uint16_t unit;
+
+	if (value == NULL)
+		return 0;
+	for (index = 0; lower[index] != '\0'; index++) {
+		if (index >= value->length)
+			return 0;
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		if (unit != (uint16_t)(unsigned char)lower[index])
+			return 0;
+	}
+	return index == value->length;
+}
+
+/* Reports shadowRootMode ("open", "closed", or ""). */
+static int
+markup_template_mode_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	const struct vm_string *value;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	status = markup_template_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	value = dom_attribute_ascii(element, "shadowrootmode");
+	if (markup_ascii_folded_equal(value, "open"))
+		return bind_string(realm, "open", result);
+	if (markup_ascii_folded_equal(value, "closed"))
+		return bind_string(realm, "closed", result);
+	return bind_string(realm, "", result);
+}
+
+/* Sets the shadowrootmode content attribute on an HTMLTemplateElement. */
+static int
+markup_template_mode_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *text;
+	struct vm_string *name;
+	struct vm_cell *roots[2];
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = markup_template_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	roots[0] = &element->node.cell;
+	roots[1] = NULL;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	if (status == 0) {
+		roots[1] = &text->cell;
+		name = vm_atom_from_ascii(realm->heap, "shadowrootmode");
+		if (name == NULL)
+			status = ENOMEM;
+		else
+			status = dom_element_set_attribute((struct dom_element *)roots[0], name, (struct vm_string *)roots[1]);
+	}
+	vm_heap_remove_root(realm->heap, &roots[1]);
+	vm_heap_remove_root(realm->heap, &roots[0]);
+	return status;
+}
+
+/* Reports shadowRootDelegatesFocus. */
+static int
+markup_template_delegates_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return markup_template_bool_get(realm, this_value, "shadowrootdelegatesfocus", result);
+}
+
+/* Sets shadowRootDelegatesFocus. */
+static int
+markup_template_delegates_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return markup_template_bool_set(realm, this_value, "shadowrootdelegatesfocus", js_argument(args, count, 0), result);
+}
+
+/* Reports shadowRootClonable. */
+static int
+markup_template_clonable_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return markup_template_bool_get(realm, this_value, "shadowrootclonable", result);
+}
+
+/* Sets shadowRootClonable. */
+static int
+markup_template_clonable_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return markup_template_bool_set(realm, this_value, "shadowrootclonable", js_argument(args, count, 0), result);
+}
+
+/* Reports shadowRootSerializable. */
+static int
+markup_template_serializable_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return markup_template_bool_get(realm, this_value, "shadowrootserializable", result);
+}
+
+/* Sets shadowRootSerializable. */
+static int
+markup_template_serializable_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	return markup_template_bool_set(realm, this_value, "shadowrootserializable", js_argument(args, count, 0), result);
+}
+
+/* Reports shadowRootSlotAssignment ("named", "manual", or ""). */
+static int
+markup_template_slot_assignment_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	const struct vm_string *value;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	status = markup_template_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	value = dom_attribute_ascii(element, "shadowrootslotassignment");
+	if (markup_ascii_folded_equal(value, "named"))
+		return bind_string(realm, "named", result);
+	if (markup_ascii_folded_equal(value, "manual"))
+		return bind_string(realm, "manual", result);
+	return bind_string(realm, "", result);
+}
+
+/* Sets the shadowrootslotassignment content attribute on an HTMLTemplateElement. */
+static int
+markup_template_slot_assignment_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *text;
+	struct vm_string *name;
+	struct vm_cell *roots[2];
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = markup_template_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	roots[0] = &element->node.cell;
+	roots[1] = NULL;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		return status;
+	}
+	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	if (status == 0) {
+		roots[1] = &text->cell;
+		name = vm_atom_from_ascii(realm->heap, "shadowrootslotassignment");
+		if (name == NULL)
+			status = ENOMEM;
+		else
+			status = dom_element_set_attribute((struct dom_element *)roots[0], name, (struct vm_string *)roots[1]);
+	}
+	vm_heap_remove_root(realm->heap, &roots[1]);
+	vm_heap_remove_root(realm->heap, &roots[0]);
+	return status;
 }
 
 /* Reports a template's contents, a DocumentFragment (content). */
@@ -629,7 +987,7 @@ markup_serialize(
 }
 
 /*
- * Parses a value's string as an HTML fragment in the context of an
+ * Parses a value's string as an HTML or XML fragment in the context of an
  * element, into a new DocumentFragment of the context's document.
  */
 static int
@@ -644,17 +1002,35 @@ markup_parse(
 	struct dom_element *root;
 	struct dom_node *made;
 	struct vm_string *string;
+	struct vm_cell *context_root;
 	struct wb_units units;
 	int status;
 
-	/* The text's characters. */
-	status = bind_to_string(realm, text, &string);
+	/* Keeps the context element rooted while string conversion may run script. */
+	context_root = &context->node.cell;
+	status = vm_heap_add_root(realm->heap, &context_root);
 	if (status != 0)
 		return status;
+
+	/* The text's characters. */
+	status = bind_to_string(realm, text, &string);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &context_root);
+		return status;
+	}
 	wb_units_init(&units);
 	status = vm_string_append_units(string, &units);
 	if (status != 0) {
 		wb_units_release(&units);
+		vm_heap_remove_root(realm->heap, &context_root);
+		return status;
+	}
+
+	/* XML documents use the XML fragment parsing algorithm. */
+	if (context->node.document->content != DOM_CONTENT_HTML) {
+		status = markup_parse_xml(realm, context, units.data, units.length, fragment);
+		wb_units_release(&units);
+		vm_heap_remove_root(realm->heap, &context_root);
 		return status;
 	}
 
@@ -662,6 +1038,7 @@ markup_parse(
 	status = html_parser_create_fragment(&parser, context, bind_document_scripting(context->node.document));
 	if (status != 0) {
 		wb_units_release(&units);
+		vm_heap_remove_root(realm->heap, &context_root);
 		return status;
 	}
 	html_parser_set_shadow_roots(parser, shadow_roots);
@@ -673,6 +1050,7 @@ markup_parse(
 	wb_units_release(&units);
 	if (status != 0) {
 		html_parser_destroy(parser);
+		vm_heap_remove_root(realm->heap, &context_root);
 		return status;
 	}
 
@@ -680,6 +1058,7 @@ markup_parse(
 	made = dom_fragment_create(context->node.document);
 	if (made == NULL) {
 		html_parser_destroy(parser);
+		vm_heap_remove_root(realm->heap, &context_root);
 		return ENOMEM;
 	}
 
@@ -688,11 +1067,315 @@ markup_parse(
 	while (root->node.first_child != NULL)
 		dom_insert_before(made, root->node.first_child, NULL);
 	html_parser_destroy(parser);
+	vm_heap_remove_root(realm->heap, &context_root);
 
 	/* Fragment-created scripts are inert, including after they are moved later. */
-	markup_mark_scripts(made, 0, 1);
+	markup_mark_scripts(made, 1);
 
 	/* Succeeded: the fragment. */
+	*fragment = made;
+	return 0;
+}
+
+/* Appends an ASCII string to a UTF-16 unit buffer. */
+static int
+markup_xml_append_ascii(
+	struct wb_units *out,
+	const char *ascii)
+{
+	size_t index;
+	int status;
+
+	/* Each byte as a UTF-16 code unit. */
+	for (index = 0; ascii[index] != '\0'; index++) {
+		status = wb_units_append_code_point(out, (unsigned char)ascii[index]);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: all characters appended. */
+	return 0;
+}
+
+/* Appends XML-escaped attribute value units to a UTF-16 unit buffer. */
+static int
+markup_xml_append_escaped(
+	struct wb_units *out,
+	const uint16_t *units,
+	size_t length)
+{
+	size_t index;
+	int status;
+
+	/* Escapes characters that cannot appear literally inside a double-quoted XML attribute. */
+	for (index = 0; index < length; index++) {
+		if (units[index] == '&')
+			status = markup_xml_append_ascii(out, "&amp;");
+		else if (units[index] == '<')
+			status = markup_xml_append_ascii(out, "&lt;");
+		else if (units[index] == '>')
+			status = markup_xml_append_ascii(out, "&gt;");
+		else if (units[index] == '"')
+			status = markup_xml_append_ascii(out, "&quot;");
+		else
+			status = wb_units_append(out, &units[index], 1U);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: escaped units appended. */
+	return 0;
+}
+
+/* Reports whether a namespace prefix string has already been recorded. */
+static int
+markup_xml_seen(
+	const struct wb_vector *seen,
+	const struct vm_string *prefix)
+{
+	const struct vm_string *const *items;
+	size_t index;
+	int same;
+
+	/* Checks each recorded prefix in scope. */
+	items = seen->items;
+	for (index = 0; index < seen->count; index++) {
+		same = vm_string_equal(items[index], prefix);
+		if (same)
+			return 1;
+	}
+
+	/* Not yet recorded. */
+	return 0;
+}
+
+/* Writes the in-scope namespace declarations of an element and its ancestors onto a synthetic wrapper tag. */
+static int
+markup_xml_scopes(
+	struct dom_element *context,
+	struct wb_units *out)
+{
+	const struct dom_node *walk;
+	const struct dom_element *ancestor;
+	const struct dom_attribute *attribute;
+	const struct vm_string *prefix;
+	const char *fixed;
+	struct wb_vector seen;
+	struct wb_units value;
+	size_t index;
+	int has_default;
+	int status;
+
+	/* Walks from the context element up to the root, keeping the innermost binding for each prefix. */
+	wb_vector_init(&seen, sizeof(const struct vm_string *));
+	wb_units_init(&value);
+	has_default = 0;
+	status = 0;
+	for (walk = &context->node; walk != NULL && walk->type == DOM_ELEMENT && status == 0; walk = walk->parent) {
+		ancestor = (const struct dom_element *)walk;
+
+		/* First considers explicit xmlns and xmlns:prefix attributes on this element. */
+		for (index = 0; index < ancestor->attribute_count && status == 0; index++) {
+			attribute = &ancestor->attributes[index];
+			if (attribute->prefix == NULL && vm_string_equal_ascii(attribute->name, "xmlns")) {
+				if (has_default)
+					continue;
+				has_default = 1;
+				value.length = 0;
+				status = vm_string_append_units(attribute->value, &value);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, " xmlns=\"");
+				if (status == 0)
+					status = markup_xml_append_escaped(out, value.data, value.length);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, "\"");
+			} else if (attribute->ns == DOM_NS_XMLNS && attribute->prefix != NULL) {
+				if (vm_string_equal_ascii(attribute->name, "xml") ||
+				    vm_string_equal_ascii(attribute->name, "xmlns") ||
+				    markup_xml_seen(&seen, attribute->name))
+					continue;
+				prefix = attribute->name;
+				status = wb_vector_push(&seen, &prefix);
+				if (status != 0)
+					break;
+				value.length = 0;
+				status = vm_string_append_units(attribute->value, &value);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, " xmlns:");
+				if (status == 0)
+					status = vm_string_append_units(attribute->name, out);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, "=\"");
+				if (status == 0)
+					status = markup_xml_append_escaped(out, value.data, value.length);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, "\"");
+			}
+		}
+
+		/* Then considers the element's own namespace when no explicit declaration shadowed it. */
+		if (status != 0)
+			break;
+		if (ancestor->prefix == NULL) {
+			if (!has_default) {
+				has_default = 1;
+				value.length = 0;
+				if (ancestor->namespace_uri != NULL) {
+					status = vm_string_append_units(ancestor->namespace_uri, &value);
+				} else {
+					fixed = dom_namespace_uri_ascii(ancestor->ns);
+					if (fixed != NULL)
+						status = markup_xml_append_ascii(&value, fixed);
+				}
+				if (status == 0)
+					status = markup_xml_append_ascii(out, " xmlns=\"");
+				if (status == 0)
+					status = markup_xml_append_escaped(out, value.data, value.length);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, "\"");
+			}
+		} else if (!vm_string_equal_ascii(ancestor->prefix, "xml") &&
+			   !vm_string_equal_ascii(ancestor->prefix, "xmlns") &&
+			   !markup_xml_seen(&seen, ancestor->prefix)) {
+			value.length = 0;
+			if (ancestor->namespace_uri != NULL) {
+				status = vm_string_append_units(ancestor->namespace_uri, &value);
+			} else {
+				fixed = dom_namespace_uri_ascii(ancestor->ns);
+				if (fixed != NULL)
+					status = markup_xml_append_ascii(&value, fixed);
+			}
+			if (status == 0 && value.length > 0U) {
+				prefix = ancestor->prefix;
+				status = wb_vector_push(&seen, &prefix);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, " xmlns:");
+				if (status == 0)
+					status = vm_string_append_units(ancestor->prefix, out);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, "=\"");
+				if (status == 0)
+					status = markup_xml_append_escaped(out, value.data, value.length);
+				if (status == 0)
+					status = markup_xml_append_ascii(out, "\"");
+			}
+		}
+	}
+	wb_units_release(&value);
+	wb_vector_release(&seen);
+	return status;
+}
+
+/*
+ * Parses UTF-16 units as an XML fragment in the namespace scope of context,
+ * returning a DocumentFragment owned by context's document or throwing SyntaxError.
+ */
+static int
+markup_parse_xml(
+	struct vm_realm *realm,
+	struct dom_element *context,
+	const uint16_t *units,
+	size_t length,
+	struct dom_node **fragment)
+{
+	struct xml_document *model;
+	struct xml_error failure;
+	struct dom_document *projected;
+	struct dom_node *wrapper;
+	struct dom_node *child;
+	struct dom_node *made;
+	struct vm_cell *roots[2];
+	struct wb_units wrapped;
+	struct wb_buffer utf8;
+	unsigned registered;
+	unsigned slot;
+	int status;
+
+	/* Wraps the fragment in a synthetic element carrying the context's in-scope namespaces. */
+	wb_units_init(&wrapped);
+	wb_buffer_init(&utf8);
+	status = markup_xml_append_ascii(&wrapped, "<_");
+	if (status == 0)
+		status = markup_xml_scopes(context, &wrapped);
+	if (status == 0)
+		status = markup_xml_append_ascii(&wrapped, ">");
+	if (status == 0)
+		status = wb_units_append(&wrapped, units, length);
+	if (status == 0)
+		status = markup_xml_append_ascii(&wrapped, "</_>");
+	if (status == 0)
+		status = wb_units_to_utf8(wrapped.data, wrapped.length, &utf8);
+	wb_units_release(&wrapped);
+	if (status != 0) {
+		wb_buffer_release(&utf8);
+		return status;
+	}
+
+	/* Parses the wrapped markup with the strict XML parser. */
+	model = NULL;
+	status = xml_document_parse_flags(&model, utf8.data, utf8.length, XML_PARSE_DECODED, &failure);
+	wb_buffer_release(&utf8);
+	if (status == ENOMEM)
+		return ENOMEM;
+	if (status != 0 ||
+	    model == NULL ||
+	    model->node.first_child == NULL ||
+	    model->node.first_child != model->node.last_child ||
+	    model->node.first_child->type != XML_ELEMENT) {
+		if (model != NULL)
+			xml_document_destroy(model);
+		return bind_throw_dom(realm, "SyntaxError", "The provided markup is not well-formed XML.");
+	}
+
+	/* Registers GC roots before projecting the XML document and creating the fragment. */
+	roots[0] = NULL;
+	roots[1] = NULL;
+	registered = 0;
+	status = 0;
+	for (slot = 0; slot < 2U; slot++) {
+		status = vm_heap_add_root(realm->heap, &roots[slot]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* Projects the parsed model into a temporary document and moves its wrapper's children to the fragment. */
+	projected = NULL;
+	made = NULL;
+	if (status == 0)
+		status = xml_document_project(realm->heap, model, context->node.document->content, &projected);
+	xml_document_destroy(model);
+	if (status == 0) {
+		roots[0] = &projected->node.cell;
+		made = dom_fragment_create(context->node.document);
+		if (made == NULL)
+			status = ENOMEM;
+	}
+	if (status == 0) {
+		roots[1] = &made->cell;
+		wrapper = projected->node.first_child;
+		while (wrapper != NULL && wrapper->first_child != NULL) {
+			child = wrapper->first_child;
+			dom_remove(child);
+			status = dom_adopt(context->node.document, child);
+			if (status != 0)
+				break;
+			dom_insert_before(made, child, NULL);
+		}
+	}
+
+	/* Releases temporary roots before returning. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	if (status != 0)
+		return status;
+
+	/* Fragment-created scripts are inert unless the caller clears the flag. */
+	markup_mark_scripts(made, 1);
+
+	/* Succeeded: the XML fragment. */
 	*fragment = made;
 	return 0;
 }
@@ -705,35 +1388,84 @@ markup_parse(
 static void
 markup_mark_scripts(
 	struct dom_node *node,
-	int depth,
 	int started)
 {
+	struct dom_node *inline_roots[32];
+	struct dom_node **roots;
+	struct dom_node **grown;
+	size_t count;
+	size_t capacity;
+	struct dom_node *root;
+	struct dom_node *walk;
 	struct dom_element *element;
-	struct dom_node *child;
 	int script;
 
-	/* Stops at the parser's maximum nesting. */
-	if (depth > 512)
+	if (node == NULL)
 		return;
 
-	/* A script in the fragment is already started and remains inert, unless the caller wants it to run. */
-	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
-	if (script) {
-		node->flags |= DOM_NODE_SCRIPT_STARTED | DOM_NODE_SCRIPT_ORDERED;
-		if (!started)
-			node->flags &= ~(uint32_t)DOM_NODE_SCRIPT_STARTED;
+	roots = inline_roots;
+	capacity = sizeof(inline_roots) / sizeof(inline_roots[0]);
+	count = 0;
+	roots[count++] = node;
+
+	/* Walks each root tree iteratively without a depth cap, queuing template contents and shadow roots. */
+	while (count > 0U) {
+		root = roots[--count];
+		walk = root;
+		while (walk != NULL) {
+			/* A script in the fragment is already started and remains inert, unless the caller wants it to run. */
+			script = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_SCRIPT);
+			if (script) {
+				walk->flags |= DOM_NODE_SCRIPT_STARTED | DOM_NODE_SCRIPT_ORDERED;
+				if (!started)
+					walk->flags &= ~(uint32_t)DOM_NODE_SCRIPT_STARTED;
+			}
+
+			/* Queues a template's separate contents and any attached shadow tree. */
+			if (walk->type == DOM_ELEMENT) {
+				struct dom_node *extra[2];
+				size_t i;
+
+				element = (struct dom_element *)walk;
+				extra[0] = element->content;
+				extra[1] = element->shadow_root;
+				for (i = 0; i < 2U; i++) {
+					if (extra[i] == NULL)
+						continue;
+					if (count == capacity) {
+						size_t next_cap;
+
+						next_cap = capacity * 2U;
+						if (roots == inline_roots) {
+							grown = malloc(next_cap * sizeof(*grown));
+							if (grown != NULL)
+								memcpy(grown, inline_roots, count * sizeof(*grown));
+						} else {
+							grown = realloc(roots, next_cap * sizeof(*grown));
+						}
+						if (grown == NULL)
+							continue;
+						roots = grown;
+						capacity = next_cap;
+					}
+					roots[count++] = extra[i];
+				}
+			}
+
+			if (walk->first_child != NULL) {
+				walk = walk->first_child;
+				continue;
+			}
+			while (walk != root && walk->next == NULL)
+				walk = walk->parent;
+			if (walk == root)
+				break;
+			walk = walk->next;
+		}
 	}
 
-	/* Marks ordinary children, a template's separate contents and a shadow tree. */
-	for (child = node->first_child; child != NULL; child = child->next)
-		markup_mark_scripts(child, depth + 1, started);
-	if (node->type == DOM_ELEMENT) {
-		element = (struct dom_element *)node;
-		if (element->content != NULL)
-			markup_mark_scripts(element->content, depth + 1, started);
-		if (element->shadow_root != NULL)
-			markup_mark_scripts(element->shadow_root, depth + 1, started);
-	}
+	if (roots != inline_roots)
+		free(roots);
 }
 
 /*
@@ -750,17 +1482,17 @@ markup_context(
 	int html;
 	int status;
 
-	/* An element other than html is the context. */
+	/* An element other than html in an HTML document is the context. */
 	html = 0;
-	if (node->type == DOM_ELEMENT)
+	if (node->type == DOM_ELEMENT && node->document->content == DOM_CONTENT_HTML)
 		html = dom_element_is(node, DOM_NS_HTML, DOM_TAG_HTML);
 	if (node->type == DOM_ELEMENT && !html) {
 		*context = (struct dom_element *)node;
 		return 0;
 	}
 
-	/* Otherwise a body element of the document. */
-	status = markup_body(window, window->document, context);
+	/* Otherwise a body element of the node's document. */
+	status = markup_body(window, node->document, context);
 	if (status != 0)
 		return status;
 
@@ -796,6 +1528,7 @@ markup_body(
 static int
 markup_position(
 	struct vm_realm *realm,
+	const char *operation,
 	vm_value value,
 	int *position)
 {
@@ -838,7 +1571,21 @@ markup_position(
 	}
 
 	/* No position. */
-	status = bind_throw_dom(realm, "SyntaxError", "The position is one of 'beforebegin', 'afterbegin', 'beforeend' and 'afterend', and another was given.");
+	{
+		struct wb_buffer message;
+
+		wb_buffer_init(&message);
+		status = wb_buffer_printf(&message,
+		    "Failed to execute '%s' on 'Element': The value provided ('", operation);
+		if (status == 0)
+			status = vm_string_to_utf8(word, &message);
+		if (status == 0)
+			status = wb_buffer_append_string(&message,
+			    "') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.");
+		if (status == 0)
+			status = bind_throw_dom(realm, "SyntaxError", wb_buffer_string(&message));
+		wb_buffer_release(&message);
+	}
 	return status;
 }
 

@@ -1843,9 +1843,9 @@ cleanup:
 
 /*
  * Converts one of two values of different types towards the other, for ==:
- * the two are in the caller's slots, neither is undefined, null or a boolean,
- * and they are not a string and a number.  done tells that equal has the answer; the caller compares the
- * two again otherwise.
+ * the two are in the caller's slots, neither is undefined, null or a
+ * boolean, and they are not a string and a number.  done tells that equal
+ * has the answer; the caller compares the two again otherwise.
  */
 static int
 operation_loose_step(

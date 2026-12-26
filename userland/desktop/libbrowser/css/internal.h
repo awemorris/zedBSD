@@ -240,6 +240,8 @@ enum css_declared_unit {
 	CSS_DUNIT_CALC,
 	CSS_DUNIT_CQW,
 	CSS_DUNIT_CQH,
+	CSS_DUNIT_CQI,
+	CSS_DUNIT_CQB,
 	CSS_DUNIT_CQMIN,
 	CSS_DUNIT_CQMAX,
 	CSS_DUNIT_LH,
@@ -511,7 +513,10 @@ enum css_property {
 	CSS_PROP_STROKE_LINECAP,
 	CSS_PROP_STROKE_LINEJOIN,
 	CSS_PROP_STROKE_MITERLIMIT,
+	CSS_PROP_STROKE_DASHOFFSET,
+	CSS_PROP_STROKE_DASHARRAY,
 	CSS_PROP_FILL_RULE,
+	CSS_PROP_CLIP_RULE,
 	CSS_PROP_TEXT_ANCHOR,
 	CSS_PROP_DOMINANT_BASELINE,
 	CSS_PROP_STOP_COLOR,
@@ -621,6 +626,26 @@ enum css_property {
 	CSS_PROP_SCROLL_SNAP_TYPE,
 	CSS_PROP_SCROLL_SNAP_ALIGN,
 	CSS_PROP_SCROLL_SNAP_STOP,
+	/* overlay: UA-controlled top-layer participation (none or auto). */
+	CSS_PROP_OVERLAY,
+	/* perspective-origin: horizontal and vertical 2D origin. */
+	CSS_PROP_PERSPECTIVE_ORIGIN_X,
+	CSS_PROP_PERSPECTIVE_ORIGIN_Y,
+	/* Font sub-properties tracked for computed font shorthand serialization. */
+	CSS_PROP_FONT_VARIANT_CAPS,
+	CSS_PROP_FONT_STRETCH,
+	CSS_PROP_FONT_KERNING,
+	CSS_PROP_FONT_VARIANT_LIGATURES,
+	CSS_PROP_FONT_VARIANT_NUMERIC,
+	CSS_PROP_FONT_VARIANT_EAST_ASIAN,
+	CSS_PROP_FONT_VARIANT_ALTERNATES,
+	CSS_PROP_FONT_VARIANT_POSITION,
+	CSS_PROP_FONT_VARIANT_EMOJI,
+	CSS_PROP_FONT_OPTICAL_SIZING,
+	CSS_PROP_FONT_VARIATION_SETTINGS,
+	CSS_PROP_FONT_FEATURE_SETTINGS,
+	CSS_PROP_FONT_SIZE_ADJUST,
+	CSS_PROP_FONT_LANGUAGE_OVERRIDE,
 	CSS_PROP_COUNT
 };
 
@@ -634,6 +659,9 @@ struct css_token {
 	/* Original UTF16 half-open token extent, excluding skipped leading comments. */
 	size_t source_start;
 	size_t source_end;
+	/* Comments skipped directly before this token, if any, stored in the arena. */
+	const uint16_t *leading_comments;
+	size_t leading_comments_length;
 	int type;
 	const uint16_t *text;
 	size_t length;
@@ -708,6 +736,8 @@ struct css_calc_sum {
 	float percent;
 	/* A direct percentage keeps its type even after its coefficient becomes zero. */
 	int has_percent;
+	/* Non-zero when a length sum was divided by a px length to form a unitless ratio. */
+	int is_ratio;
 	float em;
 	float ex;
 	float rem;
@@ -715,10 +745,14 @@ struct css_calc_sum {
 	float rlh;
 	float vw;
 	float vh;
+	float vi;
+	float vb;
 	float vmin;
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqi;
+	float cqb;
 	float cqmin;
 	float cqmax;
 	const struct css_calc *nested;
@@ -893,6 +927,8 @@ struct css_declared_shape {
 	const struct css_gradient *gradient;
 	/* shape(): the fill rule, the starting point and the commands (in the parse's arena). */
 	int evenodd;
+	/* path(): raw ASCII SVG path data string (NULL for non-path shapes). */
+	const char *path_data;
 	struct css_value from[2];
 	struct css_declared_shape_command *commands;
 	unsigned command_count;
@@ -1078,9 +1114,16 @@ struct css_media {
 	const struct css_media *parent;
 };
 
-/* The axes of a query container a condition measures. */
+/*
+ * The axes of a query container a condition or a unit measures.  INLINE is
+ * the physical horizontal axis (the width) and BLOCK the physical vertical one
+ * (the height); OWN_INLINE and OWN_BLOCK are the inline and block axes of the
+ * container's own writing mode.
+ */
 #define CSS_CONTAINER_AXIS_INLINE	0x1U
 #define CSS_CONTAINER_AXIS_BLOCK	0x2U
+#define CSS_CONTAINER_AXIS_OWN_INLINE	0x4U
+#define CSS_CONTAINER_AXIS_OWN_BLOCK	0x8U
 
 /*
  * One query of an @container prelude: the container's name (NULL for any),
@@ -1424,6 +1467,8 @@ struct css_sheet {
 	size_t rule_count;
 	struct vm_string **imports;
 	struct css_media **import_media;
+	/* Where each @import's at-keyword is in the text that was parsed (a UTF-16 offset), which names its rule in the CSSOM's source model. */
+	size_t *import_starts;
 	size_t import_count;
 	/*
 	 * The cascade layers the sheet names, each once, and the places that name them, in the order written.  They are ordered
@@ -1508,6 +1553,7 @@ int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const u
 int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
+int css_layer_name_valid(const struct css_token *tokens, size_t count);
 /* Where the longhands of an offset shorthand are in its tokens (0 position, 1 path, 2 distance, 3 rotate, 4 anchor): token indexes, end excluded. */
 struct css_offset_ranges {
 	int present[5];
@@ -1569,6 +1615,8 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/* Looks up a CSS named color (ASCII case-insensitive); returns 0 and its 24-bit RGB, or ENOENT. */
+int css_named_color_rgb(const uint16_t *text, size_t length, uint32_t *rgb);
 /*
  * Reads one length or percentage, a single token or a calc(), min(), max() or clamp(), into a declared value (the
  * calculation in the parse's arena); EINVAL for another value, or ENOMEM.
@@ -1597,6 +1645,8 @@ struct css_custom_metrics {
 	float line_height;
 	float viewport_width;
 	float viewport_height;
+	/* The writing mode is a vertical one (vi and vb). */
+	int vertical;
 };
 
 /* The most tokens the computed value of a registered custom property takes (css_custom_computed). */

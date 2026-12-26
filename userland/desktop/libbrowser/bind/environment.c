@@ -1032,15 +1032,15 @@ bind_environment_trace(
 	VM_HEAP_VISIT_FIELD(heap, window->performance_timeline);
 	VM_HEAP_VISIT_FIELD(heap, window->structured_clone);
 
-	/* A layout observer with entries waits for their delivery; one that only watches is kept by its targets. */
+	/* A layout observer with entries waits for their delivery; one that only watches is kept by its targets.  From the last, as the clear of one handed over may put the last one in its place. */
 	pending = window->layout_pending.items;
-	for (index = 0; index < window->layout_pending.count; index++) {
-		observer = (struct environment_layout_observer *)pending[index];
+	for (index = window->layout_pending.count; index > 0; index--) {
+		observer = (struct environment_layout_observer *)pending[index - 1U];
 		if (observer->records.count != 0) {
-			vm_heap_visit(heap, &pending[index]);
+			vm_heap_visit(heap, &pending[index - 1U]);
 		} else {
 			/* The cell may not be marked yet: it may be handed over, as its clear runs before the sweep. */
-			vm_heap_add_weak(heap, pending[index], &environment_layout_weak_part);
+			vm_heap_add_weak(heap, pending[index - 1U], &environment_layout_weak_part);
 		}
 	}
 
@@ -1299,6 +1299,7 @@ bind_environment_attribute_mutation(
 	struct vm_string *old_value)
 {
 	struct bind_window *window;
+	struct bind_window *toggle_window;
 	int handler_type;
 	int existed;
 	int toggled;
@@ -1308,6 +1309,9 @@ bind_environment_attribute_mutation(
 	window = document->view;
 	if (window != NULL && window->detached)
 		window = NULL;
+	toggle_window = bind_document_window(document);
+	if (toggle_window != NULL && toggle_window->detached)
+		toggle_window = NULL;
 
 	/* Whether it is an event handler content attribute, decided before anything allocates. */
 	handler_type = -1;
@@ -1317,7 +1321,7 @@ bind_environment_attribute_mutation(
 
 	/* Whether a details element's open attribute came or went (not a new value of one it had), also decided first. */
 	toggled = 0;
-	if (window != NULL && ns == DOM_NS_NONE &&
+	if (toggle_window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
 	    vm_string_equal_ascii(name, "open"))
 		toggled = existed != (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL);
@@ -1409,7 +1413,7 @@ bind_environment_attribute_mutation(
 
 	/* A details element that opened or closed tells of it in a toggle task (one for all the changes before it runs). */
 	if (toggled) {
-		status = bind_details_queue_toggle(window, element);
+		status = bind_details_queue_toggle(toggle_window, element);
 		if (status != 0)
 			return status;
 	}

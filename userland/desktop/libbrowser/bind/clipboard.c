@@ -673,6 +673,7 @@ clipboard_command(
 	struct bind_window *window;
 	vm_value argument;
 	int command;
+	int focused;
 	int framed;
 	int active;
 	int done;
@@ -686,10 +687,13 @@ clipboard_command(
 		return 0;
 	command = (int)vm_value_as_int32(argument);
 
-	/* A script never pastes, and it copies only within the person's activation, and not from a frame of another origin that nobody gave the permission. */
+	/* A script never pastes, and it copies only while its document has the focus, within the person's activation, and not from a frame of another origin that nobody gave the permission. */
 	if (command != BIND_CLIPBOARD_COPY && command != BIND_CLIPBOARD_CUT && command != BIND_CLIPBOARD_SELECT_ALL)
 		return 0;
 	if (command != BIND_CLIPBOARD_SELECT_ALL) {
+		focused = window->host.clipboard->focused(window->host.context, window);
+		if (!focused)
+			return 0;
 		framed = clipboard_framed(window);
 		if (framed)
 			return 0;

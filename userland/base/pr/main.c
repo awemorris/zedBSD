@@ -40,6 +40,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -200,6 +201,9 @@ main(
 	int opened;
 	int failed;
 	int status;
+
+	/* Uses the locale from the environment for header date formatting. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Reads the options; the files follow them, standard input if none. */
 	first = read_options(argc, argv, &options);

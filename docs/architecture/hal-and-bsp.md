@@ -713,6 +713,7 @@ The contract of the hook, which is stricter than that of `kern_platform_reboot()
 | amd64 and i386 PC (`pcat.c`) | The same steps as `kern_platform_reboot()` (the FADT's reset register, the chipset's reset control register, the keyboard controller, then a halt) without the log lines. |
 | Raspberry Pi 5 (`rpi5.c`) | `hal_reset()` (PSCI system reset), then halt. |
 | VisionFive 2 (`visionfive2.c`) | Arms the SoC's watchdog as a fallback, then `hal_reset()` (SBI system reset), then halt; the watchdog resets the SoC if the call returns. |
+| Moonphaser SoC v1 (`mp1.c`) | `hal_reset()` (SBI system reset), then halt. |
 | every other platform | Not defined: a panic halts. |
 
 To give a new platform the panic reset, define `kern_platform_panic_reset()` in
@@ -755,6 +756,44 @@ resets first. A CPU that waits in this way is not counted among the stopped CPUs
 so the owner's `N of M other CPUs stopped` line shows one fewer on those ports.
 With the halt policy, with a platform that has no reset, or with no counter, the
 CPU just parks.
+
+#### The Moonphaser SoC v1 (mp1)
+
+The addresses and interrupts of the SoC come from the device tree; the BSP
+(`src/hal/riscv64/bsp-mp1/`) names none of them. The boot ROM starts stage 1 of
+`bootloader/mp1/` from the SD card; stage 2 loads the SBI firmware
+(`bootloader/sbi/`), the device tree, the kernel and the initial ramdisk from the
+card's FAT32 partition and enters the firmware, which enters the kernel in
+supervisor mode. The card has a GPT or an MBR, and the loader lies between the
+GPT's entries and block 2048 (`bootloader/mp1/README.md` gives the layout).
+
+The SoC is built with more than one CPU clock, and its time counter runs at
+that clock. Stage 2 therefore writes the CPU and peripheral clock rates that the
+system controller reports over the frequencies in the device tree, so the
+firmware and the kernel take the time base of the running SoC from the tree.
+
+| Address | Contents | Limit |
+| --- | --- | --- |
+| 0x80000000 | SBI firmware | 1 MiB, its stack and bss included |
+| 0x80100000 | device tree | 520192 bytes |
+| 0x80200000 | kernel | 16 MiB in memory |
+| 0x88000000 | initial ramdisk | 880 MiB |
+| 0xBF000000 | stage 1 of the loader, then its bss and stack | 64 KiB |
+| 0xBF010000 | the record stage 1 passes to stage 2 | 4 KiB |
+| 0xBF020000 | stage 2, up to 0xBF100000; its stack below 0xBF110000 | |
+
+The firmware lies in the first MiB of the memory, which the device tree reserves
+and marks `no-map`: the SoC has no protection that keeps supervisor mode out of
+it. The loader's addresses are ordinary memory once the kernel runs.
+
+The first-level data cache writes through to a second-level cache of 256 KiB
+(64-byte lines) that writes back, and the devices that read and write memory
+themselves do not go through it. The tree therefore says `dma-noncoherent` and the
+BSP reports no uncached alias of RAM, so an allocation of memory shared with such
+a device fails and its driver does not start. The CPU has Zicbom and the device
+tree says so, and the firmware allows supervisor mode to use it, but the kernel
+does not use it yet: the HAL only reads the extension's flag, and the BSP writes
+no line back.
 
 ---
 

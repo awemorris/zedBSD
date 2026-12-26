@@ -277,6 +277,8 @@ static const char *const stats_names[] = {
 	"js.jit.opt.refuse.bug.count",
 	"js.jit.opt.refuse.exits.count",
 	"js.jit.opt.retry.count",
+	"js.jit.opt.bytes",
+	"js.jit.opt.held.bytes",
 	"layout.build.us",
 	"layout.pass1.us",
 	"layout.absolute.us",

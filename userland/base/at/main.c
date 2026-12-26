@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <locale.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +163,9 @@ main(
 		fprintf(stderr, "at: cannot give up privileges: %s\n", strerror(errno));
 		return 1;
 	}
+
+	/* Uses the caller's locale for job times, its files read with the caller's rights. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Tells whether the program was started as batch, which takes no arguments. */
 	name = program_name(argv[0]);

@@ -32,7 +32,7 @@
     static abort(reason = undefined) { var s = new AbortSignal(KEY); abort(s, reason); return s; }
     static timeout(ms) {
       var s = new AbortSignal(KEY);
-      SET_TIMEOUT(function () { abort(s, new DOMException('signal timed out', 'TimeoutError')); }, ms);
+      SET_PAGE_TIMEOUT(function () { abort(s, new DOMException('signal timed out', 'TimeoutError')); }, ms);
       return s;
     }
     static any(signals) {

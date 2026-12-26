@@ -1857,6 +1857,14 @@ overlay_output_usable(
 	if (!server->windowed || server->sleep_hold || compose->rotation != 0U)
 		return 0;
 
+	/*
+	 * An opening not proven yet composes every frame: the output may
+	 * refuse a plane's state, leave the frame out and still say it took it,
+	 * so only a composed frame proves the opening.
+	 */
+	if (compose->switch_proving != 0U || compose->resolution_proving != 0U)
+		return 0;
+
 	/* Succeeded: it can. */
 	return 1;
 }

@@ -10168,13 +10168,14 @@ exec_search(
 		/* Returns the computed result. */
 		return function_result;
 	}
-	path = getenv("PATH");
 
-	/* Handles the path availability. */
-	if (path == NULL)
+	/*
+	 * Reads PATH without the environment lock: a child of vfork() shares the
+	 * lock word with its parent, whose unlock would not wake it.
+	 */
+	path = spawn_environment_path(environ);
 
 	/* Process each element required by the operation. */
-		path = "/bin:/usr/bin";
 	for (at = path;;) {
 		colon = strchr(at, ':');
 		directory_length =

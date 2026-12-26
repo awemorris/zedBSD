@@ -92,6 +92,16 @@
 #define MEDIA_STILL_NONE	0
 #define MEDIA_STILL_BOARD	2
 
+/* How long after a page's media was last heard its timers are still kept on time, in microseconds (a player between two tracks, or one that stopped a moment). */
+#define MEDIA_SOUNDED_HOLD_US	30000000
+
+/*
+ * How often a playing media that draws no picture is looked after (milliseconds).  A video of a page that is not seen
+ * is looked at again sooner, at its next picture's time, but no sooner than the least.
+ */
+#define MEDIA_IDLE_POLL_MS	250
+#define MEDIA_LET_GO_LEAST_MS	10
+
 /* How long one round spends giving up the engines of lost records before the others wait for the next (microseconds). */
 #define MEDIA_LOST_BUDGET_US	4000
 
@@ -193,6 +203,8 @@ static void media_source_sync(struct page_media *media);
 static int media_present_events(struct page_media *media, unsigned events);
 static int media_present(struct page_media *media);
 static int media_follow_take(struct page_media *media);
+static void media_picture_let_go(struct page_media *media);
+static int media_sounds(const struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
@@ -1128,14 +1140,68 @@ page_media_timeout(
 			timeout = (timeout < 0 || timeout > MEDIA_SEEK_POLL_MS) ? MEDIA_SEEK_POLL_MS : timeout;
 		if (media->engine == NULL || media->status.state != MEDIA_PLAYING)
 			continue;
-		if (media->status.has_video && !media->presenting)
+		if (media->status.has_video && !media->presenting && !page->background) {
 			timeout = 10;
-		else if (timeout < 0)
-			timeout = 250;
+		} else if (page->background && media->status.has_video && media->let_go_wait > 0) {
+			if (timeout < 0 || timeout > media->let_go_wait)
+				timeout = media->let_go_wait;
+		} else if (timeout < 0) {
+			timeout = MEDIA_IDLE_POLL_MS;
+		}
 	}
 
 	/* The wait. */
 	return timeout;
+}
+
+/*
+ * Tells whether a media of the page plays a sound that is heard now, or one
+ * did within MEDIA_SOUNDED_HOLD_US (a page that was never heard has no such
+ * time).  A page that is not seen keeps its timers on time then.
+ */
+int
+page_media_sounding(
+	void *context)
+{
+	const struct page_media *media;
+	struct page *page;
+	int64_t now;
+	size_t index;
+	int sounds;
+
+	/* Each media, until one that is heard. */
+	page = context;
+	now = wb_stats_now_us();
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media *const *)wb_vector_at(&page->media, index);
+		sounds = media_sounds(media);
+		if (sounds) {
+			page->media_sounded_us = now;
+			return 1;
+		}
+	}
+
+	/* None now: one a short while ago counts still. */
+	if (page->media_sounded_us != 0 && now - page->media_sounded_us < MEDIA_SOUNDED_HOLD_US)
+		return 1;
+	return 0;
+}
+
+/*
+ * Tells whether a media plays a sound that is heard: it plays, has a sound
+ * track with a sound source, and is neither muted nor at volume 0.
+ */
+static int
+media_sounds(
+	const struct page_media *media)
+{
+	if (media->element == NULL || media->engine == NULL || media->sound == NULL)
+		return 0;
+	if (media->status.state != MEDIA_PLAYING || !media->status.has_audio)
+		return 0;
+	if (media->muted || !(media->volume > 0.0))
+		return 0;
+	return 1;
 }
 
 /*
@@ -1233,6 +1299,7 @@ media_round(
 	unsigned events;
 	int connected;
 	int drawn;
+	int sounds;
 
 	/*
 	 * One taken out of its document since the round before, and not put back, is paused (an element never in it is not), also one
@@ -1273,6 +1340,11 @@ media_round(
 	media_element_follow(media, before);
 	if (drawn)
 		page->media_picture_generation++;
+
+	/* When the page was last heard, for its timers while it is not seen. */
+	sounds = media_sounds(media);
+	if (sounds)
+		page->media_sounded_us = wb_stats_now_us();
 
 	/* The controls drawn over the picture moved: the page's list is made again (it draws them). */
 	if (media_overlay_moved(media))
@@ -3171,9 +3243,22 @@ media_follow(
 	/* The pictures come in another size: the picture follows it. */
 	resized |= media_size_follow(media);
 
+	/* The time of the next picture is known only when one was let go. */
+	media->let_go_wait = 0;
+
 	/* A video that does not play draws seldom: the spares' memory goes. */
 	if (media->status.state != MEDIA_PLAYING)
 		media_spares_release(media);
+
+	/*
+	 * A page that is not seen draws no picture: the one whose time has come is taken and let go, so that the engine reads
+	 * and decodes on (a picture left untaken would fill its ring, and the sound behind it would wait).  A seek's picture
+	 * is followed as before, as the page's seeked waits for it.
+	 */
+	if (media->page->background && !media->seeking && media->status.state == MEDIA_PLAYING) {
+		media_picture_let_go(media);
+		return resized;
+	}
 
 	/* The pictures taken as they are. */
 	if (media->route != PAGE_MEDIA_BITMAP)
@@ -3392,6 +3477,38 @@ media_spares_release(
 	/* Each spare. */
 	for (index = 0; index < MEDIA_SPARES; index++)
 		img_bitmap_release(&media->spare[index]);
+}
+
+/* Takes the picture whose time has come and lets it go undrawn, and notes when the next one is due when that is soon. */
+static void
+media_picture_let_go(
+	struct page_media *media)
+{
+	struct media_frame *frame;
+	double next;
+	int taken;
+
+	/* The latest due, if any. */
+	frame = NULL;
+	next = -1.0;
+	taken = media_engine_take(media->engine, &frame, &next);
+	if (taken > 0 && frame != NULL)
+		media_frame_free(&frame);
+
+	/* The ring gave its last picture: the engine fills it at once, so it is looked at again soon. */
+	if (next < 0.0) {
+		if (taken > 0)
+			media->let_go_wait = MEDIA_LET_GO_LEAST_MS;
+		return;
+	}
+
+	/* The next one's time, at the rate played, when it is sooner than the pace the sound is looked after at. */
+	if (media->engine_rate > 0.0)
+		next /= media->engine_rate;
+	next = ceil(next * 1000.0);
+	if (next >= MEDIA_IDLE_POLL_MS)
+		return;
+	media->let_go_wait = next > MEDIA_LET_GO_LEAST_MS ? (int)next : MEDIA_LET_GO_LEAST_MS;
 }
 
 /*
@@ -3682,8 +3799,9 @@ media_present(
  * while the program can show an NV12 layer below its frame and no other
  * video of the view has the layer, is asked of the engine as pictures the
  * GPU holds; a layer that cannot be shown for a second, or that the program
- * cannot show any more, is given up (the engine is asked for pictures in
- * the CPU's memory again, which come from its next key frame).
+ * cannot show any more (or not at the size the video has come to), is
+ * given up (the engine is asked for pictures in the CPU's memory again,
+ * which come from its next key frame).
  */
 static void
 media_route_update(
@@ -3698,7 +3816,15 @@ media_route_update(
 	if (video == NULL || media->layer_id == 0U || media->engine == NULL)
 		return;
 	now = wb_stats_now_us();
-	caps = view_video_caps(video);
+	caps = view_video_caps(video, media->status.width, media->status.height);
+
+	/* A video only its size keeps from a layer is told to the log once. */
+	if (caps == VIEW_VIDEO_CAPS_NONE && media->layer_eligible && !media->layer_too_large &&
+	    view_video_caps(video, 0, 0) == VIEW_VIDEO_CAPS_NV12_BELOW) {
+		media->layer_too_large = 1;
+		fprintf(stderr, "BROWSER MEDIA %dx%d is larger than the largest layer; drawn from the CPU's memory\n",
+			media->status.width, media->status.height);
+	}
 
 	/* The numbers of the pictures the GPU holds, for the view's counters. */
 	if (media->route != PAGE_MEDIA_BITMAP)
@@ -3781,6 +3907,7 @@ media_layer_end(
 	media->route = PAGE_MEDIA_BITMAP;
 	media->layer_refused = 0;
 	media->gpu_denied = 0;
+	media->layer_too_large = 0;
 
 	/* The scaler. */
 	if (media->scaler != NULL) {

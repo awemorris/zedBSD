@@ -1069,6 +1069,8 @@ flex_memo_out_take(
 	out->grid_content = child->grid_content;
 	out->control_baseline = child->control_baseline;
 	out->has_baseline = child->has_baseline;
+	out->table_caption_top = child->table_caption_top;
+	out->table_caption_bottom = child->table_caption_bottom;
 	/* The narrowest width of the content only where this layout measured it: one that does not leaves the box's. */
 	out->min_content = child->min_content;
 	out->min_content_known = child->min_content_asked && child->min_content_known;
@@ -1098,6 +1100,8 @@ flex_memo_out_apply(
 	child->grid_content = out->grid_content;
 	child->control_baseline = out->control_baseline;
 	child->has_baseline = out->has_baseline;
+	child->table_caption_top = out->table_caption_top;
+	child->table_caption_bottom = out->table_caption_bottom;
 
 	/* The narrowest width the entry's layout measured; an entry that has none leaves what the box keeps. */
 	if (!out->min_content_known)
@@ -1459,6 +1463,7 @@ flex_memo_answer_check(
 	    a->collapsed_bottom.pos == b->collapsed_bottom.pos && a->collapsed_bottom.neg == b->collapsed_bottom.neg && a->baselines == b->baselines &&
 	    a->first_baseline == b->first_baseline && a->last_baseline == b->last_baseline && a->grid_content == b->grid_content &&
 	    a->control_baseline == b->control_baseline && a->has_baseline == b->has_baseline &&
+	    a->table_caption_top == b->table_caption_top && a->table_caption_bottom == b->table_caption_bottom &&
 	    (!a->min_content_known || (b->min_content_known && a->min_content == b->min_content && (!table || a->min_content_box == b->min_content_box))))
 		return;
 	fprintf(stderr, "layout memo: an answer to a size query differs (%d by %d, base %d %d %u, narrowest %d %d %d; made %d by %d, base %d %d %u, narrowest %d %d %d)\n",
@@ -2623,6 +2628,8 @@ layout_flex_item_width(
 		own->height.unit = CSS_UNIT_PX;
 		own->height.value = layout_to_px(inner);
 		own->height.offset = 0;
+		child->table_wrapper_height = own->display == CSS_DISPLAY_TABLE ||
+		    own->display == CSS_DISPLAY_INLINE_TABLE;
 	}
 
 	/*
@@ -2647,6 +2654,7 @@ layout_flex_item_width(
 		child->grid_orthogonal = 0;
 		child->grid_room = -1;
 	}
+	child->table_wrapper_height = 0;
 	own->height = saved_height;
 	if (error != 0)
 		return error;
@@ -3798,6 +3806,18 @@ flex_ratio_main_size(
 	layout_unit back;
 	int keyword;
 
+	/* A ratio after auto applies to the content box whatever box-sizing says. */
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && box->style->aspect_auto) {
+		if (row) {
+			frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		} else {
+			frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		}
+		cross -= frame;
+		if (cross < 0)
+			cross = 0;
+	}
+
 	/* Apply the preferred width-to-height ratio in the main-axis direction. */
 	main = flex_ratio_apply(cross, box->style->aspect_ratio, row);
 
@@ -3809,8 +3829,8 @@ flex_ratio_main_size(
 			main++;
 	}
 
-	/* Border-box ratios include the main-axis frame in the converted size. */
-	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+	/* Border-box ratios without auto include the main-axis frame in the converted size. */
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 		if (row) {
 			frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 		} else {
@@ -4605,9 +4625,11 @@ flex_lay_item(
 	ratio = own->aspect_ratio;
 	memcpy(saved.margin, own->margin, sizeof(saved.margin));
 
-	/* The layout at the flexed size (the height a flex container gives a table is the whole table's). */
-	child->table_wrapper_height = !row && item->size != item->base &&
-	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
+	/* The layout at the flexed size (a column flex container gives a table its wrapper height unless an unflexed pixel height came from the author). */
+	child->table_wrapper_height = !row &&
+	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    (item->size != item->base || own->flex_basis.unit != CSS_UNIT_AUTO ||
+	    saved.height.unit != CSS_UNIT_PX);
 	error = flex_lay_sized(tree, box, item, row);
 	child->table_wrapper_height = 0;
 	child->height_indefinite = 0;
@@ -4816,6 +4838,8 @@ flex_relay_column_item(
 	struct layout_box *child;
 	layout_unit frame;
 	layout_unit width;
+	layout_unit sizing;
+	layout_unit bound;
 	float ratio;
 	int measured;
 	int error;
@@ -4834,6 +4858,19 @@ flex_relay_column_item(
 		return 0;
 	frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 	width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
+	sizing = child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
+	if (child->style->max_width.unit == CSS_UNIT_PX ||
+	    (css_length_relative(&child->style->max_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+		bound = flex_length(&child->style->max_width, box->width) - sizing;
+		if (width > bound)
+			width = bound;
+	}
+	if (child->style->min_width.unit == CSS_UNIT_PX ||
+	    (css_length_relative(&child->style->min_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+		bound = flex_length(&child->style->min_width, box->width) - sizing;
+		if (width < bound)
+			width = bound;
+	}
 	if (width < 0)
 		width = 0;
 
@@ -4880,7 +4917,10 @@ flex_relay_column_item(
 	own->margin[CSS_BOTTOM].value = layout_to_px(item->margin_end);
 	own->margin[CSS_BOTTOM].offset = 0;
 	child->own_limits = measured && child->replaced;
+	child->table_wrapper_height = !measured &&
+	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
 	error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
+	child->table_wrapper_height = 0;
 	child->own_limits = 0;
 	own->aspect_ratio = ratio;
 	own->box_sizing = saved.box_sizing;
@@ -5449,12 +5489,18 @@ flex_place_line(
 			frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 			child->width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
 			sizing = child->style->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
-			if (child->style->max_width.unit == CSS_UNIT_PX &&
-			    child->width > layout_from_px(child->style->max_width.value) - sizing)
-				child->width = layout_from_px(child->style->max_width.value) - sizing;
-			if (child->style->min_width.unit == CSS_UNIT_PX &&
-			    child->width < layout_from_px(child->style->min_width.value) - sizing)
-				child->width = layout_from_px(child->style->min_width.value) - sizing;
+			if (child->style->max_width.unit == CSS_UNIT_PX ||
+			    (css_length_relative(&child->style->max_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+				limit = flex_length(&child->style->max_width, box->width) - sizing;
+				if (child->width > limit)
+					child->width = limit;
+			}
+			if (child->style->min_width.unit == CSS_UNIT_PX ||
+			    (css_length_relative(&child->style->min_width) && box->width < LAYOUT_MEASURE_ROOM)) {
+				limit = flex_length(&child->style->min_width, box->width) - sizing;
+				if (child->width < limit)
+					child->width = limit;
+			}
 			if (child->width < 0)
 				child->width = 0;
 			cross_outer = flex_cross_outer(child, row);
@@ -5688,6 +5734,9 @@ flex_baseline_above(
 		    item->border[CSS_BOTTOM] - baseline;
 		last = !last;
 	}
+	/* wrap-reverse swaps cross-start and cross-end, so first-baseline aligns to the far edge and last-baseline to the near edge. */
+	if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
+		last = !last;
 	*above = item->margin[CSS_TOP] + baseline;
 	return last ? 2 : 1;
 }

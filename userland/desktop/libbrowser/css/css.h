@@ -236,10 +236,14 @@ struct css_anchor_expr {
 	float rlh;
 	float vw;
 	float vh;
+	float vi;
+	float vb;
 	float vmin;
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqi;
+	float cqb;
 	float cqmin;
 	float cqmax;
 	float percent;
@@ -361,6 +365,18 @@ struct css_gradient_length {
 	union css_gradient_held held;
 };
 
+/* Flags describing how a -webkit- gradient was authored, for computed serialization. */
+enum css_gradient_legacy_flag {
+	CSS_GRADIENT_LEGACY_ANGLE = 1U << 0,
+	CSS_GRADIENT_LEGACY_POS = 1U << 1,
+	CSS_GRADIENT_LEGACY_SHAPE = 1U << 2,
+	CSS_GRADIENT_LEGACY_CONTAIN = 1U << 3,
+	CSS_GRADIENT_LEGACY_COVER = 1U << 4,
+	CSS_GRADIENT_LEGACY_EXPLICIT_SIZE = 1U << 5,
+	CSS_GRADIENT_LEGACY_POS_X_PCT = 1U << 6,
+	CSS_GRADIENT_LEGACY_POS_Y_PCT = 1U << 7
+};
+
 /*
  * A gradient (CSS Images 3 and 4): linear, radial or conic, its geometry and
  * its stop list.  Only the fields of its kind are read.
@@ -407,8 +423,8 @@ struct css_gradient {
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
-	/* Zero: fills the gradient to a whole number of pointers, so that it has no padding for equal gradients to differ in. */
-	unsigned reserved;
+	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
+	unsigned legacy_flags;
 };
 
 /*
@@ -491,7 +507,10 @@ enum css_display {
 	CSS_DISPLAY_INLINE_TABLE,
 	CSS_DISPLAY_TABLE_COLUMN,
 	CSS_DISPLAY_INLINE_GRID,
-	CSS_DISPLAY_INLINE_FLEX
+	CSS_DISPLAY_INLINE_FLEX,
+
+	/* How many displays there are. */
+	CSS_DISPLAYS
 };
 
 /*
@@ -695,7 +714,10 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_RIGHT,
 	CSS_TEXT_ALIGN_CENTER,
 	CSS_TEXT_ALIGN_JUSTIFY,
-	CSS_TEXT_ALIGN_END
+	CSS_TEXT_ALIGN_END,
+	CSS_TEXT_ALIGN_WEBKIT_LEFT,
+	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
+	CSS_TEXT_ALIGN_WEBKIT_CENTER
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -897,6 +919,18 @@ enum css_background_repeat {
 	CSS_REPEAT_Y,
 	CSS_REPEAT_NONE
 };
+
+/* Single-axis written repeat keywords (packed into repeat_axes without altering paint's css_background_repeat). */
+enum css_repeat_axis {
+	CSS_REPEAT_AXIS_REPEAT = 0,
+	CSS_REPEAT_AXIS_SPACE = 1,
+	CSS_REPEAT_AXIS_ROUND = 2,
+	CSS_REPEAT_AXIS_NO_REPEAT = 3
+};
+
+#define CSS_REPEAT_AXES(across, down)	(((across) << 2) | (down))
+#define CSS_REPEAT_AXES_X(code)		(((code) >> 2) & 3)
+#define CSS_REPEAT_AXES_Y(code)		((code) & 3)
 
 /* The values of background-attachment that affect painting. */
 enum css_background_attachment {
@@ -1231,6 +1265,8 @@ struct css_shape {
 	const struct css_gradient *gradient;
 	/* shape(): the fill rule, the starting point (x then y) and the commands (command_count of them), kept as the engine keeps the shape. */
 	int evenodd;
+	/* path(): raw ASCII SVG path data string kept in the engine arena (NULL for non-path shapes). */
+	const char *path_data;
 	struct css_length from[2];
 	const struct css_shape_command *commands;
 	unsigned command_count;
@@ -1558,6 +1594,7 @@ struct css_background_more {
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
+	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
 	int attachment[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
@@ -1574,6 +1611,7 @@ struct css_background_layer {
 	float density;
 	const struct css_gradient *gradient;
 	int repeat;
+	int repeat_axes;
 	int clip;
 	int attachment;
 	struct css_length position[2];
@@ -1639,6 +1677,7 @@ struct css_mask_more {
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
+	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
 	int size_keyword[CSS_BACKGROUND_LAYERS];
 	struct css_length size[2][CSS_BACKGROUND_LAYERS];
@@ -1812,6 +1851,8 @@ struct css_style {
 	int overflow_x;
 	int overflow_y;
 	int visibility;
+	/* Nonzero when visibility was specified as collapse (visibility stays 1 for hidden-equivalent layout/paint). */
+	int visibility_collapse;
 	/* overlay: 1 (auto) while the element is in the top layer (an open popover, a modal dialog) or a transition keeps it there, else 0 (none). */
 	int overlay;
 	struct css_length width;
@@ -1928,9 +1969,13 @@ struct css_style {
 	float stroke_opacity;
 	struct css_length stroke_width;
 	float stroke_miterlimit;
+	struct css_length stroke_dashoffset;
+	const struct css_length *stroke_dashes;
+	unsigned stroke_dash_count;
 	int stroke_linecap;
 	int stroke_linejoin;
 	int fill_rule;
+	int clip_rule;
 	int text_anchor;
 	int dominant_baseline;
 	struct vm_string *fill_url;
@@ -1968,6 +2013,8 @@ struct css_style {
 	uint32_t accent_color;
 	int accent_set;
 	int outline_style;
+	/* Nonzero when outline-style was specified as auto (outline_style stays CSS_BORDER_SOLID for paint). */
+	int outline_style_auto;
 	uint32_t outline_color;
 	float outline_offset;
 
@@ -2034,6 +2081,7 @@ struct css_style {
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
 	int background_repeat;
+	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
 	int background_attachment;
@@ -2046,8 +2094,10 @@ struct css_style {
 	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
 	float transform_origin_z;
+	/* perspective-origin: x and y (default 50% 50%). */
+	struct css_length perspective_origin[2];
 
-	/* transform-box (enum css_transform_box); only an SVG element's transform reads it, as a box's reference box is its border box. */
+	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
@@ -2143,6 +2193,7 @@ struct css_style {
 	float mask_density;
 	const struct css_gradient *mask_gradient;
 	int mask_repeat;
+	int mask_repeat_axes;
 	struct css_length mask_position[2];
 	int mask_size_keyword;
 	struct css_length mask_size[2];
@@ -2152,9 +2203,11 @@ struct css_style {
 	const struct css_border_image *border_image;
 
 	/*
-	 * The font.  font_size_keyword is 1 while the size still follows the
-	 * keyword scale (medium by default, or an em or a percentage of such a
-	 * size), which a change to or from the monospace family rescales.
+	 * The font.  font_size_keyword tracks whether the size follows the
+	 * keyword scale: 0 for an absolute size, 1 through 8 for the absolute
+	 * size keywords xx-small through xxx-large (4 is initial medium), and
+	 * 9 for a relative size (em, percentage, smaller, larger) derived from
+	 * a keyword scale, which rescales on a change to or from monospace.
 	 */
 	float font_size;
 	/*
@@ -2169,6 +2222,14 @@ struct css_style {
 	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
 	int font_style;
 	float font_oblique;
+	/* font-variant-caps (0 normal, 1 small-caps, 2 other non-normal), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
+	uint8_t font_variant_caps;
+	float font_stretch;
+	uint16_t font_non_shorthand;
+	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
+	struct vm_string *font_feature_settings;
+	struct vm_string *font_variation_settings;
+	struct vm_string *font_size_adjust;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
@@ -2180,6 +2241,8 @@ struct css_style {
 	/* The text. */
 	struct css_length line_height;
 	int text_align;
+	/* Whether text-align was a -webkit- alignment keyword (blocks align too, and tables do not inherit it). */
+	int text_align_webkit;
 	struct css_length text_indent;
 	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length letter_spacing;
@@ -2441,6 +2504,15 @@ int css_rule_model_insert(struct css_rule_model *model, const uint16_t *units, s
 int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);
 int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
+/*
+ * The @import rules of a model: the one that begins at a place of the text the cascade parses (the original text, or the text
+ * css_rule_model_text writes when edited); whether a rule is still listed; the URL one @import's text names; and a rewrite in
+ * place with new text of the same URL.
+ */
+uint32_t css_rule_model_import_at(const struct css_rule_model *model, int edited, size_t start);
+int css_rule_model_present(const struct css_rule_model *model, uint32_t id);
+int css_rule_import_url(struct vm_heap *heap, const uint16_t *units, size_t length, struct wb_buffer *url, int *named);
+int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *units, size_t length, uint32_t id);
 
 /*
  * What of a sheet reaches past its tree, so that an engine cannot take the sheet in or out alone (css_sheet_wide): the
@@ -2472,6 +2544,8 @@ const struct css_font_face *css_sheet_font_face(const struct css_sheet *sheet, s
 struct vm_string *css_sheet_import(const struct css_sheet *sheet, size_t index);
 size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
+/* Where an @import's at-keyword is in the text the sheet was parsed from. */
+size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
 int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
@@ -2483,6 +2557,8 @@ void css_prepared_destroy(struct css_prepared *prepared);
 /* The selector lists of scripts (parser.c, cascade.c). */
 int css_query_parse(struct vm_heap *heap, const uint16_t *units, size_t length, struct css_query **query);
 void css_query_destroy(struct css_query *query);
+/* The states of the user's doings (DOM_USER_*) a list asks (index.c). */
+unsigned css_query_user_states(const struct css_query *query);
 
 /* The inline style of scripts (parser.c, values.c). */
 int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid);
@@ -2516,8 +2592,10 @@ int css_try_order_serialize(int order, struct wb_units *out);
 const char *const *css_anchor_shorthand_longhands(const struct vm_string *name);
 int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_contain_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
@@ -2652,6 +2730,8 @@ struct css_media_env {
 	/* The viewport the viewport units are measured against: width and height themselves for @media. */
 	float viewport_width;
 	float viewport_height;
+	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
+	int vertical;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -2937,6 +3017,30 @@ int css_motions_animation_names(struct css_motions *motions, struct dom_element 
 int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_animation *animation, float *progress);
 /* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
 int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
+/* One CSS animation or transition the table runs now, as getAnimations() lists it (times in seconds; duration may be 0, count infinity). */
+struct css_motion_listed {
+	const struct dom_element *element;
+	int pseudo;
+	int transition;
+	int index;
+	const char *property;
+	const uint16_t *name;
+	size_t name_length;
+	const char *timing;
+	uint32_t serial;
+	double start;
+	double held;
+	double delay;
+	double duration;
+	double elapsed;
+	int paused;
+	int finished;
+	int pending;
+};
+/* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order. */
+int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
+/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. */
+int css_motions_animation_control(struct css_motions *motions, uint32_t serial, int operation, double time, double *elapsed);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
 #define CSS_MOTION_SCRIPTS 8
 /* Notes a change of the cascade's value of such a property: the value before it (units, copied) and how long its transition lasts from its start (delay and duration, in seconds). */
@@ -3253,6 +3357,7 @@ void css_transform_list_matrix(const struct css_transform_op *ops, int count, fl
 void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
+void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
 /* Takes a style's transform apart (the list of functions stays the style's). */
 void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
 /*

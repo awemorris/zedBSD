@@ -199,6 +199,7 @@ static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t 
 static void page_small_code(struct vm_heap *heap);
 static void page_heap_pressure(void *context);
 static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
+static void page_trace_boxes(struct vm_heap *heap, const struct layout_box **pending, const struct layout_box *box, unsigned depth);
 static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
@@ -305,7 +306,6 @@ static int page_load_chosen(struct page *page, const unsigned char *bytes, size_
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
-static int page_json_type(const char *type);
 static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
@@ -641,7 +641,44 @@ page_trace_slot(
 		vm_heap_visit(heap, slot);
 }
 
-/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out and the elements whose sheet's event waits. */
+/*
+ * Marks the nodes of a box, the boxes after it and all below them; by value, so none of them moves.  pending holds the boxes
+ * to go on with, depth of them from the callers.  A box's parent is not followed: one taken by a newer tree names a box there.
+ */
+static void
+page_trace_boxes(
+	struct vm_heap *heap,
+	const struct layout_box **pending,
+	const struct layout_box *box,
+	unsigned depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *next;
+	unsigned base;
+
+	/* Each box's node, then the boxes in it, then the ones after it. */
+	base = depth;
+	while (box != NULL) {
+		if (box->node != NULL)
+			vm_heap_mark(heap, &box->node->cell);
+		child = box->first_child;
+		next = box->next;
+		if (child != NULL && next != NULL) {
+			if (depth < PAGE_TRACE_DEPTH) {
+				pending[depth++] = next;
+			} else {
+				/* Deeper than any layout is known to be: the stack takes the rest, and no box is left out. */
+				page_trace_boxes(heap, pending, child, depth);
+				child = NULL;
+			}
+		}
+		box = child != NULL ? child : next;
+		if (box == NULL && depth > base)
+			box = pending[--depth];
+	}
+}
+
+/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates, the frames' documents laid out, the elements whose sheet's event waits and the layout's nodes. */
 static void
 page_trace(
 	struct vm_heap *heap,
@@ -659,9 +696,11 @@ page_trace(
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_coming);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
+	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -673,9 +712,11 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
-	/* The elements the mouse's :hover was given to. */
-	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
 		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+		page_trace_slot(heap, (struct vm_cell **)&page->focus_within.items[chain]);
+	}
 
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
@@ -702,6 +743,17 @@ page_trace(
 	events = page->link_events.items;
 	for (index = 0; index < page->link_events.count; index++)
 		page_trace_slot(heap, (struct vm_cell **)&events[index].element);
+
+	/*
+	 * The nodes of the page's layout, and of the one before it while a new one is made: the input and the caret look for
+	 * places in the tree that stands also after a script took nodes out of the document, until the next layout.  While
+	 * the document has the shape the layout was made of, it holds them all itself.  (A previous tree some boxes were taken
+	 * from has not all of its own any more: it is not read again, and goes even when the new layout fails.)
+	 */
+	if (page->laid_out && page->laid_out_shape != page->document->shape_generation)
+		page_trace_boxes(heap, page->trace_pending, page->layout.root, 0U);
+	if (page->previous_laid_out)
+		page_trace_boxes(heap, page->trace_pending, page->previous_layout.root, 0U);
 }
 
 /*
@@ -1289,7 +1341,7 @@ page_parse_text(
 }
 
 /* Tells whether a type, lowercase and with no parameter, is one of JSON. */
-static int
+int
 page_json_type(
 	const char *type)
 {
@@ -2612,6 +2664,7 @@ page_layout_run(
 	int patched;
 	int gated;
 	int frames_moved;
+	uint32_t shape;
 
 	/* A failed rebuild must leave the generations of the prior complete layout's images and judged elements intact. */
 	old_laid_out_images = page->laid_out_images;
@@ -2826,6 +2879,7 @@ page_layout_run(
 
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	page->motions_none = 0;
+	shape = page->document->shape_generation;
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
@@ -2848,15 +2902,18 @@ page_layout_run(
 	page_child_tree_settle(page);
 
 	/* Only a complete layout advances observable generation and geometry caches. */
+	page->laid_out_shape = shape;
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
+
+	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
+	page->layout_serial++;
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
-	page->layout_serial++;
 
 	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
 	page->auto_count = 0;
@@ -3921,7 +3978,7 @@ page_svg_references_mark(
 
 /*
  * Collects the elements of the boxes a tree lists for their masks, sorted by address (a pseudo-element's box has its
- * element's).  A tree keeps no node alive, so the addresses are only compared with those of nodes of the document.
+ * element's).  The addresses are only compared with those of nodes of the document.
  */
 static int
 page_mask_owners(
@@ -7330,8 +7387,8 @@ page_containers_moved(
 		if (box == NULL)
 			return 1;
 
-		/* Its width moved, or its height when the styles may ask for it (a container of the inline size alone gives none). */
-		difference = layout_to_px(box->width) - width;
+		/* Its width or its height moved, where the styles may ask for it (a container of the inline size alone gives one of the two). */
+		difference = width < 0.0f ? 0.0f : layout_to_px(box->width) - width;
 		if (difference > 0.5f || difference < -0.5f)
 			return 1;
 		if (height < 0.0f)
@@ -7891,8 +7948,9 @@ page_update_styles(
 	int pending;
 	int error;
 
-	/* What left the page loses the states of the user's doings before anything reads them. */
+	/* What left the page loses the states of the user's doings before anything reads them, and the focus's follow what moved. */
 	page_user_sweep(page);
+	page_focus_settle(page);
 
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
@@ -8977,6 +9035,18 @@ page_paint_color_patchable(
 
 	/* The box's own lines. */
 	if (box->first_line_style != NULL || box->fragmented)
+		return 0;
+
+	/* A marker has the color of its list item (or of its ::marker), which is not the box's when the box only carries it. */
+	if (box->marker_style != NULL)
+		return 0;
+	if (box->marker_length != 0 && element_box->style->display != CSS_DISPLAY_LIST_ITEM)
+		return 0;
+
+	/* A list item of blocks may have its marker in the lines of one below it, which the walk of its own lines does not reach. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style != CSS_LIST_NONE &&
+	    !box->children_inline && box->marker_length == 0 &&
+	    (box->first_child == NULL || box->first_child->marker_length == 0 || box->first_child->kind != LAYOUT_ANONYMOUS_BLOCK))
 		return 0;
 
 	/* The lines its text is in, and the anonymous blocks in it. */
@@ -10151,20 +10221,31 @@ page_dump_style_line(
 {
 	static const char *const displays[] = {
 		"inline", "block", "inline-block", "list-item", "none", "table", "table-row", "table-cell", "flex", "contents", "grid",
-		"table-row-group", "table-caption", "inline-table", "table-column"
+		"table-row-group", "table-caption", "inline-table", "table-column", "inline-grid", "inline-flex"
 	};
+	const char *display;
 	int side;
 	int error;
 
-	/* Appends the element name and main computed properties. */
+	/* A display added to enum css_display needs its name here. */
+	_Static_assert(sizeof(displays) / sizeof(displays[0]) == CSS_DISPLAYS, "each display has its name");
+
+	/* Appends the element name. */
 	error = page_indent(out, depth);
 	if (error != 0)
 		return error;
 	error = page_append_string(out, element->local_name);
 	if (error != 0)
 		return error;
+
+	/* The display's name; a number that is no display's is told as such. */
+	display = "?";
+	if (style->display >= 0 && style->display < CSS_DISPLAYS)
+		display = displays[style->display];
+
+	/* The name and the main computed properties. */
 	error = wb_buffer_printf(out, " display=%s font-size=%.2f weight=%g italic=%d color=#%08x background=#%08x",
-	    displays[style->display], (double)style->font_size, (double)style->font_weight, style->font_italic,
+	    display, (double)style->font_size, (double)style->font_weight, style->font_italic,
 	    (unsigned)style->color, (unsigned)style->background_color);
 	if (error != 0)
 		return error;

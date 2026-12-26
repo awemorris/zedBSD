@@ -8876,6 +8876,9 @@ sys_usync_call(
 					    &deadline);
 			}
 
+			/* A timeout that memory is too short to read is asked for again, as the word is. */
+			if (error == ENOMEM)
+				error = usync_pause(key_object, key_offset, (flags & KERN_USYNC_CANCELABLE) != 0);
 			if (error != 0)
 				goto out;
 		}

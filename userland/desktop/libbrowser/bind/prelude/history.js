@@ -135,7 +135,11 @@
       while (hi < entries.length - 1 && shown(entries[hi + 1], own)) hi++;
       return [lo, hi];
     }
-    function apiIndex(e) { var i = entries.indexOf(e), r = shownRange(); return i < r[0] || i > r[1] ? -1 : i - r[0]; }
+    // The records of the entries are this document's own: a method of Array.prototype, or a setter a page puts on one of its
+    // indexes, must not be handed one.  An element is added by defining it, and an entry is looked for by index.
+    function listAdd(a, v) { OBJECT_DEFINE_PROPERTY(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
+    function entryIndex(e) { var i; for (i = 0; i < entries.length; i++) if (entries[i] === e) return i; return -1; }
+    function apiIndex(e) { var i = entryIndex(e), r = shownRange(); return i < r[0] || i > r[1] ? -1 : i - r[0]; }
     function findShown(key) { var e = findEntry(key); return e && apiIndex(e) >= 0 ? e : null; }
     // The first entry follows the document's URL until it is left (the URL is set after this runs).
     var loadedURL = null;
@@ -448,17 +452,17 @@
     }
     function isTopLevel() { return !framed; }
     function putEntry(entry, handling) {
-      var disposed = [], removed, i;
+      var disposed = [], i;
       if (handling === 'push') {
         jointRecord(entries[current].h, entry.h);
-        removed = entries.splice(current + 1);
-        for (i = 0; i < removed.length; i++) if (removed[i].nhe) disposed.push(removed[i].nhe);
-        entries.push(entry);
+        for (i = current + 1; i < entries.length; i++) if (entries[i].nhe) listAdd(disposed, entries[i].nhe);
+        entries.length = current + 1;
+        listAdd(entries, entry);
         current = entries.length - 1;
         noteHistory(true);
       } else {
         entry.key = entries[current].key;
-        if (entries[current].nhe) disposed.push(entries[current].nhe);
+        if (entries[current].nhe) listAdd(disposed, entries[current].nhe);
         entries[current] = entry;
       }
       return disposed;
@@ -505,7 +509,7 @@
     function commitTraverse(entry) {
       var old = entries[current], from = nhe(old), oldURL = docURL();
       leave(old);
-      current = entries.indexOf(entry);
+      current = entryIndex(entry);
       jointSync();
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
@@ -550,7 +554,7 @@
     // document that loads.  Gives the handle of the entry a push makes (or 1), 0 when nothing was handed.
     function leaveFor(type, navState, target) {
       var list = [], i;
-      for (i = 0; i < entries.length; i++) list[i] = writeEntry(entries[i]);
+      for (i = 0; i < entries.length; i++) listAdd(list, writeEntry(entries[i]));
       return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
     function leaveForDocument(o) {
@@ -617,7 +621,8 @@
     // An entry this document's URL cannot become without a load is another document's.
     function adoptSession(h) {
       var i, e, url = docURL(), own, fromEntry = null, list = h[2], type = h[0], lo, hi;
-      for (i = 0; i < list.length; i++) entries[i] = viewEntry(list[i]);
+      // The entries are empty here (its callers have just made them so).
+      for (i = 0; i < list.length; i++) listAdd(entries, viewEntry(list[i]));
       current = h[1];
       own = entries[current].origin;
       docId = entries[current].docId;
@@ -631,7 +636,7 @@
         for (i = 0; i < entries.length; i++) if (entries[i].h === h[3] && !entries[i].hidden) fromEntry = entries[i];
         // An entry it lists is the activation's only while no entry of another origin lies between it and the current one.
         if (fromEntry) {
-          lo = entries.indexOf(fromEntry);
+          lo = entryIndex(fromEntry);
           hi = current;
           if (lo > hi) { hi = lo; lo = current; }
           for (i = lo; i <= hi; i++) if (!shown(entries[i], own)) fromEntry = null;
@@ -986,7 +991,13 @@
         }
         return REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, arguments);
       }
-      entries() { var r; if (!native.fullyActive() || native.isOpaque()) return []; r = shownRange(); return entries.slice(r[0], r[1] + 1).map(nhe); }
+      entries() {
+        var out = [], r, i;
+        if (!native.fullyActive() || native.isOpaque()) return out;
+        r = shownRange();
+        for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
+        return out;
+      }
       get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
@@ -1177,7 +1188,7 @@
       current = 0;
       try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
       if (!entries.length) {
-        entries.push(makeEntry(null, null, null, null));
+        listAdd(entries, makeEntry(null, null, null, null));
         activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
       }
       activation = activated;
@@ -1544,6 +1555,14 @@
       native.animationCatchUp();
       native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }), type);
     }
+    // The frame that sends an animation's end also shows its element without it before the next task runs, so what a later task changes
+    // starts its transitions from the value under the animation; a timer sends it here, in no frame, so an element with a transition is
+    // laid out in a task of its own right after the event (a change its listeners made is in that layout, and starts none).
+    var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
+    function settle(element) {
+      var duration = STYLE_VALUE(COMPUTED_STYLE(element), 'transition-duration');
+      if (duration !== '' && duration !== '0s') native.nodeRect(element);
+    }
     // Stops an animation that has not ended, in its delay too: its timers go, and it is cancelled at the time it has run (the event comes
     // after the layout, as the others do).
     function stop(element, state) {
@@ -1555,7 +1574,10 @@
       MAP_DELETE(state.own.states, state.key);
       state.own.count--;
       if (state.own.count === 0 && MAP_GET(active, element) === state.own) MAP_DELETE(active, element);
-      if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      if (!state.ended) {
+        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
+        SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      }
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
     function now() { return PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0; }
@@ -1577,7 +1599,7 @@
       if (state.iterations >= 0 && next >= state.iterations)
         return;
       at = state.delay + state.duration * next - at;
-      state.iteration = SET_TIMEOUT(function () {
+      state.iteration = SET_PAGE_TIMEOUT(function () {
         state.iter = next;
         fire(element, 'animationiteration', state.name, state.duration * next / 1000);
         iterate(element, state);
@@ -1595,7 +1617,7 @@
       if (!state.started) {
         wait = state.delay - at;
         if (!state.paused || wait <= 0)
-          state.start = SET_TIMEOUT(function () {
+          state.start = SET_PAGE_TIMEOUT(function () {
             var seconds = state.delay < 0 ? (-state.delay < span(state) ? -state.delay : span(state)) / 1000 : 0;
             if (state.again) seconds = span(state) / 1000;
             state.started = true;
@@ -1607,9 +1629,12 @@
       }
       if (!state.paused && !state.ended && span(state) < Infinity) {
         wait = state.delay + span(state) - at;
-        state.end = SET_TIMEOUT(function () {
+        state.end = SET_PAGE_TIMEOUT(function () {
           state.ended = true;
           CLEAR_TIMEOUT(state.iteration);
+          // Asked for before the event, so that it comes before any task its listeners ask for.
+          SET_TIMEOUT(function () { settle(element); }, 0);
+          if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
           fire(element, 'animationend', state.name, span(state) / 1000);
         }, wait > 0 ? wait : 0);
       }
@@ -1682,7 +1707,7 @@
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state, holder, key, n, paused = op >= 8;
+      var state, holder, key, n, flag, paused = op >= 8;
       if (paused) op -= 8;
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
@@ -1722,7 +1747,9 @@
           // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
           // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
           if (state.paused !== paused || state.delay !== delay || state.duration !== duration || state.iterations !== iterations) {
+            flag = undefined;
             if (state.paused !== paused) {
+              flag = paused;
               if (paused) state.held = now() - state.origin;
               else { state.origin = now() - state.held; state.held = -1; }
               state.paused = paused;
@@ -1732,6 +1759,7 @@
             state.iterations = iterations;
             if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
             arm(element, state);
+            if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'sync', flag, state.name);
           }
           return;
         }
@@ -1791,6 +1819,7 @@
       CLEAR_TIMEOUT(state.end);
       state.run = state.start = state.end = state.wait = 0;
       remove(element, number);
+      if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
       SET_TIMEOUT(function () { fire(element, 'transitioncancel', state.name, 0); }, 0);
     }
     // It runs at once.  Begun in a frame's rendering update, its start and end are timed from that frame's time, which its style starts
@@ -1821,16 +1850,17 @@
     function arm(element, name, number, state, delay, duration, past) {
       if (state.start === 0 || (state.start !== -1 && delay > 0)) {
         CLEAR_TIMEOUT(state.start);
-        state.start = SET_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);
+        state.start = SET_PAGE_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);
       }
       if (state.end === -1)
         return;
       CLEAR_TIMEOUT(state.end);
       // When it ends, by the script's clock.
       state.due = (PERFORMANCE_NOW ? PERFORMANCE_NOW() : 0) + delay + duration - past;
-      state.end = SET_TIMEOUT(function () {
+      state.end = SET_PAGE_TIMEOUT(function () {
         state.end = -1;
         remove(element, number);
+        if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 1, name);
         fire(element, 'transitionend', name, duration / 1000);
       }, delay + duration - past > 0 ? delay + duration - past : 0);
     }
@@ -2156,7 +2186,11 @@
       }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
-    native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
+    // Without a form it is a clicked button's, whose popover is shown or hidden.
+    native.setFormSubmitter(function (form, submitter, user) {
+      if (form === null) activateInvoker(submitter);
+      else submitForm(form, submitter, user);
+    });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter = undefined) {
@@ -2208,7 +2242,7 @@
       if (session[4]) jointRecord(session[4][0], session[4][1]);
     }
     if (!entries.length) {
-      entries.push(makeEntry(null, null, null, null));
+      listAdd(entries, makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
     noteHistory(false);

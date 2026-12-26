@@ -678,6 +678,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_POPOVER	5
 /* Or a window's focus(): its document has the focus, of which the element is only the root. */
 #define BIND_FOCUS_WINDOW	6
+/* Or the focus() a label's click of the mouse gives its control, which counts as a press of the mouse and shows no ring. */
+#define BIND_FOCUS_MOUSE	7
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -708,6 +710,8 @@ struct bind_intersection {
  * could not be fetched or parsed: a sheet without rules).
  */
 enum bind_link_status { BIND_LINK_NONE, BIND_LINK_PENDING, BIND_LINK_LOADED, BIND_LINK_FAILED };
+
+struct bind_style_sheet;
 
 /*
  * A link's sheet as the host keeps it.  For LOADED and FAILED, location is the key of the host's table (valid while the
@@ -805,6 +809,12 @@ struct bind_host {
 	int (*cookie_get)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 	int (*cookie_set)(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 	struct css_engine *(*selector_engine)(void *context);
+	/*
+	 * Brings the states of the user's doings on the elements (hover and the focus's) up to what the page shows now, before a
+	 * script's selector list that asks them is matched; nothing of the tree changes and no event runs (NULL: the host keeps
+	 * no such states).
+	 */
+	void (*user_states_settle)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
 	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */
@@ -899,6 +909,8 @@ struct bind_host {
 	int (*yield)(void *context);
 	/* How many frames were presented, when the animation frames wait for them: 1 and the count, or 0 when they come by the clock (may be NULL: by the clock). */
 	int (*frame_count)(void *context, uint64_t *count);
+	/* Whether a media of the page plays sound now (NULL: none does): while one does, a hidden page's timers are not slowed. */
+	int (*sounding)(void *context);
 	int (*node_inserted)(void *context, struct dom_node *node);
 	int (*checkpoint)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
@@ -998,6 +1010,10 @@ struct bind_host {
 	double (*animation_time)(void *context);
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
+	/* Lists the CSS transitions and animations the page runs under root (in composite order), after bringing style and layout up to date. 0 or ENOMEM (may be NULL). */
+	int (*css_animations)(void *context, const struct dom_node *root, struct wb_vector *out);
+	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. 0, ENOENT or EINVAL (may be NULL). */
+	int (*css_animation_control)(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
 	/*
 	 * Sets an element's animation a script gave it (Element.animate) of a number: its keyframes (the text of an @keyframes rule's
 	 * block), its timing (no name, no timing function), the easing of its whole iteration, and the time it is at (seconds), which runs
@@ -1038,11 +1054,11 @@ struct bind_host {
 	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow
 	 * tree is given as it is, and the binding retargets it against the document or shadow root asked about.
 	 * focus does what an element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring
-	 * shows) or its blur() (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a
-	 * dialog or a popover that was just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it,
-	 * which settles the document's autofocus), or into the element's document as its window's focus() does
-	 * (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be focused; the events run before focus
-	 * returns.
+	 * shows), what a label's click of the mouse does (BIND_FOCUS_MOUSE) or its blur() (BIND_FOCUS_BLUR: the focus
+	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
+	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
+	 * document as its window's focus() does (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be
+	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
@@ -1091,6 +1107,14 @@ struct bind_host {
 	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
 	 */
 	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
+	/*
+	 * Tells what the sheet an @import rule names is, for the sheet of a <style> or <link> element of the window's document
+	 * (element is that one).  base is the location of the sheet that holds the rule (NULL: a <style> element's own rule, whose
+	 * URL is written against the element's base URL); url is the rule's URL.  A location the host has not met is fetched.  For
+	 * LOADED and FAILED the state is as link_sheet_state's and href has the URL the CSSOM shows (no fragment) appended.  Only
+	 * the thread that runs the document's scripts calls it.  May be NULL: no @import has a sheet.  0 or ENOMEM.
+	 */
+	int (*import_sheet_state)(void *context, struct dom_element *element, const char *base, const char *url, struct bind_link_state *state, struct wb_buffer *href);
 	/*
 	 * A frame's cascade keeps its style engine over the changes of its document, dropping what they reach, instead of
 	 * making it again for each (0: made again; the cache of style and layout is off).
@@ -1397,14 +1421,21 @@ void bind_window_drop_refresh(struct bind_window *window);
 /* Scrolls to the fragment of the document's URL after its parse (environment.c). */
 int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
-/* Sets the visibility state of the window's document ("hidden" or "visible"), firing visibilitychange at it when it changes. */
+/* Records that the window's page was left or is shown again, firing visibilitychange at its document when the visibility state ("hidden" or "visible") changes. */
 int bind_window_set_hidden(struct bind_window *window, int hidden);
+/* Records that the view showing the window's page is seen or not, firing visibilitychange at its document when the visibility state changes. */
+int bind_window_set_background(struct bind_window *window, int background);
+/* The same for a window made while its view is not seen: its document is born hidden, and no event fires. */
+void bind_window_start_background(struct bind_window *window);
 /* Unloads the documents of the frames below the window's document (each before its own frames'), then retires them. */
 int bind_window_unload_frames(struct bind_window *window);
 /* Fires pageshow (show) or pagehide, persisted as asked, at the documents of the frames below the window's document whose page is not showing or is (each before its own frames'). */
 int bind_window_frames_page_transition(struct bind_window *window, int show, int persisted);
 /* Sets the visibility state of the documents of the frames below the window's document (each before its own frames'). */
 int bind_window_frames_set_hidden(struct bind_window *window, int hidden);
+/* Records that the view is seen or not at the documents of the frames below the window's document (each before its own frames'). */
+int bind_window_frames_set_background(struct bind_window *window, int background);
+void bind_window_mark_background(struct bind_window *window, int background);
 /* What a running script replaced as document.currentScript (bind_window_enter_script); both are kept alive until bind_window_leave_script. */
 struct bind_script_scope {
 	struct vm_cell *saved;
@@ -1440,9 +1471,15 @@ struct dom_document *bind_window_child_document(struct bind_window *window);
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
 /*
  * What the cascade does with the sheet of a <link> that names location: BIND_SHEET_EDITED (units then has the sheet's text as
- * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  Makes no sheet.
+ * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  *sheet gets that
+ * CSSOM sheet, or NULL.  Makes no sheet.
  */
-int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use);
+int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use, struct bind_style_sheet **sheet);
+/*
+ * The same for the sheet of the @import rule that begins at start in the text parent's sheet is parsed from and names
+ * location (parent: the CSSOM sheet of the importing sheet, or NULL when there is none, which uses it as fetched).
+ */
+int bind_import_sheet_use(struct bind_style_sheet *parent, size_t start, const char *location, struct wb_units *units, enum bind_sheet_use *use, struct bind_style_sheet **sheet);
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
@@ -1484,7 +1521,8 @@ void bind_window_set_response_status(struct bind_window *window, int status);
  * the location of the document that asked ("" for none, as for an opaque one: no Referer is sent from it) and the location
  * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
- * it has no opener, and the referrer policy (a NET_REFERRER_*) the request was made under.
+ * it has no opener, the referrer policy (a NET_REFERRER_*) the request was made under, whether window.open()'s features
+ * ask for a popup window, and the size of its page they ask for in CSS pixels (0 for none).
  */
 struct bind_open_request {
 	char *url;
@@ -1499,6 +1537,9 @@ struct bind_open_request {
 	unsigned sandbox;
 	int noopener;
 	int referrer_policy;
+	int popup;
+	unsigned width;
+	unsigned height;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 /*

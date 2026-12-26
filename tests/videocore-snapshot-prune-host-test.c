@@ -25,7 +25,9 @@
  *     is open, and closing it drops them and returns the runs;
  *   - a window closed over a faulted engine drops nothing and succeeds, and
  *     recovery then returns every run;
- *   - the bytes told to hw.gpu.v3d.pool are the bytes the snapshots hold.
+ *   - the bytes told to hw.gpu.v3d.pool are the bytes the snapshots hold;
+ *   - a machine with less than 3 GiB of RAM keeps 32 MiB of idle upload views
+ *     and 64 MiB of snapshots, any other the full amounts.
  *
  * Build and run:
  *   sh tests/videocore-snapshot-prune-host-test.sh [WORKDIR]
@@ -86,6 +88,9 @@ static uint64_t reported;
 
 static unsigned check_count;
 
+/* The RAM of the machine the limits are read on. */
+static uint64_t machine_bytes;
+
 static void start(void);
 static unsigned runs_taken(void);
 static struct bcm2711_buffer *source_create(void);
@@ -101,6 +106,7 @@ static void test_used(void);
 static void test_batch(void);
 static void test_window(void);
 static void test_fault(void);
+static void test_limits(void);
 
 /* The physical allocator: the first run that is not taken. */
 int
@@ -378,6 +384,15 @@ kern_dcache_clean_range(
 	(void)bytes;
 }
 
+/* The kernel's account of its RAM. */
+void
+kern_memstat(
+	struct kern_memstat *statistics)
+{
+	memset(statistics, 0, sizeof(*statistics));
+	statistics->physical_total = (size_t)machine_bytes;
+}
+
 /* Runs every case. */
 int
 main(void)
@@ -389,6 +404,7 @@ main(void)
 	test_batch();
 	test_window();
 	test_fault();
+	test_limits();
 
 	/* Succeeded: no case failed. */
 	printf("PASS (%u checks)\n", check_count);
@@ -712,4 +728,29 @@ test_fault(void)
 	error = bcm2711_v3d_memory_recover(&controller.space);
 	CHECK(error == 0);
 	finish();
+}
+
+/* The limits the renderer is given at registration follow the machine's RAM. */
+static void
+test_limits(
+	void)
+{
+	/* A 2 GiB machine keeps the small amounts. */
+	start();
+	machine_bytes = 2048ULL * 1024U * 1024U;
+	limit_storage(&controller);
+	CHECK(controller.space.cache_limit == 32ULL * 1024U * 1024U);
+	CHECK(controller.space.snapshot_limit == 64ULL * 1024U * 1024U);
+
+	/* So does the last byte below 3 GiB. */
+	machine_bytes = 3072ULL * 1024U * 1024U - 1U;
+	limit_storage(&controller);
+	CHECK(controller.space.cache_limit == 32ULL * 1024U * 1024U);
+	CHECK(controller.space.snapshot_limit == 64ULL * 1024U * 1024U);
+
+	/* From 3 GiB on the amounts are the full ones. */
+	machine_bytes = 3072ULL * 1024U * 1024U;
+	limit_storage(&controller);
+	CHECK(controller.space.cache_limit == 96ULL * 1024U * 1024U);
+	CHECK(controller.space.snapshot_limit == 128ULL * 1024U * 1024U);
 }

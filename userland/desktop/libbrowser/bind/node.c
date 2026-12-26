@@ -182,21 +182,22 @@ bind_interface_prototype(
 	if (owner != NULL)
 		window = owner;
 
-	/* An interface of the surface table is numbered past the binding's: its window makes it, and a factory's snapshot, which holds only the binding's, gives the nearest of those. */
+	/* An interface of the surface table is numbered past the binding's: the document's owning window shares its surface table; only a detached factory snapshot falls back to the nearest binding ancestor. */
 	if (index >= BIND_INTERFACES) {
-		if (document->binding_prototypes != NULL) {
-			status = bind_surface_bind_ancestor((uint32_t)(index - BIND_INTERFACES), &index);
-			if (status != 0)
-				return status;
-		} else {
-			if (window == NULL)
-				return EINVAL;
-			status = bind_surface_prototype(window, (uint32_t)(index - BIND_INTERFACES), prototype);
+		if (owner != NULL || (document->binding_prototypes == NULL && window != NULL)) {
+			status = bind_surface_prototype(owner != NULL ? owner : window, (uint32_t)(index - BIND_INTERFACES), prototype);
 			if (status != 0)
 				return status;
 
 			/* Succeeded: the surface interface's prototype is found. */
 			return 0;
+		}
+		if (document->binding_prototypes != NULL) {
+			status = bind_surface_bind_ancestor((uint32_t)(index - BIND_INTERFACES), &index);
+			if (status != 0)
+				return status;
+		} else {
+			return EINVAL;
 		}
 	}
 
@@ -632,6 +633,25 @@ node_details_inserted(
 	return 0;
 }
 
+/* Executes an unstarted inline script in an owned child document when text is inserted into it. */
+static int
+node_notify_owned_script(
+	struct dom_node *node)
+{
+	struct dom_document *document;
+	struct bind_window *view;
+
+	if (node == NULL || node->parent == NULL || node->document == NULL)
+		return 0;
+	if (!dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_SCRIPT))
+		return 0;
+	document = node->document;
+	view = document->view;
+	if (view == NULL || view->detached || !view->owned || !dom_is_connected(node->parent))
+		return 0;
+	return bind_run_inline_script_at(view, (struct dom_element *)node->parent, 1U, 1U);
+}
+
 /*
  * Tells the host of the nodes that bind_insert_nodes put in, once their
  * record is made.
@@ -645,10 +665,15 @@ bind_insert_finish(
 	int status;
 
 	/* Each node, in order. */
-	if (window->host.node_inserted == NULL)
-		return 0;
+	if (window->host.node_inserted != NULL) {
+		for (index = 0; index < inserted->count; index++) {
+			status = window->host.node_inserted(window->host.context, inserted->nodes[index]);
+			if (status != 0)
+				return status;
+		}
+	}
 	for (index = 0; index < inserted->count; index++) {
-		status = window->host.node_inserted(window->host.context, inserted->nodes[index]);
+		status = node_notify_owned_script(inserted->nodes[index]);
 		if (status != 0)
 			return status;
 	}
@@ -867,6 +892,9 @@ bind_insert(
 			if (status != 0)
 				return status;
 		}
+		status = node_notify_owned_script(node);
+		if (status != 0)
+			return status;
 
 		/* Succeeded: the node is in the parent. */
 		return 0;
@@ -1670,9 +1698,15 @@ node_append_child(
 	status = bind_this_node(realm, this_value, &parent);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &child);
-	if (status != 0)
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'appendChild' on 'Node': 1 argument required, but only 0 present.");
 		return status;
+	}
+	child = bind_node_of(args[0]);
+	if (child == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'appendChild' on 'Node': parameter 1 is not of type 'Node'.");
+		return status;
+	}
 
 	/* The insertion at the end. */
 	status = bind_insert(realm, parent, child, NULL);
@@ -1703,9 +1737,20 @@ node_insert_before(
 	status = bind_this_node(realm, this_value, &parent);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &child);
-	if (status != 0)
+	if (count < 2U) {
+		char message[128];
+
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only %u present.",
+		    count);
+		status = vm_throw_type_error(realm, message);
 		return status;
+	}
+	child = bind_node_of(args[0]);
+	if (child == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'insertBefore' on 'Node': parameter 1 is not of type 'Node'.");
+		return status;
+	}
 
 	/* The reference child: null (or undefined) is the end. */
 	reference = NULL;
@@ -1744,13 +1789,20 @@ node_remove_child(
 	status = bind_this_node(realm, this_value, &parent);
 	if (status != 0)
 		return status;
-	status = bind_argument_node(realm, js_argument(args, count, 0), &child);
-	if (status != 0)
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'removeChild' on 'Node': 1 argument required, but only 0 present.");
 		return status;
+	}
+	child = bind_node_of(args[0]);
+	if (child == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'removeChild' on 'Node': parameter 1 is not of type 'Node'.");
+		return status;
+	}
 
 	/* It must be the parent's child. */
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be removed, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.");
 		return status;
 	}
 
@@ -1759,7 +1811,8 @@ node_remove_child(
 	if (status != 0)
 		return status;
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be removed, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.");
 		return status;
 	}
 
@@ -1801,7 +1854,8 @@ node_replace_child(
 
 	/* The child must be the parent's. */
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be replaced, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'replaceChild' on 'Node': The node to be replaced is not a child of this node.");
 		return status;
 	}
 
@@ -1823,7 +1877,8 @@ node_replace_child(
 	if (status != 0)
 		return status;
 	if (child->parent != parent) {
-		status = bind_throw_dom(realm, "NotFoundError", "Only a child of this node can be replaced, and the node given is not one.");
+		status = bind_throw_dom(realm, "NotFoundError",
+		    "Failed to execute 'replaceChild' on 'Node': The node to be replaced is not a child of this node.");
 		return status;
 	}
 

@@ -629,6 +629,7 @@ static void finish_unread_line(struct buf *buffer);
 static void release_run(struct buf **lines, unsigned count, unsigned busy);
 static void finish_run_line(struct buf *buffer, uint64_t generation, int write, int error);
 static int disk_cache_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
+static int disk_left_range(struct disk *disk, struct disk **leaf_out, uint64_t *start_out, uint64_t *end_out);
 static int evict_one(struct disk *disk, uint64_t start, uint64_t end, int range, unsigned flags, size_t *freed);
 static int evict_take_locked(struct buf *buffer, unsigned flags, int range);
 static int writeback_one_reclaimable(void);
@@ -659,7 +660,7 @@ static int busy_try(struct buf *buffer);
 static uint32_t line_left(const struct buf *buffer, uint64_t start, uint64_t end);
 static int line_write_left(struct buf *buffer, uint64_t start, uint64_t end, struct last_writes *last, int retry);
 static void write_left_pass(struct disk *leaf, uint64_t start, uint64_t end, int failed, int leap, struct last_writes *last);
-static void line_discard(struct buf *buffer, uint64_t start, uint64_t end, struct buf_left *left);
+static void line_discard(struct buf *buffer, uint64_t start, uint64_t end, int readable, struct buf_left *left);
 static uint64_t blocks_in(uint32_t bits);
 static int pass_line(struct buf_pass *pass, struct buf *buffer);
 static void dirty_clear(struct buf *buffer);
@@ -1916,27 +1917,30 @@ buf_write_left(
 	uint32_t record;
 	unsigned long irq;
 	unsigned flags;
-	int status;
 	int failed;
 	int leap;
 	int round;
 	int error;
 
-	/* Starts with nothing failed, and nothing at all to try on a medium that is gone. */
+	/* Starts with nothing failed. */
 	kern_memset(left, 0, sizeof(*left));
 	kern_memset(&last, 0, sizeof(last));
 	last.disk = disk;
 	last.limit = kern_ms_to_ticks(limit_ms);
-	status = disk_media_status(disk);
-	if (status != 0) {
-		last.ended = BUF_LEFT_GONE;
-		left->ended = BUF_LEFT_GONE;
-	}
 
-	/* Resolves the disk's block range on its leaf. */
+	/*
+	 * A disk that takes no I/O any more, its medium lost or not live, gets
+	 * no request; what waits on it is only counted.
+	 */
 	error = disk_cache_range(disk, &leaf, &start, &end);
-	if (error != 0)
-		return;
+	if (error != 0) {
+		last.ended = BUF_LEFT_GONE;
+		error = disk_left_range(disk, &leaf, &start, &end);
+		if (error != 0) {
+			left->ended = BUF_LEFT_GONE;
+			return;
+		}
+	}
 
 	/* A disk may begin inside a line, which is found by its own first block. */
 	head = start;
@@ -2011,14 +2015,18 @@ buf_discard_dirty(
 	struct buf_left *left)
 {
 	struct disk *leaf;
+	struct disk *io_leaf;
 	struct buf *buffer;
 	uint64_t start;
 	uint64_t end;
 	uint64_t head;
 	uint64_t after;
+	uint64_t io_start;
+	uint64_t io_end;
 	unsigned long irq;
 	int taken;
 	int waiting;
+	int readable;
 	int error;
 
 	/* The record of the writes stays; only what is given up is counted afresh. */
@@ -2026,8 +2034,8 @@ buf_discard_dirty(
 	left->metadata = 0;
 	left->journal = 0;
 
-	/* Resolves the disk's block range on its leaf. */
-	error = disk_cache_range(disk, &leaf, &start, &end);
+	/* Resolves the disk's block range on its leaf, whether it takes I/O or not. */
+	error = disk_left_range(disk, &leaf, &start, &end);
 	if (error != 0)
 		return error;
 
@@ -2057,7 +2065,12 @@ buf_discard_dirty(
 					return error;
 				}
 			}
-			line_discard(buffer, start, end, left);
+
+			/* Nothing is read of a disk that takes no I/O any more. */
+			readable = 0;
+			if (disk_cache_range(disk, &io_leaf, &io_start, &io_end) == 0)
+				readable = 1;
+			line_discard(buffer, start, end, readable, left);
 			buf_release(buffer);
 		}
 	}
@@ -4720,6 +4733,49 @@ disk_cache_range(
 	return 0;
 }
 
+/*
+ * Finds where the lines of a disk lie on its leaf, whatever the state of the
+ * disk and of its medium: the lines of a disk that takes no I/O any more
+ * stay in the cache until they are given up.  The parents are followed
+ * without their state, which holds only while a holder of the disk, as a
+ * mount's open, keeps them.
+ */
+static int
+disk_left_range(
+	struct disk *disk,
+	struct disk **leaf_out,
+	uint64_t *start_out,
+	uint64_t *end_out)
+{
+	struct disk *leaf;
+	uint64_t start;
+
+	/* Rejects a missing disk. */
+	if (disk == NULL)
+		return EINVAL;
+
+	/* Adds each level's offset. */
+	leaf = disk;
+	start = 0;
+	while (leaf->d_parent != NULL) {
+		if (start > UINT64_MAX - leaf->d_parent_offset)
+			return EOVERFLOW;
+		start += leaf->d_parent_offset;
+		leaf = leaf->d_parent;
+	}
+
+	/* The whole range has to lie on the leaf. */
+	if (start > leaf->d_block_count ||
+	    disk->d_block_count > leaf->d_block_count - start)
+		return EOVERFLOW;
+	*leaf_out = leaf;
+	*start_out = start;
+	*end_out = start + disk->d_block_count;
+
+	/* Reports the resolved range. */
+	return 0;
+}
+
 /* Evicts the least recently used evictable buffer, optionally within a range. */
 static int
 evict_one(
@@ -6241,14 +6297,16 @@ write_left_pass(
 
 /*
  * Gives up what a line of a range still has to write, and reads it from the
- * disk again when the line stays dirty for its neighbour's blocks and the
- * disk has not failed.  The caller is the line's busy owner.
+ * disk again when the line stays dirty for its neighbour's blocks, the disk
+ * is readable (takes I/O) and has not failed.  The caller is the line's busy
+ * owner.
  */
 static void
 line_discard(
 	struct buf *buffer,
 	uint64_t start,
 	uint64_t end,
+	int readable,
 	struct buf_left *left)
 {
 	uint8_t *data;
@@ -6291,7 +6349,12 @@ line_discard(
 		buffer->b_failures[1] = 0;
 	}
 
-	/* A journal's pin that only the range's blocks held goes with them. */
+	/*
+	 * A journal's pin that only the range's blocks held goes with them.  It
+	 * stays while another journaled block remains, even a neighbour's
+	 * committed one under the range's own pin, which then waits until the
+	 * neighbour commits the line again, as the pin does not say whose it is.
+	 */
 	if ((buffer->b_metadata & ~buffer->b_unjournaled) == 0)
 		buffer->b_journal_pin = 0;
 
@@ -6307,10 +6370,12 @@ line_discard(
 
 	/*
 	 * A line that stays for its neighbour reads the given-up blocks again,
-	 * unless the disk failed a write or a flush: it is not waited for twice.
+	 * unless the disk takes no I/O, or failed a write or a flush: it is not
+	 * waited for twice.
 	 */
 	first = 0;
 	while (dirty &&
+	       readable &&
 	       left->ended == 0 &&
 	       left->failed == 0 &&
 	       left->flush_error == 0) {

@@ -504,6 +504,9 @@ kwl_input_threads_start(
 	if (error != 0)
 		return error;
 
+	/* A read without memory is counted for the log (memory-short.c). */
+	server->input_thread.short_count = &server->short_count[KWL_SHORT_INPUT];
+
 	/* The settings the input thread has, compared at each pass. */
 	server->input_settings_given = settings;
 

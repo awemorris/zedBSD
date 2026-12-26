@@ -88,14 +88,14 @@ window.addEventListener('load', function () {
 	var rq1 = false;
 	try {
 		var r1 = new Request('http://example.com/', { signal: crossLiveSignal });
-		rq1 = r1.signal === crossLiveSignal;
+		rq1 = r1.signal !== crossLiveSignal && r1.signal instanceof origAbortSignal && !r1.signal.aborted;
 	} catch (e) {}
 	check('request-cross-realm', rq1, 'failed for cross-realm signal');
 
 	var rq2 = false;
 	try {
 		var r2 = new Request('http://example.com/', { signal: ownLiveSignal });
-		rq2 = r2.signal === ownLiveSignal;
+		rq2 = r2.signal !== ownLiveSignal && r2.signal instanceof origAbortSignal && !r2.signal.aborted;
 	} catch (e) {}
 	check('request-own-after-tamper', rq2, 'failed after tamper');
 

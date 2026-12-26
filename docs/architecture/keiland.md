@@ -298,6 +298,13 @@ callback asks (`BROWSER_CLIPBOARD_READ`, `WRITE`, `CANCEL`) and
 [browser.h](../../include/libc/browser/browser.h). Without the callback the
 keys of the clipboard do nothing and scripts are refused.
 
+The Browser App's callback is
+[shell/clipboard.c](../../userland/desktop/browser/shell/clipboard.c). It
+answers a write from inside the callback with what `kl_window_copy_items`
+returns, and answers a read when the paste's `KL_WINDOW_PASTE` input comes.
+A read the view cancels, and every read of a window that closes, lets its
+paste go without an answer.
+
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
@@ -312,6 +319,13 @@ keys of the clipboard do nothing and scripts are refused.
 - **A script writes** (`writeText`, `execCommand("copy")` and `"cut"`) only
   with the person's activation and the focus, and not from a frame of another
   origin's agent or a sandboxed opaque one.
+- **The title bar's field keeps the window's menu.** While a field of the
+  window's title bar is edited (the location), a Cut, Copy or Paste of the
+  window's menu (or of its shortcut) is not sent to the window: its program
+  would give it to the page, whose script could read what was meant for the
+  field. The compositor does this
+  ([menu-shell.c](../../userland/desktop/wayland/menu-shell.c)), and
+  libkeiland on Windows. Nothing happens in the field itself.
 - **Only the document with the focus** hears of a copy, a cut or a paste; its
   parents and its other frames learn nothing, not even that there was one. A
   paste whose document lost the focus before the answer is dropped.
@@ -847,6 +861,42 @@ no compiler. The second compiles them with the Raspberry Pi's shader compiler
 only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
+
+## The Browser App's tabs and the views behind
+
+A window of the Browser App holds up to 32 pages in tabs, each with its own
+view and threads ([shell/shell.c](../../userland/desktop/browser/shell/shell.c)).
+The row of tabs is drawn by the shell itself
+([shell/tabs.c](../../userland/desktop/browser/shell/tabs.c)) above the page,
+under the compositor's titlebar with the location, so that one code gives it on
+every system; it shows with two tabs or more, and not in fullscreen.
+
+Only the tab in front is visible and has the window's GPU, video, fingers,
+text input and titlebar.  A view behind is hidden
+(`browser_view_set_visible`): its page runs its scripts and sound, timers at
+most once a second, and commits no frame.  A request from a page behind is
+refused (fullscreen, the clipboard, a security key); a sign-in code is offered
+to the front tab's page only, and the question about a page that does not
+respond is asked for the front one only.
+
+A switch is made on the window's thread: the page shown lets go of what is
+held on it (fullscreen ended, a security key's request answered as not
+allowed, keys, buttons, fingers, composed text), the drawing thread stops, and
+the view gives back the video, the GPU and the keyboard and is hidden; then the
+new view is given the window's size, screen, colors and fullscreen, the GPU,
+and is made visible, which commits a frame, and the drawing starts again.
+Events the stop takes meanwhile may ask for another switch or a close; they
+are carried out after it.  Closing the front tab shows its neighbor (the right
+one, else the left) before the view is destroyed; the last tab closes the
+window.
+
+A page asks to open another through the view's `open_window` callback, which
+only queues a copy of the request; the main loop carries it out after the
+views have run: a tab of the window that asked, or, for `window.open` asking for
+a popup (or when that window is gone), a window of its own at the size asked
+(at least 200x150, at most the screen).  A URL handed over by a later start
+of the program opens in a new tab of the window it is handed to, or in a window
+of its own when that window holds its 32 tabs or is closing.
 
 ## libbrowser: dedicated workers
 

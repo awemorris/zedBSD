@@ -190,6 +190,17 @@ struct kwl_render_job {
 };
 
 /*
+ * Which part of a job failed (an outcome's result other than VK_SUCCESS):
+ * the submission when nothing says otherwise.
+ */
+enum kwl_render_part {
+	KWL_RENDER_AT_SUBMIT = 0,
+	KWL_RENDER_AT_RECORD,
+	KWL_RENDER_AT_RESET,
+	KWL_RENDER_AT_WAIT
+};
+
+/*
  * A frame's outcome, as the operations report it: the recording's and the
  * submission's result (any failure is the compositor's), the output's
  * present (a display gone is not), each head's present by slot (heads
@@ -200,6 +211,7 @@ struct kwl_render_job {
  */
 struct kwl_render_outcome {
 	VkResult result;
+	enum kwl_render_part part;
 	VkResult present_result;
 	/* The scheduling of the overlay state the frame carried (VK_SUCCESS without one). */
 	VkResult overlay_result;

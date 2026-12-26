@@ -27,7 +27,7 @@
 /* Pi, as the angles' degrees need it. */
 #define TRANSFORM_PI 3.14159265358979323846
 
-static void transform_own_parts(const struct css_transform_parts *parts, float width, float height, struct css_matrix *out);
+static void transform_own_parts(const struct css_transform_parts *parts, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
 
 /* Sets a matrix to the identity. */
 void
@@ -251,11 +251,26 @@ css_transform_own_matrix(
 	float height,
 	struct css_matrix *out)
 {
+	css_transform_own_matrix_moved(style, width, height, NULL, out);
+}
+
+/*
+ * Gives the matrix of a style's own transform with an optional motion-path
+ * offset matrix composed between scale and the transform functions.
+ */
+void
+css_transform_own_matrix_moved(
+	const struct css_style *style,
+	float width,
+	float height,
+	const struct css_matrix *offset,
+	struct css_matrix *out)
+{
 	struct css_transform_parts parts;
 
 	/* The parts of the style, put together. */
 	css_transform_parts_of(style, &parts);
-	transform_own_parts(&parts, width, height, out);
+	transform_own_parts(&parts, width, height, offset, out);
 }
 
 /* Takes a style's transform apart: the functions, the individual properties, the origin and the zoom (the list stays the style's). */
@@ -299,7 +314,7 @@ css_transform_parts_matrix(
 
 	/* The matrix and the origin, in the box under the zoom. */
 	zoom = parts->zoom > 0.0f ? parts->zoom : 1.0f;
-	transform_own_parts(parts, box[2] * zoom, box[3] * zoom, &own);
+	transform_own_parts(parts, box[2] * zoom, box[3] * zoom, NULL, &own);
 	x = box[0] + css_length_at(&parts->origin[0], box[2] * zoom) / zoom;
 	y = box[1] + css_length_at(&parts->origin[1], box[3] * zoom) / zoom;
 
@@ -315,22 +330,23 @@ css_transform_parts_matrix(
 	return 1;
 }
 
-/* Puts the parts of a transform together, but its origin: the individual properties, then the functions. */
+/* Puts the parts of a transform together, but its origin: the individual properties, optional offset, then the functions. */
 static void
 transform_own_parts(
 	const struct css_transform_parts *parts,
 	float width,
 	float height,
+	const struct css_matrix *offset,
 	struct css_matrix *out)
 {
 	struct css_matrix one;
 
 	/* Nothing to put together is the identity. */
 	css_matrix_identity(out);
-	if (parts->op_count == 0 && parts->own == 0)
+	if (parts->op_count == 0 && parts->own == 0 && offset == NULL)
 		return;
 
-	/* translate, then rotate, then scale, then the functions of transform. */
+	/* translate, then rotate, then scale, then offset, then the functions of transform. */
 	if ((parts->own & CSS_OWN_TRANSLATE) != 0) {
 		out->e = transform_length(&parts->translate[0], width);
 		out->f = transform_length(&parts->translate[1], height);
@@ -346,6 +362,8 @@ transform_own_parts(
 		one.d = parts->scale[1];
 		css_matrix_multiply(out, &one, out);
 	}
+	if (offset != NULL)
+		css_matrix_multiply(out, offset, out);
 	css_transform_list_matrix(parts->ops, parts->op_count, width, height, &one);
 	css_matrix_multiply(out, &one, out);
 }

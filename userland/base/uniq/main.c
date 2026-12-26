@@ -102,12 +102,15 @@ main(
 	unsigned long size;
 	FILE *input;
 	FILE *output;
+	const char *input_name;
 	int count;
 	int first;
 	int read;
 	int same;
 	int compare;
 	int status;
+	int failed;
+	int saved_errno;
 
 	/* The options and at most two operands, which follow argv[0]. */
 	memset(&options, 0, sizeof(options));
@@ -120,10 +123,13 @@ main(
 
 	/* The input: standard input, - or a file. */
 	input = stdin;
+	input_name = "standard input";
 	if (first < argc) {
 		compare = strcmp(argv[first], "-");
-		if (compare != 0)
+		if (compare != 0) {
+			input_name = argv[first];
 			input = fopen(argv[first], "r");
+		}
 		if (input == NULL) {
 			fprintf(stderr, "uniq: %s: %s\n", argv[first],
 				strerror(errno));
@@ -164,16 +170,28 @@ main(
 		size = 1;
 	}
 
-	/* The buffers and the output file are done with. */
+	/* Reports a read failure on the input stream. */
+	saved_errno = errno;
+	status = 0;
+	failed = ferror(input);
+	if (failed) {
+		fprintf(stderr, "uniq: %s: %s\n", input_name,
+			strerror(saved_errno));
+		status = 1;
+	}
+
+	/* The buffers and the files are done with. */
 	free(previous.data);
 	free(current.data);
+	if (input != stdin)
+		fclose(input);
 	if (output != stdout)
 		fclose(output);
 
 	/* Writes standard output out, reporting output that could not be written. */
-	status = command_finish_output(0);
+	status = command_finish_output(status);
 
-	/* Reports whether the output was written. */
+	/* Reports whether the input was read and the output was written. */
 	return status;
 }
 

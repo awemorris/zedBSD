@@ -464,7 +464,7 @@ msg	Start over to choose again, or close the installer and keep using the deskto
 # userland/desktop/installer/screens.c:2219
 msg	{1} is installed.	{1} 已安装。
 # userland/desktop/installer/screens.c:2224
-msg	{1} was added to the firmware's boot menu, at the end of its boot order. Restart; if another system starts first, choose {1} in the firmware's boot menu.	已将 {1} 添加到固件引导菜单末尾。请重启；若其他系统先启动，请在固件引导菜单中选择 {1}。
+msg	{1} was added to the firmware's boot menu, first in its boot order. Restart to start {1}; to start another system, choose it in the firmware's boot menu.	已将 {1} 添加到固件引导菜单，并置于引导顺序首位。重启即可启动 {1}；要启动其他系统，请在固件引导菜单中选择。
 # userland/desktop/installer/screens.c:2228
 msg	The disk already had a loader, which was kept. Restart and choose {1} in the firmware's boot menu (\\EFI\\ZEDBSD\\BOOTX64.EFI on the disk).	磁盘已有引导程序并已保留。请重启并在固件引导菜单中选择 {1}（\\EFI\\ZEDBSD\\BOOTX64.EFI）。
 # userland/desktop/installer/screens.c:2232

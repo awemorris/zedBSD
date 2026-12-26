@@ -57,6 +57,8 @@ static void listeners_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int event_dispatch_run(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
+static int event_popover_activate(struct bind_window *window, struct dom_element *invoker);
 static int event_add_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_remove_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_dispatch_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -545,8 +547,84 @@ bind_event_create(
 }
 
 /*
+ * Finds the button a click at a target activates for its popover: the
+ * nearest HTML button or input in the path of the event (the target alone
+ * when it does not bubble).  NULL for none, and for an event that is no click.
+ */
+static struct dom_element *
+event_popover_invoker(
+	const struct bind_event *event,
+	vm_value target)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+	struct dom_node *walk;
+
+	if (event == NULL || !bind_event_is_mouse(event->interface) || !vm_string_equal_ascii(event->type, "click"))
+		return NULL;
+	node = bind_node_of(target);
+	for (walk = node; walk != NULL; walk = dom_event_parent(walk, node, event->composed)) {
+		element = (struct dom_element *)walk;
+		if (walk->type == DOM_ELEMENT && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_INPUT))
+			return element;
+		if (!event->bubbles)
+			break;
+	}
+	return NULL;
+}
+
+/*
+ * Shows or hides the popover a button names, after a click that was not
+ * canceled: the prelude's function that submits forms is given no form and
+ * the button.  The caller keeps the button alive.
+ */
+static int
+event_popover_activate(
+	struct bind_window *window,
+	struct dom_element *invoker)
+{
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	vm_value arguments[3];
+	vm_value returned;
+	int status;
+
+	/* The listeners may have taken the button away, or its document out of its window. */
+	if (dom_attribute_ascii(invoker, "popovertarget") == NULL || !dom_is_connected(&invoker->node) || invoker->node.document->view == NULL)
+		return 0;
+	window = invoker->node.document->view;
+	if (window->submit_form == NULL)
+		return 0;
+
+	/* The window is freed with a managed realm, which a listener of the popover's events can cut off. */
+	heap = window->realm->heap;
+	root = NULL;
+	if (window->realm->managed)
+		root = &window->realm->cell;
+	status = vm_heap_add_root(heap, &root);
+	if (status != 0)
+		return status;
+
+	/* A script's exception is the console's, not an error of the click. */
+	arguments[0] = VM_VALUE_NULL;
+	arguments[2] = VM_VALUE_NULL;
+	status = bind_wrap(window, &invoker->node, &arguments[1]);
+	if (status == 0)
+		status = vm_call(window->realm, vm_value_cell(window->submit_form), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+	if (status == VM_THROWN) {
+		bind_report_exception(window, window->realm->exception);
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	vm_heap_remove_root(heap, &root);
+	return status;
+}
+
+/*
  * Dispatches an event at a target (a node's object, the window, or an
  * EventTarget of its own); *canceled says whether a listener canceled it.
+ * A click that is not canceled then activates its button's popover,
+ * whatever stopped the event on its way.
  */
 int
 bind_dispatch(
@@ -556,6 +634,8 @@ bind_dispatch(
 	int *canceled)
 {
 	const struct bind_event *event;
+	struct dom_element *invoker;
+	struct vm_heap *heap;
 	void *unit;
 	int status;
 
@@ -564,10 +644,23 @@ bind_dispatch(
 	if (event != NULL && event->trusted)
 		bind_performance_count_event(window, event->type);
 
+	/* The button whose popover a click activates, chosen before the listeners run and kept through them. */
+	heap = window->realm->heap;
+	invoker = event_popover_invoker(event, target);
+	if (invoker != NULL) {
+		status = vm_heap_add_root(heap, (struct vm_cell **)&invoker);
+		if (status != 0)
+			return status;
+	}
+
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
 	status = event_dispatch_run(window, target, event_value, canceled);
+	if (status == 0 && invoker != NULL && !*canceled)
+		status = event_popover_activate(window, invoker);
 	bind_unit_end(unit);
+	if (invoker != NULL)
+		vm_heap_remove_root(heap, (struct vm_cell **)&invoker);
 
 	/* Reports how the dispatch ended. */
 	if (status != 0)
@@ -5608,16 +5701,36 @@ event_invoke(
 			handler = 1;
 
 		/* A listener removed by an earlier one does not run; a once listener is removed before it runs. */
-		status = bind_listeners_of(window, current, 0, &listeners);
-		if (status != 0)
-			goto cleanup;
-		present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
-		if (!present)
-			continue;
+		if (handler) {
+			/* An event handler invokes the current value in its slot, compiling an updated attribute if needed. */
+			status = bind_handler_prepare(window, current, event->type);
+			if (status != 0)
+				goto cleanup;
+			status = bind_listeners_of(window, current, 0, &listeners);
+			if (status != 0)
+				goto cleanup;
+			present = bind_listeners_find_handler(listeners, event->type, &found);
+			if (!present)
+				continue;
 
-		/* A listener removed and added again during this invocation does not run in it. */
-		if (listeners->items[found].sequence >= cutoff)
-			continue;
+			/* A handler cleared and re-added during this invocation does not run in it. */
+			if (listeners->items[found].sequence >= cutoff)
+				continue;
+			callback = listeners->items[found].callback;
+			if (callback == VM_VALUE_NULL)
+				continue;
+		} else {
+			status = bind_listeners_of(window, current, 0, &listeners);
+			if (status != 0)
+				goto cleanup;
+			present = bind_listeners_find(listeners, event->type, callback, capture, handler, &found);
+			if (!present)
+				continue;
+
+			/* A listener removed and added again during this invocation does not run in it. */
+			if (listeners->items[found].sequence >= cutoff)
+				continue;
+		}
 		incumbent = listeners->items[found].incumbent;
 		passive = listeners->items[found].passive == 1;
 		if (listeners->items[found].once)

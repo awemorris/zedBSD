@@ -51,11 +51,12 @@ static layout_unit block_resolve(const struct css_length *length, layout_unit co
 static void block_width(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited, layout_unit least);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
 static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
+static layout_unit block_legend_shift(const struct layout_box *box, const struct layout_box *legend);
 static void block_place_legend(struct layout_box *box, struct layout_box *legend);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_outer_height(const struct layout_box *box);
-static int block_content(struct layout_tree *tree, struct layout_box *box);
+static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
 static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *least);
@@ -226,6 +227,8 @@ layout_block_beside(
 	struct css_style *style;
 	struct css_style *written;
 	struct layout_box *legend;
+	layout_unit legend_shift;
+	layout_unit legend_avail;
 	layout_unit ratio_height;
 	layout_unit ratio_least;
 	int ratio_floor;
@@ -257,7 +260,50 @@ layout_block_beside(
 	/* A box of another writing mode than the system it is laid out in has coordinates of its own. */
 	wanted = layout_logical_wanted(tree, box);
 	if (wanted) {
+		struct css_length saved_margin[4];
+		const struct layout_box *containing;
+		layout_unit margin_basis;
+		int margin_saved;
+		int vertical;
+		int side;
+
+		/*
+		 * Percentage margins resolve against the containing block's inline size, not the child's.  A box out of the
+		 * flow of a vertical containing block is given the room across the lines, which is not that size: its own
+		 * placement resolves its margins.
+		 */
+		margin_saved = 0;
+		margin_basis = containing_width >= LAYOUT_MEASURE_ROOM ? 0 : containing_width;
+		vertical = 0;
+		if (box->out_of_flow) {
+			containing = layout_containing_box(box);
+			vertical = containing != NULL && containing->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		}
+		for (side = 0; side < 4 && !vertical; side++) {
+			if (css_length_relative(&box->style->margin[side])) {
+				margin_saved = 1;
+				break;
+			}
+		}
+		if (margin_saved) {
+			style = layout_style_w(tree, box);
+			if (style == NULL)
+				return ENOMEM;
+			memcpy(saved_margin, style->margin, sizeof(saved_margin));
+			for (side = 0; side < 4; side++) {
+				if (css_length_relative(&style->margin[side])) {
+					style->margin[side].value = layout_to_px(block_resolve(&saved_margin[side], margin_basis));
+					style->margin[side].offset = 0;
+					style->margin[side].unit = CSS_UNIT_PX;
+				}
+			}
+		}
 		error = layout_logical(tree, box, containing_width, room);
+		if (margin_saved) {
+			style = layout_style_w(tree, box);
+			if (style != NULL)
+				memcpy(style->margin, saved_margin, sizeof(saved_margin));
+		}
 		return error;
 	}
 
@@ -361,11 +407,15 @@ layout_block_beside(
 	ratio_floor = 0;
 	if (!height_definite && box->style->aspect_ratio > 0.0f && box->style->height.unit != CSS_UNIT_PX) {
 		layout_unit frame_x;
+		layout_unit frame_y;
 
 		frame_x = 0;
-		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		frame_y = 0;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && !box->style->aspect_auto) {
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - sizing;
+			frame_y = sizing;
+		}
+		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
 		if (ratio_height < 0)
 			ratio_height = 0;
 		ratio_floor = block_ratio_floor(tree, box);
@@ -474,15 +524,60 @@ layout_block_beside(
 
 	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
 	error = 0;
+	legend_shift = 0;
 	legend = layout_rendered_legend(box);
 	if (legend != NULL) {
 		error = block_layout_legend(tree, box, legend);
 		legend->out_of_flow = 1;
 	}
 
+	/* What the legend takes below the top border leaves less content height for the fieldset's inner box. */
+	if (error == 0 && legend != NULL) {
+		legend_shift = block_legend_shift(box, legend);
+		if (legend_shift > 0 && height_definite) {
+			legend_avail = specified_height - legend_shift;
+			if (legend_avail < 0)
+				legend_avail = 0;
+			if (tree->containing_height_definite)
+				tree->containing_height = legend_avail;
+			if (written == NULL) {
+				written = layout_style_w(tree, box);
+				if (written == NULL)
+					error = ENOMEM;
+			}
+			if (error == 0) {
+				written->height.unit = CSS_UNIT_PX;
+				written->height.value = layout_to_px(legend_avail + sizing);
+				written->height.offset = 0;
+			}
+		} else if (legend_shift > 0 && !height_definite &&
+		    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)) {
+			if (written == NULL) {
+				written = layout_style_w(tree, box);
+				if (written == NULL)
+					error = ENOMEM;
+			}
+			if (error == 0) {
+				limits_written = 1;
+				if (written->min_height.unit == CSS_UNIT_PX) {
+					legend_avail = layout_from_px(written->min_height.value) - legend_shift;
+					if (legend_avail < sizing)
+						legend_avail = sizing;
+					written->min_height.value = layout_to_px(legend_avail);
+				}
+				if (written->max_height.unit == CSS_UNIT_PX) {
+					legend_avail = layout_from_px(written->max_height.value) - legend_shift;
+					if (legend_avail < sizing)
+						legend_avail = sizing;
+					written->max_height.value = layout_to_px(legend_avail);
+				}
+			}
+		}
+	}
+
 	/* The content; a formatting context of its own holds its floats too. */
 	if (error == 0)
-		error = block_content(tree, box);
+		error = block_content(tree, box, containing_width);
 	if (legend != NULL)
 		legend->out_of_flow = 0;
 
@@ -636,6 +731,29 @@ block_layout_legend(
 	return 0;
 }
 
+/* Reports how far a fieldset's rendered legend extends below the fieldset's top border. */
+static layout_unit
+block_legend_shift(
+	const struct layout_box *box,
+	const struct layout_box *legend)
+{
+	layout_unit border;
+	layout_unit height;
+	layout_unit top;
+	layout_unit shift;
+
+	/* The legend is centered on a taller border, or starts at the top of a shorter one. */
+	border = box->border[CSS_TOP];
+	height = block_outer_height(legend);
+	top = border > height ? (border - height) / 2 : 0;
+	shift = top + height + legend->margin[CSS_BOTTOM] - border;
+	if (shift < 0)
+		shift = 0;
+
+	/* Succeeded: reports the vertical overhang into the fieldset's content area. */
+	return shift;
+}
+
 /*
  * Puts a fieldset's rendered legend on its top border: its border box is
  * centered on a border that is taller, and starts with one that is not.
@@ -660,7 +778,7 @@ block_place_legend(
 	legend->y = top - border - box->padding[CSS_TOP];
 
 	/* What the legend takes below the border moves the content down. */
-	shift = top + height + legend->margin[CSS_BOTTOM] - border;
+	shift = block_legend_shift(box, legend);
 	if (shift <= 0)
 		return;
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -1192,6 +1310,7 @@ layout_auto_margins(
 	layout_unit room;
 	int left_auto;
 	int right_auto;
+	int aligned;
 	int across;
 	int rtl;
 
@@ -1210,6 +1329,22 @@ layout_auto_margins(
 		right_auto = 0;
 	}
 
+	/* A -webkit- alignment on the parent aligns the boxes of its flow (not a flex or grid container's items). */
+	aligned = 0;
+	if (box->parent != NULL && box->parent->style->text_align_webkit &&
+	    box->parent->style->display != CSS_DISPLAY_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    box->parent->style->display != CSS_DISPLAY_GRID &&
+	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
+	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow)
+		aligned = 1;
+
+	/* What such an alignment gave its margins before (a table's are shared again when its width changes) is not theirs. */
+	if (aligned && box->style->margin[CSS_LEFT].unit == CSS_UNIT_PX)
+		box->margin[CSS_LEFT] = layout_from_px(box->style->margin[CSS_LEFT].value);
+	if (aligned && box->style->margin[CSS_RIGHT].unit == CSS_UNIT_PX)
+		box->margin[CSS_RIGHT] = layout_from_px(box->style->margin[CSS_RIGHT].value);
+
 	/* The room the sized box and its other margin leave, which the auto margins share: none when it is wider. */
 	if (left_auto)
 		box->margin[CSS_LEFT] = 0;
@@ -1225,6 +1360,17 @@ layout_auto_margins(
 		room = 0;
 		left_auto = 0;
 		right_auto = 0;
+	}
+
+	/* A -webkit- alignment on the parent places a box that has no auto margin of its own. */
+	if (aligned && !left_auto && !right_auto) {
+		if (box->parent->style->text_align == CSS_TEXT_ALIGN_CENTER) {
+			box->margin[CSS_LEFT] += room / 2;
+			box->margin[CSS_RIGHT] += room - room / 2;
+		} else if (box->parent->style->text_align == CSS_TEXT_ALIGN_RIGHT) {
+			box->margin[CSS_LEFT] += room;
+		}
+		return;
 	}
 
 	/*
@@ -1261,7 +1407,8 @@ layout_auto_margins(
 static int
 block_content(
 	struct layout_tree *tree,
-	struct layout_box *box)
+	struct layout_box *box,
+	layout_unit containing_width)
 {
 	struct layout_clamp clamp;
 	struct layout_clamp *outer;
@@ -1299,7 +1446,7 @@ block_content(
 	} else if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
 		error = layout_grid(tree, box);
 	} else if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) {
-		error = layout_table(tree, box);
+		error = layout_table(tree, box, containing_width);
 	} else if (layout_multicol_wanted(box)) {
 		error = block_columns(tree, box);
 	} else if (box->children_inline) {
@@ -1532,7 +1679,17 @@ block_width(
 		if (width < least)
 			width = least;
 	} else if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
-		width = (layout_unit)((float)layout_from_px(box->style->height.value) * box->style->aspect_ratio) - sizing;
+		layout_unit ratio_height;
+
+		ratio_height = layout_from_px(box->style->height.value);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && box->style->aspect_auto) {
+			ratio_height -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+			if (ratio_height < 0)
+				ratio_height = 0;
+			width = (layout_unit)((float)ratio_height * box->style->aspect_ratio);
+		} else {
+			width = (layout_unit)((float)ratio_height * box->style->aspect_ratio) - sizing;
+		}
 	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
 		width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
 	} else {

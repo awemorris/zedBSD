@@ -145,12 +145,15 @@
  */
 #define LIST_PLACEHOLDER_COLOR	0xff757575U
 
-/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill and mark, and a list's rows. */
+/* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill, mark, disabled variants, and a list's rows. */
 struct list_control_colors {
 	uint32_t frame;
 	uint32_t field;
 	uint32_t checked;
 	uint32_t mark;
+	uint32_t disabled_frame;
+	uint32_t disabled_field;
+	uint32_t disabled_checked;
 	uint32_t row_chosen;
 	uint32_t row_chosen_text;
 	uint32_t row_disabled_text;
@@ -160,10 +163,12 @@ struct list_control_colors {
 
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
-	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
+	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
+	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
-	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
+	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
+	0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
 
 /*
@@ -479,6 +484,7 @@ static void list_inset_shadow(struct list_walk *walk, const struct list_shape *p
 static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const struct paint_shadow *source, float scale_x, float scale_y);
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
+static const struct layout_box *list_table_grid(const struct layout_box *box, struct layout_box *grid);
 static float list_inline_opacity(const struct layout_box *box, const struct layout_box *top);
 static float list_inline_own_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
@@ -490,6 +496,7 @@ static void list_unclips(struct list_walk *walk, int count);
 struct list_clipset;
 static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set, const struct layout_box *block, const struct layout_box *from);
 static int list_inline_paints(const struct layout_box *box, int outline);
+static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
@@ -2016,6 +2023,10 @@ list_canvas(
 		return tree->root;
 	}
 
+	/* Containment on the root or body stops background propagation from the body. */
+	if (layout_propagation_stopped(tree->root))
+		return NULL;
+
 	/* Otherwise the body's, when the root's first block is the body. */
 	body = tree->root->first_child;
 	while (body != NULL && body->node == NULL)
@@ -3297,6 +3308,8 @@ list_box_own(
 	int depth,
 	int part)
 {
+	struct layout_box grid;
+	const struct layout_box *paint_box;
 	struct list_shape shape;
 	int rounded;
 	int imaged;
@@ -3328,43 +3341,46 @@ list_box_own(
 		return;
 	}
 
+	/* A table with captions paints its border, background, shadow and radius on the grid box alone. */
+	paint_box = list_table_grid(box, &grid);
+
 	/* The shadows go under the box. */
 	if (own)
-		list_shadows(walk, box, 0);
+		list_shadows(walk, paint_box, 0);
 
 	/* The backdrop filter works on what is drawn so far, under the box's own background (one whose filter makes a group drew it before the group). */
 	before = list_backdrop_before(box);
 	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL && !before)
-		list_backdrop(walk, box);
+		list_backdrop(walk, paint_box);
 
 	/* The background fills the area its background-clip leaves of the border box, rounded as that is, unless it went to the canvas. */
-	rounded = list_border_shape(box, &shape);
+	rounded = list_border_shape(paint_box, &shape);
 	/* A box painted by its background color alone, under a mask, paints the mask's shape in that color. */
 	if (own && !themed && box != walk->canvas_box && list_mask_solid(box)) {
-		list_mask(walk, box);
+		list_mask(walk, paint_box);
 		return;
 	}
 	if (own && !themed && box != walk->canvas_box) {
 		list_fill_begin(walk, box);
-		list_background_color(walk, box);
+		list_background_color(walk, paint_box);
 
 		/* The background image over the color, unless it went to the canvas. */
-		list_box_background(walk, box);
+		list_box_background(walk, paint_box);
 		walk->fill_owner = NULL;
 	}
 
 	/* The inset shadows go over the background, under the borders. */
 	if (own)
-		list_inset_shadows(walk, box, 0);
+		list_inset_shadows(walk, paint_box, 0);
 
 	/* The borders go over the background, or the border image in their place (it is not cut by rounded corners). */
 	imaged = 0;
 	if (own && !themed && box->collapsed == NULL)
-		imaged = list_border_image(walk, box);
+		imaged = list_border_image(walk, paint_box);
 	if (own && !themed && !imaged && rounded && box->collapsed == NULL) {
-		list_round_borders(walk, box, &shape);
+		list_round_borders(walk, paint_box, &shape);
 	} else if (own && !themed && !imaged) {
-		list_borders(walk, box);
+		list_borders(walk, paint_box);
 	}
 
 	/* The theme draws the progress bar. */
@@ -4075,6 +4091,7 @@ list_collapsed_borders(
 	int side;
 	int other;
 	int swap;
+	int style;
 
 	/* What lies outside the border box. */
 	for (side = 0; side < 4; side++)
@@ -4109,11 +4126,80 @@ list_collapsed_borders(
 			edges.style[swap] = CSS_BORDER_NONE;
 			edges.color[swap] = 0;
 		}
+		/* In the collapsing border model, inset renders as ridge and outset as groove. */
+		style = resolved->from->style->border_style[resolved->from_side];
+		if (style == CSS_BORDER_INSET)
+			style = CSS_BORDER_RIDGE;
+		else if (style == CSS_BORDER_OUTSET)
+			style = CSS_BORDER_GROOVE;
 		edges.side[side] = resolved->width;
-		edges.style[side] = resolved->from->style->border_style[resolved->from_side];
+		edges.style[side] = style;
 		edges.color[side] = resolved->from->style->border_color[resolved->from_side];
 		list_edges(walk, &edges);
 	}
+}
+
+/*
+ * Finds the color a side of a box's border is painted from.  As Chromium
+ * does, a side with two shades whose color was left to currentcolor is
+ * shaded from a light gray, not from the text's color, but for a table's
+ * and a cell's (the default <hr>'s and <fieldset>'s lines are so).
+ */
+static uint32_t
+list_side_color(
+	const struct layout_box *box,
+	int side)
+{
+	const struct css_style *style;
+
+	/* A color of its own, and one of a table or a cell. */
+	style = box->style;
+	if ((style->current_colors & (1U << side)) == 0U)
+		return style->border_color[side];
+	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE || style->display == CSS_DISPLAY_TABLE_CELL)
+		return style->border_color[side];
+
+	/* The styles of two shades. */
+	switch (style->border_style[side]) {
+	case CSS_BORDER_INSET:
+	case CSS_BORDER_OUTSET:
+	case CSS_BORDER_GROOVE:
+	case CSS_BORDER_RIDGE:
+		return 0xffeeeeeeU;
+	default:
+		return style->border_color[side];
+	}
+}
+
+/*
+ * Returns a copy of a table box trimmed to exclude its top and bottom captions
+ * so that borders, backgrounds, shadows and rounded corners paint only around
+ * the table grid box; returns the box itself otherwise.
+ */
+static const struct layout_box *
+list_table_grid(
+	const struct layout_box *box,
+	struct layout_box *grid)
+{
+	layout_unit trim;
+
+	/* Only a table or inline-table with at least one caption needs trimming. */
+	if (box->style->display != CSS_DISPLAY_TABLE && box->style->display != CSS_DISPLAY_INLINE_TABLE)
+		return box;
+	if (box->table_caption_top == 0 && box->table_caption_bottom == 0)
+		return box;
+
+	/* Copies the box and shifts its top and height to exclude the captions. */
+	*grid = *box;
+	grid->y += box->table_caption_top;
+	trim = box->table_caption_top + box->table_caption_bottom;
+	if (grid->height > trim)
+		grid->height -= trim;
+	else
+		grid->height = 0;
+
+	/* Succeeded: reports the trimmed table grid box. */
+	return grid;
 }
 
 /* Adds a box's borders around its border box, each side in its style. */
@@ -4145,7 +4231,7 @@ list_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_edges(walk, &edges);
 }
@@ -7591,15 +7677,20 @@ list_control(
 		height = bottom - top;
 	}
 
+	/* Outer box shadows go under the control box. */
+	list_shadows(walk, box, 0);
+
 	/* A checkbox or a radio button is drawn as the platform draws one. */
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
 		list_check(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
 	/* So is a slider, in place of its own background and borders. */
 	if (box->control == DOM_CONTROL_RANGE && box->style->appearance != CSS_APPEARANCE_NONE) {
 		list_range_clipped(walk, box, width, height);
+		list_inset_shadows(walk, box, 0);
 		return;
 	}
 
@@ -7623,6 +7714,9 @@ list_control(
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	list_background_image(walk, box, &area, &painting, NULL);
+
+	/* Inset box shadows go over the background and under the borders and text. */
+	list_inset_shadows(walk, box, 0);
 
 	/* The platform's one pixel frame, or the style's borders. */
 	native = list_control_native(box);
@@ -7670,7 +7764,8 @@ list_control_native(
 /*
  * Draws a checkbox or a radio button in the middle of its border box, as
  * large as the shorter side: a white square with a gray frame, filled with
- * blue and marked in white when it is checked, as Chromium's look.
+ * blue and marked in white when checked or indeterminate (a horizontal bar
+ * that overrides checked on checkboxes), and muted gray when disabled.
  */
 static void
 list_check(
@@ -7683,33 +7778,51 @@ list_check(
 	const struct dom_element *element;
 	uint32_t accent;
 	uint32_t fill;
+	uint32_t frame;
+	uint32_t field;
 	layout_unit pixel;
 	layout_unit side;
 	layout_unit mark;
+	layout_unit bar_width;
+	layout_unit bar_height;
 	layout_unit x;
 	layout_unit y;
 	int checked;
+	int indeterminate;
+	int filled;
 	int disabled;
 	int dark;
 
-	/* Whether it is checked. */
+	/* Reads the control's checked, indeterminate and disabled states. */
 	checked = 0;
+	indeterminate = 0;
 	disabled = 0;
 	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)box->node;
 		checked = dom_control_checked(element);
+		if (box->control == DOM_CONTROL_CHECKBOX && element->control != NULL)
+			indeterminate = element->control->indeterminate;
 		disabled = dom_element_disabled(element);
 	}
+	filled = checked || indeterminate;
 
-	/* The colors of the control's color scheme; accent-color fills a checked one that is not disabled, in the scheme whose mark shows on it. */
+	/* Picks the palette for the color scheme, disabled state, and accent-color. */
 	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
-	fill = colors->checked;
-	if (checked && !disabled && box->style->accent_set) {
-		dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
-		colors = &list_control_light;
-		if (dark)
-			colors = &list_control_dark;
-		fill = accent;
+	if (disabled) {
+		fill = colors->disabled_checked;
+		frame = colors->disabled_frame;
+		field = colors->disabled_field;
+	} else {
+		fill = colors->checked;
+		frame = colors->frame;
+		field = colors->field;
+		if (filled && box->style->accent_set) {
+			dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
+			colors = &list_control_light;
+			if (dark)
+				colors = &list_control_dark;
+			fill = accent;
+		}
 	}
 
 	/* The square, however the box was stretched. */
@@ -7717,17 +7830,25 @@ list_check(
 	x = box->x + (width - side) / 2;
 	y = box->y + (height - side) / 2;
 
-	/* The frame and the inside: gray around white, or blue all over when checked. */
+	/* The frame and the inside: gray around field, or filled when checked or indeterminate. */
 	pixel = LAYOUT_UNIT;
-	if (checked) {
+	if (filled) {
 		list_rect(walk, x, y, side, side, fill);
 	} else {
-		list_rect(walk, x, y, side, side, colors->frame);
-		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, colors->field);
+		list_rect(walk, x, y, side, side, frame);
+		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, field);
 	}
 
-	/* A checked control's white mark in its middle, a third of its size. */
-	if (checked) {
+	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a centered square. */
+	if (indeterminate) {
+		bar_width = (side * 3) / 5;
+		bar_height = side / 6;
+		if (bar_height < 2 * pixel && side >= 6 * pixel)
+			bar_height = 2 * pixel;
+		if (bar_height < pixel)
+			bar_height = pixel;
+		list_rect(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, colors->mark);
+	} else if (checked) {
 		mark = side / 3;
 		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}
@@ -12335,7 +12456,7 @@ list_round_borders(
 	for (side = 0; side < 4; side++) {
 		edges.side[side] = box->border[side];
 		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
+		edges.color[side] = list_side_color(box, side);
 	}
 	list_round_edges(walk, &edges, outer);
 }

@@ -307,7 +307,9 @@ buf_sync(
  * taken limit_ms together, or the disk refuses every write, no request is
  * begun any more: only the one under way then goes past the limit.  Blocks a
  * journal pinned are left.  Flushes the disk's cache when anything was
- * written and the writes did not end early.
+ * written and the writes did not end early.  Nothing is asked of a disk that
+ * takes no I/O any more (its medium lost, or it is not live), and what waits
+ * there counts as untried.
  */
 void buf_write_left(struct disk *disk, uint64_t limit_ms, struct buf_left *left);
 /*
@@ -315,7 +317,8 @@ void buf_write_left(struct disk *disk, uint64_t limit_ms, struct buf_left *left)
  * read from the disk again.  A line shared with a neighbouring partition
  * keeps the neighbour's blocks.  Waits for the writes under way and begins
  * none.  Takes the record buf_write_left() filled in: a disk whose last writes
- * or flush failed is not read either.
+ * or flush failed is not read either.  The lines of a disk that takes no I/O
+ * any more are given up too, and nothing of it is read.
  */
 int buf_discard_dirty(struct disk *disk, struct buf_left *left);
 /* Counts the dirty lines of a disk's range, those a journal holds too. */
