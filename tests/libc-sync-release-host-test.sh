@@ -45,7 +45,7 @@ done
 for function in pending_set pending_clear __pthread_robust_unlock; do
 	extract pthread-robust.c $function >>"$WORK/section.inc" || exit 2
 done
-for function in sem_usync_wake sem_unlock sem_post; do
+for function in sem_usync_wake sem_post; do
 	extract semaphore.c $function >>"$WORK/section.inc" || exit 2
 done
 

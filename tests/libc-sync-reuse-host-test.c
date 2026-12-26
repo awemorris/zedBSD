@@ -42,6 +42,8 @@
 /* The library's names for its marks. */
 #define COND_WAITERS		0x80000000U
 #define SEM_MAGIC		0x5a53454dU
+#define SEM_WAITERS_BIT		0x80000000U
+#define SEM_COUNT_MASK		0x7fffffffU
 #define BARRIER_SHARED		1U
 #define BARRIER_DESTROYING	2U
 #define BARRIER_INSIDE		4U
@@ -110,8 +112,6 @@ static void cancel_point(void);
 static uintptr_t cancelable_flag(void);
 static void __attribute__((unused)) sem_usync_wake(struct zed_sem *sem, int pshared);
 static int sem_usync_wait(struct zed_sem *sem, const struct timespec *timeout, clockid_t clock);
-static void sem_lock(struct zed_sem *sem);
-static void sem_unlock(struct zed_sem *sem);
 static int usync_wait_word_flags(volatile uint32_t *address, uint32_t value, const struct timespec *timeout, int pshared);
 static void lock_spin(volatile uint32_t *word);
 static unsigned __attribute__((unused)) test_fetch_sub(unsigned *word, unsigned value);
