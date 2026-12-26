@@ -1404,6 +1404,12 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/* One in a document whose window is gone is marked started. */
+	if (toggle_window == NULL && ns == DOM_NS_NONE && old_value == NULL &&
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SCRIPT) &&
+	    vm_string_equal_ascii(name, "src") && dom_is_connected(&element->node))
+		element->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
 	/* An event handler content attribute's change reaches its handler. */
 	if (handler_type >= 0) {
 		status = bind_handler_attribute_changed(window, element, handler_type, existed);

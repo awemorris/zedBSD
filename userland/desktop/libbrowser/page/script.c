@@ -4667,7 +4667,7 @@ page_run_script_element(
 		return 0;
 	}
 
-	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none, and asks for no file. */
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
 	if ((page->window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;

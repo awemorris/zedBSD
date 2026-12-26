@@ -1153,6 +1153,13 @@ page_import_module(
 		wb_buffer_release(&key);
 		return status;
 	}
+
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts loads none: import()'s promise takes on this one, which never settles. */
+	if ((modules_window(m)->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
+		wb_buffer_release(&key);
+		return vm_promise_new(modules_realm(m), NULL, namespace_object);
+	}
+
 	m->busy++;
 
 	/* import() is trusted as the script that called it is: it was let in by a nonce or 'strict-dynamic'. */

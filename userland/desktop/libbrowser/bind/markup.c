@@ -1389,8 +1389,8 @@ markup_parse_xml(
 /*
  * Marks every script made by the fragment parser as already started, or
  * (started 0) lets each run again when it is inserted; a fragment parser's
- * script is not force-async either way.  Returns 0, or ENOMEM (some scripts
- * are not marked, so the fragment must not be used).
+ * script is not force-async either way.  Returns 0, or ENOMEM (the
+ * caller drops the fragment).
  */
 static int
 markup_mark_scripts(

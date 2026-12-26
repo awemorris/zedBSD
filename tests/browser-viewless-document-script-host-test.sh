@@ -2,7 +2,7 @@
 # Checks on the Linux host which scripts of a document without a window run
 # once they are put into the page: those of an XML document and of its
 # templates do not, those of an HTML document's template do, and a script that
-# gained its src inside such a document does not.
+# gained its src inside such a document, or in that of a removed frame, does not.
 # Last line: browser-viewless-document-script-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-viewless-document-script-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -66,6 +66,18 @@ each('xhtml', function () { return parsed(X, 'application/xhtml+xml'); });
 each('xml', function () { return parsed(X, 'text/xml'); });
 each('response', function () { return read('/xml'); });
 each('html', function () { return parsed(H, 'text/html'); });
+function removed(label, parsed) {
+  var f = document.body.appendChild(document.createElement('iframe'));
+  var w = f.contentWindow, d = w.document, s;
+  if (parsed)
+    d = new w.DOMParser().parseFromString('<body>', 'text/html');
+  s = d.body.appendChild(d.createElement('script'));
+  f.remove();
+  s.setAttribute('src', '/' + label + '.js');
+  document.body.appendChild(s);
+}
+removed('frame', false);
+removed('parsed', true);
 gained('connected', true);
 gained('apart', false);
 var own = document.createElement('template');

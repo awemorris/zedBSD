@@ -37,6 +37,16 @@ RUN = ["classic", "classic.js", "defer.js", "dependency.js", "dynamic.js", "modu
 FRAME = '<!DOCTYPE html><meta charset=utf-8><title>t</title><body><iframe %s srcdoc="%s"></iframe>'
 INNER = "<script>console.log('ran classic')</script><script type=module>console.log('ran module')</script>"
 
+# A document that imports a module in its frame's realm, and tells whether the import settled and that the page loaded.
+IMPORT = """<!DOCTYPE html><meta charset=utf-8><title>t</title><body><iframe id=f %s srcdoc="<p>x</p>"></iframe><script>
+f.onload = function () {
+  function settled() { console.log('ran settled'); }
+  f.contentWindow.console.log = function (text) { console.log(text); };
+  f.contentWindow.eval("import('" + location.origin + "/dynamic.js')").then(settled, settled);
+};
+addEventListener('load', function () { console.log('ran load'); });
+</script>"""
+
 # The path of each document, its policy header, its markup, and the scripts that run in it.
 CASES = {
     "/plain": (None, PAGE, RUN),
@@ -46,6 +56,9 @@ CASES = {
     "/frame-plain": (None, FRAME % ("", INNER), ["classic", "module"]),
     "/frame-scripts": (None, FRAME % ("sandbox=allow-scripts", INNER), ["classic", "module"]),
     "/frame-none": (None, FRAME % ("sandbox", INNER), []),
+    "/import-plain": (None, IMPORT % "", ["dynamic.js", "load", "settled"]),
+    "/import-scripts": (None, IMPORT % "sandbox='allow-same-origin allow-scripts'", ["dynamic.js", "load", "settled"]),
+    "/import-none": (None, IMPORT % "sandbox=allow-same-origin", ["load"]),
     "/frame-inherits": ("sandbox", FRAME % ("", INNER), []),
 }
 
@@ -96,7 +109,7 @@ try:
         check(ran == expected, "%s: ran %s, expected %s" % (path, ran, expected))
 
         # Only a module that runs asks for what it imports.
-        if not expected:
+        if expected in ([], ["load"]):
             check("/dependency.js" not in asked and "/dynamic.js" not in asked, "%s: no import is asked for (%s)" % (path, asked))
 finally:
     server.shutdown()
