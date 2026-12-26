@@ -403,6 +403,9 @@ struct svg_run {
 	/* The elements visited for bounding boxes, and whether the last box or basic shape could not be told (a text has none here). */
 	unsigned long box_visits;
 	int box_unknown;
+	/* When set, svg_reference_box for run->root returns root_box (the CSS-px box of the root clip-path). */
+	int root_clip_box;
+	float root_box[4];
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
 	int fades;
@@ -504,6 +507,9 @@ struct svg_frame {
 	/* The viewport percentage lengths are of (svg_view_width, svg_view_height while it is drawn). */
 	float view_width;
 	float view_height;
+	/* The shown size before shrink (in device pixels when out_width > 0, else CSS pixels). */
+	float shown_width;
+	float shown_height;
 };
 
 /* What the CPU's sink's row composite needs for each row a shape touches (svg_cpu_row). */
@@ -686,6 +692,7 @@ static int svg_image_dashed(const struct dom_node *root);
 static int svg_comment_names_sheet(const struct dom_character_data *comment);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
+static int svg_image_needs_css(const struct dom_node *node, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
 static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const struct dom_element *named, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
 static unsigned svg_template_chain(const struct dom_element *root, const struct dom_element *named, int (*is_kind)(const struct dom_element *element), const struct dom_element **chain);
@@ -741,7 +748,7 @@ static int svg_size(const struct dom_element *svg, int out_width, int out_height
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
-static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
+static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
 static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -781,7 +788,10 @@ page_svg_render(
 	int out_height,
 	const struct page_svg_paint *paint)
 {
-	return svg_render(svg, bitmap, out_width, out_height, 0, 1, paint, paint != NULL ? paint->text : NULL, NULL);
+	float device_scale;
+
+	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
+	return svg_render(svg, bitmap, out_width, out_height, 0, 1, device_scale, paint, paint != NULL ? paint->text : NULL, NULL);
 }
 
 /*
@@ -886,12 +896,14 @@ page_svg_hit(
 	float y)
 {
 	struct svg_run hit;
+	float device_scale;
 
 	memset(&hit, 0, sizeof(hit));
 	hit.hit_mode = 1;
 	hit.hit_x = x;
 	hit.hit_y = y;
-	if (svg_render(svg, NULL, width, height, 0, 0, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
+	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return NULL;
 	return hit.hit;
 }
@@ -1083,6 +1095,8 @@ svg_size(
 	}
 	fit_width = width;
 	fit_height = height;
+	frame->shown_width = fit_width;
+	frame->shown_height = fit_height;
 	width *= shrink;
 	height *= shrink;
 	pixel_width = svg_side(width);
@@ -1254,6 +1268,7 @@ svg_render(
 	int out_height,
 	int stretch,
 	int dashed,
+	float device_scale,
 	const struct page_svg_paint *paint,
 	struct text_system *text_system,
 	struct svg_run *hit)
@@ -1262,7 +1277,19 @@ svg_render(
 	struct svg_run run;
 	struct svg_frame frame;
 	struct svg_matrix matrix;
+	struct svg_matrix clip_matrix;
 	struct svg_style style;
+	struct svg_canvas root_layer;
+	struct svg_canvas root_mask;
+	struct svg_shape root_outline;
+	const struct dom_element *root_clip;
+	const struct css_shape *root_shape;
+	enum svg_rule root_rule;
+	float css_width;
+	float css_height;
+	float saved_width;
+	float saved_height;
+	int standalone;
 	int no_size;
 	int natural_set;
 	int natural_width;
@@ -1337,14 +1364,31 @@ svg_render(
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
 	if (root_opacity > 0.0f || hit != NULL) {
-		const struct dom_element *root_clip;
-
+		run.root = svg;
+		standalone = svg->node.document != NULL && svg->node.parent == &svg->node.document->node;
 		root_clip = NULL;
-		if (hit == NULL && svg->node.document != NULL && svg->node.parent == &svg->node.document->node)
+		root_shape = NULL;
+		if (hit == NULL && (stretch || standalone)) {
 			root_clip = svg_effect_of(&run, svg, style.css, "clip-path", "clipPath");
-		if (root_clip != NULL && svg_layers_allowed(&canvas, 2)) {
-			struct svg_canvas root_layer;
-			struct svg_canvas root_mask;
+			if (stretch && root_clip == NULL && style.css != NULL && style.css->clip_url == NULL)
+				root_shape = style.css->clip_shape;
+		}
+		if ((root_clip != NULL || root_shape != NULL) && svg_layers_allowed(&canvas, 2)) {
+			/* Root clip-path resolves in the shown CSS-pixel box, scaled to bitmap pixels. */
+			if (device_scale <= 0.0f)
+				device_scale = 1.0f;
+			css_width = out_width > 0 && out_height > 0 ? frame.shown_width / device_scale : frame.shown_width;
+			css_height = out_width > 0 && out_height > 0 ? frame.shown_height / device_scale : frame.shown_height;
+			if (!(css_width > 0.0f))
+				css_width = (float)pixel_width;
+			if (!(css_height > 0.0f))
+				css_height = (float)pixel_height;
+			clip_matrix.a = (float)pixel_width / css_width;
+			clip_matrix.b = 0.0f;
+			clip_matrix.c = 0.0f;
+			clip_matrix.d = (float)pixel_height / css_height;
+			clip_matrix.e = 0.0f;
+			clip_matrix.f = 0.0f;
 
 			error = canvas.sink->apart(&root_layer, &canvas);
 			if (error == 0) {
@@ -1354,15 +1398,33 @@ svg_render(
 			}
 			if (error == 0) {
 				error = svg_walk(&root_layer, &svg->node, &matrix, &style, 0);
+				saved_width = svg_view_width;
+				saved_height = svg_view_height;
+				svg_view_width = css_width;
+				svg_view_height = css_height;
+				run.root_clip_box = 1;
+				run.root_box[0] = 0.0f;
+				run.root_box[1] = 0.0f;
+				run.root_box[2] = css_width;
+				run.root_box[3] = css_height;
+				run.box_unknown = 0;
+				if (error == 0 && root_clip != NULL) {
+					error = svg_clip_content(&root_mask, root_clip, svg, &clip_matrix, &style, 0);
+				} else if (error == 0 && root_shape != NULL) {
+					memset(&root_outline, 0, sizeof(root_outline));
+					error = svg_clip_shape_build(&run, svg, &style, root_shape, &clip_matrix, &root_outline, &root_rule);
+					if (error == 0 && !run.box_unknown && root_outline.count > 0U)
+						error = svg_fill(&root_mask, &root_outline, 0xffffffffU, 1.0f, root_rule);
+					free(root_outline.points);
+				}
+				run.root_clip_box = 0;
+				svg_view_width = saved_width;
+				svg_view_height = saved_height;
 				if (error == 0)
-					error = svg_clip_content(&root_mask, root_clip, svg, &matrix, &style, 0);
-				if (error == 0)
-					error = canvas.sink->join(&canvas, &root_layer, &root_mask, 1.0f);
+					error = canvas.sink->join(&canvas, &root_layer, run.box_unknown ? NULL : &root_mask, 1.0f);
 				canvas.sink->drop(&root_layer);
 				canvas.sink->drop(&root_mask);
 			}
-		} else if (root_clip != NULL) {
-			error = 0;
 		} else {
 			error = svg_walk(&canvas, &svg->node, &matrix, &style, 0);
 		}
@@ -6154,8 +6216,16 @@ svg_reference_box(
 	int error;
 
 	has = 0;
-	if (run != NULL)
+	if (run != NULL) {
 		run->box_unknown = 0;
+		if (run->root_clip_box && element == run->root) {
+			box[0] = run->root_box[0];
+			box[1] = run->root_box[1];
+			box[2] = run->root_box[2];
+			box[3] = run->root_box[3];
+			return box[2] > 0.0f && box[3] > 0.0f;
+		}
+	}
 	error = svg_reference_box_walk(run, element, NULL, style, with_stroke, box, &has, 0);
 	if (error != 0 || !has)
 		return 0;
@@ -8098,16 +8168,24 @@ svg_image_render(
 	struct css_engine *engine;
 	struct css_style *styles;
 	struct dom_node *up;
+	float device_scale;
 	int count;
 	int index;
 	int error;
 
-	/* Without a sheet, the attributes alone. */
+	device_scale = page != NULL && page->device_scale > 0.0 ? (float)page->device_scale : 1.0f;
+
+	/* Without a sheet (and without any basic-shape clip-path in a style attribute), the attributes alone. */
 	engine = NULL;
 	error = svg_image_sheets(page, &svg->node.document->node, &engine, 0);
+	if (error == 0 && engine == NULL && svg_image_needs_css(&svg->node, 0)) {
+		error = css_engine_create(&engine, page->heap);
+		if (error == 0)
+			css_engine_set_color_scheme(engine, page->dark);
+	}
 	if (error != 0 || engine == NULL) {
 		css_engine_destroy(engine);
-		return error != 0 ? error : svg_render(svg, bitmap, width, height, 1, dashed, NULL, &page->text, NULL);
+		return error != 0 ? error : svg_render(svg, bitmap, width, height, 1, dashed, device_scale, NULL, &page->text, NULL);
 	}
 
 	/* The root's style, from the document's element down to it. */
@@ -8138,11 +8216,51 @@ svg_image_render(
 		paint.font_weight = styles[0].font_weight;
 		paint.monospace = styles[0].generic_family == CSS_FAMILY_MONOSPACE;
 		paint.text = &page->text;
-		error = svg_render(svg, bitmap, width, height, 1, dashed, &paint, &page->text, NULL);
+		error = svg_render(svg, bitmap, width, height, 1, dashed, device_scale, &paint, &page->text, NULL);
 	}
 	free(styles);
 	css_engine_destroy(engine);
 	return error;
+}
+
+/* Tells whether an SVG image without style sheets has a basic-shape clip-path in any element's style attribute. */
+static int
+svg_image_needs_css(
+	const struct dom_node *node,
+	int depth)
+{
+	const struct dom_element *element;
+	const struct dom_node *child;
+	struct wb_buffer buffer;
+	const char *value;
+	int needs;
+
+	if (depth > SVG_DEPTH)
+		return 0;
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_SVG) {
+			wb_buffer_init(&buffer);
+			value = svg_style_declaration(element, "clip-path", &buffer);
+			needs = 0;
+			if (value != NULL) {
+				while (*value == ' ' || *value == '\t' || *value == '\n' || *value == '\r' || *value == '\f')
+					value++;
+				if (*value != '\0' &&
+				    strncasecmp(value, "none", 4) != 0 &&
+				    strncasecmp(value, "url(", 4) != 0)
+					needs = 1;
+			}
+			wb_buffer_release(&buffer);
+			if (needs)
+				return 1;
+		}
+	}
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (svg_image_needs_css(child, depth + 1))
+			return 1;
+	}
+	return 0;
 }
 
 /* Adds the sheets of the style elements of an SVG image's document, in tree order, to an engine made at the first one. */
@@ -9648,8 +9766,12 @@ page_svg_record(
 	struct svg_canvas canvas;
 	struct svg_run run;
 	struct svg_frame frame;
+	struct svg_matrix clip_matrix;
 	struct svg_style style;
 	struct svg_record record;
+	struct svg_canvas root_layer;
+	struct svg_canvas root_mask;
+	const struct dom_element *root_clip;
 	struct page_svg_picture *made;
 	struct page_svg_shape *shapes;
 	uint64_t area;
@@ -9657,6 +9779,11 @@ page_svg_record(
 	size_t index;
 	size_t count;
 	float root_opacity;
+	float device_scale;
+	float css_width;
+	float css_height;
+	float saved_width;
+	float saved_height;
 	uint32_t alpha_byte;
 	int error;
 
@@ -9699,14 +9826,24 @@ page_svg_record(
 	style.opacity = 1.0f;
 	error = 0;
 	if (!svg_draws_nothing(svg) && root_opacity > 0.0f) {
-		const struct dom_element *root_clip;
-
+		run.root = svg;
 		root_clip = NULL;
 		if (svg->node.document != NULL && svg->node.parent == &svg->node.document->node)
 			root_clip = svg_effect_of(&run, svg, style.css, "clip-path", "clipPath");
 		if (root_clip != NULL && svg_layers_allowed(&canvas, 2)) {
-			struct svg_canvas root_layer;
-			struct svg_canvas root_mask;
+			device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
+			css_width = width > 0 && height > 0 ? frame.shown_width / device_scale : frame.shown_width;
+			css_height = width > 0 && height > 0 ? frame.shown_height / device_scale : frame.shown_height;
+			if (!(css_width > 0.0f))
+				css_width = (float)frame.pixel_width;
+			if (!(css_height > 0.0f))
+				css_height = (float)frame.pixel_height;
+			clip_matrix.a = (float)frame.pixel_width / css_width;
+			clip_matrix.b = 0.0f;
+			clip_matrix.c = 0.0f;
+			clip_matrix.d = (float)frame.pixel_height / css_height;
+			clip_matrix.e = 0.0f;
+			clip_matrix.f = 0.0f;
 
 			error = canvas.sink->apart(&root_layer, &canvas);
 			if (error == 0) {
@@ -9716,14 +9853,27 @@ page_svg_record(
 			}
 			if (error == 0) {
 				error = svg_walk(&root_layer, &svg->node, &frame.matrix, &style, 0);
+				saved_width = svg_view_width;
+				saved_height = svg_view_height;
+				svg_view_width = css_width;
+				svg_view_height = css_height;
+				run.root_clip_box = 1;
+				run.root_box[0] = 0.0f;
+				run.root_box[1] = 0.0f;
+				run.root_box[2] = css_width;
+				run.root_box[3] = css_height;
+				run.box_unknown = 0;
 				if (error == 0)
-					error = svg_clip_content(&root_mask, root_clip, svg, &frame.matrix, &style, 0);
+					error = svg_clip_content(&root_mask, root_clip, svg, &clip_matrix, &style, 0);
+				run.root_clip_box = 0;
+				svg_view_width = saved_width;
+				svg_view_height = saved_height;
 				if (error == 0)
-					error = canvas.sink->join(&canvas, &root_layer, &root_mask, 1.0f);
+					error = canvas.sink->join(&canvas, &root_layer, run.box_unknown ? NULL : &root_mask, 1.0f);
 				canvas.sink->drop(&root_layer);
 				canvas.sink->drop(&root_mask);
 			}
-		} else if (root_clip == NULL) {
+		} else {
 			error = svg_walk(&canvas, &svg->node, &frame.matrix, &style, 0);
 		}
 	}
