@@ -11,19 +11,21 @@
  * mapping: a file that holds every row of the buffer is copied, whatever the
  * padding after its last row, also one that grew after the pool was made; one
  * that is shorter is the client's protocol error and leaves no image; one that
- * gets shorter while the rows are copied is answered once, ends the copy and
- * makes the pool unusable; a fault that is not the copy's, and a signal sent
- * to the program, end it as before; a descriptor that is not a readable
- * regular file is not taken as a pool.
+ * runs short during the copy is answered once, ends the copy and makes the
+ * pool unusable; a fault that is not the copy's, and a signal sent to the
+ * program, end it as before; a descriptor that is not a readable regular file
+ * of ordinary pages is not taken as a pool.
  *
  * The image is plain memory here, and what the copy calls of the compositor
- * is stood in for.  The size check is followed by a cut of the file when a
- * case asks, and the handler's replacements of pages are counted.
+ * is stood in for.  A case may ask for a file that runs short during the
+ * copy, and the handler's replacements of pages are counted.
  *
  * tests/wayland-shm-read-host-test.sh builds and runs it.
  */
 
+#include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <sys/mman.h>
@@ -57,10 +59,14 @@ static unsigned checks;
 static unsigned errors_told;
 static unsigned releases_told;
 
-/* The pages replaced by the handler (its calls of mmap), and the length the next size check cuts the file to (cut_asked). */
+/* The pages replaced by the handler (its calls of mmap), and where and how long the last replacement was. */
 static volatile sig_atomic_t replaced;
-static uint64_t cut_to;
-static int cut_asked;
+static volatile uintptr_t replaced_start;
+static volatile size_t replaced_length;
+
+/* When short_asked, the file is short_to bytes by the time the rows of the next copy are read. */
+static uint64_t short_to;
+static int short_asked;
 
 static void need(int holds, const char *what);
 static unsigned char file_byte(uint64_t offset);
@@ -68,14 +74,29 @@ static int file_make(uint64_t length);
 static void pool_make(struct kwl_pool *pool, uint64_t file_length, size_t size, const char *name);
 static void pool_done(struct kwl_pool *pool);
 static void copy_case(const char *name, uint32_t offset, uint32_t width, uint32_t height, uint32_t stride, int32_t first, int32_t last, uint64_t short_by, int expected);
-static void cut_case(const char *name, uint32_t width, uint32_t height, uint64_t cut_length, uint32_t rows_whole);
+static void short_during_case(const char *name, uint32_t width, uint32_t height, uint64_t length, uint32_t rows_whole);
+static void widest_case(const char *name, uint32_t offset, uint64_t length);
+static void uncovered_case(void);
 static void grow_case(void);
 static void upload_case(const char *name, uint32_t width, uint64_t short_by, int broken, int expected_error);
+static void upload_two_case(void);
 static void resize_case(void);
 static void check_case(void);
-static void signal_case(const char *name, int kind, int expected_signal, int expected_status);
-static void signal_child(int kind);
+static void signal_case(const char *name, void (*run)(void), int expected_signal, int expected_status);
+static void child_guard(uint32_t width);
+static const unsigned char *child_missing(size_t length);
+static void child_outside_copy(void);
+static void child_sent(void);
+static void child_former_handler(void);
+static void child_outside_row(void);
+static void child_other_thread(void);
+static void child_second(void);
+static void child_sent_bus_copying(void);
+static void child_sent_segv_copying(void);
+static void child_unmapped_row(void);
+static void *read_byte(void *address);
 static void fault_own(int number);
+static void fault_after_first(int number);
 
 /* Stands in for the compositor's calls that the copy makes. */
 int
@@ -187,9 +208,19 @@ main(
 	void)
 {
 	/* Faults that are not a copy's end as they did before, checked in children before this program sets its own guard. */
-	signal_case("a fault outside a copy", 0, SIGBUS, 0);
-	signal_case("a sent signal", 1, SIGBUS, 0);
-	signal_case("a former handler", 2, 0, 42);
+	signal_case("a fault outside a copy", child_outside_copy, SIGBUS, 0);
+	signal_case("a sent signal", child_sent, SIGBUS, 0);
+	signal_case("a former handler", child_former_handler, 0, 42);
+
+	/* And those during a copy that are not the copied row's, or one more than the first. */
+	signal_case("a fault beside the copied row", child_outside_row, SIGBUS, 0);
+	signal_case("a fault of another thread", child_other_thread, SIGBUS, 0);
+	signal_case("a second fault in one copy", child_second, 0, 42);
+	signal_case("a sent SIGBUS during a copy", child_sent_bus_copying, SIGBUS, 0);
+	signal_case("a sent SIGSEGV during a copy", child_sent_segv_copying, SIGSEGV, 0);
+
+	/* A row with no mapping is answered, and the interrupted code keeps its errno. */
+	signal_case("a row without a mapping", child_unmapped_row, 0, 9);
 
 	/* The guard, with a widest row that lets the wide cases through. */
 	kwl_shm_guard_open(32768U);
@@ -212,16 +243,24 @@ main(
 	/* A file that grew after the pool was made. */
 	grow_case();
 
-	/* The file cut after its size was looked at: at a row's end, in its middle and all of it. */
-	cut_case("cut, the end of a row", 3000U, 4U, 4096U, 0U);
-	cut_case("cut, after two rows", 1024U, 8U, 2U * 4096U, 2U);
-	cut_case("cut, the whole file", 3000U, 4U, 0U, 0U);
+	/* A file that runs short during the copy: the end of a row missing, the rows after two, all of them. */
+	short_during_case("short during the copy, the end of a row", 3000U, 4U, 4096U, 0U);
+	short_during_case("short during the copy, after two rows", 1024U, 8U, 2U * 4096U, 2U);
+	short_during_case("short during the copy, the whole file", 3000U, 4U, 0U, 0U);
+
+	/* The widest rows, at the last byte of a page: the replacement stays in the pool's mapping. */
+	widest_case("short during the copy, widest rows, the whole file", 4095U, 0U);
+	widest_case("short during the copy, widest rows, after the first", 4095U, 4095U + 32768U * 4U);
+
+	/* A row the stand-in pages cannot cover is not read. */
+	uncovered_case();
 
 	/* The whole way from a committed buffer to the image and the release. */
 	upload_case("whole file", 64U, 0U, 0, 0);
 	upload_case("short file", 64U, 1U, 0, 1);
 	upload_case("unusable pool", 64U, 0U, 1, 1);
 	upload_case("too wide", 32769U, 0U, 0, 1);
+	upload_two_case();
 
 	/* A pool grown with resize, and what is taken as one. */
 	resize_case();
@@ -250,21 +289,21 @@ need(
 	printf("FAIL %s\n", what);
 }
 
-/* The size check, followed by the cut a case asked for. */
+/* The size check; for a case that asks, the file has run short by the time the rows are read. */
 static int
 test_fstat(
 	int descriptor,
 	struct stat *status)
 {
 	int result;
-	int cut;
+	int shortened;
 
-	/* The real check, whose answer is the size before the cut. */
+	/* The real check, whose answer is the size as it was. */
 	result = fstat(descriptor, status);
-	if (cut_asked) {
-		cut_asked = 0;
-		cut = ftruncate(descriptor, (off_t)cut_to);
-		if (cut != 0)
+	if (short_asked) {
+		short_asked = 0;
+		shortened = ftruncate(descriptor, (off_t)short_to);
+		if (shortened != 0)
 			result = -1;
 	}
 
@@ -285,8 +324,13 @@ test_mmap(
 	void *mapped;
 
 	/* Only the handler maps at a fixed address. */
-	if ((flags & MAP_FIXED) != 0)
+	if ((flags & MAP_FIXED) != 0) {
 		replaced++;
+		replaced_start = (uintptr_t)address;
+		replaced_length = length;
+	}
+
+	/* The real call. */
 	mapped = mmap(address, length, prot, flags, descriptor, offset);
 	return mapped;
 }
@@ -436,16 +480,16 @@ pool_done(
 }
 
 /*
- * Copies a buffer of rows of width pixels whose file is cut to cut_length bytes
- * after its size was looked at.  The rows_whole rows before the cut are copied,
+ * Copies a buffer of rows of width pixels whose file runs short during the
+ * copy, holding length bytes.  The rows_whole rows it still holds are copied,
  * the copy ends at the next with one replacement, and the pool is unusable.
  */
 static void
-cut_case(
+short_during_case(
 	const char *name,
 	uint32_t width,
 	uint32_t height,
-	uint64_t cut_length,
+	uint64_t length,
 	uint32_t rows_whole)
 {
 	struct kwl_pool pool;
@@ -478,9 +522,9 @@ cut_case(
 	need(image != NULL, name);
 	memset(image, TEST_UNWRITTEN, pitch * height);
 
-	/* The copy, the file cut after the check. */
-	cut_to = cut_length;
-	cut_asked = 1;
+	/* A copy during which the file runs short. */
+	short_to = length;
+	short_asked = 1;
 	replaced = 0;
 	(void)clock_gettime(CLOCK_MONOTONIC, &before);
 	error = pool_copy_rows(&shm, 0, (int32_t)height, image, pitch);
@@ -493,7 +537,7 @@ cut_case(
 	need(replaced == 1, name);
 	need(pool.broken == 1U, name);
 
-	/* The rows before the cut hold the file's bytes, those after the faulted one were not touched. */
+	/* The rows still held have the file's bytes, those after the faulted one were not touched. */
 	wrong = 0;
 	for (y = 0U; y < rows_whole; y++) {
 		for (x = 0U; x < stride; x++) {
@@ -508,6 +552,122 @@ cut_case(
 			untouched = 0;
 	}
 	need(untouched, name);
+
+	/* The case is done with. */
+	free(image);
+	pool_done(&pool);
+}
+
+/*
+ * Copies two rows of the widest buffer from offset in a pool between two other
+ * mappings, the file running short during the copy to length bytes.  The one
+ * replacement lies in the pool's own mapping, and the others are untouched.
+ */
+static void
+widest_case(
+	const char *name,
+	uint32_t offset,
+	uint64_t length)
+{
+	struct kwl_pool pool;
+	struct kwl_shm_buffer shm;
+	unsigned char *around;
+	unsigned char *image;
+	uint64_t needed;
+	size_t page;
+	size_t rounded;
+	size_t index;
+	uint32_t stride;
+	int untouched;
+	int result;
+	int error;
+
+	/* Two rows of the widest width, one after another. */
+	page = (size_t)sysconf(_SC_PAGESIZE);
+	stride = 32768U * 4U;
+	needed = (uint64_t)offset + (uint64_t)stride * 2U;
+	rounded = ((size_t)needed + page - 1U) & ~(page - 1U);
+
+	/* A page of 0x77 before the pool's mapping and one right after it. */
+	around = mmap(NULL, rounded + 2U * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	need(around != MAP_FAILED, name);
+	if (around == MAP_FAILED)
+		return;
+	memset(around, 0x77, rounded + 2U * page);
+
+	/* The pool between them. */
+	memset(&pool, 0, sizeof(pool));
+	pool.fd = file_make(needed);
+	need(pool.fd >= 0, name);
+	pool.size = (size_t)needed;
+	pool.map = mmap(around + page, pool.size, PROT_READ, MAP_SHARED | MAP_FIXED, pool.fd, 0);
+	need(pool.map == around + page, name);
+	shm.pool = &pool;
+	shm.offset = offset;
+	shm.width = 32768U;
+	shm.height = 2U;
+	shm.stride = stride;
+	shm.format = KWL_SHM_ARGB8888;
+	image = malloc((size_t)stride * 2U);
+	need(image != NULL, name);
+
+	/* A copy during which the file runs short. */
+	short_to = length;
+	short_asked = 1;
+	replaced = 0;
+	error = pool_copy_rows(&shm, 0, 2, image, stride);
+	need(error == EIO, name);
+	need(replaced == 1, name);
+	need(pool.broken == 1U, name);
+
+	/* The replacement is no longer than the stand-in pages, and within the pool's mapping. */
+	need(replaced_length <= shm_spare_size, name);
+	need(replaced_start >= (uintptr_t)pool.map, name);
+	need(replaced_start + replaced_length <= (uintptr_t)around + page + rounded, name);
+
+	/* The mappings beside it still hold their bytes. */
+	untouched = 1;
+	for (index = 0U; index < page; index++) {
+		if (around[index] != 0x77U || around[page + rounded + index] != 0x77U)
+			untouched = 0;
+	}
+	need(untouched, name);
+
+	/* The case is done with. */
+	free(image);
+	result = munmap(around, rounded + 2U * page);
+	need(result == 0, name);
+	close(pool.fd);
+}
+
+/* A row longer than the stand-in pages can cover gives the error, with nothing read. */
+static void
+uncovered_case(
+	void)
+{
+	struct kwl_pool pool;
+	struct kwl_shm_buffer shm;
+	unsigned char *image;
+	int error;
+
+	/* A whole file of two rows of 40000 pixels, wider than the guard was opened for. */
+	pool_make(&pool, 40000U * 4U * 2U, 40000U * 4U * 2U, "uncovered row");
+	shm.pool = &pool;
+	shm.offset = 0U;
+	shm.width = 40000U;
+	shm.height = 2U;
+	shm.stride = 40000U * 4U;
+	shm.format = KWL_SHM_ARGB8888;
+	image = calloc(2U, 40000U * 4U);
+	need(image != NULL, "uncovered row");
+
+	/* Nothing is copied, and the pool is not at fault. */
+	replaced = 0;
+	error = pool_copy_rows(&shm, 0, 2, image, 40000U * 4U);
+	need(error == EIO, "uncovered row");
+	need(image[0] == 0U && image[40000U * 4U * 2U - 1U] == 0U, "uncovered row not read");
+	need(replaced == 0, "uncovered row");
+	need(pool.broken == 0U, "uncovered row");
 
 	/* The case is done with. */
 	free(image);
@@ -651,6 +811,89 @@ upload_case(
 	pool_done(&pool);
 }
 
+/*
+ * Commits two buffers of one client, the first one's file running short during
+ * the copy: the client gets one error, and its second surface is not copied.
+ */
+static void
+upload_two_case(
+	void)
+{
+	static struct kwl_server server;
+	static struct kwl_compose compose;
+	static struct kwl_client client;
+	static struct kwl_object surfaces[2];
+	static struct kwl_object buffers[2];
+	static struct kwl_shm_buffer shm[2];
+	static struct kwl_pool pools[2];
+	struct kwl_import *images[2];
+	unsigned char *maps[2];
+	unsigned index;
+	int error;
+
+	/* Two surfaces of one client, each with a buffer of 64 by 32 pixels and its image. */
+	server.compose = &compose;
+	server.clients = &client;
+	client.objects = &surfaces[0];
+	surfaces[0].next = &surfaces[1];
+	for (index = 0U; index < 2U; index++) {
+		pool_make(&pools[index], 64U * 4U * 32U, 64U * 4U * 32U, "two surfaces");
+		shm[index].pool = &pools[index];
+		shm[index].offset = 0U;
+		shm[index].width = 64U;
+		shm[index].height = 32U;
+		shm[index].stride = 64U * 4U;
+		shm[index].format = KWL_SHM_ARGB8888;
+		images[index] = calloc(1, sizeof(*images[index]));
+		need(images[index] != NULL, "two surfaces");
+		maps[index] = calloc(32U, 64U * 4U);
+		need(maps[index] != NULL, "two surfaces");
+		images[index]->map = maps[index];
+		images[index]->row_pitch = 64U * 4U;
+		images[index]->width = 64U;
+		images[index]->height = 32U;
+		surfaces[index].kind = KWL_SURFACE;
+		surfaces[index].client = &client;
+		surfaces[index].shm_upload = 1;
+		surfaces[index].shm_image = images[index];
+		surfaces[index].current = &buffers[index];
+		buffers[index].kind = KWL_BUFFER;
+		buffers[index].client = &client;
+		buffers[index].shm = &shm[index];
+		buffers[index].busy = 1;
+	}
+
+	/* The pass, the first copy's file running short during it. */
+	short_to = 0U;
+	short_asked = 1;
+	replaced = 0;
+	errors_told = 0U;
+	releases_told = 0U;
+	error = kwl_shm_upload(&server);
+	need(error == 0, "two surfaces");
+
+	/* One error, the first surface left with no image, nothing released. */
+	need(errors_told == 1U, "two surfaces");
+	need(replaced == 1, "two surfaces");
+	need(releases_told == 0U, "two surfaces");
+	need(pools[0].broken == 1U, "two surfaces");
+	need(surfaces[0].shm_upload == 0, "two surfaces");
+	need(surfaces[0].shm_image == NULL, "two surfaces");
+
+	/* The second is as it was: not copied, its buffer not released. */
+	need(surfaces[1].shm_upload == 1, "two surfaces, the second skipped");
+	need(surfaces[1].shm_image == images[1], "two surfaces, the second skipped");
+	need(maps[1][0] == 0U, "two surfaces, the second skipped");
+	need(buffers[1].busy == 1, "two surfaces, the second skipped");
+
+	/* The case is done with. */
+	free(images[1]);
+	for (index = 0U; index < 2U; index++) {
+		free(maps[index]);
+		pool_done(&pools[index]);
+	}
+}
+
 /* A pool grown with resize is copied from its new mapping, and an unusable one stays so. */
 static void
 resize_case(
@@ -736,16 +979,26 @@ check_case(
 	need(result == EPROTO, "pipe refused");
 	close(ends[0]);
 	close(ends[1]);
+
+	/* A file of huge pages, where the host can make one. */
+	descriptor = memfd_create("huge", MFD_HUGETLB);
+	if (descriptor < 0) {
+		printf("     a file of huge pages: skipped (errno %d)\n", errno);
+		return;
+	}
+	result = pool_file_check(descriptor);
+	need(result == EPROTO, "huge pages refused");
+	close(descriptor);
 }
 
 /*
- * Runs signal_child(kind) in a child and checks that it ends by expected_signal,
- * or, when that is 0, exits with expected_status.
+ * Runs run in a child and checks that it ends by expected_signal, or, when
+ * that is 0, exits with expected_status.
  */
 static void
 signal_case(
 	const char *name,
-	int kind,
+	void (*run)(void),
 	int expected_signal,
 	int expected_status)
 {
@@ -753,10 +1006,16 @@ signal_case(
 	pid_t waited;
 	int status;
 
-	/* The child, which ends by a signal or an exit of its own. */
+	/* What is printed so far is not the child's to print again. */
+	(void)fflush(stdout);
+
+	/* The child, which ends by a signal or an exit of its own; one that does not end ends by the alarm. */
 	child = fork();
 	if (child == 0) {
-		signal_child(kind);
+		(void)alarm(10U);
+		(void)signal(SIGBUS, SIG_DFL);
+		(void)signal(SIGSEGV, SIG_DFL);
+		run();
 		_exit(1);
 	}
 	need(child > 0, name);
@@ -772,46 +1031,228 @@ signal_case(
 		need(WIFEXITED(status) && WEXITSTATUS(status) == expected_status, name);
 }
 
-/*
- * A process with the guard open and no copy under way: kind 0 reads a mapping
- * past its file's end, 1 sends itself SIGBUS, 2 reads as 0 with a handler of
- * its own set before the guard.
- */
+/* Opens the guard in a child. */
 static void
-signal_child(
-	int kind)
+child_guard(
+	uint32_t width)
 {
-	const volatile unsigned char *map;
-	unsigned char byte;
-	int descriptor;
-
-	/* A child that does not end ends by this. */
-	(void)alarm(10U);
-
-	/* The former action: the default, or a handler of its own. */
-	(void)signal(SIGBUS, SIG_DFL);
-	(void)signal(SIGSEGV, SIG_DFL);
-	if (kind == 2)
-		(void)signal(SIGBUS, fault_own);
-	kwl_shm_guard_open(1024U);
+	/* A child without the guard has nothing to check. */
+	kwl_shm_guard_open(width);
 	if (shm_spare_fd < 0)
 		_exit(3);
+}
 
-	/* The signal sent. */
-	if (kind == 1) {
-		(void)raise(SIGBUS);
-		_exit(4);
-	}
+/* Returns length bytes of a mapping whose file holds none of them. */
+static const unsigned char *
+child_missing(
+	size_t length)
+{
+	void *map;
+	int descriptor;
 
-	/* The read past the end of an empty file. */
+	/* An empty file, mapped. */
 	descriptor = memfd_create("empty", 0);
 	if (descriptor < 0)
 		_exit(5);
-	map = mmap(NULL, 4096U, PROT_READ, MAP_SHARED, descriptor, 0);
+	map = mmap(NULL, length, PROT_READ, MAP_SHARED, descriptor, 0);
 	if (map == MAP_FAILED)
 		_exit(6);
-	byte = map[0];
-	_exit(7 + byte);
+	return map;
+}
+
+/* No copy under way. */
+static void
+child_outside_copy(
+	void)
+{
+	const unsigned char *map;
+
+	/* The guard is open, and no row armed. */
+	child_guard(1024U);
+	map = child_missing(4096U);
+	(void)read_byte((void *)map);
+}
+
+/* A signal sent to the program, no copy under way. */
+static void
+child_sent(
+	void)
+{
+	/* The signal is not the copy's. */
+	child_guard(1024U);
+	(void)raise(SIGBUS);
+}
+
+/* A handler of its own set before the guard takes what is not a copy's. */
+static void
+child_former_handler(
+	void)
+{
+	const unsigned char *map;
+
+	/* The former handler is kept by the guard. */
+	(void)signal(SIGBUS, fault_own);
+	child_guard(1024U);
+	map = child_missing(4096U);
+	(void)read_byte((void *)map);
+}
+
+/* A row of one page is being copied; the fault is on the next page. */
+static void
+child_outside_row(
+	void)
+{
+	const unsigned char *map;
+	size_t page;
+	int error;
+
+	/* A row on the first of two pages is armed. */
+	child_guard(1024U);
+	page = (size_t)sysconf(_SC_PAGESIZE);
+	map = child_missing(2U * page);
+	shm_guard_begin();
+	error = shm_guard_row(map, 8U);
+	if (error != 0)
+		_exit(4);
+
+	/* The second page is not the row's. */
+	(void)read_byte((void *)(map + page));
+}
+
+/* The fault is in the copied row's pages, but of another thread. */
+static void
+child_other_thread(
+	void)
+{
+	const unsigned char *map;
+	pthread_t thread;
+	int error;
+
+	/* A row is armed on this thread. */
+	child_guard(1024U);
+	map = child_missing(4096U);
+	shm_guard_begin();
+	error = shm_guard_row(map, 8U);
+	if (error != 0)
+		_exit(4);
+
+	/* Another thread has the fault. */
+	error = pthread_create(&thread, NULL, read_byte, (void *)map);
+	if (error != 0)
+		_exit(7);
+	(void)pthread_join(thread, NULL);
+}
+
+/* The first fault of a copy is answered; a second one goes to the former handler, which tells the two apart. */
+static void
+child_second(
+	void)
+{
+	const unsigned char *map;
+	int error;
+
+	/* The first fault, answered. */
+	(void)signal(SIGBUS, fault_after_first);
+	child_guard(1024U);
+	map = child_missing(4096U);
+	shm_guard_begin();
+	error = shm_guard_row(map, 8U);
+	if (error != 0)
+		_exit(4);
+	(void)read_byte((void *)map);
+	if (replaced != 1 || shm_guard_faulted == 0)
+		_exit(8);
+
+	/* The second, on another row of the same copy. */
+	map = child_missing(4096U);
+	error = shm_guard_row(map, 8U);
+	if (error != 0)
+		_exit(4);
+	(void)read_byte((void *)map);
+}
+
+/* A SIGBUS sent while a row is copied is not taken as the row's. */
+static void
+child_sent_bus_copying(
+	void)
+{
+	const unsigned char *map;
+	int error;
+
+	/* A row is armed, and the signal sent. */
+	child_guard(1024U);
+	map = child_missing(4096U);
+	shm_guard_begin();
+	error = shm_guard_row(map, 8U);
+	if (error != 0)
+		_exit(4);
+	(void)raise(SIGBUS);
+}
+
+/* The same for a SIGSEGV. */
+static void
+child_sent_segv_copying(
+	void)
+{
+	const unsigned char *map;
+	int error;
+
+	/* A row is armed, and the signal sent. */
+	child_guard(1024U);
+	map = child_missing(4096U);
+	shm_guard_begin();
+	error = shm_guard_row(map, 8U);
+	if (error != 0)
+		_exit(4);
+	(void)kill(getpid(), SIGSEGV);
+}
+
+/* A row whose pages have no mapping is answered with zeros, and errno stays. */
+static void
+child_unmapped_row(
+	void)
+{
+	unsigned char *map;
+	unsigned char *value;
+	size_t page;
+	int error;
+
+	/* A page whose mapping is taken away. */
+	child_guard(1024U);
+	page = (size_t)sysconf(_SC_PAGESIZE);
+	map = mmap(NULL, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (map == MAP_FAILED)
+		_exit(6);
+	error = munmap(map, page);
+	if (error != 0)
+		_exit(6);
+
+	/* It is armed as a row is. */
+	shm_guard_begin();
+	error = shm_guard_row(map, 8U);
+	if (error != 0)
+		_exit(4);
+
+	/* The read is answered with a zero, and errno is as it was. */
+	errno = EDOM;
+	value = read_byte(map);
+	if (value == NULL && shm_guard_faulted != 0 && errno == EDOM)
+		_exit(9);
+}
+
+/* Reads the byte at address; returns NULL for a zero, the address for any other. */
+static void *
+read_byte(
+	void *address)
+{
+	const volatile unsigned char *byte;
+	unsigned char value;
+
+	byte = address;
+	value = *byte;
+	if (value == 0U)
+		return NULL;
+	return address;
 }
 
 /* A handler the program had before the guard. */
@@ -821,4 +1262,15 @@ fault_own(
 {
 	(void)number;
 	_exit(42);
+}
+
+/* The former handler of child_second: 42 for a fault after one that was answered. */
+static void
+fault_after_first(
+	int number)
+{
+	(void)number;
+	if (replaced == 1)
+		_exit(42);
+	_exit(43);
 }

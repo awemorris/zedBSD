@@ -16,7 +16,7 @@ cd "$ROOT"
 
 # The test takes shm.c itself; what the copy does not reach is left unresolved.
 $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
     -I. -Iuserland/desktop/wayland -Iapps/keiland/include \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-shm-read-host-test.c \

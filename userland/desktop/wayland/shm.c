@@ -6,8 +6,8 @@
  */
 
 /*
- * wl_shm, the secondary path for client images (WS035 compositing design,
- * D2), and the compositor's own cursor image (D8).
+ * wl_shm, the secondary path for client images, and the compositor's own
+ * cursor image.
  *
  * A pool is the client's shared memory file, mapped read-only at creation and
  * again at resize.  A surface showing a wl_shm buffer has a linear,
@@ -45,12 +45,22 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(__linux__)
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
+
 /* The compositor's arrow: its size and hotspot. */
 #define ARROW_WIDTH	12U
 #define ARROW_HEIGHT	19U
 
 /* The widest buffer a surface shows when the device gives no bound of its images, or a wider one. */
 #define SHM_WIDTH_MOST		65536U
+
+#if !defined(__linux__)
+/* The names tried for the stand-in object, when earlier ones are taken. */
+#define SHM_NAME_TRIES		16
+#endif
 
 /* The waits between tries of an image there is no memory for: the first, doubled up to the longest (ms). */
 #define SHM_RETRY_FIRST_MS	100U
@@ -120,7 +130,7 @@ static void image_unlink(struct kwl_compose *compose, struct kwl_import *import)
 static int shm_spare_object(size_t size);
 static void shm_guard_fault(int number, siginfo_t *information, void *context);
 static void shm_guard_begin(void);
-static void shm_guard_row(const unsigned char *source, size_t row);
+static int shm_guard_row(const unsigned char *source, size_t row);
 static int shm_guard_end(void);
 static uint32_t word(const unsigned char *bytes, size_t offset);
 static uint32_t kwl_row_sum(const unsigned char *row, uint32_t width);
@@ -302,6 +312,8 @@ kwl_shm_guard_open(
 	/* The widest buffer shown. */
 	if (width_most == 0U || width_most > SHM_WIDTH_MOST)
 		width_most = SHM_WIDTH_MOST;
+
+	/* surface_upload refuses a wider one. */
 	shm_width_most = width_most;
 
 	/* The size of a page. */
@@ -346,6 +358,8 @@ kwl_shm_guard_open(
 	/* An ignored fault would take the same instruction for ever: what is put back is the default. */
 	if ((shm_previous_bus.sa_flags & SA_SIGINFO) == 0 && shm_previous_bus.sa_handler == SIG_IGN)
 		shm_previous_bus.sa_handler = SIG_DFL;
+
+	/* The same for the other fault. */
 	if ((shm_previous_segv.sa_flags & SA_SIGINFO) == 0 && shm_previous_segv.sa_handler == SIG_IGN)
 		shm_previous_segv.sa_handler = SIG_DFL;
 
@@ -870,6 +884,9 @@ pool_file_check(
 	int descriptor)
 {
 	struct stat status;
+#if defined(__linux__)
+	struct statfs filesystem;
+#endif
 	int result;
 	int flags;
 	int regular;
@@ -893,6 +910,17 @@ pool_file_check(
 	if ((flags & O_ACCMODE) == O_WRONLY)
 		return EPROTO;
 
+#if defined(__linux__)
+	/* Which file system holds it. */
+	result = fstatfs(descriptor, &filesystem);
+	if (result != 0)
+		return EPROTO;
+
+	/* A file of huge pages is not taken: the stand-in pages cannot be put in the middle of one. */
+	if ((uint32_t)filesystem.f_type == (uint32_t)HUGETLBFS_MAGIC)
+		return EPROTO;
+#endif
+
 	/* Succeeded. */
 	return 0;
 }
@@ -900,8 +928,8 @@ pool_file_check(
 /*
  * Copies rows first to last (excluded) of a buffer from its pool's mapping
  * into an image whose rows are row_pitch bytes apart.  Returns 0, or EIO when
- * the file does not hold the rows.  A fault while copying marks the pool
- * unusable.
+ * the file does not hold the rows or a row is too long to be guarded.  A
+ * fault while copying marks the pool unusable.
  */
 static int
 pool_copy_rows(
@@ -919,6 +947,7 @@ pool_copy_rows(
 	int32_t y;
 	int result;
 	int faulted;
+	int error;
 
 	/* Nothing to copy. */
 	if (first >= last)
@@ -941,11 +970,19 @@ pool_copy_rows(
 
 	/* The rows, one at a time, each under its own range, so that a fault stops the copy at once. */
 	shm_guard_begin();
+	error = 0;
 	for (y = first; y < last; y++) {
+		/* The row's range is armed before any read of it. */
 		line = source + (size_t)y * shm->stride;
-		shm_guard_row(line, row);
+		error = shm_guard_row(line, row);
+		if (error != 0)
+			break;
+
+		/* The row, into the image's. */
 		memcpy(target + (size_t)y * row_pitch, line, row);
 		portable_atomic_signal_fence(PORTABLE_SEQ_CST);
+
+		/* An answered fault ends the copy here. */
 		if (shm_guard_faulted != 0)
 			break;
 	}
@@ -956,6 +993,10 @@ pool_copy_rows(
 		shm->pool->broken = 1U;
 		return EIO;
 	}
+
+	/* A row that was not guarded was not read. */
+	if (error != 0)
+		return error;
 
 	/* Succeeded. */
 	return 0;
@@ -1719,6 +1760,7 @@ shm_spare_object(
 {
 #if !defined(__linux__)
 	char name[64];
+	int attempt;
 #endif
 	unsigned char *zeros;
 	void *trial;
@@ -1731,8 +1773,17 @@ shm_spare_object(
 #if defined(__linux__)
 	descriptor = memfd_create("kwl-shm-page", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 #else
-	(void)snprintf(name, sizeof(name), "/kwl-shm-page-%ld", (long)getpid());
-	descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	/* A name that is already taken is left alone, and the next number tried. */
+	descriptor = -1;
+	for (attempt = 0; attempt < SHM_NAME_TRIES; attempt++) {
+		/* A name of this process. */
+		(void)snprintf(name, sizeof(name), "/kwl-shm-page-%ld-%d", (long)getpid(), attempt);
+		descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+		if (descriptor >= 0 || errno != EEXIST)
+			break;
+	}
+
+	/* The object made keeps no name. */
 	if (descriptor >= 0)
 		(void)shm_unlink(name);
 #endif
@@ -1760,6 +1811,12 @@ shm_spare_object(
 	written = write(descriptor, zeros, size);
 	error = errno;
 	free(zeros);
+
+	/* A write that stopped short tells no error of its own: there is no room. */
+	if (written >= 0 && written != (ssize_t)size)
+		error = ENOSPC;
+
+	/* The object is of no use unless it is whole. */
 	if (written != (ssize_t)size) {
 		close(descriptor);
 		errno = error;
@@ -1825,10 +1882,14 @@ shm_guard_fault(
 	named = 0;
 	if (number == SIGBUS && code == BUS_ADRERR)
 		named = 1;
+
 #ifdef BUS_OBJERR
+	/* The other name such a read may have. */
 	if (number == SIGBUS && code == BUS_OBJERR)
 		named = 1;
 #endif
+
+	/* A page that could not be had may be told as no mapping at all. */
 	if (number == SIGSEGV && code == SEGV_MAPERR)
 		named = 1;
 
@@ -1856,16 +1917,22 @@ shm_guard_fault(
 	previous = &shm_previous_bus;
 	if (number == SIGSEGV)
 		previous = &shm_previous_segv;
+
+	/* Put back before the signal comes again. */
 	(void)sigaction(number, previous, NULL);
 
 	/* Whether an instruction raised it. */
 	fault = 0;
 	if (number == SIGBUS && (code == BUS_ADRALN || code == BUS_ADRERR))
 		fault = 1;
+
 #ifdef BUS_OBJERR
+	/* The other name a lost page may have. */
 	if (number == SIGBUS && code == BUS_OBJERR)
 		fault = 1;
 #endif
+
+	/* The faults of an address that cannot be reached. */
 	if (number == SIGSEGV && (code == SEGV_MAPERR || code == SEGV_ACCERR))
 		fault = 1;
 
@@ -1888,10 +1955,11 @@ shm_guard_begin(
 /*
  * Arms the fault handler for the pages a row of row bytes at source lies on,
  * before the row is read.  memcpy may read the end of a row before its start,
- * so a fault anywhere in them is answered for all of them.  Without the
- * stand-in object, or for a row it cannot cover, nothing is armed.
+ * so a fault anywhere in them is answered for all of them.  Returns 0, or EIO
+ * for a row the stand-in object cannot cover, which is then not to be read.
+ * Without the stand-in object nothing is armed, and 0 is returned.
  */
-static void
+static int
 shm_guard_row(
 	const unsigned char *source,
 	size_t row)
@@ -1901,7 +1969,7 @@ shm_guard_row(
 
 	/* No stand-in pages. */
 	if (shm_spare_fd < 0)
-		return;
+		return 0;
 
 	/* The pages the row lies on, which are in the pool's mapping as the row is. */
 	start = (uintptr_t)source & ~(uintptr_t)(shm_page_size - 1U);
@@ -1910,13 +1978,16 @@ shm_guard_row(
 	/* The former row's range goes first. */
 	shm_guard_armed = 0;
 	if (end - start > shm_spare_size)
-		return;
+		return EIO;
 
 	/* The range, armed last and before any read of the row. */
 	shm_guard_start = start;
 	shm_guard_length = end - start;
 	shm_guard_armed = 1;
 	portable_atomic_signal_fence(PORTABLE_SEQ_CST);
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Disarms the fault handler after a copy's last read; returns whether a fault was answered. */
@@ -1934,5 +2005,7 @@ shm_guard_end(
 	faulted = 0;
 	if (shm_guard_faulted != 0)
 		faulted = 1;
+
+	/* Whether the copy was answered. */
 	return faulted;
 }
