@@ -373,6 +373,8 @@ layout_replaced_size(
 		if (height < min_height) {
 			if (!width_given && height > 0 && has_ratio && !ratio_override)
 				width = (layout_unit)((int64_t)width * min_height / height);
+			else if (!width_given && height == 0 && !ratio_override && layout_replaced_fills(box))
+				width = (layout_unit)((float)min_height * box->image->view_ratio);
 			height = min_height;
 		}
 	}

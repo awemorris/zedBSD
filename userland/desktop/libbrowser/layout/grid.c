@@ -113,6 +113,7 @@ static int grid_size_columns(struct layout_tree *tree, struct layout_box *box, s
 static int grid_lay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, int justify);
 static layout_unit grid_ratio_height(const struct layout_tree *tree, struct layout_box *item, layout_unit width);
 static layout_unit grid_transfer_ratio_width(const struct layout_box *item, int box_sizing, layout_unit content_height, layout_unit frame_x, layout_unit frame_y);
+static int grid_stretch_asked(const struct layout_box *item);
 static void grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit *gap_io);
 static int grid_subgrid_axis(const struct layout_box *box, int columns);
 static int grid_percent_below(const struct layout_box *box, int depth);
@@ -4440,8 +4441,8 @@ grid_lay_item(
 	frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
 	sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
 
-	/* Transfers definite block-axis limits through an aspect-ratio before explicit inline limits apply (a stretched width is definite: they do not change it). */
-	if (justify != CSS_ALIGN_STRETCH && !item->replaced && item->style->aspect_ratio > 0.0f && item->style->height.unit == CSS_UNIT_AUTO) {
+	/* Transfers definite block-axis limits through an aspect-ratio before explicit inline limits apply (a width that is explicitly stretched is definite: they do not change it). */
+	if ((justify != CSS_ALIGN_STRETCH || !grid_stretch_asked(item)) && !item->replaced && item->style->aspect_ratio > 0.0f && item->style->height.unit == CSS_UNIT_AUTO) {
 		frame_y = item->border[CSS_TOP] + item->padding[CSS_TOP] +
 		    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 		sizing_y = saved.box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0;
@@ -4586,6 +4587,16 @@ grid_ratio_height(
 	    (!css_length_relative(&item->style->max_height) && !css_length_relative(&item->style->min_height)))
 		height = grid_clamp_height(item, height, tree->containing_height, frame);
 	return height;
+}
+
+/* Tells whether an item's style, or its grid's for it, asks for stretch along the row, which a normal alignment does not. */
+static int
+grid_stretch_asked(
+	const struct layout_box *item)
+{
+	if (item->style->justify_self == CSS_ALIGN_AUTO && item->parent != NULL)
+		return item->parent->style->justify_items == CSS_ALIGN_STRETCH;
+	return item->style->justify_self == CSS_ALIGN_STRETCH;
 }
 
 /* Converts a content-box block-axis limit into the corresponding content-box inline limit through aspect-ratio. */
@@ -5097,7 +5108,7 @@ grid_relay_item(
 	}
 
 	/* Transfers resolved block-axis limits through aspect-ratio for an auto-sized item whose inline size was not derived from block stretch. */
-	if (!stretched && justify != CSS_ALIGN_STRETCH && !item->replaced && item->subgrid_row_span == 0 &&
+	if (!stretched && (justify != CSS_ALIGN_STRETCH || !grid_stretch_asked(item)) && !item->replaced && item->subgrid_row_span == 0 &&
 	    own->aspect_ratio > 0.0f && saved.width.unit == CSS_UNIT_AUTO &&
 	    saved.height.unit == CSS_UNIT_AUTO &&
 	    (saved.max_height.unit != CSS_UNIT_NONE || saved.min_height.unit != CSS_UNIT_NONE)) {

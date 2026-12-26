@@ -4311,14 +4311,24 @@ position_static_self_x(
 	if (kind == 0)
 		return 0;
 	parent = box->parent;
+	while (parent != NULL && parent->kind == LAYOUT_INLINE)
+		parent = parent->parent;
 
-	/* Resolves logical alignment against the parent's direction (or the box's own for self-start/self-end). */
+	/* Resolves logical alignment against the enclosing block's direction (or the box's own for self-start/self-end). */
 	parent_rtl = parent != NULL && parent->style->direction == CSS_DIRECTION_RTL;
 	self_rtl = own->direction == CSS_DIRECTION_RTL;
 	if (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END)
 		align = position_physical(own->justify_self, self_rtl);
 	else
 		align = position_physical(own->justify_self, parent_rtl);
+
+	/*
+	 * In a right to left flow, browsers take left and right from the start side,
+	 * and in a line self-start and self-end as well.
+	 */
+	if (parent_rtl && (own->justify_self == CSS_ALIGN_LEFT || own->justify_self == CSS_ALIGN_RIGHT ||
+	    (kind == 2 && (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END))))
+		align = align == CSS_ALIGN_LEFT ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
 
 	/* Uses a zero-width static-position rectangle in inline flow, or the parent block's content width in block flow. */
 	if (kind == 2) {
