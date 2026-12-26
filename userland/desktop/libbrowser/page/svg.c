@@ -754,7 +754,9 @@ static int svg_group_only_uses(const struct dom_element *element);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
 static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
+struct svg_text;
 static int svg_draws_nothing(const struct dom_element *svg);
+static int svg_text_color_glyph(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, float size, uint32_t code_point);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_text_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], int *has);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -2461,6 +2463,168 @@ svg_glyph_contour(
 }
 
 /*
+ * Draws one color bitmap glyph (such as a color emoji) at the current pen:
+ * any outline contours accumulated before it are painted first to preserve
+ * glyph draw order, then the glyph's premultiplied bitmap is unpremultiplied
+ * into a temporary image and composited through the active SVG transform.
+ */
+static int
+svg_text_color_glyph(
+	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style,
+	struct svg_shape *shape,
+	const struct text_font *font,
+	float size,
+	uint32_t code_point)
+{
+	struct svg_style filled;
+	struct svg_shape quad;
+	struct svg_source source;
+	struct img_bitmap picture;
+	struct img_bitmap reduced;
+	struct text_glyph glyph;
+	struct text_system *system;
+	const uint32_t *words;
+	uint32_t word;
+	uint32_t straight;
+	uint32_t alpha_byte;
+	uint32_t channel;
+	uint32_t paint_color;
+	unsigned shift;
+	size_t count;
+	size_t index;
+	float color_alpha;
+	float alpha;
+	float scale;
+	float rect_x;
+	float rect_y;
+	float rect_w;
+	float rect_h;
+	float wide;
+	float tall;
+	int invertible;
+	int error;
+
+	/* Hidden text draws nothing. */
+	if (style->invisible)
+		return 0;
+
+	/* Resolves the effective alpha from fill, or from stroke when fill is none. */
+	if (!style->fill_none) {
+		if (style->fill_ref[0] != '\0') {
+			color_alpha = 1.0f;
+		} else {
+			paint_color = style->fill_current ? style->color : style->fill;
+			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+		}
+		alpha = style->opacity * style->fill_opacity * color_alpha;
+	} else if (!style->stroke_none) {
+		if (style->stroke_ref[0] != '\0') {
+			color_alpha = 1.0f;
+		} else {
+			paint_color = style->stroke_current ? style->color : style->stroke;
+			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+		}
+		alpha = style->opacity * style->stroke_opacity * color_alpha;
+	} else {
+		/* Neither fill nor stroke is active. */
+		return 0;
+	}
+
+	/* Transparent paint draws nothing. */
+	if (!(alpha > 0.0f))
+		return 0;
+
+	/* Paints any earlier outline glyphs first so this glyph composites over them. */
+	if (shape->count >= 2U) {
+		filled = *style;
+		filled.rule = SVG_NONZERO;
+		error = svg_paint_shape(text->canvas, element, shape, text->matrix, &filled);
+		shape->count = 0U;
+		if (error != 0)
+			return error;
+	}
+
+	/* Fetches the color bitmap from the text cache (stays live until font_cache_clear). */
+	system = text->run->text;
+	error = text_glyph(system, font, code_point, 1, &glyph);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
+	if (!glyph.colored || glyph.bitmap == NULL || glyph.width <= 0 || glyph.height <= 0)
+		return 0;
+
+	/* Unpremultiplies the cached ARGB words into straight-alpha pixels for svg_composite_row. */
+	memset(&picture, 0, sizeof(picture));
+	error = img_bitmap_create(&picture, glyph.width, glyph.height);
+	if (error != 0)
+		return error;
+	words = (const uint32_t *)(const void *)glyph.bitmap;
+	count = (size_t)glyph.width * (size_t)glyph.height;
+	for (index = 0; index < count; index++) {
+		word = words[index];
+		alpha_byte = word >> 24;
+		straight = 0U;
+		if (alpha_byte == 255U) {
+			straight = word;
+		} else if (alpha_byte != 0U) {
+			straight = alpha_byte << 24;
+			for (shift = 0U; shift < 24U; shift += 8U) {
+				channel = (word >> shift) & 0xffU;
+				channel = (channel * 255U + alpha_byte / 2U) / alpha_byte;
+				if (channel > 255U)
+					channel = 255U;
+				straight |= channel << shift;
+			}
+		}
+		picture.pixels[index] = straight;
+	}
+
+	/* Places the glyph quad in user space and inverts the active SVG transform. */
+	scale = size / font->size;
+	rect_x = text->x + text->shift + (float)glyph.left * scale;
+	rect_y = text->y + text->drop - (float)glyph.top * scale;
+	rect_w = (float)glyph.width * scale;
+	rect_h = (float)glyph.height * scale;
+	memset(&source, 0, sizeof(source));
+	source.bitmap = &picture;
+	source.x = rect_x;
+	source.y = rect_y;
+	source.width = rect_w;
+	source.height = rect_h;
+	invertible = svg_matrix_invert(text->matrix, &source.inverse);
+	if (!invertible) {
+		img_bitmap_release(&picture);
+		return 0;
+	}
+
+	/* Averages the bitmap down when heavily minified so texels are not skipped. */
+	memset(&reduced, 0, sizeof(reduced));
+	wide = rect_w * sqrtf(text->matrix->a * text->matrix->a + text->matrix->b * text->matrix->b);
+	tall = rect_h * sqrtf(text->matrix->c * text->matrix->c + text->matrix->d * text->matrix->d);
+	if ((float)picture.width > 2.0f * wide || (float)picture.height > 2.0f * tall) {
+		error = svg_image_reduce(&picture, wide, tall, &reduced);
+		if (error != 0) {
+			img_bitmap_release(&picture);
+			return error;
+		}
+		source.bitmap = &reduced;
+	}
+
+	/* Builds the transformed quad and composites the color bitmap onto the canvas. */
+	memset(&quad, 0, sizeof(quad));
+	error = svg_shape_rect(&quad, text->matrix, rect_x, rect_y, rect_w, rect_h, 0.0f, 0.0f);
+	if (error == 0)
+		error = svg_fill_source(text->canvas, &quad, 0xffffffffU, alpha, SVG_NONZERO, &source);
+	free(quad.points);
+	free(reduced.pixels);
+	img_bitmap_release(&picture);
+
+	/* Propagates allocation failure or vector-recorder fallback. */
+	return error;
+}
+
+/*
  * Places one character at the pen and moves the pen by its advance: its
  * outline goes into the shape, or for a hit test its cell (the advance
  * across, the font's ascent and descent up and down), which is what a
@@ -2469,6 +2633,8 @@ svg_glyph_contour(
 static int
 svg_text_glyph(
 	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style,
 	struct svg_shape *shape,
 	const struct text_font *font,
 	const struct text_metrics *vertical,
@@ -2520,9 +2686,9 @@ svg_text_glyph(
 		top = -ascent;
 		bottom = descent;
 		if (glyph.width > 0 && glyph.height > 0) {
-			/* text_glyph width is the bitmap stride (one pixel wider than the ink), so subtract 1 on the right edge. */
+			/* Coverage bitmaps carry one extra stride column; color bitmaps use exact pixel width. */
 			ink_left = (float)glyph.left * scale;
-			ink_right = (float)(glyph.left + glyph.width - 1) * scale;
+			ink_right = (float)(glyph.left + glyph.width - (glyph.colored ? 0 : 1)) * scale;
 			ink_top = -(float)glyph.top * scale;
 			ink_bottom = (float)(glyph.height - glyph.top) * scale;
 			if (ink_left < left)
@@ -2562,6 +2728,13 @@ svg_text_glyph(
 	if (hidden) {
 		text->x += advance;
 		return 0;
+	}
+
+	/* Color bitmap glyphs (such as color emoji) composite as bitmaps instead of vector outlines. */
+	if (glyph.colored) {
+		error = svg_text_color_glyph(text, element, style, shape, font, size, code_point);
+		text->x += advance;
+		return error;
 	}
 
 	/* The outline, each contour a closed subpath. */
@@ -2789,12 +2962,12 @@ svg_text_chars(
 	/* Each glyph of them in turn. */
 	memset(&shape, 0, sizeof(shape));
 	error = 0;
-	text_shape_begin(&walk, system, &font, units, count, 0, count, TEXT_SHAPE_NO_EMOJI);
+	text_shape_begin(&walk, system, &font, units, count, 0, count, 0U);
 	while (error == 0) {
 		more = text_shape_next(&walk, &shaped);
 		if (more <= 0)
 			break;
-		error = svg_text_glyph(text, &shape, &font, &vertical, style->font_size, shaped.code_point);
+		error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point);
 	}
 
 	/* Drawn with the element's paints. */
