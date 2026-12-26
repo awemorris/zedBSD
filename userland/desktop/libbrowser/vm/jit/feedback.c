@@ -184,43 +184,57 @@ vm_jit_feedback_note(
 
 /*
  * Copies what each instruction of the unit was seen to work on into seen, one
- * byte of VM_JIT_IR_SEEN_* bits for each of the unit's words.  A word with no
- * slot, and a slot no operand was recorded in, give 0.
+ * byte of VM_JIT_IR_SEEN_* bits for each of the unit's words
+ * (vm_jit_feedback_bits).
  */
 void
 vm_jit_feedback_seen(
 	const struct vm_jit_feedback *feedback,
 	uint8_t *seen)
 {
-	const struct vm_jit_fb_arith *slot;
-	uint32_t place;
 	uint32_t pc;
-	uint32_t bits;
 
 	assert(feedback != NULL);
 	assert(seen != NULL);
 
 	/* Each word of the unit, by the slot the instruction there has. */
-	for (pc = 0; pc < feedback->word_count; pc++) {
-		/* A word with no slot has nothing recorded. */
-		seen[pc] = 0;
-		place = feedback->index[pc];
-		if (place == VM_JIT_FEEDBACK_NONE)
-			continue;
+	for (pc = 0; pc < feedback->word_count; pc++)
+		seen[pc] = (uint8_t)vm_jit_feedback_bits(feedback, pc);
+}
 
-		/* The kinds the bytes of the slot say were seen. */
-		slot = &feedback->slots[place];
-		bits = 0;
-		if (slot->int32 != 0U)
-			bits |= VM_JIT_IR_SEEN_INT32;
-		if (slot->double_ != 0U)
-			bits |= VM_JIT_IR_SEEN_DOUBLE;
-		if (slot->other != 0U)
-			bits |= VM_JIT_IR_SEEN_OTHER;
-		if (slot->result_double != 0U)
-			bits |= VM_JIT_IR_SEEN_RESULT_DOUBLE;
-		seen[pc] = (uint8_t)bits;
-	}
+/*
+ * Gives what the instruction at pc was seen to work on, as VM_JIT_IR_SEEN_*
+ * bits (ir.h).  A table that is none, a word with no slot, and a slot no
+ * operand was recorded in, give 0.
+ */
+uint32_t
+vm_jit_feedback_bits(
+	const struct vm_jit_feedback *feedback,
+	uint32_t pc)
+{
+	const struct vm_jit_fb_arith *slot;
+	uint32_t place;
+	uint32_t bits;
+
+	/* A word with no slot has nothing recorded. */
+	place = vm_jit_feedback_slot(feedback, pc);
+	if (place == VM_JIT_FEEDBACK_NONE)
+		return 0;
+
+	/* The kinds the bytes of the slot say were seen. */
+	slot = &feedback->slots[place];
+	bits = 0;
+	if (slot->int32 != 0U)
+		bits |= VM_JIT_IR_SEEN_INT32;
+	if (slot->double_ != 0U)
+		bits |= VM_JIT_IR_SEEN_DOUBLE;
+	if (slot->other != 0U)
+		bits |= VM_JIT_IR_SEEN_OTHER;
+	if (slot->result_double != 0U)
+		bits |= VM_JIT_IR_SEEN_RESULT_DOUBLE;
+
+	/* What was seen. */
+	return bits;
 }
 
 /*

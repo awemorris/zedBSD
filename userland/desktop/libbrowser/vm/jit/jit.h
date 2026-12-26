@@ -161,6 +161,7 @@ struct vm_jit_config {
 	uint32_t step_hist;		/* BROWSER_JIT_STEP_HIST */
 	uint32_t call_far;		/* BROWSER_JIT_CALL_FAR (tests): no call of the code goes straight to its function */
 	uint32_t time;			/* BROWSER_JIT_TIME */
+	uint64_t opt_c;			/* BROWSER_JIT_OPT_C (tests): bit n, the typed operation VM_JIT_IR_CHECK_INT32 + n is done by its C function */
 	uint32_t island_reach;		/* how far a cold path may be from its branch, in bytes (tests; no name of the environment; 0: the machine's) */
 	char dump[VM_JIT_DUMP_MAX];	/* BROWSER_JIT_DUMP ("" none) */
 };
@@ -255,6 +256,8 @@ struct vm_jit_counts {
 	uint64_t opt_refuse_bug;	/* and whose compile failed as it is not to */
 	uint64_t opt_refuse_exits;	/* instructions whose versions exited too often */
 	uint64_t opt_retry;		/* compiles put off: no memory, a full or a blocked region */
+	uint64_t opt_stale;		/* BROWSER_JIT_VERIFY_IR: exits of operations that added nothing to the record */
+	uint64_t opt_fault_bytes;	/* versions given up whose bytes their unit did not count */
 	uint64_t opt_bytes;		/* machine code of versions placed */
 };
 
