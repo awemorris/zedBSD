@@ -1838,7 +1838,7 @@ element_trace(
 	if (element->child_navigation != NULL)
 		vm_heap_mark(visitor->heap, &element->child_navigation->cell);
 	if (element->frame_listeners != NULL)
-		vm_visit_fixed(visitor, element->frame_listeners);
+		vm_heap_mark(visitor->heap, element->frame_listeners);
 	if (element->frame_listeners_origin != NULL)
 		vm_heap_mark(visitor->heap, &element->frame_listeners_origin->cell);
 
