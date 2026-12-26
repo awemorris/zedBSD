@@ -21745,7 +21745,12 @@ values_grid_line(
 			error = values_calc(parse, CSS_PROP_ORDER, tokens + index, used, &calculated);
 			if (error != 0 || calculated.kind != CSS_VALUE_NUMBER)
 				return EINVAL;
-			number = calculated.number > 10000.0f ? 10000 : calculated.number < -10000.0f ? -10000 : (int)floorf(calculated.number + 0.5f);
+			if (calculated.number >= 2147483520.0f)
+				number = 2147483647;
+			else if (calculated.number <= -2147483520.0f)
+				number = -2147483647;
+			else
+				number = (int)floorf(calculated.number + 0.5f);
 			from_calc = 1;
 			has_number = 1;
 			index += used - 1U;
@@ -21753,8 +21758,10 @@ values_grid_line(
 			/* One integer other than zero. */
 			if (has_number || !tokens[index].integer || tokens[index].number == 0)
 				return EINVAL;
-			if (tokens[index].number > 10000 || tokens[index].number < -10000)
-				number = tokens[index].number > 0 ? 10000 : -10000;
+			if (tokens[index].number > 2147483647.0)
+				number = 2147483647;
+			else if (tokens[index].number < -2147483647.0)
+				number = -2147483647;
 			else
 				number = (int)tokens[index].number;
 			has_number = 1;
@@ -21783,6 +21790,7 @@ values_grid_line(
 	} else {
 		if (from_calc && number == 0)
 			return EINVAL;
+		value->integer = number;
 		value->number = (float)number;
 	}
 

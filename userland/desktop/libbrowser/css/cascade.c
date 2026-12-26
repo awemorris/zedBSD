@@ -23186,8 +23186,14 @@ cascade_apply(
 		span = 0;
 		name = NULL;
 		if (value->kind == CSS_VALUE_GRID_LINE) {
-			line = (int)value->number;
+			line = value->integer;
+			if (line > 10000000)
+				line = 10000000;
+			else if (line < -10000000)
+				line = -10000000;
 			span = value->keyword;
+			if (span > 10000000)
+				span = 10000000;
 			name = value->ident;
 		}
 
