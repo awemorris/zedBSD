@@ -18,25 +18,25 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void node_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void node_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void document_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void element_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void element_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void element_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void character_data_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void character_data_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void doctype_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void attr_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void character_data_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void doctype_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void attr_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* A document, which refers to its children like any node; its finalizer is eager (no lazy sweep), as it edits the heap's list of the cells scanned always. */
 static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, VM_CELL_PRETENURE };
 
 /* A document fragment (a template's contents, a fragment being parsed). */
 static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, VM_CELL_PRETENURE };
-static void template_content_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void template_content_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, VM_CELL_PRETENURE };
 
 /* A shadow root, which also refers to its host. */
-static void shadow_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void shadow_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, VM_CELL_PRETENURE };
 
 /* An element, which also refers to its names, attributes and template contents. */
@@ -1708,7 +1708,7 @@ node_style_reset_tree(
 /* Marks the nodes a node is linked to. */
 static void
 node_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_node *node;
@@ -1717,239 +1717,239 @@ node_trace(
 	/* Marks the script's object for the node and its listeners. */
 	node = (struct dom_node *)cell;
 	if (node->wrapper != NULL)
-		VM_HEAP_TRACE_FIELD(heap, node->wrapper);
-	vm_heap_visit(heap, &node->listeners);
+		VM_HEAP_TRACE_FIELD(visitor->heap, node->wrapper);
+	vm_heap_visit(visitor->heap, &node->listeners);
 
 	/* Registered mutation observers live and die with the node they watch. */
-	vm_heap_visit(heap, &node->observers);
+	vm_heap_visit(visitor->heap, &node->observers);
 
 	/* Cached live children must preserve identity even without a saved script list. */
-	VM_HEAP_VISIT_FIELD(heap, node->children_collection);
-	VM_HEAP_VISIT_FIELD(heap, node->child_nodes_collection);
+	VM_HEAP_VISIT_FIELD(visitor->heap, node->children_collection);
+	VM_HEAP_VISIT_FIELD(visitor->heap, node->child_nodes_collection);
 
 	/* Marks the document, the parent, the neighbours and the children's ends. */
 	if (node->document != NULL)
-		vm_heap_mark(heap, &node->document->node.cell);
+		vm_visit_fixed(visitor, &node->document->node.cell);
 
 	/* Script-created Documents retain cached binding objects without raw Window owners. */
 	if (node->type == DOM_DOCUMENT) {
 		/* The realm it belongs to: the document alone marks it, as its fields are found by its own trace. */
-		vm_heap_visit(heap, &node->document->context);
+		vm_heap_visit(visitor->heap, &node->document->context);
 
 		/* The subtrees it keeps for the layouts made before. */
 		for (index = 0; index < node->document->kept_count; index++)
-			vm_heap_mark(heap, &node->document->kept[index].node->cell);
+			vm_visit_fixed(visitor, &node->document->kept[index].node->cell);
 
 		/* Loaded metadata survives with any node retaining its owning Document. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->resource_url);
-		VM_HEAP_VISIT_FIELD(heap, node->document->resource_mime);
-		VM_HEAP_VISIT_FIELD(heap, node->document->referrer);
-		VM_HEAP_VISIT_FIELD(heap, node->document->target);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_url);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_mime);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->referrer);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->target);
 
 		/* The box of all the pages of a PDF file the document shows. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->pdf_box);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->pdf_box);
 
 		/* Both fields are cells whose traces preserve prototype and implementation graphs. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->binding_prototypes);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->binding_prototypes);
 		if (node->document->template_owner != NULL)
-			vm_heap_mark(heap, &node->document->template_owner->node.cell);
+			vm_visit_fixed(visitor, &node->document->template_owner->node.cell);
 
 		/* SameObject caching must survive a collection between getter observations. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->implementation);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->implementation);
 
 		/* Document links is another SameObject cache with a traced rooted query. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->links_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->links_collection);
 
 		/* The anchors, embeds and applets lists keep their identity the same way. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->anchors_collection);
-		VM_HEAP_VISIT_FIELD(heap, node->document->embeds_collection);
-		VM_HEAP_VISIT_FIELD(heap, node->document->applets_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->anchors_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->embeds_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->applets_collection);
 
 		/* Form collection identity survives while the Document remains reachable. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->forms_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->forms_collection);
 
 		/* Image collection identity participates in the same collectible Document cache graph. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->images_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->images_collection);
 
 		/* Script collection identity is kept the same way as the image collection's. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->scripts_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->scripts_collection);
 
 		/* The all collection's identity is kept the same way. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->all_collection);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->all_collection);
 
 		/* A Document alone preserves its current live stylesheet query identity. */
-		VM_HEAP_VISIT_FIELD(heap, node->document->style_sheets);
-		VM_HEAP_VISIT_FIELD(heap, node->document->adopted);
-		VM_HEAP_VISIT_FIELD(heap, node->document->font_set);
-		vm_heap_visit(heap, &node->document->font_ready);
-		vm_heap_visit(heap, &node->document->font_started);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->style_sheets);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->adopted);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->font_set);
+		vm_heap_visit(visitor->heap, &node->document->font_ready);
+		vm_heap_visit(visitor->heap, &node->document->font_started);
 	}
 
 	/* Connected relatives retain the live tree around a saved node. */
 	if (node->parent != NULL)
-		vm_heap_mark(heap, &node->parent->cell);
+		vm_visit_fixed(visitor, &node->parent->cell);
 	if (node->previous != NULL)
-		vm_heap_mark(heap, &node->previous->cell);
+		vm_visit_fixed(visitor, &node->previous->cell);
 	if (node->next != NULL)
-		vm_heap_mark(heap, &node->next->cell);
+		vm_visit_fixed(visitor, &node->next->cell);
 	if (node->first_child != NULL)
-		vm_heap_mark(heap, &node->first_child->cell);
+		vm_visit_fixed(visitor, &node->first_child->cell);
 	if (node->last_child != NULL)
-		vm_heap_mark(heap, &node->last_child->cell);
+		vm_visit_fixed(visitor, &node->last_child->cell);
 }
 
 /* Marks what an element refers to: its links, names, attributes and template contents. */
 static void
 element_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_element *element;
 	size_t index;
 
 	/* Marks the links every node has. */
-	node_trace(heap, cell);
+	node_trace(visitor, cell);
 
 	/* Marks the names and the template contents. */
 	element = (struct dom_element *)cell;
-	vm_heap_mark(heap, &element->local_name->cell);
+	vm_heap_mark(visitor->heap, &element->local_name->cell);
 	if (element->prefix != NULL)
-		vm_heap_mark(heap, &element->prefix->cell);
+		vm_heap_mark(visitor->heap, &element->prefix->cell);
 
 	/* Arbitrary script namespace URIs remain alive with their element graph. */
 	if (element->namespace_uri != NULL)
-		vm_heap_mark(heap, &element->namespace_uri->cell);
+		vm_heap_mark(visitor->heap, &element->namespace_uri->cell);
 
 	/* Template and frame ownership remain independent of namespace identity. */
 	if (element->content != NULL)
-		vm_heap_mark(heap, &element->content->cell);
+		vm_visit_fixed(visitor, &element->content->cell);
 	if (element->shadow_root != NULL)
-		vm_heap_mark(heap, &element->shadow_root->cell);
+		vm_visit_fixed(visitor, &element->shadow_root->cell);
 	if (element->child_context != NULL)
-		vm_heap_mark(heap, element->child_context);
+		vm_visit_fixed(visitor, element->child_context);
 
 	/* Pending source identity is independent of the published child context. */
 	if (element->child_source != NULL)
-		vm_heap_mark(heap, &element->child_source->cell);
+		vm_heap_mark(visitor->heap, &element->child_source->cell);
 	if (element->child_attribute != NULL)
-		vm_heap_mark(heap, &element->child_attribute->cell);
+		vm_heap_mark(visitor->heap, &element->child_attribute->cell);
 	if (element->object_data != NULL)
-		vm_heap_mark(heap, &element->object_data->cell);
+		vm_heap_mark(visitor->heap, &element->object_data->cell);
 	if (element->child_navigation != NULL)
-		vm_heap_mark(heap, &element->child_navigation->cell);
+		vm_heap_mark(visitor->heap, &element->child_navigation->cell);
 	if (element->frame_listeners != NULL)
-		vm_heap_mark(heap, element->frame_listeners);
+		vm_visit_fixed(visitor, element->frame_listeners);
 	if (element->frame_listeners_origin != NULL)
-		vm_heap_mark(heap, &element->frame_listeners_origin->cell);
+		vm_heap_mark(visitor->heap, &element->frame_listeners_origin->cell);
 
 	/* The exact inline source remains live with its Element, independently of the rounded attribute. */
 	if (element->inline_style_source != NULL)
-		vm_heap_mark(heap, &element->inline_style_source->cell);
+		vm_heap_mark(visitor->heap, &element->inline_style_source->cell);
 	if (element->inline_style_cache != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->inline_style_cache);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_cache);
 
 	/* A reachable native style element retains its current binding-owned source model. */
 	if (element->style_sheet != NULL)
-		vm_heap_mark(heap, element->style_sheet);
+		vm_visit_fixed(visitor, element->style_sheet);
 
 	/* An SVG element retains the binding's records of its reflected attributes. */
 	if (element->svg_reflect != NULL)
-		vm_heap_mark(heap, element->svg_reflect);
+		vm_visit_fixed(visitor, element->svg_reflect);
 
 	/* A canvas retains its 2D context, which owns its picture. */
 	if (element->canvas_context != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->canvas_context);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->canvas_context);
 
 	/* A frame element keeps the target name of its browsing context. */
 	if (element->frame_name != NULL)
-		vm_heap_mark(heap, &element->frame_name->cell);
+		vm_heap_mark(visitor->heap, &element->frame_name->cell);
 
 	/* An output keeps the default value a script's setting of its value saved. */
 	if (element->output_default != NULL)
-		vm_heap_mark(heap, &element->output_default->cell);
+		vm_heap_mark(visitor->heap, &element->output_default->cell);
 
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->frame_proxy);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_proxy);
 	if (element->frame_window != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->frame_window);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_window);
 
 	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->controls_collection);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->controls_collection);
 
 	/* A control keeps the list of its labels a script asked for. */
 	if (element->control != NULL && element->control->labels_collection != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->control->labels_collection);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->control->labels_collection);
 
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
 		for (index = 0; index < element->past_names->count; index++) {
-			vm_heap_mark(heap, &element->past_names->entries[index].name->cell);
-			vm_heap_mark(heap, &element->past_names->entries[index].element->node.cell);
+			vm_heap_mark(visitor->heap, &element->past_names->entries[index].name->cell);
+			vm_visit_fixed(visitor, &element->past_names->entries[index].element->node.cell);
 		}
 	}
 	if (element->attributes_collection != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->attributes_collection);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes_collection);
 
 	/* The cached current select remains valid during option-owner reconciliation. */
 	if (element->option_select != NULL)
-		vm_heap_mark(heap, &element->option_select->cell);
+		vm_visit_fixed(visitor, &element->option_select->cell);
 	if (element->select_selected != NULL)
-		vm_heap_mark(heap, &element->select_selected->cell);
+		vm_visit_fixed(visitor, &element->select_selected->cell);
 
 	/* Native select caches survive while the actual select alone remains reachable. */
 	if (element->options_collection != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->options_collection);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->options_collection);
 
 	/* Table collection caches survive when only their native root remains reachable. */
 	if (element->bodies_collection != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->bodies_collection);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->bodies_collection);
 	if (element->rows_collection != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->rows_collection);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->rows_collection);
 	if (element->cells_collection != NULL)
-		VM_HEAP_TRACE_FIELD(heap, element->cells_collection);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->cells_collection);
 
 	/* Marks each attribute's strings. */
 	for (index = 0; index < element->attribute_count; index++) {
-		vm_heap_mark(heap, &element->attributes[index].name->cell);
-		vm_heap_mark(heap, &element->attributes[index].value->cell);
+		vm_heap_mark(visitor->heap, &element->attributes[index].name->cell);
+		vm_heap_mark(visitor->heap, &element->attributes[index].value->cell);
 		if (element->attributes[index].prefix != NULL)
-			vm_heap_mark(heap, &element->attributes[index].prefix->cell);
+			vm_heap_mark(visitor->heap, &element->attributes[index].prefix->cell);
 		if (element->attributes[index].namespace_uri != NULL)
-			vm_heap_mark(heap, &element->attributes[index].namespace_uri->cell);
+			vm_heap_mark(visitor->heap, &element->attributes[index].namespace_uri->cell);
 
 		/* An Attr a script has seen lives as long as the element does. */
 		if (element->attributes[index].attr != NULL)
-			vm_heap_mark(heap, &element->attributes[index].attr->node.cell);
+			vm_visit_fixed(visitor, &element->attributes[index].attr->node.cell);
 	}
 }
 
 /* Marks what an Attr refers to: its owner and the strings of its own record. */
 static void
 attr_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_attr *attr;
 
 	/* Marks the links every node has. */
-	node_trace(heap, cell);
+	node_trace(visitor, cell);
 
 	/* The owner element, while the Attr is on one. */
 	attr = (struct dom_attr *)cell;
 	if (attr->owner != NULL)
-		vm_heap_mark(heap, &attr->owner->node.cell);
+		vm_visit_fixed(visitor, &attr->owner->node.cell);
 
 	/* The strings of the Attr's own record. */
 	if (attr->self.name != NULL)
-		vm_heap_mark(heap, &attr->self.name->cell);
+		vm_heap_mark(visitor->heap, &attr->self.name->cell);
 	if (attr->self.value != NULL)
-		vm_heap_mark(heap, &attr->self.value->cell);
+		vm_heap_mark(visitor->heap, &attr->self.value->cell);
 	if (attr->self.prefix != NULL)
-		vm_heap_mark(heap, &attr->self.prefix->cell);
+		vm_heap_mark(visitor->heap, &attr->self.prefix->cell);
 	if (attr->self.namespace_uri != NULL)
-		vm_heap_mark(heap, &attr->self.namespace_uri->cell);
+		vm_heap_mark(visitor->heap, &attr->self.namespace_uri->cell);
 }
 
 /* Frees the attribute array of a dead element. */
@@ -1985,16 +1985,16 @@ element_finalize(
 /* Marks actual character-node ownership and the optional ProcessingInstruction target. */
 static void
 character_data_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_character_data *data;
 
 	/* Ordinary node links retain the actual owner and connected tree. */
-	node_trace(heap, cell);
+	node_trace(visitor, cell);
 	data = (struct dom_character_data *)cell;
 	if (data->target != NULL)
-		vm_heap_mark(heap, &data->target->cell);
+		vm_heap_mark(visitor->heap, &data->target->cell);
 
 	/* Succeeded: the target has no independent permanent root. */
 	return;
@@ -2019,39 +2019,39 @@ character_data_finalize(
 /* Marks what a shadow root refers to: its links and its host. */
 static void
 shadow_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_shadow_root *root;
 
 	/* Marks the links every node has. */
-	node_trace(heap, cell);
+	node_trace(visitor, cell);
 
 	/* Marks the host. */
 	root = (struct dom_shadow_root *)cell;
 	if (root->host != NULL)
-		vm_heap_mark(heap, &root->host->node.cell);
+		vm_visit_fixed(visitor, &root->host->node.cell);
 	if (root->style_sheets != NULL)
-		VM_HEAP_TRACE_FIELD(heap, root->style_sheets);
+		VM_HEAP_TRACE_FIELD(visitor->heap, root->style_sheets);
 	if (root->adopted != NULL)
-		vm_heap_mark(heap, &root->adopted->cell);
+		vm_visit_fixed(visitor, &root->adopted->cell);
 }
 
 /* Marks what a template's contents refer to: its links and its template. */
 static void
 template_content_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_template_content *content;
 
 	/* Marks the links every node has. */
-	node_trace(heap, cell);
+	node_trace(visitor, cell);
 
 	/* Marks the template, which script may have dropped while keeping the contents. */
 	content = (struct dom_template_content *)cell;
 	if (content->host != NULL)
-		vm_heap_mark(heap, &content->host->node.cell);
+		vm_visit_fixed(visitor, &content->host->node.cell);
 }
 
 /* Reports the template or shadow host of a fragment root, or NULL for another node. */
@@ -2264,19 +2264,19 @@ dom_can_attach_shadow(
 /* Marks what a DOCTYPE refers to: its links and strings. */
 static void
 doctype_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct dom_doctype *doctype;
 
 	/* Marks the links every node has. */
-	node_trace(heap, cell);
+	node_trace(visitor, cell);
 
 	/* Marks the strings. */
 	doctype = (struct dom_doctype *)cell;
-	VM_HEAP_VISIT_FIELD(heap, doctype->name);
-	VM_HEAP_VISIT_FIELD(heap, doctype->public_id);
-	VM_HEAP_VISIT_FIELD(heap, doctype->system_id);
+	VM_HEAP_VISIT_FIELD(visitor->heap, doctype->name);
+	VM_HEAP_VISIT_FIELD(visitor->heap, doctype->public_id);
+	VM_HEAP_VISIT_FIELD(visitor->heap, doctype->system_id);
 }
 
 /* Allocates a node of a kind in its document's heap. */

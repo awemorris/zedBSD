@@ -62,7 +62,7 @@ struct svg_reflect_enumerated {
 	int fallback;
 };
 
-static void svg_reflect_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void svg_reflect_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static const struct vm_cell_type *svg_reflect_type(void);
 static int svg_reflect_make(struct dom_element *element, const struct svg_reflect_request *request, struct vm_realm *realm, struct svg_reflect **out);
 static int svg_reflect_wrappers(struct svg_reflect *state, struct vm_realm *realm);
@@ -936,26 +936,26 @@ bind_svg_transform_count(
 /* Traces the element, the next record and the wrappers, so that any one of them keeps the others. */
 static void
 svg_reflect_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct svg_reflect *state;
 
 	/* The element, which traces its document and so the prototypes. */
 	state = (struct svg_reflect *)cell;
-	vm_heap_mark(heap, &state->owner->node.cell);
+	vm_visit_fixed(visitor, &state->owner->node.cell);
 
 	/* The element's other records. */
 	if (state->next != NULL)
-		vm_heap_mark(heap, state->next);
+		vm_visit_fixed(visitor, state->next);
 
 	/* The wrappers made so far (a record is traced while it is being made). */
 	if (state->animated != NULL)
-		VM_HEAP_TRACE_FIELD(heap, state->animated);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->animated);
 	if (state->base != NULL)
-		VM_HEAP_TRACE_FIELD(heap, state->base);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->base);
 	if (state->animation != NULL)
-		VM_HEAP_TRACE_FIELD(heap, state->animation);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->animation);
 }
 
 /* The one type of the records, by whose identity a wrapper's cell is told. */

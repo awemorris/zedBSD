@@ -25,7 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void code_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void code_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void code_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int code_check(const struct vm_code *code, uint32_t *bad_offset, int *raw);
 static int code_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
@@ -783,25 +783,24 @@ dump_text(
 /* Marks a code unit's constants, name and source. */
 static void
 code_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_code *code;
-	uint32_t index;
 
 	/* The constants. */
 	code = (struct vm_code *)cell;
-	for (index = 0; code->constants != NULL && index < code->constant_count; index++)
-		vm_heap_visit_value(heap, &code->constants[index]);
+	if (code->constants != NULL)
+		vm_visit_values(visitor, code->constants, code->constant_count);
 
 	/* The compiled patterns of the regular expression literals. */
-	for (index = 0; code->literals != NULL && index < code->constant_count; index++)
-		vm_heap_visit_value(heap, &code->literals[index]);
+	if (code->literals != NULL)
+		vm_visit_values(visitor, code->literals, code->constant_count);
 
 	/* The names, and the source (which a compilation that reads its units pins). */
-	VM_HEAP_VISIT_FIELD(heap, code->name);
-	VM_HEAP_VISIT_FIELD(heap, code->inferred_name);
-	VM_HEAP_VISIT_FIELD(heap, code->source);
+	VM_HEAP_VISIT_FIELD(visitor->heap, code->name);
+	VM_HEAP_VISIT_FIELD(visitor->heap, code->inferred_name);
+	VM_HEAP_VISIT_FIELD(visitor->heap, code->source);
 }
 
 /* Frees a dead code unit's copies. */

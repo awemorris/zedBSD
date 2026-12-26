@@ -91,7 +91,7 @@ access_for_in_cast(
 	return (struct access_for_in *)(void *)vm_value_as_cell(value);
 }
 
-static void access_for_in_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void access_for_in_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void access_for_in_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int access_string_property(struct vm_realm *realm, vm_value string, vm_key key, vm_value *result, int *found);
 static int access_refuse(struct vm_realm *realm, int strict, const char *message);
@@ -3199,16 +3199,16 @@ vm_complete_property_descriptor(
 /* Marks what a for-in state holds: its object and its keys. */
 static void
 access_for_in_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct access_for_in *state;
 
 	/* Current prototypes and initialized native key entries remain owned between interpreter steps. */
 	state = (struct access_for_in *)cell;
-	vm_heap_visit_value(heap, &state->object);
-	access_keys_trace(heap, &state->keys);
-	access_keys_trace(heap, &state->visited);
+	vm_visit_value(visitor, &state->object);
+	access_keys_trace(visitor->heap, &state->keys);
+	access_keys_trace(visitor->heap, &state->visited);
 }
 
 /* Frees a dead for-in state's keys. */

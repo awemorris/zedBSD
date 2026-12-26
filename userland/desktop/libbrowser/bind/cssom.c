@@ -121,7 +121,7 @@ const struct bind_interface bind_css_rule_list_interface = {
 
 static int cssom_insert_text(struct cssom_state *state, const uint16_t *units, size_t length, uint32_t index);
 static int cssom_mutation_error(struct vm_realm *realm, int status);
-static void cssom_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void cssom_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static const struct vm_cell_type *cssom_type(void);
 static const struct vm_native_operations *cssom_native(void);
 static int cssom_make(struct vm_realm *realm, struct dom_document *document, struct bind_style_sheet *source, enum cssom_kind kind, struct vm_object **out);
@@ -796,18 +796,18 @@ bind_cssom_rule_replace(
 /* Marks actual owner graphs without relying on live Window pointers or conservative stack discovery. */
 static void
 cssom_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct cssom_state *state;
 
 	/* The actual Document retains its relevant realm or private prototype snapshot. */
 	state = (struct cssom_state *)cell;
-	vm_heap_mark(heap, &state->document->node.cell);
+	vm_visit_fixed(visitor, &state->document->node.cell);
 	if (state->root != NULL)
-		vm_heap_mark(heap, &state->root->cell);
+		vm_visit_fixed(visitor, &state->root->cell);
 	if (state->source != NULL)
-		vm_heap_mark(heap, &state->source->cell);
+		vm_visit_fixed(visitor, &state->source->cell);
 
 	/* Succeeded: every native query or source owner remains reachable. */
 	return;

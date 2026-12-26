@@ -44,7 +44,7 @@ struct iterator_state {
 	uint32_t reserved;
 };
 
-static void iterator_state_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void iterator_state_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int iterator_return_this(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_array_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_string_next(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -255,12 +255,12 @@ js_iterator_result(
 /* Marks what an iterator walks and the string it matches. */
 static void
 iterator_state_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	/* The source. */
-	vm_heap_visit_value(heap, &((struct iterator_state *)cell)->source);
-	vm_heap_visit_value(heap, &((struct iterator_state *)cell)->input);
+	vm_visit_value(visitor, &((struct iterator_state *)cell)->source);
+	vm_visit_value(visitor, &((struct iterator_state *)cell)->input);
 }
 
 /* %IteratorPrototype%[Symbol.iterator](): the iterator itself. */

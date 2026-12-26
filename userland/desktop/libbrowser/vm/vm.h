@@ -443,9 +443,11 @@ struct interpreter;
 /* VM_CELL_TEXT is of the two types a string that a script makes consists of: its own, and that of the buffer it may share. */
 #define VM_CELL_TEXT		0x10U
 
+struct vm_visitor;
+
 struct vm_cell_type {
 	const char *name;
-	void (*trace)(struct vm_heap *heap, struct vm_cell *cell);
+	void (*visit)(struct vm_visitor *visitor, struct vm_cell *cell);
 	void (*finalize)(struct vm_heap *heap, struct vm_cell *cell);
 	unsigned flags;
 };
@@ -1465,7 +1467,7 @@ int vm_array_set_length(struct vm_heap *heap, struct vm_object *array, uint32_t 
 int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 /* Refuses every later new own property of the object, unless its native operations do not allow that; it never collects, so the caller's pointer stays good. */
 int vm_object_prevent_extensions(struct vm_object *object, int *done);
-void vm_object_trace(struct vm_heap *heap, struct vm_cell *cell);
+void vm_object_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);
 void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
