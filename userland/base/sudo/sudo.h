@@ -38,6 +38,9 @@
 #define SUDO_ENVIRONMENT_MAX		256U
 #define SUDO_ENVIRONMENT_STORAGE	(128U * 1024U)
 
+/* The longest name of a variable taken from the caller. */
+#define SUDO_ENVIRONMENT_NAME_MAX	64U
+
 /* The longest value taken from the caller: of the variables always kept, and of the others -E keeps. */
 #define SUDO_ENVIRONMENT_VALUE_MAX		1024U
 #define SUDO_ENVIRONMENT_PRESERVED_VALUE_MAX	4096U
@@ -183,15 +186,17 @@ int shell_command_text(char *const *words, char *text, size_t size);
 /*
  * Builds the environment of a command: strings in storage, the list in
  * variables (capacity counting its NULL).  Returns 0, E2BIG when it does not
- * fit, or EPERM when something may not be set: *refused then names the
- * variable (it points into storage), or is NULL when -E itself is refused.
+ * fit, EINVAL when a value sudo itself sets is NULL, or EPERM when something
+ * may not be set: *refused then names the variable (it points into storage),
+ * or is NULL when -E itself is refused.
  */
 int sudo_environment_build(const struct sudo_environment_input *input, char *storage, size_t storage_size, char **variables, size_t capacity, const char **refused);
 
 /*
- * Writes the line of the log: control characters and backslashes as \ooo, the
- * directory and the variables' names each cut with "..." when long, and the
- * whole line so cut at its end when it is too long for size.
+ * Writes the line of the log: control characters and backslashes as \ooo, in
+ * the terminal, the directory, the command and its arguments spaces too and an
+ * empty word as '', the directory and the variables' names each cut with "..."
+ * when long, and the whole line so cut at its end when it is too long for size.
  */
 void record_text(const struct sudo_record *record, char *text, size_t size);
 

@@ -138,6 +138,10 @@ shell_command_text(
 				/* A backslash before a newline is a continued line, so quotes keep it. */
 				piece = "'\n'";
 				length = 3U;
+			} else if (*cursor == '$' && cursor[1] == '\n') {
+				/* The newline's quotes right after a $ would make $'...' of them. */
+				piece = "\\$";
+				length = 2U;
 			} else if (plain) {
 				piece = cursor;
 				length = 1U;
@@ -205,7 +209,7 @@ shell_append(
 	return 0;
 }
 
-/* Tells whether a byte may stand in a shell's command without quoting; $ does, so that it is expanded. */
+/* Tells whether a byte may stand in a shell's command without quoting; $ does, so that it is expanded (but see the newline). */
 static int
 shell_byte_plain(
 	char byte)

@@ -11,20 +11,23 @@
  * The C library's getgrouplist cannot say that the file could not be read, and
  * answers the primary group alone, which would take away a rule that refuses a
  * group.  So sudo reads the file itself: all of it, or a failure.  A line is
- * taken as the C library takes it: "name:password:gid:member,member", four
- * fields, a comment or a broken line naming no one.
+ * "name:password:gid:member,member", four fields, the group ID in digits alone;
+ * a comment or a broken line names no one.  A line of any length is read whole,
+ * as one line, so that a long list of members cannot lose a group that a rule
+ * refuses.
  */
 
 #include "userland/base/common/account.h"
 #include "userland/base/sudo/sudo.h"
 
 #include <errno.h>
-#include <limits.h>
-#include <stdlib.h>
 #include <string.h>
 
-/* The longest group ID field taken. */
+/* A group ID field of this length or more is not one, as in the C library. */
 #define GROUPS_NUMBER_MAX	32U
+
+/* The largest group ID a line may give: the value above it stands for no group. */
+#define GROUPS_ID_MAX		4294967294UL
 
 /*
  * The group file's text while groups_read counts in it.  It is static because
@@ -217,8 +220,12 @@ groups_members_name(
 	size_t name_length;
 	int differs;
 
-	/* Each member between the commas. */
+	/* No name is not the empty member of ",,". */
 	name_length = strlen(name);
+	if (name_length == 0U)
+		return 0;
+
+	/* Each member between the commas. */
 	member = members;
 	end = members + length;
 	while (member < end) {
@@ -242,28 +249,33 @@ groups_members_name(
 	return 0;
 }
 
-/* Reads a group ID as the C library does.  Returns 1 with it in *gid, or 0 when the field is not one. */
+/* Reads a group ID written in decimal digits.  Returns 1 with it in *gid, or 0 when the field is not one. */
 static int
 groups_number(
 	const char *field,
 	size_t length,
 	gid_t *gid)
 {
-	char number[GROUPS_NUMBER_MAX];
-	char *end;
 	unsigned long value;
+	unsigned long digit;
+	size_t index;
 
 	/* An empty field, or one too long to be a number. */
-	if (length == 0U || length >= sizeof(number))
+	if (length == 0U || length >= GROUPS_NUMBER_MAX)
 		return 0;
-	memcpy(number, field, length);
-	number[length] = '\0';
 
-	/* The whole field, in decimal and within the range of an ID. */
-	errno = 0;
-	value = strtoul(number, &end, 10);
-	if (errno != 0 || *end != '\0' || value > UINT_MAX)
-		return 0;
+	/* Digits alone, no sign and no space, never past the largest ID. */
+	value = 0;
+	for (index = 0; index < length; index++) {
+		if (field[index] < '0' || field[index] > '9')
+			return 0;
+
+		/* The digit must keep the value within range. */
+		digit = (unsigned long)(field[index] - '0');
+		if (value > (GROUPS_ID_MAX - digit) / 10UL)
+			return 0;
+		value = value * 10UL + digit;
+	}
 
 	/* Succeeded: the ID. */
 	*gid = (gid_t)value;

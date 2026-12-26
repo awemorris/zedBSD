@@ -87,6 +87,23 @@ static const char *const environment_preserved[] = {
 	"NO_PROXY"
 };
 
+/* The target's variables, set after the caller's. */
+static const char *const environment_target[] = {
+	"HOME",
+	"SHELL",
+	"USER",
+	"LOGNAME",
+	"PATH"
+};
+
+/* Who asked and what, set last. */
+static const char *const environment_asked[] = {
+	"SUDO_USER",
+	"SUDO_UID",
+	"SUDO_GID",
+	"SUDO_COMMAND"
+};
+
 /* The names the command line may never set, besides those beginning LD_, BASH_FUNC and SUDO_. */
 static const char *const environment_forbidden[] = {
 	"IFS",
@@ -107,8 +124,10 @@ static int environment_never(const char *name, size_t name_length);
 static enum environment_policy environment_policy_of(const char *name, size_t name_length, int preserve);
 static int environment_named(const char *name, size_t name_length, const char *expected);
 static int environment_value_good(enum environment_policy policy, const char *value);
+static int environment_function(const char *value);
+static int environment_name_plain(const char *name, size_t name_length);
 static int environment_repeated(char *const *caller, size_t index, size_t name_length);
-static int environment_set(struct environment_builder *builder, const char *name, const char *value);
+static int environment_set_all(struct environment_builder *builder, const char *const *names, const char *const *values, size_t count);
 static int environment_put(struct environment_builder *builder, const char *name, size_t name_length, const char *value);
 static int environment_refuse(struct environment_builder *builder, const char *name, size_t name_length, const char **refused);
 
@@ -125,6 +144,7 @@ sudo_environment_build(
 	const char **refused)
 {
 	struct environment_builder builder;
+	const char *values[sizeof(environment_target) / sizeof(environment_target[0])];
 	int error;
 
 	/* Nothing is refused yet. */
@@ -149,28 +169,13 @@ sudo_environment_build(
 	if (error != 0)
 		return error;
 
-	/* The target's home. */
-	error = environment_set(&builder, "HOME", input->home);
-	if (error != 0)
-		return error;
-
-	/* The target's shell. */
-	error = environment_set(&builder, "SHELL", input->shell);
-	if (error != 0)
-		return error;
-
-	/* The target's name. */
-	error = environment_set(&builder, "USER", input->user);
-	if (error != 0)
-		return error;
-
-	/* The name again, for the programs that read this one. */
-	error = environment_set(&builder, "LOGNAME", input->user);
-	if (error != 0)
-		return error;
-
-	/* The secure PATH. */
-	error = environment_set(&builder, "PATH", input->path);
+	/* The target's home, shell and name (twice, for the programs that read either), and the secure PATH. */
+	values[0] = input->home;
+	values[1] = input->shell;
+	values[2] = input->user;
+	values[3] = input->user;
+	values[4] = input->path;
+	error = environment_set_all(&builder, environment_target, values, sizeof(values) / sizeof(values[0]));
 	if (error != 0)
 		return error;
 
@@ -200,6 +205,7 @@ environment_inherit(
 	enum environment_policy policy;
 	size_t name_length;
 	size_t index;
+	int plain;
 	int repeated;
 	int good;
 	int error;
@@ -216,6 +222,11 @@ environment_inherit(
 		name_length = (size_t)(equals - entry);
 		policy = environment_policy_of(entry, name_length, input->preserve);
 		if (policy == ENVIRONMENT_NOT_KEPT)
+			continue;
+
+		/* A name that is not one a command line could set is not taken. */
+		plain = environment_name_plain(entry, name_length);
+		if (!plain)
 			continue;
 
 		/* Only the first of a name is looked at. */
@@ -286,28 +297,21 @@ environment_report(
 	const struct sudo_environment_input *input,
 	struct environment_builder *builder)
 {
-	char number[24];
+	const char *values[sizeof(environment_asked) / sizeof(environment_asked[0])];
+	char user_number[24];
+	char group_number[24];
 	int error;
 
-	/* The caller's name. */
-	error = environment_set(builder, "SUDO_USER", input->sudo_user);
-	if (error != 0)
-		return error;
+	/* The caller's IDs as text. */
+	(void)snprintf(user_number, sizeof(user_number), "%u", (unsigned)input->sudo_uid);
+	(void)snprintf(group_number, sizeof(group_number), "%u", (unsigned)input->sudo_gid);
 
-	/* The caller's user ID. */
-	(void)snprintf(number, sizeof(number), "%u", (unsigned)input->sudo_uid);
-	error = environment_set(builder, "SUDO_UID", number);
-	if (error != 0)
-		return error;
-
-	/* The caller's group ID. */
-	(void)snprintf(number, sizeof(number), "%u", (unsigned)input->sudo_gid);
-	error = environment_set(builder, "SUDO_GID", number);
-	if (error != 0)
-		return error;
-
-	/* The command. */
-	error = environment_set(builder, "SUDO_COMMAND", input->sudo_command);
+	/* The caller's name and IDs, and the command. */
+	values[0] = input->sudo_user;
+	values[1] = user_number;
+	values[2] = group_number;
+	values[3] = input->sudo_command;
+	error = environment_set_all(builder, environment_asked, values, sizeof(values) / sizeof(values[0]));
 	if (error != 0)
 		return error;
 
@@ -339,8 +343,8 @@ environment_assignable(
 		return 0;
 
 	/* A value that a shell could read as a function. */
-	function = strncmp(value, "()", 2U);
-	if (function == 0)
+	function = environment_function(value);
+	if (function)
 		return 0;
 
 	/* With ALL of the commands, the rest is the caller's to choose. */
@@ -472,6 +476,12 @@ environment_value_good(
 	size_t length;
 	size_t limit;
 	size_t index;
+	int function;
+
+	/* A value that a shell could read as a function. */
+	function = environment_function(value);
+	if (function)
+		return 0;
 
 	/* -E's values may be longer: the colours of ls are. */
 	limit = SUDO_ENVIRONMENT_VALUE_MAX;
@@ -516,6 +526,48 @@ environment_value_good(
 	return 1;
 }
 
+/* Tells whether a value begins as a function a shell exports does. */
+static int
+environment_function(
+	const char *value)
+{
+	int differs;
+
+	/* "()" is how it begins. */
+	differs = strncmp(value, "()", 2U);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: it looks like one. */
+	return 1;
+}
+
+/* Tells whether a name of the caller's is of letters, digits and _ alone, and not too long. */
+static int
+environment_name_plain(
+	const char *name,
+	size_t name_length)
+{
+	size_t index;
+	char byte;
+	int plain;
+
+	/* A name too long is not taken. */
+	if (name_length > SUDO_ENVIRONMENT_NAME_MAX)
+		return 0;
+
+	/* The letters and digits of ASCII only, whatever the locale says, and _. */
+	for (index = 0; index < name_length; index++) {
+		byte = name[index];
+		plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_';
+		if (!plain)
+			return 0;
+	}
+
+	/* Succeeded: a plain name. */
+	return 1;
+}
+
 /* Tells whether an entry before the one at index has the same name. */
 static int
 environment_repeated(
@@ -537,27 +589,32 @@ environment_repeated(
 	return 0;
 }
 
-/* Sets NAME to a value; a NULL value sets nothing. */
+/* Sets each NAME to its value.  Every one of them must have one: EINVAL otherwise. */
 static int
-environment_set(
+environment_set_all(
 	struct environment_builder *builder,
-	const char *name,
-	const char *value)
+	const char *const *names,
+	const char *const *values,
+	size_t count)
 {
 	size_t name_length;
+	size_t index;
 	int error;
 
-	/* Nothing to set. */
-	if (value == NULL)
-		return 0;
+	/* Each variable in turn. */
+	for (index = 0; index < count; index++) {
+		/* A command must not run without one of these. */
+		if (values[index] == NULL)
+			return EINVAL;
 
-	/* The variable joins. */
-	name_length = strlen(name);
-	error = environment_put(builder, name, name_length, value);
-	if (error != 0)
-		return error;
+		/* The variable joins. */
+		name_length = strlen(names[index]);
+		error = environment_put(builder, names[index], name_length, values[index]);
+		if (error != 0)
+			return error;
+	}
 
-	/* Succeeded: it is set. */
+	/* Succeeded: all of them are set. */
 	return 0;
 }
 

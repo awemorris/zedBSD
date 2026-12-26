@@ -363,9 +363,15 @@ test_shell_text(void)
 	char text[512];
 	char *words[4];
 	const char *special[] = { "a b", "'", "\"", "\\", "x\ny", "", "\x80\xff", "\xc3\xa9", "*?[", "~", "#c",
-		"a=b", ";|&<>()", "tab\there", "`id`", "!", "{a,b}", "\001x", NULL };
+		"a=b", ";|&<>()", "tab\there", "`id`", "!", "{a,b}", "\001x", "$\n", NULL };
 	const char *one[2];
+	const char *plain = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-$";
+	char every[256];
+	char quoted[1024];
+	char all[1024];
+	size_t used;
 	size_t index;
+	int byte;
 
 	/* Worked out from the rule: a backslash before all but letters, digits, _, - and $. */
 	words[0] = (char *)"echo";
@@ -395,6 +401,43 @@ test_shell_text(void)
 	words[0] = NULL;
 	CHECK(shell_command_text(words, text, sizeof(text)) == 0);
 	CHECK_TEXT(text, "");
+
+	/* A $ before a newline is quoted, so that it does not make $'...' of what follows. */
+	words[0] = (char *)"a$\nb";
+	words[1] = NULL;
+	CHECK(shell_command_text(words, text, sizeof(text)) == 0);
+	CHECK_TEXT(text, "a\\$'\n'b");
+	words[0] = (char *)"$\n";
+	CHECK(shell_command_text(words, text, sizeof(text)) == 0);
+	CHECK_TEXT(text, "\\$'\n'");
+	words[0] = (char *)"$$\n$";
+	CHECK(shell_command_text(words, text, sizeof(text)) == 0);
+	CHECK_TEXT(text, "$\\$'\n'$");
+
+	/*
+	 * Every byte but the NUL in one word: a newline is quoted, the plain
+	 * ones stand for themselves ($ too, "%" following it), and every other
+	 * has a backslash before it.
+	 */
+	used = 0;
+	for (byte = 1; byte <= 0xff; byte++) {
+		every[byte - 1] = (char)byte;
+		if (byte == '\n') {
+			memcpy(quoted + used, "'\n'", 3U);
+			used += 3U;
+		} else if (strchr(plain, byte) != NULL) {
+			quoted[used++] = (char)byte;
+		} else {
+			quoted[used++] = '\\';
+			quoted[used++] = (char)byte;
+		}
+	}
+	every[255] = '\0';
+	quoted[used] = '\0';
+	words[0] = every;
+	words[1] = NULL;
+	CHECK(shell_command_text(words, all, sizeof(all)) == 0);
+	CHECK_TEXT(all, quoted);
 
 	/* The exact room, and one byte less. */
 	words[0] = (char *)"a b";
@@ -540,20 +583,23 @@ test_environment(void)
 		"no_proxy=1", "HTTP_PROXY=1", "HTTPS_PROXY=1", "FTP_PROXY=1", "NO_PROXY=1", "LD_PRELOAD=x", "FOO=1",
 		"IFS=x", NULL };
 	const char *dropped[] = { "TZ=/etc/x", "TZ=:x", "TZ=a/../b", "TZ=..", "TZ=A B", "LANG=%s", "LANG=a/b",
-		"LC_ALL=../x", "LC_MESSAGES=/x", "TERM=a\033b", "TERM=a\177", "LANG=a\nb", "COLORTERM=a\tb", NULL };
+		"LC_ALL=../x", "LC_MESSAGES=/x", "TERM=a\033b", "TERM=a\177", "LANG=a\nb", "COLORTERM=a\tb",
+		"TERM=a\037", "TERM=() { :; }", "LANG=()", "COLORTERM=()x", "TZ=()", "LC_ALL=()",
+		"LC_A\nB=1", "LC_a-b=1", "LC_A B=1", "LC_A.B=1", "LC_\303\251=1", NULL };
 	const char *forbidden[] = { "LD_PRELOAD=x", "LD_=1", "IFS=", "ENV=x", "BASH_ENV=x", "SHELLOPTS=x",
 		"BASHOPTS=x", "PS4=x", "CDPATH=x", "GLOBIGNORE=x", "BASH_FUNC_x=1", "SUDO_UID=0", "SUDO_X=1",
-		"A=(){", "B=()", NULL };
+		"A=(){", "B=()", "BASH_FUNC=x", NULL };
 	const char *forbidden_name[] = { "LD_PRELOAD", "LD_", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
-		"PS4", "CDPATH", "GLOBIGNORE", "BASH_FUNC_x", "SUDO_UID", "SUDO_X", "A", "B" };
+		"PS4", "CDPATH", "GLOBIGNORE", "BASH_FUNC_x", "SUDO_UID", "SUDO_X", "A", "B", "BASH_FUNC" };
 	const char *expected[] = { "HOME=/root", "SHELL=/bin/sh", "USER=root", "LOGNAME=root",
 		("PATH=" ACCOUNT_SECURE_PATH), "SUDO_USER=kei", "SUDO_UID=1000", "SUDO_GID=1001",
 		"SUDO_COMMAND=/bin/id" };
 	struct sudo_environment_input input;
 	char *twice[] = { "TERM=first", "TERM=second", "LANG=%x", "LANG=C", "TERMINFO=x", "TZ", "=x",
 		"LC_A=1", "LC_A=2", NULL };
-	const char *others[] = { "LANG=a/b", "FOO=1", "DISPLAY=:0", "PATH=/x", "TERM=a\033", "TZ=:x", NULL };
-	const char *names[] = { "LANG", "FOO", "DISPLAY", "PATH", "TERM", "TZ" };
+	const char *others[] = { "LANG=a/b", "FOO=1", "DISPLAY=:0", "PATH=/x", "TERM=a\033", "TZ=:x", "TERM=()", NULL };
+	const char *names[] = { "LANG", "FOO", "DISPLAY", "PATH", "TERM", "TZ", "TERM" };
+	char *longer[] = { "LC_AB=1", "LC_A=2", NULL };
 	char command[SUDO_COMMAND_TEXT_MAX];
 	char *huge[2];
 	const char *refused;
@@ -604,6 +650,57 @@ test_environment(void)
 		CHECK(build(&input, variables, &refused) == 0);
 		CHECK(variable_count(variables) == 9U);
 	}
+
+	/* Bytes of 0x80 and above stay, and so do parentheses that do not begin a value. */
+	one[0] = "TERM=a\200\377";
+	one[1] = NULL;
+	input = input_of(one);
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK_TEXT(variable(variables, "TERM"), "a\200\377");
+	one[0] = "TERM=(x)";
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK_TEXT(variable(variables, "TERM"), "(x)");
+	one[0] = "EDITOR=() {";
+	input.preserve = 1;
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK(variable(variables, "EDITOR") == NULL);
+
+	/* A name of 64 bytes comes along; one of 65 does not. */
+	big = join("LC_", repeat('A', 61), "=C");
+	one[0] = big;
+	input = input_of(one);
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK(variable_count(variables) == 9U + 1U);
+	big = join("LC_", repeat('A', 62), "=C");
+	one[0] = big;
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK(variable_count(variables) == 9U);
+
+	/* A name that begins another's is a name of its own. */
+	input = input_of(longer);
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK_TEXT(variable(variables, "LC_AB"), "1");
+	CHECK_TEXT(variable(variables, "LC_A"), "2");
+	CHECK(variable_count(variables) == 9U + 2U);
+	input = input_of(NULL);
+	assigned[0] = "HOMEX=1";
+	assigned[1] = "HOME=/h";
+	assigned[2] = "HOM=2";
+	input.variables = assigned;
+	input.variable_count = 3U;
+	CHECK(build(&input, variables, &refused) == 0);
+	CHECK_TEXT(variable(variables, "HOMEX"), "1");
+	CHECK_TEXT(variable(variables, "HOME"), "/h");
+	CHECK_TEXT(variable(variables, "HOM"), "2");
+	CHECK(variable_count(variables) == 9U + 2U);
+
+	/* A value sudo itself sets must be there. */
+	input = input_of(NULL);
+	input.home = NULL;
+	CHECK(build(&input, variables, &refused) == EINVAL);
+	input = input_of(NULL);
+	input.sudo_command = NULL;
+	CHECK(build(&input, variables, &refused) == EINVAL);
 
 	/* A time zone may name a region with a slash. */
 	one[0] = "TZ=Europe/Paris";
@@ -887,6 +984,48 @@ test_record(void)
 	LINE_IS(&record, "k\\012i : TTY=t\\033 ; PWD=/a\\012b ; USER=r\\134 ; COMMAND=/bin/x a\\012b\\033\\177\\134"
 	    " \xc3\xa9\\011z");
 
+	/*
+	 * In the terminal, the directory, the command and its arguments a space
+	 * is \040 and an empty word '', so that none passes for another field.
+	 */
+	memset(&record, 0, sizeof(record));
+	record.caller = "kei";
+	record.terminal = "t t";
+	record.directory = "/tmp/x ; USER=bob";
+	record.target = "root";
+	record.path = "/bin/my prog";
+	record.arguments = args;
+	args[0] = "a b";
+	args[1] = "";
+	args[2] = NULL;
+	LINE_IS(&record, "kei : TTY=t\\040t ; PWD=/tmp/x\\040;\\040USER=bob ; USER=root ; COMMAND=/bin/my\\040prog"
+	    " a\\040b ''");
+
+	/* 0x1f is escaped, 0x80 and above are not; so is a reason. */
+	record.terminal = NULL;
+	record.directory = NULL;
+	record.path = "/bin/x";
+	args[0] = "\037\200\377";
+	args[1] = NULL;
+	LINE_IS(&record, "kei : TTY=? ; PWD=? ; USER=root ; COMMAND=/bin/x \\037\200\377");
+	record.refused = "a\nb\\";
+	record.path = NULL;
+	LINE_IS(&record, "kei : refused (a\\012b\\134) ; TTY=? ; PWD=? ; USER=root");
+
+	/* The directory's spaces count four bytes each in its 200. */
+	memset(&record, 0, sizeof(record));
+	record.caller = "kei";
+	record.target = "root";
+	record.directory = join("/", repeat(' ', 49), "");
+	prefix = join("/", "", "");
+	for (index = 0; index < 49U; index++)
+		prefix = join(prefix, "\\040", "");
+	expected = join("kei : TTY=? ; PWD=", prefix, " ; USER=root");
+	LINE_IS(&record, expected);
+	record.directory = join("/", repeat(' ', 50), "");
+	expected = join("kei : TTY=? ; PWD=", prefix, "... ; USER=root");
+	LINE_IS(&record, expected);
+
 	/* A line of 767 bytes is whole; one more is cut to "..." at 767. */
 	memset(&record, 0, sizeof(record));
 	record.caller = "kei";
@@ -976,6 +1115,8 @@ test_record(void)
 	CHECK_TEXT(small, "a\\012b");
 	CHECK(text_escape("a\nb", small, 6U) == E2BIG);
 	CHECK_TEXT(small, "");
+	CHECK(text_escape("a b", small, 4U) == 0);
+	CHECK_TEXT(small, "a b");
 	CHECK(text_escape("", small, 1U) == 0);
 	CHECK(text_escape("", small, 0U) == E2BIG);
 }
@@ -1061,7 +1202,19 @@ test_groups(const char *work)
 	/* Lines that are not of four fields, or whose ID is not a number, are passed over. */
 	CHECK(collect("a:x:7:kei:extra\nb:x:abc:kei\nc:x::kei\nd:x:-1:kei\ne:x:4294967296:kei\nf:x:8x:kei\n"
 	    "g:x:9\nh\n:\n", "kei", groups, &count) == 0 && count == 1U);
-	CHECK(collect("m:x:4294967295:kei\n", "kei", groups, &count) == 0 && count == 2U && groups[1] == (gid_t)4294967295U);
+	/* The largest ID is 4294967294; a sign, a space and larger numbers make no ID. */
+	CHECK(collect("m:x:4294967294:kei\n", "kei", groups, &count) == 0 && count == 2U && groups[1] == (gid_t)4294967294U);
+	CHECK(collect("m:x:4294967295:kei\n", "kei", groups, &count) == 0 && count == 1U);
+	CHECK(collect("a:x:+7:kei\nb:x:-7:kei\nc:x: 7:kei\nd:x:7 :kei\ne:x:42949672950:kei\n"
+	    "f:x:99999999999999999999:kei\n", "kei", groups, &count) == 0 && count == 1U);
+
+	/* A field of 31 digits is read; one of 32 is not an ID. */
+	CHECK(collect("a:x:0000000000000000000000000000007:kei\n", "kei", groups, &count) == 0 && count == 2U &&
+	    groups[1] == 7);
+	CHECK(collect("a:x:00000000000000000000000000000007:kei\n", "kei", groups, &count) == 0 && count == 1U);
+
+	/* No name is not the empty member. */
+	CHECK(collect("a:x:7:,kei\nb:x:8:kei,,bob\n", "", groups, &count) == 0 && count == 1U && groups[0] == 1000);
 
 	/* A carriage return ends the members, as the C library reads them. */
 	CHECK(collect("w:x:7:kei\r\n", "kei", groups, &count) == 0 && count == 2U && groups[1] == 7);
@@ -1096,6 +1249,20 @@ test_groups(const char *work)
 	write_file(file, good, strlen(good));
 	sudo_test_group_file = file;
 	CHECK(groups_read("kei", 1000, groups, 16U, &count) == 0 && count == 4U && groups[3] == 60);
+
+	/* Lines past the first 1024 bytes are read, and a line longer than that whole. */
+	many = malloc(8192U);
+	if (many == NULL)
+		exit(2);
+	used = 0;
+	for (index = 0; index < 100U; index++)
+		used += (size_t)snprintf(many + used, 8192U - used, "f%zu:x:%zu:bob\n", index, 100U + index);
+	CHECK(used > 1024U);
+	(void)snprintf(many + used, 8192U - used, "late:x:88:kei\n%s", long_line);
+	file = join(work, "/group-long", "");
+	write_file(file, many, strlen(many));
+	sudo_test_group_file = file;
+	CHECK(groups_read("kei", 1000, groups, 16U, &count) == 0 && count == 3U && groups[1] == 88 && groups[2] == 77);
 
 	/* A file of 65535 bytes is read; 64 KiB and more are not. */
 	for (length = SUDO_GROUPS_FILE_MAX - 1U; length <= SUDO_GROUPS_FILE_MAX + 1U; length++) {

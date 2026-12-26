@@ -13,8 +13,11 @@
  *   NAME : refused (REASON) ; TTY=... ; PWD=... ; USER=... ; COMMAND=...
  *
  * In the log every control character and backslash of a name, a path or an
- * argument is written \ooo, so that a word cannot start a line of its own or
- * pass for another.  Only the variables' names go in: a value may be a secret.
+ * argument is written \ooo, so that a word cannot start a line of its own.  In
+ * the terminal, the directory, the command and its arguments a space is written
+ * \040 too, and an empty one '', so that none of them can pass for a field of
+ * the line or for two words.  Only the variables' names go in: a value may be a
+ * secret.
  *
  * A line too long is cut at its end, where the command stands.  The two fields
  * before it that the caller can make long, the directory and the variables'
@@ -34,9 +37,16 @@
 /*
  * The most bytes the directory, and the variables' names together, take in the
  * line, "..." included.  Two such fields and the short ones around them leave
- * the command more than 250 of the line's 767 bytes.
+ * the command some 190 of the line's 767 bytes even when the names are long.
  */
 #define RECORD_FIELD_MAX	200U
+
+/* How the bytes of a word are written into a line. */
+enum record_escape {
+	RECORD_PLAIN,		/* as they are */
+	RECORD_ESCAPED,		/* control characters and backslashes as \ooo */
+	RECORD_ONE_WORD		/* spaces as \040 too, and an empty word as '' */
+};
 
 /*
  * A text being made with a mark at the last place where "..." still fits after
@@ -51,13 +61,13 @@ struct record_line {
 };
 
 static void record_start(struct record_line *line, char *text, size_t size);
-static void record_add(struct record_line *line, const char *word, int escape);
-static void record_add_capped(struct record_line *line, const char *word, size_t room);
+static void record_add(struct record_line *line, const char *word, enum record_escape escape);
+static void record_add_capped(struct record_line *line, const char *word, enum record_escape escape, size_t room);
 static void record_token(struct record_line *line, const char *bytes, size_t length);
 static void record_finish(struct record_line *line);
 static void record_names(struct record_line *line, const char *const *variables, size_t count);
-static void record_field(struct record_line *line, const char *label, const char *value, const char *missing);
-static size_t record_escape_byte(unsigned char byte, char *bytes);
+static void record_field(struct record_line *line, const char *label, const char *value, const char *missing, enum record_escape escape);
+static size_t record_escape_byte(unsigned char byte, enum record_escape escape, char *bytes);
 
 /*
  * Writes the line of the log of a record.
@@ -78,36 +88,36 @@ record_text(
 	record_start(&line, text, size);
 
 	/* Who, and why not when refused. */
-	record_add(&line, record->caller, 1);
-	record_add(&line, " : ", 0);
+	record_add(&line, record->caller, RECORD_ESCAPED);
+	record_add(&line, " : ", RECORD_PLAIN);
 	if (record->refused != NULL) {
-		record_add(&line, "refused (", 0);
-		record_add(&line, record->refused, 1);
-		record_add(&line, ") ; ", 0);
+		record_add(&line, "refused (", RECORD_PLAIN);
+		record_add(&line, record->refused, RECORD_ESCAPED);
+		record_add(&line, ") ; ", RECORD_PLAIN);
 	}
 
 	/* Where from, and as whom. */
-	record_field(&line, "TTY=", record->terminal, "?");
-	record_add(&line, " ; PWD=", 0);
+	record_field(&line, "TTY=", record->terminal, "?", RECORD_ONE_WORD);
+	record_add(&line, " ; PWD=", RECORD_PLAIN);
 	directory = record->directory;
 	if (directory == NULL)
 		directory = "?";
 
 	/* The directory can be long, so it takes only its share of the line. */
-	record_add_capped(&line, directory, RECORD_FIELD_MAX);
-	record_field(&line, " ; USER=", record->target, "?");
-	record_field(&line, " ; GROUP=", record->group, NULL);
+	record_add_capped(&line, directory, RECORD_ONE_WORD, RECORD_FIELD_MAX);
+	record_field(&line, " ; USER=", record->target, "?", RECORD_ESCAPED);
+	record_field(&line, " ; GROUP=", record->group, NULL, RECORD_ESCAPED);
 
 	/* The names of the variables, and how the caller was known. */
 	record_names(&line, record->variables, record->variable_count);
-	record_field(&line, " ; METHOD=", record->method, NULL);
+	record_field(&line, " ; METHOD=", record->method, NULL, RECORD_ESCAPED);
 
 	/* The command and its arguments. */
-	record_field(&line, " ; COMMAND=", record->path, NULL);
+	record_field(&line, " ; COMMAND=", record->path, NULL, RECORD_ONE_WORD);
 	if (record->path != NULL) {
 		for (index = 0; record->arguments != NULL && record->arguments[index] != NULL; index++) {
-			record_add(&line, " ", 0);
-			record_add(&line, record->arguments[index], 1);
+			record_add(&line, " ", RECORD_PLAIN);
+			record_add(&line, record->arguments[index], RECORD_ONE_WORD);
 		}
 	}
 
@@ -136,7 +146,7 @@ text_escape(
 	/* Each byte of the word, escaped when it needs it. */
 	used = 0;
 	for (cursor = word; *cursor != '\0'; cursor++) {
-		length = record_escape_byte((unsigned char)*cursor, bytes);
+		length = record_escape_byte((unsigned char)*cursor, RECORD_ESCAPED, bytes);
 		if (length > size - 1U - used) {
 			text[0] = '\0';
 			return E2BIG;
@@ -172,10 +182,10 @@ command_text(
 	record_start(&line, text, size);
 
 	/* The path, then each argument. */
-	record_add(&line, path, 0);
+	record_add(&line, path, RECORD_PLAIN);
 	for (index = 0; arguments != NULL && arguments[index] != NULL; index++) {
-		record_add(&line, " ", 0);
-		record_add(&line, arguments[index], 0);
+		record_add(&line, " ", RECORD_PLAIN);
+		record_add(&line, arguments[index], RECORD_PLAIN);
 	}
 
 	/* The end, with "..." where it was cut. */
@@ -212,12 +222,12 @@ record_start(
 	line->overflow = 0;
 }
 
-/* Adds a word byte by byte, escaped when asked; a NULL word adds nothing. */
+/* Adds a word byte by byte, written as escape says; a NULL word adds nothing. */
 static void
 record_add(
 	struct record_line *line,
 	const char *word,
-	int escape)
+	enum record_escape escape)
 {
 	char bytes[RECORD_ESCAPE_MAX];
 	const char *cursor;
@@ -227,14 +237,15 @@ record_add(
 	if (word == NULL)
 		return;
 
+	/* An empty word that stands for itself would leave no trace. */
+	if (escape == RECORD_ONE_WORD && word[0] == '\0') {
+		record_token(line, "''", 2U);
+		return;
+	}
+
 	/* Each byte as one token. */
 	for (cursor = word; *cursor != '\0'; cursor++) {
-		if (escape) {
-			length = record_escape_byte((unsigned char)*cursor, bytes);
-		} else {
-			bytes[0] = *cursor;
-			length = 1U;
-		}
+		length = record_escape_byte((unsigned char)*cursor, escape, bytes);
 
 		/* It joins the text if it fits. */
 		record_token(line, bytes, length);
@@ -246,6 +257,7 @@ static void
 record_add_capped(
 	struct record_line *line,
 	const char *word,
+	enum record_escape escape,
 	size_t room)
 {
 	char bytes[RECORD_ESCAPE_MAX];
@@ -257,18 +269,18 @@ record_add_capped(
 	/* How long the whole word is, escaped. */
 	whole = 0;
 	for (cursor = word; *cursor != '\0'; cursor++)
-		whole += record_escape_byte((unsigned char)*cursor, bytes);
+		whole += record_escape_byte((unsigned char)*cursor, escape, bytes);
 
 	/* One that fits is added as any other. */
 	if (whole <= room) {
-		record_add(line, word, 1);
+		record_add(line, word, escape);
 		return;
 	}
 
 	/* The bytes that leave room for the dots, and the dots. */
 	used = 0;
 	for (cursor = word; *cursor != '\0'; cursor++) {
-		length = record_escape_byte((unsigned char)*cursor, bytes);
+		length = record_escape_byte((unsigned char)*cursor, escape, bytes);
 		if (used + length > room - 3U)
 			break;
 		record_token(line, bytes, length);
@@ -358,8 +370,8 @@ record_names(
 	names[used] = '\0';
 
 	/* The field, escaped and cut to its room. */
-	record_add(line, " ; ENV=", 0);
-	record_add_capped(line, names, RECORD_FIELD_MAX);
+	record_add(line, " ; ENV=", RECORD_PLAIN);
+	record_add_capped(line, names, RECORD_ESCAPED, RECORD_FIELD_MAX);
 }
 
 /* Adds a label and its value, escaped; a NULL value writes missing, or with missing NULL nothing at all. */
@@ -368,7 +380,8 @@ record_field(
 	struct record_line *line,
 	const char *label,
 	const char *value,
-	const char *missing)
+	const char *missing,
+	enum record_escape escape)
 {
 	/* What stands for no value. */
 	if (value == NULL)
@@ -379,18 +392,28 @@ record_field(
 		return;
 
 	/* The label as it is, the value escaped. */
-	record_add(line, label, 0);
-	record_add(line, value, 1);
+	record_add(line, label, RECORD_PLAIN);
+	record_add(line, value, escape);
 }
 
 /* Writes one byte into bytes, as it is or as \ooo, and returns how many bytes that took. */
 static size_t
 record_escape_byte(
 	unsigned char byte,
+	enum record_escape escape,
 	char *bytes)
 {
+	int itself;
+
 	/* A printing byte, and any byte of a longer character, stands for itself. */
-	if (byte >= 0x20U && byte != 0x7fU && byte != '\\') {
+	itself = byte >= 0x20U && byte != 0x7fU && byte != '\\';
+	if (byte == ' ' && escape == RECORD_ONE_WORD)
+		itself = 0;
+	if (escape == RECORD_PLAIN)
+		itself = 1;
+
+	/* It is written as it is. */
+	if (itself) {
 		bytes[0] = (char)byte;
 		return 1U;
 	}
