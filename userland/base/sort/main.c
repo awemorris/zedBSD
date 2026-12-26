@@ -37,12 +37,16 @@
  */
 
 #include "userland/base/common/command.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
+#include <wctype.h>
 #include "include/kern/os-name.h"
 
 /* The ordering modifiers of a key (and the global ones). */
@@ -123,7 +127,9 @@ struct sort {
 	int unique;
 	int stable;		/* -s: no last-resort comparison */
 	int delimiter;		/* the end of a line: newline, or NUL (-z) */
-	int separator;		/* -t, or -1 for blanks */
+	char separator[MB_LEN_MAX];	/* -t byte sequence */
+	size_t separator_length;	/* 0 for blanks */
+	int multibyte;		/* nonzero when MB_CUR_MAX > 1 */
 	int flags;		/* the global modifiers */
 	const char *output;
 	struct key *keys;
@@ -162,9 +168,12 @@ static int compare_whole(const struct line *left, const struct line *right);
 static struct span key_span(const struct sort *sort, const struct key *key, const struct line *line);
 static size_t field_start(const struct sort *sort, const struct line *line, unsigned long field);
 static size_t field_end(const struct sort *sort, const struct line *line, size_t start);
+static size_t advance_chars(const struct sort *sort, const struct line *line, size_t position, unsigned long count);
 static size_t skip_blanks(const struct line *line, size_t position, size_t end);
 static int compare_spans(struct span left, struct span right, int flags);
 static int compare_text(struct span left, struct span right, int flags);
+static void ensure_text_room(int which, size_t needed);
+static size_t counted_text_multibyte(struct span span, int flags, int which, size_t index, size_t count);
 static size_t counted_text(struct span span, int flags, int which);
 static int collate_bytes(const char *left, size_t left_length, const char *right, size_t right_length);
 static int compare_version(struct span left, struct span right);
@@ -218,8 +227,10 @@ main(
 
 	/* The options; the comparison reads them through sorting. */
 	memset(&sort, 0, sizeof(sort));
-	sort.separator = -1;
+	sort.separator_length = 0;
 	sort.delimiter = '\n';
+	if ((size_t)MB_CUR_MAX > 1U)
+		sort.multibyte = 1;
 	count = read_options(argc, argv, &sort);
 	first = 1;
 	argc = first + count;
@@ -399,14 +410,38 @@ apply_separator(
 	struct sort *sort,
 	const char *value)
 {
-	/* One character only. */
-	if (value[0] == '\0' || value[1] != '\0') {
+	size_t length;
+	size_t next;
+
+	/* Rejects an empty separator. */
+	length = strlen(value);
+	if (length == 0) {
 		fprintf(stderr, "sort: multi-character tab '%s'\n", value);
 		exit(2);
 	}
 
-	/* The separator. */
-	sort->separator = (unsigned char)value[0];
+	/* In a single-byte locale, accepts exactly one byte. */
+	if (!sort->multibyte) {
+		if (length != 1U) {
+			fprintf(stderr, "sort: multi-character tab '%s'\n",
+				value);
+			exit(2);
+		}
+		sort->separator[0] = value[0];
+		sort->separator_length = 1U;
+		return;
+	}
+
+	/* In a multibyte locale, accepts exactly one character or invalid byte. */
+	next = multibyte_next(value, length, 0, NULL);
+	if (next != length) {
+		fprintf(stderr, "sort: multi-character tab '%s'\n", value);
+		exit(2);
+	}
+
+	/* Stores the separator byte sequence. */
+	memcpy(sort->separator, value, next);
+	sort->separator_length = next;
 }
 
 /* Applies --sort=WORD, another name for a type. */
@@ -800,9 +835,7 @@ key_span(
 				       key->flags == 0 && !key->end_blanks);
 	if (blanks)
 		start = skip_blanks(line, start, line->length);
-	start += key->start_char - 1U;
-	if (start > line->length)
-		start = line->length;
+	start = advance_chars(sort, line, start, key->start_char - 1UL);
 
 	/* The end: the end of the line, of the field, or a character in it. */
 	end = line->length;
@@ -816,7 +849,8 @@ key_span(
 			     !key->start_blanks);
 			if (blanks)
 				end_field_start = skip_blanks(line, end_field_start, line->length);
-			end = end_field_start + key->end_char;
+			end = advance_chars(sort, line, end_field_start,
+					    key->end_char);
 		}
 	}
 
@@ -854,8 +888,8 @@ field_start(
 			return line->length;
 
 		/* With -t, past the separator. */
-		if (sort->separator >= 0)
-			position++;
+		if (sort->separator_length > 0)
+			position += sort->separator_length;
 	}
 
 	/* Succeeded. */
@@ -870,15 +904,28 @@ field_end(
 	size_t start)
 {
 	size_t position;
+	size_t sep_length;
 	int blank;
+	int matched;
 
 	/* With -t: up to the separator. */
 	position = start;
-	if (sort->separator >= 0) {
+	sep_length = sort->separator_length;
+	if (sep_length == 1U) {
 		while (position < line->length &&
-		       (unsigned char)line->text[position] != sort->separator)
+		       line->text[position] != sort->separator[0])
 			position++;
 		return position;
+	}
+	if (sep_length > 1U) {
+		while (position + sep_length <= line->length) {
+			matched = memcmp(line->text + position, sort->separator,
+					 sep_length);
+			if (matched == 0)
+				return position;
+			position++;
+		}
+		return line->length;
 	}
 
 	/* Without: the blanks, then the non-blanks. */
@@ -887,6 +934,39 @@ field_end(
 		blank = is_blank(line->text[position]);
 		if (blank)
 			break;
+	}
+
+	/* Succeeded. */
+	return position;
+}
+
+/* Advances position by count characters of the locale, clamped to line->length. */
+static size_t
+advance_chars(
+	const struct sort *sort,
+	const struct line *line,
+	size_t position,
+	unsigned long count)
+{
+	/* Nothing to skip. */
+	if (count == 0 || position >= line->length)
+		return position;
+
+	/* Single-byte locale keeps direct byte arithmetic. */
+	if (!sort->multibyte) {
+		if (count > line->length - position)
+			return line->length;
+		return position + (size_t)count;
+	}
+
+	/* Multibyte locale steps by ASCII shortcut or multibyte_next. */
+	while (count > 0 && position < line->length) {
+		if ((unsigned char)line->text[position] < 0x80U)
+			position++;
+		else
+			position = multibyte_next(line->text, line->length,
+						  position, NULL);
+		count--;
 	}
 
 	/* Succeeded. */
@@ -965,6 +1045,134 @@ compare_text(
 	return result;
 }
 
+/* Ensures text_buffer[which] can hold at least needed bytes. */
+static void
+ensure_text_room(
+	int which,
+	size_t needed)
+{
+	size_t capacity;
+
+	/* Already large enough. */
+	if (text_capacity[which] >= needed)
+		return;
+
+	/* Grows the buffer geometrically to avoid repeated reallocations. */
+	capacity = text_capacity[which] * 2U;
+	if (capacity < needed)
+		capacity = needed;
+	text_capacity[which] = capacity;
+	text_buffer[which] = allocate(text_buffer[which], capacity);
+}
+
+/*
+ * Copies the remaining characters of a multibyte span starting at index into
+ * text_buffer[which] at count and terminates it with a NUL.
+ */
+static size_t
+counted_text_multibyte(
+	struct span span,
+	int flags,
+	int which,
+	size_t index,
+	size_t count)
+{
+	mbstate_t state;
+	char encoded[MB_LEN_MAX];
+	wchar_t wide;
+	wint_t folded;
+	size_t next;
+	size_t out_len;
+	size_t unit_len;
+	unsigned char byte;
+	int skip;
+	int alnum;
+	int printable;
+
+	/* Decodes each remaining character and grows the buffer as needed. */
+	while (index < span.length) {
+		byte = (unsigned char)span.text[index];
+		if (byte < 0x80U) {
+			skip = ignored(byte, flags);
+			if (!skip) {
+				if (text_capacity[which] < count + 2U)
+					ensure_text_room(which, count + 2U);
+				text_buffer[which][count] = (char)fold(byte, flags);
+				count++;
+			}
+			index++;
+			continue;
+		}
+
+		/* Decodes a non-ASCII character or an invalid byte. */
+		next = multibyte_next(span.text, span.length, index, &wide);
+		if (wide == 0) {
+			/* Invalid bytes are ignored by -d/-i and kept unchanged by -f. */
+			if ((flags & (KEY_DICTIONARY | KEY_PRINTABLE)) == 0) {
+				if (text_capacity[which] < count + 2U)
+					ensure_text_room(which, count + 2U);
+				text_buffer[which][count] = span.text[index];
+				count++;
+			}
+			index = next;
+			continue;
+		}
+
+		/* -d: keeps only wide alphanumerics and ASCII blanks. */
+		if ((flags & KEY_DICTIONARY) != 0) {
+			alnum = iswalnum((wint_t)wide);
+			if (!alnum && wide != (wchar_t)' ' &&
+			    wide != (wchar_t)'\t') {
+				index = next;
+				continue;
+			}
+		}
+
+		/* -i: keeps only printable wide characters. */
+		if ((flags & KEY_PRINTABLE) != 0) {
+			printable = iswprint((wint_t)wide);
+			if (!printable) {
+				index = next;
+				continue;
+			}
+		}
+
+		/* -f: folds to upper case, re-encoding when the character changes. */
+		if ((flags & KEY_FOLD) != 0) {
+			folded = towupper((wint_t)wide);
+			if (folded != (wint_t)wide) {
+				memset(&state, 0, sizeof(state));
+				out_len = wcrtomb(encoded, (wchar_t)folded,
+						  &state);
+				if (out_len != (size_t)-1 && out_len > 0) {
+					ensure_text_room(which,
+							 count + out_len + 1U);
+					memcpy(text_buffer[which] + count,
+					       encoded, out_len);
+					count += out_len;
+					index = next;
+					continue;
+				}
+			}
+		}
+
+		/* Copies the original character bytes unchanged. */
+		unit_len = next - index;
+		ensure_text_room(which, count + unit_len + 1U);
+		memcpy(text_buffer[which] + count, span.text + index, unit_len);
+		count += unit_len;
+		index = next;
+	}
+
+	/* Terminates the filtered key string. */
+	if (text_capacity[which] < count + 1U)
+		ensure_text_room(which, count + 1U);
+	text_buffer[which][count] = '\0';
+
+	/* Succeeded. */
+	return count;
+}
+
 /*
  * Copies the characters of a span that count into a buffer (0 or 1) that
  * ends with a NUL; returns how many.
@@ -975,30 +1183,88 @@ counted_text(
 	int flags,
 	int which)
 {
+	char *out;
 	size_t index;
 	size_t count;
+	unsigned char byte;
+	int text_flags;
 	int skip;
 
-	/* Room for every character and the NUL. */
-	if (text_capacity[which] < span.length + 1U) {
-		text_capacity[which] = span.length + 1U;
-		text_buffer[which] = allocate(text_buffer[which],
-					      text_capacity[which]);
+	/* Initial room for the span and its terminating NUL. */
+	if (text_capacity[which] < span.length + 1U)
+		ensure_text_room(which, span.length + 1U);
+	out = text_buffer[which];
+
+	/* Without -d, -f or -i, copies the span directly. */
+	text_flags = flags & (KEY_DICTIONARY | KEY_FOLD | KEY_PRINTABLE);
+	if (text_flags == 0) {
+		if (span.length > 0)
+			memcpy(out, span.text, span.length);
+		out[span.length] = '\0';
+		return span.length;
 	}
 
-	/* The characters that count. */
+	/* In a single-byte locale, applies ASCII filtering and folding directly. */
+	if (!sorting->multibyte) {
+		count = 0;
+		for (index = 0; index < span.length; index++) {
+			skip = ignored((unsigned char)span.text[index], flags);
+			if (skip)
+				continue;
+			out[count] = (char)fold(
+			    (unsigned char)span.text[index], flags);
+			count++;
+		}
+		out[count] = '\0';
+		return count;
+	}
+
+	/* Fast path for ASCII prefix: each ASCII byte produces at most one byte. */
 	count = 0;
-	for (index = 0; index < span.length; index++) {
-		skip = ignored((unsigned char)span.text[index], flags);
-		if (skip)
-			continue;
-		text_buffer[which][count] = (char)fold(
-		    (unsigned char)span.text[index], flags);
-		count++;
+	if (text_flags == KEY_FOLD) {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			if (byte >= 'a' && byte <= 'z')
+				byte = (unsigned char)(byte - 'a' + 'A');
+			out[count] = (char)byte;
+			count++;
+		}
+	} else if (text_flags == KEY_PRINTABLE) {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			if (byte >= 0x20U && byte < 0x7fU) {
+				out[count] = (char)byte;
+				count++;
+			}
+		}
+	} else {
+		for (index = 0; index < span.length; index++) {
+			byte = (unsigned char)span.text[index];
+			if (byte >= 0x80U) {
+				return counted_text_multibyte(span, flags,
+							      which, index,
+							      count);
+			}
+			skip = ignored(byte, flags);
+			if (skip)
+				continue;
+			out[count] = (char)fold(byte, flags);
+			count++;
+		}
 	}
 
-	/* The end of the string. */
-	text_buffer[which][count] = '\0';
+	/* Terminates the filtered key string. */
+	out[count] = '\0';
 
 	/* Succeeded. */
 	return count;

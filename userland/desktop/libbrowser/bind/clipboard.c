@@ -193,12 +193,12 @@ bind_clipboard_fire(
 		return clipboard_take(left, written_text, written);
 	}
 
-	/* The page's selection, which no cut takes away. */
+	/* The page's selection: a copy reads it here, while a cut leaves the editing host to the page. */
 	if (target != NULL)
 		return 0;
-	*handled = command != BIND_CLIPBOARD_PASTE;
-	if (command != BIND_CLIPBOARD_COPY)
+	if (command == BIND_CLIPBOARD_PASTE || command == BIND_CLIPBOARD_CUT)
 		return 0;
+	*handled = 1;
 	status = clipboard_call(window, CLIPBOARD_TEXT, VM_VALUE_NULL, VM_VALUE_NULL, &left);
 	if (status == 0)
 		status = clipboard_take(left, written_text, written);
@@ -661,7 +661,7 @@ clipboard_write(
 	return 0;
 }
 
-/* clipboardCommand(command): carries out a copy, a cut or a select-all a script asks for; whether it did. */
+/* clipboardCommand(command, value): carries out a copy, cut, select-all, or editing command a script asks for; whether it did. */
 static int
 clipboard_command(
 	struct vm_realm *realm,
@@ -671,7 +671,10 @@ clipboard_command(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct wb_units value;
+	const struct wb_units *given;
 	vm_value argument;
+	vm_value text_argument;
 	int command;
 	int focused;
 	int framed;
@@ -687,10 +690,18 @@ clipboard_command(
 		return 0;
 	command = (int)vm_value_as_int32(argument);
 
-	/* A script never pastes, and it copies only while its document has the focus, within the person's activation, and not from a frame of another origin that nobody gave the permission. */
-	if (command != BIND_CLIPBOARD_COPY && command != BIND_CLIPBOARD_CUT && command != BIND_CLIPBOARD_SELECT_ALL)
+	/* Rejects unsupported commands, including paste. */
+	if (command != BIND_CLIPBOARD_COPY &&
+	    command != BIND_CLIPBOARD_CUT &&
+	    command != BIND_CLIPBOARD_SELECT_ALL &&
+	    command != BIND_CLIPBOARD_DELETE &&
+	    command != BIND_CLIPBOARD_FORWARD_DELETE &&
+	    command != BIND_CLIPBOARD_INSERT_TEXT &&
+	    command != BIND_CLIPBOARD_INSERT_HTML)
 		return 0;
-	if (command != BIND_CLIPBOARD_SELECT_ALL) {
+
+	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
+	if (command == BIND_CLIPBOARD_COPY || command == BIND_CLIPBOARD_CUT) {
 		focused = window->host.clipboard->focused(window->host.context, window);
 		if (!focused)
 			return 0;
@@ -702,17 +713,33 @@ clipboard_command(
 			return 0;
 	}
 
+	/* Extracts the string value for commands that accept one. */
+	wb_units_init(&value);
+	given = NULL;
+	if (command == BIND_CLIPBOARD_INSERT_TEXT || command == BIND_CLIPBOARD_INSERT_HTML) {
+		text_argument = js_argument(args, count, 1);
+		if (vm_value_is_string(text_argument)) {
+			status = vm_string_append_units((struct vm_string *)vm_value_as_cell(text_argument), &value);
+			if (status != 0) {
+				wb_units_release(&value);
+				return status;
+			}
+		}
+		given = &value;
+	}
+
 	/* The command, as the host carries it out in the document. */
-	status = window->host.clipboard->command(window->host.context, window, command, &done);
+	status = window->host.clipboard->command(window->host.context, window, command, given, &done);
+	wb_units_release(&value);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: whether the program took it. */
+	/* Succeeded: whether the command ran. */
 	*result = vm_value_boolean(done);
 	return 0;
 }
 
-/* clipboardSelected(cut): whether the focused control has a selection a copy (or a cut) takes; null when the script may copy nothing from here. */
+/* clipboardSelected(command): whether a command is enabled for the current focus or selection; null when denied. */
 static int
 clipboard_selected(
 	struct vm_realm *realm,
@@ -722,20 +749,43 @@ clipboard_selected(
 	vm_value *result)
 {
 	struct bind_window *window;
+	vm_value argument;
+	int command;
+	int focused;
 	int framed;
-	int cut;
+	int active;
 	int selected;
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
 	*result = VM_VALUE_NULL;
-	if (window->detached || window->host.clipboard == NULL)
+	argument = js_argument(args, count, 0);
+	if (!vm_value_is_int32(argument) || window->detached || window->host.clipboard == NULL)
 		return 0;
-	framed = clipboard_framed(window);
-	if (framed)
+	command = (int)vm_value_as_int32(argument);
+
+	/* Copy and cut require focus, same-origin frame access, and transient user activation. */
+	if (command == BIND_CLIPBOARD_COPY || command == BIND_CLIPBOARD_CUT) {
+		focused = window->host.clipboard->focused(window->host.context, window);
+		if (!focused)
+			return 0;
+		framed = clipboard_framed(window);
+		if (framed)
+			return 0;
+		active = bind_window_activation_take(window, 0);
+		if (!active)
+			return 0;
+	} else if (command != BIND_CLIPBOARD_DELETE &&
+		   command != BIND_CLIPBOARD_FORWARD_DELETE &&
+		   command != BIND_CLIPBOARD_INSERT_TEXT &&
+		   command != BIND_CLIPBOARD_INSERT_HTML) {
 		return 0;
-	cut = js_argument(args, count, 0) == VM_VALUE_TRUE;
-	selected = window->host.clipboard->selected(window->host.context, window, cut);
+	}
+
+	/* Queries the host for whether the command is enabled. */
+	selected = window->host.clipboard->selected(window->host.context, window, command);
 	*result = vm_value_boolean(selected);
+
+	/* Succeeded: reports whether the command is enabled. */
 	return 0;
 }

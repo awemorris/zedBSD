@@ -15,7 +15,6 @@ PDFVIEWER_SOURCES := \
 	userland/desktop/pdfviewer/draw.c \
 	userland/desktop/pdfviewer/document.c \
 	userland/desktop/pdfviewer/canvas.c \
-	userland/desktop/pdfviewer/text.c \
 	userland/desktop/pdfviewer/touch.c \
 	userland/desktop/picture/png-write.c
 

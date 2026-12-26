@@ -193,6 +193,8 @@ static int form_type(struct page *page, struct dom_element *element, const struc
 static int form_new_line(struct page *page, struct dom_element *element);
 static int form_offer(struct page *page, struct dom_element *element, const struct wb_units *text, int *refused);
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
+static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, int is_newline);
+static int form_collect_fragment_text(const struct dom_node *root, struct wb_units *out);
 static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, unsigned modifiers, int edit, int *handled);
 static int form_move(struct page *page, struct dom_element *element, int edit, int extend);
 static int form_turned(struct page *page, struct dom_element *element, const struct wb_units *value, int edit);
@@ -410,6 +412,301 @@ page_control_cut(
 		return error;
 
 	/* Succeeded: the selection is out of the value. */
+	return 0;
+}
+
+/*
+ * Deletes the selection or one grapheme cluster backward or forward in a text control
+ * for execCommand.
+ *
+ * Finishes any active composition first, skips beforeinput, updates the value
+ * and caret, and fires input only when the value changed.  Sets *done to 1 when
+ * the control is editable even if the caret was already at the boundary.
+ */
+int
+page_control_delete(
+	struct page *page,
+	struct dom_element *element,
+	int forward,
+	int *done)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	const char *input_type;
+	size_t caret;
+	size_t start;
+	size_t end;
+	size_t selected_start;
+	size_t selected_end;
+	int backward;
+	int types;
+	int keeps;
+	int kind;
+	int changed;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Finishes any active IME composition before deleting. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+
+	/* Confirms the control still keeps focus and accepts edits after compositionend. */
+	keeps = form_keeps_focus(page, element);
+	if (!keeps)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Reads the current value and caret state. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+
+	/* Computes the range to remove: the active selection, or one cluster in the requested direction. */
+	caret = control->caret;
+	if (caret > value.length)
+		caret = value.length;
+	start = caret;
+	end = caret;
+	dom_control_selection(control, value.length, &selected_start, &selected_end, &backward);
+	kind = dom_control_kind(element);
+	if (selected_end > selected_start) {
+		caret = selected_start;
+		start = selected_start;
+		end = selected_end;
+	} else if (!forward) {
+		if (kind == DOM_CONTROL_PASSWORD)
+			start = form_step_back(&value, start);
+		else
+			start = form_erase_back(&value, start);
+	} else {
+		if (kind == DOM_CONTROL_PASSWORD)
+			end = form_step_on(&value, end);
+		else if (end < value.length)
+			end = text_cluster_end(value.data, value.length, end);
+	}
+
+	/* Removes the range and updates the control value when non-empty. */
+	changed = 0;
+	if (end > start) {
+		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
+		value.length -= end - start;
+		error = dom_control_set_value(element, value.data, value.length);
+		caret = start;
+		changed = 1;
+	}
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Collapses the caret and schedules repaint. */
+	dom_control_collapse(control, caret);
+	page->focus_generation++;
+	form_textarea_reveal(page, element);
+	*done = 1;
+
+	/* Fires input only when the value actually changed. */
+	if (changed) {
+		input_type = "deleteContentBackward";
+		if (forward)
+			input_type = "deleteContentForward";
+		error = form_changed(page, element, input_type, NULL, 0, 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the control deletion completed. */
+	return 0;
+}
+
+/*
+ * Inserts text into a text control for execCommand('insertText').
+ *
+ * Finishes any active composition first, skips beforeinput, replaces line
+ * breaks with spaces in single-line inputs, splits lines in textareas, respects
+ * maxlength, and fires input for each mutating step.
+ */
+int
+page_control_insert_text(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *text,
+	int *done)
+{
+	static const uint16_t line_feed = 0x0aU;
+	struct wb_units normalized;
+	size_t index;
+	size_t segment_start;
+	size_t segment_length;
+	uint16_t unit;
+	int types;
+	int keeps;
+	int kind;
+	int connected;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Finishes any active IME composition before inserting. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+
+	/* Confirms the control still keeps focus and accepts edits after compositionend. */
+	keeps = form_keeps_focus(page, element);
+	if (!keeps)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Marks the command as handled for this control. */
+	*done = 1;
+	kind = dom_control_kind(element);
+
+	/* Handles an empty string: deletes any active selection and fires input with empty string data. */
+	if (text == NULL || text->length == 0) {
+		error = form_exec_insert_chunk(page, element, NULL, 0, 0);
+		return error;
+	}
+
+	/* Single-line inputs replace CR, LF, and CRLF with a single space and insert in one step. */
+	if (kind != DOM_CONTROL_TEXTAREA) {
+		wb_units_init(&normalized);
+		error = 0;
+		for (index = 0; index < text->length && normalized.length < FORM_LENGTH_MAX && error == 0; index++) {
+			unit = text->data[index];
+			if (unit == 0x0dU && index + 1U < text->length && text->data[index + 1U] == 0x0aU)
+				continue;
+			if (unit == 0x0dU || unit == 0x0aU)
+				unit = 0x20U;
+			error = wb_units_append(&normalized, &unit, 1);
+		}
+		if (error == 0)
+			error = form_exec_insert_chunk(page, element, normalized.data, normalized.length, 0);
+		wb_units_release(&normalized);
+		return error;
+	}
+
+	/* Textareas insert each text segment and each newline as separate steps. */
+	index = 0;
+	while (index < text->length) {
+		connected = dom_is_connected(&element->node);
+		if (!connected)
+			return 0;
+		types = form_types(element);
+		if (!types)
+			return 0;
+
+		/* Scans a contiguous run of non-newline UTF-16 units. */
+		segment_start = index;
+		while (index < text->length && text->data[index] != 0x0aU && text->data[index] != 0x0dU)
+			index++;
+		segment_length = index - segment_start;
+		if (segment_length > 0) {
+			error = form_exec_insert_chunk(page, element, text->data + segment_start, segment_length, 0);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Consumes one line break (CRLF counts as one) and inserts LF. */
+		if (text->data[index] == 0x0dU && index + 1U < text->length && text->data[index + 1U] == 0x0aU)
+			index += 2U;
+		else
+			index++;
+		error = form_exec_insert_chunk(page, element, &line_feed, 1, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the control text insertion completed. */
+	return 0;
+}
+
+/*
+ * Inserts HTML into a text control for execCommand('insertHTML').
+ *
+ * Parses the HTML in a detached div context, extracts its plain text while
+ * skipping <style> subtrees, and delegates insertion to page_control_insert_text.
+ */
+int
+page_control_insert_html(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *html,
+	int *done)
+{
+	struct dom_element *context;
+	struct vm_string *tag_name;
+	struct html_parser *parser;
+	struct dom_element *root;
+	struct wb_units text;
+	int types;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Handles empty HTML directly. */
+	if (html == NULL || html->length == 0)
+		return page_control_insert_text(page, element, html, done);
+
+	/* Parses the HTML fragment in a detached div context. */
+	tag_name = vm_string_from_utf8(page->heap, "div", 3);
+	if (tag_name == NULL)
+		return ENOMEM;
+	context = dom_element_create(element->node.document, DOM_NS_HTML, tag_name, NULL);
+	if (context == NULL)
+		return ENOMEM;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&context);
+	if (error != 0)
+		return error;
+	error = html_parser_create_fragment(&parser, context, 0);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&context);
+		return error;
+	}
+	error = html_parser_feed(parser, html->data, html->length);
+	if (error == 0)
+		error = html_parser_finish(parser);
+
+	/* Extracts text nodes from the parsed fragment, skipping <style> elements. */
+	wb_units_init(&text);
+	if (error == 0) {
+		root = html_parser_fragment_root(parser);
+		if (root != NULL)
+			error = form_collect_fragment_text(&root->node, &text);
+	}
+	html_parser_destroy(parser);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&context);
+	if (error == 0)
+		error = page_control_insert_text(page, element, &text, done);
+	wb_units_release(&text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parsed text was inserted into the control. */
 	return 0;
 }
 
@@ -2973,6 +3270,145 @@ form_insert(
 		return error;
 
 	/* Succeeded: the text is in. */
+	return 0;
+}
+
+/* Inserts one text chunk into a text control for execCommand('insertText'). */
+static int
+form_exec_insert_chunk(
+	struct page *page,
+	struct dom_element *element,
+	const uint16_t *data,
+	size_t length,
+	int is_newline)
+{
+	static const uint16_t empty_unit[1] = { 0 };
+	struct dom_control *control;
+	struct wb_units value;
+	struct wb_units typed;
+	size_t limit;
+	size_t room;
+	size_t caret;
+	size_t end;
+	size_t inserted;
+	const uint16_t *event_data;
+	int backward;
+	int number;
+	int error;
+
+	/* Copies the chunk into a mutable buffer for filtering and truncation. */
+	wb_units_init(&typed);
+	if (length > 0) {
+		error = wb_units_append(&typed, data, length);
+		if (error != 0) {
+			wb_units_release(&typed);
+			return error;
+		}
+	}
+
+	/* Reads the control's current value and selection. */
+	control = dom_control_of(element);
+	wb_units_init(&value);
+	error = ENOMEM;
+	if (control != NULL)
+		error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&typed);
+		wb_units_release(&value);
+		return error;
+	}
+	dom_control_selection(control, value.length, &caret, &end, &backward);
+	if (end > caret) {
+		memmove(value.data + caret, value.data + end, (value.length - end) * sizeof(uint16_t));
+		value.length -= end - caret;
+	}
+
+	/* Applies number-input filtering and maxlength truncation. */
+	number = form_number(element);
+	if (number)
+		form_number_keep(&value, caret, &typed);
+	limit = form_limit(element);
+	room = 0;
+	if (value.length < limit)
+		room = limit - value.length;
+	if (typed.length > room)
+		typed.length = room;
+
+	/* Skips mutation and input event when nothing is inserted and nothing was selected. */
+	if (typed.length == 0 && end == caret) {
+		wb_units_release(&typed);
+		wb_units_release(&value);
+		return 0;
+	}
+
+	/* Writes the new value and collapses the caret after the inserted text. */
+	inserted = typed.length;
+	error = wb_units_reserve(&value, inserted);
+	if (error == 0) {
+		memmove(value.data + caret + inserted, value.data + caret, (value.length - caret) * sizeof(uint16_t));
+		if (inserted > 0)
+			memcpy(value.data + caret, typed.data, inserted * sizeof(uint16_t));
+		value.length += inserted;
+		error = dom_control_set_value(element, value.data, value.length);
+	}
+	if (error == 0)
+		dom_control_collapse(control, caret + inserted);
+	wb_units_release(&value);
+	if (error != 0) {
+		wb_units_release(&typed);
+		return error;
+	}
+
+	/* Reveals the caret in a textarea and fires input. */
+	form_textarea_reveal(page, element);
+	if (is_newline) {
+		event_data = NULL;
+		inserted = 0;
+	} else if (inserted > 0) {
+		event_data = typed.data;
+	} else {
+		event_data = empty_unit;
+	}
+	error = form_changed(page, element, "insertText", event_data, inserted, 0);
+	wb_units_release(&typed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the chunk was applied. */
+	return 0;
+}
+
+/* Collects text node contents from a parsed fragment while skipping <style> subtrees. */
+static int
+form_collect_fragment_text(
+	const struct dom_node *root,
+	struct wb_units *out)
+{
+	const struct dom_node *child;
+	const struct dom_character_data *cdata;
+	int is_style;
+	int error;
+
+	/* Walks children in tree order. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_TEXT) {
+			cdata = (const struct dom_character_data *)child;
+			if (cdata->data.length > 0) {
+				error = wb_units_append(out, cdata->data.data, cdata->data.length);
+				if (error != 0)
+					return error;
+			}
+		} else if (child->type == DOM_ELEMENT) {
+			is_style = dom_element_is(child, DOM_NS_HTML, DOM_TAG_STYLE);
+			if (!is_style) {
+				error = form_collect_fragment_text(child, out);
+				if (error != 0)
+					return error;
+			}
+		}
+	}
+
+	/* Succeeded: text collected. */
 	return 0;
 }
 

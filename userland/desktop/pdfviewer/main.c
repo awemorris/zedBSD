@@ -37,6 +37,7 @@
 
 /* The font used unless told otherwise. */
 #define MAIN_FONT		KEILAND_DATADIR "/fonts/keiland.ttf"
+#define MAIN_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
 /* The program "Annotate in Notes" starts. */
 #define MAIN_NOTES		KEILAND_BINDIR "/notes"
@@ -95,7 +96,7 @@ static int main_busy;
 static struct pv_app main_app;
 
 /* The font the frame's words are drawn in, open for the whole run (without it the frame has no words). */
-static struct pv_text main_text;
+static struct kl_text main_text;
 
 /*
  * The window's menus in the compositor, opened with the window and closed
@@ -194,7 +195,7 @@ main(
 	}
 
 	/* The font; without it the viewer shows the pages and no text of its own. */
-	error = pv_text_open(&main_text, options.font);
+	error = kl_text_open(&main_text, options.font, MAIN_FALLBACK_FONT);
 	if (error != 0)
 		pv_log("FONT missing path=%s error=%d", options.font, error);
 	main_font = options.font;
@@ -206,7 +207,7 @@ main(
 	main_kl = kl_app_open(&app_options);
 	if (main_kl == NULL) {
 		fprintf(stderr, "PDFVIEWER FAILED operation=app error=%d\n", errno);
-		pv_text_close(&main_text);
+		kl_text_close(&main_text);
 		return 1;
 	}
 
@@ -220,7 +221,7 @@ main(
 	if (main_window.kui == NULL) {
 		fprintf(stderr, "PDFVIEWER FAILED operation=window error=%d\n", errno);
 		kl_app_close(main_kl);
-		pv_text_close(&main_text);
+		kl_text_close(&main_text);
 		return 1;
 	}
 
@@ -230,7 +231,7 @@ main(
 		fprintf(stderr, "PDFVIEWER FAILED operation=present error=%d\n", error);
 		kl_window_close(main_window.kui);
 		kl_app_close(main_kl);
-		pv_text_close(&main_text);
+		kl_text_close(&main_text);
 		return 1;
 	}
 
@@ -286,7 +287,7 @@ main(
 	free(main_pixels);
 	kl_window_close(main_window.kui);
 	kl_app_close(main_kl);
-	pv_text_close(&main_text);
+	kl_text_close(&main_text);
 
 	/* Reports how the run ended. */
 	if (status != 0)

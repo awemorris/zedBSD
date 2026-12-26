@@ -31,16 +31,19 @@ struct page_press_mark {
 	struct dom_node *node;
 };
 
-static int clipboard_run(struct page *page, struct bind_window *window, int command, int script, int *done);
+static int clipboard_run(struct page *page, struct bind_window *window, int command, int script, const struct wb_units *value, int *done);
 static int clipboard_take(struct page *page, struct dom_element *element, int command, int script, int *done);
+static int clipboard_take_editing(struct page *page, struct dom_element *host, int script, int *done);
 static int clipboard_put(struct page *page, const struct wb_units *text, int writer);
 static int clipboard_selects(struct dom_element *element, const char *text, size_t length, int *same);
+static int clipboard_editing_selects(struct page *page, struct dom_element *host, const struct dom_node *cut_start, uint32_t cut_start_offset, const struct dom_node *cut_end, uint32_t cut_end_offset, const char *text, size_t length, int *same);
 static struct dom_element *clipboard_control(struct page *page, const struct dom_document *document);
+static struct dom_element *clipboard_editing_host(struct page *page, const struct dom_document *document);
 static int clipboard_focused(void *context, struct bind_window *window);
 static int clipboard_write(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
 static void clipboard_forget(void *context, uint64_t id);
-static int clipboard_script_command(void *context, struct bind_window *window, int command, int *done);
-static int clipboard_selected(void *context, struct bind_window *window, int cut);
+static int clipboard_script_command(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
+static int clipboard_selected(void *context, struct bind_window *window, int command);
 
 /* What a window's scripts may ask (its context is the page). */
 const struct bind_clipboard_calls page_clipboard_calls = {
@@ -76,7 +79,7 @@ page_clipboard_command(
 	document = page_focused_document(page);
 	if (document->view == NULL)
 		return 0;
-	error = clipboard_run(page, document->view, command, 0, &done);
+	error = clipboard_run(page, document->view, command, 0, NULL, &done);
 	if (error != 0)
 		return error;
 
@@ -148,11 +151,21 @@ page_clipboard_drop(
 		page->clipboard_document = NULL;
 	}
 
-	/* The control. */
+	/* The control or editing host, and any saved editing selection endpoints. */
 	if (page->clipboard_cut != NULL) {
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&page->clipboard_cut);
 		page->clipboard_cut = NULL;
 	}
+	if (page->clipboard_cut_start != NULL) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&page->clipboard_cut_start);
+		page->clipboard_cut_start = NULL;
+	}
+	if (page->clipboard_cut_end != NULL) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&page->clipboard_cut_end);
+		page->clipboard_cut_end = NULL;
+	}
+	page->clipboard_cut_start_offset = 0U;
+	page->clipboard_cut_end_offset = 0U;
 }
 
 /* Pastes the text the program read, when the document it was asked for has the focus still. */
@@ -211,35 +224,91 @@ page_clipboard_cut_finish(
 	size_t length)
 {
 	struct dom_element *element;
+	struct dom_node *cut_start;
+	struct dom_node *cut_end;
+	uint32_t cut_start_offset;
+	uint32_t cut_end_offset;
 	const struct dom_element *focused;
+	const struct dom_element *host;
+	int kind;
 	int types;
+	int connected;
 	int same;
 	int error;
 
-	/* The control the cut was of. */
+	/* The control or editing host the cut was of. */
 	element = page->clipboard_cut;
 	if (element == NULL)
 		return 0;
+	cut_start = page->clipboard_cut_start;
+	cut_end = page->clipboard_cut_end;
+	cut_start_offset = page->clipboard_cut_start_offset;
+	cut_end_offset = page->clipboard_cut_end_offset;
+
+	/* Roots the saved nodes locally before dropping the page's pending cut state. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
+	if (cut_start != NULL) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&cut_start);
+		if (error != 0) {
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+			return error;
+		}
+	}
+	if (cut_end != NULL) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&cut_end);
+		if (error != 0) {
+			if (cut_start != NULL)
+				vm_heap_remove_root(page->heap, (struct vm_cell **)&cut_start);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+			return error;
+		}
+	}
 	page_clipboard_drop(page);
 
-	/* It is as it was, as far as the cut goes. */
+	/*
+	 * Verifies that the target and the selection, its ends and its text, are
+	 * unchanged before deleting.  Other changes of the page meanwhile (a timer
+	 * of its own, say) do not keep the text the user cut.
+	 */
 	same = 0;
-	types = page_control_types(element);
-	focused = page_focused_text(page);
-	if (types && focused == element)
-		error = clipboard_selects(element, text, length, &same);
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_NONE) {
+		types = page_control_types(element);
+		focused = page_focused_text(page);
+		if (types && focused == element)
+			error = clipboard_selects(element, text, length, &same);
+		if (error == 0 && same)
+			error = page_control_cut(page, element, 0);
+	} else {
+		host = page_editing_host(page);
+		connected = dom_is_connected(&element->node);
+		if (host == element && connected) {
+			error = clipboard_editing_selects(page,
+							  element,
+							  cut_start,
+							  cut_start_offset,
+							  cut_end,
+							  cut_end_offset,
+							  text,
+							  length,
+							  &same);
+		}
+		if (error == 0 && same)
+			error = page_editing_cut(page, element, 0);
+	}
 
-	/* beforeinput, the text's going, and input. */
-	if (error == 0 && same)
-		error = page_control_cut(page, element, 0);
+	/* Releases local roots. */
+	if (cut_end != NULL)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&cut_end);
+	if (cut_start != NULL)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&cut_start);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the text is out of the control, or left as the page has it now. */
+	/* Succeeded: the text is out of the target, or left as the page has it now. */
 	return 0;
 }
 
@@ -309,19 +378,22 @@ page_press_mark_free(
 	free(mark);
 }
 
-/* Carries out a copy, a cut or a select-all in a window's document, for the person or for a script; *done is 0 when the program did not take the text. */
+/* Carries out a copy, cut, select-all, or editing command in a window's document; *done is 0 when the command did not run. */
 static int
 clipboard_run(
 	struct page *page,
 	struct bind_window *window,
 	int command,
 	int script,
+	const struct wb_units *value,
 	int *done)
 {
 	struct dom_document *document;
 	struct dom_element *element;
+	struct dom_element *host;
 	struct wb_units selected;
 	struct wb_units text;
+	int edit;
 	int writer;
 	int written;
 	int handled;
@@ -339,6 +411,46 @@ clipboard_run(
 			return error;
 
 		/* Succeeded: the control's text is selected. */
+		return 0;
+	}
+
+	/* Script-initiated editing commands bypass clipboard events and work on password fields too. */
+	if (command == BIND_CLIPBOARD_DELETE ||
+	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
+	    command == BIND_CLIPBOARD_INSERT_TEXT ||
+	    command == BIND_CLIPBOARD_INSERT_HTML) {
+		*done = 0;
+		if (element != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+			if (error != 0)
+				return error;
+			if (command == BIND_CLIPBOARD_INSERT_TEXT)
+				error = page_control_insert_text(page, element, value, done);
+			else if (command == BIND_CLIPBOARD_INSERT_HTML)
+				error = page_control_insert_html(page, element, value, done);
+			else
+				error = page_control_delete(page, element, command == BIND_CLIPBOARD_FORWARD_DELETE, done);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+			return error;
+		}
+		host = page_editing_target_host(page, document);
+		if (host != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+			if (error != 0)
+				return error;
+			if (command == BIND_CLIPBOARD_INSERT_TEXT) {
+				error = page_editing_exec_insert_text(page, host, value, done);
+			} else if (command == BIND_CLIPBOARD_INSERT_HTML) {
+				error = page_editing_exec_insert_html(page, host, value, done);
+			} else {
+				edit = BIND_EDIT_BACKWARD;
+				if (command == BIND_CLIPBOARD_FORWARD_DELETE)
+					edit = BIND_EDIT_FORWARD;
+				error = page_editing_exec_delete(page, host, edit, done);
+			}
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+			return error;
+		}
 		return 0;
 	}
 
@@ -370,9 +482,19 @@ clipboard_run(
 	}
 	wb_units_release(&text);
 
-	/* The control's own copy or cut. */
-	if (error == 0 && !handled && element != NULL)
+	/* The control's own copy or cut, or an editing host's cut. */
+	if (error == 0 && !handled && element != NULL) {
 		error = clipboard_take(page, element, command, script, done);
+	} else if (error == 0 && !handled && element == NULL && command == BIND_CLIPBOARD_CUT) {
+		host = clipboard_editing_host(page, document);
+		if (host != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+			if (error == 0) {
+				error = clipboard_take_editing(page, host, script, done);
+				vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+			}
+		}
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
@@ -446,6 +568,85 @@ clipboard_take(
 	return 0;
 }
 
+/* Cuts what is selected in an editing host after its cut listeners ran: writes to clipboard first and deletes only on write success. */
+static int
+clipboard_take_editing(
+	struct page *page,
+	struct dom_element *host,
+	int script,
+	int *done)
+{
+	struct wb_units selected;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int writer;
+	int put;
+	int error;
+
+	/* Reads the selected editable text and its endpoints. */
+	wb_units_init(&selected);
+	error = page_editing_selection(page, host, &selected, &start, &start_offset, &end, &end_offset);
+	if (error != 0 || selected.length == 0) {
+		wb_units_release(&selected);
+		return error;
+	}
+
+	/* A user-initiated cut keeps the host and the endpoints until the clipboard answers. */
+	writer = PAGE_CLIPBOARD_CUT;
+	if (script)
+		writer = PAGE_CLIPBOARD_SCRIPT;
+	if (!script) {
+		page_clipboard_drop(page);
+		page->clipboard_cut = host;
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->clipboard_cut);
+		if (error != 0) {
+			page->clipboard_cut = NULL;
+			wb_units_release(&selected);
+			return error;
+		}
+		page->clipboard_cut_start = start;
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->clipboard_cut_start);
+		if (error != 0) {
+			page->clipboard_cut_start = NULL;
+			page_clipboard_drop(page);
+			wb_units_release(&selected);
+			return error;
+		}
+		page->clipboard_cut_end = end;
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->clipboard_cut_end);
+		if (error != 0) {
+			page->clipboard_cut_end = NULL;
+			page_clipboard_drop(page);
+			wb_units_release(&selected);
+			return error;
+		}
+		page->clipboard_cut_start_offset = start_offset;
+		page->clipboard_cut_end_offset = end_offset;
+	}
+
+	/* Writes to the program's clipboard; a failed write never deletes text. */
+	put = clipboard_put(page, &selected, writer);
+	wb_units_release(&selected);
+	if (put != 0) {
+		*done = 0;
+		if (writer == PAGE_CLIPBOARD_CUT)
+			page_clipboard_drop(page);
+		return 0;
+	}
+
+	/* A script's cut deletes immediately once the clipboard accepted the text. */
+	if (script) {
+		error = page_editing_cut(page, host, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is on its way or deleted. */
+	return 0;
+}
+
 /* Puts a text on the program's clipboard, for a writer other than PAGE_CLIPBOARD_PROMISE; reports why it did not begin, which is no error of the page's. */
 static int
 clipboard_put(
@@ -501,6 +702,68 @@ clipboard_selects(
 
 	/* Succeeded: *same says whether it is. */
 	return 0;
+}
+
+/* Tells whether an editing host still has the exact saved selection endpoints and UTF-8 text. */
+static int
+clipboard_editing_selects(
+	struct page *page,
+	struct dom_element *host,
+	const struct dom_node *cut_start,
+	uint32_t cut_start_offset,
+	const struct dom_node *cut_end,
+	uint32_t cut_end_offset,
+	const char *text,
+	size_t length,
+	int *same)
+{
+	struct wb_units selected;
+	struct wb_buffer bytes;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int differs;
+	int error;
+
+	/* Reads the current editable selection and its endpoints. */
+	*same = 0;
+	wb_units_init(&selected);
+	wb_buffer_init(&bytes);
+	error = page_editing_selection(page, host, &selected, &start, &start_offset, &end, &end_offset);
+	if (error == 0 &&
+	    start == cut_start &&
+	    start_offset == cut_start_offset &&
+	    end == cut_end &&
+	    end_offset == cut_end_offset) {
+		error = wb_units_to_utf8(selected.data, selected.length, &bytes);
+		if (error == 0 && length != 0 && bytes.length == length) {
+			differs = memcmp(wb_buffer_string(&bytes), text, length);
+			if (differs == 0)
+				*same = 1;
+		}
+	}
+	wb_units_release(&selected);
+	wb_buffer_release(&bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *same reports whether the selection is unchanged. */
+	return 0;
+}
+
+/* The focused editing host, when it belongs to document (NULL otherwise). */
+static struct dom_element *
+clipboard_editing_host(
+	struct page *page,
+	const struct dom_document *document)
+{
+	struct dom_element *host;
+
+	host = page_editing_host(page);
+	if (host == NULL || host->node.document != document)
+		return NULL;
+	return host;
 }
 
 /* The focused text control, when it is of a document (NULL otherwise). */
@@ -584,18 +847,19 @@ clipboard_forget(
 		page->clipboard->forget(page->clipboard_context, id);
 }
 
-/* Carries out a script's copy, cut or select-all; *done is 0 when the program did not take the text. */
+/* Carries out a script's clipboard or editing command; *done is 0 when the command did not run. */
 static int
 clipboard_script_command(
 	void *context,
 	struct bind_window *window,
 	int command,
+	const struct wb_units *value,
 	int *done)
 {
 	int error;
 
 	/* The person's command, but for the events that ask and the wait. */
-	error = clipboard_run(context, window, command, 1, done);
+	error = clipboard_run(context, window, command, 1, value, done);
 	if (error != 0)
 		return error;
 
@@ -603,30 +867,72 @@ clipboard_script_command(
 	return 0;
 }
 
-/* Tells whether the focused control has a selection a copy (or a cut) takes. */
+/* Tells whether the focused control, editing host, or document selection supports a clipboard or editing command. */
 static int
 clipboard_selected(
 	void *context,
 	struct bind_window *window,
-	int cut)
+	int command)
 {
+	struct page *page;
 	struct dom_element *element;
+	struct dom_element *host;
 	struct dom_control *control;
+	struct wb_units selected;
 	int kind;
 	int types;
+	int cut;
+	int enabled;
+	int error;
 
-	/* The control, which gives a password to nobody. */
-	element = clipboard_control(context, window->document);
-	if (element == NULL)
+	/* Checks editing commands against an editable control or editing host with a selection. */
+	page = context;
+	element = clipboard_control(page, window->document);
+	if (command == BIND_CLIPBOARD_DELETE ||
+	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
+	    command == BIND_CLIPBOARD_INSERT_TEXT ||
+	    command == BIND_CLIPBOARD_INSERT_HTML) {
+		if (element != NULL)
+			return page_control_types(element);
+		host = page_editing_target_host(page, window->document);
+		if (host != NULL)
+			return 1;
 		return 0;
-	kind = dom_control_kind(element);
-	if (kind == DOM_CONTROL_PASSWORD)
-		return 0;
+	}
 
-	/* What it has selected, and whether a cut may take it. */
-	types = page_control_types(element);
-	if (cut && !types)
+	/* Checks the focused form control first; passwords never allow copy or cut. */
+	cut = 0;
+	if (command == BIND_CLIPBOARD_CUT)
+		cut = 1;
+	if (element != NULL) {
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_PASSWORD)
+			return 0;
+		types = page_control_types(element);
+		if (cut && !types)
+			return 0;
+		control = dom_control_of(element);
+		if (control != NULL && control->caret != control->anchor)
+			return 1;
 		return 0;
-	control = dom_control_of(element);
-	return control != NULL && control->caret != control->anchor;
+	}
+
+	/* Without a form control, cut requires a non-collapsed selection in the focused editing host. */
+	if (cut) {
+		host = clipboard_editing_host(page, window->document);
+		if (host == NULL)
+			return 0;
+		wb_units_init(&selected);
+		error = page_editing_selection(page, host, &selected, NULL, NULL, NULL, NULL);
+		enabled = error == 0 && selected.length != 0;
+		wb_units_release(&selected);
+		return enabled;
+	}
+
+	/* For copy without a form control, any non-empty document selection is enabled. */
+	wb_units_init(&selected);
+	error = bind_selection_text(window, &selected);
+	enabled = error == 0 && selected.length != 0;
+	wb_units_release(&selected);
+	return enabled;
 }

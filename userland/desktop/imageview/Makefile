@@ -16,7 +16,6 @@ IMAGEVIEW_SOURCES := \
 	userland/desktop/imageview/image.c \
 	userland/desktop/imageview/folder.c \
 	userland/desktop/imageview/canvas.c \
-	userland/desktop/imageview/text.c \
 	userland/desktop/imageview/touch.c \
 	userland/desktop/imageview/share.c \
 	userland/desktop/files/trash.c \
