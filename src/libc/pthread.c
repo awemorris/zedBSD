@@ -155,6 +155,14 @@ static volatile uint32_t system_lock;
 void (*__libc_system_fork_child)(void);
 
 extern void __stdio_fork_child(void) __attribute__((weak));
+
+/*
+ * Optional thread-exit cleanup for the dynamic account lookup buffers.
+ *
+ * Weak so that a static program that does not use account.c does not pull it
+ * in; when linked, pthread_exit() invokes it after all destructors have run.
+ */
+extern void __account_thread_exit(void) __attribute__((weak));
 extern volatile uint32_t __libc_program_threads __attribute__((visibility("hidden")));
 
 #if defined(KERN_DYNAMIC_LIBC)
@@ -822,6 +830,10 @@ pthread_exit(
 		(void)__syscall6(KERN_SYS_sigprocmask, SIG_SETMASK, (uintptr_t)&saved, 0, 0, 0, 0);
 		exit(0);
 	}
+
+	/* Releases any thread-local account lookup buffers before returning heap caches. */
+	if (__account_thread_exit != NULL)
+		__account_thread_exit();
 
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
