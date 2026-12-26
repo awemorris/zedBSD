@@ -262,6 +262,9 @@
 /* How many times ACMD6 is tried after a bus error before reinitializing from CMD0. */
 #define SD_ACMD6_ATTEMPTS 3U
 
+/* How many times CMD8 is tried to survive a dropped voltage check answer. */
+#define SD_CMD8_ATTEMPTS 3U
+
 /*
  * How many CMD55s in a row an empty slot is allowed to leave unanswered
  * when a new card is looked for.
@@ -1158,6 +1161,8 @@ controller_init(
 	uint32_t structure;
 	uint32_t response;
 	uint8_t pending;
+	unsigned attempt;
+	unsigned cmd8_attempts;
 	unsigned misses;
 	int by_block;
 	int different;
@@ -1231,9 +1236,22 @@ controller_init(
 		return error;
 	}
 
-	/* Tells the card the voltage; an older card that does not answer is still tried. */
+	/* Tells the card the voltage, retrying a dropped answer unless this is a quiet look. */
+	cmd8_attempts = SD_CMD8_ATTEMPTS;
+	if (unit->quiet)
+		cmd8_attempts = 1U;
 	response = 0;
-	error = command(unit, 8, CMD8_ARGUMENT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
+	error = 0;
+	for (attempt = 0; attempt < cmd8_attempts; attempt++) {
+		response = 0;
+		error = command(unit, 8, CMD8_ARGUMENT, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
+		if (error == 0 && response == CMD8_ARGUMENT)
+			break;
+		if (error == ETIMEDOUT)
+			break;
+	}
+
+	/* Logs the CMD8 outcome; an older card that does not answer is still tried with ACMD41. */
 	if (error != 0 && !unit->quiet) {
 		kern_logf("sdhci: CMD8 error=%u irq=%x\n",
 			  (unsigned)error,
