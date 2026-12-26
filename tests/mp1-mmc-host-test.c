@@ -238,7 +238,9 @@ static struct card card;
 /* The registers' window, and the model's clock in nanoseconds. */
 static uint8_t window[NODE_SIZE];
 static uint64_t now_ns;
+static uint64_t counter_offset_ns;
 static uint64_t read_cost_ns = 300U;
+static int stall_gap_phase;
 
 /* The smallest divider the modelled controller runs at: 0, or 1 with 0 read back as 1. */
 static uint32_t least_divider;
@@ -259,6 +261,7 @@ static struct event events[256];
 static unsigned event_count;
 static unsigned status_reads;
 static unsigned data_reads;
+static unsigned counter_reads;
 static unsigned soft_resets;
 static unsigned init_writes;
 static unsigned violations;
@@ -267,6 +270,7 @@ static unsigned violations;
 static int preempt_depth;
 static uint64_t held_since_ns;
 static uint64_t held_longest_ns;
+static unsigned preempt_releases;
 static unsigned sleeps;
 
 /* The mappings, the locks and the disks. */
@@ -1317,10 +1321,18 @@ kern_rtc_read_counter(
 	uint64_t *counter,
 	uint64_t *frequency_hz)
 {
+	counter_reads++;
 	if (status_looked && stolen_ns != 0)
 		now_ns += stolen_ns;
+	if (status_looked && stall_gap_phase == 1 && sim.read != D_IDLE && data_reads == 0 && sim.rx_count == 0) {
+		counter_offset_ns += 1900000000ULL;
+		stall_gap_phase = 2;
+	} else if (status_looked && stall_gap_phase == 2 && data_reads > 0U && data_reads < 64U && sim.rx_count == 0) {
+		counter_offset_ns += 200000000ULL;
+		stall_gap_phase = 3;
+	}
 	status_looked = 0;
-	*counter = now_ns;
+	*counter = now_ns + counter_offset_ns;
 	*frequency_hz = 1000000000ULL;
 	return true;
 }
@@ -1353,8 +1365,11 @@ kern_preempt_enable(
 	preempt_depth--;
 	if (preempt_depth < 0)
 		violation("preemption enabled more than disabled");
-	if (preempt_depth == 0 && now_ns - held_since_ns > held_longest_ns)
-		held_longest_ns = now_ns - held_since_ns;
+	if (preempt_depth == 0) {
+		preempt_releases++;
+		if (now_ns - held_since_ns > held_longest_ns)
+			held_longest_ns = now_ns - held_since_ns;
+	}
 }
 
 int
@@ -2790,6 +2805,81 @@ scenario_unaligned(
 }
 
 static void
+scenario_read_write_unaligned(
+	void)
+{
+	struct disk *disk;
+	unsigned shift;
+
+	disk = attach_board();
+	for (shift = 0; shift < 4U; shift++) {
+		check(read_matches(disk, 500U + shift * 32U, 32U, shift),
+		      "a 32-block read at every byte offset");
+		check(write_reaches(disk, 900U + shift * 32U, 32U, shift, (uint8_t)(0x40U + shift)),
+		      "a 32-block write at every byte offset");
+		check(read_matches(disk, 900U + shift * 32U, 32U, shift),
+		      "a 32-block readback at every byte offset");
+	}
+}
+
+static void
+scenario_read_counter_cap(
+	void)
+{
+	struct disk *disk;
+
+	disk = attach_board();
+	counter_reads = 0;
+	check(read_matches(disk, 500U, 32U, 0), "a 32-block read");
+	printf("  %u counter reads for 32 blocks\n", counter_reads);
+	check(counter_reads > 0U && counter_reads <= 512U, "counter reads stay bounded during a 32-block read");
+}
+
+static void
+scenario_read_burst_breathe(
+	void)
+{
+	struct disk *disk;
+
+	disk = attach_board();
+	read_cost_ns = 3000U;
+	held_longest_ns = 0;
+	preempt_releases = 0;
+	check(read_matches(disk, 600U, 32U, 0), "a sustained burst reads right");
+	printf("  %u preempt releases, longest hold %llu ns\n",
+	       preempt_releases,
+	       (unsigned long long)held_longest_ns);
+	check(preempt_releases >= 3U, "preemption breathes mid-burst");
+	check(held_longest_ns <= 4500000ULL, "each burst hold stays within 4 ms and one burst");
+}
+
+static void
+scenario_read_stall_progress(
+	void)
+{
+	static uint8_t data[2U * 512U];
+	struct drv_sd_command command;
+	int error;
+
+	(void)attach_board();
+	read_cost_ns = 100U;
+	data_reads = 0;
+	counter_offset_ns = 0;
+	card.data_delay_ns = 1500000ULL;
+	stall_gap_phase = 1;
+	error = send(&command, 18U, 10U, DRV_SD_RESPONSE_SHORT, data, 512U, 2U, 0);
+	check(stall_gap_phase == 3, "both stall phases were exercised");
+	stall_gap_phase = 0;
+	counter_offset_ns = 0;
+	check(error == 0 && command.fault == DRV_SD_FAULT_NONE,
+	      "short burst between 1.9 s and 0.2 s stalls does not false-timeout");
+	check(memcmp(data, card.memory + 10U * 512U, sizeof(data)) == 0,
+	      "all block bytes arrive after the split stall");
+	error = plain(&command, 12U, 0, DRV_SD_RESPONSE_BUSY);
+	check(error == 0, "CMD12 passes after the split stall");
+}
+
+static void
 scenario_slow_card(
 	void)
 {
@@ -2884,6 +2974,10 @@ static const struct {
 	{ "read32", scenario_read32 },
 	{ "write32", scenario_write32 },
 	{ "unaligned", scenario_unaligned },
+	{ "read-write-unaligned", scenario_read_write_unaligned },
+	{ "read-counter-cap", scenario_read_counter_cap },
+	{ "read-burst-breathe", scenario_read_burst_breathe },
+	{ "read-stall-progress", scenario_read_stall_progress },
 	{ "slow-card", scenario_slow_card },
 	{ "slow-cpu", scenario_slow_cpu },
 	{ "ops-reset", scenario_ops_reset },
