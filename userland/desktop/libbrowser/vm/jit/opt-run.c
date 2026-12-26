@@ -17,8 +17,12 @@
  * instruction, specialized, its plan and its machine code, placed in the
  * region with the baseline compiler's.  A unit has one version at a row.
  * The dispatcher (baseline.c) enters a row's version once it is sealed, at
- * calls, loop heads and returns alike; every other instruction and every exit
- * of a version runs on in the baseline code and the step.
+ * calls, loop heads and returns alike.  The machine code goes into versions by
+ * itself too, a loop's head into the one linked to it and a call's entrance
+ * into the first instruction's, but only once the unit's budget ran out after
+ * the seal and the links were made (opt_run_refresh); until then the entrance
+ * goes into the baseline code.  Every other instruction and every exit of a
+ * version runs on in the baseline code and the step.
  *
  * A version whose operations would not take their operands too often is given
  * up and made again, with a longer wait each time; after
@@ -42,11 +46,12 @@
  * The budget every path of a hot sets is at least 1.  With it, a loop's head
  * the step runs after an exit passes its instruction without another hot,
  * so a run that leaves a version always goes on, even when the version's
- * first loop head asks to end again and again.  A budget of 1 is that of a
- * unit with a loop's version to enter: code that goes on in the baseline code
- * (after a call or a counted exit, never at a loop's head) makes it 0, so that
- * the next head enters the version rather than running a round of the loop
- * first; the hot there gives 1 again.  Any other budget is left to count.
+ * first loop head asks to end again and again.  A loop's version needs no
+ * budget: the head reads the version it is linked to (opt_run_refresh) and
+ * jumps there, and the link is taken back when the version is given up, so the
+ * budget is left to count the other instructions.  Only under the stress,
+ * which links nothing, a unit with a loop's version to enter is given a budget
+ * of 1, so that a hot at the head goes into it.
  *
  * The steps of the rows' states and of the budget write no machine code and
  * read no heap; the tests call them alone.
@@ -83,7 +88,7 @@
 #define OPT_RUN_SHIFT		16U
 
 static void opt_run_give_back(struct vm_jit_opt *first);
-static void opt_run_refresh(const struct vm_jit_region *region, struct vm_jit_versions *versions);
+static void opt_run_refresh(const struct vm_jit_heap *jit, struct vm_jit_code *state);
 static void opt_run_budget(const struct vm_jit_heap *jit, struct vm_code *code, struct vm_jit_code *state);
 static void opt_run_abandon(struct vm_jit_heap *jit, struct vm_jit_code *state, const struct vm_jit_opt *version);
 static void opt_run_check_record(struct interpreter *run, struct vm_jit_heap *jit, const struct vm_jit_opt_exit *record);
@@ -129,6 +134,9 @@ vm_jit_opt_rules_make(
 	rules->base = base;
 	rules->weight = jit->call_weight;
 	rules->deopt_max = jit->config.deopt_max;
+	rules->stressed = 0;
+	if (jit->config.stress_exit != 0U)
+		rules->stressed = 1;
 }
 
 /* Gives the row of the instruction at pc, or NULL. */
@@ -319,10 +327,11 @@ vm_jit_opt_budget(
 
 	if (versions != NULL) {
 		/*
-		 * A loop's version is looked for soon, so that a run of the loop
-		 * in baseline code moves into it at its next head.  A call's
-		 * version is entered by the dispatcher itself and asks for no
-		 * hot.  One not yet sealed is looked at after a call's budget.
+		 * A loop's version is linked into its head and a call's is
+		 * entered by the dispatcher and the calls' entrance, so neither
+		 * asks for a hot; under the stress nothing is linked and a loop's
+		 * asks for one soon.  One not yet sealed is looked at after a
+		 * call's budget.
 		 */
 		counting = 0;
 		waiting = 0;
@@ -341,8 +350,8 @@ vm_jit_opt_budget(
 				continue;
 			}
 
-			/* A loop's, not a call's at the first instruction. */
-			if (row->pc != 0U)
+			/* A loop's, not a call's at the first instruction, that no head is linked to. */
+			if (row->pc != 0U && rules->stressed != 0)
 				return 1;
 		}
 		if (waiting) {
@@ -376,6 +385,7 @@ vm_jit_opt_dropped(
 
 	opt_run_give_back(versions->all);
 	versions->all = NULL;
+	versions->called = NULL;
 	for (index = 0; index < versions->count; index++) {
 		row = &versions->entries[index];
 		if (row->state != VM_JIT_OPT_READY)
@@ -469,16 +479,6 @@ vm_jit_opt_left(
 	outcome = vm_jit_opt_exited(&rules, state->versions, version, record);
 	opt_run_note_exit(&jit->counts, outcome, record->why == VM_JIT_OPT_WHY_STRESS);
 
-	/*
-	 * A counted exit goes on in the baseline code: a budget that waits for a
-	 * loop's head is spent, as before a call.
-	 */
-	if (outcome == VM_JIT_OPT_EXIT_COUNTED) {
-		if (run->code->jit_budget == 1)
-			run->code->jit_budget = 0;
-		return;
-	}
-
 	/* A version given up: its code is dead, and the unit's budget follows the rows. */
 	if (outcome != VM_JIT_OPT_EXIT_REBUILD && outcome != VM_JIT_OPT_EXIT_REFUSED)
 		return;
@@ -560,25 +560,50 @@ opt_run_give_back(
 	}
 }
 
-/* Notes in the rows' versions the seals that came since they were placed. */
+/*
+ * Notes in the rows' versions the seals that came since they were placed, and
+ * links the sealed versions to the code that goes into them by itself: a
+ * loop's version to its head in the unit's baseline code, the first
+ * instruction's version to the calls' entrance.  Under the stress nothing is
+ * linked.
+ */
 static void
 opt_run_refresh(
-	const struct vm_jit_region *region,
-	struct vm_jit_versions *versions)
+	const struct vm_jit_heap *jit,
+	struct vm_jit_code *state)
 {
+	struct vm_jit_versions *versions;
 	struct vm_jit_opt *version;
 	uint32_t index;
 	int sealed;
 
+	/* Each row's version that the code does not go into yet. */
+	versions = state->versions;
 	for (index = 0; index < versions->count; index++) {
 		if (versions->entries[index].state != VM_JIT_OPT_READY)
 			continue;
 		version = versions->entries[index].version;
-		if (version->sealed != 0U)
+		if (version->linked != 0U)
 			continue;
-		sealed = vm_jit_region_sealed(region, version->code, version->size);
-		if (sealed)
+
+		/* Code not yet sealed cannot run; the dispatcher may have seen its seal first. */
+		if (version->sealed == 0U) {
+			sealed = vm_jit_region_sealed(&jit->region, version->code, version->size);
+			if (!sealed)
+				continue;
 			version->sealed = 1;
+		}
+
+		/* The stress refuses entries, which a link or the entrance's short way would go around. */
+		if (jit->config.stress_exit != 0U)
+			continue;
+
+		/* A call's version is the entrance's, and a loop's is its head's. */
+		if (version->pc == 0U)
+			versions->called = version;
+		else
+			vm_jit_baseline_link(state->baseline, version->pc, version);
+		version->linked = 1;
 	}
 }
 
@@ -594,7 +619,7 @@ opt_run_budget(
 
 	vm_jit_opt_rules_make(&rules, jit);
 	if (state->versions != NULL)
-		opt_run_refresh(&jit->region, state->versions);
+		opt_run_refresh(jit, state);
 	budget = vm_jit_opt_budget(&rules, state->versions, state->flags, jit->mode);
 	code->jit_budget = budget;
 	if (state->versions != NULL)
@@ -608,6 +633,11 @@ opt_run_abandon(
 	struct vm_jit_code *state,
 	const struct vm_jit_opt *version)
 {
+	/* The head that jumped into it goes by its budget again, in old code too, and no call's entrance goes into it. */
+	vm_jit_baseline_link(state->baseline, version->pc, NULL);
+	if (state->versions->called == version)
+		state->versions->called = NULL;
+
 	/* Code of an old generation is gone with it. */
 	if (state->generation != jit->region.generation)
 		return;
@@ -955,6 +985,7 @@ opt_run_install(
 	version->entry = lowered->entry;
 	version->unwind = lowered->unwind;
 	version->enter = (vm_jit_entry)wb_os_code_entry(place);
+	version->target = version->code + version->entry;
 	version->consts = lowered->consts;
 	lowered->consts = NULL;
 	version->pc = pc;

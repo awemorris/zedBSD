@@ -610,9 +610,9 @@ vm_jit_flush_stats(
 	struct vm_jit_counts *counts;
 	unsigned index;
 
-	/* Nothing was added since the last time. */
+	/* Nothing was added since the last time (machine code counts its links without marking dirty). */
 	counts = &heap->jit.counts;
-	if (counts->dirty == 0)
+	if (counts->dirty == 0 && counts->opt_link == 0U)
 		return;
 
 	/* The compilers and the code region. */
@@ -636,8 +636,8 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_M_CODES_COUNT, counts->m_codes);
 	jit_stats_add(WB_STAT_JS_JIT_M_LOST_COUNT, counts->m_lost);
 
-	/* The machine code's runs. */
-	jit_stats_add(WB_STAT_JS_JIT_ENTER_COUNT, counts->enter);
+	/* The machine code's runs, the loops' heads that went into their versions by themselves among the entries. */
+	jit_stats_add(WB_STAT_JS_JIT_ENTER_COUNT, counts->enter + counts->opt_link);
 	jit_stats_add(WB_STAT_JS_JIT_STEP_COUNT, counts->steps);
 	jit_stats_add(WB_STAT_JS_JIT_OSR_COUNT, counts->osr);
 	jit_stats_add(WB_STAT_JS_JIT_UNSEALED_COUNT, counts->unsealed);
@@ -679,7 +679,8 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOKS_COUNT, counts->opt_looks);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_COUNT, counts->opt_version);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_STRESS_COUNT, counts->opt_version_stress);
-	jit_stats_add(WB_STAT_JS_JIT_OPT_ENTER_COUNT, counts->opt_enter);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_ENTER_COUNT, counts->opt_enter + counts->opt_link);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_LINK_COUNT, counts->opt_link);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_COUNT, counts->opt_deopt);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_STRESS_COUNT, counts->opt_deopt_stress);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOP_EXIT_COUNT, counts->opt_loop_exit);

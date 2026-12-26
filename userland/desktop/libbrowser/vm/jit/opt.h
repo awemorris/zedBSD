@@ -278,12 +278,14 @@ struct vm_jit_opt {
 	uint32_t entry;			/* the offset where the version's frame is made */
 	uint32_t unwind;		/* where the code ends and its unwind data begin (vm_masm_unwind) */
 	vm_jit_entry enter;		/* code as the entry's function */
+	const void *target;		/* where the version's frame is made: code + entry */
 	uint64_t *consts;		/* the table the code reads (vm_jit_opt_free frees it) */
 	uint32_t pc;			/* the instruction it is entered at */
 	uint32_t deopts;		/* the exits of operations that would not take their operands */
 	uint32_t stress_deopts;		/* and those the stress forced */
 	uint8_t stress;			/* the stress forced some of its exits */
 	uint8_t sealed;			/* the dispatcher saw the code sealed */
+	uint8_t linked;			/* the code goes into it by itself: a loop's head jumps, or a call's entrance does */
 	struct vm_jit_opt *next;	/* the unit's versions (vm_jit_versions' all) */
 };
 
@@ -314,9 +316,10 @@ struct vm_jit_opt_entry {
  */
 struct vm_jit_versions {
 	uint32_t count;			/* the rows of entries in use */
-	int32_t given;			/* the budget the unit was given last; one of 1 may have been spent since */
+	int32_t given;			/* the budget the unit was given last */
 	struct vm_jit_opt_entry entries[VM_JIT_OPT_ENTRIES_MAX];	/* the instructions that were hot, in the order they came */
 	struct vm_jit_opt *all;		/* every version made of the region's generation */
+	struct vm_jit_opt *called;	/* the sealed version of the first instruction, which a call's entrance goes into, or NULL */
 };
 
 /* The numbers the states' steps go by (vm_jit_opt_rules_make). */
@@ -324,6 +327,7 @@ struct vm_jit_opt_rules {
 	int64_t base;			/* BROWSER_JIT_OPT times the loop weight, at most INT32_MAX - 1 */
 	int32_t weight;			/* what a function's entry takes from a budget */
 	uint32_t deopt_max;		/* BROWSER_JIT_DEOPT_MAX */
+	int stressed;			/* BROWSER_JIT_STRESS_EXIT is on: no loop's head is linked to a version */
 };
 
 /* How the making of a version ended (vm_jit_opt_built). */

@@ -36,8 +36,9 @@
  * - With bl->no_fuse set it jumps to no head but the next instruction's: the
  *   optimizing compiler, which shares the templates, binds only that head and
  *   writes the jumps' own code itself.  A template that would jump to another
- *   head looks at no_fuse (jit_bl_result_ways).  Jumps, conditional jumps and
- *   the steps of a for-in or for-of loop are never given to it there.
+ *   head looks at no_fuse (jit_bl_result_ways).  Jumps, conditional jumps,
+ *   the steps of a for-in or for-of loop and a loop's head are never given to
+ *   it there.
  * - It asks for no cold path that leaves to the step: the values the
  *   optimizing compiler's code keeps out of the frame would be lost.
  * - It writes at most VM_JIT_BL_INSN_MAX bytes.
@@ -139,6 +140,19 @@
  */
 typedef int (VM_JIT_ABI *vm_jit_entry)(struct interpreter *run, vm_value *registers, const uint64_t *consts, const void *target);
 
+struct vm_jit_opt;
+
+/*
+ * One loop's head of a unit's baseline machine code that can jump straight
+ * into a version of the optimizing compiler: the head's pc, and the entry of
+ * the unit's constant table the head reads, which holds the version
+ * (struct vm_jit_opt *) or 0.
+ */
+struct vm_jit_bl_loop {
+	uint32_t pc;
+	uint32_t index;
+};
+
 /*
  * A unit's baseline machine code and what runs it (malloc'd; struct
  * vm_jit_code's baseline).  It is of one generation of the region: a flush
@@ -153,6 +167,8 @@ struct vm_jit_baseline {
 	uint32_t word_count;
 	uint64_t *consts;		/* const_count entries */
 	uint32_t const_count;
+	struct vm_jit_bl_loop *loops;	/* the loops' heads that can be linked to a version (NULL for none) */
+	uint32_t loop_count;
 	uint8_t sealed;			/* the dispatcher saw the code sealed (it stays so for the unit's generation) */
 	uint32_t islands;		/* the cold paths' islands among the instructions (the tests read it) */
 	struct vm_masm_site *sites;	/* the calls to link when the code is placed, then NULL */
@@ -184,6 +200,9 @@ struct vm_jit_bl {
 	uint64_t *consts;
 	uint32_t const_count;
 	uint32_t const_capacity;
+	struct vm_jit_bl_loop *loops;	/* the loops' heads that can be linked to a version (NULL for none) */
+	uint32_t loop_count;
+	uint32_t loop_capacity;
 	vm_masm_label exit;		/* leaves with RET as the status */
 	vm_masm_label exit_step;	/* leaves to the step */
 	vm_masm_label enter;		/* goes on in another unit's code after the run moved */
@@ -203,6 +222,13 @@ struct vm_jit_bl {
 
 /* The compiler (baseline.c). */
 int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
+
+/*
+ * Links the head of the loop at pc of the unit's baseline code to a version
+ * (NULL unlinks it); a unit with no linkable head at pc, or no baseline code,
+ * is left alone (baseline.c).
+ */
+void vm_jit_baseline_link(struct vm_jit_baseline *baseline, uint32_t pc, const struct vm_jit_opt *version);
 
 /* What the tests and the tools see of the machine code (jit-observe.c). */
 void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);

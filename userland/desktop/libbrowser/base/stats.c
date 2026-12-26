@@ -267,6 +267,7 @@ static const char *const stats_names[] = {
 	"js.jit.opt.version.count",
 	"js.jit.opt.version.stress.count",
 	"js.jit.opt.enter.count",
+	"js.jit.opt.link.count",
 	"js.jit.opt.deopt.count",
 	"js.jit.opt.deopt.stress.count",
 	"js.jit.opt.loopexit.count",

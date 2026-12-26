@@ -341,14 +341,18 @@ run their functions. A function that pushes the frame of a bytecode function
 of the same realm, or returns to a caller's frame, reports
 `INTERPRETER_AGAIN`, and so does a loop head's when the compilers say to look
 at the frame again. The unit's way out for a status then goes, not back to the
-loop, but to its `enter` sequence. That asks `jit_bl_enter`, which asks
-`jit_bl_at` about the frame now running. When there is code to run,
-`vm_masm_enter_unit` loads `REGS` and `CONSTS` of that frame's unit (`RUN` and
-`TAG` are the same for all) and jumps to the machine code of `run->pc`. The
-native stack does not grow: whichever unit leaves last returns from the call
-`vm_jit_run` made into the first. Otherwise the code returns `0`, and the loop
-reads the frame and asks `vm_jit_run`, which gets the same answer and acts on
-it.
+loop, but to its `enter` sequence. That asks `jit_bl_enter` about the frame
+now running. Its short way, which most calls and returns take, is a unit whose
+baseline code is sealed and of the region's generation, with no stress: the
+version of the unit's first instruction at `run->pc` 0 (kept in the versions'
+`called` field, as a loop head's link is kept in its table), else the baseline
+code of `run->pc`, whose loop head jumps into its own version. Anything else is
+left to `jit_bl_at`. When there is code to run, `vm_masm_enter_unit` loads
+`REGS` and `CONSTS` of that code (`RUN` and `TAG` are the same for all) and
+jumps to it. The native stack does not grow: whichever unit leaves last returns
+from the call `vm_jit_run` made into the first. Otherwise the code returns `0`,
+and the loop reads the frame and asks `vm_jit_run`, which gets the same answer
+and acts on it.
 
 So the code goes on directly only where the table above says "code to run"; a
 flush and a disabled heap both move the generation on. A callee compiled by
@@ -374,7 +378,9 @@ budget. If a termination is asked for, or the budget would run out, it calls
 the instruction's function, which goes through `interpreter_loop_head`: that
 polls for termination and offers the unit to `vm_jit_hot`. A loop in machine
 code can therefore be stopped, like one in the interpreter; so can calls that
-stay in machine code, since `interpreter_push` polls for termination.
+stay in machine code, since `interpreter_push` polls for termination. In mode 2
+the head also has the jump into a version of the loop (below), taken after the
+request is looked at and before the budget.
 
 ## Templates and the macro assembler
 
@@ -578,7 +584,27 @@ and returns alike; every other instruction runs in the baseline code. A
 version that waits for its seal is looked after when its unit's budget runs
 out again: at a loop head the region is sealed at once, at a call it counts as
 a miss of unsealed code, as the dispatcher counts one for baseline code, so
-that `BROWSER_JIT_SEAL_MISSES` of them seal the region.
+that `BROWSER_JIT_SEAL_MISSES` of them seal the region. The same look makes the
+machine code's own ways into the version (the link below, and the short way of
+`jit_bl_enter`); between the seal and that look, a call from machine code goes
+into the baseline code.
+
+**The link of a loop head.** A loop head of the baseline code goes into the
+loop's version by itself, so that neither the dispatcher nor a hot unit is
+needed each time round. In mode 2, the head's template has an entry of the
+unit's constant table that is 0 until a version of that loop is sealed and then
+points to the version (`vm_jit_baseline_link`, in `baseline.c`). When it is not
+0 the code counts the entry, puts the registers and the version's constants
+into the two scratch slots and jumps to the version's address, in the frame the
+baseline code has (every unit builds the same one). It does not write
+`run->pc`: a version never reads it, and writes it itself before each call that
+may look at it and at each exit.
+A version of the first instruction is not linked into code but kept in the
+unit's `called` field, which the entrance of a call reads. A version given up
+is unlinked (0 again, or `called` NULL) before anything else is done with it,
+and a flush throws away the code, the versions and the table together. The
+stress (`BROWSER_JIT_STRESS_EXIT`) links nothing, for it refuses entries at the
+dispatcher that a jump from the code would go around.
 
 **Leaving.** Where a typed operation cannot take its operands (or at a loop
 head, when the script is to stop), a version calls `vm_jit_leave`, which
@@ -600,25 +626,29 @@ further out may still be in it (a getter can run the same function again). Its
 code and tables stay until the code region drops its contents (a flush) or the
 unit dies.
 
-**Budgets.** A unit with a sealed version at a loop head has a budget of 1, so
-that a run of the loop in the baseline code moves into it at its next head. A
-unit whose sealed versions are all calls' keeps a row's budget: the dispatcher
-enters those itself and no hot is needed. A version spends a budget of 1 (sets
-it to 0) before a call, which leaves it for the baseline code once the callee
-returns, and so does a counted exit: the next loop head there enters the
-version again instead of running a round of the loop first. Any other budget is
-left as it is, since the unit then has no loop's version to enter.
+**Budgets.** A unit keeps a row's budget even with a version at a loop head: the
+head's link moves a run of the loop in the baseline code into it, and the
+budget is left to count the unit's other rows. A version leaves at a call that
+runs in a frame of its own (a native function's goes on in the version); the
+call returns to the baseline code, whose next loop head jumps into the loop's
+version again; neither that nor a counted exit spends the budget. Only under the
+stress, which links nothing, a unit with a sealed version at a loop head has a
+budget of 1, so that the next head is where the dispatcher enters it.
 
 **Progress.** Every budget the hot gives a unit with versions is at least 1.
-An exit leaves the interpreter at the instruction; a loop head with a budget of
-1 runs through it before it can count out again, so a version that keeps leaving
-at its first loop head (a script being asked to stop) still lets the script go
-on. The budget of 0 is written only outside the hot and not at a loop's head,
-and the hot the next head goes to gives 1 or more again.
+An exit leaves the interpreter at the instruction, which runs before the next
+loop head, so a version that keeps leaving at its first loop head (a script
+being asked to stop) still lets the script go on. A head looks at the request
+before it jumps into a version, so a script asked to stop does not go round
+through the link.
 
 The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
 the machine code of every version placed, `js.jit.opt.held.bytes` that of the
-versions held now, those given up and not yet freed among them); with them,
+versions held now, those given up and not yet freed among them;
+`js.jit.opt.link.count` the entries a loop head made by itself, which
+`js.jit.opt.enter.count` and `js.jit.enter.count` include, so that a return to a
+linked loop head adds 2 to `js.jit.enter.count`: the baseline code's entry and
+the version's); with them,
 `js.jit.hot.count` and `js.jit.osr.count` count only units with no rows (for
 `osr`, none after the hot that moves the unit's loop into the machine code).
 
@@ -637,7 +667,8 @@ those machine code calls.
   the code or in the constant table. A script's constants are read from
   `code->constants` when the instruction runs.
 - **No template stores into a cell today.** Templates write only frame
-  registers, `run->pc` and the unit's budget, so machine code has no write
+  registers, `run->pc`, the unit's budget, the frame's scratch slots and a
+  count of the heap's (the loop head's link), so machine code has no write
   barrier. A template that stores into a cell must apply the barrier, and the
   barrier sequence, with its test for values that are not cells, must be one
   function that all such templates use.
