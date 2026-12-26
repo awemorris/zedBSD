@@ -2,7 +2,8 @@
 # Checks the sheets of @import rules in the CSSOM (rule.styleSheet): which the
 # document may read, the object each rule gives, parentStyleSheet, ownerRule and
 # media, edits reaching the page's styles (nested, shadow tree and frame sheets),
-# and the serialization of @import rules.  It serves its sheets from two ports
+# which @import rules count after other rules (the same before and after an edit),
+# and the serialization and media writes of @import rules.  It serves its sheets from two ports
 # of 127.0.0.1, which are two origins.
 # Last line: browser-import-sheet-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-import-sheet-host-test.sh [WORK_DIR]
@@ -90,6 +91,9 @@ class Handler(BaseHTTPRequestHandler):
                 text = page.read()
             text = text.replace('@A@', ports['A']).replace('@B@', ports['B'])
             self.reply(200, 'text/html', text.encode(), headers)
+        elif split.path == '/ord.css':
+            # A sheet that colours the class its query names, to tell which @import rules count.
+            self.reply(200, 'text/css', ('.%s{color:rgb(0,128,0)}' % query['c']).encode(), headers)
         elif split.path in SHEETS:
             body = SHEETS[split.path].replace('@A@', ports['A']).replace('@B@', ports['B']).encode()
             self.reply(200, query.get('type', 'text/css'), body, headers)
@@ -340,6 +344,7 @@ run_4 = run('t4.html', r'''
 <link id=lm rel=stylesheet href="m1.css">
 <link id=lc rel=stylesheet href="cycA.css">
 <style id=gc>@import "p.css?gc";</style>
+<link id=lb rel=stylesheet href="m1.css?b">
 <script>
 function sheet(id) { return document.getElementById(id).sheet; }
 onload = function () {
@@ -373,11 +378,19 @@ onload = function () {
   (function () { P.cssRules[0].styleSheet.insertRule('.kept{}', 0); })();
   for (i = 0; i < 20000; i++) keep.push([i, 'x' + i]);
   chk('kept through collections', String(P.cssRules[0].styleSheet.cssRules.length), '3');
+  // The same for a link's child made after its parent grew old.
+  var L = sheet('lb');
+  function churn() { var j, a; for (j = 0; j < 100000; j++) a = [j, { n: j }]; return a; }
+  chk('old parent rules', String(L.cssRules.length), '2');
+  churn();
+  (function () { L.cssRules[0].styleSheet.insertRule('.barrier{}', L.cssRules[0].styleSheet.cssRules.length); })();
+  churn();
+  chk('child of an old parent', String(L.cssRules[0].styleSheet.cssRules.length), '3');
   done();
 };
 </script>
 ''', '2000')
-verdict('t4.html', run_4, 17)
+verdict('t4.html', run_4, 19)
 
 # 6 and 7. Edits of imported sheets change the page's styles; a deleted rule's sheet no longer does.
 run_6 = run('t6.html', r'''
@@ -503,6 +516,68 @@ onload = function () {
 </script>
 ''', '3000')
 verdict('t8.html', run_8, 8)
+
+# An @import after another rule counts only after the rules that do not end its place, before and after an edit.
+ORDER = [
+    ('page', '@page{margin:1cm}', False),
+    ('counter', '@counter-style c1{system:cyclic;symbols:"a"}', False),
+    ('features', '@font-feature-values F{}', False),
+    ('palette', '@font-palette-values --f{}', False),
+    ('transition', '@view-transition{navigation:auto}', False),
+    ('unknown', '@foo{}', True),
+    ('namespace', '@namespace svg url(x);', True),
+    ('badstatement', '@import "ord.css?c=first0"; @layer 1bad;', True),
+    ('badblock', '@layer 1bad{.k{}}', True),
+    ('statement', '@import "ord.css?c=first1"; @layer a, b;', False),
+    ('earlystatement', '@layer a.b;', True),
+    ('block', '@layer a{}', False),
+    ('anonymous', '@layer {}', False),
+    ('badscope', '@scope (::before){.k{}}', True),
+    ('scope', '@scope (.k){.k{}}', False),
+    ('badlimit', '@scope (.k) to (::after){.k{}}', True),
+    ('badcontainer', '@container 1bad{.k{}}', True),
+    ('container', '@container (min-width: 1px){.k{}}', False),
+]
+sheets = ''.join('<style id=%s>%s @import "ord.css?c=%s";</style>\n' % (name, before, name) for name, before, _ in ORDER)
+names = ', '.join("['%s', '%s']" % (name, 'rgb(0, 128, 0)' if counts_ else 'rgb(0, 0, 0)') for name, _, counts_ in ORDER)
+run_5 = run('t5.html', sheets + r'''<script>
+onload = function () {
+  var rows = [NAMES];
+  rows.forEach(function (row) { chk(row[0] + ' before', color(row[0]), row[1]); });
+  rows.forEach(function (row) { var S = document.getElementById(row[0]).sheet; S.insertRule('.zz{color:red}', S.cssRules.length); });
+  rows.forEach(function (row) { chk(row[0] + ' after edit', color(row[0]), row[1]); });
+  done();
+};
+</script>
+'''.replace('NAMES', names), '2000')
+verdict('t5.html', run_5, 2 * len(ORDER))
+
+# A media write that would read as a layer or supports() of the rule matches nothing.
+run_7 = run('t7.html', r'''
+<style id=s>@import "ord.css?c=mw";</style>
+<script>
+onload = function () {
+  var R = document.getElementById('s').sheet.cssRules, r = R[0];
+  function written(name, value, media, col) {
+    r.media.mediaText = value;
+    chk(name + ' css', r.cssText, '@import url("ord.css?c=mw")' + (media ? ' ' + media : '') + ';');
+    chk(name + ' layer', String(r.layerName), 'null');
+    chk(name + ' supports', String(r.supportsText), 'null');
+    chk(name + ' color', color('mw'), col);
+  }
+  chk('before', color('mw'), 'rgb(0, 128, 0)');
+  written('layer', 'layer', 'not all', 'rgb(0, 0, 0)');
+  written('layer block', 'LAYER(q) screen', 'not all', 'rgb(0, 0, 0)');
+  written('supports', 'supports(display:grid)', 'not all', 'rgb(0, 0, 0)');
+  written('screen', 'screen', 'screen', 'rgb(0, 128, 0)');
+  r.media.mediaText = 'layered';
+  chk('layered', r.media.mediaText, 'layered');
+  chk('layered layer', String(r.layerName), 'null');
+  done();
+};
+</script>
+''', '2000')
+verdict('t7.html', run_7, 19)
 
 # 10. The serialization of @import rules.
 run_10 = run('t10.html', r'''

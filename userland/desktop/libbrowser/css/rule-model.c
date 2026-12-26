@@ -44,6 +44,7 @@ static int model_next(const struct css_token *tokens, size_t count, size_t start
 static int model_at_type(const struct css_token *token);
 static int model_scope_valid(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length);
 static int model_container_valid(const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length, int *valid);
+static int model_layer_valid(const struct css_token *tokens, size_t start, size_t end);
 static int model_scope_selector(struct vm_heap *heap, const uint16_t *units, size_t length);
 static int model_keep(struct css_rule_model *model, const uint16_t *units, size_t length, size_t start, int type, unsigned closing, int semicolon);
 static size_t model_written(const struct model_source *source);
@@ -625,6 +626,7 @@ model_parse(
 	int valid;
 	int imports_seen;
 	int imports_over;
+	int layered;
 
 	/* Original token extents avoid independently scanning comments, escapes and strings. */
 	wb_arena_init(&arena, 0);
@@ -735,8 +737,10 @@ model_parse(
 			 */
 			if (type == 3) {
 				imports_seen = 1;
-			} else if (type == 100 && tokens[end - 1U].type == CSS_TOKEN_SEMICOLON) {
-				if (imports_seen)
+			} else if (type == 100) {
+				/* A layer rule with a bad name is as if it were not there, as for the rendering parser. */
+				layered = model_layer_valid(tokens, index, end);
+				if (layered && (imports_seen || tokens[end - 1U].type != CSS_TOKEN_SEMICOLON))
 					imports_over = 1;
 			} else if (type != 10) {
 				imports_over = 1;
@@ -1043,6 +1047,50 @@ model_container_valid(
 	wb_vector_release(&ends);
 	wb_units_release(&written);
 	return status;
+}
+
+/* Tells whether the names of the @layer rule from start to before end read, as the rendering parser reads them. */
+static int
+model_layer_valid(
+	const struct css_token *tokens,
+	size_t start,
+	size_t end)
+{
+	size_t first;
+	size_t at;
+	int statement;
+	int valid;
+
+	/* A statement's names, each to a comma or the semicolon. */
+	first = start + 1U;
+	statement = tokens[end - 1U].type == CSS_TOKEN_SEMICOLON;
+	if (statement) {
+		for (at = first; at < end; at++) {
+			if (tokens[at].type != CSS_TOKEN_COMMA && at != end - 1U)
+				continue;
+			valid = css_layer_name_valid(tokens + first, at - first);
+			if (!valid)
+				return 0;
+			first = at + 1U;
+		}
+
+		/* Every name reads. */
+		return 1;
+	}
+
+	/* A block's name runs to its brace; one without a name is a layer of its own. */
+	while (first < end && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	for (at = first; at < end; at++) {
+		if (tokens[at].type == CSS_TOKEN_OPEN_CURLY)
+			break;
+	}
+	if (at == first)
+		return 1;
+	valid = css_layer_name_valid(tokens + first, at - first);
+
+	/* Succeeded: whether the name reads. */
+	return valid;
 }
 
 /* Classifies supported top-level at-rule sources without claiming nested CSSOM interfaces. */

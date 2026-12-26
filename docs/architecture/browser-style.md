@@ -117,10 +117,10 @@ kept engine, and each reason for falling back.
 `rule.styleSheet` gives each `@import` rule of a sheet a child sheet of its
 own (`bind/style-sheet.c`). The sheet of a `<style>` or `<link>` element, or
 a child sheet, holds its children, one at most for each rule; a child holds its
-parent and the rule's id. A child is made when a script first asks for it, or
-when the styling first needs what the CSSOM made of it, and it stays while the
-parent lives, so that `styleSheet` and `ownerRule` give the same objects even
-after the rule was deleted.
+parent and the rule's id. A child is made when a script first asks for it (the
+styling only looks children up), and it stays while the parent lives, so that
+`styleSheet` and `ownerRule` give the same objects even after the rule was
+deleted.
 
 - The child has its own list of rules, made from the text the styling fetched
   for the rule's URL. Editing it changes only that child's copy: two rules, or

@@ -782,7 +782,9 @@
           var t, text;
           // A text that would end the rule is no media query list.
           t = closedMedia(collapse(v));
-          if (t === null) t = 'not all';
+          // The list as the engine reads it; one that would read as the rule's layer or supports() matches nothing instead.
+          t = t === null ? 'not all' : ARR_JOIN(native.mediaQueries(t), ', ');
+          if (RE_TEST(/^(?:layer(?![-\w\\]|[^\x00-\x7f])|supports\()/i, t)) t = 'not all';
           text = importText(importParts(rule._prelude), t);
           if (rule._id === undefined || native.importRewrite(rule._sheet, rule._id, text)) rule._prelude = STR_SLICE(text, 8, -1);
         });

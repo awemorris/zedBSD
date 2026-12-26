@@ -711,13 +711,13 @@ struct bind_intersection {
  */
 enum bind_link_status { BIND_LINK_NONE, BIND_LINK_PENDING, BIND_LINK_LOADED, BIND_LINK_FAILED };
 
+struct bind_style_sheet;
+
 /*
  * A link's sheet as the host keeps it.  For LOADED and FAILED, location is the key of the host's table (valid while the
  * host lives); for LOADED, bytes and length are the sheet's text (UTF-8, no byte order mark); clean says whether the
  * document may read the sheet's rules (the sheet is of the document's origin, or its CORS check passed).
  */
-struct bind_style_sheet;
-
 struct bind_link_state {
 	enum bind_link_status status;
 	const char *location;

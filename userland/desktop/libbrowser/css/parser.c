@@ -352,7 +352,6 @@ static int parser_font_percentage(const struct css_token *tokens, size_t count, 
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
 static int parser_selectors(struct vm_heap *heap, struct wb_arena *arena, struct token_range prelude, struct css_selector **selectors, size_t *count);
-static int parser_layer_valid(const struct css_token *tokens, size_t count);
 static int parser_layer_name(struct parser_state *state, int parent, struct vm_string *name, const struct css_media *media, int *layer);
 static int parser_layer_path(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media, int *layer);
 static int parser_layer_names(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -1650,8 +1649,8 @@ parser_rules_list(
  * Tells whether tokens are a layer's name: identifiers joined by dots with nothing between them (whitespace may be around the
  * whole).
  */
-static int
-parser_layer_valid(
+int
+css_layer_name_valid(
 	const struct css_token *tokens,
 	size_t count)
 {
@@ -1747,7 +1746,7 @@ parser_layer_name(
 	return 0;
 }
 
-/* Names the layers of a path that is a layer's name (parser_layer_valid), from the outermost, under the layer being read; reports the last. */
+/* Names the layers of a path that is a layer's name (css_layer_name_valid), from the outermost, under the layer being read; reports the last. */
 static int
 parser_layer_path(
 	struct parser_state *state,
@@ -1800,7 +1799,7 @@ parser_layer_names(
 	for (at = 0; at <= count; at++) {
 		if (at < count && tokens[at].type != CSS_TOKEN_COMMA)
 			continue;
-		valid = parser_layer_valid(tokens + start, at - start);
+		valid = css_layer_name_valid(tokens + start, at - start);
 		if (!valid)
 			return 0;
 		start = at + 1U;
@@ -1895,6 +1894,7 @@ parser_at_rule(
 	int is_keyframes;
 	int is_property;
 	int is_starting;
+	int is_kept;
 	int outer_starting;
 	int holds;
 	int valid;
@@ -1925,8 +1925,13 @@ parser_at_rule(
 	is_keyframes = css_ident_equal(&tokens[0], "keyframes") || css_ident_equal(&tokens[0], "-webkit-keyframes");
 	is_property = css_ident_equal(&tokens[0], "property");
 	is_starting = css_ident_equal(&tokens[0], "starting-style");
+
+	/* The rules the CSSOM keeps that are not acted on here: their block ends the place of an @import all the same. */
+	is_kept = css_ident_equal(&tokens[0], "page") || css_ident_equal(&tokens[0], "counter-style") ||
+	    css_ident_equal(&tokens[0], "font-feature-values") || css_ident_equal(&tokens[0], "font-palette-values") ||
+	    css_ident_equal(&tokens[0], "view-transition");
 	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes &&
-	    !is_property && !is_starting)
+	    !is_property && !is_starting && !is_kept)
 		return 0;
 	open = 1;
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY) {
@@ -1945,6 +1950,12 @@ parser_at_rule(
 		return 0;
 	}
 
+	/* Nothing more of a rule that only the CSSOM keeps. */
+	if (is_kept) {
+		state->imports_state = PARSER_IMPORTS_OVER;
+		return 0;
+	}
+
 	/* In a style rule, and right in an @scope nested in one, only the blocks that group rules count. */
 	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try))
 		return 0;
@@ -1954,13 +1965,14 @@ parser_at_rule(
 	prelude.count = open - 1U;
 	prelude = parser_trim(prelude);
 	if (is_layer && prelude.count != 0) {
-		valid = parser_layer_valid(prelude.tokens, prelude.count);
+		valid = css_layer_name_valid(prelude.tokens, prelude.count);
 		if (!valid)
 			return 0;
 	}
 
-	/* No @import may follow a block. */
-	state->imports_state = PARSER_IMPORTS_OVER;
+	/* No @import may follow a block; an @scope or @container whose prelude does not read is as if it were not there. */
+	if (!is_scope && !is_container)
+		state->imports_state = PARSER_IMPORTS_OVER;
 
 	/* The block's rules, without its closing brace. */
 	body_count = count - open - 1U;
@@ -2219,6 +2231,7 @@ parser_scope(
 	struct token_range range;
 	size_t index;
 	size_t end;
+	size_t limit;
 	int is_to;
 	int error;
 
@@ -2273,6 +2286,10 @@ parser_scope(
 		state->scope = outer;
 		if (error != 0)
 			return error == ENOMEM ? error : 0;
+		for (limit = 0; limit < scope->limit_count; limit++) {
+			if (parser_holds_pseudo_element(&scope->limits[limit]))
+				return 0;
+		}
 		index = end;
 		while (index < prelude_count && prelude[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
@@ -2280,7 +2297,8 @@ parser_scope(
 			return 0;
 	}
 
-	/* The block's rules, read in the scope. */
+	/* The block's rules, read in the scope; no @import may follow it. */
+	state->imports_state = PARSER_IMPORTS_OVER;
 	outer = state->scope;
 	state->scope = scope;
 	error = parser_rules(state, body, body_count, media);
@@ -2304,21 +2322,22 @@ parser_scope_selectors(
 	size_t *count)
 {
 	struct css_selector *list;
+	size_t index;
 	int error;
 
-	/* Nested in another scope, relative to its root. */
-	if (state->scope != NULL) {
+	/* Nested in another scope, relative to its root; otherwise ordinary selectors. */
+	if (state->scope != NULL)
 		error = parser_scoped_selectors(state, range, &list, count);
-		if (error != 0)
-			return error;
-		*selectors = list;
-		return 0;
-	}
-
-	/* Otherwise ordinary selectors. */
-	error = parser_selectors(state->heap, &state->sheet->arena, range, &list, count);
+	else
+		error = parser_selectors(state->heap, &state->sheet->arena, range, &list, count);
 	if (error != 0)
 		return error;
+
+	/* A scope's root or limit holds no pseudo-element: such an @scope is no rule. */
+	for (index = 0; index < *count; index++) {
+		if (parser_holds_pseudo_element(&list[index]))
+			return EINVAL;
+	}
 
 	/* Succeeded: the roots are parsed. */
 	*selectors = list;
@@ -2927,7 +2946,7 @@ parser_import(
 		layer_count = end - layer_start;
 		if (layer_count != 0 && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
 			layer_count--;
-		valid = parser_layer_valid(tokens + layer_start, layer_count);
+		valid = css_layer_name_valid(tokens + layer_start, layer_count);
 		if (valid) {
 			layered = 1;
 			index = end;
@@ -3056,6 +3075,9 @@ parser_container(
 		return error;
 	if (error != 0)
 		return 0;
+
+	/* No @import may follow the block. */
+	state->imports_state = PARSER_IMPORTS_OVER;
 	saved = state->container;
 	state->container = condition;
 	error = parser_group(state, body, body_count, media);

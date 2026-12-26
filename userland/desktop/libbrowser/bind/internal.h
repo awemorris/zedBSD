@@ -837,8 +837,8 @@ struct bind_style_sheet {
 	struct bind_style_sheet *parent;
 	uint32_t parent_rule;
 	/*
-	 * The sheets made for this sheet's @import rules (struct bind_style_sheet *, one a rule).  The cell type is fixed (never
-	 * moved), so the array of pointers needs no rewriting; the trace marks each, and a push is followed by the write barrier.
+	 * The sheets made for this sheet's @import rules (struct bind_style_sheet *, one a rule).  The trace marks each by value,
+	 * which pins the cell where it is, so the array of pointers needs no rewriting; a push is followed by the write barrier.
 	 */
 	struct wb_vector imports;
 	struct css_rule_model *model;
