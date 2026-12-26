@@ -3512,7 +3512,8 @@ motion_channel_apply(
 	int eligible,
 	int animated,
 	int ticked,
-	double now)
+	double now,
+	int *started)
 {
 	struct motion_buffer buffer;
 	struct css_shadow base_shadows[CSS_SHADOWS];
@@ -3652,6 +3653,8 @@ motion_channel_apply(
 			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
 			motion_run_free(run);
 			channel->run = fresh;
+			if (started != NULL)
+				*started = 1;
 		} else if (run != NULL && ticked && (run->discrete || motion_interpolable(kind, &run->from, &base))) {
 			/*
 			 * A value that only follows an animation's step (an ancestor's font-size, say) starts no transition: the one that
@@ -4134,7 +4137,8 @@ css_motions_apply(
 	const struct css_style *before,
 	struct css_style *style,
 	int ticked,
-	int starting)
+	int starting,
+	int *started)
 {
 	struct motion_record *record;
 	struct motion_item items[MOTION_CHANNELS_ALL];
@@ -4147,6 +4151,9 @@ css_motions_apply(
 	int idle;
 	int kind;
 	int error;
+
+	if (started != NULL)
+		*started = 0;
 
 	record = motion_find_pseudo(motions, element, pseudo);
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
@@ -4193,7 +4200,7 @@ css_motions_apply(
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(motions, &record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now, started);
 		motion_note(record, MOTION_DISPLAY, error);
 		if (error != 0)
 			return error;
@@ -4205,8 +4212,11 @@ css_motions_apply(
 	 * Nothing runs in a style of display: none, nor from one (one computed while the element was not displayed that the table did
 	 * not see too); the values it seeds are forgotten below.
 	 */
-	if (record->channel != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE)))
+	if (record->channel != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE))) {
 		motion_forget(record);
+		if (started != NULL)
+			*started = 0;
+	}
 
 	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
 	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base)
@@ -4227,7 +4237,7 @@ css_motions_apply(
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(motions, &record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now, started);
 		motion_note(record, kind, error);
 		if (error != 0)
 			return error;

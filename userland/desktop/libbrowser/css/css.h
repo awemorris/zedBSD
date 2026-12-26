@@ -2980,7 +2980,7 @@ void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *conte
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
     const struct css_style *before, struct css_style *style, int ticked,
-    int starting);
+    int starting, int *started);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
