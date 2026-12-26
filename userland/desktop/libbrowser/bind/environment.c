@@ -7288,6 +7288,9 @@ environment_image_construct(
 	struct dom_element *element;
 	struct vm_string *name;
 	struct vm_string *value;
+	struct vm_object *object;
+	struct vm_object *prototype;
+	struct vm_cell *root;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -7327,10 +7330,23 @@ environment_image_construct(
 			return status;
 	}
 
-	/* Its object. */
+	/* Its object, with new.target's prototype when subclassed. */
 	status = bind_wrap(window, &element->node, result);
 	if (status != 0)
 		return status;
+	root = vm_value_as_cell(*result);
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	object = (struct vm_object *)root;
+	status = vm_construct_prototype(realm, realm->new_target, object->prototype, &prototype);
+	object = (struct vm_object *)root;
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	object->prototype = prototype;
+	vm_heap_barrier(realm->heap, &object->cell, prototype);
+	*result = vm_value_cell(&object->cell);
 
 	/* Succeeded: the image element is made. */
 	return 0;
@@ -7356,6 +7372,8 @@ environment_option_construct(
 	struct vm_string *text;
 	struct vm_string *value;
 	struct vm_string *name;
+	struct vm_object *object;
+	struct vm_object *prototype;
 	struct vm_cell *roots[3];
 	struct wb_units units;
 	vm_value argument;
@@ -7450,8 +7468,19 @@ environment_option_construct(
 	/* The selectedness follows selected alone, even over defaultSelected, without making it dirty. */
 	dom_option_set_selected(element, selected, 0);
 
-	/* Its object. */
+	/* Its object, with new.target's prototype when subclassed. */
 	status = bind_wrap(window, &element->node, result);
+	if (status == 0) {
+		roots[0] = vm_value_as_cell(*result);
+		object = (struct vm_object *)roots[0];
+		status = vm_construct_prototype(realm, realm->new_target, object->prototype, &prototype);
+		if (status == 0) {
+			object = (struct vm_object *)roots[0];
+			object->prototype = prototype;
+			vm_heap_barrier(realm->heap, &object->cell, prototype);
+			*result = vm_value_cell(&object->cell);
+		}
+	}
 
 cleanup:
 	/* No temporary root outlives the construction. */
