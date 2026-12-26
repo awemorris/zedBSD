@@ -4440,8 +4440,8 @@ grid_lay_item(
 	frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
 	sizing = saved.box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
 
-	/* Transfers definite block-axis limits through an aspect-ratio before explicit inline limits apply. */
-	if (!item->replaced && item->style->aspect_ratio > 0.0f && item->style->height.unit == CSS_UNIT_AUTO) {
+	/* Transfers definite block-axis limits through an aspect-ratio before explicit inline limits apply (a stretched width is definite: they do not change it). */
+	if (justify != CSS_ALIGN_STRETCH && !item->replaced && item->style->aspect_ratio > 0.0f && item->style->height.unit == CSS_UNIT_AUTO) {
 		frame_y = item->border[CSS_TOP] + item->padding[CSS_TOP] +
 		    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 		sizing_y = saved.box_sizing == CSS_BOX_SIZING_BORDER ? frame_y : 0;
@@ -5097,7 +5097,7 @@ grid_relay_item(
 	}
 
 	/* Transfers resolved block-axis limits through aspect-ratio for an auto-sized item whose inline size was not derived from block stretch. */
-	if (!stretched && !item->replaced && item->subgrid_row_span == 0 &&
+	if (!stretched && justify != CSS_ALIGN_STRETCH && !item->replaced && item->subgrid_row_span == 0 &&
 	    own->aspect_ratio > 0.0f && saved.width.unit == CSS_UNIT_AUTO &&
 	    saved.height.unit == CSS_UNIT_AUTO &&
 	    (saved.max_height.unit != CSS_UNIT_NONE || saved.min_height.unit != CSS_UNIT_NONE)) {

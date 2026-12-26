@@ -25,7 +25,7 @@
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
-static int replaced_svg_has_var(const struct vm_string *text, size_t index);
+static int replaced_svg_void(const struct layout_box *box, const char *name);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
@@ -63,6 +63,9 @@ layout_replaced_size(
 	int has_ratio;
 	int width_given;
 	int height_given;
+	int width_void;
+	int height_void;
+	int ratio;
 	int video;
 	int flex;
 	int sideways;
@@ -70,6 +73,7 @@ layout_replaced_size(
 	int64_t canvas_width;
 	int64_t canvas_height;
 	layout_unit limit;
+	float shape;
 
 	/* The image's own size, which gives the ratio too. */
 	natural_width = 0;
@@ -145,6 +149,9 @@ layout_replaced_size(
 	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
 	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
+	width_void = 0;
+	if (!width_given && box->style->width.unit == CSS_UNIT_AUTO)
+		width_void = replaced_svg_void(box, sideways ? "height" : "width");
 
 	/* A standalone SVG document's root <svg> without an explicit width fills the viewport. */
 	if (!width_given && box->parent == NULL && replaced_is_svg(box) && containing_width < LAYOUT_MEASURE_ROOM) {
@@ -164,6 +171,9 @@ layout_replaced_size(
 	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
 	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
+	height_void = 0;
+	if (!height_given && box->style->height.unit == CSS_UNIT_AUTO)
+		height_void = replaced_svg_void(box, sideways ? "width" : "height");
 
 	/* A standalone SVG document's root <svg> without an explicit height fills the viewport. */
 	if (!height_given && box->parent == NULL && replaced_is_svg(box) && height_definite) {
@@ -188,6 +198,13 @@ layout_replaced_size(
 	}
 	if (!ratio_override && (natural_width <= 0 || natural_height <= 0))
 		has_ratio = 0;
+
+	/* An svg's side whose attribute is a var() of nothing is nothing, unless the other side gives it through a ratio. */
+	ratio = ratio_override || has_ratio || layout_replaced_fills(box);
+	if (width_void && !ratio)
+		width_given = 1;
+	if (height_void && !ratio)
+		height_given = 1;
 
 	/* What is not given comes from the other side through the ratio, or from the image. */
 	if (width_given && !height_given) {
@@ -227,7 +244,10 @@ layout_replaced_size(
 		}
 
 		/* An svg with only a viewBox or an explicit aspect-ratio and no explicit size has a ratio only: it fills its containing block's width, and measures as zero. */
-		if (layout_replaced_fills(box) || (replaced_is_svg(box) && ratio_override)) {
+		if (width_void || height_void) {
+			width = 0;
+			height = 0;
+		} else if (layout_replaced_fills(box)) {
 			width = 0;
 			if (containing_width >= LAYOUT_MEASURE_ROOM && css_length_relative(&box->style->width))
 				width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
@@ -303,6 +323,17 @@ layout_replaced_size(
 	if (max_height >= 0 && max_height < min_height)
 		max_height = min_height;
 
+	/* One with a ratio only that has no room, or no size, starts from what its minimums ask for. */
+	if (!width_given && !height_given && width == 0 && layout_replaced_fills(box) && (min_width > 0 || min_height > 0)) {
+		shape = box->style->aspect_ratio;
+		if (!ratio_override)
+			shape = sideways ? 1.0f / box->image->view_ratio : box->image->view_ratio;
+		width = (layout_unit)((float)(min_height + frame_y) * shape) - frame_x;
+		if (width < min_width)
+			width = min_width;
+		height = (layout_unit)((float)(width + frame_x) / shape) - frame_y;
+	}
+
 	/*
 	 * Both sides auto with a ratio: the limits keep the ratio where they can
 	 * (a flex item's limits along the main axis come later, from the flex
@@ -342,8 +373,6 @@ layout_replaced_size(
 		if (height < min_height) {
 			if (!width_given && height > 0 && has_ratio && !ratio_override)
 				width = (layout_unit)((int64_t)width * min_height / height);
-			else if (!width_given && height == 0 && !ratio_override && layout_replaced_fills(box))
-				width = (layout_unit)((float)min_height * box->image->view_ratio);
 			height = min_height;
 		}
 	}
@@ -533,14 +562,8 @@ replaced_svg_length(
 			scale *= 0.1;
 		}
 	}
-	if (digits == 0) {
-		/* An unresolved CSS var() reference in an SVG length attribute resolves to zero rather than the 300x150 fallback. */
-		if (replaced_svg_has_var(text, index)) {
-			*value = 0;
-			return 1;
-		}
+	if (digits == 0)
 		return 0;
-	}
 
 	/* An exponent only when a digit follows the e and its sign (4em is ems). */
 	at = index + 1U;
@@ -598,29 +621,37 @@ replaced_svg_length(
 	return 1;
 }
 
-/* Reports whether an SVG length attribute contains an ASCII case-insensitive var( token. */
+/* Tells whether an svg's width or height attribute holds a var() reference, which a style that is auto could not resolve. */
 static int
-replaced_svg_has_var(
-	const struct vm_string *text,
-	size_t index)
+replaced_svg_void(
+	const struct layout_box *box,
+	const char *name)
 {
-	size_t pos;
-	uint16_t c0;
-	uint16_t c1;
-	uint16_t c2;
-	uint16_t c3;
+	static const char lower[] = "var(";
+	const struct dom_element *element;
+	const struct vm_string *text;
+	size_t index;
+	size_t at;
 
-	/* Scans the remaining attribute text for var( at any offset. */
-	for (pos = index; pos + 4U <= text->length; pos++) {
-		c0 = vm_string_at(text, pos);
-		c1 = vm_string_at(text, pos + 1U);
-		c2 = vm_string_at(text, pos + 2U);
-		c3 = vm_string_at(text, pos + 3U);
-		if ((c0 | 0x20U) == 'v' && (c1 | 0x20U) == 'a' && (c2 | 0x20U) == 'r' && c3 == '(')
+	/* Only an <svg> has it, by the attribute of that name. */
+	if (!replaced_is_svg(box))
+		return 0;
+	element = (const struct dom_element *)box->node;
+	text = dom_attribute_ascii(element, name);
+	if (text == NULL)
+		return 0;
+
+	/* The name in either case, at any place. */
+	for (index = 0; index + 4U <= text->length; index++) {
+		for (at = 0; at < 4U; at++) {
+			if ((vm_string_at(text, index + at) | (at < 3U ? 0x20U : 0U)) != (uint16_t)lower[at])
+				break;
+		}
+		if (at == 4U)
 			return 1;
 	}
 
-	/* Succeeded: no var( reference appears in the attribute text. */
+	/* No reference. */
 	return 0;
 }
 
@@ -719,12 +750,20 @@ layout_replaced_ratio(
 	return 0;
 }
 
-/* Tells whether a box shows a picture that has a ratio but no size of its own (an inline <svg>, or a picture of one, with a viewBox only), which fills the width it is given when its sizes are auto. */
+/* Tells whether a box shows a picture that has a ratio but no size of its own (an inline <svg>, or a picture of one, with a viewBox or an aspect-ratio only), which fills the width it is given when its sizes are auto. */
 int
 layout_replaced_fills(
 	const struct layout_box *box)
 {
-	return box->replaced && box->control == DOM_CONTROL_NONE && box->image != NULL && box->image->view_ratio > 0.0f;
+	/* Only a replaced box that is no control. */
+	if (!box->replaced || box->control != DOM_CONTROL_NONE)
+		return 0;
+
+	/* The ratio of a picture's viewBox, or an svg's own aspect-ratio with no natural size. */
+	if (box->image != NULL && box->image->view_ratio > 0.0f)
+		return 1;
+	return box->style->aspect_ratio > 0.0f && replaced_is_svg(box) &&
+	    (!box->style->aspect_auto || box->image == NULL || box->image->no_ratio);
 }
 
 /* Tells whether a percentage width makes a box's narrowest width nothing: a picture, a frame or a control, but not a button or a check. */
