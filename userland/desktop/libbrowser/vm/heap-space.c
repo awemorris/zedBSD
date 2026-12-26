@@ -592,7 +592,6 @@ heap_soft_set(
 	uint64_t used;
 	uint64_t live;
 	uint64_t soft;
-	uint64_t least;
 	uint64_t step;
 	uint64_t room;
 	int worth;
@@ -625,15 +624,8 @@ heap_soft_set(
 		/* Little of it is no reason of its own (HEAP_DUE_BODY), and need not put this one off by much. */
 		room = step;
 		worth = heap_held_worth(space);
-		if (!worth) {
-			least = live;
-			if (least < space->config.old_floor_bytes)
-				least = space->config.old_floor_bytes;
-
-			/* A fourth of what the heap may be without a reason. */
-			if (room > least / 4U)
-				room = least / 4U;
-		}
+		if (!worth && room > live / 4U)
+			room = live / 4U;
 
 		/* The use is not past it from the start. */
 		if (soft < used + room)
@@ -1514,23 +1506,19 @@ space_limit_keep(
 	if (allowed && used + bytes <= space->limit_next)
 		return 1;
 
-	/* A later place sees to it; so soon after the last one only for a cell that is made. */
+	/* A later place sees to it: a cell that is made asks for one (heap_size_look), and one that is refused not so soon after the last. */
 	if (!may_collect) {
-		if (allowed)
-			heap_due_raise(space, HEAP_DUE_SIZE);
-		else
+		if (!allowed)
 			heap_short_raise(space);
 
 		/* It is made, or not. */
 		return allowed;
 	}
 
-	/* That place is near, when no function waits for which it could not free all. */
+	/* That place is near, when no function waits for which it could not free all: the cell asks for it. */
 	release = space_may_release(space);
-	if (allowed && release) {
-		heap_due_raise(space, HEAP_DUE_SIZE);
+	if (allowed && release)
 		return 1;
-	}
 
 	/* A collection that did not help is not made again soon. */
 	worth = 1;
