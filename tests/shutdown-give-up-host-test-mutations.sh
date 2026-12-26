@@ -262,9 +262,9 @@ mutate seconds-per-try "$LIMIT" 's/if \(round_number == 0 \|\| round_gap > fresh
 # A try long after the last goes on counting.
 mutate never-fresh "$LIMIT" 's/round_number == 0 \|\| round_gap > fresh_limit/round_number == 0 \|\| (round_gap > fresh_limit && 0)/' \
     pass:notice-next-try
-# What is left is not said.
-mutate left-unsaid "$LIMIT" 's/if \(left != 0\) \{/if (0) {/' \
-    pass:notice-next-try
+# The files left are not said.
+mutate left-unsaid "$LIMIT" 's/if \(files != 0\) \{/if (0) {/' \
+    pass:notice-next-try objects:notice-next-try
 # Another thread's writes count.
 mutate others-written "$LIMIT" \
     's/\/\* Another thread.s writes are not the shutdown.s. \*\/\n\tmeasured = preparing\(\);/measured = 1;/' \
@@ -340,11 +340,11 @@ mutate notice-revealed-late "$LIMIT" 's/\t\t\tkern_text_reveal\(\);\n\t\t\trevea
 mutate notice-every-wake "$LIMIT" 's/if \(now < deadline\) \{/if (now < deadline \&\& !revealed) {/' \
     pass:notice-long
 # A thread of an earlier try goes on in the next.
-mutate notice-other-round "$LIMIT" 's/if \(latest != round\)/if (latest != round \&\& latest == 0)/' \
+mutate notice-other-round "$LIMIT" 's/if \(speaker != round\)/if (speaker != round \&\& speaker == 0)/' \
     pass:notice-retry
 # The thread goes on after the preparation ended.
-mutate notice-after-end "$LIMIT" 's/if \(thread == NULL\)\n/if (thread == NULL \&\& round == 0)\n/' \
-    pass:notice-quick
+mutate notice-after-end "$LIMIT" 's/if \(!waited\)\n\t\treturn 0;/if (!waited \&\& round == 0)\n\t\treturn 0;/' \
+    pass:notice-quick pass:quiet-request
 # The name of a written volume stays.
 mutate notice-name-stays "$LIMIT" 's/(\/\* The notice names no volume between two of them. \*\/\n)\t__atomic_store_n\(&writing, NULL, __ATOMIC_RELEASE\);\n/$1/' \
     pass:notice-names
@@ -352,8 +352,51 @@ mutate notice-name-stays "$LIMIT" 's/(\/\* The notice names no volume between tw
 mutate notice-not-rechecked "$LIMIT" 's/(\/\* Showing it takes a while[^\n]*\n)\t\tcurrent = notice_current\(round\);\n\t\tif \(!current\)\n\t\t\treturn;\n/$1/' \
     pass:notice-late-end
 # The measurement ends before the disks are flushed, and the notice with it.
-mutate notice-ends-early "$SHUTDOWN" 's/(\tshutdown_disks_flush\(\);\n)/\tshutdown_limit_end();\n$1/' \
+mutate notice-ends-early "$SHUTDOWN" 's/(\tshutdown_disks_flush\(\);\n)/\tshutdown_limit_end(0);\n$1/' \
     pass:notice-flush
+
+# A file written is not counted out of those left.
+mutate count-kept "$LIMIT" 's/limit->files_left--;/limit->files_left -= 0;/' \
+    pass:notice-first objects:notice-first
+# The kernel counts no file with something to write.
+mutate objects-no-file-count "$OBJECTS" 's/\(\*files\)\+\+;/(*files) += 0;/' \
+    objects:notice-first objects:notice-next-try
+# A file with nothing to write is counted out too.
+mutate count-clean-file "$LIMIT" 's/error == 0 && \(what & SHUTDOWN_FILE_DIRTY\) != 0 && /error == 0 \&\& /' \
+    objects:notice-first
+# Nothing is said between two tries.
+mutate silent-between "$LIMIT" 's/if \(!waited\)/if (!waited || round != 0)/' \
+    pass:quiet-gaps objects:quiet-gaps
+# A thread of an earlier try is never taken over.
+mutate speaker-kept "$LIMIT" 's/__atomic_store_n\(&notice_speaker, round_number, __ATOMIC_RELEASE\);/if (notice_speaker == 0)\n\t\t\t__atomic_store_n(&notice_speaker, round_number, __ATOMIC_RELEASE);/' \
+    pass:notice-retry
+# The part is handed over even where no thread could be made.
+mutate speaker-handed-anyway "$LIMIT" 's/\tif \(error == 0\) \{\n\t\t__atomic_store_n\(&notice_speaker, round_number, __ATOMIC_RELEASE\);\n/\t__atomic_store_n(&notice_speaker, round_number, __ATOMIC_RELEASE);\n\tif (error == 0) {\n/' \
+    pass:quiet-one-thread pass:quiet-no-thread
+# The thread kept from boot is not used.
+mutate spare-not-used "$LIMIT" 's/if \(error != 0 && spare != NULL\)/if (error != 0 \&\& spare != NULL \&\& round_number == 0)/' \
+    pass:quiet-no-thread pass:quiet-spare-then-made
+# It is kept after it was used.
+mutate spare-kept "$LIMIT" 's/\t\tspare = NULL;\n(\t\tspare_round = round_number;)/$1/' \
+    pass:quiet-no-thread pass:quiet-spare-then-made
+# It is not told which preparation it speaks for.
+mutate spare-round-unset "$LIMIT" 's/\t\tspare_round = round_number;\n//' \
+    pass:quiet-no-thread pass:quiet-spare-then-made
+# It is used although a thread could be made.
+mutate spare-first "$LIMIT" 's/if \(error != 0 && spare != NULL\)/if (spare != NULL)/' \
+    pass:spare-unused
+# It is started at boot.
+mutate spare-at-boot "$LIMIT" 's/(\t\tspare = NULL;\n)(\}\n)/$1\telse\n\t\tkern_thread_start_detached(spare);\n$2/' \
+    pass:spare-unused
+# The files of earlier tries stay in the count.
+mutate round-files-kept "$LIMIT" 's/\tatomic_u64_store_release\(&round_files, 0\);\n//' \
+    pass:notice-tries objects:notice-tries
+# A clock set back is not looked for.
+mutate clock-unchecked "$LIMIT" 's/if \(now > first\)/if (now != first)/' \
+    pass:notice-clock
+# Nothing is said while nothing is written.
+mutate silent-idle "$LIMIT" 's/\t\tdoing = "trying to write";\n/\t\treturn;\n/' \
+    pass:quiet-request objects:quiet-request
 
 # A volume that wrote on keeps the time it was charged.
 mutate rest-keeps-failing "$LIMIT" 's/limit->failing = 0;\n\t\treturn JUDGED_REST;/return JUDGED_REST;/' \

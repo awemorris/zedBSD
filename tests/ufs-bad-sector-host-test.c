@@ -3262,7 +3262,7 @@ scenario_line_shutdown_bio(void)
 	ANSWER(plain_request(BIO_WRITE), 0);
 	shutdown_limit_retry();
 	CHECK(strstr(shutdown_said, "this try wrote 4 KiB") != NULL);
-	shutdown_limit_end();
+	shutdown_limit_end(0);
 }
 
 /* The block where line n of the lines spread four apart begins. */

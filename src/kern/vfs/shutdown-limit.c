@@ -58,11 +58,16 @@
  * A preparation that lasts is said on the screen by a thread made for it, so
  * that nobody takes the machine as stopped and turns it off: 5 s after it
  * began and every 10 s after that, naming the volume being written, with the
- * seconds since the first try, the bytes written since, how long nothing was
- * written, and what a volume that failed at the last try had left then.  That
- * thread reads only what is written atomically here, holds no lock and ends
- * by itself.  After a preparation that fails, its caller says what it wrote
- * and what is left.  A preparation long after the last one counts anew.
+ * seconds since the first try, the files it has left of those it had and what
+ * they came to when it began, the bytes written since the first try, and how
+ * long nothing was written.  Every line says that turning the power off loses
+ * what is left.  After a preparation that fails, its caller says what it wrote
+ * and what is left, and its thread goes on saying that another try is waited
+ * for until the next preparation's thread takes over, or for two minutes.
+ * Where no thread can be made, the earlier one goes on, or the one made at
+ * boot and kept unstarted speaks for one preparation.  The threads read only
+ * what is written atomically here, hold no lock and end by themselves.  A
+ * preparation long after the last one counts anew.
  */
 
 #include <kern/shutdown-limit.h>
@@ -86,6 +91,16 @@
 #define SHUTDOWN_NOTICE_FRESH_MS	120000ULL
 
 /*
+ * How long after a failed preparation its thread goes on saying that another
+ * try is waited for.  It has to be longer than the longest pause between two
+ * tries of init, which is a minute.
+ */
+#define SHUTDOWN_NOTICE_REST_MS		120000ULL
+
+/* What every line of the notice ends with. */
+#define SHUTDOWN_NOTICE_KEEP_ON "do not turn the power off, or what is left is lost"
+
+/*
  * The parts a kernel may be built without.
  *
  * A kernel without threads measures nothing, one without the page write-back
@@ -93,7 +108,7 @@
  * call site tests the symbol first.
  */
 extern struct thread *thread_current(void) __attribute__((weak));
-extern uint64_t vm_object_mount_dirty_pages(struct mount *) __attribute__((weak));
+extern uint64_t vm_object_mount_dirty_pages(struct mount *, uint64_t *) __attribute__((weak));
 extern uint64_t buf_dirty_lines(struct disk *) __attribute__((weak));
 
 /*
@@ -111,7 +126,7 @@ static struct thread *watched;
  * volume's record uses for never seen.
  */
 static unsigned round_number;
-static uint64_t round_ended;
+static volatile uint64_t round_ended;
 static uint64_t round_gap;
 
 /* How long a volume may hold this preparation, in milliseconds. */
@@ -160,14 +175,59 @@ static volatile uint64_t writing_left;
 static uint64_t round_written;
 static uint64_t round_left;
 
+/*
+ * The files left of the volume being written, those it was counted from, and
+ * the files left of the volumes that failed in this preparation.  Read and
+ * written atomically, as the notice reads them.
+ */
+static volatile uint64_t writing_files;
+static volatile uint64_t writing_files_begun;
+static volatile uint64_t round_files;
+
+/*
+ * Which thread says the lines, by the number of the preparation it was
+ * started for, and whether another try is waited for after the last one.
+ * Read and written atomically.
+ */
+static unsigned notice_speaker;
+static unsigned resting;
+
+/*
+ * The thread made at boot and not started, NULL once it was, and the
+ * preparation it was started for, written once before that.  Only the thread
+ * that boots and, later, the one preparing thread touch the first.
+ */
+static struct thread *spare;
+static unsigned spare_round;
+
 static void notice_main(void *argument);
+static void notice_spare(void *argument);
 static void notice_say(uint64_t now);
+static void show_files(struct shutdown_limit *limit);
 static uint64_t size_of(uint64_t bytes, const char **unit);
 static int notice_current(unsigned round);
 static int preparing(void);
 static int judge(struct mount *mount, unsigned what);
 static int note_progress(struct mount *mount, struct shutdown_limit *limit);
 static void count_left(struct mount *mount, struct shutdown_limit *limit, uint64_t *left, uint64_t *lines);
+
+/*
+ * Makes the thread that says the lines of a shutdown that cannot make one, and
+ * keeps it unstarted: the kernel counts one more thread from boot on.  When it
+ * is started it is queued on the CPU it was made on, the one that booted.
+ * Where it cannot be made, such a shutdown has no thread for its lines.
+ */
+void
+shutdown_limit_init(
+	void)
+{
+	int error;
+
+	/* Keeps none where it cannot be made. */
+	error = kthread_create(notice_spare, NULL, SCHED_PRIORITY_DEFAULT, &spare);
+	if (error != 0)
+		spare = NULL;
+}
 
 /*
  * Starts measuring the current thread for one preparation.
@@ -190,7 +250,7 @@ shutdown_limit_begin(
 	gap_limit = kern_ms_to_ticks(SHUTDOWN_LIMIT_GAP_MS);
 	round_gap = 0;
 	if (round_number != 0)
-		round_gap = clock_ticks() - round_ended;
+		round_gap = clock_ticks() - atomic_u64_load_acquire(&round_ended);
 
 	/* The first try, and one long after the last, count the screen's seconds and bytes anew. */
 	fresh_limit = kern_ms_to_ticks(SHUTDOWN_NOTICE_FRESH_MS);
@@ -202,6 +262,7 @@ shutdown_limit_begin(
 	}
 	round_written = atomic_u64_load_acquire(&written_bytes);
 	round_left = 0;
+	atomic_u64_store_release(&round_files, 0);
 
 	/* No more than one gap counts for a volume. */
 	if (round_gap > gap_limit)
@@ -215,19 +276,33 @@ shutdown_limit_begin(
 	pending = 0;
 	__atomic_store_n(&watched, thread_current(), __ATOMIC_RELEASE);
 
-	/* Says on the screen if this lasts; without a thread for it, nothing is said. */
+	/* Says on the screen if this lasts. */
 	error = kthread_create(notice_main, (void *)(uintptr_t)round_number, SCHED_PRIORITY_DEFAULT, &thread);
-	if (error == 0)
+
+	/* Without the memory for a thread, the one kept from boot says it, once. */
+	if (error != 0 && spare != NULL) {
+		thread = spare;
+		spare = NULL;
+		spare_round = round_number;
+		error = 0;
+	}
+
+	/* A new thread takes over from an earlier one; without one, the earlier one goes on. */
+	if (error == 0) {
+		__atomic_store_n(&notice_speaker, round_number, __ATOMIC_RELEASE);
 		kern_thread_start_detached(thread);
+	}
 }
 
 /*
- * Ends the measurement once the preparation writes no more.
+ * Ends the measurement once the preparation writes no more.  Where it failed
+ * and is to be tried again, its lines go on until the next one.
  */
 void
 shutdown_limit_end(
-	void)
+	int again)
 {
+	unsigned waited;
 	int measured;
 
 	/* Only the measured thread ends it. */
@@ -235,9 +310,13 @@ shutdown_limit_end(
 	if (!measured)
 		return;
 
-	/* Notes when this try ended, and stops watching. */
+	/* Notes when this try ended and whether another is waited for, then stops watching. */
 	__atomic_store_n(&writing, NULL, __ATOMIC_RELEASE);
-	round_ended = clock_ticks();
+	atomic_u64_store_release(&round_ended, clock_ticks());
+	waited = 0;
+	if (again)
+		waited = 1;
+	__atomic_store_n(&resting, waited, __ATOMIC_RELEASE);
 	__atomic_store_n(&watched, NULL, __ATOMIC_RELEASE);
 }
 
@@ -304,10 +383,8 @@ shutdown_limit_volume(
 {
 	struct shutdown_limit *limit;
 	const char *disk;
-	uint64_t left;
 	uint64_t pages;
 	uint64_t lines;
-	int failed;
 	int measured;
 
 	/* Only a preparation keeps a volume's record. */
@@ -350,12 +427,10 @@ shutdown_limit_volume(
 		limit->least_lines = 0;
 	}
 
-	/* What it has left is said only if it failed at the last try. */
-	left = 0;
-	failed = shutdown_limit_failed(mount);
-	if (failed)
-		left = limit->dirty_left;
-	atomic_u64_store_release(&writing_left, left);
+	/* Gives the screen what it has left, which this preparation counts from. */
+	atomic_u64_store_release(&writing_left, limit->dirty_left);
+	limit->files_begun = limit->files_left;
+	show_files(limit);
 	__atomic_store_n(&writing, mount, __ATOMIC_RELEASE);
 }
 
@@ -427,6 +502,12 @@ shutdown_limit_file(
 	limit = &mount->m_shutdown;
 	if (error == 0 || limit->gave_up) {
 		pending = 0;
+
+		/* The screen counts one file less once one is written. */
+		if (error == 0 && (what & SHUTDOWN_FILE_DIRTY) != 0 && limit->files_left != 0) {
+			limit->files_left--;
+			show_files(limit);
+		}
 		return 0;
 	}
 
@@ -437,6 +518,9 @@ shutdown_limit_file(
 
 	/* Charges what failed; a volume that has had its time ends its pass. */
 	over = judge(mount, what);
+
+	/* Judging may have counted its files again. */
+	show_files(limit);
 	if (over)
 		return 1;
 
@@ -527,6 +611,7 @@ shutdown_limit_settle(
 	/* Reports why the volume still holds the shutdown, and adds up what is left of it. */
 	if (error != 0) {
 		round_left += limit->dirty_left;
+		(void)atomic_u64_fetch_add_relaxed(&round_files, limit->files_left);
 		return error;
 	}
 
@@ -595,6 +680,7 @@ shutdown_limit_retry(
 	uint64_t seconds;
 	uint64_t written;
 	uint64_t left;
+	uint64_t files;
 
 	/* What this try wrote, and what the volumes that failed in it have left. */
 	now = clock_ticks();
@@ -604,25 +690,40 @@ shutdown_limit_retry(
 
 	/* Nothing is left but a disk that did not confirm it. */
 	if (left == 0) {
-		kern_logf("shutdown: after %llu s, this try wrote %llu %s, and a disk has not confirmed everything yet; trying again soon, do not turn the power off\n",
+		kern_logf("shutdown: after %llu s, this try wrote %llu %s; a disk has not confirmed everything yet; trying again soon; " SHUTDOWN_NOTICE_KEEP_ON "\n",
 			  (unsigned long long)seconds,
 			  (unsigned long long)written,
 			  unit);
 		return;
 	}
 
-	/* Something is left. */
-	kern_logf("shutdown: after %llu s, this try wrote %llu %s and about %llu %s are left; trying again soon, do not turn the power off\n",
+	/* No file is left, only what the disks' file systems keep of their own. */
+	files = atomic_u64_load_acquire(&round_files);
+	if (files == 0) {
+		kern_logf("shutdown: after %llu s, this try wrote %llu %s; no files left, about %llu %s of the disks' own records; trying again soon; " SHUTDOWN_NOTICE_KEEP_ON "\n",
+			  (unsigned long long)seconds,
+			  (unsigned long long)written,
+			  unit,
+			  (unsigned long long)left,
+			  left_unit);
+		return;
+	}
+
+	/* Files are left. */
+	kern_logf("shutdown: after %llu s, this try wrote %llu %s; files left %llu, about %llu %s; trying again soon; " SHUTDOWN_NOTICE_KEEP_ON "\n",
 		  (unsigned long long)seconds,
 		  (unsigned long long)written,
 		  unit,
+		  (unsigned long long)files,
 		  (unsigned long long)left,
 		  left_unit);
 }
 
 /*
- * Says on the screen that the disks are still written, from 5 s after the
- * preparation began and every 10 s after that, until it ends.
+ * Says on the screen that the disks are still written, or that another try is
+ * waited for: from 5 s after the preparation the thread was started for began
+ * and every 10 s after that, until a later thread takes over or nothing more
+ * is to come.
  */
 static void
 notice_main(
@@ -634,12 +735,12 @@ notice_main(
 	int current;
 	int revealed;
 
-	/* The preparation this thread was made for, and when it first speaks. */
+	/* The preparation this thread was started for, and when it first speaks. */
 	round = (unsigned)(uintptr_t)argument;
 	deadline = clock_ticks() + kern_ms_to_ticks(SHUTDOWN_NOTICE_FIRST_MS);
 	revealed = 0;
 
-	/* Speaks at each deadline while the preparation runs. */
+	/* Speaks at each deadline while it is the one to speak. */
 	for (;;) {
 		current = notice_current(round);
 		if (!current)
@@ -672,38 +773,61 @@ notice_main(
 	}
 }
 
-/* Says one line of a preparation that lasts. */
+/* The thread made at boot speaks for the preparation it was started for. */
+static void
+notice_spare(
+	void *argument)
+{
+	(void)argument;
+
+	/* It was told which preparation before it was started. */
+	notice_main((void *)(uintptr_t)spare_round);
+}
+
+/* Says one line of a preparation that lasts, or of the wait after one that failed. */
 static void
 notice_say(
 	uint64_t now)
 {
 	char idle_text[48];
-	char left_text[64];
+	char left_text[112];
 	const char *doing;
 	const char *unit;
 	const char *left_unit;
+	struct thread *thread;
 	struct mount *named;
+	uint64_t first;
 	uint64_t seconds;
 	uint64_t last;
 	uint64_t idle;
 	uint64_t written;
 	uint64_t left;
+	uint64_t files;
+	uint64_t begun;
 
-	/* The time since the first try, and what was written since. */
-	seconds = kern_ticks_to_ms(now - atomic_u64_load_acquire(&first_started)) / 1000U;
-	written = size_of(atomic_u64_load_acquire(&written_bytes), &unit);
+	/* The time since the first try; a clock set back before it counts none. */
+	first = atomic_u64_load_acquire(&first_started);
+	seconds = 0;
+	if (now > first)
+		seconds = kern_ticks_to_ms(now - first) / 1000U;
 
-	/* No volume is written now: the disks are flushed, or one volume follows another. */
-	named = __atomic_load_n(&writing, __ATOMIC_ACQUIRE);
-	if (named == NULL) {
-		kern_logf("shutdown: still writing the disks out after %llu s, %llu %s written; do not turn the power off\n",
+	/* Between two tries, what the last one left waits for the next. */
+	thread = __atomic_load_n(&watched, __ATOMIC_ACQUIRE);
+	if (thread == NULL) {
+		files = atomic_u64_load_acquire(&round_files);
+		if (files == 0) {
+			kern_logf("shutdown: waiting to try again after %llu s: a disk has not confirmed everything yet; " SHUTDOWN_NOTICE_KEEP_ON "\n",
+				  (unsigned long long)seconds);
+			return;
+		}
+		kern_logf("shutdown: waiting to try again after %llu s: files left %llu; " SHUTDOWN_NOTICE_KEEP_ON "\n",
 			  (unsigned long long)seconds,
-			  (unsigned long long)written,
-			  unit);
+			  (unsigned long long)files);
 		return;
 	}
 
 	/* A disk that took nothing for a while is not said to be written; a write may end as this looks. */
+	written = size_of(atomic_u64_load_acquire(&written_bytes), &unit);
 	doing = "writing";
 	idle_text[0] = '\0';
 	last = atomic_u64_load_acquire(&written_at);
@@ -716,25 +840,41 @@ notice_say(
 				    (unsigned long long)(idle / 1000U));
 	}
 
-	/* What is left was counted only for a volume that failed at the last try. */
-	left_text[0] = '\0';
+	/* No volume is written now: the disks are flushed, or one volume follows another. */
+	named = __atomic_load_n(&writing, __ATOMIC_ACQUIRE);
+	if (named == NULL) {
+		kern_logf("shutdown: still %s the disks out after %llu s: %llu %s written%s; " SHUTDOWN_NOTICE_KEEP_ON "\n",
+			  doing,
+			  (unsigned long long)seconds,
+			  (unsigned long long)written,
+			  unit,
+			  idle_text);
+		return;
+	}
+
+	/* What the volume has left: its files, or only what belongs to none. */
+	files = atomic_u64_load_acquire(&writing_files);
+	begun = atomic_u64_load_acquire(&writing_files_begun);
 	left = size_of(atomic_u64_load_acquire(&writing_left) * KERN_PAGE_SIZE, &left_unit);
-	if (left != 0) {
-		(void)kern_snprintf(left_text, sizeof(left_text), ", %llu %s were left when this try began",
+	(void)kern_snprintf(left_text, sizeof(left_text), "no files left, only the volume's own records");
+	if (files != 0) {
+		(void)kern_snprintf(left_text, sizeof(left_text), "files left %llu of %llu (%llu %s when this try began)",
+				    (unsigned long long)files,
+				    (unsigned long long)begun,
 				    (unsigned long long)left,
 				    left_unit);
 	}
 
 	/* Succeeded: the line names the volume. */
-	kern_logf("shutdown: still %s %s (%s) after %llu s, %llu %s written%s%s; do not turn the power off\n",
+	kern_logf("shutdown: still %s %s (%s) after %llu s: %s, %llu %s written%s; " SHUTDOWN_NOTICE_KEEP_ON "\n",
 		  doing,
 		  writing_path,
 		  writing_disk,
 		  (unsigned long long)seconds,
+		  left_text,
 		  (unsigned long long)written,
 		  unit,
-		  idle_text,
-		  left_text);
+		  idle_text);
 }
 
 /* Gives a number of bytes in KiB, or in MiB from ten of them on. */
@@ -754,25 +894,45 @@ size_of(
 	return bytes / (1024U * 1024U);
 }
 
-/* Tells whether the preparation a notice was made for still runs. */
+/*
+ * Tells whether the thread started for a preparation is still the one to
+ * speak: no later thread has taken over, and a preparation runs or another
+ * try is still waited for.
+ */
 static int
 notice_current(
 	unsigned round)
 {
 	struct thread *thread;
-	unsigned latest;
+	unsigned speaker;
+	unsigned waited;
+	uint64_t ended;
+	uint64_t now;
+	uint64_t longest;
 
-	/* No preparation runs. */
+	/* A later thread has taken over. */
+	speaker = __atomic_load_n(&notice_speaker, __ATOMIC_ACQUIRE);
+	if (speaker != round)
+		return 0;
+
+	/* A preparation runs. */
 	thread = __atomic_load_n(&watched, __ATOMIC_ACQUIRE);
-	if (thread == NULL)
+	if (thread != NULL)
+		return 1;
+
+	/* The last one ended for good. */
+	waited = __atomic_load_n(&resting, __ATOMIC_ACQUIRE);
+	if (!waited)
 		return 0;
 
-	/* A later one runs, which has a notice of its own. */
-	latest = __atomic_load_n(&round_number, __ATOMIC_ACQUIRE);
-	if (latest != round)
+	/* A try that does not come is not waited for without end. */
+	ended = atomic_u64_load_acquire(&round_ended);
+	now = clock_ticks();
+	longest = kern_ms_to_ticks(SHUTDOWN_NOTICE_REST_MS);
+	if (now > ended && now - ended > longest)
 		return 0;
 
-	/* Succeeded: it still runs. */
+	/* Succeeded: the next try is waited for. */
 	return 1;
 }
 
@@ -885,7 +1045,7 @@ judge(
 
 	/* Notes the pages that are still to be written. */
 	if (vm_object_mount_dirty_pages != NULL)
-		limit->dirty_left = vm_object_mount_dirty_pages(mount);
+		limit->dirty_left = vm_object_mount_dirty_pages(mount, &limit->files_left);
 
 	/* Refuses the volume's writes from now on, where the file system can. */
 	limit->gave_up = 1;
@@ -940,6 +1100,23 @@ note_progress(
 }
 
 /*
+ * Gives the screen the files the volume being written has left, of those it was
+ * counted from.  A count that finds more than that raises what they are of.
+ */
+static void
+show_files(
+	struct shutdown_limit *limit)
+{
+	/* What the files left are of is never fewer than they. */
+	if (limit->files_begun < limit->files_left)
+		limit->files_begun = limit->files_left;
+
+	/* The notice reads both. */
+	atomic_u64_store_release(&writing_files, limit->files_left);
+	atomic_u64_store_release(&writing_files_begun, limit->files_begun);
+}
+
+/*
  * Counts the pages of a volume still to be written with those it gave up, and
  * the dirty lines of its disk, and keeps what the screen says is left.
  */
@@ -956,8 +1133,9 @@ count_left(
 	/* What it gave up is still not written. */
 	dropped = atomic_u64_load_acquire(&mount->m_pages_dropped) - limit->dropped_before;
 	pages = 0;
+	limit->files_left = 0;
 	if (vm_object_mount_dirty_pages != NULL)
-		pages = vm_object_mount_dirty_pages(mount);
+		pages = vm_object_mount_dirty_pages(mount, &limit->files_left);
 	*left = dropped + pages;
 
 	/* The lines of the buffer cache still to be written. */

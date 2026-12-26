@@ -1395,16 +1395,20 @@ scenario_fat_lines_thrice(void)
 /* The pages of the volume's files still to be written. */
 uint64_t
 vm_object_mount_dirty_pages(
-	struct mount *mount)
+	struct mount *mount,
+	uint64_t *files)
 {
 	uint64_t left;
 	unsigned n;
 
 	left = 0;
+	*files = 0;
 	if (mount != volume)
 		return left;
-	for (n = 0; n < TEST_PAGE_FILES; n++)
+	for (n = 0; n < TEST_PAGE_FILES; n++) {
 		left += page_dirty[n];
+		*files += page_dirty[n] != 0;
+	}
 	return left;
 }
 

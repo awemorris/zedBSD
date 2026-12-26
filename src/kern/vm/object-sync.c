@@ -138,7 +138,7 @@ static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, 
 static struct vm_object *pick_object(struct mount *mount, uint64_t cutoff, struct vm_object_shutdown_walk *walk);
 static int walk_takes(const struct vm_object *object, const struct mount *mount, uint64_t cutoff, unsigned number);
 static int retry_better(const struct vm_object *object, const struct vm_object *best, unsigned retries);
-static unsigned walk_marks(struct mount *mount, uint64_t cutoff, struct vm_object_shutdown_walk *walk, int fresh, int error);
+static unsigned walk_marks(struct mount *mount, uint64_t cutoff, struct vm_object_shutdown_walk *walk, unsigned what, int error);
 static int walk_has_more(struct mount *mount, uint64_t cutoff, unsigned number);
 static int object_left_locked(struct vm_object *object);
 static int object_has_writeback_locked(struct vm_object *object);
@@ -913,14 +913,16 @@ vm_object_writeback_mount(
 }
 
 /*
- * Counts the dirty pages of the files of a mount.
+ * Counts the dirty pages of the files of a mount, and in *files the files that
+ * have at least one.
  *
- * A shutdown asks after a volume failed, to see whether the volume takes less
- * than it did at its last try.
+ * A shutdown asks to see whether a volume takes less than it did at its last
+ * try, and to say on the screen what it has left.
  */
 uint64_t
 vm_object_mount_dirty_pages(
-	struct mount *mount)
+	struct mount *mount,
+	uint64_t *files)
 {
 	struct vm_object *object;
 	struct vm_object_page *page;
@@ -930,6 +932,7 @@ vm_object_mount_dirty_pages(
 
 	/* Walks each object's list of dirty pages under the object's lock. */
 	count = 0;
+	*files = 0;
 	enabled = vm_object_registry_lock();
 
 	for (object = shared_objects; object != NULL; object = object->next) {
@@ -939,6 +942,8 @@ vm_object_mount_dirty_pages(
 
 		irq = spin_lock_irqsave(&object->lock);
 
+		if (object->dirty_pages != NULL)
+			(*files)++;
 		for (page = object->dirty_pages; page != NULL; page = page->dirty_next)
 			count++;
 
@@ -981,7 +986,6 @@ sync_mount_pass(
 	unsigned what;
 	int lean;
 	int idle;
-	int fresh;
 	int ends;
 	int over;
 	int error;
@@ -1008,17 +1012,23 @@ sync_mount_pass(
 	for (;;) {
 		inode = NULL;
 		next = UINT64_MAX;
-		fresh = 0;
+		what = 0;
 		enabled = vm_object_registry_lock();
 		if (walk.number != 0) {
 			/* A shutdown's walk chooses its file and marks it here. */
 			object = pick_object(mount, cutoff, &walk);
 			if (object != NULL) {
 				if (object->shutdown_tries == 0)
-					fresh = 1;
+					what |= SHUTDOWN_FILE_FRESH;
 				object->shutdown_pass = walk.number;
 				object->shutdown_tries++;
 				inode = object->inode;
+
+				/* A file with a page to write is one the screen counts as left. */
+				irq = spin_lock_irqsave(&object->lock);
+				if (object->dirty_pages != NULL)
+					what |= SHUTDOWN_FILE_DIRTY;
+				spin_unlock_irqrestore(&object->lock, irq);
 			}
 		} else {
 			for (object = shared_objects; object != NULL; object = object->next) {
@@ -1108,9 +1118,8 @@ sync_mount_pass(
 			first_error = error;
 
 		/* Says what the walk knows of the file it synced. */
-		what = 0;
 		if (walk.number != 0)
-			what = walk_marks(mount, cutoff, &walk, fresh, error);
+			what = walk_marks(mount, cutoff, &walk, what, error);
 
 		/* A shutdown ends the pass of a volume new to failing, or one it gives up. */
 		over = 0;
@@ -1270,25 +1279,21 @@ retry_better(
 }
 
 /*
- * Tells the limit of the file the walk synced: whether it had never been
- * tried, and after a failure whether files are left for the walk, and whether
- * this was the first retried one.  A failure of a file never tried turns the
- * walk to the other end of those left.
+ * Completes what the limit is told of the file the walk synced.  The marks
+ * given say what the file was when it was taken; after a failure it adds
+ * whether files are left for the walk, and whether this was the first retried
+ * one.  A failure of a file never tried turns the walk to the other end of
+ * those left.
  */
 static unsigned
 walk_marks(
 	struct mount *mount,
 	uint64_t cutoff,
 	struct vm_object_shutdown_walk *walk,
-	int fresh,
+	unsigned what,
 	int error)
 {
-	unsigned what;
 	int more;
-
-	what = 0;
-	if (fresh)
-		what |= SHUTDOWN_FILE_FRESH;
 
 	/* Nothing more is asked after a file that was written. */
 	if (error == 0)
@@ -1303,7 +1308,7 @@ walk_marks(
 	}
 
 	/* Steps out of a run of broken files never tried. */
-	if (fresh)
+	if ((what & SHUTDOWN_FILE_FRESH) != 0)
 		walk->from_new = !walk->from_new;
 
 	/* Succeeded: what is known of the failed file. */

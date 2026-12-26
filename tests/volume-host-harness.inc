@@ -144,7 +144,7 @@ static int pages_error;		/* what the page phase answers */
 
 /* The bytes a failed write says it moved, and the last line that asks for the power to stay on. */
 static size_t fail_bytes;
-static char shutdown_said[256];
+static char shutdown_said[512];
 
 /* Whether a sync is to run while the next line about a stop is logged. */
 static int sync_in_log;

@@ -41,9 +41,15 @@
  *     keeps them.  Later preparations leave it alone;
  *   - shutdown_limit_begin() and shutdown_limit_end() may be paired any
  *     number of times, with limits that differ;
- *   - where they are more than 5 s apart, the screen says in the meantime
- *     that the disks are still written, how much was written and what is
- *     left.
+ *   - where they are more than 5 s apart, the screen says every 10 s that
+ *     the disks are still written, how much was written, how many files a
+ *     volume has left, and that turning the power off loses them;
+ *   - after a preparation that failed and is to be tried again, the screen
+ *     goes on saying so every 10 s until the next one, for 2 minutes at
+ *     most;
+ *   - the lines are said by a thread made for each preparation; where one
+ *     cannot be made, the one before goes on, or the one
+ *     shutdown_limit_init() made at boot.
  */
 
 #ifndef KERN_KERN_SHUTDOWN_LIMIT_H
@@ -61,10 +67,12 @@ struct mount;
 
 /*
  * What the walk over a volume's files says of the file whose result it
- * reports: it had never been tried before; files the walk has not taken yet
- * still have something to write (looked at only after a failure); and it was
- * the first of the two retried files, with such files left.
+ * reports: it had a dirty page when the walk took it; it had never been tried
+ * before; files the walk has not taken yet still have something to write
+ * (looked at only after a failure); and it was the first of the two retried
+ * files, with such files left.
  */
+#define SHUTDOWN_FILE_DIRTY	1U
 #define SHUTDOWN_FILE_FRESH	2U
 #define SHUTDOWN_FILE_MORE	4U
 #define SHUTDOWN_FILE_RETRY	8U
@@ -89,6 +97,12 @@ struct shutdown_limit {
 	uint64_t counted_for;
 	/* The pages and lines it had left at its last count, or the pages when it was given up. */
 	uint64_t dirty_left;
+	/*
+	 * The files it had with a page to write at its last count, less those
+	 * written since, and what this preparation counted them from.
+	 */
+	uint64_t files_left;
+	uint64_t files_begun;
 	/* The last preparation it was seen in, failed in and left fewer pages in; 0 for none. */
 	unsigned seen;
 	unsigned failed;
@@ -108,11 +122,14 @@ struct shutdown_limit {
 	int error;
 };
 
+/* Makes at boot the thread that says the lines where a shutdown cannot make one. */
+void shutdown_limit_init(void);
+
 /* Starts measuring the current thread for one preparation with a limit. */
 void shutdown_limit_begin(uint64_t limit_ms);
 
-/* Ends the measurement once the preparation writes no more. */
-void shutdown_limit_end(void);
+/* Ends the measurement once the preparation writes no more; again is 1 where it failed and is to be tried again. */
+void shutdown_limit_end(int again);
 
 /* Counts the time of a request waited for, submitted at a tick, if it failed. */
 void shutdown_limit_request(uint64_t submitted, int error);

@@ -608,8 +608,11 @@ int vm_object_sync_mount_buffer(struct mount *mount, void *scratch, size_t capac
  * left until the others are written, then waited for.
  */
 int vm_object_writeback_mount(struct mount *mount, void *scratch, size_t capacity);
-/* Counts the dirty pages of a mount's files, for a shutdown that sees whether a failing volume still takes any. */
-uint64_t vm_object_mount_dirty_pages(struct mount *mount);
+/*
+ * Counts the dirty pages of a mount's files, for a shutdown that sees whether
+ * a failing volume still takes any, and in *files the files that have one.
+ */
+uint64_t vm_object_mount_dirty_pages(struct mount *mount, uint64_t *files);
 
 int
 vm_object_sync_inode(
