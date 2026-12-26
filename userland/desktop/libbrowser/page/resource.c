@@ -115,6 +115,7 @@ static int resource_matches(const struct resource_pattern *pattern, const unsign
 static int resource_binary(const unsigned char *bytes, size_t length);
 static int resource_shows(const char *type, size_t length);
 static int resource_image(const char *type);
+static int resource_media(const char *type);
 static int resource_sniff_space(unsigned char character);
 static int resource_space(unsigned char character);
 static int resource_token(unsigned char character);
@@ -211,6 +212,7 @@ page_document_choose(
 	unsigned char character;
 	int shown;
 	int image;
+	int media;
 	int pdf;
 	int error;
 
@@ -254,7 +256,7 @@ page_document_choose(
 	if (pdf)
 		choice->pdf = page_pdf_available();
 
-	/* The type decided selects the parser; a picture shown gets a document of its own, what else is not markup is text. */
+	/* The type decided selects the parser; a picture, sound or video shown gets a document of its own, what else is not markup is text. */
 	error = page_document_content(computed, computed_length, &choice->content);
 	if (error != 0 || !shown) {
 		choice->kind = PAGE_DOCUMENT_TEXT;
@@ -262,6 +264,9 @@ page_document_choose(
 		image = resource_image(choice->type);
 		if (shown && image)
 			choice->kind = PAGE_DOCUMENT_IMAGE;
+		media = resource_media(choice->type);
+		if (shown && media)
+			choice->kind = PAGE_DOCUMENT_MEDIA;
 		return;
 	}
 
@@ -744,6 +749,26 @@ resource_image(
 		return 0;
 
 	/* Succeeded: it is a picture's. */
+	return 1;
+}
+
+/* Tells whether a type, lowercase, is a sound's or a video's. */
+static int
+resource_media(
+	const char *type)
+{
+	int differs;
+
+	/* The family is what comes before the slash, or Ogg's own name. */
+	differs = strncmp(type, "audio/", 6);
+	if (differs != 0)
+		differs = strncmp(type, "video/", 6);
+	if (differs != 0)
+		differs = strcmp(type, "application/ogg");
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: it is a sound's or a video's. */
 	return 1;
 }
 

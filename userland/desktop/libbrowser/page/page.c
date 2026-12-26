@@ -10,9 +10,10 @@
  * parser reaches them), the DOM's <style> elements to the style engine;
  * and the text dumps the tests read.
  *
- * A picture opened by itself is shown by a document the page makes around it:
- * markup of the page's own with an <img> of the response's URL, which takes
- * the bytes of that response once in place of fetching them again.
+ * A picture, a sound or a video opened by itself is shown by a document the
+ * page makes around it: markup of the page's own with an <img> or a <video>
+ * of the response's URL, which takes the bytes of that response once in place
+ * of fetching them again.
  */
 
 #include "page/page.h"
@@ -76,8 +77,8 @@
 #define PAGE_CANVAS_RECORD_EDGE	4096U
 
 /*
- * The markup of the document made around a picture, before the title's text, after it, and around the picture: the
- * picture stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
+ * The markup of the document made around a picture or a media, before the title's text, after it, and around the
+ * element: it stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
  * style-src to govern inline styles here, this markup (as a text document's <pre style>) would be left out of it.
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
@@ -85,6 +86,9 @@ static const char page_media_body[] = "</title></head><body style=\"margin:0;hei
     "display:grid;place-content:center;justify-items:center\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
+static const char page_media_video_open[] = "<video controls autoplay src=\"";
+static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
+    "<p hidden>This file cannot be played: ";
 
 /* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
@@ -322,8 +326,9 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
 static int page_media_name(const char *url, struct wb_buffer *name);
-static int page_media_markup(const char *url, const char *type, int shown, int width, int height, struct wb_buffer *markup);
+static int page_media_markup(const char *url, const struct page_document_choice *choice, int shown, int width, int height, struct wb_buffer *markup);
 static int page_markup_escape(struct wb_buffer *markup, const unsigned char *text, size_t length);
+static int page_file_media(const char *mime);
 static int page_given_keep(struct page *page, const char *location, const unsigned char *bytes, size_t length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
@@ -1252,8 +1257,8 @@ page_parse_html(
 	int pieces;
 	int error;
 
-	/* A picture opened by itself is shown by a document the page makes around it. */
-	if (choice->kind == PAGE_DOCUMENT_IMAGE) {
+	/* A picture, a sound or a video opened by itself is shown by a document the page makes around it. */
+	if (choice->kind == PAGE_DOCUMENT_IMAGE || choice->kind == PAGE_DOCUMENT_MEDIA) {
 		error = page_parse_media(page, bytes, length, choice);
 		if (error != 0)
 			page_load_abort(page);
@@ -1270,8 +1275,9 @@ page_parse_html(
 }
 
 /*
- * Makes the document of a picture opened by itself and parses it, the bytes of the response kept for its <img> (page->given)
- * so that nothing is fetched again.  A picture whose header gives no size is not shown: a line of text says so.
+ * Makes the document of a picture, a sound or a video opened by itself and parses it, the bytes of the response kept for
+ * its element (page->given) so that nothing is fetched again (a local file of a media is read by the element itself).  A
+ * picture whose header gives no size is not shown: a line of text says so.
  */
 static int
 page_parse_media(
@@ -1289,16 +1295,33 @@ page_parse_media(
 	int height;
 	int probe;
 	int shown;
+	int media;
+	int local;
+	int keep;
 	int pieces;
 	int error;
 
-	/* A size in the header says the picture can be shown, and names it in the title. */
+	/* What the element is, and whether the page's location is a local file's path. */
+	media = 0;
+	if (choice->kind == PAGE_DOCUMENT_MEDIA)
+		media = 1;
+	page->media_document = media;
+	local = wb_os_path_is_absolute(page->base);
+
+	/* A size in the header says a picture can be shown, and names it in the title. */
 	width = 0;
 	height = 0;
-	probe = img_probe(bytes, length, &width, &height);
 	shown = 0;
-	if (probe == 0 && width > 0 && height > 0)
-		shown = 1;
+	if (!media) {
+		probe = img_probe(bytes, length, &width, &height);
+		if (probe == 0 && width > 0 && height > 0)
+			shown = 1;
+	}
+
+	/* The bytes are kept for a picture that can be shown, and for a media that is not read from its file. */
+	keep = shown;
+	if (media && !local && length != 0U)
+		keep = 1;
 
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
@@ -1306,13 +1329,13 @@ page_parse_media(
 	wb_buffer_init(&markup);
 	error = page_media_url(page, &url);
 	if (error == 0)
-		error = page_media_markup(wb_buffer_string(&url), choice->type, shown, width, height, &markup);
+		error = page_media_markup(wb_buffer_string(&url), choice, shown, width, height, &markup);
 
-	/* The location the <img> will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
+	/* The location the element will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
 	if (error == 0)
 		error = page_resolve_href(page, wb_buffer_string(&url), &location);
 	page_given_release(page);
-	if (error == 0 && shown)
+	if (error == 0 && keep)
 		error = page_given_keep(page, wb_buffer_string(&location), bytes, length);
 	wb_buffer_release(&url);
 	wb_buffer_release(&location);
@@ -1326,8 +1349,12 @@ page_parse_media(
 		error = page_parse_end(page, markup.data, markup.length);
 	wb_buffer_release(&markup);
 
-	/* Bytes the parser did not take are not kept: they stand for a fetch only while the page's own markup is read. */
-	page_given_release(page);
+	/*
+	 * A picture's bytes the parser did not take are not kept: they stand for a fetch only while the page's own markup is
+	 * read.  A media's element takes its own when it selects its source, after the parse.
+	 */
+	if (!media || error != 0)
+		page_given_release(page);
 	if (error != 0)
 		return error;
 
@@ -1338,7 +1365,7 @@ page_parse_media(
 	dom_node_barrier(&page->document->node, page->document->resource_mime);
 	page->document->quirks = DOM_NO_QUIRKS;
 
-	/* Succeeded: the document holds the picture. */
+	/* Succeeded: the document holds the element. */
 	return 0;
 }
 
@@ -1404,13 +1431,13 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture.  The URL, the name and the type are the only text from
- * outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media.  The URL, the name and the type are the only text
+ * from outside that goes into it, and each is escaped.
  */
 static int
 page_media_markup(
 	const char *url,
-	const char *type,
+	const struct page_document_choice *choice,
 	int shown,
 	int width,
 	int height,
@@ -1440,8 +1467,14 @@ page_media_markup(
 	if (error == 0)
 		error = wb_buffer_append_string(markup, page_media_body);
 
-	/* The picture, or the line that says it cannot be shown. */
-	if (error == 0 && shown) {
+	/* The element, or for a picture that cannot be shown the start of the line that says so. */
+	if (error == 0 && choice->kind == PAGE_DOCUMENT_MEDIA) {
+		error = wb_buffer_append_string(markup, page_media_video_open);
+		if (error == 0)
+			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
+		if (error == 0)
+			error = wb_buffer_append_string(markup, page_media_video_close);
+	} else if (error == 0 && shown) {
 		error = wb_buffer_append_string(markup, page_media_image_open);
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
@@ -1449,12 +1482,15 @@ page_media_markup(
 			error = wb_buffer_append_string(markup, page_media_image_close);
 	} else if (error == 0) {
 		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
-		if (error == 0)
-			error = page_markup_escape(markup, name.data, name.length);
+	}
+
+	/* The end of a message's line: a media's is hidden until it fails, a shown picture has none. */
+	if (error == 0 && !shown) {
+		error = page_markup_escape(markup, name.data, name.length);
 		if (error == 0)
 			error = wb_buffer_append_string(markup, " (");
 		if (error == 0)
-			error = page_markup_escape(markup, (const unsigned char *)type, strlen(type));
+			error = page_markup_escape(markup, (const unsigned char *)choice->type, strlen(choice->type));
 		if (error == 0)
 			error = wb_buffer_append_string(markup, ")</p>");
 	}
@@ -1503,7 +1539,25 @@ page_markup_escape(
 	return 0;
 }
 
-/* Keeps a copy of the bytes a document made around a picture was given, for the element that asks for their location. */
+/* Tells whether a local file's type is a sound's or a video's. */
+static int
+page_file_media(
+	const char *mime)
+{
+	int differs;
+
+	/* The family is what comes before the slash. */
+	differs = strncmp(mime, "audio/", 6);
+	if (differs != 0)
+		differs = strncmp(mime, "video/", 6);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: it is played. */
+	return 1;
+}
+
+/* Keeps a copy of the bytes a document made around a picture or a media was given, for the element that asks for their location. */
 static int
 page_given_keep(
 	struct page *page,
@@ -1798,10 +1852,10 @@ page_load_start(
 	struct page_document_choice choice;
 	int error;
 
-	/* An XML document, and the document made around a picture, are loaded whole. */
+	/* An XML document, and the document made around a picture or a media, are loaded whole. */
 	*pieces = 0;
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
-	if (choice.kind == PAGE_DOCUMENT_XML || choice.kind == PAGE_DOCUMENT_IMAGE)
+	if (choice.kind == PAGE_DOCUMENT_XML || choice.kind == PAGE_DOCUMENT_IMAGE || choice.kind == PAGE_DOCUMENT_MEDIA)
 		return EINVAL;
 
 	/* The location. */
@@ -1940,7 +1994,7 @@ page_load_abort(
 	wb_buffer_release(&page->parse_source);
 }
 
-/* Lets go of the bytes kept for the picture of a document made around it, if any. */
+/* Lets go of the bytes kept for the element of a document made around them, if any. */
 void
 page_given_release(
 	struct page *page)
@@ -2214,6 +2268,7 @@ page_load_file(
 	struct page_document_choice choice;
 	const char *mime;
 	char *location;
+	int played;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -2235,12 +2290,16 @@ page_load_file(
 	if (error != 0)
 		return error;
 
-	/* Reads the file. */
+	/* Reads the file, but for a sound's or a video's, which its element reads as it plays. */
 	memset(&timing, 0, sizeof(timing));
 	timing.begun_us = wb_stats_now_us();
 	timing.protocol = 1;
 	wb_buffer_init(&buffer);
-	error = wb_file_read(path, &buffer);
+	mime = page_file_mime(path);
+	played = page_file_media(mime);
+	error = 0;
+	if (!played)
+		error = wb_file_read(path, &buffer);
 	if (error != 0) {
 		wb_buffer_release(&buffer);
 		return error;
@@ -2250,7 +2309,6 @@ page_load_file(
 	timing.finished_us = wb_stats_now_us();
 
 	/* What the file is as a document. */
-	mime = page_file_mime(path);
 	page_file_choose(mime, buffer.data, buffer.length, &choice);
 	if (choice.pdf)
 		choice.pdf = page_local_pdf(path, 0, buffer.data, buffer.length);

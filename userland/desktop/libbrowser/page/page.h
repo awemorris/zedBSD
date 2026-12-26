@@ -856,12 +856,14 @@ struct page {
 	uint64_t frames;
 	char *base;
 	/*
-	 * The bytes of the response a document made around a picture was given, and the location they are of (the
-	 * picture's element asks for it): the element takes them once, in place of a fetch.  The page owns both; only the
-	 * page's thread reads them.  Empty and NULL when there is none.
+	 * The bytes of the response a document made around a picture or a media was given, and the location they are of
+	 * (its element asks for it): the element takes them once, in place of a fetch.  The page owns both; only the page's
+	 * thread reads them.  Empty and NULL when there is none.  media_document is set for a document made around a sound
+	 * or a video, whose bytes only a media element takes.
 	 */
 	struct wb_buffer given;
 	char *given_location;
+	int media_document;
 	/* The document's origin, fixed when it is loaded (a script changing its URL does not change it); its headers' sandbox without allow-same-origin gives it an opaque one. */
 	struct bind_origin origin;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
@@ -2578,8 +2580,9 @@ enum page_document_kind {
 	PAGE_DOCUMENT_HTML,
 	PAGE_DOCUMENT_XML,
 	PAGE_DOCUMENT_TEXT,
-	/* A picture opened by itself: a document the page makes around it. */
-	PAGE_DOCUMENT_IMAGE
+	/* A picture, or a sound or a video, opened by itself: a document the page makes around it. */
+	PAGE_DOCUMENT_IMAGE,
+	PAGE_DOCUMENT_MEDIA
 };
 
 /*

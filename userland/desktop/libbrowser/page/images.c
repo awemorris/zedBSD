@@ -2657,8 +2657,8 @@ images_given_wanted(
 	int borrower;
 	int differs;
 
-	/* Only bytes kept for a location are taken. */
-	if (page->given.length == 0 || page->given_location == NULL)
+	/* Only bytes kept for a location are taken, and a sound's or a video's are its media element's. */
+	if (page->given.length == 0 || page->given_location == NULL || page->media_document)
 		return 0;
 
 	/* A CORS mode asks what the response says, which these bytes do not tell. */

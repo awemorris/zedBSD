@@ -1,8 +1,10 @@
 #!/bin/sh
-# Checks, on the Linux host, the documents made around a picture opened by
-# itself: a local file and an HTTP response show an <img>, the response is
-# asked for once, names from outside are text only, what cannot be shown says
-# so, and the page's img-src still stops every other picture.  Then builds
+# Checks, on the Linux host, the documents made around a picture, a sound or
+# a video opened by itself: a local file and an HTTP response show an <img> or
+# a <video controls>, the response is asked for once, names from outside are
+# text only, what cannot be shown or played says so, and the page's img-src
+# still stops every other picture.  The media are made with the host's
+# ffmpeg.  Then builds
 # tests/browser-media-document-host-test.c with the engine's objects and runs
 # it against the same server.
 # Last line: browser-media-document-host-test: PASS or FAIL.
@@ -21,6 +23,14 @@ browser=$build/bin/browser
 mkdir -p "$work" || exit 1
 server=
 failed=0
+
+# The media: a second of a tone, and a second of a red video.
+ff() {
+	ffmpeg -hide_banner -loglevel error -nostdin -y "$@" || { echo "$name: FAIL (ffmpeg)"; exit 1; }
+}
+ff -f lavfi -i sine=frequency=440:duration=1 "$work/tone.wav"
+ff -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -write_id3v2 0 -f mp3 "$work/bare.mp3"
+ff -f lavfi -i color=c=0xff0000:s=160x120:r=10:d=1 -c:v libx264 -profile:v baseline -pix_fmt yuv420p "$work/clip.mp4"
 
 make -f apps/browser/linux/Makefile -j4 CC="${CC:-cc}" MIKUSCAPE_LINUX_BUILD="$build" \
     MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser >"$work/make.log" 2>&1 ||
@@ -71,7 +81,14 @@ def png(width, height):
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def made(name):
+    with open(WORK + "/" + name, "rb") as stream:
+        return stream.read()
+
+
 RED = png(40, 20)
+TONE = made("tone.wav")
+CLIP = made("clip.mp4")
 BIG = png(3000, 2000)
 JPEG = base64.b64decode(
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMU"
@@ -108,6 +125,16 @@ PAGES = {
                    b"<script>onload = function () { setTimeout(function () { document.forms[0].submit(); }, 10); };</script>"),
     "/frame.html": ({"Content-Type": "text/html"}, None),
     "/same.html": ({"Content-Type": "text/html"}, b"<!DOCTYPE html><body style=margin:0><iframe src=/pix.png></iframe>"),
+    "/same-media.html": ({"Content-Type": "text/html"}, b"<!DOCTYPE html><iframe src=/framed.wav></iframe>"),
+    "/tone.wav": ({"Content-Type": "audio/wav"}, TONE),
+    "/clip.mp4": ({"Content-Type": "video/mp4"}, CLIP),
+    "/bare-tone": ({}, TONE),
+    "/bare-clip": ({}, CLIP),
+    "/tone.ogg": ({"Content-Type": "application/ogg"}, b"OggS nothing more"),
+    "/csp.wav": ({"Content-Type": "audio/wav", "Content-Security-Policy": "sandbox; default-src 'none'"}, TONE),
+    "/view.wav": ({"Content-Type": "audio/wav"}, TONE),
+    "/view.mp4": ({"Content-Type": "video/mp4"}, CLIP),
+    "/framed.wav": ({"Content-Type": "audio/wav"}, TONE),
 }
 
 
@@ -126,6 +153,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def note(self):
         with open(WORK + "/requests.log", "a") as stream:
             stream.write("%s %s\n" % (self.command, self.path))
+            if self.headers.get("Range") is not None:
+                stream.write("RANGE %s %s\n" % (self.path, self.headers.get("Range")))
 
     def do_POST(self):
         self.note()
@@ -144,7 +173,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers, body = PAGES[path]
             self.answer(headers, body)
             return
-        # Every other name of a png is the picture, so that names of any kind can be asked for.
+        # Every other name of a png is the picture and of a wav the sound, so that names of any kind can be asked for.
+        if path.endswith(".wav"):
+            self.answer({"Content-Type": "audio/wav"}, TONE)
+            return
         self.answer(IMG, RED)
 
     def log_message(self, *args):
@@ -288,6 +320,42 @@ dump same "$base/same.html"
 ! grep -q '<img>$' "$work/same.dom"
 result $? "a frame on the page's thread stays empty"
 
+# A sound and a video: each a <video controls> of its own address, asked for once and whole.
+player() {
+	[ "$(grep -c '<video>$' "$work/$1.dom")" -eq 1 ] && grep -q '  controls=""$' "$work/$1.dom" &&
+	    grep -q '  autoplay=""$' "$work/$1.dom" && ! grep -q '<pre>\|<img>$' "$work/$1.dom"
+}
+for path in /tone.wav /clip.mp4 /bare-tone /bare-clip /tone.ogg /csp.wav; do
+	id=media$(echo "$path" | tr '/.' '--')
+	dump "$id" "$base$path"
+	player "$id" && [ "$(requests GET "$path")" -eq 1 ]
+	result $? "a player and one request for $path"
+done
+dump media-percent "$base/%22%3E%3Cimg%20x.wav"
+player media-percent && [ "$(title media-percent)" = '"><img x.wav' ]
+result $? "a percent-encoded name of a sound is text"
+
+# Local media: found by the extension, also when nothing in the bytes says what they are.
+cp "$work/clip.mp4" "$work/$odd.mp4"
+cp "$work/red.png" "$work/broken-type.flac"
+for file in tone.wav bare.mp3 clip.mp4 "$odd.mp4" broken-type.flac; do
+	dump local-media "$work/$file"
+	player local-media
+	result $? "a player for the local $file"
+done
+printf 'plain words\n' > "$work/broken.png.d.png"
+dump local-broken "$work/broken.png.d.png"
+grep -q 'This picture cannot be shown: ' "$work/local-broken.dom" && ! grep -q '<pre>' "$work/local-broken.dom"
+result $? "a local text named png says it cannot be shown"
+for path in /threads.png /threads.wav; do
+	timeout 60 "$browser" --dump=dom --threads "$base$path" > "$work/threads.dom" 2> "$work/threads.err"
+	grep -q '<img>$\|<video>$' "$work/threads.dom" && [ "$(requests GET "$path")" -eq 1 ]
+	result $? "one request for $path with threads"
+done
+dump same-media "$base/same-media.html"
+! grep -q '<video>$' "$work/same-media.dom"
+result $? "a frame on the page's thread stays empty for a sound"
+
 # The engine's objects and the C checks.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
@@ -307,8 +375,12 @@ result "$status" "the C checks"
 
 # Nothing the policy refused was asked for, the pictures the documents were made around never were, the one kept for
 # Back was asked for once, and a POST's response was not asked for again.
-! grep -q -- '?other-\|?frame-\|?opened-\|GET /kept.png' "$work/requests.log"
-result $? "no refused or given picture was asked for"
+! grep -q -- '?other-\|?frame-\|?opened-\|GET /kept' "$work/requests.log"
+result $? "no refused or given file was asked for"
+[ "$(requests GET /view.wav)" -eq 1 ] && [ "$(requests GET /view.mp4)" -eq 1 ]
+result $? "one request for each media of a view"
+! grep -q '^RANGE ' "$work/requests.log"
+result $? "no media was asked for in parts"
 [ "$(requests GET /back.png)" -eq 1 ]
 result $? "one request for the picture kept for Back"
 [ "$(requests POST /posted)" -eq 1 ] && [ "$(requests GET /posted)" -eq 0 ]

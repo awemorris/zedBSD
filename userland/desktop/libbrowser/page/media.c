@@ -166,6 +166,9 @@ static int media_walk(struct page *page, struct dom_node *node, int depth, int *
 static void media_resume_known(struct page *page);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
 static void media_start(struct page_media *media, const unsigned char *bytes, size_t length);
+static void media_start_bytes(struct page_media *media);
+static int media_given_wanted(const struct page_media *media);
+static void media_given(struct page_media *media);
 static int media_open_engine(struct page_media *media, const char *path, const struct media_source *source);
 static int media_wants_play(struct page_media *media);
 static void media_sound_close(struct page_media *media);
@@ -212,6 +215,7 @@ static uint32_t *media_target(struct page_media *media);
 static void media_spares_release(struct page_media *media);
 static void media_target_done(struct page_media *media, const uint32_t *pixels);
 static int media_size_follow(struct page_media *media);
+static int media_sound_box(struct page_media *media);
 static void media_route_update(struct page_media *media);
 static void media_layer_demote(struct page_media *media, int route);
 static void media_layer_end(struct page_media *media);
@@ -1791,6 +1795,7 @@ media_fetch_start(
 	struct page *page;
 	int remote;
 	int own;
+	int given;
 	int error;
 
 	/* The location kept. */
@@ -1808,6 +1813,13 @@ media_fetch_start(
 		}
 		media->local = 1;
 		media_start(media, NULL, 0U);
+		return 0;
+	}
+
+	/* The media the page's document was made around is played from the bytes of the page's response: nothing is fetched. */
+	given = media_given_wanted(media);
+	if (given) {
+		media_given(media);
 		return 0;
 	}
 
@@ -2085,6 +2097,59 @@ media_engine_rate(
 }
 
 /*
+ * Tells whether a media element asks for the sound or the video its page's document was made around, to be played from
+ * the bytes of the page's own response: only while they are kept, only at their location and only for the page's own
+ * document.
+ */
+static int
+media_given_wanted(
+	const struct page_media *media)
+{
+	const struct page *page;
+	int differs;
+
+	/* Only bytes kept for a media are taken. */
+	page = media->page;
+	if (!page->media_document || page->given.length == 0 || page->given_location == NULL)
+		return 0;
+
+	/* A frame's document is not the page's own. */
+	if (media->element->node.document != page->document)
+		return 0;
+
+	/* Another location is fetched. */
+	differs = strcmp(media->location, page->given_location);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: these are its bytes. */
+	return 1;
+}
+
+/*
+ * Plays the kept bytes of the page's response: they move to the element, which no size limit of a fetched copy is for,
+ * and are taken once.
+ */
+static void
+media_given(
+	struct page_media *media)
+{
+	struct page *page;
+
+	/* The bytes move; the media is of its document's origin, its own response. */
+	page = media->page;
+	media->bytes = page->given.data;
+	media->length = page->given.length;
+	wb_buffer_init(&page->given);
+	page_given_release(page);
+	media->answered = 1;
+
+	/* The engine reads them; nothing more is fetched. */
+	media_start_bytes(media);
+	media_element_network(media, MEDIA_NET_DONE);
+}
+
+/*
  * Starts an element's engine: from its path (bytes NULL), or from a copy of
  * the bytes fetched, which the engine reads from memory.  A failure fails
  * the element.
@@ -2095,7 +2160,6 @@ media_start(
 	const unsigned char *bytes,
 	size_t length)
 {
-	struct media_source source;
 	int error;
 
 	/* A local file by its path. */
@@ -2122,8 +2186,20 @@ media_start(
 	/* Read through a source. */
 	memcpy(media->bytes, bytes, length);
 	media->length = length;
+	media_start_bytes(media);
+}
+
+/* Opens an element's engine over the bytes it holds.  A failure fails the element. */
+static void
+media_start_bytes(
+	struct page_media *media)
+{
+	struct media_source source;
+	int error;
+
+	/* The bytes, read through a source. */
 	source.read_at = media_read_at;
-	source.size = length;
+	source.size = media->length;
 	source.context = media;
 	error = media_open_engine(media, NULL, &source);
 	if (error != 0)
@@ -3240,6 +3316,10 @@ media_follow(
 		}
 	}
 
+	/* A sound alone in a <video> with controls has a box of the default size, clear, for the controls to be drawn over. */
+	if (before == MEDIA_OPENING && media->status.state == MEDIA_PAUSED)
+		resized |= media_sound_box(media);
+
 	/* The pictures come in another size: the picture follows it. */
 	resized |= media_size_follow(media);
 
@@ -3280,6 +3360,34 @@ media_follow(
 	/* The drawn pixels are the bitmap's, with a new serial. */
 	media_target_done(media, pixels);
 	return media_picture_done(media);
+}
+
+/*
+ * Gives a <video> with controls whose media has no pictures a clear bitmap of the default size, which its controls are
+ * drawn over (no layer: nothing is shown in it).  Returns 1 when it was made.
+ */
+static int
+media_sound_box(
+	struct page_media *media)
+{
+	int is_video;
+	int error;
+
+	/* Only a <video> with controls and no picture of its own yet. */
+	if (media->status.width != 0 || media->bitmap.pixels != NULL)
+		return 0;
+	is_video = dom_element_is(&media->element->node, DOM_NS_HTML, DOM_TAG_VIDEO);
+	if (!is_video || dom_attribute_ascii(media->element, "controls") == NULL)
+		return 0;
+
+	/* The bitmap, clear; without memory the element stays without controls. */
+	error = img_bitmap_create(&media->bitmap, MEDIA_DEFAULT_WIDTH, MEDIA_DEFAULT_HEIGHT);
+	if (error != 0)
+		return 0;
+	media_sized_layout(media);
+
+	/* Succeeded: the box is there. */
+	return 1;
 }
 
 /*
