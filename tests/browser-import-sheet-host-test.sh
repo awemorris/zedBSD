@@ -339,6 +339,7 @@ run_4 = run('t4.html', r'''
 <link id=lxp rel=stylesheet crossorigin href="@B@/xp.css?cors">
 <link id=lm rel=stylesheet href="m1.css">
 <link id=lc rel=stylesheet href="cycA.css">
+<style id=gc>@import "p.css?gc";</style>
 <script>
 function sheet(id) { return document.getElementById(id).sheet; }
 onload = function () {
@@ -366,11 +367,17 @@ onload = function () {
   chk('third parent', String(m3.parentStyleSheet === m2 && m2.parentStyleSheet === sheet('lm')), 'true');
   var cb = sheet('lc').cssRules[0].styleSheet;
   chk('link cycle', t(function () { return cb.cssRules[0].styleSheet; }), 'null');
+  // A child only its parent holds lives through collections with its edits.
+  var P = document.getElementById('gc').sheet, keep = [], i;
+  for (i = 0; i < 2000; i++) keep.push({ n: i });
+  (function () { P.cssRules[0].styleSheet.insertRule('.kept{}', 0); })();
+  for (i = 0; i < 20000; i++) keep.push([i, 'x' + i]);
+  chk('kept through collections', String(P.cssRules[0].styleSheet.cssRules.length), '3');
   done();
 };
 </script>
 ''', '2000')
-verdict('t4.html', run_4, 16)
+verdict('t4.html', run_4, 17)
 
 # 6 and 7. Edits of imported sheets change the page's styles; a deleted rule's sheet no longer does.
 run_6 = run('t6.html', r'''
