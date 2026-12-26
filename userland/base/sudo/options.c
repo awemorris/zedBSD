@@ -174,7 +174,7 @@ options_short(
 			options->preserve = 1;
 			break;
 		case 'H':
-			/* The home is always the target's, so this is taken and changes nothing. */
+			options->set_home = 1;
 			break;
 		case 'h':
 			options->help = 1;

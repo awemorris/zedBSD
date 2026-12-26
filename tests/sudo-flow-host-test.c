@@ -663,15 +663,15 @@ test_commands(void)
 	(void)snprintf(expected, sizeof(expected), "SUDO_COMMAND=%s a b  x;y\n", truth);
 	CHECK(strstr(exec_environment, expected) != NULL);
 
-	/* Variables: their names in the log; one not allowed stops after the password. */
+	/* Variables: their names in the log; any may be set. */
 	reset();
 	CHECK(RUN("A=1", "B=x y", "true") == 1);
 	CHECK(strstr(exec_environment, "A=1\nB=x y\nSUDO_USER=kei\n") != NULL);
 	CHECK(strstr(logs[0], "USER=root ; ENV=A B ; METHOD=password ; COMMAND=") != NULL);
 	reset();
 	CHECK(RUN("LD_PRELOAD=x", "true") == 1);
-	CHECK_TEXT(errors, "sudo: may not set LD_PRELOAD\n");
-	CHECK(log_count == 0 && strstr(events, "exec") == NULL);
+	CHECK(strstr(exec_environment, "LD_PRELOAD=x\nSUDO_USER=kei\n") != NULL);
+	CHECK(strstr(logs[0], "ENV=LD_PRELOAD ;") != NULL);
 
 	/* -l tells and runs nothing: the rule, or the command as it would be run. */
 	reset();
@@ -1363,6 +1363,22 @@ test_rules(void)
 	CHECK(RUN("-l", "false") == 1);
 	CHECK(output[0] == '\0' && errors[0] == '\0');
 	CHECK(strstr(logs[0], "guest : refused (not allowed) ; ") != NULL);
+
+	/* The variables are the caller's to choose only under a rule for ALL. */
+	rules_write("guest ALL=(root) /bin/true\nkei ALL=ALL\n");
+	reset();
+	CHECK(RUN("LD_X=1", "true") == 1);
+	CHECK(strstr(exec_environment, "\nLD_X=1\n") != NULL);
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("LANG=C", "true") == 1);
+	CHECK(strstr(exec_environment, "\nLANG=C\n") != NULL);
+	CHECK(RUN("LD_X=1", "true") == 1);
+	CHECK_TEXT(errors, "sudo: may not set LD_X\n");
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-E", "true") == 1);
+	CHECK_TEXT(errors, "sudo: you may not preserve the environment\n");
+	CHECK(exec_path[0] == '\0');
 
 	/* The shell is matched as a command, and -g by its own run-as list. */
 	rules_write("guest ALL=/bin/sh\nkei ALL=(:video) /bin/true\n");

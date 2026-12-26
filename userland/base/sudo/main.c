@@ -1172,6 +1172,8 @@ command_run(
 	input.variables = run->options.variables;
 	input.variable_count = run->options.variable_count;
 	input.preserve = run->options.preserve;
+	input.login = run->options.login;
+	input.set_home = run->options.set_home;
 	input.all_commands = run->answer.all_commands;
 	input.sudo_user = run->caller_entry.pw_name;
 	input.sudo_uid = run->caller.uid;
