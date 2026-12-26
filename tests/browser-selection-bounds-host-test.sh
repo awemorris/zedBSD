@@ -87,12 +87,70 @@ var lis = o.getElementsByTagName('li');
 check('list-full', rangeText(o, 0, o, o.childNodes.length), 'a\nb\nc\ntail');
 check('list-end-to-tail', rangeText(lis[2], 2, o, o.childNodes.length), 'tail');
 
-/* 7. Prototype tamper safety. */
+/* 7. Empty or unselectable start block emits no leading newline. */
+o.innerHTML = '<div>x</div><p></p><div> c </div>';
+check('empty-start-p', rangeText(o.children[1], 0, o.children[2].firstChild, 3), 'c');
+o.innerHTML = '<div><p><span style="user-select:none">us</span><b> </b></p><div><h2>g </h2></div></div>';
+check('unselectable-start-p', rangeText(o.firstChild.firstChild.firstChild.firstChild, 1, o.firstChild.children[1].firstChild.firstChild, 2), 'g');
+o.innerHTML = '<p><textarea>ta</textarea></p><p>xy</p>';
+check('textarea-start-p', rangeText(o.firstChild.firstChild.firstChild, 0, o.children[1].firstChild, 0), '');
+
+/* 8. Selection ending at/after empty <br> block keeps newline. */
+o.innerHTML = '<h2> f</h2><div><br></div>';
+check('end-after-empty-br-div', rangeText(o.firstChild, 1, o, 2), '\n');
+o.innerHTML = '<div><div><br></div><div><br></div></div>';
+check('two-empty-br-divs', rangeText(o.firstChild, 0, o.firstChild, 2), '\n');
+
+/* 9. Unselectable/empty trailing block emits no extra trailing newline. */
+o.innerHTML = '<pre>k\n l</pre><div><b>d e</b><i><span inert>in</span></i></div><h2></h2>';
+check('empty-trailing-h2', rangeText(o.children[1].firstChild.firstChild, 0, o.children[2], 0), 'd e');
+o.innerHTML = '<div><details><summary>sm</summary><span>g </span></details></div>';
+check('closed-details-end', rangeText(o.firstChild.firstChild.firstChild.firstChild, 1, o.firstChild.firstChild.children[1].firstChild, 1), 'm');
+
+/* 10. Consecutive empty <br> blocks and empty <p><br></p> without excess newlines. */
+o.innerHTML = '<div><br></div><p><br></p><div>a</div>';
+check('consecutive-empty-br-p', rangeText(o, 0, o.children[2].firstChild, 1), '\n\na');
+
+/* 11. Table cell tabs, leading space after inert, and nested tables. */
+o.innerHTML = '<table><tr><td></td><td>xy</td></tr></table>';
+var tr0 = o.getElementsByTagName('tr')[0];
+check('tr-start-empty-cell-tab', rangeText(tr0, 0, tr0.cells[1].firstChild, 2), '\txy');
+o.innerHTML = '<div><span inert>in</span> a</div>';
+check('space-after-inert', rangeText(o.firstChild.childNodes[1], 0, o.firstChild.childNodes[1], 2), ' a');
+o.innerHTML = '<table><tr><th><table><tr><td>a</td></tr><tr><td></td></tr></table></th></tr><tr><td>b</td></tr></table>';
+check('nested-table-rows', rangeText(o, 0, o, o.childNodes.length), 'a\nb');
+
+/* 12. innerText preserves literal preformatted tab and space before replaced inline elements. */
+o.innerHTML = '<span style="white-space:pre"> r\n s\t</span> c';
+check('innerText-pre-tab', o.innerText, ' r\n s\t c');
+o.innerHTML = '<table><tr><td> c <img width="9" height="9"></td><td><textarea>ta</textarea> d</td></tr></table>';
+check('innerText-replaced-space', o.innerText, 'c \t d');
+
+/* 13. Prototype tamper and Object.prototype pollution safety. */
+o.innerHTML = '<ul><li>a</li><li></li><li>b<ul><li>c</li></ul></li></ul>tail';
 var origSlice = Array.prototype.slice;
 Array.prototype.slice = function () { throw new Error('tampered'); };
-var tamperRes = rangeText(o, 0, o, o.childNodes.length);
-Array.prototype.slice = origSlice;
+Object.prototype.boundary = 9;
+Object.prototype.openBoundary = 9;
+Object.prototype.cellTab = true;
+Object.prototype.placeholder = true;
+Object.prototype.crossedBlock = true;
+Object.prototype.visualOnly = true;
+var tamperRes, polluteInner;
+try {
+	tamperRes = rangeText(o, 0, o, o.childNodes.length);
+	polluteInner = o.innerText;
+} finally {
+	Array.prototype.slice = origSlice;
+	delete Object.prototype.boundary;
+	delete Object.prototype.openBoundary;
+	delete Object.prototype.cellTab;
+	delete Object.prototype.placeholder;
+	delete Object.prototype.crossedBlock;
+	delete Object.prototype.visualOnly;
+}
 check('tamper-safe', tamperRes, 'a\nb\nc\ntail');
+check('prototype-pollute-safe', polluteInner, 'a\nb\nc\ntail');
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
