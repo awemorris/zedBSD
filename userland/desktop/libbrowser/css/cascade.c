@@ -1573,6 +1573,9 @@ static int cascade_is_link(const struct css_engine *engine, const struct dom_ele
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static void cascade_query_cache_release(struct cascade_query_cache *cache);
+static void cascade_query_prepare(struct css_query *query);
+static const struct dom_attribute *cascade_query_find_attr(const struct dom_element *element, const struct vm_string *name);
+static int cascade_query_fast_matches(struct css_engine *engine, struct dom_element *element, const struct css_query_fast *fast);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
@@ -7832,9 +7835,8 @@ css_engine_query_parse(
 		return error;
 	}
 
-	/* Caches the user-state mask once for this query. */
-	parsed->user_states = css_query_user_states(parsed);
-	parsed->user_states_known = 1U;
+	/* Computes last-compound pre-filters and user-state bits once for this query. */
+	cascade_query_prepare(parsed);
 
 	/* Allocates the per-engine cache lazily on the first parsed query. */
 	if (cache == NULL) {
@@ -7916,12 +7918,34 @@ css_engine_query_matches(
 	const struct css_query *query)
 {
 	const struct css_selector *selector;
+	const struct css_query_fast *fast;
 	size_t index;
 	int matches;
+
+	/* Standalone single #id, .class, or tag bypasses the general cascade matcher entirely. */
+	if (query->single_standalone != 0U && engine->work.scope_any != 0) {
+		matches = cascade_query_fast_matches(engine, element, &query->fast[0]);
+		return matches;
+	}
 
 	/* Each selector of the list, until one matches (what it asks of places makes no style). */
 	engine->work.children_quiet++;
 	for (index = 0; index < query->count; index++) {
+		/* Applies the last-compound pre-filter before general matching when scope is unrestricted. */
+		if (query->fast != NULL && engine->work.scope_any != 0) {
+			fast = &query->fast[index];
+			if (fast->kind != CSS_QUERY_FAST_NONE) {
+				matches = cascade_query_fast_matches(engine, element, fast);
+				if (!matches)
+					continue;
+
+				/* A standalone selector in a selector list needs no general match. */
+				if (fast->standalone != 0U) {
+					engine->work.children_quiet--;
+					return 1;
+				}
+			}
+		}
 		selector = &query->selectors[index];
 		matches = cascade_selector_matches(engine, element, selector, selector->count - 1U, NULL);
 		if (matches) {
@@ -16644,6 +16668,231 @@ cascade_query_cache_release(
 		css_query_destroy(cache->entries[index].query);
 	}
 	free(cache);
+}
+
+/* Precomputes last-compound id/class/tag pre-filters and user-state bits for a parsed query. */
+static void
+cascade_query_prepare(
+	struct css_query *query)
+{
+	const struct css_selector *selector;
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	const struct css_simple *picked;
+	struct css_query_fast *fast;
+	size_t index;
+	size_t at;
+	int has_shadow_pseudo;
+	int is_type_attr;
+
+	/* Caches the user-state mask once so repeated queries skip walking selectors. */
+	query->user_states = css_query_user_states(query);
+	query->user_states_known = 1U;
+	query->single_standalone = 0U;
+
+	/* An empty selector list needs no pre-filter table. */
+	if (query->count == 0)
+		return;
+
+	/* Allocates the pre-filter array from the query's own arena. */
+	query->fast = wb_arena_alloc(&query->arena, query->count * sizeof(*query->fast));
+	if (query->fast == NULL)
+		return;
+
+	/* Picks one id, class, type, or exact attribute selector from each rightmost compound. */
+	for (index = 0; index < query->count; index++) {
+		fast = &query->fast[index];
+		memset(fast, 0, sizeof(*fast));
+		selector = &query->selectors[index];
+		if (selector->count == 0)
+			continue;
+
+		/* Inspects the rightmost compound selector. */
+		compound = &selector->compounds[selector->count - 1U];
+
+		/* Skips pre-filtering when ::part() or ::slotted() retargets the compound's subject. */
+		has_shadow_pseudo = 0;
+		for (at = 0; at < compound->count; at++) {
+			if (compound->simples[at].kind == CSS_SIMPLE_PART ||
+			    compound->simples[at].kind == CSS_SIMPLE_SLOTTED) {
+				has_shadow_pseudo = 1;
+				break;
+			}
+		}
+
+		/* Leaves shadow-retargeted compounds on the general matcher. */
+		if (has_shadow_pseudo)
+			continue;
+
+		/* Prefers id over class over type over exact attribute for selectivity and speed. */
+		picked = NULL;
+		for (at = 0; at < compound->count; at++) {
+			simple = &compound->simples[at];
+			if (simple->kind == CSS_SIMPLE_ID) {
+				picked = simple;
+				break;
+			}
+
+			/* Upgrades to class, type, or exact non-type attribute by priority. */
+			if (simple->kind == CSS_SIMPLE_CLASS &&
+			    (picked == NULL || picked->kind == CSS_SIMPLE_TYPE || picked->kind == CSS_SIMPLE_ATTRIBUTE)) {
+				picked = simple;
+			} else if (simple->kind == CSS_SIMPLE_TYPE &&
+			    (picked == NULL || picked->kind == CSS_SIMPLE_ATTRIBUTE)) {
+				picked = simple;
+			} else if (simple->kind == CSS_SIMPLE_ATTRIBUTE &&
+			    picked == NULL &&
+			    simple->match == CSS_MATCH_EQUAL &&
+			    simple->any_namespace == 0 &&
+			    simple->case_insensitive == 0 &&
+			    simple->case_sensitive == 0) {
+				is_type_attr = vm_string_equal_ascii(simple->name, "type");
+				if (!is_type_attr)
+					picked = simple;
+			}
+		}
+
+		/* Leaves compounds with no supported pre-filter on the general matcher. */
+		if (picked == NULL)
+			continue;
+
+		/* Records the chosen pre-filter and whether it stands alone as the entire selector. */
+		if (picked->kind == CSS_SIMPLE_ID)
+			fast->kind = CSS_QUERY_FAST_ID;
+		else if (picked->kind == CSS_SIMPLE_CLASS)
+			fast->kind = CSS_QUERY_FAST_CLASS;
+		else if (picked->kind == CSS_SIMPLE_TYPE)
+			fast->kind = CSS_QUERY_FAST_TYPE;
+		else
+			fast->kind = CSS_QUERY_FAST_ATTR_EQ;
+
+		/* Stores the atom pointers and standalone flag for the chosen pre-filter. */
+		fast->name = picked->name;
+		fast->exact = picked->exact;
+		fast->value = picked->value;
+		fast->simple = picked;
+		if (selector->count == 1U && compound->count == 1U)
+			fast->standalone = 1U;
+	}
+
+	/* Marks single standalone #id, .class, tag, or [attr="val"] queries for direct entry. */
+	if (query->count == 1U && query->fast[0].standalone != 0U)
+		query->single_standalone = 1U;
+}
+
+/* Finds an attribute in DOM_NS_NONE by atom pointer equality without leaving this translation unit. */
+static const struct dom_attribute *
+cascade_query_find_attr(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	size_t index;
+
+	/* Scans the element's attribute array by pointer identity. */
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].name == name &&
+		    element->attributes[index].ns == DOM_NS_NONE)
+			return &element->attributes[index];
+	}
+
+	/* The element does not carry this attribute. */
+	return NULL;
+}
+
+/* Evaluates a pre-selected id, class, type, or exact attribute selector directly against an element. */
+static int
+cascade_query_fast_matches(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_query_fast *fast)
+{
+	const struct dom_attribute *attribute;
+	struct vm_string *const *atoms;
+	struct vm_string *target;
+	size_t count;
+	size_t position;
+	int error;
+	int matched;
+	int exact;
+	int folds;
+
+	/* Evaluates the single chosen simple selector kind. */
+	switch (fast->kind) {
+	case CSS_QUERY_FAST_ID:
+		attribute = cascade_query_find_attr(element, engine->atom_id);
+		if (attribute == NULL)
+			return 0;
+
+		/* Compares the element's id value against the selector atom. */
+		matched = vm_string_equal(attribute->value, fast->name);
+		return matched;
+	case CSS_QUERY_FAST_CLASS:
+		attribute = cascade_query_find_attr(element, engine->atom_class);
+		if (attribute == NULL)
+			return 0;
+
+		/* Splits class words into atoms, falling back to character scanning on allocation failure. */
+		error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+		if (error != 0) {
+			matched = cascade_has_class(attribute->value, fast->name);
+			return matched;
+		}
+
+		/* Compares each cached class word atom by pointer equality. */
+		for (position = 0; position < count; position++) {
+			if (atoms[position] == fast->name)
+				return 1;
+		}
+
+		/* None of the element's classes matched. */
+		return 0;
+	case CSS_QUERY_FAST_TYPE:
+		/* XML documents match local names with exact case. */
+		exact = cascade_names_exact(element);
+		if (exact) {
+			target = fast->name;
+			if (fast->exact != NULL)
+				target = fast->exact;
+
+			/* Compares the XML local name atom directly. */
+			if (element->local_name == target)
+				return 1;
+
+			/* The XML element's local name did not match. */
+			return 0;
+		}
+
+		/* HTML elements store lowercase local names, so pointer equality succeeds directly. */
+		if (element->local_name == fast->name)
+			return 1;
+
+		/* Foreign elements in HTML documents fold ASCII case for type selectors. */
+		folds = cascade_type_folds(element);
+		if (folds) {
+			matched = cascade_name_folded(element->local_name, fast->name);
+			return matched;
+		}
+
+		/* The HTML element's tag name did not match. */
+		return 0;
+	case CSS_QUERY_FAST_ATTR_EQ:
+		/* HTML elements in HTML documents compare exact non-type attributes directly. */
+		if (element->ns == DOM_NS_HTML &&
+		    element->node.document != NULL &&
+		    element->node.document->content == DOM_CONTENT_HTML) {
+			attribute = cascade_query_find_attr(element, fast->name);
+			if (attribute == NULL)
+				return 0;
+			matched = vm_string_equal(attribute->value, fast->value);
+			return matched;
+		}
+
+		/* Foreign and XML elements fall back to the general attribute matcher. */
+		matched = cascade_simple_matches(engine, element, fast->simple);
+		return matched;
+	default:
+		return 1;
+	}
 }
 
 /* Tells whether an element matches one simple selector. */
