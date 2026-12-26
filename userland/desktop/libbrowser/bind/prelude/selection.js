@@ -207,12 +207,22 @@
       b = between(st, an, ao, node, offset(off));
       if (b) set(st, b[0], b[1]);
     });
+    function nodeOrNull(v, which) {
+      if (v === null || v === undefined) return null;
+      if (!isNode(v)) throw new TypeError("Failed to execute 'setBaseAndExtent' on 'Selection': parameter " + which + " is not of type 'Node'.");
+      return v;
+    }
     def(Selection.prototype, 'setBaseAndExtent', function setBaseAndExtent(an, ao, fn, fo) {
       var st = state(this), b;
       if (arguments.length < 4) throw new TypeError("Failed to execute 'setBaseAndExtent' on 'Selection': 4 arguments required, but only " + arguments.length + " present.");
-      if (an === null || an === undefined) { empty(this); return; }
-      if (fn === null || fn === undefined) { collapse(this, an, ao); return; }
-      b = between(st, an, offset(ao), fn, offset(fo));
+      // Every argument is converted, in order, before a missing node ends the call.
+      an = nodeOrNull(an, 1);
+      ao = offset(ao);
+      fn = nodeOrNull(fn, 3);
+      fo = offset(fo);
+      if (an === null) { empty(this); return; }
+      if (fn === null) { collapse(this, an, ao); return; }
+      b = between(st, an, ao, fn, fo);
       if (b) set(st, b[0], b[1]);
     });
     def(Selection.prototype, 'selectAllChildren', function selectAllChildren(node) {
