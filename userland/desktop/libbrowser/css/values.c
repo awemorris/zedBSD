@@ -13140,11 +13140,11 @@ values_animation_single(
 	    property != CSS_PROP_ANIMATION_DURATION && property != CSS_PROP_ANIMATION_DELAY)
 		return EINVAL;
 	if (property == CSS_PROP_ANIMATION_NAME) {
-		if (tokens[0].type != CSS_TOKEN_IDENT)
+		if (tokens[0].type != CSS_TOKEN_IDENT && tokens[0].type != CSS_TOKEN_STRING)
 			return EINVAL;
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 0;
-		if (css_ident_equal(&tokens[0], "none"))
+		if (tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none"))
 			return 0;
 		value->keyword = 2;
 		value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
@@ -13546,11 +13546,19 @@ values_animation_one(
 			have_iterations = 1;
 			continue;
 		}
-		/* Anything else that is not a name is passed over whole (a function with its arguments). */
-		if (tokens[index].type != CSS_TOKEN_IDENT) {
-			index += values_function_length(tokens + index, count - index) - 1U;
+		/* A string names a @keyframes rule; any other non-identifier token is invalid. */
+		if (tokens[index].type == CSS_TOKEN_STRING) {
+			if (have_name)
+				return EINVAL;
+			have_name = 2;
+			error = values_animation_single(parse, CSS_PROP_ANIMATION_NAME, &tokens[index], 1, &value);
+			if (error != 0)
+				return error;
+			values_add(out, made, CSS_PROP_ANIMATION_NAME, &value);
 			continue;
 		}
+		if (tokens[index].type != CSS_TOKEN_IDENT)
+			return EINVAL;
 		if (!have_iterations && css_ident_equal(&tokens[index], "infinite")) {
 			iterations = -1.0f;
 			have_iterations = 1;
