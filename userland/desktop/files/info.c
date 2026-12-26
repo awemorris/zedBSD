@@ -69,7 +69,11 @@ fm_info_gather(
 
 	/* Nothing of the file before. */
 	fm_info_release(info);
-	snprintf(info->path, sizeof(info->path), "%s", path);
+	if (fm_path_copy(info->path, sizeof(info->path), path) != 0) {
+		info->error = ENAMETOOLONG;
+		info->mime = fm_mime_guess(path, 0);
+		return info->error;
+	}
 	info->child_count = -1;
 
 	/* The status of the path itself (a link as a link). */

@@ -147,11 +147,12 @@ fm_search_step(
 				return 0;
 			}
 
-			/* A folder (not a link to one) is walked too, unless it is one of the system's virtual ones. */
+			/* A folder (not a link to one) is walked too, unless its path is too long or virtual. */
 			walk_into = 0;
-			if (entry->folder != 0 && entry->link == 0)
-				walk_into = 1;
-			snprintf(path, sizeof(path), "%s", entry->path);
+			if (entry->folder != 0 && entry->link == 0) {
+				if (fm_path_copy(path, sizeof(path), entry->path) == 0)
+					walk_into = 1;
+			}
 
 			/* A match stays in the listing with its folder shown; any other goes again. */
 			matched = search_matches(search, entry);
@@ -423,8 +424,11 @@ search_push(
 
 	/* The folder on top. */
 	walk = &search->walks[search->walk_count];
+	if (fm_path_copy(walk->path, sizeof(walk->path), path) != 0) {
+		closedir(directory);
+		return ENAMETOOLONG;
+	}
 	walk->directory = directory;
-	snprintf(walk->path, sizeof(walk->path), "%s", path);
 	search->walk_count++;
 
 	/* Succeeded: it is walked next. */

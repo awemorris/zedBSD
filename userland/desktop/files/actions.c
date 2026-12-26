@@ -456,12 +456,16 @@ fm_action_rename_begin(
 	dot = strrchr(entry->name, '.');
 	if (dot != NULL && dot != entry->name && entry->folder == 0)
 		stem = (size_t)(dot - entry->name);
+	/* Checks that the path fits before opening the rename field. */
+	if (fm_path_copy(app->rename_path, sizeof(app->rename_path), entry->path) != 0) {
+		fm_ui_message(app, "Path is too long");
+		return;
+	}
 	error = fm_rename_start(app, entry->name, stem);
 	if (error != 0) {
 		fm_ui_message(app, "Out of memory");
 		return;
 	}
-	snprintf(app->rename_path, sizeof(app->rename_path), "%s", entry->path);
 	fm_select_only(tab, index);
 	app->focus = FM_FOCUS_RENAME;
 	app->dirty = 1;
@@ -488,7 +492,6 @@ fm_action_rename_end(
 	int same;
 	int dot;
 	int dots;
-	int root;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
@@ -519,13 +522,16 @@ fm_action_rename_end(
 		return;
 	}
 
-	/* The new path, which must be free. */
-	actions_parent(app->rename_path, parent, sizeof(parent));
-	root = strcmp(parent, "/");
-	if (root == 0)
-		snprintf(target, sizeof(target), "/%s", app->rename.text);
-	else
-		snprintf(target, sizeof(target), "%s/%s", parent, app->rename.text);
+	/* Refuses a name longer than 255 bytes or a target path that does not fit. */
+	if (strlen(app->rename.text) >= FM_NAME_MAX) {
+		fm_ui_message(app, "Name is too long");
+		return;
+	}
+	if (fm_path_parent(app->rename_path, parent, sizeof(parent)) != 0 ||
+	    fm_path_join(target, FM_PATH_MAX, parent, app->rename.text) != 0) {
+		fm_ui_message(app, "Path is too long");
+		return;
+	}
 	taken = lstat(target, &status);
 	if (taken == 0) {
 		fm_ui_message_typed(app, "An item named \"", app->rename.text, "\" already exists");
@@ -759,8 +765,13 @@ actions_start(
 	}
 
 	/* The task. */
+	errno = 0;
 	task = fm_task_new(kind, sources, count, destination);
 	if (task == NULL) {
+		if (errno == ENAMETOOLONG) {
+			fm_ui_message(app, "Path is too long");
+			return ENAMETOOLONG;
+		}
 		fm_ui_message(app, "Out of memory");
 		return ENOMEM;
 	}
@@ -1312,22 +1323,8 @@ actions_parent(
 	char *parent,
 	size_t size)
 {
-	const char *slash;
-	size_t length;
-
-	/* Up to the last slash. */
-	slash = strrchr(path, '/');
-	if (slash == NULL || slash == path) {
-		snprintf(parent, size, "/");
-		return;
-	}
-
-	/* The path up to it. */
-	length = (size_t)(slash - path);
-	if (length >= size)
-		length = size - 1U;
-	memcpy(parent, path, length);
-	parent[length] = '\0';
+	/* Delegates to the shared parent helper. */
+	(void)fm_path_parent(path, parent, size);
 }
 
 /* Tells a failure in the status pill: what failed, where, and why. */

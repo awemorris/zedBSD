@@ -108,7 +108,8 @@ fm_dir_read_trash(
 	/* The items of each trash's files folder, hidden ones too (they were trashed like any other). */
 	for (index = 0; index < trash_count; index++) {
 		first = listing->count;
-		snprintf(files, sizeof(files), "%s/files", trashes[index]);
+		if (fm_path_join(files, sizeof(files), trashes[index], "files") != 0)
+			continue;
 		(void)dir_read_into(listing, files, 1);
 		dir_trash_details(listing, first, trashes[index]);
 	}

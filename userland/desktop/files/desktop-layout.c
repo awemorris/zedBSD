@@ -391,7 +391,8 @@ fm_desktop_layout_write(
 	}
 
 	/* The folder, and the configuration folder above it, made when they are not there. */
-	snprintf(folder, sizeof(folder), "%s", path);
+	if (fm_path_copy(folder, sizeof(folder), path) != 0)
+		return ENAMETOOLONG;
 	slash = strrchr(folder, '/');
 	if (slash != NULL) {
 		*slash = '\0';
@@ -407,7 +408,9 @@ fm_desktop_layout_write(
 	}
 
 	/* The new file. */
-	snprintf(fresh, sizeof(fresh), "%s%s", path, LAYOUT_NEW_SUFFIX);
+	written = snprintf(fresh, sizeof(fresh), "%s%s", path, LAYOUT_NEW_SUFFIX);
+	if (written < 0 || (size_t)written >= sizeof(fresh))
+		return ENAMETOOLONG;
 	file = fopen(fresh, "w");
 	if (file == NULL)
 		return errno;

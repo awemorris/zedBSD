@@ -153,10 +153,10 @@ fm_thumb_get(
 
 	/* Otherwise the file is asked for, when the list of those asked for has room and lacks it. */
 	for (index = 0; index < FM_THUMB_MAKERS; index++) {
-		/* The end of the list: the file goes there. */
+		/* The end of the list: the file goes there if its path fits. */
 		if (app->thumb_wanted[index][0] == '\0') {
-			snprintf(app->thumb_wanted[index], sizeof(app->thumb_wanted[index]), "%s", path);
-			app->thumb_wanted_modified[index] = modified;
+			if (fm_path_copy(app->thumb_wanted[index], sizeof(app->thumb_wanted[index]), path) == 0)
+				app->thumb_wanted_modified[index] = modified;
 			break;
 		}
 

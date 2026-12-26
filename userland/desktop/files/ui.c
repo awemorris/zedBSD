@@ -154,9 +154,8 @@ fm_app_init(
 	home = getenv("HOME");
 	if ((home == NULL || home[0] == '\0') && account != NULL)
 		home = account->pw_dir;
-	if (home == NULL || home[0] == '\0')
-		home = "/";
-	snprintf(app->home, sizeof(app->home), "%s", home);
+	if (home == NULL || home[0] == '\0' || fm_path_copy(app->home, sizeof(app->home), home) != 0)
+		(void)fm_path_copy(app->home, sizeof(app->home), "/");
 
 	/* The sidebar. */
 	fm_places_init(&app->places, app->home);
@@ -173,10 +172,14 @@ fm_app_init(
 	/* It shows the start folder, or Today (the dashboard, ws127-p011: Files starts on it). */
 	memset(&location, 0, sizeof(location));
 	location.kind = FM_LOCATION_TODAY;
-	snprintf(location.path, sizeof(location.path), "%s", app->home);
+	(void)fm_path_copy(location.path, sizeof(location.path), app->home);
 	if (start != NULL) {
-		location.kind = FM_LOCATION_FOLDER;
-		snprintf(location.path, sizeof(location.path), "%s", start);
+		if (fm_path_copy(location.path, sizeof(location.path), start) != 0) {
+			fm_ui_message(app, "Path is too long");
+			(void)fm_path_copy(location.path, sizeof(location.path), app->home);
+		} else {
+			location.kind = FM_LOCATION_FOLDER;
+		}
 	}
 
 	/* The tab goes there. */
@@ -1156,7 +1159,10 @@ fm_ui_open(
 	if (entry->folder != 0) {
 		memset(&location, 0, sizeof(location));
 		location.kind = FM_LOCATION_FOLDER;
-		snprintf(location.path, sizeof(location.path), "%s", entry->path);
+		if (fm_path_copy(location.path, sizeof(location.path), entry->path) != 0) {
+			fm_ui_message(app, "Path is too long");
+			return;
+		}
 		fm_ui_go(app, &location);
 		return;
 	}
