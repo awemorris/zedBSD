@@ -88,6 +88,26 @@ check('after-cancel-state', anims[1].playState, 'idle');
 check('after-cancel-ct', String(anims[1].currentTime), 'null');
 check('after-cancel-len', String(box.getAnimations().length), '2');
 
+/* The members are the ones of Animation.prototype, which drive a CSS animation and a CSS transition too. */
+var proto = Animation.prototype, timeOf = Object.getOwnPropertyDescriptor(proto, 'currentTime');
+var cssAnim = cqAnim, cssTrans = anims[0];
+check('proto-anim-own', Object.getOwnPropertyNames(CSSAnimation.prototype).sort().join(), 'animationName,constructor');
+check('proto-trans-own', Object.getOwnPropertyNames(CSSTransition.prototype).sort().join(), 'constructor,transitionProperty');
+proto.play.call(cssAnim);
+check('proto-play', Object.getOwnPropertyDescriptor(proto, 'playState').get.call(cssAnim), 'running');
+proto.pause.call(cssAnim);
+timeOf.set.call(cssAnim, 250);
+check('proto-pause-seek', cssAnim.playState + ' ' + timeOf.get.call(cssAnim) + ' ' + getComputedStyle(cq).width, 'paused 250 175px');
+proto.pause.call(cssTrans);
+timeOf.set.call(cssTrans, 1500);
+check('proto-trans-seek', cssTrans.playState + ' ' + getComputedStyle(box).width, 'paused 150px');
+check('proto-effect', String(Object.getOwnPropertyDescriptor(proto, 'effect').get.call(cssTrans).target === box), 'true');
+proto.cancel.call(cssTrans);
+check('proto-cancel', cssTrans.playState + ' ' + getComputedStyle(box).width, 'idle 200px');
+scriptAnim.pause();
+scriptAnim.currentTime = 2500;
+check('proto-script-anim', scriptAnim.playState + ' ' + scriptAnim.currentTime + ' ' + (scriptAnim.effect.target === box), 'paused 2500 true');
+
 /* Negative guard 1: finished CSS animation without forwards fill is excluded. */
 var fin = document.getElementById('fin');
 var finAnims = fin.getAnimations();
