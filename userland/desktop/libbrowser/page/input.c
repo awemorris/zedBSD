@@ -1203,6 +1203,9 @@ page_window_focus(
 	element = input_focused(page);
 	if (element == NULL || element->node.document != document || input_shows_remote(element))
 		return 0;
+	error = bind_selection_focused(window, &element->node);
+	if (error != 0)
+		return error;
 	error = bind_fire_focus_event(window, &element->node, "focus", 0, NULL);
 	if (error != 0)
 		return error;
@@ -3875,6 +3878,9 @@ input_move_focus(
 		related = NULL;
 		if (old != NULL && !hushed && old->node.document == element->node.document)
 			related = &old->node;
+		error = bind_selection_focused(page_input_window(page, &element->node), &element->node);
+		if (error != 0)
+			return error;
 		error = bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "focus", 0, related);
 		if (error != 0)
 			return error;

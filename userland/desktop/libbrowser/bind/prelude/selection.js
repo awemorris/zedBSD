@@ -10,7 +10,7 @@
                     points: function () { return null; }, put: function () { }, span: function () { }, move: function () { },
                     range: function () { return null; }, host: function () { return null; }, pointer: null, unit: null,
                     anchor: function () { return null; } };
-  if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
+  if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function' && typeof g.ShadowRoot === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
@@ -20,7 +20,9 @@
         ELEMENT_FOCUS = g.HTMLElement ? UNCURRY(g.HTMLElement.prototype.focus) : null;
     var COMPARE_POINT = UNCURRY(R.comparePoint), INTERSECTS = UNCURRY(R.intersectsNode), DELETE_CONTENTS = UNCURRY(R.deleteContents),
         NODE_TYPE = getter(g.Node.prototype, 'nodeType'), PARENT_NODE = getter(g.Node.prototype, 'parentNode'),
-        PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length');
+        PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length'),
+        FIRST_CHILD = getter(g.Node.prototype, 'firstChild'), OWNER = getter(g.Node.prototype, 'ownerDocument'),
+        SHADOW_ACTIVE = getter(g.ShadowRoot.prototype, 'activeElement'), COMPOSED = { __proto__: null, composed: true };
     // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, the
     // column the last move by lines or paragraphs kept (null, or its x and the selection it left), and the ends it was last
     // set with (a script may move the range itself, which these keep apart).
@@ -30,9 +32,17 @@
       if (!st) throw new TypeError('Illegal invocation');
       return st;
     }
+    // Whether a node is in the document: in its own tree or in one of its shadow trees.
+    function holdsNode(st, node) { return ROOT(node, COMPOSED) === st.doc; }
+    // The element that has the focus in the tree a node of the document is in (a shadow tree's is its own, not the host
+    // the document shows for it).
+    function active(node) {
+      var root = ROOT(node);
+      return NODE_TYPE(root) === 11 ? SHADOW_ACTIVE(root) : root.activeElement;
+    }
     // The range, or null; a range a script moved out of the document no longer counts.
     function live(st) {
-      if (st.range && ROOT(START_NODE(st.range)) !== st.doc) st.range = null;
+      if (st.range && !holdsNode(st, START_NODE(st.range))) st.range = null;
       return st.range;
     }
     function changed(st) {
@@ -59,7 +69,7 @@
       if (!r) return false;
       if (!COLLAPSED(r)) return true;
       host = hostOf(backward ? START_NODE(r) : END_NODE(r));
-      return !!host && hostOf(st.doc.activeElement) === host;
+      return !!host && hostOf(active(host)) === host;
     }
     function set(st, range, backward) {
       var host, next, held, same, paint;
@@ -76,7 +86,7 @@
       native.selectionChanged(range, st.backward, paint);
       if (!same) changed(st);
       host = range ? hostOf(backward ? START_NODE(range) : END_NODE(range)) : null;
-      if (host && ELEMENT_FOCUS && st.doc.activeElement !== host) ELEMENT_FOCUS(host);
+      if (host && ELEMENT_FOCUS && active(host) !== host) ELEMENT_FOCUS(host);
     }
     // The text of the range as it is rendered (inner-text.js), or '' without one.
     function rendered(r) {
@@ -90,10 +100,11 @@
       RANGE_COLLAPSE(r, true);
       return r;
     }
-    // A new range from the anchor to the focus (in tree order) and whether the focus comes first; null if either is outside the document.
+    // A new range from the anchor to the focus (in tree order) and whether the focus comes first; null if either is outside the
+    // document, or the two are in different trees of it (a range has one tree).
     function between(st, an, ao, fn, fo) {
       var r = point(st, an, ao), f = point(st, fn, fo);
-      if (ROOT(an) !== st.doc || ROOT(fn) !== st.doc) return null;
+      if (!holdsNode(st, an) || ROOT(an) !== ROOT(fn)) return null;
       SET_END(r, fn, fo);
       if (START_NODE(r) === an && START_OFFSET(r) === ao) return [r, false];
       SET_END(f, an, ao);
@@ -135,7 +146,7 @@
     def(Selection.prototype, 'addRange', function addRange(range) {
       var st = state(this);
       if (!(range instanceof SAFE_RANGE)) throw new TypeError("Failed to execute 'addRange' on 'Selection': parameter 1 is not of type 'Range'.");
-      if (ROOT(START_NODE(range)) !== st.doc || live(st)) return;
+      if (!holdsNode(st, START_NODE(range)) || live(st)) return;
       set(st, range, false);
     });
     function empty() { var st = state(this); if (live(st)) set(st, null, false); }
@@ -145,7 +156,7 @@
       var st = state(this), r;
       if (node === null) { empty.call(this); return; }
       r = point(st, node, offset(off));
-      if (ROOT(node) === st.doc) set(st, r, false);
+      if (holdsNode(st, node)) set(st, r, false);
     }
     def(Selection.prototype, 'collapse', function collapse_(node, off = undefined) { collapse.call(this, node, off); });
     def(Selection.prototype, 'setPosition', function setPosition(node, off = undefined) { collapse.call(this, node, off); });
@@ -158,12 +169,12 @@
     def(Selection.prototype, 'collapseToEnd', function collapseToEnd() { toEdge(this, false, 'collapseToEnd'); });
     def(Selection.prototype, 'extend', function extend(node, off = undefined) {
       var st = state(this), r = live(st), an, ao, b;
-      if (ROOT(node) !== st.doc) return;
+      if (!holdsNode(st, node)) return;
       if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute 'extend' on 'Selection': The selection holds no range to extend.", 'InvalidStateError');
       an = st.backward ? END_NODE(r) : START_NODE(r);
       ao = st.backward ? END_OFFSET(r) : START_OFFSET(r);
       b = between(st, an, ao, node, offset(off));
-      set(st, b[0], b[1]);
+      if (b) set(st, b[0], b[1]);
     });
     def(Selection.prototype, 'setBaseAndExtent', function setBaseAndExtent(an, ao, fn, fo) {
       var st = state(this), b = between(st, an, offset(ao), fn, offset(fo));
@@ -172,7 +183,7 @@
     def(Selection.prototype, 'selectAllChildren', function selectAllChildren(node) {
       var st = state(this), r = CREATE_RANGE(st.doc);
       SELECT_CONTENTS(r, node);
-      if (ROOT(node) === st.doc) set(st, r, false);
+      if (holdsNode(st, node)) set(st, r, false);
     });
     // modify(alter, direction, granularity): moves the focus (and, to move, the anchor with it) by a unit of the drawn page
     // (selection-modify.js); a word it does not know, or an empty selection, leaves the selection as it is.
@@ -209,7 +220,7 @@
       var st = state(this), r = live(st), type, parent, n, index = 0;
       if (arguments.length < 1) throw new TypeError("Failed to execute 'containsNode' on 'Selection': 1 argument required, but only 0 present.");
       if (!isNode(node)) throw new TypeError("Failed to execute 'containsNode' on 'Selection': parameter 1 is not of type 'Node'.");
-      if (!r || ROOT(node) !== st.doc) return false;
+      if (!r || ROOT(node) !== ROOT(START_NODE(r))) return false;
       if (allowPartialContainment) return INTERSECTS(r, node);
       // Text, CDATA sections, processing instructions and comments: selected from their first character to their last.
       type = NODE_TYPE(node);
@@ -247,11 +258,12 @@
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
     // What the engine asks of the window's selection: put the caret at a point (0, a null node empties it), give its text
-    // (1), or select with the pointer (2, selection-pointer.js).
+    // (1), select with the pointer (2, selection-pointer.js), or hear that an element gets the focus (3).
     native.setSelectionHook(function (what, node, off, hit, how) {
       var s = selectionOf(g.document);
       if (!s) return '';
       if (what === 0) { collapse.call(s, node, off); return ''; }
+      if (what === 3) { focused(node); return ''; }
       if (what === 2) return SELECTION.pointer ? SELECTION.pointer(node, off, hit, how) : 1;
       return rendered(live(state(s)));
     });
@@ -279,20 +291,24 @@
       st = state(s);
       r = live(st);
       host = r ? hostOf(START_NODE(r)) : null;
+      // A selection outside every editing host, in a shadow tree, takes that tree.
+      if (r && !host && NODE_TYPE(ROOT(START_NODE(r))) === 11) body = ROOT(START_NODE(r));
       r = CREATE_RANGE(doc);
       SELECT_CONTENTS(r, host || body);
       set(st, r, false);
     };
-    // Focusing an editing host puts the caret at its start unless the selection is in it already.
-    EVENT_TARGET_ADD(g, 'focus', function (e) {
-      var host = e.target, s, st, r, n;
-      if (!host || host.nodeType !== 1 || !isEditingHost(host) || !(s = selectionOf(host.ownerDocument))) return;
+    // Focusing an editing host puts the caret at its start unless the selection is in it already.  The engine tells of the
+    // element before it fires focus: a listener at the window would see only the host of a shadow tree, and none at all for
+    // a focus that moves within one.
+    function focused(host) {
+      var s, st, r, n;
+      if (!host || NODE_TYPE(host) !== 1 || !isEditingHost(host) || !(s = selectionOf(OWNER(host)))) return;
       st = state(s);
       r = live(st);
       if (r && hostOf(START_NODE(r)) === host) return;
       // A press with shift extends from where the selection started instead.
       if (native.pressExtends(host)) return;
-      for (n = host; n.firstChild && n.nodeType === 1; n = n.firstChild);
-      set(st, point(st, n.nodeType === 3 ? n : host, 0), false);
-    }, true);
+      for (n = host; FIRST_CHILD(n) && NODE_TYPE(n) === 1; n = FIRST_CHILD(n));
+      set(st, point(st, NODE_TYPE(n) === 3 ? n : host, 0), false);
+    }
   })();

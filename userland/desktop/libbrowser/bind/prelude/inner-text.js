@@ -859,7 +859,7 @@
     // The text of a selection's range as it is rendered (Selection.toString() and what a copy takes).
     SELECTION.rendered = function (sn, so, en, eo, root) {
       var first, stop, endAtBlockTail = false, path = new SAFE_MAP(), startAncestors = new SAFE_SET(), endAncestors = new SAFE_SET(), firstAncestors = new SAFE_SET(), exitedStart = [], n;
-      while (root && root.nodeType !== 1) root = root.nodeType === 9 ? root.documentElement : root.parentNode;
+      while (root && root.nodeType !== 1 && root.nodeType !== 11) root = root.nodeType === 9 ? root.documentElement : root.parentNode;
       if (!root) return '';
       first = nodeAtWithin(sn, so, root);
       if (first) {

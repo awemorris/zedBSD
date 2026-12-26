@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- What Selection.modify() (selection.js) moves a caret by: the drawn places of the page in document order (those of one editing region), and the lines, words, sentences and paragraphs made of them
-  if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
+  if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.ShadowRoot === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, STRING_LAST_INDEX_OF = UNCURRY(String.prototype.lastIndexOf);
     var KIND = getter(N, 'nodeType'), PARENT = getter(N, 'parentNode'), FIRST = getter(N, 'firstChild'), LAST = getter(N, 'lastChild'),
         NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling');
+    var ROOT = UNCURRY(N.getRootNode), HOST = getter(g.ShadowRoot.prototype, 'host');
     var DATA = getter(g.CharacterData.prototype, 'data'), NAME = getter(g.Element.prototype, 'localName');
     var STYLE = g.getComputedStyle, ABS = Math.abs, REPLACE = UNCURRY(String.prototype.replace);
     // The displays whose boxes start and end a paragraph.
@@ -35,10 +36,10 @@
 
     // The region of a view that reaches the leaves of every region.
     var ANY = {};
-    // What one call of modify() reads of the document: its root, the editing region the move stays in and the regions,
-    // styles and character boundaries it has asked for.
+    // What one call of modify() reads of the document: its root (the shadow root the selection is in, which a move does
+    // not leave), the editing region the move stays in and the regions, styles and character boundaries it has asked for.
     function view(doc, node) {
-      var v = { root: doc.body || doc.documentElement, region: null, regions: new SAFE_MAP(), styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
+      var tree = ROOT(node), v = { root: KIND(tree) === 11 ? tree : doc.body || doc.documentElement, region: null, regions: new SAFE_MAP(), styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
       v.region = regionOf(v, KIND(node) === 1 ? node : PARENT(node));
       return v;
     }
@@ -62,7 +63,10 @@
       MAP_SET(v.regions, element, region);
       return region;
     }
+    // The element whose style a shadow root's own content takes: its host.
+    function styled(element) { return element && KIND(element) === 11 ? HOST(element) : element; }
     function styleOf(v, element) {
+      element = styled(element);
       var s = MAP_GET(v.styles, element);
       if (s === undefined) { s = REFLECT_APPLY(STYLE, g, [element]); MAP_SET(v.styles, element, s); }
       return s;
@@ -79,7 +83,7 @@
       var kind = KIND(node), parent, data, list, i;
       if (kind !== 3 && kind !== 4) return isBreak(v, node);
       data = DATA(node);
-      parent = PARENT(node);
+      parent = styled(PARENT(node));
       if (data.length === 0 || !parent || KIND(parent) !== 1 || styleOf(v, parent).visibility !== 'visible') return false;
       if (v.loose || !REGEXP_TEST(BLANK, data)) return true;
       // White space alone may have collapsed to nothing.

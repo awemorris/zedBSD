@@ -14,9 +14,8 @@
  *
  * A press on a text field empties the document's selection; one on another
  * control, an iframe, a link (one in an editing host excepted), an image, a
- * canvas, a video or another draggable element, in a shadow tree, or on text
- * kept from being selected (user-select none, outside the editing hosts)
- * leaves it.  A press
+ * canvas, a video or another draggable element, or on text kept from being
+ * selected (user-select none, outside the editing hosts) leaves it.  A press
  * inside the selection waits: the pointer moving from it begins a new one
  * there, and a release empties the selection (or puts the caret there in an
  * editing host).  A drag that began in an editing host stays in it; one that
@@ -45,7 +44,6 @@ enum selecting_press {
 };
 
 static int selecting_press_on(struct page *page, struct dom_node *hit, enum selecting_press *what);
-static int selecting_in_document(const struct dom_node *node);
 static int selecting_none(struct page *page, struct dom_node *hit, int *none);
 static int selecting_begin(struct page *page, int how);
 static int selecting_extend(struct page *page, int x, int y);
@@ -292,9 +290,9 @@ selecting_press_on(
 	int none;
 	int error;
 
-	/* A shadow tree is not selected in. */
+	/* A node taken out of the document is not selected. */
 	*what = SELECTING_LEAVE;
-	in_document = selecting_in_document(hit);
+	in_document = dom_is_connected(hit);
 	if (!in_document)
 		return 0;
 
@@ -351,23 +349,6 @@ selecting_press_on(
 	/* Succeeded: the press selects. */
 	*what = SELECTING_START;
 	return 0;
-}
-
-/* Tells whether a node is in its document's tree, not in a shadow tree. */
-static int
-selecting_in_document(
-	const struct dom_node *node)
-{
-	const struct dom_node *walk;
-
-	/* The root of its tree. */
-	for (walk = node; walk->parent != NULL; walk = walk->parent)
-		continue;
-	if (walk->type != DOM_DOCUMENT)
-		return 0;
-
-	/* A node of the document's tree. */
-	return 1;
 }
 
 /* Tells whether a press on a node is on text kept from being selected: the computed user-select is none, and it is not edited. */

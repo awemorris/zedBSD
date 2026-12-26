@@ -1677,9 +1677,11 @@ void bind_composition_clear(struct bind_window *window);
 /*
  * The selection of a window's document.  bind_selection_points gives its
  * range's start and end and whether the focus is the start (backward),
- * returning 0 without a selection in the document; bind_selection_place
- * collapses it at a point (a press) or empties it (node NULL), and
- * bind_selection_text appends its text, both through the prelude.
+ * returning 0 without a selection in the document (its shadow trees
+ * included); bind_selection_place collapses it at a point (a press) or
+ * empties it (node NULL), bind_selection_focused tells it that an element
+ * gets the focus, and bind_selection_text appends its text, all through the
+ * prelude.
  * bind_selection_drawn keeps what a paint drew of it (start NULL: nothing),
  * which a later change of the selection is compared with.  bind_selection_point
  * selects with the pointer at a point the engine found, hit being the node the
@@ -1706,6 +1708,7 @@ void bind_composition_clear(struct bind_window *window);
 
 int bind_selection_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset, int *backward);
 int bind_selection_place(struct bind_window *window, struct dom_node *node, uint32_t offset);
+int bind_selection_focused(struct bind_window *window, struct dom_node *node);
 int bind_selection_text(struct bind_window *window, struct wb_units *text);
 int bind_selection_point(struct bind_window *window, struct dom_node *node, uint32_t offset, struct dom_node *hit, int how, int *answer);
 void bind_selection_drawn(struct bind_window *window, const struct dom_node *start, uint32_t start_offset, const struct dom_node *end, uint32_t end_offset);
