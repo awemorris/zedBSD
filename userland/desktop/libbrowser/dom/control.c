@@ -849,41 +849,42 @@ dom_input_set_value(
 }
 
 /*
- * Copies an input's dirty value into independent native clone storage.
+ * Copies a dirty input or textarea value into independent native clone storage.
  */
 int
 dom_input_clone_value(
 	struct dom_element *destination,
 	const struct dom_element *source)
 {
-	int input;
+	int matched;
 	int status;
 
-	/* Other elements retain their established clone semantics. */
-	if (source->ns != DOM_NS_HTML || source->tag != DOM_TAG_INPUT)
+	/* Only HTML input and textarea elements carry dirty text control values across cloning. */
+	if (source->ns != DOM_NS_HTML)
 		return 0;
 
-	/* Exact input identity excludes folded XML spellings from this clone behavior. */
-	input = vm_string_equal_ascii(source->local_name, "input");
-	if (!input)
+	/* Exact local-name identity excludes folded XML spellings from this clone behavior. */
+	matched = 0;
+	if (source->tag == DOM_TAG_INPUT)
+		matched = vm_string_equal_ascii(source->local_name, "input");
+	else if (source->tag == DOM_TAG_TEXTAREA)
+		matched = vm_string_equal_ascii(source->local_name, "textarea");
+	if (!matched)
 		return 0;
 
-	/* Clean inputs follow copied content attributes without allocating dirty state. */
+	/* Clean controls follow copied attributes or child text without allocating dirty state. */
 	if (source->control == NULL || !source->control->dirty)
 		return 0;
 
-	/* Prepares independent replacement storage under the established input setter contract. */
+	/* Prepares independent replacement storage; on allocation failure destination remains untouched. */
 	status = dom_input_set_value(destination, source->control->value.data, source->control->value.length);
 	if (status != 0)
 		return status;
 
-	/* The selection is offsets into owned text, never a copied display coordinate. */
-	destination->control->caret = source->control->caret;
-	destination->control->anchor = source->control->anchor;
-	destination->control->backward = source->control->backward;
-	dom_control_clamp(destination->control, destination->control->value.length);
+	/* Cloning resets the selection to the start of the value per the HTML cloning steps. */
+	dom_control_collapse(destination->control, 0);
 
-	/* Succeeded: the clone owns an independent dirty value buffer. */
+	/* Succeeded: the clone owns an independent dirty value buffer with selection at (0, 0). */
 	return 0;
 }
 
