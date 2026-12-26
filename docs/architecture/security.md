@@ -318,6 +318,9 @@ separate design.
 
 ## Login authentication
 
+The programs, their rules and which of them a new program uses are summed up in
+[Security keys and account sign-in](passkey.md).
+
 ### What it covers
 
 The graphical login screen and the lock screen accept three kinds of
@@ -325,9 +328,10 @@ credential, called styles:
 
 - **password**: the account's password, as everywhere else;
 - **pin**: a PIN of four to six digits; a person's new account has the PIN
-  0000, which the user changes in Settings > Users;
-- **fido2**: a FIDO2 security key the user registers in Settings > Users,
-  touched (or tapped on an NFC reader) and unlocked with the key's own PIN.
+  0000, which the user changes on Settings' Security Keys page;
+- **fido2**: a FIDO2 security key the user registers on the same page,
+  touched (or tapped on an NFC reader) and unlocked with the key's own PIN,
+  unless the account chose otherwise.
 
 The PIN and the security key are conveniences for the person at the machine.
 They are never accepted by `login` on the console, `su`, `sudo`, `passwd` or
@@ -386,44 +390,53 @@ NUL or another control character. Anything else is answered `bad-request`.
 
 ```text
 <operation>
-<account name>
-<style>             (auth only)
-<secret>            (auth: the password, the PIN, or the key's PIN;
-                     the other operations but styles and enrolled: the user's current password)
-<arguments>
+<account name>      (key-owner: or -)
+<arguments>         (as the operation's row says)
 ```
 
-| Operation | Arguments |
+| Operation | Fields after the account name |
 | --- | --- |
-| `auth` | none |
-| `styles` | none (and no secret): the styles the account has enrolled and may use now |
-| `enrolled` | none (and no secret): the account's PIN and keys, without secrets: `pin=0|1 fido2=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
-| `enroll-pin` | the new PIN |
-| `remove-pin` | none |
-| `enroll-fido2` | a label, the key's PIN |
-| `remove-fido2` | the credential's ID, or its reference |
+| `auth` | the style; the password, the PIN, or the key's PIN |
+| `auth-fido2` | `login` or `unlock`; the key's PIN (empty when the account asks none) |
+| `styles` | none: the styles the account has enrolled and may use now |
+| `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
+| `enroll-pin` | the current password; the new PIN |
+| `remove-pin` | the current password |
+| `enroll-fido2` | the current password; a label; the key's PIN |
+| `remove-fido2` | the current password; the credential's ID, or its reference |
+| `set-options` | the current password; `key-pin` 0 or 1; `key-touch` 0 or 1 |
+| `set-methods` | the current password; the methods, separated by commas |
+| `key-info` | none |
+| `key-set-pin` | the key's new PIN |
+| `key-change-pin` | the key's PIN; its new one |
+| `key-reset` | the current password |
+| `key-owner` | none |
 
-The answer is zero or more `status touch` lines (the user should touch or
-tap the key), then `ok uid=<user ID>` (with `id=<credential ID>` after
-`enroll-fido2`) or `fail <reason>`. A key's reference is the 64-bit FNV-1a hash
-of its credential ID's base64url text in 16 hexadecimal digits: a short name
-for one of an account's few keys, not a secret. sessiond compares the user ID with the
-account it asked about. The reasons are fixed words: `bad-secret`,
-`no-such-user`, `not-enrolled`, `locked-account`, `pin-off`, `no-key`,
-`many-keys`, `key-locked`, `timeout`, `device`, `cloned`, `bad-request`,
-`busy` and `internal`. The exit status is 0 for `ok`, 1 for `fail` and 2 for
-an internal error. sessiond tells a passkey that ends without an answer as
-`internal` (it logs how it ended), and refuses at once with `internal`,
-without counting an attempt, when `/usr/sbin/passkey` is not there; `timeout` is
-only an attempt sessiond stopped. Every image with sessiond has passkey,
-because the sessiond package requires it.
+The answer is zero or more `status touch` lines (the user should touch or tap
+the key), then `ok uid=<user ID>` (with `id=<credential ID>` after
+`enroll-fido2`) or `fail <reason>`. A key's reference is the 64-bit FNV-1a
+hash of its credential ID's base64url text in 16 hexadecimal digits: a short
+name for one of an account's few keys, not a secret. sessiond compares the
+user ID with the account it asked about. The reasons are fixed words:
+`bad-secret`, `no-such-user`, `not-enrolled`, `locked-account`, `style-off`,
+`no-key`, `many-keys`, `timeout`, `canceled`, `device`, `cloned`,
+`bad-request`, `busy` and `internal`; for a key also `bad-key-pin`,
+`key-locked`, `key-replug`, `no-pin`, `pin-required`, `pin-policy`, `pin-set`
+and `not-allowed`, and for `key-owner` `none` and `many-owners`. `pin-off` is
+sessiond's own answer while it has turned the PIN off. The exit status is 0
+for `ok`, 1 for `fail` and 2 for an internal error. sessiond tells a passkey
+that ends without an answer as `internal` (it logs how it ended), and refuses
+at once with `internal`, without counting an attempt, when `/usr/sbin/passkey`
+is not there; `timeout` is only an attempt sessiond stopped. Every image with
+sessiond has passkey, because the sessiond package requires it.
 
-passkey keeps its own deadline: 5 seconds for a password or a PIN, 30
-seconds for the user to touch a key. sessiond allows 5 seconds more, then
-sends the process group `SIGTERM`, and `SIGKILL` 2 seconds later. passkey
+passkey-fido2 waits 30 seconds for the user to touch a key. sessiond gives
+passkey 10 seconds for a password, a PIN, `key-info` or `key-owner`, 35
+seconds for any other work with a key and 75 for a reset, then sends the
+process group `SIGTERM`, and `SIGKILL` 2 seconds later. passkey
 holds its signals while it rewrites `/etc/passkey`. The greeter and the lock
-screen can stop a security key attempt with `CANCEL`; passkey then cancels
-the key's request and answers `fail timeout`.
+screen can stop a security key attempt with `CANCEL`; the key's request is
+then cancelled, and the screen is told `timeout`.
 
 ### Failure counts and delays
 
@@ -495,9 +508,10 @@ file of wrong attempts that a restart does not clear, not the hash.
 ### The security key
 
 The relying party is `zedbsd.login`, a name that cannot collide with a web
-site's. Only ES256 credentials (COSE algorithm -7, P-256) are used, always
-with the key's own user verification (its PIN, or its built-in
-verification). A key without a PIN of its own cannot be registered or used.
+site's. Only ES256 credentials (COSE algorithm -7, P-256) are used. A
+registration verifies the user with the key's own PIN, so a key without one
+cannot be registered. A login or an unlock does the same unless the account
+chose otherwise (below).
 
 **Choosing the key.** The key's PIN goes to one key only, never to every key
 that is plugged in: a key that does not know the PIN would count it as a
@@ -507,8 +521,9 @@ the account's credentials. When one key does, that key is used; when several
 do, the user touches the one to use (the key's selection command). Only then
 does the helper agree a PIN/UV secret with that key, send it the PIN and ask
 for the assertion. A key that holds none of the credentials answers `no-key`
-without ever seeing the PIN. Keys plugged in or tapped during the attempt are
-asked too.
+without ever seeing the PIN. A card tapped during the attempt is asked when
+no key had answered before it; a USB key plugged in after the attempt started
+is not asked.
 
 **A key held to an NFC reader.** passkey-fido2 also opens every smart card
 slot (`/dev/smartcardN`) and hands them to the helper, which powers a card
@@ -528,7 +543,7 @@ the same way.
 
 **Registering.** Registration asks for exactly one security key: with two or
 more present it is refused (`many-keys`), so a rogue device cannot slip in
-its own credential. The settings page shows the key's name and place before
+its own credential. The settings page shows the key's name before
 the user touches it. The key makes a new non-resident ES256 credential with
 user verification. passkey-fido2 reads the key's answer itself: the
 relying-party hash, the user-present, user-verified and attested-data flags,

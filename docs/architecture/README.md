@@ -91,6 +91,10 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Security design](security.md):
   Privilege boundaries, account administration through the set-user-ID
   `account-admin`, and the shared account core.
+- [Security keys and account sign-in](passkey.md):
+  `passkey`, `passkey-fido2`, `libpasskey`, `fidoctl` and the compositor's
+  security key dialog: what works, the rules, and which of them a new program
+  uses.
 
 ---
 

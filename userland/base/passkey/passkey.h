@@ -10,6 +10,8 @@
  * "Login authentication"): the request's fields (request.c) and the
  * records of /etc/passkey (record.c).  Neither touches a file, so the host
  * test runs them alone.
+ *
+ * The programs around it: docs/architecture/passkey.md.
  */
 
 #ifndef USERLAND_BASE_PASSKEY_H

@@ -1199,7 +1199,7 @@ The session compositor uses its control socket for a few requests:
 | --- | --- |
 | `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
 | `CANCEL` | Stop a security key attempt under way. |
-| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings > Users). |
+| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Security Keys pages). |
 | `ENROLL pin` / `ENROLL fido2 label`, then the current password and the new PIN or the key's PIN on the next lines | Set the PIN or register a security key for the session user. |
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
 | `LOGOUT` | End the session and hand the display to a new greeter. |
@@ -1212,10 +1212,10 @@ socket that another process could connect to exists.
 
 The lock screen is drawn by the user's own compositor, which runs as the user.
 It sends what the user typed to sessiond with `UNLOCK`, so the compositor
-never sees a password hash, a PIN hash or a key's stored public key. Settings
-> Users sets the PIN and registers security keys through the compositor's
-system extension, which passes the request to sessiond on the same control
-socket.
+never sees a password hash, a PIN hash or a key's stored public key. Settings'
+Security Keys page sets the PIN and registers security keys through the
+compositor's system extension, which passes the request to sessiond on the same
+control socket.
 
 ## Related documents
 

@@ -8,9 +8,8 @@
 /*
  * libpasskey's cryptography on OpenSSL's libcrypto (crypto.h; ws161-p004).
  *
- * This is the Guardrail's exception for /usr/sbin/passkey (ws172): base code
- * calls the package's libcrypto until the release, when an implementation
- * of zedBSD's own replaces this file.  Only OpenSSL 3's EVP interfaces are
+ * Base code calls the libcrypto package here, until an implementation of
+ * zedBSD's own replaces this file.  Only OpenSSL 3's EVP interfaces are
  * used.  Every function answers 0, or an errno value: EACCES for a
  * signature that does not verify, EINVAL for an input OpenSSL refuses
  * (a point not on the curve), EIO for anything else.
