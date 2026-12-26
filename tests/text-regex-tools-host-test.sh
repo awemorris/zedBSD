@@ -457,8 +457,78 @@ check awk-index-inside 0 "$(chars 'print index("aあ","\201")')"
 check awk-index-empty 1 "$(chars 'print index("あ","")')"
 check awk-length-record '2 2 2' "$(echo 'あい' | run awk '{print length, length(), length($0)}')"
 
+# grep: a NUL byte inside a line does not hide text after it from a regex.
+check_grep_nul() {
+	tag=$1
+	printf 'foo\000bar\n' >nul-before
+	printf 'bar\000foo\n' >nul-after
+	printf 'foo\000foo\n' >nul-both
+	printf '\000foo\n' >nul-start
+	printf 'foo\000\n' >nul-end
+	printf 'a\000\000foo\n' >nul-two
+
+	# -q: exit status across before, after, both, start, end, two NULs.
+	check "$tag-grep-nul-q-before" 0 "$(run grep -q foo nul-before; echo $?)"
+	check "$tag-grep-nul-q-after" 0 "$(run grep -q foo nul-after; echo $?)"
+	check "$tag-grep-nul-q-both" 0 "$(run grep -q foo nul-both; echo $?)"
+	check "$tag-grep-nul-q-start" 0 "$(run grep -q foo nul-start; echo $?)"
+	check "$tag-grep-nul-q-end" 0 "$(run grep -q foo nul-end; echo $?)"
+	check "$tag-grep-nul-q-two" 0 "$(run grep -q foo nul-two; echo $?)"
+
+	# -c, -a, -aq, -i, -v.
+	check "$tag-grep-nul-c-after" 1 "$(run grep -c foo nul-after)"
+	check "$tag-grep-nul-c-two" 1 "$(run grep -c foo nul-two)"
+	check "$tag-grep-nul-aq-after" 0 "$(run grep -aq foo nul-after; echo $?)"
+	check "$tag-grep-nul-a-after" "$(hex <nul-after)" "$(run grep -a foo nul-after | hex)"
+	check "$tag-grep-nul-i-after" 0 "$(run grep -iq FOO nul-after; echo $?)"
+	check "$tag-grep-nul-v-after" 0 "$(run grep -vc foo nul-after)"
+	check "$tag-grep-nul-v-miss" 1 "$(run grep -vc baz nul-after)"
+
+	# -o: matches before, after, and both sides of a NUL byte.
+	check "$tag-grep-nul-ao-after" 'foo' "$(run grep -ao foo nul-after)"
+	check "$tag-grep-nul-ao-both" 'foo
+foo' "$(run grep -ao foo nul-both)"
+	check "$tag-grep-nul-ao-dot" "$(printf 'a\000\000f\n' | hex)" "$(run grep -ao 'a..f' nul-two | hex)"
+
+	# -w: NUL is not a word character, so it bounds words on both sides.
+	check "$tag-grep-nul-w-after" 0 "$(run grep -qw foo nul-after; echo $?)"
+	check "$tag-grep-nul-w-start" 0 "$(run grep -qw foo nul-start; echo $?)"
+	check "$tag-grep-nul-w-end" 0 "$(run grep -qw foo nul-end; echo $?)"
+	check "$tag-grep-nul-w-two" 0 "$(run grep -qw foo nul-two; echo $?)"
+	check "$tag-grep-nul-w-no-join" 1 "$(run grep -qw barfoo nul-after; echo $?)"
+
+	# -x: whole line includes embedded NUL bytes.
+	check "$tag-grep-nul-x-after" 0 "$(run grep -qx 'bar.foo' nul-after; echo $?)"
+	check "$tag-grep-nul-x-prefix-only" 1 "$(run grep -qx 'bar' nul-after; echo $?)"
+	check "$tag-grep-nul-x-end" 0 "$(run grep -qx 'foo.' nul-end; echo $?)"
+
+	# Anchors ^ and $: NUL does not start or end a line.
+	check "$tag-grep-nul-bol-after" 1 "$(run grep -q '^foo' nul-after; echo $?)"
+	check "$tag-grep-nul-bol-start" 1 "$(run grep -q '^foo' nul-start; echo $?)"
+	check "$tag-grep-nul-bol-dot" 0 "$(run grep -q '^.foo$' nul-start; echo $?)"
+	check "$tag-grep-nul-eol-after" 0 "$(run grep -q 'foo$' nul-after; echo $?)"
+	check "$tag-grep-nul-eol-before" 1 "$(run grep -q 'foo$' nul-before; echo $?)"
+	check "$tag-grep-nul-eol-end" 1 "$(run grep -q 'foo$' nul-end; echo $?)"
+	check "$tag-grep-nul-eol-two" 0 "$(run grep -q 'foo$' nul-two; echo $?)"
+
+	# -z: NUL ends lines, so lines separated by NUL contain newlines, not NUL.
+	check "$tag-grep-nul-z" "$(printf 'foo\nbar\000' | hex)" "$(printf 'foo\nbar\000baz\000' | run grep -z bar | hex)"
+
+	# Parity with -F on every input.
+	for f in nul-before nul-after nul-both nul-start nul-end nul-two; do
+		check "$tag-grep-nul-F-parity-$f" "$(run grep -Fc foo "$f")" "$(run grep -c foo "$f")"
+	done
+}
+check_grep_nul utf8
+printf '漢\000é\n' >nul-utf8
+check utf8-grep-nul-mb-after 0 "$(run grep -q 'é' nul-utf8; echo $?)"
+check utf8-grep-nul-mb-dot 0 "$(run grep -qx '漢.é' nul-utf8; echo $?)"
+check utf8-grep-nul-mb-eol 0 "$(run grep -q 'é$' nul-utf8; echo $?)"
+check utf8-grep-nul-mb-word 0 "$(run grep -qw 'é' nul-utf8; echo $?)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
+check_grep_nul c
 check c-sed-dot XXXXX "$(echo '漢é' | run sed 's/./X/g')"
 check c-grep-w '漢a' "$(echo '漢a' | run grep -w a)"
 check c-grep-w-after 'a漢' "$(echo 'a漢' | run grep -w a)"
