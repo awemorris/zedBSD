@@ -555,6 +555,8 @@ struct bind_window {
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
+	/* Set once a frame's element is told of the load of this window's document. */
+	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */

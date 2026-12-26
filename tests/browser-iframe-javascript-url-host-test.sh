@@ -110,6 +110,25 @@ async function go(f, src) {
   document.body.append(f);
   await go(f, 'child.html');
   L('replaced loads', f.loads, 'text', f.contentDocument.body.textContent);
+
+  f = frame();
+  document.body.append(f);
+  await go(f, "javascript:void parent.note('first')");
+  await go(f, "javascript:void parent.note('second')");
+  L('empty twice loads', f.loads);
+  await go(f, "javascript:void parent.note('third')");
+  L('empty thrice loads', f.loads);
+
+  f = frame();
+  document.body.append(f);
+  f.src = 'javascript:void 0';
+  await go(f, "javascript:void parent.note('at once')");
+  L('empty at once loads', f.loads);
+
+  f = frame();
+  f.onload = () => { if (++f.loads === 1) f.src = "javascript:void parent.note('from load')"; };
+  await go(f, "javascript:void parent.note('from source')");
+  L('set on load loads', f.loads);
   L('end');
 })();
 </script>"""
@@ -174,6 +193,16 @@ CHK later
 CHK blank then script loads 1
 CHK removed loads 0
 CHK replaced loads 1 text child
+CHK first
+CHK second
+CHK empty twice loads 1
+CHK third
+CHK empty thrice loads 1
+CHK at once
+CHK empty at once loads 1
+CHK from source
+CHK from load
+CHK set on load loads 1
 CHK end
 EOF
 

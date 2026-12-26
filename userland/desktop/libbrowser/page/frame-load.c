@@ -40,9 +40,8 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
-	/* The source is a javascript: URL, which runs in the frame and fetches nothing; blank_loaded: its insertion had loaded the blank document. */
+	/* The source is a javascript: URL, which runs in the frame and fetches nothing. */
 	int script;
-	int blank_loaded;
 	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
 	struct bind_origin initiator;
 	int initiated;
@@ -1125,6 +1124,7 @@ frame_iframe_inserted(
 
 		/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
 		child->showing = 1;
+		child->element_loaded = 1;
 	}
 
 	/* Only the element hears the event: the blank document was complete from its start. */
@@ -1677,6 +1677,13 @@ frame_load_send(
 		if (error != 0)
 			goto release_urls;
 	}
+
+	/*
+	 * A javascript: URL brings no new document with it: a blank one the insertion had loaded, whose window is not made
+	 * yet, stays the loaded one, and the window made for it later is loaded too.
+	 */
+	if (script && blank_loaded)
+		element->child_loaded_epoch = element->child_epoch;
 	allowed = blank || srcdoc || script;
 	if (!blank && !srcdoc && !script) {
 		error = vm_string_to_utf8(source, &raw);
@@ -1768,7 +1775,6 @@ release_urls:
 	load->blank = blank;
 	load->srcdoc = srcdoc;
 	load->script = script;
-	load->blank_loaded = blank_loaded;
 	if (blank && initiator != NULL) {
 		load->initiator = *initiator;
 		load->initiated = 1;
@@ -2813,8 +2819,8 @@ frame_load_javascript(
 	/* The frame still waits for this attempt, with the window the script ran in. */
 	current = frame_load_current(load);
 	if (error == 0 && ran && current && !child->detached && bind_frame_child(&element->node) == child) {
-		/* The initial blank document that had not loaded is completed where it is, so the element's load comes. */
-		if (child->document->resource_url == NULL && !child->showing && !load->blank_loaded) {
+		/* The initial blank document whose load the element has not heard is completed where it is, so that it does. */
+		if (child->document->resource_url == NULL && !child->element_loaded) {
 			load->blank = 1;
 			load->script = 0;
 			*shown = 1;
@@ -4154,6 +4160,7 @@ frame_load_finish(
 
 	/* The actual owning parent dispatches the embedding element event after child completion. */
 	parent = load->element->node.document->view;
+	window->element_loaded = 1;
 	error = bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
 	if (error != 0)
 		return error;
