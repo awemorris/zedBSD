@@ -178,7 +178,7 @@ test_prepare(void)
 	    "setrlimit STACK 8388608 67108864;setrlimit AS inf inf;open /dev/system;ioctl;close");
 	CHECK(caller.uid == 1000 && caller.gid == 1001 && caller.mask == 022);
 	CHECK(caller.session_group_count == 2 && caller.session_groups[0] == 1001 && caller.session_groups[1] == 82);
-	CHECK(caller.terminal == 0x8803U && caller.session == 77);
+	CHECK(caller.terminal == 0x8803U && caller.session == 77 && caller.parent == 498);
 	CHECK(caller.terminal_error == 0);
 	CHECK(handlers[SIGPIPE] == SIG_IGN);
 	for (number = 1; number < NSIG; number++) {
@@ -219,7 +219,7 @@ test_prepare(void)
 	test_answer_pid = 501;
 	CHECK(process_prepare(&caller) == 0);
 	environ = saved;
-	CHECK(caller.terminal == 0U && caller.session == 0);
+	CHECK(caller.terminal == 0U && caller.session == 0 && caller.parent == 0);
 	CHECK(caller.terminal_error == EIO);
 
 	/* A kernel that cannot be asked: none, and why. */
@@ -488,6 +488,7 @@ test_ioctl(int descriptor, unsigned long request, ...)
 	info->struct_size = sizeof(*info);
 	info->has_controlling_terminal = 0x8803U;
 	info->session = 77;
+	info->ppid = 498;
 	return 0;
 }
 

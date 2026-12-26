@@ -51,6 +51,8 @@ cat > "$out/include/flow-stand-ins.h" <<'EOF' || exit 2
 extern const char *sudo_test_group_file;
 extern const char *sudo_test_memory;
 extern uid_t sudo_test_owner;
+extern const char *sudo_test_sudoers;
+extern const char *sudo_test_repair;
 int test_clock_gettime(clockid_t, struct timespec *);
 int test_getpwnam_r(const char *, struct passwd *, char *, size_t, struct passwd **);
 int test_getpwuid_r(uid_t, struct passwd *, char *, size_t, struct passwd **);
@@ -88,9 +90,11 @@ int test_gethostname(char *, size_t);
 EOF
 flow="$flags -I$out/include -DACCOUNT_GROUP_FILE=sudo_test_group_file"
 flow="$flow -DREMEMBER_DIRECTORY=sudo_test_memory -DREMEMBER_OWNER=sudo_test_owner"
+flow="$flow -DSUDOERS_PATH=sudo_test_sudoers -DSUDOERS_OWNER=sudo_test_owner -DSUDOERS_REPAIR_PATH=sudo_test_repair"
 objects=
 for source in sudo/main sudo/authenticate sudo/record sudo/options sudo/prompt sudo/environment sudo/command \
-    sudo/groups sudo/remember login/verify common/account; do
+    sudo/groups sudo/remember sudo/sudoers-read sudo/sudoers-parse sudo/sudoers-match sudo/sudoers-list \
+    login/verify common/account; do
 	object=$out/flow-$(echo "$source" | tr / -).o
 	renamed=
 	[ "$source" = sudo/main ] && renamed=-Dmain=sudo_main
