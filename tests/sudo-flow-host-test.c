@@ -1347,6 +1347,14 @@ test_passkey(void)
 	CHECK(RUN("-k", "--passkey", "true") == 1);
 	CHECK_TEXT(events, keyed);
 
+	/* -k with the key signs in and writes no memory, for a command and for -v. */
+	memory_clear();
+	CHECK(RUN("-k", "--passkey", "true") == 1);
+	CHECK_TEXT(events, keyed);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("-k", "-v", "--passkey") == 0);
+	CHECK(!memory_has(4242));
+
 	/* -n asks neither. */
 	memory_clear();
 	test_passkey_calls = 0;
