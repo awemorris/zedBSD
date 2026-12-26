@@ -49,6 +49,7 @@ $CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o
 # The ed whose calls in main.c are the test's (see text-regex-tools-host-ed.c).
 STAND_IN="-Dopen=ed_test_open -Dlseek=ed_test_lseek -Dfcntl=ed_test_fcntl -Dfstat=ed_test_fstat"
 STAND_IN="$STAND_IN -Dftruncate=ed_test_ftruncate -Dfsync=ed_test_fsync -Dclose=ed_test_close -Dferror=ed_test_ferror"
+STAND_IN="$STAND_IN -Ded_buffer_insert=ed_test_buffer_insert"
 $CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ED_SOURCE" -o "$WORK/ed-main.o" || exit 2
 $CC -std=c11 $SAN -D_GNU_SOURCE -c "$ROOT/tests/text-regex-tools-host-ed.c" -o "$WORK/ed-stand-in.o" || exit 2
 $CC -std=c11 $SAN $INCLUDES $RENAME "$WORK/ed-main.o" "$WORK/ed-stand-in.o" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed-test" -lm || exit 2
@@ -353,6 +354,15 @@ check ed-read-closed 9 "$( (ulimit -n 20; { i=0; while [ $i -lt 40 ]; do echo 'r
 check ed-read-failed '?
 ?
 漢é' "$(printf 'r e1\nq\n2p\nQ\n' | run_at ferror INT)"
+
+# Lines inserted by a or i before a failure stay, and count as a change.
+check ed-append-partial-fail '?
+?
+first' "$(printf 'a\nfirst\nsecond\nq\n1p\nQ\n' | run_at fail-insert-2 INT)"
+check ed-insert-partial-fail '9
+?
+?
+first' "$(printf '1i\nfirst\nsecond\nq\n1p\nQ\n' | run_at fail-insert-4 INT e1)"
 
 # A pipe whose reader is gone fails the write and not ed; SIGPIPE is as it was after it.
 seq 20000 >big
@@ -673,12 +683,123 @@ check_awk_rs_nul() {
 check_awk_rs_nul utf8
 check utf8-awk-rs-nul-mb "$(printf '[漢\000|、][é|]' | hex)" "$(printf '漢\000、é' | run awk -v RS='[,、]+' "$records" | hex)"
 
+# ed: embedded NUL bytes survive reading, printing, matching, substitution,
+# global commands, undo, and writing.
+check_ed_nul() {
+	tag=$1
+
+	# Read and write back preserves embedded NUL bytes byte-for-byte.
+	printf 'w ed-nul-out\nq\n' | run ed -s nul-after
+	check "$tag-ed-nul-roundtrip-after" "$(hex <nul-after)" "$(hex <ed-nul-out)"
+	printf 'w ed-nul-out\nq\n' | run ed -s nul-two
+	check "$tag-ed-nul-roundtrip-two" "$(hex <nul-two)" "$(hex <ed-nul-out)"
+	printf 'w ed-nul-out\nq\n' | run ed -s nul-start
+	check "$tag-ed-nul-roundtrip-start" "$(hex <nul-start)" "$(hex <ed-nul-out)"
+	printf 'w ed-nul-out\nq\n' | run ed -s nul-end
+	check "$tag-ed-nul-roundtrip-end" "$(hex <nul-end)" "$(hex <ed-nul-out)"
+
+	# p and n write all bytes including embedded NULs.
+	check "$tag-ed-nul-print" "$(hex <nul-after)" "$(printf '1p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-number" "$(printf '1\tbar\000foo\n' | hex)" "$(printf '1n\nQ\n' | run ed -s nul-after | hex)"
+
+	# a, i, c accept embedded NULs; a dot followed by NUL does not end input.
+	check "$tag-ed-nul-append-dot" "$(printf '.\000keep\na\000b\n' | hex)" "$(printf 'a\n.\000keep\na\000b\n.\n1,2p\nQ\n' | run ed -s | hex)"
+	check "$tag-ed-nul-insert" "$(printf 'x\000y\nbar\000foo\n' | hex)" "$(printf '1i\nx\000y\n.\n,p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-change" "$(printf 'new\000val\n' | hex)" "$(printf '1c\nnew\000val\n.\n1p\nQ\n' | run ed -s nul-after | hex)"
+
+	# r reads a file with NULs into the buffer; u preserves NULs both ways.
+	check "$tag-ed-nul-read" "$(printf 'bar\000foo\na\000\000foo\n' | hex)" "$(printf 'r nul-two\n,p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-undo" "$(printf 'bar\000foo\nbar\000baz\n' | hex)" "$(printf '1s/foo/baz/\nu\n1p\nu\n1p\nQ\n' | run ed -s nul-after | hex)"
+
+	# Forward and backward search across embedded NULs and anchors.
+	check "$tag-ed-nul-search-fwd" "$(hex <nul-after)" "$(printf '/foo/p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-search-back" "$(hex <nul-after)" "$(printf '?foo?p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-search-dot" "$(hex <nul-two)" "$(printf '/a..f/p\nQ\n' | run ed -s nul-two | hex)"
+	check "$tag-ed-nul-search-bol-miss" '?' "$(printf '/^foo/p\nQ\n' | run ed -s nul-after)"
+	check "$tag-ed-nul-search-eol-hit" "$(hex <nul-after)" "$(printf '/foo$/p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-search-eol-miss" '?' "$(printf '/foo$/p\nQ\n' | run ed -s nul-end)"
+
+	# Substitution before, after, across NULs, with &/backrefs and empty matches.
+	check "$tag-ed-nul-sub-after" "$(printf 'bar\000baz\n' | hex)" "$(printf '1s/foo/baz/\n1p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-sub-both" "$(printf 'X\000X\n' | hex)" "$(printf '1s/foo/X/g\n1p\nQ\n' | run ed -s nul-both | hex)"
+	check "$tag-ed-nul-sub-tail" "$(printf 'X\000foo\n' | hex)" "$(printf '1s/bar/X/\n1p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-sub-backref" "$(printf '[bar\000foo]\n' | hex)" "$(printf '1s/\\(bar.foo\\)/[\\1]/\n1p\nQ\n' | run ed -s nul-after | hex)"
+	check "$tag-ed-nul-sub-empty" "$(printf 'XaX\000XbX\n' | hex)" "$(printf 'a\na\000b\n.\n1s/x*/X/g\n1p\nQ\n' | run ed -s | hex)"
+
+	# g and v match across embedded NULs.
+	printf 'bar\000foo\nno\000hit\na\000\000foo\n' >ed-nul-lines
+	check "$tag-ed-nul-global-p" "$(printf 'bar\000foo\na\000\000foo\n' | hex)" "$(printf 'g/foo/p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-global-v" "$(printf 'no\000hit\n' | hex)" "$(printf 'v/foo/p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-global-s" "$(printf 'bar\000Z\nno\000hit\na\000\000Z\n' | hex)" "$(printf 'g/foo/s/foo/Z/\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-global-d" "$(printf 'no\000hit\n' | hex)" "$(printf 'g/foo/d\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+
+	# Random files with NULs, long lines, and with/without trailing newline.
+	check "$tag-ed-nul-random-roundtrip" ok "$(/usr/bin/python3 - "$BIN/ed" <<'PY'
+import os, random, subprocess, sys
+
+ed = sys.argv[1]
+rng = random.Random(20261227)
+
+for case in range(12):
+    lines = []
+    nlines = rng.randint(1, 20)
+    for idx in range(nlines):
+        if idx == 0 and case % 3 == 0:
+            length = rng.randint(4096, 12000)
+        else:
+            length = rng.randint(0, 128)
+        buf = bytearray()
+        for _ in range(length):
+            r = rng.randrange(16)
+            if r == 0:
+                buf.append(0)
+            else:
+                b = rng.randrange(1, 256)
+                if b == 10:
+                    b = 65
+                buf.append(b)
+        lines.append(bytes(buf))
+    trailing_nl = (case % 2 == 0)
+    data = b"\n".join(lines) + (b"\n" if trailing_nl else b"")
+    inp = "ed-rand-%d.in" % case
+    out = "ed-rand-%d.out" % case
+    with open(inp, "wb") as f:
+        f.write(data)
+    proc = subprocess.run(
+        [ed, inp],
+        input=("w %s\nq\n" % out).encode("ascii"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print("FAIL rc=%d case=%d" % (proc.returncode, case))
+        sys.exit(0)
+    expected = data if trailing_nl else (data + b"\n")
+    want_counts = ("%d\n%d\n" % (len(data), len(expected))).encode("ascii")
+    if proc.stdout != want_counts:
+        print("FAIL counts case=%d want=%r got=%r" % (case, want_counts, proc.stdout))
+        sys.exit(0)
+    with open(out, "rb") as f:
+        got = f.read()
+    if got != expected:
+        print("FAIL bytes case=%d len_want=%d len_got=%d" % (case, len(expected), len(got)))
+        sys.exit(0)
+print("ok")
+PY
+)"
+}
+check_ed_nul utf8
+check utf8-ed-nul-mb-search "$(hex <nul-utf8)" "$(printf '/é/p\nQ\n' | run ed -s nul-utf8 | hex)"
+check utf8-ed-nul-mb-sub "$(printf '漢\000X\n' | hex)" "$(printf '1s/é/X/\n1p\nQ\n' | run ed -s nul-utf8 | hex)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check_grep_nul c
 check_sed_nul c
 check_awk_match_nul c
 check_awk_rs_nul c
+check_ed_nul c
 check c-awk-match-nul-mb "$(printf '5 5 6|5 6 あい|5 3 あ|8 3 い' | hex)" "$(run awk '{r=match($0,/(あ)(い)/,a); printf "%d %d %d|%d %d %s|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1], a[2,"start"], a[2,"length"], a[2]}' awk-nul-utf8 | hex)"
 check c-sed-dot XXXXX "$(echo '漢é' | run sed 's/./X/g')"
 check c-grep-w '漢a' "$(echo '漢a' | run grep -w a)"

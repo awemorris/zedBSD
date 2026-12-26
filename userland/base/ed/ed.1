@@ -10,6 +10,7 @@ When a file has been read, at the start or by \fBr\fR, and when \fBw\fR has writ
 It counts bytes, not characters, and includes the newlines.
 If the last line of a file that is read has no newline, the count is that of the file, without the newline that \fBw\fR will add.
 Nothing is counted for a read or a write that fails.
+Lines may contain NUL bytes, which are kept when read, printed, matched, substituted, and written.
 .PP
 \fBw\fR writes into the file itself: an existing file is truncated and keeps its owner, mode and links, and a new one gets the mode that the \fBumask\fR allows.
 A file that cannot be opened for writing is not changed.
