@@ -1488,6 +1488,7 @@ int kl_system_account_key_reset(struct kl_system *system, const char *password, 
 int kl_system_account_key_cancel(struct kl_system *system);
 int kl_system_account_replugged(struct kl_system *system, uint32_t *request);
 unsigned kl_system_account_key_removed(const struct kl_system *system);
+int kl_system_account_key_enrolled(const struct kl_system *system, unsigned *kind, char *name, size_t size);
 
 /*
  * Whether the user's security key asks its PIN to sign in (key_pin 1) and its

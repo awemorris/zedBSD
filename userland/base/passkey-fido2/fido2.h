@@ -27,7 +27,7 @@
  *   touch                          the key waits for the user's touch
  *   probe ID AUTH-DATA SIG         a key's silent answer for the parent to check
  *   assertion ID AUTH-DATA SIG     the chosen key's answer (hexadecimal)
- *   made AUTH-DATA                 a new credential's authenticator data
+ *   made CARD,INDEX AUTH-DATA      a new credential's device and authenticator data
  *   info N,CARD,INDEX,PIN,RETRIES,MIN  how many keys, and the one key: a
  *                                  card or a USB key, its place, whether
  *                                  it has a PIN, its retries, its PIN's
@@ -157,6 +157,8 @@ struct fido2_message {
 	unsigned info_min;
 	unsigned held;
 	unsigned owner_card;
+	unsigned made_card;
+	unsigned made_index;
 	uint8_t id[PK_CREDENTIAL_ID_MAX];
 	size_t id_size;
 	uint8_t auth_data[PK_AUTH_DATA_MAX];

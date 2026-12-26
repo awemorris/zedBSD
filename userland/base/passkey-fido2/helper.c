@@ -765,9 +765,12 @@ helper_make(
 		return;
 	}
 
-	/* The authenticator data as the key gave it (passkey-fido2 reads it again). */
+	/* The authenticator data as the key gave it, with whether it is a card and its slot or USB index. */
 	(void)fido2_hex_encode(made.auth_data, made.auth_data_size, auth_data, sizeof(auth_data));
-	(void)snprintf(line, sizeof(line), "made %s", auth_data);
+	if (key.card >= 0)
+		(void)snprintf(line, sizeof(line), "made 1,%d %s", key.card, auth_data);
+	else
+		(void)snprintf(line, sizeof(line), "made 0,0 %s", auth_data);
 	helper_send(line);
 }
 

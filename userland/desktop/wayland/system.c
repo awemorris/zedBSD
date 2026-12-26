@@ -1191,9 +1191,11 @@ kwl_system_pin_answer(
 	struct kwl_client *client;
 	struct kwl_object *object;
 	struct system_devices_wait *wait;
-	unsigned char payload[64];
+	unsigned char payload[128];
+	char enrolled_name[KL_BACKEND_KEY_NAME];
 	const char *reason;
 	size_t offset;
+	unsigned enrolled_kind;
 	unsigned kind;
 
 	/* Only a change that waits takes it. */
@@ -1223,6 +1225,18 @@ kwl_system_pin_answer(
 			offset = system_put_word(payload, 0U, wait->number);
 			offset = system_put_word(payload, offset, kl_backend_session_key_removed(server->backend));
 			(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_REMOVED, payload, offset);
+		}
+
+		/* A key's registration: transport kind and product name when reported by the backend. */
+		if (kind == SYSTEM_PIN_CHANGE && error == 0 && object->version >= KL_SYSTEM_SINCE_KEY_ADDED) {
+			enrolled_kind = 0U;
+			enrolled_name[0] = '\0';
+			if (kl_backend_session_key_enrolled(server->backend, &enrolled_kind, enrolled_name, sizeof(enrolled_name))) {
+				offset = system_put_word(payload, 0U, wait->number);
+				offset = system_put_word(payload, offset, enrolled_kind);
+				offset = system_put_string(payload, offset, enrolled_name);
+				(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_ADDED, payload, offset);
+			}
 		}
 
 		/* A refusal's word first, then the result. */

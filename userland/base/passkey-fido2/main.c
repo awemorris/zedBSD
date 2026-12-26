@@ -122,6 +122,7 @@ static int main_helper_account(uid_t *uid, gid_t *gid);
 static int main_auth(const char *name, uid_t uid, char *pin, int unlock, int optional, int fresh_card);
 static int main_probe_verify(void *context, const struct fido2_message *message);
 static int main_enroll(const char *name, uid_t uid, const char *label, char *pin);
+static void main_clean_name(const char *raw, char *out, size_t capacity);
 static int main_remove(const char *name, uid_t uid, const char *id);
 static int main_change(const char *name, const char *field, const char *added);
 static int main_run(const struct fido2_job *job, struct fido2_message *message);
@@ -731,7 +732,11 @@ main_enroll(
 	char cose_key[FIDO2_BASE64_MAX];
 	char date[16];
 	char line[MAIN_LINE_MAX];
-	char extra[FIDO2_BASE64_MAX + 8U];
+	char device_name[64];
+	char name_hex[129];
+	char extra[FIDO2_BASE64_MAX + 160U];
+	const char *kind;
+	const char *raw_name;
 	size_t index;
 	int usable;
 	int valid;
@@ -810,9 +815,66 @@ main_enroll(
 	if (error != 0)
 		return main_fail("internal");
 
-	/* Succeeded: the new key's ID. */
-	(void)snprintf(extra, sizeof(extra), "id=%s", id);
+	/* Succeeded: the new key's ID, transport kind, and sanitized product name (USB). */
+	kind = "usb";
+	raw_name = "";
+	if (message.made_card != 0U) {
+		kind = "nfc";
+	} else if (message.made_index < PK_OS_DEVICES_MAX) {
+		raw_name = main_devices.names[message.made_index];
+	}
+	main_clean_name(raw_name, device_name, sizeof(device_name));
+	if (device_name[0] != '\0') {
+		(void)fido2_hex_encode((const uint8_t *)device_name, strlen(device_name), name_hex, sizeof(name_hex));
+		(void)snprintf(extra, sizeof(extra), "id=%s kind=%s name=%s", id, kind, name_hex);
+	} else {
+		(void)snprintf(extra, sizeof(extra), "id=%s kind=%s", id, kind);
+	}
 	return main_ok(uid, extra);
+}
+
+/* Copies a device product name without ASCII control bytes, cut on a UTF-8 boundary. */
+static void
+main_clean_name(
+	const char *raw,
+	char *out,
+	size_t capacity)
+{
+	size_t used;
+	size_t pos;
+	size_t need;
+	unsigned char byte;
+
+	/* Nothing to write into a zero-sized buffer. */
+	if (capacity == 0U)
+		return;
+	used = 0U;
+	if (raw != NULL) {
+		while (*raw != '\0' && used + 1U < capacity) {
+			byte = (unsigned char)*raw++;
+			if (byte < 0x20U || byte == 0x7fU)
+				continue;
+			out[used++] = (char)byte;
+		}
+	}
+
+	/* Drop any incomplete trailing UTF-8 sequence. */
+	if (used > 0U && ((unsigned char)out[used - 1U] & 0x80U) != 0U) {
+		pos = used - 1U;
+		while (pos > 0U && ((unsigned char)out[pos] & 0xC0U) == 0x80U)
+			pos--;
+		byte = (unsigned char)out[pos];
+		need = 0U;
+		if ((byte & 0xE0U) == 0xC0U)
+			need = 2U;
+		else if ((byte & 0xF0U) == 0xE0U)
+			need = 3U;
+		else if ((byte & 0xF8U) == 0xF0U)
+			need = 4U;
+		if (need == 0U || used - pos < need)
+			used = pos;
+	}
+	out[used] = '\0';
 }
 
 /* Removes one of the account's keys by its ID or its reference (passkey_record_ref, Settings' list). */
