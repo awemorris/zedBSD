@@ -190,7 +190,6 @@ static int frame_load_media(const char *type);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
-static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
 static int frame_load_waiting(struct page *page, const struct frame_load *load, struct bind_window *window);
@@ -3077,7 +3076,7 @@ frame_load_activate(
 			}
 			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding, choice.shown ? &choice : NULL);
 		} else {
-			error = frame_load_xml_scripts(window);
+			error = page_xml_scripts_run(window, window->document, frame_load_inline, window);
 		}
 
 		/* Once parsed the document is interactive, and its deferred scripts and modules run before its DOMContentLoaded. */
@@ -3938,81 +3937,6 @@ frame_load_inline(
 		return error;
 
 	/* Succeeded: this inline script completed through the actual interpreter. */
-	return 0;
-}
-
-/*
- * Runs only actual lowercase HTML-namespace classic scripts from the fully validated native XML tree, and gives the window the
- * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
- */
-static int
-frame_load_xml_scripts(
-	struct bind_window *window)
-{
-	struct dom_node *walk;
-	struct dom_element *element;
-	struct vm_cell *root;
-	int script;
-	int meta;
-	int inert;
-	int module;
-	int error;
-
-	/* A saved traversal node remains precise while a preceding script mutates the tree. */
-	root = NULL;
-	error = vm_heap_add_root(window->realm->heap, &root);
-	if (error != 0)
-		return error;
-
-	/* Native namespace and exact local spelling determine eligibility, never test identity or tag folding. */
-	walk = window->document->node.first_child;
-	while (walk != NULL && !window->detached) {
-		root = &walk->cell;
-		script = 0;
-		meta = 0;
-		if (walk->type == DOM_ELEMENT) {
-			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML) {
-				script = vm_string_equal_ascii(element->local_name, "script");
-				meta = vm_string_equal_ascii(element->local_name, "meta");
-
-				/* One an earlier script inserted or moved here has been started already, and does not run again. */
-				if ((walk->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
-					script = 0;
-
-				/* What a template holds is inert: goes on after its last descendant. */
-				inert = vm_string_equal_ascii(element->local_name, "template");
-				while (inert && walk->last_child != NULL)
-					walk = walk->last_child;
-			}
-		}
-
-		/* Compute and retain the following native node before actual script callbacks. */
-		walk = bind_following(walk, &window->document->node);
-		if (walk != NULL)
-			root = &walk->cell;
-
-		/* A script runs as the HTML parser of a frame runs one (which a policy asks), its file or its text; a module does not run here. */
-		module = 0;
-		if (script)
-			module = page_script_module(element);
-		error = 0;
-		if (script && !module) {
-			element->node.flags |= DOM_NODE_PARSER_CREATED;
-			error = frame_load_inline(window, element, 1U, 1U);
-		} else if (meta) {
-			error = bind_csp_meta(window, element);
-		}
-		if (error != 0) {
-			vm_heap_remove_root(window->realm->heap, &root);
-			return error;
-		}
-	}
-
-	/* The active realm root protects the current script; release traversal ownership after callbacks. */
-	vm_heap_remove_root(window->realm->heap, &root);
-
-	/* Succeeded: only validated namespace-eligible classic scripts executed. */
 	return 0;
 }
 

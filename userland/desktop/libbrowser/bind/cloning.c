@@ -129,8 +129,13 @@ clone_shallow(
 		copy_element->namespace_uri = element->namespace_uri;
 
 		/* A script copy keeps whether the script has started, so a copy of a run or inert script never runs. */
-		if (dom_element_is(source, DOM_NS_HTML, DOM_TAG_SCRIPT) || dom_element_is(source, DOM_NS_SVG, DOM_TAG_SCRIPT))
+		if (dom_element_is(source, DOM_NS_HTML, DOM_TAG_SCRIPT) || dom_element_is(source, DOM_NS_SVG, DOM_TAG_SCRIPT)) {
 			copy->flags |= source->flags & DOM_NODE_SCRIPT_STARTED;
+
+			/* One the parser made and has not given up on is the parser's to run, so its copy never runs. */
+			if ((source->flags & DOM_NODE_PARSER_CREATED) != 0)
+				copy->flags |= DOM_NODE_SCRIPT_STARTED;
+		}
 
 		/* Native attributes preserve exact identity independently of script expandos. */
 		for (index = 0; index < element->attribute_count; index++) {
