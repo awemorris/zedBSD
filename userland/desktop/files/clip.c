@@ -28,7 +28,7 @@
 /* The largest clipboard read. */
 #define CLIP_MAX		(1024U * 1024U)
 
-static void clip_path(char *path, size_t size);
+static int clip_path(char *path, size_t size);
 
 /*
  * Puts paths on the clipboard, to be copied or moved (cut) at the paste.
@@ -46,11 +46,23 @@ fm_clip_set(
 	const char *word;
 	FILE *file;
 	size_t index;
+	int written;
+	int error;
 	int status;
 
+	/* Validates every path length before touching the clipboard file. */
+	for (index = 0; index < count; index++) {
+		if (strlen(paths[index]) >= FM_OPS_PATH_MAX)
+			return ENAMETOOLONG;
+	}
+
 	/* A new file beside the clipboard. */
-	clip_path(path, sizeof(path));
-	snprintf(temporary, sizeof(temporary), "%s.new", path);
+	error = clip_path(path, sizeof(path));
+	if (error != 0)
+		return error;
+	written = snprintf(temporary, sizeof(temporary), "%s.new", path);
+	if (written < 0 || (size_t)written >= sizeof(temporary))
+		return ENAMETOOLONG;
 	file = fopen(temporary, "w");
 	if (file == NULL)
 		return errno;
@@ -97,6 +109,7 @@ fm_clip_get(
 	char **grown;
 	FILE *file;
 	size_t length;
+	int error;
 	int match;
 
 	/* Nothing yet. */
@@ -105,7 +118,9 @@ fm_clip_get(
 	*count = 0;
 
 	/* The clipboard, if there is one. */
-	clip_path(path, sizeof(path));
+	error = clip_path(path, sizeof(path));
+	if (error != 0)
+		return error;
 	file = fopen(path, "r");
 	if (file == NULL)
 		return 0;
@@ -163,10 +178,12 @@ void
 fm_clip_clear(void)
 {
 	char path[FM_OPS_PATH_MAX];
+	int error;
 
 	/* The file goes. */
-	clip_path(path, sizeof(path));
-	(void)unlink(path);
+	error = clip_path(path, sizeof(path));
+	if (error == 0)
+		(void)unlink(path);
 }
 
 /*
@@ -185,21 +202,29 @@ fm_paths_free(
 	free(paths);
 }
 
-/* Writes the clipboard's path. */
-static void
+/* Writes the clipboard's path; returns ENAMETOOLONG if it does not fit. */
+static int
 clip_path(
 	char *path,
 	size_t size)
 {
 	const char *runtime;
+	int written;
 
 	/* In the runtime folder, or else in /tmp by the user's number. */
 	runtime = getenv("XDG_RUNTIME_DIR");
-	if (runtime != NULL && runtime[0] == '/') {
-		snprintf(path, size, "%s/files.clipboard", runtime);
-		return;
+	if (runtime != NULL && runtime[0] == '/')
+		written = snprintf(path, size, "%s/files.clipboard", runtime);
+	else
+		written = snprintf(path, size, "/tmp/files-%lu.clipboard", (unsigned long)getuid());
+
+	/* Refuses a truncated clipboard path. */
+	if (written < 0 || (size_t)written >= size) {
+		if (size > 0U)
+			path[0] = '\0';
+		return ENAMETOOLONG;
 	}
 
-	/* No runtime folder. */
-	snprintf(path, size, "/tmp/files-%lu.clipboard", (unsigned long)getuid());
+	/* Succeeded: clipboard path fits. */
+	return 0;
 }

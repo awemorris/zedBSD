@@ -371,8 +371,9 @@ places_favorites(
 
 	/* Without one, the usual folders. */
 	for (index = 0; index < sizeof(places_folders) / sizeof(places_folders[0]); index++) {
-		/* Retains the existing bounded path policy for each default favorite folder. */
-		(void)snprintf(path, sizeof(path), "%s/%s", home, places_folders[index].name);
+		/* Skips default favorite folders whose joined path does not fit. */
+		if (fm_path_join(path, sizeof(path), home, places_folders[index].name) != 0)
+			continue;
 		places_add_folder(places, path, home);
 	}
 
@@ -400,8 +401,9 @@ places_add_folder(
 	/* The icon of a usual folder, else a folder's. */
 	icon = KL_ICON_FOLDER_LINE;
 	for (index = 0; index < sizeof(places_folders) / sizeof(places_folders[0]); index++) {
-		/* Default-folder identity uses the existing bounded home-relative path spelling. */
-		(void)snprintf(usual, sizeof(usual), "%s/%s", home, places_folders[index].name);
+		/* Skips default-folder comparison if the joined path does not fit. */
+		if (fm_path_join(usual, sizeof(usual), home, places_folders[index].name) != 0)
+			continue;
 		match = strcmp(usual, path);
 		if (match == 0)
 			icon = places_folders[index].icon;
@@ -409,7 +411,8 @@ places_add_folder(
 
 	/* The place, named as the folder is. */
 	location.kind = FM_LOCATION_FOLDER;
-	(void)snprintf(location.path, sizeof(location.path), "%s", path);
+	if (fm_path_copy(location.path, sizeof(location.path), path) != 0)
+		return;
 	label = fm_location_name(&location, home);
 	place = places_add(places, FM_SECTION_FAVORITES, icon, label, FM_LOCATION_FOLDER, path);
 	if (place == NULL)

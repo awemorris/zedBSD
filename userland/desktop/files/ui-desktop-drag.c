@@ -498,7 +498,10 @@ drop_find(
 	/* The target: the folder item, or the desktop's folder. */
 	app->drag_target = FM_DRAG_FOLDER;
 	if (desk->drop_item >= 0) {
-		snprintf(app->drag_folder, sizeof(app->drag_folder), "%s", tab->listing.entries[desk->drop_item].path);
+		if (fm_path_copy(app->drag_folder, sizeof(app->drag_folder), tab->listing.entries[desk->drop_item].path) != 0) {
+			app->drag_target = FM_DRAG_NONE;
+			desk->drop_item = -1;
+		}
 	} else {
 		drop_folder_path(app, app->drag_folder, sizeof(app->drag_folder));
 	}

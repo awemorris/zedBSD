@@ -248,7 +248,7 @@ static int font_chain_bold(const struct text_system *system, const struct text_c
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, int weight, int italic);
-static int font_first_available(struct text_system *system, const struct text_composite *composite, int weight, struct text_font *font);
+static int font_first_available(struct text_system *system, const struct text_composite *composite, int weight, struct text_font *font, int *waiting);
 static int font_chain_varies(const struct text_system *system, const struct text_font *font);
 static int font_chain_add(struct text_system *system, const struct text_chain *chain);
 static int font_face_bold(const struct text_system *system, const struct text_font *font);
@@ -1263,6 +1263,7 @@ font_select_families(
 	int composite;
 	int entry;
 	int chosen;
+	int waiting;
 	int added;
 	int drawn;
 
@@ -1305,12 +1306,13 @@ font_select_families(
 	if (chain.count == 0)
 		return 0;
 
-	/* The first available face, from the first composite that has a member for the space; a generic family before it keeps the default face. */
+	/* The first available face, from the first composite that has an open member for the space; a generic family before it keeps the default face. */
 	chosen = 0;
+	waiting = 0;
 	for (entry = 0; entry < chain.count && !chosen; entry++) {
 		if (chain.composites[entry] == TEXT_CHAIN_DEFAULT)
 			break;
-		chosen = font_first_available(system, &system->composites[chain.composites[entry]], chain.weights[entry], font);
+		chosen = font_first_available(system, &system->composites[chain.composites[entry]], chain.weights[entry], font, &waiting);
 	}
 
 	/* The chain, the one the system has or a new one; without room, the font stays its default face. */
@@ -1380,17 +1382,20 @@ font_family_composite(
 }
 
 /*
- * Makes a composite's first available face the font's face: the last
- * declared member that has the space and has not failed, once it is open
- * (until then it is made wanted and the font's face stays).  Reports
- * whether the composite has such a member.
+ * Makes a composite's first open face the font's face: the last declared
+ * member that has the space and is open.  When an earlier member is not open
+ * yet and nothing is awaited yet, that member is made wanted and *waiting is
+ * set so later composites are not fetched while it loads, while still allowing
+ * an already-open later composite to supply fallback metrics.  Reports whether
+ * an open face was chosen.
  */
 static int
 font_first_available(
 	struct text_system *system,
 	const struct text_composite *composite,
 	int weight,
-	struct text_font *font)
+	struct text_font *font,
+	int *waiting)
 {
 	struct text_family *member;
 	int index;
@@ -1405,17 +1410,19 @@ font_first_available(
 		if (!font_range_contains(member, 0x20U))
 			continue;
 
-		/* It gives the font's face once it is open; until then it is wanted. */
-		if (member->state != TEXT_DECLARED_LOADED)
-			font_want(system, (int)(member - system->families));
+		/* An open member gives the font's face; an unloaded one is wanted only when no earlier member is awaited. */
 		if (member->state == TEXT_DECLARED_LOADED) {
 			font->face = font_member_face(system, member, weight);
 			member->used = 1;
+			return 1;
 		}
-		return 1;
+		if (*waiting == 0) {
+			font_want(system, (int)(member - system->families));
+			*waiting = 1;
+		}
 	}
 
-	/* No member has the space. */
+	/* No open member has the space. */
 	return 0;
 }
 
@@ -2840,10 +2847,6 @@ font_find(
 				*bold = font_chain_bold(system, chain, entry, *face_index);
 				return index;
 			}
-
-			/* A composite whose member is on its way is waited for: the later composites are not asked for meanwhile. */
-			if (*waiting != 0)
-				break;
 		}
 	} else if (font->face >= TEXT_FACE_WEB) {
 		/* A run of a web font's glyphs (a drawing's) draws from it first, as the page chose it. */
@@ -3087,9 +3090,11 @@ font_composite_find(
 		if (!font_range_contains(member, code_point))
 			continue;
 
-		/* A member not fetched yet is asked for and passed by, and one on its way is passed by: the first is waited for. */
-		if (member->state == TEXT_DECLARED_UNLOADED)
-			font_want(system, (int)(member - system->families));
+		/* A member not fetched yet is asked for only when no earlier member is already awaited. */
+		if (member->state == TEXT_DECLARED_UNLOADED) {
+			if (*waiting == 0)
+				font_want(system, (int)(member - system->families));
+		}
 		if (member->state != TEXT_DECLARED_LOADED) {
 			if (*waiting == 0 && member->state != TEXT_DECLARED_FAILED)
 				*waiting = (int)(member - system->families) + 1;

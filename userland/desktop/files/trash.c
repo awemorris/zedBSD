@@ -59,12 +59,12 @@ static const char *const trash_system_trees[] = {
 #define TRASH_INFO_MAX		8192
 
 static int trash_mkdir(const char *path);
-static void trash_mkdir_parents(const char *path);
+static int trash_mkdir_parents(const char *path);
 static int trash_hex(int character);
 static void trash_escape(const char *path, char *escaped, size_t size);
 static int trash_unescape(const char *escaped, char *path, size_t size);
 static int trash_make_folders(const char *trash);
-static void trash_parent(const char *path, char *parent, size_t size);
+static int trash_parent(const char *path, char *parent, size_t size);
 static const char *trash_base(const char *path);
 static int trash_topdir(const char *trash, char *topdir, size_t size);
 static int trash_mount_top(const char *item, char *topdir, size_t size);
@@ -92,20 +92,37 @@ fm_trash_path(
 	char folder[FM_OPS_PATH_MAX];
 	const char *data;
 	const char *home;
+	int written;
 	int error;
 
 	/* $XDG_DATA_HOME/Trash, or ~/.local/share/Trash. */
 	data = getenv("XDG_DATA_HOME");
 	home = getenv("HOME");
 	if (data != NULL && data[0] == '/') {
-		trash_mkdir_parents(data);
-		snprintf(path, size, "%s/Trash", data);
+		written = snprintf(path, size, "%s/Trash", data);
+		if (written < 0 || (size_t)written >= size || (size_t)written + 6U >= FM_OPS_PATH_MAX) {
+			if (size > 0U)
+				path[0] = '\0';
+			return ENAMETOOLONG;
+		}
+		error = trash_mkdir_parents(data);
+		if (error != 0)
+			return error;
 	} else if (home != NULL && home[0] != '\0') {
-		snprintf(folder, sizeof(folder), "%s/.local", home);
+		written = snprintf(path, size, "%s/.local/share/Trash", home);
+		if (written < 0 || (size_t)written >= size || (size_t)written + 6U >= FM_OPS_PATH_MAX) {
+			if (size > 0U)
+				path[0] = '\0';
+			return ENAMETOOLONG;
+		}
+		written = snprintf(folder, sizeof(folder), "%s/.local", home);
+		if (written < 0 || (size_t)written >= sizeof(folder))
+			return ENAMETOOLONG;
 		(void)trash_mkdir(folder);
-		snprintf(folder, sizeof(folder), "%s/.local/share", home);
+		written = snprintf(folder, sizeof(folder), "%s/.local/share", home);
+		if (written < 0 || (size_t)written >= sizeof(folder))
+			return ENAMETOOLONG;
 		(void)trash_mkdir(folder);
-		snprintf(path, size, "%s/.local/share/Trash", home);
 	} else {
 		return ENOENT;
 	}
@@ -150,7 +167,9 @@ fm_trash_info_read(
 	int written;
 
 	/* The record's text. */
-	snprintf(path, sizeof(path), "%s/info/%s.trashinfo", trash, name);
+	written = snprintf(path, sizeof(path), "%s/info/%s.trashinfo", trash, name);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return ENAMETOOLONG;
 	descriptor = open(path, O_RDONLY);
 	if (descriptor < 0)
 		return errno;
@@ -325,13 +344,17 @@ fm_trash_name(
 			return ENAMETOOLONG;
 
 		/* Taken by a file in the trash. */
-		snprintf(path, sizeof(path), "%s/files/%s", trash, name);
+		written = snprintf(path, sizeof(path), "%s/files/%s", trash, name);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			return ENAMETOOLONG;
 		taken = lstat(path, &status);
 		if (taken == 0)
 			continue;
 
 		/* Or by a record (a stray one counts too). */
-		snprintf(path, sizeof(path), "%s/info/%s.trashinfo", trash, name);
+		written = snprintf(path, sizeof(path), "%s/info/%s.trashinfo", trash, name);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			return ENAMETOOLONG;
 		taken = lstat(path, &status);
 		if (taken == 0)
 			continue;
@@ -510,15 +533,20 @@ trash_mkdir(
 }
 
 /* Makes a folder and the folders above it that are missing (as mkdir -p). */
-static void
+static int
 trash_mkdir_parents(
 	const char *path)
 {
 	char partial[FM_OPS_PATH_MAX];
 	size_t index;
+	int written;
+
+	/* Refuses a path that does not fit before creating any parent folder. */
+	written = snprintf(partial, sizeof(partial), "%s", path);
+	if (written < 0 || (size_t)written >= sizeof(partial))
+		return ENAMETOOLONG;
 
 	/* Each prefix that ends at a slash, then the whole path. */
-	snprintf(partial, sizeof(partial), "%s", path);
 	for (index = 1; partial[index] != '\0'; index++) {
 		if (partial[index] != '/')
 			continue;
@@ -529,6 +557,7 @@ trash_mkdir_parents(
 
 	/* The folder itself. */
 	(void)trash_mkdir(partial);
+	return 0;
 }
 
 /* Reports the value of a hexadecimal digit, or -1. */
@@ -633,6 +662,7 @@ trash_make_folders(
 	const char *trash)
 {
 	char folder[FM_OPS_PATH_MAX + 8];
+	int written;
 	int error;
 
 	/* The trash itself. */
@@ -641,13 +671,17 @@ trash_make_folders(
 		return error;
 
 	/* The folder of the trashed items. */
-	snprintf(folder, sizeof(folder), "%s/files", trash);
+	written = snprintf(folder, sizeof(folder), "%s/files", trash);
+	if (written < 0 || (size_t)written >= sizeof(folder))
+		return ENAMETOOLONG;
 	error = trash_mkdir(folder);
 	if (error != 0)
 		return error;
 
 	/* The folder of their records. */
-	snprintf(folder, sizeof(folder), "%s/info", trash);
+	written = snprintf(folder, sizeof(folder), "%s/info", trash);
+	if (written < 0 || (size_t)written >= sizeof(folder))
+		return ENAMETOOLONG;
 	error = trash_mkdir(folder);
 	if (error != 0)
 		return error;
@@ -657,16 +691,22 @@ trash_make_folders(
 }
 
 /* Writes the folder a path is in ("/" for an item of the root, "." for a bare name). */
-static void
+static int
 trash_parent(
 	const char *path,
 	char *parent,
 	size_t size)
 {
 	char *slash;
+	int written;
 
 	/* The path, cut at its last slash. */
-	snprintf(parent, size, "%s", path);
+	written = snprintf(parent, size, "%s", path);
+	if (written < 0 || (size_t)written >= size) {
+		if (size > 0U)
+			parent[0] = '\0';
+		return ENAMETOOLONG;
+	}
 	slash = strrchr(parent, '/');
 	if (slash == NULL) {
 		/* A bare name is in the current folder. */
@@ -678,6 +718,9 @@ trash_parent(
 		/* Anything else is in the folder before its last slash. */
 		*slash = '\0';
 	}
+
+	/* Succeeded: parent directory written. */
+	return 0;
 }
 
 /* Reports the last part of a path. */
@@ -772,7 +815,9 @@ trash_mount_top(
 			break;
 
 		/* The folder above, and the file system it is on. */
-		trash_parent(current, above, sizeof(above));
+		error = trash_parent(current, above, sizeof(above));
+		if (error != 0)
+			return error;
 		error = stat(above, &status);
 		if (error != 0)
 			return errno;
@@ -786,6 +831,8 @@ trash_mount_top(
 	}
 
 	/* Succeeded: the top of the item's volume. */
+	if (strlen(current) >= size)
+		return ENAMETOOLONG;
 	snprintf(topdir, size, "%s", current);
 	return 0;
 }
@@ -814,15 +861,19 @@ trash_volume(
 	uid = (unsigned long)getuid();
 	root = strcmp(topdir, "/");
 	if (root == 0)
-		snprintf(shared, sizeof(shared), "/.Trash");
+		written = snprintf(shared, sizeof(shared), "/.Trash");
 	else
-		snprintf(shared, sizeof(shared), "%s/.Trash", topdir);
+		written = snprintf(shared, sizeof(shared), "%s/.Trash", topdir);
+	if (written < 0 || (size_t)written >= sizeof(shared))
+		return ENAMETOOLONG;
 
 	/* The user's folder in a shared, sticky .Trash (not a link). */
 	usable = trash_usable(shared, 1);
 	if (usable != 0) {
 		/* The user's folder there, made when missing, and the user's. */
-		snprintf(path, sizeof(path), "%s/%lu", shared, uid);
+		written = snprintf(path, sizeof(path), "%s/%lu", shared, uid);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			return ENAMETOOLONG;
 		error = trash_make_folders(path);
 		usable = 0;
 		if (error == 0)
@@ -839,9 +890,11 @@ trash_volume(
 
 	/* The user's own .Trash-$uid, made when missing. */
 	if (root == 0)
-		snprintf(path, sizeof(path), "/.Trash-%lu", uid);
+		written = snprintf(path, sizeof(path), "/.Trash-%lu", uid);
 	else
-		snprintf(path, sizeof(path), "%s/.Trash-%lu", topdir, uid);
+		written = snprintf(path, sizeof(path), "%s/.Trash-%lu", topdir, uid);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return ENAMETOOLONG;
 	error = trash_make_folders(path);
 	if (error != 0)
 		return error;
@@ -967,6 +1020,7 @@ trash_list_volume(
 	char path[FM_OPS_PATH_MAX + 48];
 	unsigned long uid;
 	int usable;
+	int written;
 	int error;
 	int root;
 
@@ -974,24 +1028,30 @@ trash_list_volume(
 	uid = (unsigned long)getuid();
 	root = strcmp(topdir, "/");
 	if (root == 0)
-		snprintf(shared, sizeof(shared), "/.Trash");
+		written = snprintf(shared, sizeof(shared), "/.Trash");
 	else
-		snprintf(shared, sizeof(shared), "%s/.Trash", topdir);
+		written = snprintf(shared, sizeof(shared), "%s/.Trash", topdir);
+	if (written < 0 || (size_t)written >= sizeof(shared))
+		return 0;
 
 	/* The user's folder in a shared, sticky .Trash, when both are there. */
 	usable = trash_usable(shared, 1);
 	if (usable != 0) {
-		snprintf(path, sizeof(path), "%s/%lu", shared, uid);
-		error = trash_list_volume_add(trashes, count, path);
-		if (error != 0)
-			return error;
+		written = snprintf(path, sizeof(path), "%s/%lu", shared, uid);
+		if (written >= 0 && (size_t)written < sizeof(path)) {
+			error = trash_list_volume_add(trashes, count, path);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* The user's own .Trash-$uid. */
 	if (root == 0)
-		snprintf(path, sizeof(path), "/.Trash-%lu", uid);
+		written = snprintf(path, sizeof(path), "/.Trash-%lu", uid);
 	else
-		snprintf(path, sizeof(path), "%s/.Trash-%lu", topdir, uid);
+		written = snprintf(path, sizeof(path), "%s/.Trash-%lu", topdir, uid);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return 0;
 	error = trash_list_volume_add(trashes, count, path);
 	if (error != 0)
 		return error;
@@ -1041,6 +1101,7 @@ trash_elsewhere(
 	char files[FM_OPS_PATH_MAX + 8];
 	char topdir[FM_OPS_PATH_MAX];
 	int system;
+	int written;
 	int error;
 
 	/* The file system the item is on. */
@@ -1049,7 +1110,9 @@ trash_elsewhere(
 		return errno;
 
 	/* The file system of the home trash's items. */
-	snprintf(files, sizeof(files), "%s/files", home);
+	written = snprintf(files, sizeof(files), "%s/files", home);
+	if (written < 0 || (size_t)written >= sizeof(files))
+		return ENAMETOOLONG;
 	error = stat(files, &home_status);
 	if (error != 0)
 		return errno;

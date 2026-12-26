@@ -141,7 +141,8 @@ fm_home_gather(
 
 	/* The usual folders that exist, with their item counts. */
 	for (index = 0; index < sizeof(home_folders) / sizeof(home_folders[0]); index++) {
-		snprintf(path, sizeof(path), "%.1000s/%s", app->home, home_folders[index].name);
+		if (fm_path_join(path, sizeof(path), app->home, home_folders[index].name) != 0)
+			continue;
 		folder = 0;
 		error = stat(path, &status);
 		if (error == 0)
@@ -175,7 +176,8 @@ fm_home_gather(
 			continue;
 
 		/* The file, and when it was opened. */
-		snprintf(board->recents[board->recent_count].path, sizeof(board->recents[0].path), "%.1023s", home_recent_items[index].path);
+		if (fm_path_copy(board->recents[board->recent_count].path, sizeof(board->recents[0].path), home_recent_items[index].path) != 0)
+			continue;
 		board->recents[board->recent_count].time = (time_t)home_recent_items[index].time;
 		board->recent_count++;
 
@@ -1048,6 +1050,7 @@ home_folders_file(
 	const char *data;
 	const char *home;
 	size_t index;
+	int written;
 
 	/* $XDG_DATA_HOME, or ~/.local/share. */
 	data = getenv("XDG_DATA_HOME");
@@ -1055,9 +1058,14 @@ home_folders_file(
 	if (home == NULL)
 		home = "";
 	if (data != NULL && data[0] == '/')
-		snprintf(folder, sizeof(folder), "%s/files", data);
+		written = snprintf(folder, sizeof(folder), "%s/files", data);
 	else
-		snprintf(folder, sizeof(folder), "%s/.local/share/files", home);
+		written = snprintf(folder, sizeof(folder), "%s/.local/share/files", home);
+	if (written < 0 || (size_t)written >= sizeof(folder)) {
+		if (size > 0U)
+			path[0] = '\0';
+		return;
+	}
 
 	/* The folder and those above it, then the list in it. */
 	for (index = 1; folder[index] != '\0'; index++) {
@@ -1070,5 +1078,9 @@ home_folders_file(
 
 	/* The folder itself. */
 	(void)mkdir(folder, 0700);
-	snprintf(path, size, "%s/recent-folders", folder);
+	written = snprintf(path, size, "%s/recent-folders", folder);
+	if (written < 0 || (size_t)written >= size) {
+		if (size > 0U)
+			path[0] = '\0';
+	}
 }
