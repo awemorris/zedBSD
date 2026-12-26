@@ -22,6 +22,9 @@
 #define REPLACED_VIDEO_WIDTH	300
 #define REPLACED_VIDEO_HEIGHT	150
 
+/* The greatest size a ratio gives a side, in layout units: a frame or a margin added to it still fits a layout_unit. */
+#define REPLACED_MOST	((float)(1 << 30))
+
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
@@ -35,6 +38,7 @@ static int replaced_is_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
 static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height, float shape);
 static int64_t replaced_follow(int64_t side, int64_t to, int64_t from, float per);
+static layout_unit replaced_units(float units);
 
 /*
  * Sets a replaced box's content width and height within its containing block.
@@ -250,9 +254,9 @@ layout_replaced_size(
 			has_ratio = 1;
 		} else if (svg_given && view_ratio > 0.0f) {
 			if (svg_width > 0)
-				natural_height = (layout_unit)((float)natural_width / view_ratio);
+				natural_height = replaced_units((float)natural_width / view_ratio);
 			else
-				natural_width = (layout_unit)((float)natural_height * view_ratio);
+				natural_width = replaced_units((float)natural_height * view_ratio);
 			has_ratio = 1;
 			view_shaped = 1;
 		}
@@ -290,7 +294,7 @@ layout_replaced_size(
 			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		} else if (view_shaped) {
 			/* The viewBox's own ratio: the natural sides are rounded to whole units, which a large size would carry. */
-			height = (layout_unit)((float)width / view_ratio);
+			height = replaced_units((float)width / view_ratio);
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		} else if (layout_replaced_fills(box)) {
@@ -303,7 +307,7 @@ layout_replaced_size(
 		if (ratio_override) {
 			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 		} else if (view_shaped) {
-			width = (layout_unit)((float)height * view_ratio);
+			width = replaced_units((float)height * view_ratio);
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		} else if (layout_replaced_fills(box)) {
@@ -317,9 +321,9 @@ layout_replaced_size(
 		if (ratio_override && svg_given) {
 			/* The side the attributes give stays and the other follows it through the ratio. */
 			if (svg_width > 0) {
-				height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
+				height = replaced_units(((float)width + (float)frame_x) / box->style->aspect_ratio) - frame_y;
 			} else {
-				width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+				width = replaced_units(((float)height + (float)frame_y) * box->style->aspect_ratio) - frame_x;
 			}
 		} else if (ratio_override) {
 			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
@@ -797,10 +801,11 @@ replaced_svg_sides(
 		sides[side] = 0;
 		number = replaced_svg_side(box, (int)side);
 		if (number > 0.0f) {
-			/* The pixels a var() gave, held within what no page needs. */
+			/* The pixels a var() gave, held after the zoom within what no page needs. */
+			number *= box->style->zoom_eff;
 			if (number > 1000000.0f)
 				number = 1000000.0f;
-			sides[side] = layout_from_px(number * box->style->zoom_eff);
+			sides[side] = layout_from_px(number);
 			continue;
 		}
 
@@ -868,10 +873,29 @@ replaced_follow(
 {
 	/* The ratio as it was given. */
 	if (per > 0.0f)
-		return (int64_t)((float)to * per);
+		return replaced_units((float)to * per);
 
 	/* Succeeded: the side scaled with the other. */
 	return side * to / from;
+}
+
+/* Converts a size in layout units a ratio gave, held within what a layout_unit can hold (an extreme ratio goes far past it). */
+static layout_unit
+replaced_units(
+	float units)
+{
+	/* What is no number is no size. */
+	if (units != units)
+		return 0;
+
+	/* The bounds, then the size cut off to whole units. */
+	if (units > REPLACED_MOST)
+		return (layout_unit)REPLACED_MOST;
+	if (units < -REPLACED_MOST)
+		return -(layout_unit)REPLACED_MOST;
+
+	/* Succeeded: the whole units. */
+	return (layout_unit)units;
 }
 
 /* Removes both sides' borders and paddings from a border-box size without making it negative. */
