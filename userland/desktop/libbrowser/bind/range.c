@@ -1799,7 +1799,7 @@ range_create(
 
 	/* XML factory snapshots remain independent of any current Window view. */
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(BIND_RANGE), &snapshot);
+		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_RANGE), &snapshot);
 		if (status != 0) {
 			range_unroot(realm->heap, roots, 2);
 			return status;

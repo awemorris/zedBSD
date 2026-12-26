@@ -677,6 +677,7 @@ storage_named(
 	struct vm_object *object,
 	vm_value key)
 {
+	const struct vm_realm *realm;
 	uint32_t index;
 	int is_index;
 	int is_string;
@@ -687,8 +688,9 @@ storage_named(
 	if (!is_index && !is_string)
 		return 0;
 
-	/* Succeeded: whether nothing ordinary hides the name. */
-	return bind_legacy_name_visible(object, key);
+	/* Succeeded: whether nothing ordinary hides the name.  The object keeps its realm. */
+	realm = (const struct vm_realm *)vm_value_as_cell(object->internal);
+	return bind_legacy_name_visible(realm->heap, object, key);
 }
 
 /* Appends the UTF-16 units of a string or index key (an index is its decimal digits). */

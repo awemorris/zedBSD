@@ -1737,7 +1737,7 @@ environment_install_navigator(
 	key = vm_key_from_ascii(realm->heap, "constructor");
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	found = vm_object_get_own(prototype, key, &property);
+	found = vm_object_get_own(realm->heap, prototype, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (found == 0)
@@ -4561,7 +4561,7 @@ environment_install_mark_fields(
 			return ENOMEM;
 
 		/* Read the genuine accessor object without replacing its native getter identity. */
-		found = vm_object_get_own(prototype, key, &property);
+		found = vm_object_get_own(realm->heap, prototype, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -4582,7 +4582,7 @@ environment_install_mark_fields(
 		return ENOMEM;
 
 	/* Preserve the serializer installed from the actual native interface table. */
-	found = vm_object_get_own(prototype, key, &property);
+	found = vm_object_get_own(realm->heap, prototype, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 
@@ -11541,7 +11541,7 @@ environment_performance_enumerate(
 			return ENOMEM;
 
 		/* The just-installed method must exist as an own prototype property. */
-		found = vm_object_get_own(prototype, key, &property);
+		found = vm_object_get_own(realm->heap, prototype, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -11590,7 +11590,7 @@ environment_install_performance_observer(
 		return ENOMEM;
 
 	/* Window interface installation already published this exact real constructor. */
-	found = vm_object_get_own(prototype, key, &property);
+	found = vm_object_get_own(realm->heap, prototype, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 

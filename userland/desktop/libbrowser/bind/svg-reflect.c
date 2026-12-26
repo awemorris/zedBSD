@@ -1195,7 +1195,7 @@ svg_reflect_length_wrapper(
 	/* A factory's document keeps its own copy of the binding's prototypes. */
 	document = state->owner->node.document;
 	if (document->binding_prototypes != NULL) {
-		error = vm_object_get(document->binding_prototypes, vm_value_int32(interface), &snapshot);
+		error = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(interface), &snapshot);
 		if (error != 0)
 			return error;
 		valid = vm_value_is_object(snapshot);

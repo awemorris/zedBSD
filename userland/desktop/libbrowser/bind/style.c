@@ -438,7 +438,7 @@ bind_style_install(
 		vm_value key;
 
 		key = vm_key_from_ascii(window->realm->heap, "CSS");
-		if (key != VM_VALUE_EMPTY && vm_object_get(window->realm->global, key, &existing) == 0 && vm_value_is_object(existing))
+		if (key != VM_VALUE_EMPTY && vm_object_get(window->realm->heap, window->realm->global, key, &existing) == 0 && vm_value_is_object(existing))
 			css = (struct vm_object *)vm_value_as_cell(existing);
 	}
 	if (css == NULL) {

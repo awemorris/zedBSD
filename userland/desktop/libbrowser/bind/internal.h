@@ -1946,7 +1946,7 @@ int bind_window_named_items(struct bind_window *window, vm_value key, vm_value *
 
 /* A legacy platform object's indices and names (collection.c). */
 int bind_legacy_index_key(vm_value key, uint32_t *index);
-int bind_legacy_name_visible(struct vm_object *object, vm_value key);
+int bind_legacy_name_visible(struct vm_heap *heap, struct vm_object *object, vm_value key);
 extern const struct vm_native_operations bind_form_native;
 extern const struct vm_native_operations bind_select_native;
 extern const struct vm_native_operations bind_document_named_native;

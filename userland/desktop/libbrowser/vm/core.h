@@ -365,13 +365,12 @@ vm_text_to_number(
 #ifndef VM_SLOT_API
 /*
  * The same outside slots, for the files that do not hold their values so.
- * Each gives the function above the address of its own copy.  Those that are
- * given the heap or the realm pin the copies until the function returns, so
- * a collection in between keeps the cells and writes where they moved; the
- * copies are gone with the call, and what the caller holds stays its own to
- * keep.  Those that are given neither may only rely on a collector that
- * scans the C stack.  A result goes straight to the caller's variable: the
- * function that writes it keeps it for as long as it still may collect.
+ * Each gives the function above the address of its own copy, and pins the
+ * copy until the function returns, so a collection in between keeps the cell
+ * and writes where it moved; the copy is gone with the call, and what the
+ * caller holds stays its own to keep.  A result goes straight to the caller's
+ * variable: the function that writes it keeps it for as long as it still may
+ * collect.
  */
 
 /* Puts an own property with its attributes on an object. */
@@ -404,36 +403,21 @@ vm_object_define(
 /* Finds an own native or stored property: 1, 0 when there is none, or a failure. */
 static __inline int
 vm_object_get_own(
+	struct vm_heap *heap,
 	struct vm_object *object,
 	vm_value key,
 	struct vm_property *property)
 {
 	vm_value owner;
+	size_t mark;
 	int found;
 
-	/* The object is this frame's while it is looked at. */
+	/* The object is pinned while it is looked at. */
 	owner = vm_value_cell(object);
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &owner);
 	found = vm_property_find_own(&owner, key, property);
-	if (found < 0)
-		return found;
-
-	/* Succeeded: reports whether the object has the property. */
-	return found;
-}
-
-/* Finds an own property's attributes: 1, 0 when there is none, or a failure. */
-static __inline int
-vm_object_get_own_attributes(
-	struct vm_object *object,
-	vm_value key,
-	uint32_t *attributes)
-{
-	vm_value owner;
-	int found;
-
-	/* The object is this frame's while it is looked at. */
-	owner = vm_value_cell(object);
-	found = vm_property_own_attributes(&owner, key, attributes);
+	vm_pin_leave(heap, mark);
 	if (found < 0)
 		return found;
 
@@ -444,16 +428,21 @@ vm_object_get_own_attributes(
 /* Finds a property on an object (NULL has none) or its prototypes: 1, 0 when none has it, or a failure. */
 static __inline int
 vm_object_find(
+	struct vm_heap *heap,
 	struct vm_object *object,
 	vm_value key,
 	struct vm_property *property)
 {
 	vm_value owner;
+	size_t mark;
 	int found;
 
-	/* The object is this frame's while its chain is looked at. */
+	/* The object is pinned while its chain is looked at. */
 	owner = vm_value_cell(object);
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &owner);
 	found = vm_property_find(&owner, key, property);
+	vm_pin_leave(heap, mark);
 	if (found < 0)
 		return found;
 
@@ -464,16 +453,21 @@ vm_object_find(
 /* Reads a property through the prototype chain as it is kept. */
 static __inline int
 vm_object_get(
+	struct vm_heap *heap,
 	struct vm_object *object,
 	vm_value key,
 	vm_value *value)
 {
 	vm_value owner;
+	size_t mark;
 	int status;
 
-	/* The object is this frame's while its chain is looked at. */
+	/* The object is pinned while its chain is looked at. */
 	owner = vm_value_cell(object);
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &owner);
 	status = vm_property_read(&owner, key, value);
+	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
 
@@ -765,26 +759,6 @@ vm_define_own_property(
 
 	/* Succeeded: *done has the answer. */
 	return 0;
-}
-
-/* Reads an object's own property as a descriptor: 1, 0 when there is none, or a failure. */
-static __inline int
-vm_get_own_descriptor(
-	struct vm_object *object,
-	vm_value key,
-	struct vm_descriptor *descriptor)
-{
-	vm_value owner;
-	int found;
-
-	/* The object is this frame's while it is looked at. */
-	owner = vm_value_cell(object);
-	found = vm_property_own_descriptor(&owner, key, descriptor);
-	if (found < 0)
-		return found;
-
-	/* Succeeded: reports whether the object has the property. */
-	return found;
 }
 
 /*

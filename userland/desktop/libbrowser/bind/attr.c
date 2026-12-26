@@ -1161,7 +1161,7 @@ map_get_own(
 			return 0;
 
 		/* A property of the object or its prototypes hides the name. */
-		visible = bind_legacy_name_visible(object, key);
+		visible = bind_legacy_name_visible(element->node.document->heap, object, key);
 		if (visible <= 0)
 			return visible;
 	}
@@ -1236,7 +1236,7 @@ map_own_keys(
 			return status;
 
 		/* A name that is a property of the object or its prototypes is not listed. */
-		visible = bind_legacy_name_visible(object, key);
+		visible = bind_legacy_name_visible(heap, object, key);
 		if (visible < 0)
 			return -visible;
 		if (!visible)
