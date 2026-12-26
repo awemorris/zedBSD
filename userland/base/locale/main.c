@@ -50,6 +50,7 @@ static const char *const category_names[] = {
 };
 
 static int locale_list(void);
+static int is_builtin_locale(const char *name);
 static int has_locale_data(const char *directory, const char *name, int plain_files);
 static int is_readable_file(const char *path);
 static void print_environment(void);
@@ -216,6 +217,7 @@ locale_list(
 	struct dirent *entry;
 	int plain_files;
 	int holds;
+	int builtin;
 
 	/*
 	 * A locale shows as an entry of the directory that holds its data: a
@@ -282,12 +284,10 @@ locale_list(
 	if (count > 0)
 		qsort(names, count, sizeof(*names), name_compare);
 
-	/* Process each remaining element. */
+	/* Writes every listed locale that is not already covered by a built-in name. */
 	for (index = 0; index < count; index++) {
-		/* Selects the matching value. */
-		if (strcmp(names[index], "C") != 0 &&
-		    strcmp(names[index], "C.UTF-8") != 0 &&
-		    strcmp(names[index], "POSIX") != 0)
+		builtin = is_builtin_locale(names[index]);
+		if (!builtin)
 			puts(names[index]);
 		free(names[index]);
 	}
@@ -309,6 +309,50 @@ failed:
 
 	/* Reports operation failure. */
 	return 1;
+}
+
+/*
+ * Tells whether name spells one of the built-in locales: C, POSIX, or C.
+ * followed by a UTF-8 codeset spelling (utf8 or utf-8 in any ASCII case).
+ */
+static int
+is_builtin_locale(
+	const char *name)
+{
+	const char *codeset;
+	int differs;
+
+	/* Accepts exact C. */
+	differs = strcmp(name, "C");
+	if (differs == 0)
+		return 1;
+
+	/* Accepts exact POSIX. */
+	differs = strcmp(name, "POSIX");
+	if (differs == 0)
+		return 1;
+
+	/* Requires the "C." prefix for C.UTF-8 spellings. */
+	if (name[0] != 'C' || name[1] != '.')
+		return 0;
+
+	/* Requires the letters U, T, and F in either ASCII case. */
+	codeset = name + 2;
+	if (codeset[0] != 'U' && codeset[0] != 'u')
+		return 0;
+	if (codeset[1] != 'T' && codeset[1] != 't')
+		return 0;
+	if (codeset[2] != 'F' && codeset[2] != 'f')
+		return 0;
+
+	/* Accepts "8" or "-8" immediately followed by the end of the string. */
+	if (codeset[3] == '8' && codeset[4] == '\0')
+		return 1;
+	if (codeset[3] == '-' && codeset[4] == '8' && codeset[5] == '\0')
+		return 1;
+
+	/* Not a built-in locale name. */
+	return 0;
 }
 
 /*
