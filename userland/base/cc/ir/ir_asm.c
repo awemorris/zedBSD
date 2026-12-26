@@ -631,12 +631,12 @@ static const struct ir_asm_target x86_64_target = {
 
 static const struct ir_asm_target i386_target = {
 	ZC_ARCH_I386,
-	"rabcdSD",
+	"rabcdSDQ",
 	"",
 	"abcdSD",
 	i386_fixed_names,
 	i386_spellings,
-	"kwb",
+	"kwbh",
 	"",
 	"c",
 	"q",

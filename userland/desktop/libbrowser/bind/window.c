@@ -51,6 +51,7 @@
 
 static int window_visibility_update(struct bind_window *window, int leaving);
 static struct bind_window *window_top(struct bind_window *window);
+static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
@@ -1318,6 +1319,11 @@ bind_fire_window_load(
 	int status;
 	int loaded;
 
+	/* The document's svg elements hear theirs first; a window their listeners closed has none to hear. */
+	status = window_fire_svg_loads(window);
+	if (status != 0 || window->detached)
+		return status;
+
 	/* The dispatch between its two moments. */
 	bind_performance_moment(window, BIND_MOMENT_LOAD_START);
 	status = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
@@ -1329,6 +1335,56 @@ bind_fire_window_load(
 
 	/* Succeeded when the entry could be told too. */
 	return loaded;
+}
+
+/* Fires load, which does not bubble, at each outermost svg element of the window's document (one in no SVG content but a foreignObject's), in tree order. */
+static int
+window_fire_svg_loads(
+	struct bind_window *window)
+{
+	const struct bind_listeners *listeners;
+	struct dom_document *document;
+	struct dom_node *node;
+	struct dom_node *above;
+	struct vm_object *found;
+	size_t index;
+	int canceled;
+	int heard;
+	int status;
+
+	/* The elements are gathered before any listener changes the tree; the array keeps them. */
+	document = window->document;
+	found = NULL;
+	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&found);
+	if (status != 0)
+		return status;
+	for (node = document->node.first_child; status == 0 && node != NULL; node = dom_shadow_following(node, &document->node)) {
+		above = node->parent;
+		if (!dom_element_is(node, DOM_NS_SVG, DOM_TAG_SVG) || (above->type == DOM_ELEMENT &&
+		    ((struct dom_element *)above)->ns == DOM_NS_SVG && ((struct dom_element *)above)->tag != DOM_TAG_FOREIGNOBJECT))
+			continue;
+
+		/* Only one that something hears: a handler still in its attribute, a listener of its own, or a capturing one above. */
+		heard = dom_attribute_ascii((struct dom_element *)node, "onload") != NULL;
+		for (above = node; !heard && above != NULL; above = above->parent) {
+			listeners = (const struct bind_listeners *)above->listeners;
+			for (index = 0; !heard && listeners != NULL && index < listeners->count; index++)
+				heard = (above == node || listeners->items[index].capture) && vm_string_equal_ascii(listeners->items[index].type, "load");
+		}
+		if (heard && found == NULL)
+			found = vm_array_create(window->realm->heap, window->realm->array_prototype);
+		if (heard)
+			status = found == NULL ? ENOMEM : bind_array_push_node(window, found, node);
+	}
+
+	/* Each hears it, unless a listener before took it or the document away. */
+	for (index = 0; status == 0 && found != NULL && index < found->length && !window->detached && window->document == document; index++) {
+		node = bind_node_of(found->elements[index]);
+		if (dom_is_connected(node) && node->document == document)
+			status = bind_fire_event(window, node, "load", 0, &canceled);
+	}
+	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&found);
+	return status;
 }
 
 /*

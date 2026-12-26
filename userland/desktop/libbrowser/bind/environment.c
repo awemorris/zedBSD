@@ -1393,16 +1393,22 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
-	/* A script element that gains a src is prepared, through the insertion hook. */
-	if (window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
+	/* A script element that gains a src is prepared, through the insertion hook; one in a document without a window is only marked started, by the window the document is of. */
+	if (toggle_window != NULL && ns == DOM_NS_NONE && old_value == NULL &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&
-	    window->host.node_inserted != NULL &&
+	    toggle_window->host.node_inserted != NULL &&
 	    vm_string_equal_ascii(name, "src") &&
 	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
-		status = window->host.node_inserted(window->host.context, &element->node);
+		status = toggle_window->host.node_inserted(toggle_window->host.context, &element->node);
 		if (status != 0)
 			return status;
 	}
+
+	/* One in a document whose window is gone is marked started. */
+	if (toggle_window == NULL && ns == DOM_NS_NONE && old_value == NULL &&
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SCRIPT) &&
+	    vm_string_equal_ascii(name, "src") && dom_is_connected(&element->node))
+		element->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
 	/* An event handler content attribute's change reaches its handler. */
 	if (handler_type >= 0) {

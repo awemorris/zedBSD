@@ -1826,8 +1826,6 @@ int page_close(struct page *page);
 int page_activate_focused(struct page *page, int space, struct wb_buffer *href, int *found);
 int page_space_press(struct page *page);
 int page_space_release(struct page *page);
-int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
-int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);

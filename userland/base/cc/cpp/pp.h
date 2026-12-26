@@ -518,6 +518,7 @@ struct pp_state {
 	int text_output;		/* pp_write_text is reading: a quote left open on a text line is a warning, the line is written as it stands */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	unsigned long lookahead_breaks;	/* directive lines carried out and included files left: a macro's name and its '(' have none between them */
+	unsigned marker_warnings;	/* count of mismatched line-marker warnings emitted so far */
 	int ended;			/* END was returned */
 	int forced_done;		/* the first pp_next opened the first -include file */
 	size_t forced_next;		/* index of the next -include file to open */

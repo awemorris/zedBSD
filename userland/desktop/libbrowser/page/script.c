@@ -4667,6 +4667,12 @@ page_run_script_element(
 		return 0;
 	}
 
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
+	if ((page->window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		return 0;
+	}
+
 	/* Modules wait until parsing ends; classic scripts keep parser order.  An SVG module's file is not supported. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 	if (module && svg)

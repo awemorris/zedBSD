@@ -1187,7 +1187,7 @@ eval_float_conversion(
 			return status;
 
 		fp = inner.fp;
-		zc_fp_round(&fp, format);
+		zc_fp_convert(&fp, float_format(ctx, source), format);
 		status = set_float(value, expr->type, &fp);
 		return status;
 	}
@@ -2375,6 +2375,8 @@ eval_complex_operand(
 	int *is_complex)
 {
 	struct fe_const constant;
+	const struct fe_type *part;
+	enum zc_fp_format source_format;
 	int is_integer;
 	int is_signed;
 	int status;
@@ -2389,8 +2391,13 @@ eval_complex_operand(
 		if (status != 1)
 			return status;
 
+		/* Each part is converted to the part format asked for. */
+		part = fe_type_complex_part(ctx, expr->type);
+		source_format = float_format(ctx, part);
 		*real = constant.fp;
 		*imag = constant.imag;
+		zc_fp_convert(real, source_format, format);
+		zc_fp_convert(imag, source_format, format);
 		return 1;
 	}
 
@@ -2406,13 +2413,14 @@ eval_complex_operand(
 		return 1;
 	}
 
-	/* A floating operand is rounded to the part format. */
+	/* A floating operand is converted to the part format. */
 	status = eval_float_operand(ctx, expr, context, &constant);
 	if (status != 1)
 		return status;
 
+	source_format = float_format(ctx, expr->type);
 	*real = constant.fp;
-	zc_fp_round(real, format);
+	zc_fp_convert(real, source_format, format);
 
 	/* Succeeded: the parts of the operand. */
 	return 1;

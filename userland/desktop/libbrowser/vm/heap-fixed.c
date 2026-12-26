@@ -93,13 +93,17 @@ vm_cell_new_fixed(
 	struct heap_space *space;
 	struct vm_cell *cell;
 	size_t used;
+	int forbidden;
 	int fail;
 	int unlisted;
 
-	/* A visit or a finalize makes no cell. */
+	/* A visit or a finalize makes no cell, nor does a thread that only reads. */
 	space = heap_space_of(heap);
+	forbidden = heap_is_forbidden();
 	assert(!space->collecting);
 	assert(!space->young_counted);
+	assert(!forbidden);
+	(void)forbidden;
 	assert(bytes >= HEAP_CELL_MIN);
 
 	/* A test may have the allocation itself fail, whatever memory is kept that could be given up for it. */

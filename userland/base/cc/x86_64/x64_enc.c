@@ -305,6 +305,7 @@ static int x64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexe
 static uint32_t x64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int x64_as_fill_code(unsigned char *out, size_t size);
 static int x64_as_fill_code_at(struct as_ctx *ctx, unsigned char *out, size_t size);
+static int x64_as_is_tls_reloc(uint32_t type);
 
 /*
  * The forms, grouped by mnemonic; within a mnemonic the shorter encoding first
@@ -1777,7 +1778,8 @@ const struct as_target_ops x64_as_target_ops = {
 	x64_as_data_reloc,
 	x64_as_fill_code,
 	1,
-	x64_as_fill_code_at
+	x64_as_fill_code_at,
+	x64_as_is_tls_reloc
 };
 
 static const struct x64_register_name *x64_register_lookup(const char *text, size_t length);
@@ -1824,6 +1826,30 @@ static int x64_emit_modrm(struct x64_encoded *out, unsigned reg_field, const str
 static void x64_put_bytes(struct x64_encoded *out, uint64_t value, unsigned size);
 static int x64_resolve_mnemonic(const char *written, char *base, unsigned *condition);
 static int x64_resolve_move(const char *rest, char *base, unsigned *condition);
+
+/* Tells whether an x86_64 relocation type requires its target symbol to have type STT_TLS. */
+static int
+x64_as_is_tls_reloc(
+	uint32_t type)
+{
+	/* TLS relocations on x86_64 (excludes GOT/GOTPCREL and plain data relocations). */
+	switch (type) {
+	case ZC_R_X86_64_DTPMOD64:
+	case ZC_R_X86_64_DTPOFF64:
+	case ZC_R_X86_64_TPOFF64:
+	case ZC_R_X86_64_TLSGD:
+	case ZC_R_X86_64_TLSLD:
+	case ZC_R_X86_64_DTPOFF32:
+	case ZC_R_X86_64_GOTTPOFF:
+	case ZC_R_X86_64_TPOFF32:
+	case ZC_R_X86_64_GOTPC32_TLSDESC:
+	case ZC_R_X86_64_TLSDESC_CALL:
+	case ZC_R_X86_64_TLSDESC:
+		return 1;
+	default:
+		return 0;
+	}
+}
 
 /*
  * Encodes one parsed instruction.

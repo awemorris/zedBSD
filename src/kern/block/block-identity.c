@@ -83,6 +83,10 @@ block_identity_get(
  *
  * A plain name looks up the disk directly.  A UUID=, LABEL=, PARTUUID=, or
  * PARTLABEL= selector scans every disk and must match exactly one.
+ *
+ * ENOENT means that no disk has the selector, and the boot may go on without
+ * such a disk; a disk that could not be read or identified while the
+ * selector was looked for is therefore reported by its own error instead.
  */
 int
 block_identity_resolve(

@@ -227,8 +227,8 @@ fe_extension(
 	int reserved_spelling;
 	int is_standard;
 
-	/* A system header may use any extension. */
-	if (from_system_header != 0)
+	/* A system header or an __extension__ construct may use any extension. */
+	if (from_system_header != 0 || ctx->extension_depth != 0)
 		return;
 
 	/* A caller that has no word for the construct gets a general one. */

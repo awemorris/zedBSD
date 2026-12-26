@@ -5274,7 +5274,21 @@ test_a64_enc_upper_case(void)
 		{ "cset w0, EQ", "cset w0, eq" },
 		{ "BTI C", "bti c" },
 		{ "bti J", "bti j" },
-		{ "bti JC", "bti jc" }
+		{ "bti JC", "bti jc" },
+		/* Uniform arrangement letter case in a vector register list succeeds. */
+		{ "ld1 { V0.16B, V1.16B }, [x0]", "ld1 { v0.16b, v1.16b }, [x0]" },
+		{ "ld1 { V0.16b, v1.16b }, [x0]", "ld1 { v0.16b, v1.16b }, [x0]" },
+		/* Lowercase keywords defined with .set resolve as constants outside their keyword place, and stay keywords in their own place. */
+		{ ".set eq, 5\n\tmov x0, eq", "mov x0, #5" },
+		{ ".set ish, 6\n\tmov x0, ish", "mov x0, #6" },
+		{ ".set eq, 5\n\tccmp x0, eq, #0, ne", "ccmp x0, #5, #0, ne" },
+		{ ".set lsl, 7\n\tsvc lsl", "svc #7" },
+		{ ".set uxtb, 8\n\tudf uxtb", "udf #8" },
+		{ ".set lsl, 7\n\ttbnz w0, lsl, 1f\n1:", "tbnz w0, #7, 1f\n1:" },
+		{ ".set eq, 5\n\tcsel x0, x1, x2, eq", "csel x0, x1, x2, eq" },
+		{ ".set ish, 6\n\tdmb ish", "dmb ish" },
+		{ ".set lsl, 7\n\tadd x0, x1, x2, lsl #3", "add x0, x1, x2, lsl #3" },
+		{ ".set uxtb, 8\n\tadd x0, x1, w2, uxtb", "add x0, x1, w2, uxtb" }
 	};
 	static const char *const refused[] = {
 		/* A shift, an extension or msl without its amount, where LLVM reads the keyword and GNU the .set symbol. */
@@ -5293,7 +5307,13 @@ test_a64_enc_upper_case(void)
 		".set ISH, 5\n\tdmb ISH+1", ".set ISH, 5\n\tisb ISH", ".set EQ, 1\n\tcsel x0, x1, x2, EQ+0",
 
 		/* bti takes its names in lower or all upper case. */
-		"bti Jc", "bti jC"
+		"bti Jc", "bti jC",
+
+		/* Mixed arrangement letter case in a vector register list is refused. */
+		"ld1 { V0.16B, V1.16b }, [x0]", "ld1 { V0.16B-V2.16b }, [x0]",
+
+		/* Unset lowercase keywords outside their keyword position remain refused. */
+		"mov x0, eq", "mov x0, ish"
 	};
 	struct zc_obj upper;
 	struct zc_obj lower;

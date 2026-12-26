@@ -130,6 +130,9 @@ the tokens of a line separated by one space where the input had white space
 .B \-C
 is given) and by the one space that keeps two tokens
 from running together into a different token.
+A line that begins with white space keeps it: one space is written for each
+character before its first token on the line (a tab counts as one, a comment
+as many as it is long).
 A gap of up to 8 lines of the input that hold no token is kept as that many
 empty lines, so that the lines of the output keep their numbers
 (except with
@@ -950,11 +953,15 @@ and
 .B __clang__
 are not defined.
 .TP
+.B __ZEDBSD_CC__
+1, the earlier name of
+.BR __ZCC__ .
+.TP
 .BR __ZCC_MAJOR__ ", " __ZCC_MINOR__
 The two numbers of the version that
 .B \-\-version
 prints, as integers.
-None of these three is defined with
+None of these four is defined with
 .BR \-undef ,
 which leaves only
 .BR __STDC__ ,
@@ -1086,6 +1093,7 @@ __SIZEOF_LONG_LONG__ 8
 __SIZEOF_FLOAT__ 4
 __SIZEOF_DOUBLE__ 8
 __SIZEOF_WCHAR_T__ 4
+__SIZEOF_WINT_T__ 4
 __ORDER_LITTLE_ENDIAN__ 1234
 __ORDER_BIG_ENDIAN__ 4321
 __INT8_TYPE__ signed char
@@ -1126,15 +1134,51 @@ __INT_FAST32_MAX__ 2147483647
 __UINT_FAST8_MAX__ 255
 __UINT_FAST16_MAX__ 65535
 __UINT_FAST32_MAX__ 4294967295U
+__SIG_ATOMIC_TYPE__ int
 __SIG_ATOMIC_MAX__ 2147483647
 __SIG_ATOMIC_MIN__ (\-2147483647\-1)
+__SIG_ATOMIC_WIDTH__ 32
+__WINT_TYPE__ unsigned int
+__WINT_MAX__ 4294967295U
+__WINT_MIN__ 0U
+__WINT_WIDTH__ 32
+__SCHAR_MAX__ 127
+__SHRT_MAX__ 32767
+__INT_MAX__ 2147483647
+__LONG_LONG_MAX__ 9223372036854775807LL
+__SCHAR_WIDTH__ 8
+__SHRT_WIDTH__ 16
+__INT_WIDTH__ 32
+__LONG_LONG_WIDTH__ 64
+__INT_LEAST8_WIDTH__ 8
+__INT_LEAST16_WIDTH__ 16
+__INT_LEAST32_WIDTH__ 32
+__INT_LEAST64_WIDTH__ 64
+__INT_FAST8_WIDTH__ 8
+__INT_FAST16_WIDTH__ 16
+__INT_FAST32_WIDTH__ 32
+__INT_FAST64_WIDTH__ 64
+__INTMAX_WIDTH__ 64
+__WCHAR_WIDTH__ 32
 __INT8_C_SUFFIX__ (empty)
 __INT16_C_SUFFIX__ (empty)
 __INT32_C_SUFFIX__ (empty)
 __UINT8_C_SUFFIX__ (empty)
 __UINT16_C_SUFFIX__ (empty)
 __UINT32_C_SUFFIX__ U
+__INT8_C(c) c
+__INT16_C(c) c
+__INT32_C(c) c
+__UINT8_C(c) c
+__UINT16_C(c) c
+__UINT32_C(c) c ## U
 __FLT_EVAL_METHOD__ 0
+__ATOMIC_RELAXED 0
+__ATOMIC_CONSUME 1
+__ATOMIC_ACQUIRE 2
+__ATOMIC_RELEASE 3
+__ATOMIC_ACQ_REL 4
+__ATOMIC_SEQ_CST 5
 __REGISTER_PREFIX__ (empty)
 .fi
 .SS "64-bit pointers and long (x86_64, arm64 and riscv64)"
@@ -1174,7 +1218,16 @@ __INT64_C_SUFFIX__ L
 __UINT64_C_SUFFIX__ UL
 __INTMAX_C_SUFFIX__ L
 __UINTMAX_C_SUFFIX__ UL
+__INT64_C(c) c ## L
+__UINT64_C(c) c ## UL
+__INTMAX_C(c) c ## L
+__UINTMAX_C(c) c ## UL
+__LONG_WIDTH__ 64
+__INTPTR_WIDTH__ 64
+__PTRDIFF_WIDTH__ 64
+__SIZE_WIDTH__ 64
 __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__
+__SIZEOF_INT128__ 16
 .fi
 .SS "long double of binary128 format (arm64 and riscv64)"
 .nf
@@ -1309,6 +1362,11 @@ with the variable parameter
 does not join: when a call gives no argument for it, the comma is dropped, and
 otherwise the comma stays and the arguments follow it as written, to be
 expanded when the result is read again.
+When another
+.B ##
+follows
+.IR name ,
+both operators paste as usual.
 A call gives no argument when it ends before the variable parameter, and also
 when the variable parameter is the only one and nothing stands in the
 parentheses, unless
@@ -1480,6 +1538,11 @@ of the file
 .I file
 (the name of the file is unchanged without it).
 The number is a decimal constant from 1 to 2147483647.
+0 and a larger number are accepted too, a larger one as 2147483647;
+.B \-pedantic
+warns about them and
+.B \-pedantic\-errors
+makes them errors.
 The text of the line is macro-expanded first.
 .TP
 .BI "# " "number" " [""file""] [" flag "...]"

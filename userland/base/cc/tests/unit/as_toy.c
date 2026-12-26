@@ -76,6 +76,7 @@ const struct as_target_ops as_toy_ops = {
 	toy_data_reloc,
 	toy_fill_code,
 	0,
+	NULL,
 	NULL
 };
 
@@ -93,7 +94,8 @@ const struct as_target_ops as_toy_relax_ops = {
 	toy_data_reloc,
 	toy_fill_code,
 	1,
-	toy_fill_code_at
+	toy_fill_code_at,
+	NULL
 };
 
 /* Writes size zero bytes and asks for a fixup of them from the expression that follows. */
