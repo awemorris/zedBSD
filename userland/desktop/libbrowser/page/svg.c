@@ -13139,6 +13139,52 @@ svg_marker_dir(float dx, float dy, float *angle)
 	return 1;
 }
 
+/* Computes exact start/end tangent angles for an SVG elliptical arc segment. */
+static int
+svg_marker_arc_tangents(float x0, float y0, float rx, float ry, float rot, int large, int sweep, float x1, float y1, float *out_a, float *in_a)
+{
+	double cp, sp, dx, dy, x1p, y1p, lam, num, den, fac, cxp, cyp, ux, uy, vx, vy, th, dt, sgn;
+	rx = fabsf(rx);
+	ry = fabsf(ry);
+	if (x0 == x1 && y0 == y1)
+		return 0;
+	if (rx == 0.0f || ry == 0.0f) {
+		*out_a = *in_a = atan2f(y1 - y0, x1 - x0);
+		return 1;
+	}
+	cp = cos((double)rot * 3.14159265358979 / 180.0);
+	sp = sin((double)rot * 3.14159265358979 / 180.0);
+	dx = ((double)x0 - (double)x1) / 2.0;
+	dy = ((double)y0 - (double)y1) / 2.0;
+	x1p = cp * dx + sp * dy;
+	y1p = -sp * dx + cp * dy;
+	lam = (x1p * x1p) / ((double)rx * rx) + (y1p * y1p) / ((double)ry * ry);
+	if (lam > 1.0) { rx = (float)((double)rx * sqrt(lam)); ry = (float)((double)ry * sqrt(lam)); }
+	num = (double)rx * rx * ry * ry - (double)rx * rx * y1p * y1p - (double)ry * ry * x1p * x1p;
+	den = (double)rx * rx * y1p * y1p + (double)ry * ry * x1p * x1p;
+	fac = (den != 0.0 && num > 0.0) ? sqrt(num / den) : 0.0;
+	if (large == sweep)
+		fac = -fac;
+	cxp = fac * (double)rx * y1p / (double)ry;
+	cyp = -fac * (double)ry * x1p / (double)rx;
+	ux = (x1p - cxp) / (double)rx;
+	uy = (y1p - cyp) / (double)ry;
+	vx = (-x1p - cxp) / (double)rx;
+	vy = (-y1p - cyp) / (double)ry;
+	th = atan2(uy, ux);
+	dt = atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+	if (!sweep && dt > 0.0) dt -= 6.283185307179586;
+	if (sweep && dt < 0.0) dt += 6.283185307179586;
+	sgn = dt >= 0.0 ? 1.0 : -1.0;
+	{
+		double tx0 = -rx * sin(th) * sgn, ty0 = ry * cos(th) * sgn;
+		double tx1 = -rx * sin(th + dt) * sgn, ty1 = ry * cos(th + dt) * sgn;
+		*out_a = (float)atan2(sp * tx0 + cp * ty0, cp * tx0 - sp * ty0);
+		*in_a = (float)atan2(sp * tx1 + cp * ty1, cp * tx1 - sp * ty1);
+	}
+	return 1;
+}
+
 /* Extracts user-space marker vertices and auto-orient angles for markable elements (SVG 2 §11.6.3–§11.6.4). */
 static int
 svg_marker_vertices(const struct dom_element *element, float font_size, struct svg_marker_vertex **out, size_t *count_out)
@@ -13184,6 +13230,106 @@ svg_marker_vertices(const struct dom_element *element, float font_size, struct s
 			s.has_dir = svg_marker_dir(sx - lx, sy - ly, &s.out_a);
 			s.in_a = s.out_a;
 			error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+		}
+		wb_buffer_release(&buffer);
+	} else if (svg_name_is(element, "path")) {
+		float x = 0.0f, y = 0.0f, sx = 0.0f, sy = 0.0f, cx = 0.0f, cy = 0.0f;
+		char cmd = 0, prev = 0;
+		int new_sub = 1;
+		wb_buffer_init(&buffer);
+		text = svg_attribute(element, "d", &buffer);
+		p = text;
+		while (p != NULL && error == 0) {
+			svg_skip(&p);
+			if (*p == '\0') break;
+			if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')) { cmd = *p++; }
+			else if (cmd == 0) break;
+			if (cmd == 'Z' || cmd == 'z') {
+				struct svg_marker_seg s = { x, y, sx, sy, 0.0f, 0.0f, 0, new_sub, 1 };
+				s.has_dir = svg_marker_dir(sx - x, sy - y, &s.out_a);
+				s.in_a = s.out_a;
+				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				x = sx; y = sy; cx = x; cy = y; prev = cmd; new_sub = 1; cmd = 0;
+				continue;
+			}
+			float v[6];
+			if (cmd == 'M' || cmd == 'm') {
+				if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1])) break;
+				x = (cmd == 'm') ? x + v[0] : v[0];
+				y = (cmd == 'm') ? y + v[1] : v[1];
+				sx = cx = x; sy = cy = y; new_sub = 1; prev = cmd;
+				cmd = (cmd == 'm') ? 'l' : 'L';
+			} else if (cmd == 'L' || cmd == 'l' || cmd == 'H' || cmd == 'h' || cmd == 'V' || cmd == 'v') {
+				float nx = x, ny = y;
+				if (cmd == 'L' || cmd == 'l') {
+					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1])) break;
+					nx = (cmd == 'l') ? x + v[0] : v[0]; ny = (cmd == 'l') ? y + v[1] : v[1];
+				} else if (cmd == 'H' || cmd == 'h') {
+					if (!svg_number(&p, &v[0])) break;
+					nx = (cmd == 'h') ? x + v[0] : v[0];
+				} else {
+					if (!svg_number(&p, &v[0])) break;
+					ny = (cmd == 'v') ? y + v[0] : v[0];
+				}
+				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
+				s.has_dir = svg_marker_dir(nx - x, ny - y, &s.out_a);
+				s.in_a = s.out_a;
+				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				x = cx = nx; y = cy = ny; new_sub = 0; prev = cmd;
+			} else if (cmd == 'C' || cmd == 'c' || cmd == 'S' || cmd == 's') {
+				float x1, y1, x2, y2, nx, ny;
+				int rel = (cmd == 'c' || cmd == 's');
+				if (cmd == 'C' || cmd == 'c') {
+					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) ||
+					    !svg_number(&p, &v[3]) || !svg_number(&p, &v[4]) || !svg_number(&p, &v[5])) break;
+					x1 = rel ? x + v[0] : v[0]; y1 = rel ? y + v[1] : v[1];
+					x2 = rel ? x + v[2] : v[2]; y2 = rel ? y + v[3] : v[3];
+					nx = rel ? x + v[4] : v[4]; ny = rel ? y + v[5] : v[5];
+				} else {
+					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) || !svg_number(&p, &v[3])) break;
+					x1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * x - cx : x;
+					y1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * y - cy : y;
+					x2 = rel ? x + v[0] : v[0]; y2 = rel ? y + v[1] : v[1];
+					nx = rel ? x + v[2] : v[2]; ny = rel ? y + v[3] : v[3];
+				}
+				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
+				int ho = svg_marker_dir(x1 - x, y1 - y, &s.out_a) || svg_marker_dir(x2 - x, y2 - y, &s.out_a) || svg_marker_dir(nx - x, ny - y, &s.out_a);
+				int hi = svg_marker_dir(nx - x2, ny - y2, &s.in_a) || svg_marker_dir(nx - x1, ny - y1, &s.in_a) || svg_marker_dir(nx - x, ny - y, &s.in_a);
+				s.has_dir = ho && hi;
+				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				cx = x2; cy = y2; x = nx; y = ny; new_sub = 0; prev = cmd;
+			} else if (cmd == 'Q' || cmd == 'q' || cmd == 'T' || cmd == 't') {
+				float x1, y1, nx, ny;
+				int rel = (cmd == 'q' || cmd == 't');
+				if (cmd == 'Q' || cmd == 'q') {
+					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) || !svg_number(&p, &v[3])) break;
+					x1 = rel ? x + v[0] : v[0]; y1 = rel ? y + v[1] : v[1];
+					nx = rel ? x + v[2] : v[2]; ny = rel ? y + v[3] : v[3];
+				} else {
+					if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1])) break;
+					x1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * x - cx : x;
+					y1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * y - cy : y;
+					nx = rel ? x + v[0] : v[0]; ny = rel ? y + v[1] : v[1];
+				}
+				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
+				int ho = svg_marker_dir(x1 - x, y1 - y, &s.out_a) || svg_marker_dir(nx - x, ny - y, &s.out_a);
+				int hi = svg_marker_dir(nx - x1, ny - y1, &s.in_a) || svg_marker_dir(nx - x, ny - y, &s.in_a);
+				s.has_dir = ho && hi;
+				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				cx = x1; cy = y1; x = nx; y = ny; new_sub = 0; prev = cmd;
+			} else if (cmd == 'A' || cmd == 'a') {
+				float nx, ny;
+				int large, sweep;
+				if (!svg_number(&p, &v[0]) || !svg_number(&p, &v[1]) || !svg_number(&p, &v[2]) ||
+				    !svg_flag(&p, &large) || !svg_flag(&p, &sweep) || !svg_number(&p, &v[3]) || !svg_number(&p, &v[4])) break;
+				nx = (cmd == 'a') ? x + v[3] : v[3]; ny = (cmd == 'a') ? y + v[4] : v[4];
+				struct svg_marker_seg s = { x, y, nx, ny, 0.0f, 0.0f, 0, new_sub, 0 };
+				s.has_dir = svg_marker_arc_tangents(x, y, v[0], v[1], v[2], large, sweep, nx, ny, &s.out_a, &s.in_a);
+				error = svg_marker_push_seg(&segs, &scount, &scap, &s);
+				x = cx = nx; y = cy = ny; new_sub = 0; prev = cmd;
+			} else {
+				break;
+			}
 		}
 		wb_buffer_release(&buffer);
 	}
