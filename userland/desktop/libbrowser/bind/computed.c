@@ -125,6 +125,9 @@ enum computed_property {
 	COMPUTED_PAGE_BREAK_BEFORE,
 	COMPUTED_PAGE_BREAK_AFTER,
 	COMPUTED_PAGE_BREAK_INSIDE,
+	COMPUTED_WEBKIT_COLUMN_BREAK_BEFORE,
+	COMPUTED_WEBKIT_COLUMN_BREAK_AFTER,
+	COMPUTED_WEBKIT_COLUMN_BREAK_INSIDE,
 	COMPUTED_FLEX_DIRECTION,
 	COMPUTED_FLEX_WRAP,
 	COMPUTED_FLEX_GROW,
@@ -1067,6 +1070,8 @@ static const char *const computed_breaks[] = {
 /* The words of page-break-before and page-break-after, and of page-break-inside, by the same numbers: empty for a break they have no word for. */
 static const char *const computed_page_breaks[] = { "auto", "avoid", "always", "", "", "always", "left", "right" };
 static const char *const computed_page_breaks_inside[] = { "auto", "avoid", "", "", "avoid" };
+static const char *const computed_webkit_column_breaks[] = { "auto", "avoid", "auto", "auto", "", "", "", "", "", "", "always", "avoid" };
+static const char *const computed_webkit_column_breaks_inside[] = { "auto", "avoid", "", "", "", "", "", "", "", "", "", "avoid" };
 
 /* The names of flex-direction, by enum css_flex_direction. */
 static const char *const computed_flex_directions[] = { "row", "row-reverse", "column", "column-reverse" };
@@ -2197,7 +2202,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	29U
+#define COMPUTED_SPECIAL_COUNT	32U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2232,6 +2237,9 @@ static const struct computed_entry computed_specials[] = {
 	{ "page-break-before", COMPUTED_PAGE_BREAK_BEFORE },
 	{ "page-break-after", COMPUTED_PAGE_BREAK_AFTER },
 	{ "page-break-inside", COMPUTED_PAGE_BREAK_INSIDE },
+	{ "-webkit-column-break-before", COMPUTED_WEBKIT_COLUMN_BREAK_BEFORE },
+	{ "-webkit-column-break-after", COMPUTED_WEBKIT_COLUMN_BREAK_AFTER },
+	{ "-webkit-column-break-inside", COMPUTED_WEBKIT_COLUMN_BREAK_INSIDE },
 	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
 	{ "-webkit-mask-clip", COMPUTED_MASK_CLIP },
 	{ "-webkit-mask-origin", COMPUTED_MASK_ORIGIN },
@@ -5283,6 +5291,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_PAGE_BREAK_INSIDE:
 		error = computed_name(computed_page_breaks_inside, 5, style->break_inside, out);
+		break;
+	case COMPUTED_WEBKIT_COLUMN_BREAK_BEFORE:
+		error = computed_name(computed_webkit_column_breaks, 12, style->break_before, out);
+		break;
+	case COMPUTED_WEBKIT_COLUMN_BREAK_AFTER:
+		error = computed_name(computed_webkit_column_breaks, 12, style->break_after, out);
+		break;
+	case COMPUTED_WEBKIT_COLUMN_BREAK_INSIDE:
+		error = computed_name(computed_webkit_column_breaks_inside, 12, style->break_inside, out);
 		break;
 	case COMPUTED_CAPTION_SIDE:
 		error = computed_name(computed_caption_sides, 2, style->caption_side, out);

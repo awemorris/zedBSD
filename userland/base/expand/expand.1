@@ -4,11 +4,15 @@ expand \- convert tabs to spaces
 .SH SYNOPSIS
 \fBexpand\fR [\fB\-t\fR \fItablist\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Copy the files to standard output with each tab replaced by the spaces needed to reach the next tab stop. Tab stops are every eight columns by default. A backspace moves the column back by one, a newline starts again at column 0, and every other byte takes one column. With no file, or \fB\-\fR, standard input is read.
+Copy the files to standard output with each tab replaced by the spaces needed to reach the next tab stop. Tab stops are every eight columns by default. A backspace moves the column back by one, a newline starts again at column 0, and every other character takes the display columns of the locale (a byte that is part of no character takes one column). With no file, or \fB\-\fR, standard input is read.
 .SH OPTIONS
 .TP
 \fB\-t\fR \fItablist\fR
 One positive number, the distance between repeating tab stops, or several ascending positive numbers separated by commas or blanks, the columns of the stops. After the last stop of a list a tab becomes one space.
+.SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters and column widths are used.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

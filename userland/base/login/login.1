@@ -6,7 +6,7 @@ login \- begin a session on the system
 .SH DESCRIPTION
 Ask for a user name (unless \fIname\fR is given) and a password, and start a login shell for the user. \fBlogin\fR must be run by the superuser, as \fBgetty\fR runs it.
 .PP
-An account may log in when it is in both the password and shadow databases, its shadow entry is not locked (beginning with \fB!\fR or \fB*\fR), and the password matches: an empty shadow password accepts only an empty password; any other accepts the password whose \fBcrypt\fR hash is stored. The password is overwritten in memory whatever the answer. On failure, \fBlogin\fR writes \fBLogin incorrect\fR and exits.
+An account may log in when it is in both the password and shadow databases, its shadow entry is not locked (beginning with \fB!\fR or \fB*\fR), its expiry day has not come (see \fBshadow\fR(5)), and the password matches: an empty shadow password accepts only an empty password; any other accepts the password whose \fBcrypt\fR hash is stored. The password is overwritten in memory whatever the answer. On failure, \fBlogin\fR writes \fBLogin incorrect\fR and exits; for an expired account the system log (facility \fBauth\fR) says why.
 .PP
 On success a child process runs the user's shell (\fB/bin/sh\fR if the account has none) as a login shell, named \fB\-sh\fR, with the user's group list, group ID and user ID, the home directory as the working directory (\fB/\fR if it cannot be entered), and a new environment holding \fBHOME\fR, \fBUSER\fR, \fBLOGNAME\fR, \fBSHELL\fR and \fBPATH\fR. The session is recorded in the user accounting database.
 .SH FILES
@@ -27,4 +27,5 @@ The login failed, or the command was not run by the superuser.
 .BR getty (8),
 .BR su (1),
 .BR passwd (1),
-.BR sh (1)
+.BR sh (1),
+.BR shadow (5)

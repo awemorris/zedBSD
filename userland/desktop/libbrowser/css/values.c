@@ -94,6 +94,9 @@ enum values_shorthand {
 	SHORT_FLEX_FLOW,
 	SHORT_GAP,
 	SHORT_COLUMNS,
+	SHORT_WEBKIT_COLUMN_BREAK_BEFORE,
+	SHORT_WEBKIT_COLUMN_BREAK_AFTER,
+	SHORT_WEBKIT_COLUMN_BREAK_INSIDE,
 	SHORT_BORDER_RADIUS,
 	SHORT_RADIUS_TOP_LEFT,
 	SHORT_RADIUS_TOP_RIGHT,
@@ -436,6 +439,9 @@ static const struct values_name values_names[] = {
 	{ "page-break-before", CSS_PROP_BREAK_BEFORE },
 	{ "page-break-after", CSS_PROP_BREAK_AFTER },
 	{ "page-break-inside", CSS_PROP_BREAK_INSIDE },
+	{ "-webkit-column-break-before", SHORT_WEBKIT_COLUMN_BREAK_BEFORE },
+	{ "-webkit-column-break-after", SHORT_WEBKIT_COLUMN_BREAK_AFTER },
+	{ "-webkit-column-break-inside", SHORT_WEBKIT_COLUMN_BREAK_INSIDE },
 	{ "text-overflow", CSS_PROP_TEXT_OVERFLOW },
 	{ "-webkit-line-clamp", CSS_PROP_LINE_CLAMP },
 	{ "-webkit-box-orient", CSS_PROP_BOX_ORIENT },
@@ -2026,6 +2032,7 @@ static int values_counters(struct css_parse *parse, const struct css_token *toke
 static int values_quotes(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_pair(struct css_parse *parse, int first, int second, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_columns(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_webkit_column_break(int property, int inside, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_calc(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_calc_arguments(struct wb_arena *arena, const struct css_token *tokens, size_t count, int operation, struct css_calc *calc);
 static int values_calc_sum(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
@@ -2723,6 +2730,12 @@ css_parse_property(
 		return values_flex_flow(parse, tokens, count, out, out_count);
 	case SHORT_COLUMNS:
 		return values_columns(parse, tokens, count, out, out_count);
+	case SHORT_WEBKIT_COLUMN_BREAK_BEFORE:
+		return values_webkit_column_break(CSS_PROP_BREAK_BEFORE, 0, tokens, count, out, out_count);
+	case SHORT_WEBKIT_COLUMN_BREAK_AFTER:
+		return values_webkit_column_break(CSS_PROP_BREAK_AFTER, 0, tokens, count, out, out_count);
+	case SHORT_WEBKIT_COLUMN_BREAK_INSIDE:
+		return values_webkit_column_break(CSS_PROP_BREAK_INSIDE, 1, tokens, count, out, out_count);
 	case SHORT_GAP:
 		return values_pair(parse, CSS_PROP_ROW_GAP, CSS_PROP_COLUMN_GAP, tokens, count, out, out_count);
 	case SHORT_BORDER_RADIUS:
@@ -12029,6 +12042,15 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_COLUMN_WIDTH, value);
 		values_add(out, made, CSS_PROP_COLUMN_COUNT, value);
 		return;
+	case SHORT_WEBKIT_COLUMN_BREAK_BEFORE:
+		values_add(out, made, CSS_PROP_BREAK_BEFORE, value);
+		return;
+	case SHORT_WEBKIT_COLUMN_BREAK_AFTER:
+		values_add(out, made, CSS_PROP_BREAK_AFTER, value);
+		return;
+	case SHORT_WEBKIT_COLUMN_BREAK_INSIDE:
+		values_add(out, made, CSS_PROP_BREAK_INSIDE, value);
+		return;
 	case SHORT_TEXT_STROKE:
 		values_add(out, made, CSS_PROP_TEXT_STROKE_WIDTH, value);
 		values_add(out, made, CSS_PROP_TEXT_STROKE_COLOR, value);
@@ -16037,6 +16059,44 @@ values_calc_times(
 		return field;
 	*held = 1;
 	return field * factor;
+}
+
+/* Parses a legacy -webkit-column-break-* shorthand into its standard break-* longhand. */
+static int
+values_webkit_column_break(
+	int property,
+	int inside,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value value;
+	int keyword;
+
+	/* Accepts a single identifier keyword. */
+	if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+		return EINVAL;
+
+	/* Maps the legacy keyword to the corresponding break-* keyword index. */
+	if (css_ident_equal(&tokens[0], "auto")) {
+		keyword = 0;
+	} else if (css_ident_equal(&tokens[0], "avoid")) {
+		keyword = 1;
+	} else if (!inside && css_ident_equal(&tokens[0], "always")) {
+		keyword = 10;
+	} else {
+		return EINVAL;
+	}
+
+	/* Emits the mapped standard break-* declaration. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = keyword;
+	values_add(out, made, property, &value);
+
+	/* Reports a valid legacy column-break shorthand. */
+	return 0;
 }
 
 /* Parses the columns shorthand: a column-width and a column-count in either order, each of which may be auto. */

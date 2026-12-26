@@ -2297,15 +2297,19 @@ frame_removed(
 	struct dom_document *document,
 	struct dom_node *node)
 {
+	struct bind_window *owner;
 	int connected;
-
-	UNUSED_PARAMETER(document);
 
 	/* Whether the node goes out of the document, rather than out of a parent that was never in it. */
 	connected = dom_is_connected(node);
 
 	/* Every iframe below a removed ancestor loses its connected context. */
 	frame_remove_subtree(node, connected);
+
+	/* Notifies the host so focus and composition state clear before DOM unlinks the subtree. */
+	owner = document != NULL ? document->view : NULL;
+	if (connected && owner != NULL && owner->host.node_removed != NULL)
+		owner->host.node_removed(owner->host.context, node);
 
 	/* Succeeded: DOM may now unlink without retaining active child contexts. */
 	return;

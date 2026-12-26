@@ -6,7 +6,7 @@
  */
 
 /*
- * Host test of initgroups in src/libc/account.c.
+ * Host test of initgroups and getgrgid_r in src/libc/account.c.
  *
  * tests/initgroups-host-test.sh builds account.c with the names it defines
  * changed to zed_<name>, its fopen of /etc/group changed to a function here
@@ -14,15 +14,20 @@
  * records the groups it was given.  The test then checks which groups
  * initgroups gives for a user.  The expected lists come from the rule that a
  * line beginning with '#' and an empty line name no group and that a group
- * names a member by the login name in its last field.
+ * names a member by the login name in its last field.  getgrgid_r is given
+ * buffers that start at every address modulo a pointer's size: the member
+ * list it returns must be aligned, hold the members and stay in the buffer.
  */
 
+#include <grp.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 
 int zed_initgroups(const char *user, gid_t primary);
+int zed_getgrgid_r(gid_t gid, struct group *entry, char *buffer, size_t size, struct group **result);
 FILE *zed_test_fopen(const char *path, const char *mode);
 int zed_test_setgroups(size_t count, const gid_t *groups);
 
@@ -76,6 +81,49 @@ has_group(gid_t gid)
 	return 0;
 }
 
+/* Reads the group of two members into buffers of every alignment and of every size around the one that is enough. */
+static void
+check_buffers(void)
+{
+	_Alignas(16) char storage[128];
+	struct group entry;
+	struct group *result;
+	size_t offset;
+	size_t size;
+	size_t index;
+	uintptr_t end;
+	int error;
+	int succeeded;
+
+	for (offset = 0; offset < sizeof(char *); offset++) {
+		succeeded = 0;
+		for (size = 1; size <= 80U; size++) {
+			memset(storage, 0x5a, sizeof(storage));
+			result = NULL;
+			error = zed_getgrgid_r(2, &entry, storage + offset, size, &result);
+			for (index = offset + size; index < sizeof(storage); index++)
+				if (storage[index] != 0x5a)
+					break;
+			check(index == sizeof(storage), "nothing is written past the buffer");
+			if (error != 0) {
+				check(!succeeded, "a larger buffer does not fail after a smaller one was enough");
+				continue;
+			}
+			succeeded = 1;
+			end = (uintptr_t)(entry.gr_mem + 3);
+			check(result == &entry, "the entry is returned");
+			check((uintptr_t)entry.gr_mem % sizeof(char *) == 0U, "the member list is aligned");
+			check(end <= (uintptr_t)(storage + offset + size), "the member list ends in the buffer");
+			if ((uintptr_t)entry.gr_mem % sizeof(char *) != 0U)
+				continue;
+			check(strcmp(entry.gr_mem[0], "other") == 0, "the first member");
+			check(strcmp(entry.gr_mem[1], "user") == 0, "the second member");
+			check(entry.gr_mem[2] == NULL, "the list ends");
+		}
+		check(succeeded, "80 bytes are enough");
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -115,6 +163,9 @@ main(int argc, char **argv)
 	check(has_group(3), "group 3 lists the user");
 	check(!has_group(1), "the commented line is not a group (gid 1 is absent)");
 	check(!has_group(4), "group 4 does not list the user");
+
+	/* The buffers of getgrgid_r. */
+	check_buffers();
 
 	printf("initgroups-host-test: %d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;

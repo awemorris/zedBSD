@@ -273,6 +273,34 @@ ghci_device_stop(
 }
 
 /*
+ * Stops what a started device does on its own before the machine restarts:
+ * the display's scanning of host memory, the interrupts and the command
+ * processor.  Nothing is given back; a bus glue that has a way to take away
+ * the GPU's access to memory does it after this.
+ */
+void
+ghci_device_quiet(
+	struct ghci_device *device)
+{
+	unsigned long irq;
+
+	/* The display stops scanning host memory first: the processor's reset does not stop it. */
+	ghci_display_quiet(device);
+
+	/* No interrupt is taken from now, and a recovery that writes the enables again turns none on. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	device->irq_mask = 0U;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* No interrupt, and the processor reset; its quiesce ends before this returns. */
+	ghci_write(device, GHCI_REG_IRQ_ENABLE, 0U);
+	ghci_write(device, GHCI_REG_CTRL, GHCI_CTRL_RESET);
+	(void)ghci_wait_register(device, GHCI_REG_CTRL, GHCI_CTRL_RESET, 0U, device->reset_wait_ms);
+}
+
+/*
  * Reads one register of the window.
  */
 uint32_t

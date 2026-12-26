@@ -281,27 +281,14 @@ ghci_pci_shutdown(
 	struct drv_pci_device *pci)
 {
 	struct ghci_pci *bus;
-	unsigned long irq;
 
 	/* A function without a started device does nothing. */
 	bus = drv_pci_device_driver_data(pci);
 	if (bus == NULL)
 		return;
 
-	/* The display stops scanning host memory first: the processor's reset does not stop it. */
-	ghci_display_quiet(&bus->device);
-
-	/* No interrupt is taken from now, and a recovery that writes the enables again turns none on. */
-	irq = spin_lock_irqsave(&bus->device.irq_lock);
-
-	bus->device.irq_mask = 0U;
-
-	spin_unlock_irqrestore(&bus->device.irq_lock, irq);
-
-	/* No interrupt, and the processor reset; its quiesce ends before bus mastering goes. */
-	ghci_write(&bus->device, GHCI_REG_IRQ_ENABLE, 0U);
-	ghci_write(&bus->device, GHCI_REG_CTRL, GHCI_CTRL_RESET);
-	(void)ghci_wait_register(&bus->device, GHCI_REG_CTRL, GHCI_CTRL_RESET, 0U, bus->device.reset_wait_ms);
+	/* The display, the interrupts and the processor stop, and the processor's quiesce ends before bus mastering goes. */
+	ghci_device_quiet(&bus->device);
 	(void)drv_pci_device_set_bus_master(pci, false);
 }
 

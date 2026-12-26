@@ -381,7 +381,7 @@ main_usable(
 	struct spwd shadow;
 	struct spwd *found;
 	char buffer[LOGIN_VERIFY_BUFFER];
-	long today;
+	int expired;
 	int usable;
 	int error;
 
@@ -399,8 +399,8 @@ main_usable(
 	usable = 1;
 	if (shadow.sp_pwdp[0] == '!' || shadow.sp_pwdp[0] == '*' || shadow.sp_pwdp[0] == '\0')
 		usable = 0;
-	today = (long)(time(NULL) / 86400);
-	if (shadow.sp_expire > 0 && today >= shadow.sp_expire)
+	expired = login_expired(&shadow);
+	if (expired != 0)
 		usable = 0;
 	passkey_wipe(buffer, sizeof(buffer));
 	return usable;

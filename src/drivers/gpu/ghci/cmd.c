@@ -38,7 +38,7 @@
 #define VARYINGS_MAX			16U
 #define LDS_BYTES_MAX			16384U
 #define ATTRIBUTE_OFFSET_MAX		524287U
-#define LOCAL_SIZE_XY_MAX		1023U
+#define LOCAL_SIZE_XY_MAX		256U
 #define LOCAL_SIZE_Z_MAX		64U
 #define LOCAL_INVOCATIONS_MAX		256U
 
@@ -2178,6 +2178,15 @@ pso_check(
 		return EINVAL;
 	if (pso->local_size[0] > LOCAL_SIZE_XY_MAX || pso->local_size[1] > LOCAL_SIZE_XY_MAX || pso->local_size[2] > LOCAL_SIZE_Z_MAX)
 		return EINVAL;
+
+	/* A compute pipeline requires non-zero workgroup axes; a pipeline without compute carries zeros. */
+	if (pso->cs_code != 0U) {
+		if (pso->local_size[0] == 0U || pso->local_size[1] == 0U || pso->local_size[2] == 0U)
+			return EINVAL;
+	} else {
+		if (pso->local_size[0] != 0U || pso->local_size[1] != 0U || pso->local_size[2] != 0U)
+			return EINVAL;
+	}
 
 	/* A hardware group runs 256 invocations at most. */
 	invocations = (uint64_t)pso->local_size[0] * pso->local_size[1] * pso->local_size[2];

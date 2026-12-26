@@ -404,6 +404,7 @@ static int script_fetch_go(struct page_fetch_request *entry, int preflighted);
 static void script_fetch_unlink(struct page_fetch_request *entry);
 static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
+static void script_node_removed(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
@@ -1995,6 +1996,7 @@ page_start_scripts(
 	host.frame_count = page_frame_count;
 	host.frame_tally = page->frame_tally;
 	host.node_inserted = script_node_inserted;
+	host.node_removed = script_node_removed;
 	host.checkpoint = script_checkpoint;
 	host.script_time = script_time;
 	host.request = script_request;
@@ -4788,6 +4790,21 @@ page_run_script_element(
 
 	/* Succeeded: the script ran or its ordinary exception was reported. */
 	return 0;
+}
+
+/* Clears focus and composition state when a connected subtree is about to be removed. */
+static void
+script_node_removed(
+	void *context,
+	struct dom_node *node)
+{
+	struct page *page;
+
+	/* Updates page focus state synchronously without running scripts or mutating DOM. */
+	page = (struct page *)context;
+	if (page == NULL || node == NULL)
+		return;
+	page_focus_node_removed(page, node);
 }
 
 /* A DOM operation inserted a subtree; connected script elements in it are prepared in tree order. */
