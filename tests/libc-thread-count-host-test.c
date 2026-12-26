@@ -136,6 +136,7 @@ extern void __libc_sigev_fork_child(void) __attribute__((weak));
 extern void __stdlib_fork_prepare(void) __attribute__((weak));
 extern void __stdlib_fork_parent(void) __attribute__((weak));
 extern void __stdlib_fork_child(void) __attribute__((weak));
+extern void __account_thread_exit(void) __attribute__((weak));
 
 int zed_create(unsigned long *result, const struct zed_attributes *attributes, void *(*start)(void *), void *argument);
 void zed_thread_exit(void *value) __attribute__((__noreturn__));

@@ -147,11 +147,11 @@ main(void)
 		check_all(0, 0, 0);
 	}
 
-	/* The errors that stay errors. */
+	/* The errors that stay errors; a non-matching lookup does not copy into the buffer. */
 	test_end = "broken\n";
 	test_size = 4;
 	check_all(1, ERANGE, 0);
-	check_all(0, ERANGE, 0);
+	check_all(0, 0, 0);
 	test_size = 8192;
 	test_mode = TEST_ABSENT;
 	check_all(1, EACCES, 0);
