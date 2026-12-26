@@ -27,7 +27,7 @@ cat > "$work/page.html" <<'PAGE'
   <div id="i2" style="writing-mode:vertical-lr;aspect-ratio:3/2;align-self:stretch"></div>
 </div>
 <div style="display:grid;grid-template-columns:200px;grid-template-rows:100px">
-  <div id="i3" style="writing-mode:vertical-rl;aspect-ratio:1/1;justify-self:start"></div>
+  <div id="i3" style="writing-mode:vertical-rl;aspect-ratio:1/1;align-self:stretch;justify-self:end"></div>
 </div>
 <script>
 function sz(id) {
