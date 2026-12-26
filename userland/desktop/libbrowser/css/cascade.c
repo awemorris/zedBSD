@@ -543,6 +543,8 @@ struct cascade_work {
 	/* The zoom of the element being styled: the product through its ancestors, and its own factor. */
 	float zoom_eff;
 	float zoom_rel;
+	/* Whether the element being styled has a vertical writing mode (for cqi/cqb and vi/vb). */
+	int vertical;
 	struct wb_vector class_keys;
 	struct wb_vector candidates;
 	/* The candidates in rule order (cascade_merge_runs). */
@@ -1403,6 +1405,8 @@ static struct css_length cascade_calc_top(struct css_engine *engine, const struc
 static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
 static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
 static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
+static int cascade_container_has_axes(const struct css_style *style, unsigned axes);
+static void cascade_container_hide_axis(const struct css_style *style, float *width, float *height);
 static int cascade_container_named(const struct vm_string *names, const struct vm_string *name);
 static void cascade_container_note(struct css_engine *engine, int found);
 static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
@@ -1587,6 +1591,7 @@ static struct css_length cascade_length_unheld(struct css_engine *engine, const 
 static struct css_length cascade_length_resolve(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
 static struct css_length cascade_length_limit(struct css_length length);
 static struct css_length cascade_nonnegative(struct css_length length);
+static float cascade_snap_line_width(float width);
 static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
 static void cascade_shape_edges(int edges, struct css_length *inset);
@@ -3287,6 +3292,7 @@ cascade_media_env(
 	env->rem = CSS_MEDIA_EM_PIXELS;
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
+	env->vertical = 0;
 }
 
 /*
@@ -6583,6 +6589,7 @@ cascade_compute(
 	float font_target;
 	float font_start;
 	int font_keyword;
+	int font_scaled;
 	int font_compared;
 	float root_font;
 	float root_zoom;
@@ -6709,6 +6716,7 @@ cascade_compute(
 		style->direction = parent->direction;
 		style->writing_mode = parent->writing_mode;
 		style->writing_sideways = parent->writing_sideways;
+		engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->text_orientation = parent->text_orientation;
 		style->border_spacing[0] = parent->border_spacing[0];
 		style->border_spacing[1] = parent->border_spacing[1];
@@ -6809,6 +6817,7 @@ cascade_compute(
 
 	/* The zoom: the winning declaration's factor, and the product with the ancestors'. */
 	engine->work.zoom_rel = 1.0f;
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property != CSS_PROP_ZOOM ||
 		    matches[index].declaration->value.kind == CSS_VALUE_INHERIT)
@@ -6830,15 +6839,15 @@ cascade_compute(
 	style->zoom_eff = engine->work.zoom_eff;
 	style->zoom_base = engine->base_zoom;
 
-	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom. */
+	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom and snap to device pixels. */
 	if (style->zoom_eff != 1.0f) {
 		for (side = 0; side < 4; side++) {
-			style->border_width[side] = 3.0f * style->zoom_eff;
+			style->border_width[side] = cascade_snap_line_width(3.0f * style->zoom_eff);
 			style->border_width_cascaded[side] = style->border_width[side];
 		}
-		style->outline_width = 3.0f * style->zoom_eff;
+		style->outline_width = cascade_snap_line_width(3.0f * style->zoom_eff);
 		style->outline_width_cascaded = style->outline_width;
-		style->column_rule_width = 3.0f * style->zoom_eff;
+		style->column_rule_width = cascade_snap_line_width(3.0f * style->zoom_eff);
 	}
 	if ((engine->work.zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
 		style->font_size *= engine->work.zoom_rel * engine->base_zoom;
@@ -6898,6 +6907,22 @@ cascade_compute(
 	matches = list.items;
 
 	/*
+	 * The final inherited flow determines which physical edge every logical margin uses, and the axes of
+	 * the lengths in cqi, cqb, vi and vb (the font size's too).  The user agent's sheet sets it only for
+	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
+	 */
+	for (index = 0; index < list.count; index++) {
+		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
+		    matches[index].declaration->property != CSS_PROP_DIRECTION)
+			continue;
+		applied = &matches[index];
+		if (applied->declaration->value.keyword != 1)
+			applied = cascade_reverted(style, matches, index);
+		cascade_apply(engine, style, parent, applied->declaration);
+	}
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/*
 	 * The font size and family come first: the other lengths in em depend on
 	 * the size, and the monospace family rescales a size on the keyword scale.
 	 * The line height follows them: the lengths in lh and rlh depend on it.
@@ -6918,6 +6943,12 @@ cascade_compute(
 			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
 
+	/* A size written as a keyword or initial is on the keyword scale, whatever size it is measured from. */
+	font_scaled = 0;
+	if (font_size != NULL &&
+	    (font_size->value.kind == CSS_VALUE_INITIAL || font_size->value.unit == CSS_DUNIT_FONT_KEYWORD))
+		font_scaled = 1;
+
 	/*
 	 * While the parent shows another font size than the one it goes to (a transition of its runs), the size the element shows is
 	 * measured from the one the parent shows, by the same declarations (the family applied twice is the same).
@@ -6933,7 +6964,10 @@ cascade_compute(
 			cascade_apply(engine, style, parent, font_size);
 		if (font_family != NULL)
 			cascade_apply(engine, style, parent, font_family);
-		cascade_monospace_size(style, parent, font_size);
+
+		/* The size the parent shows is on no scale: only a keyword declared here has one. */
+		if (font_scaled)
+			cascade_monospace_size(style, parent, font_size);
 		engine->work.font_parent_shown = 0;
 		font_shown = style->font_size;
 		style->font_size = font_target;
@@ -6950,8 +6984,15 @@ cascade_compute(
 	if (font_family != NULL)
 		cascade_apply(engine, style, parent, font_family);
 
-	/* Rescales a keyword-scale size for a change to or from the monospace family. */
-	cascade_monospace_size(style, parent, font_size);
+	/*
+	 * Rescales a keyword-scale size for a change to or from the monospace family.  A pseudo-element's size measured from the
+	 * size its element shows on its way is on no scale, unless a keyword is declared here.
+	 */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE ||
+	    parent == NULL ||
+	    parent->font_size == parent->font_size_target ||
+	    font_scaled)
+		cascade_monospace_size(style, parent, font_size);
 
 	/*
 	 * The size the other lengths are measured from: the one the element shows when the cascade is made again for it (the
@@ -7012,20 +7053,6 @@ cascade_compute(
 		wb_vector_release(&list);
 		wb_arena_release(&scratch);
 		return error;
-	}
-
-	/*
-	 * The final inherited flow determines which physical edge every logical margin uses.  The user agent's sheet sets it only for
-	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
-	 */
-	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
-		    matches[index].declaration->property != CSS_PROP_DIRECTION)
-			continue;
-		applied = &matches[index];
-		if (applied->declaration->value.keyword != 1)
-			applied = cascade_reverted(style, matches, index);
-		cascade_apply(engine, style, parent, applied->declaration);
 	}
 
 	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
@@ -7104,12 +7131,14 @@ cascade_compute(
 
 	/* A side of no style (none or hidden) has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
+		style->border_width[side] = cascade_snap_line_width(style->border_width[side]);
 		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
 
 	/* An outline of no style has no width, but inherit passes on the cascaded one. */
+	style->outline_width = cascade_snap_line_width(style->outline_width);
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
@@ -7673,7 +7702,7 @@ css_initial_style(
 	style->mask_size[1].unit = CSS_UNIT_AUTO;
 	style->font_size = CASCADE_DEFAULT_FONT_SIZE;
 	style->font_size_target = CASCADE_DEFAULT_FONT_SIZE;
-	style->font_size_keyword = 1;
+	style->font_size_keyword = 4;
 	style->font_weight = 400;
 	style->generic_family = CSS_FAMILY_SERIF;
 	style->line_height.unit = CSS_UNIT_NORMAL;
@@ -12328,6 +12357,7 @@ cascade_custom_metrics(
 	metrics->line_height = engine->work.line_px / zoom;
 	metrics->viewport_width = engine->viewport_width;
 	metrics->viewport_height = engine->viewport_height;
+	metrics->vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 }
 
 /* Tells whether two values have the same tokens by what they stand for: kind, number, delimiter and text (not where they were written). */
@@ -14650,6 +14680,8 @@ cascade_calc_sum_pixels(
 	/* A unit the sum lacks adds nothing, even where its scale is not finite. */
 	viewport = cascade_calc_term(sum->vw, engine->viewport_width / 100.0f) +
 		   cascade_calc_term(sum->vh, engine->viewport_height / 100.0f) +
+		   cascade_calc_term(sum->vi, (engine->work.vertical ? engine->viewport_height : engine->viewport_width) / 100.0f) +
+		   cascade_calc_term(sum->vb, (engine->work.vertical ? engine->viewport_width : engine->viewport_height) / 100.0f) +
 		   cascade_calc_term(sum->vmin, vmin / 100.0f) +
 		   cascade_calc_term(sum->vmax, vmax / 100.0f);
 	pixels = cascade_calc_term(sum->px, engine->work.zoom_eff) +
@@ -14662,9 +14694,9 @@ cascade_calc_sum_pixels(
 
 	/* Resolves container-relative terms only when the expression needs them. */
 	axes = 0U;
-	if (sum->cqw != 0)
+	if (sum->cqw != 0 || (engine->work.vertical ? sum->cqb != 0 : sum->cqi != 0))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
-	if (sum->cqh != 0)
+	if (sum->cqh != 0 || (engine->work.vertical ? sum->cqi != 0 : sum->cqb != 0))
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
 	if (sum->cqmin != 0 || sum->cqmax != 0)
 		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
@@ -14672,6 +14704,8 @@ cascade_calc_sum_pixels(
 		cascade_container(engine, axes, &container_width, &container_height);
 		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
 			  cascade_calc_term(sum->cqh, container_height / 100.0f) +
+			  cascade_calc_term(sum->cqi, (engine->work.vertical ? container_height : container_width) / 100.0f) +
+			  cascade_calc_term(sum->cqb, (engine->work.vertical ? container_width : container_height) / 100.0f) +
 			  cascade_calc_term(sum->cqmin, (container_width < container_height ? container_width : container_height) / 100.0f) +
 			  cascade_calc_term(sum->cqmax, (container_width > container_height ? container_width : container_height) / 100.0f);
 	}
@@ -14924,6 +14958,7 @@ cascade_container_seek(
 	struct dom_node *node;
 	uint32_t passed;
 	int matches;
+	int has_axes;
 
 	/* A pseudo-element's container may be its element; the element's is above it. */
 	node = &engine->work.current->node;
@@ -14939,10 +14974,11 @@ cascade_container_seek(
 		if (cached->element == NULL)
 			continue;
 
-		/* The type the axes need: any size for the inline axis, both sizes for the block axis. */
-		if ((axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE)
-			continue;
-		if (axes != 0U && cached->style->container_type == CSS_CONTAINER_NORMAL)
+		/* The container has to have every axis asked (any type when none is). */
+		has_axes = 1;
+		if (axes != 0U)
+			has_axes = cascade_container_has_axes(cached->style, axes);
+		if (!has_axes)
 			continue;
 		if (sized && !cascade_container_sized(engine, node, cached->style))
 			continue;
@@ -15069,10 +15105,57 @@ cascade_container_sized(
 	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
+/* Tells whether a container has every axis asked (CSS_CONTAINER_AXIS_*). */
+static int
+cascade_container_has_axes(
+	const struct css_style *style,
+	unsigned axes)
+{
+	unsigned provided;
+
+	/* No type has none of them and a size container all of them. */
+	if (style->container_type == CSS_CONTAINER_NORMAL)
+		return 0;
+	if (style->container_type == CSS_CONTAINER_SIZE)
+		return 1;
+
+	/* An inline-size container has its own inline axis, which is physically the height when vertical. */
+	provided = CSS_CONTAINER_AXIS_OWN_INLINE;
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		provided |= CSS_CONTAINER_AXIS_BLOCK;
+	else
+		provided |= CSS_CONTAINER_AXIS_INLINE;
+
+	/* Any other axis asked is one it lacks. */
+	if ((axes & ~provided) != 0U)
+		return 0;
+
+	/* Succeeded: the container has all of them. */
+	return 1;
+}
+
+/* Sets the axis a container does not have to -1 (none for a size container). */
+static void
+cascade_container_hide_axis(
+	const struct css_style *style,
+	float *width,
+	float *height)
+{
+	/* A size container has both. */
+	if (style->container_type == CSS_CONTAINER_SIZE)
+		return;
+
+	/* Only the container's own inline axis is exposed. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		*width = -1.0f;
+	else
+		*height = -1.0f;
+}
+
 /*
  * Gives a query container's content box as the page's lookup knows it (the
- * height -1 for a container of the inline size only), and remembers it for
- * the page.  Returns 0, counting a miss, when the lookup does not know it.
+ * axis it does not have -1), and remembers it for the page.  Returns 0,
+ * counting a miss, when the lookup does not know it.
  */
 static int
 cascade_container_size(
@@ -15096,9 +15179,8 @@ cascade_container_size(
 		return 0;
 	}
 
-	/* The height is one of its own only for a container of both sizes. */
-	if (cached->style->container_type != CSS_CONTAINER_SIZE)
-		*height = -1.0f;
+	/* An inline-size container exposes only its own inline physical axis. */
+	cascade_container_hide_axis(cached->style, width, height);
 
 	/* The size used is remembered (once for a container used again in a row). */
 	use.element = container;
@@ -15192,10 +15274,19 @@ cascade_container_layer_holds(
 		if (cached->style->zoom_eff > 0.0f)
 			zoom = cached->style->zoom_eff;
 		memset(&env, 0, sizeof(env));
-		env.width = width / zoom;
+
+		/* An axis the container does not have stays -1. */
+		env.width = width;
+		if (width >= 0.0f)
+			env.width = width / zoom;
 		env.height = height;
 		if (height >= 0.0f)
 			env.height = height / zoom;
+
+		/* The inline-size and block-size features follow the container's writing mode. */
+		if (cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			env.vertical = 1;
+
 		env.viewport_width = engine->viewport_width;
 		env.viewport_height = engine->viewport_height;
 		env.dark = engine->dark;
@@ -15217,9 +15308,9 @@ cascade_container_layer_holds(
 /*
  * Folds the query containers among an element's ancestors into a key, as far
  * as its style's questions looked (reach elements; UINT32_MAX for all):
- * each one's type, names and, for a container of a size, the size the lookup
- * gives, and the font size, line height and zoom its font units are measured
- * from.  A style is computed again when the key differs.
+ * each one's type, whether its writing mode is vertical, its names and, for a
+ * container of a size, the size the lookup gives, and the font size, line
+ * height and zoom its font units are measured from.  A style is computed again when the key differs.
  */
 static uint64_t
 cascade_container_key(
@@ -15242,6 +15333,7 @@ cascade_container_key(
 	float height;
 	float line;
 	int known;
+	unsigned vertical;
 
 	/* The FNV-1a offset. */
 	hash = 0xcbf29ce484222325ULL;
@@ -15264,8 +15356,7 @@ cascade_container_key(
 				height = -1.0f;
 			}
 		}
-		if (cached->style->container_type != CSS_CONTAINER_SIZE)
-			height = -1.0f;
+		cascade_container_hide_axis(cached->style, &width, &height);
 
 		/* The font units of a condition on one that has a size are measured in its font, which is not part of its size. */
 		font_bits = 0U;
@@ -15282,7 +15373,8 @@ cascade_container_key(
 		memcpy(&width_bits, &width, sizeof(width_bits));
 		memcpy(&height_bits, &height, sizeof(height_bits));
 		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)node);
-		hash = cascade_container_mix(hash, (uint64_t)cached->style->container_type);
+		vertical = cached->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		hash = cascade_container_mix(hash, ((uint64_t)vertical << 32) | (uint64_t)cached->style->container_type);
 		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->container_name);
 		hash = cascade_container_mix(hash, ((uint64_t)width_bits << 32) | height_bits);
 		hash = cascade_container_mix(hash, ((uint64_t)font_bits << 32) | line_bits);
@@ -21847,6 +21939,15 @@ cascade_apply(
 					style->width.value *= engine->work.zoom_rel;
 				if (property == CSS_PROP_HEIGHT && style->height.unit == CSS_UNIT_PX)
 					style->height.value *= engine->work.zoom_rel;
+				if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
+					style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] * engine->work.zoom_rel);
+				if (property == CSS_PROP_OUTLINE_WIDTH)
+					style->outline_width = cascade_snap_line_width(style->outline_width * engine->work.zoom_rel);
+				if (property == CSS_PROP_COLUMN_RULE_WIDTH) {
+					style->column_rule_width = cascade_snap_line_width(style->column_rule_width * engine->work.zoom_rel);
+					if (style->column_rule_width > 65535.0f)
+						style->column_rule_width = 65535.0f;
+				}
 			}
 			return;
 		}
@@ -21869,11 +21970,11 @@ cascade_apply(
 
 		/* The initial medium widths of the borders and the outline are lengths in the element's zoom too. */
 		if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
-			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->work.zoom_eff;
+			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 		if (property == CSS_PROP_OUTLINE_WIDTH)
-			style->outline_width = 3.0f * engine->work.zoom_eff;
+			style->outline_width = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
-			style->column_rule_width = 3.0f * engine->work.zoom_eff;
+			style->column_rule_width = cascade_snap_line_width(3.0f * engine->work.zoom_eff);
 
 		/* The initial appearance is none: that of a control is the user agent's, which only a revert brings back. */
 		if (property == CSS_PROP_APPEARANCE && value->keyword == 0)
@@ -22057,7 +22158,7 @@ cascade_apply(
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
 	case CSS_PROP_BORDER_LEFT_WIDTH:
-		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
@@ -22121,9 +22222,9 @@ cascade_apply(
 		cascade_border_image(engine, style, property, value);
 		break;
 	case CSS_PROP_FONT_SIZE:
-		/* The root measures against the default size, on the keyword scale. */
+		/* The root measures against the default size, on the keyword scale (medium). */
 		parent_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
-		parent_keyword = 1;
+		parent_keyword = 4;
 		if (parent != NULL) {
 			parent_size = cascade_parent_font(engine, parent);
 			parent_keyword = parent->font_size_keyword;
@@ -22785,7 +22886,7 @@ cascade_apply(
 		cascade_text_shadow(engine, style, value);
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
-		style->outline_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		style->outline_width = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size)).value;
@@ -22861,8 +22962,8 @@ cascade_apply(
 		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_COLUMN_RULE_WIDTH:
-		/* The width with the zoom applied is held to 65535, as a border's is by other browsers; a none style does not zero it. */
-		style->column_rule_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		/* The width with the zoom applied is snapped and held to 65535, as a border's is by other browsers; a none style does not zero it. */
+		style->column_rule_width = cascade_snap_line_width(cascade_nonnegative(cascade_length(engine, value, style->font_size)).value);
 		if (style->column_rule_width > 65535.0f)
 			style->column_rule_width = 65535.0f;
 		break;
@@ -28080,6 +28181,7 @@ cascade_animation(
 		clocks = 0;
 
 	/* The animations mix the widths of the borders and the outline as the cascade gave them. */
+	engine->work.vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	for (side = 0; side < 4; side++)
 		style->border_width[side] = style->border_width_cascaded[side];
 	style->outline_width = style->outline_width_cascaded;
@@ -28121,12 +28223,14 @@ cascade_animation(
 	free(others);
 	wb_arena_release(&resolved);
 
-	/* A side or an outline of no style has no width again. */
+	/* A side or an outline of no style has no width again, and animated widths snap to device pixels. */
 	for (side = 0; side < 4; side++) {
+		style->border_width[side] = cascade_snap_line_width(style->border_width[side]);
 		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
+	style->outline_width = cascade_snap_line_width(style->outline_width);
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
@@ -30621,11 +30725,14 @@ cascade_anchor_resolve(
 	memset(&resolved, 0, sizeof(resolved));
 	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * CSS_FONT_EX_RATIO + expr->rem * rem +
 	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
-	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height + expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
+	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height +
+	     expr->vi * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_height : engine->viewport_width) +
+	     expr->vb * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_width : engine->viewport_height) +
+	     expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
 	axes = 0U;
-	if (expr->cqw != 0.0f)
+	if (expr->cqw != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqb != 0.0f : expr->cqi != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
-	if (expr->cqh != 0.0f)
+	if (expr->cqh != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqi != 0.0f : expr->cqb != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_BLOCK;
 	if (expr->cqmin != 0.0f || expr->cqmax != 0.0f)
 		axes |= CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
@@ -30633,6 +30740,8 @@ cascade_anchor_resolve(
 		cascade_container(engine, axes, &container_width, &container_height);
 		resolved.px += (cascade_calc_term(expr->cqw, container_width) +
 				cascade_calc_term(expr->cqh, container_height) +
+				cascade_calc_term(expr->cqi, style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? container_height : container_width) +
+				cascade_calc_term(expr->cqb, style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? container_width : container_height) +
 				cascade_calc_term(expr->cqmin, container_width < container_height ? container_width : container_height) +
 				cascade_calc_term(expr->cqmax, container_width > container_height ? container_width : container_height)) / 100.0f;
 	}
@@ -31056,6 +31165,23 @@ cascade_nonnegative(
 	return length;
 }
 
+/* Snaps a zoomed border, outline, or column-rule width to device pixels. */
+static float
+cascade_snap_line_width(
+	float width)
+{
+	/* Zero and negative widths stay zero. */
+	if (width <= 0.0f)
+		return 0.0f;
+
+	/* Positive subpixel widths round up to one device pixel. */
+	if (width < 1.0f)
+		return 1.0f;
+
+	/* Widths of at least one device pixel truncate toward zero. */
+	return floorf(width);
+}
+
 /* Converts a declared length to a computed one: pixels, a percentage or a keyword. */
 static struct css_length
 cascade_length(
@@ -31205,6 +31331,14 @@ cascade_length_resolve(
 		cascade_container(engine, CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * container_height / 100.0f;
 		break;
+	case CSS_DUNIT_CQI:
+		cascade_container(engine, engine->work.vertical ? CSS_CONTAINER_AXIS_BLOCK : CSS_CONTAINER_AXIS_INLINE, &container_width, &container_height);
+		length.value = value->number * (engine->work.vertical ? container_height : container_width) / 100.0f;
+		break;
+	case CSS_DUNIT_CQB:
+		cascade_container(engine, engine->work.vertical ? CSS_CONTAINER_AXIS_INLINE : CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
+		length.value = value->number * (engine->work.vertical ? container_width : container_height) / 100.0f;
+		break;
 	case CSS_DUNIT_CQMIN:
 		cascade_container(engine, CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK, &container_width, &container_height);
 		length.value = value->number * (container_width < container_height ? container_width : container_height) / 100.0f;
@@ -31217,10 +31351,10 @@ cascade_length_resolve(
 		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VI:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->work.zoom_eff;
+		length.value = value->number * (engine->work.vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VB:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->work.zoom_eff;
+		length.value = value->number * (engine->work.vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VMIN:
 		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
@@ -31404,21 +31538,42 @@ cascade_families(
 		style->families[index] = value->families[index];
 }
 
-/* Tells whether a declared font size keeps a size on the keyword scale. */
+/*
+ * Reports how a declared font size tracks the keyword scale: 1..8 for the
+ * absolute-size keywords xx-small..xxx-large, 9 for an em or percentage
+ * derived from a keyword scale, and 0 for an absolute size.
+ */
 static int
 cascade_font_size_keyword(
 	const struct css_value *value,
 	int parent_keyword)
 {
-	/* A keyword is on the scale by definition. */
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_KEYWORD)
-		return 1;
+	/* An absolute-size keyword maps directly to its table slot (1..8). */
+	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_KEYWORD) {
+		if (value->number <= 9.5f)
+			return 1;
+		if (value->number <= 10.5f)
+			return 2;
+		if (value->number <= 13.5f)
+			return 3;
+		if (value->number <= 16.5f)
+			return 4;
+		if (value->number <= 18.5f)
+			return 5;
+		if (value->number <= 24.5f)
+			return 6;
+		if (value->number <= 32.5f)
+			return 7;
+		return 8;
+	}
 
-	/* An em or a percentage keeps the parent's scale. */
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_EM)
-		return parent_keyword;
-	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PERCENT)
-		return parent_keyword;
+	/* An em or percentage (including smaller/larger) scales a keyword-based parent. */
+	if (value->kind == CSS_VALUE_LENGTH &&
+	    (value->unit == CSS_DUNIT_EM || value->unit == CSS_DUNIT_PERCENT)) {
+		if (parent_keyword != 0)
+			return 9;
+		return 0;
+	}
 
 	/* Any other length is absolute. */
 	return 0;
@@ -31604,11 +31759,18 @@ cascade_monospace_size(
 	const struct css_style *parent,
 	const struct css_declaration *font_size)
 {
+	static const float default_sizes[8] = {
+		9.0f, 10.0f, 13.0f, 16.0f, 18.0f, 24.0f, 32.0f, 48.0f
+	};
+	static const float mono_sizes[8] = {
+		9.0f, 10.0f, 12.0f, 13.0f, 16.0f, 20.0f, 26.0f, 39.0f
+	};
 	int reference_monospace;
 	int monospace;
+	float mapped;
 
 	/* An absolute size is not rescaled. */
-	if (!style->font_size_keyword)
+	if (style->font_size_keyword == 0)
 		return;
 
 	/* The family the size was measured for: the parent's, or the others' for a keyword (or initial, which is medium) declared here. */
@@ -31627,8 +31789,14 @@ cascade_monospace_size(
 	if (monospace == reference_monospace)
 		return;
 
-	/* Scales the size by the ratio of the two defaults. */
-	if (monospace) {
+	/* Direct keyword slots look up the target family's absolute-size table; relative sizes scale by the medium ratio. */
+	if (style->font_size_keyword >= 1 && style->font_size_keyword <= 8) {
+		if (monospace)
+			mapped = mono_sizes[style->font_size_keyword - 1];
+		else
+			mapped = default_sizes[style->font_size_keyword - 1];
+		style->font_size = mapped * style->zoom_eff;
+	} else if (monospace) {
 		style->font_size = style->font_size * CASCADE_MONOSPACE_FONT_SIZE / CASCADE_DEFAULT_FONT_SIZE;
 	} else {
 		style->font_size = style->font_size * CASCADE_DEFAULT_FONT_SIZE / CASCADE_MONOSPACE_FONT_SIZE;

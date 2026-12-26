@@ -769,6 +769,7 @@ gradient_legacy_direction(
 		if (error == 0) {
 			made->angle = 90.0f - degrees;
 			made->corner = 0;
+			made->legacy_flags |= CSS_GRADIENT_LEGACY_ANGLE;
 			return 0;
 		}
 	}
@@ -847,6 +848,7 @@ gradient_legacy_shape(
 		made->extent[1] = CSS_GRADIENT_EXTENT_NONE;
 		made->radius[0] = radii[0];
 		made->radius[1] = radii[1];
+		made->legacy_flags |= CSS_GRADIENT_LEGACY_SHAPE;
 		return 0;
 	}
 
@@ -866,12 +868,15 @@ gradient_legacy_shape(
 		if (sized || words[index].tokens->type != CSS_TOKEN_IDENT)
 			return EINVAL;
 		sized = 1;
+		made->legacy_flags |= CSS_GRADIENT_LEGACY_EXPLICIT_SIZE;
 		if (css_ident_equal(words[index].tokens, "contain")) {
 			extent = CSS_GRADIENT_CLOSEST_SIDE;
+			made->legacy_flags |= CSS_GRADIENT_LEGACY_CONTAIN;
 			continue;
 		}
 		if (css_ident_equal(words[index].tokens, "cover")) {
 			extent = CSS_GRADIENT_FARTHEST_CORNER;
+			made->legacy_flags |= CSS_GRADIENT_LEGACY_COVER;
 			continue;
 		}
 		error = gradient_extent_keyword(words[index].tokens, &extent);
@@ -887,6 +892,7 @@ gradient_legacy_shape(
 	made->extent[1] = extent;
 	if (made->circle != 0)
 		made->extent[1] = CSS_GRADIENT_EXTENT_NONE;
+	made->legacy_flags |= CSS_GRADIENT_LEGACY_SHAPE;
 	return 0;
 }
 
@@ -917,8 +923,25 @@ gradient_legacy_radial(
 			if (error == ENOMEM)
 				return error;
 			if (error == 0) {
+				size_t windex;
+
 				made->at[0] = place[0];
 				made->at[1] = place[1];
+				made->legacy_flags |= CSS_GRADIENT_LEGACY_POS;
+				for (windex = 0; windex < found; windex++) {
+					if (words[windex].tokens->type == CSS_TOKEN_IDENT &&
+					    css_ident_equal(words[windex].tokens, "left"))
+						made->legacy_flags |= CSS_GRADIENT_LEGACY_POS_X_PCT;
+					if (words[windex].tokens->type == CSS_TOKEN_IDENT &&
+					    css_ident_equal(words[windex].tokens, "top"))
+						made->legacy_flags |= CSS_GRADIENT_LEGACY_POS_Y_PCT;
+					if (words[windex].tokens->type == CSS_TOKEN_PERCENTAGE) {
+						if (windex == 0U)
+							made->legacy_flags |= CSS_GRADIENT_LEGACY_POS_X_PCT;
+						else
+							made->legacy_flags |= CSS_GRADIENT_LEGACY_POS_Y_PCT;
+					}
+				}
 				*first = 2;
 				return 0;
 			}
@@ -1226,10 +1249,14 @@ gradient_from_end(
 		sum->rlh = -sum->rlh;
 		sum->vw = -sum->vw;
 		sum->vh = -sum->vh;
+		sum->vi = -sum->vi;
+		sum->vb = -sum->vb;
 		sum->vmin = -sum->vmin;
 		sum->vmax = -sum->vmax;
 		sum->cqw = -sum->cqw;
 		sum->cqh = -sum->cqh;
+		sum->cqi = -sum->cqi;
+		sum->cqb = -sum->cqb;
 		sum->cqmin = -sum->cqmin;
 		sum->cqmax = -sum->cqmax;
 	} else {
@@ -1492,10 +1519,8 @@ gradient_radial(
 			shape = 1;
 	}
 
-	/* A circle's radius is a length: a calculation with a percentage in it is none. */
-	if (shape == 1 &&
-	    length_count == 1U &&
-	    lengths[0].kept != 0) {
+	/* A circle's radius is a length: any percentage (bare or inside a calculation) is invalid. */
+	if (shape == 1 && length_count == 1U) {
 		percentage = gradient_percentage(radius);
 		if (percentage)
 			return EINVAL;

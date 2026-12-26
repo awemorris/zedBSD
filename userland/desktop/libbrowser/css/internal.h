@@ -240,6 +240,8 @@ enum css_declared_unit {
 	CSS_DUNIT_CALC,
 	CSS_DUNIT_CQW,
 	CSS_DUNIT_CQH,
+	CSS_DUNIT_CQI,
+	CSS_DUNIT_CQB,
 	CSS_DUNIT_CQMIN,
 	CSS_DUNIT_CQMAX,
 	CSS_DUNIT_LH,
@@ -743,10 +745,14 @@ struct css_calc_sum {
 	float rlh;
 	float vw;
 	float vh;
+	float vi;
+	float vb;
 	float vmin;
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqi;
+	float cqb;
 	float cqmin;
 	float cqmax;
 	const struct css_calc *nested;
@@ -1108,9 +1114,16 @@ struct css_media {
 	const struct css_media *parent;
 };
 
-/* The axes of a query container a condition measures. */
+/*
+ * The axes of a query container a condition or a unit measures.  INLINE is
+ * the physical horizontal axis (the width) and BLOCK the physical vertical one
+ * (the height); OWN_INLINE and OWN_BLOCK are the inline and block axes of the
+ * container's own writing mode.
+ */
 #define CSS_CONTAINER_AXIS_INLINE	0x1U
 #define CSS_CONTAINER_AXIS_BLOCK	0x2U
+#define CSS_CONTAINER_AXIS_OWN_INLINE	0x4U
+#define CSS_CONTAINER_AXIS_OWN_BLOCK	0x8U
 
 /*
  * One query of an @container prelude: the container's name (NULL for any),
@@ -1632,6 +1645,8 @@ struct css_custom_metrics {
 	float line_height;
 	float viewport_width;
 	float viewport_height;
+	/* The writing mode is a vertical one (vi and vb). */
+	int vertical;
 };
 
 /* The most tokens the computed value of a registered custom property takes (css_custom_computed). */
