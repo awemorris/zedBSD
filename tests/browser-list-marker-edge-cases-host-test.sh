@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks list marker edge cases: RTL negative decimal order (.7-), unshifted
 # marker baseline when the first child has position: relative; top, and outside
-# marker placement for block buttons, controls and replaced elements (CSS Lists
-# 3 section 3.1).
+# marker placement for block buttons, controls, replaced elements and children that
+# clip what they hold (CSS Lists 3 section 3.1).
 # Last line: browser-list-marker-edge-cases-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-list-marker-edge-cases-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -26,14 +26,20 @@ ol { margin: 0 0 8px 0; padding: 0 40px; }
 <ol start="7"><li><div style="position:relative;top:15px">rel-div</div></li></ol>
 <ol start="7"><li><button style="display:block">btn</button></li></ol>
 <ol start="7"><li><input style="display:block" value="inp"></li></ol>
+<ol start="21"><li><hr></li><li><p style="overflow:hidden;margin:0">clip</p></li><li><div style="contain:paint">paint</div></li></ol>
 HTML
 
-timeout 60 "$browser" --dump=paint --width=350 --height=250 "$work/test.html" > "$work/paint.txt" 2>&1 || {
+timeout 60 "$browser" --dump=paint --width=350 --height=400 "$work/test.html" > "$work/paint.txt" 2>&1 || {
 	echo "$name: FAIL (dump)"
 	exit 1
 }
 
-/usr/bin/python3 - "$work/paint.txt" <<'PY'
+timeout 60 "$browser" --render --output="$work/picture.ppm" --width=350 --height=400 "$work/test.html" > /dev/null 2>&1 || {
+	echo "$name: FAIL (render)"
+	exit 1
+}
+
+/usr/bin/python3 - "$work/paint.txt" "$work/picture.ppm" <<'PY'
 import re
 import sys
 
@@ -86,6 +92,21 @@ if inp_txt:
 	check('block-input-marker-outside', len(im) == 1, f'inp={inp_txt} m7s={m7s}')
 else:
 	check('block-input-marker-outside', False, 'no inp')
+
+# 5. a first child that clips (hr does by default): the marker shows, so its place holds dark pixels
+with open(sys.argv[2], 'rb') as f:
+	picture = f.read()
+width, height = map(int, re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', picture).groups())
+pixels = picture[len(picture) - width * height * 3:]
+for number in ('21.', '22.', '23.'):
+	marker = [t for t in texts if t['text'] == number]
+	dark = 0
+	if len(marker) == 1 and marker[0]['x'] < 48.0:
+		left, base = int(marker[0]['x']), int(marker[0]['y'])
+		for y in range(max(base - 12, 0), min(base + 1, height)):
+			for x in range(left, 46):
+				dark += pixels[(y * width + x) * 3] < 128
+	check('clipping-child-marker-' + number, dark > 10, f'marker={marker} dark={dark}')
 
 print('DONE ' + ('PASS' if failed == 0 else 'FAIL'))
 sys.exit(failed)

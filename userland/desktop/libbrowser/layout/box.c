@@ -7483,6 +7483,12 @@ box_marker_target(
 		     ((const struct dom_element *)child->node)->tag == DOM_TAG_FIELDSET))
 			break;
 
+		/* A block that clips what it holds would clip away a marker, which stands outside it. */
+		if (child->style->overflow_x != CSS_OVERFLOW_VISIBLE ||
+		    child->style->overflow_y != CSS_OVERFLOW_VISIBLE ||
+		    (layout_containment(child) & 4U) != 0)
+			break;
+
 		/* The marker moves one block down. */
 		box = child;
 	}
