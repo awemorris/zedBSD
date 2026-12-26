@@ -116,6 +116,7 @@ struct mutation_observer {
 	struct vm_cell cell;
 	struct vm_object *wrapper;
 	vm_value callback;
+	/* The anchor of the window the observer was made in. */
 	struct vm_object *owner_global;
 	struct wb_vector records;
 	struct mutation_core *core;
@@ -213,7 +214,7 @@ struct mutation_record {
 	struct vm_string *old_value;
 	struct vm_object *added_list;
 	struct vm_object *removed_list;
-	/* The global of the window whose realm the record's object was made in, where its lists are made too. */
+	/* The anchor of the window whose realm the record's object was made in, where its lists are made too. */
 	struct vm_object *global;
 };
 
@@ -412,7 +413,7 @@ bind_mutation_disconnect(
 	kept = 0;
 	for (index = 0; index < agent->pending.count; index++) {
 		observer = (struct mutation_observer *)items[index];
-		if (observer->owner_global != window->realm->global) {
+		if (observer->owner_global != window->realm->anchor) {
 			items[kept++] = items[index];
 			continue;
 		}
@@ -426,7 +427,7 @@ bind_mutation_disconnect(
 	items = agent->notifying.items;
 	for (index = 0; index < agent->notifying.count; index++) {
 		observer = (struct mutation_observer *)items[index];
-		if (observer->owner_global != window->realm->global)
+		if (observer->owner_global != window->realm->anchor)
 			continue;
 		wb_vector_clear(&observer->records);
 		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
@@ -2378,8 +2379,8 @@ mutation_record_publish(
 		vm_heap_remove_root(owner->realm->heap, &root);
 		return ENOMEM;
 	}
-	record->global = made_in->realm->global;
-	vm_heap_barrier(owner->realm->heap, &record->cell, made_in->realm->global);
+	record->global = made_in->realm->anchor;
+	vm_heap_barrier(owner->realm->heap, &record->cell, made_in->realm->anchor);
 	wrapper->kind = VM_KIND_PLATFORM;
 	wrapper->internal = vm_value_cell(record);
 	wrapper->native_operations = &mutation_record_native;
@@ -2929,7 +2930,7 @@ mutation_observer_construct(
 			observer->core = core;
 			core->observer = observer;
 			observer->callback = callback;
-			observer->owner_global = realm->global;
+			observer->owner_global = realm->anchor;
 			observer->incumbent = vm_incumbent_realm(realm->heap);
 			wb_vector_init(&observer->records, sizeof(vm_value));
 			observer->priority = portable_atomic_add_fetch(&mutation_priority_next, 1U, PORTABLE_RELAXED);
@@ -3162,7 +3163,7 @@ mutation_observer_take_records(
 			record = (struct mutation_record *)vm_value_as_cell(wrapper->internal);
 			wrapper->prototype = window->prototypes[BIND_MUTATION_RECORD];
 			vm_heap_barrier(realm->heap, &wrapper->cell, wrapper->prototype);
-			record->global = realm->global;
+			record->global = realm->anchor;
 			vm_heap_barrier(realm->heap, &record->cell, record->global);
 		}
 	}

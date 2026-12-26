@@ -156,6 +156,7 @@ struct environment_visibility {
 struct environment_timeline {
 	struct vm_cell cell;
 	struct wb_vector entries;
+	/* The anchor of the window the timeline measures. */
 	struct vm_object *owner_global;
 	struct vm_object *mark_prototype;
 	struct vm_object *list_prototype;
@@ -1797,7 +1798,7 @@ environment_install_performance(
 
 	/* Initialize all traced storage before publishing the payload to the rooted wrapper. */
 	wb_vector_init(&timeline->entries, sizeof(vm_value));
-	timeline->owner_global = realm->global;
+	timeline->owner_global = realm->anchor;
 	timeline->mark_prototype = window->prototypes[BIND_PERFORMANCE_MARK];
 	timeline->list_prototype = window->prototypes[BIND_PERFORMANCE_OBSERVER_ENTRY_LIST];
 	wb_vector_init(&timeline->observers, sizeof(vm_value));

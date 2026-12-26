@@ -276,8 +276,8 @@ implementation_snapshot(
 		}
 	}
 
-	/* Past the prototypes, the window's global, by which a document made from the snapshot finds that window. */
-	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->global), &written);
+	/* Past the prototypes, the window's anchor, by which a document made from the snapshot finds that window. */
+	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->anchor), &written);
 	if (status == 0 && !written)
 		status = EINVAL;
 	if (status != 0)
