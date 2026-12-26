@@ -1655,6 +1655,11 @@ static const struct values_keyword values_length_keywords[] = {
 	{ "auto", CSS_UNIT_AUTO },
 	{ "none", CSS_UNIT_NONE },
 	{ "normal", CSS_UNIT_NORMAL },
+	{ NULL, 0 }
+};
+
+/* The intrinsic and stretch keywords accepted only on sizing properties. */
+static const struct values_keyword values_sizing_keywords[] = {
 	{ "max-content", CSS_UNIT_MAX_CONTENT },
 	{ "-webkit-max-content", CSS_UNIT_MAX_CONTENT },
 	{ "-moz-max-content", CSS_UNIT_MAX_CONTENT },
@@ -1664,6 +1669,8 @@ static const struct values_keyword values_length_keywords[] = {
 	{ "fit-content", CSS_UNIT_FIT_CONTENT },
 	{ "-webkit-fit-content", CSS_UNIT_FIT_CONTENT },
 	{ "-moz-fit-content", CSS_UNIT_FIT_CONTENT },
+	{ "stretch", CSS_UNIT_STRETCH },
+	{ "-webkit-fill-available", CSS_UNIT_STRETCH },
 	{ NULL, 0 }
 };
 
@@ -8524,6 +8531,8 @@ values_flex_basis(
 	struct css_value *value)
 {
 	int content;
+	int found;
+	int legacy_fill;
 	int error;
 
 	/* Preserves content rather than borrowing the preferred main size. */
@@ -8532,6 +8541,18 @@ values_flex_basis(
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = CSS_UNIT_CONTENT;
 		return 0;
+	}
+
+	/* Sizing keywords apply to flex-basis except the prefixed fill alias. */
+	if (token->type == CSS_TOKEN_IDENT) {
+		found = values_keyword(values_sizing_keywords, token, &value->keyword);
+		if (found) {
+			legacy_fill = css_ident_equal(token, "-webkit-fill-available");
+			if (legacy_fill)
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			return 0;
+		}
 	}
 
 	/* Parses the existing width-like keywords and literal lengths. */
@@ -10880,6 +10901,18 @@ values_single(
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
+	}
+
+	/* Intrinsic and stretch keywords apply only to width, height, min-* and max-*. */
+	if (property >= CSS_PROP_WIDTH &&
+	    property <= CSS_PROP_MAX_HEIGHT &&
+	    tokens[0].type == CSS_TOKEN_IDENT) {
+		found = values_keyword(values_sizing_keywords, &tokens[0], &keyword);
+		if (found) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = keyword;
+			return 0;
+		}
 	}
 
 	/* Padding cannot be negative; reject the declaration before it replaces an earlier value. */
