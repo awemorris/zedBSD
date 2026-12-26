@@ -898,8 +898,9 @@ page_image_at(
 	int is_element;
 	int error;
 
-	/* Nothing yet; an unlaid page has no image geometry. */
+	/* Nothing yet; the page as it is now (a listener may have changed it), and an unlaid page has no image geometry. */
 	*bitmap = NULL;
+	(void)page_layout_current(page);
 	if (!page->laid_out || page->layout.root == NULL)
 		return ENOENT;
 

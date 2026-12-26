@@ -147,6 +147,13 @@ system_shutdown_prepare(
 	return prepare_error;
 }
 
+/* A preparation that failed says on the screen what is left. */
+void
+shutdown_limit_retry(
+	void)
+{
+}
+
 /* The console is shown again. */
 void
 kern_text_reveal(

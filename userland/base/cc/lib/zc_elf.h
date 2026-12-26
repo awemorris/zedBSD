@@ -40,6 +40,13 @@
 #define ZC_EV_CURRENT	1
 
 /*
+ * OS ABI value (e_ident[EI_OSABI]).
+ *
+ * Values referenced: [GABI] 2013 draft (10 June 2013), "ELF Header", e_ident[EI_OSABI]: ELFOSABI_GNU 3.
+ */
+#define ZC_ELFOSABI_GNU	3
+
+/*
  * Object file types (e_type).
  *
  * Values referenced: [GABI] 2013 draft (10 June 2013), "ELF Header", e_type.
@@ -137,9 +144,18 @@
 #define ZC_SHF_GROUP	0x200U
 #define ZC_SHF_TLS	0x400U
 #define ZC_SHF_COMPRESSED	0x800U
+#define ZC_SHF_GNU_RETAIN	0x200000U
 #define ZC_SHF_MASKOS	0x0ff00000U
 #define ZC_SHF_MASKPROC	0xf0000000U
 #define ZC_GRP_COMDAT	0x1U
+
+/*
+ * ELF compression header types (ch_type) and sizes ([GABI] "Compression Header").
+ */
+#define ZC_ELFCOMPRESS_ZLIB	1U
+#define ZC_ELFCOMPRESS_ZSTD	2U
+#define ZC_ELF32_CHDR_SIZE	12U
+#define ZC_ELF64_CHDR_SIZE	24U
 
 /*
  * Symbol binding, type and visibility.
@@ -486,6 +502,7 @@
 #define ZC_R_386_TLS_DESC_CALL	40
 #define ZC_R_386_TLS_DESC	41
 #define ZC_R_386_IRELATIVE	42
+#define ZC_R_386_GOT32X	43
 
 /*
  * PowerPC (32-bit) relocation types.

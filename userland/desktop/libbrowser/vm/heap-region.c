@@ -36,6 +36,10 @@
  * what does not fit.  By then less than large_bytes of the half is left, so
  * that all but large_bytes of it takes the place of chunks.
  *
+ * Should a copy come to the end of its spare chunks all the same, it asks the
+ * system for another before it ends the program (counts.spare_late): an error
+ * in the reckoning costs nobody anything then while there is memory.
+ *
  * Spare chunks are memory all the same: where there is no other, a cell is
  * made in one, or some go back to the system for a cell that is not made in a
  * chunk (vm/heap-space.c, vm/heap-fixed.c).
@@ -66,6 +70,7 @@ static size_t region_round_up(size_t bytes, size_t unit);
 static int region_config_check(struct heap_config *config);
 static int region_map(struct heap_space *space, size_t bytes, void **memory);
 static struct heap_chunk *region_chunk_new(struct heap_space *space);
+static struct heap_chunk *region_chunk_spare(struct heap_space *space, size_t bytes);
 static void region_chunk_open(struct heap_space *space, struct heap_chunk *chunk);
 static void region_chunk_close(struct heap_space *space, struct heap_chunk *chunk);
 static void region_chunks_release(struct heap_chunk *chunk);
@@ -230,19 +235,8 @@ heap_tenure_take(
 	/* Without one the cell begins a new chunk. */
 	if (list == REGION_LIST_NONE) {
 		if ((flags & HEAP_TAKE_SPARE) != 0U) {
-			/* The heap is half copied: a copy that needs more chunks than were reckoned cannot be undone. */
-			chunk = space->spare;
-			if (chunk == NULL) {
-				fprintf(stderr,
-					"browser: gc: a copy has no room for a cell of %lu bytes after %lu spare chunks\n",
-					(unsigned long)bytes,
-					(unsigned long)space->spare_wanted);
-				abort();
-			}
-
-			/* The first of the spare ones is one no longer. */
-			space->spare = chunk->next;
-			space->spare_count--;
+			/* There is one, for the copy has made sure of it. */
+			chunk = region_chunk_spare(space, bytes);
 		} else {
 			/* The spare chunks are left to the copies as long as the caller has another place to look for. */
 			chunk = region_chunk_new(space);
@@ -801,6 +795,43 @@ region_chunk_new(
 	chunk->bytes = space->config.chunk_bytes;
 
 	/* Succeeded: the rest is not written yet. */
+	return chunk;
+}
+
+/*
+ * Takes a spare chunk for a copy, which needs it for a cell of bytes bytes.
+ *
+ * The heap is half copied, and that cannot be undone: where more chunks are
+ * needed than were reckoned the system may have one, and without that the
+ * program ends.
+ */
+static struct heap_chunk *
+region_chunk_spare(
+	struct heap_space *space,
+	size_t bytes)
+{
+	struct heap_chunk *chunk;
+
+	/* The first of them is a spare one no longer. */
+	chunk = space->spare;
+	if (chunk != NULL) {
+		space->spare = chunk->next;
+		space->spare_count--;
+		return chunk;
+	}
+
+	/* The reckoning was wrong, which the count tells of. */
+	space->counts.spare_late++;
+	chunk = region_chunk_new(space);
+	if (chunk == NULL) {
+		fprintf(stderr,
+			"browser: gc: a copy has no room for a cell of %lu bytes after %lu spare chunks\n",
+			(unsigned long)bytes,
+			(unsigned long)space->spare_wanted);
+		abort();
+	}
+
+	/* Succeeded: the copy goes on. */
 	return chunk;
 }
 

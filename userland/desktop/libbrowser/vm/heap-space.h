@@ -54,6 +54,9 @@
 /* The sizes the fixed cells in blocks have. */
 #define HEAP_FIXED_CLASSES	28U
 
+/* The places the stack of the markings has from the start, and keeps after one; what it grows by past them goes back to the C library. */
+#define HEAP_STACK_KEPT		((size_t)8192U)
+
 /*
  * The lists of free pieces: one for each size up to 504 bytes (size / 8 is
  * its number; the first three are never used), then four for each power of
@@ -255,6 +258,8 @@ struct heap_counts {
 	/* The copies that found too little memory to begin, and the allocations that failed for want of it. */
 	uint64_t copies_refused;
 	uint64_t cells_refused;
+	/* The chunks a copy asked the system for after the last spare one: any at all says that too few were reckoned for it, which is an error of the heap. */
+	uint64_t spare_late;
 	/* How long all of either took, in nanoseconds. */
 	uint64_t copy_time;
 	uint64_t old_time;
@@ -269,7 +274,7 @@ struct heap_counts {
 	size_t finalized;
 };
 
-/* Finds the values that wait for a key, while the old cells are marked (vm/heap-weak.c). */
+/* Finds the values that wait for a key, while a collection works through the ephemerons (vm/heap-weak.c). */
 struct heap_index;
 
 /*
@@ -346,7 +351,7 @@ struct heap_space {
 
 	/* The tables with ephemerons this collection has reached. */
 	struct vm_cell *weak_tables;
-	/* The weak slots (struct vm_weak): the first weak_young of them may refer to young cells. */
+	/* The weak slots (struct vm_weak): the first weak_young of them refer to young cells, and no other does. */
 	struct heap_list weaks;
 	size_t weak_young;
 	/* The owned bodies whose object is young, and the places promised for more (vm_native_room). */
@@ -358,6 +363,7 @@ struct heap_space {
 	/* While marking: the marked cells that are not visited yet, and whether one found no room there. */
 	struct heap_list stack;
 	int stack_overflowed;
+	/* While a collection works through the ephemerons: those that wait for their key, or NULL. */
 	struct heap_index *index;
 
 	/* Why a collection is wanted (HEAP_DUE_). */
@@ -419,6 +425,7 @@ void heap_collect(struct heap_space *space, int old, int release);
 void heap_turn_end(struct heap_space *space, int release, int64_t wait_us);
 void heap_soft_set(struct heap_space *space);
 void heap_short_raise(struct heap_space *space);
+int heap_is_forbidden(void);
 
 /*
  * vm/heap-region.c, where nothing collects.
@@ -465,6 +472,7 @@ void heap_remember_cell(struct heap_space *space, struct vm_cell *cell);
 void heap_pins_ready(struct heap_space *space);
 int heap_list_push(struct heap_space *space, struct heap_list *list, void *item);
 int heap_list_room(struct heap_space *space, struct heap_list *list, size_t more);
+int heap_list_need(struct heap_space *space, struct heap_list *list, size_t more);
 void heap_list_release(struct heap_list *list);
 void heap_make_stale(struct heap_space *space, struct vm_cell *old, struct vm_cell *made);
 
@@ -532,21 +540,37 @@ void heap_mark_fixed(struct vm_visitor *visitor, struct vm_cell *cell);
 void heap_mark_drain(struct vm_visitor *visitor);
 
 /*
- * vm/heap-weak.c.  A copy tells of each table it visits once (heap_weak_reached),
- * and asks for the ephemerons of all of them after the last other cell was
- * visited (heap_weak_copied): a table that is not young and refers to a young
- * cell after that has to be in the remember set again.
+ * vm/heap-weak.c.  A collection tells of each table it visits once
+ * (heap_weak_reached), and asks for the ephemerons of all of them after the
+ * last other cell was visited: a copy by heap_weak_copied, which also puts a
+ * table that is not young and refers to a young cell in the remember set
+ * again, and a marking by heap_weak_marked, once or twice, and then by
+ * heap_weak_settle.
  *
  * The tables that were reached are linked from weak_tables, which is empty
- * whenever no collection runs: heap_weak_copied leaves it so, as
- * heap_weak_settle does after a marking.  While heap_weak_copied works through
- * them, heap_copy_drain tells of further tables, which join the others.
+ * whenever no collection runs: heap_weak_copied leaves it so, and so does
+ * heap_weak_settle.  While the first and heap_weak_marked work through them,
+ * heap_copy_drain and heap_mark_drain tell of further tables, which are linked
+ * before the others.
+ *
+ * Both of these drains set the visitor's owner to what they visit: it is set to
+ * the table anew for each of its slots.
+ *
+ * index is there within heap_weak_copied, at most, or from a time within
+ * heap_weak_marked up to heap_weak_settle: never for both.  While it is,
+ * heap_index_reached is given every cell that is moved, by the address it had
+ * before, or marked, one without slots included; it visits nothing.  A copy has
+ * one place where a cell comes to count as reached, and so has a marking.
+ *
+ * A finalize takes weak slots off the list (vm_weak_remove) at the end of a
+ * copy, after a marking and when the heap is destroyed: always after
+ * heap_weak_copied or heap_weak_settle, and before the list is freed.
  */
 void heap_weak_reached(struct heap_space *space, struct vm_cell *table);
 void heap_weak_copied(struct vm_visitor *visitor);
 void heap_weak_marked(struct vm_visitor *visitor);
 void heap_weak_settle(struct heap_space *space);
-void heap_index_fire(struct vm_visitor *visitor, struct vm_cell *key);
+void heap_index_reached(struct heap_space *space, const struct vm_cell *key);
 
 /* vm/heap-verify.c */
 void heap_verify(struct heap_space *space, const char *when);
@@ -596,7 +620,13 @@ heap_has_marks(
 	return 0;
 }
 
-/* Tells whether the marking that runs, or ran last, reached a cell. */
+/*
+ * Tells whether the marking that runs, or ran last, reached a cell.
+ *
+ * After a marking of the young cells in their place it means nothing for a
+ * young one that a slot of a reached cell does not lead to: one that was dead
+ * at two markings has the color it was made with again.
+ */
 static __inline int
 heap_is_marked(
 	const struct heap_space *space,

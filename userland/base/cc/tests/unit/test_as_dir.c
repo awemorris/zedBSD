@@ -321,7 +321,7 @@ test_dir_section_flags_types(void)
 	expect_section(&result, ".t1", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 0);
 	expect_section(&result, ".empty", ZC_SHT_PROGBITS, 0, 0);
 	expect_section(&result, ".quoted", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 0);
-	expect_section(&result, ".r", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 0);
+	expect_section(&result, ".r", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_GNU_RETAIN, 0);
 	expect_section(&result, ".pp", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 0);
 	run_free(&result);
 
@@ -359,6 +359,133 @@ test_dir_section_redefine_error(void)
 	expect_failure(".section\n", "expected a section name");
 	expect_failure(".section .x,\"a\",progbits\n", "expected '@'");
 	expect_failure(".text 1\n", "subsections");
+}
+
+/*
+ * Checks that a retained section and one that is not are two sections of one name.
+ *
+ * Expectations: the flag R (SHF_GNU_RETAIN) and the separate sections as GNU as
+ * makes them; a directive without flags means the section that is not retained,
+ * and makes one when every section of the name is retained.
+ */
+static void
+test_dir_section_retain(void)
+{
+	static const unsigned char one[] = { 1 };
+	static const unsigned char two[] = { 2 };
+	static const unsigned char three[] = { 3 };
+	static const unsigned char two_three[] = { 2, 3 };
+	static const unsigned char one_three[] = { 1, 3 };
+	static const unsigned char left[] = { 1, 5 };
+	static const unsigned char other[] = { 9, 8 };
+	static const unsigned char plain[] = { 2, 7, 6 };
+	static const unsigned char text_bytes[] = { 1, 3, 4 };
+	const struct zc_obj_section *section;
+	struct run result;
+
+	/* The retained section comes first; the one without R and the name without flags are the second. */
+	run_toy(&result, ".section foo,\"awR\"\n.byte 1\n.section foo,\"aw\"\n.byte 2\n.section foo\n.byte 3\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.diag.warning_count, 0);
+	CHECK_U64(result.obj.sections.count, 6);
+	section = zc_obj_section_at(&result.obj, 4);
+	CHECK_STR(section->name, "foo");
+	CHECK_U64(section->flags, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_GNU_RETAIN);
+	CHECK_U64(section->data.length, 1);
+	CHECK_MEM(section->data.data, one, 1);
+	section = zc_obj_section_at(&result.obj, 5);
+	CHECK_STR(section->name, "foo");
+	CHECK_U64(section->flags, ZC_SHF_ALLOC | ZC_SHF_WRITE);
+	CHECK_U64(section->data.length, 2);
+	CHECK_MEM(section->data.data, two_three, 2);
+	run_free(&result);
+
+	/* In the other order the name without flags still means the section without R. */
+	run_toy(&result, ".section foo,\"aw\"\n.byte 1\n.section foo,\"awR\"\n.byte 2\n.section foo\n.byte 3\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 6);
+	section = zc_obj_section_at(&result.obj, 4);
+	CHECK_U64(section->flags, ZC_SHF_ALLOC | ZC_SHF_WRITE);
+	CHECK_U64(section->data.length, 2);
+	CHECK_MEM(section->data.data, one_three, 2);
+	section = zc_obj_section_at(&result.obj, 5);
+	CHECK_U64(section->flags, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_GNU_RETAIN);
+	CHECK_U64(section->data.length, 1);
+	CHECK_MEM(section->data.data, two, 1);
+	run_free(&result);
+
+	/* Only the retained section exists: a name without flags makes a section of its own. */
+	run_toy(&result, ".section foo,\"awR\"\n.byte 1\n.section foo\n.byte 3\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 6);
+	section = zc_obj_section_at(&result.obj, 5);
+	CHECK_STR(section->name, "foo");
+	CHECK_U64(section->flags & ZC_SHF_GNU_RETAIN, 0);
+	CHECK_U64(section->data.length, 1);
+	CHECK_MEM(section->data.data, three, 1);
+	run_free(&result);
+
+	/* A retained .text is a second .text; .text and .section .text mean the first. */
+	run_toy(&result, ".byte 1\n.section .text,\"axR\"\n.byte 2\n.text\n.byte 3\n.section .text\n.byte 4\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 5);
+	section = zc_obj_section_at(&result.obj, 1);
+	CHECK_U64(section->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR);
+	CHECK_U64(section->data.length, 3);
+	CHECK_MEM(section->data.data, text_bytes, 3);
+	section = zc_obj_section_at(&result.obj, 4);
+	CHECK_U64(section->flags, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR | ZC_SHF_GNU_RETAIN);
+	CHECK_U64(section->data.length, 1);
+	CHECK_MEM(section->data.data, two, 1);
+	run_free(&result);
+
+	/* .previous, .pushsection and .popsection come back to the very section left. */
+	run_toy(&result,
+		".section foo,\"awR\"\n.byte 1\n"
+		".section bar,\"a\"\n.byte 9\n"
+		".section foo,\"aw\"\n.byte 2\n"
+		".previous\n.byte 8\n"
+		".previous\n.byte 7\n"
+		".pushsection foo,\"awR\"\n.byte 5\n.popsection\n"
+		".byte 6\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 7);
+	section = zc_obj_section_at(&result.obj, 4);
+	CHECK_U64(section->data.length, 2);
+	CHECK_MEM(section->data.data, left, 2);
+	section = zc_obj_section_at(&result.obj, 5);
+	CHECK_U64(section->data.length, 2);
+	CHECK_MEM(section->data.data, other, 2);
+	section = zc_obj_section_at(&result.obj, 6);
+	CHECK_U64(section->data.length, 3);
+	CHECK_MEM(section->data.data, plain, 3);
+	run_free(&result);
+
+	/* In one group the two are both members, and the one of no group is a third section. */
+	run_cpu(&result, &zc_target_i386, "#",
+		".section foo,\"awGR\",@progbits,g,comdat\n.byte 1\n"
+		".section foo,\"awG\",@progbits,g,comdat\n.byte 2\n"
+		".section foo,\"awR\"\n.byte 3\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 8);
+	CHECK_U64(zc_obj_section_at(&result.obj, 4)->size, 12);
+	CHECK_U64(zc_obj_section_at(&result.obj, 5)->group, 4);
+	CHECK_U64(zc_obj_section_at(&result.obj, 6)->group, 4);
+	CHECK_U64(zc_obj_section_at(&result.obj, 7)->group, ZC_OBJ_NONE);
+	run_free(&result);
+
+	/* A merging section keeps its own entry size, retained or not. */
+	run_toy(&result, ".section .s,\"aMSR\",@progbits,1\n.byte 0\n.section .s,\"aM\",@progbits,4\n.long 1\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.obj.sections.count, 6);
+	CHECK_U64(zc_obj_section_at(&result.obj, 4)->entry_size, 1);
+	CHECK_U64(zc_obj_section_at(&result.obj, 5)->entry_size, 4);
+	run_free(&result);
+
+	/* Between two sections of one kind the flags and the type still have to agree. */
+	expect_failure(".section foo,\"awR\"\n.section foo,\"axR\"\n", "section flags changed");
+	expect_failure(".section foo,\"aw\"\n.section foo,\"awR\"\n.section foo,\"ax\"\n", "section flags changed");
+	expect_failure(".section foo,\"awR\",@progbits\n.section foo,\"awR\",@nobits\n", "section flags changed");
 }
 
 /* Checks dir push pop previous. */
@@ -1875,6 +2002,7 @@ main(void)
 	test_dir_default_sections_order();
 	test_dir_section_flags_types();
 	test_dir_section_redefine_error();
+	test_dir_section_retain();
 	test_dir_push_pop_previous();
 	test_dir_binding_visibility();
 	test_dir_type_size();

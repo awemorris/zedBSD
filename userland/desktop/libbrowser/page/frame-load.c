@@ -190,7 +190,6 @@ static int frame_load_media(const char *type);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
-static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
 static int frame_load_waiting(struct page *page, const struct frame_load *load, struct bind_window *window);
@@ -3077,7 +3076,7 @@ frame_load_activate(
 			}
 			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding, choice.shown ? &choice : NULL);
 		} else {
-			error = frame_load_xml_scripts(window);
+			error = page_xml_scripts_run(window, window->document, frame_load_inline, window);
 		}
 
 		/* Once parsed the document is interactive, and its deferred scripts and modules run before its DOMContentLoaded. */
@@ -3941,81 +3940,6 @@ frame_load_inline(
 	return 0;
 }
 
-/*
- * Runs only actual lowercase HTML-namespace classic scripts from the fully validated native XML tree, and gives the window the
- * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
- */
-static int
-frame_load_xml_scripts(
-	struct bind_window *window)
-{
-	struct dom_node *walk;
-	struct dom_element *element;
-	struct vm_cell *root;
-	int script;
-	int meta;
-	int inert;
-	int module;
-	int error;
-
-	/* A saved traversal node remains precise while a preceding script mutates the tree. */
-	root = NULL;
-	error = vm_heap_add_root(window->realm->heap, &root);
-	if (error != 0)
-		return error;
-
-	/* Native namespace and exact local spelling determine eligibility, never test identity or tag folding. */
-	walk = window->document->node.first_child;
-	while (walk != NULL && !window->detached) {
-		root = &walk->cell;
-		script = 0;
-		meta = 0;
-		if (walk->type == DOM_ELEMENT) {
-			element = (struct dom_element *)walk;
-			if (element->ns == DOM_NS_HTML) {
-				script = vm_string_equal_ascii(element->local_name, "script");
-				meta = vm_string_equal_ascii(element->local_name, "meta");
-
-				/* One an earlier script inserted or moved here has been started already, and does not run again. */
-				if ((walk->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
-					script = 0;
-
-				/* What a template holds is inert: goes on after its last descendant. */
-				inert = vm_string_equal_ascii(element->local_name, "template");
-				while (inert && walk->last_child != NULL)
-					walk = walk->last_child;
-			}
-		}
-
-		/* Compute and retain the following native node before actual script callbacks. */
-		walk = bind_following(walk, &window->document->node);
-		if (walk != NULL)
-			root = &walk->cell;
-
-		/* A script runs as the HTML parser of a frame runs one (which a policy asks), its file or its text; a module does not run here. */
-		module = 0;
-		if (script)
-			module = page_script_module(element);
-		error = 0;
-		if (script && !module) {
-			element->node.flags |= DOM_NODE_PARSER_CREATED;
-			error = frame_load_inline(window, element, 1U, 1U);
-		} else if (meta) {
-			error = bind_csp_meta(window, element);
-		}
-		if (error != 0) {
-			vm_heap_remove_root(window->realm->heap, &root);
-			return error;
-		}
-	}
-
-	/* The active realm root protects the current script; release traversal ownership after callbacks. */
-	vm_heap_remove_root(window->realm->heap, &root);
-
-	/* Succeeded: only validated namespace-eligible classic scripts executed. */
-	return 0;
-}
-
 /* Dispatches a parsed child document's DOMContentLoaded. */
 static int
 frame_load_events(
@@ -4723,7 +4647,8 @@ frame_cache_current(
  * Gives the layout of the document an <iframe> element shows in a viewport of a size in the frame's own pixels device
  * pixels (zoom is the factor the frame's document is under): a reference the caller lets go (page_child_tree_unref), NULL
  * when the frame has no document or cascade yet.  A transition given is the one the tree is built with; apart makes a tree
- * of the caller's own (for a transition to be measured), out of the page's table.
+ * of the caller's own (for a transition to be measured), out of the page's table.  The engine is held for the whole
+ * call, as the tree given holds it.
  */
 static int
 frame_tree(
@@ -4739,6 +4664,7 @@ frame_tree(
 	struct bind_window *window;
 	struct dom_document *document;
 	struct css_engine *engine;
+	struct bind_style_context *styles;
 	struct page_child_tree *record;
 	double scroll_x;
 	double scroll_y;
@@ -4750,6 +4676,8 @@ frame_tree(
 	double exact_height;
 	int viewport_width;
 	int viewport_height;
+	int current_width;
+	int current_height;
 	int built;
 	int status;
 
@@ -4759,6 +4687,11 @@ frame_tree(
 		return 0;
 	status = bind_window_child_styles(window, &engine, &viewport_width, &viewport_height);
 	if (status != 0 || engine == NULL || window->detached)
+		return 0;
+
+	/* The engine is held for the whole call, as a layout made with it holds it. */
+	styles = bind_window_child_styles_hold(window, engine);
+	if (styles == NULL)
 		return 0;
 
 	/* No size given: the frame's own, in its unzoomed pixels (the real ones, its box's divided by the zoom), under the zoom it has. */
@@ -4795,12 +4728,24 @@ frame_tree(
 			frame_scroll_note(page, &document->node);
 			page_child_tree_unref(record);
 			page->frame_why = PAGE_FRAME_WHY_SCROLL;
+
+			/* The second layout is made with the cascade the window has now, held as the first was. */
+			bind_window_child_styles_discard(styles);
+			status = bind_window_child_styles(window, &engine, &current_width, &current_height);
+			if (status != 0 || engine == NULL || window->detached || window->document != document)
+				return 0;
+			styles = bind_window_child_styles_hold(window, engine);
+			if (styles == NULL)
+				return 0;
+			css_engine_set_base_zoom(engine, zoom);
 			status = page_child_tree_make(page, document, engine, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)),
 			    layout_from_px((float)(scroll_y * zoom)), transition, apart, &record, &built);
 		}
 	}
-	if (status != 0)
+	if (status != 0) {
+		bind_window_child_styles_discard(styles);
 		return 0;
+	}
 
 	/* Verifying: a tree made before is compared with a whole one, painted as it is (the focus is set for each painting). */
 	if (!built && transition == NULL && !apart && document->heap == page->heap && page_cache_mode() == PAGE_CACHE_VERIFY) {
@@ -4814,6 +4759,9 @@ frame_tree(
 	if (transition == NULL)
 		frame_scroll_settle(page, &record->tree);
 	page_frame_scrolls_note(page);
+
+	/* The tree holds its engine itself. */
+	bind_window_child_styles_discard(styles);
 	return 0;
 }
 

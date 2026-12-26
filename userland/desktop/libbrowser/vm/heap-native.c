@@ -17,10 +17,10 @@
  * reached it.  The collector visits that reference itself (heap_native_visit),
  * so that no class can forget it.  An owned body dies with its object, which
  * alone refers to it.  Its own reference back is weak: whoever moves or
- * replaces the object corrects it.  So that the bodies of the many objects that die young need
- * not wait for a marking, the owned bodies whose object is young are in a
- * list, and after a copy those whose object was not copied are finalized and
- * freed (heap_native_settle).
+ * replaces the object corrects it.  So that the bodies of the many objects
+ * that die young need not wait for a marking, the owned bodies whose object is
+ * young are in a list, and after a copy those whose object was not copied are
+ * finalized and freed (heap_native_settle).
  *
  * A store in an owned body is told of under the name of its object, which a
  * collection visits together with the body.  An owned body itself is never in
@@ -33,7 +33,6 @@
 #include <errno.h>
 
 /* Forward declarations. */
-static int native_list_room(struct heap_space *space, struct heap_list *list, size_t more);
 static void native_always_settle(struct heap_space *space);
 static const struct vm_native_class *native_class(const struct vm_native *native);
 static int native_copied(const struct heap_space *space, vm_value object);
@@ -72,7 +71,7 @@ vm_native_new(
 
 	/* A place in the list of those that every copy visits. */
 	space = heap_space_of(heap);
-	error = native_list_room(space, &space->always, 1U);
+	error = heap_list_need(space, &space->always, 1U);
 	if (error != 0) {
 		/* Nothing of it is outside the heap yet that a finalize would have to free. */
 		heap_fixed_give(space, &native->cell);
@@ -169,7 +168,7 @@ vm_native_room(
 	/* The place comes besides those promised before. */
 	error = ENOMEM;
 	if (!fail)
-		error = native_list_room(space, &space->owned, space->owned_room + 1U);
+		error = heap_list_need(space, &space->owned, space->owned_room + 1U);
 
 	/* A collection may free some memory at its next place. */
 	if (error != 0) {
@@ -397,48 +396,6 @@ heap_native_settle(
 
 	/* The list has those that stay. */
 	space->owned.count = kept;
-}
-
-/*
- * Makes room for more items in a list of bodies, for which what the heap has
- * and does not use is given up like for any memory.
- *
- * Returns 0, or ENOMEM: the list is as it was.
- */
-static int
-native_list_room(
-	struct heap_space *space,
-	struct heap_list *list,
-	size_t more)
-{
-	size_t bytes;
-	size_t kept;
-	int error;
-	int given;
-
-	/* The list has room, or grows, as a rule. */
-	error = heap_list_room(space, list, more);
-	if (error == 0)
-		return 0;
-
-	/* All that is kept would not make room for a list of twice the size. */
-	bytes = 2U * list->capacity * sizeof(*list->items);
-	kept = heap_kept_bytes(space);
-	if (bytes > kept)
-		return ENOMEM;
-
-	/* Asks again after each piece, until nothing is left to give up. */
-	do {
-		given = heap_kept_give(space, bytes);
-		if (!given)
-			return ENOMEM;
-
-		/* What is still kept stays when there is room. */
-		error = heap_list_room(space, list, more);
-	} while (error != 0);
-
-	/* Succeeded: the list has the places. */
-	return 0;
 }
 
 /*

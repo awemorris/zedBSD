@@ -548,6 +548,7 @@ bind_frame_install(
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
 		host.focus = parent->host.focus;
+		host.press_extends = parent->host.press_extends;
 
 		/* A frame makes its requests through the page's host: on its own thread where frames have threads, else on the page's. */
 		host.request = parent->host.request;

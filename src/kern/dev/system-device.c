@@ -62,6 +62,7 @@
 #include "kern/pmem.h"
 #include <kern/kcrt.h>
 #include <kern/lock.h>
+#include <kern/shutdown-limit.h>
 #include <kern/system-event.h>
 #include <kern/thermal.h>
 #include <uapi/fcntl.h>
@@ -1265,9 +1266,8 @@ system_thread_class(
 	/* Reads the state once. */
 	state = atomic_raw_load_acquire((volatile unsigned *)&thread->state);
 
-	/* Ready, running or being made: the thread can run. */
-	if (state == THREAD_NEW ||
-	    state == THREAD_RUNNABLE ||
+	/* Ready or running: the thread can run. */
+	if (state == THREAD_RUNNABLE ||
 	    state == THREAD_RUNNING)
 		return WAIT_THREAD_RUNS;
 
@@ -1275,7 +1275,7 @@ system_thread_class(
 	if (state == THREAD_SLEEPING)
 		return WAIT_THREAD_SLEEPS;
 
-	/* Ended, joined or not, or on the way out: gone. */
+	/* Not started yet, ended, joined or not, or on the way out: not counted. */
 	return WAIT_THREAD_GONE;
 }
 
@@ -1457,6 +1457,7 @@ system_stop(
 
 		/* Says why the request was not taken. */
 		kern_logf("system: the %s was not taken: the shutdown preparation failed (error %d)\n", what, error);
+		shutdown_limit_retry();
 		return error;
 	}
 

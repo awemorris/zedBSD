@@ -83,6 +83,7 @@ const vm_value vm_null_slot = VM_VALUE_NULL;
 static void root_visit_pins(struct vm_visitor *visitor);
 static void root_visit_always(struct vm_visitor *visitor);
 static void root_mark_part(struct vm_cell *cell, const vm_value *slot);
+static int root_is_kept(const struct vm_visitor *visitor, const struct vm_cell *cell);
 
 /*
  * Makes the table of a new heap's pins.  The lists take their memory when
@@ -128,8 +129,8 @@ heap_root_create(
 	/* The table is empty and ready. */
 	space->head.pin_committed = ROOT_PINS_FIRST;
 
-	/* A marking has some places on its stack from the start: without any it would look for each cell by a walk over all of them. */
-	error = heap_list_room(space, &space->stack, 1U);
+	/* A marking has some places on its stack from the start: without them it would look for cells by walks over all of them, again and again. */
+	error = heap_list_room(space, &space->stack, HEAP_STACK_KEPT);
 	if (error != 0)
 		return error;
 
@@ -303,9 +304,16 @@ vm_visit_fixed(
 	struct vm_visitor *visitor,
 	void *cell)
 {
+	int kept;
+
 	/* The structure refers to none. */
 	if (cell == NULL)
 		return;
+
+	/* A body that is freed whether this refers to it or not is an error of who does. */
+	kept = root_is_kept(visitor, cell);
+	assert(kept);
+	(void)kept;
 
 	/* What the walk does with it. */
 	switch (visitor->phase) {
@@ -487,6 +495,49 @@ heap_list_room(
 	/* Succeeded: the old memory is gone. */
 	list->items = items;
 	list->capacity = capacity;
+	return 0;
+}
+
+/*
+ * Makes room for more items in a list like heap_list_room, for a caller that
+ * could not go on without: what the heap has and does not use is given up for
+ * it, like for any memory (vm/heap-fixed.c).
+ *
+ * Returns 0, or ENOMEM: the list is as it was.
+ */
+int
+heap_list_need(
+	struct heap_space *space,
+	struct heap_list *list,
+	size_t more)
+{
+	size_t bytes;
+	size_t kept;
+	int error;
+	int given;
+
+	/* The list has room, or grows, as a rule. */
+	error = heap_list_room(space, list, more);
+	if (error == 0)
+		return 0;
+
+	/* All that is kept would not make room for a list of twice the size. */
+	bytes = 2U * list->capacity * sizeof(*list->items);
+	kept = heap_kept_bytes(space);
+	if (bytes > kept)
+		return ENOMEM;
+
+	/* Asks again after each piece, until nothing is left to give up. */
+	do {
+		given = heap_kept_give(space, bytes);
+		if (!given)
+			return ENOMEM;
+
+		/* What is still kept stays when there is room. */
+		error = heap_list_room(space, list, more);
+	} while (error != 0);
+
+	/* Succeeded: the list has the places. */
 	return 0;
 }
 
@@ -859,4 +910,33 @@ root_mark_part(
 
 	/* The part the slot begins in, which visit_range finds it by. */
 	large->marks[offset / HEAP_CARD] = 1U;
+}
+
+/* Tells whether a fixed cell lives as long as the visitor's owner refers to it: an owned body does so with its object alone. */
+static int
+root_is_kept(
+	const struct vm_visitor *visitor,
+	const struct vm_cell *cell)
+{
+	const struct vm_native *native;
+	vm_value owner;
+	int owned;
+
+	/* Any other cell is freed when nothing refers to it. */
+	owned = vm_cell_is_owned(cell);
+	if (!owned)
+		return 1;
+
+	/* Nobody's slots are visited: it is a root. */
+	if (visitor->owner == NULL)
+		return 0;
+
+	/* The object names its own body. */
+	owner = vm_value_cell(visitor->owner);
+	native = (const struct vm_native *)(const void *)cell;
+	if (native->object == owner)
+		return 1;
+
+	/* Somebody else does. */
+	return 0;
 }

@@ -63,7 +63,12 @@ struct style_context_gathering {
 	int take;
 };
 
-/* One Window owns this C cache; the engine holds the sheets it was made with. */
+/*
+ * One cascade of a child Document; the engine holds the sheets it was made
+ * with.  The Window it was made for has one hold of it (the caller of one
+ * made to verify has it), and each layout made with its engine one more: the
+ * boxes' styles point into the engine, which stays while any hold does.
+ */
 struct bind_style_context {
 	struct css_engine *engine;
 	/* The window whose table of parsed sheets the cascade takes them from. */
@@ -92,6 +97,13 @@ struct bind_style_context {
 	int stale;
 	/* The next of the window's retired ones (style_retired). */
 	struct bind_style_context *next;
+	/*
+	 * The holds of this cascade; the one that brings it to zero destroys it.
+	 * Changed atomically: a layout may be let go on the style thread.
+	 */
+	unsigned holds;
+	/* Set for one counted among the frames' engines made, which is then counted when it is released. */
+	int counted;
 };
 
 /* The growth of all the kept engines of the process's frames (the sum of their contexts' growth). */
@@ -129,6 +141,7 @@ static int style_context_create(struct bind_window *window, uint32_t sheets, int
 static void style_context_tell(struct bind_window *window, struct bind_style_context *context);
 static void style_context_told(const struct bind_style_context *old, const char *why, int64_t from_us);
 static void style_context_destroy(struct bind_style_context *context);
+static void style_context_leave(struct bind_style_context *context);
 static void style_context_retired_release(struct bind_window *window);
 static int style_context_control_validity(void *argument, struct dom_element *element);
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
@@ -258,6 +271,7 @@ bind_style_context_engine(
 		if (error != 0)
 			return error;
 		wb_stats_add(WB_STAT_STYLE_FRAME_ENGINES_COUNT, 1);
+		context->counted = 1;
 
 		/* Retires the prior C cache after the complete replacement is published. */
 		old = window->style_context;
@@ -385,13 +399,53 @@ bind_window_child_styles_fresh(
 	return 0;
 }
 
-/* Releases a cascade made by bind_window_child_styles_fresh (NULL: nothing). */
+/*
+ * Lets go of a hold of a cascade (NULL: nothing): the one of
+ * bind_window_child_styles_fresh, or one of bind_window_child_styles_hold or
+ * bind_window_child_styles_keep.
+ */
 void
 bind_window_child_styles_discard(
 	struct bind_style_context *holder)
 {
-	/* The engine lets go of the sheets it holds. */
+	/* The last hold destroys it. */
 	style_context_destroy(holder);
+}
+
+/*
+ * Holds the cascade a window has now for a layout made with its engine, which
+ * then stays while the layout does.  The holder goes with
+ * bind_window_child_styles_discard.  NULL when the engine given is not the one
+ * of the window's cascade now.
+ */
+struct bind_style_context *
+bind_window_child_styles_hold(
+	struct bind_window *window,
+	const struct css_engine *engine)
+{
+	struct bind_style_context *context;
+
+	/* A window without a cascade has none to hold. */
+	if (window == NULL || window->style_context == NULL)
+		return NULL;
+
+	/* Only the cascade that engine belongs to serves. */
+	context = window->style_context;
+	if (context->engine != engine)
+		return NULL;
+
+	/* Succeeded: the caller has one more hold of the cascade. */
+	bind_window_child_styles_keep(context);
+	return context;
+}
+
+/* Adds a hold of a cascade already held, for one more layout made with its engine. */
+void
+bind_window_child_styles_keep(
+	struct bind_style_context *holder)
+{
+	/* The hold keeps the engine until it is discarded. */
+	(void)portable_atomic_add_fetch(&holder->holds, 1U, PORTABLE_RELAXED);
 }
 
 /*
@@ -415,6 +469,9 @@ style_context_create(
 	context = calloc(1, sizeof(*context));
 	if (context == NULL)
 		return ENOMEM;
+
+	/* The caller's hold, which a failure below lets go. */
+	context->holds = 1U;
 
 	/* The window it is made for, whose table of parsed sheets it takes them from. */
 	context->window = window;
@@ -1146,8 +1203,8 @@ void
 bind_style_context_release(
 	struct bind_window *window)
 {
-	/* No permanent VM roots are registered by the C context. */
-	style_context_destroy(window->style_context);
+	/* No permanent VM roots are registered by the C context; a layout made with its engine may still hold it. */
+	style_context_leave(window->style_context);
 	window->style_context = NULL;
 	style_context_retired_release(window);
 	style_context_shared_release(window);
@@ -1184,7 +1241,7 @@ style_context_control_validity(
 	return css_engine_control_validity(context->engine, element);
 }
 
-/* Destroys the caches the window retired while their styles were held. */
+/* Lets go of the caches the window retired while their styles were held. */
 static void
 style_context_retired_release(
 	struct bind_window *window)
@@ -1194,24 +1251,57 @@ style_context_retired_release(
 	while (window->style_retired != NULL) {
 		context = window->style_retired;
 		window->style_retired = context->next;
-		style_context_destroy(context);
+		style_context_leave(context);
 	}
 }
 
-/* Releases a cache: its engine lets go of the sheets it holds. */
+/*
+ * The window lets go of its hold of a cache: what the engine grew no longer
+ * counts for the frames' engines, so that one kept only by a layout asks no
+ * other to be made again.
+ */
+static void
+style_context_leave(
+	struct bind_style_context *context)
+{
+	/* A window may have no cascade. */
+	if (context == NULL)
+		return;
+
+	/* Its growth leaves the frames' total. */
+	if (context->growth != 0) {
+		(void)portable_atomic_sub_fetch(&style_context_growth_total, context->growth, PORTABLE_RELAXED);
+		context->growth = 0;
+	}
+
+	/* Its hold goes. */
+	style_context_destroy(context);
+}
+
+/*
+ * Lets go of one hold of a cache; the last releases it, and its engine lets go
+ * of the sheets it holds.
+ */
 static void
 style_context_destroy(
 	struct bind_style_context *context)
 {
+	unsigned left;
+
 	/* Partial construction may not have allocated a context yet. */
 	if (context == NULL)
 		return;
 
-	/* What it grew no longer counts for the frames' engines. */
-	if (context->growth != 0)
-		(void)portable_atomic_sub_fetch(&style_context_growth_total, context->growth, PORTABLE_RELAXED);
+	/* The window or a layout still holds it. */
+	left = portable_atomic_sub_fetch(&context->holds, 1U, PORTABLE_ACQ_REL);
+	if (left != 0U)
+		return;
 
-	/* Destroying the engine reads C storage, never DOM cells. */
+	/* A frame's engine counted when it was made. */
+	if (context->counted)
+		wb_stats_add(WB_STAT_STYLE_FRAME_ENGINES_RELEASED_COUNT, 1);
+
+	/* Destroying the engine reads C storage, never DOM cells or the Window. */
 	css_engine_destroy(context->engine);
 
 	if (context->has_base)
@@ -1832,7 +1922,11 @@ style_context_shared_trim(
 	window->shared_sheets.count = kept;
 }
 
-/* Lets every parsed sheet of the window go (its cascades are destroyed first); the table stays empty and may be filled again. */
+/*
+ * Lets every parsed sheet of the window go (its cascades left first; one a
+ * layout holds keeps its own hold of its sheets); the table stays empty and
+ * may be filled again.
+ */
 static void
 style_context_shared_release(
 	struct bind_window *window)

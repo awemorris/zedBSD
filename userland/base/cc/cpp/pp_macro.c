@@ -1059,18 +1059,20 @@ define_from_line(
 			return -1;
 	}
 
-	/* A name already defined may be defined again only the same way (C90 6.8.3). */
+	/* A name already defined may be defined again only the same way (C90 6.8.3); system headers are not diagnosed. */
 	existing = pp_macro_find(pp, macro->name);
 	if (existing != NULL) {
 		same = same_definition(existing, macro);
 		if (same != 0)
 			return 0;
 
-		if (pp->options->pedantic_errors != 0)
-			zc_error(pp->diag, loc, "\"%s\" redefined", macro->name);
-		else
-			zc_warning(pp->diag, loc, "\"%s\" redefined", macro->name);
-		zc_note(pp->diag, &existing->loc, "the previous definition of \"%s\" is here", macro->name);
+		if (pp->source == NULL || pp->source->system == 0) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, loc, "\"%s\" redefined", macro->name);
+			else
+				zc_warning(pp->diag, loc, "\"%s\" redefined", macro->name);
+			zc_note(pp->diag, &existing->loc, "the previous definition of \"%s\" is here", macro->name);
+		}
 	}
 
 	/* Enters the macro in the table, replacing an older definition. */
@@ -1364,7 +1366,7 @@ collect_arguments(
 	 * The variable arguments are left out when the call ends at the named
 	 * ones.  A macro whose only parameter is variable cannot tell an empty
 	 * list from none, so its empty list counts as left out, except in ISO C
-	 * as named, which keeps the comma as gcc and clang do.
+	 * as named, which keeps the comma as gcc does (clang too from C99 on).
 	 */
 	if (macro->variadic != 0 && arguments->count + 1 == macro->param_count)
 		*omitted = 1;
@@ -1392,14 +1394,19 @@ collect_arguments(
 	}
 
 	/* An empty argument is allowed, but C90 does not define it; C99 does. */
-	if (pp->options->pedantic != 0 && pp->options->standard == PP_STD_C89) {
+	if (pp->options->pedantic != 0 &&
+	    pp->options->standard == PP_STD_C89 &&
+	    in_system_header(pp, macro) == 0) {
 		for (index = 0; index < arguments->count; index++) {
 			current = zc_vec_at(arguments, index);
 			if (only_comments(current) == 0)
 				continue;
 
-			/* The empty argument added above for a call that left it out is not one anybody wrote. */
+			/* The empty argument added above for a call that left it out is not one anybody wrote, and the variable parameter of a variadic macro is already diagnosed as a C99 extension. */
 			if (index >= given)
+				continue;
+
+			if (macro->variadic != 0 && index + 1 == macro->param_count)
 				continue;
 
 			if (pp->options->pedantic_errors != 0)
@@ -2557,6 +2564,7 @@ substitute_va_opt(
 	/* Substitutes the tokens as a replacement list of the macro, then applies the ## operators among them. */
 	begin = (size_t)(tokens - macro->body);
 	zc_vec_init(&inner, sizeof(struct pp_token));
+
 	/* A __VA_OPT__ gives its tokens only when there are variable arguments, so none are left out here. */
 	status = substitute_list(pp, macro, name, arguments, 0, expanded_cache, ready, begin, begin + count, &inner);
 	if (status < 0) {

@@ -373,6 +373,23 @@ it, canceling `mousemove` does not.
   selection (there is no drag and drop of text), and a release without moving
   empties it, or puts the caret there in an editing host. A click handler that
   selects something else keeps what it selected.
+- **Units**: a second press of the mouse selects the word at the point and a
+  third the paragraph, at once even inside the selection; a drag then extends
+  by the same unit and what it started with stays selected. A press with shift
+  extends from where the selection started (the unit of the press or drag that
+  made it, else its anchor, as a caret); where it focuses an editing host, the
+  focus does not put the caret at the host's start, so the start is not lost.
+  Text of `user-select: all`, outside
+  the editing hosts, is taken whole by a press on it, not by a drag into it.
+  The words are those of `Selection.modify` and the keys that move by words
+  ([selection-modify.js](../../userland/desktop/libbrowser/bind/prelude/selection-modify.js)):
+  letters and digits (marks apart from them), Japanese by kind of character,
+  other marks one at a time, white space as a run. A word also stops at a
+  drawn image or input field and at a button's edge. A paragraph is a block's
+  text, cut at `<br>` and the line breaks of pre-formatted text; the selection
+  ends at its last character, without the line break after it. Right of a
+  line's end a second press takes the last word. A finger's tap counts one
+  press.
 - **Cost**: without a press held, a move adds no work; a view on its own
   threads merges the moves that wait, so a drag changes the selection once for
   them.

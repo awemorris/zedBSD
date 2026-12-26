@@ -150,6 +150,104 @@ zc_elf_read(
 	return 0;
 }
 
+/*
+ * Decompresses every SHF_COMPRESSED section of obj that uses ELFCOMPRESS_ZLIB
+ * in place, clearing SHF_COMPRESSED and reading implicit REL addends when the
+ * target uses REL.  Other compression types are left untouched.
+ */
+int
+zc_elf_expand(
+	struct zc_obj *obj,
+	const char *name,
+	struct zc_diag *diag)
+{
+	struct zc_obj_section *section;
+	struct zc_obj_reloc *reloc;
+	struct zc_elf_form form;
+	struct zc_buf expanded;
+	uint32_t index;
+	size_t rel_index;
+	size_t chdr_size;
+	uint32_t ch_type;
+	uint64_t ch_size;
+	uint64_t ch_align;
+	int is_64;
+	int big_endian;
+	int power_of_two;
+	int status;
+
+	/* Walks every real section looking for SHF_COMPRESSED with ZLIB. */
+	zc_elf_form_of(obj->target, &form);
+	is_64 = form.elf_class == ZC_ELFCLASS64;
+	big_endian = obj->target->big_endian;
+	chdr_size = is_64 ? ZC_ELF64_CHDR_SIZE : ZC_ELF32_CHDR_SIZE;
+	for (index = 1; index < obj->sections.count; index++) {
+		section = zc_obj_section_at(obj, index);
+		if ((section->flags & ZC_SHF_COMPRESSED) == 0)
+			continue;
+
+		/* Reads the ELF compression header (Elf32_Chdr or Elf64_Chdr). */
+		if (section->data.length < chdr_size) {
+			zc_error(diag, NULL, "%s(%s): compressed section header is cut short", name, section->name);
+			return -1;
+		}
+		ch_type = (uint32_t)zc_get_endian(section->data.data, 4, big_endian);
+		if (is_64 != 0) {
+			ch_size = zc_get_endian(section->data.data + 8U, 8, big_endian);
+			ch_align = zc_get_endian(section->data.data + 16U, 8, big_endian);
+		} else {
+			ch_size = zc_get_endian(section->data.data + 4U, 4, big_endian);
+			ch_align = zc_get_endian(section->data.data + 8U, 4, big_endian);
+		}
+
+		/* Leaves non-zlib compression (such as zstd) untouched for later refusal. */
+		if (ch_type != ZC_ELFCOMPRESS_ZLIB)
+			continue;
+
+		/* The alignment the section takes once expanded is 0 (none) or a power of two, as sh_addralign is. */
+		power_of_two = zc_is_power_of_two(ch_align);
+		if (ch_align != 0 && power_of_two == 0) {
+			zc_error(diag, NULL, "%s(%s): compressed section has an alignment that is not a power of two", name, section->name);
+			return -1;
+		}
+
+		/* Refuses absurdly large uncompressed sizes before allocating. */
+		if (ch_size > ZC_INFLATE_MAX_SIZE) {
+			zc_error(diag, NULL, "%s(%s): compressed section uncompressed size is too large", name, section->name);
+			return -1;
+		}
+
+		/* Inflates the zlib payload after the compression header. */
+		zc_buf_init(&expanded);
+		status = zc_inflate_zlib(section->data.data + chdr_size, section->data.length - chdr_size, (size_t)ch_size, &expanded);
+		if (status != 0) {
+			zc_buf_free(&expanded);
+			zc_error(diag, NULL, "%s(%s): compressed section data is invalid", name, section->name);
+			return -1;
+		}
+
+		/* Replaces the section's compressed bytes with the expanded bytes and updates its header fields. */
+		zc_buf_free(&section->data);
+		section->data = expanded;
+		section->size = ch_size;
+		section->align = ch_align != 0 ? ch_align : 1U;
+		section->flags &= ~(uint64_t)ZC_SHF_COMPRESSED;
+
+		/* On REL targets, implicit addends were skipped while compressed; reads them now. */
+		if (obj->target->elf_machine == ZC_EM_386) {
+			for (rel_index = 0; rel_index < section->relocs.count; rel_index++) {
+				reloc = zc_vec_at(&section->relocs, rel_index);
+				status = read_addend(obj, section, reloc, name, index, diag, &reloc->addend);
+				if (status != 0)
+					return -1;
+			}
+		}
+	}
+
+	/* Succeeded: all zlib-compressed sections are expanded. */
+	return 0;
+}
+
 /* Tells whether offset + length <= size without overflow. */
 static int
 check_range(

@@ -8,7 +8,8 @@
   // editing.js asks it too for the selection's ends, puts the caret where an edit left it and moves it for the keys.
   var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { }, rendered: null, modify: null,
                     points: function () { return null; }, put: function () { }, span: function () { }, move: function () { },
-                    range: function () { return null; }, host: function () { return null; }, pointer: null };
+                    range: function () { return null; }, host: function () { return null; }, pointer: null, unit: null,
+                    anchor: function () { return null; } };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
@@ -270,6 +271,7 @@
       if (s) REFLECT_APPLY(MODIFY, s, [alter, direction, granularity]);
     };
     SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return !r ? null : st.backward ? START_NODE(r) : END_NODE(r); };
+    SELECTION.anchor = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return r ? [anchorNode(st, r), anchorOffset(st, r)] : null; };
     SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return rendered(r); };
     SELECTION.all = function (doc) {
       var s = selectionOf(doc), st, r, host, body = doc.body || doc.documentElement;
@@ -288,6 +290,8 @@
       st = state(s);
       r = live(st);
       if (r && hostOf(START_NODE(r)) === host) return;
+      // A press with shift extends from where the selection started instead.
+      if (native.pressExtends(host)) return;
       for (n = host; n.firstChild && n.nodeType === 1; n = n.firstChild);
       set(st, point(st, n.nodeType === 3 ? n : host, 0), false);
     }, true);

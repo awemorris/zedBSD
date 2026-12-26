@@ -82,6 +82,7 @@ extern int writeback_mount_set(struct mount *, int) __attribute__((weak));
 
 extern unsigned vm_object_cache_drain(struct mount *) __attribute__((weak));
 extern int vm_object_sync_mount_buffer(struct mount *, void *, size_t) __attribute__((weak));
+extern int vm_object_writeback_mount(struct mount *, void *, size_t) __attribute__((weak));
 extern int vm_object_discard_mount_refs(struct mount *, struct inode *, unsigned *) __attribute__((weak));
 extern int vm_object_discard_mount(struct mount *, uint64_t *) __attribute__((weak));
 
@@ -122,6 +123,8 @@ static MOUNT_HIGH int valid_private_path(const char *path);
 static void mount_info_private_source(struct kern_mount_info *info, const struct mount *source);
 static struct mount *mount_sync_target(struct mount *mountp);
 static int mount_sync_every(int final);
+static void mount_order_by_failure(struct mount **snapshot, unsigned count);
+static int mount_failed_before(struct mount *mountp);
 static int error_passes(int error);
 static void mount_leave_behind(struct mount *mountp, int medium_gone);
 static int mount_adopt_private(const char *type_name, int flags, void *data, const struct path *parent, const char *name);
@@ -2582,11 +2585,31 @@ mount_sync_every(
 	int first_error;
 	int error;
 	int media_error;
+	int private;
+	int gave_up;
 	int taken;
 
 	count = 0;
 	first_error = 0;
 	irq = spin_lock_irqsave(&namespace_lock);
+
+	/*
+	 * A shutdown also writes the private mounts no bind shows, whose writers
+	 * hold pages all the same.  They come first, so that a volume on a loop
+	 * disk is written before the volume that holds its image.
+	 */
+	if (final) {
+		for (index = 0; index < MOUNT_MAX; index++) {
+			mountp = &mounts[index];
+			if (!mount_used[index] || mountp->m_state != MOUNT_STATE_LIVE)
+				continue;
+			private = mount_is_private(mountp);
+			if (!private)
+				continue;
+			mount_ref(mountp);
+			snapshot[count++] = mountp;
+		}
+	}
 
 	/* References keep the snapshot valid while slow filesystem sync runs. */
 	for (mountp = mount_head; mountp != NULL && count < MOUNT_MAX;
@@ -2613,8 +2636,21 @@ mount_sync_every(
 
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
+	/* A shutdown writes the volumes that take their data before the failing ones. */
+	if (final)
+		mount_order_by_failure(snapshot, count);
+
 	/* Syncs each mount and drops its reference. */
 	for (index = 0; index < count; index++) {
+		/* A volume the shutdown gave up is left alone from then on. */
+		gave_up = 0;
+		if (final)
+			gave_up = shutdown_limit_gave_up(snapshot[index]);
+		if (gave_up) {
+			mount_release(snapshot[index]);
+			continue;
+		}
+
 		/* What a shutdown charges the volume for failing starts here. */
 		if (final)
 			shutdown_limit_volume(snapshot[index]);
@@ -2671,6 +2707,65 @@ mount_sync_every(
 }
 
 /*
+ * Puts the volumes with no record of a failure before the others, keeping the
+ * order within each group; each volume is asked once, as a failing sync
+ * changes the answer.
+ */
+static void
+mount_order_by_failure(
+	struct mount **snapshot,
+	unsigned count)
+{
+	struct mount *mountp;
+	unsigned first;
+	unsigned index;
+	unsigned move;
+	int failed;
+
+	/* Moves each volume without a record up behind those already there. */
+	first = 0;
+	for (index = 0; index < count; index++) {
+		mountp = snapshot[index];
+		failed = mount_failed_before(mountp);
+		if (failed)
+			continue;
+		for (move = index; move > first; move--)
+			snapshot[move] = snapshot[move - 1U];
+		snapshot[first] = mountp;
+		first++;
+	}
+}
+
+/*
+ * Tells whether a volume has a record of a failure: it failed at the last
+ * preparation of the shutdown, or a write of it failed once.
+ */
+static int
+mount_failed_before(
+	struct mount *mountp)
+{
+	struct io_error_snapshot snapshot;
+	int failed;
+
+	/* The shutdown's last preparation failed on it. */
+	failed = shutdown_limit_failed(mountp);
+	if (failed)
+		return 1;
+
+	/* A kernel without the records of failures has nothing more to ask. */
+	if (io_error_snapshot == NULL)
+		return 0;
+
+	/* A write of the mount that failed once stays on its record. */
+	io_error_snapshot(&mountp->m_write_error, &snapshot);
+	if (snapshot.sequence != 0)
+		return 1;
+
+	/* Succeeded: nothing of it has failed. */
+	return 0;
+}
+
+/*
  * Tells whether an error passes by itself: it says that the sync could not be
  * made now, not that anything was lost.
  */
@@ -2708,9 +2803,12 @@ mount_leave_behind(
 	if (!gave_up || mountp->m_shutdown.told)
 		return;
 
-	/* A stopped volume refuses every page: one more pass drops them all. */
-	if (vm_object_sync_mount_buffer != NULL && mountp->m_type != NULL && mountp->m_type->stop != NULL)
-		(void)vm_object_sync_mount_buffer(mountp, NULL, 0);
+	/*
+	 * A stopped volume refuses every page: one more pass drops them all,
+	 * without a barrier for each file, which would wait for the disk again.
+	 */
+	if (vm_object_writeback_mount != NULL && mountp->m_type != NULL && mountp->m_type->stop != NULL)
+		(void)vm_object_writeback_mount(mountp, NULL, 0);
 
 	/* A volume already named as gone with its medium is not named a second time. */
 	if (medium_gone)

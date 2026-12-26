@@ -31,7 +31,7 @@
  *   closed           the file is closed later, and the forced unmount passes
  *   lost-in-sync     the medium goes while its volume is being written out
  *   lost-silent      a lost volume whose sync answers success
- *   failing-drain    the writer's last drain fails once on a volume that is there
+ *   failing-once     the shutdown's write of the pages fails once on a volume that is there
  *   kept-dirty       a volume that is there keeps dirty pages: the kernel stops
  *   disposed         the writer of a healthy volume is retired
  *   disposed-lost    the writer of a lost volume is kept, a healthy one retired
@@ -120,14 +120,14 @@ static int with_writer;
 /*
  * The faults a scenario arms: the disk whose medium goes while its volume is
  * being written out (-1 for none), the disk whose volume answers a sync with
- * success although its medium is gone, how often the writer's drain fails,
- * a drain that says it wrote and did not, and whether the kernel's stop for
+ * success although its medium is gone, how often a write of the pages fails,
+ * a write that says it wrote and did not, and whether the kernel's stop for
  * dirty pages left behind is the expected end.
  */
 static int pull_in_sync = -1;
 static int silent_disk = -1;
-static unsigned drain_failures;
-static int drain_lies;
+static unsigned write_failures;
+static int write_lies;
 static int fatal_expected;
 
 /* How often the kernel said in the log that a medium is gone. */
@@ -148,7 +148,7 @@ static void scenario_failing(void);
 static void scenario_closed(void);
 static void scenario_lost_in_sync(void);
 static void scenario_lost_silent(void);
-static void scenario_failing_drain(void);
+static void scenario_failing_once(void);
 static void scenario_kept_dirty(void);
 static void scenario_disposed(void);
 static void scenario_disposed_lost(void);
@@ -192,7 +192,7 @@ static const struct scenario scenarios[] = {
 	{ "closed", scenario_closed },
 	{ "lost-in-sync", scenario_lost_in_sync },
 	{ "lost-silent", scenario_lost_silent },
-	{ "failing-drain", scenario_failing_drain },
+	{ "failing-once", scenario_failing_once },
 	{ "kept-dirty", scenario_kept_dirty },
 	{ "disposed", scenario_disposed },
 	{ "disposed-lost", scenario_disposed_lost }
@@ -275,7 +275,7 @@ scenario_lost_dirty(void)
 	CHECK(shut_down() == 1);
 }
 
-/* The same, where closing the background writer meets the lost medium first. */
+/* The same, on a volume the background writer serves. */
 static void
 scenario_lost_writeback(void)
 {
@@ -387,14 +387,14 @@ scenario_lost_silent(void)
 	CHECK(gone_logged != 0);
 }
 
-/* A drain that fails once on a volume that is there is retried, and writes it. */
+/* A write that fails once on a volume that is there is retried, and writes it. */
 static void
-scenario_failing_drain(void)
+scenario_failing_once(void)
 {
 	with_writer = 1;
 	add(TEST_OTHER, "other");
 	store(TEST_OTHER);
-	drain_failures = 1;
+	write_failures = 1;
 	CHECK(system_shutdown_prepare() == EIO);
 	CHECK(system_shutdown_prepare() == 0);
 	CHECK(dirty[TEST_OTHER] == 0);
@@ -407,7 +407,7 @@ scenario_kept_dirty(void)
 	with_writer = 1;
 	add(TEST_OTHER, "other");
 	store(TEST_OTHER);
-	drain_lies = 1;
+	write_lies = 1;
 	fatal_expected = 1;
 	(void)system_shutdown_prepare();
 	CHECK(!"a volume that is there kept dirty pages and nothing stopped the shutdown");
@@ -653,8 +653,14 @@ vm_object_sync_mount_buffer(
 	(void)scratch;
 	(void)capacity;
 	number = disk_number(mountp);
-	if (!dirty[number] || drain_lies)
+	if (!dirty[number] || write_lies)
 		return 0;
+
+	/* A write that a scenario makes fail keeps the page. */
+	if (write_failures != 0) {
+		write_failures--;
+		return EIO;
+	}
 	error = disk_media_status(mountp->m_disk);
 	if (error != 0)
 		return error;
@@ -668,11 +674,6 @@ vm_object_writeback_mount(
 	void *scratch,
 	size_t capacity)
 {
-	/* A drain that a scenario makes fail keeps the page. */
-	if (drain_failures != 0 && dirty[disk_number(mountp)]) {
-		drain_failures--;
-		return EIO;
-	}
 	return vm_object_sync_mount_buffer(mountp, scratch, capacity);
 }
 
@@ -852,7 +853,7 @@ inode_lookup(
 	return ENOENT;
 }
 
-/* The background writer's thread is made and never runs. */
+/* The background writer's thread, and a shutdown's, are made and never run. */
 int
 kthread_create(
 	void (*entry)(void *),
@@ -910,6 +911,9 @@ uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ms(uint64_t ticks) { return ticks; }
 struct thread *thread_current(void) { return NULL; }
 void thread_start(struct thread *thread) { (void)thread; }
+void kern_thread_start_detached(struct thread *thread) { (void)thread; }
+void kern_thread_sleep_until(uint64_t deadline) { (void)deadline; CHECK(!"a thread slept"); }
+void kern_text_reveal(void) { CHECK(!"the screen was taken back"); }
 void sched_yield(void) { }
 void spin_init(struct spinlock *lock, enum lock_rank rank, const char *name) { (void)lock; (void)rank; (void)name; }
 unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }

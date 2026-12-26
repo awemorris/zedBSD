@@ -54,6 +54,9 @@ static void test_decl_idle(void);
 static void test_decl_typedef_aligned(void);
 static void test_decl_member_packed(void);
 static void test_decl_member_gnu_attr(void);
+static void test_decl_auto_type(void);
+static void test_decl_anonymous_prefix(void);
+static void c11_diagnostics_of_lines(const char *const *lines, size_t count, unsigned long *warnings, unsigned long *errors);
 static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
 static void print_type(const struct fe_type *type, char *text, size_t size);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
@@ -1933,6 +1936,8 @@ main(void)
 	test_decl_anonymous_flexible();
 	test_decl_bitfield_types();
 	test_decl_nesting_limit();
+	test_decl_auto_type();
+	test_decl_anonymous_prefix();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_decl");
@@ -2160,4 +2165,306 @@ check_one_error(
 	CHECK_U64(fe_test_error_count(&unit), 1);
 	CHECK_I64(fe_test_diag_contains(&unit, text), 1);
 	fe_test_close(&unit);
+}
+
+/* Joins the lines of a source, which keeps each string within the length C90 allows, and reads it as C11 without code generation. */
+static void
+c11_diagnostics_of_lines(
+	const char *const *lines,
+	size_t count,
+	unsigned long *warnings,
+	unsigned long *errors)
+{
+	struct fe_test_unit unit;
+	struct zc_buf source;
+	size_t index;
+	int status;
+
+	/* Reports 999 for both when the unit cannot be opened. */
+	*warnings = 999;
+	*errors = 999;
+	zc_buf_init(&source);
+	for (index = 0; index < count; index++)
+		zc_buf_puts(&source, lines[index]);
+
+	zc_buf_putc(&source, 0);
+	status = open_unit(&unit, (const char *)source.data, FE_TEST_NO_CODEGEN);
+	zc_buf_free(&source);
+	if (status != 0)
+		return;
+
+	/* The unit opens as C89, so the keyword table is built again for C11. */
+	unit.options.standard = FE_STD_C11;
+	unit.pp_options.standard = PP_STD_C11;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+	fe_test_parse(&unit);
+	*warnings = unit.diag.warning_count;
+	*errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that an unnamed struct or union is a member whatever stands before
+ * its keyword, and that a declaration without a member list of its own is
+ * not one.
+ *
+ * Expectations: [C11] 6.7.2.1p13 (a specifier with no tag and a member list
+ * declares an unnamed member; a typedef name, a tag or a typeof does not),
+ * 6.7.5 (_Alignas raises the member's alignment), and GCC, which ignores
+ * aligned and packed written before the keyword of such a member.  The sizes
+ * and offsets are those of x86_64 worked out by hand.
+ */
+static void
+test_decl_anonymous_prefix(void)
+{
+	static const char *const members[] = {
+		"struct t1 { __extension__ union { int a; }; int b; };\n",
+		"struct t2 { const struct { int a; }; int b; };\n",
+		"struct t3 { volatile union { int a; }; int b; };\n",
+		"struct t4 { char c; _Alignas(16) struct { int a; }; int b; };\n",
+		"struct t5 { char c; __attribute__((packed)) struct { char d; int a; }; int b; };\n",
+		"struct t6 { char c; __attribute__((aligned(16))) struct { int a; }; int b; };\n",
+		"struct t7 { char c; struct { int a; } __attribute__((aligned(16))); int b; };\n",
+		"struct t8 { char c; __extension__ _Alignas(8) const union { int a; long l; }; int b; };\n",
+		"struct t9 { char c; __extension__ struct { __extension__ union { int a; char d; }; int e; }; int b; };\n",
+		"#define N __extension__ const union { long x; }\n",
+		"struct m2 { char c; N; int b; };\n",
+		"_Static_assert(sizeof(struct t1) == 8 && __builtin_offsetof(struct t1, b) == 4, \"t1\");\n",
+		"_Static_assert(sizeof(struct t2) == 8 && __builtin_offsetof(struct t2, b) == 4, \"t2\");\n",
+		"_Static_assert(sizeof(struct t3) == 8 && __builtin_offsetof(struct t3, b) == 4, \"t3\");\n",
+		"_Static_assert(sizeof(struct t4) == 32 && __builtin_offsetof(struct t4, a) == 16 && __builtin_offsetof(struct t4, b) == 20, \"t4\");\n",
+		"_Static_assert(sizeof(struct t5) == 16 && __builtin_offsetof(struct t5, b) == 12, \"t5\");\n",
+		"_Static_assert(sizeof(struct t6) == 12 && __builtin_offsetof(struct t6, b) == 8, \"t6\");\n",
+		"_Static_assert(sizeof(struct t7) == 48 && __builtin_offsetof(struct t7, b) == 32, \"t7\");\n",
+		"_Static_assert(sizeof(struct t8) == 24 && __builtin_offsetof(struct t8, a) == 8 && __builtin_offsetof(struct t8, b) == 16, \"t8\");\n",
+		"_Static_assert(sizeof(struct t9) == 16 && __builtin_offsetof(struct t9, e) == 8 && __builtin_offsetof(struct t9, b) == 12, \"t9\");\n",
+		"_Static_assert(sizeof(struct m2) == 24 && __builtin_offsetof(struct m2, x) == 8 && __builtin_offsetof(struct m2, b) == 16, \"m2\");\n",
+		"struct t1 one;\n",
+		"int *first(struct t9 *p) { one.a = 1; p->d = 2; return &p->e; }\n"
+	};
+	static const char *const nothing[] = {
+		"typedef struct { int a; } T;\n",
+		"struct S;\n",
+		"struct u1 { char c; T; int b; };\n",
+		"struct u2 { char c; struct S; int b; };\n",
+		"struct u3 { char c; struct V { int a; }; int b; };\n",
+		"struct u4 { char c; enum { E1, E2 }; int b; };\n",
+		"struct u5 { char c; __typeof__(struct { int q; }); int b; };\n",
+		"#define D typedef struct { int z; } Z; struct m3 { char c; Z; int b; };\n",
+		"D\n",
+		"#define M struct { int a; }; T;\n",
+		"struct m1 { char c; M int b; };\n",
+		"_Static_assert(sizeof(struct u1) == 8 && sizeof(struct u2) == 8 && sizeof(struct u3) == 8, \"u1\");\n",
+		"_Static_assert(sizeof(struct u4) == 8 && sizeof(struct u5) == 8, \"u4\");\n",
+		"_Static_assert(sizeof(struct m3) == 8 && sizeof(struct m1) == 12, \"m\");\n"
+	};
+	static const char *const system_header[] = {
+		"# 1 \"x.h\" 1 3\n",
+		"struct s { __extension__ union { int a; }; const struct { int b; }; int c; };\n",
+		"_Static_assert(sizeof(struct s) == 12 && __builtin_offsetof(struct s, c) == 8, \"s\");\n"
+	};
+	static const char *const qualified[] = {
+		"struct c { struct { int a; } const; volatile union { int v; }; const struct { struct { int n; }; }; int b; };\n",
+		"struct c x;\n",
+		"_Static_assert(_Generic(&x.a, const int *: 1, default: 0), \"a\");\n",
+		"_Static_assert(_Generic(&x.v, volatile int *: 1, default: 0), \"v\");\n",
+		"_Static_assert(_Generic(&x.n, const int *: 1, default: 0), \"n\");\n",
+		"_Static_assert(_Generic(&x.b, int *: 1, default: 0), \"b\");\n"
+	};
+	static const char *const writes[] = {
+		"struct c { const struct { int a; }; int b; }; void f(struct c *p) { p->a = 1; }\n",
+		"struct c { struct { int a; } const; int b; }; struct c x; void f(void) { x.a = 1; }\n",
+		"struct c { const struct { struct { int n; }; }; int b; }; void f(struct c *p) { p->n++; }\n",
+		"struct c { const struct { int a; }; int b; }; void f(struct c *p, struct c *q) { *p = *q; }\n"
+	};
+	unsigned long warnings;
+	unsigned long errors;
+	unsigned index;
+
+	c11_diagnostics_of_lines(members, ZC_COUNTOF(members), &warnings, &errors);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
+
+	/* The seven declarations that declare no member are warned about, and add nothing. */
+	c11_diagnostics_of_lines(nothing, ZC_COUNTOF(nothing), &warnings, &errors);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 7);
+
+	c11_diagnostics_of_lines(system_header, ZC_COUNTOF(system_header), &warnings, &errors);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
+
+	c11_diagnostics_of_lines(qualified, ZC_COUNTOF(qualified), &warnings, &errors);
+	CHECK_U64(errors, 0);
+
+	/* A member of a const unnamed member, or a struct that holds one, cannot be assigned. */
+	for (index = 0; index < sizeof(writes) / sizeof(writes[0]); index++) {
+		c11_diagnostics_of_lines(&writes[index], 1, &warnings, &errors);
+		CHECK(errors > 0);
+	}
+}
+
+/* Tests GNU __auto_type inference and its constraints in C89 and C11. */
+static void
+test_decl_auto_type(void)
+{
+	struct fe_test_unit unit;
+	unsigned long warnings;
+	unsigned long errors;
+	int status;
+
+	/* Infers the type of a file-scope object and a block-scope object in C11. */
+	status = open_unit(&unit,
+			   "__auto_type g = 42L;\n"
+			   "int f(void) {\n"
+			   "    __auto_type a = 1;\n"
+			   "    const __auto_type b = 2.5;\n"
+			   "    static __auto_type c = &g;\n"
+			   "    return a + (int)b + (int)(*c);\n"
+			   "}\n",
+			   FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		unit.options.standard = FE_STD_C11;
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		check_type(&unit, "g", "long");
+		fe_test_close(&unit);
+	}
+
+	/* Works in C89 under -pedantic without warning. */
+	diagnostics_of("int f(void) { __auto_type x = 1; return x; }\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* A long long integer constant in a system header is silent under C89 -pedantic, while user code still diagnoses it. */
+	diagnostics_of("# 1 \"sys.h\" 3\nlong q = 4LL;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("long q = 4LL;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK(warnings > 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("long q = 4LL;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C99,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("long q = 4L;\n",
+		       FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC,
+		       FE_STD_C89,
+		       0,
+		       &warnings,
+		       &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* File-scope [[deprecated]];, [[maybe_unused]];, and __extension__; follow GCC; [[fallthrough]]; stays an error. */
+	diagnostics_of("[[deprecated]];\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("[[maybe_unused]];\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("__extension__;\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C11, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("[[fallthrough]];\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK(errors > 0);
+
+	/* __extension__ suppresses -pedantic diagnostics on declarations and expressions. */
+	diagnostics_of("__extension__ long long x = 4LL;\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("int f(void) { return (int)__extension__ (4LL); }\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* An __extension__ silences only its own member, parameter or old-style declaration, also inside an inner struct. */
+	diagnostics_of("struct s { __extension__ long long a; long long b; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct s { __extension__ long long a; long long b; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(errors, 1);
+	diagnostics_of("void f(__extension__ long long a, long long b);\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("void g(a, b)\n__extension__ long long a;\nlong long b;\n{\n}\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct t { __extension__ struct { long long c; } d; long long e; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 1);
+
+	/* A damaged member declaration does not leave the diagnostics off. */
+	diagnostics_of("struct s { __extension__ int 1; long long b; };\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK(errors > 0);
+
+	/* A lone file-scope semicolon is an error under -pedantic-errors. */
+	diagnostics_of(";\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC, FE_STD_C11, 1, &warnings, &errors);
+	CHECK_U64(errors, 1);
+
+	/* Useless qualifiers and storage classes on empty tag declarations warn; file-scope register/auto errors; plain struct/static declarator are clean. */
+	diagnostics_of("const struct s;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("static struct s { int x; };\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("register struct s { int x; };\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(errors, 1);
+	diagnostics_of("struct s { int x; }; static struct s v;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* [[gnu: :unused]] with separated colons is rejected while [[gnu::unused]] is accepted. */
+	diagnostics_of("[[gnu: :unused]] int x;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK(errors > 0);
+	diagnostics_of("[[gnu::unused]] int x;\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* A case label overflowing a narrower switch type warns; values that fit or same-width sign changes do not. */
+	diagnostics_of("void f(int x) { switch (x) { case 0x1ffffffffL: break; } }\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("void f(int x) { switch (x) { case -2L: case 0xffffffffU: break; } }\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* Requires an initializer, a single plain declarator, and no self-reference. */
+	CHECK(errors_of("int f(void) { __auto_type x; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { __auto_type x = 1, y = 2; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	/* The name of a __auto_type object begins after its initializer, which sees the outer one; a C23 auto name does not. */
+	CHECK_U64(errors_of("int x = 1; int f(void) { __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN), 0);
+	diagnostics_of("double x = 2.5; int f(void) { __auto_type x = x; _Static_assert(sizeof x == sizeof(double), \"\"); return (int)x; }\n", FE_TEST_NO_CODEGEN, FE_STD_C11, 0, &warnings, &errors);
+	CHECK_U64(errors, 0);
+	CHECK(errors_of("int f(void) { __auto_type x = (int)sizeof x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { int x = 1; __auto_type x = x; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	diagnostics_of("int x = 1; int f(void) { auto x = x; return x; }\n", FE_TEST_NO_CODEGEN, FE_STD_C23, 0, &warnings, &errors);
+	CHECK(errors > 0);
+	CHECK(errors_of("int f(void) { int a = 1; __auto_type *p = &a; return *p; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { __auto_type int x = 1; return x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { typedef __auto_type t = 1; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("void f(__auto_type x) { (void)x; }\n", FE_TEST_NO_CODEGEN) > 0);
+	CHECK(errors_of("int f(void) { return (int)sizeof(__auto_type); }\n", FE_TEST_NO_CODEGEN) > 0);
 }

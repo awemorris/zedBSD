@@ -113,9 +113,10 @@ point has one version.
 | `BROWSER_JIT_STRESS_EXIT=N[,seed]` | Compile about one instruction in N as an exit to the interpreter, and refuse one entry into machine code in N. In a version, force about one typed operation in N to leave; a version given up for these exits is made again with other ones, and the ninth has none. |
 | `BROWSER_JIT_OPT_ASSUME=0\|1\|2` | For a number's instruction with no type record, assume nothing (0, the default), int32 operands and results (1) or numbers (2). |
 | `BROWSER_JIT_CALL_FAR=1` | Emit the far form of calls of C functions. |
+| `BROWSER_JIT_OPT_C=all\|name,...` | In a version, do the typed operations named (all of them) by their C functions, not by machine code. The names are those of the intermediate code's dump (`add_int32`); an unknown or empty name leaves the set empty. |
 | `BROWSER_JIT_IR_ONLY=1` | Build the intermediate code of hot units; make no machine code. |
 | `BROWSER_JIT_IR_ONLY=2` | Make no machine code; at each loop head, overwrite the registers the liveness analysis calls dead with a poison value. |
-| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built. |
+| `BROWSER_JIT_VERIFY_IR=1` | With `BROWSER_JIT_IR_ONLY=1` or in mode 2, check every flow and graph built; in mode 2, also count an exit of an operation that added nothing to the type record. |
 | `BROWSER_JIT_DUMP=dir` | Write the machine code of each unit, with a text listing and a `perf` map, into `dir`; with `BROWSER_JIT_IR_ONLY=1`, the intermediate code as text. |
 | `BROWSER_JIT_MEASURE=1` | Only count what the compilers would be offered; compile nothing. |
 | `BROWSER_JIT_STEP_HIST=1` | Count, per opcode, the exits to the interpreter and the calls of instruction functions; printed to standard error when the heap is released. |
@@ -148,6 +149,7 @@ names that begin with `js.jit.`.
 | `vm/jit/ir-mode.c` | The modes of `BROWSER_JIT_IR_ONLY`. |
 | `vm/jit/ir-dump.c` | A flow and a graph as text. |
 | `vm/jit/typed.c`, `typed.h` | The typed operations: a table and a C function for each. The specialization and the verifier read the operands and the result of each from the table. |
+| `vm/jit/typed-direct.c` | The typed operations as machine code, which a version has in place of the call of the C function. |
 | `vm/jit/opt.h`, `opt-slots.c` | Where a specialized graph's values are held in machine code, and the plan of every move and exit. |
 | `vm/jit/opt-lower.c` | The machine code of a version, from a graph and its plan. |
 | `vm/jit/opt-leave.c` | `vm_jit_leave`, where a version's values go back into the frame. |
@@ -518,7 +520,12 @@ ever set. So an operation that exits without being forced adds to the record a
 kind the version's copy lacked, and the version made again differs: one
 instruction goes from int32 operations to double operations to the generic form
 and stops there, which bounds how often a version can be made and given up for
-it (the limits of rebuilds and of exits stay as they are).
+it. An entry point also has a limit of its own on rebuilds, for a version has
+many instructions and they may widen at different times; once it is spent, one
+more version is made without types (see [The optimizing
+compiler](#the-optimizing-compiler)). With `BROWSER_JIT_VERIFY_IR=1`, an exit of
+an operation that added nothing to the record is counted
+(`js.jit.opt.exit.stale.count`).
 
 With a record, `ir-type.c` turns an arithmetic, bit, comparison or equality
 instruction on numbers alone, and `!` of its results, into **typed
@@ -530,8 +537,15 @@ double, other mixes stay boxed, and a check on a typed phi is folded away or
 becomes a conversion. A typed node that nothing needs is taken out, but never
 a check of a boxed value for being unused: leaving there lets the interpreter
 run the value's conversion (`valueOf` and the like). Each typed operation has
-a C function in `typed.c` that says what it means, and which a version's code
-calls.
+a C function in `typed.c` that says what it means. A version's code has some of
+them as machine code in its place (`typed-direct.c`): the checks of an int32
+and of a boolean, the sum and the difference of two int32s, their `<`, `<=`
+and `===`, the other truth, and the boxing of an int32 and of a truth; it
+calls the function for every other one. Either way the operands come from the
+frame or the plan's slots, or are constants, and the result goes to its slot,
+only past the exit of an operation that left. The machine code gives the
+function's answer for every input; `BROWSER_JIT_OPT_C` keeps an operation on
+its function.
 
 ### The verifier
 
@@ -574,7 +588,9 @@ int32 holds, the exit also writes that into the type feedback (not an exit the
 stress or a test forced); the operands the dispatcher records before the step.
 After `BROWSER_JIT_DEOPT_MAX` such exits a
 version is given up, and the entry point counts again, twice as long each
-time; after the third rebuild it gets no more. A unit the compiler does not
+time; after the third rebuild it gets one more version made without types,
+which no operation leaves (and after that one, were it ever given up, no
+other). A unit the compiler does not
 take (handlers, a generator, too long) is never looked at again, an entry
 whose graph is too large is refused, and a shortage of memory only makes the
 row wait longer.
@@ -584,10 +600,21 @@ further out may still be in it (a getter can run the same function again). Its
 code and tables stay until the code region drops its contents (a flush) or the
 unit dies.
 
-**Progress.** Every budget a unit with versions is given is at least 1. An exit
-leaves the interpreter at the instruction; a loop head with a budget of 1 runs
-through it before it can count out again, so a version that keeps leaving at
-its first loop head (a script being asked to stop) still lets the script go on.
+**Budgets.** A unit with a sealed version at a loop head has a budget of 1, so
+that a run of the loop in the baseline code moves into it at its next head. A
+unit whose sealed versions are all calls' keeps a row's budget: the dispatcher
+enters those itself and no hot is needed. A version spends a budget of 1 (sets
+it to 0) before a call, which leaves it for the baseline code once the callee
+returns, and so does a counted exit: the next loop head there enters the
+version again instead of running a round of the loop first. Any other budget is
+left as it is, since the unit then has no loop's version to enter.
+
+**Progress.** Every budget the hot gives a unit with versions is at least 1.
+An exit leaves the interpreter at the instruction; a loop head with a budget of
+1 runs through it before it can count out again, so a version that keeps leaving
+at its first loop head (a script being asked to stop) still lets the script go
+on. The budget of 0 is written only outside the hot and not at a loop's head,
+and the hot the next head goes to gives 1 or more again.
 
 The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
 the machine code of every version placed, `js.jit.opt.held.bytes` that of the

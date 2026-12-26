@@ -71,12 +71,16 @@ static const struct unsupported_row unsupported_rows[] = {
 	{ "interrupt_handler", "", "wwwwwwE", "-------", "-------", "-------" },
 	{ "interrupt_thread", "", "wwwwwwE", "-------", "-------", "-------" },
 	{ "patchable_function_entry", "(2, 1)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "patchable_function_entry", "(0)", "ooooooo", "-------", "-------", "-------" },
 	{ "ms_hook_prologue", "", "EwwEwww", "-------", "-------", "-------" },
 	{ "force_align_arg_pointer", "", "EwwEwww", "-------", "-------", "-------" },
 	{ "target_version", "(\"x\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "target_version", "(\"default\")", "ooooooo", "-------", "-------", "-------" },
 	{ "cpu_dispatch", "(generic)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 	{ "cpu_specific", "(generic)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 	{ "strub", "(\"internal\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "strub", "(\"disabled\")", "ooooooo", "-------", "-------", "-------" },
+	{ "strub", "(\"callable\")", "ooooooo", "-------", "-------", "-------" },
 	{ "cleanup", "(done)", "EEEEEEE", "-------", "-------", "-------" },
 	{ "musttail", "", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 
@@ -91,8 +95,10 @@ static const struct unsupported_row unsupported_rows[] = {
 	{ "altivec", "(vector__)", "wwwwEEw", "-------", "-------", "-------" },
 	{ "matrix_type", "(2, 2)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
 	{ "address_space", "(1)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "address_space", "(0)", "ooooooo", "-------", "-------", "-------" },
 	{ "hardbool", "(1, 2)", "EEEEEEE", "-------", "-------", "-------" },
-	{ "scalar_storage_order", "(\"big-endian\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "scalar_storage_order", "(\"big-endian\")", "EEEEooo", "-------", "-------", "-------" },
+	{ "scalar_storage_order", "(\"little-endian\")", "ooooEEE", "-------", "-------", "-------" },
 	{ "ms_struct", "", "EEEEEEE", "-------", "-------", "-------" },
 	{ "transparent_union", "", "EEEEEEE", "-------", "-------", "-------" },
 
@@ -487,6 +493,8 @@ check_gnu_letters(
 		} else if (row->gnu[target] == 'w') {
 			sprintf(message, "'%s' attribute is ignored on this target", row->name);
 			check_target(row_targets[target], source, 0, 0, 1, message);
+		} else if (row->gnu[target] == 'o') {
+			check_target(row_targets[target], source, 0, 0, 0, NULL);
 		} else {
 			sprintf(message, "unknown attribute '%s' ignored", row->name);
 			check_target(row_targets[target], source, 0, 0, 1, message);
@@ -1953,6 +1961,19 @@ test_attr_before_c23(void)
 		check_case("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
 		check_case("[[vendor::x(1, (2), [3])]] int a;\n", standard, 0, 0, 0);
 		check_case("[[vendor:x]] int a;\n", standard, 0, 1, 1);
+
+		/* The colons one macro wrote next to each other are '::' wherever the macro is used. */
+		check_case("#define U [[gnu::deprecated]]\nU int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("#define V(x) [[gnu::x]]\nV(deprecated) int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("#define S ::\n[[gnu S deprecated]] int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("#define P deprecated\n[[gnu::P]] int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("#define O(x) x\n#define N O([[gnu::deprecated]])\nN int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+
+		/* White space, a comment or a new line between the two colons keeps them two colons. */
+		check_some_error("[[gnu : : deprecated]] int a;\n", standard);
+		check_some_error("[[gnu:\n:deprecated]] int a;\n", standard);
+		check_some_error("[[gnu:/**/:deprecated]] int a;\n", standard);
+		check_some_error("#define C : :\n[[gnu C deprecated]] int a;\n", standard);
 
 		/* -pedantic reports the syntax once. */
 		check_case("[[maybe_unused]] static int a;\n[[maybe_unused]] static int b;\n", standard, FE_TEST_PEDANTIC, 0, 1);

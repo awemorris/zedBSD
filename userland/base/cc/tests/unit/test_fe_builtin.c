@@ -50,6 +50,9 @@ static const char *expr_type_text(const struct fe_expr *expr);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
 static const struct fe_symbol *symbol_of(struct fe_test_unit *unit, const char *name);
 static const struct ir_symbol *find_object(const struct fe_test_unit *unit, const char *name);
+static unsigned long count_persistent(const struct fe_test_unit *unit);
+static void check_persistent(const char *source, const char *name, const char *section);
+static void check_persistent_refused(const char *source, unsigned long errors, unsigned long warnings, const char *text);
 static void check_record(const char *target, const char *source, const char *tag, uint64_t size, unsigned align);
 static const struct fe_expr *open_expression(struct fe_test_unit *unit, const char *target, const char *declarations, const char *expression, unsigned flags);
 static void check_expression_type(const char *target, const char *declarations, const char *expression, const char *expected);
@@ -392,6 +395,8 @@ test_builtin_attributes(void)
 	                   "int mp __attribute__((visibility(\"protected\"))) = 3;\n"
 	                   "int mi __attribute__((visibility(\"internal\"))) = 4;\n"
 	                   "int ms __attribute__((section(\".foo\"))) = 5;\n"
+	                   "int mpers __attribute__((persistent)) = 0;\n"
+	                   "int mret __attribute__((retain)) = 10;\n"
 	                   "int mu __attribute__((used)) = 6;\n"
 	                   "int ma __attribute__((aligned(32))) = 7;\n"
 	                   "int mm __attribute__((weak, used, section(\".bar\"), aligned(64), visibility(\"hidden\"))) = 8;\n"
@@ -434,6 +439,22 @@ test_builtin_attributes(void)
 		CHECK(object->section != NULL);
 		if (object->section != NULL)
 			CHECK_STR(object->section, ".foo");
+	}
+
+	object = find_object(&unit, "mpers");
+	CHECK(object != NULL);
+	if (object != NULL) {
+		CHECK(object->section != NULL);
+		if (object->section != NULL)
+			CHECK_STR(object->section, ".persistent");
+		CHECK_I64(object->retain, 0);
+	}
+
+	object = find_object(&unit, "mret");
+	CHECK(object != NULL);
+	if (object != NULL) {
+		CHECK_I64(object->retain, 1);
+		CHECK_I64(object->keep, 1);
 	}
 
 	object = find_object(&unit, "mu");
@@ -609,6 +630,84 @@ test_builtin_functions(void)
 	static const unsigned char inf_quad[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x7f };
 	static const unsigned char nan_quad[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x7f };
 	static const unsigned char minus_inf_float[4] = { 0x00, 0x00, 0x80, 0xff };
+	static const unsigned char nan_double_123[8] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f
+	};
+	static const unsigned char neg_nan_double_123[8] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0xf8, 0xff
+	};
+	static const unsigned char nan_double_dec[8] = {
+		0x7b, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f
+	};
+	static const unsigned char nan_double_oct[8] = {
+		0x53, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x7f
+	};
+	static const unsigned char nans_double_empty[8] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf4, 0x7f
+	};
+	static const unsigned char nans_double_123[8] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x7f
+	};
+	static const unsigned char nan_float_123[4] = {
+		0x23, 0x01, 0xc0, 0x7f
+	};
+	static const unsigned char nans_float_empty[4] = {
+		0x00, 0x00, 0xa0, 0x7f
+	};
+	static const unsigned char nans_float_123[4] = {
+		0x23, 0x01, 0x80, 0x7f
+	};
+	static const unsigned char nan_x87_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0,
+		0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char neg_nan_x87_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0,
+		0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char nans_x87_empty[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0,
+		0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char nans_x87_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+		0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	static const unsigned char nan_quad_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0x7f
+	};
+	static const unsigned char neg_nan_quad_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0xff
+	};
+	static const unsigned char nans_quad_empty[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0xff, 0x7f
+	};
+	static const unsigned char nans_quad_123[16] = {
+		0x23, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x7f
+	};
+
+	/* Converting a NaN keeps the upper bits of its payload; an operation gives its first NaN operand, quieted. */
+	static const unsigned char widened_double[8] = { 0x00, 0x00, 0x00, 0x60, 0x24, 0x00, 0xf8, 0x7f };
+	static const unsigned char narrowed_float[4] = { 0x2b, 0x1a, 0xc9, 0x7f };
+	static const unsigned char neg_narrowed_float[4] = { 0x2b, 0x1a, 0xc9, 0xff };
+	static const unsigned char signaling_float_1[4] = { 0x01, 0x00, 0x80, 0x7f };
+	static const unsigned char round_trip_float[4] = { 0x45, 0x23, 0xc1, 0x7f };
+	static const unsigned char quieted_double[8] = { 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0xf8, 0x7f };
+	static const unsigned char quiet_float_1[4] = { 0x01, 0x00, 0xc0, 0x7f };
+	static const unsigned char nan_double_3[8] = { 0x03, 0, 0, 0, 0, 0, 0xf8, 0x7f };
+	static const unsigned char neg_nan_double_3[8] = { 0x03, 0, 0, 0, 0, 0, 0xf8, 0xff };
+	static const unsigned char nan_double_5[8] = { 0x05, 0, 0, 0, 0, 0, 0xf8, 0x7f };
+	static const unsigned char widened_x87[16] = { 0x00, 0x18, 0x09, 0x00, 0x00, 0x00, 0x00, 0xc0, 0xff, 0x7f, 0, 0, 0, 0, 0, 0 };
+	static const unsigned char quieted_x87[16] = { 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0xff, 0x7f, 0, 0, 0, 0, 0, 0 };
+	static const unsigned char added_x87[16] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0xff, 0x7f, 0, 0, 0, 0, 0, 0 };
+	static const unsigned char narrowed_x87_double[8] = { 0x79, 0x35, 0xf1, 0xac, 0x68, 0x24, 0xf8, 0x7f };
+	static const unsigned char widened_quad[16] = { 0, 0, 0, 0, 0, 0, 0, 0x30, 0x12, 0, 0, 0, 0, 0x80, 0xff, 0x7f };
+	static const unsigned char be_widened_double[8] = { 0x7f, 0xf8, 0x00, 0x24, 0x60, 0x00, 0x00, 0x00 };
+	static const unsigned char be_nan_double_123[8] = { 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x23 };
 	struct fe_test_unit unit;
 	const struct fe_expr *expr;
 	const struct fe_symbol *function;
@@ -732,6 +831,51 @@ test_builtin_functions(void)
 	check_float_image("riscv64", "static double d = __builtin_huge_val();", "d", 8, inf_double);
 	check_float_image("riscv64", "static long double d = __builtin_huge_vall();", "d", 16, inf_quad);
 	check_float_image("riscv64", "static long double d = __builtin_nanl(\"x\");", "d", 16, nan_quad);
+
+	/* NaN payload, sign, and signaling NaNs are preserved across binary32, binary64, x87_80, and binary128. */
+	check_float_image("x86_64", "static double d = __builtin_nan(\"0x123\");", "d", 8, nan_double_123);
+	check_float_image("x86_64", "static double d = -__builtin_nan(\"0x123\");", "d", 8, neg_nan_double_123);
+	check_float_image("x86_64", "static double d = __builtin_nan(\"123\");", "d", 8, nan_double_dec);
+	check_float_image("x86_64", "static double d = __builtin_nan(\"0123\");", "d", 8, nan_double_oct);
+	check_float_image("x86_64", "static double d = __builtin_nans(\"\");", "d", 8, nans_double_empty);
+	check_float_image("x86_64", "static double d = __builtin_nans(\"0x123\");", "d", 8, nans_double_123);
+	check_float_image("x86_64", "static float f = __builtin_nanf(\"0x123\");", "f", 4, nan_float_123);
+	check_float_image("x86_64", "static float f = __builtin_nansf(\"\");", "f", 4, nans_float_empty);
+	check_float_image("x86_64", "static float f = __builtin_nansf(\"0x123\");", "f", 4, nans_float_123);
+	check_float_image("x86_64", "static long double d = __builtin_nanl(\"0x123\");", "d", 16, nan_x87_123);
+	check_float_image("x86_64", "static long double d = -__builtin_nanl(\"0x123\");", "d", 16, neg_nan_x87_123);
+	check_float_image("x86_64", "static long double d = __builtin_nansl(\"\");", "d", 16, nans_x87_empty);
+	check_float_image("x86_64", "static long double d = __builtin_nansl(\"0x123\");", "d", 16, nans_x87_123);
+	check_float_image("arm64", "static long double d = __builtin_nanl(\"0x123\");", "d", 16, nan_quad_123);
+	check_float_image("arm64", "static long double d = -__builtin_nanl(\"0x123\");", "d", 16, neg_nan_quad_123);
+	check_float_image("arm64", "static long double d = __builtin_nansl(\"\");", "d", 16, nans_quad_empty);
+	check_float_image("arm64", "static long double d = __builtin_nansl(\"0x123\");", "d", 16, nans_quad_123);
+	check_float_image("x86_64", "static double d = __builtin_nanf(\"0x123\");", "d", 8, widened_double);
+	check_float_image("i386", "static double d = __builtin_nanf(\"0x123\");", "d", 8, widened_double);
+	check_float_image("x86_64", "static float f = __builtin_nans(\"1\");", "f", 4, nan_float);
+	check_float_image("i386", "static float f = __builtin_nans(\"1\");", "f", 4, nan_float);
+	check_float_image("x86_64", "static float f = __builtin_nan(\"0x123456789abcd\");", "f", 4, narrowed_float);
+	check_float_image("i386", "static float f = __builtin_nan(\"0x123456789abcd\");", "f", 4, narrowed_float);
+	check_float_image("x86_64", "static float f = -__builtin_nan(\"0x123456789abcd\");", "f", 4, neg_narrowed_float);
+	check_float_image("x86_64", "static float f = (float)__builtin_nansf(\"1\");", "f", 4, signaling_float_1);
+	check_float_image("x86_64", "static float f = (float)(double)__builtin_nanf(\"0x12345\");", "f", 4, round_trip_float);
+	check_float_image("x86_64", "static double d = (double)__builtin_nansf(\"1\");", "d", 8, quieted_double);
+	check_float_image("x86_64", "static float f = __builtin_nansf(\"1\") + 1.0f;", "f", 4, quiet_float_1);
+	check_float_image("x86_64", "static double d = __builtin_nan(\"3\") + 1.0;", "d", 8, nan_double_3);
+	check_float_image("x86_64", "static double d = 1.0 + __builtin_nan(\"3\");", "d", 8, nan_double_3);
+	check_float_image("x86_64", "static double d = __builtin_nan(\"5\") + __builtin_nans(\"3\");", "d", 8, nan_double_5);
+	check_float_image("x86_64", "static double d = __builtin_nans(\"3\") + __builtin_nan(\"5\");", "d", 8, nan_double_3);
+	check_float_image("x86_64", "static double d = 1.0 - __builtin_nan(\"3\");", "d", 8, nan_double_3);
+	check_float_image("x86_64", "static double d = 1.0 - -__builtin_nan(\"3\");", "d", 8, neg_nan_double_3);
+	check_float_image("x86_64", "static double d = -__builtin_nan(\"3\") * __builtin_nan(\"5\");", "d", 8, neg_nan_double_3);
+	check_float_image("x86_64", "static double d = __builtin_nan(\"3\") / __builtin_nan(\"5\");", "d", 8, nan_double_3);
+	check_float_image("x86_64", "static long double d = __builtin_nan(\"0x123\");", "d", 16, widened_x87);
+	check_float_image("x86_64", "static long double d = __builtin_nans(\"1\");", "d", 16, quieted_x87);
+	check_float_image("x86_64", "static long double d = __builtin_nansl(\"1\") + 1;", "d", 16, added_x87);
+	check_float_image("x86_64", "static double d = __builtin_nanl(\"0x123456789abcdef\");", "d", 8, narrowed_x87_double);
+	check_float_image("arm64", "static long double d = __builtin_nan(\"0x123\");", "d", 16, widened_quad);
+	check_float_image("ppc64", "static double d = __builtin_nanf(\"0x123\");", "d", 8, be_widened_double);
+	check_float_image("ppc64", "static long double d = __builtin_nan(\"0x123\");", "d", 8, be_nan_double_123);
 
 	/* alloca takes a size and gives a pointer to void, and the function that calls it says so. */
 	check_expression_type("x86_64", "", "__builtin_alloca(16)", "pointer to void");
@@ -2115,6 +2259,85 @@ check_function_marks(
 	fe_test_close(&unit);
 }
 
+/*
+ * Checks which declarations persistent places in .persistent, and that persistent and retain take no argument.
+ *
+ * Expectations: the GNU C documentation of the variable attribute persistent
+ * (an initialized object of static storage that is not const), and the
+ * diagnostics of GCC: a warning where the attribute does nothing, an error for
+ * arguments, and the section attribute written first winning over it and it
+ * over the section attribute written later.
+ */
+static void
+test_persistent_retain(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *object;
+	int status;
+
+	/* An initialized object that may change goes to .persistent, a zero initializer included. */
+	check_persistent("__attribute__((persistent)) int a = 1;\n", "a", ".persistent");
+	check_persistent("__attribute__((persistent)) int z = 0;\n", "z", ".persistent");
+	check_persistent("__attribute__((persistent)) static char s[4] = \"ab\";\nchar *use(void) { return s; }\n", "s", ".persistent");
+	check_persistent("__attribute__((persistent)) const int *p = 0;\n", "p", ".persistent");
+	check_persistent("__attribute__((persistent())) int e = 1;\n", "e", ".persistent");
+	check_persistent("extern int x;\n__attribute__((persistent)) int x = 1;\nint x;\n", "x", ".persistent");
+
+	/* A static object of a block too. */
+	status = open_unit(&unit, "x86_64", "int f(void) { __attribute__((persistent)) static int n = 3; return n++; }\n", 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_compile(&unit), 0);
+		CHECK_U64(unit.diag.warning_count, 0);
+		CHECK_U64(count_persistent(&unit), 1);
+		fe_test_close(&unit);
+	}
+
+	/* A declaration that gives no value does not mark the object, so a later definition without the attribute is ordinary. */
+	check_persistent_refused("__attribute__((persistent)) extern int b;\nint b = 1;\n", 0, 1, "'persistent' attribute is ignored on 'b', which has no initializer");
+
+	/* What persistent does nothing on is told by name. */
+	check_persistent_refused("__attribute__((persistent)) int u;\n", 0, 1, "'persistent' attribute is ignored on 'u', which has no initializer");
+	check_persistent_refused("__attribute__((persistent)) const int c = 2;\n", 0, 1, "'persistent' attribute is ignored on 'c', which is const");
+	check_persistent_refused("__attribute__((persistent)) const int ca[2] = { 1, 2 };\n", 0, 1, "'persistent' attribute is ignored on 'ca', which is const");
+	check_persistent_refused("__attribute__((persistent)) __thread int t = 1;\n", 0, 1, "'persistent' attribute is ignored on 't', which is thread-local");
+	check_persistent_refused("__attribute__((persistent)) void g(void) { }\n", 0, 1, "'persistent' attribute is ignored on 'g'");
+	check_persistent_refused("__attribute__((persistent)) static int h(void) { return 0; }\nint use(void) { return h(); }\n", 0, 1, "'persistent' attribute is ignored on 'h'");
+	check_persistent_refused("int f(void) { __attribute__((persistent)) int l = 4; return l; }\n", 0, 1, "'persistent' attribute is ignored on 'l'");
+	check_persistent_refused("typedef __attribute__((persistent)) int T;\nT v = 1;\n", 0, 1, "'persistent' attribute is ignored on 'T'");
+	check_persistent_refused("struct s { __attribute__((persistent)) int m; } v = { 1 };\n", 0, 1, "'persistent' attribute is ignored on 'm'");
+	check_persistent_refused("int f(__attribute__((persistent)) int q) { return q; }\n", 0, 1, "'persistent' attribute is ignored on 'q'");
+
+	/* Neither takes an argument. */
+	check_persistent_refused("__attribute__((persistent(1))) int a = 1;\n", 1, 0, "the 'persistent' attribute takes no argument");
+	check_persistent_refused("__attribute__((persistent(1, 2))) int a = 1;\n", 1, 0, "the 'persistent' attribute takes no argument");
+	check_persistent_refused("__attribute__((retain(1))) int a = 1;\n", 1, 0, "the 'retain' attribute takes no argument");
+	check_persistent("__attribute__((retain())) int r = 1;\n", "r", NULL);
+
+	/* Between persistent and section the one written first wins, in one declaration and across two. */
+	check_persistent_refused("__attribute__((section(\"mine\"), persistent)) int a = 1;\n", 0, 1, "'persistent' attribute is ignored on 'a': it conflicts with 'section'");
+	check_persistent_refused("__attribute__((section(\"mine\"))) __attribute__((persistent)) int a = 1;\n", 0, 1, "it conflicts with 'section'");
+	check_persistent_refused("__attribute__((section(\"mine\"))) extern int a;\n__attribute__((persistent)) int a = 1;\n", 0, 1, "'persistent' attribute is ignored on 'a': it conflicts with 'section'");
+
+	status = open_unit(&unit, "x86_64", "__attribute__((persistent, section(\"mine\"))) int b = 1;\n__attribute__((persistent)) int c = 1;\n__attribute__((section(\"other\"))) extern int c;\n", 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_compile(&unit), 0);
+		CHECK_U64(unit.diag.warning_count, 2);
+		CHECK_I64(fe_test_diag_contains(&unit, "'section' attribute is ignored on 'b': it conflicts with 'persistent'"), 1);
+		CHECK_I64(fe_test_diag_contains(&unit, "'section' attribute is ignored on 'c': it conflicts with 'persistent'"), 1);
+		object = find_object(&unit, "b");
+		CHECK(object != NULL && object->section != NULL);
+		if (object != NULL && object->section != NULL)
+			CHECK_STR(object->section, ".persistent");
+
+		object = find_object(&unit, "c");
+		CHECK(object != NULL && object->section != NULL);
+		if (object != NULL && object->section != NULL)
+			CHECK_STR(object->section, ".persistent");
+
+		fe_test_close(&unit);
+	}
+}
+
 /* Checks that the inlining attributes and the setjmp mark reach the function of the IR. */
 static void
 test_inline_attributes(void)
@@ -2657,7 +2880,7 @@ test_has_attribute_list(void)
 	supported = 0;
 	CHECK(fe_builtin_attribute_name(0, &supported) != NULL);
 
-	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 46 names. */
+	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 48 names. */
 	known = 0;
 	for (index = 0; ; index++) {
 		name = fe_builtin_attribute_name(index, &supported);
@@ -2668,7 +2891,7 @@ test_has_attribute_list(void)
 		known += supported;
 	}
 
-	CHECK_I64(known, 46);
+	CHECK_I64(known, 48);
 
 	/* The spelling with underscores, and the names that are no attribute. */
 	CHECK_I64(pp_gnu_attribute_value("__packed__"), 1);
@@ -3150,6 +3373,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_builtin_attributes();
+	test_persistent_retain();
 	test_inline_attributes();
 	test_builtin_functions();
 	test_builtin_offsetof();
@@ -3357,6 +3581,95 @@ symbol_of(
 
 	/* Succeeded: the symbol, or none. */
 	return symbol;
+}
+
+/* Returns how many symbols of the module are placed in .persistent. */
+static unsigned long
+count_persistent(
+	const struct fe_test_unit *unit)
+{
+	const struct ir_symbol *symbol;
+	unsigned long found;
+	uint32_t count;
+	uint32_t index;
+	int different;
+
+	/* Looks at every symbol, whatever name a block's static object was given. */
+	found = 0;
+	count = ir_symbol_count(&unit->module);
+	for (index = 0; index < count; index++) {
+		symbol = ir_symbol_at(&unit->module, index);
+		if (symbol->section == NULL)
+			continue;
+
+		different = strcmp(symbol->section, ".persistent");
+		if (different == 0)
+			found++;
+	}
+
+	/* Succeeded: the count. */
+	return found;
+}
+
+/* Compiles source without a diagnostic and checks the section of the object name, NULL meaning none was named. */
+static void
+check_persistent(
+	const char *source,
+	const char *name,
+	const char *section)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *object;
+	int status;
+
+	status = open_unit(&unit, "x86_64", source, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	object = find_object(&unit, name);
+	CHECK(object != NULL);
+	if (object != NULL) {
+		if (section == NULL) {
+			CHECK(object->section == NULL);
+		} else {
+			CHECK(object->section != NULL);
+			if (object->section != NULL)
+				CHECK_STR(object->section, section);
+		}
+	}
+
+	fe_test_close(&unit);
+}
+
+/* Compiles source and checks the counts, the text of the diagnostic, and that nothing is placed in .persistent. */
+static void
+check_persistent_refused(
+	const char *source,
+	unsigned long errors,
+	unsigned long warnings,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int status;
+
+	status = open_unit(&unit, "x86_64", source, 0);
+	if (status != 0)
+		return;
+
+	fe_test_compile(&unit);
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
+		printf("  source: %s", source);
+
+	CHECK_U64(found, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	CHECK_I64(fe_test_diag_contains(&unit, text), 1);
+	CHECK_U64(count_persistent(&unit), 0);
+	fe_test_close(&unit);
 }
 
 /* Returns the module symbol of the name, or NULL. */

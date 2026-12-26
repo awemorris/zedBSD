@@ -601,7 +601,9 @@ struct frame_laid {
  * is not in the table.  stamp is the dom_detach_serial at which all its nodes were last known to be alive, and
  * readable says a hit test may read it (the document kept what was taken out of it since).  The pictures its boxes show
  * stay while it is kept (page_child_tree_mark_images).  index is the index of its boxes (index_capacity slots, as
- * box_index), made when a reader first asks; used is the page's child_tree_clock when it was last lent.
+ * box_index), made when a reader first asks; used is the page's child_tree_clock when it was last lent.  styles holds
+ * the cascade whose engine the tree was made with, as long as the tree is (NULL without one): the boxes' styles point
+ * into that engine.
  */
 struct page_child_tree {
 	unsigned refs;
@@ -609,6 +611,7 @@ struct page_child_tree {
 	int on;
 	struct dom_document *document;
 	struct layout_tree tree;
+	struct bind_style_context *styles;
 	struct frame_laid laid;
 	/* The styles of the document were made current before the tree was made: the marks since then tell all that changed. */
 	int restyled;
@@ -1249,6 +1252,8 @@ struct page {
 	int space_armed;
 	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
 	int press_fixed;
+	/* The editing host a press with shift is moving the focus to, while it moves (NULL otherwise; only compared with, never followed). */
+	const struct dom_node *press_extending;
 	int window_focused;
 	int focus_quiet;
 	int focus_enter;
@@ -1344,9 +1349,11 @@ struct page {
 	 * unskipped_holder is the box of the page's layout whose content alone the tree has (its root stands for the box, and
 	 * goes up into the page's layout: the tree goes whenever the page's layout may change), NULL when the tree is of the
 	 * whole document.  unskipped_failed tells that the last one could not be made, for what the fields say (unskipped_on is
-	 * 0 then): it is not made again for them.
+	 * 0 then): it is not made again for them.  unskipped_css is the engine the tree was made with, which the page keeps
+	 * as long as the tree (NULL without one): the boxes' styles point into it.
 	 */
 	struct layout_tree unskipped_tree;
+	struct css_engine *unskipped_css;
 	int unskipped_on;
 	int unskipped_failed;
 	const struct layout_box *unskipped_holder;
@@ -1477,6 +1484,8 @@ void page_pdf_resume(struct page *page);
 int page_pdf_lost(const struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
+/* Runs the scripts and meta pragmas of an XML document of a window in document order, each script through the hook (context is the hook's). */
+int page_xml_scripts_run(struct bind_window *window, struct dom_document *document, html_script_hook hook, void *context);
 /* Tells whether the path of an about: URL is about:blank's. */
 int page_path_blank(const char *path);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
@@ -1484,7 +1493,7 @@ int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
 int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
-int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole);
+int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole, struct css_engine **engine);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, struct layout_tree *previous, int cached, uint64_t *serial,
     int *took);
@@ -1810,6 +1819,7 @@ void page_autofocus_release(struct page *page);
 int page_autofocus_flush(struct page *page, int *moved);
 void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context, struct dom_document *document);
+int page_press_extends(void *context, const struct dom_node *node);
 struct dom_element *page_focused_element(struct page *page);
 struct dom_document *page_focused_document(struct page *page);
 struct dom_element *page_document_body(const struct dom_document *document);
@@ -1823,8 +1833,6 @@ int page_close(struct page *page);
 int page_activate_focused(struct page *page, int space, struct wb_buffer *href, int *found);
 int page_space_press(struct page *page);
 int page_space_release(struct page *page);
-int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
-int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);

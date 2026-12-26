@@ -13,11 +13,12 @@
  * the device tree has described the UART, and the UART's receive interrupt
  * types what arrives into it.
  *
- * The board publishes one boot device, the initial ramdisk the firmware
- * loaded, when there is one.  It holds a GPT disk image whose only
- * partition is the UFS root, so the kernel's root search finds the root as
- * on any GPT disk.  Halting, rebooting and powering off go through the
- * hardware layer.
+ * The board publishes one boot device: the initial ramdisk the firmware
+ * loaded, when there is one, or else the SD card in the slot.  The ramdisk
+ * holds a GPT disk image whose only partition is the UFS root, so the
+ * kernel's root search finds the root as on any GPT disk.  The card is
+ * published beside the ramdisk as well.  Halting, rebooting and powering off
+ * go through the hardware layer.
  */
 
 #include <stddef.h>
@@ -30,6 +31,9 @@
 #include <drivers/generic/serial-console.h>
 #include <drivers/serial/ns16550.h>
 #include <drivers/serial/uart-line.h>
+#if CONFIG_DRIVER_MP1_SDIO
+#include <drivers/platform/mp1/mp1-mmc.h>
+#endif
 #include <kern/boot.h>
 #include <kern/disk.h>
 #include <kern/klog.h>
@@ -83,13 +87,25 @@ static int uart_present;
  */
 static struct disk *ramdisk;
 
+#if CONFIG_DRIVER_MP1_SDIO
+/*
+ * The SD card's disk, published by kern_platform_init() and kept for the
+ * life of the system; NULL when the slot is empty or the card failed.
+ */
+static struct disk *sd_card;
+#endif
+
 static void open_tree(void);
 static void probe_uart(void);
 static int publish_ramdisk(void);
+#if CONFIG_DRIVER_MP1_SDIO
+static void attach_sd_card(void);
+#endif
 static void console_uart_putc(int character);
 
 /*
- * Publishes the boot devices of the board: the ramdisk, if any.
+ * Publishes the boot device of the board: the ramdisk, or the SD card when
+ * there is no ramdisk.
  *
  * Returns the number of devices published.
  */
@@ -128,12 +144,27 @@ kern_platform_init(
 	/* Starts the disk registry empty, before any disk is published. */
 	disk_registry_reset();
 
-	/* Publishes the ramdisk; without one the board has no boot device. */
+	/* Publishes the ramdisk, the boot device. */
 	error = publish_ramdisk();
-	if (error != 0)
+
+#if CONFIG_DRIVER_MP1_SDIO
+	/* Publishes the SD card beside it. */
+	attach_sd_card();
+
+	/* Without the ramdisk the SD card is the boot device, if there is one. */
+	if (error != 0 && sd_card == NULL)
 		return 0;
 
-	/* Describes the ramdisk as the boot device the handoff names. */
+	/* Says which disk the boot device is when there is no ramdisk. */
+	if (error != 0)
+		kern_logf("mp1: no ramdisk; the boot device is %s\n", sd_card->d_name);
+#else
+	/* Without the ramdisk the board has no boot device. */
+	if (error != 0)
+		return 0;
+#endif
+
+	/* Describes the boot device the handoff names. */
 	device = &devices[0];
 	device->device_class = KERN_DEV_SD;
 	device->display_index = 0;
@@ -197,18 +228,28 @@ kern_platform_input_init(
 }
 
 /*
- * Resolves the published boot device to the ramdisk.
+ * Resolves the published boot device to the ramdisk, or to the SD card when
+ * there is no ramdisk.
  */
 struct disk *
 kern_platform_block_device(
 	const struct kern_boot_device *device)
 {
-	/* Only the ramdisk's device has a disk. */
+	/* Only the boot device has a disk. */
 	if (device == NULL || device->device_class != KERN_DEV_SD)
 		return NULL;
 
+#if CONFIG_DRIVER_MP1_SDIO
+	/* The ramdisk, when the firmware loaded one. */
+	if (ramdisk != NULL)
+		return ramdisk;
+
+	/* Succeeded: the SD card, or none when the slot is empty. */
+	return sd_card;
+#else
 	/* Succeeded: the ramdisk, or none when the firmware loaded none. */
 	return ramdisk;
+#endif
 }
 
 /*
@@ -453,3 +494,35 @@ unusable:
 		  (unsigned long long)size);
 	return EFAULT;
 }
+
+#if CONFIG_DRIVER_MP1_SDIO
+/*
+ * Brings up the SD card slot the device tree describes and publishes its
+ * card as a disk.
+ *
+ * A tree without the slot says nothing; a slot that fails is reported and
+ * leaves the board without the card's disk.  The boot goes on either way.
+ */
+static void
+attach_sd_card(
+	void)
+{
+	int error;
+
+	/* Without the tree there is no slot to find. */
+	if (!tree_open)
+		return;
+
+	/* Brings the slot and its card up. */
+	error = drv_mp1_mmc_attach(&tree, &sd_card);
+	if (error != 0) {
+		sd_card = NULL;
+		if (error != ENOENT)
+			kern_logf("mp1: no SD card (%d)\n", error);
+		return;
+	}
+
+	/* Succeeded: the card is a disk. */
+	kern_logf("mp1: SD card is %s\n", sd_card->d_name);
+}
+#endif
