@@ -11,14 +11,17 @@
  * place.
  *
  * ed's main.c is compiled for the test with open, lseek, fcntl, fstat,
- * ftruncate, fsync, close and ferror renamed to the functions below.
+ * ftruncate, fsync, close, ferror and ed_buffer_insert renamed to the
+ * functions below.
  * ED_TEST_PLACE names what to do: fstat, ftruncate and fsync send the signal
  * that ED_TEST_SIGNAL names, INT, HUP or TERM, in that call; fail-lseek,
  * fail-fcntl, fail-fstat, fail-ftruncate and fail-close make that call fail;
- * alias gives the standard output itself for /dev/stdout, as zedBSD does;
- * ferror fails a file that was read to its end; defaults makes SIGPIPE and
- * SIGXFSZ take their default at the first check of a file, as under a shell.
- * A signal goes to ed itself only.
+ * fail-insert-2 and fail-insert-4 fail the second or fourth buffer insertion
+ * with ENOMEM; alias gives
+ * the standard output itself for /dev/stdout, as zedBSD does; ferror fails a
+ * file that was read to its end; defaults makes SIGPIPE and SIGXFSZ take their
+ * default at the first check of a file, as under a shell.  A signal goes to
+ * ed itself only.
  */
 
 #include <errno.h>
@@ -31,6 +34,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+struct ed_buffer;
+
+/* Counts buffer insertions in this process so fail-insert-2 can fail the second. */
+static int insert_calls;
+
+extern int ed_buffer_insert(struct ed_buffer *buffer, size_t position, const char *text, size_t length);
+
 int ed_test_open(const char *path, int flags, ...);
 off_t ed_test_lseek(int descriptor, off_t offset, int whence);
 int ed_test_fcntl(int descriptor, int command, ...);
@@ -39,6 +49,7 @@ int ed_test_ftruncate(int descriptor, off_t length);
 int ed_test_fsync(int descriptor);
 int ed_test_close(int descriptor);
 int ed_test_ferror(FILE *stream);
+int ed_test_buffer_insert(struct ed_buffer *buffer, size_t position, const char *text, size_t length);
 static int chosen(const char *place);
 static void send_signal(void);
 
@@ -280,6 +291,47 @@ ed_test_ferror(
 
 	/* Reports what the system reported. */
 	return error;
+}
+
+/*
+ * Inserts a line into the editor buffer, or fails the second insertion when
+ * chosen.
+ */
+int
+ed_test_buffer_insert(
+	struct ed_buffer *buffer,
+	size_t position,
+	const char *text,
+	size_t length)
+{
+	int here;
+	int status;
+
+	/* Fails the chosen insertion with ENOMEM to test partial input failure. */
+	here = chosen("fail-insert-2");
+	if (here) {
+		insert_calls++;
+		if (insert_calls == 2) {
+			errno = ENOMEM;
+			return -1;
+		}
+	}
+	here = chosen("fail-insert-4");
+	if (here) {
+		insert_calls++;
+		if (insert_calls == 4) {
+			errno = ENOMEM;
+			return -1;
+		}
+	}
+
+	/* Delegates to the real buffer insertion. */
+	status = ed_buffer_insert(buffer, position, text, length);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the line was inserted into the buffer. */
+	return 0;
 }
 
 /* Reports whether the test chose this place. */
