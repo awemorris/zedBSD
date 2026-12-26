@@ -52,7 +52,8 @@ fm_peek_read(
 
 	/* Whatever was read of another file goes; this one is remembered. */
 	fm_peek_release(peek);
-	snprintf(peek->path, sizeof(peek->path), "%s", entry->path);
+	if (fm_path_copy(peek->path, sizeof(peek->path), entry->path) != 0)
+		return;
 	peek->modified = entry->modified;
 	peek->mime = entry->mime;
 

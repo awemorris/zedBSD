@@ -140,6 +140,9 @@ struct fm_walk {
 	/* Not a folder to walk: the removals of a moved folder, planned once its copy is, of the steps from first on. */
 	int removal;
 	size_t first;
+
+	/* Set when a child inside this folder failed during planning so post-order rmdir is skipped. */
+	int had_error;
 };
 
 /*
@@ -293,6 +296,11 @@ enum fm_clip_mode {
 	FM_CLIP_COPY,
 	FM_CLIP_CUT
 };
+
+/* Safe path helpers (task.c): fail with ENAMETOOLONG instead of truncating. */
+int fm_path_copy(char *dst, size_t size, const char *src);
+int fm_path_join(char *dst, size_t size, const char *folder, const char *name);
+int fm_path_parent(const char *path, char *parent, size_t size);
 
 /* The tasks (task.c). */
 struct fm_task *fm_task_new(unsigned kind, char *const *sources, size_t count, const char *destination);

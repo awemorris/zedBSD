@@ -530,7 +530,8 @@ cache_trim(
 		/* The oldest first; the first count - keep go. */
 		qsort(entries, count, sizeof(entries[0]), cache_compare_written);
 		for (index = 0; index + (size_t)keep < count; index++) {
-			snprintf(record, sizeof(record), "%s/%s", folder, entries[index].name);
+			if (fm_path_join(record, sizeof(record), folder, entries[index].name) != 0)
+				continue;
 			error = unlink(record);
 			if (error == 0)
 				removed++;
@@ -587,7 +588,8 @@ cache_trim_list(
 			continue;
 
 		/* Only a regular file, with the time it was written. */
-		snprintf(path, sizeof(path), "%s/%s", folder, item->d_name);
+		if (fm_path_join(path, sizeof(path), folder, item->d_name) != 0)
+			continue;
 		error = lstat(path, &status);
 		if (error != 0) {
 			error = 0;

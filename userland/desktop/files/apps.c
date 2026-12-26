@@ -838,7 +838,8 @@ apps_program_exists(
 
 	/* Each folder, for a file that may run. */
 	for (index = 0; index < sizeof(apps_program_folders) / sizeof(apps_program_folders[0]); index++) {
-		snprintf(path, sizeof(path), "%s/%s", apps_program_folders[index], program);
+		if (fm_path_join(path, sizeof(path), apps_program_folders[index], program) != 0)
+			continue;
 		error = access(path, X_OK);
 		if (error == 0)
 			return 1;
