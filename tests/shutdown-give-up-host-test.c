@@ -125,6 +125,7 @@
  *   many-pages            files of 32 pages apart, all broken
  *   broken-run            a run of 20 broken files before 20 healthy ones
  *   first-try-long        a long failure after the first try wrote on (also -once)
+ *   first-try-long-last   the last file fails late after the first try wrote on
  *   first-request-dead    the first request takes longer than the limit
  *   first-late-once       the first request times out once after 90 s: nothing is lost
  *   first-late-broken     the first file times out after 90 s every time: it alone is lost
@@ -2461,6 +2462,12 @@ first_try_long_once(void)
 }
 
 static void
+first_try_long_last(void)
+{
+	expect_run(runs('.', 20, 'x', 1, '.', 0), ETIMEDOUT, 90000, 2, 185, 1);
+}
+
+static void
 first_request_dead(void)
 {
 	/* Rests once for the 39 files left, then fails the retried one and one more. */
@@ -2822,6 +2829,7 @@ static const struct scenario scenarios[] = {
 	{ "broken-run", broken_run, ONLY_KERNEL, 0 },
 	{ "first-try-long", first_try_long, ONLY_KERNEL, 0 },
 	{ "first-try-long-once", first_try_long_once, ONLY_KERNEL, 0 },
+	{ "first-try-long-last", first_try_long_last, ONLY_KERNEL, 0 },
 	{ "first-request-dead", first_request_dead, ONLY_KERNEL, 0 },
 	{ "first-late-once", first_late_once, ONLY_KERNEL, 0 },
 	{ "first-late-broken", first_late_broken, ONLY_KERNEL, 0 },

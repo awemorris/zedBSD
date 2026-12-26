@@ -497,7 +497,7 @@ mutate rest-restarts "$LIMIT" 's/limit->rested = round_number;/limit->rested = r
     objects:broken-run objects:dead-times-40-6
 # The first try is not measured from what the volume had.
 mutate no-start-count "$LIMIT" 's/if \(left < limit->least \|\| lines < limit->least_lines\)/if (limit->failed != 0 \&\& (left < limit->least || lines < limit->least_lines))/' \
-    objects:first-try-long objects:first-try-long-once
+    objects:first-try-long-last
 # Progress of the first try asks the retries to go first.
 mutate first-retries "$LIMIT" 's/limit->retry_first = 0;\n\t\tif \(limit->failed != 0\)\n\t\t\tlimit->retry_first = 1;/limit->retry_first = 1;/' \
     objects:first-try-long objects:new-while-writing
