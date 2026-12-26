@@ -7644,6 +7644,7 @@ list_control(
 	struct list_shape shape;
 	struct list_area painting;
 	struct list_area area;
+	struct paint_item clip;
 	layout_unit width;
 	layout_unit height;
 	layout_unit pixel;
@@ -7653,6 +7654,9 @@ list_control(
 	layout_unit bottom;
 	int native;
 	int rounded;
+	int clipped;
+	int has_radii;
+	int error;
 
 	/* The border box. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -7738,8 +7742,30 @@ list_control(
 		return;
 	}
 
+	/* Clips control text to the rounded padding box so glyphs never bleed outside rounded corners. */
+	clipped = 0;
+	if (rounded && walk->error == 0 && area.width > 0 && area.height > 0) {
+		memset(&clip, 0, sizeof(clip));
+		has_radii = layout_padding_radii(box, clip.radius);
+		if (has_radii != 0) {
+			clip.kind = PAINT_CLIP;
+			clip.x = area.x;
+			clip.y = area.y;
+			clip.width = area.width;
+			clip.height = area.height;
+			clip.rounded = 1;
+			error = wb_vector_push(&walk->list->items, &clip);
+			if (error != 0)
+				walk->error = error;
+			else
+				clipped = 1;
+		}
+	}
+
 	/* The text in the content box. */
 	list_control_text(walk, box);
+	if (clipped)
+		list_unclip(walk);
 }
 
 /* Tells whether a control keeps the user agent's look: all four borders inset (a field) or outset (a button). */
@@ -8490,6 +8516,7 @@ list_control_text(
 	struct dom_element *element;
 	struct dom_control *control;
 	struct list_area content;
+	struct list_area clip;
 	struct text_font font;
 	struct layout_shown shown;
 	struct layout_units_line ordered;
@@ -8670,9 +8697,12 @@ list_control_text(
 	if (control->scroll_x > most)
 		control->scroll_x = most;
 
-	/* The text, scrolled and clipped to the content box, with what an input method composes underlined. */
+	/* The text, scrolled and clipped horizontally to the content box and vertically to the padding box, with what an input method composes underlined. */
 	left = content.x + lead - control->scroll_x;
-	list_clip_rect(walk, &content);
+	clip = content;
+	clip.y -= box->padding[CSS_TOP];
+	clip.height += box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
+	list_clip_rect(walk, &clip);
 	list_units_line(walk, &ordered, color, left, top + ascent);
 	if (composing)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
@@ -9080,7 +9110,9 @@ list_select(
 	layout_control_select_inset(box->style, &start, &end);
 	inner = *content;
 	inner.x = content->x + start;
+	inner.y = content->y - box->padding[CSS_TOP];
 	inner.width = content->width - start - end;
+	inner.height = content->height + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
@@ -9150,9 +9182,11 @@ list_list_box(
 	/* The rows' colors are those of the box's color scheme. */
 	rows = box->style->scheme_dark ? &list_control_dark : &list_control_light;
 
-	/* The rows are drawn inside the content box less the room of the scroll bar. */
+	/* The rows are drawn clipped horizontally to the content box less the scroll bar and vertically to the padding box. */
 	inner = *content;
+	inner.y = content->y - box->padding[CSS_TOP];
 	inner.width = content->width - layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
+	inner.height = content->height + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
@@ -9169,9 +9203,9 @@ list_list_box(
 		if (entry == NULL)
 			continue;
 		top = start + entry->y;
-		if (top >= content->y + content->height)
+		if (top >= inner.y + inner.height)
 			break;
-		if (top + entry->height <= content->y)
+		if (top + entry->height <= inner.y)
 			continue;
 		width = inner.width - entry->x - entry->inset;
 		if (width < 0)
