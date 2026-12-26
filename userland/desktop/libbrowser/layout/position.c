@@ -178,7 +178,7 @@ static int position_physical(int alignment, int rtl);
 static int position_self_aligned(int alignment);
 static int position_static_self_block(const struct layout_box *box, const struct css_style *own);
 static int position_static_self_x(const struct layout_box *box, const struct css_style *own, layout_unit frame, layout_unit area_width, layout_unit *x);
-static int position_static_self_y(const struct layout_box *box, const struct css_style *own, layout_unit *y);
+static int position_static_self_y(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *own, layout_unit *y);
 static layout_unit position_align(int alignment, int safe, int rtl, layout_unit start, layout_unit end, layout_unit margin_start, layout_unit margin_end, layout_unit size, layout_unit low, layout_unit high);
 static int position_auto_margins(const struct css_style *style, struct layout_box *box, int across, layout_unit room, int rtl);
 static uint32_t position_try_key(const struct css_style *style);
@@ -4159,7 +4159,7 @@ placed_x:
 		if (free_height < 0 && (!box->static_unsafe || box->static_y_safe))
 			free_height = 0;
 		y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
-	} else if (position_static_self_y(box, own, &y)) {
+	} else if (position_static_self_y(tree, box, own, &y)) {
 		/* Self-alignment within a zero-height block static-position rectangle. */
 	} else {
 		y = box->static_y + box->margin[CSS_TOP];
@@ -4379,6 +4379,7 @@ position_static_self_x(
 /* Aligns an auto-inset box vertically within its static-position rectangle. */
 static int
 position_static_self_y(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct css_style *own,
 	layout_unit *y)
@@ -4400,6 +4401,8 @@ position_static_self_y(
 
 	/* Uses the line box height in inline flow, or zero height at static_y in block flow. */
 	static_height = kind == 2 ? box->static_line_height : 0;
+	if (static_height < 0)
+		static_height = layout_empty_line_height(tree, box);
 	outer_height = position_outer_height(box);
 	free_height = static_height - box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
 	safe = (own->flex_keywords & 128u) != 0;

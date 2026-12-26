@@ -3,7 +3,8 @@
 # with auto insets inside inline formatting contexts (LTR, RTL, explicit top,
 # safe overflow, multi-line, and block-sibling control), self-start and
 # self-end on boxes with a vertical or sideways writing mode, and justify-self
-# in a right-to-left block or a span of the other direction.
+# in a right-to-left block or a span of the other direction, and align-self on a
+# line with nothing on it, where the struts around the box give its height.
 # Last line: browser-abspos-inline-static-self-align-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-abspos-inline-static-self-align-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -42,6 +43,15 @@ body{margin:0;font:16px/20px monospace}
 <div class="t" id="a6">ab<span>c<div class="m" style="top:0;align-self:end;justify-self:end"></div>d</span></div>
 <div class="t" id="a7">ab<div class="m" style="align-self:safe end;justify-self:safe end"></div></div>
 <div class="t" id="a8">line1<br>ab<div class="m" style="align-self:end;justify-self:end"></div></div>
+<div class="t" id="c0"><span><div class="m" style="align-self:end"></div></span></div>
+<div class="t" id="c1"><span><div class="m" style="align-self:center"></div></span></div>
+<div class="t" id="c2"><span style="line-height:50px"><div class="m" style="align-self:end"></div></span></div>
+<div class="t" id="c3">ab<br><div class="m" style="align-self:end"></div></div>
+<div class="t" id="c4">ab<br><span><div class="m" style="align-self:end"></div></span></div>
+<div class="t" id="c5"><span>ab<br><div class="m" style="align-self:end"></div></span></div>
+<div class="t" id="c6">ab<br><span style="line-height:50px"><div class="m" style="align-self:end"></div></span></div>
+<div class="t" id="c7">ab<br> <span> <div class="m" style="align-self:end"></div> </span></div>
+<div class="t" id="c8"><b style="line-height:50px">ab<br> <span style="line-height:20px"> <div class="m" style="align-self:end"></div></span></b></div>
 <div class="d" id="d0"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;justify-self:self-start"></div></div>
 <div class="d" id="d1"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;justify-self:self-end"></div></div>
 <div class="d" id="d2"><i></i><br><i></i><div class="n" style="writing-mode:vertical-lr;direction:rtl;justify-self:self-start"></div></div>
@@ -106,6 +116,15 @@ ABS a5 280.0,10.0
 ABS a6 -20.0,0.0
 ABS a7 0.0,30.0
 ABS a8 -20.0,50.0
+ABS c0 0.0,10.0
+ABS c1 0.0,5.0
+ABS c2 0.0,40.0
+ABS c3 0.0,10.0
+ABS c4 0.0,30.0
+ABS c5 0.0,10.0
+ABS c6 0.0,60.0
+ABS c7 0.0,30.0
+ABS c8 0.0,90.0
 ABS d0 -30.0,0.0
 ABS d1 0.0,0.0
 ABS d2 0.0,0.0

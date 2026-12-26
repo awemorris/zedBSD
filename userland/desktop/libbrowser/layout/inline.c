@@ -6781,6 +6781,38 @@ layout_strut(
 }
 
 /*
+ * The height of a line with nothing on it around a box: the furthest reaches above and below the baseline of the struts of
+ * the inline boxes around the box and of the block containing them, added.
+ */
+layout_unit
+layout_empty_line_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *owner;
+	layout_unit above;
+	layout_unit below;
+	layout_unit over;
+	layout_unit under;
+
+	/* The inline boxes around it, and the first box outside them. */
+	above = 0;
+	below = 0;
+	for (owner = box->parent; owner != NULL; owner = owner->parent) {
+		inline_line_height(tree, owner->style, &over, &under);
+		if (over > above)
+			above = over;
+		if (under > below)
+			below = under;
+		if (owner->kind != LAYOUT_INLINE)
+			break;
+	}
+
+	/* Succeeded: the two reaches together. */
+	return above + below;
+}
+
+/*
  * Measures how far a piece's line reaches above and below the baseline.
  *
  * With line-height: normal, a word drawn partly in the fallback face, the
