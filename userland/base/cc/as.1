@@ -1832,6 +1832,13 @@ and a section with
 .B R
 and one without of the same name are two sections; a directive that gives no
 flags continues the one without).
+The objects that this assembler and
+.B ld \-r
+write keep the OS ABI byte 0, so GNU ld with
+.B \-\-gc\-sections
+does not keep their retained sections; the
+.B ld
+of this system and lld keep them.
 .I type
 is
 .BI @ name
