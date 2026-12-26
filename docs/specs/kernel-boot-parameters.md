@@ -236,6 +236,8 @@ the text console keeps what is written but does not draw it, so a boot logo
 stays on the screen. The console is shown again when a process first reads it
 (a login prompt), when a halt, power-off or reboot that init asked for cannot be
 carried out (the shutdown preparation failed, or the power could not be cut),
+when such a preparation still writes the disks after 5 seconds (the kernel then
+says so every 10 seconds, and that the power must not be turned off),
 and on a kernel panic. `sysctl kern.boot.kmsg` returns the value (empty when
 none was given). init uses it for service order: only
 `kmsg=console` starts services strictly in dependency order; any other boot

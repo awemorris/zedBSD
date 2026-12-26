@@ -71,8 +71,8 @@ For a process of another user, the command name reads as empty and
 as 0 to a caller that is not root.
 .I threads
 is how many threads of the process can run or are asleep in the kernel; a
-thread that has ended and waits to be joined, and the kernel's idle threads,
-are not counted.
+thread that is not started yet, one that has ended and waits to be joined, and
+the kernel's idle threads, are not counted.
 .I sleeping_threads
 is how many of them are asleep in the kernel; a process whose threads all
 sleep is not running.
@@ -215,6 +215,8 @@ A failed preparation, and a power-off that the platform cannot make
 or halted at once in a thermal emergency), show the text console again, even
 after a quiet boot (see
 .BR console (4)).
+So does a preparation that still writes the disks after 5 seconds, with a line
+of the kernel every 10 seconds that says so.
 While the system is cooling down from a thermal emergency, every one of these
 becomes a power-off.
 .SH FILES

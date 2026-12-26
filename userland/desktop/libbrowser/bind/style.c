@@ -100,7 +100,8 @@ enum style_family {
 	STYLE_FAMILY_SCROLL_PADDING,
 	STYLE_FAMILY_COLUMN_RULE,
 	STYLE_FAMILY_INTRINSIC,
-	STYLE_FAMILY_EMPHASIS
+	STYLE_FAMILY_EMPHASIS,
+	STYLE_FAMILY_CONTAINER
 };
 
 /*
@@ -4683,7 +4684,8 @@ enum style_kind {
 	STYLE_KIND_POSITION_TRY,	/* order and fallbacks */
 	STYLE_KIND_OFFSET,	/* position, path, distance, rotate and anchor */
 	STYLE_KIND_INTRINSIC,	/* the width and the height, each of them with auto before it or not */
-	STYLE_KIND_EMPHASIS	/* the style of text-emphasis and its color */
+	STYLE_KIND_EMPHASIS,	/* the style of text-emphasis and its color */
+	STYLE_KIND_CONTAINER	/* container-name and optional / container-type */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -4781,6 +4783,8 @@ static const struct style_expansion style_expansions[] = {
 	{ "offset", 6, STYLE_KIND_OFFSET, STYLE_FAMILY_OFFSET, 5, {
 	    STYLE_LONGHAND("offset-position"), STYLE_LONGHAND("offset-path"), STYLE_LONGHAND("offset-distance"),
 	    STYLE_LONGHAND("offset-rotate"), STYLE_LONGHAND("offset-anchor") } },
+	{ "container", 9, STYLE_KIND_CONTAINER, STYLE_FAMILY_CONTAINER, 2, {
+	    STYLE_LONGHAND("container-name"), STYLE_LONGHAND("container-type") } },
 };
 
 #define STYLE_EXPANSION_COUNT	(sizeof(style_expansions) / sizeof(style_expansions[0]))
@@ -4805,6 +4809,7 @@ struct style_view;
 /* The sharing out and the putting together of text-emphasis. */
 static int style_plan_emphasis(const struct style_piece *part, size_t count, struct style_piece *out);
 static int style_join_emphasis(const struct style_view *part, struct wb_units *out, size_t base, int *ok, int *omitted);
+static int style_plan_container(const uint16_t *units, size_t length, struct style_piece *out);
 
 /* A name's characters, to tell quickly which longhand it is (a name of wide characters is none). */
 struct style_probe {
@@ -4929,6 +4934,8 @@ style_name_family(
 			return STYLE_FAMILY_GAP;
 		if (STYLE_BYTES_ARE(bytes, length, "column-width") || STYLE_BYTES_ARE(bytes, length, "column-count"))
 			return STYLE_FAMILY_COLUMNS;
+		if (STYLE_BYTES_ARE(bytes, length, "container-name") || STYLE_BYTES_ARE(bytes, length, "container-type"))
+			return STYLE_FAMILY_CONTAINER;
 		return STYLE_FAMILY_NONE;
 	case 'f':
 		return STYLE_BYTES_START(bytes, length, "flex-") ? STYLE_FAMILY_FLEX : STYLE_FAMILY_NONE;
@@ -5061,7 +5068,6 @@ static const char *const style_mask_position_longhands[] = { "-webkit-mask-posit
 static const char *const style_border_image_longhands[] = {
 	"border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", NULL
 };
-static const char *const style_container_longhands[] = { "container-name", "container-type", NULL };
 static const char *const style_text_stroke_longhands[] = { "-webkit-text-stroke-width", "-webkit-text-stroke-color", NULL };
 static const char *const style_border_spacing_longhands[] = {
 	"-webkit-border-horizontal-spacing", "-webkit-border-vertical-spacing", NULL
@@ -5081,7 +5087,6 @@ static const struct style_whole style_wholes[] = {
 	{ "mask", style_mask_longhands },
 	{ "mask-position", style_mask_position_longhands },
 	{ "border-image", style_border_image_longhands },
-	{ "container", style_container_longhands },
 	{ "-webkit-text-stroke", style_text_stroke_longhands },
 	{ "border-spacing", style_border_spacing_longhands },
 };
@@ -5513,6 +5518,79 @@ style_plan_decoration(
 	return 1;
 }
 
+/* Shares out a container shorthand value into container-name and container-type. */
+static int
+style_plan_container(
+	const uint16_t *units,
+	size_t length,
+	struct style_piece *out)
+{
+	size_t index;
+	size_t slash;
+	int slashes;
+	size_t name_start;
+	size_t name_end;
+	size_t type_start;
+	size_t type_end;
+
+	/* Finds a single slash separating container-name from container-type. */
+	slash = length;
+	slashes = 0;
+	for (index = 0; index < length; index++) {
+		if (units[index] == '/') {
+			slash = index;
+			slashes++;
+		}
+	}
+	if (slashes > 1)
+		return 0;
+
+	/* Trims the container-name portion before the slash (or the entire value). */
+	name_start = 0;
+	name_end = slash;
+	while (name_start < name_end && style_is_space(units[name_start]))
+		name_start++;
+	while (name_end > name_start && style_is_space(units[name_end - 1U]))
+		name_end--;
+	if (name_start == name_end)
+		return 0;
+
+	/* Records container-name. */
+	out[0].units = units + name_start;
+	out[0].length = name_end - name_start;
+	out[0].units2 = NULL;
+	out[0].length2 = 0;
+	out[0].literal = NULL;
+
+	/* Without a slash, container-type defaults to normal. */
+	if (slashes == 0) {
+		out[1].units = NULL;
+		out[1].length = 0;
+		out[1].units2 = NULL;
+		out[1].length2 = 0;
+		out[1].literal = "normal";
+		return 1;
+	}
+
+	/* Trims the container-type portion after the slash. */
+	type_start = slash + 1U;
+	type_end = length;
+	while (type_start < type_end && style_is_space(units[type_start]))
+		type_start++;
+	while (type_end > type_start && style_is_space(units[type_end - 1U]))
+		type_end--;
+	if (type_start == type_end)
+		return 0;
+
+	/* Records container-type. */
+	out[1].units = units + type_start;
+	out[1].length = type_end - type_start;
+	out[1].units2 = NULL;
+	out[1].length2 = 0;
+	out[1].literal = NULL;
+	return 1;
+}
+
 /* Shares out text-emphasis: a style (a string, or its words in a row) and a color, each at most once and in either order. */
 static int
 style_plan_emphasis(
@@ -5839,6 +5917,10 @@ style_expand_plan(
 			out[at] = part[0];
 		return 1;
 	}
+
+	/* Container splits on an optional slash into container-name and container-type. */
+	if (expansion->kind == STYLE_KIND_CONTAINER)
+		return style_plan_container(units, length, out);
 
 	/* The shorthands whose values are cut by the style engine are not planned here. */
 	if (style_kind_engine(expansion->kind))
@@ -6976,6 +7058,18 @@ style_join_more(
 		return style_join_decoration(part, out, base, ok, omitted);
 	case STYLE_KIND_EMPHASIS:
 		return style_join_emphasis(part, out, base, ok, omitted);
+	case STYLE_KIND_CONTAINER:
+		/* container-name, followed by / container-type unless container-type is normal. */
+		status = style_append_part(out, base, &part[0]);
+		if (status == 0 && !style_view_is(&part[1], "normal")) {
+			status = style_append_part(out, base, &style_slash_view);
+			if (status == 0)
+				status = style_append_part(out, base, &part[1]);
+		} else if (!style_view_is_exactly(&part[1], "normal")) {
+			*omitted = 1;
+		}
+		*ok = status == 0;
+		break;
 	case STYLE_KIND_GRID_LINE:
 		/* The end is left out when it is what the start implies. */
 		status = style_append_part(out, base, &part[0]);

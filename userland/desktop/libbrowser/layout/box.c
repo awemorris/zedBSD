@@ -137,6 +137,7 @@ static void box_marker_changed(struct layout_box *target, struct layout_box *top
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
+static void box_transform_reference(const struct layout_box *box, layout_unit *offset_x, layout_unit *offset_y, layout_unit *width, layout_unit *height);
 static void box_transform_offset(struct layout_box *box, layout_unit x, layout_unit y, layout_unit *dx, layout_unit *dy);
 static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
@@ -467,9 +468,11 @@ layout_build_reusing(
 {
 	int error;
 
-	/* The boxes the new tree takes leave the previous one, which must not give the painting order it kept for them. */
-	if (previous != NULL)
+	/* The boxes the new tree takes leave the previous one, which must not give the painting order or the reaches it kept for them. */
+	if (previous != NULL) {
 		previous->stack_kept = 0;
+		previous->hit_serial = 0;
+	}
 
 	/* The tree, then the index of the previous one goes. */
 	error = box_build_tree(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
@@ -1021,6 +1024,7 @@ layout_release(
 	tree->stack_count = 0;
 	tree->stack_room = 0;
 	tree->stack_kept = 0;
+	tree->hit_serial = 0;
 }
 
 /* Reads whether a style written late stops the process, once. */
@@ -1415,6 +1419,14 @@ box_linear_part(
 	const struct css_matrix *offset;
 
 	offset = box != NULL && box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+
+	/* Most styles have no transform at all, and their matrix is the identity (asked of many boxes for a point). */
+	if (style->transform_op_count == 0 && style->transform_own == 0 && offset == NULL) {
+		css_matrix_identity(matrix);
+		return 0;
+	}
+
+	/* The linear part of the transform there is. */
 	css_transform_own_matrix_moved(style, 0.0f, 0.0f, offset, matrix);
 	return fabsf(matrix->a - 1.0f) >= 1e-5f || fabsf(matrix->d - 1.0f) >= 1e-5f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
 }
@@ -1432,6 +1444,8 @@ layout_paint_map(
 {
 	const struct css_length *origin;
 	struct css_matrix matrix;
+	layout_unit offset_x;
+	layout_unit offset_y;
 	layout_unit width;
 	layout_unit height;
 
@@ -1445,9 +1459,8 @@ layout_paint_map(
 	out->c = matrix.c;
 	out->d = matrix.d;
 
-	/* The origin, from the border box's top left. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	/* The origin, from the reference box's top left. */
+	box_transform_reference(box, &offset_x, &offset_y, &width, &height);
 	origin = box->style->transform_origin;
 	out->origin_x = 0;
 	out->origin_y = 0;
@@ -1459,8 +1472,8 @@ layout_paint_map(
 		out->origin_y = layout_from_px(origin[1].value);
 	else if (css_length_relative(&origin[1]))
 		out->origin_y = layout_length_percent(height, &origin[1]);
-	out->origin_x += box->x;
-	out->origin_y += box->y;
+	out->origin_x += box->x + offset_x;
+	out->origin_y += box->y + offset_y;
 	return 1;
 }
 
@@ -5929,6 +5942,9 @@ layout_box_patch_paint(
 	int stacking;
 	int error;
 
+	/* What a point can hit may move: the reaches kept for the searches are forgotten, whatever is patched. */
+	tree->hit_serial = 0;
+
 	/* Room for the functions of a new transform, before anything changes. */
 	style = box->own_style;
 	moving = layout_box_transform_differs(box, from);
@@ -7514,9 +7530,39 @@ box_marker(
 }
 
 /*
+ * Computes the reference box for a CSS box's transform-origin and transform
+ * percentages according to transform-box: content-box and fill-box use the
+ * content box; border-box, stroke-box and view-box use the border box.
+ */
+static void
+box_transform_reference(
+	const struct layout_box *box,
+	layout_unit *offset_x,
+	layout_unit *offset_y,
+	layout_unit *width,
+	layout_unit *height)
+{
+	/* content-box and fill-box measure from the content box. */
+	if (box->style->transform_box == CSS_TRANSFORM_BOX_CONTENT ||
+	    box->style->transform_box == CSS_TRANSFORM_BOX_FILL) {
+		*offset_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+		*offset_y = box->border[CSS_TOP] + box->padding[CSS_TOP];
+		*width = box->width;
+		*height = box->height;
+		return;
+	}
+
+	/* border-box, stroke-box, and view-box measure from the border box. */
+	*offset_x = 0;
+	*offset_y = 0;
+	*width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	*height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+}
+
+/*
  * Resolves the translation of a box's translate property and transform:
- * pixels, or a percentage of the box's own border box.  It moves the box and
- * its descendants as a relative offset does (rotation and skew are not
+ * pixels, or a percentage of the box's transform reference box.  It moves the
+ * box and its descendants as a relative offset does (rotation and skew are not
  * applied).
  */
 static void
@@ -7529,8 +7575,10 @@ box_transform_offset(
 {
 	struct css_matrix matrix;
 	const struct css_matrix *offset;
-	layout_unit border_width;
-	layout_unit border_height;
+	layout_unit offset_x;
+	layout_unit offset_y;
+	layout_unit ref_width;
+	layout_unit ref_height;
 
 	/* Only a block-level box or an atomic one is transformed. */
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
@@ -7539,12 +7587,13 @@ box_transform_offset(
 		return;
 	if (box->motion != NULL)
 		layout_motion_place(box, x, y);
-	border_width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	border_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* Resolves the reference box according to transform-box. */
+	box_transform_reference(box, &offset_x, &offset_y, &ref_width, &ref_height);
 
 	/* The matrix's translation moves the box; the linear part acts about transform-origin, once the box has moved. */
 	offset = box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
-	css_transform_own_matrix_moved(box->style, layout_to_px(border_width), layout_to_px(border_height), offset, &matrix);
+	css_transform_own_matrix_moved(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, &matrix);
 	*dx += layout_from_px(matrix.e);
 	*dy += layout_from_px(matrix.f);
 }

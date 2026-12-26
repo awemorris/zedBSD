@@ -14,7 +14,9 @@
  *
  * A volume whose writes keep failing holds a preparation only for the limit
  * kern/shutdown-limit.h gives it, and no volume keeps another from being
- * written or a disk from being flushed.
+ * written or a disk from being flushed.  Lines of a disk's cache that writing
+ * it back leaves dirty, such as those behind the failed ones of a volume given
+ * up, are each tried once more.
  */
 
 #include "kern/system-device.h"
@@ -26,7 +28,11 @@
 #include "kern/klog.h"
 #include "kern/platform.h"
 #include "kern/shutdown-limit.h"
+#include "kern/text-display.h"
 #include <uapi/errno.h>
+
+/* The most the last tries of a disk's lines take, in milliseconds. */
+#define SHUTDOWN_LINES_MS	15000ULL
 
 /*
  * The layers a kernel may be built without.
@@ -46,12 +52,16 @@ extern int readahead_boundary_begin(struct readahead_boundary *, struct mount *)
 extern void readahead_boundary_end(struct readahead_boundary *) __attribute__((weak));
 extern int readahead_trim(void) __attribute__((weak));
 
+extern void buf_write_left(struct disk *, uint64_t, struct buf_left *) __attribute__((weak));
+extern uint64_t buf_dirty_lines(struct disk *) __attribute__((weak));
+
 static atomic_uint_t shutdown_preparation_state;
 static struct readahead_boundary shutdown_readahead;
 
 static int shutdown_volumes(void);
 static void shutdown_readers_restore(void);
 static void shutdown_disks_flush(void);
+static int write_rest(struct disk *disk, int error, uint64_t *lines);
 static int shutdown_disk_flushable(const struct disk *disk);
 
 /*
@@ -82,10 +92,10 @@ system_shutdown_prepare(
 	/* Writes the volumes out, charging those whose writes fail. */
 	shutdown_limit_begin(SHUTDOWN_LIMIT_MS);
 	error = shutdown_volumes();
-	shutdown_limit_end();
 
 	/* A failure keeps the devices alive for a retry. */
 	if (error != 0) {
+		shutdown_limit_end(1);
 		if (writeback_shutdown_finish != NULL)
 			writeback_shutdown_finish(0);
 		shutdown_readers_restore();
@@ -95,16 +105,19 @@ system_shutdown_prepare(
 	/* Ends the writeback; from here on the volumes are on disk. */
 	if (writeback_shutdown_finish != NULL)
 		writeback_shutdown_finish(1);
-	kern_logf("shutdown: the volumes are synced; flushing the disks\n");
+	kern_logf("shutdown: the volumes are written or given up; flushing the disks\n");
 
 	/*
-	 * Flushes every disk's write cache before the network stops (BUG-305).
+	 * Flushes every disk's write cache before the network stops.
 	 * A network that does not stop leaves PCI and USB to the reset, and with
 	 * them the drivers' own shutdown flush, so raw writes and unmounted
 	 * disks would otherwise depend on the network stopping in time.
 	 */
 	shutdown_disks_flush();
-	kern_logf("shutdown: the disks are flushed; stopping the network\n");
+
+	/* A long wait is said until here; the devices are stopped from now on. */
+	shutdown_limit_end(0);
+	kern_logf("shutdown: the disks were told to flush; stopping the network\n");
 
 	/*
 	 * Stops the platform's device threads first, so none publishes a
@@ -189,7 +202,7 @@ shutdown_volumes(
 		}
 	}
 
-	/* Closes the writeback and drains it. */
+	/* Closes the writeback; the volumes are written below. */
 	if (first_error == 0 && writeback_shutdown_begin != NULL) {
 		first_error = writeback_shutdown_begin();
 		if (first_error != 0) {
@@ -243,6 +256,7 @@ shutdown_disks_flush(
 	void)
 {
 	struct disk *disk;
+	uint64_t lines;
 	unsigned index;
 	int flushable;
 	int flush_error;
@@ -258,15 +272,33 @@ shutdown_disks_flush(
 		 */
 		flushable = shutdown_disk_flushable(disk);
 		if (flushable) {
-			/* Writes its lines back, and flushes even where some could not be. */
+			/* Writes its lines back, those left behind a failed one each once more. */
 			error = buf_sync(disk);
+			error = write_rest(disk, error, &lines);
+
+			/*
+			 * Flushes even where some could not be.  Lines tried to the end
+			 * were flushed already, but not those given up for their time.
+			 */
 			flush_error = bio_flush(disk);
 			if (error == 0)
 				error = flush_error;
+
+			/* A quiet start hides the log, and the power may go soon: shows it. */
 			if (error != 0 && error != ENXIO)
+				kern_text_reveal();
+
+			/* Says why, and what of its cache the disk does not have. */
+			if (error != 0 && error != ENXIO && lines != 0) {
+				kern_logf("shutdown: %s: the disk could not be flushed (error %d); blocks of its cache not written: %llu\n",
+					  disk->d_name,
+					  error,
+					  (unsigned long long)lines);
+			} else if (error != 0 && error != ENXIO) {
 				kern_logf("shutdown: %s: the disk could not be flushed (error %d)\n",
 					  disk->d_name,
 					  error);
+			}
 		}
 
 		/* Drops the reference and moves to the next disk. */
@@ -274,6 +306,47 @@ shutdown_disks_flush(
 		index++;
 		disk = disk_at(index);
 	}
+}
+
+/*
+ * Where a disk's lines could not all be written, tries each line left once
+ * more by itself, those not tried first, for at most 15 s, and reports in
+ * *lines those still not written.  Blocks a journal holds are left.
+ *
+ * Takes what writing the lines back answered, and returns what the disk's
+ * flush stands with: that answer while lines are left, or the flush after the
+ * last writes once none is.
+ */
+static int
+write_rest(
+	struct disk *disk,
+	int error,
+	uint64_t *lines)
+{
+	struct buf_left left;
+
+	/* A disk that took everything, or is gone, has nothing more to try. */
+	*lines = 0;
+	if (error == 0 || error == ENXIO)
+		return error;
+
+	/* A kernel without these of the buffer cache tries no more. */
+	if (buf_write_left == NULL || buf_dirty_lines == NULL)
+		return error;
+
+	/* With no line left there is nothing to write again. */
+	*lines = buf_dirty_lines(disk);
+	if (*lines == 0)
+		return error;
+
+	/* Tries each once, and counts what is still left. */
+	buf_write_left(disk, SHUTDOWN_LINES_MS, &left);
+	*lines = buf_dirty_lines(disk);
+	if (*lines != 0)
+		return error;
+
+	/* Succeeded: every line is written, and only the flush after them may have failed. */
+	return left.flush_error;
 }
 
 /* Tests whether a disk is a whole writable device whose cache shutdown flushes. */

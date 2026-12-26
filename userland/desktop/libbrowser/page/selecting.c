@@ -22,6 +22,10 @@
  * editing host).  A drag that began in an editing host stays in it; one that
  * began outside stops before a host it reaches.  The pointer outside the view
  * counts as at its edge.
+ *
+ * A second press of the mouse selects the word there and a third the
+ * paragraph, which a drag then extends by; a press with shift extends from
+ * where the selection started; text of user-select all is taken whole.
  */
 
 #include "page/page.h"
@@ -70,6 +74,7 @@ page_selecting_press(
 	int offset_y;
 	int found;
 	int error;
+	int how;
 
 	/* A drag whose release never came is over. */
 	page_selecting_forget(page);
@@ -115,8 +120,21 @@ page_selecting_press(
 	page->selecting.last_x = pointer->x;
 	page->selecting.last_y = pointer->y;
 
-	/* The selection begins where the press landed, unless it landed inside it. */
-	error = selecting_begin(page, BIND_SELECT_START | BIND_SELECT_KEEP);
+	/* The mouse's shift extends, its second press takes the word and its third the paragraph. */
+	how = BIND_SELECT_START;
+	if (pointer->contact == 0U) {
+		if ((pointer->modifiers & BIND_MOD_SHIFT) != 0U)
+			how |= BIND_SELECT_EXTEND;
+		if (pointer->clicks == 2)
+			how |= BIND_SELECT_WORD;
+		if (pointer->clicks >= 3)
+			how |= BIND_SELECT_PARAGRAPH;
+	}
+
+	/* The selection begins where the press landed; a plain press inside it keeps it. */
+	if (how == BIND_SELECT_START)
+		how |= BIND_SELECT_KEEP;
+	error = selecting_begin(page, how);
 	if (error != 0)
 		return error;
 

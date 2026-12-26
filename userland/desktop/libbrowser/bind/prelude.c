@@ -183,6 +183,7 @@ static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_v
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_press_extends(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2260,6 +2261,34 @@ prelude_fire(
 	UNUSED_PARAMETER(this_value);
 
 	return prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
+}
+
+/* pressExtends(node): whether a press with shift is moving the focus to this node. */
+static int
+prelude_press_extends(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	int extends;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window whose host keeps no presses has none that extends. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || window->host.press_extends == NULL)
+		return 0;
+
+	/* Succeeded: what the page says. */
+	extends = window->host.press_extends(window->host.context, node);
+	*result = vm_value_boolean(extends);
+	return 0;
 }
 
 /* caretRect(node, offset): the caret's [x, y, height] in the viewport at a boundary point, or null when the page has none. */
@@ -6647,9 +6676,10 @@ bind_selection_text(
 
 /*
  * Selects with the pointer at a point of the document (the prelude's
- * selection-pointer.js): how is BIND_SELECT_START, with BIND_SELECT_KEEP for
- * a press, or BIND_SELECT_EXTEND, and hit is the node the pointer is on.
- * *answer is what came of it, a BIND_SELECT_*.
+ * selection-pointer.js): how is BIND_SELECT_START (with BIND_SELECT_KEEP,
+ * BIND_SELECT_WORD, BIND_SELECT_PARAGRAPH or BIND_SELECT_EXTEND for a press),
+ * BIND_SELECT_EXTEND or BIND_SELECT_DROP, and hit is the node the pointer is
+ * on.  *answer is what came of it, a BIND_SELECT_*.
  */
 int
 bind_selection_point(
@@ -11539,6 +11569,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "caretRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "pressExtends", 1, prelude_press_extends, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "pressExtends", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "positionAt", 3, prelude_position_at, NULL, &function);
 	if (status == 0)

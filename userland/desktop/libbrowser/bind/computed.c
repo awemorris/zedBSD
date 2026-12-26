@@ -122,6 +122,9 @@ enum computed_property {
 	COMPUTED_BREAK_BEFORE,
 	COMPUTED_BREAK_AFTER,
 	COMPUTED_BREAK_INSIDE,
+	COMPUTED_PAGE_BREAK_BEFORE,
+	COMPUTED_PAGE_BREAK_AFTER,
+	COMPUTED_PAGE_BREAK_INSIDE,
 	COMPUTED_FLEX_DIRECTION,
 	COMPUTED_FLEX_WRAP,
 	COMPUTED_FLEX_GROW,
@@ -453,9 +456,7 @@ static int computed_gradient(const struct css_gradient *gradient, struct wb_unit
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
 static int computed_gradient_middle(const struct css_gradient *gradient);
-static int computed_gradient_legacy_corner(const struct css_gradient *gradient);
 static int computed_gradient_center(const struct css_gradient *gradient, struct wb_units *out);
-static int computed_gradient_edge(const struct css_gradient_length *length, const char *near_edge, const char *far_edge, struct wb_units *out);
 static int computed_gradient_stop(const struct css_gradient *gradient, unsigned index, struct wb_units *out);
 static int computed_needs_quotes(const struct vm_string *family);
 static int computed_write_percent(const struct css_length *length, struct wb_units *out);
@@ -1062,6 +1063,10 @@ static const char *const computed_column_spans[] = { "none", "all" };
 static const char *const computed_breaks[] = {
 	"auto", "avoid", "always", "all", "avoid-page", "page", "left", "right", "recto", "verso", "column", "avoid-column", "region", "avoid-region"
 };
+
+/* The words of page-break-before and page-break-after, and of page-break-inside, by the same numbers: empty for a break they have no word for. */
+static const char *const computed_page_breaks[] = { "auto", "avoid", "always", "", "", "always", "left", "right" };
+static const char *const computed_page_breaks_inside[] = { "auto", "avoid", "", "", "avoid" };
 
 /* The names of flex-direction, by enum css_flex_direction. */
 static const char *const computed_flex_directions[] = { "row", "row-reverse", "column", "column-reverse" };
@@ -2192,7 +2197,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	26U
+#define COMPUTED_SPECIAL_COUNT	29U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2224,6 +2229,9 @@ static const struct computed_entry computed_specials[] = {
 	{ "offset", COMPUTED_OFFSET },
 	{ "column-rule", COMPUTED_COLUMN_RULE },
 	{ "container", COMPUTED_CONTAINER },
+	{ "page-break-before", COMPUTED_PAGE_BREAK_BEFORE },
+	{ "page-break-after", COMPUTED_PAGE_BREAK_AFTER },
+	{ "page-break-inside", COMPUTED_PAGE_BREAK_INSIDE },
 	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
 	{ "-webkit-mask-clip", COMPUTED_MASK_CLIP },
 	{ "-webkit-mask-origin", COMPUTED_MASK_ORIGIN },
@@ -5267,6 +5275,15 @@ computed_write_keyword(
 	case COMPUTED_BREAK_INSIDE:
 		error = computed_name(computed_breaks, 14, style->break_inside, out);
 		break;
+	case COMPUTED_PAGE_BREAK_BEFORE:
+		error = computed_name(computed_page_breaks, 8, style->break_before, out);
+		break;
+	case COMPUTED_PAGE_BREAK_AFTER:
+		error = computed_name(computed_page_breaks, 8, style->break_after, out);
+		break;
+	case COMPUTED_PAGE_BREAK_INSIDE:
+		error = computed_name(computed_page_breaks_inside, 5, style->break_inside, out);
+		break;
 	case COMPUTED_CAPTION_SIDE:
 		error = computed_name(computed_caption_sides, 2, style->caption_side, out);
 		break;
@@ -7130,30 +7147,28 @@ computed_gradient(
 	const struct css_gradient *gradient,
 	struct wb_units *out)
 {
-	static const char *const names[4][2] = {
+	static const char *const names[5][2] = {
 		{ "linear-gradient(", "repeating-linear-gradient(" },
 		{ "radial-gradient(", "repeating-radial-gradient(" },
 		{ "conic-gradient(", "repeating-conic-gradient(" },
-		{ "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(" }
+		{ "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(" },
+		{ "-webkit-radial-gradient(", "-webkit-repeating-radial-gradient(" }
 	};
 	char method[48];
 	unsigned index;
 	int repeating;
-	int legacy;
 	int name;
 	int written;
 	int error;
 
-	/*
-	 * The function's name, which tells the kind and whether it repeats; a -webkit- linear gradient from a corner keeps
-	 * its prefix, as the standard form to that corner runs at another angle.
-	 */
+	/* The function's name, preserving the -webkit- prefix on legacy gradients. */
 	if (gradient->kind < 0 || gradient->kind > 2)
 		return EINVAL;
 	name = gradient->kind;
-	legacy = computed_gradient_legacy_corner(gradient);
-	if (legacy)
+	if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_LINEAR)
 		name = 3;
+	else if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_RADIAL)
+		name = 4;
 	repeating = 0;
 	if (gradient->repeating != 0)
 		repeating = 1;
@@ -7202,26 +7217,115 @@ computed_gradient_geometry(
 	struct wb_units *out,
 	int *written)
 {
-	int legacy;
+	float legacy_angle;
 	int words;
 	int error;
 
-	/* A -webkit- linear gradient from a corner: the two sides it starts from, the horizontal one first. */
+	/* A -webkit- linear gradient writes its authored angle in degrees or starting side/corner (default top). */
 	words = 0;
-	legacy = computed_gradient_legacy_corner(gradient);
-	if (legacy) {
-		if ((gradient->corner & CSS_GRADIENT_RIGHT) != 0)
-			error = computed_ascii("left ", out);
-		else
-			error = computed_ascii("right ", out);
-		if (error != 0)
-			return error;
-		if ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0)
+	if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_LINEAR) {
+		if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_ANGLE) != 0U) {
+			legacy_angle = 90.0f - gradient->angle;
+			if (legacy_angle == 0.0f)
+				legacy_angle = 0.0f;
+			error = computed_number(legacy_angle, out);
+			if (error != 0)
+				return error;
+			error = computed_ascii("deg", out);
+			if (error != 0)
+				return error;
+			*written = 1;
+			return 0;
+		}
+		if (gradient->corner == 0) {
 			error = computed_ascii("top", out);
-		else
-			error = computed_ascii("bottom", out);
-		if (error != 0)
-			return error;
+			if (error != 0)
+				return error;
+			*written = 1;
+			return 0;
+		}
+		if ((gradient->corner & CSS_GRADIENT_RIGHT) != 0) {
+			error = computed_ascii("left", out);
+			if (error != 0)
+				return error;
+			words = 1;
+		} else if ((gradient->corner & CSS_GRADIENT_LEFT) != 0) {
+			error = computed_ascii("right", out);
+			if (error != 0)
+				return error;
+			words = 1;
+		}
+		if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) != 0) {
+			if (words != 0) {
+				error = computed_ascii(" ", out);
+				if (error != 0)
+					return error;
+			}
+			if ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0)
+				error = computed_ascii("top", out);
+			else
+				error = computed_ascii("bottom", out);
+			if (error != 0)
+				return error;
+		}
+		*written = 1;
+		return 0;
+	}
+
+	/* A -webkit- radial gradient writes its position (or center) and optional shape/size argument. */
+	if (gradient->legacy != 0 && gradient->kind == CSS_GRADIENT_RADIAL) {
+		if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_POS) == 0U) {
+			error = computed_ascii("center", out);
+			if (error != 0)
+				return error;
+		} else {
+			if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_POS_X_PCT) != 0U &&
+			    gradient->at[0].kept == 0 && gradient->at[0].percent == 0.0f && gradient->at[0].pixels == 0.0f)
+				error = computed_ascii("0%", out);
+			else
+				error = computed_gradient_length(&gradient->at[0], out);
+			if (error != 0)
+				return error;
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+			if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_POS_Y_PCT) != 0U &&
+			    gradient->at[1].kept == 0 && gradient->at[1].percent == 0.0f && gradient->at[1].pixels == 0.0f)
+				error = computed_ascii("0%", out);
+			else
+				error = computed_gradient_length(&gradient->at[1], out);
+			if (error != 0)
+				return error;
+		}
+		if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_SHAPE) != 0U) {
+			error = computed_ascii(", ", out);
+			if (error != 0)
+				return error;
+			if (gradient->extent[0] == CSS_GRADIENT_EXTENT_NONE) {
+				error = computed_gradient_length(&gradient->radius[0], out);
+				if (error != 0)
+					return error;
+				error = computed_ascii(" ", out);
+				if (error != 0)
+					return error;
+				error = computed_gradient_length(&gradient->radius[1], out);
+				if (error != 0)
+					return error;
+			} else {
+				error = computed_ascii(gradient->circle != 0 ? "circle " : "ellipse ", out);
+				if (error != 0)
+					return error;
+				if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_CONTAIN) != 0U)
+					error = computed_ascii("contain", out);
+				else if ((gradient->legacy_flags & CSS_GRADIENT_LEGACY_COVER) != 0U ||
+					 (gradient->legacy_flags & CSS_GRADIENT_LEGACY_EXPLICIT_SIZE) == 0U)
+					error = computed_ascii("cover", out);
+				else
+					error = computed_name(computed_extents, 5, (int)gradient->extent[0], out);
+				if (error != 0)
+					return error;
+			}
+		}
 		*written = 1;
 		return 0;
 	}
@@ -7357,21 +7461,6 @@ computed_gradient_geometry(
 	return 0;
 }
 
-/* Tells whether a gradient is a -webkit- linear one from a corner (it runs from the corner to the corner across). */
-static int
-computed_gradient_legacy_corner(
-	const struct css_gradient *gradient)
-{
-	/* A side of each axis. */
-	if (gradient->kind != CSS_GRADIENT_LINEAR || gradient->legacy == 0)
-		return 0;
-	if ((gradient->corner & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == 0)
-		return 0;
-	if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) == 0)
-		return 0;
-	return 1;
-}
-
 /* Tells whether a gradient's center is the middle of its box, the default. */
 static int
 computed_gradient_middle(
@@ -7393,11 +7482,9 @@ computed_gradient_center(
 	const struct css_gradient *gradient,
 	struct wb_units *out)
 {
-	int offset_form;
 	int error;
 
 	/* The middle is the default. */
-	offset_form = 0;
 	if (computed_gradient_middle(gradient))
 		return 0;
 
@@ -7408,28 +7495,10 @@ computed_gradient_center(
 			return error;
 	}
 
-	/* A coordinate that is an offset from the far edge needs the four-value form: the edges and their offsets. */
+	/* The horizontal and vertical coordinates (edge offsets serialize as calc(100% - ...)). */
 	error = computed_ascii("at ", out);
 	if (error != 0)
 		return error;
-	if (gradient->at[0].percent == 100.0f && gradient->at[0].pixels != 0.0f)
-		offset_form = 1;
-	if (gradient->at[1].percent == 100.0f && gradient->at[1].pixels != 0.0f)
-		offset_form = 1;
-	if (gradient->at[0].kept != 0 || gradient->at[1].kept != 0)
-		offset_form = 0;
-	if (offset_form) {
-		error = computed_gradient_edge(&gradient->at[0], "left ", "right ", out);
-		if (error != 0)
-			return error;
-		error = computed_ascii(" ", out);
-		if (error != 0)
-			return error;
-		error = computed_gradient_edge(&gradient->at[1], "top ", "bottom ", out);
-		return error;
-	}
-
-	/* The horizontal and the vertical coordinate. */
 	error = computed_gradient_length(&gradient->at[0], out);
 	if (error != 0)
 		return error;
@@ -7437,37 +7506,6 @@ computed_gradient_center(
 	if (error != 0)
 		return error;
 	error = computed_gradient_length(&gradient->at[1], out);
-	return error;
-}
-
-/*
- * Writes one coordinate of a center as an edge and its offset: an offset back
- * from the far edge is written from that edge, any other length from the near
- * one.
- */
-static int
-computed_gradient_edge(
-	const struct css_gradient_length *length,
-	const char *near_edge,
-	const char *far_edge,
-	struct wb_units *out)
-{
-	int error;
-
-	/* From the far edge. */
-	if (length->percent == 100.0f && length->pixels != 0.0f) {
-		error = computed_ascii(far_edge, out);
-		if (error != 0)
-			return error;
-		error = computed_pixels(-(double)length->pixels, out);
-		return error;
-	}
-
-	/* From the near edge. */
-	error = computed_ascii(near_edge, out);
-	if (error != 0)
-		return error;
-	error = computed_gradient_length(length, out);
 	return error;
 }
 

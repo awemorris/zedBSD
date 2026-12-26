@@ -100,18 +100,47 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
 #define VM_OBJECT_SYNC_FAILING_BRIEF_MS	1000ULL
 
 /*
+ * One walk of a shutdown over the files of a mount.
+ *
+ * It takes each file once, marking it with the walk's number: those never
+ * tried, then the tried ones left, with two tried files to retry ahead of them
+ * where the walk retries first, and once no file never tried is left.  It
+ * lives on the stack of the pass, and the files are chosen under the registry
+ * lock.
+ */
+struct vm_object_shutdown_walk {
+	/* The walk's number on the files it takes, 0 for a pass that is no shutdown's. */
+	unsigned number;
+	/* The retried files go ahead of those never tried, until one of those is taken. */
+	int retry_first;
+	/* Retried files still to take. */
+	unsigned retries;
+	/* The next file never tried is the newest of those left, not the oldest. */
+	int from_new;
+	/* The file last taken was the first of the two retried. */
+	int first_retry;
+};
+
+/*
  * The parts a kernel may be built without, asked between two files of a pass.
  *
  * Without the page write-back's writers no pass is waited for, and without the
- * shutdown's time limit no volume is ever given up; every call site tests the
- * symbol first.
+ * shutdown's time limit no volume is ever given up and no walk is numbered;
+ * every call site tests the symbol first.
  */
 extern int writeback_pass_ends(void) __attribute__((weak));
-extern int shutdown_limit_over(struct mount *) __attribute__((weak));
+extern unsigned shutdown_limit_pass(struct mount *, int *) __attribute__((weak));
+extern int shutdown_limit_file(struct mount *, int, unsigned) __attribute__((weak));
 
 static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, size_t size, int flags, int detaching, int resize_owner, off_t resize_target, void *scratch, size_t capacity);
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
+static struct vm_object *pick_object(struct mount *mount, uint64_t cutoff, struct vm_object_shutdown_walk *walk);
+static int walk_takes(const struct vm_object *object, const struct mount *mount, uint64_t cutoff, unsigned number);
+static int retry_better(const struct vm_object *object, const struct vm_object *best, unsigned retries);
+static unsigned walk_marks(struct mount *mount, uint64_t cutoff, struct vm_object_shutdown_walk *walk, unsigned what, int error);
+static int walk_has_more(struct mount *mount, uint64_t cutoff, unsigned number);
+static int object_left_locked(struct vm_object *object);
 static int object_has_writeback_locked(struct vm_object *object);
 static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end, uint64_t last_end, int error, int partly);
 static unsigned batch_limit(const struct vm_object *object, const struct vm_object_page *page, unsigned most);
@@ -820,6 +849,7 @@ failed:
 /*
  * Drains mount objects published before this call without allocating a snapshot.
  * New publications have larger registry identities and cannot extend this pass.
+ * A shutdown's pass takes them in the order of its walk instead, each once.
  */
 int
 vm_object_sync_mount_buffer(
@@ -883,14 +913,16 @@ vm_object_writeback_mount(
 }
 
 /*
- * Counts the dirty pages of the files of a mount.
+ * Counts the dirty pages of the files of a mount, and in *files the files that
+ * have at least one.
  *
- * A shutdown asks after a volume failed, to see whether the volume takes less
- * than it did at its last try.
+ * A shutdown asks to see whether a volume takes less than it did at its last
+ * try, and to say on the screen what it has left.
  */
 uint64_t
 vm_object_mount_dirty_pages(
-	struct mount *mount)
+	struct mount *mount,
+	uint64_t *files)
 {
 	struct vm_object *object;
 	struct vm_object_page *page;
@@ -900,6 +932,7 @@ vm_object_mount_dirty_pages(
 
 	/* Walks each object's list of dirty pages under the object's lock. */
 	count = 0;
+	*files = 0;
 	enabled = vm_object_registry_lock();
 
 	for (object = shared_objects; object != NULL; object = object->next) {
@@ -909,6 +942,8 @@ vm_object_mount_dirty_pages(
 
 		irq = spin_lock_irqsave(&object->lock);
 
+		if (object->dirty_pages != NULL)
+			(*files)++;
 		for (page = object->dirty_pages; page != NULL; page = page->dirty_next)
 			count++;
 
@@ -926,7 +961,8 @@ vm_object_mount_dirty_pages(
  * ones, when mount is NULL) published before it starts, with the sync
  * flags given.  A pass that may skip busy files (VM_OBJECT_SYNC_TRY) also
  * skips the objects with nothing to write and counts the busy files in
- * *busy.
+ * *busy.  A recorded pass that a shutdown's preparation makes takes the files
+ * in its walk's order and tells the limit what it took.
  */
 static int
 sync_mount_pass(
@@ -936,6 +972,7 @@ sync_mount_pass(
 	int flags,
 	unsigned *busy)
 {
+	struct vm_object_shutdown_walk walk;
 	struct vm_object *object;
 	struct inode *inode;
 	uint64_t cutoff;
@@ -946,6 +983,7 @@ sync_mount_pass(
 	uint64_t took_ms;
 	const char *mount_path;
 	bool enabled;
+	unsigned what;
 	int lean;
 	int idle;
 	int ends;
@@ -961,6 +999,12 @@ sync_mount_pass(
 	cursor = 0;
 	first_error = 0;
 
+	/* A shutdown's preparation numbers its walk, which takes the files in its own order. */
+	kern_memset(&walk, 0, sizeof(walk));
+	walk.retries = 2;
+	if ((flags & VM_OBJECT_SYNC_RECORDED) != 0 && shutdown_limit_pass != NULL)
+		walk.number = shutdown_limit_pass(mount, &walk.retry_first);
+
 	/*
 	 * Pins only the next inode, allowing each completed object to retire
 	 * normally.
@@ -968,35 +1012,54 @@ sync_mount_pass(
 	for (;;) {
 		inode = NULL;
 		next = UINT64_MAX;
+		what = 0;
 		enabled = vm_object_registry_lock();
-		for (object = shared_objects; object != NULL; object = object->next) {
-			/* Skips what this pass has done, or published too late. */
-			if (object->registry_generation <= cursor ||
-			    object->registry_generation > cutoff ||
-			    object->registry_generation > next || object->inode == NULL)
-				continue;
+		if (walk.number != 0) {
+			/* A shutdown's walk chooses its file and marks it here. */
+			object = pick_object(mount, cutoff, &walk);
+			if (object != NULL) {
+				if (object->shutdown_tries == 0)
+					what |= SHUTDOWN_FILE_FRESH;
+				object->shutdown_pass = walk.number;
+				object->shutdown_tries++;
+				inode = object->inode;
 
-			/* Skips an object outside the mount the caller named. */
-			if (mount != NULL && object->inode->i_mount != mount)
-				continue;
-			if (mount == NULL && vm_object_mount_reserved(object))
-				continue;
-
-			/*
-			 * A background pass leaves an object with nothing to
-			 * write, unless its file has lost its last name and the
-			 * cache of it has to go (below).
-			 */
-			if (lean && !vm_object_inode_unnamed(object->inode)) {
+				/* A file with a page to write is one the screen counts as left. */
 				irq = spin_lock_irqsave(&object->lock);
-				idle = !object_has_writeback_locked(object);
+				if (object->dirty_pages != NULL)
+					what |= SHUTDOWN_FILE_DIRTY;
 				spin_unlock_irqrestore(&object->lock, irq);
-				if (idle && object->write_file == NULL &&
-				    (object->flags & VM_OBJECT_RETAINED_WRITEBACK) == 0)
-					continue;
 			}
-			next = object->registry_generation;
-			inode = object->inode;
+		} else {
+			for (object = shared_objects; object != NULL; object = object->next) {
+				/* Skips what this pass has done, or published too late. */
+				if (object->registry_generation <= cursor ||
+				    object->registry_generation > cutoff ||
+				    object->registry_generation > next || object->inode == NULL)
+					continue;
+
+				/* Skips an object outside the mount the caller named. */
+				if (mount != NULL && object->inode->i_mount != mount)
+					continue;
+				if (mount == NULL && vm_object_mount_reserved(object))
+					continue;
+
+				/*
+				 * A background pass leaves an object with nothing to
+				 * write, unless its file has lost its last name and the
+				 * cache of it has to go (below).
+				 */
+				if (lean && !vm_object_inode_unnamed(object->inode)) {
+					irq = spin_lock_irqsave(&object->lock);
+					idle = !object_has_writeback_locked(object);
+					spin_unlock_irqrestore(&object->lock, irq);
+					if (idle && object->write_file == NULL &&
+					    (object->flags & VM_OBJECT_RETAINED_WRITEBACK) == 0)
+						continue;
+				}
+				next = object->registry_generation;
+				inode = object->inode;
+			}
 		}
 
 		/* Pins the chosen inode, and stops when none is left. */
@@ -1019,18 +1082,6 @@ sync_mount_pass(
 		if (ends) {
 			inode_release(inode);
 			return EAGAIN;
-		}
-
-		/*
-		 * A volume a shutdown gave up and cannot stop keeps its pages;
-		 * one that can stop refuses them, and they are dropped below.
-		 */
-		over = 0;
-		if (shutdown_limit_over != NULL)
-			over = shutdown_limit_over(mount);
-		if (over && mount->m_type->stop == NULL) {
-			inode_release(inode);
-			return ETIMEDOUT;
 		}
 
 		started = clock_ticks();
@@ -1065,6 +1116,17 @@ sync_mount_pass(
 		inode_release(inode);
 		if (error != 0 && first_error == 0)
 			first_error = error;
+
+		/* Says what the walk knows of the file it synced. */
+		if (walk.number != 0)
+			what = walk_marks(mount, cutoff, &walk, what, error);
+
+		/* A shutdown ends the pass of a volume new to failing, or one it gives up. */
+		over = 0;
+		if (shutdown_limit_file != NULL)
+			over = shutdown_limit_file(mount, error, what);
+		if (over)
+			return first_error;
 	}
 
 	/* Reports the first failure. */
@@ -1072,6 +1134,246 @@ sync_mount_pass(
 		return first_error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Chooses the file a shutdown's walk takes next, NULL when none is left.  The
+ * caller holds the registry lock and marks the file.
+ */
+static struct vm_object *
+pick_object(
+	struct mount *mount,
+	uint64_t cutoff,
+	struct vm_object_shutdown_walk *walk)
+{
+	struct vm_object *object;
+	struct vm_object *retry;
+	struct vm_object *untried;
+	struct vm_object *tried;
+	unsigned long irq;
+	int takes;
+	int better;
+	int left;
+
+	retry = NULL;
+	untried = NULL;
+	tried = NULL;
+
+	/* Looks for the next file of each group in one walk of the registry. */
+	for (object = shared_objects; object != NULL; object = object->next) {
+		/* Skips a file the walk has taken, or that is not its own. */
+		takes = walk_takes(object, mount, cutoff, walk->number);
+		if (!takes)
+			continue;
+
+		/* A file never tried: the oldest, or the newest after a failure of one. */
+		if (object->shutdown_tries == 0) {
+			if (untried == NULL)
+				untried = object;
+			else if (walk->from_new && object->registry_generation > untried->registry_generation)
+				untried = object;
+			else if (!walk->from_new && object->registry_generation < untried->registry_generation)
+				untried = object;
+			continue;
+		}
+
+		/* A tried file, for the last group: the oldest. */
+		if (tried == NULL || object->registry_generation < tried->registry_generation)
+			tried = object;
+
+		/* A retried one has something left to write. */
+		if (walk->retries == 0)
+			continue;
+		irq = spin_lock_irqsave(&object->lock);
+
+		left = object_left_locked(object);
+
+		spin_unlock_irqrestore(&object->lock, irq);
+
+		/* Keeps the better of the ones to retry. */
+		if (!left)
+			continue;
+		better = retry_better(object, retry, walk->retries);
+		if (better)
+			retry = object;
+	}
+
+	/* A retried file goes first where the walk retries first, or nothing is left untried. */
+	walk->first_retry = 0;
+	if (retry != NULL && (walk->retry_first || untried == NULL)) {
+		walk->retries--;
+		if (walk->retries == 1)
+			walk->first_retry = 1;
+		return retry;
+	}
+	walk->retry_first = 0;
+
+	/* A file never tried goes before the tried ones left. */
+	if (untried != NULL)
+		return untried;
+
+	/* Succeeded: a tried file, or NULL when the walk has taken every file. */
+	return tried;
+}
+
+/* Tells whether a walk has still to take a file of the mount it goes over. */
+static int
+walk_takes(
+	const struct vm_object *object,
+	const struct mount *mount,
+	uint64_t cutoff,
+	unsigned number)
+{
+	/* A file of this mount. */
+	if (object->inode == NULL || object->inode->i_mount != mount)
+		return 0;
+
+	/* One published before the pass began. */
+	if (object->registry_generation > cutoff)
+		return 0;
+
+	/* One the walk has not taken. */
+	if (object->shutdown_pass == number)
+		return 0;
+
+	/* Succeeded: the walk has still to take it. */
+	return 1;
+}
+
+/*
+ * Tells whether a tried file goes before the best one to retry so far: fewer
+ * tries first, and among equals the newest for the first retry and the oldest
+ * for the second.
+ */
+static int
+retry_better(
+	const struct vm_object *object,
+	const struct vm_object *best,
+	unsigned retries)
+{
+	/* The first one found. */
+	if (best == NULL)
+		return 1;
+
+	/* The one tried the fewest times. */
+	if (object->shutdown_tries != best->shutdown_tries) {
+		if (object->shutdown_tries < best->shutdown_tries)
+			return 1;
+		return 0;
+	}
+
+	/* The second retry takes the oldest of them. */
+	if (retries == 1) {
+		if (object->registry_generation < best->registry_generation)
+			return 1;
+		return 0;
+	}
+
+	/* The first takes the newest. */
+	if (object->registry_generation > best->registry_generation)
+		return 1;
+
+	/* Succeeded: the one so far stays. */
+	return 0;
+}
+
+/*
+ * Completes what the limit is told of the file the walk synced.  The marks
+ * given say what the file was when it was taken; after a failure it adds
+ * whether files are left for the walk, and whether this was the first retried
+ * one.  A failure of a file never tried turns the walk to the other end of
+ * those left.
+ */
+static unsigned
+walk_marks(
+	struct mount *mount,
+	uint64_t cutoff,
+	struct vm_object_shutdown_walk *walk,
+	unsigned what,
+	int error)
+{
+	int more;
+
+	/* Nothing more is asked after a file that was written. */
+	if (error == 0)
+		return what;
+
+	/* Files left to write let the volume rest rather than be given up. */
+	more = walk_has_more(mount, cutoff, walk->number);
+	if (more) {
+		what |= SHUTDOWN_FILE_MORE;
+		if (walk->first_retry)
+			what |= SHUTDOWN_FILE_RETRY;
+	}
+
+	/* Steps out of a run of broken files never tried. */
+	if ((what & SHUTDOWN_FILE_FRESH) != 0)
+		walk->from_new = !walk->from_new;
+
+	/* Succeeded: what is known of the failed file. */
+	return what;
+}
+
+/*
+ * Tells whether a file the walk has not taken still has something to write: one
+ * never tried may have a mapping's stores, one tried has what it left.
+ */
+static int
+walk_has_more(
+	struct mount *mount,
+	uint64_t cutoff,
+	unsigned number)
+{
+	struct vm_object *object;
+	unsigned long irq;
+	bool enabled;
+	int takes;
+	int has;
+
+	/* Looks at each file the walk has still to take until one has something. */
+	has = 0;
+	enabled = vm_object_registry_lock();
+
+	for (object = shared_objects; object != NULL && !has; object = object->next) {
+		takes = walk_takes(object, mount, cutoff, number);
+		if (!takes)
+			continue;
+
+		irq = spin_lock_irqsave(&object->lock);
+
+		if (object->shutdown_tries == 0)
+			has = object_has_writeback_locked(object);
+		else
+			has = object_left_locked(object);
+
+		spin_unlock_irqrestore(&object->lock, irq);
+	}
+
+	vm_object_registry_unlock(enabled);
+
+	/* Succeeded: whether any is left. */
+	return has;
+}
+
+/*
+ * Tells whether a file that was tried still has bytes to write: a dirty page
+ * or a failed write-back.  A shared mapping left open does not count, as the
+ * sync wrote what it had stored.  The caller holds the object lock.
+ */
+static int
+object_left_locked(
+	struct vm_object *object)
+{
+	/* A page still to be written. */
+	if (object->dirty_pages != NULL)
+		return 1;
+
+	/* A write-back that failed. */
+	if (object->writeback_error != 0)
+		return 1;
+
+	/* Succeeded: it left nothing. */
 	return 0;
 }
 

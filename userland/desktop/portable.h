@@ -171,6 +171,9 @@ typedef SSIZE_T ssize_t;
 #define PORTABLE_ACQ_REL	__ATOMIC_ACQ_REL
 #define PORTABLE_SEQ_CST	__ATOMIC_SEQ_CST
 
+/* Keeps the compiler from moving memory accesses past it, against a signal handler on the same thread. */
+#define portable_atomic_signal_fence(order)	__atomic_signal_fence(order)
+
 #define portable_atomic_load(pointer, order)	__atomic_load_n(pointer, order)
 #define portable_atomic_store(pointer, value, order)	__atomic_store_n(pointer, value, order)
 #define portable_atomic_exchange(pointer, value, order)	__atomic_exchange_n(pointer, value, order)
@@ -201,6 +204,9 @@ typedef SSIZE_T ssize_t;
 /* x64 keeps the order of loads and of stores: only the compiler must not move them. */
 #define PORTABLE_BARRIER()	_ReadWriteBarrier()
 #endif
+
+/* Keeps the compiler from moving memory accesses past it, against a signal handler on the same thread. */
+#define portable_atomic_signal_fence(order)	_ReadWriteBarrier()
 
 /*
  * The operations on a 4-byte word (long) and on an 8-byte word (__int64).  A

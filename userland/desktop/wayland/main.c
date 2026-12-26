@@ -451,6 +451,10 @@ main(
 		step_start = startup_step("compose", step_start);
 	}
 
+	/* The clients' wl_shm pools are copied under a guard, bounded by the device's widest image (shm.c). */
+	if (error == 0)
+		kwl_shm_guard_open(server.gpu_device.max_dimension);
+
 	/* The pointer starts in the middle of the output, its arrow not shown until it moves. */
 	server.pointer_x = (int32_t)(server.width / 2U);
 	server.pointer_y = (int32_t)(server.height / 2U);
