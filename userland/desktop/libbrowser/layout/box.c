@@ -7551,6 +7551,7 @@ box_marker(
 
 		/* In horizontal right-to-left lists, the trailing period stands to the left of the number. */
 		if (item->style->direction == CSS_DIRECTION_RTL &&
+		    item->physical_style == NULL &&
 		    item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 			box->marker[0] = '.';
 			if (sign != 0)

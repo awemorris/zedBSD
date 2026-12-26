@@ -3891,7 +3891,12 @@ inline_finish_pieces(
 			marker_owner = box;
 		marker_style = marker_owner->marker_style != NULL ? marker_owner->marker_style : marker_owner->style;
 		has_marker = 1;
-		if (!box->vertical_inline && marker_owner->style->direction == CSS_DIRECTION_RTL)
+		if (!box->vertical_inline &&
+		    box->physical_style == NULL &&
+		    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    marker_owner->physical_style == NULL &&
+		    marker_owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    marker_owner->style->direction == CSS_DIRECTION_RTL)
 			marker_rtl = 1;
 		fragment = &line.fragments[line.fragment_count];
 		line.fragment_count++;

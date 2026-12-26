@@ -5431,7 +5431,9 @@ list_block_marker(
 	} else if (vertical != 0) {
 		marker_y = content_top - (width + gap);
 		list_fragment(walk, &fragment, baseline, marker_y, 1);
-	} else if (owner->style->direction == CSS_DIRECTION_RTL) {
+	} else if (owner->physical_style == NULL &&
+		   owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		   owner->style->direction == CSS_DIRECTION_RTL) {
 		marker_x = content_left + box->width + gap;
 		list_fragment(walk, &fragment, marker_x, baseline, 0);
 	} else {
