@@ -13834,29 +13834,38 @@ svg_marker_vertices(
 
 /* Parses a marker's orient attribute (auto, auto-start-reverse, or angle in deg/rad/grad/turn). */
 static float
-svg_marker_orient(const struct dom_element *marker, float auto_angle, enum svg_marker_role role)
+svg_marker_orient(
+	const struct dom_element *marker,
+	float auto_angle,
+	enum svg_marker_role role)
 {
 	struct wb_buffer buf;
-	const char *text, *p;
-	float num, angle = 0.0f;
+	const char *text;
+	const char *cursor;
+	float num;
+	float angle;
 
+	/* Defaults to 0 radians when orient is absent or invalid. */
+	angle = 0.0f;
 	wb_buffer_init(&buf);
 	text = svg_attribute(marker, "orient", &buf);
 	if (text != NULL) {
-		p = text;
-		svg_skip(&p);
-		if (strcmp(p, "auto") == 0) {
+		cursor = text;
+		svg_skip(&cursor);
+		if (strcmp(cursor, "auto") == 0) {
 			angle = auto_angle;
-		} else if (strcmp(p, "auto-start-reverse") == 0) {
-			angle = auto_angle + (role == SVG_MARKER_START ? 3.14159265f : 0.0f);
-		} else if (svg_lone_number(&p, &num)) {
-			if (*p == '\0' || strcmp(p, "deg") == 0)
+		} else if (strcmp(cursor, "auto-start-reverse") == 0) {
+			angle = auto_angle;
+			if (role == SVG_MARKER_START)
+				angle += 3.14159265f;
+		} else if (svg_lone_number(&cursor, &num)) {
+			if (*cursor == '\0' || strcmp(cursor, "deg") == 0)
 				angle = num * 3.14159265f / 180.0f;
-			else if (strcmp(p, "rad") == 0)
+			else if (strcmp(cursor, "rad") == 0)
 				angle = num;
-			else if (strcmp(p, "grad") == 0)
+			else if (strcmp(cursor, "grad") == 0)
 				angle = num * 3.14159265f / 200.0f;
-			else if (strcmp(p, "turn") == 0)
+			else if (strcmp(cursor, "turn") == 0)
 				angle = num * 6.2831853f;
 		}
 	}
@@ -13866,29 +13875,42 @@ svg_marker_orient(const struct dom_element *marker, float auto_angle, enum svg_m
 
 /* Parses refX or refY (keywords left/center/right/top/bottom or length/number in viewBox/viewport coordinates). */
 static float
-svg_marker_ref(const struct dom_element *marker, const char *name, float origin, float extent, float font_size, int vertical)
+svg_marker_ref(
+	const struct dom_element *marker,
+	const char *name,
+	float origin,
+	float extent,
+	float font_size,
+	int vertical)
 {
 	struct wb_buffer buf;
-	const char *text, *p;
-	float val = 0.0f, num;
-	int valid = 0;
+	const char *text;
+	const char *cursor;
+	float val;
+	float num;
+	int valid;
 
+	/* Defaults to 0 when the reference coordinate is absent or invalid. */
+	val = 0.0f;
+	valid = 0;
 	wb_buffer_init(&buf);
 	text = svg_attribute(marker, name, &buf);
 	if (text != NULL) {
-		p = text;
-		svg_skip(&p);
-		if ((!vertical && strcmp(p, "left") == 0) || (vertical && strcmp(p, "top") == 0))
+		cursor = text;
+		svg_skip(&cursor);
+		if ((!vertical && strcmp(cursor, "left") == 0) ||
+		    (vertical && strcmp(cursor, "top") == 0)) {
 			val = origin;
-		else if (strcmp(p, "center") == 0)
+		} else if (strcmp(cursor, "center") == 0) {
 			val = origin + extent * 0.5f;
-		else if ((!vertical && strcmp(p, "right") == 0) || (vertical && strcmp(p, "bottom") == 0))
+		} else if ((!vertical && strcmp(cursor, "right") == 0) ||
+		    (vertical && strcmp(cursor, "bottom") == 0)) {
 			val = origin + extent;
-		else {
-			num = svg_length(p, font_size, &valid);
+		} else {
+			num = svg_length(cursor, font_size, &valid);
 			if (valid)
 				val = num;
-			else if (svg_lone_number(&p, &num) && *p == '%' && svg_at_end(p + 1))
+			else if (svg_lone_number(&cursor, &num) && *cursor == '%' && svg_at_end(cursor + 1))
 				val = extent * num / 100.0f;
 		}
 	}
@@ -13896,21 +13918,33 @@ svg_marker_ref(const struct dom_element *marker, const char *name, float origin,
 	return val;
 }
 
-/* Returns 1 when a marker's content bounding box fits inside [0, mw] x [0, mh] so overflow clipping needs no layer. */
+/* Tells whether a marker's content bounding box fits inside [0, mw] x [0, mh] so overflow clipping needs no layer. */
 static int
-svg_marker_fits_viewport(struct svg_run *run, const struct dom_element *marker, const struct svg_style *child_style,
-    const struct svg_matrix *fit, float mw, float mh)
+svg_marker_fits_viewport(
+	struct svg_run *run,
+	const struct dom_element *marker,
+	const struct svg_style *child_style,
+	const struct svg_matrix *fit,
+	float mw,
+	float mh)
 {
 	const struct dom_node *child;
-	float box[4], x0, y0, x1, y1, eps;
-	int found, error;
+	const struct dom_element *el;
+	struct svg_style sub_style;
+	struct svg_matrix child_local;
+	float box[4];
+	float x0;
+	float y0;
+	float x1;
+	float y1;
+	float eps;
+	int hidden;
+	int found;
+	int error;
 
+	/* Checks each rendered direct child against the marker viewport bounds. */
 	eps = 1e-3f;
 	for (child = marker->node.first_child; child != NULL; child = child->next) {
-		const struct dom_element *el;
-		struct svg_style sub_style;
-		int hidden;
-
 		if (child->type != DOM_ELEMENT)
 			continue;
 		el = (const struct dom_element *)child;
@@ -13923,11 +13957,8 @@ svg_marker_fits_viewport(struct svg_run *run, const struct dom_element *marker, 
 			continue;
 		if (svg_has_markers(el, &sub_style))
 			return 0;
-		{
-			struct svg_matrix child_local;
-			if (svg_transform_of(el, NULL, sub_style.font_size, &child_local))
-				return 0;
-		}
+		if (svg_transform_of(el, NULL, sub_style.font_size, &child_local))
+			return 0;
 		found = 0;
 		error = svg_reference_box(run, el, &sub_style, 1, box, &found);
 		if (error != 0 || run->box_unknown)
@@ -13944,28 +13975,58 @@ svg_marker_fits_viewport(struct svg_run *run, const struct dom_element *marker, 
 	return 1;
 }
 
-/* Renders a single <marker> at (vx, vy) with markerUnits, markerWidth/Height, refX/Y, viewBox, orient and overflow (SVG 2 §11.6.1–§11.6.3). */
+/* Renders a single <marker> at (vx, vy) with markerUnits, markerWidth/Height, refX/Y, viewBox, orient and overflow. */
 static int
-svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, const struct svg_matrix *matrix,
-    const struct svg_style *style, float vx, float vy, float auto_angle, enum svg_marker_role role)
+svg_draw_marker(
+	struct svg_canvas *canvas,
+	const struct dom_element *marker,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	float vx,
+	float vy,
+	float auto_angle,
+	enum svg_marker_role role)
 {
-	struct svg_matrix vp, fit, local, dev_vp, dev_content;
+	struct svg_matrix vp;
+	struct svg_matrix fit;
+	struct svg_matrix local;
+	struct svg_matrix dev_vp;
+	struct svg_matrix dev_content;
 	struct svg_style child_style;
 	struct svg_aspect aspect;
-	struct svg_canvas layer, mask;
+	struct svg_canvas layer;
+	struct svg_canvas mask;
 	struct svg_shape clip_shape;
 	struct wb_buffer buf;
 	const char *units;
-	float mw, mh, unit_scale, vb[4], rx, ry, rvx, rvy, angle, ca, sa;
-	float saved_w, saved_h;
-	int have_vb, clips, k, error = 0;
+	float mw;
+	float mh;
+	float unit_scale;
+	float vb[4];
+	float rx;
+	float ry;
+	float rvx;
+	float rvy;
+	float angle;
+	float ca;
+	float sa;
+	float saved_w;
+	float saved_h;
+	int have_vb;
+	int clips;
+	int k;
+	int error;
 
+	/* Guards against recursive marker references. */
+	error = 0;
 	if (canvas->run->marker_count >= SVG_MARKER_DEPTH)
 		return 0;
 	for (k = 0; k < canvas->run->marker_count; k++) {
 		if (canvas->run->markers[k] == marker)
 			return 0;
 	}
+
+	/* Resolves the marker's own inherited style and viewport dimensions. */
 	memset(&child_style, 0, sizeof(child_style));
 	svg_content_start(canvas->run, marker, &child_style);
 	mw = svg_parse_attribute_number(marker, "markerWidth", child_style.font_size, 3.0f);
@@ -13973,6 +14034,7 @@ svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, con
 	if (mw <= 0.0f || mh <= 0.0f)
 		return 0;
 
+	/* Resolves markerUnits scaling (strokeWidth by default, or userSpaceOnUse). */
 	unit_scale = style->stroke_width;
 	wb_buffer_init(&buf);
 	units = svg_attribute(marker, "markerUnits", &buf);
@@ -13982,6 +14044,7 @@ svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, con
 	if (unit_scale <= 0.0f)
 		return 0;
 
+	/* Computes the viewBox-to-viewport transform and reference point offset. */
 	have_vb = svg_view_box_read(marker, vb);
 	if (have_vb < 0)
 		return 0;
@@ -13989,25 +14052,35 @@ svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, con
 		svg_aspect_read(marker, &aspect);
 		svg_view_box_matrix(vb, mw, mh, &aspect, &fit);
 	} else {
-		fit.a = 1.0f; fit.b = 0.0f; fit.c = 0.0f; fit.d = 1.0f; fit.e = 0.0f; fit.f = 0.0f;
+		fit.a = 1.0f;
+		fit.b = 0.0f;
+		fit.c = 0.0f;
+		fit.d = 1.0f;
+		fit.e = 0.0f;
+		fit.f = 0.0f;
 	}
 	rx = svg_marker_ref(marker, "refX", have_vb > 0 ? vb[0] : 0.0f, have_vb > 0 ? vb[2] : mw, child_style.font_size, 0);
 	ry = svg_marker_ref(marker, "refY", have_vb > 0 ? vb[1] : 0.0f, have_vb > 0 ? vb[3] : mh, child_style.font_size, 1);
 	rvx = fit.a * rx + fit.e;
 	rvy = fit.d * ry + fit.f;
 
+	/* Composes translation to vertex, orient rotation, unit scaling and reference offset. */
 	angle = svg_marker_orient(marker, auto_angle, role);
 	ca = cosf(angle) * unit_scale;
 	sa = sinf(angle) * unit_scale;
-	vp.a = ca; vp.b = sa;
-	vp.c = -sa; vp.d = ca;
+	vp.a = ca;
+	vp.b = sa;
+	vp.c = -sa;
+	vp.d = ca;
 	vp.e = vx - (ca * rvx - sa * rvy);
 	vp.f = vy - (sa * rvx + ca * rvy);
 	svg_matrix_multiply(&local, &vp, &fit);
 	svg_matrix_multiply(&dev_vp, matrix, &vp);
 	svg_matrix_multiply(&dev_content, matrix, &local);
 
-	canvas->run->markers[canvas->run->marker_count++] = marker;
+	/* Draws the marker's children, clipping to its viewport only when overflow requires it. */
+	canvas->run->markers[canvas->run->marker_count] = marker;
+	canvas->run->marker_count++;
 	saved_w = svg_view_width;
 	saved_h = svg_view_height;
 	svg_view_width = have_vb > 0 ? vb[2] : mw;
@@ -14044,14 +14117,24 @@ svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, con
 
 /* Paints marker-start, marker-mid and marker-end along a markable element's vertices. */
 static int
-svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style)
+svg_paint_markers(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
 {
-	struct svg_marker_vertex *verts = NULL;
-	size_t count = 0, i;
+	struct svg_marker_vertex *verts;
 	const struct dom_node *top;
-	const struct dom_element *root, *m_start, *m_mid, *m_end, *marker;
+	const struct dom_element *root;
+	const struct dom_element *m_start;
+	const struct dom_element *m_mid;
+	const struct dom_element *m_end;
+	const struct dom_element *marker;
+	size_t count;
+	size_t i;
 	int error;
 
+	/* Resolves the three marker references once against the document root. */
 	top = &element->node;
 	while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
 		top = top->parent;
@@ -14068,11 +14151,21 @@ svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, 
 	if (m_start == NULL && m_mid == NULL && m_end == NULL)
 		return 0;
 
+	/* Extracts vertices and renders each matching marker in document order. */
+	verts = NULL;
+	count = 0U;
 	error = svg_marker_vertices(element, style->font_size, &verts, &count);
-	if (error != 0 || count == 0) { free(verts); return error; }
-	for (i = 0; i < count && error == 0; i++) {
-		marker = verts[i].role == SVG_MARKER_START ? m_start :
-		    (verts[i].role == SVG_MARKER_END ? m_end : m_mid);
+	if (error != 0 || count == 0U) {
+		free(verts);
+		return error;
+	}
+	for (i = 0U; i < count && error == 0; i++) {
+		if (verts[i].role == SVG_MARKER_START)
+			marker = m_start;
+		else if (verts[i].role == SVG_MARKER_END)
+			marker = m_end;
+		else
+			marker = m_mid;
 		if (marker == NULL)
 			continue;
 		error = svg_draw_marker(canvas, marker, matrix, style, verts[i].x, verts[i].y, verts[i].angle, verts[i].role);
