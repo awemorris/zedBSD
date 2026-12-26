@@ -20741,7 +20741,7 @@ values_track_list(
 			} else {
 				if (inner >= end || tokens[inner].type != CSS_TOKEN_NUMBER || !tokens[inner].integer || tokens[inner].number < 1)
 					return EINVAL;
-				times = (size_t)tokens[inner].number;
+				times = tokens[inner].number > 1000 ? 1000U : (size_t)tokens[inner].number;
 			}
 			comma = after_count + values_split_at(tokens + after_count, end - after_count, CSS_TOKEN_COMMA, 0);
 			if (comma >= end)

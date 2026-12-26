@@ -2044,6 +2044,10 @@ int layout_flex(struct layout_tree *tree, struct layout_box *box);
 int layout_grid(struct layout_tree *tree, struct layout_box *box);
 /* Finds the height a grid's percentage height limits are of (its parent's height as written, or the containing height): 0 when there is none. */
 int layout_grid_parent_height(const struct layout_tree *tree, const struct layout_box *box, layout_unit *basis);
+
+/* The most tracks a place reaches on a grid's axis: lines and spans past them are held at the last. */
+#define LAYOUT_GRID_TRACKS	10000
+
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
 int layout_physical_mode(const struct layout_box *box);

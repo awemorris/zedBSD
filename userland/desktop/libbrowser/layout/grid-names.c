@@ -43,6 +43,7 @@ static int grid_names_axis(const struct css_style *style, int columns, struct cs
 static int grid_names_prepend(struct layout_tree *tree, struct layout_box *box, int columns, int count);
 static void grid_names_clamp(struct css_grid_place *place, int lines, int positioned);
 static void grid_names_settle(struct css_grid_place *place);
+static int grid_names_hold(int number);
 
 /*
  * Resolves the lines of a grid container's children to positive line
@@ -122,6 +123,12 @@ grid_names_axis(
 	int explicit_lines;
 	int count;
 	int first;
+
+	/* The numbers as written are held inside the most tracks, so what is counted from them stays small. */
+	place->start = grid_names_hold(place->start);
+	place->end = grid_names_hold(place->end);
+	place->start_span = grid_names_hold(place->start_span);
+	place->end_span = grid_names_hold(place->end_span);
 
 	/* Numbered lines counted from the end are counted from the start. */
 	explicit_lines = grid_names_explicit(style, columns) + 1;
@@ -369,6 +376,18 @@ grid_names_settle(
 	/* The end. */
 	if (place->end == GRID_NAMES_AUTO || place->end < 1)
 		place->end = 0;
+}
+
+/* Holds a line's number or a span inside the most tracks, either way. */
+static int
+grid_names_hold(
+	int number)
+{
+	if (number > LAYOUT_GRID_TRACKS)
+		return LAYOUT_GRID_TRACKS;
+	if (number < -LAYOUT_GRID_TRACKS)
+		return -LAYOUT_GRID_TRACKS;
+	return number;
 }
 
 /* The number of explicit tracks on an axis: the template's, or more when the named areas need them. */

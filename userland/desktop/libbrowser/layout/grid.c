@@ -33,9 +33,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most implicit rows a grid places items in (items past them go on the last). */
-#define GRID_ROWS_MAX	4096
-
 /*
  * One item on its way through the algorithm: its box, and its area's
  * first column and row and how many of each it spans.
@@ -106,7 +103,7 @@ static void grid_abspos_areas(struct layout_box *box, const struct grid_state *g
 static int grid_place(struct grid_state *grid, int auto_flow);
 static int grid_place_row(struct grid_state *grid, int dense);
 static int grid_fits(const struct grid_state *grid, int row, int column, int row_span, int column_span);
-static int grid_take(struct grid_state *grid, int row, int column, int row_span, int column_span);
+static int grid_take(struct grid_state *grid, struct grid_item *item);
 static const struct css_track *grid_column_track(const struct css_style *style, int column);
 static const struct css_track *grid_row_track(const struct css_style *style, int row);
 static int grid_size_columns(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit gap);
@@ -198,10 +195,11 @@ grid_expand_axis(
 	layout_unit gap,
 	int at_least)
 {
-	layout_unit others;
-	layout_unit pattern;
-	layout_unit denominator;
-	layout_unit numerator;
+	int64_t others;
+	int64_t pattern;
+	int64_t denominator;
+	int64_t numerator;
+	int64_t fitting;
 	int others_count;
 	int times;
 	int index;
@@ -220,8 +218,8 @@ grid_expand_axis(
 	}
 	repeat->count = 1;
 
-	/* The repeats that fit: the other tracks and the gaps come out of the room first. */
-	times = 1;
+	/* The repeats that fit: the other tracks and the gaps come out of the room first (a layout unit does not hold every sum of them). */
+	fitting = 1;
 	if (available >= 0) {
 		others = 0;
 		others_count = 0;
@@ -234,19 +232,20 @@ grid_expand_axis(
 		pattern = 0;
 		for (index = repeat->at; index < repeat->at + repeat->length; index++)
 			pattern += grid_repeat_track(&tracks[index], available);
-		denominator = pattern + gap * (layout_unit)repeat->length;
-		numerator = available - others - gap * (layout_unit)(others_count - 1);
+		denominator = pattern + (int64_t)gap * repeat->length;
+		numerator = (int64_t)available - others - (int64_t)gap * (others_count - 1);
 		if (denominator > 0 && numerator > denominator)
-			times = (int)(numerator / denominator);
+			fitting = numerator / denominator;
 
 		/* Sized by a minimum alone, the room has to be reached: the next repeat that covers it. */
-		if (at_least && denominator > 0 && numerator > 0 && numerator > denominator * (layout_unit)times)
-			times++;
-		if (times < 1)
-			times = 1;
+		if (at_least && denominator > 0 && numerator > denominator * fitting)
+			fitting++;
 	}
-	if ((*count - repeat->length) + times * repeat->length > CSS_TRACKS)
-		times = (CSS_TRACKS - (*count - repeat->length)) / repeat->length;
+
+	/* No more repeats than the template has room for beside its other tracks. */
+	times = (CSS_TRACKS - (*count - repeat->length)) / repeat->length;
+	if (fitting < times)
+		times = (int)fitting;
 	if (times <= 1)
 		return;
 
@@ -1917,6 +1916,7 @@ grid_collect(
  * Resolves an item's place on one axis to its first track (-1 for auto)
  * and its span: lines count from 1, negative lines from the end of the
  * explicit tracks; a start and an end line give the span between them.
+ * The area is held inside the most tracks, so sums of places stay small.
  */
 static void
 grid_resolve(
@@ -1965,6 +1965,14 @@ grid_resolve(
 		if (first < 0)
 			first = 0;
 	}
+
+	/* The area stays inside the most tracks. */
+	if (first >= LAYOUT_GRID_TRACKS)
+		first = LAYOUT_GRID_TRACKS - 1;
+	if (*span > LAYOUT_GRID_TRACKS)
+		*span = LAYOUT_GRID_TRACKS;
+	if (first >= 0 && *span > LAYOUT_GRID_TRACKS - first)
+		*span = LAYOUT_GRID_TRACKS - first;
 
 	/* The first track, or -1 for auto. */
 	*start = first;
@@ -2986,7 +2994,7 @@ grid_place_row(
 			}
 
 			/* The item takes its cells. */
-			error = grid_take(grid, item->row, item->column, item->row_span, item->column_span);
+			error = grid_take(grid, item);
 			if (error != 0)
 				return error;
 		}
@@ -3009,7 +3017,7 @@ grid_place_row(
 			if (item->column < cursor_column)
 				cursor_row++;
 			fits = grid_fits(grid, cursor_row, item->column, item->row_span, item->column_span);
-			while (!fits && cursor_row < GRID_ROWS_MAX) {
+			while (!fits && cursor_row < LAYOUT_GRID_TRACKS) {
 				cursor_row++;
 				fits = grid_fits(grid, cursor_row, item->column, item->row_span, item->column_span);
 			}
@@ -3019,7 +3027,7 @@ grid_place_row(
 		} else {
 			/* No column: the first free cells from the cursor, row after row. */
 			fits = 0;
-			while (!fits && cursor_row < GRID_ROWS_MAX) {
+			while (!fits && cursor_row < LAYOUT_GRID_TRACKS) {
 				if (cursor_column + item->column_span > grid->column_count) {
 					cursor_row++;
 					cursor_column = 0;
@@ -3037,7 +3045,7 @@ grid_place_row(
 		if (item->column < 0)
 			item->column = cursor_column;
 		item->row = cursor_row;
-		error = grid_take(grid, item->row, item->column, item->row_span, item->column_span);
+		error = grid_take(grid, item);
 		if (error != 0)
 			return error;
 		cursor_column = item->column + item->column_span;
@@ -3075,30 +3083,31 @@ grid_fits(
 	return 1;
 }
 
-/* Marks an area's cells taken, growing the rows to hold it (an area past the most rows is held in the last). */
+/*
+ * Marks an item's cells taken, growing the rows to hold it.  An area past the
+ * most rows or past the columns is moved inside them first: the item keeps the
+ * area that was taken, which its tracks are read by.
+ */
 static int
 grid_take(
 	struct grid_state *grid,
-	int row,
-	int column,
-	int row_span,
-	int column_span)
+	struct grid_item *item)
 {
 	unsigned char *taken;
 	int rows;
 	int y;
 	int x;
 
-	/* The area stays inside the most rows. */
-	if (row >= GRID_ROWS_MAX)
-		row = GRID_ROWS_MAX - 1;
-	if (row + row_span > GRID_ROWS_MAX)
-		row_span = GRID_ROWS_MAX - row;
-	if (column + column_span > grid->column_count)
-		column_span = grid->column_count - column;
+	/* The area stays inside the most rows and the columns there are (no span is wider than them). */
+	if (item->row >= LAYOUT_GRID_TRACKS)
+		item->row = LAYOUT_GRID_TRACKS - 1;
+	if (item->row_span > LAYOUT_GRID_TRACKS - item->row)
+		item->row_span = LAYOUT_GRID_TRACKS - item->row;
+	if (item->column > grid->column_count - item->column_span)
+		item->column = grid->column_count - item->column_span;
 
 	/* More rows when the area reaches past them. */
-	rows = row + row_span;
+	rows = item->row + item->row_span;
 	if (rows > grid->taken_rows) {
 		taken = realloc(grid->taken, (size_t)rows * (size_t)grid->column_count);
 		if (taken == NULL)
@@ -3110,8 +3119,8 @@ grid_take(
 	}
 
 	/* The cells. */
-	for (y = row; y < row + row_span; y++) {
-		for (x = column; x < column + column_span; x++)
+	for (y = item->row; y < item->row + item->row_span; y++) {
+		for (x = item->column; x < item->column + item->column_span; x++)
 			grid->taken[(size_t)y * (size_t)grid->column_count + (size_t)x] = 1;
 	}
 
@@ -3465,6 +3474,7 @@ grid_subgrid_line_names(
 	const struct css_line_names *outer;
 	struct css_line_names *lines;
 	int line;
+	int same;
 	int count;
 
 	/* The array of the lines it spans plus the last. */
@@ -3482,11 +3492,14 @@ grid_subgrid_line_names(
 
 	/* The parent's names of the same lines. */
 	outer = columns ? parent->style->column_names : parent->style->row_names;
-	for (line = 0; outer != NULL && line < count && first + line <= CSS_TRACKS; line++) {
+	for (line = 0; outer != NULL && line < count; line++) {
+		same = first + line;
 		if (grid_subgrid_flipped(sub, columns))
-			grid_names_merge(&lines[line], &outer[first + count - 1 - line]);
-		else
-			grid_names_merge(&lines[line], &outer[first + line]);
+			same = first + count - 1 - line;
+
+		/* Lines past the parent's template have no names of it. */
+		if (same <= CSS_TRACKS)
+			grid_names_merge(&lines[line], &outer[same]);
 	}
 
 	own = layout_style_w(tree, sub);
@@ -4046,12 +4059,14 @@ grid_column_answer(
 	layout_unit outer;
 	int error;
 
-	/* A stand-in for a subgrid's edge has its size. */
+	/* A stand-in for a subgrid's edge has its size, nothing when a negative margin or gap takes more. */
 	state = context;
 	entry = &state->flat[index];
 	*fixed = -1;
 	if (entry->fixed_size >= 0)
 		return entry->fixed_size;
+	if (entry->box == NULL)
+		return 0;
 
 	/* The box's contribution. */
 	outer = 0;
@@ -4794,12 +4809,14 @@ grid_row_answer(
 	layout_unit frame;
 	layout_unit bound;
 
-	/* A stand-in has its size. */
+	/* A stand-in has its size, nothing when a negative margin or gap takes more. */
 	state = context;
 	entry = &state->flat[index];
 	*fixed = -1;
 	if (entry->fixed_size >= 0)
 		return entry->fixed_size;
+	if (entry->box == NULL)
+		return 0;
 
 	/* The item's margin box, with what a subgrid's edges and gap add. */
 	item = entry->box;
