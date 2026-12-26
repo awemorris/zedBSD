@@ -4,6 +4,8 @@
 
   // Makes, once for an owner (a sheet, an @media rule), its MediaList: read() gives the text it lists and write(text) sets it.
   var mediaListOf = null;
+  // The @import rule each sheet given by a rule.styleSheet came from (sheet to rule), for its ownerRule and media.
+  var importRules = new SAFE_WEAK_MAP();
 
   // ---- CSSOM rule objects.  The engine keeps each top-level rule of a sheet as source text (native.ruleInfo, native.ruleReplace);
   // the objects here are parsed from that text, and any change to one is written back as the rule's canonical text.
@@ -304,8 +306,9 @@
         i = m ? m[0].length : 1;
       }
       j = scanTo(src, i, '{;');
-      // An @media or @container prelude is kept as written: a group of it that is no feature is written back as it was.
-      var keep = at === 'media' || at === 'container' ? trim : collapse;
+      // An @media or @container prelude is kept as written: a group of it that is no feature is written back as it was.  So is an
+      // @import's, whose URL may hold spaces that count.
+      var keep = at === 'media' || at === 'container' || at === 'import' ? trim : collapse;
       if (j < 0) return { at: at, prelude: keep(src.slice(i)), body: null };
       if (src[j] === '{') {
         end = matchBlock(src, j);
@@ -451,6 +454,86 @@
         if (o) return trim(o[1]) + ' of ' + selector(o[2]);
       }
       return trim(inner);
+    }
+
+    // --- @import preludes
+    // The first index at or after i that is not white space or a comment.
+    function spaces(s, i) {
+      for (;;) {
+        while (i < s.length && STRING_INDEX_OF(' \t\n\r\f', s[i]) >= 0) i++;
+        if (s[i] !== '/' || s[i + 1] !== '*') return i;
+        i = skipComment(s, i);
+      }
+    }
+    // The text a string or url() written with escapes stands for.
+    function unescapeCss(s) {
+      var HEX = '0123456789abcdefABCDEF', out = '', i = 0, c, n, code, digit;
+      while (i < s.length) {
+        c = s[i++];
+        if (c !== '\\') { out += c; continue; }
+        if (i >= s.length) break;
+        c = s[i];
+        if (c === '\n' || c === '\f') { i++; continue; }
+        if (c === '\r') { i += s[i + 1] === '\n' ? 2 : 1; continue; }
+        if (STRING_INDEX_OF(HEX, c) < 0) { out += c; i++; continue; }
+        code = 0;
+        for (n = 0; n < 6 && i < s.length; n++, i++) {
+          digit = STRING_INDEX_OF(HEX, s[i]);
+          if (digit < 0) break;
+          code = code * 16 + (digit < 16 ? digit : digit - 6);
+        }
+        // One white space character ends a hex escape.
+        if (s[i] === '\r' && s[i + 1] === '\n') i += 2;
+        else if (i < s.length && STRING_INDEX_OF(' \t\n\r\f', s[i]) >= 0) i++;
+        if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) code = 0xfffd;
+        if (code > 0xffff) {
+          code -= 0x10000;
+          out += STR_FROM_CHAR_CODE(0xd800 + (code >> 10), 0xdc00 + (code & 1023));
+        } else out += STR_FROM_CHAR_CODE(code);
+      }
+      return out;
+    }
+    var LAYER_NAME = /^(?:--|-?(?:[A-Za-z_]|[^\x00-\x7f]|\\[\s\S]))(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*(?:\.(?:--|-?(?:[A-Za-z_]|[^\x00-\x7f]|\\[\s\S]))(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*)*$/;
+    // An @import's prelude in its parts: the URL as written (its escapes kept), the layer (null: none; '': anonymous), the text
+    // of supports() (null: none) and the media query list after them.  A layer() that holds no name is left in the media list.
+    function importParts(prelude) {
+      var s = prelude, i, end, url = '', layer = null, supports = null, name, inner, quoted;
+      i = spaces(s, 0);
+      if (s[i] === '"' || s[i] === "'") {
+        end = skipString(s, i);
+        url = STR_SLICE(s, i + 1, end - 1);
+        i = end;
+      } else if (STR_LOWER(STR_SLICE(s, i, i + 4)) === 'url(') {
+        end = balance(s, i + 3);
+        inner = trim(STR_SLICE(s, i + 4, end));
+        quoted = parseQuotedOnly(inner);
+        url = quoted !== null ? quoted : inner;
+        i = end + 1;
+      }
+      i = spaces(s, i);
+      if (STR_LOWER(STR_SLICE(s, i, i + 6)) === 'layer(') {
+        end = balance(s, i + 5);
+        name = trim(STR_SLICE(s, i + 6, end));
+        if (RE_TEST(LAYER_NAME, name)) { layer = name; i = end + 1; }
+      } else if (STR_LOWER(STR_SLICE(s, i, i + 5)) === 'layer' && (i + 5 === s.length || STRING_INDEX_OF(' \t\n\r\f/', s[i + 5]) >= 0)) {
+        layer = '';
+        i += 5;
+      }
+      i = spaces(s, i);
+      if (STR_LOWER(STR_SLICE(s, i, i + 9)) === 'supports(') {
+        end = balance(s, i + 8);
+        supports = trim(STR_SLICE(s, i + 9, end));
+        i = end + 1;
+      }
+      return { __proto__: null, url: url, layer: layer, supports: supports, media: trim(STR_SLICE(s, spaces(s, i))) };
+    }
+    // The rule text of parts with the media list media.
+    function importText(parts, media) {
+      var text = '@import url(' + quoteCssString(parts.url) + ')';
+      if (parts.layer !== null) text += parts.layer === '' ? ' layer' : ' layer(' + parts.layer + ')';
+      if (parts.supports !== null) text += ' supports(' + parts.supports + ')';
+      if (media !== '') text += ' ' + media;
+      return text + ';';
     }
 
     // --- Rule objects
@@ -717,6 +800,7 @@
     class CSSMarginRule extends CSSRule {
       get name() { return this._kind; }
       get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
+      set style(v) { this.style.cssText = String(v); }
     }
     tag(CSSMarginRule, 'CSSMarginRule');
     class CSSNamespaceRule extends CSSRule {
@@ -725,11 +809,32 @@
     }
     tag(CSSNamespaceRule, 'CSSNamespaceRule');
     class CSSImportRule extends CSSRule {
-      get href() { var m = /^(?:url\(\s*["']?([^"')]*)["']?\s*\)|["']([^"']*)["'])/.exec(this._prelude); return m ? (m[1] !== undefined ? m[1] : m[2]) : ''; }
-      get media() { return { mediaText: '', length: 0 }; }
-      get styleSheet() { return null; }
-      get layerName() { return null; }
-      get supportsText() { return null; }
+      get href() { return unescapeCss(importParts(this._prelude).url); }
+      get media() {
+        var rule = this;
+        return mediaListOf(rule, function () { return importParts(rule._prelude).media; }, function (v) {
+          var t, text;
+          // A text that would end the rule is no media query list.
+          t = closedMedia(collapse(v));
+          // The list as the engine reads it; one that would read as the rule's layer or supports() matches nothing instead.
+          t = t === null ? 'not all' : ARR_JOIN(native.mediaQueries(t), ', ');
+          if (RE_TEST(/^(?:layer(?![-\w\\]|[^\x00-\x7f])|supports\()/i, t)) t = 'not all';
+          text = importText(importParts(rule._prelude), t);
+          if (rule._id === undefined || native.importRewrite(rule._sheet, rule._id, text)) rule._prelude = STR_SLICE(text, 8, -1);
+        });
+      }
+      set media(v) { this.media.mediaText = v; }
+      // The sheet the rule names, once it has arrived; the engine decides whether it may be read.
+      get styleSheet() {
+        var child;
+        if (!this._sheet || this._id === undefined) return null;
+        child = native.importSheet(this._sheet, this._id);
+        if (!child) return null;
+        if (MAP_GET(sheetMap(this._sheet), this._id) === this) WEAK_MAP_SET(importRules, child, this);
+        return child;
+      }
+      get layerName() { return importParts(this._prelude).layer; }
+      get supportsText() { return importParts(this._prelude).supports; }
     }
     tag(CSSImportRule, 'CSSImportRule');
     class CSSKeyframesRule extends CSSRule {
@@ -1487,6 +1592,7 @@
           inner = '';
           for (i = 0; i < rule._children.length; i++) inner += '  ' + rule._children[i].cssText + '\n';
           return head + ' {\n' + inner + '}';
+        case 'import': return importText(importParts(rule._prelude), rule.media.mediaText);
         default:
           if (MARGIN_AT[kind]) return '@' + kind + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
           return rule._src;
@@ -1550,6 +1656,12 @@
       return l;
     }
     OBJECT_DEFINE_PROPERTY(SheetProto, 'cssRules', { get: function () { REFLECT_APPLY(nativeRules.get, this, []); return sheetList(this); }, enumerable: true, configurable: true });
+    // The @import rule of a sheet rule.styleSheet gave, null for any other.
+    var nativeOwnerRule = Object.getOwnPropertyDescriptor(SheetProto, 'ownerRule');
+    OBJECT_DEFINE_PROPERTY(SheetProto, 'ownerRule', {
+      get: function () { REFLECT_APPLY(nativeOwnerRule.get, this, []); return WEAK_MAP_GET(importRules, this) || null; },
+      enumerable: true, configurable: true
+    });
     OBJECT_DEFINE_PROPERTY(SheetProto, 'rules', {
       get: function () {
         try { REFLECT_APPLY(nativeRules.get, this, []); } catch (e) {
@@ -1626,8 +1738,11 @@
     };
     OBJECT_DEFINE_PROPERTY(SS.prototype, 'media', {
       get: function () {
-        var sheet = this;
+        var sheet = this, rule;
         native.sheetMedia(sheet);
+        // An @import's sheet has its rule's media list.
+        rule = WEAK_MAP_GET(importRules, sheet);
+        if (rule) return rule.media;
         return mediaListOf(sheet, function () { return native.sheetMedia(sheet); }, function (v) { native.sheetMediaSet(sheet, v); });
       },
       set: function (v) { this.media.mediaText = v; },

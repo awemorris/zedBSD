@@ -2186,7 +2186,11 @@
       }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
-    native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });
+    // Without a form it is a clicked button's, whose popover is shown or hidden.
+    native.setFormSubmitter(function (form, submitter, user) {
+      if (form === null) activateInvoker(submitter);
+      else submitForm(form, submitter, user);
+    });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });
       def(g.HTMLFormElement.prototype, 'requestSubmit', function requestSubmit(submitter = undefined) {

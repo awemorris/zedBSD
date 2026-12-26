@@ -2486,6 +2486,15 @@ int css_rule_model_insert(struct css_rule_model *model, const uint16_t *units, s
 int css_rule_model_delete(struct css_rule_model *model, size_t index);
 unsigned css_rule_model_closing(const struct css_rule_model *model, uint32_t id);
 int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, size_t length, size_t index);
+/*
+ * The @import rules of a model: the one that begins at a place of the text the cascade parses (the original text, or the text
+ * css_rule_model_text writes when edited); whether a rule is still listed; the URL one @import's text names; and a rewrite in
+ * place with new text of the same URL.
+ */
+uint32_t css_rule_model_import_at(const struct css_rule_model *model, int edited, size_t start);
+int css_rule_model_present(const struct css_rule_model *model, uint32_t id);
+int css_rule_import_url(struct vm_heap *heap, const uint16_t *units, size_t length, struct wb_buffer *url, int *named);
+int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *units, size_t length, uint32_t id);
 
 /*
  * What of a sheet reaches past its tree, so that an engine cannot take the sheet in or out alone (css_sheet_wide): the
@@ -2517,6 +2526,8 @@ const struct css_font_face *css_sheet_font_face(const struct css_sheet *sheet, s
 struct vm_string *css_sheet_import(const struct css_sheet *sheet, size_t index);
 size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
+/* Where an @import's at-keyword is in the text the sheet was parsed from. */
+size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
 int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
