@@ -131,6 +131,7 @@ struct style_previous {
 struct style_memo_entry {
 	uint16_t length;
 	uint8_t valid;
+	uint8_t quirks;
 	uint16_t units[STYLE_MEMO_UNITS];
 };
 
@@ -266,11 +267,12 @@ const struct bind_interface bind_css_style_declaration_interface = {
 
 static int style_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int style_read(struct vm_realm *realm, struct dom_element *element, struct style_list *list, int change, int *exact, vm_value *key);
-static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, struct style_list *list, int *clean);
+static int style_element_quirks(const struct dom_element *element);
+static int style_parse(struct vm_realm *realm, const uint16_t *units, size_t length, int quirks, struct style_list *list, int *clean);
 static int style_cache_store(struct vm_realm *realm, struct dom_element *element, const struct style_list *list, vm_value key, int exact, const struct style_starts *starts);
 static int style_round_trips(const struct vm_string *text, int name);
 static int style_value_close(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
-static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, struct style_list *list);
+static int style_parse_one(struct vm_realm *realm, const uint16_t *units, size_t start, size_t end, int open, int quirks, struct style_list *list);
 static int style_line_break(const uint16_t *units, size_t start, size_t end);
 static int style_value_suspect(const uint16_t *units, size_t start, size_t end);
 static int style_name_decode(const uint16_t *units, size_t start, size_t end, struct wb_units *out, int *ok);
@@ -295,8 +297,9 @@ static const struct style_whole *style_whole_of(const struct vm_string *name);
 static int style_whole_covers(const struct vm_string *shorthand, const struct vm_string *name);
 static int style_all_covers(const struct vm_string *name);
 static int style_take_covered(struct vm_realm *realm, struct style_list *list, struct vm_string *name, int *changed);
-static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
-static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
+static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int quirks, int *valid);
+static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int quirks, int *valid);
+static int style_canonical_quirks(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -724,7 +727,7 @@ style_css_supports(
 			vm_heap_remove_root(realm->heap, &name_root);
 			return status;
 		}
-		status = style_valid(realm, name, value, &valid);
+		status = style_valid(realm, name, value, 0, &valid);
 		vm_heap_remove_root(realm->heap, &name_root);
 		if (status != 0)
 			return status;
@@ -918,7 +921,7 @@ style_read(
 		wb_units_init(&units);
 		status = vm_string_append_units(source, &units);
 		if (status == 0)
-			status = style_parse(realm, units.data, units.length, list, &clean);
+			status = style_parse(realm, units.data, units.length, style_element_quirks(element), list, &clean);
 		wb_units_release(&units);
 		if (status != 0) {
 			style_list_release(realm, list);
@@ -1398,11 +1401,25 @@ style_value_close(
  * Cuts a declaration block's text into declarations at the semicolons
  * outside blocks, strings and comments, as the style sheet parser cuts it.
  */
+/* Tells whether an element's inline style declarations are parsed in quirks mode. */
+static int
+style_element_quirks(
+	const struct dom_element *element)
+{
+	/* SVG and MathML inline style attributes accept unitless lengths and hashless colors. */
+	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
+		return 1;
+
+	/* HTML and unknown namespaces use standard mode. */
+	return 0;
+}
+
 static int
 style_parse(
 	struct vm_realm *realm,
 	const uint16_t *units,
 	size_t length,
+	int quirks,
 	struct style_list *list,
 	int *clean)
 {
@@ -1424,7 +1441,7 @@ style_parse(
 		step = style_scan_step(&scan, units[at], next, &plain);
 		stray = plain && units[at] == '\\';
 		if (plain && units[at] == ';' && scan.depth == 0) {
-			status = style_parse_one(realm, units, start, at, 0, list);
+			status = style_parse_one(realm, units, start, at, 0, quirks, list);
 			if (status != 0)
 				return status;
 			start = at + 1U;
@@ -1433,7 +1450,7 @@ style_parse(
 
 	/* The last one up to the end, maybe cut in the open (a backslash at the end would escape what is written after it). */
 	*clean = scan.quote == 0 && !scan.comment && scan.depth == 0 && !stray;
-	status = style_parse_one(realm, units, start, length, !*clean, list);
+	status = style_parse_one(realm, units, start, length, !*clean, quirks, list);
 	if (status != 0)
 		return status;
 
@@ -1461,6 +1478,7 @@ style_parse_one(
 	size_t start,
 	size_t end,
 	int open,
+	int quirks,
 	struct style_list *list)
 {
 	struct vm_string *name;
@@ -1600,7 +1618,12 @@ style_parse_one(
 	 */
 	valid = style_name_settable(name);
 	if (status == 0 && valid && (!custom || open || style_value_suspect(units, value_start, end)))
-		status = style_valid(realm, name, value, &valid);
+		status = style_valid(realm, name, value, quirks, &valid);
+	if (status == 0 && valid && quirks) {
+		status = style_canonical_quirks(realm, name, value, &value);
+		if (status == 0)
+			value_root = &value->cell;
+	}
 	if (status == 0 && valid)
 		status = style_mask_standard(realm, &name, &value);
 	if (status == 0 && valid)
@@ -2289,6 +2312,7 @@ style_set(
 	int untouched;
 	int kept;
 	int valid;
+	int quirks;
 	int whole;
 	int merged;
 	int changed;
@@ -2307,15 +2331,22 @@ style_set(
 	}
 
 	/* A value that is not one declaration's, or that the engine does not read, changes nothing. */
+	quirks = style_element_quirks(element);
 	status = style_value_close(realm, value, &value);
 	if (status != 0 || value == NULL)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
-	status = style_valid(realm, name, value, &valid);
+	status = style_valid(realm, name, value, quirks, &valid);
 	if (status != 0)
 		goto roots_cleanup;
 	if (!valid)
 		goto roots_cleanup;
+	if (quirks) {
+		status = style_canonical_quirks(realm, name, value, &value);
+		if (status != 0)
+			goto roots_cleanup;
+		roots[1] = &value->cell;
+	}
 	status = style_mask_standard(realm, &name, &value);
 	if (status != 0)
 		goto roots_cleanup;
@@ -2990,6 +3021,7 @@ style_valid(
 	struct vm_realm *realm,
 	const struct vm_string *name,
 	const struct vm_string *value,
+	int quirks,
 	int *valid)
 {
 	static const uint16_t colon = ':';
@@ -3004,7 +3036,7 @@ style_valid(
 	if (status == 0)
 		status = vm_string_append_units(value, &text);
 	if (status == 0)
-		status = style_valid_text(realm, text.data, text.length, valid);
+		status = style_valid_text(realm, text.data, text.length, quirks, valid);
 	wb_units_release(&text);
 	if (status != 0)
 		return status;
@@ -3019,42 +3051,89 @@ style_valid_text(
 	struct vm_realm *realm,
 	const uint16_t *text,
 	size_t length,
+	int quirks,
 	int *valid)
 {
 	struct bind_window *window;
 	struct style_memo_entry *entry;
 	uint32_t hash;
 	size_t at;
+	int mode;
 	int status;
 
-	/* The answer the window's memo has for this declaration, or the engine's. */
+	/* The answer the window's memo has for this declaration and mode, or the engine's. */
+	mode = quirks != 0;
 	window = bind_window_of(realm);
 	entry = NULL;
 	if (window != NULL && length <= STYLE_MEMO_UNITS) {
 		if (window->style_memo == NULL)
 			window->style_memo = calloc(1, sizeof(*window->style_memo));
 		if (window->style_memo != NULL) {
-			hash = 2166136261U;
+			hash = (2166136261U ^ (uint32_t)mode) * 16777619U;
 			for (at = 0; at < length; at++)
 				hash = (hash ^ text[at]) * 16777619U;
 			entry = &window->style_memo->entries[hash & (STYLE_MEMO_ENTRIES - 1U)];
 			if (entry->length == length && entry->length != 0 &&
+			    entry->quirks == (uint8_t)mode &&
 			    memcmp(entry->units, text, length * sizeof(uint16_t)) == 0) {
 				*valid = entry->valid;
 				return 0;
 			}
 		}
 	}
-	status = css_declaration_valid(realm->heap, text, length, valid);
+	status = css_declaration_valid_quirks(realm->heap, text, length, mode, valid);
 	if (status == 0 && entry != NULL) {
 		entry->length = (uint16_t)length;
 		entry->valid = (uint8_t)(*valid != 0);
+		entry->quirks = (uint8_t)mode;
 		memcpy(entry->units, text, length * sizeof(uint16_t));
 	}
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the answer is in *valid. */
+	return 0;
+}
+
+/* Normalizes quirks-mode unitless lengths and hashless colors into standard CSSOM text. */
+static int
+style_canonical_quirks(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units property;
+	struct wb_units source;
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	/* A custom property's value is kept as written. */
+	*out = value;
+	if (style_name_starts(name, "--"))
+		return 0;
+	wb_units_init(&property);
+	wb_units_init(&source);
+	wb_units_init(&canonical);
+	handled = 0;
+	status = vm_string_append_units(name, &property);
+	if (status == 0)
+		status = vm_string_append_units(value, &source);
+	if (status == 0)
+		status = css_quirks_value_serialize(property.data, property.length, source.data, source.length, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	wb_units_release(&source);
+	wb_units_release(&property);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: *out holds the normalized value or the original untouched value. */
 	return 0;
 }
 
@@ -6107,7 +6186,7 @@ style_split_check(
 
 	*ok = 0;
 	for (at = 0; at < expansion->count; at++) {
-		status = style_valid(realm, style_split_name(split, at), style_split_value(split, at), &valid);
+		status = style_valid(realm, style_split_name(split, at), style_split_value(split, at), 0, &valid);
 		if (status != 0) {
 			style_split_release(realm, split);
 			return status;
@@ -7486,7 +7565,7 @@ style_expansion_make(
 		return status;
 	valid = 1;
 	if (*ok && check)
-		status = style_valid_text(realm, out->data + start, out->length - start, &valid);
+		status = style_valid_text(realm, out->data + start, out->length - start, 0, &valid);
 	if (status != 0)
 		return status;
 	if (*ok && !valid) {
@@ -7814,7 +7893,7 @@ style_canonical_whole(
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	status = style_valid(realm, name, made, &valid);
+	status = style_valid(realm, name, made, 0, &valid);
 	vm_heap_remove_root(realm->heap, &root);
 	if (status == 0 && valid)
 		*out = made;
@@ -7980,7 +8059,7 @@ style_engine_reads(
 	if (status == 0)
 		status = style_append_ascii(&text, ":initial");
 	if (status == 0)
-		status = style_valid_text(realm, text.data, text.length, known);
+		status = style_valid_text(realm, text.data, text.length, 0, known);
 	wb_units_release(&text);
 	return status;
 }
@@ -8067,7 +8146,7 @@ style_whole_merge(
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	status = style_valid(realm, shorthand, made, &valid);
+	status = style_valid(realm, shorthand, made, 0, &valid);
 	if (status == 0 && valid) {
 		list->values->elements[index] = vm_value_cell(made);
 		vm_heap_barrier(realm->heap, &list->values->cell, made);
@@ -8233,7 +8312,7 @@ style_whole_break(
 			break;
 		}
 		roots[3] = &value->cell;
-		status = style_valid(realm, longhand, value, &valid);
+		status = style_valid(realm, longhand, value, 0, &valid);
 		if (status != 0 || !valid)
 			continue;
 		status = style_list_append(realm, list, longhand, value, important);
@@ -9010,7 +9089,7 @@ style_css_text_set(
 	vm_heap_remove_root(realm->heap, &text_root);
 	text_live = 0;
 	if (status == 0)
-		status = style_parse(realm, units.data, units.length, &given, &clean);
+		status = style_parse(realm, units.data, units.length, style_element_quirks(element), &given, &clean);
 	wb_units_release(&units);
 	if (status != 0)
 		goto cleanup;
@@ -9024,7 +9103,7 @@ style_css_text_set(
 		name = (struct vm_string *)vm_value_as_cell(given.names->elements[index]);
 		value = (struct vm_string *)vm_value_as_cell(given.values->elements[index]);
 		important = vm_to_boolean(given.priorities->elements[index]);
-		status = style_valid(realm, name, value, &valid);
+		status = style_valid(realm, name, value, style_element_quirks(element), &valid);
 		if (status != 0)
 			goto cleanup;
 		if (!valid)

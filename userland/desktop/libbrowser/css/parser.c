@@ -380,7 +380,7 @@ static int parser_nested_selectors(struct parser_state *state, const struct css_
 static int parser_prepend_nest(struct wb_arena *arena, struct css_selector *selector, const struct parser_nest *nest, int combinator);
 static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, int forgiving, struct css_simple *simple, uint32_t *specificity);
 static int parser_nth(struct token_range arguments, int *a, int *b);
-static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
+static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, int quirks, struct css_declaration **declarations, size_t *count);
 static int parser_all(struct wb_vector *list, struct token_range value, int important);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
@@ -605,7 +605,7 @@ parser_sheet_back(
 
 /*
  * Parses the declarations of a style attribute (in an arena the caller
- * owns).
+ * owns), in standard mode.
  */
 int
 css_parse_declarations(
@@ -613,6 +613,31 @@ css_parse_declarations(
 	struct wb_arena *arena,
 	const uint16_t *units,
 	size_t length,
+	struct css_declaration **declarations,
+	size_t *count)
+{
+	int error;
+
+	/* Standard mode parses without quirks token rewriting. */
+	error = css_parse_declarations_quirks(heap, arena, units, length, 0, declarations, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the declarations are in the arena. */
+	return 0;
+}
+
+/*
+ * Parses the declarations of a style attribute (in an arena the caller
+ * owns), optionally allowing quirks-mode unitless lengths and hashless colors.
+ */
+int
+css_parse_declarations_quirks(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const uint16_t *units,
+	size_t length,
+	int quirks,
 	struct css_declaration **declarations,
 	size_t *count)
 {
@@ -629,7 +654,7 @@ css_parse_declarations(
 	/* Everything but the end-of-file token is one declaration block. */
 	block.tokens = tokens;
 	block.count = token_count - 1U;
-	error = parser_declarations(heap, arena, block, 0, declarations, count);
+	error = parser_declarations(heap, arena, block, 0, quirks, declarations, count);
 	if (error != 0)
 		return error;
 
@@ -925,6 +950,30 @@ css_declaration_valid(
 	size_t length,
 	int *valid)
 {
+	int error;
+
+	/* Standard mode validates without quirks token rewriting. */
+	error = css_declaration_valid_quirks(heap, units, length, 0, valid);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in *valid. */
+	return 0;
+}
+
+/*
+ * Tells whether a declaration's text ("name: value") is one this pass
+ * reads, optionally allowing quirks-mode unitless lengths and hashless colors.
+ * Reports 0 with the answer in *valid, or ENOMEM.
+ */
+int
+css_declaration_valid_quirks(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int quirks,
+	int *valid)
+{
 	struct css_declaration *declarations;
 	struct wb_arena arena;
 	size_t count;
@@ -933,7 +982,7 @@ css_declaration_valid(
 	/* The declarations, in an arena of their own. */
 	*valid = 0;
 	wb_arena_init(&arena, 0);
-	error = css_parse_declarations(heap, &arena, units, length, &declarations, &count);
+	error = css_parse_declarations_quirks(heap, &arena, units, length, quirks, &declarations, &count);
 	wb_arena_release(&arena);
 	if (error == ENOMEM)
 		return error;
@@ -2130,7 +2179,7 @@ parser_keyframes(
 		if (block.count > 0 && block.tokens[block.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
 			block.count--;
 		memset(&frame, 0, sizeof(frame));
-		error = parser_declarations(state->heap, &state->sheet->arena, block, 1, &frame.declarations, &frame.declaration_count);
+		error = parser_declarations(state->heap, &state->sheet->arena, block, 1, 0, &frame.declarations, &frame.declaration_count);
 		if (error != 0)
 			break;
 
@@ -2204,7 +2253,7 @@ parser_position_try(
 	/* The declarations. */
 	block.tokens = body;
 	block.count = body_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, 0, &rule.declarations, &rule.declaration_count);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;
 
@@ -2592,7 +2641,7 @@ parser_scope_self(
 	rule.selector_count = 1;
 	block.tokens = tokens;
 	block.count = count;
-	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, 0, &rule.declarations, &rule.declaration_count);
 	if (error != 0)
 		return error;
 
@@ -2840,7 +2889,7 @@ parser_supports_group(
 	}
 	value.tokens = inner;
 	value.count = inner_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, value, 0, &declarations, &made);
+	error = parser_declarations(state->heap, &state->sheet->arena, value, 0, 0, &declarations, &made);
 	if (error == ENOMEM) {
 		*status = error;
 		return 0;
@@ -3070,6 +3119,7 @@ parser_container(
 	/* The names are the heap's atoms, and the conditions are kept in the sheet's arena. */
 	parse.heap = state->heap;
 	parse.arena = &state->sheet->arena;
+	parse.quirks = 0;
 	error = css_container_parse(&parse, prelude, prelude_count, state->container, &condition);
 	if (error == ENOMEM)
 		return error;
@@ -3259,7 +3309,7 @@ parser_style_rule(
 	rule.starting = state->starting;
 	rule.selectors = (struct css_selector *)selectors;
 	rule.selector_count = selector_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, kept, 0, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, kept, 0, 0, &rule.declarations, &rule.declaration_count);
 	free(kept_tokens);
 	if (error != 0) {
 		wb_vector_release(&nested);
@@ -4881,6 +4931,7 @@ parser_declarations(
 	struct wb_arena *arena,
 	struct token_range block,
 	int keyframe,
+	int quirks,
 	struct css_declaration **declarations,
 	size_t *count)
 {
@@ -4903,6 +4954,7 @@ parser_declarations(
 	/* Values are parsed with the heap's names and a calculation kept in the arena. */
 	parse.heap = heap;
 	parse.arena = arena;
+	parse.quirks = quirks;
 
 	/* Reads each declaration up to its semicolon. */
 	wb_vector_init(&list, sizeof(struct css_declaration));
@@ -5015,9 +5067,10 @@ parser_declarations(
 			return error;
 		}
 
-		/* Keeps each longhand with the importance. */
+		/* Keeps each longhand with the importance and quirks mode. */
 		for (item = 0; item < made; item++) {
 			expanded[item].important = important;
+			expanded[item].quirks = quirks;
 			error = wb_vector_push(&list, &expanded[item]);
 			if (error != 0) {
 				wb_vector_release(&list);
