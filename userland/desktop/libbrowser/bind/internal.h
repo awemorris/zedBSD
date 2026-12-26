@@ -555,6 +555,8 @@ struct bind_window {
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
+	/* Set once a frame's element is told of the load of this window's document. */
+	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
@@ -1315,6 +1317,12 @@ int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct 
 /* The origin a postMessage target origin other than '*' names (the sender's for '/'); a SyntaxError for text that is not a URL or names an opaque origin. */
 int bind_window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
+/* The judgement and the run of a javascript: URL, shared by the preludes' natives and by an iframe's source (prelude.c). */
+int bind_javascript_url_allowed(struct bind_window *window, const uint16_t *text, size_t length, int *allowed);
+int bind_javascript_url_run(struct bind_window *window, const uint16_t *source, size_t length, struct wb_units *made, int *string);
+int bind_window_javascript_url(struct bind_window *source, struct bind_window *target, const char *url, struct wb_units *made, int *string, int *ran);
+/* bind_run_script_source for an inline script of the document that also gives the string it ended with (made: NULL when not wanted). */
+int bind_run_script_made(struct bind_window *window, const uint16_t *source, size_t length, const char *name, struct wb_units *made, int *string);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
     struct bind_window **window);

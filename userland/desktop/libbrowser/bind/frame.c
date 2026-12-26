@@ -1772,6 +1772,7 @@ frame_create(
 	if (loaded) {
 		bind_window_set_load_ended(*window);
 		(*window)->showing = 1;
+		(*window)->element_loaded = 1;
 	}
 
 	/* Succeeded: the actual initial blank pair is owned by the iframe. */

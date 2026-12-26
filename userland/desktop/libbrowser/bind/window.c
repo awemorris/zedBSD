@@ -332,7 +332,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_image_bitmap_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
+    struct wb_units *made, int *string);
+static int window_script_classic(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
 static int window_checkpoint_run(struct bind_window *window);
 static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
@@ -1509,6 +1511,46 @@ bind_run_script_at(
 	uint32_t line,
 	uint32_t column)
 {
+	int status;
+
+	/* Its completion value is not wanted. */
+	status = window_script_classic(window, source, length, name, known_inline, trusted, line, column, NULL, NULL);
+	return status;
+}
+
+/*
+ * Runs an inline script of the document that also gives the string it ended
+ * with (a javascript: URL's), appended to made with *string set.
+ */
+int
+bind_run_script_made(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	struct wb_units *made,
+	int *string)
+{
+	int status;
+
+	status = window_script_classic(window, source, length, name, 1, 0, 1U, 1U, made, string);
+	return status;
+}
+
+/* Carries out bind_run_script_at and bind_run_script_made: the sandbox's check, then the script and its checkpoint in a unit. */
+static int
+window_script_classic(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline,
+	int trusted,
+	uint32_t line,
+	uint32_t column,
+	struct wb_units *made,
+	int *string)
+{
 	void *unit;
 	int kind;
 	int status;
@@ -1524,7 +1566,7 @@ bind_run_script_at(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column);
+	status = window_script_run(window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column, made, string);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1634,7 +1676,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U);
+	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1669,7 +1711,7 @@ bind_run_script_prepared(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U);
+	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1692,7 +1734,9 @@ window_script_run(
 	int trusted,
 	int disclosure,
 	uint32_t line,
-	uint32_t column)
+	uint32_t column,
+	struct wb_units *made,
+	int *string)
 {
 	vm_value completion;
 	int64_t started;
@@ -1701,6 +1745,12 @@ window_script_run(
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
 	status = window_run_source(window, source, length, prepared, kind, name, trusted, disclosure, line, column, &completion);
+
+	/* A string the script ended with is copied at once, before anything can collect it. */
+	if (status == 0 && made != NULL && vm_value_is_string(completion)) {
+		*string = 1;
+		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(completion), made);
+	}
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 

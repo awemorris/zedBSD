@@ -40,6 +40,8 @@ struct frame_load {
 	int error;
 	int blank;
 	int srcdoc;
+	/* The source is a javascript: URL, which runs in the frame and fetches nothing. */
+	int script;
 	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
 	struct bind_origin initiator;
 	int initiated;
@@ -165,6 +167,8 @@ static int frame_load_send(struct page *page, struct dom_element *element, struc
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
+static int frame_source_script(struct dom_element *element, struct vm_string *source, struct wb_buffer *location, int *script);
+static int frame_load_javascript(struct frame_load *load, int *shown);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
@@ -476,6 +480,15 @@ frame_load_asks(
 {
 	struct bind_window *child;
 	int blank;
+	int script;
+	int error;
+
+	/* A javascript: URL of an iframe's src runs in the document shown: nothing is left to ask. */
+	if (element->tag == DOM_TAG_IFRAME && target != NULL && dom_attribute_ascii(element, "srcdoc") == NULL) {
+		error = frame_source_script(element, target, NULL, &script);
+		if (error == 0 && script)
+			return 0;
+	}
 
 	/* A frame of another agent. */
 	if (element->frame_remote != NULL)
@@ -1004,6 +1017,47 @@ frame_source_blank(
 }
 
 /*
+ * Tells whether an iframe's source is a javascript: URL, resolving it as
+ * frame_source_blank does; location (NULL: not wanted) is given its
+ * serialization then.  Returns 0, or ENOMEM.
+ */
+static int
+frame_source_script(
+	struct dom_element *element,
+	struct vm_string *source,
+	struct wb_buffer *location,
+	int *script)
+{
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	int error;
+
+	*script = 0;
+	wb_buffer_init(&raw);
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(source, &raw);
+	if (error == 0)
+		error = bind_reflection_base(element->node.document, &base);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+	if (error == 0 && parsed.scheme != NULL && strcmp(parsed.scheme, "javascript") == 0) {
+		*script = 1;
+		if (location != NULL)
+			error = net_url_serialize(&parsed, 0, location);
+	}
+
+	/* Only exhaustion is an error; an unparsable source is no script. */
+	net_url_release(&base);
+	net_url_release(&parsed);
+	wb_buffer_release(&raw);
+	if (error == ENOMEM)
+		return error;
+	return 0;
+}
+
+/*
  * Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an
  * iframe do.  Its browsing context (a realm and a window, and the prelude run in it) is made by a script's first look at
  * it, or by a press in it, not here: an iframe nothing looks into costs no context.  What the context takes from the
@@ -1070,6 +1124,7 @@ frame_iframe_inserted(
 
 		/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
 		child->showing = 1;
+		child->element_loaded = 1;
 	}
 
 	/* Only the element hears the event: the blank document was complete from its start. */
@@ -1550,6 +1605,8 @@ frame_load_send(
 	int remote;
 	int revalidate;
 	int malformed;
+	int script;
+	int blank_loaded;
 	int error;
 
 	/* Whether this load is a reload, taken by it alone. */
@@ -1569,6 +1626,9 @@ frame_load_send(
 		if (error != 0)
 			return 0;
 	}
+
+	/* Whether the insertion had loaded the blank document whose window is not made yet, asked before the attempt moves on. */
+	blank_loaded = bind_frame_blank_waits(element);
 
 	/* Publish attempted source identity before any callback or recursively observed checkpoint. */
 	element->child_source = source;
@@ -1604,10 +1664,28 @@ frame_load_send(
 	memset(&base, 0, sizeof(base));
 	memset(&parsed, 0, sizeof(parsed));
 	error = 0;
-	allowed = blank || srcdoc;
 	permitted = 1;
 	malformed = 0;
-	if (!blank && !srcdoc) {
+
+	/*
+	 * A javascript: URL of the element's own attribute runs in the frame.  Only the attribute's: a navigation a window
+	 * asked of the frame is judged where it was asked.
+	 */
+	script = 0;
+	if (initiator == NULL && element->tag == DOM_TAG_IFRAME && !blank && !srcdoc) {
+		error = frame_source_script(element, source, &location, &script);
+		if (error != 0)
+			goto release_urls;
+	}
+
+	/*
+	 * A javascript: URL brings no new document with it: a blank one the insertion had loaded, whose window is not made
+	 * yet, stays the loaded one, and the window made for it later is loaded too.
+	 */
+	if (script && blank_loaded)
+		element->child_loaded_epoch = element->child_epoch;
+	allowed = blank || srcdoc || script;
+	if (!blank && !srcdoc && !script) {
 		error = vm_string_to_utf8(source, &raw);
 		if (error != 0)
 			goto release_urls;
@@ -1696,6 +1774,7 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank;
 	load->srcdoc = srcdoc;
+	load->script = script;
 	if (blank && initiator != NULL) {
 		load->initiator = *initiator;
 		load->initiated = 1;
@@ -1731,7 +1810,7 @@ release_urls:
 	}
 
 	/* The response, or what stands for it. */
-	if (blank) {
+	if (blank || script) {
 		load->ready = 1;
 	} else if (malformed || (!permitted && element->tag == DOM_TAG_OBJECT)) {
 		/* Nothing is fetched. */
@@ -2687,6 +2766,73 @@ frame_load_object_failed(
 	return 0;
 }
 
+/*
+ * Runs the javascript: URL of an iframe's src in the frame's window.  *shown
+ * says the frame's initial blank document stands, not yet loaded, and the
+ * load goes on as a blank one's; otherwise the load is over.  Returns 0, or
+ * ENOMEM.
+ */
+static int
+frame_load_javascript(
+	struct frame_load *load,
+	int *shown)
+{
+	struct dom_element *element;
+	struct bind_window *parent;
+	struct bind_window *child;
+	struct vm_cell *roots[2];
+	unsigned registered;
+	int current;
+	int string;
+	int ran;
+	int error;
+
+	/* A document of another agent is out of reach, as is a frame no longer shown. */
+	*shown = 0;
+	element = load->element;
+	parent = element->node.document->view;
+	if (element->frame_remote != NULL || parent == NULL || parent->detached)
+		return 0;
+
+	/* The frame's window, its initial about:blank one made now when it has none. */
+	child = bind_frame_child(&element->node);
+	if (child == NULL) {
+		error = bind_frame_initial(parent, element, &child);
+		if (error != 0 || child == NULL)
+			return error;
+	}
+
+	/* Both windows' realms stay while the script runs, which may take the frame or the document away. */
+	roots[0] = &child->realm->cell;
+	roots[1] = parent->realm->managed ? &parent->realm->cell : NULL;
+	error = 0;
+	for (registered = 0; registered < 2U; registered++) {
+		error = vm_heap_add_root(load->page->heap, &roots[registered]);
+		if (error != 0)
+			break;
+	}
+	string = 0;
+	ran = 0;
+	if (error == 0)
+		error = bind_window_javascript_url(parent, child, wb_buffer_string(&load->requested), NULL, &string, &ran);
+
+	/* The frame still waits for this attempt, with the window the script ran in. */
+	current = frame_load_current(load);
+	if (error == 0 && ran && current && !child->detached && bind_frame_child(&element->node) == child) {
+		/* The initial blank document whose load the element has not heard is completed where it is, so that it does. */
+		if (child->document->resource_url == NULL && !child->element_loaded) {
+			load->blank = 1;
+			load->script = 0;
+			*shown = 1;
+		}
+	}
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(load->page->heap, &roots[registered]);
+	}
+	return error;
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -2722,7 +2868,15 @@ frame_load_activate(
 	struct wb_buffer held;
 	const char *kept;
 	int differs;
+	int shown;
 	int error;
+
+	/* A javascript: URL runs first; the load goes on only for a blank document it leaves in place. */
+	if (load->script) {
+		error = frame_load_javascript(load, &shown);
+		if (error != 0 || !shown)
+			return error;
+	}
 
 	/*
 	 * A redirect the rules refused was not followed, so there is nothing to show from it.  One the embedding document's
@@ -4006,6 +4160,7 @@ frame_load_finish(
 
 	/* The actual owning parent dispatches the embedding element event after child completion. */
 	parent = load->element->node.document->view;
+	window->element_loaded = 1;
 	error = bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
 	if (error != 0)
 		return error;
