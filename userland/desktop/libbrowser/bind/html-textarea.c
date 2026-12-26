@@ -21,6 +21,7 @@
 
 static int textarea_value_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_text_length_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_default_value_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_default_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_this(struct vm_realm *realm, vm_value receiver, struct dom_element **out);
@@ -38,6 +39,7 @@ static int textarea_set_selection_range(struct vm_realm *realm, vm_value receive
 static const struct bind_attribute textarea_attributes[] = {
 	{ "defaultValue", textarea_default_value_get, textarea_default_value_set },
 	{ "value", textarea_value_get, textarea_value_set },
+	{ "textLength", textarea_text_length_get, NULL },
 	{ "selectionStart", textarea_selection_start_get, textarea_selection_start_set },
 	{ "selectionEnd", textarea_selection_end_get, textarea_selection_end_set },
 	{ "selectionDirection", textarea_selection_direction_get, textarea_selection_direction_set },
@@ -156,6 +158,35 @@ textarea_value_set(
 		return status;
 
 	/* Succeeded: the value is set. */
+	return 0;
+}
+
+/* Reads the textarea's API value length in UTF-16 code units without copying the string. */
+static int
+textarea_text_length_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	size_t length;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an actual textarea. */
+	status = textarea_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+
+	/* Computes the normalized UTF-16 length directly from control storage or text children. */
+	length = dom_textarea_text_length(element);
+	*result = vm_value_number((double)length);
+
+	/* Succeeded: returns the UTF-16 code unit count. */
 	return 0;
 }
 

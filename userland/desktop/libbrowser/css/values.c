@@ -1931,6 +1931,9 @@ static const struct values_color values_colors[] = {
 	{ NULL, 0 }
 };
 
+static int values_quirks_kind(int property);
+static int values_quirks_hex_digits(const struct css_token *token, uint16_t *hex, size_t *hex_length);
+static int values_quirks_rewrite(struct css_parse *parse, int property, const struct css_token **tokens, size_t count);
 static uint32_t values_name_step(uint32_t hash, uint32_t c);
 static void values_name_index(void *argument);
 static int values_keyword(const struct values_keyword *table, const struct css_token *token, int *value);
@@ -2529,6 +2532,13 @@ css_parse_property(
 	too_deep = values_nests_too_deeply(tokens, count);
 	if (too_deep)
 		return EINVAL;
+
+	/* Quirks mode turns top-level unitless lengths and hashless colors of eligible properties into standard tokens. */
+	if (parse->quirks != 0) {
+		error = values_quirks_rewrite(parse, property, &tokens, count);
+		if (error != 0)
+			return error;
+	}
 
 	/* The math functions whose arguments are all known now become the calc() of their result. */
 	error = values_math_fold(parse, tokens, count, &tokens, &count);
@@ -8179,6 +8189,114 @@ css_color_url_serialize(
 
 cleanup:
 	/* No tokenizer source slice survives its arena. */
+	wb_arena_release(&arena);
+	return status;
+}
+
+/*
+ * Serializes quirks-mode unitless lengths and hashless hex colors of one
+ * property value into standard px and rgb() tokens (leaving values with
+ * var()/env()/attr() untouched).  Reports 0 with *handled set when rewritten.
+ */
+int
+css_quirks_value_serialize(
+	const uint16_t *name,
+	size_t name_length,
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	int *handled)
+{
+	struct css_token name_token;
+	struct css_token *tokens;
+	const struct css_token *token;
+	struct wb_arena arena;
+	uint16_t hex[6];
+	char color_text[48];
+	uint32_t color;
+	size_t hex_length;
+	size_t count;
+	size_t index;
+	size_t first;
+	size_t copied;
+	size_t depth;
+	int in_rect;
+	int property;
+	int kind;
+	int status;
+
+	/* Only properties with a quirks length or color rule can change. */
+	*handled = 0;
+	memset(&name_token, 0, sizeof(name_token));
+	name_token.type = CSS_TOKEN_IDENT;
+	name_token.text = name;
+	name_token.length = name_length;
+	property = css_property_lookup(&name_token);
+	kind = values_quirks_kind(property);
+	if (kind == 0)
+		return 0;
+
+	/* Tokenizes the value in a local arena. */
+	wb_arena_init(&arena, 0);
+	status = css_tokenize(&arena, units, length, &tokens, &count);
+	if (status != 0)
+		goto cleanup;
+
+	/* A substitution keeps the whole value as written. */
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+			goto cleanup;
+	}
+
+	/* Rewrites top-level unitless lengths (or rect() arguments for clip) and hashless colors. */
+	first = out->length;
+	copied = 0;
+	depth = 0;
+	in_rect = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		token = &tokens[index];
+		if (token->source_start < copied || token->source_end > length || token->source_end < token->source_start)
+			continue;
+		if (token->type == CSS_TOKEN_FUNCTION || token->type == CSS_TOKEN_OPEN_PAREN ||
+		    token->type == CSS_TOKEN_OPEN_SQUARE || token->type == CSS_TOKEN_OPEN_CURLY) {
+			if (depth == 0 && kind == 2 && token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "rect"))
+				in_rect = 1;
+			depth++;
+			continue;
+		}
+		if (token->type == CSS_TOKEN_CLOSE_PAREN || token->type == CSS_TOKEN_CLOSE_SQUARE ||
+		    token->type == CSS_TOKEN_CLOSE_CURLY) {
+			if (depth != 0)
+				depth--;
+			if (depth == 0)
+				in_rect = 0;
+			continue;
+		}
+		if (((kind == 1 && depth == 0) || (kind == 2 && depth == 1 && in_rect)) &&
+		    token->type == CSS_TOKEN_NUMBER) {
+			status = wb_units_append(out, units + copied, token->source_end - copied);
+			if (status == 0)
+				status = filter_append(out, "px", 2);
+			copied = token->source_end;
+		} else if (kind == 3 && depth == 0 && values_quirks_hex_digits(token, hex, &hex_length) &&
+		    values_hex_color(hex, hex_length, &color) == 0) {
+			values_color_text(color, color_text, sizeof(color_text));
+			status = wb_units_append(out, units + copied, token->source_start - copied);
+			if (status == 0)
+				status = filter_append(out, color_text, strlen(color_text));
+			copied = token->source_end;
+		}
+	}
+	if (status == 0 && out->length != first) {
+		status = wb_units_append(out, units + copied, length - copied);
+		if (status == 0)
+			*handled = 1;
+	}
+
+cleanup:
+	/* Releases the local tokenizer arena. */
 	wb_arena_release(&arena);
 	return status;
 }
@@ -22614,6 +22732,7 @@ css_decoration_shorthand_serialize(
 	/* The production shorthand parser is the single validity decision. */
 	parse.heap = NULL;
 	parse.arena = &arena;
+	parse.quirks = 0;
 	made = 0U;
 	error = values_text_decoration(&parse, tokens + start, end - start, declarations, &made);
 	if (error != 0)
@@ -24689,4 +24808,202 @@ css_custom_computed(
 	default:
 		return 0;
 	}
+}
+
+/* Reports the quirks rewrite kind for a property: 1 length, 2 clip rect(), 3 color, 0 none. */
+static int
+values_quirks_kind(
+	int property)
+{
+	/* Length, clip, and color properties eligible for quirks-mode token rewriting. */
+	switch (property) {
+	case CSS_PROP_WIDTH:
+	case CSS_PROP_HEIGHT:
+	case CSS_PROP_MIN_WIDTH:
+	case CSS_PROP_MAX_WIDTH:
+	case CSS_PROP_MIN_HEIGHT:
+	case CSS_PROP_MAX_HEIGHT:
+	case CSS_PROP_TOP:
+	case CSS_PROP_RIGHT:
+	case CSS_PROP_BOTTOM:
+	case CSS_PROP_LEFT:
+	case CSS_PROP_MARGIN_TOP:
+	case CSS_PROP_MARGIN_RIGHT:
+	case CSS_PROP_MARGIN_BOTTOM:
+	case CSS_PROP_MARGIN_LEFT:
+	case CSS_PROP_PADDING_TOP:
+	case CSS_PROP_PADDING_RIGHT:
+	case CSS_PROP_PADDING_BOTTOM:
+	case CSS_PROP_PADDING_LEFT:
+	case CSS_PROP_BORDER_TOP_WIDTH:
+	case CSS_PROP_BORDER_RIGHT_WIDTH:
+	case CSS_PROP_BORDER_BOTTOM_WIDTH:
+	case CSS_PROP_BORDER_LEFT_WIDTH:
+	case CSS_PROP_FONT_SIZE:
+	case CSS_PROP_LETTER_SPACING:
+	case CSS_PROP_WORD_SPACING:
+	case CSS_PROP_TEXT_INDENT:
+	case CSS_PROP_VERTICAL_ALIGN:
+	case SHORT_MARGIN:
+	case SHORT_PADDING:
+	case SHORT_BORDER_WIDTH:
+	case SHORT_BORDER_SPACING:
+	case SHORT_BACKGROUND_POSITION:
+	case SHORT_MASK_POSITION:
+		return 1;
+	case CSS_PROP_CLIP:
+		return 2;
+	case CSS_PROP_COLOR:
+	case CSS_PROP_BACKGROUND_COLOR:
+	case CSS_PROP_BORDER_TOP_COLOR:
+	case CSS_PROP_BORDER_RIGHT_COLOR:
+	case CSS_PROP_BORDER_BOTTOM_COLOR:
+	case CSS_PROP_BORDER_LEFT_COLOR:
+	case SHORT_BORDER_COLOR:
+		return 3;
+	default:
+		return 0;
+	}
+}
+
+/* Extracts 3 or 6 hex digits from a quirks hashless color token; returns 1 when eligible. */
+static int
+values_quirks_hex_digits(
+	const struct css_token *token,
+	uint16_t *hex,
+	size_t *hex_length)
+{
+	char num_buf[16];
+	size_t num_len;
+	size_t unit_len;
+	size_t total;
+	size_t pad;
+	size_t index;
+	int written;
+
+	/* An identifier must be 3 or 6 ASCII hex digits. */
+	if (token->type == CSS_TOKEN_IDENT) {
+		if (token->length != 3U && token->length != 6U)
+			return 0;
+		for (index = 0; index < token->length; index++) {
+			if (values_hex_digit(token->text[index]) < 0)
+				return 0;
+			hex[index] = token->text[index];
+		}
+		*hex_length = token->length;
+		return 1;
+	}
+
+	/* A number or dimension must be a non-negative integer with optional hex unit, up to 6 chars total. */
+	if (token->type != CSS_TOKEN_NUMBER && token->type != CSS_TOKEN_DIMENSION)
+		return 0;
+	if (!token->integer || token->number < 0.0 || token->number > 999999.0)
+		return 0;
+	if (token->number == 0.0 && 1.0 / token->number < 0.0)
+		return 0;
+	written = snprintf(num_buf, sizeof(num_buf), "%lu", (unsigned long)token->number);
+	if (written <= 0 || (size_t)written > 6U)
+		return 0;
+	num_len = (size_t)written;
+	unit_len = token->type == CSS_TOKEN_DIMENSION ? token->length : 0U;
+	if (token->type == CSS_TOKEN_DIMENSION && unit_len == 0U)
+		return 0;
+	total = num_len + unit_len;
+	if (total > 6U)
+		return 0;
+	for (index = 0; index < unit_len; index++) {
+		if (values_hex_digit(token->text[index]) < 0)
+			return 0;
+	}
+
+	/* Left-pads numeric and dimension forms with zeros to 6 hex digits. */
+	pad = 6U - total;
+	for (index = 0; index < pad; index++)
+		hex[index] = '0';
+	for (index = 0; index < num_len; index++)
+		hex[pad + index] = (uint16_t)(unsigned char)num_buf[index];
+	for (index = 0; index < unit_len; index++)
+		hex[pad + num_len + index] = token->text[index];
+	*hex_length = 6U;
+	return 1;
+}
+
+/* Rewrites top-level quirks length or color tokens into standard tokens in the parse arena. */
+static int
+values_quirks_rewrite(
+	struct css_parse *parse,
+	int property,
+	const struct css_token **tokens,
+	size_t count)
+{
+	static const uint16_t px_unit[2] = { 'p', 'x' };
+	const struct css_token *src;
+	struct css_token *copy;
+	uint16_t hex[6];
+	uint16_t *kept;
+	size_t hex_length;
+	size_t index;
+	size_t depth;
+	int in_rect;
+	int kind;
+
+	/* Properties outside the quirks list need no token rewrite. */
+	kind = values_quirks_kind(property);
+	if (kind == 0)
+		return 0;
+
+	/* Copies the token array lazily into the parse arena on the first rewrite. */
+	src = *tokens;
+	copy = NULL;
+	depth = 0;
+	in_rect = 0;
+	for (index = 0; index < count; index++) {
+		if (src[index].type == CSS_TOKEN_FUNCTION || src[index].type == CSS_TOKEN_OPEN_PAREN ||
+		    src[index].type == CSS_TOKEN_OPEN_SQUARE || src[index].type == CSS_TOKEN_OPEN_CURLY) {
+			if (depth == 0 && kind == 2 && src[index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&src[index], "rect"))
+				in_rect = 1;
+			depth++;
+			continue;
+		}
+		if (src[index].type == CSS_TOKEN_CLOSE_PAREN || src[index].type == CSS_TOKEN_CLOSE_SQUARE ||
+		    src[index].type == CSS_TOKEN_CLOSE_CURLY) {
+			if (depth != 0)
+				depth--;
+			if (depth == 0)
+				in_rect = 0;
+			continue;
+		}
+		if (((kind == 1 && depth == 0) || (kind == 2 && depth == 1 && in_rect)) &&
+		    src[index].type == CSS_TOKEN_NUMBER) {
+			if (copy == NULL) {
+				copy = wb_arena_alloc(parse->arena, count * sizeof(*copy));
+				if (copy == NULL)
+					return ENOMEM;
+				memcpy(copy, src, count * sizeof(*copy));
+			}
+			copy[index].type = CSS_TOKEN_DIMENSION;
+			copy[index].text = px_unit;
+			copy[index].length = 2U;
+		} else if (kind == 3 && depth == 0 && values_quirks_hex_digits(&src[index], hex, &hex_length)) {
+			if (copy == NULL) {
+				copy = wb_arena_alloc(parse->arena, count * sizeof(*copy));
+				if (copy == NULL)
+					return ENOMEM;
+				memcpy(copy, src, count * sizeof(*copy));
+			}
+			kept = wb_arena_alloc(parse->arena, hex_length * sizeof(*kept));
+			if (kept == NULL)
+				return ENOMEM;
+			memcpy(kept, hex, hex_length * sizeof(*kept));
+			copy[index].type = CSS_TOKEN_HASH;
+			copy[index].text = kept;
+			copy[index].length = hex_length;
+			copy[index].hash_is_id = 0;
+		}
+	}
+	if (copy != NULL)
+		*tokens = copy;
+
+	/* Succeeded: *tokens points to the rewritten sequence when any token changed. */
+	return 0;
 }

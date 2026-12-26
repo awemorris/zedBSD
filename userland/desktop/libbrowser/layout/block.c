@@ -357,7 +357,9 @@ layout_block_beside(
 	/* A block-level button of an auto width in a block's flow fits its content, as an inline one does. */
 	if (tree->measuring == 0 && box->style->width.unit == CSS_UNIT_AUTO && !box->replaced && !box->out_of_flow && block_is_button(box) &&
 	    box->parent != NULL && box->parent->kind == LAYOUT_BLOCK && !box->parent->children_inline &&
-	    (box->parent->style->display == CSS_DISPLAY_BLOCK || box->parent->style->display == CSS_DISPLAY_INLINE_BLOCK)) {
+	    (box->parent->style->display == CSS_DISPLAY_BLOCK || box->parent->style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	     box->parent->style->display == CSS_DISPLAY_LIST_ITEM || box->parent->style->display == CSS_DISPLAY_TABLE_CELL ||
+	     box->parent->style->display == CSS_DISPLAY_TABLE_CAPTION)) {
 		style = layout_style_w(tree, box);
 		if (style == NULL)
 			return ENOMEM;

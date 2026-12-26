@@ -2583,6 +2583,8 @@ unsigned css_query_user_states(const struct css_query *query);
 
 /* The inline style of scripts (parser.c, values.c). */
 int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid);
+int css_declaration_valid_quirks(struct vm_heap *heap, const uint16_t *units, size_t length, int quirks, int *valid);
+int css_quirks_value_serialize(const uint16_t *name, size_t name_length, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_supports_condition(struct vm_heap *heap, const uint16_t *units, size_t length, int *holds);
 const char *css_property_name(size_t index);
 const char *css_property_standard_name(const uint16_t *name, size_t length);

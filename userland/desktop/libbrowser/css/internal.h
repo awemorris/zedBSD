@@ -1025,6 +1025,8 @@ struct css_declaration {
 	int pending_property;
 	/* Nonzero for a pending declaration of a property that takes colors: a system color in its tokens is read as the element's used color scheme says. */
 	int scheme_colors;
+	/* Nonzero for a pending declaration parsed in quirks mode, so var() substitution re-parses it in quirks mode. */
+	int quirks;
 };
 
 /*
@@ -1155,6 +1157,7 @@ struct css_container {
 struct css_parse {
 	struct vm_heap *heap;
 	struct wb_arena *arena;
+	int quirks;
 };
 
 /*
@@ -1551,6 +1554,7 @@ int css_tokenize_loose(struct wb_arena *arena, const uint16_t *units, size_t len
 /* The parser (parser.c). */
 int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, struct css_sheet *sheet);
 int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_declaration **declarations, size_t *count);
+int css_parse_declarations_quirks(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, int quirks, struct css_declaration **declarations, size_t *count);
 int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
