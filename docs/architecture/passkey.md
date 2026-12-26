@@ -17,9 +17,9 @@ and have nothing to do with `/etc/passkey`.
 
 ## What works today
 
-All of this is in the desktop's Settings, the login screen and the lock
-screen. A new feature that needs a registered key uses these registrations; it
-does not add its own screen for registering one.
+Everything about an account's keys and PIN is in the desktop's Settings, the
+login screen and the lock screen. A new feature that needs a registered key uses
+these registrations; it does not add its own screen for registering one.
 
 | Task | Where |
 | --- | --- |
@@ -36,7 +36,7 @@ does not add its own screen for registering one.
 
 | Rule | Why |
 | --- | --- |
-| An account's sign-in data is in `/etc/passkey` and nowhere else. A program that needs to authenticate an account uses these registrations; it keeps no registration and no setting of its own. | The file is root's, is changed only under the shared account lock, and removing an account or resetting its password removes the account's lines. A second store would be reached by none of that. |
+| An account's PIN, security keys and sign-in choices are in `/etc/passkey` and nowhere else (its password is in `/etc/shadow`). A program that needs to authenticate an account uses these registrations; it keeps no registration and no setting of its own. | The file is root's, is changed only under the shared account lock, and removing an account, or resetting its password through account administration, removes the account's lines. A second store would be reached by none of that. |
 | A caller never checks a PIN or a key itself. It sends a request to `passkey` and gets `ok` or `fail`. | The hashes and public keys are readable by root only. The desktop never sees them. |
 | The public key that an answer is checked against comes from the account's record, never from the answer. | What has to be proven is possession of a key that this account registered, not of whatever key is present. |
 | The process that talks to a key is not the process that judges the answer. The device helper runs as `_passkey` in an empty root directory, is handed the open device nodes, and returns bytes; `passkey-fido2` makes the challenge and checks them. | A device's messages are parsed without root privilege. |
@@ -44,10 +44,10 @@ does not add its own screen for registering one.
 | While `passkey-fido2` uses the keys it claims them. | No other program can send a key a request that the user's touch would answer. |
 | A key's PIN is sent to one key only. | A key that does not know the PIN counts it as a wrong try. |
 | A registration takes exactly one key being present. | A second device cannot slip in its own credential. |
-| The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. A login always asks for a touch; an unlock may go without one only if the account chose so, and only after the lock screen's swipe. | The compositor of a session runs as its user, so it must not be able to name another account. |
+| The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. A login always asks for a touch; an unlock may go without one only if the account chose so, and only after the lock screen's swipe. A key held to an NFC reader, or left lying on it, counts as touched. | The compositor of a session runs as its user, so it must not be able to name another account. |
 | The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. | The methods can never shut an account out of the screens. |
 | Changing the PIN, the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
-| The console login, `su`, `sudo`, `passwd` and SSH take the password only and do not ask `passkey`. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
+| The console login, `su`, `sudo`, `passwd` and SSH always take the password, whatever the account's sign-in methods. Today they take nothing else and do not ask `passkey`. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
 | An application never gets a key's PIN. The compositor shows its own dialog. | A program cannot cover that dialog or type into it. |
 | The relying party of account sign-in is `zedbsd.login`. | It cannot collide with a web site's. |
 
@@ -68,17 +68,26 @@ A root program that calls `passkey` has to know the following.
 - `passkey` is mode 0500 and not set-user-ID, and it checks the real user ID.
   A set-user-ID program has to make its real user ID 0 before running it.
 - It takes the whole request from standard input, and nothing from arguments or
-  the environment.
+  the environment. It reads to the end of the input before it starts: close the
+  pipe after the request.
 - It believes the account name it is given. The caller decides which account is
   asked about, from something it controls, and compares the user ID in the
   answer with that account's.
+- The PIN and the keys sign in people's accounts only: user ID 1000 and up, the
+  password not locked and the account not expired. For any other account, root
+  included, the answer is `fail locked-account`.
+- There are two requests for a key. `auth NAME fido2` always asks the key's PIN
+  and a touch. `auth-fido2 NAME login` follows the account's choice about the
+  PIN and always asks a touch; `auth-fido2 NAME unlock` may go without the
+  touch, so it is for the lock screen only.
 - It counts no failures and adds no delay, and sets no time limit on a
   password or a PIN. `sessiond` does this for the screens; another caller has
   to do it itself.
 - `status touch` lines come before the answer: show the user that the key waits.
-  Signalling the process group with `SIGTERM` cancels a key's attempt.
-- Every `auth` request, a password's too, is subject to the account's sign-in
-  methods and may answer `fail style-off`.
+  Start `passkey` in a process group of its own; `SIGTERM` to that group cancels
+  a key's attempt.
+- Every `auth` and `auth-fido2` request, a password's too, is subject to the
+  account's sign-in methods and may answer `fail style-off`.
 
 ### The names
 
@@ -90,7 +99,7 @@ A root program that calls `passkey` has to know the following.
 | `fidoctl` | `/usr/bin/fidoctl`, a command for a person to work with a key. |
 | The compositor's engine | The part of the compositor that shows the dialog and speaks to a key for an application. |
 | `kl_security_key_*` | The application's interface to that engine. It serves relying parties such as web sites. |
-| `kl_system_account_*` | The interface for managing the signed-in user's own sign-in data. |
+| `kl_system_account_*` | The interface for managing the signed-in user's own sign-in data. Two of its calls do not reach `passkey`: `kl_system_account_set_password` (`passwd`) and `kl_system_account_administer` (`account-admin`). |
 | WebAuthn passkey | The web's name for a credential that the key keeps itself. `fidoctl list-credentials` shows them. |
 
 ## Common mistakes
@@ -161,7 +170,7 @@ names the files it needs in its own Makefile.
 | Files | Contents | `passkey-fido2` | `fidoctl` | Compositor |
 | --- | --- | --- | --- | --- |
 | `cbor.c` | The CTAP2 canonical subset of CBOR, read strictly | yes | yes | yes |
-| `crypto.h`, `crypto-openssl.c` | SHA-256, HMAC, random, P-256, AES, HKDF, wiping; on OpenSSL's `libcrypto`, behind one header so that it can be replaced | yes | yes | yes |
+| `crypto.h`, `crypto-openssl.c` | SHA-256, HMAC, random, P-256, AES, HKDF, wiping; on [`libcrypto`](../../userland/base/libcrypto), zedBSD's own library with OpenSSL's interface (no OpenSSL code) | yes | yes | yes |
 | `ctap2.c`, `ctap2-private.h`, `pin.c` | CTAP2 commands and the PIN/UV protocols | yes | yes | yes |
 | `ctap2-manage.c` | Credentials the key keeps: count, list, delete | | yes | |
 | `u2f.c` | U2F (CTAP1) register and authenticate | | | yes |
@@ -216,7 +225,7 @@ requires.
 - `pk_verify_assertion` tells an unknown credential, a malformed record, another
   relying party, missing flags, a bad signature and a count that did not grow
   apart (the `PK_VERIFY_*` values of `verify.h`).
-- The library allocates no memory of its own (OpenSSL's objects are freed in
+- The library allocates no memory of its own (`libcrypto`'s objects are freed in
   `crypto-openssl.c`). Every structure and buffer is the caller's. A transport
   and a device point at the caller's `struct pk_hid` or `struct pk_nfc`, which
   must live as long as they are used. The caller wipes secrets.
@@ -226,8 +235,8 @@ requires.
 | | zedBSD | Linux | FreeBSD | Windows |
 | --- | --- | --- | --- | --- |
 | USB HID | `/dev/input/hidrawN`, claimed with `HIDRAW_GRAB` | `/dev/hidrawN`, no claim | `/dev/u2f/N` (`u2f(4)`), one open at a time | the system's |
-| NFC reader | `/dev/smartcardN`, for account sign-in and `fidoctl` | no | no | the system's |
-| Account sign-in with a key | yes, x86_64 | no | no | does not apply |
+| NFC reader | `/dev/smartcardN`, for account sign-in and `fidoctl`, where the kernel has the reader's driver (`CONFIG_DRIVER_USB_CCID`) | no | no | the system's |
+| Account sign-in with a key | yes, where `passkey-fido2` is installed | no | no | does not apply |
 | Applications and web pages | the compositor's engine | the same, under Keiland's compositor | the same, under Keiland's compositor | `webauthn.dll` |
 
 Under another Wayland compositor on Linux, `kl_security_key_capabilities`
@@ -278,12 +287,17 @@ account and the removal of an account's lines. The format is in
 
 ## Limits
 
-- Sign-in to an account with a security key exists on x86_64 only:
-  `passkey-fido2` and `fidoctl` are built for it alone.
+- Sign-in to an account with a security key needs the `passkey-fido2` package in
+  the image. `sessiond` requires `passkey` only, and without `passkey-fido2` a
+  key's request answers `fail no-key`. It is not tied to one architecture: the
+  default configurations of x86_64, the Raspberry Pi 4 and 5 and the VisionFive 2
+  name it.
 - The console login, `su`, `sudo`, `passwd` and SSH take the password only.
 - SSH with a key held on a security key, and unlocking an encrypted home with a
   key (PRF), do not exist now.
-- The application dialog does not use NFC readers.
+- The application dialog does not use NFC readers. It is not offered on the login
+  screen, in a headless session (a Remote Desktop one) or with the desktop's
+  plain look.
 - A key's PIN change and reset are not offered by Settings on Linux and FreeBSD.
 - An account has at most five keys. The question whose key is present, and the
   removal of records at a reset, look at no more than 32 registered keys across

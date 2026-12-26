@@ -6,12 +6,12 @@
  */
 
 /*
- * libpasskey's cryptography on OpenSSL's libcrypto (crypto.h; ws161-p004).
+ * libpasskey's cryptography on libcrypto (crypto.h).
  *
- * Base code calls the libcrypto package here, until an implementation of
- * zedBSD's own replaces this file.  Only OpenSSL 3's EVP interfaces are
+ * libcrypto is zedBSD's own library with OpenSSL's interface
+ * (userland/base/libcrypto).  Only OpenSSL 3's EVP interfaces are
  * used.  Every function answers 0, or an errno value: EACCES for a
- * signature that does not verify, EINVAL for an input OpenSSL refuses
+ * signature that does not verify, EINVAL for an input libcrypto refuses
  * (a point not on the curve), EIO for anything else.
  */
 

@@ -9,8 +9,8 @@
  * libpasskey's cryptography, behind one small interface (ws161-p004,
  * ws172): SHA-256, HMAC-SHA-256, the random bytes, the P-256 ECDSA
  * verification, and what the PIN/UV protocols need.  crypto-openssl.c
- * implements it with OpenSSL's libcrypto for every program that compiles it;
- * an implementation of zedBSD's own replaces that file alone.
+ * implements it, for every program that compiles it, on libcrypto, zedBSD's
+ * own library with OpenSSL's interface.
  *
  * The security keys' programs and this library: docs/architecture/passkey.md.
  */
