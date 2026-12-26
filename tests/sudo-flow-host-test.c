@@ -968,6 +968,7 @@ static void
 test_memory(void)
 {
 	char path[4096];
+	char told[256];
 	char bytes[64];
 	const char *truth;
 	const char *asked = "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec";
@@ -1069,6 +1070,33 @@ test_memory(void)
 	test_terminal = 0;
 	CHECK(RUN("-k") == 0);
 	CHECK_TEXT(events, "prepare;openlog");
+	test_terminal = 0x8801U;
+
+	/* Nothing to forget is not a failure. */
+	memory_clear();
+	CHECK(RUN("-k") == 0);
+	CHECK(RUN("-K") == 0);
+	CHECK(errors[0] == '\0');
+
+	/* What cannot be removed is told, after the rest are gone. */
+	CHECK(RUN("true") == 1);
+	test_session = 4243;
+	CHECK(RUN("true") == 1);
+	test_session = 4242;
+	(void)snprintf(path, sizeof(path), "%s/1000.4242", sudo_test_memory);
+	CHECK(unlink(path) == 0 && mkdir(path, 0700) == 0);
+	(void)snprintf(told, sizeof(told), "sudo: cannot forget the memory in /run/sudo: %s\n", strerror(EISDIR));
+	CHECK(RUN("-k") == 1);
+	CHECK_TEXT(errors, told);
+	CHECK(RUN("-K") == 1);
+	CHECK_TEXT(errors, told);
+	CHECK(!memory_has(4243));
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+
+	/* -k with a command removes nothing, so it has nothing to fail at. */
+	CHECK(RUN("-k", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
 
 	/* -v asks and remembers, and runs nothing. */
 	reset();
@@ -1168,6 +1196,15 @@ test_memory(void)
 	CHECK_TEXT(events, asked);
 	CHECK(!memory_has(4242));
 	memory_clear();
+
+	/* A directory that is a link: not used, and -k and -K cannot say it is forgotten. */
+	CHECK(symlink(work, sudo_test_memory) == 0);
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	CHECK(RUN("-k") == 1);
+	CHECK(strncmp(errors, "sudo: cannot forget the memory in /run/sudo: ", 45) == 0);
+	CHECK(RUN("-K") == 1);
+	CHECK(unlink(sudo_test_memory) == 0);
 }
 
 /* Removes the memory's directory. */
@@ -1183,7 +1220,8 @@ memory_clear(void)
 	if (stream != NULL) {
 		while ((entry = readdir(stream)) != NULL) {
 			(void)snprintf(path, sizeof(path), "%s/%s", sudo_test_memory, entry->d_name);
-			(void)unlink(path);
+			if (unlink(path) != 0)
+				(void)rmdir(path);
 		}
 		(void)closedir(stream);
 	}

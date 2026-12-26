@@ -17,9 +17,9 @@
  *
  * A record saves a question, so every doubt asks: a directory or a file that
  * is not root's own and private, a link, a size or a field that differs, a
- * time not in the past, a clock that cannot be read.  A failure to write or
- * to remove is not told; the next run only asks again, or for the rest of the
- * time does not.
+ * time not in the past, a clock that cannot be read.  A failure to write is
+ * not told; the next run only asks again.  A failure to remove is told to the
+ * caller, who takes the record to be gone.
  *
  * A session is told by the process ID of its first process.  Process IDs come
  * again only after INT32_MAX of them, which the longest time a record holds
@@ -199,30 +199,46 @@ remember_store(
 }
 
 /*
- * Removes the session's record.
+ * Removes the session's record.  Returns 0 when there is none left, or an
+ * errno value when there may be one that could not be removed.
  */
-void
+int
 remember_forget(
 	const struct remember_key *key)
 {
 	char name[REMEMBER_NAME_MAX];
 	int directory;
+	int failure;
+	int error;
 
-	/* Removing only makes the next run ask, so root's directory is enough. */
+	/*
+	 * Removing only makes the next run ask, so root's directory is enough.
+	 * No directory, no record.
+	 */
 	directory = remember_open_directory(0, 0);
-	if (directory < 0)
-		return;
+	if (directory < 0) {
+		if (errno == ENOENT)
+			return 0;
+		return errno;
+	}
 
-	/* The session's file. */
+	/* The session's file; one not there is as good as removed. */
 	remember_name(key, name, sizeof(name));
-	(void)unlinkat(directory, name, 0);
+	failure = 0;
+	error = unlinkat(directory, name, 0);
+	if (error != 0 && errno != ENOENT)
+		failure = errno;
 	(void)close(directory);
+
+	/* Succeeded or not: the failure says. */
+	return failure;
 }
 
 /*
- * Removes every record of a user, whatever its session.
+ * Removes every record of a user, whatever its session, trying each of them.
+ * Returns 0 when none is left, or an errno value when some may be.
  */
-void
+int
 remember_forget_all(
 	uid_t uid)
 {
@@ -232,24 +248,34 @@ remember_forget_all(
 	int directory;
 	int removed;
 	int owned;
+	int failure;
 	int error;
 
-	/* The directory, read from its start. */
+	/* The directory, read from its start.  No directory, no record. */
 	directory = remember_open_directory(0, 0);
-	if (directory < 0)
-		return;
+	if (directory < 0) {
+		if (errno == ENOENT)
+			return 0;
+		return errno;
+	}
 	stream = fdopendir(directory);
 	if (stream == NULL) {
+		failure = errno;
 		(void)close(directory);
-		return;
+		return failure;
 	}
 	(void)snprintf(prefix, sizeof(prefix), "%u.", (unsigned)uid);
 
-	/* Passes until one removes nothing, since a removal may move the names not read yet. */
+	/*
+	 * Passes until one removes nothing, since a removal may move the names not
+	 * read yet; the last one tells what could not be removed.
+	 */
 	do {
 		removed = 0;
+		failure = 0;
 		rewinddir(stream);
 		for (;;) {
+			errno = 0;
 			entry = readdir(stream);
 			if (entry == NULL)
 				break;
@@ -261,15 +287,24 @@ remember_forget_all(
 			error = unlinkat(directory, entry->d_name, 0);
 			if (error == 0)
 				removed = 1;
+			else if (errno != ENOENT)
+				failure = errno;
 		}
+
+		/* A listing cut short may have left records. */
+		if (errno != 0)
+			failure = errno;
 	} while (removed);
 	(void)closedir(stream);
+
+	/* Succeeded or not: the failure says. */
+	return failure;
 }
 
 /*
  * Opens the directory of the records, making it first when create says.  It
  * must be root's and no link; private also asks that no one else may reach it.
- * Returns the descriptor, or -1.
+ * Returns the descriptor, or -1 with errno saying why (ENOENT: there is none).
  */
 static int
 remember_open_directory(
@@ -279,6 +314,7 @@ remember_open_directory(
 	static int reported;
 	struct stat status;
 	int descriptor;
+	int reason;
 	int error;
 
 	/* Made private; a directory already there is judged as it is. */
@@ -289,9 +325,12 @@ remember_open_directory(
 		return -1;
 
 	/* A link, a file, another owner, or one others may reach is not used, and said once. */
+	reason = errno;
 	error = 1;
-	if (descriptor >= 0)
+	if (descriptor >= 0) {
 		error = fstat(descriptor, &status);
+		reason = error == 0 ? EPERM : errno;
+	}
 	if (error != 0 || !S_ISDIR(status.st_mode) || status.st_uid != (uid_t)REMEMBER_OWNER ||
 	    (private && (status.st_mode & 077) != 0)) {
 		if (descriptor >= 0)
@@ -299,6 +338,7 @@ remember_open_directory(
 		if (private && !reported)
 			syslog(LOG_NOTICE, "%s is not private; nothing is remembered", REMEMBER_DIRECTORY);
 		reported = 1;
+		errno = reason;
 		return -1;
 	}
 

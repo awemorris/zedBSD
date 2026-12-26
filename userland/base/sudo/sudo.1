@@ -46,10 +46,10 @@ Show the usage.
 Run the target's login shell, in its home directory (\fB/\fR if that cannot be entered); with a command, the shell runs it.
 .TP
 \fB\-K\fR
-Forget the memory of every session of the caller. No other option that does something, and no command, can be given with it.
+Forget the memory of every session of the caller. No other option that does something, and no command, can be given with it. Every memory is tried; if one cannot be removed, \fBsudo\fR says why and fails.
 .TP
 \fB\-k\fR
-Alone, forget the memory of this session, without asking anything. With a command, \fB\-s\fR, \fB\-i\fR, \fB\-l\fR or \fB\-v\fR, ask for the password and neither use nor change the memory.
+Alone, forget the memory of this session, without asking anything; if it cannot be removed, \fBsudo\fR says why and fails. Having no memory is not a failure. With a command, \fB\-s\fR, \fB\-i\fR, \fB\-l\fR or \fB\-v\fR, ask for the password and neither use nor change the memory.
 .TP
 \fB\-l\fR
 Ask for the password, then show what the caller may run. With a command, show its path and arguments if it may be run; run nothing.
@@ -99,7 +99,7 @@ The memory of authentications, one file for each session.
 \fB\-h\fR, \fB\-V\fR, \fB\-l\fR, \fB\-v\fR, \fB\-k\fR or \fB\-K\fR succeeded, or \fB\-b\fR started the command.
 .TP
 1
-\fBsudo\fR refused or failed.
+\fBsudo\fR refused or failed; \fB\-k\fR or \fB\-K\fR could not remove a memory.
 .TP
 2
 The usage was wrong.

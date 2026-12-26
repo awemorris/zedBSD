@@ -230,6 +230,15 @@ test_bad_directory(void)
 	char elsewhere[4096];
 	struct remember_record record;
 
+	/* No directory, or no record in it: nothing to forget is not a failure. */
+	empty_directory();
+	CHECK(remember_forget(&key) == 0);
+	CHECK(remember_forget_all((uid_t)key.uid) == 0);
+	CHECK(!exists(memory));
+	CHECK(mkdir(memory, 0700) == 0);
+	CHECK(remember_forget(&key) == 0);
+	CHECK(remember_forget_all((uid_t)key.uid) == 0);
+
 	/* Open to others: not used, not written; -k still removes. */
 	empty_directory();
 	CHECK(mkdir(memory, 0755) == 0 && chmod(memory, 0755) == 0);
@@ -250,7 +259,7 @@ test_bad_directory(void)
 	CHECK(chmod(memory, 0700) == 0);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
 	CHECK(chmod(memory, 0755) == 0);
-	remember_forget(&key);
+	CHECK(remember_forget(&key) == 0);
 	CHECK(!exists(path_of(record_name(&key))));
 
 	/* Group or others alone are enough. */
@@ -274,8 +283,9 @@ test_bad_directory(void)
 		(void)snprintf(through, sizeof(through), "%s/%s", elsewhere, record_name(&key));
 		CHECK(!exists(through));
 		write_bytes(through, &record, sizeof(record), 0600);
-		remember_forget(&key);
-		remember_forget_all((uid_t)key.uid);
+		CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
+		CHECK(remember_forget(&key) != 0);
+		CHECK(remember_forget_all((uid_t)key.uid) != 0);
 		CHECK(exists(through));
 		(void)unlink(through);
 	}
@@ -285,6 +295,8 @@ test_bad_directory(void)
 	write_bytes(memory, "x", 1U, 0600);
 	remember_store(&key);
 	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
+	CHECK(remember_forget(&key) != 0);
+	CHECK(remember_forget_all((uid_t)key.uid) != 0);
 	CHECK(size_of(memory) == 1);
 
 	/* Another owner's. */
@@ -293,7 +305,13 @@ test_bad_directory(void)
 	sudo_test_owner = getuid() + 1U;
 	remember_store(&key);
 	CHECK(!exists(path_of(record_name(&key))));
+	write_bytes(path_of(record_name(&key)), &record, sizeof(record), 0600);
+	CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
+	CHECK(remember_forget(&key) == EPERM);
+	CHECK(remember_forget_all((uid_t)key.uid) == EPERM);
+	CHECK(exists(path_of(record_name(&key))));
 	sudo_test_owner = getuid();
+	CHECK(unlink(path_of(record_name(&key))) == 0);
 	CHECK(rmdir(memory) == 0);
 	(void)rmdir(elsewhere);
 }
@@ -464,7 +482,7 @@ test_forget(void)
 		write_bytes(path_of(others[index]), "x", 1U, 0600);
 		write_bytes(path_of(kept[index]), "x", 1U, 0600);
 	}
-	remember_forget_all((uid_t)key.uid);
+	CHECK(remember_forget_all((uid_t)key.uid) == 0);
 	for (session = 1; session <= 40; session++) {
 		(void)snprintf(name, sizeof(name), "%u.%d", key.uid, session);
 		CHECK(!exists(path_of(name)));
@@ -472,6 +490,35 @@ test_forget(void)
 	for (index = 0; index < 3U; index++) {
 		CHECK(exists(path_of(others[index])));
 		CHECK(exists(path_of(kept[index])));
+	}
+
+	/* One that cannot be removed (a directory of its name): the rest still go, and it is told. */
+	empty_directory();
+	CHECK(mkdir(memory, 0700) == 0);
+	CHECK(mkdir(path_of(record_name(&key)), 0700) == 0);
+	for (session = 1; session <= 20; session++) {
+		(void)snprintf(name, sizeof(name), "%u.%d", key.uid, session);
+		write_bytes(path_of(name), "x", 1U, 0600);
+	}
+	CHECK(remember_forget(&key) != 0);
+	CHECK(remember_forget_all((uid_t)key.uid) != 0);
+	for (session = 1; session <= 20; session++) {
+		(void)snprintf(name, sizeof(name), "%u.%d", key.uid, session);
+		CHECK(!exists(path_of(name)));
+	}
+	CHECK(exists(path_of(record_name(&key))));
+
+	/* A record that cannot be removed goes on holding, so it has to be told (not as root, whom no mode stops). */
+	if (getuid() != 0) {
+		empty_directory();
+		remember_store(&key);
+		CHECK(chmod(memory, 0500) == 0);
+		CHECK(remember_forget(&key) == EACCES);
+		CHECK(remember_forget_all((uid_t)key.uid) == EACCES);
+		CHECK(remember_valid(&key, TEST_TIMEOUT) == 1);
+		CHECK(chmod(memory, 0700) == 0);
+		CHECK(remember_forget(&key) == 0);
+		CHECK(remember_valid(&key, TEST_TIMEOUT) == 0);
 	}
 }
 

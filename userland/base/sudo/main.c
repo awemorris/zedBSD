@@ -99,7 +99,7 @@ static struct sudo_run sudo_run;
 
 static int forget_alone(const struct sudo_options *options);
 static int memory_key(const struct sudo_caller *caller, struct remember_key *key);
-static void forget_session(const struct sudo_caller *caller);
+static int forget_session(const struct sudo_caller *caller);
 static int caller_find(struct sudo_run *run);
 static int target_find(struct sudo_run *run);
 static int user_lookup(struct sudo_run *run, const char *word, int *known);
@@ -170,13 +170,18 @@ main(
 	}
 
 	/* -K, and -k alone, only forget: nothing is read and nobody is asked. */
-	if (run->options.remove_all) {
-		remember_forget_all(run->caller.uid);
-		return 0;
-	}
 	forgetting = forget_alone(&run->options);
-	if (forgetting) {
-		forget_session(&run->caller);
+	if (run->options.remove_all || forgetting) {
+		if (run->options.remove_all)
+			error = remember_forget_all(run->caller.uid);
+		else
+			error = forget_session(&run->caller);
+
+		/* A memory left behind would still stand for the password. */
+		if (error != 0) {
+			fprintf(stderr, "sudo: cannot forget the memory in /run/sudo: %s\n", strerror(error));
+			return SUDO_FAILED;
+		}
 		return 0;
 	}
 
@@ -260,17 +265,22 @@ memory_key(
 }
 
 /* -k alone: removes this session's memory, when there is a session to have one. */
-static void
+static int
 forget_session(
 	const struct sudo_caller *caller)
 {
 	struct remember_key key;
 	int known;
+	int error;
 
 	/* Without a terminal there is no memory to remove. */
 	known = memory_key(caller, &key);
-	if (known)
-		remember_forget(&key);
+	if (!known)
+		return 0;
+	error = remember_forget(&key);
+
+	/* Succeeded or not: the failure says. */
+	return error;
 }
 
 /* Finds who runs sudo, the groups and the shadow line, and begins the line of the log.  Returns 0, or -1 said. */

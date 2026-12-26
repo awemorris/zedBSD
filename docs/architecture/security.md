@@ -717,7 +717,8 @@ For five minutes after the password, `sudo` does not ask again from the same
 session on the same controlling terminal (both taken from the kernel's record
 of the process, not from standard input). A run that goes unasked starts the
 five minutes anew; `-v` asks without running anything, `-k` forgets this
-session and `-K` every session of the caller.
+session and `-K` every session of the caller. A memory that cannot be removed
+would still stand for the password, so `-k` and `-K` then say why and fail.
 
 - **What is kept.** One file per session, `/run/sudo/UID.SESSION`, root's own,
   in a directory only root can reach, on the memory file system every boot

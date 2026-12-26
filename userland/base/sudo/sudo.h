@@ -295,10 +295,10 @@ int remember_valid(const struct remember_key *key, uint64_t timeout);
 /* Writes the session's record with the time of now; a failure only means that the next run asks. */
 void remember_store(const struct remember_key *key);
 
-/* Removes the session's record. */
-void remember_forget(const struct remember_key *key);
+/* Removes the session's record.  Returns 0 when there is none left, or an errno value. */
+int remember_forget(const struct remember_key *key);
 
-/* Removes every record of a user. */
-void remember_forget_all(uid_t uid);
+/* Removes every record of a user.  Returns 0 when there is none left, or an errno value. */
+int remember_forget_all(uid_t uid);
 
 #endif
