@@ -607,6 +607,7 @@ cookie_store(
 	const char *pair_end;
 	const char *equals;
 	const char *attributes;
+	const char *name;
 	const char *value;
 	const char *next;
 	size_t value_length;
@@ -630,30 +631,39 @@ cookie_store(
 	if (cookie_has_control(header, length))
 		return 0;
 
-	/* The name and value before the first semicolon (the name may be empty). */
+	/* The name and value before the first semicolon (a pair without '=' has an empty name per RFC 6265bis section 5.6). */
 	memset(&cookie, 0, sizeof(cookie));
 	pair_end = memchr(header, ';', length);
 	if (pair_end == NULL)
 		pair_end = header + length;
 	equals = memchr(header, '=', (size_t)(pair_end - header));
-	if (equals == NULL)
-		return 0;
-	name_length = (size_t)(equals - header);
-	while (name_length > 0 && header[name_length - 1U] == ' ')
-		name_length--;
-	value = equals + 1;
-	while (value < pair_end && *value == ' ')
+	if (equals == NULL) {
+		name = header;
+		name_length = 0;
+		value = header;
+	} else {
+		name = header;
+		while (name < equals && (*name == ' ' || *name == '\t'))
+			name++;
+		name_length = (size_t)(equals - name);
+		while (name_length > 0 && (name[name_length - 1U] == ' ' || name[name_length - 1U] == '\t'))
+			name_length--;
+		value = equals + 1;
+	}
+	while (value < pair_end && (*value == ' ' || *value == '\t'))
 		value++;
 	value_length = (size_t)(pair_end - value);
-	while (value_length > 0 && value[value_length - 1U] == ' ')
+	while (value_length > 0 && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
 		value_length--;
+	if (name_length == 0 && value_length == 0)
+		return 0;
 
 	/* Too large a cookie is dropped: servers close the connection on a request whose header it would swell. */
 	if (name_length > COOKIE_PAIR_MAX || value_length > COOKIE_PAIR_MAX - name_length)
 		return 0;
 
 	/* Its own copies of them. */
-	cookie.name = cookie_copy(header, name_length);
+	cookie.name = cookie_copy(name, name_length);
 	cookie.value = cookie_copy(value, value_length);
 
 	/* The attributes after it. */
