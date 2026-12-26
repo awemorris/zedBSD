@@ -1582,11 +1582,12 @@ space_limit_keep(
 	if (allowed && release)
 		return 1;
 
-	/* One that is refused is not collected for again soon.  One that is not may find no memory after this, and gets a collection for that. */
+	/* One that is refused is not collected for again soon, nor is a large one that is not: there may be no memory for it, and then the heap does not grow and the next is here again. */
 	before = allowed;
 	if (before) {
 		worth = 1;
-		space->short_again = 1;
+		if (!small)
+			worth = space_short_worth(space, HEAP_SHORT_LARGE);
 	} else {
 		worth = space_short_worth(space, HEAP_SHORT_LIMIT);
 	}
