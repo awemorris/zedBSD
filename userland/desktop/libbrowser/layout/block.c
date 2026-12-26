@@ -57,6 +57,8 @@ static int block_children(struct layout_tree *tree, struct layout_box *box);
 static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_outer_height(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
+static int block_has_descendant_line(const struct layout_box *box, int depth);
+static layout_unit block_marker_line_height(const struct layout_tree *tree, const struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
 static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *least);
@@ -613,6 +615,17 @@ layout_block_beside(
 	/* Size containment lays the box out as if it had no content, of the height contain-intrinsic-height gives. */
 	if ((layout_containment(box) & 1U) != 0 && !height_definite && !box->replaced)
 		box->height = layout_contained_size(box, 1);
+
+	/* An outside-marker list item with no laid-out lines takes at least one line height so consecutive markers do not overlap. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM &&
+	    box->style->list_style != CSS_LIST_NONE &&
+	    !box->style->list_style_inside &&
+	    (layout_containment(box) & 1U) == 0 &&
+	    !block_has_descendant_line(box, 0)) {
+		height = block_marker_line_height(tree, box);
+		if (height > box->height)
+			box->height = height;
+	}
 
 	/* An explicit height replaces the content's. */
 	content_height = box->height;
@@ -1464,6 +1477,57 @@ block_content(
 
 	/* Succeeded: the content is laid out. */
 	return 0;
+}
+
+/* Reports whether a box or any of its in-flow descendants holds at least one laid-out line. */
+static int
+block_has_descendant_line(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	int found;
+
+	/* Guards against deep trees. */
+	if (depth >= 64)
+		return 0;
+
+	/* Counts the box's own lines. */
+	if (box->line_count != 0)
+		return 1;
+
+	/* Searches in-flow children in document order. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+			continue;
+		found = block_has_descendant_line(child, depth + 1);
+		if (found != 0)
+			return 1;
+	}
+
+	/* Reports that no laid-out line exists in this subtree. */
+	return 0;
+}
+
+/* Computes the one-line strut height of a list item's own style for an outside marker on a lineless item. */
+static layout_unit
+block_marker_line_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit total;
+
+	/* Reads the strut extent from the list item's own font and line-height. */
+	layout_strut(tree, box->style, &ascent, &descent, &above);
+	total = above + (above - ascent) + descent;
+	if (total < 0)
+		total = 0;
+
+	/* Reports the strut height. */
+	return total;
 }
 
 /* Lays out the content of a box with columns: as a flow one column wide, which is then cut into the columns. */

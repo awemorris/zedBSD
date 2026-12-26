@@ -5328,8 +5328,10 @@ list_marker_baseline(
 					*baseline = content_top + child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 			}
 
-			/* Reports the baseline found on this replaced or control block. */
-			return 1;
+			/* Reports 1 for a control with a text baseline, 2 for a replaced box using its bottom edge. */
+			if (child->has_baseline)
+				return 1;
+			return 2;
 		}
 
 		/* Recurses into block descendants. */
@@ -5357,6 +5359,9 @@ list_block_marker(
 	layout_unit content_left;
 	layout_unit content_top;
 	layout_unit baseline;
+	layout_unit strut_ascent;
+	layout_unit strut_descent;
+	layout_unit strut_above;
 	layout_unit marker_x;
 	layout_unit marker_y;
 	layout_unit width;
@@ -5416,12 +5421,16 @@ list_block_marker(
 	content_left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	content_top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	vertical = box->vertical_inline;
+	layout_strut(walk->source != NULL ? walk->source : walk->tree, owner->style, &strut_ascent, &strut_descent, &strut_above);
 	found = list_marker_baseline(box, vertical, 0, &baseline);
 	if (found == 0) {
 		if (vertical != 0)
 			baseline = content_left + box->width / 2;
 		else
-			baseline = content_top + fragment.ascent;
+			baseline = content_top + strut_above;
+	} else if (found == 2 && vertical == 0 && baseline < content_top + strut_above) {
+		/* Keeps a short replaced child (such as a 10px block image) from pulling the marker above the item's strut baseline. */
+		baseline = content_top + strut_above;
 	}
 
 	/* Places the marker outside the start edge in the active writing mode. */
