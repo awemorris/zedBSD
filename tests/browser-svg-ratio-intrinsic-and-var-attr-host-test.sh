@@ -64,6 +64,13 @@ cat > "$work/page.html" <<'PAGE'
 <div id="f3" style="width:200px;display:flex;--l:40px;--l2:30px"><svg width="var(--l)" height="var(--l2)" viewBox="0 0 40 20" style="width:auto;height:60px"></svg></div>
 <div id="m1" style="width:200px"><svg width="33" style="aspect-ratio:2;min-width:240px"></svg></div>
 <div id="m2" style="width:200px"><img width="33" style="aspect-ratio:2;min-width:240px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACEAAAAUCAIAAACMMcMmAAAAIElEQVR42mNocFCgNWIYtWPUjlE7Ru0YtWPUjlE7aIoAX49Bn/Xj/VsAAAAASUVORK5CYII="></div>
+<div id="n1" style="width:200px"><svg width="80" height="var(--none)" viewBox="0 0 40 20" style="display:block"></svg></div>
+<div id="n2" style="width:200px"><svg width="var(--none)" height="30" viewBox="0 0 40 20" style="display:block"></svg></div>
+<div id="n3" style="width:200px"><svg width="80" height="var(--none)" style="display:block;aspect-ratio:4"></svg></div>
+<div id="n4" style="width:200px"><svg height="var(--none)" viewBox="0 0 40 20" style="display:block;width:60px"></svg></div>
+<div id="n5" style="width:200px"><svg width="80" height="VAR(--none)" viewBox="0 0 40 20" style="display:block"></svg></div>
+<div id="n6" style="width:200px"><svg width="80" height="calc(1px + var(--none))" viewBox="0 0 40 20" style="display:block"></svg></div>
+<div id="n7" style="width:min-content"><svg style="display:block;aspect-ratio:4;min-height:30px"></svg></div>
 <script>
 for (const d of document.querySelectorAll('div')) {
 	const r = d.firstElementChild.getBoundingClientRect();
@@ -118,6 +125,13 @@ SVG f2 40.0x30.0
 SVG f3 80.0x60.0
 SVG m1 240.0x120.0
 SVG m2 240.0x120.0
+SVG n1 80.0x40.0
+SVG n2 60.0x30.0
+SVG n3 80.0x20.0
+SVG n4 60.0x30.0
+SVG n5 80.0x40.0
+SVG n6 80.0x40.0
+SVG n7 120.0x30.0
 SVG v12-changed 45.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then

@@ -3,8 +3,9 @@
 # on grid items for both pixel and percentage limits, plus non-target guards,
 # the content minimum width of an item with vertical text (a percentage padding
 # counting as nothing in it, the pixels a calc() adds staying), a percentage
-# maximum height on items with content, and that nested such grids are laid
-# out in a time that does not double with each level.
+# maximum height on items with content, a stretched width that a maximum height
+# does not narrow, and that nested such grids are laid out in a time that does
+# not double with each level.
 # Last line: browser-grid-aspect-ratio-max-height-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-grid-aspect-ratio-max-height-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -47,6 +48,10 @@ body{margin:0;font:16px/20px monospace}
 <div class="g" id="r17" style="height:200px"><div style="aspect-ratio:1/2;max-height:30%;padding:0 5%;justify-self:start;writing-mode:vertical-rl"><div class="b"></div></div></div>
 <div class="g" id="r18" style="height:200px"><div style="aspect-ratio:1/2;max-height:30%;padding:0 15px;justify-self:start;writing-mode:vertical-rl"><div class="b"></div></div></div>
 <div class="g" id="r19" style="height:200px"><div style="aspect-ratio:1/2;max-height:30%;box-sizing:border-box;padding:0 calc(5% + 10px);justify-self:end;align-self:start;writing-mode:vertical-rl"><div class="b"></div></div></div>
+<div class="g" id="r20"><div style="aspect-ratio:2;max-height:40px;justify-self:stretch"></div></div>
+<div class="g" id="r21" style="justify-items:stretch"><div style="aspect-ratio:2;max-height:40px"></div></div>
+<div class="g" id="r22" style="height:100px"><div style="aspect-ratio:2;max-height:50%;justify-self:stretch"></div></div>
+<div class="g" id="r23"><div style="aspect-ratio:2;max-height:40px;justify-self:stretch;box-sizing:border-box;padding:10px"></div></div>
 <script>
 for (const g of document.querySelectorAll('.g')) {
 	const p = g.getBoundingClientRect();
@@ -111,6 +116,10 @@ AR r16-child 20.0
 AR r17 0.0,0.0,50.0,60.0
 AR r18 0.0,0.0,80.0,60.0
 AR r19 230.0,0.0,70.0,60.0
+AR r20 0.0,0.0,300.0,40.0
+AR r21 0.0,0.0,300.0,40.0
+AR r22 0.0,0.0,300.0,75.0
+AR r23 0.0,0.0,300.0,40.0
 AR nest0 60.0,30.0
 AR nest13 60.0,30.0
 EXPECTED

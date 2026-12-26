@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks justify-self and align-self on absolutely positioned block boxes
 # with auto insets inside inline formatting contexts (LTR, RTL, explicit top,
-# safe overflow, multi-line, and block-sibling control), and self-start and
-# self-end on boxes with a vertical or sideways writing mode.
+# safe overflow, multi-line, and block-sibling control), self-start and
+# self-end on boxes with a vertical or sideways writing mode, and justify-self
+# in a right-to-left block or a span of the other direction.
 # Last line: browser-abspos-inline-static-self-align-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-abspos-inline-static-self-align-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -28,6 +29,9 @@ body{margin:0;font:16px/20px monospace}
 .d{position:relative;width:200px;line-height:20px;margin-bottom:40px}
 .d i{display:inline-block;vertical-align:top;width:40px;height:20px}
 .n{position:absolute;width:30px;height:8px}
+.r{position:relative;width:120px;line-height:20px;direction:rtl;margin-bottom:40px}
+.r i{display:inline-block;vertical-align:top;width:40px;height:20px}
+.q{position:absolute;width:30px;height:10px}
 </style>
 <div class="t" id="a0">ab<span style="font-size:30px;line-height:30px">c<div class="m" style="align-self:end;justify-self:end"></div>d</span></div>
 <div class="t" id="a1">ab<span style="font-size:30px;line-height:30px">c<div class="m" style="align-self:center;justify-self:center"></div>d</span></div>
@@ -55,6 +59,19 @@ body{margin:0;font:16px/20px monospace}
 <div class="d" id="s5"><i></i><br><i></i><div class="n" style="writing-mode:sideways-rl;direction:ltr;align-self:self-end"></div></div>
 <div class="d" id="s6"><i></i><br><i></i><div class="n" style="writing-mode:sideways-rl;direction:rtl;align-self:self-start"></div></div>
 <div class="d" id="s7"><i></i><br><i></i><div class="n" style="writing-mode:sideways-rl;direction:rtl;align-self:self-end"></div></div>
+<div class="r" id="e0"><i></i><div class="q" style="justify-self:left"></div></div>
+<div class="r" id="e1"><i></i><div class="q" style="justify-self:right"></div></div>
+<div class="r" id="e2"><i></i><div class="q" style="justify-self:self-start"></div></div>
+<div class="r" id="e3"><i></i><div class="q" style="justify-self:self-end"></div></div>
+<div class="r" id="e4"><i></i><div class="q" style="justify-self:self-start;direction:ltr"></div></div>
+<div class="r" id="e5"><i></i><div class="q" style="justify-self:self-end;direction:ltr"></div></div>
+<div class="r" id="e6"><i></i><div class="q" style="justify-self:left;margin:0 5px 0 9px"></div></div>
+<div class="r" id="e7"><div style="height:12px"></div><div class="q" style="justify-self:left"></div></div>
+<div class="r" id="e8"><div style="height:12px"></div><div class="q" style="justify-self:right"></div></div>
+<div class="r" id="f0" data-across style="direction:ltr"><span style="direction:rtl;unicode-bidi:embed"><i></i><div class="q" style="justify-self:start"></div></span></div>
+<div class="r" id="f1" data-across style="direction:ltr"><span style="direction:rtl;unicode-bidi:embed"><i></i><div class="q" style="justify-self:end"></div></span></div>
+<div class="r" id="f2" data-across style="direction:rtl"><span style="direction:ltr;unicode-bidi:embed"><i></i><div class="q" style="justify-self:start"></div></span></div>
+<div class="r" id="f3" data-across style="direction:rtl"><span style="direction:ltr;unicode-bidi:embed"><i></i><div class="q" style="justify-self:end"></div></span></div>
 <script>
 for (const t of document.querySelectorAll('.t')) {
 	const p = t.getBoundingClientRect();
@@ -66,6 +83,13 @@ for (const d of document.querySelectorAll('.d')) {
 	const p = d.getBoundingClientRect();
 	const n = d.querySelector('.n').getBoundingClientRect();
 	console.log('ABS ' + d.id + ' ' + (n.left - p.left).toFixed(1) + ',' + (n.top - p.top - 40).toFixed(1));
+}
+// Inside a span of the other direction only the x is checked.
+for (const r of document.querySelectorAll('.r')) {
+	const p = r.getBoundingClientRect();
+	const q = r.querySelector('.q').getBoundingClientRect();
+	const x = (q.left - p.left).toFixed(1);
+	console.log('ABS ' + r.id + ' ' + ('across' in r.dataset ? x : x + ',' + (q.top - p.top).toFixed(1)));
 }
 </script>
 PAGE
@@ -99,6 +123,19 @@ ABS s4 0.0,0.0
 ABS s5 0.0,12.0
 ABS s6 0.0,12.0
 ABS s7 0.0,0.0
+ABS e0 90.0,20.0
+ABS e1 120.0,20.0
+ABS e2 120.0,20.0
+ABS e3 90.0,20.0
+ABS e4 90.0,20.0
+ABS e5 120.0,20.0
+ABS e6 85.0,20.0
+ABS e7 90.0,12.0
+ABS e8 0.0,12.0
+ABS f0 0.0
+ABS f1 -30.0
+ABS f2 90.0
+ABS f3 120.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-abspos-inline-static-self-align-host-test: PASS"
