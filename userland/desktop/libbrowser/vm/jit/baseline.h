@@ -105,7 +105,10 @@
 #define VM_JIT_C_ENTER		(VM_OPCODE_COUNT + 3U)	/* a unit's entry */
 #define VM_JIT_C_TALLY		(VM_OPCODE_COUNT + 4U)	/* the counts of the tests */
 #define VM_JIT_C_NOTED		(VM_OPCODE_COUNT + 5U)	/* the instructions' own functions that record, by rank (vm_jit_op_noted) */
-#define VM_JIT_C_LEAVE		(VM_JIT_C_NOTED + VM_JIT_OP_NOTED_COUNT)	/* vm_jit_leave (opt.h) */
+#define VM_JIT_C_PROP_GET	(VM_JIT_C_NOTED + VM_JIT_OP_NOTED_COUNT)	/* vm_jit_get_prop (property.h) */
+#define VM_JIT_C_PROP_LENGTH	(VM_JIT_C_PROP_GET + 1U)	/* vm_jit_get_length */
+#define VM_JIT_C_PROP_PUT	(VM_JIT_C_PROP_GET + 2U)	/* vm_jit_put_prop */
+#define VM_JIT_C_LEAVE		(VM_JIT_C_PROP_GET + 3U)	/* vm_jit_leave (opt.h) */
 #define VM_JIT_C_TYPED		(VM_JIT_C_LEAVE + 1U)	/* the typed operations' functions, in the order of their nodes' ops */
 #define VM_JIT_C_COUNT		(VM_JIT_C_TYPED + (uint32_t)(VM_JIT_IR_OP_COUNT - VM_JIT_IR_CHECK_INT32))
 
@@ -289,6 +292,9 @@ int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 
 /* The templates of numbers, comparisons and a value's truth (baseline-number.c). */
 int vm_jit_bl_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+
+/* The templates of named properties (baseline-property.c). */
+int vm_jit_bl_property(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
 
 #endif

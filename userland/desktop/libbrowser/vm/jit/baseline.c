@@ -41,6 +41,7 @@
 
 #include "vm/jit/baseline.h"
 #include "vm/jit/opt.h"
+#include "vm/jit/property.h"
 #include "vm/jit/typed.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
@@ -106,6 +107,7 @@ union jit_bl_function {
 	void (VM_JIT_ABI *tally)(struct interpreter *run);
 	int (VM_JIT_ABI *leave)(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
 	vm_jit_typed_function typed;
+	int (VM_JIT_ABI *property)(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t operands);
 };
 
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
@@ -1178,6 +1180,15 @@ vm_jit_bl_callee(
 	case VM_JIT_C_TALLY:
 		function.tally = vm_jit_observe_inside;
 		break;
+	case VM_JIT_C_PROP_GET:
+		function.property = vm_jit_get_prop;
+		break;
+	case VM_JIT_C_PROP_LENGTH:
+		function.property = vm_jit_get_length;
+		break;
+	case VM_JIT_C_PROP_PUT:
+		function.property = vm_jit_put_prop;
+		break;
 	case VM_JIT_C_LEAVE:
 		function.leave = vm_jit_leave;
 		break;
@@ -1576,6 +1587,10 @@ vm_jit_bl_template(
 	case VM_OP_NOT:
 	case VM_OP_IS_NULLISH:
 		result = vm_jit_bl_number(bl, pc, op);
+		break;
+	case VM_OP_GET_PROP:
+	case VM_OP_PUT_PROP:
+		result = vm_jit_bl_property(bl, pc, op);
 		break;
 	default:
 		result = VM_JIT_BL_STEP;
