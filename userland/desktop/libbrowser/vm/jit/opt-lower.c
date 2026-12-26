@@ -544,7 +544,11 @@ opt_lower_generic(
 	uint32_t next;
 	int result;
 
-	/* A jump or a loop's step goes elsewhere, and has a node of its own: one here is wrong. */
+	/*
+	 * A jump, a loop's step or a loop's head (whose template may go into
+	 * another version) goes elsewhere, and has a node of its own: one here
+	 * is wrong.
+	 */
 	bl = &lower->bl;
 	op = &bl->words[made->pc];
 	switch (op[0]) {
@@ -553,6 +557,7 @@ opt_lower_generic(
 	case VM_OP_JUMP_IF_FALSE:
 	case VM_OP_FOR_IN_NEXT:
 	case VM_OP_FOR_OF_NEXT:
+	case VM_OP_LOOP_HINT:
 		vm_masm_fail(&bl->masm, EINVAL);
 		return;
 	default:

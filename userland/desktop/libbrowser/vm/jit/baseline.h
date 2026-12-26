@@ -36,8 +36,9 @@
  * - With bl->no_fuse set it jumps to no head but the next instruction's: the
  *   optimizing compiler, which shares the templates, binds only that head and
  *   writes the jumps' own code itself.  A template that would jump to another
- *   head looks at no_fuse (jit_bl_result_ways).  Jumps, conditional jumps and
- *   the steps of a for-in or for-of loop are never given to it there.
+ *   head looks at no_fuse (jit_bl_result_ways).  Jumps, conditional jumps,
+ *   the steps of a for-in or for-of loop and a loop's head are never given to
+ *   it there.
  * - It asks for no cold path that leaves to the step: the values the
  *   optimizing compiler's code keeps out of the frame would be lost.
  * - It writes at most VM_JIT_BL_INSN_MAX bytes.

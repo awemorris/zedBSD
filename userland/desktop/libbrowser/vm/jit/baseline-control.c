@@ -213,11 +213,12 @@ jit_bl_loop_link(
 
 	/*
 	 * The version goes on from this head in the frame the code has: it
-	 * finds the head in run->pc, the VM's registers and its own table in
-	 * the two scratch slots, and its address in RET, which is read last
-	 * for it may be a register the others take.
+	 * finds the VM's registers and its own table in the two scratch
+	 * slots, and its address in RET, which is read last for it may be a
+	 * register the others take.  It never reads run->pc, which is not
+	 * written here: each of its calls that may look at it, and each of its
+	 * exits, writes it first.
 	 */
-	vm_jit_bl_set_pc(bl, pc);
 	vm_masm_load64(m, VM_MASM_T2, VM_MASM_T1, (int32_t)offsetof(struct vm_jit_opt, consts));
 	vm_masm_store_scratch(m, VM_MASM_REGS, 0U);
 	vm_masm_store_scratch(m, VM_MASM_T2, 1U);

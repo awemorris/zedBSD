@@ -591,9 +591,11 @@ loop's version by itself, so that neither the dispatcher nor a hot unit is
 needed each time round. In mode 2, the head's template has an entry of the
 unit's constant table that is 0 until a version of that loop is sealed and then
 points to the version (`vm_jit_baseline_link`, in `baseline.c`). When it is not
-0 the code counts the entry, writes `run->pc`, puts the registers and the
-version's constants into the two scratch slots and jumps to the version's
-address, in the frame the baseline code has (every unit builds the same one).
+0 the code counts the entry, puts the registers and the version's constants
+into the two scratch slots and jumps to the version's address, in the frame the
+baseline code has (every unit builds the same one). It does not write
+`run->pc`: a version never reads it, and writes it itself before each call that
+may look at it and at each exit.
 A version of the first instruction is not linked into code but kept in the
 unit's `called` field, which the entrance of a call reads. A version given up
 is unlinked (0 again, or `called` NULL) before anything else is done with it,
@@ -623,9 +625,10 @@ unit dies.
 
 **Budgets.** A unit keeps a row's budget even with a version at a loop head: the
 head's link moves a run of the loop in the baseline code into it, and the
-budget is left to count the unit's other rows. A version leaves before a call
-for the baseline code, whose next loop head jumps into the loop's version
-again; neither that nor a counted exit spends the budget. Only under the
+budget is left to count the unit's other rows. A version leaves at a call that
+runs in a frame of its own (a native function's goes on in the version); the
+call returns to the baseline code, whose next loop head jumps into the loop's
+version again; neither that nor a counted exit spends the budget. Only under the
 stress, which links nothing, a unit with a sealed version at a loop head has a
 budget of 1, so that the next head is where the dispatcher enters it.
 
