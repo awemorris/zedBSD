@@ -9123,6 +9123,8 @@ cascade_presentational(
 	const struct vm_string *value;
 	const struct vm_string *width_value;
 	const struct vm_string *height_value;
+	const struct vm_string *source_width;
+	const struct vm_string *source_height;
 	const struct dom_element *owner_table;
 	const struct dom_element *doc_body;
 	const struct dom_element *picture_source;
@@ -9180,19 +9182,22 @@ cascade_presentational(
 	if (img)
 		picture_source = cascade_picture_source(engine, element);
 
-	/* Picks the width and height attributes, letting a matching <picture> <source> override the <img>'s own. */
+	/* Picks the width and height attributes; when a matching <picture> <source> specifies either, both come from it. */
 	width_value = NULL;
 	height_value = NULL;
-	if (table || cell || dimension || hr || canvas) {
-		if (picture_source != NULL)
-			width_value = dom_attribute_ascii(picture_source, "width");
-		if (width_value == NULL)
-			width_value = dom_attribute_ascii(element, "width");
+	source_width = NULL;
+	source_height = NULL;
+	if (picture_source != NULL) {
+		source_width = dom_attribute_ascii(picture_source, "width");
+		source_height = dom_attribute_ascii(picture_source, "height");
 	}
-	if (table || cell || row || dimension || canvas) {
-		if (picture_source != NULL)
-			height_value = dom_attribute_ascii(picture_source, "height");
-		if (height_value == NULL)
+	if (source_width != NULL || source_height != NULL) {
+		width_value = source_width;
+		height_value = source_height;
+	} else {
+		if (table || cell || dimension || hr || canvas)
+			width_value = dom_attribute_ascii(element, "width");
+		if (table || cell || row || dimension || canvas)
 			height_value = dom_attribute_ascii(element, "height");
 	}
 
@@ -20985,6 +20990,11 @@ cascade_share_begin(
 		share->refused = 1;
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
 	    element->tag == DOM_TAG_BUTTON))
+		share->refused = 1;
+
+	/* An <img> inside a <picture> reads dimension hints from preceding <source> siblings, which the share key does not hold. */
+	if (!share->refused && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG &&
+	    above->ns == DOM_NS_HTML && above->tag == DOM_TAG_PICTURE)
 		share->refused = 1;
 
 	/* Its own language. */
