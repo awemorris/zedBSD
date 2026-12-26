@@ -114,7 +114,7 @@ static int grid_lay_item(struct layout_tree *tree, struct layout_box *item, layo
 static layout_unit grid_ratio_height(const struct layout_tree *tree, struct layout_box *item, layout_unit width);
 static layout_unit grid_transfer_ratio_width(const struct layout_box *item, int box_sizing, layout_unit content_height, layout_unit frame_x, layout_unit frame_y);
 static int grid_stretch_asked(const struct layout_box *item);
-static void grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit *gap_io);
+static int grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit *gap_io);
 static int grid_subgrid_axis(const struct layout_box *box, int columns);
 static int grid_percent_below(const struct layout_box *box, int depth);
 static int grid_hint_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
@@ -988,8 +988,12 @@ grid_layout(
 
 	/* The rows' heights from the items. */
 	began = layout_profile_start(profile);
-	grid_size_rows(tree, box, &grid, &row_gap);
+	error = grid_size_rows(tree, box, &grid, &row_gap);
 	layout_profile_add(profile, LAYOUT_PROFILE_ROWS, began);
+	if (error != 0) {
+		grid_release(&grid);
+		return error;
+	}
 
 	/* An item whose height is a percentage of rows that were not fixed contributes to the columns by that height: the columns are resolved once more with the rows the first pass gave. */
 	if (box->grid_row_hint == NULL && tree->measuring == 0 && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
@@ -4892,7 +4896,7 @@ grid_row_space(
  * max-content constraint; a percentage row of such a grid is then sized
  * again against the height that gave.
  */
-static void
+static int
 grid_size_rows(
 	struct layout_tree *tree,
 	struct layout_box *box,
@@ -4928,18 +4932,16 @@ grid_size_rows(
 	/* The column of heights (none when the grid has no rows). */
 	grid->intrinsic_height = -1;
 	grid->rows = calloc((size_t)grid->row_count + 1U, sizeof(*grid->rows));
-	if (grid->rows == NULL) {
-		grid->row_count = 0;
-		return;
-	}
+	if (grid->rows == NULL)
+		return ENOMEM;
 	if (grid->row_count == 0)
-		return;
+		return 0;
 
 	/* A subgrid has the tracks its parent gave it. */
 	if (box->subgrid_rows != NULL) {
 		for (row = 0; row < grid->row_count && row < box->subgrid_row_span; row++)
 			grid->rows[row] = box->subgrid_rows[row];
-		return;
+		return 0;
 	}
 
 	/* The room: the definite height, or the container's minimum and maximum. */
@@ -4965,7 +4967,7 @@ grid_size_rows(
 		free(list.entries);
 		free(tracks);
 		free(items);
-		return;
+		return ENOMEM;
 	}
 	for (index = 0; index < list.count; index++) {
 		items[index].start = list.entries[index].start;
@@ -5035,10 +5037,11 @@ grid_size_rows(
 	free(list.entries);
 	free(tracks);
 	free(items);
-	if (error != 0) {
-		for (row = 0; row < grid->row_count; row++)
-			grid->rows[row] = 0;
-	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every row has its height. */
+	return 0;
 }
 
 /* Tells whether a box has a grid container under it (walked without recursion). */
