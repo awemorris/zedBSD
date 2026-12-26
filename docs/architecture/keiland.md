@@ -355,7 +355,7 @@ it, canceling `mousemove` does not.
   under a point of the page.
 - **Where nothing begins**, the existing selection is kept: on a link, a
   draggable element, an image, a canvas, a video, a control, an iframe's frame,
-  in a shadow tree, and on text whose own computed `user-select` is `none` outside an editing
+  and on text whose own computed `user-select` is `none` outside an editing
   host. A press on a text field empties the document's selection; the field
   has its own. An editing host whose focus the page's listeners took away gets
   no caret.
@@ -365,7 +365,9 @@ it, canceling `mousemove` does not.
   outside the view is taken to the view's edge.
 - **Boundaries**: a selection stays in the document it began in. One that began
   in an editing host ends at the host's edge; one that began outside stops
-  before or after a host or a shadow host it would end in. An island (an
+  before or after a host or a shadow host it would end in; one that began in a
+  shadow tree stays in that tree, and a drag that leaves it stops at the
+  tree's (or the edited host's) start or end. An island (an
   element not edited inside the edited content, as a chip or a mention) is
   taken whole or not at all: a drag from the content stops before or after it,
   and one that began in it stops at its start or end.
@@ -390,6 +392,18 @@ it, canceling `mousemove` does not.
   ends at its last character, without the line break after it. Right of a
   line's end a second press takes the last word. A finger's tap counts one
   press.
+- **Shadow trees**: a document has one selection, whose two ends are always in
+  one tree of it (the document's or a shadow tree's), so pointer, keys, IME,
+  copy and painting work in a shadow tree as in the document. What a script
+  sees depends on the tree it asks: `document.getSelection()` shows a selection
+  in a shadow tree as collapsed before the shadow host (its `type` and
+  `toString()` are those of the selection; a node or place of a shadow tree is
+  never given, a script's own included); `shadowRoot.getSelection()` shows the
+  selection in its tree and in the shadow trees inside it (retargeted there),
+  and nothing outside it; `getComposedRanges({shadowRoots})` gives the ends in
+  the roots named, the others moved to their hosts. `InputEvent.getTargetRanges()`
+  gives its range only during the dispatch and only to a listener that may see
+  where the range starts.
 - **Cost**: without a press held, a move adds no work; a view on its own
   threads merges the moves that wait, so a drag changes the selection once for
   them.
