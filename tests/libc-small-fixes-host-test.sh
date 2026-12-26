@@ -57,6 +57,10 @@ add "$SRC/xsi-process.c" '^ftok[(]' 1
 add "$SRC/wide-extra.c" '^uchar32_internal_state[(]' 1
 add "$SRC/wide-extra.c" '^mbrtoc32[(]' 1
 add "$SRC/wide-extra.c" '^c32rtomb[(]' 1
+add "$SRC/account.c" '^account_read_line[(]$' 1
+add "$SRC/account.c" '^split_fields[(]$' 1
+add "$SRC/account.c" '^shadow_number[(]$' 1
+add "$SRC/account.c" '^shadow_expire[(]$' 1
 add "$SRC/account.c" '^getspnam_r[(]$' 1
 
 # The memory streams: memstream.c over the zedBSD headers, with funopen and the

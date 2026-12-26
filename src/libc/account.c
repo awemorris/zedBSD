@@ -27,18 +27,12 @@
 #define ACCOUNT_LINE_INITIAL 256U
 #define ACCOUNT_GROUP_MAX 16
 
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
-#define ACCOUNT_THREAD_LOCAL _Thread_local
-#else
-#define ACCOUNT_THREAD_LOCAL
-#endif
-
 /*
  * One growable decoding buffer backing the non-reentrant account lookups.
  *
- * Each thread keeps one instance per database (or one process-wide instance
- * when TLS is disabled).  It starts empty, allocates ACCOUNT_RESULT_MAX bytes
- * on first use, doubles only on ERANGE, and is released on thread exit.
+ * Each thread keeps one instance per database.  It starts empty, allocates
+ * ACCOUNT_RESULT_MAX bytes on first use, doubles only on ERANGE, and is
+ * released on thread exit.
  */
 struct account_buffer {
 	char *data;
@@ -47,12 +41,12 @@ struct account_buffer {
 
 static pthread_mutex_t account_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *passwd_stream, *group_stream, *shadow_stream;
-static ACCOUNT_THREAD_LOCAL struct passwd passwd_result;
-static ACCOUNT_THREAD_LOCAL struct group group_result;
-static ACCOUNT_THREAD_LOCAL struct spwd shadow_result;
-static ACCOUNT_THREAD_LOCAL struct account_buffer passwd_buffer;
-static ACCOUNT_THREAD_LOCAL struct account_buffer group_buffer;
-static ACCOUNT_THREAD_LOCAL struct account_buffer shadow_buffer;
+static _Thread_local struct passwd passwd_result;
+static _Thread_local struct group group_result;
+static _Thread_local struct spwd shadow_result;
+static _Thread_local struct account_buffer passwd_buffer;
+static _Thread_local struct account_buffer group_buffer;
+static _Thread_local struct account_buffer shadow_buffer;
 
 void __account_thread_exit(void);
 static int account_buffer_grow(struct account_buffer *buf);

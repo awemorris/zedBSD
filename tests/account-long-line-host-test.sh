@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds tests/account-long-line-host-test.c with src/libc/account.c in both
-# TLS-enabled (multithreaded) and non-TLS (process-wide) configurations, and
-# runs both under ASan + UBSan (+ LSan).
+# Builds tests/account-long-line-host-test.c with src/libc/account.c as a
+# static-style build (no special TLS macro required) and runs it under
+# ASan + UBSan (+ LSan).
 #
 #   sh tests/account-long-line-host-test.sh [SRC [WORKDIR]]
 #
@@ -30,26 +30,14 @@ fi
 
 SAN="-O1 -g -Wall -Wextra -Werror -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all"
 
-# 1. TLS-enabled multithreaded build (tests thread-exit cleanup and key destructor).
-# shellcheck disable=SC2086
-"$CC" $SAN "$nonnull_warn" -DKERN_STATIC_TLS $rename \
-	-Dfopen=test_fopen -Dsetgroups=test_setgroups -Dmalloc=test_malloc -Drealloc=test_realloc \
-	-include stdint.h -include stdio.h -include stdlib.h -I"$ROOT/src/libc" \
-	-c "$SRC" -o "$WORK/account-tls.o"
-# shellcheck disable=SC2086
-"$CC" $SAN -DTEST_WITH_THREADS -pthread \
-	"$ROOT/tests/account-long-line-host-test.c" "$WORK/account-tls.o" \
-	-o "$WORK/account-long-line-tls-test"
-TMPDIR="$WORK" timeout 60 "$WORK/account-long-line-tls-test"
-
-# 2. Non-TLS build (ACCOUNT_THREAD_LOCAL empty: process-wide buffers).
+# Static-style build without any conditional TLS macro; account.c uses _Thread_local directly.
 # shellcheck disable=SC2086
 "$CC" $SAN "$nonnull_warn" $rename \
 	-Dfopen=test_fopen -Dsetgroups=test_setgroups -Dmalloc=test_malloc -Drealloc=test_realloc \
 	-include stdint.h -include stdio.h -include stdlib.h -I"$ROOT/src/libc" \
-	-c "$SRC" -o "$WORK/account-notls.o"
+	-c "$SRC" -o "$WORK/account.o"
 # shellcheck disable=SC2086
-"$CC" $SAN -pthread \
-	"$ROOT/tests/account-long-line-host-test.c" "$WORK/account-notls.o" \
-	-o "$WORK/account-long-line-notls-test"
-TMPDIR="$WORK" timeout 60 "$WORK/account-long-line-notls-test"
+"$CC" $SAN -DTEST_WITH_THREADS -pthread \
+	"$ROOT/tests/account-long-line-host-test.c" "$WORK/account.o" \
+	-o "$WORK/account-long-line-host-test"
+TMPDIR="$WORK" timeout 60 "$WORK/account-long-line-host-test"

@@ -662,25 +662,58 @@ worker_many_cycles(
 	return NULL;
 }
 
-/* Exercises thread-exit cleanup after key destructors and across many thread cycles. */
+static void *
+worker_other_thread_exit(
+	void *arg)
+{
+	struct passwd *pw;
+
+	(void)arg;
+	pw = zed_getpwnam("u65536b");
+	if (pw == NULL || pw->pw_uid != 1004U)
+		return (void *)1;
+	__account_thread_exit();
+	return NULL;
+}
+
+/* Exercises thread-exit cleanup after key destructors, cross-thread isolation, and many cycles. */
 static void
 test_thread_exit_cleanup(
 	void)
 {
-	char *pw_line;
+	char *pw_line_a;
+	char *pw_line_b;
+	char *pw_both;
 	char *gr_line;
 	char *sp_line;
+	struct passwd *pw_a;
 	pthread_t tid;
 	void *ret;
 	int i;
 	int all_ok;
 
-	pw_line = build_passwd_line(65536U, "u65536", 1003U, 1);
+	pw_line_a = build_passwd_line(65536U, "u65536", 1003U, 1);
+	pw_line_b = build_passwd_line(65536U, "u65536b", 1004U, 1);
+	pw_both = (char *)malloc(strlen(pw_line_a) + strlen(pw_line_b) + 1U);
+	strcpy(pw_both, pw_line_a);
+	strcat(pw_both, pw_line_b);
 	gr_line = build_group_line(65536U, "g65536", 3003U, "alice", 1);
 	sp_line = build_shadow_line(65536U, "s65536", 1);
-	set_passwd_str(pw_line);
+	set_passwd_str(pw_both);
 	set_group_str(gr_line);
 	set_shadow_str(sp_line);
+
+	/* Thread A holds a getpwnam result while thread B calls getpwnam and exits. */
+	pw_a = zed_getpwnam("u65536");
+	check("thread A gets u65536 before thread B runs",
+	      pw_a != NULL && pw_a->pw_uid == 1003U && strcmp(pw_a->pw_name, "u65536") == 0);
+	pthread_create(&tid, NULL, worker_other_thread_exit, NULL);
+	pthread_join(tid, &ret);
+	check("thread B lookup and exit succeeds", ret == NULL);
+	check("thread A result stays valid after thread B exits",
+	      pw_a != NULL && pw_a->pw_uid == 1003U &&
+	      strcmp(pw_a->pw_name, "u65536") == 0 &&
+	      strcmp(pw_a->pw_shell, "/bin/sh") == 0);
 
 	/* Key destructor calling getpwnam on a 64 KiB line before __account_thread_exit(). */
 	dtor_lookup_ok = 0;
@@ -700,7 +733,9 @@ test_thread_exit_cleanup(
 	}
 	check("32 thread create/exit cycles with 64KiB buffers succeed", all_ok == 1);
 
-	free(pw_line);
+	free(pw_line_a);
+	free(pw_line_b);
+	free(pw_both);
 	free(gr_line);
 	free(sp_line);
 }
