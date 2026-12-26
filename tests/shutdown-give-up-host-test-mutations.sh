@@ -406,7 +406,9 @@ mutate spare-at-boot "$LIMIT" 's/(\t\tspare = NULL;\n)(\}\n)/$1\telse\n\t\tkern_
 mutate round-files-kept "$LIMIT" 's/\tatomic_u64_store_release\(&round_files, 0\);\n//' \
     pass:notice-tries objects:notice-tries
 # A clock set back is not looked for.
-mutate clock-unchecked "$LIMIT" 's/if \(now > first\)/if (now != first)/' \
+mutate clock-unchecked "$LIMIT" 's/(counts none\. \*\/\n\tfirst = atomic_u64_load_acquire\(&first_started\);\n\tseconds = 0;\n\t)if \(now > first\)/$1if (now != first)/' \
+    pass:notice-clock
+mutate retry-clock-unchecked "$LIMIT" 's/(now = clock_ticks\(\);\n\tfirst = atomic_u64_load_acquire\(&first_started\);\n\tseconds = 0;\n\t)if \(now > first\)/$1if (now != first)/' \
     pass:notice-clock
 # Nothing is said while nothing is written.
 mutate silent-idle "$LIMIT" 's/\t\tdoing = "trying to write";\n/\t\treturn;\n/' \

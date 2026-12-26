@@ -2009,6 +2009,11 @@ notice_clock(void)
 
 	CHECK(notice_lines == 1);
 	CHECK(strstr(notice_line[0], "after 0 s: 0 KiB written;") != NULL);
+
+	/* The line after a failed try counts none either. */
+	now_ms = 500;
+	shutdown_limit_retry();
+	CHECK(notice_lines == 2 && strstr(notice_line[1], "after 0 s, this try wrote 0 KiB;") != NULL);
 }
 
 /* After each try the files left are those of that try alone. */
