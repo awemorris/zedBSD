@@ -182,6 +182,8 @@ heap_space_destroy(
  * the young region that go with them:
  *
  * VM_GC_MOVE=n: a copy at every n-th allocation, with the old places poisoned.
+ * It tenures only what does not fit the half, whatever VM_GC_AGE says: a run
+ * that is to tenure much sets VM_GC_YOUNG small and VM_GC_AGE=1, without it.
  * VM_GC_VERIFY=1 or 2: a check around each collection, which ends the program
  * at an error or reports it.
  * VM_GC_BODIES=n: the fixed cells freed at every n-th place that may, and
@@ -970,7 +972,7 @@ space_place_last(
 
 		/* Asks again after each. */
 		do {
-			given = heap_kept_give(space);
+			given = heap_kept_give(space, bytes);
 			if (!given)
 				return NULL;
 

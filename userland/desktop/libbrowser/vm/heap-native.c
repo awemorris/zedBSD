@@ -14,9 +14,10 @@
  *
  * Nothing here collects.  A shared body refers to its object as to any value,
  * and either may outlive the other's use: it is freed when a marking has not
- * reached it.  An owned body dies with its object, which alone refers to it.
- * Its own reference back is weak: whoever moves or replaces the object
- * corrects it.  So that the bodies of the many objects that die young need
+ * reached it.  The collector visits that reference itself (heap_native_visit),
+ * so that no class can forget it.  An owned body dies with its object, which
+ * alone refers to it.  Its own reference back is weak: whoever moves or
+ * replaces the object corrects it.  So that the bodies of the many objects that die young need
  * not wait for a marking, the owned bodies whose object is young are in a
  * list, and after a copy those whose object was not copied are finalized and
  * freed (heap_native_settle).
@@ -53,6 +54,8 @@ vm_native_new(
 	int error;
 
 	assert((class->cell.flags & VM_CELL_NATIVE) != 0U);
+	assert(class->cell.weak == NULL);
+	assert(class->cell.visit != NULL || (class->cell.flags & VM_CELL_LEAF) != 0U);
 	assert(bytes >= sizeof(*native));
 
 	/* The body is a fixed cell, whose type the class begins with. */
@@ -65,7 +68,6 @@ vm_native_new(
 	if ((class->flags & VM_NATIVE_ALWAYS) == 0U)
 		return native;
 
-	assert(class->cell.visit != NULL);
 	assert((class->flags & VM_NATIVE_OWNED) == 0U);
 
 	/* A place in the list of those that every copy visits. */
@@ -88,12 +90,12 @@ vm_native_new(
 }
 
 /*
- * Ties a body to the object that shows it: one made just before, or the one
- * that replaces the body's.
+ * Ties a body to the object that shows it, or to the one that replaces the
+ * body's.
  *
  * It never collects and cannot fail.  Every tie of an owned body takes the
- * place that vm_native_room promised for it before the object was made,
- * whether the body needs one or not.
+ * place that vm_native_room promised for it, whether the body needs one or
+ * not.
  */
 void
 vm_native_tie(
@@ -114,10 +116,9 @@ vm_native_tie(
 	head->body.native = native;
 	object->gc |= VM_GC_NATIVE;
 
-	/* A shared body keeps its object, by a store like any other. */
+	/* A shared body keeps its object, by a store like any other: one of a class without slots is listed here for the first time. */
 	class = native_class(native);
 	if ((class->flags & VM_NATIVE_OWNED) == 0U) {
-		assert((class->cell.flags & VM_CELL_LEAF) == 0U);
 		vm_write(heap, native, &native->object, vm_value_cell(object));
 		return;
 	}
@@ -128,12 +129,18 @@ vm_native_tie(
 	assert(space->owned_room != 0U);
 	space->owned_room--;
 
-	/* Without a young object it is freed with the other fixed cells; one that is listed stays where it is. */
+	/* What was stored in the body before is told of here, under the name of an object that may have been tenured since it was made. */
 	young = vm_cell_is_young(heap, object);
-	if (!young || (native->cell.gc & VM_GC_OWNED_LISTED) != 0U)
+	if (!young) {
+		heap_remember_cell(space, object);
+		return;
+	}
+
+	/* It is freed after the copy that leaves the object behind; one that is listed for that stays where it is. */
+	if ((native->cell.gc & VM_GC_OWNED_LISTED) != 0U)
 		return;
 
-	/* After the copy in which the object dies young, it is freed too. */
+	/* The place was promised. */
 	assert(space->owned.count < space->owned.capacity);
 	space->owned.items[space->owned.count] = native;
 	space->owned.count++;
@@ -251,7 +258,7 @@ vm_native_write(
 		return;
 	}
 
-	/* An owned one without an object is about to be tied to one made just before, which the next copy visits in any case. */
+	/* An owned one without an object is about to be tied, which has the next copy visit it. */
 	if (native->object == VM_VALUE_EMPTY) {
 		*slot = value;
 		return;
@@ -259,6 +266,32 @@ vm_native_write(
 
 	/* The object stands for its body. */
 	vm_write(heap, vm_value_as_cell(native->object), slot, value);
+}
+
+/*
+ * Visits the slots of a body: its object, if it is a shared one, and those of
+ * its class.  Both collections visit a body by this alone.
+ *
+ * An owned body is visited together with its object, which it does not keep.
+ */
+void
+heap_native_visit(
+	struct vm_visitor *visitor,
+	struct vm_native *native)
+{
+	const struct vm_native_class *class;
+
+	/* The object is no matter of the class, not even of one without slots. */
+	class = native_class(native);
+	if ((class->flags & VM_NATIVE_OWNED) == 0U)
+		vm_visit_value(visitor, &native->object);
+
+	/* The class's own. */
+	if ((class->cell.flags & VM_CELL_LEAF) != 0U)
+		return;
+
+	/* It visits a body that is all zero, too. */
+	class->cell.visit(visitor, &native->cell);
 }
 
 /*
@@ -396,7 +429,7 @@ native_list_room(
 
 	/* Asks again after each piece, until nothing is left to give up. */
 	do {
-		given = heap_kept_give(space);
+		given = heap_kept_give(space, bytes);
 		if (!given)
 			return ENOMEM;
 

@@ -823,15 +823,12 @@ root_visit_always(
 	struct vm_visitor *visitor)
 {
 	const struct heap_list *always;
-	struct vm_cell *cell;
 	size_t index;
 
-	/* Each is visited by its class, whose type its cell has. */
+	/* The object of each, and the slots of its class. */
 	always = &heap_space_of(visitor->heap)->always;
-	for (index = 0; index < always->count; index++) {
-		cell = always->items[index];
-		cell->type->visit(visitor, cell);
-	}
+	for (index = 0; index < always->count; index++)
+		heap_native_visit(visitor, always->items[index]);
 }
 
 /* Marks the part of a large cell that slot begins in, or every part when the slot is not in the cell or NULL. */

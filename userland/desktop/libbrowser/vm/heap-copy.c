@@ -43,6 +43,7 @@
 #define COPY_LIST_KEPT		((size_t)4096U)
 
 /* Forward declarations. */
+static struct vm_cell *copy_find(const struct heap_space *space, struct vm_cell *cell, struct vm_cell **unmoved);
 static void copy_remembered(struct vm_visitor *visitor);
 static void copy_all_old(struct vm_visitor *visitor);
 static void copy_fixed(struct heap_space *space, struct vm_cell *cell, void *context);
@@ -100,6 +101,7 @@ heap_copy(
 	(void)heap_copy_drain(&visitor);
 	heap_weak_copied(&visitor);
 	assert(space->to_scan == space->to_next && space->promoted == NULL);
+	assert(space->weak_tables == NULL);
 
 	/* The bodies whose object was left behind, while the other half still tells which were not. */
 	heap_native_settle(space, 1);
@@ -113,7 +115,8 @@ heap_copy(
  * Moves the young cell a slot refers to, unless it was moved before, and
  * writes its new address in the slot.
  *
- * The slot of a stale object gets the object in use instead.  Notes in the
+ * The slot of a stale object gets what replaced it instead: the object in use,
+ * or a stale one that is not young, whose own slot leads on.  Notes in the
  * visitor when the cell is young still.
  */
 void
@@ -122,7 +125,6 @@ heap_copy_value(
 	vm_value *slot)
 {
 	struct heap_space *space;
-	const struct vm_object_head *object;
 	struct vm_cell *first;
 	struct vm_cell *cell;
 	struct vm_cell *made;
@@ -138,34 +140,10 @@ heap_copy_value(
 		return;
 	}
 
-	/* Follows the objects that were replaced to a cell that was moved, or is moved now, or does not move. */
-	cell = first;
-	for (;;) {
-		/* The type is all there is to read of a cell that was moved. */
-		if (((uintptr_t)cell->type & 1U) != 0U) {
-			made = (struct vm_cell *)((uintptr_t)cell->type - 1U);
-			break;
-		}
-
-		/* The object in use, or another cell. */
-		if ((cell->gc & VM_GC_STALE) == 0U) {
-			made = copy_cell(space, cell);
-			break;
-		}
-
-		/* What replaced it is young too, or stays where it is. */
-		object = (const struct vm_object_head *)(const void *)cell;
-		cell = vm_value_as_cell(object->link.newer);
-		young = vm_cell_is_young(visitor->heap, cell);
-		if (!young) {
-			made = cell;
-			break;
-		}
-
-		/* The half has no stale object, and nothing that a young one refers to is there before it is copied. */
-		done = copy_is_done(space, cell);
-		assert(!done);
-	}
+	/* The cell was moved, or is moved now, or does not move. */
+	made = copy_find(space, first, &cell);
+	if (made == NULL)
+		made = copy_cell(space, cell);
 
 	/* The next slot with this stale object finds the end in one step. */
 	if (((uintptr_t)first->type & 1U) == 0U)
@@ -178,6 +156,91 @@ heap_copy_value(
 	young = vm_cell_is_young(visitor->heap, made);
 	if (young)
 		visitor->young = 1;
+}
+
+/*
+ * Tells whether the cell a value refers to has been reached by the copy that
+ * runs, and stores in now the value that refers to it from here on; now is
+ * VM_VALUE_EMPTY when it was not reached.
+ *
+ * It moves and visits nothing.  A cell that is not young counts as reached,
+ * and so does a value that refers to no cell: both are stored as they are.
+ */
+int
+heap_copy_find(
+	const struct heap_space *space,
+	vm_value value,
+	vm_value *now)
+{
+	struct vm_cell *cell;
+	struct vm_cell *made;
+	int young;
+	int done;
+
+	/* A copy leaves everything else where it is. */
+	*now = value;
+	young = vm_value_is_young((const struct vm_heap *)(const void *)space, value);
+	if (!young)
+		return 1;
+
+	/* The value may have been corrected already. */
+	cell = vm_value_as_cell(value);
+	done = copy_is_done(space, cell);
+	if (done)
+		return 1;
+
+	/* It is where a slot of a cell that was visited would refer to. */
+	made = copy_find(space, cell, &cell);
+	if (made != NULL) {
+		*now = vm_value_cell(made);
+		return 1;
+	}
+
+	/* Nothing that was visited so far refers to it. */
+	*now = VM_VALUE_EMPTY;
+	return 0;
+}
+
+/*
+ * Follows the objects that were replaced, from a young cell that is not in the
+ * half the copy fills, to where a slot that refers to it has to lead.
+ *
+ * Returns the new place of a cell that was moved, or a cell that does not
+ * move; or NULL, with the cell that was not moved so far in unmoved.
+ */
+static struct vm_cell *
+copy_find(
+	const struct heap_space *space,
+	struct vm_cell *cell,
+	struct vm_cell **unmoved)
+{
+	const struct vm_object_head *object;
+	int young;
+	int done;
+
+	/* A replaced object leads to one that was made later, so that this ends. */
+	for (;;) {
+		/* The type is all there is to read of a cell that was moved. */
+		*unmoved = cell;
+		if (((uintptr_t)cell->type & 1U) != 0U)
+			return (struct vm_cell *)((uintptr_t)cell->type - 1U);
+
+		/* The object in use, or another cell. */
+		if ((cell->gc & VM_GC_STALE) == 0U)
+			return NULL;
+
+		/* What replaced it is young too, or stays where it is. */
+		object = (const struct vm_object_head *)(const void *)cell;
+		cell = vm_value_as_cell(object->link.newer);
+		young = vm_cell_is_young((const struct vm_heap *)(const void *)space, cell);
+		if (!young)
+			return cell;
+
+		/* The half has no stale object, and nothing that a young one refers to is there before it is copied. */
+		done = copy_is_done(space, cell);
+		assert(!done);
+		(void)done;
+	}
 }
 
 /*
@@ -363,8 +426,14 @@ copy_contents(
 {
 	const struct vm_cell_type *type;
 
-	/* There is none. */
+	/* A shared body has its object besides the slots of its class, and nothing goes with it. */
 	type = cell->type;
+	if ((type->flags & VM_CELL_NATIVE) != 0U) {
+		heap_native_visit(visitor, (struct vm_native *)(void *)cell);
+		return;
+	}
+
+	/* There is none. */
 	if ((type->flags & VM_CELL_LEAF) != 0U)
 		return;
 
@@ -425,8 +494,8 @@ copy_rest(
 
 	/* An owned body goes with its object, under the name of that. */
 	native = copy_owned(cell);
-	if (native != NULL && native->cell.type->visit != NULL)
-		native->cell.type->visit(visitor, &native->cell);
+	if (native != NULL)
+		heap_native_visit(visitor, native);
 
 	/* The ephemerons of a table wait until it is known which keys live. */
 	if (cell->type->weak != NULL)

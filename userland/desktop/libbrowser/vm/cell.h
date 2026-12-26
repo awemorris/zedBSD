@@ -98,7 +98,7 @@ struct vm_weak_table_type;
 /* The flags of a type: the cell begins with struct vm_object_head. */
 #define VM_CELL_OBJECT		0x1U
 
-/* The cell refers to nothing, and the type has no visit. */
+/* The cell refers to nothing, and the type has no visit; a shared body refers to its object all the same. */
 #define VM_CELL_LEAF		0x2U
 
 /* The cell is a body, and the type begins its struct vm_native_class. */
@@ -227,8 +227,10 @@ struct vm_weak {
  * work on a body that is all zero after the header.  The flags of cell have
  * VM_CELL_NATIVE; flags are the VM_NATIVE_ ones.
  *
- * The visit of a shared body visits object with its other slots, so that a
- * class whose bodies have an object is a leaf only when they are owned.
+ * The visit of cell visits the slots of the class alone, and not object: that
+ * one the collector visits, or keeps right, for every body.  A class without
+ * slots is a leaf, whether its bodies have an object or not.  A body has no
+ * ephemerons: the weak of cell is NULL.
  */
 struct vm_native_class {
 	struct vm_cell_type cell;
@@ -312,6 +314,11 @@ extern const vm_value vm_null_slot;
  * and its gc word; what follows the header is indeterminate, and the caller
  * writes all of it before anything that may collect.
  *
+ * The size in the header may be up to 15 bytes more than was asked for, and may
+ * grow when the cell moves; nothing says what is in those.  How many slots a
+ * cell has, for its visit as for its owner, is told by a field of its own and
+ * never by that size.
+ *
  * Returns NULL without memory.  Either may collect first; the second keeps
  * the count values from first on through that, for a caller that has not
  * pinned them.
@@ -349,20 +356,26 @@ void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
  * Makes a body of bytes bytes without an object, all zero after the header, or
  * reports NULL.  It never collects.
  *
- * A shared body is in the remember set from the start like any fixed cell.  An
- * owned one never is: it is tied to an object made just before, which the next
- * copy visits together with it.  Between its making and its tie nothing may
- * collect, for a collection frees an owned body without an object; what is in
- * it and takes a collection to make is made before the object, or stored after
- * the tie.
+ * A shared body is in the remember set from the start like any fixed cell,
+ * but for one that every copy visits anyway, and one of a class without slots,
+ * which the tie to a young object puts there.
+ *
+ * An owned one never is in the set: the collections visit it together with its
+ * object.  Between its making and its tie nothing may collect, for a copy does
+ * not find the slots of an owned body without an object, and a marking frees
+ * it; what is in it and takes a collection to make is made before the body, or
+ * stored after the tie.
  */
 struct vm_native *vm_native_new(struct vm_heap *heap, const struct vm_native_class *class, size_t bytes);
 
 /*
- * Ties a body to the object that shows it: one made just before, or the one
- * that replaces the body's.  It never collects and cannot fail; for an owned
- * body, and for no other, vm_native_room made its place before the object was
- * made.
+ * Ties a body to the object that shows it, or to the one that replaces the
+ * body's, which becomes stale only after that.  It never collects and cannot
+ * fail; for an owned body, and for no other, vm_native_room made its place
+ * before.
+ *
+ * The object may be of any age.  A collection may have come since it was made,
+ * if a pin or another slot kept it and says where it is now.
  */
 void vm_native_tie(struct vm_heap *heap, struct vm_native *native, struct vm_cell *object);
 

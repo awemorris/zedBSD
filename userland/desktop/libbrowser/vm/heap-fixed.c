@@ -59,6 +59,7 @@ _Static_assert(sizeof(fixed_sizes) / sizeof(fixed_sizes[0]) == HEAP_FIXED_CLASSE
 _Static_assert(HEAP_FIXED_MOST == 8192U && HEAP_FIXED_BLOCK >= 4U * HEAP_FIXED_MOST, "a block has room for some cells of the largest size");
 
 /* Forward declarations. */
+static int fixed_empty_give(struct heap_space *space);
 static int fixed_unlisted(const struct vm_cell_type *type);
 static unsigned fixed_class(size_t bytes);
 static void *fixed_memory(struct heap_space *space, size_t bytes, int block);
@@ -332,25 +333,45 @@ heap_kept_bytes(
 }
 
 /*
- * Gives back one piece of the memory the heap has and does not use, for
- * memory that is needed more: a chunk kept for a copy, which asks for one
- * again, and when there is none an empty block of fixed cells.
+ * Gives back one piece of the memory the heap has and does not use, for bytes
+ * bytes that are needed more: an empty block of fixed cells when that is
+ * enough, or else a chunk kept for a copy, which asks for one again; and when
+ * there is none of the one, the other.
  *
  * Returns 1, or 0 when there is nothing to give.
  */
 int
 heap_kept_give(
-	struct heap_space *space)
+	struct heap_space *space,
+	size_t bytes)
 {
-	unsigned class;
 	int given;
 
 	/* A chunk is the most memory. */
-	given = heap_spare_give(space);
-	if (given)
-		return 1;
+	given = 0;
+	if (bytes > HEAP_FIXED_BLOCK)
+		given = heap_spare_give(space);
 
-	/* The empty block of any size will do. */
+	/* A block is enough for a block, or is all there is. */
+	if (!given)
+		given = fixed_empty_give(space);
+
+	/* A chunk for a small request, when no block is empty. */
+	if (!given)
+		given = heap_spare_give(space);
+
+	/* Nothing was given when everything the heap has is in use. */
+	return given;
+}
+
+/* Gives back an empty block of cells of any size, if there is one, which it reports. */
+static int
+fixed_empty_give(
+	struct heap_space *space)
+{
+	unsigned class;
+
+	/* Each size keeps one at most. */
 	for (class = 0; class < HEAP_FIXED_CLASSES; class++) {
 		if (space->block_empty[class] != NULL) {
 			fixed_block_free(space, space->block_empty[class]);
@@ -359,7 +380,7 @@ heap_kept_give(
 		}
 	}
 
-	/* Everything the heap has is in use. */
+	/* Every block has a cell. */
 	return 0;
 }
 
@@ -370,7 +391,7 @@ fixed_unlisted(
 {
 	const struct vm_native_class *class;
 
-	/* It refers to nothing. */
+	/* It refers to nothing; a body of such a class is listed when it is tied to an object. */
 	if ((type->flags & VM_CELL_LEAF) != 0U)
 		return 1;
 
@@ -434,7 +455,7 @@ fixed_memory(
 
 	/* Asks again after each piece, until nothing is left to give up. */
 	do {
-		given = heap_kept_give(space);
+		given = heap_kept_give(space, bytes);
 		if (!given)
 			return NULL;
 
