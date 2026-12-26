@@ -2136,13 +2136,15 @@ media_given(
 {
 	struct page *page;
 
-	/* The bytes move; the media is of its document's origin, its own response. */
+	/* The bytes move. */
 	page = media->page;
 	media->bytes = page->given.data;
 	media->length = page->given.length;
 	wb_buffer_init(&page->given);
 	page_given_release(page);
-	media->answered = 1;
+
+	/* Judged as an answer from its own location, as a fetched one: an opaque origin does not own it. */
+	media_note_origin_url(media, NULL, 0);
 
 	/* The engine reads them; nothing more is fetched. */
 	media_start_bytes(media);
@@ -3384,6 +3386,9 @@ media_sound_box(
 	error = img_bitmap_create(&media->bitmap, MEDIA_DEFAULT_WIDTH, MEDIA_DEFAULT_HEIGHT);
 	if (error != 0)
 		return 0;
+
+	/* Its size is not a picture's: a width alone does not give it a height. */
+	media->bitmap.no_ratio = 1;
 	media_sized_layout(media);
 
 	/* Succeeded: the box is there. */
@@ -3883,8 +3888,16 @@ media_present(
 {
 	int changed;
 
-	/* The stand-in, and the video's box, at the size the video came with. */
+	/* A sound's clear box gives way when pictures come after it (the element's next source is a video). */
+	if (media->bitmap.pixels != NULL && media->bitmap.layer == 0U && media->status.width > 0)
+		img_bitmap_release(&media->bitmap);
+
+	/* A sound alone has its box here too: the page of a presenter's media does not follow it in media_follow. */
 	changed = 0;
+	if (media->status.state != MEDIA_OPENING && media->status.state != MEDIA_FAILED)
+		changed = media_sound_box(media);
+
+	/* The stand-in, and the video's box, at the size the video came with. */
 	if (media->bitmap.width == 0 && media->status.width > 0 && media->status.height > 0) {
 		media->bitmap.width = media->status.width;
 		media->bitmap.height = media->status.height;

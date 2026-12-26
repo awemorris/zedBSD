@@ -756,6 +756,8 @@ as markup: the page makes its own small document with an `<img>`, or a
 fetch, and only that read is outside the page's `img-src`: another URL, a
 frame and a CORS request are fetched and judged as usual. A local sound or
 video file is read by the media element, not by the page.
+A response with no byte of a sound or a video gets a line of text alone, with no
+element that would ask for it again.
 
 ## libbrowser: canvas 2D
 

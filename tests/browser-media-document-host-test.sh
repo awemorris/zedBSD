@@ -1,9 +1,9 @@
 #!/bin/sh
 # Checks, on the Linux host, the documents made around a picture, a sound or
 # a video opened by itself: a local file and an HTTP response show an <img> or
-# a <video controls>, the response is asked for once, names from outside are
-# text only, what cannot be shown or played says so, and the page's img-src
-# still stops every other picture.  The media are made with the host's
+# a <video controls>, the response is asked for once (an empty one too), names
+# from outside are text only, what cannot be shown or played says so, and the
+# page's img-src still stops every other picture.  The media are made with the host's
 # ffmpeg.  Then builds
 # tests/browser-media-document-host-test.c with the engine's objects and runs
 # it against the same server.
@@ -135,6 +135,12 @@ PAGES = {
     "/view.wav": ({"Content-Type": "audio/wav"}, TONE),
     "/view.mp4": ({"Content-Type": "video/mp4"}, CLIP),
     "/framed.wav": ({"Content-Type": "audio/wav"}, TONE),
+    "/empty.mp4": ({"Content-Type": "video/mp4"}, b""),
+    "/empty.wav": ({"Content-Type": "audio/wav"}, b""),
+    "/empty-view.mp4": ({"Content-Type": "video/mp4"}, b""),
+    "/empty-post.html": ({"Content-Type": "text/html"},
+                         b"<!DOCTYPE html><form method=post action=/posted-empty></form>"
+                         b"<script>onload = function () { setTimeout(function () { document.forms[0].submit(); }, 10); };</script>"),
 }
 
 
@@ -159,6 +165,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.note()
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.path == "/posted-empty":
+            self.answer({"Content-Type": "video/mp4"}, b"")
+            return
         self.answer(IMG, RED)
 
     def do_GET(self):
@@ -335,6 +344,15 @@ dump media-percent "$base/%22%3E%3Cimg%20x.wav"
 player media-percent && [ "$(title media-percent)" = '"><img x.wav' ]
 result $? "a percent-encoded name of a sound is text"
 
+# A response with no byte of media: a message and no element, asked for once.
+for path in /empty.mp4 /empty.wav; do
+	id=empty$(echo "$path" | tr '/.' '--')
+	dump "$id" "$base$path"
+	grep -q 'This file cannot be played: empty\.' "$work/$id.dom" && ! grep -q '<video>$\|<pre>' "$work/$id.dom" &&
+	    [ "$(requests GET "$path")" -eq 1 ]
+	result $? "a message and one request for $path"
+done
+
 # Local media: found by the extension, also when nothing in the bytes says what they are.
 cp "$work/clip.mp4" "$work/$odd.mp4"
 cp "$work/red.png" "$work/broken-type.flac"
@@ -379,8 +397,14 @@ result "$status" "the C checks"
 result $? "no refused or given file was asked for"
 [ "$(requests GET /view.wav)" -eq 1 ] && [ "$(requests GET /view.mp4)" -eq 1 ]
 result $? "one request for each media of a view"
-! grep -q '^RANGE ' "$work/requests.log"
+! grep '^RANGE ' "$work/requests.log" | grep -v '?again ' | grep -q .
 result $? "no media was asked for in parts"
+[ "$(grep -c '^GET /clip\.mp4?again$' "$work/requests.log")" -ge 2 ]
+result $? "the video compared was fetched"
+[ "$(requests GET /empty-view.mp4)" -eq 1 ]
+result $? "one request for an empty media in a view"
+[ "$(requests POST /posted-empty)" -eq 1 ] && [ "$(requests GET /posted-empty)" -eq 0 ]
+result $? "one POST for a POST's empty media"
 [ "$(requests GET /back.png)" -eq 1 ]
 result $? "one request for the picture kept for Back"
 [ "$(requests POST /posted)" -eq 1 ] && [ "$(requests GET /posted)" -eq 0 ]

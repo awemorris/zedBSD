@@ -10,8 +10,10 @@
  * or a video opened by itself: the bytes of the response stand for one fetch,
  * only for the page's own document at its own location; the page's policies
  * judge every other one.  A sound or a video plays from those bytes, takes a
- * click on its controls and says so when it cannot be played.  The view keeps
- * such a page for Back.
+ * click on its controls (also where a presenter takes the pictures) and says so
+ * when it cannot be played; a canvas reads a video as it reads a fetched one.
+ * A response with no byte of media is not asked for again.  The view keeps a
+ * picture's page for Back.
  *
  *   browser-media-document-host-test PORT DIRECTORY
  *
@@ -24,6 +26,9 @@
 
 #include "page/page.h"
 #include "bind/bind.h"
+#include "net/net.h"
+#include "view/presenter.h"
+#include "view/video.h"
 #include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
 
@@ -57,6 +62,7 @@ static unsigned char media_bytes[262144];
 static void check(int condition, const char *what, const char *detail);
 static void read_picture(const char *directory);
 static struct page *open_page(const char *location, const char *policy);
+static void install_policy(struct page *page, const char *policy, const char *location);
 static const char *run(struct page *page, const char *script);
 static void expect(struct page *page, const char *script, const char *want, const char *what);
 static void test_policies(void);
@@ -71,6 +77,13 @@ static const char *pump_until_known(struct page *page);
 static struct dom_element *first_video(struct dom_node *node);
 static void test_sound(const char *policy);
 static void test_video(void);
+static void test_video_canvas(const char *policy, const char *want);
+static void test_presenter_sound(void);
+static void check_controls(struct page *page, const char *location);
+static void test_wide_sound(void);
+static void test_presenter_change(void);
+static void test_empty(const char *name, const char *type, const char *message);
+static void test_empty_view(const char *path);
 static void test_unplayable(void);
 static void test_local_sound(void);
 static void test_media_view(const char *name, int red);
@@ -109,6 +122,15 @@ main(
 	test_sound("sandbox allow-scripts; default-src 'none'");
 	test_sound("media-src 'none'");
 	test_video();
+	test_video_canvas("default-src 'none'", "red red");
+	test_video_canvas("sandbox allow-scripts; default-src 'none'", "SecurityError SecurityError");
+	test_presenter_sound();
+	test_wide_sound();
+	test_presenter_change();
+	test_empty("kept-empty.mp4", "video/mp4", "This file cannot be played: kept-empty.mp4 (video/mp4)");
+	test_empty("kept-empty.wav", "audio/wav", "This file cannot be played: kept-empty.wav (audio/wav)");
+	test_empty_view("empty-view.mp4");
+	test_empty_view("empty-post.html");
 	test_unplayable();
 	test_local_sound();
 	test_media_view("view.wav", 0);
@@ -162,7 +184,6 @@ open_page(
 	const char *policy)
 {
 	struct page *page;
-	char headers[256];
 	int error;
 
 	error = page_create(&page, stack_top);
@@ -170,14 +191,27 @@ open_page(
 		printf("FAIL: no page (%d)\n", error);
 		exit(2);
 	}
-	if (policy != NULL) {
-		snprintf(headers, sizeof(headers), "Content-Security-Policy: %s\r\n", policy);
-		error = page_policy_install(page->window, 200, headers, strlen(headers), location);
-		check(error == 0, "the policy installs", policy);
-	}
+	if (policy != NULL)
+		install_policy(page, policy, location);
 	error = page_load_bytes(page, picture, picture_length, location, "image/png", 9);
 	check(error == 0, "the picture's document loads", location);
 	return page;
+}
+
+/* Gives a page the policy of its response's headers, its sandbox first, as a load does. */
+static void
+install_policy(
+	struct page *page,
+	const char *policy,
+	const char *location)
+{
+	char headers[256];
+	int error;
+
+	snprintf(headers, sizeof(headers), "Content-Security-Policy: %s\r\n", policy);
+	page_sandbox_add(page, page_policy_sandbox(headers, strlen(headers)));
+	error = page_policy_install(page->window, 200, headers, strlen(headers), location);
+	check(error == 0, "the policy installs", policy);
 }
 
 /* Runs a script that writes its answer to document.title, and reports the title. */
@@ -225,6 +259,7 @@ test_policies(void)
 {
 	static const char *const policies[] = { "default-src 'none'", "img-src 'none'", "sandbox allow-scripts; default-src 'none'", NULL };
 	struct page *page;
+	const char *want;
 	char location[256];
 	char script[1024];
 	size_t index;
@@ -255,14 +290,17 @@ test_policies(void)
 		if (policies[index] != NULL)
 			expect(page, script, "0", "a request of another mode is judged");
 
-		/* A frame's document is judged by its own policy. */
+		/* A frame's document is judged by its own policy; a sandboxed page's frame is of another origin and closed to it. */
 		snprintf(script, sizeof(script),
 		    "var f = document.createElement('iframe'); document.body.appendChild(f); var d = f.contentDocument;"
-		    "var e = d.createElement('img'); e.src = '%s?frame-%zu'; d.body.appendChild(e);"
-		    "document.title = String(e.naturalWidth);",
+		    "if (d) { var e = d.createElement('img'); e.src = '%s?frame-%zu'; d.body.appendChild(e); }"
+		    "document.title = d ? 'frame ' + e.naturalWidth : 'closed';",
 		    location, index);
+		want = "frame 0";
+		if (policies[index] != NULL && strncmp(policies[index], "sandbox", 7) == 0)
+			want = "closed";
 		if (policies[index] != NULL)
-			expect(page, script, "0", "a frame's picture is judged");
+			expect(page, script, want, "a frame's picture is judged");
 
 		/* What document.open writes is judged too. */
 		snprintf(script, sizeof(script),
@@ -426,7 +464,6 @@ open_media(
 	const char *policy)
 {
 	struct page *page;
-	char headers[256];
 	int error;
 
 	error = page_create(&page, stack_top);
@@ -434,11 +471,8 @@ open_media(
 		printf("FAIL: no page (%d)\n", error);
 		exit(2);
 	}
-	if (policy != NULL) {
-		snprintf(headers, sizeof(headers), "Content-Security-Policy: %s\r\n", policy);
-		error = page_policy_install(page->window, 200, headers, strlen(headers), location);
-		check(error == 0, "the policy installs", policy);
-	}
+	if (policy != NULL)
+		install_policy(page, policy, location);
 	error = page_load_bytes(page, bytes, length, location, type, strlen(type));
 	check(error == 0, "the media's document loads", location);
 	return page;
@@ -495,14 +529,10 @@ static void
 test_sound(
 	const char *policy)
 {
-	const struct img_bitmap *bitmap;
-	struct dom_element *video;
 	struct page *page;
 	char location[256];
-	char paused[8];
 	const char *answer;
 	size_t length;
-	int took;
 
 	/* The page of the sound, opened from bytes of an address the server must never be asked for. */
 	length = read_media("tone.wav");
@@ -514,6 +544,22 @@ test_sound(
 	expect(page, "document.title = document.querySelector('video').duration > 0.5 ? 'long' : 'short'", "long", "the sound has its length");
 
 	/* The controls, drawn without a picture, take a click. */
+	check_controls(page, location);
+	page_destroy(page);
+}
+
+/* A sound's <video> has a box of the default size with controls a click works. */
+static void
+check_controls(
+	struct page *page,
+	const char *location)
+{
+	const struct img_bitmap *bitmap;
+	struct dom_element *video;
+	char paused[8];
+	const char *answer;
+	int took;
+
 	(void)page_layout(page, 400, 300);
 	video = first_video(&page->document->node);
 	check(video != NULL, "the page has a video element", location);
@@ -525,7 +571,245 @@ test_sound(
 	check(took == 1, "the click is taken", location);
 	answer = run(page, "document.title = String(document.querySelector('video').paused)");
 	check(strcmp(answer, paused) != 0, "the click plays or pauses", answer);
+}
+
+/* The same where a presenter takes a media's pictures, as in a window. */
+static void
+test_presenter_sound(void)
+{
+	struct view_presenter *presenter;
+	struct view_video *video;
+	struct page *page;
+	char location[256];
+	const char *answer;
+	size_t length;
+	int error;
+
+	error = view_video_create(&video);
+	if (error == 0)
+		error = view_presenter_start(video, &presenter);
+	if (error == 0)
+		error = page_create(&page, stack_top);
+	if (error != 0) {
+		printf("FAIL: no presenter (%d)\n", error);
+		exit(2);
+	}
+	page_set_video(page, video, 0);
+	length = read_media("tone.wav");
+	snprintf(location, sizeof(location), "http://127.0.0.1:%s/kept-presented.wav", port);
+	error = page_load_bytes(page, media_bytes, length, location, "audio/wav", 9);
+	check(error == 0, "the media's document loads", location);
+	answer = pump_until_known(page);
+	check(answer[0] >= '1' && strstr(answer, " 0 hidden") != NULL, "a sound plays with a presenter", answer);
+	check_controls(page, location);
+	view_presenter_stop(presenter);
 	page_destroy(page);
+	view_video_destroy(video);
+}
+
+/* A width alone leaves a sound's <video> the default height. */
+static void
+test_wide_sound(void)
+{
+	static const char html[] = "<!DOCTYPE html><body style=margin:0><video controls width=600 src=tone.wav></video>"
+	    "<video controls style='width:600px;height:auto' src=tone.wav></video><p hidden></p>";
+	static const char script[] = "var v = document.querySelectorAll('video'); document.title = [v[0].readyState > 0,"
+	    " v[1].readyState > 0, v[0].offsetWidth, v[0].offsetHeight, v[1].offsetWidth, v[1].offsetHeight].join(' ');";
+	struct page *page;
+	char path[1024];
+	const char *answer;
+	FILE *file;
+	int round;
+	int error;
+
+	snprintf(path, sizeof(path), "%s/wide.html", directory_path);
+	file = fopen(path, "wb");
+	if (file == NULL) {
+		printf("FAIL: no %s\n", path);
+		exit(2);
+	}
+	fputs(html, file);
+	fclose(file);
+	error = page_create(&page, stack_top);
+	if (error != 0) {
+		printf("FAIL: no page (%d)\n", error);
+		exit(2);
+	}
+	error = page_load_file(page, path);
+	check(error == 0, "the page of two sounds loads", path);
+	answer = "";
+	for (round = 0; round < MEDIA_ROUNDS; round++) {
+		if (page_layout(page, 800, 600) != 0 || page_paint(page) != 0)
+			break;
+		(void)page_checkpoint(page);
+		page_media_process(page);
+		(void)page_layout(page, 800, 600);
+		answer = run(page, script);
+		if (strncmp(answer, "true true ", 10) == 0)
+			break;
+		usleep(10000);
+	}
+	check(strcmp(answer, "true true 600 150 600 150") == 0, "a width alone gives a sound no other height", answer);
+	page_destroy(page);
+}
+
+/* Where a presenter takes the pictures, a video that follows a sound in the same element takes the box from its controls'. */
+static void
+test_presenter_change(void)
+{
+	static const char html[] = "<!DOCTYPE html><body style=margin:0><video controls src=tone.wav></video><p hidden></p>";
+	static const char size[] = "var v = document.querySelector('video'); document.title = v.offsetWidth + 'x' + v.offsetHeight;";
+	struct view_presenter *presenter;
+	struct view_video *video;
+	struct page *page;
+	char path[1024];
+	const char *answer;
+	FILE *file;
+	int round;
+	int error;
+
+	snprintf(path, sizeof(path), "%s/change.html", directory_path);
+	file = fopen(path, "wb");
+	if (file == NULL) {
+		printf("FAIL: no %s\n", path);
+		exit(2);
+	}
+	fputs(html, file);
+	fclose(file);
+	error = view_video_create(&video);
+	if (error == 0)
+		error = view_presenter_start(video, &presenter);
+	if (error == 0)
+		error = page_create(&page, stack_top);
+	if (error != 0) {
+		printf("FAIL: no presenter (%d)\n", error);
+		exit(2);
+	}
+	page_set_video(page, video, 0);
+	error = page_load_file(page, path);
+	check(error == 0, "the page of a sound loads", path);
+	answer = pump_until_known(page);
+	check(answer[0] >= '1', "the sound plays with a presenter", answer);
+	(void)page_layout(page, 400, 300);
+	expect(page, size, "300x150", "the sound has its box");
+
+	/* The video takes the sound's place. */
+	(void)run(page, "document.querySelector('video').src = 'clip.mp4';");
+	answer = "";
+	for (round = 0; round < MEDIA_ROUNDS; round++) {
+		if (page_layout(page, 400, 300) != 0 || page_paint(page) != 0)
+			break;
+		(void)page_checkpoint(page);
+		page_media_process(page);
+		(void)page_layout(page, 400, 300);
+		answer = run(page, size);
+		if (strcmp(answer, "160x120") == 0)
+			break;
+		usleep(10000);
+	}
+	check(strcmp(answer, "160x120") == 0, "the video has its own box", answer);
+	view_presenter_stop(presenter);
+	page_destroy(page);
+	view_video_destroy(video);
+}
+
+/*
+ * A canvas reads a video made from the response's bytes as it reads the same one fetched: both are the page's to read,
+ * or neither under a sandbox, whose origin is nobody's.
+ */
+static void
+test_video_canvas(
+	const char *policy,
+	const char *want)
+{
+	static const char draw[] = "document.title = [0, 1].map(function (i) {"
+	    " var c = document.createElement('canvas'); c.width = 160; c.height = 120; var x = c.getContext('2d');"
+	    " x.drawImage(document.querySelectorAll('video')[i], 0, 0, 160, 120);"
+	    " try { var d = x.getImageData(80, 60, 1, 1).data; return d[0] > 200 && d[1] < 60 ? 'red' : 'blank'; }"
+	    " catch (e) { return e.name; } }).join(' ');";
+	struct net_loader *loader;
+	struct page *page;
+	char location[256];
+	char script[512];
+	const char *answer;
+	size_t length;
+	int round;
+	int error;
+
+	error = net_loader_create(NULL, NULL, &loader);
+	if (error == 0)
+		error = page_create(&page, stack_top);
+	if (error != 0) {
+		printf("FAIL: no page with a loader (%d)\n", error);
+		exit(2);
+	}
+	page_set_loader(page, loader);
+	snprintf(location, sizeof(location), "http://127.0.0.1:%s/kept-canvas.mp4", port);
+	install_policy(page, policy, location);
+	length = read_media("clip.mp4");
+	error = page_load_bytes(page, media_bytes, length, location, "video/mp4", 9);
+	check(error == 0, "the media's document loads", location);
+	snprintf(script, sizeof(script),
+	    "var w = document.createElement('video'); w.src = 'http://127.0.0.1:%s/clip.mp4?again'; document.body.appendChild(w);",
+	    port);
+	(void)run(page, script);
+
+	/* Rounds until both videos have a picture to draw. */
+	answer = "";
+	for (round = 0; round < MEDIA_ROUNDS; round++) {
+		if (page_layout(page, 400, 300) != 0 || page_paint(page) != 0)
+			break;
+		(void)page_checkpoint(page);
+		net_loader_dispatch(loader);
+		page_media_process(page);
+		answer = run(page, draw);
+		if (strstr(answer, "blank") == NULL)
+			break;
+		usleep(10000);
+	}
+	check(strcmp(answer, want) == 0, "a canvas reads both videos the same way", answer);
+	page_destroy(page);
+	net_loader_destroy(loader);
+}
+
+/* A response with no byte of media gets the message alone, with no element to ask for it again. */
+static void
+test_empty(
+	const char *name,
+	const char *type,
+	const char *message)
+{
+	struct page *page;
+	char location[256];
+
+	snprintf(location, sizeof(location), "http://127.0.0.1:%s/%s", port, name);
+	page = open_media(location, type, "", 0, NULL);
+	expect(page, "var p = document.querySelector('p'); document.title = document.querySelectorAll('video').length + ' ' + p.hidden",
+	    "0 false", "an empty media has a message and no element");
+	expect(page, "document.title = document.querySelector('p').textContent", message, "the message names the empty file");
+	page_destroy(page);
+}
+
+/* A view asks for an empty media once, the response of a POST too (the script counts the requests). */
+static void
+test_empty_view(
+	const char *path)
+{
+	struct browser_view *view;
+	char location[256];
+	int round;
+	int error;
+
+	view = open_view();
+	snprintf(location, sizeof(location), "http://127.0.0.1:%s/%s", port, path);
+	error = browser_view_load(view, location);
+	check(error == 0, "the empty media's view opens", location);
+	for (round = 0; round < 50; round++) {
+		(void)browser_view_settle(view, 100.0, BROWSER_SETTLE_LAYOUT);
+		browser_view_process(view);
+		usleep(10000);
+	}
+	browser_view_destroy(view);
 }
 
 /* A video plays from the response's bytes. */

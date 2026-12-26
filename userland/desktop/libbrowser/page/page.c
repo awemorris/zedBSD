@@ -326,9 +326,8 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
 static int page_media_name(const char *url, struct wb_buffer *name);
-static int page_media_markup(const char *url, const struct page_document_choice *choice, int shown, int width, int height, struct wb_buffer *markup);
+static int page_media_markup(const char *url, const struct page_document_choice *choice, int player, int shown, int width, int height, struct wb_buffer *markup);
 static int page_markup_escape(struct wb_buffer *markup, const unsigned char *text, size_t length);
-static int page_file_media(const char *mime);
 static int page_given_keep(struct page *page, const char *location, const unsigned char *bytes, size_t length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
 static int page_parse_text(struct page *page, const struct page_document_choice *choice);
@@ -1277,7 +1276,7 @@ page_parse_html(
 /*
  * Makes the document of a picture, a sound or a video opened by itself and parses it, the bytes of the response kept for
  * its element (page->given) so that nothing is fetched again (a local file of a media is read by the element itself).  A
- * picture whose header gives no size is not shown: a line of text says so.
+ * picture whose header gives no size is not shown, and a media with no byte to play has no element: a line of text says so.
  */
 static int
 page_parse_media(
@@ -1297,6 +1296,7 @@ page_parse_media(
 	int shown;
 	int media;
 	int local;
+	int player;
 	int keep;
 	int pieces;
 	int error;
@@ -1318,9 +1318,14 @@ page_parse_media(
 			shown = 1;
 	}
 
+	/* A media gets an element unless the response had no byte of it: the element would ask for it again. */
+	player = media;
+	if (!local && length == 0U)
+		player = 0;
+
 	/* The bytes are kept for a picture that can be shown, and for a media that is not read from its file. */
 	keep = shown;
-	if (media && !local && length != 0U)
+	if (player && !local)
 		keep = 1;
 
 	/* The markup around the URL the document is at. */
@@ -1329,7 +1334,7 @@ page_parse_media(
 	wb_buffer_init(&markup);
 	error = page_media_url(page, &url);
 	if (error == 0)
-		error = page_media_markup(wb_buffer_string(&url), choice, shown, width, height, &markup);
+		error = page_media_markup(wb_buffer_string(&url), choice, player, shown, width, height, &markup);
 
 	/* The location the element will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
 	if (error == 0)
@@ -1438,6 +1443,7 @@ static int
 page_media_markup(
 	const char *url,
 	const struct page_document_choice *choice,
+	int player,
 	int shown,
 	int width,
 	int height,
@@ -1467,8 +1473,8 @@ page_media_markup(
 	if (error == 0)
 		error = wb_buffer_append_string(markup, page_media_body);
 
-	/* The element, or for a picture that cannot be shown the start of the line that says so. */
-	if (error == 0 && choice->kind == PAGE_DOCUMENT_MEDIA) {
+	/* The element, or without one the start of the line that says so. */
+	if (error == 0 && player) {
 		error = wb_buffer_append_string(markup, page_media_video_open);
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
@@ -1480,6 +1486,8 @@ page_media_markup(
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
 			error = wb_buffer_append_string(markup, page_media_image_close);
+	} else if (error == 0 && choice->kind == PAGE_DOCUMENT_MEDIA) {
+		error = wb_buffer_append_string(markup, "<p>This file cannot be played: ");
 	} else if (error == 0) {
 		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
 	}
@@ -1539,24 +1547,6 @@ page_markup_escape(
 	return 0;
 }
 
-/* Tells whether a local file's type is a sound's or a video's. */
-static int
-page_file_media(
-	const char *mime)
-{
-	int differs;
-
-	/* The family is what comes before the slash. */
-	differs = strncmp(mime, "audio/", 6);
-	if (differs != 0)
-		differs = strncmp(mime, "video/", 6);
-	if (differs != 0)
-		return 0;
-
-	/* Succeeded: it is played. */
-	return 1;
-}
-
 /* Keeps a copy of the bytes a document made around a picture or a media was given, for the element that asks for their location. */
 static int
 page_given_keep(
@@ -1565,19 +1555,21 @@ page_given_keep(
 	const unsigned char *bytes,
 	size_t length)
 {
-	int error;
-
 	/* Where they are of. */
 	page->given_location = strdup(location);
 	if (page->given_location == NULL)
 		return ENOMEM;
 
-	/* The bytes. */
-	error = wb_buffer_append(&page->given, bytes, length);
-	if (error != 0) {
+	/* The bytes, in storage of just their size (a media keeps it while it plays), with the NUL a buffer has after them. */
+	page->given.data = malloc(length + 1U);
+	if (page->given.data == NULL) {
 		page_given_release(page);
-		return error;
+		return ENOMEM;
 	}
+	memcpy(page->given.data, bytes, length);
+	page->given.data[length] = '\0';
+	page->given.length = length;
+	page->given.capacity = length + 1U;
 
 	/* Succeeded: the element can take them. */
 	return 0;
@@ -2254,8 +2246,8 @@ page_load_begin(
 
 /*
  * Loads the document of a local file.  The extension of its name says what it is, as a Content-Type would; a file with
- * no extension, or one that is not known, is read by its first bytes, and only one that starts as HTML is a document:
- * any other, one that starts as XML too, is a text.
+ * no extension, or one that is not known, is read by its first bytes: it is markup only if it starts as HTML, and one
+ * that starts as XML too is a text.  A picture, a sound or a video gets a document the page makes around it.
  */
 int
 page_load_file(
@@ -2268,7 +2260,6 @@ page_load_file(
 	struct page_document_choice choice;
 	const char *mime;
 	char *location;
-	int played;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -2290,15 +2281,15 @@ page_load_file(
 	if (error != 0)
 		return error;
 
-	/* Reads the file, but for a sound's or a video's, which its element reads as it plays. */
+	/* Reads the file, but for a sound's or a video's (told by its name alone), which its element reads as it plays. */
 	memset(&timing, 0, sizeof(timing));
 	timing.begun_us = wb_stats_now_us();
 	timing.protocol = 1;
 	wb_buffer_init(&buffer);
 	mime = page_file_mime(path);
-	played = page_file_media(mime);
+	page_file_choose(mime, NULL, 0, &choice);
 	error = 0;
-	if (!played)
+	if (choice.kind != PAGE_DOCUMENT_MEDIA)
 		error = wb_file_read(path, &buffer);
 	if (error != 0) {
 		wb_buffer_release(&buffer);

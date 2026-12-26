@@ -2696,13 +2696,19 @@ images_given(
 	/* It is of its own location, with no response header to tell more. */
 	images_origin_record(image, image->location, 0, NULL, 0);
 
-	/* The decode threads take it, as one that arrives; when they cannot, it is decoded here. */
-	error = images_job_queue(image, page->given.data, NULL, page->given.length, 0, 0);
+	/* Its size, from its header, read before a decode thread may take the bytes and free them. */
+	(void)images_probe_size(image, page->given.data, page->given.length);
+
+	/* The decode threads take the bytes themselves, as of one that arrives; when they cannot, it is decoded here. */
+	error = images_job_queue(image, NULL, page->given.data, page->given.length, 0, 0);
 	if (error == 0) {
+		wb_buffer_init(&page->given);
 		page->images_decoding++;
 		image->arriving = 1;
-		(void)images_probe_size(image, page->given.data, page->given.length);
 	} else {
+		/* Decoded here into a record with no size yet. */
+		memset(&image->bitmap, 0, sizeof(image->bitmap));
+		image->sized = 0;
 		error = images_decode(page, image, page->given.data, page->given.length);
 		if (error != 0)
 			image->failed = 1;
