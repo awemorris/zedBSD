@@ -223,9 +223,10 @@ struct vm_weak {
  * parent is the class whose bodies this one's begin with, or NULL.  finalize
  * frees what a dead body owns outside the heap; it allocates nothing in the
  * heap and reads the C fields of other bodies at most.  external reports how
- * many bytes outside the heap a body keeps.  Either may be NULL, and both
- * work on a body that is all zero after the header.  The flags of cell have
- * VM_CELL_NATIVE; flags are the VM_NATIVE_ ones.
+ * many bytes outside the heap a body keeps, and only that: it is called while
+ * a collection runs.  Either may be NULL, and both work on a body that is all
+ * zero after the header.  The flags of cell have VM_CELL_NATIVE; flags are the
+ * VM_NATIVE_ ones.
  *
  * The visit of cell visits the slots of the class alone, and not object: that
  * one the collector visits, or keeps right, for every body.  A class without
