@@ -2653,6 +2653,7 @@ page_layout_run(
 	int error;
 	uint32_t old_laid_out_images;
 	uint32_t old_laid_out_auto;
+	uint32_t old_laid_out_fonts;
 	uint32_t old_gathered;
 	uint32_t old_generation;
 	uint64_t old_frames;
@@ -2666,9 +2667,11 @@ page_layout_run(
 	int frames_moved;
 	uint32_t shape;
 
-	/* A failed rebuild must leave the generations of the prior complete layout's images and judged elements intact. */
+	/* A failed rebuild must leave what the prior complete layout was made with intact: its images, judged elements, styles and web fonts. */
 	old_laid_out_images = page->laid_out_images;
 	old_laid_out_auto = page->laid_out_auto;
+	old_gathered = page->laid_out_gathered;
+	old_laid_out_fonts = page->laid_out_fonts;
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
@@ -2769,7 +2772,6 @@ page_layout_run(
 			page->fonts_ready_due = 1;
 
 		/* What the page was laid out with, kept for a verify that fails. */
-		old_gathered = page->laid_out_gathered;
 		old_generation = page->laid_out_generation;
 		old_frames = page->laid_out_frames;
 		old_iframes = page->laid_out_iframes;
@@ -2972,9 +2974,11 @@ cleanup:
 	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
 	wb_vector_release(&page->containers);
 
-	/* Failed layout attempts consume neither a new image generation nor the judgements of content-visibility auto. */
+	/* Failed layout attempts consume no new image generation, gathering of styles, web font or judgement of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
 	page->laid_out_auto = old_laid_out_auto;
+	page->laid_out_gathered = old_gathered;
+	page->laid_out_fonts = old_laid_out_fonts;
 	return error;
 }
 
