@@ -3742,7 +3742,6 @@ position_place_once(
 	layout_unit frame_width;
 	layout_unit frame_height;
 	layout_unit bound;
-	layout_unit imcb_width;
 	layout_unit imcb_height;
 	layout_unit stretch_height;
 	int width_converted;
@@ -3906,14 +3905,28 @@ position_place_once(
 		room -= left;
 	if (has_right)
 		room -= right;
-	imcb_width = room;
-	if (imcb_width < 0)
-		imcb_width = 0;
 	imcb_height = area_height;
 	if (has_top)
 		imcb_height -= top;
 	if (has_bottom)
 		imcb_height -= bottom;
+
+	/* Both vertical sides auto: available height runs from the static position to the far edge, or symmetrically around a center. */
+	if (!has_top && !has_bottom) {
+		if (box->static_y_align == CSS_ALIGN_END ||
+		    box->static_y_align == CSS_ALIGN_SELF_END) {
+			imcb_height = box->static_y + box->static_y_area_height - area_top;
+		} else if (box->static_y_align == CSS_ALIGN_CENTER) {
+			content = box->static_y + box->static_y_area_height / 2;
+			imcb_height = 2 * (content - area_top);
+			if (imcb_height > 2 * (area_top + area_height - content))
+				imcb_height = 2 * (area_top + area_height - content);
+		} else {
+			imcb_height = area_top + area_height - box->static_y;
+		}
+	}
+
+	/* A static position past the containing block's far vertical side leaves nothing. */
 	if (imcb_height < 0)
 		imcb_height = 0;
 
@@ -3943,14 +3956,6 @@ position_place_once(
 	     own->display == CSS_DISPLAY_INLINE_TABLE) &&
 	    room > area_width)
 		room = area_width;
-
-	/* A stretch width or horizontal limit sizes against the full inset-modified containing block. */
-	if (!has_left &&
-	    !has_right &&
-	    (own->width.unit == CSS_UNIT_STRETCH ||
-	     own->min_width.unit == CSS_UNIT_STRETCH ||
-	     own->max_width.unit == CSS_UNIT_STRETCH))
-		room = imcb_width;
 
 	/* A static position past the containing block's far side leaves nothing. */
 	if (room < 0)
