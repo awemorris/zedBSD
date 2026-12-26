@@ -912,6 +912,7 @@ struct bind_host {
 	/* Whether a media of the page plays sound now (NULL: none does): while one does, a hidden page's timers are not slowed. */
 	int (*sounding)(void *context);
 	int (*node_inserted)(void *context, struct dom_node *node);
+	void (*node_removed)(void *context, struct dom_node *node);
 	int (*checkpoint)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);

@@ -1808,6 +1808,7 @@ int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
 /* Before the styles are looked at: the states of the focus follow what left the page or moved in it since they were given. */
 void page_focus_settle(struct page *page);
+void page_focus_node_removed(struct page *page, struct dom_node *node);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);

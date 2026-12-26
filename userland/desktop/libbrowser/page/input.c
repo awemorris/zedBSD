@@ -99,6 +99,7 @@ static const struct input_scroll_key input_scroll_keys[] = {
 static struct dom_node *input_key_target(struct page *page);
 static int input_scrolls_around(struct page *page);
 static struct dom_element *input_focused(struct page *page);
+static int input_node_in_subtree(const struct dom_node *descendant, const struct dom_node *ancestor);
 static int input_ring_always(const struct dom_element *element);
 static int input_key_chord(const struct bind_key *key);
 static struct dom_element *input_focus_held(struct page *page);
@@ -1403,6 +1404,57 @@ page_focus_settle(
 		return;
 
 	/* The states are made again. */
+	input_focus_states(page);
+}
+
+/*
+ * Resets focus and composition state without events when a connected subtree
+ * is about to be removed from its parent (HTML focus fixup rule).
+ *
+ * Called during dom_remove() before the subtree is unlinked; must not run
+ * scripts or mutate the DOM tree.
+ */
+void
+page_focus_node_removed(
+	struct page *page,
+	struct dom_node *node)
+{
+	int lost;
+	int shown;
+
+	/* Ignores calls without a page or removed node. */
+	if (page == NULL || node == NULL)
+		return;
+
+	/* Drops a pending focus target that lives inside the removed subtree. */
+	if (page->focus_coming != NULL && input_node_in_subtree(&page->focus_coming->node, node))
+		page->focus_coming = NULL;
+
+	/* Ends an active editing-host composition if its host is leaving the tree. */
+	if (page->editing.host != NULL && input_node_in_subtree(&page->editing.host->node, node))
+		(void)page_editing_end(page, PAGE_EDITING_DROP);
+
+	/* Checks whether the currently focused element or its frame is leaving the tree. */
+	if (page->focused == NULL)
+		return;
+	lost = input_node_in_subtree(&page->focused->node, node);
+	if (!lost && page->focus_document != NULL && page->focus_document != page->document) {
+		shown = 0;
+		(void)page_frame_owner(page, page->focus_document, &shown);
+		if (!shown) {
+			lost = 1;
+			page->focus_document = NULL;
+		}
+	}
+	if (!lost)
+		return;
+
+	/* Clears control composition, resets focus to body, and updates :focus / :focus-within. */
+	page_compose_end(page, page->focused);
+	page->focused = NULL;
+	page->focus_visible = 0;
+	page->space_armed = 0;
+	page->focus_generation++;
 	input_focus_states(page);
 }
 
@@ -3389,6 +3441,32 @@ input_ring_always(
 
 	/* Succeeded: it takes text. */
 	return 1;
+}
+
+/* Reports whether descendant is ancestor or lies inside ancestor across shadow boundaries. */
+static int
+input_node_in_subtree(
+	const struct dom_node *descendant,
+	const struct dom_node *ancestor)
+{
+	const struct dom_node *walk;
+	struct dom_element *host;
+
+	/* Walks parent links and shadow-root hosts up to the root. */
+	walk = descendant;
+	while (walk != NULL) {
+		if (walk == ancestor)
+			return 1;
+		if (walk->parent != NULL) {
+			walk = walk->parent;
+		} else {
+			host = dom_shadow_host((struct dom_node *)walk);
+			walk = host != NULL ? &host->node : NULL;
+		}
+	}
+
+	/* Reports that descendant is outside ancestor's subtree. */
+	return 0;
 }
 
 /*
