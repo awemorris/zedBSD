@@ -514,6 +514,7 @@ enum css_property {
 	CSS_PROP_STROKE_DASHOFFSET,
 	CSS_PROP_STROKE_DASHARRAY,
 	CSS_PROP_FILL_RULE,
+	CSS_PROP_CLIP_RULE,
 	CSS_PROP_TEXT_ANCHOR,
 	CSS_PROP_DOMINANT_BASELINE,
 	CSS_PROP_STOP_COLOR,
@@ -656,6 +657,9 @@ struct css_token {
 	/* Original UTF16 half-open token extent, excluding skipped leading comments. */
 	size_t source_start;
 	size_t source_end;
+	/* Comments skipped directly before this token, if any, stored in the arena. */
+	const uint16_t *leading_comments;
+	size_t leading_comments_length;
 	int type;
 	const uint16_t *text;
 	size_t length;

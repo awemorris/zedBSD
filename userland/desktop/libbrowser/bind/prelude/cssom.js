@@ -37,7 +37,18 @@
     var NATIVE_DECL_LENGTH_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'length') : null;
     var NATIVE_DECL_LENGTH_GET = NATIVE_DECL_LENGTH_DESC && NATIVE_DECL_LENGTH_DESC.get ? UNCURRY(NATIVE_DECL_LENGTH_DESC.get) : null;
     var NATIVE_EL_MATCHES = g.Element && typeof g.Element.prototype.matches === 'function' ? UNCURRY(g.Element.prototype.matches) : null;
-    var PAGE_ONLY_DESCS = { __proto__: null, size: 1, marks: 1, bleed: 1, 'page-orientation': 1 };
+    var PAGE_ONLY_DESCS = { __proto__: null, size: 1, 'page-orientation': 1 };
+    var PAGE_SIZE_KEYWORDS = {
+      __proto__: null,
+      a5: 1, a4: 1, a3: 1, b5: 1, b4: 1, 'jis-b5': 1, 'jis-b4': 1, letter: 1, legal: 1, ledger: 1
+    };
+    var MARGIN_AT = {
+      __proto__: null,
+      'top-left-corner': 1, 'top-left': 1, 'top-center': 1, 'top-right': 1, 'top-right-corner': 1,
+      'bottom-left-corner': 1, 'bottom-left': 1, 'bottom-center': 1, 'bottom-right': 1, 'bottom-right-corner': 1,
+      'left-top': 1, 'left-middle': 1, 'left-bottom': 1,
+      'right-top': 1, 'right-middle': 1, 'right-bottom': 1
+    };
     var NESTED_AT = { __proto__: null, media: 1, supports: 1, container: 1, scope: 1, 'starting-style': 1 };
     var BLOCK_AT = {
       __proto__: null,
@@ -530,7 +541,7 @@
     function throwIllegal(k) { if (k !== RK) throw new TypeError('Illegal constructor'); }
     class CSSRule {
       constructor(k = undefined) { throwIllegal(k); }
-      get type() { return TYPES[this._kind] || 0; }
+      get type() { return TYPES[this._kind] || (MARGIN_AT[this._kind] ? 9 : 0); }
       get cssText() { return this._text(); }
       set cssText(v) { }
       get parentRule() { return this._parent || null; }
@@ -619,6 +630,23 @@
         text = trim(SAFE_STRING(text));
         if (text === '' || text[0] === '}') throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
         while (p) { if (p._kind === 'style') inStyle = true; else if (p._kind === 'scope') inScope = true; p = p._parent; }
+        if (this._kind === 'page') {
+          if (text[0] !== '@')
+            throw new SAFE_DOM_EXCEPTION("Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '" + text + "' is invalid and cannot be parsed.", 'SyntaxError');
+          j = scanTo(text, 0, '{;}');
+          if (j < 0 || text[j] !== '{')
+            throw new SAFE_DOM_EXCEPTION("Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '" + text + "' is invalid and cannot be parsed.", 'SyntaxError');
+          end = matchBlock(text, j);
+          if (end < text.length && trim(withoutComments(STR_SLICE(text, end + 1))) !== '')
+            throw new SAFE_DOM_EXCEPTION("Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '" + text + "' is invalid and cannot be parsed.", 'SyntaxError');
+          r = parseRule(text);
+          if (!MARGIN_AT[r.at] || trim(withoutComments(r.prelude)) !== '' || r.body === null)
+            throw new SAFE_DOM_EXCEPTION("Failed to execute 'insertRule' on 'CSSGroupingRule': the rule '" + text + "' is invalid and cannot be parsed.", 'SyntaxError');
+          rule = makeRule(text, this._sheet, this);
+          ARR_SPLICE(this._children, index, 0, rule);
+          this._commit();
+          return index;
+        }
         if (text[0] === '@') {
           j = scanTo(text, 0, '{;}');
           if (j >= 0 && text[j] === '}') throw new SAFE_DOM_EXCEPTION('The input is not one supported CSS rule.', 'SyntaxError');
@@ -762,13 +790,18 @@
       get name() { return this._prelude; }
     }
     tag(CSSCounterStyleRule, 'CSSCounterStyleRule');
-    class CSSPageRule extends CSSRule {
+    class CSSPageRule extends CSSGroupingRule {
       get selectorText() { return this._prelude; }
       get style() { return descsOf(this); }
     }
     delete CSSPageRule.prototype.constructor;
     OBJECT_DEFINE_PROPERTY(CSSPageRule.prototype, 'constructor', { __proto__: null, value: CSSPageRule, writable: true, enumerable: false, configurable: true });
     tag(CSSPageRule, 'CSSPageRule');
+    class CSSMarginRule extends CSSRule {
+      get name() { return this._kind; }
+      get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
+    }
+    tag(CSSMarginRule, 'CSSMarginRule');
     class CSSNamespaceRule extends CSSRule {
       get prefix() { var m = /^([-\w]+)\s+/.exec(this._prelude); return m ? m[1] : ''; }
       get namespaceURI() { var m = /url\(\s*["']?([^"')]*)["']?\s*\)|["']([^"']*)["']/.exec(this._prelude); return m ? (m[1] !== undefined ? m[1] : m[2]) : ''; }
@@ -1054,21 +1087,40 @@
       return true;
     }
 
+    function normalizePageSize(val) {
+      var parts = trim(withoutComments(val)).split(/\s+/), a, b;
+      if (parts.length === 1) {
+        a = STR_LOWER(parts[0]);
+        if (a === 'auto' || a === 'portrait' || a === 'landscape' || PAGE_SIZE_KEYWORDS[a]) return a;
+        return parts[0];
+      }
+      if (parts.length === 2) {
+        a = STR_LOWER(parts[0]);
+        b = STR_LOWER(parts[1]);
+        if (PAGE_SIZE_KEYWORDS[a] && (b === 'portrait' || b === 'landscape'))
+          return b === 'portrait' ? a : a + ' landscape';
+        if ((a === 'portrait' || a === 'landscape') && PAGE_SIZE_KEYWORDS[b])
+          return a === 'portrait' ? b : b + ' landscape';
+        return parts[0] + ' ' + parts[1];
+      }
+      return val;
+    }
     // Page declarations: standard CSS properties backed by a native CSSStyleDeclaration (for shorthand expansion/serialization)
-    // plus @page-only descriptors (size, marks, bleed, page-orientation) kept in a side list.
+    // plus @page-only descriptors (size, page-orientation) kept in a side list.
     function pageInit(rule) {
-      var st, extra, i, d, j, found;
+      var st, extra, i, d, j, found, val;
       if (rule._pageSt) return;
       st = newStyleDecl();
       extra = [];
       for (i = 0; i < rule._rawList.length; i++) {
         d = rule._rawList[i];
         if (PAGE_ONLY_DESCS[d[0]]) {
+          val = d[0] === 'size' ? normalizePageSize(d[1]) : d[1];
           found = false;
           for (j = 0; j < extra.length; j++) {
-            if (extra[j][0] === d[0]) { extra[j] = [d[0], d[1], d[2]]; found = true; break; }
+            if (extra[j][0] === d[0]) { extra[j] = [d[0], val, d[2]]; found = true; break; }
           }
-          if (!found) ARR_PUSH(extra, [d[0], d[1], d[2]]);
+          if (!found) ARR_PUSH(extra, [d[0], val, d[2]]);
         } else if (NATIVE_DECL_SET_PROP) {
           NATIVE_DECL_SET_PROP(st, d[0], d[1], d[2] ? 'important' : '');
         } else {
@@ -1143,6 +1195,7 @@
           imp = priority !== undefined && STR_LOWER(SAFE_STRING(priority)) === 'important';
           if (v === '') { removeProperty(n); return; }
           if (PAGE_ONLY_DESCS[n]) {
+            if (n === 'size') v = normalizePageSize(v);
             for (i = 0; i < extra.length; i++) {
               if (extra[i][0] === n) { extra[i][1] = v; extra[i][2] = imp; rule._commit(); return; }
             }
@@ -1162,6 +1215,7 @@
           for (i = 0; i < decls.length; i++) {
             d = decls[i];
             if (PAGE_ONLY_DESCS[d[0]]) {
+              if (d[0] === 'size') d = [d[0], normalizePageSize(d[1]), d[2]];
               found = false;
               for (j = 0; j < extra.length; j++) {
                 if (extra[j][0] === d[0]) { extra[j] = d; found = true; break; }
@@ -1358,7 +1412,7 @@
         case 'import': return CSSImportRule;
         case 'keyframes': case '-webkit-keyframes': return CSSKeyframesRule;
         case 'view-transition': return CSSViewTransitionRule;
-        default: return CSSRule;
+        default: return MARGIN_AT[at] ? CSSMarginRule : CSSRule;
       }
     }
     function newRule(C) { var r = new C(RK); return r; }
@@ -1412,27 +1466,44 @@
           if (inStyle && sp[0] !== null) sp[0] = relative(sp[0], parent);
           hidden(rule, '_scope', sp);
         }
-        for (i = 0; i < items.length; i++) {
-          if (items[i].rule) {
-            child = makeRule(items[i].rule, sheet, rule);
-            if (inStyle) {
-              if (child._kind !== 'style' && child._kind !== 'layer' && !NESTED_AT[child._kind]) continue;
-              if (child._kind === 'layer' && child._children === undefined) continue;
-              if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;
-            } else {
-              if (child.constructor === CSSRule || child._kind === 'import' || child._kind === 'namespace') continue;
+        if (C === CSSPageRule) {
+          hidden(rule, '_rawList', []);
+          for (i = 0; i < items.length; i++) {
+            if (items[i].rule) {
+              child = makeRule(items[i].rule, sheet, rule);
+              // A margin rule has a block and no prelude; another rule is dropped.
+              if (MARGIN_AT[child._kind] && trim(withoutComments(child._prelude)) === '' && !child._bare) ARR_PUSH(rule._children, child);
+            } else if (items[i].decls !== undefined) {
+              var pdecls = rawDecls(items[i].decls), pi;
+              for (pi = 0; pi < pdecls.length; pi++) ARR_PUSH(rule._rawList, pdecls[pi]);
             }
-            if (droppedRule(child)) continue;
-            seenRule = true;
-            ARR_PUSH(rule._children, child);
-          } else if (C === CSSStyleRule && !seenRule) {
-            own = own === undefined ? items[i].decls : own + ';' + items[i].decls;
-            scratchStyle(rule, own);
-          } else if (C === CSSStyleRule || C === CSSScopeRule || inStyle) {
-            ARR_PUSH(rule._children, makeDecls(items[i].decls, sheet, rule));
           }
+        } else {
+          for (i = 0; i < items.length; i++) {
+            if (items[i].rule) {
+              child = makeRule(items[i].rule, sheet, rule);
+              if (inStyle) {
+                if (child._kind !== 'style' && child._kind !== 'layer' && !NESTED_AT[child._kind]) continue;
+                if (child._kind === 'layer' && child._children === undefined) continue;
+                if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;
+              } else {
+                if (child.constructor === CSSRule || MARGIN_AT[child._kind] || child._kind === 'import' || child._kind === 'namespace') continue;
+              }
+              if (droppedRule(child)) continue;
+              seenRule = true;
+              ARR_PUSH(rule._children, child);
+            } else if (C === CSSStyleRule && !seenRule) {
+              own = own === undefined ? items[i].decls : own + ';' + items[i].decls;
+              scratchStyle(rule, own);
+            } else if (C === CSSStyleRule || C === CSSScopeRule || inStyle) {
+              ARR_PUSH(rule._children, makeDecls(items[i].decls, sheet, rule));
+            }
+          }
+          if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');
         }
-        if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');
+      } else if (C === CSSMarginRule) {
+        if (r.body === null) hidden(rule, '_bare', true);
+        scratchStyle(rule, r.body === null ? '' : r.body);
       } else if (C === CSSPositionTryRule) {
         var d = new CSSPositionTryDescriptors(RK, rule);
         hidden(rule, '_tryDecls', d);
@@ -1496,7 +1567,11 @@
         case 'keyframe': return rule._prelude + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
         case 'position-try': return '@position-try ' + rule._prelude + ' { ' + (rule._tryDecls.cssText !== '' ? rule._tryDecls.cssText + ' ' : '') + '}';
         case 'page':
+          parts = [];
           inner = pageCssText(rule);
+          if (inner !== '') ARR_PUSH(parts, inner);
+          for (i = 0; i < rule._children.length; i++) ARR_PUSH(parts, rule._children[i].cssText);
+          inner = parts.join(' ');
           return '@page' + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (inner !== '' ? inner + ' ' : '') + '}';
         case 'font-face': case 'property': case 'counter-style':
           return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (rule._rawList.length ? rawText(rule._rawList) + ' ' : '') + '}';
@@ -1517,7 +1592,9 @@
           for (i = 0; i < rule._children.length; i++) inner += '  ' + rule._children[i].cssText + '\n';
           return head + ' {\n' + inner + '}';
         case 'import': return importText(importParts(rule._prelude), rule.media.mediaText);
-        default: return rule._src;
+        default:
+          if (MARGIN_AT[kind]) return '@' + kind + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
+          return rule._src;
       }
     }
     // Writes a changed rule back to the sheet; true when the engine accepted the text.
@@ -1606,7 +1683,7 @@
       ['CSSNestedDeclarations', CSSNestedDeclarations], ['CSSMediaRule', CSSMediaRule], ['CSSSupportsRule', CSSSupportsRule],
       ['CSSContainerRule', CSSContainerRule], ['CSSScopeRule', CSSScopeRule], ['CSSLayerBlockRule', CSSLayerBlockRule],
       ['CSSLayerStatementRule', CSSLayerStatementRule], ['CSSStartingStyleRule', CSSStartingStyleRule], ['CSSFontFaceRule', CSSFontFaceRule],
-      ['CSSPropertyRule', CSSPropertyRule], ['CSSCounterStyleRule', CSSCounterStyleRule], ['CSSPageRule', CSSPageRule],
+      ['CSSPropertyRule', CSSPropertyRule], ['CSSCounterStyleRule', CSSCounterStyleRule], ['CSSPageRule', CSSPageRule], ['CSSMarginRule', CSSMarginRule],
       ['CSSNamespaceRule', CSSNamespaceRule], ['CSSImportRule', CSSImportRule], ['CSSKeyframesRule', CSSKeyframesRule],
       ['CSSKeyframeRule', CSSKeyframeRule], ['CSSViewTransitionRule', CSSViewTransitionRule],
       ['CSSPositionTryRule', CSSPositionTryRule], ['CSSPositionTryDescriptors', CSSPositionTryDescriptors]].forEach(function (p) { def(g, p[0], p[1]); });

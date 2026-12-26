@@ -280,6 +280,7 @@ enum computed_property {
 	COMPUTED_ASPECT_RATIO,
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
+	COMPUTED_CLIP_RULE,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
 	COMPUTED_CONTAINER_NAME,
@@ -293,6 +294,10 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_THICKNESS,
 	COMPUTED_TEXT_UNDERLINE_OFFSET,
 	COMPUTED_WILL_CHANGE,
+	COMPUTED_FONT_STRETCH,
+	COMPUTED_FONT_FEATURE_SETTINGS,
+	COMPUTED_FONT_VARIATION_SETTINGS,
+	COMPUTED_FONT_SIZE_ADJUST,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
 	COMPUTED_LINE_CLAMP,
@@ -526,10 +531,10 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-size-adjust", "auto" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
-	{ "font-stretch", "100%" },
+	{ "font-variant-ligatures", "normal" },
+	{ "font-variant-numeric", "normal" },
+	{ "font-variant-east-asian", "normal" },
 	{ "font-kerning", "auto" },
-	{ "font-feature-settings", "normal" },
-	{ "font-variation-settings", "normal" },
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
@@ -864,6 +869,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
+	{ "clip-rule", COMPUTED_CLIP_RULE },
 	{ "contain", COMPUTED_CONTAIN },
 	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
@@ -876,6 +882,10 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-decoration-thickness", COMPUTED_TEXT_DECORATION_THICKNESS },
 	{ "text-underline-offset", COMPUTED_TEXT_UNDERLINE_OFFSET },
 	{ "will-change", COMPUTED_WILL_CHANGE },
+	{ "font-stretch", COMPUTED_FONT_STRETCH },
+	{ "font-feature-settings", COMPUTED_FONT_FEATURE_SETTINGS },
+	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
+	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
 	{ NULL, 0 }
 };
 
@@ -5003,6 +5013,53 @@ computed_write_keyword(
 	case COMPUTED_FONT_WEIGHT:
 		error = computed_number(style->font_weight, out);
 		break;
+	case COMPUTED_FONT_STRETCH:
+		error = computed_number(style->font_stretch, out);
+		if (error == 0)
+			error = computed_ascii("%", out);
+		break;
+	case COMPUTED_FONT_FEATURE_SETTINGS:
+		if (style->font_feature_settings != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_feature_settings->length && error == 0; si++) {
+				su = vm_string_at(style->font_feature_settings, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("normal", out);
+		}
+		break;
+	case COMPUTED_FONT_VARIATION_SETTINGS:
+		if (style->font_variation_settings != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_variation_settings->length && error == 0; si++) {
+				su = vm_string_at(style->font_variation_settings, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("normal", out);
+		}
+		break;
+	case COMPUTED_FONT_SIZE_ADJUST:
+		if (style->font_size_adjust != NULL) {
+			size_t si;
+			uint16_t su;
+
+			error = 0;
+			for (si = 0; si < style->font_size_adjust->length && error == 0; si++) {
+				su = vm_string_at(style->font_size_adjust, si);
+				error = wb_units_append(out, &su, 1U);
+			}
+		} else {
+			error = computed_ascii("none", out);
+		}
+		break;
 	case COMPUTED_FONT_STYLE:
 		/* The keyword, and for oblique the angle when one was given. */
 		if (style->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE) {
@@ -5594,6 +5651,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_FILL_RULE:
 		error = computed_name(computed_fill_rules, 2, style->fill_rule, out);
+		break;
+	case COMPUTED_CLIP_RULE:
+		error = computed_name(computed_fill_rules, 2, style->clip_rule, out);
 		break;
 	case COMPUTED_OBJECT_FIT:
 		error = computed_name(computed_object_fits, 5, style->object_fit, out);
@@ -6591,10 +6651,32 @@ computed_shape_polygon(
 		return error;
 	}
 
-	/* Each vertex. */
-	error = computed_ascii(shape->evenodd ? "polygon(evenodd, " : "polygon(", out);
+	/* Each vertex, preceded by fill-rule and/or non-zero round <length>. */
+	error = computed_ascii("polygon(", out);
 	if (error != 0)
 		return error;
+	if (shape->evenodd) {
+		error = computed_ascii("evenodd", out);
+		if (error != 0)
+			return error;
+	}
+	if (shape->rounded) {
+		if (shape->evenodd) {
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_ascii("round ", out);
+		if (error == 0)
+			error = computed_length(&shape->round[0][0], out);
+		if (error != 0)
+			return error;
+	}
+	if (shape->evenodd || shape->rounded) {
+		error = computed_ascii(", ", out);
+		if (error != 0)
+			return error;
+	}
 	for (index = 0; index < shape->point_count; index++) {
 		if (index > 0) {
 			error = computed_ascii(", ", out);

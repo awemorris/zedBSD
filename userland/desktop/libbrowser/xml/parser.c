@@ -43,7 +43,6 @@ struct xml_parser {
 	unsigned depth;
 	unsigned entity_depth;
 	int root_seen;
-	struct xml_units doctype;
 	int doctype_seen;
 	int xhtml_nbsp;
 	unsigned flags;
@@ -1448,11 +1447,6 @@ xml_start(
 	status = xml_name(parser, &node->name, &node->prefix, &node->local);
 	if (status != 0)
 		goto fail;
-	if (parser->open->type == XML_DOCUMENT && parser->doctype_seen &&
-	    !xml_equal(node->name, parser->doctype)) {
-		status = EINVAL;
-		goto fail;
-	}
 	self_closing = 0;
 	ending = 0;
 
@@ -2273,7 +2267,6 @@ xml_doctype(
 	node->name = name;
 	node->prefix = public_name;
 	node->local = system_name;
-	parser->doctype = name;
 	parser->doctype_seen = 1;
 	parser->xhtml_nbsp = public_id && xml_ascii(name, "html", 0) &&
 	    xml_ascii(public_name, "-//W3C//DTD XHTML 1.0 Strict//EN", 0);

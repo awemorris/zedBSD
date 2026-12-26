@@ -1249,7 +1249,7 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("stroke-dashoffset", 0), CASCADE_SVG_HINT("stroke-dasharray", 0),
-	CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
+	CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("clip-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
 	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
@@ -4983,7 +4983,9 @@ css_style_makes_context(
 	/* The effects that paint the box and its content as one. */
 	masked = css_style_masked(style);
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
-	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 ||
+	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 ||
+	    (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL) ||
+	    style->isolation != 0 || style->mix_blend_mode != 0 ||
 	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
 	    masked)
 		return 1;
@@ -5333,6 +5335,7 @@ css_style_svg_paint_take(
 	style->stroke_linecap = from->stroke_linecap;
 	style->stroke_linejoin = from->stroke_linejoin;
 	style->fill_rule = from->fill_rule;
+	style->clip_rule = from->clip_rule;
 	style->text_anchor = from->text_anchor;
 	style->dominant_baseline = from->dominant_baseline;
 	style->fill_url = from->fill_url;
@@ -5352,6 +5355,7 @@ css_style_svg_paint_same(
 	    style->stroke_kind == from->stroke_kind && style->fill_opacity == from->fill_opacity && style->stroke_opacity == from->stroke_opacity &&
 	    memcmp(&style->stroke_width, &from->stroke_width, sizeof(style->stroke_width)) == 0 && style->stroke_miterlimit == from->stroke_miterlimit &&
 	    style->stroke_linecap == from->stroke_linecap && style->stroke_linejoin == from->stroke_linejoin && style->fill_rule == from->fill_rule &&
+	    style->clip_rule == from->clip_rule &&
 	    style->text_anchor == from->text_anchor && style->dominant_baseline == from->dominant_baseline && style->fill_url == from->fill_url &&
 	    style->stroke_url == from->stroke_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
 	    style->stroke_url_fallback == from->stroke_url_fallback;
@@ -6659,6 +6663,7 @@ cascade_compute(
 		style->stroke_linecap = parent->stroke_linecap;
 		style->stroke_linejoin = parent->stroke_linejoin;
 		style->fill_rule = parent->fill_rule;
+		style->clip_rule = parent->clip_rule;
 		style->text_anchor = parent->text_anchor;
 		style->dominant_baseline = parent->dominant_baseline;
 		/* A pseudo-element runs no transition of its own: it shows the size of what its element shows. */
@@ -6671,6 +6676,9 @@ cascade_compute(
 		style->font_variant_caps = parent->font_variant_caps;
 		style->font_stretch = parent->font_stretch;
 		style->font_non_shorthand = parent->font_non_shorthand;
+		style->font_feature_settings = parent->font_feature_settings;
+		style->font_variation_settings = parent->font_variation_settings;
+		style->font_size_adjust = parent->font_size_adjust;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -7727,8 +7735,10 @@ css_style_contains_fixed(
 	int root,
 	int contained)
 {
-	/* A transform or a perspective, or a will-change that names a property that makes one. */
-	if (style->transform_set || style->transform_own != 0 || style->perspective.unit != CSS_UNIT_NONE ||
+	/* A transform, active offset-path, perspective, or will-change naming a property that makes one. */
+	if (style->transform_set || style->transform_own != 0 ||
+	    (style->offset_path != NULL && style->offset_path->kind != CSS_OFFSET_URL) ||
+	    style->perspective.unit != CSS_UNIT_NONE ||
 	    (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
@@ -13634,9 +13644,9 @@ css_custom_value(
 }
 
 /*
- * Writes tokens as CSS text: leading and trailing spaces dropped, a run of
- * them one space, and a comment between two tokens that would read as one
- * token when written side by side.
+ * Writes tokens as CSS text: leading and trailing spaces and comments dropped,
+ * internal comments preserved, a run of spaces one space, and an empty comment
+ * between two tokens that would read as one token when written side by side.
  */
 static int
 cascade_write_tokens(
@@ -13645,14 +13655,50 @@ cascade_write_tokens(
 	struct wb_units *out)
 {
 	const struct css_token *previous;
+	size_t first;
+	size_t last;
 	size_t index;
 	int space;
+	int had_comment;
 	int error;
 
-	/* Each token. */
+	/* Finds the first and last meaningful tokens so leading and trailing whitespace and comments are trimmed. */
+	first = count;
+	last = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE ||
+		    tokens[index].type == CSS_TOKEN_EOF ||
+		    tokens[index].type == CSS_TOKEN_BAD_STRING ||
+		    tokens[index].type == CSS_TOKEN_BAD_URL)
+			continue;
+		if (first == count)
+			first = index;
+		last = index;
+	}
+
+	/* Nothing to write when no meaningful token exists. */
+	if (first == count)
+		return 0;
+
+	/* Writes every token from first through last, keeping internal comments. */
 	previous = NULL;
 	space = 0;
-	for (index = 0; index < count; index++) {
+	had_comment = 0;
+	for (index = first; index <= last; index++) {
+		/* Internal comments skipped before this token appear after any pending space. */
+		if (index > first && tokens[index].leading_comments != NULL && tokens[index].leading_comments_length != 0) {
+			if (space) {
+				error = cascade_write_ascii(out, " ");
+				if (error != 0)
+					return error;
+				space = 0;
+			}
+			error = wb_units_append(out, tokens[index].leading_comments, tokens[index].leading_comments_length);
+			if (error != 0)
+				return error;
+			had_comment = 1;
+		}
+
 		/* A space is written only when something follows it, and not first. */
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
 			space = previous != NULL;
@@ -13668,7 +13714,7 @@ cascade_write_tokens(
 			error = cascade_write_ascii(out, " ");
 			if (error != 0)
 				return error;
-		} else if (previous != NULL && cascade_comment_between(previous, &tokens[index])) {
+		} else if (!had_comment && previous != NULL && cascade_comment_between(previous, &tokens[index])) {
 			error = cascade_write_ascii(out, "/**/");
 			if (error != 0)
 				return error;
@@ -13680,6 +13726,7 @@ cascade_write_tokens(
 			return error;
 		previous = &tokens[index];
 		space = 0;
+		had_comment = 0;
 	}
 
 	/* Succeeded: the tokens are written. */
@@ -14014,15 +14061,22 @@ cascade_keep_tokens(
 		return ENOMEM;
 	memcpy(copy, tokens, count * sizeof(*copy));
 
-	/* Each token's text, which may live in an arena that ends sooner. */
+	/* Each token's text and leading comments, which may live in an arena that ends sooner. */
 	for (index = 0; index < count; index++) {
-		if (copy[index].text == NULL || copy[index].length == 0)
-			continue;
-		text = cascade_arena_take(engine, copy[index].length * sizeof(uint16_t));
-		if (text == NULL)
-			return ENOMEM;
-		memcpy(text, copy[index].text, copy[index].length * sizeof(uint16_t));
-		copy[index].text = text;
+		if (copy[index].text != NULL && copy[index].length != 0) {
+			text = cascade_arena_take(engine, copy[index].length * sizeof(uint16_t));
+			if (text == NULL)
+				return ENOMEM;
+			memcpy(text, copy[index].text, copy[index].length * sizeof(uint16_t));
+			copy[index].text = text;
+		}
+		if (copy[index].leading_comments != NULL && copy[index].leading_comments_length != 0) {
+			text = cascade_arena_take(engine, copy[index].leading_comments_length * sizeof(uint16_t));
+			if (text == NULL)
+				return ENOMEM;
+			memcpy(text, copy[index].leading_comments, copy[index].leading_comments_length * sizeof(uint16_t));
+			copy[index].leading_comments = text;
+		}
 	}
 
 	/* Succeeded: the tokens live as long as the engine. */
@@ -16808,8 +16862,16 @@ cascade_attribute_matches(
 
 	/* Compares at the place the kind of match asks for. */
 	length = wanted->length;
+
+	/* Substring attribute selectors with an empty value never match anything. */
+	if (length == 0 &&
+	    (simple->match == CSS_MATCH_PREFIX ||
+	     simple->match == CSS_MATCH_SUFFIX ||
+	     simple->match == CSS_MATCH_SUBSTRING))
+		return 0;
+
+	/* A word-list match rejects an empty value or one containing CSS whitespace. */
 	if (simple->match == CSS_MATCH_INCLUDES) {
-		/* An empty value or one containing CSS whitespace never matches a word list. */
 		if (length == 0)
 			return 0;
 		for (index = 0; index < length; index++) {
@@ -21695,6 +21757,7 @@ cascade_apply(
 		    property == CSS_PROP_STROKE_DASHOFFSET ||
 		    property == CSS_PROP_STROKE_DASHARRAY ||
 		    property == CSS_PROP_FILL_RULE ||
+		    property == CSS_PROP_CLIP_RULE ||
 		    property == CSS_PROP_TEXT_ANCHOR ||
 		    property == CSS_PROP_DOMINANT_BASELINE ||
 		    property == CSS_PROP_FONT_SIZE ||
@@ -22109,6 +22172,12 @@ cascade_apply(
 			style->font_non_shorthand |= bit;
 		else
 			style->font_non_shorthand &= (uint16_t)~bit;
+		if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
+			style->font_feature_settings = value->ident;
+		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
+			style->font_variation_settings = value->ident;
+		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
+			style->font_size_adjust = value->ident;
 		break;
 	}
 	case CSS_PROP_FONT_FAMILY:
@@ -22691,6 +22760,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = value->keyword;
+		break;
+	case CSS_PROP_CLIP_RULE:
+		style->clip_rule = value->keyword;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = value->keyword;
@@ -23508,6 +23580,12 @@ cascade_inherit(
 
 		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
 		style->font_non_shorthand = (uint16_t)((style->font_non_shorthand & ~bit) | (parent->font_non_shorthand & bit));
+		if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
+			style->font_feature_settings = parent->font_feature_settings;
+		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
+			style->font_variation_settings = parent->font_variation_settings;
+		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
+			style->font_size_adjust = parent->font_size_adjust;
 		break;
 	}
 	case CSS_PROP_FONT_FAMILY:
@@ -23873,6 +23951,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = parent->fill_rule;
+		break;
+	case CSS_PROP_CLIP_RULE:
+		style->clip_rule = parent->clip_rule;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = parent->text_anchor;
@@ -28041,7 +28122,12 @@ cascade_shape(
 			cascade_shape_edges(declared->edges, made->inset);
 	}
 
-	/* The polygon's vertices, kept apart from the shape (a shape that cannot keep them is none). */
+	/* The polygon's optional corner rounding and vertices, kept apart from the shape (a shape that cannot keep them is none). */
+	if (declared->kind == CSS_SHAPE_POLYGON && declared->rounded) {
+		made->round[0][0] = cascade_length(engine, &declared->round[0][0], font_size);
+		if (made->round[0][0].unit == CSS_UNIT_PX && made->round[0][0].value <= 0.0f && made->round[0][0].offset == 0.0f)
+			made->rounded = 0;
+	}
 	if (declared->point_count != 0) {
 		points = calloc(declared->point_count, sizeof(*points));
 		if (points == NULL)
