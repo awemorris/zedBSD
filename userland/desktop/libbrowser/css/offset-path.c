@@ -1156,6 +1156,7 @@ css_offset_shorthand_part(
 		count--;
 	parse.heap = heap;
 	parse.arena = &arena;
+	parse.quirks = 0;
 	if (css_offset_split(&parse, tokens, count, &ranges) != 0)
 		goto cleanup;
 	for (which = 0; which < 5U; which++) {

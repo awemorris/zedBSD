@@ -179,3 +179,28 @@ lcong48(unsigned short parameters[7])
 	addend = parameters[6];
 	unlock_state();
 }
+
+void __random48_fork_lock(void);
+void __random48_fork_unlock(void);
+
+/*
+ * Acquires the 48-bit random state spin lock before fork().
+ */
+void
+__random48_fork_lock(
+	void)
+{
+	/* Holds global_lock across fork() so the child sees consistent parameters. */
+	lock_state();
+}
+
+/*
+ * Releases the 48-bit random state spin lock after fork().
+ */
+void
+__random48_fork_unlock(
+	void)
+{
+	/* Gives global_lock back in both parent and child. */
+	unlock_state();
+}

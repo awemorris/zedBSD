@@ -736,10 +736,50 @@ struct cascade_work {
 	struct cascade_hints hints[CASCADE_HINT_KINDS];
 };
 
+/* Sets and ways of the per-engine selector parse cache (16 sets of 4 ways = 64 entries). */
+#define CASCADE_QUERY_CACHE_SETS	16U
+#define CASCADE_QUERY_CACHE_WAYS	4U
+#define CASCADE_QUERY_CACHE_ENTRIES	(CASCADE_QUERY_CACHE_SETS * CASCADE_QUERY_CACHE_WAYS)
+
+/* Upper bounds on split-class table entries and stored bytes kept across selector cache hits. */
+#define CASCADE_QUERY_CLASS_MAX_COUNT	1024U
+#define CASCADE_QUERY_CLASS_MAX_BYTES	(64U * 1024U)
+
+/*
+ * One cached selector parse result in a css_engine's query cache.
+ *
+ * Keeps a private copy of the selector characters, its context flags (shadow
+ * tree membership and quirks mode), and the parsed css_query owned by the cache
+ * until eviction or engine destruction.
+ */
+struct cascade_query_cache_entry {
+	uint32_t hash;
+	uint32_t length;
+	uint32_t context_flags;
+	uint8_t wide;
+	uint8_t used;
+	uint64_t stamp;
+	void *bytes;
+	struct css_query *query;
+};
+
+/*
+ * Per-engine 64-entry 4-way set-associative cache of parsed selector lists.
+ *
+ * Allocated lazily on the first script query and freed with the engine in
+ * css_engine_destroy, so non-query engines pay only one pointer.
+ */
+struct cascade_query_cache {
+	uint64_t clock;
+	struct cascade_query_cache_entry entries[CASCADE_QUERY_CACHE_ENTRIES];
+};
+
 struct css_engine {
 	/* The engine whose tables the cascade writes: the engine itself, or for a lane the engine it was opened on. */
 	struct css_engine *home;
 	struct vm_heap *heap;
+	/* Per-engine 64-entry cache of parsed script selector lists, allocated on first query and freed with the engine. */
+	struct cascade_query_cache *query_cache;
 	/* Makes the URL a style attribute names absolute (NULL: they stay as written). */
 	css_url_resolver url_resolve;
 	void *url_context;
@@ -1536,6 +1576,11 @@ static int cascade_paint_color(struct css_engine *engine, struct dom_element *el
 static int cascade_is_link(const struct css_engine *engine, const struct dom_element *element);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
+static void cascade_query_cache_release(struct cascade_query_cache *cache);
+static void cascade_query_prepare(struct css_query *query);
+static const struct dom_attribute *cascade_query_find_attr(const struct dom_element *element, const struct vm_string *name);
+static struct dom_node *cascade_query_next(const struct dom_node *node, const struct dom_node *root);
+static int cascade_query_fast_matches(struct css_engine *engine, struct dom_element *element, const struct css_query_fast *fast);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
@@ -1996,6 +2041,8 @@ css_engine_destroy(
 		return;
 
 	/* Frees the lists, the buffers and the engine. */
+	cascade_query_cache_release(engine->query_cache);
+	engine->query_cache = NULL;
 	wb_vector_release(&engine->sheets);
 	wb_vector_release(&engine->media_texts);
 	free(engine->trees);
@@ -7652,6 +7699,25 @@ css_engine_query_begin(
 }
 
 /*
+ * Prepares an engine for a cached selector list without discarding its split
+ * class table unless the table has grown past its entry or byte cap.
+ */
+void
+css_engine_query_reuse(
+	struct css_engine *engine)
+{
+	/* Clears the split-class table when entries or text bytes reach the cap. */
+	if (engine->home->class_count >= CASCADE_QUERY_CLASS_MAX_COUNT ||
+	    engine->home->class_text.length >= CASCADE_QUERY_CLASS_MAX_BYTES) {
+		css_engine_query_begin(engine);
+		return;
+	}
+
+	/* Resets :scope while keeping the bounded split-class table warm. */
+	engine->work.scope_root = NULL;
+}
+
+/*
  * Makes :scope stand for the element a query is made on (matches(),
  * closest(), an element's querySelector()), NULL for the root element.
  */
@@ -7665,6 +7731,207 @@ css_engine_query_scope(
 }
 
 /*
+ * Looks up or parses a script's selector list in the engine's 64-entry cache.
+ *
+ * The cache key includes the selector characters and context_flags so queries
+ * inside shadow trees and across quirks modes never share entries.  On success,
+ * *query borrows the cached list (owned by the engine until eviction or engine
+ * destruction) and *cached is 1 on a hit or 0 on a fresh parse.  Invalid
+ * selectors return EINVAL without entering the cache.
+ */
+int
+css_engine_query_parse(
+	struct css_engine *engine,
+	const struct vm_string *text,
+	uint32_t context_flags,
+	const struct css_query **query,
+	int *cached)
+{
+	struct cascade_query_cache *cache;
+	struct cascade_query_cache_entry *entry;
+	struct cascade_query_cache_entry *victim;
+	struct css_query *parsed;
+	struct wb_units units;
+	uint16_t stack_units[256];
+	const uint16_t *parse_units;
+	const void *raw;
+	void *copy;
+	size_t byte_len;
+	size_t base;
+	size_t way;
+	size_t index;
+	uint32_t hash;
+	uint32_t length;
+	uint8_t wide;
+	int use_heap_units;
+	int same;
+	int error;
+
+	/* Computes the selector's hash, width, and raw byte view without copying. */
+	hash = vm_string_hash((struct vm_string *)text);
+	length = text->length;
+	wide = 0U;
+	if ((text->flags & VM_STRING_WIDE) != 0) {
+		wide = 1U;
+		raw = vm_string_units(text);
+		byte_len = (size_t)length * sizeof(uint16_t);
+	} else {
+		raw = vm_string_latin1(text);
+		byte_len = (size_t)length;
+	}
+
+	/* Probes the 4-way set selected by the selector text hash and context flags. */
+	base = (size_t)((hash ^ (context_flags * 2654435761U)) & (CASCADE_QUERY_CACHE_SETS - 1U)) * CASCADE_QUERY_CACHE_WAYS;
+	cache = engine->query_cache;
+	if (cache != NULL) {
+		for (way = 0; way < CASCADE_QUERY_CACHE_WAYS; way++) {
+			entry = &cache->entries[base + way];
+			if (entry->used == 0U ||
+			    entry->hash != hash ||
+			    entry->context_flags != context_flags ||
+			    entry->length != length ||
+			    entry->wide != wide)
+				continue;
+
+			/* Compares the raw characters to confirm an exact cache hit. */
+			same = 1;
+			if (byte_len > 0) {
+				error = memcmp(entry->bytes, raw, byte_len);
+				if (error != 0)
+					same = 0;
+			}
+
+			/* Updates LRU order and returns the borrowed cached query on hit. */
+			if (same) {
+				cache->clock++;
+				entry->stamp = cache->clock;
+				*query = entry->query;
+				*cached = 1;
+				return 0;
+			}
+		}
+	}
+
+	/* Copies raw selector bytes to C memory before parsing so a moving GC cannot invalidate them. */
+	copy = NULL;
+	if (byte_len > 0) {
+		copy = malloc(byte_len);
+		if (copy == NULL)
+			return ENOMEM;
+
+		/* Preserves the selector characters across heap allocations. */
+		memcpy(copy, raw, byte_len);
+	}
+
+	/* Prepares UTF-16 code units from the stable C copy for the parser on a cache miss. */
+	use_heap_units = 0;
+	if (wide != 0U) {
+		parse_units = (const uint16_t *)copy;
+	} else if (length <= 256U) {
+		for (index = 0; index < (size_t)length; index++)
+			stack_units[index] = ((const unsigned char *)copy)[index];
+
+		/* Uses the stack buffer for short narrow selectors. */
+		parse_units = stack_units;
+	} else {
+		wb_units_init(&units);
+		error = vm_string_append_units(text, &units);
+		if (error != 0) {
+			wb_units_release(&units);
+			free(copy);
+			return error;
+		}
+
+		/* Uses the heap-backed unit buffer for long narrow selectors. */
+		parse_units = units.data;
+		use_heap_units = 1;
+	}
+
+	/* Parses the selector list using the engine's heap for atoms. */
+	parsed = NULL;
+	error = css_query_parse(engine->heap, parse_units, length, &parsed);
+	if (use_heap_units)
+		wb_units_release(&units);
+
+	/* Releases the copied selector bytes when parsing fails. */
+	if (error != 0) {
+		free(copy);
+		return error;
+	}
+
+	/* Computes last-compound pre-filters and user-state bits once for this query. */
+	cascade_query_prepare(parsed);
+
+	/* Allocates the per-engine cache lazily on the first parsed query. */
+	if (cache == NULL) {
+		cache = calloc(1, sizeof(*cache));
+		if (cache == NULL) {
+			free(copy);
+			css_query_destroy(parsed);
+			return ENOMEM;
+		}
+
+		/* Publishes the newly allocated cache on the engine. */
+		engine->query_cache = cache;
+	}
+
+	/* Selects an unused slot or the least-recently-used way in the set. */
+	victim = &cache->entries[base];
+	for (way = 0; way < CASCADE_QUERY_CACHE_WAYS; way++) {
+		entry = &cache->entries[base + way];
+		if (entry->used == 0U) {
+			victim = entry;
+			break;
+		}
+
+		/* Tracks the oldest slot in the set for LRU eviction. */
+		if (entry->stamp < victim->stamp)
+			victim = entry;
+	}
+
+	/* Releases the evicted entry before storing the new parsed query. */
+	if (victim->used != 0U) {
+		free(victim->bytes);
+		css_query_destroy(victim->query);
+	}
+
+	/* Populates the chosen cache slot with the new parsed query. */
+	cache->clock++;
+	victim->hash = hash;
+	victim->length = length;
+	victim->context_flags = context_flags;
+	victim->wide = wide;
+	victim->used = 1U;
+	victim->stamp = cache->clock;
+	victim->bytes = copy;
+	victim->query = parsed;
+
+	/* Succeeded: reports the newly cached selector list. */
+	*query = parsed;
+	*cached = 0;
+	return 0;
+}
+
+/*
+ * Returns the DOM_USER_* states asked by a selector list, using the cached
+ * mask when already prepared.
+ */
+unsigned
+css_engine_query_user_states(
+	const struct css_query *query)
+{
+	unsigned states;
+
+	/* Uses the precomputed mask when available. */
+	if (query->user_states_known != 0U)
+		return query->user_states;
+
+	/* Falls back to walking an unprepared query. */
+	states = css_query_user_states(query);
+	return states;
+}
+
+/*
  * Tells whether an element matches any selector of a script's list (the
  * element itself: a selector of a pseudo-element matches nothing).
  */
@@ -7675,12 +7942,34 @@ css_engine_query_matches(
 	const struct css_query *query)
 {
 	const struct css_selector *selector;
+	const struct css_query_fast *fast;
 	size_t index;
 	int matches;
+
+	/* Standalone single #id, .class, or tag bypasses the general cascade matcher entirely. */
+	if (query->single_standalone != 0U && engine->work.scope_any != 0) {
+		matches = cascade_query_fast_matches(engine, element, &query->fast[0]);
+		return matches;
+	}
 
 	/* Each selector of the list, until one matches (what it asks of places makes no style). */
 	engine->work.children_quiet++;
 	for (index = 0; index < query->count; index++) {
+		/* Applies the last-compound pre-filter before general matching when scope is unrestricted. */
+		if (query->fast != NULL && engine->work.scope_any != 0) {
+			fast = &query->fast[index];
+			if (fast->kind != CSS_QUERY_FAST_NONE) {
+				matches = cascade_query_fast_matches(engine, element, fast);
+				if (!matches)
+					continue;
+
+				/* A standalone selector in a selector list needs no general match. */
+				if (fast->standalone != 0U) {
+					engine->work.children_quiet--;
+					return 1;
+				}
+			}
+		}
 		selector = &query->selectors[index];
 		matches = cascade_selector_matches(engine, element, selector, selector->count - 1U, NULL);
 		if (matches) {
@@ -7691,6 +7980,104 @@ css_engine_query_matches(
 	engine->work.children_quiet--;
 
 	/* Succeeded: no selector matches. */
+	return 0;
+}
+
+/*
+ * Finds the first descendant element of root matching query in tree order,
+ * or NULL when none matches.
+ */
+struct dom_node *
+css_engine_query_first(
+	struct css_engine *engine,
+	struct dom_node *root,
+	const struct css_query *query)
+{
+	struct dom_node *walk;
+	const struct css_query_fast *fast;
+	int matches;
+
+	/* Uses a tight standalone loop when the query is a single standalone selector. */
+	walk = cascade_query_next(root, root);
+	if (query->single_standalone != 0U && engine->work.scope_any != 0) {
+		fast = &query->fast[0];
+		while (walk != NULL) {
+			if (walk->type == DOM_ELEMENT) {
+				matches = cascade_query_fast_matches(engine, (struct dom_element *)walk, fast);
+				if (matches)
+					return walk;
+			}
+			walk = cascade_query_next(walk, root);
+		}
+
+		/* Succeeded: no descendant element matched. */
+		return NULL;
+	}
+
+	/* General walk with per-selector pre-filtering. */
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			matches = css_engine_query_matches(engine, (struct dom_element *)walk, query);
+			if (matches)
+				return walk;
+		}
+		walk = cascade_query_next(walk, root);
+	}
+
+	/* Succeeded: no descendant element matched. */
+	return NULL;
+}
+
+/*
+ * Collects every descendant element of root matching query in tree order
+ * into found (struct dom_node *).  Returns 0 or ENOMEM.
+ */
+int
+css_engine_query_all(
+	struct css_engine *engine,
+	struct dom_node *root,
+	const struct css_query *query,
+	struct wb_vector *found)
+{
+	struct dom_node *walk;
+	const struct css_query_fast *fast;
+	int matches;
+	int status;
+
+	/* Uses a tight standalone loop when the query is a single standalone selector. */
+	walk = cascade_query_next(root, root);
+	if (query->single_standalone != 0U && engine->work.scope_any != 0) {
+		fast = &query->fast[0];
+		while (walk != NULL) {
+			if (walk->type == DOM_ELEMENT) {
+				matches = cascade_query_fast_matches(engine, (struct dom_element *)walk, fast);
+				if (matches) {
+					status = wb_vector_push(found, &walk);
+					if (status != 0)
+						return status;
+				}
+			}
+			walk = cascade_query_next(walk, root);
+		}
+
+		/* Succeeded: all matching descendants collected. */
+		return 0;
+	}
+
+	/* General walk with per-selector pre-filtering. */
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			matches = css_engine_query_matches(engine, (struct dom_element *)walk, query);
+			if (matches) {
+				status = wb_vector_push(found, &walk);
+				if (status != 0)
+					return status;
+			}
+		}
+		walk = cascade_query_next(walk, root);
+	}
+
+	/* Succeeded: all matching descendants collected. */
 	return 0;
 }
 
@@ -16382,6 +16769,274 @@ cascade_compound_matches(
 
 	/* The compound matches. */
 	return 1;
+}
+
+/* Releases every entry in a css_engine's selector parse cache and frees the cache. */
+static void
+cascade_query_cache_release(
+	struct cascade_query_cache *cache)
+{
+	size_t index;
+
+	/* Nothing to free when no script query allocated a cache. */
+	if (cache == NULL)
+		return;
+
+	/* Frees each cached selector's raw text copy and parsed arena. */
+	for (index = 0; index < CASCADE_QUERY_CACHE_ENTRIES; index++) {
+		if (cache->entries[index].used == 0U)
+			continue;
+		free(cache->entries[index].bytes);
+		css_query_destroy(cache->entries[index].query);
+	}
+	free(cache);
+}
+
+/* Precomputes last-compound id/class/tag pre-filters and user-state bits for a parsed query. */
+static void
+cascade_query_prepare(
+	struct css_query *query)
+{
+	const struct css_selector *selector;
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	const struct css_simple *picked;
+	struct css_query_fast *fast;
+	size_t index;
+	size_t at;
+	int has_shadow_pseudo;
+	int is_type_attr;
+
+	/* Caches the user-state mask once so repeated queries skip walking selectors. */
+	query->user_states = css_query_user_states(query);
+	query->user_states_known = 1U;
+	query->single_standalone = 0U;
+
+	/* An empty selector list needs no pre-filter table. */
+	if (query->count == 0)
+		return;
+
+	/* Allocates the pre-filter array from the query's own arena. */
+	query->fast = wb_arena_alloc(&query->arena, query->count * sizeof(*query->fast));
+	if (query->fast == NULL)
+		return;
+
+	/* Picks one id, class, type, or exact attribute selector from each rightmost compound. */
+	for (index = 0; index < query->count; index++) {
+		fast = &query->fast[index];
+		memset(fast, 0, sizeof(*fast));
+		selector = &query->selectors[index];
+		if (selector->count == 0)
+			continue;
+
+		/* Inspects the rightmost compound selector. */
+		compound = &selector->compounds[selector->count - 1U];
+
+		/* Skips pre-filtering when ::part() or ::slotted() retargets the compound's subject. */
+		has_shadow_pseudo = 0;
+		for (at = 0; at < compound->count; at++) {
+			if (compound->simples[at].kind == CSS_SIMPLE_PART ||
+			    compound->simples[at].kind == CSS_SIMPLE_SLOTTED) {
+				has_shadow_pseudo = 1;
+				break;
+			}
+		}
+
+		/* Leaves shadow-retargeted compounds on the general matcher. */
+		if (has_shadow_pseudo)
+			continue;
+
+		/* Prefers id over class over type over exact attribute for selectivity and speed. */
+		picked = NULL;
+		for (at = 0; at < compound->count; at++) {
+			simple = &compound->simples[at];
+			if (simple->kind == CSS_SIMPLE_ID) {
+				picked = simple;
+				break;
+			}
+
+			/* Upgrades to class, type, or exact non-type attribute by priority. */
+			if (simple->kind == CSS_SIMPLE_CLASS &&
+			    (picked == NULL || picked->kind == CSS_SIMPLE_TYPE || picked->kind == CSS_SIMPLE_ATTRIBUTE)) {
+				picked = simple;
+			} else if (simple->kind == CSS_SIMPLE_TYPE &&
+			    (picked == NULL || picked->kind == CSS_SIMPLE_ATTRIBUTE)) {
+				picked = simple;
+			} else if (simple->kind == CSS_SIMPLE_ATTRIBUTE &&
+			    picked == NULL &&
+			    simple->match == CSS_MATCH_EQUAL &&
+			    simple->any_namespace == 0 &&
+			    simple->case_insensitive == 0 &&
+			    simple->case_sensitive == 0) {
+				is_type_attr = vm_string_equal_ascii(simple->name, "type");
+				if (!is_type_attr)
+					picked = simple;
+			}
+		}
+
+		/* Leaves compounds with no supported pre-filter on the general matcher. */
+		if (picked == NULL)
+			continue;
+
+		/* Records the chosen pre-filter and whether it stands alone as the entire selector. */
+		if (picked->kind == CSS_SIMPLE_ID)
+			fast->kind = CSS_QUERY_FAST_ID;
+		else if (picked->kind == CSS_SIMPLE_CLASS)
+			fast->kind = CSS_QUERY_FAST_CLASS;
+		else if (picked->kind == CSS_SIMPLE_TYPE)
+			fast->kind = CSS_QUERY_FAST_TYPE;
+		else
+			fast->kind = CSS_QUERY_FAST_ATTR_EQ;
+
+		/* Stores the atom pointers and standalone flag for the chosen pre-filter. */
+		fast->name = picked->name;
+		fast->exact = picked->exact;
+		fast->value = picked->value;
+		fast->simple = picked;
+		if (selector->count == 1U && compound->count == 1U)
+			fast->standalone = 1U;
+	}
+
+	/* Marks single standalone #id, .class, tag, or [attr="val"] queries for direct entry. */
+	if (query->count == 1U && query->fast[0].standalone != 0U)
+		query->single_standalone = 1U;
+}
+
+/* Finds an attribute in DOM_NS_NONE by atom pointer equality without leaving this translation unit. */
+static const struct dom_attribute *
+cascade_query_find_attr(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	size_t index;
+
+	/* Scans the element's attribute array by pointer identity. */
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].name == name &&
+		    element->attributes[index].ns == DOM_NS_NONE)
+			return &element->attributes[index];
+	}
+
+	/* The element does not carry this attribute. */
+	return NULL;
+}
+
+/* Advances to the next node in tree order inside root's subtree. */
+static struct dom_node *
+cascade_query_next(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	const struct dom_node *walk;
+
+	/* A node's first child comes next. */
+	if (node->first_child != NULL)
+		return node->first_child;
+
+	/* Otherwise the next sibling of node or its nearest ancestor below root. */
+	for (walk = node; walk != NULL && walk != root; walk = walk->parent) {
+		if (walk->next != NULL)
+			return walk->next;
+	}
+
+	/* Reached the end of root's subtree. */
+	return NULL;
+}
+
+/* Evaluates a pre-selected id, class, type, or exact attribute selector directly against an element. */
+static int
+cascade_query_fast_matches(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_query_fast *fast)
+{
+	const struct dom_attribute *attribute;
+	struct vm_string *const *atoms;
+	struct vm_string *target;
+	size_t count;
+	size_t position;
+	int error;
+	int matched;
+	int exact;
+	int folds;
+
+	/* Evaluates the single chosen simple selector kind. */
+	switch (fast->kind) {
+	case CSS_QUERY_FAST_ID:
+		attribute = cascade_query_find_attr(element, engine->atom_id);
+		if (attribute == NULL)
+			return 0;
+
+		/* Compares the element's id value against the selector atom. */
+		matched = vm_string_equal(attribute->value, fast->name);
+		return matched;
+	case CSS_QUERY_FAST_CLASS:
+		attribute = cascade_query_find_attr(element, engine->atom_class);
+		if (attribute == NULL)
+			return 0;
+
+		/* Splits class words into atoms, falling back to character scanning on allocation failure. */
+		error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+		if (error != 0) {
+			matched = cascade_has_class(attribute->value, fast->name);
+			return matched;
+		}
+
+		/* Compares each cached class word atom by pointer equality. */
+		for (position = 0; position < count; position++) {
+			if (atoms[position] == fast->name)
+				return 1;
+		}
+
+		/* None of the element's classes matched. */
+		return 0;
+	case CSS_QUERY_FAST_TYPE:
+		/* XML documents match local names with exact case. */
+		exact = cascade_names_exact(element);
+		if (exact) {
+			target = fast->name;
+			if (fast->exact != NULL)
+				target = fast->exact;
+
+			/* Compares the XML local name atom directly. */
+			if (element->local_name == target)
+				return 1;
+
+			/* The XML element's local name did not match. */
+			return 0;
+		}
+
+		/* HTML elements store lowercase local names, so pointer equality succeeds directly. */
+		if (element->local_name == fast->name)
+			return 1;
+
+		/* Foreign elements in HTML documents fold ASCII case for type selectors. */
+		folds = cascade_type_folds(element);
+		if (folds) {
+			matched = cascade_name_folded(element->local_name, fast->name);
+			return matched;
+		}
+
+		/* The HTML element's tag name did not match. */
+		return 0;
+	case CSS_QUERY_FAST_ATTR_EQ:
+		/* HTML elements in HTML documents compare exact non-type attributes directly. */
+		if (element->ns == DOM_NS_HTML &&
+		    element->node.document != NULL &&
+		    element->node.document->content == DOM_CONTENT_HTML) {
+			attribute = cascade_query_find_attr(element, fast->name);
+			if (attribute == NULL)
+				return 0;
+			matched = vm_string_equal(attribute->value, fast->value);
+			return matched;
+		}
+
+		/* Foreign and XML elements fall back to the general attribute matcher. */
+		matched = cascade_simple_matches(engine, element, fast->simple);
+		return matched;
+	default:
+		return 1;
+	}
 }
 
 /* Tells whether an element matches one simple selector. */

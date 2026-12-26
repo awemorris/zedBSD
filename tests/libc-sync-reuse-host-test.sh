@@ -55,7 +55,7 @@ for function in pthread_barrier_init pthread_barrier_destroy pthread_barrier_wai
 	extract pthread.c $function >>"$WORK/section.inc" || exit 2
 done
 for function in cancel_point cancelable_flag sem_usync_wake sem_usync_wait \
-    sem_lock sem_unlock sem_trywait sem_wait_common; do
+    sem_trywait sem_wait_common; do
 	extract semaphore.c $function >>"$WORK/section.inc" || exit 2
 done
 

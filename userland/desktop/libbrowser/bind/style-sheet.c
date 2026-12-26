@@ -22,7 +22,7 @@
 
 
 static int sheet_original(struct dom_element *element, struct wb_units *units);
-static void sheet_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void sheet_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void sheet_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int sheet_link_state(struct dom_element *element, struct bind_link_state *state);
 static int sheet_link_href(struct dom_element *element, struct vm_string **out);
@@ -273,7 +273,7 @@ sheet_original(
 /* Marks only genuine native owner edges; the CSS model owns no heap-cell references. */
 static void
 sheet_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct bind_style_sheet *sheet;
@@ -283,29 +283,29 @@ sheet_trace(
 	/* The actual owner keeps its Document, binding realm and native identity graph reachable (an @import's sheet has none). */
 	sheet = (struct bind_style_sheet *)cell;
 	if (sheet->owner != NULL)
-		vm_heap_mark(heap, &sheet->owner->node.cell);
+		vm_visit_fixed(visitor, &sheet->owner->node.cell);
 
 	/* An @import's sheet keeps the sheet that holds its rule, and that one keeps the sheets of its rules. */
 	if (sheet->parent != NULL)
-		vm_heap_mark(heap, &sheet->parent->cell);
+		vm_visit_fixed(visitor, &sheet->parent->cell);
 	for (index = 0; index < sheet->imports.count; index++) {
 		child = *(struct bind_style_sheet **)wb_vector_at(&sheet->imports, index);
-		vm_heap_mark(heap, &child->cell);
+		vm_visit_fixed(visitor, &child->cell);
 	}
 	if (sheet->href != NULL)
-		vm_heap_mark(heap, &sheet->href->cell);
+		vm_heap_mark(visitor->heap, &sheet->href->cell);
 	if (sheet->media_text != NULL)
-		vm_heap_mark(heap, &sheet->media_text->cell);
+		vm_heap_mark(visitor->heap, &sheet->media_text->cell);
 	if (sheet->media_attribute != NULL)
-		vm_heap_mark(heap, &sheet->media_attribute->cell);
+		vm_heap_mark(visitor->heap, &sheet->media_attribute->cell);
 
 	/* Public wrapper identity belongs to this actual source even after DOM retires it. */
 	if (sheet->wrapper != NULL)
-		VM_HEAP_TRACE_FIELD(heap, sheet->wrapper);
+		VM_HEAP_TRACE_FIELD(visitor->heap, sheet->wrapper);
 
 	/* A lazily created rule collection retains its identity through the same native source. */
 	if (sheet->rules != NULL)
-		VM_HEAP_TRACE_FIELD(heap, sheet->rules);
+		VM_HEAP_TRACE_FIELD(visitor->heap, sheet->rules);
 
 	/* Succeeded: every native owner edge of the retained source state was traced. */
 	return;

@@ -112,7 +112,7 @@
 
 static int media_thread_start(void *context, const char *name, void (*run)(void *argument), void *argument, void **thread);
 static void media_thread_join(void *context, void *thread);
-static void media_keep_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void media_keep_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void media_keep_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void media_keep_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void media_keep_update(struct vm_heap *heap, struct vm_cell *cell);
@@ -383,7 +383,7 @@ page_media_release(
  */
 static void
 media_keep_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	const struct page_media *media;
@@ -397,14 +397,14 @@ media_keep_trace(
 	/* A busy media keeps its element and the <source> the choice passed. */
 	busy = media_busy(media);
 	if (busy) {
-		vm_heap_mark(heap, &media->element->node.cell);
+		vm_visit_fixed(visitor, &media->element->node.cell);
 		if (media->select_pointer != NULL)
-			vm_heap_mark(heap, &media->select_pointer->cell);
+			vm_visit_fixed(visitor, &media->select_pointer->cell);
 		return;
 	}
 
 	/* An idle one holds them only while something else reaches the element. */
-	vm_heap_add_weak(heap, cell, &media_keep_weak);
+	vm_heap_add_weak(visitor->heap, cell, &media_keep_weak);
 }
 
 /* Keeps the <source> the choice passed as long as the element is reached, and names the element. */

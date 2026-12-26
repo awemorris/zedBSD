@@ -233,11 +233,11 @@ struct mutation_matches {
 };
 
 /* The trace and finalize functions the cell types name (a constant table needs them declared first). */
-static void mutation_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void mutation_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void mutation_list_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_list_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void mutation_list_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void mutation_record_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_record_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void mutation_record_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* Observers keep their callback, records and window through this payload of their object (made old and never moved: the observer's C core keeps its address). */
@@ -1669,26 +1669,22 @@ bind_mutation_dropped(
 /* Marks what an observer keeps: its object, callback, window and waiting records. */
 static void
 mutation_observer_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct mutation_observer *observer;
-	vm_value *records;
-	size_t index;
 
 	/* The object is the receiver of the callback, so it lives as long as the observer. */
 	observer = (struct mutation_observer *)cell;
-	VM_HEAP_VISIT_FIELD(heap, observer->wrapper);
-	vm_heap_visit_value(heap, &observer->callback);
+	VM_HEAP_VISIT_FIELD(visitor->heap, observer->wrapper);
+	vm_visit_value(visitor, &observer->callback);
 	if (observer->owner_global != NULL)
-		VM_HEAP_TRACE_FIELD(heap, observer->owner_global);
+		VM_HEAP_TRACE_FIELD(visitor->heap, observer->owner_global);
 	if (observer->incumbent != NULL && observer->incumbent->managed)
-		vm_heap_mark(heap, &observer->incumbent->cell);
+		vm_visit_fixed(visitor, &observer->incumbent->cell);
 
 	/* The waiting records are delivered later, so they must survive until then. */
-	records = observer->records.items;
-	for (index = 0; index < observer->records.count; index++)
-		vm_heap_visit_value(heap, &records[index]);
+	vm_visit_values(visitor, observer->records.items, observer->records.count);
 
 	/* Succeeded: the observer's graph is reachable. */
 	return;
@@ -1720,7 +1716,7 @@ mutation_observer_finalize(
 /* Marks the node a list belongs to, and the observers and filters its registrations name. */
 static void
 mutation_list_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct mutation_list *list;
@@ -1730,15 +1726,15 @@ mutation_list_trace(
 	/* The list and its node are collected together, so each keeps the other. */
 	list = (struct mutation_list *)cell;
 	if (list->node != NULL)
-		vm_heap_mark(heap, &list->node->cell);
+		vm_visit_fixed(visitor, &list->node->cell);
 
 	/* A registration keeps its observer and its filter alive for as long as it exists. */
 	registrations = list->entries.items;
 	for (index = 0; index < list->entries.count; index++) {
 		if (registrations[index].core->observer != NULL)
-			vm_heap_mark(heap, &registrations[index].core->observer->cell);
+			vm_visit_fixed(visitor, &registrations[index].core->observer->cell);
 		if (registrations[index].filter != NULL)
-			VM_HEAP_TRACE_FIELD(heap, registrations[index].filter);
+			VM_HEAP_TRACE_FIELD(visitor->heap, registrations[index].filter);
 	}
 
 	/* Succeeded: the list's graph is reachable. */
@@ -1771,7 +1767,7 @@ mutation_list_finalize(
 /* Marks the nodes, strings and lists a record reports. */
 static void
 mutation_record_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct mutation_record *record;
@@ -1779,34 +1775,34 @@ mutation_record_trace(
 
 	/* The target and the two siblings. */
 	record = (struct mutation_record *)cell;
-	VM_HEAP_VISIT_FIELD(heap, record->target);
-	VM_HEAP_VISIT_FIELD(heap, record->previous);
-	VM_HEAP_VISIT_FIELD(heap, record->next);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->target);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->previous);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->next);
 
 	/* The nodes that were added and removed. */
 	if (record->added.count == 1U) {
-		VM_HEAP_VISIT_FIELD(heap, record->added.one);
+		VM_HEAP_VISIT_FIELD(visitor->heap, record->added.one);
 	} else {
 		for (index = 0; index < record->added.count; index++)
-			VM_HEAP_VISIT_FIELD(heap, record->added.many[index]);
+			VM_HEAP_VISIT_FIELD(visitor->heap, record->added.many[index]);
 	}
 	if (record->removed.count == 1U) {
-		VM_HEAP_VISIT_FIELD(heap, record->removed.one);
+		VM_HEAP_VISIT_FIELD(visitor->heap, record->removed.one);
 	} else {
 		for (index = 0; index < record->removed.count; index++)
-			VM_HEAP_VISIT_FIELD(heap, record->removed.many[index]);
+			VM_HEAP_VISIT_FIELD(visitor->heap, record->removed.many[index]);
 	}
 
 	/* The attribute's name, namespace and old value. */
-	VM_HEAP_VISIT_FIELD(heap, record->name);
-	VM_HEAP_VISIT_FIELD(heap, record->namespace_uri);
-	VM_HEAP_VISIT_FIELD(heap, record->old_value);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->name);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->namespace_uri);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->old_value);
 
 	/* The lists the script has already read stay the same objects. */
-	VM_HEAP_VISIT_FIELD(heap, record->added_list);
-	VM_HEAP_VISIT_FIELD(heap, record->removed_list);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->added_list);
+	VM_HEAP_VISIT_FIELD(visitor->heap, record->removed_list);
 	if (record->global != NULL)
-		VM_HEAP_TRACE_FIELD(heap, record->global);
+		VM_HEAP_TRACE_FIELD(visitor->heap, record->global);
 
 	/* Succeeded: the record's graph is reachable. */
 	return;

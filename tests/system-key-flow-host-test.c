@@ -48,6 +48,9 @@ static struct {
 	unsigned results;
 	uint32_t applied;
 	uint32_t number;
+	unsigned key_added_events;
+	unsigned enrolled_kind;
+	char enrolled_name[64];
 } fake;
 
 static struct kwl_server server;
@@ -177,7 +180,26 @@ kwl_emit(
 		fake.number = words[0];
 		fake.applied = words[1];
 	}
+	if (opcode == KL_SYSTEM_ACCOUNT_EVENT_ADDED)
+		fake.key_added_events++;
 	return 0;
+}
+
+int
+kl_backend_session_key_enrolled(
+	const struct kl_backend *backend,
+	unsigned *kind,
+	char *name,
+	size_t size)
+{
+	(void)backend;
+	if (fake.enrolled_kind == 0U)
+		return 0;
+	if (kind != NULL)
+		*kind = fake.enrolled_kind;
+	if (name != NULL && size > 0U)
+		(void)snprintf(name, size, "%s", fake.enrolled_name);
+	return 1;
 }
 
 struct kwl_object *
@@ -551,6 +573,42 @@ case_bar_saved_join_refused(
 	CHECK(store.exists);
 }
 
+/* KL_SYSTEM_ACCOUNT_EVENT_ADDED is emitted only for add_key, not subsequent non-enroll changes. */
+static void
+case_key_added_only_on_enroll(
+	void)
+{
+	int taken;
+
+	begin(0);
+	object.kind = KWL_SYSTEM_ACCOUNT;
+	object.version = KL_SYSTEM_SINCE_KEY_ADDED;
+	fake.enrolled_kind = 1U;
+	(void)snprintf(fake.enrolled_name, sizeof(fake.enrolled_name), "DemoKey");
+
+	/* First: an add_key completion emits ADDED once. */
+	system_state.pin_waiting = 1U;
+	system_state.pin_key = 1U;
+	system_state.pin_kind = SYSTEM_PIN_ADD_KEY;
+	system_state.pin.client = client.number;
+	system_state.pin.object = object.id;
+	system_state.pin.number = 10U;
+	taken = kwl_system_pin_answer(&server, 0);
+	CHECK(taken == 1);
+	CHECK(fake.key_added_events == 1U);
+
+	/* Second: a subsequent non-enroll change (SYSTEM_PIN_CHANGE) must NOT emit ADDED again. */
+	system_state.pin_waiting = 1U;
+	system_state.pin_key = 0U;
+	system_state.pin_kind = SYSTEM_PIN_CHANGE;
+	system_state.pin.client = client.number;
+	system_state.pin.object = object.id;
+	system_state.pin.number = 11U;
+	taken = kwl_system_pin_answer(&server, 0);
+	CHECK(taken == 1);
+	CHECK(fake.key_added_events == 1U);
+}
+
 int
 main(void)
 {
@@ -568,6 +626,7 @@ main(void)
 	case_saved_join_refused();
 	case_saved_join_failed_otherwise();
 	case_bar_saved_join_refused();
+	case_key_added_only_on_enroll();
 	printf("system-key-flow-host-test: %d checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

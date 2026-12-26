@@ -44,6 +44,7 @@
 #undef fileno
 #define FILE struct __stdio_file
 #define fgets zed_fgets
+#define fgetc zed_getc
 #define getc zed_getc
 #define feof zed_feof
 #define fileno zed_fileno
@@ -68,7 +69,7 @@
 #define open_wmemstream zed_open_wmemstream
 #define heap_strdup_active zed_heap_strdup_active
 
-#define ACCOUNT_LINE_MAX 512
+#define ACCOUNT_LINE_INITIAL 256U
 
 /* How many checks failed. */
 static int failures;
@@ -99,7 +100,6 @@ int zed_fclose(FILE *stream);
 int zed_setvbuf(FILE *stream, char *buffer, int mode, size_t size);
 int zed_fseek(FILE *stream, long offset, int whence);
 int zed_fwide(FILE *stream, int mode);
-static int shadow_parse(const char *line, struct spwd *entry, char *buffer, size_t size);
 extern void *__libc_internal_mbstate(unsigned which);
 FILE *zed_funopen(const void *, int (*)(void *, char *, int), int (*)(void *, const char *, int), fpos_t (*)(void *, fpos_t, int), int (*)(void *));
 FILE *zed_fmemopen(void *, size_t, const char *);
@@ -109,6 +109,7 @@ FILE *zed_open_wmemstream(wchar_t **, size_t *);
 #include FUNCTIONS_INC
 
 /* The names the stand-ins below and the test itself take from the host. */
+#undef fgetc
 #undef realloc
 #undef free
 #undef unlink
@@ -800,7 +801,7 @@ test_getspnam_r(void)
 	CHECK(result == NULL);
 
 	/* A name in the file is found; one that is not leaves the result null. */
-	shadow_text = "root:x:1\nbad line\ndaemon:y:2\n";
+	shadow_text = "root:x:1:0:99999:7:::\nbad line\ndaemon:y:2:0:99999:7:::\n";
 	result = NULL;
 	CHECK(zed_getspnam_r("daemon", &entry, buffer, sizeof(buffer), &result) == 0);
 	CHECK(result == &entry);

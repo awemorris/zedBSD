@@ -24,24 +24,34 @@
 
 #include "account-internal.h"
 
-#define ACCOUNT_LINE_MAX 1024
+#define ACCOUNT_LINE_INITIAL 256U
 #define ACCOUNT_GROUP_MAX 16
 
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
-#define ACCOUNT_THREAD_LOCAL _Thread_local
-#else
-#define ACCOUNT_THREAD_LOCAL
-#endif
+/*
+ * One growable decoding buffer backing the non-reentrant account lookups.
+ *
+ * Each thread keeps one instance per database.  It starts empty, allocates
+ * ACCOUNT_RESULT_MAX bytes on first use, doubles only on ERANGE, and is
+ * released on thread exit.
+ */
+struct account_buffer {
+	char *data;
+	size_t capacity;
+};
 
 static pthread_mutex_t account_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *passwd_stream, *group_stream, *shadow_stream;
-static ACCOUNT_THREAD_LOCAL struct passwd passwd_result;
-static ACCOUNT_THREAD_LOCAL struct group group_result;
-static ACCOUNT_THREAD_LOCAL struct spwd shadow_result;
-static ACCOUNT_THREAD_LOCAL char passwd_buffer[ACCOUNT_RESULT_MAX];
-static ACCOUNT_THREAD_LOCAL char group_buffer[ACCOUNT_RESULT_MAX];
-static ACCOUNT_THREAD_LOCAL char shadow_buffer[ACCOUNT_RESULT_MAX];
+static _Thread_local struct passwd passwd_result;
+static _Thread_local struct group group_result;
+static _Thread_local struct spwd shadow_result;
+static _Thread_local struct account_buffer passwd_buffer;
+static _Thread_local struct account_buffer group_buffer;
+static _Thread_local struct account_buffer shadow_buffer;
 
+void __account_thread_exit(void);
+static int account_buffer_grow(struct account_buffer *buf);
+static int account_buffer_ensure(struct account_buffer *buf);
+static int account_read_line(FILE *stream, char **line_out, size_t *capacity_out, size_t *length_out);
 static int passwd_lookup(const char *name, uid_t uid, int by_name, struct passwd *entry, char *buffer, size_t size, struct passwd **result);
 static int passwd_parse(const char *line, struct passwd *entry, char *buffer, size_t size);
 static unsigned split_fields(char *line, char **field, unsigned maximum);
@@ -110,15 +120,26 @@ getpwnam(
 	struct passwd *result;
 	int error;
 
-	error = getpwnam_r(name, &passwd_result, passwd_buffer,
-			       sizeof(passwd_buffer), &result);
+	result = NULL;
 
-	/* Handles an operation failure. */
-	if (error != 0)
+	/* Ensures the thread's passwd buffer is allocated and grows it on ERANGE. */
+	error = account_buffer_ensure(&passwd_buffer);
+	while (error == 0) {
+		error = getpwnam_r(name, &passwd_result, passwd_buffer.data,
+				   passwd_buffer.capacity, &result);
+		if (error != ERANGE)
+			break;
+		error = account_buffer_grow(&passwd_buffer);
+	}
+
+	/* Reports any lookup or allocation failure via errno. */
+	if (error != 0) {
 		errno = error;
+		return NULL;
+	}
 
-	/* Returns the computed result. */
-	return error == 0 ? result : NULL;
+	/* Returns the matching entry or NULL if not found. */
+	return result;
 }
 
 /*
@@ -131,15 +152,26 @@ getpwuid(
 	struct passwd *result;
 	int error;
 
-	error = getpwuid_r(uid, &passwd_result, passwd_buffer,
-			       sizeof(passwd_buffer), &result);
+	result = NULL;
 
-	/* Handles an operation failure. */
-	if (error != 0)
+	/* Ensures the thread's passwd buffer is allocated and grows it on ERANGE. */
+	error = account_buffer_ensure(&passwd_buffer);
+	while (error == 0) {
+		error = getpwuid_r(uid, &passwd_result, passwd_buffer.data,
+				   passwd_buffer.capacity, &result);
+		if (error != ERANGE)
+			break;
+		error = account_buffer_grow(&passwd_buffer);
+	}
+
+	/* Reports any lookup or allocation failure via errno. */
+	if (error != 0) {
 		errno = error;
+		return NULL;
+	}
 
-	/* Returns the computed result. */
-	return error == 0 ? result : NULL;
+	/* Returns the matching entry or NULL if not found. */
+	return result;
 }
 
 /*
@@ -165,30 +197,62 @@ struct passwd *
 getpwent(
 	void)
 {
-	char line[ACCOUNT_LINE_MAX];
+	char *line;
+	size_t capacity;
+	size_t length;
 	struct passwd *result;
+	int status;
+	int error;
+	int saved_errno;
 
+	line = NULL;
+	capacity = 0;
 	result = NULL;
+	saved_errno = 0;
 	pthread_mutex_lock(&account_lock);
 
-	/* Handles the passwd stream availability. */
+	/* Opens the passwd stream on first read. */
 	if (passwd_stream == NULL)
-
-	/* Process input until it is exhausted. */
 		passwd_stream = fopen("/etc/passwd", "r");
-	while (passwd_stream != NULL &&
-	       fgets(line, sizeof(line), passwd_stream)) {
-		/* Handles a failed passwd parse operation. */
-		if (line[0] != '#' && line[0] != '\n' &&
-		    passwd_parse(line, &passwd_result, passwd_buffer,
-				 sizeof(passwd_buffer)) == 0) {
+
+	/* Reads complete lines until one parses as a passwd entry. */
+	while (passwd_stream != NULL) {
+		status = account_read_line(passwd_stream, &line, &capacity, &length);
+		if (status < 0) {
+			saved_errno = errno;
+			break;
+		}
+		if (status == 0)
+			break;
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+
+		/* Decodes the line into the thread's passwd buffer, growing on ERANGE. */
+		error = account_buffer_ensure(&passwd_buffer);
+		while (error == 0) {
+			error = passwd_parse(line, &passwd_result, passwd_buffer.data,
+					     passwd_buffer.capacity);
+			if (error != ERANGE)
+				break;
+			error = account_buffer_grow(&passwd_buffer);
+		}
+		if (error == 0) {
 			result = &passwd_result;
+			break;
+		}
+		if (error != EINVAL) {
+			saved_errno = error;
 			break;
 		}
 	}
 	pthread_mutex_unlock(&account_lock);
+	free(line);
 
-	/* Returns the computed result. */
+	/* Restores any read or allocation error for the caller. */
+	if (saved_errno != 0)
+		errno = saved_errno;
+
+	/* Returns the next entry or NULL at end of file or on error. */
 	return result;
 }
 
@@ -266,15 +330,26 @@ getgrnam(
 	struct group *r;
 	int e;
 
-	e = getgrnam_r(n, &group_result, group_buffer, sizeof(group_buffer),
-			   &r);
+	r = NULL;
 
-	/* Handles the e condition. */
-	if (e)
+	/* Ensures the thread's group buffer is allocated and grows it on ERANGE. */
+	e = account_buffer_ensure(&group_buffer);
+	while (e == 0) {
+		e = getgrnam_r(n, &group_result, group_buffer.data,
+			       group_buffer.capacity, &r);
+		if (e != ERANGE)
+			break;
+		e = account_buffer_grow(&group_buffer);
+	}
+
+	/* Reports any lookup or allocation failure via errno. */
+	if (e != 0) {
 		errno = e;
+		return NULL;
+	}
 
-	/* Returns the computed result. */
-	return e ? NULL : r;
+	/* Returns the matching entry or NULL if not found. */
+	return r;
 }
 
 /*
@@ -287,15 +362,26 @@ getgrgid(
 	struct group *r;
 	int e;
 
-	e = getgrgid_r(id, &group_result, group_buffer,
-			   sizeof(group_buffer), &r);
+	r = NULL;
 
-	/* Handles the e condition. */
-	if (e)
+	/* Ensures the thread's group buffer is allocated and grows it on ERANGE. */
+	e = account_buffer_ensure(&group_buffer);
+	while (e == 0) {
+		e = getgrgid_r(id, &group_result, group_buffer.data,
+			       group_buffer.capacity, &r);
+		if (e != ERANGE)
+			break;
+		e = account_buffer_grow(&group_buffer);
+	}
+
+	/* Reports any lookup or allocation failure via errno. */
+	if (e != 0) {
 		errno = e;
+		return NULL;
+	}
 
-	/* Returns the computed result. */
-	return e ? NULL : r;
+	/* Returns the matching entry or NULL if not found. */
+	return r;
 }
 
 /*
@@ -321,29 +407,62 @@ struct group *
 getgrent(
 	void)
 {
-	char line[ACCOUNT_LINE_MAX];
+	char *line;
+	size_t capacity;
+	size_t length;
 	struct group *r;
+	int status;
+	int error;
+	int saved_errno;
 
+	line = NULL;
+	capacity = 0;
 	r = NULL;
+	saved_errno = 0;
 	pthread_mutex_lock(&account_lock);
 
-	/* Handles the group stream condition. */
+	/* Opens the group stream on first read. */
 	if (!group_stream)
-
-	/* Process input until it is exhausted. */
 		group_stream = fopen("/etc/group", "r");
-	while (group_stream && fgets(line, sizeof(line), group_stream)) {
-		/* Handles a failed group parse operation. */
-		if (line[0] != '#' && line[0] != '\n' &&
-		    group_parse(line, &group_result, group_buffer,
-				sizeof(group_buffer)) == 0) {
+
+	/* Reads complete lines until one parses as a group entry. */
+	while (group_stream) {
+		status = account_read_line(group_stream, &line, &capacity, &length);
+		if (status < 0) {
+			saved_errno = errno;
+			break;
+		}
+		if (status == 0)
+			break;
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+
+		/* Decodes the line into the thread's group buffer, growing on ERANGE. */
+		error = account_buffer_ensure(&group_buffer);
+		while (error == 0) {
+			error = group_parse(line, &group_result, group_buffer.data,
+					    group_buffer.capacity);
+			if (error != ERANGE)
+				break;
+			error = account_buffer_grow(&group_buffer);
+		}
+		if (error == 0) {
 			r = &group_result;
+			break;
+		}
+		if (error != EINVAL) {
+			saved_errno = error;
 			break;
 		}
 	}
 	pthread_mutex_unlock(&account_lock);
+	free(line);
 
-	/* Returns the computed result. */
+	/* Restores any read or allocation error for the caller. */
+	if (saved_errno != 0)
+		errno = saved_errno;
+
+	/* Returns the next entry or NULL at end of file or on error. */
 	return r;
 }
 
@@ -374,77 +493,104 @@ initgroups(
 	int function_result;
 	unsigned i;
 	int duplicate;
+	int matched;
+	int status;
+	int saved_errno;
 	FILE *stream;
-	char line[ACCOUNT_LINE_MAX], buffer[ACCOUNT_RESULT_MAX];
-	struct group entry;
+	char *line;
+	size_t capacity;
+	size_t length;
+	char *field[4];
+	char *member;
+	char *comma;
+	uint32_t gid;
 	gid_t groups[ACCOUNT_GROUP_MAX];
 	size_t count;
 
 	count = 1;
+	line = NULL;
+	capacity = 0;
 
-	/* Handles the user condition. */
+	/* Refuses a missing user name. */
 	if (!user) {
 		errno = EINVAL;
-
-		/* Reports operation failure. */
 		return -1;
 	}
 	groups[0] = primary;
 	stream = fopen("/etc/group", "r");
 
-	/* Handles the stream condition. */
+	/* Fails if the group database cannot be opened. */
 	if (!stream)
 		return -1;
 
-	/* Process input until it is exhausted. */
-	while (fgets(line, sizeof(line), stream)) {
-		duplicate = 0;
+	/* Scans every complete line of the group database for memberships. */
+	for (;;) {
+		status = account_read_line(stream, &line, &capacity, &length);
+		if (status < 0) {
+			saved_errno = errno;
+			free(line);
+			fclose(stream);
+			errno = saved_errno;
+			return -1;
+		}
+		if (status == 0)
+			break;
 
 		/* A comment line or an empty line names no group, as in getgrent. */
 		if (line[0] == '#' || line[0] == '\n')
 			continue;
 
-		/* Handles a failed group parse operation. */
-		if (group_parse(line, &entry, buffer, sizeof(buffer)) != 0)
+		/* Skips malformed group lines. */
+		if (split_fields(line, field, 4) != 4 || parse_id(field[2], &gid))
 			continue;
 
-		/* Process each element required by the operation. */
-		for (i = 0; entry.gr_mem[i]; i++) {
-			/* Selects the matching value. */
-			if (!strcmp(entry.gr_mem[i], user))
-				break;
+		/* Checks whether user appears in the comma-separated member list. */
+		matched = 0;
+		member = field[3];
+		if (*member != '\0') {
+			for (;;) {
+				comma = strchr(member, ',');
+				if (comma != NULL)
+					*comma = '\0';
+				if (strcmp(member, user) == 0) {
+					matched = 1;
+					break;
+				}
+				if (comma == NULL)
+					break;
+				member = comma + 1;
+			}
 		}
 
-		/* Handles the entry condition. */
-		if (!entry.gr_mem[i])
+		/* Skips groups that do not list this user. */
+		if (!matched)
 			continue;
 
-		/* Process each remaining element. */
+		/* Avoids adding a group ID already present in the list. */
+		duplicate = 0;
 		for (i = 0; i < count; i++) {
-			/* Handles the groups condition. */
-			if (groups[i] == entry.gr_gid)
+			if (groups[i] == (gid_t)gid)
 				duplicate = 1;
 		}
 
-		/* Handles the duplicate condition. */
+		/* Appends a newly matched group ID. */
 		if (!duplicate) {
-			/* Checks the remaining item count. */
 			if (count == ACCOUNT_GROUP_MAX) {
+				free(line);
 				fclose(stream);
 				errno = E2BIG;
-
-				/* Reports operation failure. */
 				return -1;
 			}
-			groups[count++] = entry.gr_gid;
+			groups[count++] = (gid_t)gid;
 		}
 	}
+	free(line);
 	fclose(stream);
 
-	/* Obtains the setgroups result. */
+	/* Installs the collected supplementary group list. */
 	function_result = setgroups(count, groups);
 
-	/* Returns the computed result. */
+	/* Returns the setgroups status. */
 	return function_result;
 }
 
@@ -460,48 +606,65 @@ getspnam_r(
 	struct spwd **result)
 {
 	FILE *stream;
-	char line[ACCOUNT_LINE_MAX];
+	char *line;
+	char *field[9];
+	size_t capacity;
+	size_t length;
+	int status;
 	int error;
 
+	line = NULL;
+	capacity = 0;
 	error = 0;
-	/* Validates the current name. */
+
+	/* Validates required output arguments. */
 	if (!name || !entry || !buffer || !result)
 		return EINVAL;
 	*result = NULL;
 	stream = fopen("/etc/shadow", "r");
 
-	/* Handles the stream condition. */
+	/* Fails if the shadow database cannot be opened. */
 	if (!stream)
 		return errno;
 
-	/* Process input until it is exhausted. */
-	while (fgets(line, sizeof(line), stream)) {
-		/* Handles the line condition. */
-		if (line[0] == '#' || line[0] == '\n')
-			continue;
-		error = shadow_parse(line, entry, buffer, size);
-
-		/* Skips a line that is no entry: it is not a failure of the lookup. */
-		if (error == EINVAL) {
-			error = 0;
-			continue;
-		}
-
-		/* Handles an operation failure. */
-		if (error || !strcmp(entry->sp_namp, name)) {
-			/* Handles an operation failure. */
-			if (!error)
-				*result = entry;
+	/* Reads complete lines, matching the account name before copying to buffer. */
+	for (;;) {
+		status = account_read_line(stream, &line, &capacity, &length);
+		if (status < 0) {
+			error = errno;
 			break;
 		}
-	}
+		if (status == 0)
+			break;
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		if (split_fields(line, field, 9) != 9)
+			continue;
+		if (strcmp(field[0], name) != 0)
+			continue;
 
-	/* Handles an operation failure. */
-	if (ferror(stream) && !error)
-		error = EIO;
+		/* Copies only the matched record into the caller's buffer. */
+		if (length + 1U > size) {
+			error = ERANGE;
+			break;
+		}
+		memcpy(buffer, line, length + 1U);
+		entry->sp_namp = buffer + (size_t)(field[0] - line);
+		entry->sp_pwdp = buffer + (size_t)(field[1] - line);
+		entry->sp_lstchg = shadow_number(field[2], (unsigned long)-1L);
+		entry->sp_min = shadow_number(field[3], (unsigned long)-1L);
+		entry->sp_max = shadow_number(field[4], (unsigned long)-1L);
+		entry->sp_warn = shadow_number(field[5], (unsigned long)-1L);
+		entry->sp_inact = shadow_number(field[6], (unsigned long)-1L);
+		entry->sp_expire = shadow_expire(field[7]);
+		entry->sp_flag = (unsigned long)shadow_number(field[8], ~0UL);
+		*result = entry;
+		break;
+	}
+	free(line);
 	fclose(stream);
 
-	/* Returns the computed result. */
+	/* Returns 0 on completion or the error code. */
 	return error;
 }
 
@@ -515,15 +678,26 @@ getspnam(
 	struct spwd *r;
 	int e;
 
-	e = getspnam_r(n, &shadow_result, shadow_buffer,
-			   sizeof(shadow_buffer), &r);
+	r = NULL;
 
-	/* Handles the e condition. */
-	if (e)
+	/* Ensures the thread's shadow buffer is allocated and grows it on ERANGE. */
+	e = account_buffer_ensure(&shadow_buffer);
+	while (e == 0) {
+		e = getspnam_r(n, &shadow_result, shadow_buffer.data,
+			       shadow_buffer.capacity, &r);
+		if (e != ERANGE)
+			break;
+		e = account_buffer_grow(&shadow_buffer);
+	}
+
+	/* Reports any lookup or allocation failure via errno. */
+	if (e != 0) {
 		errno = e;
+		return NULL;
+	}
 
-	/* Returns the computed result. */
-	return e ? NULL : r;
+	/* Returns the matching entry or NULL if not found. */
+	return r;
 }
 
 /*
@@ -549,29 +723,62 @@ struct spwd *
 getspent(
 	void)
 {
-	char line[ACCOUNT_LINE_MAX];
+	char *line;
+	size_t capacity;
+	size_t length;
 	struct spwd *r;
+	int status;
+	int error;
+	int saved_errno;
 
+	line = NULL;
+	capacity = 0;
 	r = NULL;
+	saved_errno = 0;
 	pthread_mutex_lock(&account_lock);
 
-	/* Handles the shadow stream condition. */
+	/* Opens the shadow stream on first read. */
 	if (!shadow_stream)
-
-	/* Process input until it is exhausted. */
 		shadow_stream = fopen("/etc/shadow", "r");
-	while (shadow_stream && fgets(line, sizeof(line), shadow_stream)) {
-		/* Handles a failed shadow parse operation. */
-		if (line[0] != '#' && line[0] != '\n' &&
-		    shadow_parse(line, &shadow_result, shadow_buffer,
-				 sizeof(shadow_buffer)) == 0) {
+
+	/* Reads complete lines until one parses as a shadow entry. */
+	while (shadow_stream) {
+		status = account_read_line(shadow_stream, &line, &capacity, &length);
+		if (status < 0) {
+			saved_errno = errno;
+			break;
+		}
+		if (status == 0)
+			break;
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+
+		/* Decodes the line into the thread's shadow buffer, growing on ERANGE. */
+		error = account_buffer_ensure(&shadow_buffer);
+		while (error == 0) {
+			error = shadow_parse(line, &shadow_result, shadow_buffer.data,
+					     shadow_buffer.capacity);
+			if (error != ERANGE)
+				break;
+			error = account_buffer_grow(&shadow_buffer);
+		}
+		if (error == 0) {
 			r = &shadow_result;
+			break;
+		}
+		if (error != EINVAL) {
+			saved_errno = error;
 			break;
 		}
 	}
 	pthread_mutex_unlock(&account_lock);
+	free(line);
 
-	/* Returns the computed result. */
+	/* Restores any read or allocation error for the caller. */
+	if (saved_errno != 0)
+		errno = saved_errno;
+
+	/* Returns the next entry or NULL at end of file or on error. */
 	return r;
 }
 
@@ -591,6 +798,157 @@ endspent(
 	pthread_mutex_unlock(&account_lock);
 }
 
+/*
+ * Releases the calling thread's dynamic account lookup buffers.
+ *
+ * Called via a weak reference from pthread_exit() after all thread-local
+ * object and key destructors have finished.
+ */
+void
+__account_thread_exit(
+	void)
+{
+	/* Releases each database buffer and resets it so later calls reallocate cleanly. */
+	free(passwd_buffer.data);
+	passwd_buffer.data = NULL;
+	passwd_buffer.capacity = 0;
+
+	free(group_buffer.data);
+	group_buffer.data = NULL;
+	group_buffer.capacity = 0;
+
+	free(shadow_buffer.data);
+	shadow_buffer.data = NULL;
+	shadow_buffer.capacity = 0;
+}
+
+/* Allocates a larger decoding buffer, freeing the old block only after success. */
+static int
+account_buffer_grow(
+	struct account_buffer *buf)
+{
+	size_t next_capacity;
+	char *next;
+
+	/* Starts at ACCOUNT_RESULT_MAX and doubles on each subsequent growth. */
+	if (buf->capacity == 0) {
+		next_capacity = ACCOUNT_RESULT_MAX;
+	} else if (buf->capacity > SIZE_MAX / 2U) {
+		return ENOMEM;
+	} else {
+		next_capacity = buf->capacity * 2U;
+	}
+
+	/* Allocates the new block before releasing the previous one. */
+	next = (char *)malloc(next_capacity);
+	if (next == NULL)
+		return ENOMEM;
+
+	free(buf->data);
+	buf->data = next;
+	buf->capacity = next_capacity;
+
+	/* Reports successful growth. */
+	return 0;
+}
+
+/* Ensures a decoding buffer has been allocated at least once. */
+static int
+account_buffer_ensure(
+	struct account_buffer *buf)
+{
+	int error;
+
+	/* Reuses an existing allocation when present. */
+	if (buf->data != NULL)
+		return 0;
+
+	/* Allocates the initial buffer on first use. */
+	error = account_buffer_grow(buf);
+	if (error != 0)
+		return error;
+
+	/* Reports an available buffer. */
+	return 0;
+}
+
+/* Reads the next complete line without embedded NUL bytes into a growable buffer. */
+static int
+account_read_line(
+	FILE *stream,
+	char **line_out,
+	size_t *capacity_out,
+	size_t *length_out)
+{
+	size_t length;
+	size_t next_capacity;
+	char *grown;
+	int ch;
+	int has_nul;
+	int failed;
+
+	/* Repeats if a line contains an embedded NUL byte so it is skipped completely. */
+	for (;;) {
+		length = 0;
+		has_nul = 0;
+
+		/* Reads bytes up to the terminating newline or end of file. */
+		for (;;) {
+			ch = fgetc(stream);
+			if (ch == EOF) {
+				failed = ferror(stream);
+				if (failed != 0) {
+					errno = EIO;
+					return -1;
+				}
+				if (length == 0)
+					return 0;
+				break;
+			}
+
+			/* Marks lines containing an embedded NUL byte to discard them. */
+			if (ch == '\0')
+				has_nul = 1;
+
+			/* Stores bytes for valid lines, growing the buffer as needed. */
+			if (!has_nul) {
+				if (length + 2U > *capacity_out) {
+					if (*capacity_out == 0) {
+						next_capacity = ACCOUNT_LINE_INITIAL;
+					} else if (*capacity_out > SIZE_MAX / 2U) {
+						errno = ENOMEM;
+						return -1;
+					} else {
+						next_capacity = *capacity_out * 2U;
+					}
+					grown = (char *)realloc(*line_out, next_capacity);
+					if (grown == NULL) {
+						errno = ENOMEM;
+						return -1;
+					}
+					*line_out = grown;
+					*capacity_out = next_capacity;
+				}
+				(*line_out)[length] = (char)ch;
+			}
+			length++;
+
+			/* Ends the line at a newline character. */
+			if (ch == '\n')
+				break;
+		}
+
+		/* Discards any line that contained an embedded NUL byte. */
+		if (has_nul)
+			continue;
+
+		/* Terminates and returns the complete line. */
+		(*line_out)[length] = '\0';
+		*length_out = length;
+		return 1;
+	}
+}
+
 /* Supports the passwd lookup operation. */
 static int
 passwd_lookup(
@@ -603,49 +961,71 @@ passwd_lookup(
 	struct passwd **result)
 {
 	FILE *stream;
-	char line[ACCOUNT_LINE_MAX];
+	char *line;
+	char *field[7];
+	size_t capacity;
+	size_t length;
+	uint32_t parsed_uid;
+	uint32_t parsed_gid;
+	int status;
 	int error;
 
+	line = NULL;
+	capacity = 0;
 	error = 0;
 
 	*result = NULL;
 	stream = fopen("/etc/passwd", "r");
 
-	/* Handles the stream availability. */
+	/* Fails if the passwd database cannot be opened. */
 	if (stream == NULL)
 		return errno;
 
-	/* Process input until it is exhausted. */
-	while (fgets(line, sizeof(line), stream) != NULL) {
-		/* Handles the line condition. */
+	/* Reads complete lines, matching the key before copying into buffer. */
+	for (;;) {
+		status = account_read_line(stream, &line, &capacity, &length);
+		if (status < 0) {
+			error = errno;
+			break;
+		}
+		if (status == 0)
+			break;
 		if (line[0] == '#' || line[0] == '\n')
 			continue;
-		error = passwd_parse(line, entry, buffer, size);
-
-		/* Skips a line that is no entry: it is not a failure of the lookup. */
-		if (error == EINVAL) {
-			error = 0;
+		if (split_fields(line, field, 7) != 7 ||
+		    parse_id(field[2], &parsed_uid) ||
+		    parse_id(field[3], &parsed_gid))
 			continue;
+
+		/* Skips records that do not match the requested name or uid. */
+		if (by_name) {
+			if (strcmp(field[0], name) != 0)
+				continue;
+		} else {
+			if ((uid_t)parsed_uid != uid)
+				continue;
 		}
 
-		/* Handles an operation failure. */
-		if (error != 0)
-			break;
-
-		/* Handles the by name condition. */
-		if ((by_name && !strcmp(entry->pw_name, name)) ||
-		    (!by_name && entry->pw_uid == uid)) {
-			*result = entry;
+		/* Copies only the matched record into the caller's buffer. */
+		if (length + 1U > size) {
+			error = ERANGE;
 			break;
 		}
+		memcpy(buffer, line, length + 1U);
+		entry->pw_name = buffer + (size_t)(field[0] - line);
+		entry->pw_passwd = buffer + (size_t)(field[1] - line);
+		entry->pw_uid = (uid_t)parsed_uid;
+		entry->pw_gid = (gid_t)parsed_gid;
+		entry->pw_gecos = buffer + (size_t)(field[4] - line);
+		entry->pw_dir = buffer + (size_t)(field[5] - line);
+		entry->pw_shell = buffer + (size_t)(field[6] - line);
+		*result = entry;
+		break;
 	}
-
-	/* Handles an operation failure. */
-	if (ferror(stream) && error == 0)
-		error = EIO;
+	free(line);
 	fclose(stream);
 
-	/* Returns the computed result. */
+	/* Returns 0 on completion or the error code. */
 	return error;
 }
 
@@ -727,26 +1107,34 @@ split_fields(
 	return count;
 }
 
-/* Supports the parse id operation. */
+/* Parses a decimal unsigned user or group ID, rejecting signs, blanks, and UINT32_MAX. */
 static int
 parse_id(
 	const char *text,
 	uint32_t *value)
 {
-	char *end;
-	unsigned long number;
+	const char *cursor;
+	uint32_t number;
+	uint32_t digit;
 
-	/* Handles the text availability. */
+	/* Refuses a missing or empty ID field. */
 	if (text == NULL || *text == '\0')
 		return EINVAL;
-	errno = 0;
-	number = strtoul(text, &end, 10);
 
-	/* Handles the reported system error. */
-	if (errno != 0 || *end != '\0' || number > UINT_MAX)
-		return EINVAL;
-	*value = (uint32_t)number;
-	/* Reports successful completion. */
+	/* Accepts ASCII decimal digits only and rejects overflow or UINT32_MAX. */
+	number = 0;
+	for (cursor = text; *cursor != '\0'; cursor++) {
+		if (*cursor < '0' || *cursor > '9')
+			return EINVAL;
+		digit = (uint32_t)(*cursor - '0');
+		if (number > (UINT32_MAX - 1U - digit) / 10U)
+			return EINVAL;
+		number = number * 10U + digit;
+	}
+
+	*value = number;
+
+	/* Reports a valid ID. */
 	return 0;
 }
 
@@ -762,47 +1150,106 @@ group_lookup(
 	struct group **result)
 {
 	FILE *stream;
-	char line[ACCOUNT_LINE_MAX];
+	char *line;
+	char *field[4];
+	char *cursor;
+	char **members;
+	size_t capacity;
+	size_t length;
+	size_t strings;
+	size_t misaligned;
+	size_t aligned;
+	size_t slots;
+	unsigned index;
+	uint32_t parsed_gid;
+	int status;
 	int error;
 
+	line = NULL;
+	capacity = 0;
 	stream = fopen("/etc/group", "r");
 	error = 0;
 	*result = NULL;
-	/* Handles the stream availability. */
+
+	/* Fails if the group database cannot be opened. */
 	if (stream == NULL)
 		return errno;
 
-	/* Process input until it is exhausted. */
-	while (fgets(line, sizeof(line), stream)) {
-		/* Handles the line condition. */
+	/* Reads complete lines, matching the key before copying into buffer. */
+	for (;;) {
+		status = account_read_line(stream, &line, &capacity, &length);
+		if (status < 0) {
+			error = errno;
+			break;
+		}
+		if (status == 0)
+			break;
 		if (line[0] == '#' || line[0] == '\n')
 			continue;
-		error = group_parse(line, entry, buffer, size);
-
-		/* Skips a line that is no entry: it is not a failure of the lookup. */
-		if (error == EINVAL) {
-			error = 0;
+		if (split_fields(line, field, 4) != 4 ||
+		    parse_id(field[2], &parsed_gid))
 			continue;
+
+		/* Skips records that do not match the requested name or gid. */
+		if (by_name) {
+			if (strcmp(field[0], name) != 0)
+				continue;
+		} else {
+			if ((gid_t)parsed_gid != gid)
+				continue;
 		}
 
-		/* Handles an operation failure. */
-		if (error != 0)
-			break;
+		/* Counts member pointers needed after the copied string bytes. */
+		slots = 1U;
+		for (cursor = field[3]; *cursor != '\0'; cursor++) {
+			if (*cursor == ',')
+				slots++;
+		}
+		if (field[3][0] == '\0')
+			slots = 0;
 
-		/* Handles the by name condition. */
-		if ((by_name && !strcmp(entry->gr_name, name)) ||
-		    (!by_name && entry->gr_gid == gid)) {
-			*result = entry;
+		/* Computes the aligned offset of the member pointer array in buffer. */
+		strings = length + 1U;
+		misaligned = (size_t)(((uintptr_t)buffer + strings) & (sizeof(char *) - 1U));
+		aligned = strings;
+		if (misaligned != 0U)
+			aligned += sizeof(char *) - misaligned;
+
+		/* Refuses a caller buffer too small for the matched record. */
+		if (strings > size || aligned > size ||
+		    (slots + 1U) > (size - aligned) / sizeof(char *)) {
+			error = ERANGE;
 			break;
 		}
+
+		/* Copies the matched record and splits its member list inside buffer. */
+		memcpy(buffer, line, strings);
+		members = (char **)(void *)(buffer + aligned);
+		if (slots != 0) {
+			index = 0;
+			cursor = buffer + (size_t)(field[3] - line);
+			while (1) {
+				members[index++] = cursor;
+				cursor = strchr(cursor, ',');
+				if (cursor == NULL)
+					break;
+				*cursor++ = '\0';
+			}
+			members[index] = NULL;
+		} else {
+			members[0] = NULL;
+		}
+		entry->gr_name = buffer + (size_t)(field[0] - line);
+		entry->gr_passwd = buffer + (size_t)(field[1] - line);
+		entry->gr_gid = (gid_t)parsed_gid;
+		entry->gr_mem = members;
+		*result = entry;
+		break;
 	}
-
-	/* Handles an operation failure. */
-	if (ferror(stream) && error == 0)
-		error = EIO;
+	free(line);
 	fclose(stream);
 
-	/* Returns the computed result. */
+	/* Returns 0 on completion or the error code. */
 	return error;
 }
 

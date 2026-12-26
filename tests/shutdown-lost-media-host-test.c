@@ -772,6 +772,24 @@ disk_at(
 	return &disks[index];
 }
 
+unsigned
+disk_snapshot(
+	struct disk **out,
+	unsigned capacity)
+{
+	unsigned index;
+	unsigned count;
+
+	if (out == NULL || capacity == 0U)
+		return 0U;
+	count = 0U;
+	for (index = 0; index < TEST_DISKS && count < capacity; index++) {
+		disk_ref(&disks[index]);
+		out[count++] = &disks[index];
+	}
+	return count;
+}
+
 /* Memory for the writer's scratch. */
 int
 hal_pmem_alloc(

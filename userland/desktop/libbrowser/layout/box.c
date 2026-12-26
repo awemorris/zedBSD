@@ -7533,6 +7533,7 @@ box_marker_changed(
 	for (box = target; box != NULL; box = box->parent) {
 		box->reuse_recorded = 0;
 		layout_forget_widths(box);
+		layout_memo_clear(box);
 		if (box == top)
 			break;
 	}

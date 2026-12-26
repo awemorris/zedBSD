@@ -51,7 +51,7 @@
 /*
  * A property's key: an atom, a symbol, or an array index as a number.  It is
  * never moved, so it needs no pin.  A string that is no atom is not a key,
- * and names no property if it is given as one: vm_key_from_string makes the
+ * and names no property if it is given as one: vm_key_from_text makes the
  * key of a string, and vm_to_key that of any value.
  */
 typedef vm_value vm_key;
@@ -269,12 +269,25 @@ vm_visit_values(
 		vm_heap_visit_value(visitor->heap, &first[index]);
 }
 
+#if VM_GC_TEST_STACK
+extern const struct vm_cell_type vm_forwarded_type;
+#endif
+
 /* Visits a cell that is never moved, by its address; NULL is nothing. */
 static __inline void
 vm_visit_fixed(
 	struct vm_visitor *visitor,
 	void *cell)
 {
+#if VM_GC_TEST_STACK
+	const struct vm_cell *target;
+
+	/* Only a cell whose type never moves may be visited by address. */
+	target = cell;
+	if (target != NULL && target->type != NULL && target->type != &vm_forwarded_type)
+		assert((target->type->flags & (VM_CELL_PRETENURE | VM_CELL_FIXED)) != 0U);
+#endif
+
 	/* Marking by value leaves the cell where it is. */
 	vm_heap_mark(visitor->heap, cell);
 }

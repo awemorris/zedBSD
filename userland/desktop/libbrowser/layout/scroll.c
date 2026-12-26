@@ -46,6 +46,7 @@ struct scroll_measure {
 	layout_unit reach[4];
 };
 
+static layout_unit scroll_clamp_unit(int64_t value);
 static void scroll_lines_overflow(const struct layout_box *box, int unmoved, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void scroll_widen(layout_unit x0, layout_unit y0, layout_unit x1, layout_unit y1, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void scroll_cover(struct scroll_measure *measure, const struct layout_box *child, int depth);
@@ -165,10 +166,10 @@ layout_scroll_measure(
 	int reversed_y;
 
 	/* The padding box. */
-	pad_left = first->x + first->border[CSS_LEFT];
-	pad_top = first->y + first->border[CSS_TOP];
-	pad_right = pad_left + first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT];
-	pad_bottom = pad_top + first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM];
+	pad_left = scroll_clamp_unit((int64_t)first->x + first->border[CSS_LEFT]);
+	pad_top = scroll_clamp_unit((int64_t)first->y + first->border[CSS_TOP]);
+	pad_right = scroll_clamp_unit((int64_t)pad_left + first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
+	pad_bottom = scroll_clamp_unit((int64_t)pad_top + first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM]);
 
 	/* No side cuts anything until the flow's start is known. */
 	measure.first = first;
@@ -259,8 +260,10 @@ layout_scroll_measure(
 
 	/* The flow's places, moved back by the scroll, with the padding around them. */
 	if (flow_left <= flow_right && flow_top <= flow_bottom) {
-		scroll_widen(flow_left + moved_x - first->padding[CSS_LEFT], flow_top + moved_y - first->padding[CSS_TOP],
-		    flow_right + moved_x + first->padding[CSS_RIGHT], flow_bottom + moved_y + first->padding[CSS_BOTTOM],
+		scroll_widen(scroll_clamp_unit((int64_t)flow_left + moved_x - first->padding[CSS_LEFT]),
+		    scroll_clamp_unit((int64_t)flow_top + moved_y - first->padding[CSS_TOP]),
+		    scroll_clamp_unit((int64_t)flow_right + moved_x + first->padding[CSS_RIGHT]),
+		    scroll_clamp_unit((int64_t)flow_bottom + moved_y + first->padding[CSS_BOTTOM]),
 		    &left, &top, &right, &bottom);
 	}
 
@@ -275,8 +278,8 @@ layout_scroll_measure(
 		bottom = pad_bottom;
 
 	/* The size of what is scrolled over. */
-	extent->width = right - left;
-	extent->height = bottom - top;
+	extent->width = scroll_clamp_unit((int64_t)right - left);
+	extent->height = scroll_clamp_unit((int64_t)bottom - top);
 }
 
 /* Moves bounds (left, top, right and bottom) to the bounds of where a transform puts their corners. */
@@ -949,10 +952,10 @@ scroll_child(
 		return;
 	x0 = child->x;
 	y0 = child->y;
-	x1 = x0 + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
-	    child->border[CSS_RIGHT];
-	y1 = y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
-	    child->border[CSS_BOTTOM];
+	x1 = scroll_clamp_unit((int64_t)x0 + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width +
+	    child->padding[CSS_RIGHT] + child->border[CSS_RIGHT]);
+	y1 = scroll_clamp_unit((int64_t)y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height +
+	    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM]);
 
 	/* A box that clips, or of no area, is gathered apart. */
 	axes = layout_clip_axes(child);
@@ -1113,12 +1116,12 @@ scroll_inflow(
 
 		/* The border box where the flow put it. */
 		layout_flow_shift(child, &dx, &dy);
-		x0 = child->x - dx;
-		y0 = child->y - dy;
-		x1 = x0 + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
-		    child->border[CSS_RIGHT];
-		y1 = y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
-		    child->border[CSS_BOTTOM];
+		x0 = scroll_clamp_unit((int64_t)child->x - dx);
+		y0 = scroll_clamp_unit((int64_t)child->y - dy);
+		x1 = scroll_clamp_unit((int64_t)x0 + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width +
+		    child->padding[CSS_RIGHT] + child->border[CSS_RIGHT]);
+		y1 = scroll_clamp_unit((int64_t)y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height +
+		    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM]);
 
 		/* A block's bottom margin is the one collapsed with its last child's (columns cut the margins with the box). */
 		margin_bottom = child->margin[CSS_BOTTOM];
@@ -1149,10 +1152,10 @@ scroll_inflow(
 			if (relative)
 				margin_left = layout_length_percent(box->width, written);
 		}
-		x0 -= margin_left;
-		y0 -= child->margin[CSS_TOP];
-		x1 += child->margin[CSS_RIGHT];
-		y1 += margin_bottom;
+		x0 = scroll_clamp_unit((int64_t)x0 - margin_left);
+		y0 = scroll_clamp_unit((int64_t)y0 - child->margin[CSS_TOP]);
+		x1 = scroll_clamp_unit((int64_t)x1 + child->margin[CSS_RIGHT]);
+		y1 = scroll_clamp_unit((int64_t)y1 + margin_bottom);
 
 		/* Margins that turn the box over leave it no size at its start corner. */
 		if (x1 < x0) {
@@ -1237,10 +1240,10 @@ scroll_overflow_below(
 	reach[CSS_TOP] = INT32_MAX;
 	reach[CSS_RIGHT] = INT32_MIN;
 	reach[CSS_BOTTOM] = INT32_MIN;
-	x0 = box->x + box->border[CSS_LEFT];
-	y0 = box->y + box->border[CSS_TOP];
-	x1 = x0 + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	y1 = y0 + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	x0 = scroll_clamp_unit((int64_t)box->x + box->border[CSS_LEFT]);
+	y0 = scroll_clamp_unit((int64_t)box->y + box->border[CSS_TOP]);
+	x1 = scroll_clamp_unit((int64_t)x0 + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT]);
+	y1 = scroll_clamp_unit((int64_t)y0 + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]);
 	if (x1 > x0 && y1 > y0)
 		scroll_widen(x0, y0, x1, y1, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
 	scroll_overflow(box, measure, within, depth, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
@@ -1260,4 +1263,19 @@ scroll_overflow_below(
 	*top = reach[CSS_TOP] < *top ? reach[CSS_TOP] : *top;
 	*right = reach[CSS_RIGHT] > *right ? reach[CSS_RIGHT] : *right;
 	*bottom = reach[CSS_BOTTOM] > *bottom ? reach[CSS_BOTTOM] : *bottom;
+}
+
+/* Holds a 64-bit scroll coordinate or size within the 32-bit layout_unit range. */
+static layout_unit
+scroll_clamp_unit(
+	int64_t value)
+{
+	/* Values past the 32-bit range stay at the nearest end. */
+	if (value > INT32_MAX)
+		return INT32_MAX;
+	if (value < INT32_MIN)
+		return INT32_MIN;
+
+	/* Reports the value within layout_unit range. */
+	return (layout_unit)value;
 }

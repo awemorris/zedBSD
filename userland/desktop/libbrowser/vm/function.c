@@ -26,10 +26,10 @@
 #include <string.h>
 
 /* Trace declarations are required by the cell-type initializers below. */
-static void function_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void function_env_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void function_import_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void function_script_source_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void function_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void function_env_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void function_import_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void function_script_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
@@ -959,21 +959,20 @@ vm_script_source_of(
 
 /*
  * Reports the name a function is known by in a call stack (V8's debug
- * name): the name data property it has or inherits, when that is a string
- * (NULL when the string is empty, unless it is the empty name the function
- * was made with); else the name its code was given, or, when that is
- * empty, the name inferred from what the function was assigned to; NULL
- * when it has none.  Nothing is run: a getter is not called, and nothing is
- * allocated.
+ * name), a string: the name data property it has or inherits, when that is a
+ * string (VM_VALUE_EMPTY when the string is empty, unless it is the empty
+ * name the function was made with); else the name its code was given, or,
+ * when that is empty, the name inferred from what the function was assigned
+ * to; VM_VALUE_EMPTY when it has none.  Nothing is run: a getter is not
+ * called, and nothing is allocated.
  */
-struct vm_string *
-vm_function_debug_name(
+vm_value
+vm_function_debug_value(
 	struct vm_heap *heap,
 	struct vm_function *function)
 {
 	struct vm_property property;
 	struct vm_object *holder;
-	struct vm_string *name;
 	vm_value key;
 	unsigned depth;
 	int found;
@@ -994,13 +993,12 @@ vm_function_debug_name(
 			is_string = vm_value_is_string(*property.value);
 			if (!is_string)
 				break;
-			name = (struct vm_string *)vm_value_as_cell(*property.value);
-			if (name->length != 0U)
-				return name;
+			if (vm_text_length(vm_text_of(*property.value)) != 0U)
+				return *property.value;
 
 			/* An empty name that was defined is the name; the default one says nothing (V8 skips its accessor). */
 			if (holder != &function->object || (function->object.flags & VM_OBJECT_DEFAULT_NAME) == 0U)
-				return NULL;
+				return VM_VALUE_EMPTY;
 			break;
 		}
 		holder = holder->prototype;
@@ -1009,14 +1007,14 @@ vm_function_debug_name(
 
 	/* Else the name the code was given. */
 	if (function->code == NULL)
-		return NULL;
+		return VM_VALUE_EMPTY;
 	if (function->code->name != NULL && function->code->name->length != 0U)
-		return function->code->name;
+		return vm_value_cell(function->code->name);
 
 	/* Else the name inferred from what it was assigned to. */
 	if (function->code->inferred_name != NULL && function->code->inferred_name->length != 0U)
-		return function->code->inferred_name;
-	return NULL;
+		return vm_value_cell(function->code->inferred_name);
+	return VM_VALUE_EMPTY;
 }
 
 /*
@@ -1572,29 +1570,29 @@ vm_construct_native_frame(
 /* Marks a function's environment, code, data and collectible child realm. */
 static void
 function_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_function *function;
 
 	/* The object's shape, prototype, slots and elements. */
-	vm_object_trace(heap, cell);
+	vm_object_trace(visitor, cell);
 
 	/* The code unit it runs, the environment it runs in, and its data. */
 	function = (struct vm_function *)cell;
-	vm_heap_mark(heap, function->realm_owner);
+	vm_visit_fixed(visitor, function->realm_owner);
 	if (function->code != NULL)
-		vm_heap_mark(heap, (struct vm_cell *)function->code);
+		vm_visit_fixed(visitor, (struct vm_cell *)function->code);
 	if (function->env != NULL)
-		VM_HEAP_VISIT_FIELD(heap, function->env);
-	vm_heap_visit_value(heap, &function->data);
+		VM_HEAP_VISIT_FIELD(visitor->heap, function->env);
+	vm_visit_value(visitor, &function->data);
 
 	/* BoundTargetFunction is a VM-owned immutable slot used independently of native call data. */
-	vm_heap_visit_value(heap, &function->bound_target);
+	vm_visit_value(visitor, &function->bound_target);
 
 	/* The embedding owns source interpretation; functions only retain its managed value. */
-	vm_heap_visit_value(heap, &function->source);
-	vm_heap_visit_value(heap, &function->scope);
+	vm_visit_value(visitor, &function->source);
+	vm_visit_value(visitor, &function->scope);
 
 	/* Succeeded: the function's owned graph was marked. */
 	return;
@@ -1603,7 +1601,7 @@ function_trace(
 /* Marks the URLs a source metadata cell holds. */
 static void
 function_script_source_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_script_source *source;
@@ -1611,14 +1609,14 @@ function_script_source_trace(
 	/* The URLs are the only cells it refers to; it holds no Document and no realm. */
 	source = (struct vm_script_source *)cell;
 	if (source->url != NULL)
-		VM_HEAP_VISIT_FIELD(heap, source->url);
+		VM_HEAP_VISIT_FIELD(visitor->heap, source->url);
 	if (source->base != NULL)
-		VM_HEAP_VISIT_FIELD(heap, source->base);
+		VM_HEAP_VISIT_FIELD(visitor->heap, source->base);
 
 	/* Where code made at run time was made: the maker's name and its script's metadata. */
 	if (source->origin_name != NULL)
-		VM_HEAP_VISIT_FIELD(heap, source->origin_name);
-	vm_heap_visit_value(heap, &source->origin_source);
+		VM_HEAP_VISIT_FIELD(visitor->heap, source->origin_name);
+	vm_visit_value(visitor, &source->origin_source);
 
 	/* Succeeded: the URL is kept. */
 	return;
@@ -1627,22 +1625,20 @@ function_script_source_trace(
 /* Marks what an environment refers to: its parent and the values in its slots. */
 static void
 function_env_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_env *env;
 	vm_value *slots;
-	uint32_t index;
 
 	/* The parent. */
 	env = (struct vm_env *)cell;
 	if (env->parent != NULL)
-		VM_HEAP_VISIT_FIELD(heap, env->parent);
+		VM_HEAP_VISIT_FIELD(visitor->heap, env->parent);
 
 	/* Each slot's value. */
 	slots = vm_env_slots(env);
-	for (index = 0; index < env->count; index++)
-		vm_heap_visit_value(heap, &slots[index]);
+	vm_visit_values(visitor, slots, env->count);
 
 	/* Succeeded: the parent and initialized environment slots were marked. */
 	return;
@@ -1651,14 +1647,14 @@ function_env_trace(
 /* Marks an import's target environment; its slot is traced by that environment. */
 static void
 function_import_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_import_binding *binding;
 
 	binding = (struct vm_import_binding *)cell;
 	if (binding->env != NULL)
-		VM_HEAP_VISIT_FIELD(heap, binding->env);
+		VM_HEAP_VISIT_FIELD(visitor->heap, binding->env);
 }
 
 /*

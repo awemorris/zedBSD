@@ -1534,6 +1534,34 @@ struct css_sheet {
 };
 
 /*
+ * What simple selector of a query selector's last compound is checked before
+ * entering general cascade matching.
+ */
+enum css_query_fast_kind {
+	CSS_QUERY_FAST_NONE = 0,
+	CSS_QUERY_FAST_ID,
+	CSS_QUERY_FAST_CLASS,
+	CSS_QUERY_FAST_TYPE,
+	CSS_QUERY_FAST_ATTR_EQ
+};
+
+/*
+ * Pre-filter descriptor for one selector in a css_query list.
+ *
+ * When standalone is nonzero, the selector has one compound with one id, class,
+ * type, or exact attribute simple selector, so matching the pre-filter is the
+ * complete match.
+ */
+struct css_query_fast {
+	uint8_t kind;
+	uint8_t standalone;
+	struct vm_string *name;
+	struct vm_string *exact;
+	struct vm_string *value;
+	const struct css_simple *simple;
+};
+
+/*
  * A selector list a script gave (querySelector, matches and closest): its selectors and the arena they live in.  The names in it
  * are atoms, which live as long as the heap, so the list needs no tracing.
  */
@@ -1541,6 +1569,13 @@ struct css_query {
 	struct wb_arena arena;
 	struct css_selector *selectors;
 	size_t count;
+	/* Pre-filter descriptors parallel to selectors (in arena), or NULL until prepared. */
+	struct css_query_fast *fast;
+	/* Nonzero when count == 1 and fast[0].standalone is set. */
+	uint8_t single_standalone;
+	/* Nonzero once user_states has been computed for this selector list. */
+	uint8_t user_states_known;
+	unsigned user_states;
 };
 
 /* The user agent's style sheet (ua.c). */

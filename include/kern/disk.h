@@ -532,6 +532,18 @@ struct disk *
 disk_at(
 	unsigned index);
 
+/*
+ * Collects referenced pointers to up to capacity live disks in registration
+ * order under a single hold of the registry lock.  Live disks beyond capacity
+ * are neither referenced nor returned; callers sized to DISK_MAX always fit
+ * every live disk because the registry holds at most DISK_MAX entries.  The
+ * caller must release every returned reference with disk_release().
+ */
+unsigned
+disk_snapshot(
+	struct disk **out,
+	unsigned capacity);
+
 void
 disk_ref(
 	struct disk *disk);

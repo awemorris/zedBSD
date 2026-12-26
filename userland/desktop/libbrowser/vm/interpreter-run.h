@@ -26,6 +26,7 @@
 #include "vm/jit/abi.h"
 #include "vm/vm.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* The header's slots. */
@@ -103,7 +104,20 @@ _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATE
  * C entered this one from; the realm's running is the innermost.
  * heap_outer is the run of any realm of the heap that was running when this
  * one began, and the heap's running the innermost of those.
+ *
+ * result, generator (its cell's value, or the empty value) and slots are
+ * values the collector knows for as long as the run is: the function that
+ * enters it from C pins them.  slots are for what one instruction makes
+ * or holds over a call that may collect, before it is in a register: an
+ * instruction leaves them undefined, and one that runs script meanwhile runs
+ * it in another run.  What each is used for:
+ *
+ *	0	the result of an instruction (a call's, a new object)
+ *
+ * While the run is being entered they hold the function, its this and its
+ * new.target, until the frame does, or what a resumption brings.
  */
+#define INTERPRETER_SLOTS	3U
 struct interpreter {
 	struct vm_realm *realm;
 	uint32_t entry;
@@ -111,11 +125,18 @@ struct interpreter {
 	uint32_t pc;
 	struct vm_code *code;
 	vm_value result;
-	struct vm_generator *generator;
+	vm_value generator;
+	vm_value slots[INTERPRETER_SLOTS];
 	int suspended;
 	struct interpreter *outer;
 	struct interpreter *heap_outer;
 };
+
+/* The values of a run are one run of slots, which one pin stands for. */
+#define INTERPRETER_VALUES	(2U + INTERPRETER_SLOTS)
+_Static_assert(offsetof(struct interpreter, generator) == offsetof(struct interpreter, result) + sizeof(vm_value) &&
+	       offsetof(struct interpreter, slots) == offsetof(struct interpreter, generator) + sizeof(vm_value),
+	       "the values of a run follow one another");
 
 /*
  * The functions that run one instruction each for the machine code: gives the

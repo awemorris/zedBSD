@@ -1232,7 +1232,6 @@ node_value_set(
 	vm_value *result)
 {
 	struct dom_node *node;
-	struct vm_string *string;
 	struct wb_units units;
 	vm_value value;
 	int status;
@@ -1260,9 +1259,7 @@ node_value_set(
 	value = js_argument(args, count, 0);
 	wb_units_init(&units);
 	if (value != VM_VALUE_NULL) {
-		status = bind_to_string(realm, value, &string);
-		if (status == 0)
-			status = vm_string_append_units(string, &units);
+		status = bind_value_to_units(realm, value, &units);
 		if (status != 0) {
 			wb_units_release(&units);
 			return status;
@@ -1382,7 +1379,6 @@ node_text_content_set(
 	vm_value *result)
 {
 	struct dom_node *node;
-	struct vm_string *string;
 	struct wb_units units;
 	vm_value value;
 	int status;
@@ -1411,9 +1407,7 @@ node_text_content_set(
 	value = js_argument(args, count, 0);
 	wb_units_init(&units);
 	if (value != VM_VALUE_NULL) {
-		status = bind_to_string(realm, value, &string);
-		if (status == 0)
-			status = vm_string_append_units(string, &units);
+		status = bind_value_to_units(realm, value, &units);
 		if (status != 0) {
 			wb_units_release(&units);
 			return status;

@@ -169,7 +169,7 @@ static int module_names_add(struct module_names *names, const uint16_t *name, si
 static int module_name_compare(const void *left, const void *right);
 static int module_namespace_env(struct js_module *module, struct vm_env **env);
 static int module_throw_unresolved(struct js_module *module, const struct js_module_import *import, const uint16_t *name, size_t length, int kind);
-static void module_namespace_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void module_namespace_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int module_namespace_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int module_namespace_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int module_namespace_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -1751,7 +1751,7 @@ module_throw_unresolved(
 /* Marks a namespace table's keys and the environments its values live in. */
 static void
 module_namespace_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct module_namespace_table *table;
@@ -1759,8 +1759,8 @@ module_namespace_trace(
 
 	table = (struct module_namespace_table *)cell;
 	for (index = 0; index < table->count; index++) {
-		vm_heap_mark_value(heap, table->entries[index].key);
-		VM_HEAP_TRACE_FIELD(heap, table->entries[index].env);
+		vm_heap_mark_value(visitor->heap, table->entries[index].key);
+		VM_HEAP_TRACE_FIELD(visitor->heap, table->entries[index].env);
 	}
 }
 

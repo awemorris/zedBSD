@@ -39,6 +39,8 @@
  * table holds no pointers, only places among them.
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/internal.h"
 
 #include "base/stats.h"
@@ -146,7 +148,8 @@ static struct vm_shape_entry *shape_table_entry(const struct vm_shape_table *tab
 static int shape_table_put(struct vm_shape_table *table, vm_value key, uint32_t slot, uint32_t attributes);
 static struct vm_shape_table *shape_table_make(struct vm_shape *shape);
 static void shape_table_extend(struct vm_shape *shape, struct vm_shape *added);
-static void shape_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void shape_root_visit(struct vm_visitor *visitor, void *context);
+static void shape_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void shape_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* The cell type of shapes: they hold their parent, their key and the shapes made from them. */
@@ -187,7 +190,7 @@ vm_shape_root(
 
 	/* The heap keeps it (and through it every shape) as a root. */
 	heap->root_shape = root;
-	error = vm_heap_add_root_fast(heap, (struct vm_cell **)&heap->root_shape);
+	error = vm_root_add(heap, shape_root_visit, heap, VM_ROOT_FIXED_ONLY);
 	if (error != 0) {
 		heap->root_shape = NULL;
 		return NULL;
@@ -222,7 +225,7 @@ vm_shape_add(
 	if (added != NULL)
 		return added;
 
-	/* The new shape (the parent is on this frame, so a collection keeps it). */
+	/* The new shape (its parent lives as long as the root shape does, which leads to every shape). */
 	added = vm_heap_alloc(heap, &shape_type, sizeof(*added));
 	if (added == NULL)
 		return NULL;
@@ -819,10 +822,23 @@ shape_table_extend(
 	added->table = table;
 }
 
+/* Visits a heap's root shape, which every other shape of the heap is reached from. */
+static void
+shape_root_visit(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	const struct vm_heap *heap;
+
+	/* A shape stays where it is. */
+	heap = context;
+	vm_visit_fixed(visitor, heap->root_shape);
+}
+
 /* Marks a shape's parent, its key and the shapes its transitions lead to. */
 static void
 shape_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_shape *shape;
@@ -831,12 +847,12 @@ shape_trace(
 	/* The path before it, and the key it adds (an atom or a symbol; neither is ever moved, nor is a shape). */
 	shape = (struct vm_shape *)cell;
 	if (shape->parent != NULL)
-		vm_heap_mark(heap, &shape->parent->cell);
-	vm_heap_mark_value(heap, shape->key);
+		vm_visit_fixed(visitor, &shape->parent->cell);
+	vm_heap_mark_value(visitor->heap, shape->key);
 
 	/* The shapes made from it. */
 	for (index = 0; index < shape->transition_count; index++)
-		vm_heap_mark(heap, &shape->transitions[index].shape->cell);
+		vm_visit_fixed(visitor, &shape->transitions[index].shape->cell);
 }
 
 /* Frees a dead shape's transition table and its share of the key table. */

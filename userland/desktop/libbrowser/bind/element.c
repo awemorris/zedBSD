@@ -3015,20 +3015,18 @@ script_text_set(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct vm_string *string;
 	struct wb_units units;
 	int status;
 
-	/* The script and the new text, converted as a DOMString. */
+	/* The script. */
 	*result = VM_VALUE_UNDEFINED;
 	status = script_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = bind_to_string(realm, js_argument(args, count, 0), &string);
-	if (status != 0)
-		return status;
+
+	/* The new text, converted as a DOMString. */
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
 
 	/* The children go and the text takes their place. */
 	if (status == 0)

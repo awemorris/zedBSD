@@ -17,7 +17,7 @@
 #include <kern/robust-logic.h>
 
 /* Forward declarations. */
-static unsigned robust_logic_mark_entry(const struct robust_walk_ops *ops, void *context, uint64_t link, int64_t lock_offset, uint32_t tid);
+static unsigned robust_logic_mark_entry(const struct robust_walk_ops *ops, void *context, uint64_t link, int64_t lock_offset, uint32_t tid, unsigned pending);
 
 /*
  * Computes the lock word after its owner ended.
@@ -93,7 +93,7 @@ robust_logic_walk(
 	/* Marks the mutex being taken or released, if there is one. */
 	if (registered.pending != 0) {
 		marked += robust_logic_mark_entry(ops, context,
-		    registered.pending, registered.lock_offset, tid);
+		    registered.pending, registered.lock_offset, tid, 1U);
 	}
 
 	/* Marks each mutex of the list, within the bound on its length. */
@@ -101,7 +101,7 @@ robust_logic_walk(
 	count = 0;
 	while (link != 0 && count < KERN_ROBUST_LIST_MAX) {
 		marked += robust_logic_mark_entry(ops, context, link,
-		    registered.lock_offset, tid);
+		    registered.lock_offset, tid, 0U);
 
 		/* Follows the link to the next entry, and stops when it cannot be read. */
 		error = ops->read_link(context, link, &next);
@@ -128,12 +128,14 @@ robust_logic_mark_entry(
 	void *context,
 	uint64_t link,
 	int64_t lock_offset,
-	uint32_t tid)
+	uint32_t tid,
+	unsigned pending)
 {
 	uint64_t word_address;
 	uint32_t word;
 	uint32_t died;
 	unsigned marked;
+	unsigned wake_all;
 	int error;
 
 	/* Locates the lock word; the address wraps like a pointer would. */
@@ -146,8 +148,20 @@ robust_logic_mark_entry(
 
 	/* Works out the word the next locker should find. */
 	died = robust_logic_died_word(word, tid, &marked);
-	if (marked == 0)
+	if (marked == 0) {
+		/*
+		 * A thread killed right after releasing the lock word (or a
+		 * woken waiter killed before taking it) still names the mutex
+		 * in pending; wake sleepers without rewriting the word.  When
+		 * the mutex is unrecoverable, every sleeper must wake because
+		 * none of them will take or unlock the mutex again.
+		 */
+		if (pending != 0U) {
+			wake_all = (word & KERN_ROBUST_TID_MASK) == KERN_ROBUST_NOTRECOVERABLE ? 1U : 0U;
+			ops->wake(context, word_address, wake_all);
+		}
 		return 0;
+	}
 
 	/* Stores the word, and does not count an entry it cannot be stored to. */
 	error = ops->write_word(context, word_address, died);
@@ -155,7 +169,7 @@ robust_logic_mark_entry(
 		return 0;
 
 	/* Wakes one waiter, which finds the owner-died flag. */
-	ops->wake(context, word_address);
+	ops->wake(context, word_address, 0U);
 
 	/* Succeeded: one more mutex is marked. */
 	return 1;

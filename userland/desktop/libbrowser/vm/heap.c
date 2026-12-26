@@ -116,16 +116,6 @@
 #include <sanitizer/asan_interface.h>
 #endif
 
-#if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
-/*
- * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
- * serializes an agent's task word (since) under a lock.  Clang notes that
- * such an operation is slower than a lock-free one, which that target
- * accepts.  The word stays within this process.
- */
-#pragma clang diagnostic ignored "-Watomic-alignment"
-#endif
-
 /* The most physical memory of a machine whose heaps start with VM_HEAP_LEAST_SMALL. */
 #define HEAP_SMALL_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
 
@@ -211,22 +201,7 @@ struct heap_moved {
 	const struct vm_cell_type *was;
 };
 
-/* Whether the calling thread is one heaps are lent to (vm_thread_set_borrower): each thread's own. */
-static PORTABLE_THREAD_LOCAL int heap_borrower;
-
-/* How many times a borrower entered a script or would have collected, in the process (atomic). */
-static unsigned long heap_borrower_slips;
-
-/*
- * The number the last task of any agent got (vm_agent_task_begin, atomic):
- * one count for the process, so that a number names one task of every
- * agent's and a thread that asks a task to end through a view reaches only
- * the agent that runs it.
- */
-static uint32_t heap_task_last;
-
 static int heap_size_class(size_t size, unsigned *size_class);
-static void heap_unit_noted(struct vm_agent *agent);
 static int heap_add_block(struct vm_heap *heap, unsigned size_class, unsigned eager);
 static int heap_block_set_insert(struct vm_heap *heap, struct vm_block *block);
 static int heap_rebuild_block_set(struct vm_heap *heap);
@@ -278,7 +253,6 @@ static void heap_test_stack(struct vm_heap *heap, const void *base);
 static void heap_test_thread(const struct vm_heap *heap);
 static void heap_refuse_move(void);
 #endif
-static int heap_stack_look(struct vm_realm *realm, size_t used);
 static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
 static void heap_free_pins(struct vm_block *block);
@@ -473,17 +447,6 @@ vm_heap_create(
 }
 
 /*
- * The key of a common name, for the code outside the vm directory.
- */
-vm_value
-vm_common_key_get(
-	struct vm_heap *heap,
-	unsigned which)
-{
-	return vm_common_key(heap, which);
-}
-
-/*
  * Destroys a heap and every cell in it, finalizing each.
  */
 void
@@ -623,78 +586,12 @@ vm_heap_set_stack_base(
 }
 
 /*
- * Reports the stack base the heap scans to now (vm_heap_set_stack_base),
- * so that a thread that runs the heap's tasks for a while can put back the
- * one it replaced.
- */
-const void *
-vm_heap_stack_base(
-	const struct vm_heap *heap)
-{
-	/* The base set last. */
-	return heap->stack_base;
-}
-
-/*
- * How much of the C stack, from the base the collector scans to, nested
- * native work may use: half of a script thread's (8 MiB), a quarter where
- * the address space is 32-bit (2 MiB).  The rest is for the recursions
- * bounded by count (the parser, JSON, regular expressions) and the
- * collector.  A thread running scripts on its own stack gets 8 MiB (2 MiB
- * on 32-bit); the main thread's default is 8 MiB.
- */
-#define HEAP_STACK_BUDGET_64	(4U * 1024U * 1024U)
-#define HEAP_STACK_BUDGET_32	(512U * 1024U)
-
-/* The C stack past the budget that a realm with its headroom may use (vm_realm_headroom). */
-#define HEAP_STACK_RESERVE_64	(512U * 1024U)
-#define HEAP_STACK_RESERVE_32	(64U * 1024U)
-
-/*
  * The memory outside the heap that one cell takes from which on the C stack
  * is cleared of what may still point at it, and how many calls clear it: the
  * calls that follow use the new object, and leave it there again.
  */
 #define HEAP_STALE_BYTES	(256U * 1024U)
 #define HEAP_STALE_CALLS	16U
-
-/*
- * Tells whether the C stack has room for one more nested native step.
- *
- * Returns 0 when it has (or when no stack base is known), and VM_THROWN
- * with a RangeError when the distance from the heap's stack base is past
- * the budget, or when the pins of the running functions have no more room.
- */
-PORTABLE_NOINLINE int
-vm_stack_check(
-	struct vm_realm *realm)
-{
-	uintptr_t here;
-	uintptr_t base;
-	size_t used;
-
-	/* Without a base nothing can be measured. */
-	if (realm->heap->stack_base == NULL)
-		return 0;
-
-	/* Lent work runs on another thread's stack: its depth is not compared with this heap's base. */
-	if (realm->heap->lent != 0U || heap_borrower)
-		return 0;
-
-	/* The distance from the base, whichever way the stack grows. */
-	here = (uintptr_t)PORTABLE_FRAME_ADDRESS();
-	base = (uintptr_t)realm->heap->stack_base;
-	used = (size_t)(base - here);
-	if (here > base)
-		used = (size_t)(here - base);
-
-	/* Within the budget, which is 0 when there is more to look at. */
-	if (used <= realm->heap->stack_budget)
-		return 0;
-
-	/* The headroom, the pins or the heap's first check: 0, or what is thrown. */
-	return heap_stack_look(realm, used);
-}
 
 /*
  * Allocates a cell of size bytes of the given type, cleared to zero.
@@ -737,7 +634,7 @@ vm_heap_alloc(
 			vm_heap_collect(heap);
 
 		/* Still past it: what the embedder keeps of its own is let go of, and the heap collects again. */
-		if (heap->live_bytes + size > heap->limit && heap->pressure != NULL && heap->lent == 0U && !heap_borrower && collects) {
+		if (heap->live_bytes + size > heap->limit && heap->pressure != NULL && heap->lent == 0U && !vm_borrower && collects) {
 			heap->pressure(heap->pressure_context);
 			vm_heap_collect(heap);
 		}
@@ -906,8 +803,8 @@ vm_heap_collect(
 	 */
 	if (heap->lent != 0U)
 		return;
-	if (heap_borrower) {
-		portable_atomic_fetch_add(&heap_borrower_slips, 1UL, PORTABLE_RELAXED);
+	if (vm_borrower) {
+		vm_borrower_slipped();
 		return;
 	}
 
@@ -1678,45 +1575,6 @@ vm_heap_add_root(
 }
 
 /*
- * Finds the code kept under a key, or NULL when none is.
- */
-struct vm_code *
-vm_heap_kept_code(
-	struct vm_heap *heap,
-	const void *key)
-{
-	unsigned index;
-
-	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
-		if (heap->kept_codes[index] != NULL && heap->kept_keys[index] == key)
-			return heap->kept_codes[index];
-	}
-	return NULL;
-}
-
-/*
- * Keeps compiled code under a key, alive as long as the heap.
- *
- * A full table keeps nothing; the caller still has the code to run.
- */
-void
-vm_heap_keep_code(
-	struct vm_heap *heap,
-	const void *key,
-	struct vm_code *code)
-{
-	unsigned index;
-
-	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
-		if (heap->kept_codes[index] == NULL) {
-			heap->kept_keys[index] = key;
-			heap->kept_codes[index] = code;
-			return;
-		}
-	}
-}
-
-/*
  * Stops treating a slot as a root.
  */
 void
@@ -1924,7 +1782,7 @@ vm_heap_free_later(
 {
 	int error;
 
-	assert(!heap->collecting && !heap_borrower);
+	assert(!heap->collecting && !vm_borrower);
 
 	/* What waits is bounded, for the round of a script that runs for long does not end. */
 	if (bytes > HEAP_LATER_MAX - heap->later_bytes)
@@ -1998,25 +1856,6 @@ vm_heap_set_pressure(
 {
 	heap->pressure = pressure;
 	heap->pressure_context = context;
-}
-
-void
-vm_heap_set_reactions(struct vm_heap *heap, vm_reactions reactions, void *context)
-{
-	heap->reactions = reactions;
-	heap->reactions_context = context;
-}
-
-void
-vm_heap_reactions_queued(struct vm_heap *heap)
-{
-	heap->reactions_queued++;
-}
-
-int
-vm_heap_in_native(const struct vm_heap *heap)
-{
-	return heap->native_depth != 0;
 }
 
 /*
@@ -2398,505 +2237,6 @@ vm_heap_pretenure_end(
 	heap->pretenure--;
 }
 
-/*
- * Sets the lender an agent's heaps are lent through (NULL: the work runs on
- * the calling thread), before the agent's first task.
- */
-void
-vm_agent_set_lender(
-	struct vm_agent *agent,
-	vm_lender lend,
-	void *context)
-{
-	/* The lender and what it gets back. */
-	agent->lend = lend;
-	agent->lend_context = context;
-}
-
-/*
- * Runs a piece of work that runs no script with the heap lent to the
- * agent's lender, which runs it on its own thread while this one waits; the
- * heap does not collect meanwhile.  Without a lender, or on a thread the
- * heap is lent to already, the work runs here.  Reports the work's outcome.
- */
-int
-vm_heap_lend(
-	struct vm_heap *heap,
-	vm_lend_work work,
-	void *argument)
-{
-	struct vm_agent *agent;
-	int error;
-
-	/* No lender, or lent already: the work is this thread's. */
-	agent = heap->agent;
-	if (agent->lend == NULL || heap_borrower) {
-		error = work(argument);
-		if (error != 0)
-			return error;
-		return 0;
-	}
-
-	/* Lent: no collection until the work came back. */
-	heap->lent++;
-	error = agent->lend(agent->lend_context, work, argument);
-	heap->lent--;
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the work ran. */
-	return 0;
-}
-
-/* Tells whether the heap is lent to another thread now (the lending thread's question). */
-int
-vm_heap_lent(
-	const struct vm_heap *heap)
-{
-	/* Not lent. */
-	if (heap->lent == 0U)
-		return 0;
-
-	/* Lent. */
-	return 1;
-}
-
-/*
- * Marks the calling thread as one heaps are lent to (nonzero) or not: it
- * never collects and its vm_heap_lend runs the work at once.
- */
-void
-vm_thread_set_borrower(
-	int borrower)
-{
-	/* The thread's mark, 0 or 1. */
-	heap_borrower = 0;
-	if (borrower)
-		heap_borrower = 1;
-}
-
-/* Tells whether the calling thread is one heaps are lent to. */
-int
-vm_thread_is_borrower(void)
-{
-	/* The thread's mark. */
-	return heap_borrower;
-}
-
-/* Counts a script entered on a borrower thread (a work lent must run none). */
-void
-vm_borrower_entry(void)
-{
-	/* Only a borrower's entry counts. */
-	if (heap_borrower)
-		portable_atomic_fetch_add(&heap_borrower_slips, 1UL, PORTABLE_RELAXED);
-}
-
-/*
- * Reports how many times, in the process, a borrower thread entered a
- * script or would have collected (neither should ever happen).
- */
-unsigned long
-vm_borrower_slips(void)
-{
-	/* The count. */
-	return portable_atomic_load(&heap_borrower_slips, PORTABLE_RELAXED);
-}
-
-/*
- * Makes an agent with no task, no request and no deadline.
- */
-void
-vm_agent_init(
-	struct vm_agent *agent)
-{
-	/* Nothing runs, nothing is asked. */
-	memset(agent, 0, sizeof(*agent));
-}
-
-/*
- * Begins a task of the agent's thread: gives it the process's next number
- * (never 0 nor VM_AGENT_DEADLINE, and no other agent's task has it) and
- * forgets any request to end an earlier task.
- * Returns the number, which vm_agent_task_current reports to the other
- * threads until vm_agent_task_end.
- */
-uint32_t
-vm_agent_task_begin(
-	struct vm_agent *agent)
-{
-	uint64_t since;
-	uint32_t task;
-
-	/* The process's next number; 0 means no task and the deadline's mark is no task's, so the count skips them when it wraps. */
-	do {
-		task = portable_atomic_add_fetch(&heap_task_last, 1U, PORTABLE_RELAXED);
-	} while (task == 0U || task == VM_AGENT_DEADLINE);
-	agent->deadline_ns = 0;
-
-	/* When it began, with its number, for the threads that ask how long it runs (vm_agent_task_since). */
-	since = ((uint64_t)(uint32_t)(wb_os_monotonic_ns() / 1000000U) << 32) | (uint64_t)task;
-	portable_atomic_store(&agent->since, since, PORTABLE_RELEASE);
-
-	/*
-	 * The old request goes before the new number is seen: a thread that
-	 * reads the new number (acquire) and asks for it stores after this
-	 * clearing, so its request stays.
-	 */
-	portable_atomic_store(&agent->terminate, 0U, PORTABLE_RELAXED);
-	portable_atomic_store(&agent->task, task, PORTABLE_RELEASE);
-
-	/* Succeeded: the task runs under its number. */
-	return task;
-}
-
-/*
- * Ends the agent's thread's task: no task runs until the next
- * vm_agent_task_begin, and a request to end it or its deadline is put
- * back to none.
- */
-void
-vm_agent_task_end(
-	struct vm_agent *agent)
-{
-	/* No task runs, and nothing is asked of one (a late request names a task that is gone). */
-	portable_atomic_store(&agent->since, 0U, PORTABLE_RELEASE);
-	portable_atomic_store(&agent->task, 0U, PORTABLE_RELEASE);
-	portable_atomic_store(&agent->terminate, 0U, PORTABLE_RELAXED);
-	agent->deadline_ns = 0;
-}
-
-/*
- * Reports the number of the task the agent's thread runs, 0 between
- * tasks.  Any thread may call it; the number is what
- * vm_agent_request_termination takes.
- */
-uint32_t
-vm_agent_task_current(
-	struct vm_agent *agent)
-{
-	uint32_t task;
-
-	/* The number the agent's thread published. */
-	task = portable_atomic_load(&agent->task, PORTABLE_ACQUIRE);
-
-	/* Succeeded: the task that runs now, or 0. */
-	return task;
-}
-
-/*
- * Reports whether the agent's thread runs a task (1) or not (0), from any
- * thread: *task the running task's number (what
- * vm_agent_request_termination takes) and *milliseconds how long it has
- * run, both 0 between tasks.
- */
-int
-vm_agent_task_since(
-	struct vm_agent *agent,
-	uint32_t *task,
-	uint32_t *milliseconds)
-{
-	uint64_t since;
-	uint32_t now;
-
-	/* The number and the moment, as one word. */
-	since = portable_atomic_load(&agent->since, PORTABLE_ACQUIRE);
-	*task = (uint32_t)since;
-	*milliseconds = 0U;
-	if (since == 0U)
-		return 0;
-
-	/* How long, on the clock cut as the moment was (the difference survives the cut). */
-	now = (uint32_t)(wb_os_monotonic_ns() / 1000000U);
-	*milliseconds = now - (uint32_t)(since >> 32);
-
-	/* Succeeded: a task runs. */
-	return 1;
-}
-
-/*
- * Has the agent run its units of work (vm_agent_unit_begin) and tell each
- * one's length to a hook when it ends, or none again (NULL).  Set before
- * the agent's first task.
- */
-void
-vm_agent_set_unit_hook(
-	struct vm_agent *agent,
-	vm_unit_hook hook,
-	void *context)
-{
-	/* The hook, and what it is given. */
-	agent->unit_hook = hook;
-	agent->unit_context = context;
-}
-
-/*
- * Begins a unit of work of the agent's thread (a timer's callback, a
- * network callback, an event's dispatch, a microtask checkpoint, or with
- * weak a phase of the round that runs the units: the layout, the parse):
- * a task of its own, numbered and timed, so that the long one is told from
- * the many.  A unit begun inside a task (another unit, or one the caller
- * began with vm_agent_task_begin) is part of it and is no task of its own,
- * but for a phase, which ends where a unit begins in it (what it ran so
- * far is told) and goes on, as a new task, when that unit ends.  An agent
- * with no hook runs no units.
- * Returns the agent when the unit began (vm_agent_unit_end takes it), else
- * NULL.
- */
-struct vm_agent *
-vm_agent_unit_begin(
-	struct vm_agent *agent,
-	int weak)
-{
-	/* An agent that counts no units. */
-	if (agent->unit_hook == NULL)
-		return NULL;
-
-	/* Inside a task: part of it, unless a phase gives way to a unit. */
-	if (vm_agent_task_current(agent) != 0U) {
-		if (agent->unit_weak == 0U || weak)
-			return NULL;
-		heap_unit_noted(agent);
-		vm_agent_task_end(agent);
-		agent->unit_resume = 1U;
-		agent->unit_weak = 0U;
-	} else {
-		agent->unit_weak = 0U;
-		agent->unit_resume = 0U;
-		if (weak)
-			agent->unit_weak = 1U;
-	}
-
-	/* The unit's task, timed. */
-	agent->unit_started_ns = wb_os_monotonic_ns();
-	vm_agent_task_begin(agent);
-
-	/* Succeeded: the unit runs. */
-	return agent;
-}
-
-/*
- * Ends the unit vm_agent_unit_begin began (NULL: none began, nothing
- * ends): its length is told, and the phase it interrupted goes on.
- */
-void
-vm_agent_unit_end(
-	struct vm_agent *began)
-{
-	/* A unit that did not begin. */
-	if (began == NULL)
-		return;
-
-	/* The length, and the task goes. */
-	heap_unit_noted(began);
-	vm_agent_task_end(began);
-	began->unit_weak = 0U;
-
-	/* The phase this unit interrupted goes on as a task of its own. */
-	if (began->unit_resume != 0U) {
-		began->unit_resume = 0U;
-		began->unit_weak = 1U;
-		began->unit_started_ns = wb_os_monotonic_ns();
-		vm_agent_task_begin(began);
-	}
-}
-
-/*
- * Asks the agent's task numbered task to end, from any thread.  The task
- * leaves with VM_TERMINATED at the engine's next look; a number that is
- * not the running task's (it ended, or another began) ends nothing, and 0
- * asks nothing.
- */
-void
-vm_agent_request_termination(
-	struct vm_agent *agent,
-	uint32_t task)
-{
-	/* No task is no request. */
-	if (task == 0U || task == VM_AGENT_DEADLINE)
-		return;
-
-	/* The request, which the agent's thread reads at its next look. */
-	portable_atomic_store(&agent->terminate, task, PORTABLE_RELAXED);
-}
-
-/*
- * Gives the running task of the agent's thread a deadline so many
- * milliseconds from now (an unload handler's time): the engine's looks then
- * read the clock, and the task leaves with VM_TERMINATED at it.  For the
- * agent's thread, inside a task; the task's end clears it.
- */
-void
-vm_agent_set_deadline(
-	struct vm_agent *agent,
-	uint32_t milliseconds)
-{
-	uint32_t expected;
-
-	/* The moment, and the mark that sends the engine's looks to it (unless a request is there already). */
-	agent->deadline_ns = wb_os_monotonic_ns() + (uint64_t)milliseconds * 1000000U;
-	expected = 0U;
-	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, VM_AGENT_DEADLINE, 0, PORTABLE_RELAXED,
-	    PORTABLE_RELAXED);
-}
-
-/*
- * Takes the deadline of the running task away (its handler ended in time).
- * For the agent's thread.
- */
-void
-vm_agent_clear_deadline(
-	struct vm_agent *agent)
-{
-	uint32_t expected;
-
-	/* No deadline, and the mark goes unless a request replaced it. */
-	agent->deadline_ns = 0;
-	expected = VM_AGENT_DEADLINE;
-	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, 0U, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
-}
-
-/*
- * Reports whether the running task's deadline has come (1) or not, or there
- * is none (0).  For the agent's thread.
- */
-int
-vm_agent_deadline_passed(
-	struct vm_agent *agent)
-{
-	uint64_t now;
-
-	/* No deadline never passes. */
-	if (agent->deadline_ns == 0U)
-		return 0;
-
-	/* The clock against it. */
-	now = wb_os_monotonic_ns();
-	if (now < agent->deadline_ns)
-		return 0;
-
-	/* The deadline has come. */
-	return 1;
-}
-
-/*
- * Has the heap's tasks run in an agent its user shares among heaps (the
- * pages of a view), or in its own again (NULL).  The agent must outlive
- * the heap's use of it.
- */
-void
-vm_heap_set_agent(
-	struct vm_heap *heap,
-	struct vm_agent *agent)
-{
-	/* The shared agent, or the heap's own. */
-	heap->agent = &heap->own_agent;
-	if (agent != NULL)
-		heap->agent = agent;
-}
-
-/* Reports the agent the heap's tasks run in. */
-struct vm_agent *
-vm_heap_agent(
-	struct vm_heap *heap)
-{
-	/* The agent in use. */
-	return heap->agent;
-}
-
-/* Begins a task in the heap's agent (vm_agent_task_begin). */
-uint32_t
-vm_heap_task_begin(
-	struct vm_heap *heap)
-{
-	uint32_t task;
-
-	/* The agent's next task. */
-	task = vm_agent_task_begin(heap->agent);
-
-	/* Succeeded: its number. */
-	return task;
-}
-
-/* Ends the task of the heap's agent (vm_agent_task_end). */
-void
-vm_heap_task_end(
-	struct vm_heap *heap)
-{
-	/* The agent's task ends. */
-	vm_agent_task_end(heap->agent);
-}
-
-/* Reports the task the heap's agent runs, from any thread (vm_agent_task_current). */
-uint32_t
-vm_heap_task_current(
-	struct vm_heap *heap)
-{
-	uint32_t task;
-
-	/* The agent's number. */
-	task = vm_agent_task_current(heap->agent);
-
-	/* Succeeded: the task, or 0. */
-	return task;
-}
-
-/* Asks the task of the heap's agent to end, from any thread (vm_agent_request_termination). */
-void
-vm_heap_request_termination(
-	struct vm_heap *heap,
-	uint32_t task)
-{
-	/* The agent's request. */
-	vm_agent_request_termination(heap->agent, task);
-}
-
-/*
- * Reports VM_TERMINATED when the task the heap's thread runs is asked to
- * end, 0 otherwise.  For the heap's thread: the native functions that run
- * long without calling scripts call it now and then.
- */
-int
-vm_heap_check_termination(
-	struct vm_heap *heap)
-{
-	int status;
-
-	/* The engine's own look. */
-	status = vm_termination_poll(heap);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the task goes on. */
-	return 0;
-}
-
-/*
- * Counts one step of a long native function (an element of a sort, of
- * JSON or of an array method's walk, a copy of a string) and, every few
- * thousand steps, reports VM_TERMINATED when the task was asked to end.
- * For the heap's thread; 0 when the task goes on.
- */
-int
-vm_heap_count_step(
-	struct vm_heap *heap)
-{
-	int status;
-
-	/* Most steps only count. */
-	heap->steps++;
-	if ((heap->steps & VM_STEPS_MASK) != 0U)
-		return 0;
-
-	/* Now and then, the look. */
-	status = vm_termination_poll(heap);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the task goes on. */
-	return 0;
-}
-
 /* Finds the smallest size class that holds size bytes; returns 0 when the cell is large. */
 static int
 heap_size_class(
@@ -3116,7 +2456,7 @@ heap_alloc_large(
 	 * only when it says its cells may be large: the write barrier finds such
 	 * an owner's card by its type.  A cell without a trace is never an owner.
 	 */
-	if (type != NULL && type->trace != NULL && (type->flags & VM_CELL_SIZED) == 0U) {
+	if (type != NULL && type->visit != NULL && (type->flags & VM_CELL_SIZED) == 0U) {
 		fprintf(stderr, "browser: a large cell of type %s, which is not VM_CELL_SIZED\n", type->name);
 		abort();
 	}
@@ -3523,10 +2863,12 @@ static size_t
 heap_trace_queued(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_cell *cell;
 	size_t traced;
 
 	/* Takes the most recently marked cell and lets its type mark what it refers to. */
+	visitor.heap = heap;
 	heap->tracing = NULL;
 	traced = 0;
 	while (heap->mark_count > 0) {
@@ -3538,9 +2880,9 @@ heap_trace_queued(
 			heap_ephemeron_fire(heap, cell);
 
 		/* Lets the cell mark what it refers to. */
-		if (cell->type != NULL && cell->type->trace != NULL) {
+		if (cell->type != NULL && cell->type->visit != NULL) {
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 	heap->tracing = NULL;
@@ -4143,7 +3485,7 @@ vm_heap_idle_sweep(
 	size_t left;
 
 	/* Only the thread that owns the heap sweeps it, between collections. */
-	if (heap->collecting || heap->lent != 0U || heap_borrower)
+	if (heap->collecting || heap->lent != 0U || vm_borrower)
 		return heap->unswept_blocks;
 
 	/* The code region's work that waits for a time (its seals, flushes and blocks). */
@@ -4178,7 +3520,7 @@ vm_heap_idle_collect(
 	size_t due;
 
 	/* Only the thread that owns the heap collects it, between collections. */
-	if (heap->collecting || heap->lent != 0U || heap_borrower)
+	if (heap->collecting || heap->lent != 0U || vm_borrower)
 		return 0;
 
 	/* Due at three quarters of the threshold, and at a small part of it when the young cells may start after it. */
@@ -4241,24 +3583,6 @@ heap_sweep_large(
 	heap->large_count = kept;
 }
 
-/* Tells the unit's hook how long the running unit ran (a phase's is not counted as a task of its own). */
-static void
-heap_unit_noted(
-	struct vm_agent *agent)
-{
-	uint64_t now;
-	int64_t length;
-
-	/* The length, in microseconds. */
-	now = wb_os_monotonic_ns();
-	length = 0;
-	if (now > agent->unit_started_ns)
-		length = (int64_t)((now - agent->unit_started_ns) / 1000U);
-
-	/* The hook counts it. */
-	agent->unit_hook(agent->unit_context, length, agent->unit_weak == 0U);
-}
-
 /*
  * Reports a reference the collector found to a cell it must not reach (the
  * old place of a moved cell, a moved cell given by value), with the cell or
@@ -4292,45 +3616,6 @@ heap_report_stale(
 	fprintf(stderr, "browser: gc: %s %p (%s%s), held by %s (tracer %p, cell %p)\n", what, (const void *)cell, was, dead, owner,
 	    (void *)(uintptr_t)heap->tracing_tracer, (const void *)heap->tracing);
 	abort();
-}
-
-/*
- * Tells whether a realm has room for one more nested native step when used
- * bytes of the C stack are past the heap's budget, or the heap has none now.
- * Returns what vm_stack_check does.
- */
-static PORTABLE_NOINLINE int
-heap_stack_look(
-	struct vm_realm *realm,
-	size_t used)
-{
-	size_t budget;
-	int is_short;
-
-	/* The budget for the address space. */
-	budget = HEAP_STACK_BUDGET_64;
-	if (sizeof(void *) < 8U)
-		budget = HEAP_STACK_BUDGET_32;
-
-	/* It is the heap's as long as the pins of the running functions have room. */
-	is_short = heap_pins_short(realm->heap);
-	if (!is_short)
-		realm->heap->stack_budget = budget;
-
-	/* A realm with its headroom has more of the stack, and goes on without the room for pins: only built-ins run. */
-	if (realm->headroom) {
-		is_short = 0;
-		budget += HEAP_STACK_RESERVE_64;
-		if (sizeof(void *) < 8U)
-			budget = HEAP_STACK_BUDGET_32 + HEAP_STACK_RESERVE_32;
-	}
-
-	/* Room for one more step. */
-	if (used <= budget && !is_short)
-		return 0;
-
-	/* Past it: a stack overflow for the script. */
-	return vm_throw_range_error(realm, "Maximum call stack size exceeded");
 }
 
 /*
@@ -4983,7 +4268,7 @@ heap_test_stack(
 		abort();
 	}
 	heap->test_stacks[heap->test_stack_count].base = base;
-	heap->test_stacks[heap->test_stack_count].thread = &heap_borrower;
+	heap->test_stacks[heap->test_stack_count].thread = &vm_borrower;
 	heap->test_stack_count++;
 }
 
@@ -5004,10 +4289,10 @@ heap_test_thread(
 	if (heap->strings_held != NULL) {
 		/* Several threads share the heap. */
 		turn = heap->strings_held();
-	} else if (heap->test_stack_count == 0U || heap->test_stacks[heap->test_stack_count - 1U].thread == &heap_borrower) {
+	} else if (heap->test_stack_count == 0U || heap->test_stacks[heap->test_stack_count - 1U].thread == &vm_borrower) {
 		/* The heap's own thread, or a heap nobody named one for. */
 		turn = 1;
-	} else if (heap->lent != 0U && heap_borrower) {
+	} else if (heap->lent != 0U && vm_borrower) {
 		/* A thread the heap is lent to. */
 		turn = 1;
 	}
@@ -5146,6 +4431,7 @@ static void
 heap_verify(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_large *large;
 	struct vm_cell *cell;
@@ -5160,6 +4446,7 @@ heap_verify(
 		goto clean;
 
 	/* Reads the slots of each small cell the last collection marked (its marks are still there). */
+	visitor.heap = heap;
 	for (block = heap->blocks; block != NULL; block = block->next) {
 		for (index = 0; index < block->cell_count; index++) {
 			/* A free cell, a new cell and a dead one are no owners to check. */
@@ -5172,7 +4459,7 @@ heap_verify(
 
 			/* A cell traced whole needs no card; a cell without a trace has no slots. */
 			cell = (struct vm_cell *)heap_block_cell(block, index);
-			if (cell->type == NULL || cell->type->trace == NULL)
+			if (cell->type == NULL || cell->type->visit == NULL)
 				continue;
 			skips = heap_verify_skips(heap, cell);
 			if (skips)
@@ -5181,7 +4468,7 @@ heap_verify(
 			/* The cell's slots, against its card. */
 			heap->verify_owner = cell;
 			heap->verify_card = &block->cards[((uintptr_t)cell - (uintptr_t)block) >> VM_HEAP_CARD_SHIFT];
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 
@@ -5189,14 +4476,14 @@ heap_verify(
 	for (item = 0; item < heap->large_count; item++) {
 		large = heap->large[item];
 		cell = heap_large_cell(large);
-		if (!large->marked || cell->type == NULL || cell->type->trace == NULL)
+		if (!large->marked || cell->type == NULL || cell->type->visit == NULL)
 			continue;
 		skips = heap_verify_skips(heap, cell);
 		if (skips)
 			continue;
 		heap->verify_owner = cell;
 		heap->verify_card = &large->card;
-		cell->type->trace(heap, cell);
+		cell->type->visit(&visitor, cell);
 	}
 	heap->verify_owner = NULL;
 	heap->verify_card = NULL;
@@ -5349,19 +4636,21 @@ heap_verify_edges_cell(
 	int marked,
 	uint8_t card)
 {
+	struct vm_visitor visitor;
 	const struct vm_cell *gained[HEAP_GAINED_MAX];
 	size_t count;
 	size_t index;
 	int skips;
 
 	/* A cell without a trace has no slots. */
-	if (cell->type == NULL || cell->type->trace == NULL)
+	if (cell->type == NULL || cell->type->visit == NULL)
 		return;
 
 	/* Its slots, each handed to heap_verify_edges_add. */
+	visitor.heap = heap;
 	heap->verify_owner = cell;
 	vm_heap_edges_owner(heap->edges);
-	cell->type->trace(heap, cell);
+	cell->type->visit(&visitor, cell);
 	count = vm_heap_edges_settle(heap->edges, cell, gained, HEAP_GAINED_MAX);
 
 	/* A new cell, one whose card tells of a store and one traced whole owe nothing. */
@@ -5849,7 +5138,7 @@ heap_alloc_young(
 		return NULL;
 
 	/* The test of the minor collections: one every so many young cells. */
-	if (heap->minor_every != 0U && heap->lent == 0U && !heap_borrower) {
+	if (heap->minor_every != 0U && heap->lent == 0U && !vm_borrower) {
 		heap->minor_countdown--;
 		if (heap->minor_countdown == 0U) {
 			heap->minor_countdown = heap->minor_every;
@@ -5917,7 +5206,7 @@ heap_eden_block(
 
 		/* A minor collection makes room, once, when enough was allocated since the last. */
 		made = heap->young_bytes - heap->young_kept + heap->young_diverted;
-		if (collected || heap->lent != 0U || heap_borrower || made < (size_t)heap->eden_budget * VM_BLOCK_SIZE / 4U) {
+		if (collected || heap->lent != 0U || vm_borrower || made < (size_t)heap->eden_budget * VM_BLOCK_SIZE / 4U) {
 			heap->young_diverted += heap_class_sizes[size_class];
 			return NULL;
 		}
@@ -5992,6 +5281,7 @@ static void
 heap_minor_cards(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_block *next_block;
 	struct vm_large *large;
@@ -6006,6 +5296,7 @@ heap_minor_cards(
 	int dirty;
 
 	/* The blocks with a dirty card, of which those that keep one are chained again. */
+	visitor.heap = heap;
 	scanned = 0;
 	left = 0;
 	next_block = heap->dirty_blocks;
@@ -6032,10 +5323,10 @@ heap_minor_cards(
 				if (block->state == VM_BLOCK_UNSWEPT && !heap_bit(block->marked, index))
 					continue;
 				cell = (struct vm_cell *)heap_block_cell(block, index);
-				if (cell->type == NULL || cell->type->trace == NULL)
+				if (cell->type == NULL || cell->type->visit == NULL)
 					continue;
 				heap->tracing = cell;
-				cell->type->trace(heap, cell);
+				cell->type->visit(&visitor, cell);
 			}
 
 			/* A card whose cells refer to no young cell is clean. */
@@ -6061,9 +5352,9 @@ heap_minor_cards(
 		large->card = VM_HEAP_CARD_CLEAN;
 		cell = heap_large_cell(large);
 		heap->young_seen = 0;
-		if (cell->type != NULL && cell->type->trace != NULL) {
+		if (cell->type != NULL && cell->type->visit != NULL) {
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 		if (heap->young_seen)
 			heap_dirty_large(heap, large);
@@ -6086,6 +5377,7 @@ heap_minor_roots(
 	struct vm_heap *heap,
 	int fixing)
 {
+	struct vm_visitor visitor;
 	struct vm_tracer_entry *entries;
 	struct vm_cell ***slots;
 	struct vm_cell **cells;
@@ -6111,6 +5403,7 @@ heap_minor_roots(
 	heap->tracing_tracer = NULL;
 
 	/* The cells traced whole: a young one stays where it is, an old one is traced. */
+	visitor.heap = heap;
 	cells = heap->always.items;
 	for (index = 0; index < heap->always.count; index++) {
 		cell = cells[index];
@@ -6120,9 +5413,9 @@ heap_minor_roots(
 				heap_mark_cell(heap, cell, HEAP_REACH_PIN | HEAP_REACH_PRECISE);
 			continue;
 		}
-		if (cell->type != NULL && cell->type->trace != NULL) {
+		if (cell->type != NULL && cell->type->visit != NULL) {
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 			heap->tracing = NULL;
 		}
 	}
@@ -6321,20 +5614,22 @@ static void
 heap_minor_fix_promoted(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_cell **cells;
 	struct vm_block *block;
 	struct vm_cell *cell;
 	size_t item;
 
 	/* Each cell made old, at its new place. */
+	visitor.heap = heap;
 	cells = heap->promoted.items;
 	for (item = 0; item < heap->promoted.count; item++) {
 		cell = cells[item];
-		if (cell->type == NULL || cell->type->trace == NULL)
+		if (cell->type == NULL || cell->type->visit == NULL)
 			continue;
 		heap->young_seen = 0;
 		heap->tracing = cell;
-		cell->type->trace(heap, cell);
+		cell->type->visit(&visitor, cell);
 		if (heap->young_seen) {
 			block = (struct vm_block *)((uintptr_t)cell & ~(uintptr_t)VM_HEAP_BLOCK_MASK);
 			block->cards[((uintptr_t)cell & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
@@ -6352,11 +5647,13 @@ static void
 heap_minor_fix_to(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_cell *cell;
 	uint32_t index;
 
 	/* Each TO block, each cell copied into it. */
+	visitor.heap = heap;
 	for (block = heap->pool_used; block != NULL; block = block->next) {
 		if (block->role != VM_ROLE_TO)
 			continue;
@@ -6368,10 +5665,10 @@ heap_minor_fix_to(
 			if (!heap_bit(block->allocated, index))
 				continue;
 			cell = (struct vm_cell *)heap_block_cell(block, index);
-			if (cell->type == NULL || cell->type->trace == NULL)
+			if (cell->type == NULL || cell->type->visit == NULL)
 				continue;
 			heap->tracing = cell;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 	heap->tracing = NULL;
@@ -6558,6 +5855,7 @@ static void
 heap_verify_young(
 	struct vm_heap *heap)
 {
+	struct vm_visitor visitor;
 	struct vm_block *block;
 	struct vm_large *large;
 	struct vm_cell *cell;
@@ -6566,6 +5864,7 @@ heap_verify_young(
 	size_t item;
 
 	/* The small old cells. */
+	visitor.heap = heap;
 	for (block = heap->blocks; block != NULL; block = block->next) {
 		for (index = 0; index < block->cell_count; index++) {
 			if (!heap_bit(block->allocated, index))
@@ -6576,13 +5875,13 @@ heap_verify_young(
 			card = &block->cards[((uintptr_t)cell - (uintptr_t)block) >> VM_HEAP_CARD_SHIFT];
 			if (*card == VM_HEAP_CARD_DIRTY && block->clean)
 				heap_report_stale(heap, cell, "a dirty card of a block that is not chained");
-			if (*card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->trace == NULL)
+			if (*card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->visit == NULL)
 				continue;
 			if (heap_verify_skips(heap, cell))
 				continue;
 			heap->verify_owner = cell;
 			heap->verify_card = card;
-			cell->type->trace(heap, cell);
+			cell->type->visit(&visitor, cell);
 		}
 	}
 
@@ -6590,13 +5889,13 @@ heap_verify_young(
 	for (item = 0; item < heap->large_count; item++) {
 		large = heap->large[item];
 		cell = heap_large_cell(large);
-		if (large->card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->trace == NULL)
+		if (large->card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->visit == NULL)
 			continue;
 		if (heap_verify_skips(heap, cell))
 			continue;
 		heap->verify_owner = cell;
 		heap->verify_card = &large->card;
-		cell->type->trace(heap, cell);
+		cell->type->visit(&visitor, cell);
 	}
 	heap->verify_owner = NULL;
 	heap->verify_card = NULL;
@@ -6678,7 +5977,7 @@ heap_minor(
 	int major;
 
 	/* Only with young cells (or cards to keep for them), outside a collection, and not while the heap is lent. */
-	if (heap->pool_count == 0U || heap->head.owner_size == 0U || heap->collecting || heap->lent != 0U || heap_borrower)
+	if (heap->pool_count == 0U || heap->head.owner_size == 0U || heap->collecting || heap->lent != 0U || vm_borrower)
 		return;
 
 #if HEAP_FAKE_FRAMES

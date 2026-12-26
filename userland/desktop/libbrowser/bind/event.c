@@ -52,8 +52,8 @@ struct event_legacy {
 	const char *legacy;
 };
 
-static void event_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void listeners_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void event_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void listeners_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int event_dispatch_run(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2147,52 +2147,50 @@ bind_document_create_event(
 /* Marks what an event's state refers to. */
 static void
 event_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct bind_event *event;
-	uint32_t slot;
 
 	/* The type, the targets and the values carried by an event. */
 	event = (struct bind_event *)cell;
-	VM_HEAP_VISIT_FIELD(heap, event->type);
-	vm_heap_visit_value(heap, &event->target);
-	vm_heap_visit_value(heap, &event->current_target);
-	vm_heap_visit_value(heap, &event->detail);
-	vm_heap_visit_value(heap, &event->view);
-	vm_heap_visit_value(heap, &event->submitter);
-	vm_heap_visit_value(heap, &event->source);
-	vm_heap_visit_value(heap, &event->ports);
-	vm_heap_visit_value(heap, &event->target_override);
-	vm_heap_visit_value(heap, &event->related);
-	vm_heap_visit(heap, &event->target_range);
-	vm_heap_visit(heap, &event->target_root);
-	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
-		vm_heap_visit_value(heap, &event->surface_value[slot]);
-	VM_HEAP_VISIT_FIELD(heap, event->path);
-	VM_HEAP_VISIT_FIELD(heap, event->path_closed);
-	VM_HEAP_VISIT_FIELD(heap, event->origin);
-	VM_HEAP_VISIT_FIELD(heap, event->last_event_id);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->type);
+	vm_visit_value(visitor, &event->target);
+	vm_visit_value(visitor, &event->current_target);
+	vm_visit_value(visitor, &event->detail);
+	vm_visit_value(visitor, &event->view);
+	vm_visit_value(visitor, &event->submitter);
+	vm_visit_value(visitor, &event->source);
+	vm_visit_value(visitor, &event->ports);
+	vm_visit_value(visitor, &event->target_override);
+	vm_visit_value(visitor, &event->related);
+	vm_heap_visit(visitor->heap, &event->target_range);
+	vm_heap_visit(visitor->heap, &event->target_root);
+	vm_visit_values(visitor, event->surface_value, BIND_EVENT_SURFACE_SLOTS);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->path);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->path_closed);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->origin);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->last_event_id);
 
 	/* ErrorEvent strings remain reachable through every retained event wrapper. */
-	VM_HEAP_VISIT_FIELD(heap, event->error_message);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->error_message);
 
 	/* Filename is independently converted to Unicode scalar text. */
-	VM_HEAP_VISIT_FIELD(heap, event->error_filename);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->error_filename);
 
 	/* A key event's key and code. */
-	VM_HEAP_VISIT_FIELD(heap, event->key);
-	VM_HEAP_VISIT_FIELD(heap, event->code);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->key);
+	VM_HEAP_VISIT_FIELD(visitor->heap, event->code);
 
 	/* A pointer event's kind, when a constructor named one. */
 	if (event->pointer_kind != NULL)
-		vm_heap_mark(heap, &event->pointer_kind->cell);
+		vm_heap_mark(visitor->heap, &event->pointer_kind->cell);
 }
 
 /* Marks the types and callbacks of a target's listeners. */
 static void
 listeners_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct bind_listeners *listeners;
@@ -2201,25 +2199,25 @@ listeners_trace(
 	/* The realm the target was made in. */
 	listeners = (struct bind_listeners *)cell;
 	if (listeners->home != NULL && listeners->home->managed)
-		vm_heap_mark(heap, &listeners->home->cell);
+		vm_visit_fixed(visitor, &listeners->home->cell);
 
 	/* The state of the signal these are the listeners of. */
 	if (listeners->abort != NULL)
-		vm_heap_mark(heap, &listeners->abort->cell);
+		vm_visit_fixed(visitor, &listeners->abort->cell);
 
 	/* The cell of the object these are the listeners of. */
 	if (listeners->payload != NULL)
-		vm_heap_mark(heap, listeners->payload);
+		vm_visit_fixed(visitor, listeners->payload);
 
 	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	for (index = 0; index < listeners->count; index++) {
-		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].type);
-		vm_heap_visit_value(heap, &listeners->items[index].callback);
-		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].source);
+		VM_HEAP_VISIT_FIELD(visitor->heap, listeners->items[index].type);
+		vm_visit_value(visitor, &listeners->items[index].callback);
+		VM_HEAP_VISIT_FIELD(visitor->heap, listeners->items[index].source);
 		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)
-			vm_heap_mark(heap, &listeners->items[index].incumbent->cell);
+			vm_visit_fixed(visitor, &listeners->items[index].incumbent->cell);
 		if (listeners->items[index].signal != NULL)
-			vm_heap_mark(heap, &listeners->items[index].signal->cell);
+			vm_visit_fixed(visitor, &listeners->items[index].signal->cell);
 	}
 }
 

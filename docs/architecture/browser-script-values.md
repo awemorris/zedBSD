@@ -216,8 +216,49 @@ After a failure the slot holds nothing.
 
 A `vm_key` is an atom, a symbol, or an array index as a number. The functions
 compare it by its address, so another string names no property:
-`vm_key_from_string` makes the key of a string, and `vm_to_key` that of any
+`vm_key_from_text` makes the key of a string, and `vm_to_key` that of any
 value. A key never moves.
+
+### Strings
+
+A string that a script made, or that a conversion gave, moves like an object.
+How a function takes and gives one says which kind it means:
+
+| Written | What it is |
+| --- | --- |
+| `vm_value` | any string; the function that gets it holds it itself |
+| `const struct vm_text *` | any string, to be read before anything may collect: `vm_text_of(value)` |
+| `struct vm_string *` | only a string that stays where it is; `vm_text_of_string` reads it as a text |
+| `vm_value *` | the slot a new string goes into |
+
+| To | Call |
+| --- | --- |
+| convert any value (`ToString`) | `vm_value_to_string(realm, value, &string)` |
+| join two strings | `vm_value_concat(realm, left, right, &joined)` |
+| make one of characters whose number the script decides | `vm_value_from_units(realm, units, length, &string)` |
+| make one of a few known characters | `vm_string_new_utf8`, `vm_string_new_latin1`, `vm_string_new_units`, `vm_string_new_unit` |
+| make a property's key | `vm_key_from_text(heap, vm_text_of(string), &key)` |
+| keep a name by its address | `vm_atom_from_text(heap, vm_text_of(string))` |
+| keep a text by its address | `vm_string_fix(heap, string)` |
+
+The first three throw: the `TypeError` of a symbol, whatever an object's own
+methods throw, the `RangeError` of a string too long. The makers of the fourth
+line report only that there is no memory. The last three make no cell that
+moves, so the string and its characters are still good after them; what they
+give is another string than the one they were given, unless that one stays
+where it is already.
+
+```c
+	/* The value's string in the value's own place, then its key. */
+	vm_pin_argument(realm->heap, &name);
+	status = vm_value_to_string(realm, name, &name);
+	if (status != 0)
+		return status;
+	status = vm_key_from_text(realm->heap, vm_text_of(name), &key);
+```
+
+A name that may be missing (`vm_function_debug_value`) is `VM_VALUE_EMPTY`,
+not a null pointer: test for it before `vm_text_of`.
 
 ### Characters
 
@@ -286,8 +327,8 @@ call that may collect. After copying many values, call `vm_write_range` once.
 
 A file that defines `VM_SLOT_API` before its first `#include` is written as
 this document says, and the older functions (`vm_get`, `vm_call`,
-`vm_object_create`, `vm_heap_add_root`, `vm_string_tenure` and the like) are
-not declared to it. A file without the definition still uses them. Follow the
+`vm_object_create`, `vm_to_string`, `vm_heap_add_root`, `vm_string_tenure` and
+the like) are not declared to it. A file without the definition still uses them. Follow the
 file you are in, do not mix the two within one, and define `VM_SLOT_API` in
 every new file.
 

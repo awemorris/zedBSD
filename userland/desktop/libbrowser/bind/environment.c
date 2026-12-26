@@ -320,9 +320,9 @@ struct environment_resize_sizes {
 	double rect[4];		/* padding-left, padding-top, content width, content height (physical) */
 };
 
-static void environment_layout_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void environment_intersection_entry_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void environment_resize_entry_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void environment_layout_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void environment_intersection_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void environment_resize_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int environment_resize_entry_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_resize_entry_rect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_resize_entry_border_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -352,9 +352,9 @@ static void environment_layout_weak_visit(struct vm_heap *heap, struct vm_cell *
 static void environment_layout_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void environment_layout_weak_update(struct vm_heap *heap, struct vm_cell *cell);
 static int environment_layout_take_records(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static void environment_performance_observer_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void environment_performance_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_performance_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void environment_performance_list_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void environment_performance_list_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_performance_list_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int environment_performance_observer_construct(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_observe(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -363,9 +363,9 @@ static int environment_performance_take_records(struct vm_realm *realm, vm_value
 static int environment_performance_list_entries(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_list_by_type(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_list_by_name(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static void environment_timeline_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void environment_timeline_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_timeline_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void environment_mark_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void environment_mark_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int environment_mark_construct(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_mark(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_mark_json(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -3265,33 +3265,25 @@ environment_performance_time_origin(
 /* Retains the actual relevant global and buffered marks through managed VM references. */
 static void
 environment_timeline_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct environment_timeline *timeline;
-	vm_value *entries;
-	size_t index;
 
 	/* Every buffered wrapper owns its immutable entry state. */
 	timeline = (struct environment_timeline *)cell;
-	VM_HEAP_TRACE_FIELD(heap, timeline->owner_global);
-	VM_HEAP_VISIT_FIELD(heap, timeline->mark_prototype);
-	VM_HEAP_VISIT_FIELD(heap, timeline->list_prototype);
-	VM_HEAP_VISIT_FIELD(heap, timeline->timing_record);
-	VM_HEAP_VISIT_FIELD(heap, timeline->navigation_record);
-	VM_HEAP_VISIT_FIELD(heap, timeline->event_counts_record);
-	vm_heap_visit_value(heap, &timeline->navigation_entry);
-	vm_heap_visit_value(heap, &timeline->dispatch);
-	entries = timeline->entries.items;
-	for (index = 0; index < timeline->entries.count; index++) {
-		vm_heap_visit_value(heap, &entries[index]);
-	}
+	VM_HEAP_TRACE_FIELD(visitor->heap, timeline->owner_global);
+	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->mark_prototype);
+	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->list_prototype);
+	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->timing_record);
+	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->navigation_record);
+	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->event_counts_record);
+	vm_visit_value(visitor, &timeline->navigation_entry);
+	vm_visit_value(visitor, &timeline->dispatch);
+	vm_visit_values(visitor, timeline->entries.items, timeline->entries.count);
 
 	/* Active registrations retain their genuine callback-owning observer wrappers. */
-	entries = timeline->observers.items;
-	for (index = 0; index < timeline->observers.count; index++) {
-		vm_heap_visit_value(heap, &entries[index]);
-	}
+	vm_visit_values(visitor, timeline->observers.items, timeline->observers.count);
 
 	/* Succeeded: the timeline's relevant realm and current marks remain reachable. */
 	return;
@@ -3321,17 +3313,17 @@ environment_timeline_finalize(
 /* Retains the name and primitive detail of a separately saved native mark. */
 static void
 environment_mark_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct environment_mark *mark;
 
 	/* Saved entries remain readable after clearMarks and frame retirement. */
 	mark = (struct environment_mark *)cell;
-	VM_HEAP_VISIT_FIELD(heap, mark->name);
-	vm_heap_visit_value(heap, &mark->detail);
-	VM_HEAP_VISIT_FIELD(heap, mark->content_type);
-	VM_HEAP_VISIT_FIELD(heap, mark->timeline);
+	VM_HEAP_VISIT_FIELD(visitor->heap, mark->name);
+	vm_visit_value(visitor, &mark->detail);
+	VM_HEAP_VISIT_FIELD(visitor->heap, mark->content_type);
+	VM_HEAP_VISIT_FIELD(visitor->heap, mark->timeline);
 
 	/* Succeeded: a saved entry retains its immutable primitive payload. */
 	return;
@@ -7695,28 +7687,24 @@ bind_environment_children_mutation(
 /* Marks what a layout observer keeps (its callback, its object, the entries that wait) and hands its targets, held weakly, to the heap. */
 static void
 environment_layout_observer_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct environment_layout_observer *observer;
-	vm_value *items;
-	size_t index;
 
 	/* The callback is run later, so the observer keeps it, and the object it is called on. */
 	observer = (struct environment_layout_observer *)cell;
-	vm_heap_visit_value(heap, &observer->callback);
-	vm_heap_visit_value(heap, &observer->root);
-	VM_HEAP_VISIT_FIELD(heap, observer->wrapper);
+	vm_visit_value(visitor, &observer->callback);
+	vm_visit_value(visitor, &observer->root);
+	VM_HEAP_VISIT_FIELD(visitor->heap, observer->wrapper);
 	if (observer->incumbent != NULL && observer->incumbent->managed)
-		vm_heap_mark(heap, &observer->incumbent->cell);
+		vm_visit_fixed(visitor, &observer->incumbent->cell);
 
 	/* The entries wait for the task that delivers them, and keep their targets. */
-	items = observer->records.items;
-	for (index = 0; index < observer->records.count; index++)
-		vm_heap_visit_value(heap, &items[index]);
+	vm_visit_values(visitor, observer->records.items, observer->records.count);
 
 	/* The watched targets are settled after the strong marks. */
-	vm_heap_add_weak(heap, cell, &environment_layout_weak_part);
+	vm_heap_add_weak(visitor->heap, cell, &environment_layout_weak_part);
 
 	/* Succeeded: what the observer keeps is reachable. */
 	return;
@@ -8445,17 +8433,17 @@ environment_intersection_thresholds_get(
 /* Marks what an entry keeps: its target and its rectangles. */
 static void
 environment_intersection_entry_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct environment_intersection_entry *entry;
 
 	/* The values are the script's objects. */
 	entry = (struct environment_intersection_entry *)cell;
-	vm_heap_visit_value(heap, &entry->target);
-	vm_heap_visit_value(heap, &entry->root_bounds);
-	vm_heap_visit_value(heap, &entry->bounding);
-	vm_heap_visit_value(heap, &entry->intersection);
+	vm_visit_value(visitor, &entry->target);
+	vm_visit_value(visitor, &entry->root_bounds);
+	vm_visit_value(visitor, &entry->bounding);
+	vm_visit_value(visitor, &entry->intersection);
 
 	/* Succeeded: the entry's graph is reachable. */
 	return;
@@ -9288,18 +9276,18 @@ environment_layout_depth(
 /* Marks what a ResizeObserverEntry keeps: its target, its rectangle and its three size arrays. */
 static void
 environment_resize_entry_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct environment_resize_entry *entry;
 
 	/* The values are the script's objects. */
 	entry = (struct environment_resize_entry *)cell;
-	vm_heap_visit_value(heap, &entry->target);
-	vm_heap_visit_value(heap, &entry->content_rect);
-	vm_heap_visit_value(heap, &entry->border_box_size);
-	vm_heap_visit_value(heap, &entry->content_box_size);
-	vm_heap_visit_value(heap, &entry->device_box_size);
+	vm_visit_value(visitor, &entry->target);
+	vm_visit_value(visitor, &entry->content_rect);
+	vm_visit_value(visitor, &entry->border_box_size);
+	vm_visit_value(visitor, &entry->content_box_size);
+	vm_visit_value(visitor, &entry->device_box_size);
 
 	/* Succeeded: the entry's graph is reachable. */
 	return;
@@ -10383,28 +10371,23 @@ environment_outer_size(
 /* Retains a registered observer's callback, real pending records and actual relevant timeline. */
 static void
 environment_performance_observer_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct environment_performance_observer *observer;
-	vm_value *records;
-	size_t index;
 
 	/* A saved observer owns its callback and relevant global even after a frame retires. */
 	observer = (struct environment_performance_observer *)cell;
-	VM_HEAP_VISIT_FIELD(heap, observer->timeline);
-	vm_heap_visit_value(heap, &observer->callback);
+	VM_HEAP_VISIT_FIELD(visitor->heap, observer->timeline);
+	vm_visit_value(visitor, &observer->callback);
 	if (observer->incumbent != NULL && observer->incumbent->managed)
-		vm_heap_mark(heap, &observer->incumbent->cell);
+		vm_visit_fixed(visitor, &observer->incumbent->cell);
 
 	/* The callback's receiver is the genuine wrapper, never a reconstructed lookalike. */
-	VM_HEAP_VISIT_FIELD(heap, observer->wrapper);
+	VM_HEAP_VISIT_FIELD(visitor->heap, observer->wrapper);
 
 	/* Pending marks retain their independently managed entry payloads. */
-	records = observer->records.items;
-	for (index = 0; index < observer->records.count; index++) {
-		vm_heap_visit_value(heap, &records[index]);
-	}
+	vm_visit_values(visitor, observer->records.items, observer->records.count);
 
 	/* Succeeded: the observer graph remains owned through real VM references. */
 	return;
@@ -10431,19 +10414,14 @@ environment_performance_observer_finalize(
 /* Retains the immutable entry references owned by a delivered native EntryList. */
 static void
 environment_performance_list_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct environment_performance_list *list;
-	vm_value *entries;
-	size_t index;
 
 	/* Saved lists remain readable after callbacks drain or disconnect their source observer. */
 	list = (struct environment_performance_list *)cell;
-	entries = list->entries.items;
-	for (index = 0; index < list->entries.count; index++) {
-		vm_heap_visit_value(heap, &entries[index]);
-	}
+	vm_visit_values(visitor, list->entries.items, list->entries.count);
 
 	/* Succeeded: every actual entry in this independent snapshot remains reachable. */
 	return;

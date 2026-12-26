@@ -394,10 +394,12 @@ struct interpreter;
 /*
  * The behavior every cell of one kind shares.
  *
- * trace marks the cells a cell refers to (with vm_heap_mark); finalize
- * frees what a dead cell owns outside the heap and must not allocate in
- * the heap.  Either may be NULL.  A type lives as long as the program:
- * cells point to it.
+ * visit hands the collector every slot of a cell (vm_visit_value,
+ * vm_visit_values), and by its address a cell that is never moved
+ * (vm_visit_fixed); it neither allocates nor writes.  finalize frees what
+ * a dead cell owns outside the heap and must not allocate in the heap.
+ * Either may be NULL.  A type lives as long as the program: cells point
+ * to it.
  *
  * flags is 0 for most types (written by leaving the member out).
  * VM_CELL_LAZY_SWEEP says a dead cell's finalize may run well after the
@@ -413,9 +415,9 @@ struct interpreter;
 /*
  * VM_CELL_SIZED says a cell of the type may be larger than a block's
  * cells (its size varies, or is past VM_SMALL_MAX): the write barrier
- * looks for its card among the large cells, and a type with a trace but
+ * looks for its card among the large cells, and a type with a visit but
  * without the flag never gets a large cell (the heap aborts; a type without
- * a trace has no references, so its cells are never a barrier's owner).
+ * a visit has no references, so its cells are never a barrier's owner).
  */
 #define VM_CELL_SIZED		0x2U
 
@@ -443,9 +445,11 @@ struct interpreter;
 /* VM_CELL_TEXT is of the two types a string that a script makes consists of: its own, and that of the buffer it may share. */
 #define VM_CELL_TEXT		0x10U
 
+struct vm_visitor;
+
 struct vm_cell_type {
 	const char *name;
-	void (*trace)(struct vm_heap *heap, struct vm_cell *cell);
+	void (*visit)(struct vm_visitor *visitor, struct vm_cell *cell);
 	void (*finalize)(struct vm_heap *heap, struct vm_cell *cell);
 	unsigned flags;
 };
@@ -473,7 +477,7 @@ struct vm_cell {
  * its characters are the first length units of a buffer cell that other
  * strings share.  Only the strings made by concatenation are like this, so
  * that appending to a string again and again copies the characters once
- * rather than every time (see vm_string_concat).
+ * rather than every time (see vm_string_new_concat).
  */
 struct vm_string {
 	struct vm_cell cell;
@@ -535,7 +539,7 @@ typedef int (*vm_reactions)(struct vm_realm *realm, void *context, int deferred)
  * The part a cell with weak references (a table of ephemerons) takes in a
  * collection.
  *
- * The cell's trace hands the cell to the heap (vm_heap_add_weak) instead of
+ * The cell's visit hands the cell to the heap (vm_heap_add_weak) instead of
  * marking what it holds weakly.  Once nothing more is reached strongly, the
  * heap calls visit, which marks what the cell holds for its marked keys
  * (vm_heap_mark_ephemeron), and goes on until a round marks nothing new.
@@ -1307,7 +1311,6 @@ int vm_string_to_utf8(const struct vm_string *string, struct wb_buffer *buffer);
 int vm_string_append_units(const struct vm_string *string, struct wb_units *units);
 
 /* Atoms (atom.c). */
-struct vm_string *vm_atom(struct vm_heap *heap, struct vm_string *string);
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
@@ -1332,7 +1335,6 @@ int vm_value_is_htmldda(vm_value value);
 int vm_value_is_string(vm_value value);
 int vm_value_is_array_index(vm_value key, uint32_t *index);
 int vm_key_array_index(vm_value key, uint32_t *index);
-int vm_key_from_string(struct vm_heap *heap, struct vm_string *string, vm_value *key);
 vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
 
 /*
@@ -1467,7 +1469,7 @@ int vm_array_set_length(struct vm_heap *heap, struct vm_object *array, uint32_t 
 int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 /* Refuses every later new own property of the object, unless its native operations do not allow that; it never collects, so the caller's pointer stays good. */
 int vm_object_prevent_extensions(struct vm_object *object, int *done);
-void vm_object_trace(struct vm_heap *heap, struct vm_cell *cell);
+void vm_object_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);
 void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
@@ -1501,7 +1503,7 @@ extern const struct vm_cell_type vm_script_source_type;
 extern const struct vm_cell_type vm_stack_trace_type;
 struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
-struct vm_string *vm_function_debug_name(struct vm_heap *heap, struct vm_function *function);
+vm_value vm_function_debug_value(struct vm_heap *heap, struct vm_function *function);
 vm_value vm_running_source(const struct vm_realm *realm);
 struct vm_function *vm_running_frame(const struct vm_realm *realm, uint32_t *line, uint32_t *column);
 uint32_t vm_running_base(const struct vm_realm *realm);
@@ -1573,7 +1575,6 @@ uint64_t vm_bigint_to_uint64(const struct vm_bigint *big);
 int vm_bigint_from_uint64(struct vm_heap *heap, uint64_t value, vm_value *result);
 int vm_to_int32(struct vm_realm *realm, vm_value value, int32_t *number);
 int vm_to_uint32(struct vm_realm *realm, vm_value value, uint32_t *number);
-int vm_to_string(struct vm_realm *realm, vm_value value, struct vm_string **string);
 int vm_to_key(struct vm_realm *realm, vm_value value, vm_value *key);
 int vm_strict_equals(vm_value left, vm_value right);
 int vm_loose_equals(struct vm_realm *realm, vm_value left, vm_value right, int *equal);
@@ -1600,8 +1601,6 @@ int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
 int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
 int vm_throw_string_length(struct vm_realm *realm);
 int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
-int vm_concat(struct vm_realm *realm, const struct vm_string *left, const struct vm_string *right, struct vm_string **result);
-int vm_units_string(struct vm_realm *realm, const uint16_t *units, size_t length, struct vm_string **result);
 int vm_is_space(uint16_t unit);
 
 /*
@@ -1729,7 +1728,7 @@ vm_lookup_status(
 }
 
 /*
- * The two ways a trace function or a tracer hands the collector what it
+ * The two ways a visit function or a tracer hands the collector what it
  * refers to.
  *
  * vm_heap_mark, vm_heap_mark_value and vm_heap_mark_word are given the cell
@@ -1956,12 +1955,12 @@ vm_heap_barrier(
 	vm_heap_barrier_card(heap, owner);
 }
 
-#ifndef VM_SLOT_API
+#if !defined(VM_SLOT_API) || defined(VM_SLOT_API_OLDER)
 /*
- * The functions that take and give values outside slots, and the older ways
- * to keep one.  A file that holds its values in slots (VM_SLOT_API) does not
- * have them: vm/core.h has the same on slots, and vm/gc.h tells the
- * collector of them.
+ * The functions that take and give values outside slots.  A file that holds
+ * its values in slots (VM_SLOT_API) does not have them: vm/core.h has the
+ * same on slots.  Only the files that define one of them, or are the way from
+ * slots to one, say VM_SLOT_API_OLDER as well.
  */
 
 /* A call with an array of arguments (spread.c). */
@@ -1970,17 +1969,14 @@ int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value
 /* Promises (promise.c). */
 int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
 
-/* Strings (string.c, atom.c). */
-struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
-struct vm_string *vm_string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
-struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, size_t length);
-struct vm_string *vm_string_from_unit(struct vm_heap *heap, uint16_t unit);
-struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
+/* Strings (string.c). */
 
 /* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young.  It is not one that stays where it is (vm_string_fix). */
 struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
+#endif
 
-/* The cells C code keeps, by the address of a pointer to one or by a function that marks them (heap.c). */
+#ifndef VM_SLOT_API
+/* The older ways to keep a cell, for which a file with VM_SLOT_API has those of vm/gc.h: the cells C code keeps, by the address of a pointer to one or by a function that marks them (heap.c). */
 int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
 void vm_heap_remove_root(struct vm_heap *heap, struct vm_cell **slot);
 int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);

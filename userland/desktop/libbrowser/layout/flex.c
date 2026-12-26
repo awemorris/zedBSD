@@ -160,7 +160,9 @@ static int flex_memo_measured(struct layout_memo_entry *entry, const struct layo
 static struct layout_memo_entry *flex_memo_find(const struct layout_memo *record, uint64_t key);
 static void flex_memo_use(struct layout_memo *record, struct layout_memo_entry *entry);
 static struct layout_memo_entry *flex_memo_entry_for(struct layout_tree *tree, struct layout_memo *record, uint64_t key);
-static struct layout_memo_entry *flex_memo_answer(const struct layout_tree *tree, const struct layout_memo *record, uint64_t key);
+static struct layout_memo_entry *flex_memo_answer(const struct layout_tree *tree, const struct layout_box *child, const struct layout_memo *record, uint64_t key);
+static void flex_memo_cross_read(void *argument);
+static int flex_memo_cross_off(void);
 static void flex_memo_answer_check(const struct layout_memo_entry *expected, const struct layout_memo_entry *made, int table);
 static void flex_memo_keep_inner(const struct layout_tree *tree, struct layout_box *child);
 static void flex_pack_unseen(struct flex_pack *before, struct flex_pack *after);
@@ -1007,6 +1009,30 @@ flex_memo_verifying_read(
 	flex_verifying = value != NULL && strcmp(value, "1") == 0;
 }
 
+/* Whether answers to size queries from earlier trees are disabled (BROWSER_LAYOUT_MEMO_CROSS is 0), read once for the process. */
+static struct wb_once flex_cross_once = WB_ONCE_INIT;
+static int flex_cross_disabled;
+
+/* Reads whether the environment disables cross-tree sizing answers, once. */
+static void
+flex_memo_cross_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_LAYOUT_MEMO_CROSS");
+	flex_cross_disabled = value != NULL && strcmp(value, "0") == 0;
+}
+
+/* Tells whether answers to size queries from earlier trees are disabled. */
+static int
+flex_memo_cross_off(void)
+{
+	wb_once_run(&flex_cross_once, flex_memo_cross_read, NULL);
+	return flex_cross_disabled;
+}
+
 /* Stops if a box at or below one of a finished layout answers size queries only (its content is not of the layout). */
 static void
 flex_memo_check_box(
@@ -1244,11 +1270,11 @@ flex_item_layout(
 		 */
 		if (was_current && !tree->replay_off && !layout_memo_verifying() && layout_reuse_replayable(tree, child)) {
 			entry = NULL;
-			if (record->last->key == key)
+			if (record->last != NULL && record->last->key == key)
 				entry = record->last;
 			else if (lead && record->lead != NULL && record->lead->key == key)
 				entry = record->lead;
-			if (entry != NULL && entry->out.recorded) {
+			if (entry != NULL && entry->out.recorded && entry->font_prepared != 0U && entry->font_prepared == tree->font_prepared) {
 				flex_memo_out_apply(child, &entry->out);
 				if (flex_memo_state(child) == entry->state && !(tidy && flex_item_tidy(child) != 0)) {
 					record->applied = entry;
@@ -1311,7 +1337,7 @@ flex_item_layout(
 		}
 
 		/* While only sizes are read, a layout kept under the same key answers for the box, whatever content it has now. */
-		entry = !same && sizing ? flex_memo_answer(tree, record, key) : NULL;
+		entry = !same && sizing ? flex_memo_answer(tree, child, record, key) : NULL;
 		if (entry != NULL) {
 			flex_memo_use(record, entry);
 			if (!layout_memo_verifying()) {
@@ -1394,6 +1420,7 @@ flex_item_layout(
 		tree->memo_live++;
 	record->epoch = tree->memo_epoch;
 	entry->epoch = tree->memo_epoch;
+	entry->font_prepared = tree->font_prepared;
 	entry->context = context;
 	entry->state = flex_memo_state(child);
 	entry->neutral = 0;
@@ -1442,25 +1469,39 @@ flex_item_layout(
 }
 
 /*
- * Finds the layout kept in an item's record that answers a size query under a key: one of this pass, with the
- * width of its content when the tree measures that.  Not while the boxes are fragmented into columns, which
- * reads where the content stands.  NULL for none.
+ * Finds the layout kept in an item's record that answers a size query under a key: one of this pass, or of an
+ * earlier tree when the box is replayable and was prepared under the same fonts, with the width of its content
+ * when the tree measures that.  Not while the boxes are fragmented into columns, which reads where the content
+ * stands.  NULL for none.
  */
 static struct layout_memo_entry *
 flex_memo_answer(
 	const struct layout_tree *tree,
+	const struct layout_box *child,
 	const struct layout_memo *record,
 	uint64_t key)
 {
 	struct layout_memo_entry *entry;
 	int narrow;
+	int cross;
 
-	/* A layout of this pass under the key. */
+	/* A layout of this pass, or of an earlier tree, under the key. */
 	if (record == NULL || tree->in_columns != 0)
 		return NULL;
 	entry = flex_memo_find(record, key);
-	if (entry == NULL || entry->epoch != tree->memo_epoch)
+	if (entry == NULL)
 		return NULL;
+	if (entry->epoch != tree->memo_epoch) {
+		/*
+		 * A sizing answer depends only on the inputs hashed in key, the item's unchanged subtree, and the font
+		 * selection serial, so an entry from either pass of an earlier tree answers either pass of this tree.
+		 */
+		cross = entry->epoch != 0U && entry->epoch / 4U != tree->serial && !tree->replay_off &&
+		    !flex_memo_cross_off() && entry->font_prepared != 0U && entry->font_prepared == tree->font_prepared &&
+		    layout_reuse_replayable(tree, child);
+		if (!cross)
+			return NULL;
+	}
 
 	/* The content's width cannot be walked later, so a measurement of it needs it kept. */
 	if (layout_measures_widths(tree)) {

@@ -149,6 +149,7 @@ static int session_ask(struct kl_backend *backend, unsigned request, char *line,
 static void session_take_styles(struct kl_backend *backend, const char *list);
 static void session_take_enrolled(struct kl_backend *backend, const char *list);
 static void session_take_key_info(struct kl_backend *backend, const char *list);
+static void session_take_key_enrolled(struct kl_backend *backend, const char *line);
 static void session_take_key_owner(struct kl_backend *backend, const char *list);
 static int session_take_key(const char *word, struct kl_backend_key *key);
 static int session_hex_value(char digit);
@@ -615,6 +616,10 @@ kl_backend_session_add_key(
 	if (!valid || length == 0U || length >= KL_BACKEND_KEY_LABEL || colon != NULL)
 		return EINVAL;
 
+	/* Clear any previous enrollment details before starting a new request. */
+	backend->session_key_enrolled_kind = 0U;
+	backend->session_key_enrolled_name[0] = '\0';
+
 	/* The request; nothing of the secrets is kept once it is sent. */
 	written = snprintf(line, sizeof(line), "ENROLL fido2 %s\n%s\n%s\n", label, password, pin);
 	error = session_ask(backend, KL_BACKEND_SESSION_ENROLL, line, written);
@@ -986,6 +991,29 @@ kl_backend_session_key_removed(
 
 	/* Succeeded: the count. */
 	return backend->session_key_removed;
+}
+
+/*
+ * Gives the transport kind (1 usb, 2 nfc) and sanitized product name of the
+ * last registered security key.  Returns 1 when known, 0 otherwise.
+ */
+int
+kl_backend_session_key_enrolled(
+	const struct kl_backend *backend,
+	unsigned *kind,
+	char *name,
+	size_t size)
+{
+	/* Nothing known without a backend or a recorded transport kind. */
+	if (backend == NULL || backend->session_key_enrolled_kind == 0U)
+		return 0;
+	if (kind != NULL)
+		*kind = backend->session_key_enrolled_kind;
+	if (name != NULL && size > 0U)
+		(void)snprintf(name, size, "%s", backend->session_key_enrolled_name);
+
+	/* Known. */
+	return 1;
 }
 
 /*
@@ -1724,9 +1752,11 @@ session_answered(
 		error = 0;
 		break;
 	case SESSION_ANSWER_OK:
-		/* Granted (a reset says how many registrations went). */
+		/* Granted (a reset says how many registrations went; an enroll may report the key). */
 		if (backend->session_request == KL_BACKEND_SESSION_KEYOP)
 			(void)sscanf(line, "OK removed=%u", &backend->session_key_removed);
+		else if (backend->session_request == KL_BACKEND_SESSION_ENROLL)
+			session_take_key_enrolled(backend, line);
 		error = 0;
 		break;
 	case SESSION_ANSWER_FAIL:
@@ -1955,6 +1985,75 @@ session_take_key_info(
 			break;
 		info->name[index] = (char)character;
 	}
+}
+
+/* Takes ENROLL's OK line ("OK id=ID kind=usb|nfc[ name=HEX]") and sanitizes the product name on a UTF-8 boundary. */
+static void
+session_take_key_enrolled(
+	struct kl_backend *backend,
+	const char *line)
+{
+	const char *kind;
+	const char *name;
+	size_t length;
+	size_t index;
+	size_t used;
+	size_t pos;
+	size_t need;
+	int high;
+	int low;
+	int character;
+	unsigned char byte;
+
+	/* Reset before parsing. */
+	backend->session_key_enrolled_kind = 0U;
+	backend->session_key_enrolled_name[0] = '\0';
+
+	/* Transport kind (usb or nfc). */
+	kind = strstr(line, " kind=");
+	if (kind == NULL)
+		return;
+	kind += strlen(" kind=");
+	if (strncmp(kind, "usb", 3U) == 0 && (kind[3] == '\0' || kind[3] == ' '))
+		backend->session_key_enrolled_kind = 1U;
+	else if (strncmp(kind, "nfc", 3U) == 0 && (kind[3] == '\0' || kind[3] == ' '))
+		backend->session_key_enrolled_kind = 2U;
+	else
+		return;
+
+	/* Optional hex-encoded product name, stripped of control bytes and cut on a UTF-8 boundary. */
+	name = strstr(line, " name=");
+	if (name == NULL)
+		return;
+	name += strlen(" name=");
+	length = strcspn(name, " ");
+	used = 0U;
+	for (index = 0U; index < length / 2U && used + 1U < sizeof(backend->session_key_enrolled_name); index++) {
+		high = session_hex_value(name[2U * index]);
+		low = session_hex_value(name[2U * index + 1U]);
+		if (high < 0 || low < 0)
+			break;
+		character = high << 4 | low;
+		if (character < 0x20 || character == 0x7f)
+			continue;
+		backend->session_key_enrolled_name[used++] = (char)character;
+	}
+	if (used > 0U && ((unsigned char)backend->session_key_enrolled_name[used - 1U] & 0x80U) != 0U) {
+		pos = used - 1U;
+		while (pos > 0U && ((unsigned char)backend->session_key_enrolled_name[pos] & 0xC0U) == 0x80U)
+			pos--;
+		byte = (unsigned char)backend->session_key_enrolled_name[pos];
+		need = 0U;
+		if ((byte & 0xE0U) == 0xC0U)
+			need = 2U;
+		else if ((byte & 0xF0U) == 0xE0U)
+			need = 3U;
+		else if ((byte & 0xF8U) == 0xF0U)
+			need = 4U;
+		if (need == 0U || used - pos < need)
+			used = pos;
+	}
+	backend->session_key_enrolled_name[used] = '\0';
 }
 
 /*

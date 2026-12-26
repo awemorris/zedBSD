@@ -21,10 +21,8 @@
  * that the collector knows, and one that takes a vm_value or an object keeps
  * it in a slot of its own (vm_pin_) as long as it reads it after a call that
  * may collect.  Two numbers, two strings and a primitive that is what is
- * asked for already go a way that needs no slot.  A struct vm_string * that a
- * conversion gives (vm_to_string, vm_concat, vm_units_string) is where the
- * string is then: the caller puts it in a slot before it calls anything that
- * may collect.
+ * asked for already go a way that needs no slot.  A string a conversion makes
+ * goes straight into the slot its caller gives for it.
  */
 
 #define VM_SLOT_API 1
@@ -55,7 +53,7 @@ enum operation_type {
 };
 
 static int operation_type(vm_value value);
-static int operation_bigint_string(struct vm_realm *realm, const struct vm_bigint *big, struct vm_string **string);
+static int operation_bigint_string(struct vm_realm *realm, const struct vm_bigint *big, vm_value *string);
 static int operation_string_bigint(struct vm_realm *realm, vm_value string, vm_value *big);
 static int operation_mix_error(struct vm_realm *realm);
 static int operation_compare_bigint(struct vm_realm *realm, vm_value left, vm_value right, int *order);
@@ -66,9 +64,7 @@ static int operation_call_method(struct vm_realm *realm, const vm_value *object,
 static int operation_loose_step(struct vm_realm *realm, vm_value *left, vm_value *right, int *done, int *equal);
 static int operation_add_converted(struct vm_realm *realm, vm_value left, vm_value right, vm_value *result);
 static int operation_numbers(struct vm_realm *realm, vm_value left, vm_value right, double *left_number, double *right_number);
-static int operation_join(struct vm_realm *realm, vm_value left, vm_value right, vm_value *result);
-static int operation_make_string(struct vm_realm *realm, const char *text, size_t length, struct vm_string **string);
-static int operation_number_string(struct vm_realm *realm, double number, struct vm_string **string);
+static int operation_number_string(struct vm_realm *realm, double number, vm_value *string);
 static int operation_plain_number(vm_value value, double *number);
 static double operation_parse_number(const struct vm_text *string);
 static double operation_parse_radix(const char *text, unsigned radix);
@@ -525,12 +521,15 @@ vm_to_uint32(
 
 /*
  * Converts a value to a string (ToString).
+ *
+ * The string's slot may be the variable the value came from: an object's
+ * primitive is held here, and the slot is written once, with the string.
  */
 int
-vm_to_string(
+vm_value_to_string(
 	struct vm_realm *realm,
 	vm_value value,
-	struct vm_string **string)
+	vm_value *string)
 {
 	struct vm_cell *cell;
 	const char *text;
@@ -556,7 +555,7 @@ vm_to_string(
 		vm_pin_local(realm->heap, &primitive);
 		status = vm_to_primitive(realm, value, VM_HINT_STRING, &primitive);
 		if (status == 0)
-			status = vm_to_string(realm, primitive, string);
+			status = vm_value_to_string(realm, primitive, string);
 		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
@@ -576,7 +575,7 @@ vm_to_string(
 	if (text == NULL) {
 		cell = vm_value_as_cell(value);
 		if (cell->type == &vm_string_type) {
-			*string = (struct vm_string *)cell;
+			*string = value;
 			return 0;
 		}
 
@@ -592,7 +591,7 @@ vm_to_string(
 	}
 
 	/* The name as a string. */
-	status = operation_make_string(realm, text, strlen(text), string);
+	status = vm_string_new_utf8(realm->heap, text, strlen(text), string);
 	if (status != 0)
 		return status;
 
@@ -610,9 +609,9 @@ vm_to_key(
 	vm_value value,
 	vm_value *key)
 {
-	struct vm_string *string;
 	struct vm_cell *cell;
 	vm_value primitive;
+	vm_value string;
 	double number;
 	size_t mark;
 	int32_t whole;
@@ -646,7 +645,7 @@ vm_to_key(
 			return status;
 	}
 
-	/* A symbol is itself. */
+	/* A symbol is itself, and a string makes its key without a call. */
 	is_cell = vm_value_is_cell(value);
 	if (is_cell) {
 		cell = vm_value_as_cell(value);
@@ -654,13 +653,19 @@ vm_to_key(
 			*key = value;
 			return 0;
 		}
+		if (cell->type == &vm_string_type) {
+			status = vm_key_from_text(realm->heap, vm_text_of(value), key);
+			return status;
+		}
 	}
 
-	/* Anything else through its string, which becomes a key before anything may collect. */
-	status = vm_to_string(realm, value, &string);
-	if (status != 0)
-		return status;
-	status = vm_key_from_string(realm->heap, string, key);
+	/* Anything else through its string, whose slot is not the key's: a caller holds a key in no slot. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &string);
+	status = vm_value_to_string(realm, value, &string);
+	if (status == 0)
+		status = vm_key_from_text(realm->heap, vm_text_of(string), key);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -846,7 +851,7 @@ vm_add(
 	left_string = vm_value_is_string(left);
 	right_string = vm_value_is_string(right);
 	if (left_string && right_string) {
-		status = operation_join(realm, left, right, result);
+		status = vm_value_concat(realm, left, right, result);
 		return status;
 	}
 
@@ -1666,30 +1671,35 @@ vm_string_room(
 }
 
 /*
- * Makes the string of left followed by right: the RangeError of a result
- * too long, or ENOMEM.
+ * Makes the string of left followed by right, two strings: the RangeError
+ * of a result too long, or ENOMEM.
  */
 int
-vm_concat(
+vm_value_concat(
 	struct vm_realm *realm,
-	const struct vm_string *left,
-	const struct vm_string *right,
-	struct vm_string **result)
+	vm_value left,
+	vm_value right,
+	vm_value *result)
 {
-	vm_value joined;
-	size_t mark;
+	size_t left_length;
+	size_t right_length;
 	int status;
 
-	/* The two as values, which the joining keeps itself. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &joined);
-	status = operation_join(realm, vm_value_cell(left), vm_value_cell(right), &joined);
-	if (status == 0)
-		*result = (struct vm_string *)vm_value_as_cell(joined);
-	vm_pin_leave(realm->heap, mark);
+	/* A result too long is the script's error. */
+	left_length = vm_text_length(vm_text_of(left));
+	right_length = vm_text_length(vm_text_of(right));
+	if (left_length > VM_STRING_LENGTH_MAX || right_length > VM_STRING_LENGTH_MAX - left_length) {
+		status = vm_throw_string_length(realm);
+		return status;
+	}
 
-	/* Reports the joining. */
-	return status;
+	/* Otherwise only memory can fail; the two are the callee's to keep while it makes the string. */
+	status = vm_string_new_concat(realm->heap, left, right, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the joined string. */
+	return 0;
 }
 
 /*
@@ -1697,14 +1707,12 @@ vm_concat(
  * long, or ENOMEM.
  */
 int
-vm_units_string(
+vm_value_from_units(
 	struct vm_realm *realm,
 	const uint16_t *units,
 	size_t length,
-	struct vm_string **result)
+	vm_value *result)
 {
-	vm_value made;
-	size_t mark;
 	int status;
 
 	/* A string too long is the script's error. */
@@ -1713,15 +1721,12 @@ vm_units_string(
 		return status;
 
 	/* Otherwise only memory can fail. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &made);
-	status = vm_string_new_units(realm->heap, units, length, &made);
-	if (status == 0)
-		*result = (struct vm_string *)vm_value_as_cell(made);
-	vm_pin_leave(realm->heap, mark);
+	status = vm_string_new_units(realm->heap, units, length, result);
+	if (status != 0)
+		return status;
 
-	/* Reports the making. */
-	return status;
+	/* Succeeded: the string of the units. */
+	return 0;
 }
 
 /*
@@ -1920,7 +1925,6 @@ operation_add_converted(
 	vm_value right,
 	vm_value *result)
 {
-	struct vm_string *string;
 	struct vm_bigint *left_big;
 	struct vm_bigint *right_big;
 	double left_number;
@@ -1944,15 +1948,11 @@ operation_add_converted(
 	if (!is_string)
 		is_string = vm_value_is_string(right);
 	if (is_string) {
-		status = vm_to_string(realm, left, &string);
-		if (status != 0)
-			goto cleanup;
-		left = vm_value_cell(string);
-		status = vm_to_string(realm, right, &string);
-		if (status != 0)
-			goto cleanup;
-		right = vm_value_cell(string);
-		status = operation_join(realm, left, right, result);
+		status = vm_value_to_string(realm, left, &left);
+		if (status == 0)
+			status = vm_value_to_string(realm, right, &right);
+		if (status == 0)
+			status = vm_value_concat(realm, left, right, result);
 		goto cleanup;
 	}
 
@@ -2004,59 +2004,6 @@ operation_numbers(
 
 	/* The right one, or its TypeError. */
 	status = vm_to_number(realm, right, right_number);
-	return status;
-}
-
-/* Makes the string of left followed by right, two strings: the RangeError of a result too long, or ENOMEM. */
-static int
-operation_join(
-	struct vm_realm *realm,
-	vm_value left,
-	vm_value right,
-	vm_value *result)
-{
-	size_t left_length;
-	size_t right_length;
-	int status;
-
-	/* A result too long is the script's error. */
-	left_length = vm_text_length(vm_text_of(left));
-	right_length = vm_text_length(vm_text_of(right));
-	if (left_length > VM_STRING_LENGTH_MAX || right_length > VM_STRING_LENGTH_MAX - left_length) {
-		status = vm_throw_string_length(realm);
-		return status;
-	}
-
-	/* Otherwise only memory can fail. */
-	status = vm_string_new_concat(realm->heap, left, right, result);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the joined string. */
-	return 0;
-}
-
-/* Makes a string of ASCII text, for a caller that puts it in a slot, or is done with it, before anything may collect. */
-static int
-operation_make_string(
-	struct vm_realm *realm,
-	const char *text,
-	size_t length,
-	struct vm_string **string)
-{
-	vm_value made;
-	size_t mark;
-	int status;
-
-	/* The string, whose address is the caller's to look after. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &made);
-	status = vm_string_new_utf8(realm->heap, text, length, &made);
-	if (status == 0)
-		*string = (struct vm_string *)vm_value_as_cell(made);
-	vm_pin_leave(realm->heap, mark);
-
-	/* Reports the making. */
 	return status;
 }
 
@@ -2239,7 +2186,7 @@ static int
 operation_number_string(
 	struct vm_realm *realm,
 	double number,
-	struct vm_string **string)
+	vm_value *string)
 {
 	struct wb_buffer text;
 	int error;
@@ -2250,7 +2197,7 @@ operation_number_string(
 
 	/* As a string. */
 	if (error == 0)
-		error = operation_make_string(realm, wb_buffer_string(&text), text.length, string);
+		error = vm_string_new_utf8(realm->heap, wb_buffer_string(&text), text.length, string);
 	wb_buffer_release(&text);
 	if (error != 0)
 		return error;
@@ -2645,7 +2592,7 @@ static int
 operation_bigint_string(
 	struct vm_realm *realm,
 	const struct vm_bigint *big,
-	struct vm_string **string)
+	vm_value *string)
 {
 	struct wb_buffer text;
 	int error;
@@ -2656,7 +2603,7 @@ operation_bigint_string(
 
 	/* As a string. */
 	if (error == 0)
-		error = operation_make_string(realm, wb_buffer_string(&text), text.length, string);
+		error = vm_string_new_utf8(realm->heap, wb_buffer_string(&text), text.length, string);
 	wb_buffer_release(&text);
 	if (error != 0)
 		return error;

@@ -70,8 +70,8 @@ struct collection_table {
 	uint32_t reserved;
 };
 
-static void collection_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void collection_weak_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void collection_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void collection_weak_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void collection_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_weak_update(struct vm_heap *heap, struct vm_cell *cell);
@@ -219,7 +219,7 @@ js_collection_step(
 /* Marks the keys and values of a table. */
 static void
 collection_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct collection_table *table;
@@ -228,19 +228,19 @@ collection_trace(
 	/* Each entry's key and value (a removed one has neither). */
 	table = (struct collection_table *)cell;
 	for (index = 0; index < table->count; index++) {
-		vm_heap_visit_value(heap, &table->entries[index].key);
-		vm_heap_visit_value(heap, &table->entries[index].value);
+		vm_visit_value(visitor, &table->entries[index].key);
+		vm_visit_value(visitor, &table->entries[index].value);
 	}
 }
 
 /* Hands a weak table to the heap, which visits it once the strong marks are done. */
 static void
 collection_weak_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	/* Keeps nothing alive yet: a key and its value are marked by the visits. */
-	vm_heap_add_weak(heap, cell, &collection_weak_part);
+	vm_heap_add_weak(visitor->heap, cell, &collection_weak_part);
 }
 
 /* Marks the value of each entry whose key is marked (or waits for its key). */

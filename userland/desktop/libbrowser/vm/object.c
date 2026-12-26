@@ -60,9 +60,9 @@
 #define OBJECT_DELETE_MARK_MIN	32U
 
 static int object_key_is_private(vm_value key);
-static void object_proxy_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void object_symbol_trace(struct vm_heap *heap, struct vm_cell *cell);
-static void object_accessor_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void object_proxy_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void object_symbol_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void object_accessor_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
@@ -231,28 +231,30 @@ vm_value_is_array_index(
 /*
  * Makes the property key of a string: an int32 when the string is an array
  * index in canonical form ("0", "17", never "017") below 2^31, its atom
- * otherwise.
+ * otherwise.  No cell that moves is made.
  */
 int
-vm_key_from_string(
+vm_key_from_text(
 	struct vm_heap *heap,
-	struct vm_string *string,
+	const struct vm_text *text,
 	vm_value *key)
 {
 	struct vm_string *atom;
 	uint64_t number;
-	uint32_t index;
+	size_t length;
+	size_t index;
 	uint16_t unit;
 	uint16_t first;
 	int canonical;
 
 	/* Digits only, without a leading zero (but "0" itself), below 2^31. */
 	canonical = 0;
-	if (string->length != 0 && string->length <= 10U)
+	length = vm_text_length(text);
+	if (length != 0 && length <= 10U)
 		canonical = 1;
 	number = 0;
-	for (index = 0; canonical && index < string->length; index++) {
-		unit = vm_string_at(string, index);
+	for (index = 0; canonical && index < length; index++) {
+		unit = vm_text_at(text, index);
 		if (unit < '0' || unit > '9')
 			canonical = 0;
 		number = number * 10U + (uint64_t)(unit - '0');
@@ -260,9 +262,9 @@ vm_key_from_string(
 
 	/* A leading zero makes a string that is not the index's canonical form. */
 	first = 0;
-	if (string->length != 0)
-		first = vm_string_at(string, 0);
-	if (canonical && string->length > 1U && first == '0')
+	if (length != 0)
+		first = vm_text_at(text, 0);
+	if (canonical && length > 1U && first == '0')
 		canonical = 0;
 
 	/* An index past int32 stays a string. */
@@ -276,7 +278,7 @@ vm_key_from_string(
 	}
 
 	/* Any other string is its atom. */
-	atom = vm_atom(heap, string);
+	atom = vm_atom_from_text(heap, text);
 	if (atom == NULL)
 		return ENOMEM;
 
@@ -2060,33 +2062,32 @@ vm_object_prevent_extensions(
  */
 void
 vm_object_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_object *object;
 	uint32_t count;
-	uint32_t index;
 
 	/* The layout (a shape is never moved) and the prototype. */
 	object = (struct vm_object *)cell;
 	if (object->shape != NULL)
-		vm_heap_mark(heap, (struct vm_cell *)object->shape);
+		vm_visit_fixed(visitor, (struct vm_cell *)object->shape);
 	if (object->prototype != NULL)
-		VM_HEAP_VISIT_FIELD(heap, object->prototype);
+		VM_HEAP_VISIT_FIELD(visitor->heap, object->prototype);
 
 	/* The slots in use: every one the shape lays out, which dead ones can be among. */
 	count = 0;
 	if (object->shape != NULL)
 		count = vm_shape_slot_count(object->shape);
-	for (index = 0; index < count && index < object->slot_capacity; index++)
-		vm_heap_visit_value(heap, &object->slots[index]);
+	if (count > object->slot_capacity)
+		count = object->slot_capacity;
+	vm_visit_values(visitor, object->slots, count);
 
 	/* The elements. */
-	for (index = 0; index < object->element_capacity; index++)
-		vm_heap_visit_value(heap, &object->elements[index]);
+	vm_visit_values(visitor, object->elements, object->element_capacity);
 
 	/* The value a wrapper holds. */
-	vm_heap_visit_value(heap, &object->internal);
+	vm_visit_value(visitor, &object->internal);
 }
 
 /*
@@ -2141,25 +2142,25 @@ vm_object_finalize(
 /* Marks a symbol's description. */
 static void
 object_symbol_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	/* The description, a string or undefined. */
-	vm_heap_visit_value(heap, &((struct vm_symbol *)cell)->description);
+	vm_visit_value(visitor, &((struct vm_symbol *)cell)->description);
 }
 
 /* Marks an accessor pair's getter and setter. */
 static void
 object_accessor_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_accessor *accessor;
 
 	/* The two functions, where set. */
 	accessor = (struct vm_accessor *)cell;
-	vm_heap_visit_value(heap, &accessor->getter);
-	vm_heap_visit_value(heap, &accessor->setter);
+	vm_visit_value(visitor, &accessor->getter);
+	vm_visit_value(visitor, &accessor->setter);
 }
 
 /*
@@ -2963,16 +2964,16 @@ object_sync_length(
 /* Marks ordinary object storage and the two Proxy protocol ownership edges. */
 static void
 object_proxy_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_proxy *proxy;
 
 	/* Revocation clears both protocol fields, allowing their former graphs to be reclaimed. */
 	proxy = (struct vm_proxy *)cell;
-	vm_object_trace(heap, cell);
-	vm_heap_visit_value(heap, &proxy->target);
-	vm_heap_visit_value(heap, &proxy->handler);
+	vm_object_trace(visitor, cell);
+	vm_visit_value(visitor, &proxy->target);
+	vm_visit_value(visitor, &proxy->handler);
 }
 
 /* Orders actual array-index keys numerically without signed-int32 truncation or coercion. */

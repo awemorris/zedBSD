@@ -903,7 +903,7 @@ css_query_parse(
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
-	wb_arena_init(&made->arena, 0);
+	wb_arena_init(&made->arena, 1024U);
 
 	/* The text's tokens, without the end-of-file token. */
 	error = css_tokenize(&made->arena, units, length, &tokens, &count);

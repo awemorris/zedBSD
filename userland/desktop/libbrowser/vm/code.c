@@ -15,6 +15,8 @@
  * of an instruction, and the last instruction does not run off the end.
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 
@@ -23,20 +25,43 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void code_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void code_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void code_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int code_check(const struct vm_code *code, uint32_t *bad_offset, int *raw);
 static int code_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
 static int code_falls_off(const struct vm_code *code, const uint8_t *starts);
 static int code_is_unit(vm_value value);
+static void code_make_caches(struct vm_code *code);
+static uint32_t code_cache_sites(const struct vm_code *code, uint32_t *offsets);
+static uint32_t code_cache_choose(const uint32_t *offsets, uint32_t count, uint8_t *taken, uint32_t size, uint32_t limit, uint32_t *multiplier);
+static uint32_t code_cache_shared(const uint32_t *offsets, uint32_t count, uint32_t multiplier, uint32_t mask, uint8_t *taken, uint32_t stop);
+static uint32_t code_cache_index(uint32_t offset, uint32_t multiplier, uint32_t mask);
 /* The flags a call reads before a stub is filled: the fill must not change them. */
 #define CODE_FILL_FLAGS	(VM_CODE_STRICT | VM_CODE_CONSTRUCTOR | VM_CODE_CLASS | VM_CODE_DERIVED | VM_CODE_GENERATOR | VM_CODE_ASYNC | VM_CODE_BROWSER)
+
+/* How many multipliers a table of inline caches of one size is tried with. */
+#define CODE_CACHE_TRIES	24U
+
+/* The most entries a table of inline caches grows to for each instruction that looks in it. */
+#define CODE_CACHE_SITE_ENTRIES	8U
+
+/* The most entries any table of inline caches has: the hash keeps 24 bits of the product. */
+#define CODE_CACHE_ENTRIES_MAX	(1U << 24)
 
 static int dump_collect(const struct vm_code *code, const struct vm_code ***list, uint32_t *count, uint32_t *capacity);
 static int dump_unit(const struct vm_code *code, uint32_t number, const struct vm_code **list, uint32_t count, struct wb_buffer *out);
 static int dump_text(const struct vm_string *string, struct wb_buffer *out);
 static int dump_find(const struct vm_code **list, uint32_t count, const struct vm_code *code, uint32_t *number);
+
+/*
+ * The multipliers tried first for a table of inline caches: the golden ratio,
+ * which spreads any offsets, then 256 over 3, 4, 5 and 6 rounded up, which
+ * keep the offsets' order.  An instruction with a cache is at least three
+ * words, so the first of these gives each its own entry whenever the table
+ * has more entries than a third of the unit's words.
+ */
+static const uint32_t code_cache_multipliers[] = { 0x9E3779B1U, 86U, 64U, 52U, 43U };
 
 /* The cell type of code units: they hold their constants and their name. */
 const struct vm_cell_type vm_code_type = {
@@ -459,45 +484,11 @@ vm_code_position(
 }
 
 /*
- * Makes the table of inline caches: about two entries for each property, define or global
- * variable instruction, a power of two.  Without memory the unit runs uncached.
- */
-static void
-code_make_caches(
-	struct vm_code *code)
-{
-	uint32_t offset;
-	uint32_t sites;
-	uint32_t size;
-
-	/* Counts the property, define and global variable instructions. */
-	code->cache_state = 1U;
-	sites = 0;
-	offset = 0;
-	while (offset < code->word_count) {
-		if (code->words[offset] == VM_OP_GET_PROP || code->words[offset] == VM_OP_PUT_PROP ||
-		    code->words[offset] == VM_OP_GET_GLOBAL || code->words[offset] == VM_OP_GET_GLOBAL_TYPEOF ||
-		    code->words[offset] == VM_OP_PUT_GLOBAL || code->words[offset] == VM_OP_DEFINE_PROP)
-			sites++;
-		offset += 1U + vm_opcodes[code->words[offset]].operand_count;
-	}
-	if (sites == 0)
-		return;
-
-	/* A power of two of at least twice the sites, so that sites seldom share an entry. */
-	size = 2U;
-	while (size < sites * 2U && size < (1U << 24))
-		size *= 2U;
-	code->caches = calloc(size, sizeof(*code->caches));
-	if (code->caches == NULL)
-		return;
-	code->cache_mask = size - 1U;
-}
-
-/*
  * Finds the inline cache entry of the instruction at a word offset, making
- * the table the first time; NULL when the unit has none.  A site that
- * shares its entry with another is told by the entry's tag.
+ * the table the first time; NULL when the unit has none.  This is the only
+ * place that says where an instruction's entry is.  Each instruction has an
+ * entry of its own unless no table within the bound gave one; an entry that
+ * two share is told apart by its tag.
  */
 struct vm_inline_cache *
 vm_code_cache(
@@ -511,7 +502,7 @@ vm_code_cache(
 		return NULL;
 
 	/* The entry the offset hashes to. */
-	return &code->caches[((offset * 0x9E3779B1U) >> 8) & code->cache_mask];
+	return &code->caches[code_cache_index(offset, code->cache_multiplier, code->cache_mask)];
 }
 
 /*
@@ -792,25 +783,24 @@ dump_text(
 /* Marks a code unit's constants, name and source. */
 static void
 code_trace(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_code *code;
-	uint32_t index;
 
 	/* The constants. */
 	code = (struct vm_code *)cell;
-	for (index = 0; code->constants != NULL && index < code->constant_count; index++)
-		vm_heap_visit_value(heap, &code->constants[index]);
+	if (code->constants != NULL)
+		vm_visit_values(visitor, code->constants, code->constant_count);
 
 	/* The compiled patterns of the regular expression literals. */
-	for (index = 0; code->literals != NULL && index < code->constant_count; index++)
-		vm_heap_visit_value(heap, &code->literals[index]);
+	if (code->literals != NULL)
+		vm_visit_values(visitor, code->literals, code->constant_count);
 
 	/* The names, and the source (which a compilation that reads its units pins). */
-	VM_HEAP_VISIT_FIELD(heap, code->name);
-	VM_HEAP_VISIT_FIELD(heap, code->inferred_name);
-	VM_HEAP_VISIT_FIELD(heap, code->source);
+	VM_HEAP_VISIT_FIELD(visitor->heap, code->name);
+	VM_HEAP_VISIT_FIELD(visitor->heap, code->inferred_name);
+	VM_HEAP_VISIT_FIELD(visitor->heap, code->source);
 }
 
 /* Frees a dead code unit's copies. */
@@ -1068,4 +1058,188 @@ code_is_unit(
 
 	/* Another cell. */
 	return 0;
+}
+
+/*
+ * Makes the table of inline caches of the property, define and global
+ * variable instructions: a power of two of entries, at least two for each
+ * instruction and, when that is what it takes to give each its own, up to
+ * CODE_CACHE_SITE_ENTRIES.  Instructions that share an entry take it from
+ * each other in turn and miss every time in a loop.
+ *
+ * The table's size and multiplier are settled here, once.  The table is
+ * never remade or moved while the unit lives, so that compiled code may
+ * keep the address of an instruction's entry.  Without memory the unit runs
+ * uncached.
+ */
+static void
+code_make_caches(
+	struct vm_code *code)
+{
+	uint32_t *offsets;
+	uint8_t *taken;
+	uint32_t count;
+	uint32_t size;
+	uint32_t limit;
+
+	/* Counts the instructions that look in the table. */
+	code->cache_state = 1U;
+	count = code_cache_sites(code, NULL);
+	if (count == 0)
+		return;
+
+	/* The smallest table: a power of two of at least twice the instructions. */
+	size = 2U;
+	while (size < count * 2U && size < CODE_CACHE_ENTRIES_MAX)
+		size *= 2U;
+
+	/* The largest: the last doubling of it that stays within the bound. */
+	limit = size;
+	while (limit * 2U <= count * CODE_CACHE_SITE_ENTRIES && limit < CODE_CACHE_ENTRIES_MAX)
+		limit *= 2U;
+
+	/* Finds the size and the multiplier; without memory to try them, the smallest table and the first multiplier serve. */
+	code->cache_multiplier = code_cache_multipliers[0];
+	offsets = malloc((size_t)count * sizeof(*offsets));
+	taken = malloc((size_t)limit);
+	if (offsets != NULL && taken != NULL) {
+		code_cache_sites(code, offsets);
+		size = code_cache_choose(offsets, count, taken, size, limit, &code->cache_multiplier);
+	}
+	free(offsets);
+	free(taken);
+
+	/* The table, every entry unused. */
+	code->caches = calloc(size, sizeof(*code->caches));
+	if (code->caches == NULL)
+		return;
+	code->cache_mask = size - 1U;
+}
+
+/* Counts the instructions that have an inline cache, and writes their word offsets when offsets is not NULL. */
+static uint32_t
+code_cache_sites(
+	const struct vm_code *code,
+	uint32_t *offsets)
+{
+	uint32_t offset;
+	uint32_t opcode;
+	uint32_t count;
+
+	/* Walks the instructions, one after another. */
+	count = 0;
+	offset = 0;
+	while (offset < code->word_count) {
+		/* Only the property, define and global variable instructions have one. */
+		opcode = code->words[offset];
+		switch (opcode) {
+		case VM_OP_GET_PROP:
+		case VM_OP_PUT_PROP:
+		case VM_OP_DEFINE_PROP:
+		case VM_OP_GET_GLOBAL:
+		case VM_OP_GET_GLOBAL_TYPEOF:
+		case VM_OP_PUT_GLOBAL:
+			if (offsets != NULL)
+				offsets[count] = offset;
+			count++;
+			break;
+		default:
+			break;
+		}
+		offset += 1U + vm_opcodes[opcode].operand_count;
+	}
+
+	/* Succeeded: how many there are. */
+	return count;
+}
+
+/*
+ * Chooses the size, from size up to limit, and the multiplier of a table of
+ * inline caches: the first that gives every instruction its own entry, or
+ * else the one under which the fewest share.  Returns the size.
+ */
+static uint32_t
+code_cache_choose(
+	const uint32_t *offsets,
+	uint32_t count,
+	uint8_t *taken,
+	uint32_t size,
+	uint32_t limit,
+	uint32_t *multiplier)
+{
+	uint32_t candidate;
+	uint32_t trial;
+	uint32_t shared;
+	uint32_t fewest;
+	uint32_t chosen;
+
+	/* Tries each size with each candidate; no try shares as many as count. */
+	fewest = count;
+	chosen = size;
+	for (; size <= limit; size *= 2U) {
+		candidate = 0;
+		for (trial = 0; trial < CODE_CACHE_TRIES; trial++) {
+			/* The fixed candidates, then odd numbers scrambled from the one before. */
+			if (trial < sizeof(code_cache_multipliers) / sizeof(code_cache_multipliers[0]))
+				candidate = code_cache_multipliers[trial];
+			else
+				candidate = (candidate * 0x2C9277B5U + 0x6A09E667U) | 1U;
+
+			/* Keeps the candidate under which the fewest share, the earlier one of equals. */
+			shared = code_cache_shared(offsets, count, candidate, size - 1U, taken, fewest);
+			if (shared >= fewest)
+				continue;
+			fewest = shared;
+			chosen = size;
+			*multiplier = candidate;
+
+			/* Every instruction has its own entry. */
+			if (fewest == 0)
+				return chosen;
+		}
+	}
+
+	/* Succeeded: the size whose table shares the fewest. */
+	return chosen;
+}
+
+/* Counts the instructions that fall on an entry an earlier one took, giving up at stop. */
+static uint32_t
+code_cache_shared(
+	const uint32_t *offsets,
+	uint32_t count,
+	uint32_t multiplier,
+	uint32_t mask,
+	uint8_t *taken,
+	uint32_t stop)
+{
+	uint32_t index;
+	uint32_t entry;
+	uint32_t shared;
+
+	/* No entry is taken yet. */
+	memset(taken, 0, (size_t)mask + 1U);
+
+	/* Places each instruction, counting those whose entry is taken. */
+	shared = 0;
+	for (index = 0; index < count && shared < stop; index++) {
+		entry = code_cache_index(offsets[index], multiplier, mask);
+		if (taken[entry] != 0)
+			shared++;
+		taken[entry] = 1;
+	}
+
+	/* Succeeded: how many share, or stop. */
+	return shared;
+}
+
+/* Says where in a table of mask + 1 entries the instruction at a word offset is. */
+static uint32_t
+code_cache_index(
+	uint32_t offset,
+	uint32_t multiplier,
+	uint32_t mask)
+{
+	/* The middle bits of the product. */
+	return ((offset * multiplier) >> 8) & mask;
 }

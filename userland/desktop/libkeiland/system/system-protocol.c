@@ -310,15 +310,16 @@ static const struct wl_message system_account_events[] = {
 	{ "keys_changed", "25", system_plain_types },
 	{ "options", "25uu", system_plain_types },
 	{ "methods", "26u", system_plain_types },
+	{ "added", "40uus", system_plain_types },
 };
 
-/* kl_system_account_v1, made at the manager's version (26, WS200): twelve requests and eleven events.  It lives for the program. */
+/* kl_system_account_v1, made at the manager's version: twelve requests and twelve events.  It lives for the program. */
 const struct wl_interface kl_system_account_v1_interface = {
 	KL_SYSTEM_ACCOUNT_NAME,
-	KL_SYSTEM_SINCE_METHODS,
+	KL_SYSTEM_SINCE_KEY_ADDED,
 	12,
 	system_account_requests,
-	11,
+	12,
 	system_account_events
 };
 
