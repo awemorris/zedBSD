@@ -943,6 +943,7 @@ search_address(
 	int backward,
 	size_t *address)
 {
+	regmatch_t match;
 	size_t index;
 	size_t step;
 	int status;
@@ -967,8 +968,14 @@ search_address(
 				index = 0;
 		}
 
-		status = regexec(&editor->pattern, editor->buffer.line[index].text,
-				 0, NULL, 0);
+		/* Passes the full byte span so embedded NULs do not truncate matching. */
+		match.rm_so = 0;
+		match.rm_eo = (regoff_t)editor->buffer.line[index].length;
+		status = regexec(&editor->pattern,
+				 editor->buffer.line[index].text,
+				 1,
+				 &match,
+				 REG_STARTEND);
 		if (status == 0) {
 			*address = index;
 
@@ -1358,8 +1365,8 @@ substitute_line(
 	int have_previous = 0;
 	int changed = 0;
 
-	/* Measures the line, which is searched from one match to the next. */
-	length = strlen(line);
+	/* Uses the stored byte length so embedded NULs remain part of the line. */
+	length = editor->buffer.line[index].length;
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -1415,8 +1422,8 @@ substitute_line(
 
 		/* Past an empty match, the next one starts after the character it stood before. */
 		if (match_start == match_end) {
-			/* Handles the line condition. */
-			if (line[offset] == '\0')
+			/* Stops once the empty match sat at the end of the line. */
+			if (offset >= length)
 				break;
 
 			/* Keeps that character, all of its bytes, and goes on after it. */
@@ -1427,16 +1434,16 @@ substitute_line(
 		}
 	}
 
-	/* Handles the changed condition. */
+	/* Leaves the line untouched when nothing matched. */
 	if (!changed) {
 		free(output.text);
 
-		/* Reports successful completion. */
+		/* Succeeded: no substitution was made on this line. */
 		return 0;
 	}
 
-	/* Handles a failed builder append operation. */
-	if (builder_append(&output, line + offset, strlen(line + offset)) != 0)
+	/* Appends the remaining bytes of the line after the last match. */
+	if (builder_append(&output, line + offset, length - offset) != 0)
 		goto fail;
 
 	/* Replaces the line with the built output bytes. */
@@ -1528,6 +1535,7 @@ global_command(
 	size_t index;
 	int matched;
 	int status;
+	regmatch_t match;
 	struct range subrange;
 
 	delimiter = *command++;
@@ -1569,9 +1577,13 @@ global_command(
 	/* Marks every matching (or non-matching for v) line in the range. */
 	if (editor->buffer.count != 0) {
 		for (index = start; index <= end; index++) {
+			match.rm_so = 0;
+			match.rm_eo = (regoff_t)editor->buffer.line[index].length;
 			status = regexec(&editor->pattern,
 					 editor->buffer.line[index].text,
-					 0, NULL, 0);
+					 1,
+					 &match,
+					 REG_STARTEND);
 			matched = 0;
 			if (status == 0)
 				matched = 1;
