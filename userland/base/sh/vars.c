@@ -241,6 +241,7 @@ sh_var_set(
 		variable = create_variable(name);
 
 	/* Replaces the value. */
+	sh_expand_invalidate_value(variable->value);
 	free(variable->value);
 	variable->value = copy;
 
@@ -319,6 +320,7 @@ sh_var_unset(
 
 	/* Removes and frees the entry. */
 	*link = variable->next;
+	sh_expand_invalidate_value(variable->value);
 	free(variable->name);
 	free(variable->value);
 	free(variable);
@@ -946,6 +948,7 @@ restore_saved(
 		variable = find_variable(saved->name);
 		if (variable == NULL)
 			variable = create_variable(saved->name);
+		sh_expand_invalidate_value(variable->value);
 		free(variable->value);
 		variable->value = saved->value;
 		saved->value = NULL;

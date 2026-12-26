@@ -56,6 +56,12 @@
 /* The longest parameter name copied for a lookup or an assignment. */
 #define NAME_MAX_LENGTH 256
 
+/* Character offset cache limits: two recent long values, fixed checkpoints. */
+#define CHAR_CACHE_SLOTS	2U
+#define CHAR_CACHE_CHECKPOINTS	64U
+#define CHAR_CACHE_STRIDE	64U
+#define CHAR_CACHE_MIN_BYTES	64U
+
 /* An expansion buffer: characters and their attributes. */
 struct xbuf {
 	char *data;
@@ -141,12 +147,37 @@ struct pattern_place {
 	size_t start;
 };
 
+/*
+ * Cached character positions of a long string in the current locale.
+ * Borrowed from a variable or positional parameter; cleared before free
+ * or locale change.
+ */
+struct char_cache_slot {
+	const char *value;
+	size_t byte_length;
+	size_t char_count;
+	int count_known;
+	size_t cursor_char;
+	size_t cursor_byte;
+	size_t stride;
+	size_t checkpoint_count;
+	size_t checkpoints[CHAR_CACHE_CHECKPOINTS];
+};
+
 /* The message of the last fault, which outlives the call. */
 static char expand_message[512];
+
+/* Character offset cache for recent long values in multibyte locales. */
+static struct char_cache_slot char_cache[CHAR_CACHE_SLOTS];
+
+/* The next cache slot to replace. */
+static unsigned int char_cache_next;
 
 int sh_expand_fatal;
 
 static int expand_process(struct expander *x, const struct sh_token *token, struct xbuf *out);
+static struct char_cache_slot *char_cache_get(const char *value);
+static size_t char_cache_walk(struct char_cache_slot *slot, size_t target, int to_end);
 static size_t character_count(const char *value);
 static int expand_token(struct expander *x, const struct sh_token *token, struct xbuf *out);
 static int expand_text(struct expander *x, const char *text, size_t length, int in_double, int quoted, int mode, struct xbuf *out);
@@ -400,6 +431,41 @@ sh_fields_free(
 	fields->fields = NULL;
 	fields->quoted = NULL;
 	fields->count = 0;
+}
+
+/*
+ * Drops any cached character positions that point at a value about to be
+ * freed or replaced.
+ */
+void
+sh_expand_invalidate_value(
+	const char *value)
+{
+	unsigned int index;
+
+	/* Ignores an unset value. */
+	if (value == NULL)
+		return;
+
+	/* Clears any slot pointing at this value. */
+	for (index = 0; index < CHAR_CACHE_SLOTS; index++) {
+		if (char_cache[index].value == value)
+			char_cache[index].value = NULL;
+	}
+}
+
+/*
+ * Drops all cached character positions after a locale change.
+ */
+void
+sh_expand_invalidate_character_cache(
+	void)
+{
+	unsigned int index;
+
+	/* Clears every slot. */
+	for (index = 0; index < CHAR_CACHE_SLOTS; index++)
+		char_cache[index].value = NULL;
 }
 
 /*
@@ -1210,6 +1276,101 @@ brace_is_indirect(
 	return 0;
 }
 
+/* Finds or initializes the cache slot for a long value; NULL when short. */
+static struct char_cache_slot *
+char_cache_get(
+	const char *value)
+{
+	struct char_cache_slot *slot;
+	const void *end;
+	unsigned int index;
+
+	/* Reuses an existing slot holding this value. */
+	for (index = 0; index < CHAR_CACHE_SLOTS; index++) {
+		if (char_cache[index].value == value)
+			return &char_cache[index];
+	}
+
+	/* Leaves short strings uncached to avoid static scratch buffers. */
+	end = memchr(value, '\0', CHAR_CACHE_MIN_BYTES);
+	if (end != NULL)
+		return NULL;
+
+	/* Initializes the next round-robin slot for this value. */
+	slot = &char_cache[char_cache_next];
+	char_cache_next = (char_cache_next + 1U) % CHAR_CACHE_SLOTS;
+	memset(slot, 0, sizeof(*slot));
+	slot->value = value;
+	slot->stride = CHAR_CACHE_STRIDE;
+	slot->checkpoint_count = 1U;
+	return slot;
+}
+
+/* Walks a cached string to target (byte offset) or to the end (char count). */
+static size_t
+char_cache_walk(
+	struct char_cache_slot *slot,
+	size_t target,
+	int to_end)
+{
+	size_t checkpoint;
+	size_t cur_char;
+	size_t cur_byte;
+	size_t step;
+	size_t half;
+	size_t index;
+
+	/* Returns the cached end directly when already known. */
+	if (!to_end && slot->count_known && target >= slot->char_count)
+		return slot->byte_length;
+
+	/* Starts from the nearest checkpoint not past the target. */
+	checkpoint = slot->checkpoint_count - 1U;
+	if (!to_end && target / slot->stride < checkpoint)
+		checkpoint = target / slot->stride;
+	cur_char = checkpoint * slot->stride;
+	cur_byte = slot->checkpoints[checkpoint];
+
+	/* Prefers the cursor when it is closer to the target. */
+	if (slot->cursor_char > cur_char &&
+	    (to_end || slot->cursor_char <= target)) {
+		cur_char = slot->cursor_char;
+		cur_byte = slot->cursor_byte;
+	}
+
+	/* Advances one character at a time and records stride checkpoints. */
+	while ((to_end || cur_char < target) && slot->value[cur_byte] != '\0') {
+		step = sh_character_length(slot->value + cur_byte, MB_LEN_MAX);
+		cur_byte += step;
+		cur_char++;
+		if (cur_char == slot->checkpoint_count * slot->stride) {
+			if (slot->checkpoint_count == CHAR_CACHE_CHECKPOINTS) {
+				half = CHAR_CACHE_CHECKPOINTS / 2U;
+				for (index = 0; index < half; index++)
+					slot->checkpoints[index] =
+						slot->checkpoints[index * 2U];
+				slot->checkpoint_count = half;
+				slot->stride *= 2U;
+			}
+			slot->checkpoints[slot->checkpoint_count++] = cur_byte;
+		}
+	}
+
+	/* Updates the cursor and records the total when the end is reached. */
+	slot->cursor_char = cur_char;
+	slot->cursor_byte = cur_byte;
+	if (slot->value[cur_byte] == '\0') {
+		slot->char_count = cur_char;
+		slot->byte_length = cur_byte;
+		slot->count_known = 1;
+	}
+
+	/* Returns the character count or byte offset. */
+	if (to_end)
+		return cur_char;
+	return cur_byte;
+}
+
 /*
  * Counts the characters of a value in the locale of the shell (XCU 2.6.2,
  * ${#parameter}), as the patterns of the shell count them.
@@ -1218,8 +1379,22 @@ static size_t
 character_count(
 	const char *value)
 {
+	struct char_cache_slot *slot;
 	size_t count;
 	size_t step;
+
+	/* In a single-byte locale every byte is one character. */
+	if (MB_CUR_MAX == 1)
+		return strlen(value);
+
+	/* Uses the cache for long values in multibyte locales. */
+	slot = char_cache_get(value);
+	if (slot != NULL) {
+		if (slot->count_known)
+			return slot->char_count;
+		count = char_cache_walk(slot, 0, 1);
+		return count;
+	}
 
 	/* Walks the value one character at a time. */
 	count = 0;
@@ -2289,8 +2464,13 @@ substring_value(
 	}
 
 	/* Copies the characters out. */
-	start_byte = character_offset(brace->value, (size_t)offset);
-	end_byte = character_offset(brace->value, (size_t)end);
+	if (MB_CUR_MAX == 1) {
+		start_byte = (size_t)offset;
+		end_byte = (size_t)end;
+	} else {
+		start_byte = character_offset(brace->value, (size_t)offset);
+		end_byte = character_offset(brace->value, (size_t)end);
+	}
 	part = sh_strndup(brace->value + start_byte, end_byte - start_byte);
 
 	/* Adds them; quoted, the field exists even when it is empty. */
@@ -2494,8 +2674,24 @@ character_offset(
 	const char *value,
 	size_t characters)
 {
+	struct char_cache_slot *slot;
 	size_t offset;
 	size_t step;
+
+	/* In a single-byte locale characters and bytes match one to one. */
+	if (MB_CUR_MAX == 1) {
+		offset = strlen(value);
+		if (characters < offset)
+			return characters;
+		return offset;
+	}
+
+	/* Uses the cache for long values in multibyte locales. */
+	slot = char_cache_get(value);
+	if (slot != NULL) {
+		offset = char_cache_walk(slot, characters, 0);
+		return offset;
+	}
 
 	/* Steps over the characters before the one asked for. */
 	offset = 0;
