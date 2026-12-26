@@ -129,6 +129,7 @@ struct inline_lone {
 	struct layout_box *box;
 	size_t at;
 	int brk;
+	int wbr;
 };
 
 /*
@@ -331,7 +332,7 @@ static const uint16_t inline_space[1] = { 0x20U };
 
 static void inline_collect(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
-static void inline_add_lone(struct inline_cutter *cutter, struct layout_box *box, int brk);
+static void inline_add_lone(struct inline_cutter *cutter, struct layout_box *box, int brk, int wbr);
 static size_t inline_edge_place(const struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_within(const struct layout_box *node, const struct layout_box *box);
 static size_t inline_decoration_hash(const struct layout_box *box);
@@ -419,6 +420,7 @@ static layout_unit inline_run_hyphenated(struct layout_tree *tree, const struct 
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
+static int inline_has_trailing_wbr(const struct wb_vector *lone, size_t at);
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones, int reorders, int isolates);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
@@ -1023,6 +1025,7 @@ inline_collect(
 		lone.box = box;
 		lone.at = cutter->pieces.count + (cutter->word != NULL ? 1U : 0U);
 		lone.brk = 0;
+		lone.wbr = 0;
 		error = wb_vector_push(&cutter->floats, &lone);
 		if (error != 0)
 			cutter->error = error;
@@ -1061,7 +1064,7 @@ inline_collect(
 		inline_flush_word(cutter);
 		cutter->box = box;
 		inline_add_piece(cutter, NULL, 0, 0, 0, 1);
-		inline_add_lone(cutter, box, 1);
+		inline_add_lone(cutter, box, 1, 0);
 		cutter->after_space = 1;
 		cutter->previous = 0;
 		cutter->previous_box = NULL;
@@ -1075,6 +1078,7 @@ inline_collect(
 	/* A word break opportunity lets the line break where it is, whatever the white-space. */
 	if (inline_is_wbr(box)) {
 		inline_flush_word(cutter);
+		inline_add_lone(cutter, box, 0, 1);
 		cutter->soft_break = 1;
 		cutter->previous = 0;
 		cutter->open_edge = SIZE_MAX;
@@ -1104,7 +1108,7 @@ inline_collect(
 
 		/* An inline box that added nothing still brings its strut to the line it is on. */
 		if (cutter->pieces.count + (cutter->word != NULL ? 1U : 0U) == mark && cutter->lone.count == lone_mark)
-			inline_add_lone(cutter, box, 0);
+			inline_add_lone(cutter, box, 0, 0);
 	}
 }
 
@@ -1575,13 +1579,15 @@ static void
 inline_add_lone(
 	struct inline_cutter *cutter,
 	struct layout_box *box,
-	int brk)
+	int brk,
+	int wbr)
 {
 	struct inline_lone lone;
 	int error;
 
 	lone.box = box;
 	lone.brk = brk;
+	lone.wbr = wbr;
 	lone.at = cutter->pieces.count + (cutter->word != NULL ? 1U : 0U);
 	if (brk)
 		lone.at = cutter->pieces.count - 1U;
@@ -1765,7 +1771,7 @@ inline_cut_text(
 				continue;
 			}
 			inline_add_piece(cutter, NULL, 0, 0, 0, 1);
-			inline_add_lone(cutter, box, 1);
+			inline_add_lone(cutter, box, 1, 0);
 			inline_piece_units(cutter, box, offset, used);
 			cutter->after_space = 1;
 			cutter->previous = 0;
@@ -2768,6 +2774,25 @@ inline_breaks_all(
 	return inline_breaks_anywhere(tree, piece) && piece->box->style->word_break == CSS_WORD_BREAK_BREAK_ALL;
 }
 
+/* Tells whether a word-break opportunity sits at the given piece position. */
+static int
+inline_has_trailing_wbr(
+	const struct wb_vector *lone,
+	size_t at)
+{
+	const struct inline_lone *notes;
+	size_t index;
+
+	notes = lone->items;
+	for (index = 0; index < lone->count; index++) {
+		if (notes[index].wbr && notes[index].at == at)
+			return 1;
+	}
+
+	/* No word-break opportunity at that position. */
+	return 0;
+}
+
 /* Tells whether a box is a word break opportunity element. */
 static int
 inline_is_wbr(
@@ -3449,6 +3474,22 @@ inline_build_lines(
 		}
 		inline_room(tree, box, cursor, 0, 1, &line_left, &line_width, &line_room);
 		error = inline_finish_line(tree, box, pieces, 0, 0, 0, 0, lone, bidi, &cursor, &lines, 1, line_left, line_width, clones, 0);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+	}
+
+	/* A word-break opportunity alone in a block, or after a trailing forced break, makes an empty line with its strut. */
+	if ((lines.count == 0 || (count != 0 && pieces[count - 1U].forced_break)) &&
+	    inline_has_trailing_wbr(lone, count)) {
+		error = inline_place_floats(tree, box, floats, &walk, floats->count, cursor);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+		inline_room(tree, box, cursor, 0, lines.count == 0, &line_left, &line_width, &line_room);
+		error = inline_finish_line(tree, box, pieces, count, count, count, 0, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
 		if (error != 0) {
 			wb_vector_release(&lines);
 			return error;
