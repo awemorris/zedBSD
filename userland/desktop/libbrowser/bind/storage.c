@@ -993,11 +993,15 @@ storage_native_define(
 		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
+	HACK_ENTER(window->realm->heap);
+	HACK_PIN(object);
+	HACK_PIN(key);
 	height = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &old_value);
 
 	/* The name and the values' strings stay rooted until the change is told. */
 	heap = window->realm->heap;
+	memset(&name, 0, sizeof(name)); HACK_PIN(name);
 	status = storage_key_string(heap, key, &name);
 	if (status != 0) {
 		vm_pin_leave(window->realm->heap, height);

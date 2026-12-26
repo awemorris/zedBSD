@@ -598,6 +598,9 @@ surface_make_interface(
 	if (error != 0)
 		return error;
 
+	HACK_ENTER(window->realm->heap);
+	HACK_PIN(parent_prototype);
+	HACK_PIN(parent_constructor);
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &constructor);
