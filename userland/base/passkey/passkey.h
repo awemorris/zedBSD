@@ -6,7 +6,7 @@
  */
 
 /*
- * /usr/sbin/passkey's pure parts (ws172-p002; docs/architecture/security.md,
+ * /usr/sbin/passkey's pure parts (docs/architecture/security.md,
  * "Login authentication"): the request's fields (request.c) and the
  * records of /etc/passkey (record.c).  Neither touches a file, so the host
  * test runs them alone.
