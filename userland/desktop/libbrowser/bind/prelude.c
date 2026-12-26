@@ -113,6 +113,7 @@ struct prelude_open_features {
 #define PRELUDE_EDITING_COMPOSE		4
 #define PRELUDE_EDITING_AROUND_TARGET	5
 #define PRELUDE_EDITING_AROUND		6
+#define PRELUDE_EDITING_RANGE_START	7
 
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static long prelude_feature_number(const char *value, size_t length);
@@ -6311,6 +6312,31 @@ bind_editing_target(
 		return status;
 
 	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * The node a StaticRange the editing hook made starts at.
+ */
+int
+bind_editing_range_start(
+	struct bind_window *window,
+	struct dom_node *host,
+	struct vm_cell *range,
+	struct dom_node **start)
+{
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The hook answers from what it keeps of the range, which a page's property on the object cannot change. */
+	*start = NULL;
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_RANGE_START, 0, vm_value_cell(range), VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*start = bind_node_of(returned);
+
+	/* Succeeded: the node, or none. */
 	return 0;
 }
 

@@ -39,6 +39,7 @@ static int surface_event_init_entry(struct vm_realm *realm, vm_value init, const
 static int surface_event_convert(struct vm_realm *realm, const struct surface_member *member, vm_value given, vm_value *value);
 static int surface_event_default(struct vm_realm *realm, const struct surface_member *member, vm_value *value);
 static int surface_event_retarget(struct vm_realm *realm, const struct bind_event *event, vm_value *value);
+static int surface_event_range_seen(const struct bind_event *event);
 static int surface_event_legacy_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *missing);
 static int surface_event_prepare(struct bind_window *window, struct dom_node *target, const char *interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 static int surface_event_put(struct bind_window *window, struct bind_event *event, const char *name, vm_value value);
@@ -251,7 +252,11 @@ bind_surface_event_init_composition(
 	return 0;
 }
 
-/* InputEvent.getTargetRanges(): the range an edit of an editing host reaches, or none. */
+/*
+ * InputEvent.getTargetRanges(): the range an edit of an editing host reaches,
+ * while the event is dispatched and to a listener that may see the node it
+ * starts at; none otherwise.
+ */
 int
 bind_surface_event_target_ranges(
 	struct vm_realm *realm,
@@ -265,6 +270,7 @@ bind_surface_event_target_ranges(
 	uint32_t number;
 	uint32_t index;
 	uint32_t count_ranges;
+	int seen;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -282,7 +288,8 @@ bind_surface_event_target_ranges(
 	/* A new array each time, with the edit's range when it has one. */
 	range = VM_VALUE_UNDEFINED;
 	count_ranges = 0U;
-	if (event->target_range != NULL) {
+	seen = surface_event_range_seen(event);
+	if (seen) {
 		range = vm_value_cell(event->target_range);
 		count_ranges = 1U;
 	}
@@ -349,6 +356,7 @@ bind_fire_input_event(
 	int *canceled)
 {
 	struct bind_event *event;
+	struct dom_node *start;
 	struct vm_cell *event_root;
 	struct vm_cell *target_root;
 	vm_value event_value;
@@ -391,10 +399,16 @@ bind_fire_input_event(
 	if (status == 0)
 		status = surface_event_put(window, event, "data", text);
 
-	/* The range of an editing host's edit. */
+	/* The range of an editing host's edit, and the node it starts at, which tells who may be given it. */
+	start = NULL;
 	if (status == 0 && input->target_range != NULL) {
 		event->target_range = input->target_range;
 		vm_heap_barrier(window->realm->heap, &event->cell, input->target_range);
+		status = bind_editing_range_start(window, target, input->target_range, &start);
+	}
+	if (status == 0 && start != NULL) {
+		event->target_start = &start->cell;
+		vm_heap_barrier(window->realm->heap, &event->cell, &start->cell);
 	}
 
 	/* Whether it is part of a composition. */
@@ -992,6 +1006,28 @@ surface_event_retarget(
 
 	/* Succeeded: the value is the retargeted node. */
 	return 0;
+}
+
+/* Tells whether the current listener of an InputEvent may be given the range of its edit. */
+static int
+surface_event_range_seen(
+	const struct bind_event *event)
+{
+	struct dom_node *start;
+	struct dom_node *current;
+
+	/* There is none after the dispatch, or without a range. */
+	if (event->target_range == NULL || event->target_start == NULL || event->current_target == VM_VALUE_NULL)
+		return 0;
+	start = (struct dom_node *)event->target_start;
+
+	/* A window, which is no node, listens for its document. */
+	current = bind_node_of(event->current_target);
+	if (current == NULL)
+		current = &start->document->node;
+
+	/* A shadow tree the listener is outside of hides the node. */
+	return dom_retarget(start, current) == start;
 }
 
 /*
