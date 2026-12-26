@@ -22,9 +22,9 @@
  * caller, who takes the record to be gone.
  *
  * A session is told by the process ID of its first process.  Process IDs come
- * again only after INT32_MAX of them, which the longest time a record holds
- * (60 minutes at most) does not allow for; a longer one would need the
- * process's generation as well.
+ * again only after INT32_MAX of them; a record that timestamp_timeout keeps
+ * long would hold for a later session of the same user that gets the same
+ * terminal and the same ID.
  */
 
 #include "userland/base/sudo/sudo.h"

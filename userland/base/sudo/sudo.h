@@ -58,8 +58,9 @@
 #define SUDO_GROUPS_FILE_MAX		65536U
 
 /*
- * How long an authentication is remembered: 5 minutes, in nanoseconds of the
- * monotonic clock.  No setting may make it longer than 60 minutes (remember.c).
+ * How long an authentication is remembered without a setting: 5 minutes, in
+ * nanoseconds of the monotonic clock.  timestamp_timeout of /etc/sudoers
+ * changes it.
  */
 #define SUDO_REMEMBER_NANOSECONDS	((uint64_t)300U * 1000000000U)
 
@@ -270,6 +271,13 @@ int authenticate(const char *name, const char *prompt, int from_stdin, struct su
  * Returns 0, ENOENT when there is none, or the errno value of a failed look.
  */
 int command_find(const char *word, const char *search, struct sudo_command *command);
+
+/*
+ * Makes a path holding a slash canonical as a command's is: its directory
+ * resolved, its own name kept.  Returns 0, ENOENT when the directory part
+ * cannot be resolved, or the errno value of a failed look.
+ */
+int command_canonical(const char *path, char *result, size_t size);
 
 /* What a memory of authentication is of: the caller, its controlling terminal and its session. */
 struct remember_key {

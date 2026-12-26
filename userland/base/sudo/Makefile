@@ -20,6 +20,10 @@ SUDO_SOURCES := \
 	userland/base/sudo/command.c \
 	userland/base/sudo/authenticate.c \
 	userland/base/sudo/remember.c \
+	userland/base/sudo/sudoers-read.c \
+	userland/base/sudo/sudoers-parse.c \
+	userland/base/sudo/sudoers-match.c \
+	userland/base/sudo/sudoers-list.c \
 	userland/base/common/account.c \
 	userland/base/login/verify.c
 

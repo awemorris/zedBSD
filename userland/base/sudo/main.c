@@ -6,8 +6,8 @@
  */
 
 /*
- * sudo: runs a command as root, or as another user, for a member of the wheel
- * group who gives the member's own password.
+ * sudo: runs a command as root, or as another user, for a caller the rules
+ * permit, after the caller's own password.
  *
  *   sudo [-bEHnS] [-g group] [-p prompt] [-u user] [VAR=value] command [argument ...]
  *   sudo ... -s [command [argument ...]]   the target's shell
@@ -16,19 +16,22 @@
  *   sudo -v                                authenticate, and remember it
  *   sudo -k | -K                           forget this session's, or all
  *
- * The rule, without a sudoers file: root, and the members of the group wheel
- * (their primary group, or named in it), may run any command as any user;
- * nobody else may.  A member gives the member's own password, from the
- * terminal (three tries) or with -S from standard input; a locked or expired
- * account is refused before it is asked.  For five minutes after, the same
- * session on the same terminal is not asked again (remember.c); the account
- * and the rule are still read every time.  Every refusal and run goes to the
- * system log (auth).
+ * The rules: without /etc/sudoers, root and the members of the group wheel
+ * (their primary group, or named in it) may run any command as any user, and
+ * nobody else may; with it, only what the file permits (sudoers-match.c), and
+ * root all the same.  A file that is wrong permits nothing but visudo to a
+ * member of wheel; one that cannot be looked at permits nothing.  The caller
+ * gives the caller's own password, from the terminal (three tries) or with -S
+ * from standard input, unless the rule says NOPASSWD:; a locked or expired
+ * account is refused.  For a while after, the same session on the same
+ * terminal is not asked again (remember.c); the account and the rules are
+ * still read every time.  Every refusal and run goes to the system log (auth).
  *
  * The order is fixed: sudo makes itself safe, reads the command line, the
- * caller, the target and the command, then applies the rule, authenticates,
- * writes the log and only then runs the command with the target's IDs and an
- * environment made anew.  A read of the account files that fails refuses.
+ * caller, the target, the rules and the command, then applies the rules,
+ * authenticates, writes the log and only then runs the command with the
+ * target's IDs and an environment made anew.  A read of the account files that
+ * fails refuses.
  * sudo, as root, sees files the caller cannot, so why a command was not taken
  * is said only after the rule allows the caller: someone else is told the same
  * words after the same pause whether the command is there or not.
@@ -39,6 +42,7 @@
 
 #include "userland/base/common/account.h"
 #include "userland/base/sudo/sudo.h"
+#include "userland/base/sudo/sudoers.h"
 
 #include <errno.h>
 #include <grp.h>
@@ -93,9 +97,32 @@ struct sudo_run {
 	const char *failure_word;
 	const char *failure_after;
 	int state;			/* the caller's shadow line (ACCOUNT_STATE_*) */
+	gid_t caller_groups[NGROUPS_MAX];	/* from the group file, the primary one among them */
+	size_t caller_group_count;
+	int rules_state;		/* how the file of rules was found (SUDOERS_*) */
+	struct sudoers_error rules_error;	/* why it is not used; its name is always set */
+	struct sudoers_request request;	/* what the rules are asked */
+	struct sudoers_answer answer;	/* what they answered */
+	const char *search;		/* the PATH commands are looked for in, and given */
+	uint64_t timeout;		/* how long an authentication is remembered (nanoseconds) */
+	int repair;			/* visudo, run while the file of rules is wrong */
 };
 
+/* The run, static because of its buffers; it lives as long as the process. */
 static struct sudo_run sudo_run;
+
+/* The rules of /etc/sudoers, static because of their size; read once, and kept until the process ends. */
+static struct sudoers sudo_rules;
+
+/* Where a lookup of a name of the rules is read into; one lookup at a time uses it. */
+static char lookup_buffer[SUDO_ACCOUNT_BUFFER];
+
+static int lookup_group(const char *name, gid_t *gid);
+static int lookup_user(const char *name, uid_t *uid);
+static int lookup_path(const char *path, char *result, size_t size);
+
+/* How the rules look up names and paths: the account files and the directories. */
+static const struct sudoers_lookup sudo_lookup = { lookup_group, lookup_user, lookup_path };
 
 static int forget_alone(const struct sudo_options *options);
 static int memory_key(const struct sudo_caller *caller, struct remember_key *key);
@@ -108,9 +135,19 @@ static int number_read(const char *word, uint32_t *value);
 static int command_resolve(struct sudo_run *run);
 static int shell_resolve(struct sudo_run *run);
 static int command_failed(struct sudo_run *run, const char *before, const char *word, const char *after);
-static int rule_check(struct sudo_run *run);
+static int rules_load(struct sudo_run *run);
+static int rule_check(struct sudo_run *run, int found);
+static void rules_answer_all(struct sudo_run *run);
+static int rules_ask(struct sudo_run *run, int found);
+static void rules_refuse(struct sudo_run *run);
+static void rules_lookup_failed(struct sudo_run *run, int error);
+static int repair_check(struct sudo_run *run, int found);
+static int repair_command(const struct sudo_run *run);
+static void broken_text(const struct sudo_run *run, char *text, size_t size);
 static int identity_check(struct sudo_run *run);
-static void list_print(const struct sudo_run *run);
+static int password_unneeded(const struct sudo_run *run);
+static int account_refused(struct sudo_run *run);
+static int list_run(struct sudo_run *run);
 static int command_run(struct sudo_run *run);
 static void refuse(struct sudo_run *run, const char *reason);
 static void refusal_record(const struct sudo_run *run, struct sudo_record *record);
@@ -118,6 +155,7 @@ static void accounts_unreadable(struct sudo_run *run, const char *reason, const 
 static void groups_unreadable(struct sudo_run *run, int error, const char *name);
 static void environment_refused(int error, const char *refused);
 static void say_word(const char *before, const char *word, const char *after);
+static void word_shown(const char *word, char *text, size_t size);
 static void print_word(const char *word);
 static void host_name(char *host, size_t size);
 static void print_version(void);
@@ -201,11 +239,19 @@ main(
 	if (error != 0)
 		return SUDO_FAILED;
 
-	/* What.  A failure is not said yet: what is there is told only to those the rule allows. */
+	/* The rules, before the command: they say where it is looked for. */
+	error = rules_load(run);
+	if (error != 0)
+		return SUDO_FAILED;
+
+	/* What.  A failure is not said yet: what is there is told only to those the rules allow. */
 	found = command_resolve(run);
 
-	/* Whether the rule allows it. */
-	error = rule_check(run);
+	/* Whether the rules allow it; a wrong file of them leaves only its repair. */
+	if (run->rules_state == SUDOERS_BROKEN && run->caller.uid != 0)
+		error = repair_check(run, found);
+	else
+		error = rule_check(run, found);
 	if (error != 0)
 		return SUDO_FAILED;
 
@@ -226,8 +272,8 @@ main(
 
 	/* -l only tells. */
 	if (run->options.list) {
-		list_print(run);
-		return 0;
+		status = list_run(run);
+		return status;
 	}
 
 	/* The command. */
@@ -294,10 +340,8 @@ static int
 caller_find(
 	struct sudo_run *run)
 {
-	gid_t groups[NGROUPS_MAX];
 	struct passwd *found;
 	const char *directory;
-	size_t count;
 	int error;
 
 	/* Where from, for every line of the log. */
@@ -324,7 +368,7 @@ caller_find(
 	run->record.caller = run->caller_entry.pw_name;
 
 	/* The caller's groups, all of them or a refusal. */
-	error = groups_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, groups, NGROUPS_MAX, &count);
+	error = groups_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, run->caller_groups, NGROUPS_MAX, &run->caller_group_count);
 	if (error != 0) {
 		groups_unreadable(run, error, run->caller_entry.pw_name);
 		return -1;
@@ -531,7 +575,7 @@ command_resolve(
 	if (run->options.validate || (run->options.list && run->options.command == NULL))
 		return 0;
 
-	/* A shell, or the command looked for in the secure PATH. */
+	/* A shell, or the command looked for in the safe PATH. */
 	if (run->options.shell || run->options.login) {
 		error = shell_resolve(run);
 		if (error != 0)
@@ -540,7 +584,7 @@ command_resolve(
 		word = run->options.command[0];
 		run->record.path = word;
 		run->record.arguments = run->options.command + 1;
-		error = command_find(word, ACCOUNT_SECURE_PATH, &run->command);
+		error = command_find(word, run->search, &run->command);
 		if (error == ENOENT)
 			return command_failed(run, "", word, ": command not found");
 
@@ -592,6 +636,15 @@ shell_resolve(
 	run->arguments = run->shell_arguments;
 	run->path = shell;
 
+	/* Under a file of rules the shell is matched and run by its canonical path, as a command is. */
+	if (run->rules_state == SUDOERS_GOOD) {
+		error = command_find(shell, "", &run->command);
+		if (error != 0 && error != ENOENT)
+			return command_failed(run, "cannot look for the command: ", strerror(error), "");
+		if (error == 0)
+			run->path = run->command.path;
+	}
+
 	/* A shell without a command reads its own. */
 	if (run->options.command == NULL)
 		return 0;
@@ -631,40 +684,299 @@ command_failed(
 	return -1;
 }
 
-/* Applies the rule: root, or a member of wheel.  Returns 0, or -1 logged and said. */
+/*
+ * Reads the file of rules, and takes from it the PATH and the time of the
+ * memory.  Returns 0, or -1 said when it cannot be looked at and the caller is
+ * not root.
+ */
 static int
-rule_check(
+rules_load(
 	struct sudo_run *run)
 {
-	int in_wheel;
-	int error;
+	char reason[SUDO_REASON_MAX];
+	int state;
 
-	/* root may run anything. */
-	if (run->caller.uid == 0)
+	/* What holds without the file. */
+	run->search = ACCOUNT_SECURE_PATH;
+	run->timeout = SUDO_REMEMBER_NANOSECONDS;
+	state = sudoers_load(SUDOERS_PATH, &sudo_rules, &run->rules_error);
+	run->rules_state = state;
+
+	/* A good file says where commands are looked for and how long an authentication holds. */
+	if (state == SUDOERS_GOOD) {
+		run->timeout = sudo_rules.timeout;
+		if (sudo_rules.secure_path_set)
+			run->search = sudo_rules.text + sudo_rules.secure_path;
 		return 0;
+	}
 
-	/* Membership of wheel, or a refusal when the group cannot be read. */
-	error = account_wheel_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, &in_wheel);
-	if (error != 0) {
-		accounts_unreadable(run, strerror(error), strerror(error));
+	/* A look that failed is nobody's permission but root's. */
+	if (state == SUDOERS_UNREADABLE && run->caller.uid != 0) {
+		(void)snprintf(reason, sizeof(reason), "sudoers unreadable: %s", run->rules_error.reason);
+		refuse(run, reason);
+		fprintf(stderr, "sudo: cannot read %s: %s\n", run->rules_error.name, run->rules_error.reason);
 		return -1;
 	}
 
-	/* The line of the log before the pause, so that stopping sudo does not lose it. */
-	if (!in_wheel) {
-		refuse(run, "not in wheel");
-		(void)sleep(SUDO_REFUSAL_PAUSE);
-		say_word("", run->caller_entry.pw_name, " is not in the wheel group; this is logged");
-		return -1;
-	}
-
-	/* Succeeded: the rule allows it. */
+	/* Succeeded: the run goes on by what was found. */
 	return 0;
 }
 
 /*
- * Makes sure the caller is who the user ID says: the account, then what this
- * terminal's session remembers, then the password.  Returns 0, or -1 said.
+ * Applies the rules: root, then without a file the members of wheel, else what
+ * the file says.  found is what command_resolve answered.  Returns 0, or -1
+ * logged and said.
+ */
+static int
+rule_check(
+	struct sudo_run *run,
+	int found)
+{
+	int in_wheel;
+	int permitted;
+	int error;
+
+	/* root may run anything. */
+	if (run->caller.uid == 0) {
+		rules_answer_all(run);
+		return 0;
+	}
+
+	/* Without a file: membership of wheel, or a refusal when the group cannot be read. */
+	if (run->rules_state == SUDOERS_ABSENT) {
+		error = account_wheel_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, &in_wheel);
+		if (error != 0) {
+			accounts_unreadable(run, strerror(error), strerror(error));
+			return -1;
+		}
+
+		/* The line of the log before the pause, so that stopping sudo does not lose it. */
+		if (!in_wheel) {
+			refuse(run, "not in wheel");
+			(void)sleep(SUDO_REFUSAL_PAUSE);
+			say_word("", run->caller_entry.pw_name, " is not in the wheel group; this is logged");
+			return -1;
+		}
+		rules_answer_all(run);
+		return 0;
+	}
+
+	/* What the file says. */
+	error = rules_ask(run, found);
+	if (error != 0) {
+		rules_lookup_failed(run, error);
+		return -1;
+	}
+
+	/* A command not found is told to those who may run any; -v and -l ask to be named; a run, to be permitted. */
+	if (found != 0)
+		permitted = run->answer.any_all_commands;
+	else if (run->options.validate || run->options.list)
+		permitted = run->answer.listed;
+	else
+		permitted = run->answer.allowed;
+	if (!permitted) {
+		rules_refuse(run);
+		return -1;
+	}
+
+	/* Succeeded: the rules allow it. */
+	return 0;
+}
+
+/* The answer of the built-in rule: anything, with a password. */
+static void
+rules_answer_all(
+	struct sudo_run *run)
+{
+	/* Every command, and no NOPASSWD:. */
+	memset(&run->answer, 0, sizeof(run->answer));
+	run->answer.listed = 1;
+	run->answer.allowed = 1;
+	run->answer.all_commands = 1;
+	run->answer.any_all_commands = 1;
+}
+
+/* Asks the rules about the caller, the target and the command, if one was found.  Returns 0 or errno. */
+static int
+rules_ask(
+	struct sudo_run *run,
+	int found)
+{
+	struct sudoers_request *request;
+	int error;
+
+	/* Who asks. */
+	request = &run->request;
+	memset(request, 0, sizeof(*request));
+	request->user = run->caller_entry.pw_name;
+	request->uid = run->caller.uid;
+	request->groups = run->caller_groups;
+	request->group_count = run->caller_group_count;
+
+	/* As whom. */
+	request->target = run->target.name;
+	request->target_uid = run->target.uid;
+	request->group_given = run->options.group != NULL;
+	request->target_group = run->target.gid;
+	request->target_groups = run->target.groups;
+	request->target_group_count = run->target.group_count;
+
+	/* What, as it would be run; without one the rules say only who the caller is. */
+	if (found == 0 && run->path != NULL) {
+		request->path = run->path;
+		request->arguments = run->arguments + 1;
+	}
+	error = sudoers_match(&sudo_rules, request, &sudo_lookup, &run->answer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules have answered. */
+	return 0;
+}
+
+/* Refuses what the rules do not permit: the log first, then the pause and why. */
+static void
+rules_refuse(
+	struct sudo_run *run)
+{
+	char caller[SUDO_MESSAGE_MAX];
+	char command[SUDO_MESSAGE_MAX];
+	char target[SUDO_MESSAGE_MAX];
+	char host[SUDO_HOST_MAX];
+
+	/* The line of the log before the pause. */
+	refuse(run, "not allowed");
+	(void)sleep(SUDO_REFUSAL_PAUSE);
+
+	/* -v and -l name no command. */
+	host_name(host, sizeof(host));
+	word_shown(run->caller_entry.pw_name, caller, sizeof(caller));
+	if (run->options.validate || run->options.list) {
+		fprintf(stderr, "sudo: %s may not run sudo on %s; this is logged\n", caller, host);
+		return;
+	}
+
+	/* The command, as the log has it, and the target. */
+	word_shown(run->record.path, command, sizeof(command));
+	word_shown(run->target.name, target, sizeof(target));
+	fprintf(stderr, "sudo: %s may not run %s as %s on %s; this is logged\n", caller, command, target, host);
+}
+
+/* Refuses because a name or a path of the rules could not be looked up. */
+static void
+rules_lookup_failed(
+	struct sudo_run *run,
+	int error)
+{
+	char reason[SUDO_REASON_MAX];
+
+	/* A look that failed must never read as "not there". */
+	(void)snprintf(reason, sizeof(reason), "sudoers unreadable: %s", strerror(error));
+	refuse(run, reason);
+	fprintf(stderr, "sudo: cannot apply %s: %s\n", run->rules_error.name, strerror(error));
+}
+
+/*
+ * A file of rules that is wrong: nothing is permitted but that a member of
+ * wheel may run visudo, with no argument, as root, with the caller's own
+ * password.  Returns 0, or -1 logged and said.
+ */
+static int
+repair_check(
+	struct sudo_run *run,
+	int found)
+{
+	char text[SUDO_REASON_MAX];
+	char reason[SUDO_REASON_MAX + 32U];
+	int in_wheel;
+	int repairs;
+	int error;
+
+	/* What is wrong, to every caller. */
+	broken_text(run, text, sizeof(text));
+	say_word("", text, "");
+
+	/* Membership of wheel that cannot be read is none. */
+	error = account_wheel_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, &in_wheel);
+	if (error != 0)
+		in_wheel = 0;
+	repairs = 0;
+	if (found == 0)
+		repairs = repair_command(run);
+
+	/* The one way back in, when the caller is of wheel. */
+	if (repairs && in_wheel) {
+		memset(&run->answer, 0, sizeof(run->answer));
+		run->answer.listed = 1;
+		run->answer.allowed = 1;
+		run->repair = 1;
+		return 0;
+	}
+
+	/* Everything else. */
+	(void)snprintf(reason, sizeof(reason), "sudoers broken: %s", text);
+	refuse(run, reason);
+	(void)sleep(SUDO_REFUSAL_PAUSE);
+	if (in_wheel)
+		fprintf(stderr, "sudo: no command is allowed until it is corrected; run \"sudo visudo\"\n");
+	else
+		fprintf(stderr, "sudo: no command is allowed until it is corrected\n");
+	return -1;
+}
+
+/* Whether the run is visudo alone: no arguments, shell, question, option of the environment or other target. */
+static int
+repair_command(
+	const struct sudo_run *run)
+{
+	const struct sudo_options *options;
+	struct sudo_command repair;
+	int differs;
+	int error;
+
+	/* A plain command as root. */
+	options = &run->options;
+	if (options->shell || options->login || options->list || options->validate)
+		return 0;
+	if (options->preserve || options->variable_count != 0U || options->user != NULL || options->group != NULL)
+		return 0;
+	if (options->command == NULL || options->command[1] != NULL)
+		return 0;
+
+	/* The system's visudo, made canonical as the command was. */
+	error = command_find(SUDOERS_REPAIR_PATH, "", &repair);
+	if (error != 0)
+		return 0;
+	differs = strcmp(run->path, repair.path);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: it is visudo. */
+	return 1;
+}
+
+/* Writes "NAME:LINE: REASON", or "NAME: REASON" for a trouble not on a line. */
+static void
+broken_text(
+	const struct sudo_run *run,
+	char *text,
+	size_t size)
+{
+	const struct sudoers_error *error;
+
+	/* With the line when there is one. */
+	error = &run->rules_error;
+	if (error->line != 0UL)
+		(void)snprintf(text, size, "%s:%lu: %s", error->name, error->line, error->reason);
+	else
+		(void)snprintf(text, size, "%s: %s", error->name, error->reason);
+}
+
+/*
+ * Makes sure the caller is who the user ID says: the account, then whether the
+ * rule asks for a password, then what this terminal's session remembers, then
+ * the password.  Returns 0, or -1 said.
  */
 static int
 identity_check(
@@ -676,9 +988,10 @@ identity_check(
 	char host[SUDO_HOST_MAX];
 	char prompt[SUDO_PROMPT_MAX];
 	const char *format;
-	uint64_t timeout;
+	int unneeded;
 	int remembering;
 	int valid;
+	int refused;
 	int error;
 
 	/* root is not asked. */
@@ -686,17 +999,26 @@ identity_check(
 	if (run->caller.uid == 0)
 		return 0;
 
-	/* A locked or expired account is refused before anything, whatever is remembered. */
-	if (run->state != ACCOUNT_STATE_GOOD) {
-		refuse(run, "account locked or expired");
-		fprintf(stderr, "sudo: the account is locked or has expired\n");
-		return -1;
+	/* An expired account is refused before anything, whatever is remembered. */
+	if (run->state == ACCOUNT_STATE_REFUSED) {
+		refused = account_refused(run);
+		return refused;
 	}
 
-	/* -k neither reads nor writes the memory. */
-	timeout = SUDO_REMEMBER_NANOSECONDS;
+	/* NOPASSWD: asks nothing, and neither reads nor writes the memory. */
+	unneeded = password_unneeded(run);
+	if (unneeded)
+		return 0;
+
+	/* A locked account, or one without a line, gives no password. */
+	if (run->state != ACCOUNT_STATE_GOOD) {
+		refused = account_refused(run);
+		return refused;
+	}
+
+	/* -k, a setting of 0 and the repair of the rules neither read nor write the memory. */
 	remembering = memory_key(&run->caller, &key);
-	if (run->options.forget || timeout == 0U)
+	if (run->options.forget || run->timeout == 0U || run->repair)
 		remembering = 0;
 
 	/*
@@ -706,7 +1028,7 @@ identity_check(
 	 */
 	valid = 0;
 	if (remembering && !run->options.from_stdin)
-		valid = remember_valid(&key, timeout);
+		valid = remember_valid(&key, run->timeout);
 	if (valid) {
 		/* It only renews: a record removed meanwhile stays removed. */
 		run->record.method = "remembered";
@@ -752,32 +1074,77 @@ identity_check(
 	return 0;
 }
 
-/* What -l prints: the rule, or the command as it would be run. */
-static void
-list_print(
+/* Whether the rules let this run go without a password. */
+static int
+password_unneeded(
 	const struct sudo_run *run)
+{
+	/* -l asks when none of the caller's specs says NOPASSWD:, -v when one of them does not. */
+	if (run->options.list)
+		return run->answer.any_no_password;
+	if (run->options.validate)
+		return run->answer.every_no_password;
+
+	/* Succeeded: a run goes by the tag of the spec that won. */
+	return run->answer.no_password;
+}
+
+/* Refuses a locked, expired or missing account.  Returns -1. */
+static int
+account_refused(
+	struct sudo_run *run)
+{
+	/* The log, then why. */
+	refuse(run, "account locked or expired");
+	fprintf(stderr, "sudo: the account is locked or has expired\n");
+	return -1;
+}
+
+/* What -l prints: the rules of the caller, or the command as it would be run.  Returns sudo's status. */
+static int
+list_run(
+	struct sudo_run *run)
 {
 	char host[SUDO_HOST_MAX];
 	size_t index;
+	int error;
 
-	/* The command and its arguments, as they would be run. */
+	/* A command that is not permitted is answered by the status alone. */
 	if (run->options.command != NULL) {
+		if (!run->answer.allowed) {
+			refuse(run, "not allowed");
+			return SUDO_FAILED;
+		}
 		print_word(run->path);
 		for (index = 1; run->arguments[index] != NULL; index++) {
 			(void)fputc(' ', stdout);
 			print_word(run->arguments[index]);
 		}
 		(void)fputc('\n', stdout);
-		return;
+		return 0;
 	}
 
-	/* The rule of a member of wheel, and of root. */
+	/* The head of the list. */
 	host_name(host, sizeof(host));
 	(void)fputs("User ", stdout);
 	print_word(run->caller_entry.pw_name);
 	(void)fputs(" may run the following commands on ", stdout);
 	print_word(host);
-	(void)fputs(":\n    (ALL : ALL) ALL\n", stdout);
+	(void)fputs(":\n", stdout);
+
+	/* root, and wheel without a file, may run anything; else the specs that name the caller. */
+	if (run->caller.uid == 0 || run->rules_state != SUDOERS_GOOD) {
+		(void)fputs("    (ALL : ALL) ALL\n", stdout);
+		return 0;
+	}
+	error = sudoers_list(&sudo_rules, &run->request, &sudo_lookup, stdout);
+	if (error != 0) {
+		rules_lookup_failed(run, error);
+		return SUDO_FAILED;
+	}
+
+	/* Succeeded: the list is written. */
+	return 0;
 }
 
 /* Makes the environment, writes the log, becomes the target and runs the command.  Returns sudo's status. */
@@ -794,18 +1161,18 @@ command_run(
 	pid_t child;
 	int error;
 
-	/* The environment, made anew; the rule of this release allows ALL of the commands. */
+	/* The environment, made anew; only a rule for ALL lets the caller keep or set more of it. */
 	command_text(run->path, run->arguments + 1, command, sizeof(command));
 	memset(&input, 0, sizeof(input));
 	input.caller = run->caller.environment;
 	input.home = run->target.home;
 	input.shell = run->target.shell;
 	input.user = run->target.name;
-	input.path = ACCOUNT_SECURE_PATH;
+	input.path = run->search;
 	input.variables = run->options.variables;
 	input.variable_count = run->options.variable_count;
 	input.preserve = run->options.preserve;
-	input.all_commands = 1;
+	input.all_commands = run->answer.all_commands;
 	input.sudo_user = run->caller_entry.pw_name;
 	input.sudo_uid = run->caller.uid;
 	input.sudo_gid = run->caller.gid;
@@ -974,13 +1341,25 @@ say_word(
 	const char *after)
 {
 	char escaped[SUDO_MESSAGE_MAX];
+
+	/* The word, safe to write. */
+	word_shown(word, escaped, sizeof(escaped));
+	fprintf(stderr, "sudo: %s%s%s\n", before, escaped, after);
+}
+
+/* A word made safe for a terminal; one too long is not shown in part. */
+static void
+word_shown(
+	const char *word,
+	char *text,
+	size_t size)
+{
 	int error;
 
-	/* A word too long to show is not shown in part. */
-	error = text_escape(word, escaped, sizeof(escaped));
+	/* Escaped, or said to be too long. */
+	error = text_escape(word, text, size);
 	if (error != 0)
-		(void)snprintf(escaped, sizeof(escaped), "(a name too long to show)");
-	fprintf(stderr, "sudo: %s%s%s\n", before, escaped, after);
+		(void)snprintf(text, size, "(a name too long to show)");
 }
 
 /* Prints a word on standard output, its control characters escaped. */
@@ -1049,4 +1428,68 @@ usage(
 		"       sudo -v [-HknS] [-p prompt]\n"
 		"       sudo -k | -K\n"
 		"       sudo -h | --help | -V | --version\n", stream);
+}
+
+/* The group ID of a name of the rules.  Returns 0, ENOENT when there is none, or errno. */
+static int
+lookup_group(
+	const char *name,
+	gid_t *gid)
+{
+	struct group entry;
+	struct group *found;
+	int error;
+
+	/* By name in the group file. */
+	found = NULL;
+	error = getgrnam_r(name, &entry, lookup_buffer, sizeof(lookup_buffer), &found);
+	if (error != 0)
+		return error;
+	if (found == NULL)
+		return ENOENT;
+
+	/* Succeeded: the group. */
+	*gid = found->gr_gid;
+	return 0;
+}
+
+/* The user ID of a name of the rules.  Returns 0, ENOENT when there is none, or errno. */
+static int
+lookup_user(
+	const char *name,
+	uid_t *uid)
+{
+	struct passwd entry;
+	struct passwd *found;
+	int error;
+
+	/* By name in the password file. */
+	found = NULL;
+	error = getpwnam_r(name, &entry, lookup_buffer, sizeof(lookup_buffer), &found);
+	if (error != 0)
+		return error;
+	if (found == NULL)
+		return ENOENT;
+
+	/* Succeeded: the user. */
+	*uid = found->pw_uid;
+	return 0;
+}
+
+/* The canonical form of a path of the rules.  Returns 0, ENOENT when there is none, or errno. */
+static int
+lookup_path(
+	const char *path,
+	char *result,
+	size_t size)
+{
+	int error;
+
+	/* Made as the command's path is. */
+	error = command_canonical(path, result, size);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the canonical path. */
+	return 0;
 }
