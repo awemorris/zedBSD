@@ -350,6 +350,54 @@ cleanup:
 }
 
 /*
+ * Makes a realm's global object: an empty object with a prototype, made among
+ * the old cells and large enough to become a Proxy in place
+ * (vm_realm_give_over).
+ */
+int
+vm_object_new_window(
+	struct vm_heap *heap,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	struct vm_object *object;
+	vm_value parent;
+	size_t mark;
+	int error;
+
+	/* The prototype is read after the allocation, which may collect. */
+	mark = vm_pin_enter(heap);
+	parent = vm_value_cell(prototype);
+	vm_pin_argument(heap, &parent);
+
+	/* The cell, the size of a Proxy's, old as the structures that keep a global by address require. */
+	vm_heap_pretenure_begin(heap);
+	object = vm_heap_alloc(heap, &vm_object_type, sizeof(struct vm_proxy));
+	vm_heap_pretenure_end(heap);
+	if (object == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Its empty shape and its prototype, which collects nothing. */
+	error = vm_object_init(heap, object, vm_object_of(parent));
+	if (error != 0)
+		goto cleanup;
+
+	/* Only a whole object is given to the caller. */
+	*result = vm_value_cell(object);
+
+cleanup:
+	/* The prototype is the object's now, or the caller's alone again. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the global object. */
+	return 0;
+}
+
+/*
  * Makes an empty array with a prototype.
  */
 int
@@ -477,6 +525,125 @@ cleanup:
 		return status;
 
 	/* Succeeded: the caller has the Proxy. */
+	return 0;
+}
+
+/*
+ * Gives a realm a new global object and turns the old one into a Proxy, in
+ * the same cell, so that what holds the old one goes on holding the Proxy.
+ * The new cell takes what the old global held and becomes realm->global; the
+ * old one takes the fields of proxy (made by vm_proxy_new) and keeps its
+ * identity, by which maps find it.  realm->shown stays the old cell.  The
+ * caller keeps the realm.  Reports 0, EINVAL when the cells cannot trade
+ * places, or ENOMEM; a failure changes nothing.
+ */
+int
+vm_realm_give_over(
+	struct vm_realm *realm,
+	vm_value proxy)
+{
+	struct vm_heap *heap;
+	struct vm_cell *cell;
+	struct vm_object *global;
+	struct vm_object *taken;
+	struct vm_proxy *turned;
+	struct vm_proxy *from;
+	size_t mark;
+	int is_object;
+	int error;
+
+	/* The Proxy is a young cell, which the allocation below may move. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &proxy);
+	error = EINVAL;
+
+	/* A Proxy is wanted. */
+	is_object = vm_value_is_object(proxy);
+	if (!is_object)
+		goto cleanup;
+	cell = vm_value_as_cell(proxy);
+	if (cell->type != &object_proxy_type)
+		goto cleanup;
+
+	/* Only a plain global that is still the shown one can become it. */
+	if (realm->global->cell.type != &vm_object_type || realm->shown != realm->global)
+		goto cleanup;
+
+	/* A cell may change its type only when the collector sweeps both alike. */
+	if (object_proxy_type.finalize != vm_object_type.finalize || object_proxy_type.flags != vm_object_type.flags)
+		goto cleanup;
+
+	/* The new global, made old as a global is; nothing below allocates or collects. */
+	vm_heap_pretenure_begin(heap);
+	taken = vm_heap_alloc(heap, &vm_object_type, sizeof(*taken));
+	vm_heap_pretenure_end(heap);
+	if (taken == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+	vm_no_gc_begin(heap);
+
+	/* The cells are read only now, after the last collection. */
+	global = realm->global;
+	turned = (struct vm_proxy *)global;
+	from = (struct vm_proxy *)vm_value_as_cell(proxy);
+
+	/* The new global takes what the old one holds; it starts with no identity, which stays with the cell scripts hold. */
+	taken->shape = global->shape;
+	taken->prototype = global->prototype;
+	taken->slots = global->slots;
+	taken->slot_capacity = global->slot_capacity;
+	taken->elements = global->elements;
+	taken->length = global->length;
+	taken->element_capacity = global->element_capacity;
+	taken->kind = global->kind;
+	taken->reserved = global->reserved;
+	taken->internal = global->internal;
+	taken->native_operations = global->native_operations;
+	taken->flags = global->flags & ((1U << VM_OBJECT_IDENTITY_SHIFT) - 1U);
+
+	/* The old cell takes every field of a new Proxy but its identity, keeping nothing of the old global. */
+	turned->object.shape = from->object.shape;
+	turned->object.prototype = NULL;
+	turned->object.slots = NULL;
+	turned->object.slot_capacity = 0;
+	turned->object.elements = NULL;
+	turned->object.length = 0;
+	turned->object.element_capacity = 0;
+	turned->object.kind = VM_KIND_PROXY;
+	turned->object.reserved = 0;
+	turned->object.internal = VM_VALUE_UNDEFINED;
+	turned->object.native_operations = NULL;
+	turned->object.flags &= ~((1U << VM_OBJECT_IDENTITY_SHIFT) - 1U);
+	turned->target = from->target;
+	turned->handler = from->handler;
+	turned->callable = from->callable;
+	turned->constructor = from->constructor;
+
+	/* The type last, once every field reads as a Proxy's. */
+	turned->object.cell.type = &object_proxy_type;
+	realm->global = taken;
+
+	/*
+	 * The old cell's new references are recorded.  The new global, made just
+	 * now, needs none for its first stores (its card is dirty from its making,
+	 * and nothing is collected until they are done), and the realm's fields
+	 * take none (realm.c).
+	 */
+	vm_heap_barrier(heap, &turned->object.cell, turned->object.shape);
+	vm_heap_barrier_value(heap, &turned->object.cell, turned->target);
+	vm_heap_barrier_value(heap, &turned->object.cell, turned->handler);
+	vm_no_gc_end(heap);
+	error = 0;
+
+cleanup:
+	/* The old cell holds the target and the handler now, or nothing changed. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: realm->global is the new cell, realm->shown the Proxy. */
 	return 0;
 }
 

@@ -1005,7 +1005,7 @@ js_run_script_source(
 	if ((how & JS_PARSE_MODULE) != 0U)
 		status = vm_call(realm, vm_value_cell(function), VM_VALUE_UNDEFINED, NULL, 0, result);
 	else
-		status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, result);
+		status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->shown), NULL, 0, result);
 	if (status != 0)
 		return status;
 

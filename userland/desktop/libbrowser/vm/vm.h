@@ -1048,6 +1048,10 @@ struct vm_realm {
 	vm_tracer host_trace;
 	void (*host_release)(void *context);
 	struct vm_object *global;
+	/* The cell scripts are given as this realm's global: the global itself until vm_realm_give_over. */
+	struct vm_object *shown;
+	/* An object no script sees that names the realm, by which records kept for this window find it. */
+	struct vm_object *anchor;
 	struct vm_object *object_prototype;
 	struct vm_object *function_prototype;
 	struct vm_object *array_prototype;

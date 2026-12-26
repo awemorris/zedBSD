@@ -67,6 +67,7 @@ static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_v
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct bind_window *remote_local(struct bind_window *window, uint64_t number);
+static struct bind_window *remote_child_owner(struct dom_element *element);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
@@ -532,10 +533,10 @@ bind_remote_trace(
 }
 
 /*
- * Gives the proxy of the frame of another agent an iframe element of the
- * viewer's agent shows: the one the element keeps, made the first time by
- * the element's document's window.  Reports 0 (null when the element shows
- * no such frame), or why not.
+ * Gives what a viewer sees an iframe element that shows a frame of another
+ * agent as: the window the element's scripts kept, when the viewer may reach
+ * the element's document, else the element's proxy of that frame.  Reports 0
+ * (null when the element shows no such frame), or why not.
  */
 int
 bind_remote_child(
@@ -544,15 +545,51 @@ bind_remote_child(
 	vm_value *result)
 {
 	struct bind_window *owner;
+	int reachable;
+	int status;
+
+	/* An element that shows no frame of another agent has none. */
+	*result = VM_VALUE_NULL;
+	owner = remote_child_owner(element);
+	if (owner == NULL)
+		return 0;
+
+	/* A window the element's scripts kept is given only to a viewer that reaches the element's document. */
+	reachable = 0;
+	if (element->frame_window != NULL && viewer != NULL)
+		reachable = bind_window_reachable(viewer, owner);
+	if (reachable) {
+		*result = vm_value_cell(element->frame_window);
+		return 0;
+	}
+
+	/* Everyone else gets the element's proxy of the frame. */
+	status = bind_remote_child_own(element, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the frame as the viewer sees it. */
+	return 0;
+}
+
+/*
+ * Gives the proxy of the frame of another agent an iframe element shows: the
+ * one the element keeps, made the first time by the element's document's
+ * window.  Reports 0 (null when the element shows no such frame), or why not.
+ */
+int
+bind_remote_child_own(
+	struct dom_element *element,
+	vm_value *result)
+{
+	struct bind_window *owner;
 	uint64_t frame;
 	int status;
 
-	UNUSED_PARAMETER(viewer);
-
 	/* The element's frame, by its number. */
 	*result = VM_VALUE_NULL;
-	owner = element->node.document->view;
-	if (owner == NULL || owner->detached || owner->host.remote == NULL || element->frame_remote == NULL)
+	owner = remote_child_owner(element);
+	if (owner == NULL)
 		return 0;
 	if (element->frame_proxy != NULL) {
 		*result = vm_value_cell(element->frame_proxy);
@@ -1463,6 +1500,22 @@ remote_blocked(
 	message = js_builtin_callee(realm)->data;
 	status = bind_dom_exception(window, name, (struct vm_string *)vm_value_as_cell(message), result);
 	return status;
+}
+
+/* The window of the document of an element that shows a frame of another agent (NULL when it shows none). */
+static struct bind_window *
+remote_child_owner(
+	struct dom_element *element)
+{
+	struct bind_window *owner;
+
+	/* The element's document makes and keeps the proxy, while it can. */
+	owner = element->node.document->view;
+	if (owner == NULL || owner->detached || owner->host.remote == NULL || element->frame_remote == NULL)
+		return NULL;
+
+	/* Succeeded: the element's document's window. */
+	return owner;
 }
 
 /* Makes a proxy of a window of another agent in a window's heap (the prelude run first). */

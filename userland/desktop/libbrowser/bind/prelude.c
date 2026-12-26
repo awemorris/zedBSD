@@ -195,6 +195,8 @@ static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_
 static int prelude_javascript_url_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_holds(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_remote(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4103,7 +4105,93 @@ prelude_frame_global(
 
 	UNUSED_PARAMETER(this_value);
 	child = prelude_frame_window(realm, args, count);
-	*result = child != NULL && !child->detached ? vm_value_cell(child->realm->global) : VM_VALUE_NULL;
+	*result = child != NULL && !child->detached ? vm_value_cell(child->realm->shown) : VM_VALUE_NULL;
+	return 0;
+}
+
+/*
+ * frameHolds(element, window): whether window is still what an element of this window's document gives its scripts as
+ * its frame's window: the window kept for it or its proxy.  False for anything else, and once this window is gone.
+ */
+static int
+prelude_frame_holds(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *node;
+	struct vm_cell *cell;
+	vm_value element_value;
+	vm_value window_value;
+
+	/* Nothing is held unless the element below says so. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The element of this document and the window asked about. */
+	element_value = js_argument(args, count, 0);
+	window_value = js_argument(args, count, 1);
+	if (!vm_value_is_object(element_value) || !vm_value_is_object(window_value))
+		return 0;
+	node = bind_node_of(element_value);
+	if (node == NULL || node->type != DOM_ELEMENT || node->document != window->document)
+		return 0;
+
+	/* The element forgets both when it leaves its document. */
+	element = (struct dom_element *)node;
+	cell = vm_value_as_cell(window_value);
+	if (cell == element->frame_window || cell == element->frame_proxy)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is reported. */
+	return 0;
+}
+
+/*
+ * frameRemote(element): the proxy of the frame of another agent an iframe element of this window's document shows,
+ * undefined when it shows none, or null when it shows one whose proxy cannot be made.
+ */
+static int
+prelude_frame_remote(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *node;
+	vm_value element_value;
+	int status;
+
+	/* Only an iframe of this window's document can show one. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	element_value = js_argument(args, count, 0);
+	if (window == NULL || !vm_value_is_object(element_value))
+		return 0;
+	node = bind_node_of(element_value);
+	if (node == NULL || node->document != window->document || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME))
+		return 0;
+	element = (struct dom_element *)node;
+	if (element->frame_remote == NULL)
+		return 0;
+
+	/* The element's proxy of that frame, made now if it has none. */
+	status = bind_remote_child_own(element, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the proxy, or null. */
 	return 0;
 }
 
@@ -11737,6 +11825,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameGlobal", 1, prelude_frame_global, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameGlobal", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameHolds", 2, prelude_frame_holds, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameHolds", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameRemote", 1, prelude_frame_remote, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameRemote", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameWindowMade", 1, prelude_frame_window_made, NULL, &function);
 	if (status == 0)

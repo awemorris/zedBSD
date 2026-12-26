@@ -203,7 +203,7 @@ bind_window_view(
 	/* Nothing is shown unless a rule below shows it: the target's own global goes only to a window that may reach it. */
 	*result = VM_VALUE_NULL;
 	if (viewer == target) {
-		*result = vm_value_cell(target->realm->global);
+		*result = vm_value_cell(target->realm->shown);
 		return 0;
 	}
 
@@ -218,6 +218,13 @@ bind_window_view(
 	owner = target->frame != NULL ? target->frame->node.document->view : NULL;
 	if (owner != NULL && !owner->detached && owner->frame_proxy_maker != NULL && bind_window_reachable(viewer, owner) &&
 	    !bind_window_reachable(owner, target)) {
+		/* A window the element's scripts kept goes on following the frame. */
+		if (target->frame->frame_window != NULL) {
+			*result = vm_value_cell(target->frame->frame_window);
+			return 0;
+		}
+
+		/* Else the element's one proxy, once it is made. */
 		if (target->frame->frame_proxy != NULL) {
 			*result = vm_value_cell(target->frame->frame_proxy);
 			return 0;
@@ -248,13 +255,13 @@ bind_window_view(
 
 	/* A window of another origin (or of an opaque one) is seen only through a restricted view. */
 	if (bind_window_reachable(viewer, target)) {
-		*result = vm_value_cell(target->realm->global);
+		*result = vm_value_cell(target->realm->shown);
 		return 0;
 	}
 	if (viewer->window_wrapper == NULL)
 		return frame_view_refused(realm);
 	call_realm = viewer->realm;
-	argument = vm_value_cell(target->realm->global);
+	argument = vm_value_cell(target->realm->shown);
 	status = vm_call(call_realm, vm_value_cell(viewer->window_wrapper), VM_VALUE_UNDEFINED, &argument, 1, result);
 	if (status == VM_THROWN) {
 		call_realm->exception = VM_VALUE_UNDEFINED;
@@ -276,7 +283,7 @@ frame_view_valid(
 	vm_value value,
 	struct bind_window *target)
 {
-	return vm_value_is_object(value) && value != vm_value_cell(target->realm->global);
+	return vm_value_is_object(value) && value != vm_value_cell(target->realm->shown);
 }
 
 /* Throws what a script sees when its window may not be shown the other (in the realm of the script that asked). */
@@ -1236,7 +1243,7 @@ bind_frame_self(
 	status = frame_window_this(realm, this_value, &window);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(window->realm->global);
+	*result = vm_value_cell(window->realm->shown);
 
 	/* Succeeded: the receiver's frames identity is reported. */
 	return 0;
@@ -2343,6 +2350,7 @@ frame_remove_subtree(
 			element->frame_listeners = NULL;
 			element->frame_listeners_origin = NULL;
 			element->frame_proxy = NULL;
+			element->frame_window = NULL;
 			element->frame_refused = 0;
 			element->frame_name = NULL;
 			element->frame_named = 0;
