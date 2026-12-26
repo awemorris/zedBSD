@@ -35,6 +35,9 @@
 #define AUDIOD_POLL_MAX		68U
 #define AUDIOD_CLIENT_MAX	64U
 
+/* The most streams one client has at a time. */
+#define AUDIOD_STREAMS_MAX	32U
+
 /* The connections kept for root and the Bluetooth daemon: others take at most the rest. */
 #define AUDIOD_CLIENT_RESERVED	8U
 
@@ -766,9 +769,17 @@ create_stream(
 	struct audiod_shm_header *shm;
 	uint32_t capacity;
 	uint32_t period;
+	unsigned count;
 	size_t bytes;
 	void *memory;
 	int error;
+
+	/* Refuses one more than a client has. */
+	count = 0U;
+	for (stream = client->streams; stream != NULL; stream = stream->next)
+		count++;
+	if (count >= AUDIOD_STREAMS_MAX)
+		return ENOMEM;
 
 	/* Refuses what audiod cannot convert. */
 	if (request->direction > AUDIOD_CAPTURE ||
