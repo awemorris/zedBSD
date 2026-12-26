@@ -10,6 +10,8 @@
 # tools that write and check the card are part of lumiere-gpu (fw/mp1-*).  A
 # build takes the files lumiere-gpu.sha256 lists from one commit of it, checks
 # every SHA-256, and keeps them in a cache; after that no network is needed.
+# Every build that uses them checks the cache's contents again, and takes a
+# file that is missing or differs anew.
 #
 # MP1_LUMIERE_TREE names a checkout or a copy of lumiere-gpu to take them from
 # instead of GitHub; they are checked the same way, and a git work tree that
@@ -30,13 +32,31 @@ MP1_LUMIERE_CACHE_ROOT ?= build/sources/firmware/lumiere-gpu
 MP1_LUMIERE_TREE ?=
 MP1_LUMIERE_UNVERIFIED ?=
 
+# The files of the source are named by their paths, so the cache's directory is
+# one word with no blank at either end: the letters around it keep those blanks.
+ifneq ($(words x$(MP1_LUMIERE_CACHE_ROOT)x)$(words $(MP1_LUMIERE_CACHE_ROOT)),11)
+$(error mp1: MP1_LUMIERE_CACHE_ROOT must be one path without spaces, not "$(MP1_LUMIERE_CACHE_ROOT)"; give such a directory, or leave it out)
+endif
+
+# The source is read from the tree itself when it is not verified, and from the
+# cache of the commit otherwise.
 ifneq ($(MP1_LUMIERE_UNVERIFIED),)
+
+# Only y asks for a build without the check.
 ifneq ($(MP1_LUMIERE_UNVERIFIED),y)
 $(error mp1: MP1_LUMIERE_UNVERIFIED is y or empty)
 endif
+
+# Such a build reads a tree, which has to be named.
 ifeq ($(MP1_LUMIERE_TREE),)
 $(error mp1: MP1_LUMIERE_UNVERIFIED=y needs MP1_LUMIERE_TREE)
 endif
+
+# Its files are named by their paths as well.
+ifneq ($(words x$(MP1_LUMIERE_TREE)x),1)
+$(error mp1: with MP1_LUMIERE_UNVERIFIED=y, MP1_LUMIERE_TREE must be one path without spaces, not "$(MP1_LUMIERE_TREE)"; reach the tree by such a path, for example through a symbolic link)
+endif
+
 override MP1_LUMIERE_DIR := $(abspath $(MP1_LUMIERE_TREE))
 else
 override MP1_LUMIERE_DIR := $(MP1_LUMIERE_CACHE_ROOT)/$(MP1_LUMIERE_REVISION)
@@ -55,6 +75,7 @@ override MP1_LUMIERE_STAMP := $(BUILD)/.mp1-lumiere-source
 .PHONY: FORCE_MP1_LUMIERE_SOURCE
 FORCE_MP1_LUMIERE_SOURCE:
 $(MP1_LUMIERE_STAMP): FORCE_MP1_LUMIERE_SOURCE
+# A tree that is built from without the check is looked for and announced.
 ifeq ($(MP1_LUMIERE_UNVERIFIED),y)
 	@test -d '$(MP1_LUMIERE_TREE)/fw/mp1-bootloader' || { echo "mp1: MP1_LUMIERE_TREE=$(MP1_LUMIERE_TREE) has no fw/mp1-bootloader. Give a checkout of lumiere-gpu, or leave MP1_LUMIERE_TREE out to fetch commit $(MP1_LUMIERE_REVISION)." >&2; exit 1; }
 	@echo 'mp1: building lumiere-gpu from $(MP1_LUMIERE_TREE), not verified'
@@ -63,16 +84,23 @@ endif
 	@printf '%s\n' '$(MP1_LUMIERE_DIR)' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
+# The files are used as the tree has them, or from the cache once it is checked.
 ifeq ($(MP1_LUMIERE_UNVERIFIED),y)
 $(MP1_LUMIERE_PATHS): | $(MP1_LUMIERE_STAMP) ;
 else
 $(MP1_LUMIERE_PATHS): | $(MP1_LUMIERE_DIR)/.verified ;
 
-# The files are gathered in a temporary directory and enter the cache only when
-# every one of them has its SHA-256.
-$(MP1_LUMIERE_DIR)/.verified: $(MP1_LUMIERE_LIST)
+# Every build that uses the source checks the cache by its contents, not its
+# times.  A cache that holds the listed contents is left as it is, so nothing is
+# built again.  Otherwise the files are gathered in a temporary directory, and
+# only when every one of them has its SHA-256, those that differ enter the cache.
+$(MP1_LUMIERE_DIR)/.verified: FORCE_MP1_LUMIERE_SOURCE
 	@mkdir -p $(dir $@)
 	@set -eu; \
+	if (cd '$(MP1_LUMIERE_DIR)' && LC_ALL=C sha256sum -c --quiet '$(abspath $(MP1_LUMIERE_LIST))') >/dev/null 2>&1; then \
+		test -f '$@' || touch '$@'; \
+		exit 0; \
+	fi; \
 	tmp='$(MP1_LUMIERE_DIR)'.tmp.$$$$; \
 	tree='$(MP1_LUMIERE_TREE)'; \
 	trap 'rm -rf "$$tmp"' EXIT; \
@@ -101,10 +129,12 @@ $(MP1_LUMIERE_DIR)/.verified: $(MP1_LUMIERE_LIST)
 		exit 1; \
 	fi; \
 	for file in $(MP1_LUMIERE_FILES); do \
-		mkdir -p '$(MP1_LUMIERE_DIR)'/"$$(dirname "$$file")"; \
-		mv -f "$$tmp/$$file" '$(MP1_LUMIERE_DIR)'/"$$file"; \
-	done
-	@touch $@
+		if ! cmp -s "$$tmp/$$file" '$(MP1_LUMIERE_DIR)'/"$$file"; then \
+			mkdir -p '$(MP1_LUMIERE_DIR)'/"$$(dirname "$$file")"; \
+			mv -f "$$tmp/$$file" '$(MP1_LUMIERE_DIR)'/"$$file"; \
+		fi; \
+	done; \
+	touch '$@'
 endif
 
 .PHONY: download mp1-lumiere
