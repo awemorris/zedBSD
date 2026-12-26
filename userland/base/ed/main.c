@@ -1026,7 +1026,7 @@ editor_error(
 	editor->error = 1;
 }
 
-/* Supports the read input lines operation. */
+/* Reads input lines for a, i, or c until a lone dot or end of file. */
 static int
 read_input_lines(
 	struct editor *editor,
@@ -1036,13 +1036,14 @@ read_input_lines(
 	char *line;
 	size_t capacity;
 	long length;
+	int status;
 
 	line = NULL;
 	capacity = 0;
 
-	/* Process each remaining element. */
+	/* Reads and inserts each input line until a lone dot or EOF. */
 	while ((length = command_read_line(stream, &line, &capacity)) > 0) {
-		/* Checks the current data length. */
+		/* Strips the line terminator before storing the payload bytes. */
 		if (length != 0 && line[length - 1] == '\n')
 			line[--length] = '\0';
 
@@ -1051,12 +1052,17 @@ read_input_lines(
 			break;
 
 		/* Inserts the line with its exact byte length, preserving NULs. */
-		if (ed_buffer_insert(&editor->buffer, position++, line, (size_t)length) != 0) {
+		status = ed_buffer_insert(&editor->buffer,
+					  position++,
+					  line,
+					  (size_t)length);
+		if (status != 0) {
 			free(line);
-
-			/* Reports operation failure. */
 			return -1;
 		}
+
+		/* The line stays in the buffer even if a later input line fails. */
+		editor->modified = 1;
 	}
 	free(line);
 
@@ -1064,8 +1070,12 @@ read_input_lines(
 	if (length == 0)
 		clearerr(stream);
 
-	/* Returns the computed result. */
-	return length < 0 ? -1 : 0;
+	/* Reports a read error from the command stream. */
+	if (length < 0)
+		return -1;
+
+	/* Succeeded: input mode ended cleanly. */
+	return 0;
 }
 
 /* Writes the inclusive range [first, last] to standard output, optionally numbered. */
@@ -1204,12 +1214,13 @@ substitute_range(
 		if (status < 0)
 			break;
 
-		/* Checks the operation status. */
+		/* Marks the buffer modified as soon as a line changes. */
 		if (status > 0) {
 			changed = 1;
 			last_changed = index;
+			editor->modified = 1;
 
-			/* Handles a failed print range operation. */
+			/* Prints the substituted line when the p flag was given. */
 			if (print &&
 			    print_range(editor, index, index, 0) != 0) {
 				status = -1;
