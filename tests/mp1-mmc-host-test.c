@@ -251,6 +251,9 @@ static int status_looked;
 static unsigned drop_starts;
 static int absent_status;
 
+/* A status that a stopped controller keeps giving; 0 for none. */
+static uint32_t stuck_status;
+
 /* What was seen. */
 static struct event events[256];
 static unsigned event_count;
@@ -1151,6 +1154,8 @@ kern_mmio_read32(
 		status_looked = 1;
 		if (absent_status)
 			return 0xffffffffU;
+		if (stuck_status != 0)
+			return stuck_status;
 		return status_register();
 	case 0x1c:
 		return sim.irq_status;
@@ -2626,6 +2631,45 @@ scenario_pulled(
 	check(engine_empty(), "with a clean engine");
 }
 
+/* A controller that stops with its busy bits set fails every wait: nothing succeeds. */
+static void
+scenario_stuck_controller(
+	void)
+{
+	static const uint32_t stuck[] = {
+		/* Command and data busy with empty FIFOs, without and with command done. */
+		0x1403U,
+		0x140bU,
+	};
+	static uint8_t data[512];
+	struct drv_sd_command command;
+	unsigned received;
+	unsigned index;
+	int error;
+
+	(void)attach_board();
+	received = card.received[12] + card.received[13] + card.received[17] + card.received[24];
+	for (index = 0; index < 2U; index++) {
+		stuck_status = stuck[index];
+		error = plain(&command, 13U, card.rca << 16, DRV_SD_RESPONSE_SHORT);
+		check(error == EIO && command.fault == DRV_SD_FAULT_HOST, "CMD13 fails");
+		error = plain(&command, 12U, 0, DRV_SD_RESPONSE_BUSY);
+		check(error == EIO && command.fault == DRV_SD_FAULT_HOST, "CMD12 fails");
+		error = send(&command, 24U, 200U, DRV_SD_RESPONSE_SHORT, data, 512U, 1U, 1);
+		check(error == EIO && command.fault == DRV_SD_FAULT_HOST, "a write fails");
+		error = send(&command, 17U, 200U, DRV_SD_RESPONSE_SHORT, data, 512U, 1U, 0);
+		check(error == EIO && command.fault == DRV_SD_FAULT_HOST, "a read fails");
+		error = mp1_mmc_ops.reset(&mp1_mmc_state);
+		check(error == EIO, "a reset fails");
+	}
+	check(card.received[12] + card.received[13] + card.received[17] + card.received[24] == received,
+	      "and no command is started");
+
+	stuck_status = 0;
+	error = mp1_mmc_ops.reset(&mp1_mmc_state);
+	check(error == 0, "a controller that runs again is reset");
+}
+
 static void
 scenario_busy_timeout(
 	void)
@@ -2832,6 +2876,7 @@ static const struct {
 	{ "never-ready", scenario_never_ready },
 	{ "no-block-data", scenario_no_block_data },
 	{ "pulled", scenario_pulled },
+	{ "stuck-controller", scenario_stuck_controller },
 	{ "busy-timeout", scenario_busy_timeout },
 	{ "data-timeout", scenario_data_timeout },
 	{ "early-data", scenario_early_data },
