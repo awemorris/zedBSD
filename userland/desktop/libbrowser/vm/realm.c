@@ -21,6 +21,7 @@
 #include "vm/internal.h"
 #include "base/os-system.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -73,6 +74,7 @@ static int realm_define_value(struct vm_realm *realm, const char *name, vm_value
 static void realm_report_rejections(struct vm_realm *realm, vm_job_report report, void *context);
 static struct vm_realm *realm_callable_realm(vm_value value, struct vm_realm *fallback);
 static struct vm_realm *realm_job_owner(struct vm_realm *realm, vm_value callback);
+static int realm_run_jobs(struct vm_cover cover, struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 static void realm_jobs_drop(struct vm_heap *heap);
 static void realm_jobs_forget(struct vm_realm *realm);
 static int realm_make_symbols(struct vm_realm *realm);
@@ -122,9 +124,16 @@ void
 vm_realm_destroy(
 	struct vm_realm *realm)
 {
+	struct vm_heap *heap;
+
 	/* A missing realm has no resources; the heap owns every managed realm. */
 	if (realm == NULL || realm->managed)
 		return;
+
+	/* A heap that shares its agent with none, and runs nothing, has no call from C code left in the counts. */
+	heap = realm->heap;
+	if (heap->agent == &heap->own_agent && heap->running == NULL && heap->native_depth == 0U)
+		assert(heap->agent->calls == 0U && heap->agent->uncovered == 0U);
 
 	/* The agent's queue no longer refers to it. */
 	vm_jobs_retire(realm);
@@ -357,6 +366,7 @@ vm_jobs_init(
 	heap->running = NULL;
 	heap->incumbent = NULL;
 	heap->incumbent_floor = NULL;
+	heap->head.incumbent_saved = NULL;
 }
 
 /*
@@ -379,6 +389,7 @@ void
 vm_jobs_trace(
 	struct vm_heap *heap)
 {
+	struct vm_incumbent_saved *saved;
 	struct vm_realm **listed;
 	struct vm_job *job;
 	size_t index;
@@ -397,6 +408,12 @@ vm_jobs_trace(
 	/* The incumbent of the callback that runs now, whose registration may be gone (a once listener, a timeout off its queue). */
 	if (heap->incumbent != NULL && heap->incumbent->managed)
 		vm_heap_mark(heap, &heap->incumbent->cell);
+
+	/* Those set aside for it, which come back when it ends. */
+	for (saved = heap->head.incumbent_saved; saved != NULL; saved = saved->outer) {
+		if (saved->incumbent != NULL && saved->incumbent->managed)
+			vm_heap_mark(heap, &saved->incumbent->cell);
+	}
 
 	/* The realms whose rejections the end of the checkpoint reports. */
 	for (index = 0; index < heap->rejecting.count; index++) {
@@ -500,9 +517,16 @@ static void
 realm_jobs_forget(
 	struct vm_realm *realm)
 {
+	struct vm_incumbent_saved *saved;
 	struct vm_realm **listed;
 	struct vm_job *job;
 	size_t index;
+
+	/* No incumbent that was set aside is the realm, which the collector would look at. */
+	for (saved = realm->heap->head.incumbent_saved; saved != NULL; saved = saved->outer) {
+		if (saved->incumbent == realm)
+			saved->incumbent = NULL;
+	}
 
 	/* No job names the realm any more (its own jobs were dropped, the others run elsewhere). */
 	for (index = 0; index < realm->heap->jobs.count; index++) {
@@ -589,7 +613,8 @@ vm_jobs_add_rejection(
 /*
  * Begins a callback that a script registered (a job, a timer, an event listener): the realm of that script is
  * the incumbent while no page's script runs in the callback (HTML's prepare to run a callback).  What it replaces
- * goes to *saved, which vm_incumbent_leave puts back when the callback ends.
+ * goes to *saved, which vm_incumbent_leave puts back when the callback ends.  The collector keeps what is there
+ * until then, so the caller does not return in between.
  */
 void
 vm_incumbent_enter(
@@ -601,14 +626,23 @@ vm_incumbent_enter(
 	saved->floor = heap->incumbent_floor;
 	heap->incumbent = incumbent;
 	heap->incumbent_floor = heap->running;
+
+	/* The collector finds it by the chain. */
+	saved->outer = heap->head.incumbent_saved;
+	heap->head.incumbent_saved = saved;
 }
 
-/* Ends a callback begun by vm_incumbent_enter. */
+/* Ends a callback begun by vm_incumbent_enter, the last one that has not ended. */
 void
 vm_incumbent_leave(
 	struct vm_heap *heap,
 	const struct vm_incumbent_saved *saved)
 {
+	/* One that ended by another way out would leave the address of a variable that is gone. */
+	assert(heap->head.incumbent_saved == saved);
+
+	/* The realm of before, which the heap itself keeps again. */
+	heap->head.incumbent_saved = saved->outer;
 	heap->incumbent = saved->incumbent;
 	heap->incumbent_floor = saved->floor;
 }
@@ -627,6 +661,41 @@ vm_incumbent_leave(
  */
 int
 vm_run_jobs(
+	struct vm_realm *realm,
+	vm_job_report report,
+	vm_job_failure failure,
+	void *context)
+{
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = realm_run_jobs(VM_COVER_NONE, realm, report, failure, context);
+	return status;
+}
+
+/*
+ * Runs the microtask checkpoint as vm_run_jobs does, for C code that has a
+ * cover (vm/gc.h).  A promise's job runs without it.
+ */
+int
+vm_run_jobs_covered(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	vm_job_report report,
+	vm_job_failure failure,
+	void *context)
+{
+	int status;
+
+	/* The cover is the caller's. */
+	status = realm_run_jobs(cover, realm, report, failure, context);
+	return status;
+}
+
+/* Runs the microtask checkpoint, each function of it with the cover. */
+static int
+realm_run_jobs(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_job_report report,
 	vm_job_failure failure,
@@ -704,7 +773,7 @@ vm_run_jobs(
 		if (is_promise_job) {
 			status = vm_promise_run_job(owner, callback, argument);
 		} else {
-			status = vm_function_call(owner, &callback, &vm_undefined_slot, &argument, 1, &ignored);
+			status = vm_function_call_covered(cover, owner, &callback, &vm_undefined_slot, &argument, 1, &ignored);
 		}
 		vm_incumbent_leave(heap, &saved);
 

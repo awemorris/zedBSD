@@ -32,6 +32,10 @@
  * out anew after it.  A cell is therefore never known by its address: two
  * values are the same object when vm_same_object says so.
  *
+ * A cell that is never moved is kept by its address, and C code that holds
+ * one over a call of a script in no pinned slot has to be waited for before
+ * it can be freed.  The engine counts such C code (struct vm_cover).
+ *
  * A comment "gc-lint: RULE NAME reason" says why its line, or the line below
  * it, is right although what it does with NAME (the variable, or another name
  * that the checker's message gives) does not keep that rule.  gc-lint is a
@@ -91,6 +95,35 @@ struct vm_pin_entry {
 	size_t count;
 };
 
+/*
+ * A cover: the word of the C code that runs now, from where its stretch
+ * began (struct vm_segment) to where it calls a script, that every cell that
+ * is never moved and that it uses after the call is in a pinned slot
+ * (vm_keep).  It is handed from function to function as an argument and is
+ * never stored; a function that does not take one ends it, for what it calls
+ * is given none.  segment is the number of the stretch it is good for.
+ *
+ * A call that is given no cover, or one of another stretch (a script or a
+ * native was entered since, or that stretch ended), is counted in the agent
+ * for as long as it runs.  So a cover that is forgotten makes cells wait,
+ * and never frees one too early.
+ */
+struct vm_cover {
+	struct vm_agent *agent;
+	uint64_t segment;
+};
+
+/* No cover: what a function that gives no word hands to one that takes a cover. */
+#define VM_COVER_NONE	((struct vm_cover){ NULL, 0U })
+
+/* What a counted call changes in the agent, to be put back when it returns (vm_segment_leave). */
+struct vm_segment_call {
+	struct vm_segment *segment;
+	uint32_t calls;
+	uint32_t uncovered;
+	uint32_t added;
+};
+
 /* The cells whose layout only the engine's own files have (vm/bytecode.h, vm/internal.h). */
 struct vm_generator;
 struct vm_promise;
@@ -131,6 +164,42 @@ void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
  */
 void vm_no_gc_begin(struct vm_heap *heap);
 void vm_no_gc_end(struct vm_heap *heap);
+
+/*
+ * The covers of what may give one (agent.c).
+ *
+ * A native asks as it begins, with its own name: the cover is good until it
+ * returns.  A native that C code called by its name, not through the engine,
+ * gets none.
+ *
+ * A piece of the host's work (a timer, an event, a part of a round of the
+ * program's loop) asks for one as it begins and gives it back as it ends, on
+ * the thread that runs the heap's scripts and with none running; begun inside
+ * another piece of work, or under a script, it gets none, and what it gives
+ * back then changes nothing.  Such a piece is never around a wait that lets
+ * another thread run the agent's scripts.
+ */
+struct vm_cover vm_cover_native(struct vm_realm *realm, vm_native self);
+struct vm_cover vm_cover_task_begin(struct vm_heap *heap);
+void vm_cover_task_end(struct vm_heap *heap, struct vm_cover cover);
+void vm_cover_task_check(const struct vm_agent *agent);
+
+/*
+ * The calls of vm/core.h, vm/vm.h and js/js.h with a cover first.
+ *
+ * What is called and its this (the callee, the constructor, new_target, the
+ * array) and the arguments are in slots that stay, whatever the script frees:
+ * a pinned variable, a register of a script, the arguments the caller was
+ * itself given, or a slot it was itself given.  They are never a field of a
+ * cell, of an object's body or of a realm.  The first three are macros like
+ * those of vm/core.h.
+ */
+#define vm_function_call_covered(cover, ...)		vm_function_call_from((cover), __func__, __VA_ARGS__)
+#define vm_function_construct_covered(cover, ...)	vm_function_construct_from((cover), __func__, __VA_ARGS__)
+#define vm_function_call_array_covered(cover, ...)	vm_function_call_array_from((cover), __func__, __VA_ARGS__)
+int vm_generator_resume_covered(struct vm_cover cover, struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
+int vm_generator_continue_covered(struct vm_cover cover, struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
+int vm_run_jobs_covered(struct vm_cover cover, struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 
 /* The three values of a descriptor are one run of slots (vm_pin_descriptor). */
 _Static_assert(offsetof(struct vm_descriptor, getter) == offsetof(struct vm_descriptor, value) + sizeof(vm_value) &&
@@ -243,6 +312,86 @@ vm_pin_descriptor(
 {
 	/* The value, the getter and the setter, as one entry of the stack. */
 	vm_pin_local_values(heap, &descriptor->value, 3U);
+}
+
+/*
+ * Tells whether a cover is that of the stretch of C code that runs now.
+ */
+static PORTABLE_ALWAYS_INLINE int
+vm_cover_holds(
+	const struct vm_agent *agent,
+	struct vm_cover cover)
+{
+	/* No cover at all: a stretch nobody asked a cover of has the number 0 too, so this comes first. */
+	if (cover.segment == 0U)
+		return 0;
+
+	/* A script runs above the stretch the cover is of. */
+	if (agent->segment == NULL)
+		return 0;
+
+	/* One of another agent, or of a stretch that ended or that lies below another. */
+	if (cover.agent != agent || cover.segment != agent->segment->number)
+		return 0;
+
+	/* It is this stretch's. */
+	return 1;
+}
+
+/*
+ * Counts a call from C code to a script or a native as it begins, with the
+ * cover it was given, and the name of the function that calls.  No stretch
+ * of C code runs until something begins one above it.
+ */
+static PORTABLE_ALWAYS_INLINE void
+vm_segment_enter(
+	struct vm_agent *agent,
+	struct vm_cover cover,
+	const char *name,
+	struct vm_segment_call *call)
+{
+	int holds;
+
+	/* As it is now. */
+	call->segment = agent->segment;
+	call->calls = agent->calls;
+	call->uncovered = agent->uncovered;
+	call->added = 0U;
+
+	/* Without a cover it is waited for, and the first one is known by name. */
+	holds = vm_cover_holds(agent, cover);
+	if (!holds) {
+		if (agent->uncovered == 0U)
+			agent->blocker = name;
+		agent->uncovered++;
+		call->added = 1U;
+	}
+
+#ifndef NDEBUG
+	/* The word of a piece of the host's work is good on its own thread alone. */
+	if (holds && agent->segment == &agent->task_segment)
+		vm_cover_task_check(agent);
+#endif
+
+	/* A script or a native begins. */
+	agent->calls++;
+	agent->segment = NULL;
+}
+
+/* Ends a call that vm_segment_enter counted: the stretch of C code that made it goes on. */
+static PORTABLE_ALWAYS_INLINE void
+vm_segment_leave(
+	struct vm_agent *agent,
+	const struct vm_segment_call *call)
+{
+	/* Whatever ran in it ended all the calls it made. */
+	assert(agent->calls == call->calls + 1U);
+	assert(agent->uncovered == call->uncovered + call->added);
+
+	/* The counts, and the stretch, as they were. */
+	agent->calls--;
+	agent->uncovered -= call->added;
+	agent->segment = call->segment;
 }
 
 /* Visits a slot: its cell, if it holds one, is kept, and the slot has the cell's address after the collection. */
