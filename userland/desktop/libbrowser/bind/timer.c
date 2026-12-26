@@ -1518,6 +1518,7 @@ timer_run_frame(
 	size_t index;
 	void *unit;
 	double effective;
+	double frame_now;
 	int internal;
 	int eligible;
 	int stopped;
@@ -1641,6 +1642,13 @@ timer_run_frame(
 	if (window->scroll_motion_wanted || waiting)
 		(void)bind_rendering_request(window);
 	window->rendering_active = 1;
+
+	/* Keep the frame's timestamp at least at the monotonic time scripts have already observed. */
+	if (window->frame_callbacks.count != 0U) {
+		frame_now = bind_window_current_time(window);
+		if (frame_now > window->now)
+			window->now = frame_now;
+	}
 
 	/* Each callback runs as a task of its own; a cancelled one is empty. */
 	stopped = 0;
