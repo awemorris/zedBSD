@@ -1182,6 +1182,14 @@ test_copy_kinds(void)
 	CHECK(said("left an empty file"));
 	CHECK(holds("etc/sudoers", good_one));
 
+	/* The rule a new /etc/sudoers begins with is not emptied either. */
+	start();
+	editor_is("edit", ": > \"$f\"");
+	CHECK(run("", NULL, NULL, NULL) == 1);
+	CHECK(said("left an empty file"));
+	CHECK(!exists("etc/sudoers"));
+	CHECK(!exists(copy_of()));
+
 	/* A file that was empty may stay so. */
 	start();
 	sudoers_put("", 0644);
@@ -1236,6 +1244,15 @@ test_signals(void)
 	    "( sleep 1; while kill -INT $PPID 2>/dev/null; do sleep 1; done ) > /dev/null 2>&1 &");
 	CHECK(run(NULL, NULL, NULL, NULL) == 128 + SIGINT);
 	CHECK(said("What now? "));
+	CHECK(!exists(copy_of()));
+	CHECK(holds("etc/sudoers", good_one));
+
+	/* So does a quit. */
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", "printf 'nonsense\\n' > \"$f\"; "
+	    "( sleep 1; while kill -QUIT $PPID 2>/dev/null; do sleep 1; done ) > /dev/null 2>&1 &");
+	CHECK(run(NULL, NULL, NULL, NULL) == 128 + SIGQUIT);
 	CHECK(!exists(copy_of()));
 	CHECK(holds("etc/sudoers", good_one));
 

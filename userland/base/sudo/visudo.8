@@ -21,7 +21,7 @@ A right text is installed in one step, so that the file is always either the old
 .PP
 A symbolic link is followed, and the file it names is edited, or made; the link stays. A name whose links cannot be followed, or that is not a regular file, cannot be corrected by \fBvisudo\fR: \fBroot\fR removes that name and then uses \fBvisudo\fR.
 .PP
-If the editor cannot be started, or a signal ends it, the file is left as it was. Its exit status is otherwise not looked at. When it leaves an empty copy of a file that was not empty, the file is left as it was too.
+If the editor cannot be started, or a signal ends it, the file is left as it was. Its exit status is otherwise not looked at. When it leaves the copy empty and the copy did not begin empty, the file is left as it was too, or is not made.
 .SH OPTIONS
 .TP
 \fB\-c\fR

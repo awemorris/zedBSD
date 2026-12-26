@@ -22,8 +22,9 @@
  * stays.  The directory of that file is opened once and held, and the file is
  * reached through it from then on, so that a part of the path changed
  * meanwhile does not turn the edit to another file.  The file itself is
- * locked while it is edited, and read under the lock.  The text is copied to a private file of a new name, in /run/sudo for
- * root and beside the file for another, and the editor runs on the copy:
+ * locked while it is edited, and read under the lock.  The text is copied to
+ * a private file of a new name, in /run/sudo for root and beside the file for
+ * another, and the editor runs on the copy:
  * SUDO_EDITOR, VISUAL or EDITOR, split at blanks, else /usr/bin/vi.  What the
  * editor left is read once and checked, and that very text is installed: a
  * new file of the same directory renamed over the old one, so the old one or
@@ -32,7 +33,7 @@
  * copy.  /etc/sudoers becomes root's, group 0, mode 0440; another file keeps
  * its owner, group and mode.  About a wrong text the caller is asked: e edits
  * it again, x leaves the file as it was, Q installs it all the same.  An
- * empty copy of a file that was not empty is not installed.  A signal that
+ * empty copy that did not begin empty is not installed.  A signal that
  * ends visudo while the copy is there removes it first.
  *
  * The exit status is 0 when the file is as the caller asked (or the check
@@ -66,7 +67,7 @@
 #define VISUDO_ENTRY_TRIES	100U
 
 /* How many signals end visudo and remove the copy first. */
-#define VISUDO_ENDING		3U
+#define VISUDO_ENDING		4U
 
 /* The most links followed to the file. */
 #define VISUDO_LINKS_MAX	40
@@ -115,7 +116,7 @@ static volatile sig_atomic_t visudo_held_directory;
 static const char *volatile visudo_held_entry;
 
 /* The signals that end it, and how each was dealt with before. */
-static const int visudo_ending[VISUDO_ENDING] = { SIGHUP, SIGINT, SIGTERM };
+static const int visudo_ending[VISUDO_ENDING] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM };
 static struct sigaction visudo_before[VISUDO_ENDING];
 
 static void usage(void);
@@ -340,8 +341,8 @@ edit_file(
 			return 1;
 		}
 
-		/* An empty copy of a file that was not empty is an editor's failure. */
-		if (file.exists && file.original.length != 0U && text.length == 0U) {
+		/* An empty copy that did not begin empty is an editor's failure. */
+		if (file.original.length != 0U && text.length == 0U) {
 			fprintf(stderr, "visudo: the editor left an empty file, %s unchanged\n", name);
 			copy_remove(&file);
 			return 1;
