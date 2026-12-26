@@ -16005,16 +16005,21 @@ cascade_language_declared(
 	return NULL;
 }
 
-/* Tells which css_language a declared language is, by its primary subtag (ASCII folded). */
+/*
+ * Tells which css_language a declared language is, by its primary subtag (ASCII folded): ja, ko, and zh or zho, which may
+ * also end at an underscore.
+ */
 static int
 cascade_language_kind(
 	const struct vm_string *language)
 {
 	uint16_t first;
 	uint16_t second;
+	uint16_t third;
+	size_t end;
 
-	/* Only a two-letter primary subtag names one of the languages that choose the kanji's forms. */
-	if (language->length < 2 || (language->length > 2 && vm_string_at(language, 2) != '-'))
+	/* Only these two- and three-letter primary subtags name a language that matters here. */
+	if (language->length < 2)
 		return CSS_LANGUAGE_DEFAULT;
 	first = vm_string_at(language, 0);
 	second = vm_string_at(language, 1);
@@ -16023,11 +16028,26 @@ cascade_language_kind(
 	if (second >= 'A' && second <= 'Z')
 		second += 'a' - 'A';
 
-	/* Japanese, or Chinese and Korean. */
+	/* Chinese: zh or zho, up to the end, a hyphen or an underscore. */
+	if (first == 'z' && second == 'h') {
+		end = 2;
+		if (language->length > 2) {
+			third = vm_string_at(language, 2);
+			if (third == 'o' || third == 'O')
+				end = 3;
+		}
+		if (language->length == end || vm_string_at(language, end) == '-' || vm_string_at(language, end) == '_')
+			return CSS_LANGUAGE_CHINESE;
+		return CSS_LANGUAGE_DEFAULT;
+	}
+
+	/* Japanese and Korean: the two letters, up to the end or a hyphen. */
+	if (language->length > 2 && vm_string_at(language, 2) != '-')
+		return CSS_LANGUAGE_DEFAULT;
 	if (first == 'j' && second == 'a')
 		return CSS_LANGUAGE_JAPANESE;
-	if ((first == 'z' && second == 'h') || (first == 'k' && second == 'o'))
-		return CSS_LANGUAGE_OTHER_HAN;
+	if (first == 'k' && second == 'o')
+		return CSS_LANGUAGE_KOREAN;
 	return CSS_LANGUAGE_DEFAULT;
 }
 

@@ -2242,6 +2242,7 @@ struct layout_text_lines {
 	int wrap;
 	int anywhere;
 	int break_all;
+	int chinese;
 	size_t next;
 	int done;
 };

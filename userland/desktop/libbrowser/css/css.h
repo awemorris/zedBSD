@@ -1035,8 +1035,10 @@ enum css_language {
 	CSS_LANGUAGE_DEFAULT,
 	/* Japanese: the kanji take the Japanese forms. */
 	CSS_LANGUAGE_JAPANESE,
-	/* Chinese or Korean: the kanji take the forms of the general fallback. */
-	CSS_LANGUAGE_OTHER_HAN
+	/* Korean: the kanji take the forms of the general fallback. */
+	CSS_LANGUAGE_KOREAN,
+	/* Chinese: the kanji take the forms of the general fallback, and lines may break before a few more marks. */
+	CSS_LANGUAGE_CHINESE
 };
 
 /* The most arguments a min(), max() or clamp() keeps. */
