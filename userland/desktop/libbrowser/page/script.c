@@ -254,6 +254,21 @@ struct page_fetch_request {
 };
 
 /*
+ * The candidate script and meta elements gathered from one inserted subtree
+ * before any of them runs.
+ *
+ * No memory is allocated while count is zero, so inserting ordinary elements
+ * with no script or meta descendants never touches the heap.  Once collection
+ * finishes, items does not move again and each entry is registered as a GC
+ * root while the candidates are processed.
+ */
+struct script_inserted_list {
+	struct dom_node **items;
+	size_t count;
+	size_t capacity;
+};
+
+/*
  * The part of a URL (a NET_URL_*) each part of the window's location
  * reads, in the order of the BIND_LOCATION_* values.  The table is
  * constant for the life of the program.
@@ -411,7 +426,9 @@ static int script_document_write(void *context, const uint16_t *units, size_t le
 static int script_document_open(void *context, int *replace);
 static int script_document_stream_start(void *context, struct html_parser *parser);
 static int script_document_stream_end(void *context);
-static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node, int depth);
+static int script_inserted_push(struct script_inserted_list *list, struct dom_node *node);
+static int script_collect_inserted(struct dom_node *node, int include_meta, int depth, struct script_inserted_list *list);
+static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node);
 static int script_element_node(const struct dom_node *node);
 static int script_inert(const struct dom_node *node);
 static void script_deferred_drop(struct page_modules *m);
@@ -4877,7 +4894,7 @@ script_node_inserted(
 		if (error != 0)
 			return error;
 	}
-	error = script_walk_inserted(page, window, node, 0);
+	error = script_walk_inserted(page, window, node);
 	if (error != 0 || window == NULL)
 		return error;
 	return page_frames_inserted(page, node);
@@ -5122,54 +5139,219 @@ page_checkpoint(
 	return 0;
 }
 
-/* Prepares each unstarted script in an inserted connected subtree (window is NULL when scripting is disabled). */
+/* Appends one candidate node to the pre-collected list, growing it on demand. */
 static int
-script_walk_inserted(
-	struct page *page,
-	struct bind_window *window,
+script_inserted_push(
+	struct script_inserted_list *list,
+	struct dom_node *node)
+{
+	struct dom_node **grown;
+	size_t new_capacity;
+
+	/* Allocates or doubles the backing array only when the current capacity is full. */
+	if (list->count == list->capacity) {
+		if (list->capacity == 0U) {
+			new_capacity = 8U;
+		} else {
+			if (list->capacity > SIZE_MAX / 2U)
+				return ENOMEM;
+			new_capacity = list->capacity * 2U;
+		}
+
+		if (new_capacity > SIZE_MAX / sizeof(*list->items))
+			return ENOMEM;
+
+		grown = realloc(list->items, new_capacity * sizeof(*list->items));
+		if (grown == NULL)
+			return ENOMEM;
+
+		list->items = grown;
+		list->capacity = new_capacity;
+	}
+
+	/* Records the candidate in shadow-including tree order. */
+	list->items[list->count] = node;
+	list->count++;
+
+	/* Succeeded: the candidate is stored in the list. */
+	return 0;
+}
+
+/* Gathers unstarted script elements and HTML meta elements in shadow-including tree order. */
+static int
+script_collect_inserted(
 	struct dom_node *node,
-	int depth)
+	int include_meta,
+	int depth,
+	struct script_inserted_list *list)
 {
 	struct dom_node *child;
-	int script;
-	int connected;
+	int is_script;
+	int is_meta;
 	int error;
 
 	/* Stops at the parser's maximum nesting. */
 	if (depth > SCRIPT_INSERT_DEPTH)
 		return 0;
 
-	/* The node itself, when it is a script still in a document: one before it may have taken it out. */
-	script = script_element_node(node);
-	connected = 0;
-	if (script)
-		connected = dom_is_connected(node);
-	if (connected) {
-		error = script_prepare_dynamic(page, window, (struct dom_element *)node);
+	/* Collects unstarted script elements that are not waiting on the parser. */
+	is_script = script_element_node(node);
+	if (is_script && (node->flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) == 0U) {
+		error = script_inserted_push(list, node);
 		if (error != 0)
 			return error;
 	}
 
-	/* A meta element gives its pragma. */
-	if (window != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_META)) {
-		error = bind_csp_meta(window, (struct dom_element *)node);
-		if (error != 0)
-			return error;
+	/* Collects HTML meta elements when the document has a live window for CSP pragmas. */
+	if (include_meta) {
+		is_meta = dom_element_is(node, DOM_NS_HTML, DOM_TAG_META);
+		if (is_meta) {
+			error = script_inserted_push(list, node);
+			if (error != 0)
+				return error;
+		}
 	}
 
-	/* Then a host's shadow tree, and its descendants, in shadow-including tree order. */
+	/* Visits a host's shadow tree before its light-tree children. */
 	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
-		error = script_walk_inserted(page, window, ((struct dom_element *)node)->shadow_root, depth + 1);
-		if (error != 0)
-			return error;
-	}
-	for (child = node->first_child; child != NULL; child = child->next) {
-		error = script_walk_inserted(page, window, child, depth + 1);
+		error = script_collect_inserted(((struct dom_element *)node)->shadow_root,
+						include_meta,
+						depth + 1,
+						list);
 		if (error != 0)
 			return error;
 	}
 
-	/* Succeeded: the subtree's scripts were prepared. */
+	/* Visits each child subtree in tree order. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = script_collect_inserted(child, include_meta, depth + 1, list);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every candidate in this subtree was collected. */
+	return 0;
+}
+
+/* Prepares each unstarted script and meta in an inserted connected subtree (window is NULL when scripting is disabled). */
+static int
+script_walk_inserted(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_node *node)
+{
+	struct script_inserted_list list;
+	struct dom_document *document;
+	struct dom_node *candidate;
+	struct bind_window *active_window;
+	size_t index;
+	size_t rooted;
+	int include_meta;
+	int document_rooted;
+	int connected;
+	int is_script;
+	int is_meta;
+	int error;
+
+	/* Skips subtrees already disconnected before the walk begins. */
+	connected = dom_is_connected(node);
+	if (!connected)
+		return 0;
+
+	/* Starts with an empty candidate list so ordinary subtrees allocate nothing. */
+	list.items = NULL;
+	list.count = 0U;
+	list.capacity = 0U;
+	document = node->document;
+	rooted = 0U;
+	document_rooted = 0;
+
+	/* Meta CSP pragmas only apply when the document has a live window. */
+	include_meta = 0;
+	if (window != NULL)
+		include_meta = 1;
+
+	/* Gathers all candidate elements in shadow-including tree order before any script runs. */
+	error = script_collect_inserted(node, include_meta, 0, &list);
+	if (error != 0)
+		goto cleanup;
+
+	/* Leaves ordinary subtrees without allocating or touching the GC root list. */
+	if (list.count == 0U)
+		return 0;
+
+	/* Keeps the target document and every candidate alive across collections during execution. */
+	if (page->heap != NULL) {
+		if (document != NULL) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&document);
+			if (error != 0)
+				goto cleanup;
+			document_rooted = 1;
+		}
+
+		for (index = 0U; index < list.count; index++) {
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&list.items[index]);
+			if (error != 0)
+				goto cleanup;
+			rooted++;
+		}
+	}
+
+	/* Processes each candidate that is still connected to the original document. */
+	for (index = 0U; index < list.count; index++) {
+		candidate = list.items[index];
+
+		/* Skips candidates disconnected by an earlier script in the same insertion. */
+		connected = dom_is_connected(candidate);
+		if (!connected)
+			continue;
+
+		/* Skips candidates moved into a different document by an earlier script. */
+		if (candidate->document != document)
+			continue;
+
+		/* Stops running scripts or meta pragmas if an earlier script detached the window. */
+		active_window = window;
+		if (active_window != NULL && active_window->detached)
+			active_window = NULL;
+
+		/* Prepares an unstarted script element. */
+		is_script = script_element_node(candidate);
+		if (is_script) {
+			error = script_prepare_dynamic(page, active_window, (struct dom_element *)candidate);
+			if (error != 0)
+				goto cleanup;
+			continue;
+		}
+
+		/* Applies an HTML meta element's CSP pragma while the window is live. */
+		is_meta = dom_element_is(candidate, DOM_NS_HTML, DOM_TAG_META);
+		if (is_meta && active_window != NULL) {
+			error = bind_csp_meta(active_window, (struct dom_element *)candidate);
+			if (error != 0)
+				goto cleanup;
+		}
+	}
+
+cleanup:
+	/* Releases candidate roots in reverse order before freeing the backing array. */
+	while (rooted > 0U) {
+		rooted--;
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&list.items[rooted]);
+	}
+
+	/* Releases the target document root if it was registered. */
+	if (document_rooted)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&document);
+
+	/* Releases the candidate array allocated during collection. */
+	free(list.items);
+
+	/* Propagates collection, rooting, or script preparation failures. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every still-connected candidate in the inserted subtree was processed. */
 	return 0;
 }
 
@@ -5264,7 +5446,13 @@ script_prepare_dynamic(
 	int module;
 	int allowed;
 	int trusted;
+	int connected;
 	int error;
+
+	/* A disconnected script does not run. */
+	connected = dom_is_connected(&script->node);
+	if (!connected)
+		return 0;
 
 	/* A prepared script is never prepared again; the parser prepares the scripts it makes. */
 	if ((script->node.flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) != 0)
