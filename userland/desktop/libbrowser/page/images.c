@@ -1296,15 +1296,26 @@ images_document_governed(
 	return bind_csp_governs(window, BIND_CSP_IMG);
 }
 
-/* The same for an element's picture; an HTML <object>'s is judged by object-src (images_object_refused), not by img-src. */
+/* Bit marking a governed key that belongs to an HTML <object> rather than an img-src picture. */
+#define IMAGES_GOVERNED_OBJECT ((uint64_t)1ULL << 63)
+
+/* The same for an element's picture; an HTML <object>'s is judged by object-src and frame-src, not by img-src. */
 static uint64_t
 images_element_governed(
 	const struct page *page,
 	const struct dom_element *element)
 {
-	/* An <object>'s data is object-src's. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
+	struct bind_window *window;
+
+	/* An <object>'s data under a window policy is kept separate from <img> entries. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
+		window = element->node.document->view;
+		if (element->node.document == page->document)
+			window = page->window;
+		if (window != NULL && !window->detached && window->csp_count != 0)
+			return IMAGES_GOVERNED_OBJECT | window->number;
 		return 0;
+	}
 
 	/* Any other element's is its document's. */
 	return images_document_governed(page, element->node.document);
@@ -2862,6 +2873,7 @@ images_fetch_as(
 	int blob;
 	int given;
 	int same;
+	int object_governed;
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
@@ -2890,7 +2902,8 @@ images_fetch_as(
 	 * not see those the work holds), so it asks quietly and leaves a refused or reported one to be judged again after it.
 	 */
 	refused = 0;
-	if (governed != 0 && !given) {
+	object_governed = (governed & IMAGES_GOVERNED_OBJECT) != 0U;
+	if (governed != 0 && !object_governed && !given) {
 		error = page_image_policy(page, asker, location, NULL, inside, &refused);
 		if (error != 0)
 			return error;
@@ -2942,7 +2955,13 @@ images_fetch_as(
 	/* A governed picture's redirects are asked of the policies before they are followed. */
 	wb_buffer_init(&rules);
 	if (governed != 0 && remote && !refused) {
-		error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		if (object_governed) {
+			error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_OBJECT, &rules);
+			if (error == 0)
+				error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_FRAME, &rules);
+		} else {
+			error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		}
 		if (error != 0) {
 			wb_buffer_release(&rules);
 			images_free(image);
@@ -3020,7 +3039,7 @@ images_fetch_as(
 			    response.content_type.length, response.body.length, begun, 0);
 
 		/* A governed picture is judged by where its redirects went, or were stopped. */
-		if (governed != 0 && response.url.length != 0)
+		if (governed != 0 && !object_governed && response.url.length != 0)
 			error = images_judge_reached(image, asker != NULL ? asker : page->window, wb_buffer_string(&response.url), error);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
@@ -4040,7 +4059,7 @@ images_arrived(
 		page_resource_timing_request(image->page, image->initiator, image->location, 0, request, 0);
 
 	/* A governed picture whose redirects went elsewhere is judged by where they went, or were stopped. */
-	if (image->governed != 0) {
+	if (image->governed != 0 && (image->governed & IMAGES_GOVERNED_OBJECT) == 0U) {
 		reached = error == EPERM ? net_request_stopped(request) : NULL;
 		if (reached == NULL && response->url.length != 0)
 			reached = wb_buffer_string(&response->url);
