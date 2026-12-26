@@ -2259,6 +2259,7 @@ sema_member(
 	const struct fe_member *member;
 	const struct fe_type *type;
 	uint64_t offset;
+	unsigned quals;
 	int is_arrow;
 	int is_error;
 
@@ -2314,10 +2315,11 @@ sema_member(
 	/* A use of a member marked deprecated warns. */
 	fe_attr_note_use(ctx, member->attrs, expr->member_name, &expr->loc);
 
-	/* The member has its own type, with the qualifiers of the object it is a part of. */
+	/* The member has its own type, with the qualifiers of the object it is a part of and of the unnamed members it is inside. */
+	quals = record_type->quals | fe_record_member_quals(record_type->record, expr->member_name);
 	type = member->type;
-	if (record_type->quals != 0)
-		type = fe_type_qualified(ctx, type, record_type->quals);
+	if (quals != 0)
+		type = fe_type_qualified(ctx, type, quals);
 
 	expr->member = member;
 	expr->member_offset = offset;

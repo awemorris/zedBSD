@@ -62,6 +62,7 @@ static unsigned frame_slot_align(const struct fe_irgen *gen, unsigned align);
 static void set_parameter_slot_align(struct fe_irgen *gen, uint32_t slot, unsigned align);
 static int type_is_volatile(const struct fe_type *type);
 static int lvalue_is_volatile(const struct fe_expr *expr);
+static int member_is_volatile(const struct fe_expr *expr, const struct fe_type *record_type);
 static int is_float_type(const struct fe_type *type);
 static enum ir_ext ext_of(struct fe_ctx *ctx, const struct fe_type *type);
 static enum zc_fp_format format_of(struct fe_ctx *ctx, const struct fe_type *type);
@@ -1236,6 +1237,30 @@ type_is_volatile(
 	return 0;
 }
 
+/* Tells whether a member selected from record_type is volatile by its own type or by an unnamed member it is inside: 1 or 0. */
+static int
+member_is_volatile(
+	const struct fe_expr *expr,
+	const struct fe_type *record_type)
+{
+	unsigned quals;
+	int is_volatile;
+
+	/* The member's own type decides first. */
+	is_volatile = type_is_volatile(expr->member->type);
+	if (is_volatile != 0)
+		return 1;
+
+	/* The unnamed members between the record and the member give theirs. */
+	if (record_type->record == NULL)
+		return 0;
+
+	quals = fe_record_member_quals(record_type->record, expr->member_name);
+
+	/* Succeeded: whether one of them is volatile. */
+	return (quals & FE_QUAL_VOLATILE) != 0;
+}
+
 /*
  * Tells whether the lvalue designates a volatile object: 1 or 0.
  *
@@ -1246,6 +1271,7 @@ static int
 lvalue_is_volatile(
 	const struct fe_expr *expr)
 {
+	const struct fe_type *record_type;
 	int is_volatile;
 
 	/* Each kind of lvalue keeps its qualifiers in a different place. */
@@ -1268,13 +1294,15 @@ lvalue_is_volatile(
 		return is_volatile;
 
 	case FE_E_ARROW:
-		if (expr->left->type->kind == FE_TY_POINTER) {
-			is_volatile = type_is_volatile(expr->left->type->base);
+		record_type = expr->left->type;
+		if (record_type->kind == FE_TY_POINTER) {
+			record_type = record_type->base;
+			is_volatile = type_is_volatile(record_type);
 			if (is_volatile != 0)
 				return 1;
 		}
 
-		is_volatile = type_is_volatile(expr->member->type);
+		is_volatile = member_is_volatile(expr, record_type);
 		return is_volatile;
 
 	case FE_E_MEMBER:
@@ -1282,7 +1310,7 @@ lvalue_is_volatile(
 		if (is_volatile != 0)
 			return 1;
 
-		is_volatile = type_is_volatile(expr->member->type);
+		is_volatile = member_is_volatile(expr, expr->left->type);
 		return is_volatile;
 
 	default:

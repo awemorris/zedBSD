@@ -826,6 +826,7 @@ const struct ir_agg *fe_type_agg(struct fe_ctx *ctx, const struct fe_type *type)
  * Direct members, then through unnamed struct/union members (depth first, declaration order); *offset gets the total byte offset.
  */
 const struct fe_member *fe_record_find_member(const struct fe_record *record, const char *name, uint64_t *offset);
+unsigned fe_record_member_quals(const struct fe_record *record, const char *name);
 
 /*
  * "pointer to const int" for diagnostics and tests.

@@ -86,6 +86,7 @@ struct fe_declspec {
 	const struct fe_type *named;	/* struct/union/enum specifier, typedef-name, or __builtin_va_list */
 	int has_type_word;		/* any type specifier seen (decides the typedef-name rule) */
 	int names_tag;			/* named is what a struct, union or enum specifier written here names, not a typedef name or a typeof */
+	int has_member_list;		/* a struct or union specifier written here has a member list of its own, so without a tag it declares an unnamed member */
 	int has_auto;			/* C23: auto was written; it stands with another storage class, and with no type specifier it asks for the type to be inferred (C23 6.7.2p2, 6.7.10) */
 	int is_auto_type;		/* GNU __auto_type: infers the object's type from its initializer in every C standard */
 	int is_constexpr;		/* C23: constexpr was written; it stands with auto, register or static, and makes every object declared a named constant (C23 6.7.2p2, p16) */
@@ -247,7 +248,7 @@ static int parse_block_declaration_body(struct fe_ctx *ctx, struct zc_vec *local
 static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static int parse_declspec_nested(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
-static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind);
+static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind, int *has_member_list);
 static int parse_member_declarations(struct fe_ctx *ctx, struct fe_record *record);
 static const struct fe_type *parse_enum(struct fe_ctx *ctx);
 static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
@@ -1306,9 +1307,9 @@ parse_declspec_nested(
 
 			/* Reads the specifier, which consumes its own tokens. */
 			if (keyword == FE_KW_STRUCT)
-				type = parse_struct_or_union(ctx, FE_TY_STRUCT);
+				type = parse_struct_or_union(ctx, FE_TY_STRUCT, &spec->has_member_list);
 			else if (keyword == FE_KW_UNION)
-				type = parse_struct_or_union(ctx, FE_TY_UNION);
+				type = parse_struct_or_union(ctx, FE_TY_UNION, &spec->has_member_list);
 			else
 				type = parse_enum(ctx);
 
@@ -1769,11 +1770,12 @@ declspec_type(
 	return type;
 }
 
-/* Parses a struct or union specifier and its member list. */
+/* Parses a struct or union specifier and its member list; *has_member_list is set when the list is written here. */
 static const struct fe_type *
 parse_struct_or_union(
 	struct fe_ctx *ctx,
-	enum fe_type_kind kind)
+	enum fe_type_kind kind,
+	int *has_member_list)
 {
 	const struct fe_token *token;
 	struct fe_record *record;
@@ -1831,6 +1833,7 @@ parse_struct_or_union(
 	/* A member list defines the type. */
 	has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 	if (has_brace != 0) {
+		*has_member_list = 1;
 		record = NULL;
 		if (tag != NULL)
 			record = tag_record(ctx, tag, kind, &tag_loc, 1);
@@ -2065,14 +2068,12 @@ parse_member_declarations(
 				continue;
 			}
 
-			/* The struct or union is written right here with no tag, so its members become members of this one. */
+			/* The struct or union is written right here with no tag, so its members become members of this one, whatever stands before its keyword. */
 			is_anonymous = 0;
 			if (spec.named != NULL &&
 			    (spec.named->kind == FE_TY_STRUCT ||
 			     spec.named->kind == FE_TY_UNION)) {
-				if (spec.named->record->tag == NULL &&
-				    spec.named->record->loc.line == spec.loc.line &&
-				    spec.named->record->loc.column == spec.loc.column)
+				if (spec.named->record->tag == NULL && spec.has_member_list != 0)
 					is_anonymous = 1;
 			}
 
@@ -2093,6 +2094,11 @@ parse_member_declarations(
 				entry.type = base;
 				entry.is_anonymous = 1;
 				entry.loc = spec.loc;
+
+				/* _Alignas raises the member's alignment; the packed and aligned attributes before the keyword do not apply to it, as in GCC. */
+				if (spec.alignas != 0)
+					apply_member_alignment(ctx, &entry, base, spec.alignas, &spec.loc);
+
 				slot = zc_vec_push(&members);
 				*slot = entry;
 				continue;
