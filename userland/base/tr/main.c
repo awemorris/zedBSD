@@ -79,13 +79,16 @@ struct token {
  *
  * When kind is RUN_KIND_CHARS, step is 1 for an ascending range and 0 for a
  * repeated character.  When kind is RUN_KIND_LOWER or RUN_KIND_UPPER, the run
- * stands for a paired case-conversion class.
+ * stands for a paired case-conversion class.  class_mark is the place in
+ * classes[] plus one on the first run of a class aligned by its ASCII members,
+ * and 0 on every other run.
  */
 struct run {
 	uint32_t first;
 	size_t count;
 	uint32_t step;
 	int kind;
+	size_t class_mark;
 };
 
 /* An expanded string: its dynamic array of runs and where a [x*] fill stands. */
@@ -166,7 +169,7 @@ static void truncate_set(struct set *set, size_t limit);
 static void complement(struct set *set, uint32_t code_limit, int multibyte);
 static void fill_set(struct set *set, size_t target_length);
 static void apply_case_map(uint32_t *target, int to_upper, int multibyte);
-static void apply_case_identity(uint32_t *target, int is_upper, int multibyte);
+static void apply_class_identity(uint32_t *target, const char *name);
 static void map_class_non_ascii_tail(uint32_t *target, const char *name, uint32_t dst);
 static void build_translation(const struct set *first, const struct set *second, uint32_t *target, int truncate, int multibyte);
 static void mark_set(const struct set *set, unsigned char *marks, unsigned char flag, int multibyte);
@@ -318,7 +321,10 @@ main(
 		/* Tight ASCII / single-byte fast loops when no multibyte bytes wait. */
 		if (reader.count == 0 && !reader.ended) {
 			if (delete && !squeezing) {
-				while ((byte = getc(stdin)) != EOF) {
+				for (;;) {
+					byte = getc(stdin);
+					if (byte == EOF)
+						break;
 					if (multibyte && byte >= 0x80) {
 						reader.pending[0] = (unsigned char)byte;
 						reader.count = 1U;
@@ -328,7 +334,10 @@ main(
 						putchar(byte);
 				}
 			} else if (!translate && !delete && squeezing) {
-				while ((byte = getc(stdin)) != EOF) {
+				for (;;) {
+					byte = getc(stdin);
+					if (byte == EOF)
+						break;
 					if (multibyte && byte >= 0x80) {
 						reader.pending[0] = (unsigned char)byte;
 						reader.count = 1U;
@@ -341,7 +350,10 @@ main(
 					}
 				}
 			} else {
-				while ((byte = getc(stdin)) != EOF) {
+				for (;;) {
+					byte = getc(stdin);
+					if (byte == EOF)
+						break;
 					if (multibyte && byte >= 0x80) {
 						reader.pending[0] = (unsigned char)byte;
 						reader.count = 1U;
@@ -765,6 +777,8 @@ add_class(
 {
 	size_t index;
 	size_t name_length;
+	size_t first_run;
+	int is_case;
 	int compare;
 
 	/* Looks up the class by its POSIX name. */
@@ -783,19 +797,25 @@ add_class(
 		if (ascii_align) {
 			if (multibyte)
 				set->non_ascii_classes |= (1U << index);
+			first_run = set->run_count;
 			compare = strcmp(classes[index].name, "lower");
+			is_case = 0;
 			if (compare == 0) {
 				add_run(set, (uint32_t)'a', 26U, 1U,
 					RUN_KIND_LOWER);
-				return;
+				is_case = 1;
 			}
 			compare = strcmp(classes[index].name, "upper");
 			if (compare == 0) {
 				add_run(set, (uint32_t)'A', 26U, 1U,
 					RUN_KIND_UPPER);
-				return;
+				is_case = 1;
 			}
-			add_class_runs(&classes[index], set, 0);
+			if (!is_case)
+				add_class_runs(&classes[index], set, 0);
+
+			/* Marks where the class starts, to find the same class beside it. */
+			set->runs[first_run].class_mark = index + 1U;
 			return;
 		}
 
@@ -925,6 +945,7 @@ add_run(
 	run.count = count;
 	run.step = step;
 	run.kind = kind;
+	run.class_mark = 0;
 	set->runs[set->run_count] = run;
 	set->run_count++;
 }
@@ -1099,6 +1120,7 @@ fill_set(
 		run.count = missing;
 		run.step = 0U;
 		run.kind = RUN_KIND_CHARS;
+		run.class_mark = 0;
 		insert_run(set, (size_t)set->fill_at, run);
 		return;
 	}
@@ -1152,34 +1174,22 @@ apply_case_map(
 	}
 }
 
-/* Writes an identity mapping for aligned [:lower:]->[:lower:] or [:upper:]->[:upper:]. */
+/* Maps the non-ASCII members of a class that stands at the same place in both strings to themselves. */
 static void
-apply_case_identity(
+apply_class_identity(
 	uint32_t *target,
-	int is_upper,
-	int multibyte)
+	const char *name)
 {
 	wctype_t desc;
 	uint32_t code;
 	int member;
 
-	/* ASCII (< 0x80) maps each letter to itself. */
-	for (code = 0; code < 0x80U; code++) {
-		if (is_upper && code >= 'A' && code <= 'Z')
-			target[code] = code + 1U;
-		else if (!is_upper && code >= 'a' && code <= 'z')
-			target[code] = code + 1U;
-	}
-	if (!multibyte)
-		return;
-
-	/* Non-ASCII members map to themselves. */
-	if (is_upper)
-		desc = wctype("upper");
-	else
-		desc = wctype("lower");
+	/* Looks up the wide character class. */
+	desc = wctype(name);
 	if (desc == (wctype_t)0)
 		return;
+
+	/* Maps each member to itself; a later pair may still replace it. */
 	for (code = 0x80U; code <= 0x10FFFFU; code++) {
 		if (code >= SURROGATE_START && code <= SURROGATE_END) {
 			code = SURROGATE_END;
@@ -1239,6 +1249,7 @@ build_translation(
 	size_t take;
 	size_t step;
 	size_t cls_index;
+	size_t class_mark;
 	uint32_t src;
 	uint32_t dst;
 	uint32_t last_dst;
@@ -1270,20 +1281,13 @@ build_translation(
 				si++;
 				continue;
 			}
-			if (first->runs[fi].kind == RUN_KIND_LOWER &&
-			    second->runs[si].kind == RUN_KIND_LOWER) {
-				apply_case_identity(target, 0, multibyte);
-				fi++;
-				si++;
-				continue;
-			}
-			if (first->runs[fi].kind == RUN_KIND_UPPER &&
-			    second->runs[si].kind == RUN_KIND_UPPER) {
-				apply_case_identity(target, 1, multibyte);
-				fi++;
-				si++;
-				continue;
-			}
+
+			/* The same class in both keeps its non-ASCII members; its ASCII runs are walked below. */
+			class_mark = first->runs[fi].class_mark;
+			if (multibyte && class_mark != 0 &&
+			    class_mark == second->runs[si].class_mark)
+				apply_class_identity(target,
+						     classes[class_mark - 1U].name);
 		}
 
 		/* Records unpaired case classes in string1 for tail mapping. */
