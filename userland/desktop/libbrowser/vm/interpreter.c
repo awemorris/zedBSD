@@ -26,9 +26,10 @@
  * loop's own C frame lives as long as the script it runs.  So a C variable
  * that a function writes a value into is not left in that frame: what calls
  * or constructs from C is a function of its own (PORTABLE_NOINLINE), whose
- * frame ends with the instruction, and a slot that stays in the loop is
- * emptied after its use (interpreter_empty_slot).  A value left there would
- * keep a dropped object, once for each entry from C, until the script ends.
+ * frame ends with the instruction, and one that the loop takes in whole uses
+ * the run's slots, which it empties (interpreter_take).  A value left there
+ * would keep a dropped object, once for each entry from C, until the script
+ * ends.
  *
  * A thrown exception (VM_THROWN) unwinds through the frames of the run:
  * the first handler whose range holds the throwing instruction (for a
@@ -70,6 +71,9 @@
 
 /* The most frames a call stack is captured with in one walk, into a cell made for that many first (more are counted first). */
 #define INTERPRETER_STACK_ONE_WALK	16U
+
+/* The registers of the frame a run is in: slots of the VM stack, which the collector visits and nothing moves. */
+#define INTERPRETER_REGISTERS(run)	(&(run)->realm->stack[(run)->base + FRAME_HEADER])
 
 /*
  * The segment of a run the measurement of the compilers' use counts
@@ -117,6 +121,7 @@ static int interpreter_arguments(struct vm_realm *realm, uint32_t base, const vm
 static int interpreter_enter(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint64_t result_slot, vm_value new_target, struct interpreter *run);
 static __inline void interpreter_pin_run(struct vm_heap *heap, struct interpreter *run);
 static __inline vm_value interpreter_take(struct interpreter *run, unsigned slot);
+static int interpreter_key(struct interpreter *run, vm_value value, vm_key *key);
 static PORTABLE_ALWAYS_INLINE int interpreter_suspend(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_run(struct interpreter *run);
 static int interpreter_loop(struct interpreter *run);
@@ -130,8 +135,8 @@ static int interpreter_is_plain_object(vm_value value);
 static struct vm_string *interpreter_string(vm_value value);
 static int interpreter_native(vm_value value);
 static PORTABLE_ALWAYS_INLINE int interpreter_quick(struct interpreter *run, uint32_t opcode, const uint32_t *op, vm_value *registers);
-static PORTABLE_NOINLINE int interpreter_join(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
-static PORTABLE_NOINLINE int interpreter_intrinsic(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_join(struct interpreter *run, const uint32_t *op, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_intrinsic(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
 static struct vm_object *interpreter_element(vm_value base, vm_value key, uint32_t *index);
 static int interpreter_step(struct interpreter *run);
@@ -200,7 +205,6 @@ static const struct vm_native_operations interpreter_arguments_operations = {
 	interpreter_arguments_get_own, NULL, interpreter_arguments_define, interpreter_arguments_delete, NULL
 };
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
-static inline vm_value *interpreter_registers(const struct interpreter *run);
 static PORTABLE_NOINLINE int interpreter_op_add_slow(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
 static int VM_JIT_ABI interpreter_op_add(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
 static int VM_JIT_ABI interpreter_op_call(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
@@ -216,14 +220,13 @@ static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *
 static int interpreter_walk(struct vm_realm *realm, vm_value skip, uint32_t limit, struct vm_stack_trace *trace, uint32_t *count);
 struct interpreter_walker;
 static void interpreter_walk_frame(struct interpreter_walker *walker, struct vm_function *function, vm_value receiver, uint32_t pc, uint32_t flags);
-static __inline void interpreter_empty_slot(vm_value *slot);
 static __inline void interpreter_settle_stack(struct vm_heap *heap);
 static PORTABLE_NOINLINE void interpreter_clear_stack(struct vm_heap *heap);
 static int interpreter_is_strict(const struct interpreter *run);
-static int interpreter_direct_eval(struct interpreter *run, const uint32_t *words, vm_value *registers, struct vm_function *function, vm_value *result);
-static int interpreter_nullish_element(struct vm_realm *realm, vm_value base, vm_value key, int write);
-static int interpreter_find_scope(struct vm_realm *realm, vm_value scope, vm_value key, vm_value *found);
-static int interpreter_has_binding(struct vm_realm *realm, struct vm_object *object, vm_value key, int *has);
+static int interpreter_direct_eval(struct interpreter *run, const uint32_t *words, const vm_value *registers);
+static int interpreter_nullish_element(struct interpreter *run, const vm_value *base, vm_value key, int write);
+static int interpreter_find_scope(struct interpreter *run, vm_key key);
+static int interpreter_has_binding(struct interpreter *run, const vm_value *object, vm_key key, int *has);
 static double interpreter_f64(vm_value bits);
 static vm_value interpreter_bits(double number);
 
@@ -1422,7 +1425,7 @@ interpreter_loop(
 					if (op[0] != VM_OP_ADD)
 						break;
 					run->pc = pc;
-					status = interpreter_join(realm, op, registers);
+					status = interpreter_join(run, op, registers);
 					if (status == INTERPRETER_SLOW)
 						break;
 					if (status != 0) {
@@ -1638,7 +1641,7 @@ interpreter_loop(
 				if (!native)
 					break;
 				run->pc = pc;
-				status = interpreter_intrinsic(realm, op, registers);
+				status = interpreter_intrinsic(run, op, registers);
 				if (status != 0)
 					break;
 				pc += INTERPRETER_CALL_WORDS;
@@ -2025,32 +2028,29 @@ interpreter_quick(
 		if (opcode == VM_OP_GET_ENV) {
 			registers[op[1]] = slots[index];
 		} else {
-			slots[index] = registers[op[4]];
-			vm_heap_barrier_value(realm->heap, &env->cell, registers[op[4]]);
+			vm_write(realm->heap, env, &slots[index], registers[op[4]]);
 		}
 		return 0;
 	case VM_OP_GET_PROP:
 		/* A string's length is read at once. */
 		constants = run->code->constants;
-		value = registers[op[2]];
 		key = constants[op[3]];
 		length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
 		if (key == length_key) {
-			string = interpreter_string(value);
+			string = interpreter_string(registers[op[2]]);
 			if (string != NULL) {
 				registers[op[1]] = vm_value_int32((int32_t)string->length);
-				interpreter_empty_slot(&value);
 				return 0;
 			}
 		}
 
 		/* The read through the instruction's cache, which may call a getter. */
-		status = vm_get_cached(realm, run->code, run->pc, value, key, &value);
+		status = vm_get_cached(realm, run->code, run->pc, registers[op[2]], key, &run->slots[0]);
+
+		/* The value read goes to its register, unless the read failed. */
+		value = interpreter_take(run, 0U);
 		if (status == 0)
 			registers[op[1]] = value;
-
-		/* The value read is in its register, or the read failed. */
-		interpreter_empty_slot(&value);
 		return status;
 	case VM_OP_PUT_PROP:
 		/* The write through the instruction's cache, which may call a setter. */
@@ -2061,12 +2061,12 @@ interpreter_quick(
 	case VM_OP_GET_GLOBAL:
 		/* The global's read through the instruction's cache. */
 		constants = run->code->constants;
-		status = vm_get_global_cached(realm, run->code, run->pc, constants[op[2]], 0, &value);
+		status = vm_get_global_cached(realm, run->code, run->pc, constants[op[2]], 0, &run->slots[0]);
+
+		/* The value read goes to its register, unless the read failed. */
+		value = interpreter_take(run, 0U);
 		if (status == 0)
 			registers[op[1]] = value;
-
-		/* The value read is in its register, or the read failed. */
-		interpreter_empty_slot(&value);
 		return status;
 	case VM_OP_PUT_GLOBAL:
 		/* The global's write through the instruction's cache (strict code may not make one). */
@@ -2088,8 +2088,7 @@ interpreter_quick(
 			return INTERPRETER_SLOW;
 
 		/* The write with the collector's barrier. */
-		object->elements[index] = registers[op[3]];
-		vm_heap_barrier_value(realm->heap, &object->cell, registers[op[3]]);
+		vm_write(realm->heap, object, &object->elements[index], registers[op[3]]);
 		return 0;
 	case VM_OP_CHECK_INIT:
 		/* A binding whose declaration ran goes on; the empty value is the step's ReferenceError. */
@@ -2137,26 +2136,23 @@ interpreter_quick(
  */
 static PORTABLE_NOINLINE int
 interpreter_join(
-	struct vm_realm *realm,
+	struct interpreter *run,
 	const uint32_t *op,
 	vm_value *registers)
 {
-	struct vm_string *left;
-	struct vm_string *right;
-	struct vm_string *joined;
+	vm_value joined;
 	int status;
 
 	/* Only two strings. */
-	left = interpreter_string(registers[op[2]]);
-	right = interpreter_string(registers[op[3]]);
-	if (left == NULL || right == NULL)
+	if (interpreter_string(registers[op[2]]) == NULL || interpreter_string(registers[op[3]]) == NULL)
 		return INTERPRETER_SLOW;
 
-	/* The joined string (both stay in their registers while it is made). */
-	status = vm_concat(realm, left, right, &joined);
+	/* The joined string. */
+	status = vm_value_concat(run->realm, registers[op[2]], registers[op[3]], &run->slots[0]);
+	joined = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
-	registers[op[1]] = vm_value_cell(joined);
+	registers[op[1]] = joined;
 	return 0;
 }
 
@@ -2170,10 +2166,11 @@ interpreter_join(
  */
 static PORTABLE_NOINLINE int
 interpreter_intrinsic(
-	struct vm_realm *realm,
+	struct interpreter *run,
 	const uint32_t *op,
 	vm_value *registers)
 {
+	struct vm_realm *realm;
 	struct vm_function *function;
 	struct vm_string *string;
 	struct vm_object *callee;
@@ -2183,6 +2180,7 @@ interpreter_intrinsic(
 	int status;
 
 	/* The callee, a cell, and the first argument (undefined for none). */
+	realm = run->realm;
 	if (!vm_value_is_cell(registers[op[2]]))
 		return INTERPRETER_SLOW;
 	callee = (struct vm_object *)vm_value_as_cell(registers[op[2]]);
@@ -2205,7 +2203,8 @@ interpreter_intrinsic(
 	/* Math.random: its native needs no frame (it reads no operand and no callee, pins no slot, and throws nothing). */
 	if (callee == realm->intrinsics[VM_INTRINSIC_MATH_RANDOM]) {
 		function = (struct vm_function *)callee;
-		status = function->native(realm, registers[op[3]], &registers[op[4]], op[5], &value);
+		status = function->native(realm, registers[op[3]], &registers[op[4]], op[5], &run->slots[0]);
+		value = interpreter_take(run, 0U);
 		if (status != 0)
 			return INTERPRETER_SLOW;
 		registers[op[1]] = value;
@@ -2220,10 +2219,9 @@ interpreter_intrinsic(
 		position = vm_value_as_int32(argument);
 		if (position < 0 || (uint32_t)position >= string->length)
 			return INTERPRETER_SLOW;
-		string = vm_string_from_unit(realm->heap, vm_string_at(string, (uint32_t)position));
-		if (string == NULL)
+		status = vm_string_new_unit(realm->heap, vm_string_at(string, (uint32_t)position), &INTERPRETER_REGISTERS(run)[op[1]]);
+		if (status != 0)
 			return INTERPRETER_SLOW;
-		registers[op[1]] = vm_value_cell(string);
 		return 0;
 	}
 
@@ -2526,7 +2524,8 @@ interpreter_step_js(
 	case VM_OP_INC:
 	case VM_OP_DEC:
 		/* A failed operator writes nothing (the loop finishes some of them on numbers: keep the two the same). */
-		status = interpreter_operator(run->realm, words, registers, &value);
+		status = interpreter_operator(run->realm, words, registers, &run->slots[0]);
+		value = interpreter_take(run, 0U);
 		if (status != 0)
 			return status;
 		registers[words[1]] = value;
@@ -2740,7 +2739,6 @@ interpreter_unary_body(
 	vm_value *value)
 {
 	struct vm_bigint *big;
-	vm_value numeric;
 	double number;
 	int32_t whole;
 	int status;
@@ -2769,10 +2767,11 @@ interpreter_unary_body(
 
 	/* The operators that also work on a BigInt. */
 	if (opcode == VM_OP_BIT_NOT || opcode == VM_OP_NEG || opcode == VM_OP_INC || opcode == VM_OP_DEC) {
-		status = vm_to_numeric(realm, operand, &numeric);
+		status = vm_to_numeric(realm, operand, value);
 		if (status != 0)
 			return status;
-		big = vm_value_as_bigint(numeric);
+		operand = *value;
+		big = vm_value_as_bigint(operand);
 		if (big != NULL) {
 			if (opcode == VM_OP_BIT_NOT)
 				status = vm_bigint_not(realm->heap, big, value);
@@ -2782,7 +2781,6 @@ interpreter_unary_body(
 				status = vm_bigint_add_small(realm->heap, big, opcode == VM_OP_INC ? 1 : -1, value);
 			return status;
 		}
-		operand = numeric;
 	}
 
 	/* ~ works on the int32. */
@@ -2838,11 +2836,9 @@ interpreter_property_body(
 {
 	struct vm_realm *realm;
 	struct vm_object *object;
-	struct vm_string *string;
 	vm_value literal[2];
-	vm_value compiled;
 	vm_value value;
-	vm_value key;
+	vm_key key;
 	int strict;
 	int is_object;
 	int status;
@@ -2853,20 +2849,14 @@ interpreter_property_body(
 	switch (opcode) {
 	case VM_OP_NEW_OBJECT:
 		/* A plain object from Object.prototype. */
-		object = vm_object_create(realm->heap, realm->object_prototype);
-		if (object == NULL)
-			return ENOMEM;
-		registers[words[1]] = vm_value_cell(object);
-		return 0;
+		status = vm_object_new(realm->heap, realm->object_prototype, &INTERPRETER_REGISTERS(run)[words[1]]);
+		return status;
 	case VM_OP_NEW_ARRAY:
 		/* An empty array from Array.prototype. */
-		object = vm_array_create(realm->heap, realm->array_prototype);
-		if (object == NULL)
-			return ENOMEM;
-		registers[words[1]] = vm_value_cell(object);
-		return 0;
+		status = vm_array_new(realm->heap, realm->array_prototype, &INTERPRETER_REGISTERS(run)[words[1]]);
+		return status;
 	case VM_OP_GET_PROP:
-		status = vm_get_cached(realm, run->code, run->pc, registers[words[2]], run->code->constants[words[3]], &value);
+		status = vm_get_cached(realm, run->code, run->pc, registers[words[2]], run->code->constants[words[3]], &run->slots[0]);
 		break;
 	case VM_OP_PUT_PROP:
 		status = vm_set_cached(realm, run->code, run->pc, registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
@@ -2874,29 +2864,29 @@ interpreter_property_body(
 	case VM_OP_GET_ELEM:
 		/* The base must have properties before the key is converted. */
 		if (registers[words[2]] == VM_VALUE_UNDEFINED || registers[words[2]] == VM_VALUE_NULL) {
-			status = interpreter_nullish_element(realm, registers[words[2]], registers[words[3]], 0);
+			status = interpreter_nullish_element(run, &registers[words[2]], registers[words[3]], 0);
 			return status;
 		}
 
 		/* The key, converted, then the read. */
-		status = vm_to_key(realm, registers[words[3]], &key);
+		status = interpreter_key(run, registers[words[3]], &key);
 		if (status == 0)
-			status = vm_get(realm, registers[words[2]], key, &value);
+			status = vm_property_get(realm, &registers[words[2]], key, &run->slots[0]);
 		break;
 	case VM_OP_PUT_ELEM:
 		/* The base must have properties before the key is converted. */
 		if (registers[words[1]] == VM_VALUE_UNDEFINED || registers[words[1]] == VM_VALUE_NULL) {
-			status = interpreter_nullish_element(realm, registers[words[1]], registers[words[2]], 1);
+			status = interpreter_nullish_element(run, &registers[words[1]], registers[words[2]], 1);
 			return status;
 		}
 
 		/* The key, converted, then the write. */
-		status = vm_to_key(realm, registers[words[2]], &key);
+		status = interpreter_key(run, registers[words[2]], &key);
 		if (status == 0)
-			status = vm_set(realm, registers[words[1]], key, registers[words[3]], strict);
+			status = vm_property_set(realm, &registers[words[1]], key, &registers[words[3]], strict);
 		return status;
 	case VM_OP_DELETE_PROP:
-		status = vm_delete(realm, registers[words[2]], run->code->constants[words[3]], strict, &value);
+		status = vm_delete(realm, registers[words[2]], run->code->constants[words[3]], strict, &run->slots[0]);
 		break;
 	case VM_OP_DELETE_ELEM:
 		/* The base must have properties before the key is converted. */
@@ -2906,9 +2896,9 @@ interpreter_property_body(
 		}
 
 		/* The key, converted, then the deletion. */
-		status = vm_to_key(realm, registers[words[3]], &key);
+		status = interpreter_key(run, registers[words[3]], &key);
 		if (status == 0)
-			status = vm_delete(realm, registers[words[2]], key, strict, &value);
+			status = vm_delete(realm, registers[words[2]], key, strict, &run->slots[0]);
 		break;
 	case VM_OP_DEFINE_PROP:
 		status = vm_define_data_cached(realm, run->code, run->pc, registers[words[1]], run->code->constants[words[2]], registers[words[3]]);
@@ -2917,11 +2907,11 @@ interpreter_property_body(
 	case VM_OP_DEFINE_GETTER:
 	case VM_OP_DEFINE_SETTER:
 		/* The key as a property key, then the data property or the accessor half. */
-		status = vm_to_key(realm, registers[words[2]], &key);
+		status = interpreter_key(run, registers[words[2]], &key);
 		if (status != 0)
 			return status;
 		if (opcode == VM_OP_DEFINE_ELEM) {
-			status = vm_define_data(realm, registers[words[1]], key, registers[words[3]]);
+			status = vm_property_define_data(realm, &registers[words[1]], key, &registers[words[3]]);
 		} else {
 			status = vm_define_accessor(realm, registers[words[1]], key, registers[words[3]], opcode == VM_OP_DEFINE_SETTER);
 		}
@@ -2943,7 +2933,7 @@ interpreter_property_body(
 	case VM_OP_ARRAY_PUSH:
 		/* The value at the array's end. */
 		object = (struct vm_object *)vm_value_as_cell(registers[words[1]]);
-		status = vm_object_define(realm->heap, object, vm_value_int32((int32_t)object->length), registers[words[2]],
+		status = vm_property_put_own(realm->heap, &registers[words[1]], vm_value_int32((int32_t)object->length), &registers[words[2]],
 		    VM_PROPERTY_DEFAULT);
 		return status;
 	case VM_OP_ARRAY_HOLE:
@@ -2952,10 +2942,10 @@ interpreter_property_body(
 		status = vm_array_set_length(realm->heap, object, object->length + 1U);
 		return status;
 	case VM_OP_FOR_IN_START:
-		status = vm_for_in_start(realm, registers[words[2]], &value);
+		status = vm_for_in_start(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_TO_PROPERTY_KEY:
-		status = vm_to_key(realm, registers[words[2]], &value);
+		status = vm_to_key(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_NEW_REGEXP:
 		/* A new object of the realm's RegExp from the literal's pattern and flags (the built-ins install it). */
@@ -2970,35 +2960,33 @@ interpreter_property_body(
 		if (run->code->literals == NULL)
 			run->code->literals = calloc((size_t)run->code->constant_count + 1U, sizeof(vm_value));
 		if (run->code->literals == NULL) {
-			compiled = VM_VALUE_EMPTY;
-			status = realm->regexp_literal(realm, literal[0], literal[1], &compiled, &value);
+			run->slots[1] = VM_VALUE_EMPTY;
+			status = realm->regexp_literal(realm, literal[0], literal[1], &run->slots[1], &run->slots[0]);
+			run->slots[1] = VM_VALUE_UNDEFINED;
 			break;
 		}
 
 		/* The object, then the pattern it was made from kept for the next evaluation (the code cell may be old). */
-		compiled = run->code->literals[words[2]];
-		status = realm->regexp_literal(realm, literal[0], literal[1], &compiled, &value);
-		if (status == 0 && compiled != run->code->literals[words[2]]) {
-			run->code->literals[words[2]] = compiled;
-			vm_heap_barrier_value(realm->heap, &run->code->cell, compiled);
-		}
+		run->slots[1] = run->code->literals[words[2]];
+		status = realm->regexp_literal(realm, literal[0], literal[1], &run->slots[1], &run->slots[0]);
+		value = interpreter_take(run, 1U);
+		if (status == 0 && value != run->code->literals[words[2]])
+			vm_write(realm->heap, run->code, &run->code->literals[words[2]], value);
 		break;
 	case VM_OP_TO_STRING:
 		/* ToString: a template's substitution. */
-		status = vm_to_string(realm, registers[words[2]], &string);
-		if (status == 0)
-			value = vm_value_cell(string);
+		status = vm_value_to_string(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_LOAD_EMPTY:
 		/* The mark of a let or const binding whose declaration has not run. */
-		value = VM_VALUE_EMPTY;
-		status = 0;
-		break;
+		registers[words[1]] = VM_VALUE_EMPTY;
+		return 0;
 	default:
 		return EINVAL;
 	}
 
 	/* A failed instruction writes nothing. */
+	value = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
 
@@ -3028,30 +3016,33 @@ interpreter_property(
  */
 static int
 interpreter_has_binding(
-	struct vm_realm *realm,
-	struct vm_object *object,
-	vm_value key,
+	struct interpreter *run,
+	const vm_value *object,
+	vm_key key,
 	int *has)
 {
-	vm_value unscopables;
-	vm_value blocked;
+	struct vm_realm *realm;
+	vm_value value;
 	int status;
 
 	/* The property, own or inherited. */
-	status = vm_has_property(realm, object, key, has);
+	realm = run->realm;
+	status = vm_has_property(realm, vm_object_of(*object), key, has);
 	if (status != 0 || !*has)
 		return status;
 
 	/* An object of unscopables whose property for the name is true hides it. */
-	status = vm_get(realm, vm_value_cell(object), vm_symbol_key(realm, VM_SYMBOL_UNSCOPABLES), &unscopables);
+	status = vm_property_get(realm, object, vm_symbol_key(realm, VM_SYMBOL_UNSCOPABLES), &run->slots[1]);
+	if (status == 0 && vm_value_is_object(run->slots[1]))
+		status = vm_property_get(realm, &run->slots[1], key, &run->slots[1]);
+	else
+		run->slots[1] = VM_VALUE_UNDEFINED;
+
+	/* Nothing hides it when there is no such object. */
+	value = interpreter_take(run, 1U);
 	if (status != 0)
 		return status;
-	if (!vm_value_is_object(unscopables))
-		return 0;
-	status = vm_get(realm, unscopables, key, &blocked);
-	if (status != 0)
-		return status;
-	if (vm_to_boolean(blocked))
+	if (vm_to_boolean(value))
 		*has = 0;
 
 	/* Succeeded: whether it binds the name. */
@@ -3059,38 +3050,48 @@ interpreter_has_binding(
 }
 
 /*
- * Finds the first of a function's scope objects that binds a name (an
- * event handler's element, form and document); false when none.
+ * Finds the first of the running function's scope objects that binds a name
+ * (an event handler's element, form and document): the object in the run's
+ * first slot, or false when none does.
  */
 static int
 interpreter_find_scope(
-	struct vm_realm *realm,
-	vm_value scope,
-	vm_value key,
-	vm_value *found)
+	struct interpreter *run,
+	vm_key key)
 {
 	struct vm_object *objects;
-	struct vm_object *object;
 	uint32_t index;
 	int has;
 	int status;
 
-	*found = VM_VALUE_FALSE;
-	if (!vm_value_is_object(scope))
-		return 0;
-	objects = (struct vm_object *)vm_value_as_cell(scope);
-	for (index = 0; index < objects->length; index++) {
-		if (!vm_value_is_object(objects->elements[index]))
-			continue;
-		object = (struct vm_object *)vm_value_as_cell(objects->elements[index]);
-		status = interpreter_has_binding(realm, object, key, &has);
-		if (status != 0)
-			return status;
-		if (!has)
-			continue;
-		*found = vm_value_cell(object);
+	/* The function's scope objects, an array or no object at all. */
+	run->slots[0] = VM_VALUE_FALSE;
+	run->slots[2] = interpreter_function(run->realm, run->base)->scope;
+	if (!vm_value_is_object(run->slots[2])) {
+		run->slots[2] = VM_VALUE_UNDEFINED;
 		return 0;
 	}
+
+	/* Each object, until one binds the name or a look at one fails. */
+	has = 0;
+	status = 0;
+	for (index = 0; status == 0 && !has; index++) {
+		objects = vm_object_of(run->slots[2]);
+		if (index >= objects->length)
+			break;
+		run->slots[0] = objects->elements[index];
+		if (vm_value_is_object(run->slots[0]))
+			status = interpreter_has_binding(run, &run->slots[0], key, &has);
+	}
+
+	/* The last one looked at does not bind it when none does. */
+	run->slots[2] = VM_VALUE_UNDEFINED;
+	if (!has)
+		run->slots[0] = VM_VALUE_FALSE;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: what was found is in the slot. */
 	return 0;
 }
 
@@ -3104,21 +3105,17 @@ static int
 interpreter_direct_eval(
 	struct interpreter *run,
 	const uint32_t *words,
-	vm_value *registers,
-	struct vm_function *function,
-	vm_value *result)
+	const vm_value *registers)
 {
 	struct vm_realm *realm;
 	const struct vm_string *record;
-	vm_value source;
 	vm_value this_value;
 	int status;
 
 	/* Anything but a string is its own value. */
 	realm = run->realm;
-	source = registers[words[2]];
-	*result = source;
-	if (!vm_value_is_string(source))
+	run->slots[0] = registers[words[2]];
+	if (!vm_value_is_string(run->slots[0]))
 		return 0;
 	if (realm->direct_eval == NULL)
 		return EINVAL;
@@ -3132,14 +3129,16 @@ interpreter_direct_eval(
 		if (!interpreter_is_strict(run) && (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL)) {
 			this_value = vm_value_cell(realm->shown);
 		} else if (!interpreter_is_strict(run) && this_value != VM_VALUE_EMPTY) {
-			status = vm_to_object(realm, this_value, &this_value);
+			status = vm_to_object(realm, this_value, &run->slots[1]);
+			this_value = interpreter_take(run, 1U);
 			if (status != 0)
 				return status;
 		}
 	}
 
 	/* The compiler runs it. */
-	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value, function, result);
+	status = realm->direct_eval(realm, registers[words[2]], run->code->constants[words[5]], registers[words[4]], this_value,
+	    interpreter_function(realm, run->base), &run->slots[0]);
 	return status;
 }
 
@@ -3151,27 +3150,27 @@ interpreter_direct_eval(
  */
 static int
 interpreter_nullish_element(
-	struct vm_realm *realm,
-	vm_value base,
+	struct interpreter *run,
+	const vm_value *base,
 	vm_value key,
 	int write)
 {
-	vm_value converted;
+	vm_key converted;
 	int is_object;
 	int status;
 
 	/* An object key: named, when it can be, as it is. */
 	is_object = vm_value_is_object(key);
 	if (is_object) {
-		status = vm_throw_nullish_access(realm, base, key, write);
+		status = vm_throw_nullish_access(run->realm, *base, key, write);
 		return status;
 	}
 
 	/* A primitive key: named as the key it converts to (which runs nothing). */
-	status = vm_to_key(realm, key, &converted);
+	status = interpreter_key(run, key, &converted);
 	if (status != 0)
 		return status;
-	status = vm_throw_nullish_access(realm, base, converted, write);
+	status = vm_throw_nullish_access(run->realm, *base, converted, write);
 	return status;
 }
 
@@ -3191,9 +3190,7 @@ interpreter_scope_body(
 	struct vm_function *function;
 	struct vm_function *closure;
 	struct vm_env *env;
-	struct vm_env *parent;
 	struct vm_import_binding *import;
-	struct vm_object *made;
 	struct vm_cell *cell;
 	vm_value *frame;
 	vm_value *place;
@@ -3212,7 +3209,7 @@ interpreter_scope_body(
 	switch (opcode) {
 	case VM_OP_GET_GLOBAL:
 	case VM_OP_GET_GLOBAL_TYPEOF:
-		status = vm_get_global_cached(realm, run->code, run->pc, run->code->constants[words[2]], opcode == VM_OP_GET_GLOBAL_TYPEOF, &value);
+		status = vm_get_global_cached(realm, run->code, run->pc, run->code->constants[words[2]], opcode == VM_OP_GET_GLOBAL_TYPEOF, &run->slots[0]);
 		break;
 	case VM_OP_PUT_GLOBAL:
 		status = vm_put_global_cached(realm, run->code, run->pc, run->code->constants[words[1]], registers[words[2]], strict);
@@ -3224,13 +3221,13 @@ interpreter_scope_body(
 		status = vm_define_global_function(realm, run->code->constants[words[1]], registers[words[2]]);
 		return status;
 	case VM_OP_DELETE_GLOBAL:
-		status = vm_delete_global(realm, run->code->constants[words[2]], &value);
+		status = vm_delete_global(realm, run->code->constants[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_FIND_SCOPE:
-		status = interpreter_find_scope(realm, function->scope, run->code->constants[words[2]], &value);
+		status = interpreter_find_scope(run, run->code->constants[words[2]]);
 		break;
 	case VM_OP_TO_OBJECT:
-		status = vm_to_object(realm, registers[words[2]], &value);
+		status = vm_to_object(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_HAS_BINDING:
 		/* The object register holds what TO_OBJECT made; anything else is a compiler fault, not a crash. */
@@ -3238,22 +3235,24 @@ interpreter_scope_body(
 			status = vm_throw_type_error(realm, "with statement object is not an object");
 			return status;
 		}
-		status = interpreter_has_binding(realm, (struct vm_object *)vm_value_as_cell(registers[words[2]]), run->code->constants[words[3]], &has);
-		value = has ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		status = interpreter_has_binding(run, &registers[words[2]], run->code->constants[words[3]], &has);
+		run->slots[0] = has ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 		break;
 	case VM_OP_EVAL_VARS:
 		/* The function's eval var object, made (without a prototype) the first time eval code declares a var. */
 		status = interpreter_env(registers[words[2]], words[3], words[4], &place, &place_env);
 		if (status != 0)
 			return status;
-		value = *place;
-		if (!vm_value_is_object(value)) {
-			made = vm_object_create(realm->heap, NULL);
-			if (made == NULL)
-				return ENOMEM;
-			value = vm_value_cell(made);
-			*place = value;
-			vm_heap_barrier(realm->heap, &place_env->cell, made);
+		run->slots[0] = *place;
+		if (!vm_value_is_object(run->slots[0])) {
+			status = vm_object_new(realm->heap, NULL, &run->slots[0]);
+			if (status != 0)
+				break;
+
+			/* The environment may have been moved while the object was made. */
+			status = interpreter_env(registers[words[2]], words[3], words[4], &place, &place_env);
+			if (status == 0)
+				vm_write(realm->heap, place_env, place, run->slots[0]);
 		}
 		break;
 	case VM_OP_IS_EVAL:
@@ -3262,10 +3261,10 @@ interpreter_scope_body(
 		if (realm->intrinsics[VM_INTRINSIC_EVAL] != NULL &&
 		    registers[words[2]] == vm_value_cell(realm->intrinsics[VM_INTRINSIC_EVAL]))
 			value = VM_VALUE_TRUE;
-		status = 0;
-		break;
+		registers[words[1]] = value;
+		return 0;
 	case VM_OP_DIRECT_EVAL:
-		status = interpreter_direct_eval(run, words, registers, function, &value);
+		status = interpreter_direct_eval(run, words, registers);
 		break;
 	case VM_OP_CHECK_INIT:
 		/* A let or const binding read or written before its declaration ran. */
@@ -3290,22 +3289,18 @@ interpreter_scope_body(
 		status = interpreter_env(registers[words[2]], 0, 0, &place, &place_env);
 		if (status != 0)
 			return status;
-		parent = NULL;
+		env = NULL;
 		if (registers[words[2]] != VM_VALUE_UNDEFINED)
-			parent = (struct vm_env *)vm_value_as_cell(registers[words[2]]);
-		env = vm_env_create(realm->heap, parent, words[3]);
-		if (env == NULL)
-			return ENOMEM;
-		value = vm_value_cell(env);
-		status = 0;
-		break;
+			env = vm_env_of(registers[words[2]]);
+		status = vm_env_new(realm->heap, env, words[3], &INTERPRETER_REGISTERS(run)[words[1]]);
+		return status;
 	case VM_OP_GET_ENV:
 		/* The slot's value (interpreter_loop reads a slot that is there the same way). */
 		status = interpreter_env(registers[words[2]], words[3], words[4], &place, &place_env);
 		if (status != 0)
 			return status;
-		value = *place;
-		break;
+		registers[words[1]] = *place;
+		return 0;
 	case VM_OP_GET_IMPORT:
 		/* An import follows its target's current value on every read. */
 		value = registers[words[2]];
@@ -3321,23 +3316,22 @@ interpreter_scope_body(
 		value = vm_env_slots(import->env)[import->slot];
 		if (value == VM_VALUE_EMPTY)
 			return vm_throw_reference_error(realm, "Cannot access import before initialization");
-		status = 0;
-		break;
+		registers[words[1]] = value;
+		return 0;
 	case VM_OP_PUT_ENV:
 		/* The slot takes the value with the barrier (interpreter_loop writes a slot that is there the same way). */
 		status = interpreter_env(registers[words[1]], words[2], words[3], &place, &place_env);
 		if (status != 0)
 			return status;
-		*place = registers[words[4]];
-		vm_heap_barrier_value(realm->heap, &place_env->cell, registers[words[4]]);
+		vm_write(realm->heap, place_env, place, registers[words[4]]);
 		return 0;
 	case VM_OP_LOAD_CLOSURE_ENV:
 		/* The running function's environment, undefined for none. */
 		value = VM_VALUE_UNDEFINED;
 		if (function->env != NULL)
 			value = vm_value_cell(function->env);
-		status = 0;
-		break;
+		registers[words[1]] = value;
+		return 0;
 	case VM_OP_LOAD_THIS:
 		/* A derived class's constructor has no this before its super call. */
 		value = frame[FRAME_THIS];
@@ -3348,19 +3342,19 @@ interpreter_scope_body(
 		}
 
 		/* Sloppy code sees the global object for undefined and null, and an object for a primitive. */
-		status = 0;
-		if (!strict && (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)) {
-			value = vm_value_cell(realm->shown);
-		} else if (!strict) {
-			status = vm_to_object(realm, value, &value);
+		if (!strict && value != VM_VALUE_UNDEFINED && value != VM_VALUE_NULL) {
+			status = vm_to_object(realm, value, &run->slots[0]);
+			break;
 		}
 
-		/* The value. */
-		break;
+		/* The value as it is, or the global object. */
+		if (!strict)
+			value = vm_value_cell(realm->shown);
+		registers[words[1]] = value;
+		return 0;
 	case VM_OP_LOAD_CALLEE:
-		value = vm_value_cell(function);
-		status = 0;
-		break;
+		registers[words[1]] = vm_value_cell(function);
+		return 0;
 	case VM_OP_NEW_CLOSURE:
 		/* The environment is one or undefined; the constant is a code unit (the checker saw to it). */
 		status = interpreter_env(registers[words[3]], 0, 0, &place, &place_env);
@@ -3368,23 +3362,23 @@ interpreter_scope_body(
 			return status;
 		env = NULL;
 		if (registers[words[3]] != VM_VALUE_UNDEFINED)
-			env = (struct vm_env *)vm_value_as_cell(registers[words[3]]);
+			env = vm_env_of(registers[words[3]]);
 		closure = vm_closure_create(realm, (struct vm_code *)vm_value_as_cell(run->code->constants[words[2]]), env);
 		if (closure == NULL)
 			return ENOMEM;
 
 		/* New closures retain the actual defining function's opaque source before publication. */
-		closure->source = function->source;
-		closure->scope = function->scope;
-		vm_heap_barrier_value(realm->heap, &closure->object.cell, closure->source);
-		vm_heap_barrier_value(realm->heap, &closure->object.cell, closure->scope);
-		value = vm_value_cell(closure);
-		break;
+		function = interpreter_function(realm, run->base);
+		vm_write(realm->heap, closure, &closure->source, function->source);
+		vm_write(realm->heap, closure, &closure->scope, function->scope);
+		registers[words[1]] = vm_value_cell(closure);
+		return 0;
 	default:
 		return EINVAL;
 	}
 
 	/* A failed instruction writes nothing. */
+	value = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
 
@@ -3885,7 +3879,8 @@ interpreter_for_in_next(
 	int status;
 
 	/* The next key. */
-	status = vm_for_in_next(run->realm, registers[words[2]], &key, &done);
+	status = vm_for_in_next(run->realm, registers[words[2]], &run->slots[0], &done);
+	key = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
 
@@ -3910,7 +3905,8 @@ interpreter_for_of_next(
 	int status;
 
 	/* The next value. */
-	status = vm_iter_next(run->realm, registers[words[2]], &value, &done);
+	status = vm_iter_next(run->realm, registers[words[2]], &run->slots[0], &done);
+	value = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
 
@@ -4684,18 +4680,6 @@ interpreter_function(
 	return (struct vm_function *)vm_value_as_cell(realm->stack[base + FRAME_FUNCTION]);
 }
 
-/*
- * Empties a value slot of the loop's C frame once its value is in a register
- * of the script's.  The write is volatile: the slot is not read again, and a
- * plain write would be dropped.
- */
-static __inline void
-interpreter_empty_slot(
-	vm_value *slot)
-{
-	*(volatile vm_value *)slot = VM_VALUE_UNDEFINED;
-}
-
 /* Pins the values of a run, which hold values already (the empty value, 0), for the function that enters it from C. */
 static __inline void
 interpreter_pin_run(
@@ -4718,6 +4702,25 @@ interpreter_take(
 	value = run->slots[slot];
 	run->slots[slot] = VM_VALUE_UNDEFINED;
 	return value;
+}
+
+/* Converts a value to a property's key, which is never moved; an object's methods run. */
+static int
+interpreter_key(
+	struct interpreter *run,
+	vm_value value,
+	vm_key *key)
+{
+	int status;
+
+	/* The key is the caller's once the conversion is over. */
+	status = vm_to_key(run->realm, value, &run->slots[1]);
+	*key = interpreter_take(run, 1U);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the key. */
+	return 0;
 }
 
 /*
@@ -5341,14 +5344,6 @@ interpreter_arguments_delete(
 	return 0;
 }
 
-/* The running frame's registers, which an instruction's own function takes. */
-static inline vm_value *
-interpreter_registers(
-	const struct interpreter *run)
-{
-	return &run->realm->stack[run->base + FRAME_HEADER];
-}
-
 /*
  * The instructions' own functions for the machine code (vm_jit_op).  Each
  * runs the instruction at run->pc and does not move run->pc past it: it gives
@@ -5373,7 +5368,7 @@ interpreter_op_##name##_slow( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 } \
 \
@@ -5386,7 +5381,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the loop finishes at once, else the rest. */ \
-	status = interpreter_quick(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_quick(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	if (status != INTERPRETER_SLOW) \
 		return status; \
 	status = interpreter_op_##name##_slow(run, a); \
@@ -5408,7 +5403,7 @@ interpreter_op_##name##_slow( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 } \
 \
@@ -5422,7 +5417,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the loop finishes at once, else the rest. */ \
-	status = interpreter_quick(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_quick(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	if (status != INTERPRETER_SLOW) \
 		return status; \
 	status = interpreter_op_##name##_slow(run, a, b); \
@@ -5445,7 +5440,7 @@ interpreter_op_##name##_slow( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 } \
 \
@@ -5460,7 +5455,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the loop finishes at once, else the rest. */ \
-	status = interpreter_quick(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_quick(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	if (status != INTERPRETER_SLOW) \
 		return status; \
 	status = interpreter_op_##name##_slow(run, a, b, c); \
@@ -5483,7 +5478,7 @@ interpreter_op_##name##_slow( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 } \
 \
@@ -5498,7 +5493,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the loop finishes at once, else the rest. */ \
-	status = interpreter_quick(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_quick(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	if (status != INTERPRETER_SLOW) \
 		return status; \
 	status = interpreter_op_##name##_slow(run, a, cb, d); \
@@ -5520,7 +5515,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 }
 
@@ -5537,7 +5532,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 }
 
@@ -5555,7 +5550,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 }
 
@@ -5574,7 +5569,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 }
 
@@ -5593,7 +5588,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does. */ \
-	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	status = interpreter_##group##_body(run, opcode, op, INTERPRETER_REGISTERS(run)); \
 	return status; \
 }
 
@@ -5614,8 +5609,9 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does. */ \
-	registers = interpreter_registers(run); \
-	status = interpreter_operator_body(run->realm, opcode, 1, op, registers, &value); \
+	registers = INTERPRETER_REGISTERS(run); \
+	status = interpreter_operator_body(run->realm, opcode, 1, op, registers, &run->slots[0]); \
+	value = interpreter_take(run, 0U); \
 	if (status != 0) \
 		return status; \
 	registers[a] = value; \
@@ -5651,8 +5647,9 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does. */ \
-	registers = interpreter_registers(run); \
-	status = interpreter_operator_body(run->realm, opcode, 0, op, registers, &value); \
+	registers = INTERPRETER_REGISTERS(run); \
+	status = interpreter_operator_body(run->realm, opcode, 0, op, registers, &run->slots[0]); \
+	value = interpreter_take(run, 0U); \
 	if (status != 0) \
 		return status; \
 	registers[a] = value; \
@@ -5775,7 +5772,7 @@ interpreter_op_throw(
 	int status;
 
 	/* What the step does. */
-	status = interpreter_throw(run, interpreter_registers(run)[a]);
+	status = interpreter_throw(run, INTERPRETER_REGISTERS(run)[a]);
 	return status;
 }
 
@@ -5794,7 +5791,7 @@ interpreter_op_##name( \
 	int status; \
 \
 	/* What the step does, which goes on after the instruction when the generator is resumed. */ \
-	status = interpreter_suspend(run, op, interpreter_registers(run), run->pc + 4U); \
+	status = interpreter_suspend(run, op, INTERPRETER_REGISTERS(run), run->pc + 4U); \
 	return status; \
 }
 
@@ -5814,7 +5811,7 @@ interpreter_op_construct(
 	int status;
 
 	/* What the step does. */
-	status = interpreter_construct(run, op, interpreter_registers(run), run->pc + INTERPRETER_CALL_WORDS);
+	status = interpreter_construct(run, op, INTERPRETER_REGISTERS(run), run->pc + INTERPRETER_CALL_WORDS);
 	return status;
 }
 
@@ -5829,7 +5826,7 @@ interpreter_op_for_in_next(
 	int status;
 
 	/* What the step does. */
-	status = interpreter_for_in_next(run, op, interpreter_registers(run));
+	status = interpreter_for_in_next(run, op, INTERPRETER_REGISTERS(run));
 	return status;
 }
 
@@ -5844,7 +5841,7 @@ interpreter_op_for_of_next(
 	int status;
 
 	/* What the step does. */
-	status = interpreter_for_of_next(run, op, interpreter_registers(run));
+	status = interpreter_for_of_next(run, op, INTERPRETER_REGISTERS(run));
 	return status;
 }
 
@@ -5857,7 +5854,7 @@ interpreter_op_return(
 	int status;
 
 	/* What the step does. */
-	status = interpreter_return(run, interpreter_registers(run)[a]);
+	status = interpreter_return(run, INTERPRETER_REGISTERS(run)[a]);
 	return status;
 }
 
@@ -5875,8 +5872,9 @@ interpreter_op_add_slow(
 	int status;
 
 	/* What the step does, whose value goes to the first register only when it succeeds. */
-	registers = interpreter_registers(run);
-	status = interpreter_operator_body(run->realm, VM_OP_ADD, 1, op, registers, &value);
+	registers = INTERPRETER_REGISTERS(run);
+	status = interpreter_operator_body(run->realm, VM_OP_ADD, 1, op, registers, &run->slots[0]);
+	value = interpreter_take(run, 0U);
 	if (status != 0)
 		return status;
 	registers[a] = value;
@@ -5895,7 +5893,7 @@ interpreter_op_add(
 	int status;
 
 	/* What the loop finishes at once, else the rest. */
-	status = interpreter_join(run->realm, op, interpreter_registers(run));
+	status = interpreter_join(run, op, INTERPRETER_REGISTERS(run));
 	if (status != INTERPRETER_SLOW)
 		return status;
 	status = interpreter_op_add_slow(run, a, b, c);
@@ -5916,10 +5914,10 @@ interpreter_op_call(
 	int status;
 
 	/* An intrinsic of a native callee needs no frame and no call. */
-	registers = interpreter_registers(run);
+	registers = INTERPRETER_REGISTERS(run);
 	native = interpreter_native(registers[op[2]]);
 	if (native) {
-		status = interpreter_intrinsic(run->realm, op, registers);
+		status = interpreter_intrinsic(run, op, registers);
 		if (status == 0)
 			return 0;
 	}

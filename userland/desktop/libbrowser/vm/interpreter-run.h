@@ -112,7 +112,11 @@ _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATE
  * instruction leaves them undefined, and one that runs script meanwhile runs
  * it in another run.  What each is used for:
  *
- *	0	the result of an instruction (a call's, a new object)
+ *	0	the result of an instruction (a call's, a read's, an operator's);
+ *		for FIND_SCOPE, the scope object looked at
+ *	1	a key while it is converted, a literal's compiled pattern, the
+ *		this of a direct eval, and what a with statement's object hides
+ *	2	the scope objects of a function, for FIND_SCOPE
  *
  * While the run is being entered they hold the function, its this and its
  * new.target, until the frame does, or what a resumption brings.
