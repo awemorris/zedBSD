@@ -2339,7 +2339,10 @@ block_children(
 	collapse_bottom = 0;
 	if (box->parent != NULL && !layout_owns_context(box) &&
 	    box->border[CSS_BOTTOM] == 0 && box->padding[CSS_BOTTOM] == 0 &&
-	    box->style->height.unit == CSS_UNIT_AUTO)
+	    (box->style->height.unit == CSS_UNIT_AUTO ||
+	     box->style->height.unit == CSS_UNIT_FIT_CONTENT ||
+	     box->style->height.unit == CSS_UNIT_MIN_CONTENT ||
+	     box->style->height.unit == CSS_UNIT_MAX_CONTENT))
 		collapse_bottom = 1;
 
 	/* Stacks the children, carrying the margin that has not been placed yet. */
@@ -2483,7 +2486,7 @@ block_children(
 
 	/* A box a line clamp cut ends at that line, and its bottom margin does not meet its children's. */
 	if (reached) {
-		box->height = clamped;
+		box->height = clamped < 0 ? 0 : clamped;
 		box->clamped = 1;
 		box->margins_apart = 1;
 		return 0;
@@ -2491,13 +2494,16 @@ block_children(
 
 	/* The last margin joins the box's own bottom margin, or stays inside the box unless it is the top one's (below). */
 	if (collapse_bottom) {
-		box->collapsed_bottom = layout_margin_combine(box->collapsed_bottom, pending);
+		if (box->style->aspect_ratio <= 0.0f)
+			box->collapsed_bottom = layout_margin_combine(box->collapsed_bottom, pending);
 		box->height = cursor;
 	} else if (first && collapse_top) {
 		box->height = cursor;
 	} else {
 		box->height = cursor + layout_margin_value(pending);
 	}
+	if (box->height < 0)
+		box->height = 0;
 
 	/* The margins of a box's children that were all empty are its own top margin's. */
 	if (first && collapse_top)
