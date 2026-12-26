@@ -17,8 +17,6 @@
 
 #include "vm/bytecode.h"
 
-#include <errno.h>
-
 /*
  * Calls a function, or constructs with it, with the elements of an array as
  * its arguments.
@@ -62,93 +60,5 @@ vm_promise_new(
 	*result = promise;
 
 	/* Succeeded: the caller has the promise. */
-	return 0;
-}
-
-/*
- * Makes a string of Latin-1 bytes, which are in no string that may be moved.
- */
-int
-vm_string_new_latin1(
-	struct vm_heap *heap,
-	const unsigned char *bytes,
-	size_t length,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* The string has a copy of the bytes. */
-	string = vm_string_from_latin1(heap, bytes, length);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
-/*
- * Makes a string of UTF-16 units, which are in no string that may be moved.
- */
-int
-vm_string_new_units(
-	struct vm_heap *heap,
-	const uint16_t *units,
-	size_t length,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* The string has a copy of the units, narrowed when they allow it. */
-	string = vm_string_from_units(heap, units, length);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
-/*
- * Makes a string of UTF-8 bytes (a malformed sequence is U+FFFD).
- */
-int
-vm_string_new_utf8(
-	struct vm_heap *heap,
-	const char *bytes,
-	size_t length,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* The string has the decoded characters. */
-	string = vm_string_from_utf8(heap, bytes, length);
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
-	return 0;
-}
-
-/*
- * Makes the string of one string's characters followed by another's.
- */
-int
-vm_string_new_concat(
-	struct vm_heap *heap,
-	vm_value left,
-	vm_value right,
-	vm_value *result)
-{
-	struct vm_string *string;
-
-	/* An empty side gives the other string itself. */
-	string = vm_string_concat(heap, (const struct vm_string *)(void *)vm_value_as_cell(left), (const struct vm_string *)(void *)vm_value_as_cell(right));
-	if (string == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(string);
-
-	/* Succeeded: the caller has the string. */
 	return 0;
 }

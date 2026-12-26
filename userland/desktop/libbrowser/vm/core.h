@@ -805,6 +805,82 @@ vm_function_create_native(
 	return vm_function_of(made);
 }
 
+/* Makes a string of length Latin-1 bytes; NULL when out of memory. */
+static __inline struct vm_string *
+vm_string_from_latin1(
+	struct vm_heap *heap,
+	const unsigned char *bytes,
+	size_t length)
+{
+	vm_value made;
+	int error;
+
+	/* The string has a copy of the bytes. */
+	error = vm_string_new_latin1(heap, bytes, length, &made);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the string. */
+	return (struct vm_string *)(void *)vm_value_as_cell(made);
+}
+
+/* Makes a string of length UTF-16 units, narrow when each fits a byte; NULL when out of memory. */
+static __inline struct vm_string *
+vm_string_from_units(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	vm_value made;
+	int error;
+
+	/* The string has a copy of the units. */
+	error = vm_string_new_units(heap, units, length, &made);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the string. */
+	return (struct vm_string *)(void *)vm_value_as_cell(made);
+}
+
+/* Makes a string of UTF-8 bytes (a malformed sequence is U+FFFD); NULL when out of memory. */
+static __inline struct vm_string *
+vm_string_from_utf8(
+	struct vm_heap *heap,
+	const char *bytes,
+	size_t length)
+{
+	vm_value made;
+	int error;
+
+	/* The string has the decoded characters. */
+	error = vm_string_new_utf8(heap, bytes, length, &made);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the string. */
+	return (struct vm_string *)(void *)vm_value_as_cell(made);
+}
+
+/* Makes the string of left followed by right (one of the two when the other is empty); NULL when out of memory or too long. */
+static __inline struct vm_string *
+vm_string_concat(
+	struct vm_heap *heap,
+	const struct vm_string *left,
+	const struct vm_string *right)
+{
+	vm_value joined;
+	int error;
+
+	/* The two as values, which are kept while the string is made. */
+	error = vm_string_new_concat(heap, vm_value_cell(left), vm_value_cell(right), &joined);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the caller has the string. */
+	return (struct vm_string *)(void *)vm_value_as_cell(joined);
+}
+
 /* Makes the string of one UTF-16 unit; NULL when out of memory. */
 static __inline struct vm_string *
 vm_string_from_unit(

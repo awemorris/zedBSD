@@ -473,7 +473,7 @@ struct vm_cell {
  * its characters are the first length units of a buffer cell that other
  * strings share.  Only the strings made by concatenation are like this, so
  * that appending to a string again and again copies the characters once
- * rather than every time (see vm_string_concat).
+ * rather than every time (see vm_string_new_concat).
  */
 struct vm_string {
 	struct vm_cell cell;
@@ -1965,11 +1965,7 @@ int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value
 /* Promises (promise.c). */
 int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
 
-/* Strings (string.c, atom.c). */
-struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
-struct vm_string *vm_string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
-struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, size_t length);
-struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
+/* Strings (string.c). */
 
 /* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young.  It is not one that stays where it is (vm_string_fix). */
 struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
