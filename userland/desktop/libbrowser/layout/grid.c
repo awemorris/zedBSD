@@ -1106,21 +1106,11 @@ grid_layout(
 			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
 			align = grid_normal_starts(child, box, 0, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
-		/* Definite horizontal rows distribute block-axis auto margins after sizing. */
+		/* Horizontal grid areas have their final height by now, so block-axis auto margins distribute any leftover space. */
 		auto_top = child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO;
 		auto_bottom = child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
 		auto_block_margin = 0;
-		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    item->row_span == 1 && item->row < box->style->row_count &&
-		    box->style->rows[item->row].kind == CSS_TRACK_LENGTH) {
-			if (box->style->rows[item->row].size.unit == CSS_UNIT_PX ||
-			    (css_length_relative(&box->style->rows[item->row].size) &&
-			    box->style->height.unit == CSS_UNIT_PX))
-				auto_block_margin = 1;
-		}
-		/* Any other row of one item has its final height by now too. */
-		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		    item->row_span == 1)
+		if ((auto_top || auto_bottom) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 			auto_block_margin = 1;
 		if (auto_block_margin)
 			align = CSS_ALIGN_START;
