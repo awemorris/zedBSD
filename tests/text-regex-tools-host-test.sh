@@ -596,9 +596,90 @@ check utf8-grep-nul-mb-dot 0 "$(run grep -qx '漢.é' nul-utf8; echo $?)"
 check utf8-grep-nul-mb-eol 0 "$(run grep -q 'é$' nul-utf8; echo $?)"
 check utf8-grep-nul-mb-word 0 "$(run grep -qw 'é' nul-utf8; echo $?)"
 
+# sed address_matches: embedded NUL bytes do not stop regex address matching.
+check_sed_nul() {
+	tag=$1
+	check "$tag-sed-nul-addr-before" "$(hex <nul-before)" "$(run sed -n '/foo/p' nul-before | hex)"
+	check "$tag-sed-nul-addr-after" "$(hex <nul-after)" "$(run sed -n '/foo/p' nul-after | hex)"
+	check "$tag-sed-nul-addr-both" "$(hex <nul-both)" "$(run sed -n '/foo/p' nul-both | hex)"
+	check "$tag-sed-nul-addr-start" "$(hex <nul-start)" "$(run sed -n '/foo/p' nul-start | hex)"
+	check "$tag-sed-nul-addr-end" "$(hex <nul-end)" "$(run sed -n '/foo/p' nul-end | hex)"
+	check "$tag-sed-nul-addr-two" "$(hex <nul-two)" "$(run sed -n '/foo/p' nul-two | hex)"
+	check "$tag-sed-nul-addr-neg" '' "$(run sed -n '/foo/!p' nul-after | hex)"
+
+	# Anchors and dot across embedded NUL bytes.
+	check "$tag-sed-nul-addr-bol-after" '' "$(run sed -n '/^foo/p' nul-after | hex)"
+	check "$tag-sed-nul-addr-bol-start" '' "$(run sed -n '/^foo/p' nul-start | hex)"
+	check "$tag-sed-nul-addr-bol-dot" "$(hex <nul-start)" "$(run sed -n '/^.foo$/p' nul-start | hex)"
+	check "$tag-sed-nul-addr-eol-after" "$(hex <nul-after)" "$(run sed -n '/foo$/p' nul-after | hex)"
+	check "$tag-sed-nul-addr-eol-before" '' "$(run sed -n '/foo$/p' nul-before | hex)"
+	check "$tag-sed-nul-addr-eol-end" '' "$(run sed -n '/foo$/p' nul-end | hex)"
+	check "$tag-sed-nul-addr-eol-two" "$(hex <nul-two)" "$(run sed -n '/foo$/p' nul-two | hex)"
+	check "$tag-sed-nul-addr-dot-after" "$(hex <nul-after)" "$(run sed -n '/bar.foo/p' nul-after | hex)"
+	check "$tag-sed-nul-addr-dot-two" "$(hex <nul-two)" "$(run sed -n '/a..f/p' nul-two | hex)"
+
+	# I and M flags, empty regex reusing last_regex, and range addresses.
+	check "$tag-sed-nul-addr-icase" "$(hex <nul-after)" "$(run sed -n '/FOO/Ip' nul-after | hex)"
+	printf 'a\000b\nfoo\n' >sed-nul-ml1
+	printf 'foo\000b\nbar\n' >sed-nul-ml2
+	check "$tag-sed-nul-addr-multiline-hit" "$(hex <sed-nul-ml1)" "$(run sed -n 'N;/^foo$/Mp' sed-nul-ml1 | hex)"
+	check "$tag-sed-nul-addr-multiline-miss" '' "$(run sed -n 'N;/^foo$/Mp' sed-nul-ml2 | hex)"
+	check "$tag-sed-nul-addr-empty-reuse" "$(hex <nul-after)" "$(run sed -n '/foo/{//p;}' nul-after | hex)"
+	check "$tag-sed-nul-addr-empty-from-s" "$(printf 'bar\000foo_new\n' | hex)" "$(run sed -n 's/foo/foo_new/;//p' nul-after | hex)"
+	check "$tag-sed-nul-addr-empty-to-s" "$(printf 'bar\000BAR\n' | hex)" "$(run sed -n '/foo/{s//BAR/p;}' nul-after | hex)"
+	printf 'x\na\000start\nmid\nb\000end\ny\n' >sed-nul-range
+	check "$tag-sed-nul-addr-range" "$(printf 'a\000start\nmid\nb\000end\n' | hex)" "$(run sed -n '/start/,/end/p' sed-nul-range | hex)"
+}
+check_sed_nul utf8
+check utf8-sed-nul-mb-after "$(hex <nul-utf8)" "$(run sed -n '/é/p' nul-utf8 | hex)"
+check utf8-sed-nul-mb-dot "$(hex <nul-utf8)" "$(run sed -n '/^漢.é$/p' nul-utf8 | hex)"
+check utf8-sed-nul-mb-eol "$(hex <nul-utf8)" "$(run sed -n '/é$/p' nul-utf8 | hex)"
+
+# awk 3-arg match: embedded NUL bytes do not stop group capture.
+check_awk_match_nul() {
+	tag=$1
+	check "$tag-awk-match-nul-before" '1 1 3|1 3 foo|1 3 foo' "$(run awk '{r=match($0,/(foo)/,a); printf "%d %d %d|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1]}' nul-before)"
+	check "$tag-awk-match-nul-after" '5 5 3|5 3 foo|5 1 f|6 2 oo' "$(run awk '{r=match($0,/(f)(oo)/,a); printf "%d %d %d|%d %d %s|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1], a[2,"start"], a[2,"length"], a[2]}' nul-after)"
+	check "$tag-awk-match-nul-both" "$(printf '1 1 7|1 7 foo\000foo|1 3 foo|5 3 foo' | hex)" "$(run awk '{r=match($0,/(foo).(foo)/,a); printf "%d %d %d|%d %d %s|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1], a[2,"start"], a[2,"length"], a[2]}' nul-both | hex)"
+	check "$tag-awk-match-nul-start" '2 2 3|2 3 foo|2 3 foo' "$(run awk '{r=match($0,/(foo)/,a); printf "%d %d %d|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1]}' nul-start)"
+	check "$tag-awk-match-nul-end" "$(printf '1 1 4|1 4 foo\000|4 1 \000' | hex)" "$(run awk '{r=match($0,/(foo)(.)/,a); printf "%d %d %d|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[2,"start"], a[2,"length"], a[2]}' nul-end | hex)"
+	check "$tag-awk-match-nul-end-eol" '0 0 -1 0' "$(run awk '{r=match($0,/foo$/,a); printf "%d %d %d %d", r, RSTART, RLENGTH, (0 in a)}' nul-end)"
+	check "$tag-awk-match-nul-two" '4 4 3|4 3 foo|4 3 foo' "$(run awk '{r=match($0,/(foo)$/,a); printf "%d %d %d|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1]}' nul-two)"
+}
+check_awk_match_nul utf8
+printf '漢\000あい\000é\n' >awk-nul-utf8
+check utf8-awk-match-nul-mb "$(printf '3 3 4|3 4 あい\000é|3 1 あ|4 1 い|6 1 é' | hex)" "$(run awk '{r=match($0,/(あ)(い).(é)/,a); printf "%d %d %d|%d %d %s|%d %d %s|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1], a[2,"start"], a[2,"length"], a[2], a[3,"start"], a[3,"length"], a[3]}' awk-nul-utf8 | hex)"
+
+# awk regex RS: embedded NUL bytes do not hide record separators.
+check_awk_rs_nul() {
+	tag=$1
+	check "$tag-awk-rs-nul-before" "$(printf '[a\000|,][b|]' | hex)" "$(printf 'a\000,b' | run awk -v RS='[,;]+' "$records" | hex)"
+	check "$tag-awk-rs-nul-after" "$(printf '[a|,][\000b|]' | hex)" "$(printf 'a,\000b' | run awk -v RS='[,;]+' "$records" | hex)"
+	check "$tag-awk-rs-nul-both" "$(printf '[a\000|,][\000b|]' | hex)" "$(printf 'a\000,\000b' | run awk -v RS='[,;]+' "$records" | hex)"
+	check "$tag-awk-rs-nul-inside" "$(printf '[a|X\000Y][b|]' | hex)" "$(printf 'aX\000Yb' | run awk -v RS='X.Y' "$records" | hex)"
+	check "$tag-awk-rs-nul-start" "$(printf '[\000a|,][b|]' | hex)" "$(printf '\000a,b' | run awk -v RS='[,;]+' "$records" | hex)"
+	check "$tag-awk-rs-nul-end" "$(printf '[a|,][b\000|]' | hex)" "$(printf 'a,b\000' | run awk -v RS='[,;]+' "$records" | hex)"
+	check "$tag-awk-rs-nul-two" "$(printf '[a\000\000|,][b|]' | hex)" "$(printf 'a\000\000,b' | run awk -v RS='[,;]+' "$records" | hex)"
+	check "$tag-awk-rs-nul-empty-match" "$(printf '[p\000q|]' | hex)" "$(printf 'p\000q' | run awk -v RS='x*' "$records" | hex)"
+	check "$tag-awk-rs-nul-paragraph" "$(printf '[a\000b|\n\n][c\000d|\n\n]' | hex)" "$(printf 'a\000b\n\nc\000d\n' | run awk -v RS='' "$records" | hex)"
+	check "$tag-awk-rs-nul-eol-eof" "$(printf '[a\000b|X]' | hex)" "$(printf 'a\000bX' | run awk -v RS='X$' "$records" | hex)"
+	check "$tag-awk-rs-nul-eol-mid" "$(printf '[a\000X\000b|]' | hex)" "$(printf 'a\000X\000b' | run awk -v RS='X$' "$records" | hex)"
+	check "$tag-awk-rs-nul-eol-before" "$(printf '[aX\000b|]' | hex)" "$(printf 'aX\000b' | run awk -v RS='X$' "$records" | hex)"
+	/usr/bin/python3 -c 'import sys; sys.stdout.buffer.write(b"a"*5000 + b"\0" + b"b"*5000 + b",c\0d")' >awk-rs-long1
+	check "$tag-awk-rs-nul-long-record" '1:10001:1|2:3:0|' "$(run awk -v RS='[,;]+' '{printf "%d:%d:%d|", NR, length($0), length(RT)}' awk-rs-long1)"
+	/usr/bin/python3 -c 'import sys; sys.stdout.buffer.write(b"a"*8190 + b"\0,,b")' >awk-rs-long2
+	check "$tag-awk-rs-nul-long-boundary" '1:8191:2|2:1:0|' "$(run awk -v RS=',+' '{printf "%d:%d:%d|", NR, length($0), length(RT)}' awk-rs-long2)"
+}
+check_awk_rs_nul utf8
+check utf8-awk-rs-nul-mb "$(printf '[漢\000|、][é|]' | hex)" "$(printf '漢\000、é' | run awk -v RS='[,、]+' "$records" | hex)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check_grep_nul c
+check_sed_nul c
+check_awk_match_nul c
+check_awk_rs_nul c
+check c-awk-match-nul-mb "$(printf '5 5 6|5 6 あい|5 3 あ|8 3 い' | hex)" "$(run awk '{r=match($0,/(あ)(い)/,a); printf "%d %d %d|%d %d %s|%d %d %s|%d %d %s", r, RSTART, RLENGTH, a[0,"start"], a[0,"length"], a[0], a[1,"start"], a[1,"length"], a[1], a[2,"start"], a[2,"length"], a[2]}' awk-nul-utf8 | hex)"
 check c-sed-dot XXXXX "$(echo '漢é' | run sed 's/./X/g')"
 check c-grep-w '漢a' "$(echo '漢a' | run grep -w a)"
 check c-grep-w-after 'a漢' "$(echo 'a漢' | run grep -w a)"

@@ -333,7 +333,9 @@ record_read_regex(
 			continue;
 
 		/* A match that is not empty and ends before the last byte read. */
-		result = regexec(regex, buffer->data, 1, &match, flags | REG_NOTEOL);
+		match.rm_so = 0;
+		match.rm_eo = (regoff_t)buffer->length;
+		result = regexec(regex, buffer->data, 1, &match, flags | REG_STARTEND | REG_NOTEOL);
 		if (result != 0)
 			continue;
 		start = (size_t)match.rm_so;
@@ -359,7 +361,9 @@ record_read_regex(
 	 * A match ends the last record too.  It can end before the bytes read
 	 * do, when those end inside a character.
 	 */
-	result = regexec(regex, buffer->data, 1, &match, flags);
+	match.rm_so = 0;
+	match.rm_eo = (regoff_t)buffer->length;
+	result = regexec(regex, buffer->data, 1, &match, flags | REG_STARTEND);
 	if (result == 0 && match.rm_eo > match.rm_so) {
 		start = (size_t)match.rm_so;
 		end = (size_t)match.rm_eo;
