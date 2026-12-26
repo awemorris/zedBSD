@@ -93,6 +93,20 @@ the lines, the expressions and the directives are the same for all of them.
 Options and operands may be mixed.
 A word that begins with a hyphen and is not described here is a usage error.
 .TP
+.BI @ file
+Read more arguments from
+.I file
+in place of this one.
+They are separated by white space; one with white space in it is written in
+single or double quotes, and a backslash takes the next character as it is.
+An
+.BI @ file
+in a file is read in the same way, its name relative to the working
+directory.
+An
+.BI @ file
+whose file cannot be opened stays as it is.
+.TP
 .BI \-o " output"
 Write the object to
 .IR output .
@@ -116,7 +130,10 @@ Assemble for the target
 .BR arm64 ,
 .BR riscv64 ,
 or one of the other names listed under
-.BR TARGETS .
+.BR TARGETS ,
+or a target triple whose first part is one of them (such as
+.BR x86_64\-unknown\-zedbsd );
+the rest of a triple is not read.
 The name is attached to
 .B \-\-target=
 and is the next word after
@@ -1809,7 +1826,12 @@ is a string of letters:
 .B G
 (a member of a group) and
 .B R
-(accepted and dropped).
+(retained: the section has the flag
+.BR SHF_GNU_RETAIN ,
+and a section with
+.B R
+and one without of the same name are two sections; a directive that gives no
+flags continues the one without).
 .I type
 is
 .BI @ name

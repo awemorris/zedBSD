@@ -1261,9 +1261,6 @@ ppc_as_fill_code(
 	return 0;
 }
 
-/*
- * The assembler part of the 32-bit PowerPC.
- */
 /* Tells whether a 32-bit PowerPC relocation type requires its target symbol to have type STT_TLS. */
 static int
 p32_as_is_tls_reloc(
@@ -1368,6 +1365,9 @@ p64_as_is_tls_reloc(
 	}
 }
 
+/*
+ * The assembler part of the 32-bit PowerPC.
+ */
 const struct as_target_ops p32_as_target_ops = {
 	&zc_target_ppc32,
 	"#",

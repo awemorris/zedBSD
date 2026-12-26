@@ -491,9 +491,13 @@ A section that is ordered by the section it links to (the flag
 .BR SHF_LINK_ORDER )
 is not joined: it stays a section of its own, and its link names the output
 section of the section it linked to.
-A compressed section, as compilers make of debugging information on request, has
-to be the only one of its kind and without relocations; otherwise it is an error,
-because the linker does not take the compression back.
+A compressed section, as compilers make of debugging information on request,
+whose compression is zlib is decompressed and joined like any other, and the
+output section is not compressed.
+One compressed in another way (zstd, or the form of the
+.B .zdebug
+names) has to be the only one of its kind and without relocations; otherwise it
+is an error.
 With
 .B \-s
 the debugging information is left out before that.
@@ -798,7 +802,10 @@ and
 An unknown name is a usage error.
 .TP
 .BI \-\-target= cpu
-Choose the target by its name:
+Choose the target by its name, or by a target triple whose first part is one
+(such as
+.BR x86_64\-unknown\-zedbsd ;
+the rest of a triple is not read):
 .BR x86_64 ,
 .BR arm64 ,
 .BR riscv64 ,
@@ -1341,6 +1348,7 @@ Definitions of
 .I symbol
 and references to it within the object that defines it are unchanged.
 This option may be given more than once.
+It does not apply to the undefined references inside shared libraries.
 .TP
 .B \-\-fatal\-warnings
 .TQ

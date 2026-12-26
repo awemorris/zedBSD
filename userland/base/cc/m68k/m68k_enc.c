@@ -563,14 +563,13 @@ static unsigned m68k_fp_raw_bytes(enum m68k_size size);
 static int m68k_format_control_operand(const struct m68k_asm_operand *operand);
 static void m68k_format_size(const struct m68k_asm_inst *inst, const char **suffix, unsigned *bytes, unsigned *raw_bytes);
 static void m68k_size_text(enum m68k_size size, const char **suffix, unsigned *bytes);
+static int m68k_as_is_tls_reloc(uint32_t type);
 
 /*
  * The assembler part of m68k.
  *
  * The comment character is '|' (a '#' is an immediate).
  */
-static int m68k_as_is_tls_reloc(uint32_t type);
-
 const struct as_target_ops m68k_as_target_ops = {
 	&zc_target_m68k,
 	"|",

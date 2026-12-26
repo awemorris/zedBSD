@@ -4115,6 +4115,8 @@ accepts are
 .BR weak ,
 .BR visibility ,
 .BR section ,
+.BR persistent ,
+.BR retain ,
 .BR used ,
 .BR unused ,
 .BR deprecated ,
@@ -4195,6 +4197,26 @@ An enumeration ignores
 .B aligned
 with a warning.
 The declarations of the parameters of an old-style definition are not checked.
+.PP
+.B persistent
+puts an initialized, writable object with static storage (a variable of a
+file or a static one of a block) in the section
+.BR .persistent .
+Anywhere else it is ignored with a warning: on an object without an
+initializer, a const or thread-local one, an automatic one, a function, a
+typedef name, a parameter or a member.
+With
+.B section
+the one written first is kept and the other is ignored with a warning.
+.B retain
+puts a function or an object with static storage in a section of its own
+marked
+.BR SHF_GNU_RETAIN ,
+which
+.B ld
+.B \-\-gc\-sections
+of this system keeps even when nothing refers to it.
+Neither takes an argument.
 .PP
 When a later declaration of a name gives another
 .B visibility
@@ -4293,6 +4315,20 @@ and
 .B m68k_rtd
 on m68k.
 Any other name gives a warning and is skipped.
+.PP
+Some of the refused ones are accepted with no effect when their argument
+asks for nothing that the compiler does not do already:
+.B patchable_function_entry(0)
+or
+.BR (0,\ 0) ,
+.BR address_space(0) ,
+.B strub
+of \(lqdisabled\(rq or \(lqcallable\(rq,
+.B scalar_storage_order
+of the byte order of the target (\(lqlittle\-endian\(rq or
+\(lqbig\-endian\(rq) and
+.B target_version
+of \(lqdefault\(rq.
 .PP
 Those that clang spells with the prefix
 .B clang
