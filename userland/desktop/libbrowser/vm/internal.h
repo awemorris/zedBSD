@@ -1064,9 +1064,6 @@ int vm_throw_nullish_access(struct vm_realm *realm, vm_value base, vm_value key,
 
 /* Strings (string.c). */
 size_t vm_heap_cell_size(size_t size);
-struct vm_string *vm_string_alloc(struct vm_heap *heap, size_t length, int wide);
-struct vm_string *vm_string_alloc_old(struct vm_heap *heap, size_t length, int wide);
-struct vm_string *vm_string_copy_old(struct vm_heap *heap, struct vm_string *string);
 struct vm_string *vm_string_from_latin1_old(struct vm_heap *heap, const unsigned char *bytes, size_t length);
 struct vm_string *vm_string_from_units_old(struct vm_heap *heap, const uint16_t *units, size_t length);
 unsigned char *vm_string_latin1_mutable(struct vm_string *string);

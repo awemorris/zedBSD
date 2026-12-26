@@ -1951,12 +1951,12 @@ vm_heap_barrier(
 	vm_heap_barrier_card(heap, owner);
 }
 
-#ifndef VM_SLOT_API
+#if !defined(VM_SLOT_API) || defined(VM_SLOT_API_OLDER)
 /*
- * The functions that take and give values outside slots, and the older ways
- * to keep one.  A file that holds its values in slots (VM_SLOT_API) does not
- * have them: vm/core.h has the same on slots, and vm/gc.h tells the
- * collector of them.
+ * The functions that take and give values outside slots.  A file that holds
+ * its values in slots (VM_SLOT_API) does not have them: vm/core.h has the
+ * same on slots.  Only the files that define one of them, or are the way from
+ * slots to one, say VM_SLOT_API_OLDER as well.
  */
 
 /* A call with an array of arguments (spread.c). */
@@ -1969,8 +1969,10 @@ int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_va
 
 /* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young.  It is not one that stays where it is (vm_string_fix). */
 struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
+#endif
 
-/* The cells C code keeps, by the address of a pointer to one or by a function that marks them (heap.c). */
+#ifndef VM_SLOT_API
+/* The older ways to keep a cell, for which a file with VM_SLOT_API has those of vm/gc.h: the cells C code keeps, by the address of a pointer to one or by a function that marks them (heap.c). */
 int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
 void vm_heap_remove_root(struct vm_heap *heap, struct vm_cell **slot);
 int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);

@@ -51,7 +51,7 @@
 /*
  * A property's key: an atom, a symbol, or an array index as a number.  It is
  * never moved, so it needs no pin.  A string that is no atom is not a key,
- * and names no property if it is given as one: vm_key_from_string makes the
+ * and names no property if it is given as one: vm_key_from_text makes the
  * key of a string, and vm_to_key that of any value.
  */
 typedef vm_value vm_key;

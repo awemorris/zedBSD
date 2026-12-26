@@ -62,9 +62,9 @@
  * one.
  *
  * vm/vm.h includes this file at its end, after vm/gc.h; the bodies are in
- * vm/object.c, vm/access.c, vm/function.c, vm/operation.c, vm/atom.c and
- * vm/core.c.  The two makers of bytecode functions and environments are
- * declared in vm/bytecode.h.
+ * vm/object.c, vm/access.c, vm/function.c, vm/operation.c, vm/string.c,
+ * vm/atom.c and vm/core.c.  The two makers of bytecode functions and
+ * environments are declared in vm/bytecode.h.
  */
 
 #ifndef KEILAND_BROWSER_VM_CORE_H
