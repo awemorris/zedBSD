@@ -67,7 +67,11 @@ add "$(extract '^exit_handler_run[(]$' 1 stdlib-extra.c)"
 # Fallback random state and functions from stdlib-extra.c.
 add "$(awk '/^static uint32_t random_state_words\[16\];$/,/^void srandomdev[(]void[)]/ { if ($0 ~ /^void srandomdev/) exit; print }' "$SRC/stdlib-extra.c")"
 
-# Optional fork hooks in stdlib-extra.c.
+# Optional fork-held state and fork hooks in stdlib-extra.c.
+held_var=$(grep -E '^static unsigned stdlib_fork_held;$' "$SRC/stdlib-extra.c")
+if [ -n "$held_var" ]; then
+	printf '%s\n\n' "$held_var" >>"$WORK/functions.inc"
+fi
 for hook in __stdlib_fork_prepare __stdlib_fork_parent __stdlib_fork_child; do
 	body=$(extract "^${hook}[(]$" 1 stdlib-extra.c)
 	if [ -n "$body" ]; then

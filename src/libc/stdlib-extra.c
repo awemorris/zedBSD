@@ -699,6 +699,7 @@ long long strtonum(const char *s, long long minimum, long long maximum, const ch
 static uint32_t random_state_words[16];
 static uint64_t random_counter;
 static volatile uint32_t random_lock;
+static volatile uint32_t random_reseed;
 
 static uint32_t rotate_left(uint32_t value, unsigned count)
 { return (value << count) | (value >> (32U - count)); }
@@ -729,7 +730,8 @@ static void random_block(unsigned char output[64])
 static void fallback_random(unsigned char *output, size_t length)
 {
 	while (__atomic_exchange_n(&random_lock, 1U, __ATOMIC_ACQUIRE) != 0) ;
-	if (random_counter == 0) {
+	if (random_counter == 0 ||
+	    __atomic_exchange_n(&random_reseed, 0U, __ATOMIC_ACQ_REL) != 0U) {
 		struct timespec real = {0}, monotonic = {0};
 		(void)clock_gettime(CLOCK_REALTIME, &real);
 		(void)clock_gettime(CLOCK_MONOTONIC, &monotonic);
@@ -768,25 +770,46 @@ uint32_t arc4random_uniform(uint32_t upper)
 { if (upper < 2) return 0; uint32_t minimum = (uint32_t)(-upper) % upper, value; do value = arc4random(); while (value < minimum); return value % upper; }
 void srandomdev(void) { srand(arc4random()); }
 
+extern unsigned __libc_threads_created(void) __attribute__((weak));
+
+/*
+ * Whether the fork in progress acquired handler_lock and random_lock.
+ *
+ * Decided once in __stdlib_fork_prepare() after user atfork prepare handlers
+ * have run.  Parent and child consult only this flag and never touch either
+ * lock when it is zero, so a single-threaded process that forks from a signal
+ * handler resumes and unlocks normally in both processes.
+ */
+static unsigned stdlib_fork_held;
+
 void __stdlib_fork_prepare(void);
 void __stdlib_fork_parent(void);
 void __stdlib_fork_child(void);
 
 /*
- * Holds the stdlib spin locks across fork().
+ * Holds the stdlib spin locks across fork() when the process has threads.
  *
  * Acquiring handler_lock and random_lock before the copy ensures that no
  * other thread is mid-update on the exit-handler table or the fallback
- * random state when the child's address space is snapshotted.
+ * random state when the child's address space is snapshotted.  A process
+ * that never created a thread skips both locks so a forking signal handler
+ * cannot deadlock on its own interrupted frame.
  */
 void
 __stdlib_fork_prepare(
 	void)
 {
+	/* Records once whether any secondary thread may contend these locks. */
+	stdlib_fork_held = 0U;
+	if (__libc_threads_created != NULL && __libc_threads_created() != 0U)
+		stdlib_fork_held = 1U;
+
 	/* Takes the exit-handler lock first, then the fallback-random lock. */
-	lock_handlers();
-	while (__atomic_exchange_n(&random_lock, 1U, __ATOMIC_ACQUIRE) != 0)
-		;
+	if (stdlib_fork_held != 0U) {
+		lock_handlers();
+		while (__atomic_exchange_n(&random_lock, 1U, __ATOMIC_ACQUIRE) != 0)
+			;
+	}
 }
 
 /*
@@ -796,29 +819,35 @@ void
 __stdlib_fork_parent(
 	void)
 {
-	/* Releases the locks in reverse acquisition order. */
-	__atomic_store_n(&random_lock, 0U, __ATOMIC_RELEASE);
-	unlock_handlers();
+	/* Releases the locks in reverse acquisition order if prepare took them. */
+	if (stdlib_fork_held != 0U) {
+		stdlib_fork_held = 0U;
+		__atomic_store_n(&random_lock, 0U, __ATOMIC_RELEASE);
+		unlock_handlers();
+	}
 }
 
 /*
- * Re-seeds the fallback random state and releases the stdlib spin locks in
- * the child after fork().
+ * Marks the fallback random state for re-seeding and releases the stdlib spin
+ * locks in the child after fork().
  *
- * Clearing random_counter forces the child to seed from its own process ID
- * and clocks on its first fallback draw, so parent and child do not emit the
- * same byte stream.
+ * Setting random_reseed instead of zeroing random_counter lets an interrupted
+ * fallback_random() call finish its in-flight generation without repeating a
+ * block, while forcing the child's next call to re-seed from its own PID.
  */
 void
 __stdlib_fork_child(
 	void)
 {
-	/* Invalidates the inherited fallback random state for the child. */
-	random_counter = 0;
+	/* Marks the fallback random generator to re-seed on the child's next call. */
+	__atomic_store_n(&random_reseed, 1U, __ATOMIC_RELEASE);
 
-	/* Releases the locks in reverse acquisition order. */
-	__atomic_store_n(&random_lock, 0U, __ATOMIC_RELEASE);
-	unlock_handlers();
+	/* Releases the locks in reverse acquisition order if prepare took them. */
+	if (stdlib_fork_held != 0U) {
+		stdlib_fork_held = 0U;
+		__atomic_store_n(&random_lock, 0U, __ATOMIC_RELEASE);
+		unlock_handlers();
+	}
 }
 
 /*

@@ -43,6 +43,18 @@ extern void __stdlib_fork_prepare(void) __attribute__((weak));
 extern void __stdlib_fork_parent(void) __attribute__((weak));
 extern void __stdlib_fork_child(void) __attribute__((weak));
 
+/* Simulated pthread threads_created flag controlled per test phase. */
+static unsigned simulated_threads_created;
+
+unsigned __libc_threads_created(void);
+
+unsigned
+__libc_threads_created(
+	void)
+{
+	return simulated_threads_created;
+}
+
 static void __pthread_fork_prepare(void);
 static void __pthread_fork_parent(void);
 static void __pthread_fork_child(void);
@@ -514,6 +526,166 @@ run_concurrent_fork_test(
 	return failed;
 }
 
+/* Holds the pid returned by zed_fork() inside the SIGUSR1 handler. */
+static volatile pid_t signal_fork_pid;
+
+/* Signal handler that calls zed_fork() while a stdlib lock is held. */
+static void
+signal_fork_handler(
+	int signo)
+{
+	(void)signo;
+	signal_fork_pid = zed_fork();
+}
+
+/*
+ * Verifies that a single-threaded process (threads_created == 0) holding
+ * handler_lock or random_lock does not deadlock when a signal handler calls
+ * fork(), that both parent and child resume and complete their atexit handlers
+ * in exact count and order, and that child fallback random still diverges.
+ */
+static int
+run_single_threaded_signal_fork_test(
+	void)
+{
+	struct sigaction action;
+	struct sigaction saved;
+	unsigned index;
+	int pipefd[2];
+	unsigned char warmup[32];
+	unsigned char parent_bytes[32];
+	unsigned char child_bytes[32];
+	ssize_t nread;
+	pid_t child;
+
+	simulated_threads_created = 0U;
+
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = signal_fork_handler;
+	sigemptyset(&action.sa_mask);
+	if (sigaction(SIGUSR1, &action, &saved) != 0) {
+		printf("FAIL: sigaction failed\n");
+		return 1;
+	}
+
+	/* Part A: signal forks while handler_lock is held by this single thread. */
+	for (index = 0; index < MAIN_HANDLER_COUNT; index++) {
+		if (zed___cxa_atexit(record_main_handler, (void *)(uintptr_t)index, &main_owner) != 0) {
+			printf("FAIL: single-threaded register %u failed\n", index);
+			(void)sigaction(SIGUSR1, &saved, NULL);
+			return 1;
+		}
+	}
+
+	signal_fork_pid = -2;
+	alarm(CHILD_TIMEOUT_SECONDS);
+	lock_handlers();
+	(void)raise(SIGUSR1);
+	unlock_handlers();
+
+	child = signal_fork_pid;
+	if (child < 0) {
+		alarm(0);
+		printf("FAIL: single-threaded signal fork (handler_lock) failed\n");
+		(void)sigaction(SIGUSR1, &saved, NULL);
+		return 1;
+	}
+
+	if (child == 0) {
+		alarm(CHILD_TIMEOUT_SECONDS);
+		main_run_count = 0;
+		zed___libc_run_exit_handlers();
+		if (main_run_count != MAIN_HANDLER_COUNT)
+			_exit(2);
+		for (index = 0; index < MAIN_HANDLER_COUNT; index++) {
+			if (main_run_order[index] != MAIN_HANDLER_COUNT - 1U - index)
+				_exit(3);
+		}
+		_exit(0);
+	}
+
+	if (reap_child(child, "single-thread-handler-lock", 0) != 0) {
+		alarm(0);
+		(void)sigaction(SIGUSR1, &saved, NULL);
+		return 1;
+	}
+	alarm(0);
+
+	main_run_count = 0;
+	zed___libc_run_exit_handlers();
+	if (main_run_count != MAIN_HANDLER_COUNT) {
+		printf("FAIL: parent single-thread handler count %u != %u\n",
+		       main_run_count, MAIN_HANDLER_COUNT);
+		(void)sigaction(SIGUSR1, &saved, NULL);
+		return 1;
+	}
+	for (index = 0; index < MAIN_HANDLER_COUNT; index++) {
+		if (main_run_order[index] != MAIN_HANDLER_COUNT - 1U - index) {
+			printf("FAIL: parent single-thread handler order mismatch at %u\n", index);
+			(void)sigaction(SIGUSR1, &saved, NULL);
+			return 1;
+		}
+	}
+
+	/* Part B: signal forks while random_lock is held; child stream must still diverge. */
+	zed_arc4random_buf(warmup, sizeof(warmup));
+	if (pipe(pipefd) != 0) {
+		printf("FAIL: pipe failed\n");
+		(void)sigaction(SIGUSR1, &saved, NULL);
+		return 1;
+	}
+
+	signal_fork_pid = -2;
+	alarm(CHILD_TIMEOUT_SECONDS);
+	while (__atomic_exchange_n(&random_lock, 1U, __ATOMIC_ACQUIRE) != 0)
+		;
+	(void)raise(SIGUSR1);
+	__atomic_store_n(&random_lock, 0U, __ATOMIC_RELEASE);
+
+	child = signal_fork_pid;
+	if (child < 0) {
+		alarm(0);
+		close(pipefd[0]);
+		close(pipefd[1]);
+		printf("FAIL: single-threaded signal fork (random_lock) failed\n");
+		(void)sigaction(SIGUSR1, &saved, NULL);
+		return 1;
+	}
+
+	if (child == 0) {
+		alarm(CHILD_TIMEOUT_SECONDS);
+		close(pipefd[0]);
+		zed_arc4random_buf(child_bytes, sizeof(child_bytes));
+		if (write(pipefd[1], child_bytes, sizeof(child_bytes)) != (ssize_t)sizeof(child_bytes))
+			_exit(5);
+		close(pipefd[1]);
+		_exit(0);
+	}
+
+	close(pipefd[1]);
+	zed_arc4random_buf(parent_bytes, sizeof(parent_bytes));
+	nread = read(pipefd[0], child_bytes, sizeof(child_bytes));
+	close(pipefd[0]);
+	(void)sigaction(SIGUSR1, &saved, NULL);
+
+	if (reap_child(child, "single-thread-random-lock", 0) != 0) {
+		alarm(0);
+		return 1;
+	}
+	alarm(0);
+
+	if (nread != (ssize_t)sizeof(child_bytes)) {
+		printf("FAIL: single-thread short read from child pipe\n");
+		return 1;
+	}
+	if (memcmp(parent_bytes, child_bytes, sizeof(parent_bytes)) == 0) {
+		printf("FAIL: single-thread parent and child fallback random output are identical\n");
+		return 1;
+	}
+
+	return 0;
+}
+
 int
 main(
 	void)
@@ -521,6 +693,8 @@ main(
 	int failures;
 
 	failures = 0;
+	failures += run_single_threaded_signal_fork_test();
+	simulated_threads_created = 1U;
 	failures += run_random_divergence_and_order_test();
 	failures += run_failed_fork_test();
 	failures += run_concurrent_fork_test();
