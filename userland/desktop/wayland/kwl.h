@@ -447,13 +447,12 @@ enum kwl_contact_source {
 #define KWL_SHM_XRGB8888	1U
 
 /*
- * A wl_shm_pool's memory: the client's fd, mapped read-only once at
- * creation and again at resize.  The pool object and each buffer made from
- * it hold a reference; the mapping goes with the last.
+ * A wl_shm_pool's memory: the client's file and the size it declares.  The
+ * rows are read from the file when they are copied.  The pool object and each
+ * buffer made from it hold a reference; the last one closes the file.
  */
 struct kwl_pool {
 	int fd;
-	void *map;
 	size_t size;
 	unsigned references;
 };

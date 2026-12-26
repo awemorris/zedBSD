@@ -9,16 +9,17 @@
  * wl_shm, the secondary path for client images (WS035 compositing design,
  * D2), and the compositor's own cursor image (D8).
  *
- * A pool is the client's anonymous shared memory, mapped read-only once at
- * creation and again at resize.  A surface showing a wl_shm buffer has a
- * linear, host-visible Vulkan image of the buffer's size that window mode
- * samples; after a commit the rows the client damaged are copied into it
- * with the CPU, once no drawing given still copies that image's staging
- * (a drawing's completion wakes the event loop to try again), and the
- * buffer is then released at once: the client can draw its next frame
- * without waiting for the GPU.  An image made anew (a new size) waits for
- * nothing in flight, as it uses the queue.  The GPU path
- * (kl_gpu_buffer_v1) is not touched by any of this.
+ * A pool is the client's shared memory file.  It is never mapped: the rows
+ * to show are read from it (pread) when they are copied, so a file that does
+ * not hold them is that client's error.  A surface showing a wl_shm buffer
+ * has a linear, host-visible Vulkan image of the buffer's size that window
+ * mode samples; after a commit the rows the client damaged are copied into it
+ * with the CPU, once no drawing given still copies that image's staging (a
+ * drawing's completion wakes the event loop to try again), and the buffer is
+ * then released at once: the client can draw its next frame without waiting
+ * for the GPU.  An image made anew (a new size) waits for nothing in flight,
+ * as it uses the queue.  The GPU path (kl_gpu_buffer_v1) is not touched by
+ * any of this.
  *
  * A new image there is no memory for is not the client's fault: the buffer
  * stays with the compositor and the image is tried again later, at waits
@@ -29,10 +30,11 @@
 #include "extras.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* The compositor's arrow: its size and hotspot. */
@@ -43,6 +45,9 @@
 #define SHM_RETRY_FIRST_MS	100U
 #define SHM_RETRY_MOST_MS	1000U
 
+/* The bytes read from a pool's file at once. */
+#define SHM_READ_BYTES		65536U
+
 /*
  * The timer that brings the pass for the earliest wl_shm image that waits
  * for memory: kwl_shm_upload arms it for that try and disarms it while none
@@ -50,7 +55,17 @@
  */
 static struct kwl_timer shm_retry_timer;
 
+/*
+ * The rows of a wl_shm buffer on their way from a pool's file into an image:
+ * one read's worth, used and done with within one copy.  The main thread is
+ * its only user.
+ */
+static unsigned char shm_read_buffer[SHM_READ_BYTES];
+
 static int pool_create(struct kwl_object *shm, const unsigned char *bytes, size_t size);
+static int pool_file_check(int descriptor);
+static int pool_read(const struct kwl_pool *pool, uint64_t offset, unsigned char *bytes, size_t length);
+static int pool_copy_rows(const struct kwl_shm_buffer *shm, int32_t first, int32_t last, unsigned char *target, size_t row_pitch);
 static int pool_buffer(struct kwl_object *pool, const unsigned char *bytes, size_t size);
 static int pool_resize(struct kwl_object *pool, const unsigned char *bytes, size_t size);
 static int surface_upload(struct kwl_server *server, struct kwl_object *surface);
@@ -131,21 +146,20 @@ kwl_shm_request(
 }
 
 /*
- * Drops a reference to a pool's memory; the last one unmaps it.
+ * Drops a reference to a pool's memory; the last one closes its file.
  */
 void
 kwl_pool_put(
 	struct kwl_pool *pool)
 {
-	/* Other holders keep the mapping. */
+	/* Other holders keep the file. */
 	if (pool == NULL)
 		return;
 	pool->references--;
 	if (pool->references != 0)
 		return;
 
-	/* The mapping and the fd go with the last. */
-	(void)munmap(pool->map, pool->size);
+	/* The fd goes with the last. */
 	close(pool->fd);
 	free(pool);
 }
@@ -651,7 +665,7 @@ kwl_host_image_batch_end(
 	return VK_SUCCESS;
 }
 
-/* Maps a client's fd as a new pool (wl_shm.create_pool). */
+/* Takes a client's fd as a new pool (wl_shm.create_pool). */
 static int
 pool_create(
 	struct kwl_object *shm,
@@ -663,6 +677,7 @@ pool_create(
 	uint32_t id;
 	int32_t length;
 	int descriptor;
+	int error;
 
 	/* new_id and size on the wire; the fd travels beside them. */
 	if (size != 8U)
@@ -675,27 +690,27 @@ pool_create(
 	if (descriptor < 0)
 		return EAGAIN;
 
-	/* The memory, read-only. */
+	/* Only a file whose rows can be read later is taken. */
+	error = pool_file_check(descriptor);
+	if (error != 0) {
+		close(descriptor);
+		return error;
+	}
+
+	/* The memory. */
 	pool = calloc(1, sizeof(*pool));
 	if (pool == NULL) {
 		close(descriptor);
 		return ENOMEM;
 	}
 
-	/* Mapped once, read-only. */
+	/* The file and the size the client declares; it is read when rows are copied. */
 	pool->fd = descriptor;
 	pool->size = (size_t)length;
-	pool->map = mmap(NULL, pool->size, PROT_READ, MAP_SHARED, descriptor, 0);
-	if (pool->map == MAP_FAILED) {
-		close(descriptor);
-		free(pool);
-		return EPROTO;
-	}
 
 	/* The pool object holds the first reference. */
 	object = kwl_create(shm->client, id, KWL_SHM_POOL, 1);
 	if (object == NULL) {
-		(void)munmap(pool->map, pool->size);
 		close(descriptor);
 		free(pool);
 		return EPROTO;
@@ -704,6 +719,146 @@ pool_create(
 	/* Succeeded: the object holds the memory. */
 	pool->references = 1;
 	object->pool = pool;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Takes only a regular file that may be read: the rows are read from it on
+ * the event loop, which no other kind of descriptor may hold up.  Returns 0,
+ * or EPROTO.
+ */
+static int
+pool_file_check(
+	int descriptor)
+{
+	struct stat status;
+	int result;
+	int flags;
+	int regular;
+
+	/* What kind of thing the descriptor names. */
+	result = fstat(descriptor, &status);
+	if (result != 0)
+		return EPROTO;
+
+	/* Only a regular file. */
+	regular = S_ISREG(status.st_mode);
+	if (!regular)
+		return EPROTO;
+
+	/* How it was opened. */
+	flags = fcntl(descriptor, F_GETFL);
+	if (flags < 0)
+		return EPROTO;
+
+	/* A descriptor that cannot be read is of no use. */
+	if ((flags & O_ACCMODE) == O_WRONLY)
+		return EPROTO;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads exactly length bytes of a pool's file at offset.  Returns 0, EIO when
+ * the file ends before them, or the errno value of the read.
+ */
+static int
+pool_read(
+	const struct kwl_pool *pool,
+	uint64_t offset,
+	unsigned char *bytes,
+	size_t length)
+{
+	size_t done;
+	ssize_t part;
+	int error;
+
+	/* Until every byte is in: a short read goes on, an interrupted one is tried again. */
+	done = 0U;
+	while (done < length) {
+		part = pread(pool->fd, bytes + done, length - done, (off_t)(offset + done));
+		if (part < 0) {
+			error = errno;
+			if (error == EINTR)
+				continue;
+
+			/* The read failed. */
+			return error;
+		}
+
+		/* The file ends before the bytes asked for. */
+		if (part == 0)
+			return EIO;
+
+		/* What came is kept. */
+		done += (size_t)part;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Copies rows first to last (excluded) of a buffer from its pool's file into
+ * an image whose rows are row_pitch bytes apart.  The padding after the last
+ * row read is not asked of the file.  Returns 0, or the errno value of the
+ * read.
+ */
+static int
+pool_copy_rows(
+	const struct kwl_shm_buffer *shm,
+	int32_t first,
+	int32_t last,
+	unsigned char *target,
+	size_t row_pitch)
+{
+	uint64_t offset;
+	size_t row;
+	size_t lines;
+	size_t left;
+	size_t line;
+	size_t length;
+	int32_t y;
+	int error;
+
+	/* The bytes of one row's pixels. */
+	row = (size_t)shm->width * 4U;
+
+	/* A row wider than the read buffer is read straight into the image, one at a time. */
+	if (row > SHM_READ_BYTES) {
+		for (y = first; y < last; y++) {
+			offset = (uint64_t)shm->offset + (uint64_t)y * (uint64_t)shm->stride;
+			error = pool_read(shm->pool, offset, target + (size_t)y * row_pitch, row);
+			if (error != 0)
+				return error;
+		}
+
+		/* Succeeded. */
+		return 0;
+	}
+
+	/* Otherwise as many rows as the read buffer holds are read at once, with the stride between them. */
+	for (y = first; y < last; y += (int32_t)lines) {
+		/* As many rows as fit, no more than are left. */
+		lines = 1U + (SHM_READ_BYTES - row) / shm->stride;
+		left = (size_t)(last - y);
+		if (lines > left)
+			lines = left;
+
+		/* Reads them with the padding between them, but not the last row's. */
+		length = (lines - 1U) * shm->stride + row;
+		offset = (uint64_t)shm->offset + (uint64_t)y * (uint64_t)shm->stride;
+		error = pool_read(shm->pool, offset, shm_read_buffer, length);
+		if (error != 0)
+			return error;
+
+		/* Each row of the read into its place in the image. */
+		for (line = 0U; line < lines; line++)
+			memcpy(target + ((size_t)y + line) * row_pitch, shm_read_buffer + line * shm->stride, row);
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -767,7 +922,7 @@ pool_buffer(
 	return 0;
 }
 
-/* Maps a pool again at its new, larger size (wl_shm_pool.resize). */
+/* Records a pool's new, larger size (wl_shm_pool.resize). */
 static int
 pool_resize(
 	struct kwl_object *pool,
@@ -776,7 +931,6 @@ pool_resize(
 {
 	struct kwl_pool *memory;
 	int32_t length;
-	void *map;
 
 	/* A pool may only grow. */
 	if (size != 4U)
@@ -786,12 +940,7 @@ pool_resize(
 	if (length <= 0 || (size_t)length < memory->size)
 		return EPROTO;
 
-	/* The new mapping replaces the old one. */
-	map = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, memory->fd, 0);
-	if (map == MAP_FAILED)
-		return EPROTO;
-	(void)munmap(memory->map, memory->size);
-	memory->map = map;
+	/* The new size; the rows are read from the file when they are copied. */
 	memory->size = (size_t)length;
 
 	/* Succeeded. */
@@ -812,7 +961,6 @@ surface_upload(
 	struct kwl_object *buffer;
 	struct kwl_import *image;
 	struct kwl_import *made;
-	const unsigned char *source;
 	unsigned char *target;
 	uint64_t mark;
 	uint64_t now;
@@ -921,12 +1069,15 @@ surface_upload(
 	if (shm->format == KWL_SHM_XRGB8888)
 		image->draw = KWL_DRAW_OPAQUE;
 
-	/* The rows, from the pool into the image (same byte order: B, G, R, A). */
+	/* The rows, from the pool's file into the image (same byte order: B, G, R, A). */
 	mark = kwl_cycles();
-	source = (const unsigned char *)shm->pool->map + shm->offset;
 	target = image->map;
-	for (y = first; y < last; y++)
-		memcpy(target + (size_t)y * image->row_pitch, source + (size_t)y * shm->stride, (size_t)shm->width * 4U);
+	error = pool_copy_rows(shm, first, last, target, (size_t)image->row_pitch);
+	if (error != 0) {
+		/* No half-written picture is kept; the caller ends the client. */
+		shm_image_drop(server, surface);
+		return error;
+	}
 	kwl_host_image_written_rows(image, (uint32_t)first, (uint32_t)last);
 	server->perf.shm_copies++;
 	server->perf.shm_copy_cycles += kwl_cycles() - mark;
