@@ -49,6 +49,7 @@ struct fake {
 	unsigned write_count;
 	unsigned wake_count;
 	uint64_t woken[WAKE_MAX];
+	unsigned woken_all[WAKE_MAX];
 };
 
 /* How many checks ran and how many of them failed. */
@@ -73,7 +74,7 @@ static int fake_read_head(void *context, uint64_t address, struct kern_robust_he
 static int fake_read_link(void *context, uint64_t address, uint64_t *next);
 static int fake_read_word(void *context, uint64_t address, uint32_t *word);
 static int fake_write_word(void *context, uint64_t address, uint32_t word);
-static void fake_wake(void *context, uint64_t address);
+static void fake_wake(void *context, uint64_t address, unsigned wake_all);
 
 /* The operations the walk is given. */
 static const struct robust_walk_ops ops = {
@@ -353,14 +354,17 @@ fake_write_word(
 static void
 fake_wake(
 	void *context,
-	uint64_t address)
+	uint64_t address,
+	unsigned wake_all)
 {
 	/* The fake keeps its state in a global, so the context is unused. */
 	(void)context;
 
-	/* Records the address, as far as the record goes, and counts the wake. */
-	if (fake.wake_count < WAKE_MAX)
+	/* Records the address and mode, as far as the record goes, and counts the wake. */
+	if (fake.wake_count < WAKE_MAX) {
 		fake.woken[fake.wake_count] = address;
+		fake.woken_all[fake.wake_count] = wake_all;
+	}
 
 	/* Counts the wake. */
 	fake.wake_count++;
@@ -486,6 +490,73 @@ main(
 	count = robust_logic_walk(&ops, NULL, HEAD_ADDRESS, 7U);
 	check_u64("12 count", count, 1);
 	check_u64("12 word1", get32(entry_word(1)), 0x80000000U);
+
+	/* Case 13: pending entry with word 0 wakes one waiter without rewriting the word. */
+	reset();
+	words[0] = 0U;
+	build_list(1, words, 0);
+	put64(HEAD_ADDRESS, 0);
+	put64(HEAD_ADDRESS + 16U, entry_link(0));
+	count = robust_logic_walk(&ops, NULL, HEAD_ADDRESS, 7U);
+	check_u64("13 count", count, 0);
+	check_u64("13 writes", fake.write_count, 0);
+	check_u64("13 word", get32(entry_word(0)), 0U);
+	check_u64("13 wakes", fake.wake_count, 1);
+	check_u64("13 woken", fake.woken[0], entry_word(0));
+	check_u64("13 wake_all", fake.woken_all[0], 0);
+
+	/* Case 14: pending entry owned by another thread wakes one waiter without rewriting. */
+	reset();
+	words[0] = 8U | KERN_ROBUST_WAITERS;
+	build_list(1, words, 0);
+	put64(HEAD_ADDRESS, 0);
+	put64(HEAD_ADDRESS + 16U, entry_link(0));
+	count = robust_logic_walk(&ops, NULL, HEAD_ADDRESS, 7U);
+	check_u64("14 count", count, 0);
+	check_u64("14 writes", fake.write_count, 0);
+	check_u64("14 word", get32(entry_word(0)), 8U | KERN_ROBUST_WAITERS);
+	check_u64("14 wakes", fake.wake_count, 1);
+	check_u64("14 woken", fake.woken[0], entry_word(0));
+	check_u64("14 wake_all", fake.woken_all[0], 0);
+
+	/* Case 15: pending entry marked NOTRECOVERABLE wakes all waiters without rewriting. */
+	reset();
+	words[0] = KERN_ROBUST_NOTRECOVERABLE;
+	build_list(1, words, 0);
+	put64(HEAD_ADDRESS, 0);
+	put64(HEAD_ADDRESS + 16U, entry_link(0));
+	count = robust_logic_walk(&ops, NULL, HEAD_ADDRESS, 7U);
+	check_u64("15 count", count, 0);
+	check_u64("15 writes", fake.write_count, 0);
+	check_u64("15 word", get32(entry_word(0)), KERN_ROBUST_NOTRECOVERABLE);
+	check_u64("15 wakes", fake.wake_count, 1);
+	check_u64("15 woken", fake.woken[0], entry_word(0));
+	check_u64("15 wake_all", fake.woken_all[0], 1);
+
+	/* Case 16: woken waiter killed before taking the free word still wakes the next waiter. */
+	reset();
+	words[0] = 0U;
+	build_list(1, words, 0);
+	put64(HEAD_ADDRESS, 0);
+	put64(HEAD_ADDRESS + 16U, entry_link(0));
+	count = robust_logic_walk(&ops, NULL, HEAD_ADDRESS, 9U);
+	check_u64("16 count", count, 0);
+	check_u64("16 writes", fake.write_count, 0);
+	check_u64("16 word", get32(entry_word(0)), 0U);
+	check_u64("16 wakes", fake.wake_count, 1);
+	check_u64("16 woken", fake.woken[0], entry_word(0));
+	check_u64("16 wake_all", fake.woken_all[0], 0);
+
+	/* Case 17: normal list entries not owned by tid do not wake anyone. */
+	reset();
+	words[0] = 0U;
+	words[1] = 8U | KERN_ROBUST_WAITERS;
+	words[2] = KERN_ROBUST_NOTRECOVERABLE;
+	build_list(3, words, 0);
+	count = robust_logic_walk(&ops, NULL, HEAD_ADDRESS, 7U);
+	check_u64("17 count", count, 0);
+	check_u64("17 writes", fake.write_count, 0);
+	check_u64("17 wakes", fake.wake_count, 0);
 
 	/* Reports the outcome on the last line. */
 	if (failures != 0) {

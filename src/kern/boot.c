@@ -94,6 +94,14 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	 * token over like logo=.
 	 */
 	PARAMETER_NAME("uefi-runtime"),
+	/*
+	 * cpus=, amd64.nmi-test= and vf2.fb= are read directly by the HAL
+	 * before the kernel parses the line.  The kernel passes them over
+	 * like logo= so that they are not counted as unknown.
+	 */
+	PARAMETER_NAME("cpus"),
+	PARAMETER_NAME("amd64.nmi-test"),
+	PARAMETER_NAME("vf2.fb"),
 #if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
 	PARAMETER_NAME("desktop_balancer"),
 #endif
@@ -317,7 +325,10 @@ kern_boot_parameters_parse(
 		 * however the loader's own line has it, the kernel boots.
 		 */
 		if (key == KERN_BOOT_PARAMETER_LOGO ||
-		    key == KERN_BOOT_PARAMETER_UEFI_RUNTIME) {
+		    key == KERN_BOOT_PARAMETER_UEFI_RUNTIME ||
+		    key == KERN_BOOT_PARAMETER_CPUS ||
+		    key == KERN_BOOT_PARAMETER_AMD64_NMI_TEST ||
+		    key == KERN_BOOT_PARAMETER_VF2_FB) {
 			position = next;
 			continue;
 		}

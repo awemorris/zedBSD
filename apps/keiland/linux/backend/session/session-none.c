@@ -342,6 +342,22 @@ kl_backend_session_key_removed(
 	return 0U;
 }
 
+/* No registered key details. */
+int
+kl_backend_session_key_enrolled(
+	const struct kl_backend *backend,
+	unsigned *kind,
+	char *name,
+	size_t size)
+{
+	/* None. */
+	(void)backend;
+	(void)kind;
+	(void)name;
+	(void)size;
+	return 0;
+}
+
 /*
  * Has no manager to remove a key through.
  */

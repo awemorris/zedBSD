@@ -131,11 +131,17 @@ done
 # shellcheck disable=SC2086
 ${CC:-cc} $flags tests/sudo-passkey-fido2-host-test.c $objects -o "$out/fido2/test" -lcrypt ||
 	{ echo "sudo-passkey-host-test.sh: FAIL (build)"; exit 2; }
+# shellcheck disable=SC2086
+${CC:-cc} $flags tests/passkey-fido2-probe-pipe-host-test.c userland/base/passkey-fido2/device.c \
+    userland/base/passkey-fido2/wire.c -o "$out/fido2/probe-pipe-test" ||
+	{ echo "sudo-passkey-host-test.sh: FAIL (build)"; exit 2; }
 
 failed=0
 ASAN_OPTIONS=detect_leaks=0 timeout 200 "$out/test" "$out/fake" || failed=1
 
 ASAN_OPTIONS=detect_leaks=0 timeout 200 "$out/fido2/test" "$out/fido2" || failed=1
+
+ASAN_OPTIONS=detect_leaks=0 timeout 60 "$out/fido2/probe-pipe-test" || failed=1
 
 if [ "$failed" != 0 ]; then
 	echo "sudo-passkey-host-test.sh: FAIL"
