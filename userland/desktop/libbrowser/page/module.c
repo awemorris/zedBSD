@@ -1028,12 +1028,16 @@ module_run_root(
 	int parsed_or_ran;
 	int status;
 
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs no module, whatever asked for it. */
+	window = modules_window(m);
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
+
 	status = module_graph_ensure(m);
 	if (status != 0)
 		return status;
 
 	/* The graph is not released while a script it runs removes its own frame. */
-	window = modules_window(m);
 	m->busy++;
 
 	/* What the graph loads is trusted when the policies let this root in by a nonce or 'strict-dynamic'. */
