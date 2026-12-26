@@ -214,6 +214,7 @@ static int sheets_same_base(const struct page_sheet *candidate, const char *loca
 static int sheets_resolve_url(void *context, const struct vm_string *url, struct vm_string **resolved);
 static void sheets_arrived(void *context, struct net_request *request);
 static int sheets_request(struct page *page, struct page_sheet *entry);
+static int sheets_read_blob(struct page *page, struct page_sheet *entry);
 static int sheets_take_ahead(struct page *page, struct page_sheet *entry, const struct page_prefetched *ahead);
 static int sheets_resolve_sheet(struct page *page, struct page_sheet *entry);
 static int sheets_parse_prepared(struct page *page, struct page_sheet *entry, struct page_sheet_job *job);
@@ -1507,6 +1508,7 @@ sheets_external(
 	int64_t begun;
 	int remote;
 	int refused;
+	int blob;
 	int error;
 
 	/* A location loaded before in the same mode for the same origin, well or not, is not fetched again. */
@@ -1548,6 +1550,7 @@ sheets_external(
 	if (taken != NULL)
 		ahead = taken;
 	remote = net_loader_takes(entry->location);
+	blob = strncmp(entry->location, "blob:", 5U) == 0;
 	with = sheets_send(entry, &send, header, sizeof(header));
 	if (taken != NULL && taken->pending) {
 		/* Its end parses the sheet (page_sheets_preload_end). */
@@ -1563,8 +1566,8 @@ sheets_external(
 		}
 		if (error != 0)
 			entry->failed = 1;
-	} else if (page->loader != NULL && remote && vm_thread_is_borrower()) {
-		/* The style thread starts no fetch: the page's thread sends it after the lend (page_sheets_fetch_deferred). */
+	} else if (blob || (page->loader != NULL && remote && vm_thread_is_borrower())) {
+		/* The style thread starts no fetch, and a Blob comes from the script side, which no lent work runs: the page's thread does it after the lend (page_sheets_fetch_deferred). */
 		entry->deferred = 1;
 	} else if (page->loader != NULL && remote) {
 		entry->client = page_client(page);
@@ -1641,8 +1644,12 @@ sheets_external(
 		return error;
 	}
 
-	/* Succeeded: the sheet is in the table. */
+	/* A Blob is read now, when nothing is lent. */
 	*found = entry;
+	if (entry->deferred && blob && !vm_thread_is_borrower() && page->lending == 0)
+		page_sheets_fetch_deferred(page);
+
+	/* Succeeded: the sheet is in the table. */
 	return 0;
 }
 
@@ -1963,6 +1970,50 @@ sheets_request(
 	if (error == 0)
 		error = net_loader_client_send(entry->client, entry->location, NET_FETCH_STYLE, &send, sheets_arrived, entry, &entry->request);
 	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Reads and parses the sheet an object URL (blob:...) names, for the window
+ * that first named it (the page's when it is not a frame's), on the page's
+ * thread with nothing lent.  In a standards-mode HTML document a type the
+ * Blob has is CSS.  Returns 0, ENOENT for a URL that names no Blob the window
+ * may read, EINVAL for another type, or the parse's error.
+ */
+static int
+sheets_read_blob(
+	struct page *page,
+	struct page_sheet *entry)
+{
+	struct bind_window *window;
+	struct wb_buffer bytes;
+	struct wb_buffer final_url;
+	struct wb_buffer mime;
+	int status;
+	int error;
+
+	/* The window whose object URLs are read. */
+	window = entry->window != NULL ? entry->window : page->window;
+	entry->window = NULL;
+	if (window == NULL)
+		return ENOENT;
+
+	/* The Blob's bytes and its type; the sheet is of the URL itself. */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&final_url);
+	wb_buffer_init(&mime);
+	error = page_script_fetch_blob(page, window, entry->location, &bytes, &final_url, &mime, &status);
+	sheets_origin(entry, entry->location, 0, NULL, 0);
+	if (error == 0 && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
+	    mime.length != 0 && !sheets_css_mime(&mime))
+		error = EINVAL;
+	if (error == 0)
+		error = sheets_parse(page, entry, bytes.data, bytes.length);
+	wb_buffer_release(&mime);
+	wb_buffer_release(&final_url);
+	wb_buffer_release(&bytes);
+
+	/* Reports 0, or why there is no sheet. */
 	return error;
 }
 
@@ -2906,6 +2957,7 @@ page_sheets_fetch_deferred(
 {
 	struct page_sheet *entry;
 	size_t index;
+	int blob;
 	int error;
 
 	/* Each entry waiting to be sent. */
@@ -2914,15 +2966,27 @@ page_sheets_fetch_deferred(
 		if (!entry->deferred)
 			continue;
 
-		/* A fetch that cannot be sent failed, which the styling learns as for one that came back so. */
+		/* A Blob is read now; anything else is asked of the network. */
 		entry->deferred = 0;
-		entry->client = page_client(page);
-		error = sheets_request(page, entry);
-		if (error != 0) {
+		blob = strncmp(entry->location, "blob:", 5U) == 0;
+		if (blob) {
+			error = sheets_read_blob(page, entry);
+			if (error == 0)
+				sheets_fetch_imports(page, entry);
+		} else {
+			entry->client = page_client(page);
+			error = sheets_request(page, entry);
+		}
+
+		/* A fetch that cannot be sent failed, which the styling learns, as it does of a Blob's sheet, as for one that came back. */
+		if (error != 0)
 			entry->failed = 1;
-			if (entry->frame)
+		if (error != 0 || blob) {
+			if (entry->frame) {
 				page->frame_sheets_generation++;
-			if (entry->top)
+				(void)sheets_collect_frame_links(page);
+			}
+			if (entry->top || entry->preload)
 				page->sheets_generation++;
 		}
 	}
