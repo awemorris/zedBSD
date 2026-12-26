@@ -19,13 +19,19 @@ and returns a catalog descriptor.
 If
 .I name
 contains a slash it is the path of the catalog.
-Otherwise the catalog is looked for in the directories given by the
+Otherwise the catalog is looked for in the patterns given by the
 environment variable
 .BR NLSPATH ,
-a colon separated list of patterns, or if that is not set in
+a colon separated list of patterns (ignored when the process runs with
+privileges).
+If
+.B NLSPATH
+is not set, is ignored, or no valid catalog is found in any of its patterns,
+the default path
 .IR /usr/share/nls/%L/%N.cat
 and
-.IR /usr/share/nls/%N/%L .
+.IR /usr/share/nls/%N/%L
+is searched.
 In a pattern,
 .B %N
 is replaced by
@@ -126,14 +132,17 @@ is 0 or negative.
 was given a
 .I name
 that is
-.B NULL
-or empty, or the file is larger than 4 GiB, cannot be read completely, or
+.BR NULL ,
+or the file is larger than 4 GiB, cannot be read completely, or
 has an invalid format.
 .TP
 .B ENOENT
 .B catopen
-could not open any of the candidate files named by
-.BR NLSPATH .
+was given an empty
+.IR name ,
+or could not open any valid catalog named by
+.B NLSPATH
+or the default path.
 .TP
 .B ENOMSG
 For
