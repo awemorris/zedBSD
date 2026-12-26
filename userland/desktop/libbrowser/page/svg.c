@@ -620,8 +620,9 @@ static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
 static void svg_bounds_union(float bounds[4], int *has, const float rect[4]);
 static void svg_bounds_transform(float bounds[4], int *has, const float rect[4], const struct svg_matrix *matrix);
-static int svg_reference_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4]);
-static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct dom_element *use, const struct svg_style *style, float box[4], int *has, int depth);
+static int svg_reference_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, int with_stroke, float box[4]);
+static int svg_reference_box_walk(struct svg_run *run, const struct dom_element *element, const struct dom_element *use, const struct svg_style *style, int with_stroke, float box[4], int *has, int depth);
+static int svg_shape_stroke_bbox(const struct svg_shape *shape, const struct svg_style *style, float box[4]);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
@@ -1658,7 +1659,7 @@ svg_walk(
 		if (mask != NULL) {
 			boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
 			if (boxed) {
-				boxed = svg_reference_box(canvas->run, element, &style, box);
+				boxed = svg_reference_box(canvas->run, element, &style, 0, box);
 				if (!boxed || canvas->run->box_unknown)
 					mask = NULL;
 			}
@@ -5662,7 +5663,7 @@ svg_transform_of(
 	if (computed != NULL && computed->transform_box != CSS_TRANSFORM_BOX_VIEW) {
 		memset(&plain, 0, sizeof(plain));
 		plain.font_size = font_size;
-		boxed = svg_reference_box(NULL, element, &plain, box);
+		boxed = svg_reference_box(NULL, element, &plain, 0, box);
 	}
 
 	/* A drawing without the page's style reads the attribute, and so does an element with no bounding box here (a group, a text, a use). */
@@ -5773,13 +5774,118 @@ svg_bounds_transform(
 	svg_bounds_union(bounds, has, placed);
 }
 
-/* Recursively computes the object bounding box of an element in its own user space. */
+/* Expands a shape's user-space bounding box to enclose its solid stroke (caps, joins, and miter limit; dashes ignored). */
+static int
+svg_shape_stroke_bbox(
+	const struct svg_shape *shape,
+	const struct svg_style *style,
+	float box[4])
+{
+	struct vec_stroke_style stroke;
+	struct vec_lines center;
+	struct vec_lines pieces;
+	const struct svg_point *from;
+	float bounds[4];
+	float min_x;
+	float min_y;
+	float max_x;
+	float max_y;
+	float x;
+	float y;
+	unsigned flags;
+	size_t index;
+	int error;
+
+	vec_lines_init(&center);
+	vec_lines_init(&pieces);
+
+	/* Builds user-space polylines from the shape's points. */
+	error = 0;
+	for (index = 0; index < shape->count && error == 0; index++) {
+		from = &shape->points[index];
+		flags = from->smooth ? 0U : VEC_VERTEX_CORNER;
+		if (index != 0U && !from->begin) {
+			error = vec_lines_add(&center, from->x, from->y, flags);
+			continue;
+		}
+		error = vec_lines_begin(&center, from->x, from->y, flags);
+		if (error == 0 && from->closed)
+			vec_lines_close(&center);
+	}
+
+	/* Configures a solid stroke (stroke-dasharray is ignored for stroke-box). */
+	memset(&stroke, 0, sizeof(stroke));
+	stroke.width = style->stroke_width;
+	stroke.cap = VEC_CAP_BUTT;
+	if (style->stroke_cap == 1)
+		stroke.cap = VEC_CAP_ROUND;
+	else if (style->stroke_cap == 2)
+		stroke.cap = VEC_CAP_SQUARE;
+	stroke.join = VEC_JOIN_MITER;
+	if (style->stroke_join == 1)
+		stroke.join = VEC_JOIN_ROUND;
+	else if (style->stroke_join == 2)
+		stroke.join = VEC_JOIN_BEVEL;
+	stroke.miter_limit = style->stroke_miterlimit >= 1.0f ? style->stroke_miterlimit : 1.0f;
+	stroke.dash_scale = 1.0f;
+	stroke.tolerance = VEC_TOLERANCE_DEFAULT;
+
+	/* Generates the stroke pieces in user space. */
+	if (error == 0)
+		error = vec_stroke(&center, &stroke, NULL, &pieces);
+	vec_lines_release(&center);
+	if (error == ENOMEM) {
+		vec_lines_release(&pieces);
+		return ENOMEM;
+	}
+
+	/* Unions the stroke vertices with the fill bounding box. */
+	if (error == 0 && pieces.vertex_count > 0U) {
+		min_x = pieces.vertices[0].x;
+		max_x = min_x;
+		min_y = pieces.vertices[0].y;
+		max_y = min_y;
+		for (index = 1U; index < pieces.vertex_count; index++) {
+			x = pieces.vertices[index].x;
+			y = pieces.vertices[index].y;
+			if (x < min_x)
+				min_x = x;
+			if (x > max_x)
+				max_x = x;
+			if (y < min_y)
+				min_y = y;
+			if (y > max_y)
+				max_y = y;
+		}
+		bounds[0] = box[0];
+		bounds[1] = box[1];
+		bounds[2] = box[0] + box[2];
+		bounds[3] = box[1] + box[3];
+		if (min_x < bounds[0])
+			bounds[0] = min_x;
+		if (min_y < bounds[1])
+			bounds[1] = min_y;
+		if (max_x > bounds[2])
+			bounds[2] = max_x;
+		if (max_y > bounds[3])
+			bounds[3] = max_y;
+		box[0] = bounds[0];
+		box[1] = bounds[1];
+		box[2] = bounds[2] - bounds[0];
+		box[3] = bounds[3] - bounds[1];
+	}
+	vec_lines_release(&pieces);
+	return 0;
+}
+
+/* Recursively computes the object bounding box (fill or stroke) of an element in its own user space. */
 static int
 svg_reference_box_walk(
 	struct svg_run *run,
 	const struct dom_element *element,
 	const struct dom_element *use,
 	const struct svg_style *style,
+	int with_stroke,
 	float box[4],
 	int *has,
 	int depth)
@@ -5803,6 +5909,7 @@ svg_reference_box_walk(
 	float saved_height;
 	float next_width;
 	float next_height;
+	float half;
 	float x;
 	float y;
 	int child_has;
@@ -5895,7 +6002,7 @@ svg_reference_box_walk(
 				continue;
 			has_local = svg_transform_of(sub, computed, child_style.font_size, &local);
 			child_has = 0;
-			error = svg_reference_box_walk(run, sub, NULL, &child_style, child_box, &child_has, depth + 1);
+			error = svg_reference_box_walk(run, sub, NULL, &child_style, with_stroke, child_box, &child_has, depth + 1);
 			if (error != 0)
 				break;
 			if (child_has)
@@ -5949,7 +6056,7 @@ svg_reference_box_walk(
 		has_local = 0;
 		if (!hidden) {
 			has_local = svg_transform_of(target, computed, child_style.font_size, &local);
-			error = svg_reference_box_walk(run, target, element, &child_style, child_box, &child_has, depth + 1);
+			error = svg_reference_box_walk(run, target, element, &child_style, with_stroke, child_box, &child_has, depth + 1);
 		} else {
 			error = 0;
 		}
@@ -5974,8 +6081,19 @@ svg_reference_box_walk(
 	}
 
 	/* Leaf element: basic shape, path, image, foreignObject, or text in its own user space. */
-	if (svg_name_is(element, "text"))
-		return svg_text_box(run, element, style, box, has);
+	if (svg_name_is(element, "text")) {
+		error = svg_text_box(run, element, style, box, has);
+		if (error == 0 && *has && with_stroke && !style->stroke_none && style->stroke_width > 0.0f) {
+			half = style->stroke_width * 0.5f;
+			if (style->stroke_join == 0 && style->stroke_miterlimit > 1.0f)
+				half *= style->stroke_miterlimit;
+			box[0] -= half;
+			box[1] -= half;
+			box[2] += half * 2.0f;
+			box[3] += half * 2.0f;
+		}
+		return error;
+	}
 	if (svg_name_is(element, "image") || svg_name_is(element, "foreignObject")) {
 		x = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
 		y = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
@@ -6001,21 +6119,35 @@ svg_reference_box_walk(
 	if (error == 0 && shape.count > 0U) {
 		svg_shape_user_bbox(&shape, &identity, box);
 		*has = 1;
+		if (with_stroke && !style->stroke_none && style->stroke_width > 0.0f) {
+			if (svg_name_is(element, "rect") ||
+			    svg_name_is(element, "circle") ||
+			    svg_name_is(element, "ellipse")) {
+				half = style->stroke_width * 0.5f;
+				box[0] -= half;
+				box[1] -= half;
+				box[2] += style->stroke_width;
+				box[3] += style->stroke_width;
+			} else {
+				error = svg_shape_stroke_bbox(&shape, style, box);
+			}
+		}
 	}
 	free(shape.points);
 	return error;
 }
 
 /*
- * Finds the object bounding box of an element in its own user space:
- * shapes, paths, and text by outline, containers (<g>, <a>, <switch>, <svg>,
- * <symbol>) and <use> by the union of their rendered children's boxes.
+ * Finds the object bounding box (fill or stroke) of an element in its own user
+ * space: shapes, paths, and text by outline, containers (<g>, <a>, <switch>,
+ * <svg>, <symbol>) and <use> by the union of their rendered children's boxes.
  */
 static int
 svg_reference_box(
 	struct svg_run *run,
 	const struct dom_element *element,
 	const struct svg_style *style,
+	int with_stroke,
 	float box[4])
 {
 	int has;
@@ -6024,7 +6156,7 @@ svg_reference_box(
 	has = 0;
 	if (run != NULL)
 		run->box_unknown = 0;
-	error = svg_reference_box_walk(run, element, NULL, style, box, &has, 0);
+	error = svg_reference_box_walk(run, element, NULL, style, with_stroke, box, &has, 0);
 	if (error != 0 || !has)
 		return 0;
 	return 1;
@@ -10192,7 +10324,7 @@ svg_clip_content(
 	/* objectBoundingBox clips everything out when the target has no non-empty box; an unknown box leaves it unclipped. */
 	clip_boxed = 0;
 	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, style, box);
+		boxed = svg_reference_box(canvas->run, element, style, 0, box);
 		if (canvas->run->box_unknown)
 			return 0;
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
@@ -10313,9 +10445,9 @@ svg_clip_shape_build(
 	float corner_y[4];
 	float scale;
 	float sum;
-	float half;
 	float zoom;
 	unsigned index;
+	int with_stroke;
 	int boxed;
 	int error;
 
@@ -10332,18 +10464,10 @@ svg_clip_shape_build(
 		box[3] = svg_view_height;
 		boxed = box[2] > 0.0f && box[3] > 0.0f;
 	} else {
-		boxed = svg_reference_box(run, element, style, box);
-		if (boxed &&
-		    spec->box != CSS_SHAPE_FILL_BOX &&
+		with_stroke = spec->box != CSS_SHAPE_FILL_BOX &&
 		    spec->box != CSS_SHAPE_CONTENT_BOX &&
-		    spec->box != CSS_SHAPE_PADDING_BOX &&
-		    !style->stroke_none && style->stroke_width > 0.0f) {
-			half = style->stroke_width * 0.5f;
-			box[0] -= half;
-			box[1] -= half;
-			box[2] += style->stroke_width;
-			box[3] += style->stroke_width;
-		}
+		    spec->box != CSS_SHAPE_PADDING_BOX;
+		boxed = svg_reference_box(run, element, style, with_stroke, box);
 	}
 	if (!boxed || run->box_unknown)
 		return 0;
@@ -10575,7 +10699,7 @@ svg_draw_clipped(
 	 */
 	masks = svg_name_is(clip, "mask");
 	if (!masks && svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, style, box);
+		boxed = svg_reference_box(canvas->run, element, style, 0, box);
 		if (canvas->run->box_unknown) {
 			plain = *style;
 			plain.opacity *= opacity;
@@ -10628,7 +10752,7 @@ svg_draw_clipped(
 			covered = region;
 		boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
 		if (boxed)
-			boxed = svg_reference_box(canvas->run, element, style, box);
+			boxed = svg_reference_box(canvas->run, element, style, 0, box);
 		if (boxed && !canvas->run->box_unknown) {
 			unit.a = box[2];
 			unit.b = 0.0f;
@@ -10803,7 +10927,7 @@ svg_mask_region(
 	memset(box, 0, sizeof(box));
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (boxed) {
-		found = svg_reference_box(run, element, style, box);
+		found = svg_reference_box(run, element, style, 0, box);
 		if (!found || run->box_unknown)
 			return 0;
 	}
@@ -11130,7 +11254,7 @@ svg_hit_in_clip(
 		return 0;
 	clip_boxed = 0;
 	if (svg_mask_boxed(clip, "clipPathUnits", 0)) {
-		boxed = svg_reference_box(canvas->run, element, style, box);
+		boxed = svg_reference_box(canvas->run, element, style, 0, box);
 		if (canvas->run->box_unknown)
 			return 1;
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
