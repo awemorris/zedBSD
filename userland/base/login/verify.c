@@ -120,11 +120,12 @@ verify_hash(
 		return 0;
 	}
 
-	/* An empty stored password takes only an empty password. */
+	/* An empty stored password takes only an empty password; erased like any other. */
 	if (stored[0] == '\0') {
 		empty = 0;
 		if (password[0] == '\0')
 			empty = 1;
+		memset(password, 0, strlen(password));
 		return empty;
 	}
 

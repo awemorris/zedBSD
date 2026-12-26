@@ -1,0 +1,1237 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of the run of sudo from its command line to the exec of the
+ * command: the order of its steps, the target, the finding of the command, the
+ * caller's account and password, and the lines of the log.  The real main
+ * (renamed sudo_main), authenticate, command, account core and password check
+ * run; the account files, the clock of pauses, the terminal, the log, the
+ * process (process.c) and the exec are this file's, which note each step in
+ * turn.  The expected values are worked out from the rules.
+ *
+ *   sudo-flow-host-test WORKDIR
+ *
+ * Built by tests/sudo-host-test.sh with tests' stand-in header.
+ */
+
+#include "userland/base/common/account.h"
+#include "userland/base/login/verify.h"
+#include "userland/base/sudo/sudo.h"
+
+#include <crypt.h>
+#include <errno.h>
+#include <grp.h>
+#include <pwd.h>
+#include <readpassphrase.h>
+#include <shadow.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <syslog.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CHECK(condition) check((condition) != 0, __LINE__, #condition)
+#define CHECK_TEXT(actual, expected) check_text((actual), (expected), __LINE__)
+#define RUN(...) run_sudo((char *)"sudo", __VA_ARGS__, (char *)NULL)
+
+/* The most lines of the log, answers of the prompt and arguments kept of one run. */
+#define TEST_LOGS	16
+#define TEST_WORDS	64
+
+int sudo_main(int argc, char **argv);
+
+/* The group file groups_read reads. */
+const char *sudo_test_group_file = "/nonexistent/group";
+
+static int checks;
+static int failures;
+static const char *work;
+
+/* What the stand-ins answer. */
+static uid_t test_uid;
+static gid_t test_gid;
+static int test_prepare_error;
+static int test_passwd_error;
+static int test_wheel_error;
+static const char *test_shadow_hash;
+static long test_shadow_expire;
+static int test_shadow_present;
+static int test_shadow_error;
+static const char *test_answers[4];	/* NULL: the prompt is given up with test_answer_errno */
+static int test_answer_errno;
+static pid_t test_fork_result;
+static int test_chdir_error;
+static int test_setpgid_error;
+static int test_become_error;
+static uid_t test_effective;
+static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", NULL };
+
+/* What the run did. */
+static char events[2048];
+static char logs[TEST_LOGS][1024];
+static int log_count;
+static int answer_index;
+static char prompt_seen[512];
+static int prompt_flags;
+static int prompt_ignored;
+static char exec_path[4096];
+static char exec_argv[2048];
+static char exec_environment[8192];
+static struct sudo_target became;
+static gid_t became_groups[8];
+static char output[8192];
+static char errors[8192];
+
+static char hash_of_secret[128];
+
+static void check(int good, int line, const char *text);
+static void check_text(const char *actual, const char *expected, int line);
+static void event(const char *format, ...);
+static int run_sudo(char *name, ...);
+static void reset(void);
+static void read_file(const char *path, char *text, size_t size);
+static void write_file(const char *path, const char *text, size_t length, mode_t mode);
+static const char *directory_of(const char *path);
+static const char *expected_log(const char *format, ...);
+static void test_success(void);
+static void test_password(void);
+static void test_account(void);
+static void test_targets(void);
+static void test_commands(void);
+static void test_shells(void);
+static void test_others(void);
+static void test_hidden(void);
+static void test_command_find(void);
+static void test_account_core(void);
+
+int
+main(int argc, char **argv)
+{
+	char path[4096];
+	const char *group = "root:x:0:\nwheel:x:10:kei\nvideo:x:44:kei\nkei:x:1000:\n";
+	const char *hash;
+
+	if (argc != 2) {
+		fprintf(stderr, "usage: sudo-flow-host-test WORKDIR\n");
+		return 2;
+	}
+	work = argv[1];
+	(void)snprintf(path, sizeof(path), "%s/flow-group", work);
+	write_file(path, group, strlen(group), 0644);
+	sudo_test_group_file = strdup(path);
+	hash = crypt("secret", "$6$abcdefgh$");
+	if (hash == NULL) {
+		printf("sudo-flow-host-test: FAIL (no crypt)\n");
+		return 2;
+	}
+	(void)snprintf(hash_of_secret, sizeof(hash_of_secret), "%s", hash);
+	test_success();
+	test_password();
+	test_account();
+	test_targets();
+	test_commands();
+	test_shells();
+	test_others();
+	test_hidden();
+	test_command_find();
+	test_account_core();
+	printf("sudo-flow-host-test: %d checks, %d failures\n", checks, failures);
+	if (failures != 0) {
+		printf("sudo-flow-host-test: FAIL\n");
+		return 1;
+	}
+	printf("sudo-flow-host-test: PASS\n");
+	return 0;
+}
+
+/* Counts a check, and says where it failed. */
+static void
+check(int good, int line, const char *text)
+{
+	checks++;
+	if (!good) {
+		failures++;
+		printf("FAIL line %d: %s\n", line, text);
+		printf("  events: %s\n  errors: %s\n", events, errors);
+	}
+}
+
+/* Counts a comparison of texts, and shows both when they differ. */
+static void
+check_text(const char *actual, const char *expected, int line)
+{
+	checks++;
+	if (actual == NULL || strcmp(actual, expected) != 0) {
+		failures++;
+		printf("FAIL line %d: got '%s', expected '%s'\n", line, actual == NULL ? "(null)" : actual, expected);
+	}
+}
+
+/* Adds a step to the list of the run's, a ';' between. */
+static void
+event(const char *format, ...)
+{
+	va_list list;
+	size_t used;
+
+	used = strlen(events);
+	if (used != 0U && used + 1U < sizeof(events)) {
+		events[used++] = ';';
+		events[used] = '\0';
+	}
+	va_start(list, format);
+	(void)vsnprintf(events + used, sizeof(events) - used, format, list);
+	va_end(list);
+}
+
+/* As kei with the right shadow line, and nothing done yet. */
+static void
+reset(void)
+{
+	test_uid = 1000;
+	test_gid = 1000;
+	test_prepare_error = 0;
+	test_passwd_error = 0;
+	test_wheel_error = 0;
+	test_shadow_hash = hash_of_secret;
+	test_shadow_expire = -1;
+	test_shadow_present = 1;
+	test_shadow_error = 0;
+	test_answers[0] = "secret";
+	test_answers[1] = "secret";
+	test_answers[2] = "secret";
+	test_answers[3] = NULL;
+	test_answer_errno = EINTR;
+	test_fork_result = 0;
+	test_chdir_error = 0;
+	test_setpgid_error = 0;
+	test_become_error = 0;
+	test_effective = 1000;
+}
+
+/* Runs "sudo word..." (ended by NULL), keeping what it wrote and did. */
+static int
+run_sudo(char *name, ...)
+{
+	static char *arguments[TEST_WORDS];
+	char out_path[4096];
+	char error_path[4096];
+	va_list list;
+	char *word;
+	int saved_out;
+	int saved_error;
+	int count;
+	int status;
+
+	events[0] = '\0';
+	log_count = 0;
+	answer_index = 0;
+	prompt_seen[0] = '\0';
+	exec_path[0] = '\0';
+	exec_argv[0] = '\0';
+	exec_environment[0] = '\0';
+	memset(&became, 0, sizeof(became));
+	arguments[0] = name;
+	count = 1;
+	va_start(list, name);
+	while ((word = va_arg(list, char *)) != NULL)
+		arguments[count++] = word;
+	va_end(list);
+	arguments[count] = NULL;
+
+	(void)snprintf(out_path, sizeof(out_path), "%s/flow-out", work);
+	(void)snprintf(error_path, sizeof(error_path), "%s/flow-error", work);
+	(void)fflush(stdout);
+	saved_out = dup(1);
+	saved_error = dup(2);
+	if (freopen(out_path, "w", stdout) == NULL || freopen(error_path, "w", stderr) == NULL)
+		exit(2);
+	status = sudo_main(count, arguments);
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	(void)dup2(saved_out, 1);
+	(void)dup2(saved_error, 2);
+	(void)close(saved_out);
+	(void)close(saved_error);
+	read_file(out_path, output, sizeof(output));
+	read_file(error_path, errors, sizeof(errors));
+	return status;
+}
+
+static void
+read_file(const char *path, char *text, size_t size)
+{
+	FILE *file;
+	size_t length;
+
+	text[0] = '\0';
+	file = fopen(path, "r");
+	if (file == NULL)
+		return;
+	length = fread(text, 1U, size - 1U, file);
+	text[length] = '\0';
+	(void)fclose(file);
+}
+
+static void
+write_file(const char *path, const char *text, size_t length, mode_t mode)
+{
+	FILE *file;
+
+	file = fopen(path, "w");
+	if (file == NULL || fwrite(text, 1U, length, file) != length || fclose(file) != 0 || chmod(path, mode) != 0) {
+		fprintf(stderr, "cannot write %s\n", path);
+		exit(2);
+	}
+}
+
+/* The canonical directory of a path the system has, then its name. */
+static const char *
+directory_of(const char *path)
+{
+	static char result[4][4096];
+	static int turn;
+	char directory[4096];
+	char resolved[4096];
+	const char *name;
+
+	turn = (turn + 1) % 4;
+	name = strrchr(path, '/');
+	(void)snprintf(directory, sizeof(directory), "%.*s", (int)(name - path), path);
+	if (realpath(directory, resolved) == NULL)
+		exit(2);
+	(void)snprintf(result[turn], sizeof(result[turn]), "%s%s", resolved, name);
+	return result[turn];
+}
+
+/* "NAME : ... ; TTY=/dev/pts/7 ; PWD=CWD ; " then the rest, from format "%s" of who and refusal. */
+static const char *
+expected_log(const char *format, ...)
+{
+	static char result[4][2048];
+	static int turn;
+	char cwd[1024];
+	char rest[1024];
+	const char *bar;
+	va_list list;
+
+	turn = (turn + 1) % 4;
+	va_start(list, format);
+	(void)vsnprintf(rest, sizeof(rest), format, list);
+	va_end(list);
+	if (getcwd(cwd, sizeof(cwd)) == NULL)
+		exit(2);
+
+	/* The format is "HEAD|TAIL": the fixed middle goes between. */
+	bar = strchr(rest, '|');
+	(void)snprintf(result[turn], sizeof(result[turn]), "%.*sTTY=/dev/pts/7 ; PWD=%s ; %s", (int)(bar - rest), rest, cwd, bar + 1);
+	return result[turn];
+}
+
+/* A run that goes through. */
+static void
+test_success(void)
+{
+	const char *truth;
+	char expected[4096];
+
+	truth = directory_of("/bin/true");
+	reset();
+	CHECK(RUN("-S", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec");
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=password ; COMMAND=%s", truth));
+	CHECK_TEXT(prompt_seen, "[sudo] password for kei: ");
+	CHECK(prompt_flags == (RPP_ECHO_OFF | RPP_STDIN));
+	CHECK(prompt_ignored == 1);
+	CHECK_TEXT(exec_path, truth);
+	CHECK_TEXT(exec_argv, "true");
+	(void)snprintf(expected, sizeof(expected),
+	    "TERM=xterm\nHOME=/root\nSHELL=/bin/sh\nUSER=root\nLOGNAME=root\nPATH=%s\n"
+	    "SUDO_USER=kei\nSUDO_UID=1000\nSUDO_GID=1000\nSUDO_COMMAND=%s\n", ACCOUNT_SECURE_PATH, truth);
+	CHECK_TEXT(exec_environment, expected);
+	CHECK(became.uid == 0 && became.gid == 0 && became.group_count == 1U && became_groups[0] == 0);
+
+	/* The signals of the prompt are as before after it. */
+	{
+		struct sigaction now;
+
+		(void)sigaction(SIGINT, NULL, &now);
+		CHECK(now.sa_handler == SIG_DFL);
+	}
+
+	/* -p, its sequences; an empty prompt is no prompt. */
+	CHECK(RUN("-p", "%u@%h:%U %H>", "true") == 1);
+	CHECK_TEXT(prompt_seen, "kei@host1:root host1.example.org>");
+	CHECK(prompt_flags == (RPP_ECHO_OFF | RPP_REQUIRE_TTY));
+	CHECK(RUN("-p", "", "true") == 1);
+	CHECK_TEXT(prompt_seen, "");
+
+	/* root is not asked and reads no shadow line. */
+	test_uid = 0;
+	test_gid = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;log;become;closelog;before;exec");
+	CHECK_TEXT(logs[0], expected_log("root : |USER=root ; METHOD=none ; COMMAND=%s", truth));
+}
+
+/* Passwords. */
+static void
+test_password(void)
+{
+	const char *truth;
+	const char *wrong;
+	const char *none;
+
+	truth = directory_of("/bin/true");
+	wrong = expected_log("kei : refused (wrong password) ; |USER=root ; COMMAND=%s", truth);
+	none = expected_log("kei : refused (no password given) ; |USER=root ; COMMAND=%s", truth);
+
+	/* Three wrong ones on the terminal, each logged before its pause; nothing runs. */
+	reset();
+	test_answers[0] = "a";
+	test_answers[1] = "b";
+	test_answers[2] = "c";
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;sleep 2;prompt;shadow;log;sleep 2;prompt;shadow;log;sleep 2");
+	CHECK(log_count == 3);
+	CHECK_TEXT(logs[0], wrong);
+	CHECK_TEXT(logs[2], wrong);
+	CHECK_TEXT(errors, "Sorry, try again.\nSorry, try again.\nsudo: authentication failed\n");
+
+	/* The second is right. */
+	test_answers[1] = "secret";
+	CHECK(RUN("true") == 1);
+	CHECK(log_count == 2 && strstr(logs[1], "METHOD=password") != NULL);
+
+	/* -S tries once. */
+	test_answers[0] = "a";
+	CHECK(RUN("-S", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;sleep 2");
+	CHECK_TEXT(errors, "sudo: authentication failed\n");
+
+	/* An empty answer (or the end of the input) is no password. */
+	test_answers[0] = "";
+	CHECK(RUN("-S", "true") == 1);
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], none);
+
+	/* Given up with a signal: once, logged, no more tries. */
+	test_answers[0] = NULL;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;log");
+	CHECK_TEXT(logs[0], none);
+
+	/* No terminal. */
+	test_answer_errno = ENOTTY;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(errors, "sudo: a terminal is required to read the password; use -S to read it from standard input\n");
+	CHECK_TEXT(logs[0], none);
+
+	/* -n asks nothing. */
+	reset();
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK_TEXT(logs[0], expected_log("kei : refused (password required) ; |USER=root ; COMMAND=%s", truth));
+	CHECK_TEXT(errors, "sudo: a password is required\n");
+
+	/* An empty stored password takes the empty one. */
+	test_shadow_hash = "";
+	test_answers[0] = "";
+	CHECK(RUN("-S", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+}
+
+/* The caller's account. */
+static void
+test_account(void)
+{
+	const char *truth;
+	const char *refused;
+	long today;
+
+	truth = directory_of("/bin/true");
+	refused = expected_log("kei : refused (account locked or expired) ; |USER=root ; COMMAND=%s", truth);
+	today = (long)(time(NULL) / 86400);
+
+	/* Expired today or before, locked, or without a line: refused before any prompt. */
+	reset();
+	test_shadow_expire = today;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK_TEXT(logs[0], refused);
+	CHECK_TEXT(errors, "sudo: the account is locked or has expired\n");
+	test_shadow_expire = -1;
+	test_shadow_hash = "!$6$x";
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(logs[0], refused);
+	test_shadow_hash = "*";
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(logs[0], refused);
+	reset();
+	test_shadow_present = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK_TEXT(logs[0], refused);
+
+	/* Tomorrow is not yet. */
+	reset();
+	test_shadow_expire = today + 1;
+	CHECK(RUN("true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+
+	/* A shadow file that cannot be read refuses, and says so. */
+	reset();
+	test_shadow_error = EIO;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK(strstr(logs[0], "refused (account files unreadable: Input/output error)") != NULL);
+	CHECK_TEXT(errors, "sudo: cannot read the account files: Input/output error\n");
+
+	/* So does a passwd file, and the wheel group. */
+	reset();
+	test_passwd_error = EIO;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;log");
+	CHECK(strncmp(logs[0], "#1000 : refused (account files unreadable: ", 43) == 0);
+	reset();
+	test_wheel_error = EMFILE;
+	CHECK(RUN("true") == 1);
+	CHECK(strstr(logs[0], "refused (account files unreadable: ") != NULL && strstr(events, "prompt") == NULL);
+
+	/* Not in wheel: the log before the pause, and no password. */
+	reset();
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	CHECK_TEXT(logs[0], expected_log("guest : refused (not in wheel) ; |USER=root ; COMMAND=%s", truth));
+	CHECK_TEXT(errors, "sudo: guest is not in the wheel group; this is logged\n");
+
+	/* A user ID nobody has. */
+	reset();
+	test_uid = 7777;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(errors, "sudo: who are you?\n");
+}
+
+/* -u and -g. */
+static void
+test_targets(void)
+{
+	static const char *const unknown[] = { "nobody-x", "#4294967295", "#4294967296", "#", "#-1", "#+1", "# 1", "#1 ",
+		"#99999999999999999999", "" };
+	char expected[256];
+	char file_path[4096];
+	char *big;
+	size_t index;
+	const char *truth;
+
+	truth = directory_of("/bin/true");
+
+	/* Unknown users: told before any password, USER=? in the log. */
+	for (index = 0; index < sizeof(unknown) / sizeof(unknown[0]); index++) {
+		reset();
+		CHECK(RUN("-u", (char *)unknown[index], "true") == 1);
+		CHECK_TEXT(events, "prepare;openlog;shadow;log");
+		CHECK_TEXT(logs[0], expected_log("kei : refused (unknown target user) ; |USER=?"));
+		(void)snprintf(expected, sizeof(expected), "sudo: unknown user %s\n", unknown[index]);
+		CHECK_TEXT(errors, expected);
+	}
+	reset();
+	CHECK(RUN("-u", "a\nb", "true") == 1);
+	CHECK_TEXT(errors, "sudo: unknown user a\\012b\n");
+
+	/* "#UID" up to 4294967294, leading zeros allowed. */
+	reset();
+	CHECK(RUN("-u", "#4294967294", "true") == 1);
+	CHECK(became.uid == (uid_t)4294967294U && became.gid == 2000);
+	reset();
+	CHECK(RUN("-u", "#0001000", "true") == 1);
+	CHECK(became.uid == 1000);
+	CHECK(became.group_count == 3U && became_groups[0] == 1000 && became_groups[1] == 10 && became_groups[2] == 44);
+	CHECK(strstr(exec_environment, "HOME=/home/kei\n") != NULL);
+
+	/* -g alone keeps the caller; the group becomes the primary, the own one stays among the others. */
+	reset();
+	CHECK(RUN("-g", "video", "true") == 1);
+	CHECK(became.uid == 1000 && became.gid == 44);
+	CHECK(became.group_count == 3U && became_groups[0] == 1000);
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=kei ; GROUP=video ; METHOD=password ; COMMAND=%s", truth));
+	reset();
+	CHECK(RUN("-g", "#44", "-u", "root", "true") == 1);
+	CHECK(became.uid == 0 && became.gid == 44);
+	CHECK(strstr(logs[0], "USER=root ; GROUP=video ; ") != NULL);
+	reset();
+	CHECK(RUN("-g", "nogroup", "true") == 1);
+	CHECK_TEXT(errors, "sudo: unknown group nogroup\n");
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK(log_count == 1);
+	CHECK_TEXT(logs[0], expected_log("kei : refused (unknown target group) ; |USER=kei"));
+	CHECK(RUN("-u", "root", "-g", "#4294967295", "true") == 1);
+	CHECK_TEXT(errors, "sudo: unknown group #4294967295\n");
+	CHECK_TEXT(logs[0], expected_log("kei : refused (unknown target group) ; |USER=root"));
+
+	/* A group file too large to read whole refuses. */
+	big = malloc(SUDO_GROUPS_FILE_MAX);
+	if (big == NULL)
+		exit(2);
+	memset(big, '#', SUDO_GROUPS_FILE_MAX);
+	(void)snprintf(file_path, sizeof(file_path), "%s/flow-group-large", work);
+	write_file(file_path, big, SUDO_GROUPS_FILE_MAX, 0644);
+	free(big);
+	{
+		const char *saved = sudo_test_group_file;
+
+		reset();
+		sudo_test_group_file = file_path;
+		CHECK(RUN("true") == 1);
+		CHECK_TEXT(events, "prepare;openlog;log");
+		CHECK_TEXT(errors, "sudo: cannot read the account files: /etc/group is larger than 64 KiB\n");
+		sudo_test_group_file = saved;
+	}
+}
+
+/* Commands. */
+static void
+test_commands(void)
+{
+	const char *truth;
+	char expected[4096];
+
+	truth = directory_of("/bin/true");
+
+	/* Not found: said, not logged, no password. */
+	reset();
+	CHECK(RUN("no-such-command-here", "x") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK_TEXT(errors, "sudo: no-such-command-here: command not found\n");
+
+	/* The typed word is argv[0]; the path found is run and logged, its arguments escaped. */
+	reset();
+	CHECK(RUN("true", "a b", "", "x;y") == 1);
+	CHECK_TEXT(exec_argv, "true\na b\n\nx;y");
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=password ; COMMAND=%s a\\040b '' x;y", truth));
+	(void)snprintf(expected, sizeof(expected), "SUDO_COMMAND=%s a b  x;y\n", truth);
+	CHECK(strstr(exec_environment, expected) != NULL);
+
+	/* Variables: their names in the log; one not allowed stops after the password. */
+	reset();
+	CHECK(RUN("A=1", "B=x y", "true") == 1);
+	CHECK(strstr(exec_environment, "A=1\nB=x y\nSUDO_USER=kei\n") != NULL);
+	CHECK(strstr(logs[0], "USER=root ; ENV=A B ; METHOD=password ; COMMAND=") != NULL);
+	reset();
+	CHECK(RUN("LD_PRELOAD=x", "true") == 1);
+	CHECK_TEXT(errors, "sudo: may not set LD_PRELOAD\n");
+	CHECK(log_count == 0 && strstr(events, "exec") == NULL);
+
+	/* -l tells and runs nothing: the rule, or the command as it would be run. */
+	reset();
+	CHECK(RUN("-l") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow");
+	CHECK_TEXT(output, "User kei may run the following commands on host1.example.org:\n    (ALL : ALL) ALL\n");
+	reset();
+	CHECK(RUN("-l", "true", "a\033", "b c") == 0);
+	(void)snprintf(expected, sizeof(expected), "%s a\\033 b c\n", truth);
+	CHECK_TEXT(output, expected);
+	reset();
+	CHECK(RUN("-l", "-n") == 1);
+	CHECK_TEXT(errors, "sudo: a password is required\n");
+
+	/* -b: the parent is done; the child runs. */
+	reset();
+	test_fork_result = 100;
+	CHECK(RUN("-b", "true") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;fork");
+	test_fork_result = 0;
+	CHECK(RUN("-b", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;fork;setpgid;become;closelog;before;exec");
+	test_setpgid_error = EPERM;
+	CHECK(RUN("-b", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;fork;setpgid");
+	CHECK_TEXT(errors, "sudo: cannot run in the background: Operation not permitted\n");
+
+	/* A change of identity that fails runs nothing. */
+	reset();
+	test_become_error = EPERM;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become");
+	CHECK_TEXT(errors, "sudo: cannot become the target user: Operation not permitted\n");
+	CHECK(exec_path[0] == '\0');
+	CHECK(RUN("-i") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become");
+}
+
+/* -s and -i. */
+static void
+test_shells(void)
+{
+	/* The target's shell, without a command. */
+	reset();
+	CHECK(RUN("-s") == 1);
+	CHECK_TEXT(exec_path, "/bin/sh");
+	CHECK_TEXT(exec_argv, "sh");
+	CHECK(strstr(logs[0], "COMMAND=/bin/sh") != NULL);
+
+	/* A login shell in the home, or in "/". */
+	CHECK(RUN("-i") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow;log;become;chdir /root;closelog;before;exec");
+	CHECK_TEXT(exec_argv, "-sh");
+	test_chdir_error = 1;
+	CHECK(RUN("-i") == 1);
+	CHECK(strstr(events, "chdir /root;chdir /;") != NULL);
+
+	/* A command given to the shell with -c, quoted. */
+	reset();
+	CHECK(RUN("-s", "echo", "a b") == 1);
+	CHECK_TEXT(exec_argv, "sh\n-c\necho a\\ b");
+	CHECK(strstr(logs[0], "COMMAND=/bin/sh -c echo\\040a\\134\\040b") != NULL);
+	CHECK(strstr(exec_environment, "SUDO_COMMAND=/bin/sh -c echo a\\ b\n") != NULL);
+	CHECK(RUN("-i", "pwd") == 1);
+	CHECK_TEXT(exec_argv, "-sh\n-c\npwd");
+
+	/* A user's empty shell is /bin/sh; a relative one is refused. */
+	reset();
+	CHECK(RUN("-u", "guest", "-s") == 1);
+	CHECK_TEXT(exec_path, "/bin/sh");
+	CHECK(RUN("-u", "rel", "-s") == 1);
+	CHECK_TEXT(errors, "sudo: the shell of rel is not an absolute path\n");
+}
+
+/* What needs no run. */
+static void
+test_others(void)
+{
+	reset();
+	CHECK(RUN("-h") == 0);
+	CHECK(strncmp(output, "usage: sudo ", 12) == 0 && errors[0] == '\0');
+	CHECK(RUN("-V") == 0);
+	CHECK(strncmp(output, "sudo (zedBSD) ", 14) == 0);
+	CHECK(RUN("-k") == 2);
+	CHECK(strncmp(errors, "sudo: unknown option -- k\nusage: sudo ", 38) == 0);
+	CHECK(RUN("-b") == 2);
+	CHECK(strncmp(errors, "usage: sudo ", 12) == 0);
+	CHECK(log_count == 0);
+	test_prepare_error = EPERM;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(errors, "sudo: not installed set-user-ID root\n");
+	CHECK_TEXT(events, "prepare");
+	test_effective = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(errors, "sudo: cannot set up a safe environment: Operation not permitted\n");
+	test_prepare_error = EINVAL;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(errors, "sudo: cannot set up a safe environment: Invalid argument\n");
+}
+
+/* Someone outside wheel cannot tell whether a command is there: the same words, log, pause and status. */
+static void
+test_hidden(void)
+{
+	char directory[4096];
+	char tool[4096];
+	char absent[4096];
+	const char *words[5];
+	const char *refusal = "sudo: guest is not in the wheel group; this is logged\n";
+	const char *steps = "prepare;openlog;shadow;log;sleep 2";
+	size_t index;
+
+	/* A command in a directory only root may search, and names that are not there. */
+	(void)snprintf(directory, sizeof(directory), "%s/hidden", work);
+	(void)mkdir(directory, 0755);
+	(void)snprintf(tool, sizeof(tool), "%s/hidden/tool", work);
+	(void)chmod(directory, 0755);
+	write_file(tool, "x", 1U, 0755);
+	(void)chmod(directory, 0);
+	(void)snprintf(absent, sizeof(absent), "%s/absent-directory/tool", work);
+	words[0] = "true";
+	words[1] = "no-such-command-here";
+	words[2] = tool;
+	words[3] = absent;
+	words[4] = "./relative/nothing";
+
+	/* Each of them, run and asked about. */
+	for (index = 0; index < sizeof(words) / sizeof(words[0]); index++) {
+		reset();
+		test_uid = 1001;
+		test_gid = 1001;
+		CHECK(RUN((char *)words[index]) == 1);
+		CHECK_TEXT(errors, refusal);
+		CHECK_TEXT(events, steps);
+		CHECK(output[0] == '\0');
+		CHECK(log_count == 1 && strstr(logs[0], "guest : refused (not in wheel) ; ") != NULL);
+		CHECK(RUN("-l", (char *)words[index]) == 1);
+		CHECK_TEXT(errors, refusal);
+		CHECK_TEXT(events, steps);
+		CHECK(output[0] == '\0');
+		CHECK(RUN("-n", (char *)words[index]) == 1);
+		CHECK_TEXT(errors, refusal);
+		CHECK_TEXT(events, steps);
+	}
+
+	/* The log keeps a command that was not found as it was typed. */
+	reset();
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("no-such-command-here", "a b") == 1);
+	CHECK_TEXT(logs[0], expected_log("guest : refused (not in wheel) ; |USER=root ; COMMAND=no-such-command-here a\\040b"));
+
+	/* A relative shell of the target is told only to those the rule allows. */
+	CHECK(RUN("-u", "rel", "-s") == 1);
+	CHECK_TEXT(errors, refusal);
+	CHECK_TEXT(events, steps);
+	CHECK(RUN("-u", "rel", "-i", "pwd") == 1);
+	CHECK_TEXT(errors, refusal);
+	CHECK_TEXT(events, steps);
+
+	/* A member of wheel is told, before any password. */
+	reset();
+	CHECK(RUN(tool) == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+	CHECK(strncmp(errors, "sudo: cannot look for the command: ", 35) == 0 || geteuid() == 0);
+	(void)chmod(directory, 0755);
+}
+
+/* The finding of a command. */
+static void
+test_command_find(void)
+{
+	struct sudo_command command;
+	char base[4096];
+	char search[16384];
+	char path[4096];
+	char link[4096];
+	char real[4096];
+	char expected[8192];
+
+	(void)snprintf(base, sizeof(base), "%s/find", work);
+	(void)mkdir(base, 0755);
+	(void)snprintf(path, sizeof(path), "%s/find/plain", work);
+	(void)mkdir(path, 0755);
+	(void)snprintf(path, sizeof(path), "%s/find/plain/tool", work);
+	write_file(path, "x", 1U, 0644);
+	(void)snprintf(path, sizeof(path), "%s/find/dir", work);
+	(void)mkdir(path, 0755);
+	(void)snprintf(path, sizeof(path), "%s/find/dir/tool", work);
+	(void)mkdir(path, 0755);
+	(void)snprintf(path, sizeof(path), "%s/find/good", work);
+	(void)mkdir(path, 0755);
+	(void)snprintf(path, sizeof(path), "%s/find/good/tool", work);
+	write_file(path, "x", 1U, 0755);
+	(void)snprintf(link, sizeof(link), "%s/find/through", work);
+	(void)symlink("good", link);
+	(void)snprintf(link, sizeof(link), "%s/find/loop", work);
+	(void)symlink("loop", link);
+	if (realpath(path, real) == NULL)
+		exit(2);
+
+	/* The first directory that has an executable regular file; an empty or relative element is passed over. */
+	(void)snprintf(search, sizeof(search), ":relative:%s/find/plain:%s/find/dir:%s/find/loop:%s/find/none::%s/find/through",
+	    work, work, work, work, work);
+	CHECK(command_find("tool", search, &command) == 0);
+	CHECK_TEXT(command.path, real);
+	CHECK_TEXT(command.word, "tool");
+
+	/* Nothing found, and an empty word. */
+	CHECK(command_find("tool", "relative::", &command) == ENOENT);
+	CHECK(command_find("absent", search, &command) == ENOENT);
+	CHECK(command_find("", search, &command) == ENOENT);
+
+	/* A path: only itself, canonical up to its own name; relative from the current directory. */
+	(void)snprintf(path, sizeof(path), "%s/find/through/tool", work);
+	CHECK(command_find(path, "", &command) == 0);
+	CHECK_TEXT(command.path, real);
+	(void)snprintf(path, sizeof(path), "%s/find/plain/tool", work);
+	CHECK(command_find(path, search, &command) == ENOENT);
+	(void)snprintf(path, sizeof(path), "%s/find/loop/tool", work);
+	CHECK(command_find(path, search, &command) == ENOENT);
+	if (chdir(base) != 0)
+		exit(2);
+	CHECK(command_find("good/tool", "", &command) == 0);
+	(void)snprintf(expected, sizeof(expected), "%s", real);
+	CHECK_TEXT(command.path, expected);
+	if (chdir("good") != 0)
+		exit(2);
+	CHECK(command_find("./tool", "", &command) == 0);
+	CHECK_TEXT(command.path, real);
+	if (chdir("/") != 0)
+		exit(2);
+	CHECK(command_find("/tool-not-there", "", &command) == ENOENT);
+}
+
+/* The account state, login's password check and su's environment. */
+static void
+test_account_core(void)
+{
+	static char *caller[] = { "TERM=vt", "LANG=C", "LC_ALL=C", "TZ=UTC", "COLORTERM=x", "SECRET=1", "PATH=/x", NULL };
+	struct account_environment_input input;
+	struct spwd shadow;
+	struct passwd account;
+	char *variables[ACCOUNT_ENVIRONMENT_MAX];
+	char storage[4096];
+	char password[16];
+	char buffer[LOGIN_VERIFY_BUFFER];
+	char joined[4096];
+	char expected[4096];
+	long today;
+	size_t count;
+	size_t index;
+	int state;
+
+	reset();
+	today = (long)(time(NULL) / 86400);
+	memset(&shadow, 0, sizeof(shadow));
+	shadow.sp_pwdp = "$6$x";
+	shadow.sp_expire = -1;
+	CHECK(account_state_of(NULL) == ACCOUNT_STATE_NO_PASSWORD);
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_GOOD);
+	shadow.sp_pwdp = "";
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_GOOD);
+	shadow.sp_pwdp = "!";
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_NO_PASSWORD);
+	shadow.sp_pwdp = "*";
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_NO_PASSWORD);
+	shadow.sp_expire = today - 1;
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_REFUSED);
+	shadow.sp_pwdp = "$6$x";
+	shadow.sp_expire = today;
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_REFUSED);
+	shadow.sp_expire = today + 1;
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_GOOD);
+	shadow.sp_expire = 0;
+	CHECK(account_state_of(&shadow) == ACCOUNT_STATE_GOOD);
+	test_shadow_error = EACCES;
+	CHECK(account_state("kei", &state) == EACCES && state == ACCOUNT_STATE_REFUSED);
+	test_shadow_error = 0;
+	test_shadow_present = 0;
+	CHECK(account_state("kei", &state) == 0 && state == ACCOUNT_STATE_NO_PASSWORD);
+
+	/* The empty stored password: the password given is erased whether it matches or not. */
+	reset();
+	test_shadow_hash = "";
+	(void)snprintf(password, sizeof(password), "abc");
+	CHECK(login_verify("kei", password, &account, buffer, sizeof(buffer)) == -1);
+	CHECK(password[0] == '\0' && password[1] == '\0' && password[2] == '\0');
+	password[0] = '\0';
+	CHECK(login_verify("kei", password, &account, buffer, sizeof(buffer)) == 0);
+
+	/* su's environment: the terminal's and the locale's variables, the target's, and nothing of sudo's. */
+	memset(&input, 0, sizeof(input));
+	input.caller = caller;
+	input.home = "/root";
+	input.shell = "/bin/sh";
+	input.user = "root";
+	count = account_environment(&input, storage, sizeof(storage), variables, ACCOUNT_ENVIRONMENT_MAX);
+	joined[0] = '\0';
+	for (index = 0; index < count; index++)
+		(void)snprintf(joined + strlen(joined), sizeof(joined) - strlen(joined), "%s\n", variables[index]);
+	(void)snprintf(expected, sizeof(expected),
+	    "TERM=vt\nLANG=C\nLC_ALL=C\nTZ=UTC\nCOLORTERM=x\nHOME=/root\nSHELL=/bin/sh\nUSER=root\nLOGNAME=root\nPATH=%s\n",
+	    ACCOUNT_SECURE_PATH);
+	CHECK_TEXT(joined, expected);
+}
+
+/* The stand-ins. */
+
+int
+process_prepare(struct sudo_caller *caller)
+{
+	event("prepare");
+	memset(caller, 0, sizeof(*caller));
+	caller->uid = test_uid;
+	caller->gid = test_gid;
+	caller->terminal = 1;
+	caller->environment = test_environment_of_caller;
+	return test_prepare_error;
+}
+
+int
+process_become(const struct sudo_caller *caller, const struct sudo_target *target)
+{
+	size_t index;
+
+	(void)caller;
+	event("become");
+	if (test_become_error != 0)
+		return test_become_error;
+	became = *target;
+	for (index = 0; index < target->group_count && index < 8U; index++)
+		became_groups[index] = target->groups[index];
+	return 0;
+}
+
+void
+process_before_exec(const struct sudo_caller *caller)
+{
+	(void)caller;
+	event("before");
+}
+
+void
+process_terminal_name(const struct sudo_caller *caller, char *name, size_t size)
+{
+	(void)caller;
+	(void)snprintf(name, size, "/dev/pts/7");
+}
+
+/* The accounts: root, kei (in wheel), guest (not, without a shell), rel (a relative shell) and a large ID. */
+static int
+fill_passwd(const char *name, uid_t uid, int by_name, struct passwd *entry, struct passwd **result)
+{
+	static const struct {
+		const char *name;
+		uid_t uid;
+		gid_t gid;
+		const char *home;
+		const char *shell;
+	} accounts[] = {
+		{ "root", 0, 0, "/root", "/bin/sh" },
+		{ "kei", 1000, 1000, "/home/kei", "/bin/sh" },
+		{ "guest", 1001, 1001, "/home/guest", "" },
+		{ "rel", 1002, 1002, "/home/rel", "sh" },
+		{ "huge", 4294967294U, 2000, "/", "/bin/sh" }
+	};
+	size_t index;
+
+	*result = NULL;
+	if (test_passwd_error != 0)
+		return test_passwd_error;
+	for (index = 0; index < sizeof(accounts) / sizeof(accounts[0]); index++) {
+		if (by_name ? strcmp(accounts[index].name, name) != 0 : accounts[index].uid != uid)
+			continue;
+		memset(entry, 0, sizeof(*entry));
+		entry->pw_name = (char *)accounts[index].name;
+		entry->pw_uid = accounts[index].uid;
+		entry->pw_gid = accounts[index].gid;
+		entry->pw_dir = (char *)accounts[index].home;
+		entry->pw_shell = (char *)accounts[index].shell;
+		*result = entry;
+		break;
+	}
+	return 0;
+}
+
+int
+test_getpwnam_r(const char *name, struct passwd *entry, char *buffer, size_t size, struct passwd **result)
+{
+	(void)buffer;
+	(void)size;
+	return fill_passwd(name, 0, 1, entry, result);
+}
+
+int
+test_getpwuid_r(uid_t uid, struct passwd *entry, char *buffer, size_t size, struct passwd **result)
+{
+	(void)buffer;
+	(void)size;
+	return fill_passwd(NULL, uid, 0, entry, result);
+}
+
+static int
+fill_group(const char *name, gid_t gid, int by_name, struct group *entry, struct group **result)
+{
+	static const struct {
+		const char *name;
+		gid_t gid;
+	} groups[] = { { "root", 0 }, { "wheel", 10 }, { "video", 44 }, { "kei", 1000 } };
+	static char *members[] = { NULL };
+	size_t index;
+
+	*result = NULL;
+	for (index = 0; index < sizeof(groups) / sizeof(groups[0]); index++) {
+		if (by_name ? strcmp(groups[index].name, name) != 0 : groups[index].gid != gid)
+			continue;
+		memset(entry, 0, sizeof(*entry));
+		entry->gr_name = (char *)groups[index].name;
+		entry->gr_gid = groups[index].gid;
+		entry->gr_mem = members;
+		*result = entry;
+		break;
+	}
+	return 0;
+}
+
+int
+test_getgrnam_r(const char *name, struct group *entry, char *buffer, size_t size, struct group **result)
+{
+	(void)buffer;
+	(void)size;
+	return fill_group(name, 0, 1, entry, result);
+}
+
+int
+test_getgrgid_r(gid_t gid, struct group *entry, char *buffer, size_t size, struct group **result)
+{
+	(void)buffer;
+	(void)size;
+	return fill_group(NULL, gid, 0, entry, result);
+}
+
+/* The wheel group, with kei in it. */
+struct group *
+test_getgrnam(const char *name)
+{
+	static char *members[] = { "kei", NULL };
+	static struct group wheel;
+
+	if (test_wheel_error != 0) {
+		errno = test_wheel_error;
+		return NULL;
+	}
+	if (strcmp(name, "wheel") != 0)
+		return NULL;
+	wheel.gr_name = "wheel";
+	wheel.gr_gid = 10;
+	wheel.gr_mem = members;
+	return &wheel;
+}
+
+int
+test_getspnam_r(const char *name, struct spwd *entry, char *buffer, size_t size, struct spwd **result)
+{
+	static char hash[256];
+
+	(void)buffer;
+	(void)size;
+	event("shadow");
+	*result = NULL;
+	if (test_shadow_error != 0)
+		return test_shadow_error;
+	if (!test_shadow_present)
+		return 0;
+	memset(entry, 0, sizeof(*entry));
+	entry->sp_namp = (char *)name;
+	(void)snprintf(hash, sizeof(hash), "%s", test_shadow_hash);
+	entry->sp_pwdp = hash;
+	entry->sp_expire = test_shadow_expire;
+	*result = entry;
+	return 0;
+}
+
+char *
+readpassphrase(const char *prompt, char *buffer, size_t size, int flags)
+{
+	struct sigaction now;
+	const char *answer;
+
+	event("prompt");
+	(void)snprintf(prompt_seen, sizeof(prompt_seen), "%s", prompt);
+	prompt_flags = flags;
+	(void)sigaction(SIGINT, NULL, &now);
+	prompt_ignored = now.sa_handler == SIG_IGN;
+	answer = test_answers[answer_index];
+	if (answer_index < 3)
+		answer_index++;
+	if (answer == NULL) {
+		errno = test_answer_errno;
+		return NULL;
+	}
+	(void)snprintf(buffer, size, "%s", answer);
+	return buffer;
+}
+
+void
+test_syslog(int priority, const char *format, ...)
+{
+	va_list list;
+	char line[1024];
+
+	va_start(list, format);
+	(void)vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+
+	/* Only sudo's own lines; login's line about an expired account is another. */
+	if (priority != LOG_NOTICE)
+		return;
+	event("log");
+	if (log_count < TEST_LOGS)
+		(void)snprintf(logs[log_count++], sizeof(logs[0]), "%s", line);
+}
+
+void
+test_openlog(const char *identity, int options, int facility)
+{
+	(void)options;
+	CHECK(strcmp(identity, "sudo") == 0 && facility == LOG_AUTH);
+	event("openlog");
+}
+
+void
+test_closelog(void)
+{
+	event("closelog");
+}
+
+unsigned int
+test_sleep(unsigned int seconds)
+{
+	event("sleep %u", seconds);
+	return 0;
+}
+
+pid_t
+test_fork(void)
+{
+	event("fork");
+	return test_fork_result;
+}
+
+int
+test_setpgid(pid_t pid, pid_t group)
+{
+	CHECK(pid == 0 && group == 0);
+	event("setpgid");
+	if (test_setpgid_error != 0) {
+		errno = test_setpgid_error;
+		return -1;
+	}
+	return 0;
+}
+
+int
+test_chdir(const char *path)
+{
+	event("chdir %s", path);
+	if (test_chdir_error && strcmp(path, "/") != 0)
+		return -1;
+	return 0;
+}
+
+int
+test_execve(const char *path, char *const argv[], char *const envp[])
+{
+	size_t index;
+
+	event("exec");
+	(void)snprintf(exec_path, sizeof(exec_path), "%s", path);
+	for (index = 0; argv[index] != NULL; index++)
+		(void)snprintf(exec_argv + strlen(exec_argv), sizeof(exec_argv) - strlen(exec_argv), "%s%s",
+		    index == 0U ? "" : "\n", argv[index]);
+	for (index = 0; envp[index] != NULL; index++)
+		(void)snprintf(exec_environment + strlen(exec_environment), sizeof(exec_environment) - strlen(exec_environment),
+		    "%s\n", envp[index]);
+	errno = ENOEXEC;
+	return -1;
+}
+
+uid_t
+test_geteuid(void)
+{
+	return test_effective;
+}
+
+int
+test_gethostname(char *name, size_t size)
+{
+	(void)snprintf(name, size, "host1.example.org");
+	return 0;
+}

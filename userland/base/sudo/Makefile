@@ -4,13 +4,21 @@
 # SPDX-License-Identifier: Zlib
 
 #
-# sudo (ws160-p001), set-user-ID root.
+# sudo, set-user-ID root.
 #
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 SUDO_SOURCES := \
 	userland/base/sudo/main.c \
+	userland/base/sudo/options.c \
+	userland/base/sudo/prompt.c \
+	userland/base/sudo/environment.c \
+	userland/base/sudo/record.c \
+	userland/base/sudo/groups.c \
+	userland/base/sudo/process.c \
+	userland/base/sudo/command.c \
+	userland/base/sudo/authenticate.c \
 	userland/base/common/account.c \
 	userland/base/login/verify.c
 
