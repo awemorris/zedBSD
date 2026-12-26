@@ -707,7 +707,21 @@ record_find_near(
 			first = group;
 	}
 
-	/* All used up: the first one answers again, or there is none. */
+	if (first == NULL) {
+		size_t best = 0, stem = strcspn(url, "?");
+		int pass;
+		for (pass = 0; pass < 2 && first == NULL; pass++) for (index = 0; index < record_group_count; index++) {
+			const char *u, *e; size_t n = 0, l;
+			group = &record_groups[index];
+			if (strncmp((const char *)group->key, method, method_length) != 0) continue;
+			u = memchr(group->key, '\t', group->key_length); if (u == NULL) continue;
+			e = (const char *)group->key + group->key_length; u = memchr(u + 1, '\t', (size_t)(e - u - 1)); if (u == NULL) continue;
+			u++; l = (size_t)(e - u);
+			if (pass == 0 && group->used >= group->count) continue;
+			while (n < l && n < url_length && u[n] == url[n]) n++;
+			if (n >= stem && (n == l || u[stem] == '?') && n > best) { best = n; first = group; }
+		}
+	}
 	return first;
 }
 

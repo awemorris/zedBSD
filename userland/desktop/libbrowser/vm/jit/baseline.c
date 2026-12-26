@@ -39,6 +39,7 @@
  * the interpreter runs every frame.
  */
 
+#include "vm/jit/count.h"
 #include "vm/jit/baseline.h"
 #include "vm/jit/opt.h"
 #include "vm/jit/typed.h"
@@ -378,6 +379,7 @@ vm_jit_run(
 			vm_jit_feedback_note(run);
 		if (jit->config.step_hist != 0U)
 			vm_jit_observe_step(heap, run->code->words[run->pc]);
+		JSB(jsb_step[run->code->words[run->pc]]++);
 		jit->counts.steps++;
 		jit->counts.dirty = 1;
 		*status = INTERPRETER_STEP;
@@ -399,6 +401,7 @@ vm_jit_run(
 			vm_jit_feedback_note(run);
 		if (jit->config.step_hist != 0U)
 			vm_jit_observe_step(heap, run->code->words[run->pc]);
+		JSB(jsb_step[run->code->words[run->pc]]++);
 		jit->counts.steps++;
 	}
 

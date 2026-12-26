@@ -17,6 +17,7 @@
  * end; nothing is written about either.
  */
 
+#include "vm/jit/count.h"
 #include "vm/jit/feedback.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
@@ -98,6 +99,46 @@ static struct wb_once jit_process_once = WB_ONCE_INIT;
 
 /* The number of the next heap (heap->jit.number). */
 static uint32_t jit_heap_next;
+
+#ifdef JSB_COUNT
+#include <stdio.h>
+#include <time.h>
+uint64_t jsb_call[8], jsb_step[256], jsb_inside[256], jsb_deopt[256][4], jsb_refuse[16], jsb_refuse_op[256];
+
+/* Writes every count that is not zero, at most once in two seconds. */
+static void
+jsb_write(void)
+{
+	static struct timespec last;
+	struct timespec now;
+	unsigned i;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (now.tv_sec < last.tv_sec + 2)
+		return;
+	last = now;
+	fprintf(stderr, "JSB call");
+	for (i = 0; i < 8; i++)
+		fprintf(stderr, " %llu", (unsigned long long)jsb_call[i]);
+	fprintf(stderr, " | refuse");
+	for (i = 0; i < 16; i++)
+		fprintf(stderr, " %llu", (unsigned long long)jsb_refuse[i]);
+	for (i = 0; i < 256; i++)
+		if (jsb_refuse_op[i] != 0)
+			fprintf(stderr, " | refuse_op %s %llu", vm_opcodes[i].name, (unsigned long long)jsb_refuse_op[i]);
+	for (i = 0; i < 256; i++)
+		if (jsb_step[i] != 0)
+			fprintf(stderr, " | step %s %llu", vm_opcodes[i].name, (unsigned long long)jsb_step[i]);
+	for (i = 0; i < 256; i++)
+		if (jsb_inside[i] != 0)
+			fprintf(stderr, " | inside %s %llu", vm_opcodes[i].name, (unsigned long long)jsb_inside[i]);
+	for (i = 0; i < 256; i++)
+		if (jsb_deopt[i][0] + jsb_deopt[i][1] + jsb_deopt[i][2] != 0)
+			fprintf(stderr, " | deopt %s %llu %llu %llu %llu", vm_opcodes[i].name, (unsigned long long)jsb_deopt[i][0],
+				(unsigned long long)jsb_deopt[i][1], (unsigned long long)jsb_deopt[i][2], (unsigned long long)jsb_deopt[i][3]);
+	fprintf(stderr, "\n");
+}
+#endif
 
 static void jit_process_make(void *argument);
 static const char *jit_getenv(const char *name, void *context);
@@ -609,6 +650,10 @@ vm_jit_flush_stats(
 {
 	struct vm_jit_counts *counts;
 	unsigned index;
+#ifdef JSB_COUNT
+	jsb_write();
+#endif
+
 
 	/* Nothing was added since the last time (machine code counts its links without marking dirty). */
 	counts = &heap->jit.counts;

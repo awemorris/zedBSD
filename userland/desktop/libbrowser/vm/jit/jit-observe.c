@@ -29,6 +29,7 @@
  */
 
 #include "vm/jit/baseline.h"
+#include "vm/jit/count.h"
 #include "vm/jit/opt.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
@@ -151,6 +152,7 @@ vm_jit_observe_inside(
 	struct vm_heap *heap;
 
 	/* One more run within the code, unless the counts were given up. */
+	JSB(jsb_inside[run->code->words[run->pc]]++);
 	heap = run->realm->heap;
 	if (heap->jit.config.step_hist != 0U)
 		jit_observe_count(heap, &heap->jit.inside_hist, run->code->words[run->pc]);

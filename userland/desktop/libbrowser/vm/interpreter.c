@@ -46,6 +46,7 @@
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
+#include "vm/jit/count.h"
 #include "vm/jit/feedback.h"
 #include "base/stats.h"
 
@@ -936,6 +937,18 @@ interpreter_push(
 	code->jit_budget -= realm->heap->jit.call_weight;
 	if (code->jit_budget < 0)
 		(void)vm_jit_hot(realm, code, VM_JIT_HOT_CALL, 0);
+#ifdef JSB_COUNT
+	{
+		const struct vm_jit_code *st = code->jit;
+		unsigned k = 1;
+
+		if (st != NULL && st->tier != VM_JIT_TIER_NONE)
+			k = st->generation == realm->heap->jit.region.generation ? 0 : 3;
+		else if (st != NULL || code->jit_budget > 1000000)
+			k = 2;
+		jsb_call[k]++;
+	}
+#endif
 
 	/* Succeeded: the frame is pushed. */
 	return 0;

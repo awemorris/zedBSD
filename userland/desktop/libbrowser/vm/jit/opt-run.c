@@ -57,6 +57,7 @@
  * read no heap; the tests call them alone.
  */
 
+#include "vm/jit/count.h"
 #include "vm/jit/opt.h"
 #include "vm/jit/baseline.h"
 #include "vm/jit/feedback.h"
@@ -478,6 +479,8 @@ vm_jit_opt_left(
 	vm_jit_opt_rules_make(&rules, jit);
 	outcome = vm_jit_opt_exited(&rules, state->versions, version, record);
 	opt_run_note_exit(&jit->counts, outcome, record->why == VM_JIT_OPT_WHY_STRESS);
+	JSB(jsb_deopt[run->code->words[record->pc]][record->why == VM_JIT_OPT_WHY_LOOP ? 2 : record->note != 0 ? 1 : 0]++);
+	JSB(outcome == VM_JIT_OPT_EXIT_REBUILD || outcome == VM_JIT_OPT_EXIT_REFUSED ? jsb_deopt[run->code->words[record->pc]][3]++ : 0);
 
 	/* A version given up: its code is dead, and the unit's budget follows the rows. */
 	if (outcome != VM_JIT_OPT_EXIT_REBUILD && outcome != VM_JIT_OPT_EXIT_REFUSED)
@@ -790,8 +793,22 @@ opt_run_build(
 
 	/* A unit the optimizing compiler takes at no instruction. */
 	refusal = vm_jit_ir_refusal(code, jit->config.opt_max_words);
-	if (refusal != 0U)
+	if (refusal != 0U) {
+		JSB(jsb_refuse[refusal]++);
+#ifdef JSB_COUNT
+		{
+			uint32_t at;
+
+			for (at = 0; refusal == VM_JIT_IR_REFUSE_OPCODE && at < code->word_count; at += 1U + vm_opcodes[code->words[at]].operand_count) {
+				if ((vm_jit_ir_opcodes[code->words[at]].marks & VM_JIT_IR_REFUSED) != 0U) {
+					jsb_refuse_op[code->words[at]]++;
+					break;
+				}
+			}
+		}
+#endif
 		return VM_JIT_OPT_BUILT_UNIT;
+	}
 
 	/* The machine code, then its place in the region. */
 	memset(&lowered, 0, sizeof(lowered));
