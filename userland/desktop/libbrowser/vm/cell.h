@@ -73,6 +73,10 @@ struct vm_weak_table_type;
 /*
  * The cell is never freed, and refers only to cells that are not either.  No
  * marking looks at it, so that COLOR and SCANNED say nothing of it.
+ *
+ * Nor does any give its slots the object in use for a stale one: who makes a
+ * cell permanent has the newest of each object in it (vm_cell_newest), and does
+ * not replace that object later.
  */
 #define VM_GC_PERMANENT		0x10U
 
@@ -98,7 +102,11 @@ struct vm_weak_table_type;
 /* The flags of a type: the cell begins with struct vm_object_head. */
 #define VM_CELL_OBJECT		0x1U
 
-/* The cell refers to nothing, and the type has no visit; a shared body refers to its object all the same. */
+/*
+ * The cell refers to nothing, and the type has no visit; a shared body refers
+ * to its object all the same.  A type with ephemerons is none of these
+ * (struct vm_weak_table_type).
+ */
 #define VM_CELL_LEAF		0x2U
 
 /* The cell is a body, and the type begins its struct vm_native_class. */
@@ -110,7 +118,11 @@ struct vm_weak_table_type;
 /* Every copy of the young cells visits the body, reached or not, for no store in it is told of; whether it lives is decided by the marking. */
 #define VM_NATIVE_ALWAYS	0x2U
 
-/* vm_root_add: the visitor has only fixed cells (vm_visit_fixed), which a collection of the young cells need not see. */
+/*
+ * vm_root_add: the visitor has only fixed cells (vm_visit_fixed), which a
+ * collection of the young cells need not see.  A variable of vm_keep is none of
+ * these: it may have the value of a young object.
+ */
 #define VM_ROOT_FIXED_ONLY	0x1U
 
 /*
@@ -139,7 +151,10 @@ struct vm_cell {
  * ephemerons, all but their keys and values.  It works on a cell that is all
  * zero after the header.  visit_range visits the slots that begin in the
  * bytes [from, to) of a cell; where it is NULL a large cell is always visited
- * whole.
+ * whole.  The parts of a cell have together each slot that visit has, once.  A
+ * slot outside the cell, in memory it owns, belongs to one of the parts, always
+ * the same, or the type has no visit_range.  The addresses of fixed cells may be
+ * left out of all of them, for it is called only to look for young cells.
  * visit_stale visits what a stale object still answers for besides its newer
  * (a function's environment), or is NULL.  weak is NULL for a type without
  * ephemerons.  None of the visits allocates in the heap, and none writes.
@@ -195,12 +210,28 @@ struct vm_weak_span {
 /*
  * What a type with ephemerons gives the collector besides its visit.
  *
+ * Such a type has neither VM_CELL_LEAF nor VM_CELL_NATIVE: the collector comes
+ * to the ephemerons after the visit alone.  Where the table has no other slot,
+ * visit is a function that does nothing.
+ *
  * span reports where the ephemerons are, all of them in the table's own cell;
  * one with an empty key is none, and its value is not looked at.  A key is a
  * cell, as a rule; one that is not never dies.
- * weed is called once in a collection that found keys dead, when their
- * places, died of them, have VM_VALUE_EMPTY for the key and the value.  It may
- * move the others within the table.  Neither calls anything of the heap.
+ * weed is called each time the collector found keys dead, which it may more
+ * than once for one allocation, when their places, died of them this time,
+ * have VM_VALUE_EMPTY for the key and the value.  It may move the others
+ * within the table.  Neither calls anything of the heap.
+ *
+ * The key and the value of an ephemeron are both stored by vm_write, with the
+ * table as the owner, and one is taken out by VM_VALUE_EMPTY for its key.
+ * Neither is an owned body, which dies with its object whatever refers to it
+ * (vm_visit_fixed): the value of the object is stored.  Nor is either one that
+ * is made later (VM_VALUE_LAZY_TAG).
+ *
+ * An object has another address after it has moved, and more than one while a
+ * stale one refers to it.  So the place of a key does not follow from its
+ * address, and whether two keys are the same is told by what the object keeps
+ * through all of that, and not by comparing the values.
  */
 struct vm_weak_table_type {
 	void (*span)(struct vm_cell *table, struct vm_weak_span *span);
@@ -211,6 +242,10 @@ struct vm_weak_table_type {
  * A weak reference of C code (vm_weak_add): value follows its cell as it
  * moves, and is VM_VALUE_EMPTY once the cell died.  It may be the value of a
  * stale object, like any slot (vm_cell_newest).  place is the heap's.
+ *
+ * It follows no owned body: that one is freed by a copy too, which looks at no
+ * slot for a fixed cell, and the slot would have the address of whatever is
+ * made there next.  Who has one follows the value of its object.
  *
  * One that was never added is all zero, which vm_weak_remove passes over.
  * While it is added the heap has its address: it is neither moved nor freed
@@ -248,6 +283,10 @@ struct vm_native_class {
 /*
  * What a body begins with: the object that shows it to the scripts, which is
  * VM_VALUE_EMPTY while there is none.  The type of cell is the class's.
+ *
+ * That object has the body in turn, from the tie (vm_native_tie) for as long as
+ * the body has it; what other objects have the use of the body say it in a slot
+ * of their own, and not with VM_GC_NATIVE.
  */
 struct vm_native {
 	struct vm_cell cell;
@@ -342,12 +381,32 @@ void *vm_cell_new_keeping(struct vm_heap *heap, const struct vm_cell_type *type,
 void *vm_cell_new_fixed(struct vm_heap *heap, const struct vm_cell_type *type, size_t bytes);
 
 /*
- * Forbids (1) or allows (0) the calling thread to make a cell or to add a weak
- * reference, and reports what it was, to be put back: for a thread that works
- * beside others on what only one of them may change.  An assertion stops one
- * that does so all the same.
+ * Forbids (1) or allows (0) the calling thread to change what the heap has, and
+ * reports what it was, to be put back: for a thread that works beside others
+ * on what only one of them may change.
+ *
+ * An assertion stops one that, all the same, makes a fixed cell or a body, adds
+ * or takes off a weak reference, asks for the place of an owned body, closes or
+ * opens the nursery, or collects.  One that makes another cell is stopped only
+ * while the nursery is closed: the allocations it has room for look at nothing
+ * else.  And nothing stops one that ties a body, or stores a young cell in one
+ * that is not young, which lists the owner.
  */
 int vm_cell_forbid(int forbid);
+
+/*
+ * Closes the nursery, and opens it again: while it is closed every allocation,
+ * of machine code too, goes the long way, which looks at what vm_cell_forbid
+ * said.
+ *
+ * The thread that has the heap calls both: the first before it hands any work
+ * to threads that are forbidden to make cells, and the second after the last
+ * of them is done, for they may read the heap until then.  The pairs nest.
+ * Between the two it makes no cell of any kind either, and collects nothing,
+ * which would move and free what they read: an assertion stops it too.
+ */
+void vm_nursery_close(struct vm_heap *heap);
+void vm_nursery_open(struct vm_heap *heap);
 
 /*
  * Visits one slot, count slots that follow one another, or a fixed cell by
@@ -372,6 +431,8 @@ void vm_heap_remember(struct vm_heap *heap, struct vm_cell *owner, const vm_valu
  * Follows a value weakly: fills weak, which is not added yet, and returns 0,
  * or ENOMEM.  Neither collects.
  *
+ * value is that of no owned body (struct vm_weak).
+ *
  * Taking one off leaves it all zero; one that was never added is passed over.
  * It is taken off once its cell died too, and before the heap is destroyed.
  * The finalize of a body takes off those that are in what it frees.
@@ -392,7 +453,9 @@ void vm_weak_remove(struct vm_heap *heap, struct vm_weak *weak);
  * object.  Between its making and its tie nothing may collect, for a copy does
  * not find the slots of an owned body without an object, and a marking frees
  * it; what is in it and takes a collection to make is made before the body, or
- * stored after the tie.
+ * stored after the tie.  Who gives up a body it cannot tie leaves no cell in its
+ * slots: until the next marking frees it a check of the heap takes one for a
+ * cell that is about to be lost.
  */
 struct vm_native *vm_native_new(struct vm_heap *heap, const struct vm_native_class *class, size_t bytes);
 
@@ -552,9 +615,11 @@ vm_cell_is_owned(
  * value is stored there.  fixed is the address the cell begins at, never one
  * inside it; NULL keeps nothing.
  *
- * It is no owned body: that one is freed with its object, by a collection of
- * the young cells too, which does not look at who else refers to it.  Who uses
- * one pins the value of its object.
+ * An owned body lives as long as its object, so that the variable has the
+ * value of that for one, which was tied before.  The variable is therefore not
+ * read as the cell that was given: who needs that keeps its address besides.
+ * And as the object may be young, no function for fixed cells alone
+ * (VM_ROOT_FIXED_ONLY) visits the variable.
  */
 static __inline void
 vm_keep(
@@ -569,10 +634,13 @@ vm_keep(
 		return;
 	}
 
-	/* The variable would not keep it. */
+	/* What an owned body dies with; before the tie that is nothing, and nothing would keep the body. */
 	owned = vm_cell_is_owned((const struct vm_cell *)fixed);
-	assert(!owned);
-	(void)owned;
+	if (owned) {
+		*root = ((const struct vm_native *)fixed)->object;
+		assert(*root != VM_VALUE_EMPTY);
+		return;
+	}
 
 	/* The cell as a value. */
 	*root = vm_value_cell(fixed);

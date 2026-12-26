@@ -73,7 +73,8 @@ static struct heap_chunk *region_chunk_new(struct heap_space *space);
 static struct heap_chunk *region_chunk_spare(struct heap_space *space, size_t bytes);
 static void region_chunk_open(struct heap_space *space, struct heap_chunk *chunk);
 static void region_chunk_close(struct heap_space *space, struct heap_chunk *chunk);
-static void region_chunks_release(struct heap_chunk *chunk);
+static void region_chunk_release(struct heap_space *space, struct heap_chunk *chunk);
+static void region_chunks_release(struct heap_space *space, struct heap_chunk *chunk);
 
 /*
  * Tells whether this request for memory is the one that a test has fail.
@@ -181,15 +182,19 @@ heap_region_destroy(
 		heap_large_give(space, space->larges);
 
 	/* The chunks, in use and spare, and with them the pieces in them. */
-	region_chunks_release(space->chunks);
-	region_chunks_release(space->spare);
+	region_chunks_release(space, space->chunks);
+	region_chunks_release(space, space->spare);
 	space->chunks = NULL;
 	space->spare = NULL;
 	space->spare_count = 0;
 	space->tenure_used = 0;
 	heap_pieces_reset(space);
 
-	/* The young region; no address is in it from here on. */
+	/* The young region; no address is in it from here on, and the next to have its addresses may be anybody. */
+	if (space->modes.poison != 0U && space->young != NULL)
+		heap_unpoison(space->young, space->young_bytes);
+
+	/* The system has it. */
 	wb_os_release(space->young, space->young_bytes);
 	space->young = NULL;
 	space->young_bytes = 0;
@@ -286,10 +291,21 @@ heap_piece_give(
 	size_t bytes)
 {
 	struct heap_piece *piece;
+	size_t head;
 	unsigned list;
 
 	assert(bytes >= HEAP_CELL_MIN);
 	assert(bytes % 8U == 0U);
+
+	/* The place may begin within what is poisoned; the smallest has no room for more than the header. */
+	if (space->modes.poison != 0U) {
+		head = sizeof(*piece);
+		if (head > bytes)
+			head = bytes;
+
+		/* The rest of it is nobody's to write. */
+		heap_unpoison(first, head);
+	}
 
 	/* The header, by which a walk passes over the place. */
 	piece = (struct heap_piece *)(void *)first;
@@ -352,6 +368,9 @@ heap_spare_fill(
 		space->young_counted = 0;
 	}
 
+	/* What the copy moves is compared with that. */
+	space->copy_most = space->counts.copied_bytes + space->counts.promoted_bytes + young;
+
 	/* The chunks for them, by what is surely used of each (see the top of the file). */
 	room = space->config.chunk_bytes - sizeof(struct heap_chunk) - space->config.large_bytes;
 	space->spare_wanted = (young + room - 1U) / room;
@@ -404,7 +423,7 @@ heap_spare_give(
 	/* It leaves the list, and no cell is in it. */
 	space->spare = chunk->next;
 	space->spare_count--;
-	wb_os_release(chunk, chunk->bytes);
+	region_chunk_release(space, chunk);
 
 	/* The system has it. */
 	return 1;
@@ -451,7 +470,7 @@ heap_chunks_trim(
 			kept = 1;
 		} else {
 			/* Nobody needs it. */
-			wb_os_release(chunk, chunk->bytes);
+			region_chunk_release(space, chunk);
 		}
 	}
 }
@@ -841,6 +860,8 @@ region_chunk_open(
 	struct heap_space *space,
 	struct heap_chunk *chunk)
 {
+	unsigned char *first;
+
 	/* It leads the chunks in use. */
 	chunk->previous = NULL;
 	chunk->next = space->chunks;
@@ -852,7 +873,12 @@ region_chunk_open(
 	chunk->live = chunk->bytes;
 
 	/* The place after the record is free. */
-	heap_piece_give(space, (unsigned char *)heap_chunk_first(chunk), chunk->bytes - sizeof(*chunk));
+	first = (unsigned char *)heap_chunk_first(chunk);
+	heap_piece_give(space, first, chunk->bytes - sizeof(*chunk));
+
+	/* What cells there were in it is not read any more. */
+	if (space->modes.poison != 0U)
+		heap_poison(first + sizeof(struct heap_piece), chunk->bytes - sizeof(*chunk) - sizeof(struct heap_piece));
 }
 
 /* Takes a chunk off the list of those in use. */
@@ -877,9 +903,27 @@ region_chunk_close(
 	chunk->previous = NULL;
 }
 
+/* Gives a chunk that is on no list back to the system. */
+static void
+region_chunk_release(
+	struct heap_space *space,
+	struct heap_chunk *chunk)
+{
+	size_t bytes;
+
+	/* The next to have its addresses may be anybody. */
+	bytes = chunk->bytes;
+	if (space->modes.poison != 0U)
+		heap_unpoison(chunk, bytes);
+
+	/* The system has it. */
+	wb_os_release(chunk, bytes);
+}
+
 /* Gives back a chunk and every one after it. */
 static void
 region_chunks_release(
+	struct heap_space *space,
 	struct heap_chunk *chunk)
 {
 	struct heap_chunk *next;
@@ -887,7 +931,7 @@ region_chunks_release(
 	/* The link is in the memory that goes. */
 	while (chunk != NULL) {
 		next = chunk->next;
-		wb_os_release(chunk, chunk->bytes);
+		region_chunk_release(space, chunk);
 		chunk = next;
 	}
 }
