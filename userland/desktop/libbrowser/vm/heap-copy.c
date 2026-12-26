@@ -29,8 +29,9 @@
  *
  * A cell that is not young and still refers to a young one after its visit
  * goes in the remember set again.  Memory for that list is all that a copy
- * may want and not get once it has begun, and then the next one walks the
- * heap instead (remember_all).
+ * may want and not get once it has begun, but for a list of ephemerons, which
+ * it can do without (vm/heap-weak.c).  The next copy walks the heap instead
+ * then (remember_all).
  */
 
 #include "vm/heap-space.h"
@@ -72,6 +73,9 @@ heap_copy(
 	int stay;
 	int error;
 
+	/* A list of ephemerons that is there would be told of the cells that move. */
+	assert(space->index == NULL);
+
 	/* The chunks the copy may need are there before it moves anything. */
 	error = heap_spare_fill(space, &stay);
 	if (error != 0)
@@ -101,7 +105,7 @@ heap_copy(
 	(void)heap_copy_drain(&visitor);
 	heap_weak_copied(&visitor);
 	assert(space->to_scan == space->to_next && space->promoted == NULL);
-	assert(space->weak_tables == NULL);
+	assert(space->weak_tables == NULL && space->index == NULL);
 
 	/* The bodies whose object was left behind, while the other half still tells which were not. */
 	heap_native_settle(space, 1);
@@ -567,6 +571,10 @@ copy_cell(
 
 	/* Whoever comes to the old place finds the cell from here on. */
 	cell->type = (const struct vm_cell_type *)((uintptr_t)made + 1U);
+
+	/* So do the ephemerons that wait for it as their key, which know the old place. */
+	if (space->index != NULL)
+		heap_index_reached(space, cell);
 
 	/* A cell in the half is found by its address; a tenured one by the chain of the old places, if it has slots. */
 	if (tenured && (made->type->flags & VM_CELL_LEAF) == 0U) {
