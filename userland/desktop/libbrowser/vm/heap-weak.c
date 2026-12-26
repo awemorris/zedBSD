@@ -570,7 +570,7 @@ weak_find(
 
 /*
  * Lists the ephemerons of the tables that were not looked at for the list yet,
- * and visits what is marked for them, until no table is left.
+ * and visits what is reached by them, until no table is left.
  *
  * Returns 0, or ENOMEM: there is no list then, and nothing left to visit, but
  * ephemerons may wait whose key has been reached.
