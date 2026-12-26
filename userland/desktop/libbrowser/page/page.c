@@ -3204,6 +3204,8 @@ page_layout_run(
 	int patched;
 	int gated;
 	int frames_moved;
+	int svg_epoch_changed;
+	uint64_t svg_epoch_before;
 	uint32_t shape;
 
 	/* A failed rebuild must leave what the prior complete layout was made with intact: its images, judged elements, styles and web fonts. */
@@ -3245,12 +3247,20 @@ page_layout_run(
 	}
 
 	/* The style sheets again when the document or its sheets changed since they were gathered. */
+	svg_epoch_before = 0;
+	if (page->css != NULL)
+		svg_epoch_before = css_engine_svg_epoch(page->css);
 	started = wb_stats_now_us();
 	error = page_update_styles(page);
 	mark = wb_stats_now_us();
 	wb_stats_add(WB_STAT_STYLE_US, mark - started);
 	if (error != 0)
 		goto cleanup;
+
+	/* Notes when an SVG element's kept style was retired (for example by an animation tick). */
+	svg_epoch_changed = 0;
+	if (page->css != NULL && css_engine_svg_epoch(page->css) != svg_epoch_before)
+		svg_epoch_changed = 1;
 
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
 	page_viewport_publish(page, width, height);
@@ -3288,7 +3298,9 @@ page_layout_run(
 	args.width = width;
 	args.height = height;
 	args.replaced = NULL;
-	gated = page_layout_gate(page, width, height, &frames, &iframes);
+	gated = 0;
+	if (!svg_epoch_changed)
+		gated = page_layout_gate(page, width, height, &frames, &iframes);
 
 	/*
 	 * The elements whose styles came out different only in what is painted of their boxes: their boxes in the tree that stands

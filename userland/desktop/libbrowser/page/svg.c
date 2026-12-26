@@ -708,6 +708,9 @@ static void svg_ref_copy(char *out, struct dom_document *document, const char *t
 static void svg_ref_from_atom(char *out, struct dom_document *document, const struct vm_string *url);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
+static int svg_is_paint_def(const struct dom_element *element);
+static int svg_has_paint_defs(const struct dom_node *first, int depth);
+static int svg_digest_defs_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_digest_use(struct svg_run *run, const struct dom_element *use, const struct css_style *style, struct css_style *scratch, uint64_t *hash, int depth);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
@@ -789,7 +792,9 @@ static int svg_group_only_uses(const struct dom_element *element);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
 static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
+struct svg_text;
 static int svg_draws_nothing(const struct dom_element *svg);
+static int svg_text_color_glyph(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, float size, uint32_t code_point);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_text_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], int *has);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -2529,6 +2534,168 @@ svg_glyph_contour(
 }
 
 /*
+ * Draws one color bitmap glyph (such as a color emoji) at the current pen:
+ * any outline contours accumulated before it are painted first to preserve
+ * glyph draw order, then the glyph's premultiplied bitmap is unpremultiplied
+ * into a temporary image and composited through the active SVG transform.
+ */
+static int
+svg_text_color_glyph(
+	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style,
+	struct svg_shape *shape,
+	const struct text_font *font,
+	float size,
+	uint32_t code_point)
+{
+	struct svg_style filled;
+	struct svg_shape quad;
+	struct svg_source source;
+	struct img_bitmap picture;
+	struct img_bitmap reduced;
+	struct text_glyph glyph;
+	struct text_system *system;
+	const uint32_t *words;
+	uint32_t word;
+	uint32_t straight;
+	uint32_t alpha_byte;
+	uint32_t channel;
+	uint32_t paint_color;
+	unsigned shift;
+	size_t count;
+	size_t index;
+	float color_alpha;
+	float alpha;
+	float scale;
+	float rect_x;
+	float rect_y;
+	float rect_w;
+	float rect_h;
+	float wide;
+	float tall;
+	int invertible;
+	int error;
+
+	/* Hidden text draws nothing. */
+	if (style->invisible)
+		return 0;
+
+	/* Resolves the effective alpha from fill, or from stroke when fill is none. */
+	if (!style->fill_none) {
+		if (style->fill_ref[0] != '\0') {
+			color_alpha = 1.0f;
+		} else {
+			paint_color = style->fill_current ? style->color : style->fill;
+			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+		}
+		alpha = style->opacity * style->fill_opacity * color_alpha;
+	} else if (!style->stroke_none) {
+		if (style->stroke_ref[0] != '\0') {
+			color_alpha = 1.0f;
+		} else {
+			paint_color = style->stroke_current ? style->color : style->stroke;
+			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+		}
+		alpha = style->opacity * style->stroke_opacity * color_alpha;
+	} else {
+		/* Neither fill nor stroke is active. */
+		return 0;
+	}
+
+	/* Transparent paint draws nothing. */
+	if (!(alpha > 0.0f))
+		return 0;
+
+	/* Paints any earlier outline glyphs first so this glyph composites over them. */
+	if (shape->count >= 2U) {
+		filled = *style;
+		filled.rule = SVG_NONZERO;
+		error = svg_paint_shape(text->canvas, element, shape, text->matrix, &filled);
+		shape->count = 0U;
+		if (error != 0)
+			return error;
+	}
+
+	/* Fetches the color bitmap from the text cache (stays live until font_cache_clear). */
+	system = text->run->text;
+	error = text_glyph(system, font, code_point, 1, &glyph);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
+	if (!glyph.colored || glyph.bitmap == NULL || glyph.width <= 0 || glyph.height <= 0)
+		return 0;
+
+	/* Unpremultiplies the cached ARGB words into straight-alpha pixels for svg_composite_row. */
+	memset(&picture, 0, sizeof(picture));
+	error = img_bitmap_create(&picture, glyph.width, glyph.height);
+	if (error != 0)
+		return error;
+	words = (const uint32_t *)(const void *)glyph.bitmap;
+	count = (size_t)glyph.width * (size_t)glyph.height;
+	for (index = 0; index < count; index++) {
+		word = words[index];
+		alpha_byte = word >> 24;
+		straight = 0U;
+		if (alpha_byte == 255U) {
+			straight = word;
+		} else if (alpha_byte != 0U) {
+			straight = alpha_byte << 24;
+			for (shift = 0U; shift < 24U; shift += 8U) {
+				channel = (word >> shift) & 0xffU;
+				channel = (channel * 255U + alpha_byte / 2U) / alpha_byte;
+				if (channel > 255U)
+					channel = 255U;
+				straight |= channel << shift;
+			}
+		}
+		picture.pixels[index] = straight;
+	}
+
+	/* Places the glyph quad in user space and inverts the active SVG transform. */
+	scale = size / font->size;
+	rect_x = text->x + text->shift + (float)glyph.left * scale;
+	rect_y = text->y + text->drop - (float)glyph.top * scale;
+	rect_w = (float)glyph.width * scale;
+	rect_h = (float)glyph.height * scale;
+	memset(&source, 0, sizeof(source));
+	source.bitmap = &picture;
+	source.x = rect_x;
+	source.y = rect_y;
+	source.width = rect_w;
+	source.height = rect_h;
+	invertible = svg_matrix_invert(text->matrix, &source.inverse);
+	if (!invertible) {
+		img_bitmap_release(&picture);
+		return 0;
+	}
+
+	/* Averages the bitmap down when heavily minified so texels are not skipped. */
+	memset(&reduced, 0, sizeof(reduced));
+	wide = rect_w * sqrtf(text->matrix->a * text->matrix->a + text->matrix->b * text->matrix->b);
+	tall = rect_h * sqrtf(text->matrix->c * text->matrix->c + text->matrix->d * text->matrix->d);
+	if ((float)picture.width > 2.0f * wide || (float)picture.height > 2.0f * tall) {
+		error = svg_image_reduce(&picture, wide, tall, &reduced);
+		if (error != 0) {
+			img_bitmap_release(&picture);
+			return error;
+		}
+		source.bitmap = &reduced;
+	}
+
+	/* Builds the transformed quad and composites the color bitmap onto the canvas. */
+	memset(&quad, 0, sizeof(quad));
+	error = svg_shape_rect(&quad, text->matrix, rect_x, rect_y, rect_w, rect_h, 0.0f, 0.0f);
+	if (error == 0)
+		error = svg_fill_source(text->canvas, &quad, 0xffffffffU, alpha, SVG_NONZERO, &source);
+	free(quad.points);
+	free(reduced.pixels);
+	img_bitmap_release(&picture);
+
+	/* Propagates allocation failure or vector-recorder fallback. */
+	return error;
+}
+
+/*
  * Places one character at the pen and moves the pen by its advance: its
  * outline goes into the shape, or for a hit test its cell (the advance
  * across, the font's ascent and descent up and down), which is what a
@@ -2537,6 +2704,8 @@ svg_glyph_contour(
 static int
 svg_text_glyph(
 	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style,
 	struct svg_shape *shape,
 	const struct text_font *font,
 	const struct text_metrics *vertical,
@@ -2588,9 +2757,9 @@ svg_text_glyph(
 		top = -ascent;
 		bottom = descent;
 		if (glyph.width > 0 && glyph.height > 0) {
-			/* text_glyph width is the bitmap stride (one pixel wider than the ink), so subtract 1 on the right edge. */
+			/* Coverage bitmaps carry one extra stride column; color bitmaps use exact pixel width. */
 			ink_left = (float)glyph.left * scale;
-			ink_right = (float)(glyph.left + glyph.width - 1) * scale;
+			ink_right = (float)(glyph.left + glyph.width - (glyph.colored ? 0 : 1)) * scale;
 			ink_top = -(float)glyph.top * scale;
 			ink_bottom = (float)(glyph.height - glyph.top) * scale;
 			if (ink_left < left)
@@ -2630,6 +2799,13 @@ svg_text_glyph(
 	if (hidden) {
 		text->x += advance;
 		return 0;
+	}
+
+	/* Color bitmap glyphs (such as color emoji) composite as bitmaps instead of vector outlines. */
+	if (glyph.colored) {
+		error = svg_text_color_glyph(text, element, style, shape, font, size, code_point);
+		text->x += advance;
+		return error;
 	}
 
 	/* The outline, each contour a closed subpath. */
@@ -2857,12 +3033,12 @@ svg_text_chars(
 	/* Each glyph of them in turn. */
 	memset(&shape, 0, sizeof(shape));
 	error = 0;
-	text_shape_begin(&walk, system, &font, units, count, 0, count, TEXT_SHAPE_NO_EMOJI);
+	text_shape_begin(&walk, system, &font, units, count, 0, count, 0U);
 	while (error == 0) {
 		more = text_shape_next(&walk, &shaped);
 		if (more <= 0)
 			break;
-		error = svg_text_glyph(text, &shape, &font, &vertical, style->font_size, shaped.code_point);
+		error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point);
 	}
 
 	/* Drawn with the element's paints. */
@@ -7876,6 +8052,8 @@ page_svg_style_digest(
 	struct svg_run run;
 	struct css_style *scratch;
 	uint64_t hash;
+	int nothing;
+	int has_defs;
 	int found;
 
 	*kept = 0;
@@ -7884,9 +8062,17 @@ page_svg_style_digest(
 	if (paint == NULL || paint->css == NULL || paint->style == NULL)
 		return 0;
 
-	/* A picture that draws nothing follows no style of what is inside (the definitions of a sprite sheet are drawn by others' use). */
-	if (svg_draws_nothing(svg))
-		return 0;
+	/* A picture that draws nothing only resolves styles for referenceable mask, clipPath, gradient, or pattern definitions. */
+	nothing = svg_draws_nothing(svg);
+	if (nothing) {
+		has_defs = svg_has_paint_defs(svg->node.first_child, 0);
+		if (!has_defs) {
+			*kept = 1;
+			return 0;
+		}
+	}
+
+	/* Sets up the traversal context and scratch styles. */
 	memset(&run, 0, sizeof(run));
 	run.page = paint->page;
 	run.css = paint->css;
@@ -7899,6 +8085,15 @@ page_svg_style_digest(
 
 	/* The FNV-1a offset basis, then every element's values. */
 	hash = 14695981039346656037ULL;
+	if (nothing) {
+		(void)svg_digest_defs_walk(&run, svg->node.first_child, run.root_style, scratch, &hash, 0);
+		free(scratch);
+		*kept = !run.computed;
+		*has_text = 0;
+
+		/* The root picture itself draws nothing, so its digest stays 0. */
+		return 0;
+	}
 	found = svg_digest_walk(&run, svg->node.first_child, run.root_style, scratch, &hash, 0);
 	free(scratch);
 	*kept = !run.computed;
@@ -8103,6 +8298,153 @@ svg_hash_bytes(
 		hash *= 1099511628211ULL;
 	}
 	return hash;
+}
+
+/* Tells whether an SVG element is a referenceable mask, clipPath, gradient, or pattern definition. */
+static int
+svg_is_paint_def(
+	const struct dom_element *element)
+{
+	struct wb_buffer buffer;
+	const char *id;
+	int match;
+	int has_id;
+
+	/* Only SVG definition containers whose children may be styled or animated qualify. */
+	if (element->ns != DOM_NS_SVG)
+		return 0;
+	match = 0;
+	if (svg_name_is(element, "mask"))
+		match = 1;
+	else if (svg_name_is(element, "clipPath"))
+		match = 1;
+	else if (svg_name_is(element, "linearGradient"))
+		match = 1;
+	else if (svg_name_is(element, "radialGradient"))
+		match = 1;
+	else if (svg_name_is(element, "pattern"))
+		match = 1;
+	if (!match)
+		return 0;
+
+	/* Only definitions with a non-empty id can be referenced by url(#id) or href. */
+	wb_buffer_init(&buffer);
+	id = svg_attribute(element, "id", &buffer);
+	has_id = 0;
+	if (id != NULL && id[0] != '\0')
+		has_id = 1;
+	wb_buffer_release(&buffer);
+
+	/* Reports whether the element is a referenceable paint definition. */
+	return has_id;
+}
+
+/* Tells whether a sibling list or any nested <defs> contains a referenceable paint definition. */
+static int
+svg_has_paint_defs(
+	const struct dom_node *first,
+	int depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	int is_def;
+	int found;
+
+	/* Stops once the SVG nesting limit is reached. */
+	if (depth > SVG_DEPTH)
+		return 0;
+
+	/* Scans direct children and recurses only into <defs>, skipping <symbol> subtrees. */
+	for (child = first; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns != DOM_NS_SVG)
+			continue;
+		is_def = svg_is_paint_def(element);
+		if (is_def)
+			return 1;
+		if (svg_name_is(element, "defs")) {
+			found = svg_has_paint_defs(child->first_child, depth + 1);
+			if (found)
+				return 1;
+		}
+	}
+
+	/* No referenceable mask, clipPath, gradient, or pattern was found. */
+	return 0;
+}
+
+/* Keeps computed styles only for referenceable paint definitions and their <defs> ancestors inside a non-drawing svg. */
+static int
+svg_digest_defs_walk(
+	struct svg_run *run,
+	struct dom_node *first,
+	const struct css_style *parent,
+	struct css_style *scratch,
+	uint64_t *hash,
+	int depth)
+{
+	struct dom_node *child;
+	struct dom_element *element;
+	const struct css_style *block;
+	const struct css_style *kept;
+	struct css_style *copy;
+	int is_def;
+	int has_defs;
+	int found;
+
+	/* Stops once the SVG nesting limit is reached. */
+	if (depth > SVG_DEPTH)
+		return 0;
+
+	/* Styles only <defs> leading to paint definitions and the paint definitions themselves. */
+	found = 0;
+	for (child = first; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)child;
+		if (element->ns != DOM_NS_SVG)
+			continue;
+		is_def = svg_is_paint_def(element);
+		if (is_def) {
+			if (!svg_visit(run))
+				break;
+			copy = NULL;
+			block = svg_css_of(run, element, parent, &copy, &kept);
+			if (block != NULL) {
+				*hash = svg_hash_paint(*hash, block);
+				found = 1;
+			}
+			if (block == NULL || block->display != CSS_DISPLAY_NONE) {
+				if (svg_digest_walk(run, child->first_child, kept, scratch, hash, depth + 1))
+					found = 1;
+			}
+			free(copy);
+			continue;
+		}
+		if (svg_name_is(element, "defs")) {
+			has_defs = svg_has_paint_defs(child->first_child, depth + 1);
+			if (!has_defs)
+				continue;
+			if (!svg_visit(run))
+				break;
+			copy = NULL;
+			block = svg_css_of(run, element, parent, &copy, &kept);
+			if (block != NULL) {
+				*hash = svg_hash_paint(*hash, block);
+				found = 1;
+			}
+			if (block == NULL || block->display != CSS_DISPLAY_NONE) {
+				if (svg_digest_defs_walk(run, child->first_child, kept, scratch, hash, depth + 1))
+					found = 1;
+			}
+			free(copy);
+		}
+	}
+
+	/* Reports whether any paint definition style was resolved. */
+	return found;
 }
 
 /*
@@ -9712,6 +10054,9 @@ page_svg_clip_shape(
 	const struct dom_element *only;
 	const struct dom_element *element_child;
 	struct svg_matrix only_matrix;
+	struct page *page;
+	struct css_engine *css;
+	const struct css_style *kept;
 	const char *text;
 	float saved_width;
 	float saved_height;
@@ -9722,7 +10067,10 @@ page_svg_clip_shape(
 	int units;
 	int error;
 
-	(void)context;
+	page = (struct page *)context;
+	css = NULL;
+	if (page != NULL)
+		css = page->css;
 	memset(out, 0, sizeof(*out));
 
 	/* The clipPath of that id in the element's document. */
@@ -9752,16 +10100,18 @@ page_svg_clip_shape(
 		base = bbox;
 	}
 	wb_buffer_release(&buffer);
-	wb_buffer_init(&buffer);
-	text = svg_attribute(clip, "transform", &buffer);
-	if (text != NULL && svg_matrix_parse(text, &local)) {
+
+	/* Applies the clipPath's CSS or attribute transform. */
+	kept = NULL;
+	if (css != NULL)
+		kept = css_engine_kept_style(css, clip);
+	if (svg_transform_of(clip, kept, 16.0f, &local)) {
 		/* The transform acts outside the unit square's scale to the box. */
 		if (units)
 			svg_matrix_multiply(&base, &local, &bbox);
 		else
 			svg_matrix_multiply(&base, &base, &local);
 	}
-	wb_buffer_release(&buffer);
 
 	/* The rectangle around the outlines of its shapes (percentages of the border box). */
 	saved_width = svg_view_width;
@@ -9790,11 +10140,11 @@ page_svg_clip_shape(
 		    !svg_name_is(element_child, "line"))
 			continue;
 		matrix = base;
-		wb_buffer_init(&buffer);
-		text = svg_attribute(element_child, "transform", &buffer);
-		if (text != NULL && svg_matrix_parse(text, &local))
+		kept = NULL;
+		if (css != NULL)
+			kept = css_engine_kept_style(css, element_child);
+		if (svg_transform_of(element_child, kept, 16.0f, &local))
 			svg_matrix_multiply(&matrix, &base, &local);
-		wb_buffer_release(&buffer);
 		memset(&shape, 0, sizeof(shape));
 		error = svg_outline_of(element_child, &matrix, 16.0f, &shape);
 		for (index = 0; index < shape.count; index++) {
