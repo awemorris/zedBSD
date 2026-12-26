@@ -22,6 +22,12 @@
  * The cached reads and writes of the instructions call nothing that may
  * collect before they leave for a general one, which has the slots
  * (access_get_general and the two like it), so that they need none.
+ *
+ * An assignment of a named property to a plain object looks in the shapes of
+ * the object and its prototypes once, and then writes its own property, adds
+ * the property, or goes on the general way from the first object that may
+ * have the key.  Nothing is remembered between assignments, and what the look
+ * found is used before anything collects.
  */
 
 #define VM_SLOT_API 1
@@ -45,6 +51,13 @@
 /* What such an entry's reserved says the property is: a data property, or an accessor. */
 #define ACCESS_GET_GLOBAL_DATA		0U
 #define ACCESS_GET_GLOBAL_ACCESSOR	1U
+
+/* What an assignment of a named property needs, as the shapes of a chain of plain objects say: its own slot written, a property added, or the general way. */
+enum access_set_way {
+	ACCESS_SET_WRITE,
+	ACCESS_SET_ADD,
+	ACCESS_SET_REST
+};
 
 /* The four distinct key lists preserve evaluation order before any Proxy own-key invariant is checked. */
 enum access_own_key_list {
@@ -118,6 +131,10 @@ static void access_descriptor_of(const struct vm_property *property, struct vm_d
 static int access_set_own_property(struct vm_realm *realm, const vm_value *object, vm_key key, struct vm_descriptor *descriptor, int *found);
 static int access_set_receiver(struct vm_realm *realm, const vm_value *object, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
 static int access_set_exotic(const struct vm_object *object);
+static int access_set_starts_plain(const struct vm_realm *realm, const struct vm_object *object, vm_key key);
+static PORTABLE_NOINLINE enum access_set_way access_set_look(struct vm_object *object, vm_key key, uint32_t *slot, struct vm_shape **after, struct vm_object **rest);
+static PORTABLE_NOINLINE int access_set_add(struct vm_realm *realm, vm_value object, vm_key key, vm_value value);
+static int access_set_rest(struct vm_realm *realm, struct vm_object *rest, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
 static int access_proxy_set(struct vm_realm *realm, struct vm_proxy *proxy, vm_key key, const vm_value *value, const vm_value *receiver, int *done);
 static int access_proxy_define(struct vm_realm *realm, struct vm_proxy *proxy, vm_key key, const struct vm_descriptor *descriptor, int *done);
 static int access_proxy_get_own(struct vm_realm *realm, struct vm_proxy *proxy, vm_key key, struct vm_descriptor *descriptor, int *found);
@@ -1273,7 +1290,14 @@ vm_property_set(
 	const vm_value *value,
 	int strict)
 {
+	struct vm_object *object;
+	struct vm_object *rest;
+	struct vm_shape *after;
+	enum access_set_way way;
+	uint32_t slot;
 	int is_object;
+	int plain;
+	int added;
 	int done;
 	int status;
 
@@ -1290,8 +1314,41 @@ vm_property_set(
 		return status;
 	}
 
-	/* Every object uses its actual receiver-aware operation, including exotic prototypes of ordinary receivers. */
-	status = vm_property_set_as(realm, base, key, value, base, &done);
+	/* A named property of plain objects is looked for once, in the shapes; nothing collects before what was found is used. */
+	way = ACCESS_SET_REST;
+	object = vm_object_of(*base);
+	rest = object;
+	plain = access_set_starts_plain(realm, object, key);
+	if (plain)
+		way = access_set_look(object, key, &slot, &after, &rest);
+
+	/* Its own writable data property takes the value. */
+	if (way == ACCESS_SET_WRITE) {
+		vm_write(realm->heap, object, &object->slots[slot], *value);
+		return 0;
+	}
+
+	/* A new property goes in by the shape that has it when there is one with room for its slot, and by its name otherwise. */
+	if (way == ACCESS_SET_ADD) {
+		added = 0;
+		if (after != NULL)
+			added = vm_object_add_in_room(realm->heap, object, after, slot, *value);
+		if (added)
+			return 0;
+
+		/* What the look found is not read after this, which may collect. */
+		status = access_set_add(realm, *base, key, *value);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* Every other assignment is the object's actual receiver-aware operation, from the first object of the chain that may have the key. */
+	if (rest == object) {
+		status = vm_property_set_as(realm, base, key, value, base, &done);
+	} else {
+		status = access_set_rest(realm, rest, key, value, base, &done);
+	}
 	if (status != 0)
 		return status;
 
@@ -5031,6 +5088,160 @@ static int
 access_set_exotic(const struct vm_object *object)
 {
 	return object->kind == VM_KIND_PROXY || object->kind == VM_KIND_TYPED_ARRAY;
+}
+
+/* Tells whether the shapes alone can say what an assignment does, as far as the object, the key and the depth tell. */
+static int
+access_set_starts_plain(
+	const struct vm_realm *realm,
+	const struct vm_object *object,
+	vm_key key)
+{
+	int exotic;
+	int index;
+
+	/* An array, an object that takes no new property, a function with its default name and a global object have rules of their own. */
+	if ((object->flags & (VM_OBJECT_ARRAY | VM_OBJECT_NOT_EXTENSIBLE | VM_OBJECT_DEFAULT_NAME | VM_OBJECT_LAZY_SLOTS)) != 0U)
+		return 0;
+
+	/* A native view answers before the stored properties do. */
+	if (object->native_operations != NULL)
+		return 0;
+
+	/* A Proxy and a TypedArray have a [[Set]] of their own. */
+	exotic = access_set_exotic(object);
+	if (exotic)
+		return 0;
+
+	/* A key that is an index is stored as an element, not by the shape. */
+	index = vm_value_is_int32(key);
+	if (index)
+		return 0;
+
+	/* The general way reads the receiver's own property one depth further, which the look must leave room for. */
+	if (realm->property_depth >= ACCESS_RECURSION_MAX - 1U)
+		return 0;
+
+	/* Succeeded: the shapes say it. */
+	return 1;
+}
+
+/*
+ * Looks for a key in the shapes of an object and its prototypes, neither
+ * collecting nor running script.  For its own writable property slot is that
+ * property's (ACCESS_SET_WRITE).  For a property to add, slot is the new one's
+ * and after the shape with it when it was made before, NULL otherwise
+ * (ACCESS_SET_ADD).  Anything else is the general way, from rest, the first
+ * object of the chain that may have the key (ACCESS_SET_REST).
+ */
+static PORTABLE_NOINLINE enum access_set_way
+access_set_look(
+	struct vm_object *object,
+	vm_key key,
+	uint32_t *slot,
+	struct vm_shape **after,
+	struct vm_object **rest)
+{
+	struct vm_object *holder;
+	uint32_t attributes;
+	int exotic;
+	int found;
+	int plain;
+
+	/* A made transition by the key starts only at a shape that lacks it (vm_shape_add), so the object's own shape is searched only without one. */
+	*rest = object;
+	*after = vm_shape_next(object->shape, key, VM_PROPERTY_DEFAULT);
+	found = 0;
+	if (*after == NULL)
+		found = vm_shape_find(object->shape, key, slot, &attributes);
+
+	/* Its own property takes the value only when it is writable data. */
+	if (found) {
+		if ((attributes & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) != VM_PROPERTY_WRITABLE)
+			return ACCESS_SET_REST;
+		return ACCESS_SET_WRITE;
+	}
+
+	/* Walks the prototypes up to the first one that has the key. */
+	for (holder = object->prototype; holder != NULL; holder = holder->prototype) {
+		/* An object whose properties are not all in its storage takes the rest of the assignment. */
+		*rest = holder;
+		plain = access_cache_plain(holder);
+		if (!plain)
+			return ACCESS_SET_REST;
+		exotic = access_set_exotic(holder);
+		if (exotic)
+			return ACCESS_SET_REST;
+
+		/* A prototype without the key hands the assignment on. */
+		found = vm_shape_find(holder->shape, key, slot, &attributes);
+		if (!found)
+			continue;
+
+		/* An accessor or a read-only property decides the assignment; writable data lets the receiver have its own. */
+		if ((attributes & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) != VM_PROPERTY_WRITABLE)
+			return ACCESS_SET_REST;
+		break;
+	}
+
+	/* Succeeded: the object takes a new property, in the slot after those it has. */
+	*slot = vm_shape_slot_count(object->shape);
+	return ACCESS_SET_ADD;
+}
+
+/* Adds a named property by its name, with the object and the value in slots the collector knows. */
+static PORTABLE_NOINLINE int
+access_set_add(
+	struct vm_realm *realm,
+	vm_value object,
+	vm_key key,
+	vm_value value)
+{
+	size_t mark;
+	int status;
+
+	/* The caller's slots need not be ones the collector knows, so this function's own are. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &object);
+	vm_pin_argument(realm->heap, &value);
+
+	/* Makes the room and the shape, and stores the value. */
+	status = vm_object_add_named(realm->heap, &object, key, &value, VM_PROPERTY_DEFAULT);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the property is there. */
+	return 0;
+}
+
+/* Goes on with an assignment at a prototype of the receiver, the objects before which have no property of the key. */
+static int
+access_set_rest(
+	struct vm_realm *realm,
+	struct vm_object *rest,
+	vm_key key,
+	const vm_value *value,
+	const vm_value *receiver,
+	int *done)
+{
+	vm_value owner;
+	size_t mark;
+	int status;
+
+	/* The prototype goes in a slot the collector knows. */
+	mark = vm_pin_enter(realm->heap);
+	owner = vm_value_cell(rest);
+	vm_pin_argument(realm->heap, &owner);
+
+	/* Its own [[Set]], with the original receiver. */
+	status = vm_property_set_as(realm, &owner, key, value, receiver, done);
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: done says whether the receiver accepted the assignment. */
+	return 0;
 }
 
 /* Applies ordinary receiver-aware Set without invoking a getter or losing the target descriptor snapshot. */

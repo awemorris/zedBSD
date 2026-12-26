@@ -91,7 +91,6 @@ static const struct vm_cell_type object_proxy_type = {
 
 static int object_grow_slots(struct vm_heap *heap, const vm_value *owner, uint32_t count);
 static int object_grow_elements(struct vm_heap *heap, const vm_value *owner, uint32_t index);
-static int object_store_named(struct vm_heap *heap, const vm_value *object, vm_key key, const vm_value *value, uint32_t attributes);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
 static int object_mark_deleted(struct vm_heap *heap, struct vm_object *object, vm_value key, uint32_t slot);
 static int object_pack_slots(struct vm_heap *heap, struct vm_object *object);
@@ -391,7 +390,7 @@ vm_array_new(
 	/* Stores the zero length. */
 	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 	length = vm_value_int32(0);
-	error = object_store_named(heap, &made, key, &length, VM_PROPERTY_WRITABLE);
+	error = vm_object_add_named(heap, &made, key, &length, VM_PROPERTY_WRITABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -1128,7 +1127,7 @@ vm_property_put_own(
 		return EPERM;
 
 	/* A new named property. */
-	error = object_store_named(heap, object, key, value, attributes);
+	error = vm_object_add_named(heap, object, key, value, attributes);
 	if (error != 0)
 		return error;
 	owner = vm_object_of(*object);
@@ -2092,6 +2091,72 @@ vm_object_add_shaped(
 }
 
 /*
+ * Adds a property by the shape that names it when the slot for it is there
+ * already: 1, or 0 with the object as it was.  It never collects.
+ */
+int
+vm_object_add_in_room(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct vm_shape *shape,
+	uint32_t slot,
+	vm_value value)
+{
+	/* The slots have no room: the caller adds the property another way. */
+	if (slot >= object->slot_capacity)
+		return 0;
+
+	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
+	vm_write(heap, object, &object->slots[slot], value);
+	object->shape = shape;
+
+	/* Succeeded: the property is there. */
+	return 1;
+}
+
+/*
+ * Adds a new named property: its slot and the shape one property longer.
+ *
+ * The caller makes sure the object has no property of the key and takes a new
+ * one.  The object and the value are in slots the collector knows, for it may
+ * collect.  A failure leaves the object's shape and values as they were.
+ */
+int
+vm_object_add_named(
+	struct vm_heap *heap,
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value,
+	uint32_t attributes)
+{
+	struct vm_object *owner;
+	struct vm_shape *shape;
+	uint32_t slot;
+	int error;
+
+	/* Room for the slot, whose number is the count of slots before it. */
+	owner = vm_object_of(*object);
+	slot = vm_shape_slot_count(owner->shape);
+	error = object_grow_slots(heap, object, slot + 1U);
+	if (error != 0)
+		return error;
+
+	/* The shape with the property; nothing collects between making it and the store of it. */
+	owner = vm_object_of(*object);
+	shape = vm_shape_add(heap, owner->shape, key, attributes);
+	if (shape == NULL)
+		return ENOMEM;
+
+	/* The value, then the shape that names it (the value may be newer than the object, which the allocation may have kept; a shape is never young). */
+	owner = vm_object_of(*object);
+	vm_write(heap, owner, &owner->slots[slot], *value);
+	owner->shape = shape;
+
+	/* Succeeded: the property is there. */
+	return 0;
+}
+
+/*
  * Makes room in the elements for an index, the new ones holes, in the object
  * of a slot the collector knows.  It may collect: the caller takes the object
  * out of its slot again.
@@ -2136,45 +2201,6 @@ object_grow_elements(
 	object->element_capacity = capacity;
 
 	/* Succeeded: the index fits. */
-	return 0;
-}
-
-/*
- * Adds a new named property: the shape one property longer and its slot.  The
- * object and the value are in slots the collector knows, for making the room
- * may collect.
- */
-static int
-object_store_named(
-	struct vm_heap *heap,
-	const vm_value *object,
-	vm_key key,
-	const vm_value *value,
-	uint32_t attributes)
-{
-	struct vm_object *owner;
-	struct vm_shape *shape;
-	uint32_t slot;
-	int error;
-
-	/* The shape with the property, which lives through the owner's shape. */
-	owner = vm_object_of(*object);
-	shape = vm_shape_add(heap, owner->shape, key, attributes);
-	if (shape == NULL)
-		return ENOMEM;
-
-	/* The slot, whose number is the count of slots before it. */
-	slot = vm_shape_slot_count(shape) - 1U;
-	error = object_grow_slots(heap, object, slot + 1U);
-	if (error != 0)
-		return error;
-
-	/* The value, then the shape that names it (the value may be newer than the object, which the allocation may have kept; a shape is never young). */
-	owner = vm_object_of(*object);
-	vm_write(heap, owner, &owner->slots[slot], *value);
-	owner->shape = shape;
-
-	/* Succeeded: the property is there. */
 	return 0;
 }
 
