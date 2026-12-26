@@ -69,9 +69,9 @@ mutate M4 's/(\tfor \(;;\) \{\n)(\t\t\/\* Continue until the operation reaches a
 # M5: a service is started after the request.
 mutate M5 's/(nothing starts any more\. \*\/\n\tif \()action_requested != 0/${1}0/'
 # M6: a service that ended after the request is given its pause.
-mutate M6 's/if \(action_requested == 0 &&\n\t    /if (/'
+mutate M6 's|if \(action_requested == 0 &&\n\t    |if (|; s|pause_left > 0 && action_requested == 0|pause_left > 0|'
 # M7: a request in the pause before a restart is not answered.
-mutate M7 's/(held behind the restarts\. \*\/\n\t\t)serve_while_waiting\(\);\n/$1/'
+mutate M7 's|(\t\t\tsleep\(1\);\n)\t\t\tserve_while_waiting\(\);\n|$1|'
 # M8: the service that another stood in for is let go after the request.
 mutate M8 's/services_stopping \|\| action_requested != 0/services_stopping/'
 # M9: nothing is started again at all.
@@ -135,15 +135,15 @@ mutate M37 's/service->starts\+\+;//; s/(service->started_once = 1;\n)/$1\tservi
 # M38: the desktop's wait collects the ended services only after it looked for the desktop.
 mutate M38 's/(decides what a stop.s wait left to decide\. \*\/\n\t\t)reap_children\(\);/$1/; s/(\/\* Answers a request or waits a little\. \*\/\n\t\t)serve_one_request/$1reap_children();\n\t\tserve_one_request/'
 # M39: an end collected by a stop's wait always counts as a success.
-mutate M39 's/services\[index\]\.end_success = success;/services[index].end_success = 1;/'
+mutate M39 's/services\[index\]\.end_success = success;/services[index].end_success = success || 1;/'
 # M40: an end collected by a stop's wait never counts as a success.
-mutate M40 's/services\[index\]\.end_success = success;/services[index].end_success = 0;/'
+mutate M40 's/services\[index\]\.end_success = success;/services[index].end_success = success && 0;/'
 # M41: an end that was decided stays to be decided.
 mutate M41 's/(if \(!service->end_undecided\)\n\t\t\tcontinue;\n\t\t)service->end_undecided = 0;\n/$1/'
 # M42: the desktop's wait collects the ended services only after it looked for the mark.
 mutate M42 's/(decides what a stop.s wait left to decide\. \*\/\n\t\t)reap_children\(\);/$1/; s/(\t\trunning = desktop_running\(\);\n)/\t\treap_children();\n$1/'
 # M43: the long runs do not start the count of the quick ends anew.
-mutate M43 's/service->failures = 0;/;/'
+mutate M43 's|service->failures = 0;|service->failures += 0;|'
 # M44: a respawn service is given up like a daemon.
 mutate M44 's/service->type != SERVICE_RESPAWN \|\| service->unrunnable/1/'
 # M45: a program that cannot be run is started for ever.
