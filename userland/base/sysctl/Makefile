@@ -6,7 +6,8 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 SYSCTL_SOURCES := \
-	userland/base/sysctl/main.c
+	userland/base/sysctl/main.c \
+	userland/base/common/command.c
 
 # /usr/share/zedbsd/abi-version holds the base ABI version, which is made
 # from the header the kernel and the ports read, so that the number is
