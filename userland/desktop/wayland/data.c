@@ -128,7 +128,6 @@ static int source_request(struct kwl_object *source, uint32_t opcode, const unsi
 static int device_request(struct kwl_object *device, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int offer_request(struct kwl_object *offer, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int set_selection(struct kwl_object *device, uint32_t source_id, uint32_t serial);
-static int selection_serial_valid(const struct kwl_server *server, uint32_t serial);
 static void selection_changed(struct kwl_server *server);
 static void send_selection(struct kwl_server *server, struct kwl_client *client);
 static void send_device_selection(struct kwl_server *server, struct kwl_object *device);
@@ -566,6 +565,39 @@ kwl_data_read_string(
 	return 0;
 }
 
+/*
+ * Reports whether a selection serial is nonzero, issued by this server, and
+ * not older than the latest accepted serial for that selection.
+ */
+int
+kwl_selection_serial_valid(
+	const struct kwl_server *server,
+	uint32_t last_serial,
+	uint32_t serial)
+{
+	uint32_t ahead;
+	uint32_t since;
+
+	/* Zero is never a valid Wayland serial, and no serial is valid before one has been issued. */
+	if (serial == 0U || server->serial == 0U)
+		return 0;
+
+	/* Rejects a serial that lies ahead of the server's latest issued serial in 32-bit wrap order. */
+	ahead = server->serial - serial;
+	if (ahead > 0x7fffffffU)
+		return 0;
+
+	/* Rejects a serial older than the last accepted selection serial in 32-bit wrap order. */
+	if (last_serial != 0U) {
+		since = serial - last_serial;
+		if (since > 0x7fffffffU)
+			return 0;
+	}
+
+	/* Succeeded: the serial is within the valid range. */
+	return 1;
+}
+
 /* Carries out a request of wl_data_device_manager: a new source, or a seat's data device. */
 static int
 manager_request(
@@ -884,7 +916,7 @@ set_selection(
 		focused = 1;
 
 	/* Checks whether the supplied serial is nonzero, issued, and not older than the current selection. */
-	serial_valid = selection_serial_valid(server, serial);
+	serial_valid = kwl_selection_serial_valid(server, server->selection_serial, serial);
 
 	/* Ignores requests from unfocused clients or with invalid serials and cancels their source. */
 	if (!focused || !serial_valid) {
@@ -919,35 +951,6 @@ set_selection(
 
 	/* Succeeded: the clipboard holds the source. */
 	return 0;
-}
-
-/* Reports whether a selection serial is nonzero, issued by this server, and not older than the last selection. */
-static int
-selection_serial_valid(
-	const struct kwl_server *server,
-	uint32_t serial)
-{
-	uint32_t ahead;
-	uint32_t since;
-
-	/* Zero is never a valid Wayland serial, and no serial is valid before one has been issued. */
-	if (serial == 0U || server->serial == 0U)
-		return 0;
-
-	/* Rejects a serial that lies ahead of the server's latest issued serial in 32-bit wrap order. */
-	ahead = server->serial - serial;
-	if (ahead > 0x7fffffffU)
-		return 0;
-
-	/* Rejects a serial older than the last accepted selection serial in 32-bit wrap order. */
-	if (server->selection_serial != 0U) {
-		since = serial - server->selection_serial;
-		if (since > 0x7fffffffU)
-			return 0;
-	}
-
-	/* Succeeded: the serial is within the valid range. */
-	return 1;
 }
 
 /* Tells the client with the keyboard that the selection changed. */

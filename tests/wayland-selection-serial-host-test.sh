@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds and runs the host check of wl_data_device.set_selection focus and
-# serial handling in userland/desktop/wayland/data.c with ASan and UBSan.
+# Builds and runs the host check of wl_data_device.set_selection and
+# zwp_primary_selection_device_v1.set_selection focus and serial handling in
+# userland/desktop/wayland/data.c and primary.c with ASan and UBSan.
 #
 #   sh tests/wayland-selection-serial-host-test.sh [WORKDIR]
 #
@@ -24,5 +25,7 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -I. -Iuserland/desktop/wayland -Iapps/keiland/include \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-selection-serial-host-test.c \
+    userland/desktop/wayland/data.c \
+    userland/desktop/wayland/primary.c \
     -o "$WORK/selection-serial"
 "$WORK/selection-serial"

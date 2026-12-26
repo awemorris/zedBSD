@@ -2443,11 +2443,13 @@ struct kwl_server {
 	unsigned selection_offered;
 	/*
 	 * The primary selection (primary.c, ws035-p100): the source set as it
-	 * (NULL for none), and the number of the client last told it (0 for
-	 * none), kept like the clipboard's.
+	 * (NULL for none), the number of the client last told it (0 for none),
+	 * and the serial of the latest accepted primary selection (0 before
+	 * any), kept like the clipboard's.
 	 */
 	struct kwl_object *primary;
 	uint64_t primary_client;
+	uint32_t primary_selection_serial;
 	/*
 	 * The bounds last sent to windows (xdg_toplevel.configure_bounds,
 	 * protocol.c): when the space for bodies no longer matches, the windows
@@ -3633,6 +3635,7 @@ int kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state);
 void kwl_glass_toplevel_request(struct kwl_server *server, struct kwl_object *surface, int request);
 void kwl_glass_toplevel_move_end(struct kwl_server *server, struct kwl_object *surface);
 uint32_t kwl_next_serial(struct kwl_server *server);
+int kwl_selection_serial_valid(const struct kwl_server *server, uint32_t last_serial, uint32_t serial);
 int kwl_seat_bind(struct kwl_object *seat);
 int kwl_seat_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_seat_focus(struct kwl_server *server);
