@@ -16,7 +16,8 @@ of the graphical login. Later sections will cover the other privileged paths.
 - **The administrator proves presence.** A change to the accounts needs the
   administrator's own password at the time of the change. The desktop's
   account changes ask every time; [`sudo`](#sudo) remembers the password for
-  five minutes on the terminal it was given at.
+  five minutes (or as long as `/etc/sudoers` says) on the terminal it was
+  given at, and a `NOPASSWD:` rule of that file asks for none.
   A change to a system setting that touches no account (the login screen's
   language, the time zone) needs the administrator's allowance in the
   compositor's own dialog: an admin action with `wheel consent`, which
@@ -293,8 +294,8 @@ Only after every check passes does the tool change anything.
   checks share `login_verify` and the expiry rule `login_expired`
   (`userland/base/login/verify.c`). Who gave a password is told the same as for a
   wrong password, after the same work; only the system log says that the account
-  has expired. `sudo` refuses its caller's locked or expired account before it
-  asks anything. A PIN or a key is answered as for a locked account. An empty
+  has expired. `sudo` refuses its caller's expired account before it asks
+  anything, and a locked one too unless a `NOPASSWD:` rule lets it through. A PIN or a key is answered as for a locked account. An empty
   field, 0 or a negative number is no expiry. A field that is not a number is
   read by the C library as a day long past, and the line is kept: a skipped line
   would look like an account without a shadow entry. Running programs are not
@@ -681,8 +682,9 @@ another program holds is left alone.
 ## sudo
 
 `/usr/bin/sudo` (`userland/base/sudo/`) is set-user-ID root. It authenticates
-the caller and then executes the command itself; no parent stays behind. The
-rule is fixed: root, and the members of `wheel`, may run any command as any
+the caller and then executes the command itself; no parent stays behind. Who
+may run what is in [`/etc/sudoers`](#the-rules), which the system does not
+ship; without it, root and the members of `wheel` may run any command as any
 user.
 
 - **A safe start.** Before it reads anything of the caller's it opens the
@@ -694,33 +696,67 @@ user.
   command; the caller's umask, with writing by group and others not allowed,
   default signals and only the descriptors 0 to 2 are what the command gets.
 - **The identity.** The caller's own account is read from the shadow file
-  before anything is asked: a locked, expired or missing entry refuses the
-  caller, and a file that cannot be read refuses too. root is not asked. The
-  target's groups are built from `/etc/group`; the groups only the caller's
-  session holds are not passed on.
+  before anything is asked: an expired entry refuses the caller, a locked or
+  missing one too unless a `NOPASSWD:` rule asks for no password, and a file
+  that cannot be read refuses. root is not asked. The target's groups are
+  built from `/etc/group`; the groups only the caller's session holds are not
+  passed on.
 - **The environment** is built from nothing: the terminal's and the locale's
   variables whose values name no file, the target's `HOME`, `SHELL`, `USER`
-  and `LOGNAME`, a fixed `PATH`, the variables given on the command line and
-  `SUDO_*`. A caller allowed any command may keep the rest too with `-E`
+  and `LOGNAME`, a fixed `PATH` (or the file's `secure_path`), the variables
+  given on the command line and `SUDO_*`. A caller allowed any command (`ALL`)
+  may keep the rest too with `-E`
   (which leaves out `LD_*`, `IFS`, a shell's start-up variables and exported
   functions, and keeps the caller's `HOME` and `SHELL`) and may set any
   variable by name; that caller can run `env` as root all the same. Another
   caller's variable that is not allowed, or an environment that does not fit,
   refuses the run.
-- **The command** is looked for only in the fixed `PATH`, and the path run is
-  the one that was looked at, with its directory made canonical.
+- **The command** is looked for only in that `PATH`, and the path run is the
+  one that was looked at, with its directory made canonical; a rule's path is
+  made canonical the same way.
 - **The log** has one line per run and per refusal, written before the pause a
   refusal costs. Names, paths and arguments have their control characters,
   spaces and backslashes escaped, so that no word of the caller's can look like
   another field or another line.
 
+### The rules
+
+`/etc/sudoers` is read once per run, through the descriptor whose owner, mode
+and type were checked: a regular file of root's that no one else may write, not
+a link, at most 64 KiB. It has user lists, `%group`, run-as lists, `NOPASSWD:`,
+`!` and the settings `timestamp_timeout` and `secure_path`
+([sudoers(5)](../../userland/base/sudo/sudoers.5)); the last matching command
+wins. What it does not support (include files, aliases, host names, wildcards,
+environment lists) is an error, never passed over. The reading has four
+outcomes:
+
+- **Good:** the file decides. root may run anything whatever it says.
+- **Absent:** the built-in rule, root and `wheel`.
+- **Wrong** (owner, mode, type, size or any line): no rule of the file holds,
+  not even its good lines, so that a refusing line cannot vanish while others
+  stay. Only a member of `wheel` may run `/usr/sbin/visudo` with no argument,
+  as root, after that member's own password, with nothing remembered: without
+  it a system whose root password is locked could not be repaired.
+- **Unreadable** (no memory, no descriptor, an I/O error): everyone but root is
+  refused, the repair too. Were it taken for a wrong file, a caller could open
+  the repair by starving `sudo` of resources.
+
+A name of a rule that cannot be looked up refuses the run for the same reason.
+A rule does not confine a member of `wheel`, who administers the system, and a
+`!` taken from `ALL` stops nothing.
+
+`-l`, `-v` and a run need a password unless the rules say `NOPASSWD:` (`-l`:
+one of the caller's rules; `-v`: all of them). A command the rules do not allow
+is logged and refused before any password, after a pause.
+
 ### The memory of an authentication
 
-For five minutes after the password, `sudo` does not ask again from the same
-session on the same controlling terminal (both taken from the kernel's record
-of the process, not from standard input). A run that goes unasked starts the
-five minutes anew, so a memory used at least once in five minutes does not run
-out. `-v` asks without running anything, and succeeds also when nothing can be
+For five minutes (or `timestamp_timeout`) after the password, `sudo` does not
+ask again from the same session on the same controlling terminal (both taken from the kernel's record
+of the process, not from standard input). A run that goes by the memory starts
+the time anew, so a memory used often enough does not run out; a run that
+asks nothing because of `NOPASSWD:`, or by root, neither makes a memory nor
+extends one. `-v` asks without running anything, and succeeds also when nothing can be
 remembered. `-k` forgets this session and `-K` every session of the caller. A
 memory that cannot be removed would still stand for the password, so `-k` and
 `-K` then say why and fail.
@@ -734,16 +770,18 @@ memory that cannot be removed would still stand for the password, so `-k` and
   size or a field that differs, a time in the future, no terminal or no clock:
   the password is asked. A directory that others can reach is also told in the
   log.
-- **A memory replaces only the password.** The caller's account and the rule
+- **A memory replaces only the password.** The caller's account and the rules
   are checked on every run, so locking or expiring the account, or taking the
-  user out of `wheel`, ends it at once. The log says `METHOD=remembered`.
+  permission away, ends it at once. The log says `METHOD=remembered`.
 - **`-S` never uses it**: the password line it would leave unread would reach
   the command. `-k` with a command neither reads nor writes it.
 
 What it does not protect against: the command shares the caller's terminal,
 so another program of the same user on that terminal can read what is typed
-to it or change the terminal's settings. Within the five minutes, any program
+to it or change the terminal's settings. While the memory lasts, any program
 of the same session on the same terminal can use `sudo` without the password.
+A rule that allows a command someone else can rewrite lets that person become
+root.
 
 ## Security keys for applications
 

@@ -1,0 +1,77 @@
+.TH SUDOERS 5
+.SH NAME
+sudoers \- who may run what with sudo
+.SH SYNOPSIS
+.B /etc/sudoers
+.SH DESCRIPTION
+The rules of \fBsudo\fR(1). The system comes without the file, and then \fBroot\fR and the members of the group \fBwheel\fR may run any command as any user, and nobody else may. When the file is there, it alone says who may run what; \fBroot\fR may always run anything, without a password.
+.PP
+Edit it with \fBvisudo\fR. It must be a regular file (not a symbolic link), owned by \fBroot\fR, not writable by its group or others, and at most 64 KiB.
+.SH FORMAT
+Each line is empty, a setting or a rule. A \fB\e\fR at the end of a line joins the next line to it. \fB#\fR starts a comment up to the end of the line; a comment does not continue on the next line. Spaces and tabs separate words and may stand around \fB= , : ( )\fR.
+.SS Rules
+.RS
+.EX
+\fIusers\fR ALL=\fIspec\fR[, \fIspec\fR...]
+.EE
+.RE
+.PP
+\fIusers\fR is a list, separated by commas, of user names, \fB%\fIgroup\fR names and \fBALL\fR; each may be preceded by \fB!\fR. A name matches the user with that name or with the same user ID. A group matches by its number, so a member of a group with the number of \fBwheel\fR matches \fB%wheel\fR. The groups are those of \fB/etc/group\fR and \fB/etc/passwd\fR. In a list, the last name that matches counts, and an odd number of \fB!\fR excludes. The host part is always \fBALL\fR.
+.PP
+Each \fIspec\fR is
+.RS
+.EX
+[(\fIusers\fR[:\fIgroups\fR])] [NOPASSWD:|PASSWD:] [!]\fIcommand\fR
+.EE
+.RE
+.PP
+The list in parentheses says as whom the command may run; it and the tag hold for the following specs of the line until changed. Without a list, it is \fBroot\fR, and \fB\-g\fR may only name a group \fBroot\fR is in. With \fB(\fIusers\fB)\fR, the target user must be one of \fIusers\fR, and \fB\-g\fR a group the target is in. With \fB(\fIusers\fB:\fIgroups\fB)\fR, \fB\-g\fR may also name one of \fIgroups\fR. With \fB(:\fIgroups\fB)\fR, the command runs as the caller alone, and \fB\-g\fR names one of \fIgroups\fR. With \fB()\fR, the command runs as the caller alone, and \fB\-g\fR only names a group the caller is in.
+.PP
+\fIcommand\fR is \fBALL\fR, or an absolute path followed by nothing (any arguments are allowed), by \fB""\fR (no argument is allowed) or by the exact arguments. Paths are compared byte by byte, after the links of their directories are followed on both sides; the last name is taken as it is. With \fB\-s\fR or \fB\-i\fR, the command is the target's shell, with \fB\-c\fR and the line when a command is given.
+.PP
+When several specs match, the last one in the file wins: with \fB!\fR it refuses, and with \fBNOPASSWD:\fR no password is asked. \fB\-E\fR, and \fIVAR\fR=\fIvalue\fR of any name, are allowed only when the spec that wins says \fBALL\fR.
+.PP
+In a command's path and arguments, write \fB\e\fR before \fB, : = \e\fR, a space and \fB#\fR; in a name, also before \fB! ( )\fR.
+.SS Settings
+.RS
+.EX
+Defaults \fIsetting\fR[, \fIsetting\fR...]
+.EE
+.RE
+.TP
+\fBtimestamp_timeout\fR=\fIminutes\fR
+How long \fBsudo\fR does not ask for the password again; 5 by default. A decimal part may be given. With 0, every time asks; a negative value remembers until the next boot.
+.TP
+\fBsecure_path\fR="\fIdir\fR[:\fIdir\fR...]"
+Where commands are looked for, and the \fBPATH\fR of the command. Each directory is absolute, without \fB.\fR or \fB..\fR.
+.TP
+\fBenv_reset\fR, \fBtty_tickets\fR
+Accepted; both always hold.
+.SH "NOT SUPPORTED"
+Include files (\fB#include\fR, \fB@include\fR), aliases, host names, numeric IDs (\fB#\fIid\fR), wildcards and regular expressions, directories as commands, other tags and settings, and environment lists are not supported. Each is an error that names its line, never passed over.
+.SH "ERRORS IN THE FILE"
+A file with an error, or one that is not as described above, gives no permission at all: nobody but \fBroot\fR may run anything, and each caller is told the line and the reason. A member of \fBwheel\fR may still run \fB/usr/sbin/visudo\fR, without arguments, with the member's own password, to correct it. A file that cannot be read gives no permission to anyone but \fBroot\fR.
+.SH SECURITY
+Allowing a command that someone else can rewrite lets that person become \fBroot\fR.
+.PP
+Taking commands away from \fBALL\fR with \fB!\fR does not stop a user, who can copy a command under another name or start a shell.
+.PP
+Members of \fBwheel\fR administer the system, so the file does not confine them. To confine a user, take the user out of \fBwheel\fR.
+.PP
+A \fBNOPASSWD:\fR rule lets a locked account, or one without a password, through, as the account of a service; an expired account is always refused.
+.SH FILES
+.TP
+.I /etc/sudoers
+The rules.
+.SH EXAMPLES
+.RS
+.EX
+Defaults timestamp_timeout=10
+root    ALL=(ALL:ALL) ALL
+%wheel  ALL=(ALL:ALL) ALL
+backup  ALL=(root) NOPASSWD: /sbin/dump, /bin/sync ""
+www     ALL=(:log) /usr/bin/tail
+.EE
+.RE
+.SH SEE ALSO
+.BR sudo (1)
