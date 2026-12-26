@@ -597,6 +597,10 @@ hit_clip_path_out(
 {
 	struct layout_clip_shape shape;
 
+	/* Most boxes have no clip-path. */
+	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
+		return 0;
+
 	/* The shape, as the painting clips to it. */
 	if (!layout_clip_path_shape(tree, box, &shape))
 		return 0;

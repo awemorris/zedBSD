@@ -1415,6 +1415,14 @@ box_linear_part(
 	const struct css_matrix *offset;
 
 	offset = box != NULL && box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+
+	/* Most styles have no transform at all, and their matrix is the identity (asked of many boxes for a point). */
+	if (style->transform_op_count == 0 && style->transform_own == 0 && offset == NULL) {
+		css_matrix_identity(matrix);
+		return 0;
+	}
+
+	/* The linear part of the transform there is. */
 	css_transform_own_matrix_moved(style, 0.0f, 0.0f, offset, matrix);
 	return fabsf(matrix->a - 1.0f) >= 1e-5f || fabsf(matrix->d - 1.0f) >= 1e-5f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
 }
