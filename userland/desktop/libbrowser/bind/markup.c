@@ -531,13 +531,12 @@ bind_insert_adjacent_text(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct dom_node *text;
-	struct vm_string *data;
 	struct wb_units units;
 	int position;
 	int inserted;
 	int status;
 
-	/* The element, the position and the text. */
+	/* The element and the position. */
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	status = markup_element_this(realm, this_value, &element);
@@ -546,19 +545,16 @@ bind_insert_adjacent_text(
 	status = markup_position(realm, "insertAdjacentText", js_argument(args, count, 0), &position);
 	if (status != 0)
 		return status;
-	status = bind_to_string(realm, js_argument(args, count, 1), &data);
-	if (status != 0)
-		return status;
 
-	/* The text node. */
+	/* The text's characters. */
 	wb_units_init(&units);
-	status = vm_string_append_units(data, &units);
+	status = bind_value_to_units(realm, js_argument(args, count, 1), &units);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;
 	}
 
-	/* Made from the units, which are freed. */
+	/* The text node, made from the units, which are freed. */
 	text = dom_text_create(window->document, units.data, units.length);
 	wb_units_release(&units);
 	if (text == NULL)
@@ -1003,7 +999,6 @@ markup_parse(
 	struct html_parser *parser;
 	struct dom_element *root;
 	struct dom_node *made;
-	struct vm_string *string;
 	struct vm_cell *context_root;
 	struct wb_units units;
 	int status;
@@ -1015,13 +1010,8 @@ markup_parse(
 		return status;
 
 	/* The text's characters. */
-	status = bind_to_string(realm, text, &string);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &context_root);
-		return status;
-	}
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = bind_value_to_units(realm, text, &units);
 	if (status != 0) {
 		wb_units_release(&units);
 		vm_heap_remove_root(realm->heap, &context_root);

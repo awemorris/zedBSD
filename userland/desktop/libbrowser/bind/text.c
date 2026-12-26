@@ -537,7 +537,6 @@ text_data_set(
 	vm_value *result)
 {
 	struct dom_character_data *text;
-	struct vm_string *string;
 	struct wb_units units;
 	vm_value value;
 	int status;
@@ -552,9 +551,7 @@ text_data_set(
 	value = js_argument(args, count, 0);
 	wb_units_init(&units);
 	if (value != VM_VALUE_NULL) {
-		status = bind_to_string(realm, value, &string);
-		if (status == 0)
-			status = vm_string_append_units(string, &units);
+		status = bind_value_to_units(realm, value, &units);
 		if (status != 0) {
 			wb_units_release(&units);
 			return status;
@@ -606,22 +603,18 @@ text_append_data(
 	vm_value *result)
 {
 	struct dom_character_data *text;
-	struct vm_string *string;
 	struct wb_units units;
 	int status;
 
-	/* The node and the string. */
+	/* The node. */
 	*result = VM_VALUE_UNDEFINED;
 	status = text_this(realm, this_value, &text);
-	if (status != 0)
-		return status;
-	status = bind_to_string(realm, js_argument(args, count, 0), &string);
 	if (status != 0)
 		return status;
 
 	/* The string's characters at the end. */
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
 	if (status == 0)
 		status = bind_character_data_replace(&text->node, text->data.length, 0, units.data, units.length);
 	wb_units_release(&units);
@@ -967,7 +960,6 @@ text_make(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct vm_string *string;
 	struct dom_node *node;
 	struct wb_units units;
 	vm_value value;
@@ -978,9 +970,7 @@ text_make(
 	value = js_argument(args, count, 0);
 	wb_units_init(&units);
 	if (value != VM_VALUE_UNDEFINED) {
-		status = bind_to_string(realm, value, &string);
-		if (status == 0)
-			status = vm_string_append_units(string, &units);
+		status = bind_value_to_units(realm, value, &units);
 		if (status != 0) {
 			wb_units_release(&units);
 			return status;

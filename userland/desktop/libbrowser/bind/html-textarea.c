@@ -110,9 +110,11 @@ textarea_value_set(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct vm_string *text;
+	struct vm_string *empty;
+	const struct vm_text *text;
 	struct wb_units units;
 	vm_value argument;
+	vm_value string;
 	size_t index;
 	uint16_t unit;
 	int status;
@@ -125,22 +127,25 @@ textarea_value_set(
 	argument = js_argument(args, count, 0);
 
 	/* The text: null is the empty one. */
+	vm_pin_local(realm->heap, &string);
 	if (argument == VM_VALUE_NULL) {
-		text = vm_atom_from_ascii(realm->heap, "");
-		if (text == NULL)
+		empty = vm_atom_from_ascii(realm->heap, "");
+		if (empty == NULL)
 			return ENOMEM;
+		string = vm_value_cell(empty);
 	} else {
-		status = bind_to_string(realm, argument, &text);
+		status = bind_value_to_string(realm, argument, &string);
 		if (status != 0)
 			return status;
 	}
 
-	/* Its units, with CRLF and standalone CR normalized to LF. */
+	/* Its units, with CRLF and standalone CR normalized to LF (nothing here collects, so that the string stays where it is). */
 	wb_units_init(&units);
-	for (index = 0; index < text->length; index++) {
-		unit = vm_string_at(text, index);
+	text = vm_text_of(string);
+	for (index = 0; index < vm_text_length(text); index++) {
+		unit = vm_text_at(text, index);
 		if (unit == '\r') {
-			if (index + 1 < text->length && vm_string_at(text, index + 1) == '\n')
+			if (index + 1 < vm_text_length(text) && vm_text_at(text, index + 1) == '\n')
 				index++;
 			unit = '\n';
 		}

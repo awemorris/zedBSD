@@ -830,12 +830,11 @@ implementation_parse(
 	struct html_parser *parser;
 	struct xml_document *model;
 	struct xml_error failure;
-	struct vm_string *text;
 	struct vm_string *type;
 	struct vm_string *href;
 	struct vm_string *url;
 	struct vm_string *mime;
-	struct vm_cell *roots[6];
+	struct vm_cell *roots[5];
 	struct wb_units units;
 	struct wb_buffer utf8;
 	enum dom_document_content content;
@@ -855,13 +854,12 @@ implementation_parse(
 	roots[2] = NULL;
 	roots[3] = NULL;
 	roots[4] = NULL;
-	roots[5] = NULL;
 	url = NULL;
 	mime = NULL;
 	registered = 0;
 	wb_units_init(&units);
 	wb_buffer_init(&utf8);
-	for (index = 0; index < 6U; index++) {
+	for (index = 0; index < 5U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
@@ -879,11 +877,10 @@ implementation_parse(
 	if (status != 0)
 		goto cleanup;
 
-	/* Converts the string and then the type, in the order of the arguments. */
-	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	/* Converts the string, to units for either parser, and then the type, in the order of the arguments. */
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
 	if (status != 0)
 		goto cleanup;
-	roots[0] = &text->cell;
 	status = bind_to_string(realm, js_argument(args, count, 1), &type);
 	if (status != 0)
 		goto cleanup;
@@ -917,13 +914,8 @@ implementation_parse(
 		status = bind_to_string(realm, js_argument(args, count, 4), &mime);
 		if (status != 0)
 			goto cleanup;
-		roots[5] = &mime->cell;
+		roots[0] = &mime->cell;
 	}
-
-	/* The text as UTF-16 units, for either parser. */
-	status = vm_string_append_units(text, &units);
-	if (status != 0)
-		goto cleanup;
 
 	/* HTML: the whole-document parser with scripting off, and no script hook. */
 	document = NULL;

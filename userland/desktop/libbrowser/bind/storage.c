@@ -919,13 +919,14 @@ storage_native_define(
 	const struct bind_origin *origin;
 	struct vm_heap *heap;
 	struct vm_string *name;
-	struct vm_string *text;
 	struct wb_units name_units;
 	struct wb_units text_units;
 	struct wb_units old_units;
-	struct vm_cell *roots[3];
+	struct vm_cell *roots[2];
 	vm_value given;
+	vm_value text;
 	vm_value old_value;
+	size_t mark;
 	unsigned registered;
 	int is_cell;
 	int usable;
@@ -964,8 +965,9 @@ storage_native_define(
 	wb_units_init(&old_units);
 	roots[0] = &name->cell;
 	roots[1] = NULL;
-	roots[2] = NULL;
-	for (registered = 0; registered < 3U; registered++) {
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &text);
+	for (registered = 0; registered < 2U; registered++) {
 		status = vm_heap_add_root(heap, &roots[registered]);
 		if (status != 0)
 			goto cleanup;
@@ -976,15 +978,14 @@ storage_native_define(
 	if ((descriptor->has & VM_HAS_VALUE) != 0U)
 		given = descriptor->value;
 	if (realm != NULL) {
-		status = bind_to_string(realm, given, &text);
+		status = bind_value_to_string(realm, given, &text);
 		if (status != 0)
 			goto cleanup;
 	} else if (vm_value_is_string(given)) {
-		text = (struct vm_string *)vm_value_as_cell(given);
+		text = given;
 	} else {
 		goto cleanup;
 	}
-	roots[1] = &text->cell;
 
 	/* The area, after the conversion (which may have removed the frame); its errors are the caller's. */
 	usable = 0;
@@ -1005,7 +1006,7 @@ storage_native_define(
 	/* The units the area keeps. */
 	status = storage_key_units(key, &name_units);
 	if (status == 0)
-		status = vm_string_append_units(text, &text_units);
+		status = vm_text_append_units(vm_text_of(text), &text_units);
 	if (status != 0)
 		goto cleanup;
 
@@ -1019,7 +1020,7 @@ storage_native_define(
 		goto cleanup;
 	is_cell = vm_value_is_cell(old_value);
 	if (is_cell)
-		roots[2] = vm_value_as_cell(old_value);
+		roots[1] = vm_value_as_cell(old_value);
 
 	/* The host keeps the new value; one past the quota throws. */
 	status = window->host.storage->set(window->host.context, origin, (int)object->reserved, name_units.data, name_units.length, text_units.data, text_units.length);
@@ -1035,10 +1036,11 @@ storage_native_define(
 
 	/* The other windows hear of it; the heap-level assignment may run no script. */
 	if (realm != NULL)
-		status = storage_tell(window, (int)object->reserved, name, old_value, vm_value_cell(text));
+		status = storage_tell(window, (int)object->reserved, name, old_value, text);
 
 cleanup:
-	/* The roots go in the opposite order, then the units. */
+	/* The value's string and the roots, which go in the opposite order, then the units. */
+	vm_pin_leave(heap, mark);
 	while (registered > 0U) {
 		registered--;
 		vm_heap_remove_root(heap, &roots[registered]);
