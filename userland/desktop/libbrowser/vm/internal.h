@@ -13,6 +13,7 @@
 #define KEILAND_BROWSER_VM_INTERNAL_H
 
 #include "vm/vm.h"
+#include "vm/bytecode.h"
 #include "vm/jit/jit.h"
 #include "userland/desktop/portable.h"
 
@@ -874,6 +875,50 @@ vm_termination_poll(
 
 	/* The task that runs is asked to end. */
 	return VM_TERMINATED;
+}
+
+/*
+ * Tells whether an object stores its properties itself: neither a Proxy nor
+ * an object with a native view of its properties answers for them.
+ */
+static __inline int
+vm_cache_plain(
+	const struct vm_object *object)
+{
+	/* The kind and the view are not part of the shape, so they are checked on every use. */
+	if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
+		return 0;
+
+	/* A slot of a global object may hold a value made later, which only the general read makes. */
+	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U)
+		return 0;
+	return 1;
+}
+
+/*
+ * Tells whether a global object's own stored properties are what a read of
+ * a string name finds: it is not a Proxy, and its native view, if any,
+ * answers a name only when no stored property has it.
+ */
+static __inline int
+vm_cache_global_plain(
+	const struct vm_object *global)
+{
+	if (global->kind == VM_KIND_PROXY)
+		return 0;
+	if (global->native_operations == NULL)
+		return 1;
+	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
+}
+
+/* Finds the slot an inline cache's entry names in the object that holds the property. */
+static __inline vm_value *
+vm_cache_slot(
+	const struct vm_object *holder,
+	const struct vm_inline_cache *cache)
+{
+	/* The entry remembers the slot by its number. */
+	return &holder->slots[cache->slot];
 }
 
 #ifndef VM_SLOT_API
