@@ -1575,6 +1575,7 @@ static int cascade_simple_matches(struct css_engine *engine, struct dom_element 
 static void cascade_query_cache_release(struct cascade_query_cache *cache);
 static void cascade_query_prepare(struct css_query *query);
 static const struct dom_attribute *cascade_query_find_attr(const struct dom_element *element, const struct vm_string *name);
+static struct dom_node *cascade_query_next(const struct dom_node *node, const struct dom_node *root);
 static int cascade_query_fast_matches(struct css_engine *engine, struct dom_element *element, const struct css_query_fast *fast);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
@@ -7956,6 +7957,104 @@ css_engine_query_matches(
 	engine->work.children_quiet--;
 
 	/* Succeeded: no selector matches. */
+	return 0;
+}
+
+/*
+ * Finds the first descendant element of root matching query in tree order,
+ * or NULL when none matches.
+ */
+struct dom_node *
+css_engine_query_first(
+	struct css_engine *engine,
+	struct dom_node *root,
+	const struct css_query *query)
+{
+	struct dom_node *walk;
+	const struct css_query_fast *fast;
+	int matches;
+
+	/* Uses a tight standalone loop when the query is a single standalone selector. */
+	walk = cascade_query_next(root, root);
+	if (query->single_standalone != 0U && engine->work.scope_any != 0) {
+		fast = &query->fast[0];
+		while (walk != NULL) {
+			if (walk->type == DOM_ELEMENT) {
+				matches = cascade_query_fast_matches(engine, (struct dom_element *)walk, fast);
+				if (matches)
+					return walk;
+			}
+			walk = cascade_query_next(walk, root);
+		}
+
+		/* Succeeded: no descendant element matched. */
+		return NULL;
+	}
+
+	/* General walk with per-selector pre-filtering. */
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			matches = css_engine_query_matches(engine, (struct dom_element *)walk, query);
+			if (matches)
+				return walk;
+		}
+		walk = cascade_query_next(walk, root);
+	}
+
+	/* Succeeded: no descendant element matched. */
+	return NULL;
+}
+
+/*
+ * Collects every descendant element of root matching query in tree order
+ * into found (struct dom_node *).  Returns 0 or ENOMEM.
+ */
+int
+css_engine_query_all(
+	struct css_engine *engine,
+	struct dom_node *root,
+	const struct css_query *query,
+	struct wb_vector *found)
+{
+	struct dom_node *walk;
+	const struct css_query_fast *fast;
+	int matches;
+	int status;
+
+	/* Uses a tight standalone loop when the query is a single standalone selector. */
+	walk = cascade_query_next(root, root);
+	if (query->single_standalone != 0U && engine->work.scope_any != 0) {
+		fast = &query->fast[0];
+		while (walk != NULL) {
+			if (walk->type == DOM_ELEMENT) {
+				matches = cascade_query_fast_matches(engine, (struct dom_element *)walk, fast);
+				if (matches) {
+					status = wb_vector_push(found, &walk);
+					if (status != 0)
+						return status;
+				}
+			}
+			walk = cascade_query_next(walk, root);
+		}
+
+		/* Succeeded: all matching descendants collected. */
+		return 0;
+	}
+
+	/* General walk with per-selector pre-filtering. */
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			matches = css_engine_query_matches(engine, (struct dom_element *)walk, query);
+			if (matches) {
+				status = wb_vector_push(found, &walk);
+				if (status != 0)
+					return status;
+			}
+		}
+		walk = cascade_query_next(walk, root);
+	}
+
+	/* Succeeded: all matching descendants collected. */
 	return 0;
 }
 
@@ -16796,6 +16895,28 @@ cascade_query_find_attr(
 	}
 
 	/* The element does not carry this attribute. */
+	return NULL;
+}
+
+/* Advances to the next node in tree order inside root's subtree. */
+static struct dom_node *
+cascade_query_next(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	const struct dom_node *walk;
+
+	/* A node's first child comes next. */
+	if (node->first_child != NULL)
+		return node->first_child;
+
+	/* Otherwise the next sibling of node or its nearest ancestor below root. */
+	for (walk = node; walk != NULL && walk != root; walk = walk->parent) {
+		if (walk->next != NULL)
+			return walk->next;
+	}
+
+	/* Reached the end of root's subtree. */
 	return NULL;
 }
 
