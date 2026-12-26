@@ -684,7 +684,6 @@ bounds_empty_place(
 	size_t *count)
 {
 	const struct layout_box *holder;
-	const struct layout_box *walk;
 	const struct layout_box *up;
 	const struct layout_line *line;
 	const struct layout_line *at_line;
@@ -699,7 +698,6 @@ bounds_empty_place(
 	layout_unit above;
 	layout_unit left;
 	layout_unit top;
-	layout_unit edge;
 	layout_unit start;
 	size_t first;
 	size_t last;
@@ -818,18 +816,15 @@ bounds_empty_place(
 		return;
 	}
 
-	/* With no line in a vertical block: the content's top left, past the left floats beside that top. */
+	/* With no line in a vertical block: the block-start and inline-start corner. */
 	if (at == NULL) {
 		rect.x = left;
+		if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL)
+			rect.x = left + holder->width;
 		rect.y = top;
-		for (walk = holder->first_child; walk != NULL; walk = bounds_after(walk, holder, 1)) {
-			if (walk->floating != CSS_FLOAT_LEFT || walk->y - walk->margin[CSS_TOP] > top ||
-			    walk->y + walk->border[CSS_TOP] + walk->padding[CSS_TOP] + walk->height + walk->padding[CSS_BOTTOM] + walk->border[CSS_BOTTOM] + walk->margin[CSS_BOTTOM] <= top)
-				continue;
-			edge = walk->x + walk->border[CSS_LEFT] + walk->padding[CSS_LEFT] + walk->width + walk->padding[CSS_RIGHT] + walk->border[CSS_RIGHT] + walk->margin[CSS_RIGHT];
-			if (edge > rect.x)
-				rect.x = edge;
-		}
+		if ((holder->style->direction == CSS_DIRECTION_RTL) !=
+		    (holder->style->writing_mode == CSS_WRITING_VERTICAL_LR && holder->style->writing_sideways != 0))
+			rect.y = top + holder->height;
 		bounds_list(rects, max, count, &rect);
 		return;
 	}
