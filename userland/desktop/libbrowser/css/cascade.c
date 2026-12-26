@@ -736,10 +736,46 @@ struct cascade_work {
 	struct cascade_hints hints[CASCADE_HINT_KINDS];
 };
 
+/* Sets and ways of the per-engine selector parse cache (16 sets of 4 ways = 64 entries). */
+#define CASCADE_QUERY_CACHE_SETS	16U
+#define CASCADE_QUERY_CACHE_WAYS	4U
+#define CASCADE_QUERY_CACHE_ENTRIES	(CASCADE_QUERY_CACHE_SETS * CASCADE_QUERY_CACHE_WAYS)
+
+/*
+ * One cached selector parse result in a css_engine's query cache.
+ *
+ * Keeps a private copy of the selector characters, its context flags (shadow
+ * tree membership and quirks mode), and the parsed css_query owned by the cache
+ * until eviction or engine destruction.
+ */
+struct cascade_query_cache_entry {
+	uint32_t hash;
+	uint32_t length;
+	uint32_t context_flags;
+	uint8_t wide;
+	uint8_t used;
+	uint64_t stamp;
+	void *bytes;
+	struct css_query *query;
+};
+
+/*
+ * Per-engine 64-entry 4-way set-associative cache of parsed selector lists.
+ *
+ * Allocated lazily on the first script query and freed with the engine in
+ * css_engine_destroy, so non-query engines pay only one pointer.
+ */
+struct cascade_query_cache {
+	uint64_t clock;
+	struct cascade_query_cache_entry entries[CASCADE_QUERY_CACHE_ENTRIES];
+};
+
 struct css_engine {
 	/* The engine whose tables the cascade writes: the engine itself, or for a lane the engine it was opened on. */
 	struct css_engine *home;
 	struct vm_heap *heap;
+	/* Per-engine 64-entry cache of parsed script selector lists, allocated on first query and freed with the engine. */
+	struct cascade_query_cache *query_cache;
 	/* Makes the URL a style attribute names absolute (NULL: they stay as written). */
 	css_url_resolver url_resolve;
 	void *url_context;
@@ -1536,6 +1572,7 @@ static int cascade_paint_color(struct css_engine *engine, struct dom_element *el
 static int cascade_is_link(const struct css_engine *engine, const struct dom_element *element);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
+static void cascade_query_cache_release(struct cascade_query_cache *cache);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive);
 static int cascade_has_class(const struct vm_string *classes, const struct vm_string *name);
 static int cascade_type_folds(const struct dom_element *element);
@@ -1996,6 +2033,8 @@ css_engine_destroy(
 		return;
 
 	/* Frees the lists, the buffers and the engine. */
+	cascade_query_cache_release(engine->query_cache);
+	engine->query_cache = NULL;
 	wb_vector_release(&engine->sheets);
 	wb_vector_release(&engine->media_texts);
 	free(engine->trees);
@@ -7662,6 +7701,208 @@ css_engine_query_scope(
 {
 	/* The scoping element of the following matches. */
 	engine->work.scope_root = element;
+}
+
+/*
+ * Looks up or parses a script's selector list in the engine's 64-entry cache.
+ *
+ * The cache key includes the selector characters and context_flags so queries
+ * inside shadow trees and across quirks modes never share entries.  On success,
+ * *query borrows the cached list (owned by the engine until eviction or engine
+ * destruction) and *cached is 1 on a hit or 0 on a fresh parse.  Invalid
+ * selectors return EINVAL without entering the cache.
+ */
+int
+css_engine_query_parse(
+	struct css_engine *engine,
+	const struct vm_string *text,
+	uint32_t context_flags,
+	const struct css_query **query,
+	int *cached)
+{
+	struct cascade_query_cache *cache;
+	struct cascade_query_cache_entry *entry;
+	struct cascade_query_cache_entry *victim;
+	struct css_query *parsed;
+	struct wb_units units;
+	uint16_t stack_units[256];
+	const uint16_t *parse_units;
+	const void *raw;
+	void *copy;
+	size_t byte_len;
+	size_t base;
+	size_t way;
+	size_t index;
+	uint32_t hash;
+	uint32_t length;
+	uint8_t wide;
+	int use_heap_units;
+	int same;
+	int error;
+
+	/* Computes the selector's hash, width, and raw byte view without copying. */
+	hash = vm_string_hash((struct vm_string *)text);
+	length = text->length;
+	wide = 0U;
+	if ((text->flags & VM_STRING_WIDE) != 0) {
+		wide = 1U;
+		raw = vm_string_units(text);
+		byte_len = (size_t)length * sizeof(uint16_t);
+	} else {
+		raw = vm_string_latin1(text);
+		byte_len = (size_t)length;
+	}
+
+	/* Probes the 4-way set selected by the selector text hash and context flags. */
+	base = (size_t)((hash ^ (context_flags * 2654435761U)) & (CASCADE_QUERY_CACHE_SETS - 1U)) * CASCADE_QUERY_CACHE_WAYS;
+	cache = engine->query_cache;
+	if (cache != NULL) {
+		for (way = 0; way < CASCADE_QUERY_CACHE_WAYS; way++) {
+			entry = &cache->entries[base + way];
+			if (entry->used == 0U ||
+			    entry->hash != hash ||
+			    entry->context_flags != context_flags ||
+			    entry->length != length ||
+			    entry->wide != wide)
+				continue;
+
+			/* Compares the raw characters to confirm an exact cache hit. */
+			same = 1;
+			if (byte_len > 0) {
+				error = memcmp(entry->bytes, raw, byte_len);
+				if (error != 0)
+					same = 0;
+			}
+
+			/* Updates LRU order and returns the borrowed cached query on hit. */
+			if (same) {
+				cache->clock++;
+				entry->stamp = cache->clock;
+				*query = entry->query;
+				*cached = 1;
+				return 0;
+			}
+		}
+	}
+
+	/* Copies raw selector bytes to C memory before parsing so a moving GC cannot invalidate them. */
+	copy = NULL;
+	if (byte_len > 0) {
+		copy = malloc(byte_len);
+		if (copy == NULL)
+			return ENOMEM;
+
+		/* Preserves the selector characters across heap allocations. */
+		memcpy(copy, raw, byte_len);
+	}
+
+	/* Prepares UTF-16 code units from the stable C copy for the parser on a cache miss. */
+	use_heap_units = 0;
+	if (wide != 0U) {
+		parse_units = (const uint16_t *)copy;
+	} else if (length <= 256U) {
+		for (index = 0; index < (size_t)length; index++)
+			stack_units[index] = ((const unsigned char *)copy)[index];
+
+		/* Uses the stack buffer for short narrow selectors. */
+		parse_units = stack_units;
+	} else {
+		wb_units_init(&units);
+		error = vm_string_append_units(text, &units);
+		if (error != 0) {
+			wb_units_release(&units);
+			free(copy);
+			return error;
+		}
+
+		/* Uses the heap-backed unit buffer for long narrow selectors. */
+		parse_units = units.data;
+		use_heap_units = 1;
+	}
+
+	/* Parses the selector list using the engine's heap for atoms. */
+	parsed = NULL;
+	error = css_query_parse(engine->heap, parse_units, length, &parsed);
+	if (use_heap_units)
+		wb_units_release(&units);
+
+	/* Releases the copied selector bytes when parsing fails. */
+	if (error != 0) {
+		free(copy);
+		return error;
+	}
+
+	/* Caches the user-state mask once for this query. */
+	parsed->user_states = css_query_user_states(parsed);
+	parsed->user_states_known = 1U;
+
+	/* Allocates the per-engine cache lazily on the first parsed query. */
+	if (cache == NULL) {
+		cache = calloc(1, sizeof(*cache));
+		if (cache == NULL) {
+			free(copy);
+			css_query_destroy(parsed);
+			return ENOMEM;
+		}
+
+		/* Publishes the newly allocated cache on the engine. */
+		engine->query_cache = cache;
+	}
+
+	/* Selects an unused slot or the least-recently-used way in the set. */
+	victim = &cache->entries[base];
+	for (way = 0; way < CASCADE_QUERY_CACHE_WAYS; way++) {
+		entry = &cache->entries[base + way];
+		if (entry->used == 0U) {
+			victim = entry;
+			break;
+		}
+
+		/* Tracks the oldest slot in the set for LRU eviction. */
+		if (entry->stamp < victim->stamp)
+			victim = entry;
+	}
+
+	/* Releases the evicted entry before storing the new parsed query. */
+	if (victim->used != 0U) {
+		free(victim->bytes);
+		css_query_destroy(victim->query);
+	}
+
+	/* Populates the chosen cache slot with the new parsed query. */
+	cache->clock++;
+	victim->hash = hash;
+	victim->length = length;
+	victim->context_flags = context_flags;
+	victim->wide = wide;
+	victim->used = 1U;
+	victim->stamp = cache->clock;
+	victim->bytes = copy;
+	victim->query = parsed;
+
+	/* Succeeded: reports the newly cached selector list. */
+	*query = parsed;
+	*cached = 0;
+	return 0;
+}
+
+/*
+ * Returns the DOM_USER_* states asked by a selector list, using the cached
+ * mask when already prepared.
+ */
+unsigned
+css_engine_query_user_states(
+	const struct css_query *query)
+{
+	unsigned states;
+
+	/* Uses the precomputed mask when available. */
+	if (query->user_states_known != 0U)
+		return query->user_states;
+
+	/* Falls back to walking an unprepared query. */
+	states = css_query_user_states(query);
+	return states;
 }
 
 /*
@@ -16382,6 +16623,27 @@ cascade_compound_matches(
 
 	/* The compound matches. */
 	return 1;
+}
+
+/* Releases every entry in a css_engine's selector parse cache and frees the cache. */
+static void
+cascade_query_cache_release(
+	struct cascade_query_cache *cache)
+{
+	size_t index;
+
+	/* Nothing to free when no script query allocated a cache. */
+	if (cache == NULL)
+		return;
+
+	/* Frees each cached selector's raw text copy and parsed arena. */
+	for (index = 0; index < CASCADE_QUERY_CACHE_ENTRIES; index++) {
+		if (cache->entries[index].used == 0U)
+			continue;
+		free(cache->entries[index].bytes);
+		css_query_destroy(cache->entries[index].query);
+	}
+	free(cache);
 }
 
 /* Tells whether an element matches one simple selector. */
