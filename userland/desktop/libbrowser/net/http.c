@@ -184,6 +184,7 @@ static void http_cache_control(const char *value, size_t length, struct net_resp
 static int http_case_differs(const char *text, const char *name, size_t length);
 static void http_hint_store(const struct net_url *url, const char *value, size_t length);
 static int http_hint_lines(const struct net_url *url, struct wb_buffer *request);
+static int http_trustworthy_url(const struct net_url *url);
 static int http_fetch_lines(const struct net_url *url, int kind, const struct net_send *send, struct wb_buffer *request);
 
 /*
@@ -664,6 +665,59 @@ http_origin_line(
 	return 0;
 }
 
+/* Tells whether a URL is potentially trustworthy for Fetch Metadata headers (https/wss or loopback). */
+static int
+http_trustworthy_url(
+	const struct net_url *url)
+{
+	const char *host;
+	size_t length;
+	size_t index;
+	unsigned int value;
+	unsigned int dots;
+	unsigned int digits;
+
+	/* Secure schemes are always trustworthy. */
+	if (strcmp(url->scheme, "https") == 0 || strcmp(url->scheme, "wss") == 0)
+		return 1;
+	host = url->host;
+	if (host == NULL || (strcmp(url->scheme, "http") != 0 && strcmp(url->scheme, "ws") != 0))
+		return 0;
+
+	/* Loopback hosts (localhost, *.localhost, 127.0.0.0/8, [::1]) are trustworthy over HTTP. */
+	length = strlen(host);
+	if (strcmp(host, "localhost") == 0 || strcmp(host, "[::1]") == 0 || strcmp(host, "::1") == 0)
+		return 1;
+	if (length > 10U && strcmp(host + length - 10U, ".localhost") == 0)
+		return 1;
+	if (length >= 7U && strncmp(host, "127.", 4U) == 0) {
+		dots = 1U;
+		digits = 0U;
+		value = 0U;
+		for (index = 4U; index < length; index++) {
+			if (host[index] == '.') {
+				if (digits == 0U || value > 255U || dots >= 3U)
+					return 0;
+				dots++;
+				digits = 0U;
+				value = 0U;
+			} else if (host[index] >= '0' && host[index] <= '9') {
+				if (digits >= 3U)
+					return 0;
+				value = value * 10U + (unsigned int)(host[index] - '0');
+				digits++;
+			} else {
+				return 0;
+			}
+		}
+		if (dots == 3U && digits > 0U && value <= 255U)
+			return 1;
+	}
+
+	/* Any other plain HTTP host is not potentially trustworthy. */
+	return 0;
+}
+
 /*
  * Writes the Sec-Fetch-Site, -Mode, -User and -Dest lines of a request
  * for a kind of fetch.  The site is judged against the document the request
@@ -854,8 +908,8 @@ net_http_request_text_send(
 			error = wb_buffer_append_string(request, net_accept_language());
 	}
 
-	/* What the request is for, as Sec-Fetch-* say it. */
-	if (error == 0 && strcmp(url->scheme, "https") == 0)
+	/* What the request is for, as Sec-Fetch-* say it (sent only to potentially trustworthy URLs). */
+	if (error == 0 && http_trustworthy_url(url))
 		error = http_fetch_lines(url, kind, send, request);
 
 	/* The content codings: one line, unless the extra lines give their own. */
