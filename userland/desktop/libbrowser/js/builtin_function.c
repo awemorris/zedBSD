@@ -54,6 +54,8 @@ static int function_bound_construct(struct vm_realm *realm, vm_value this_value,
 static int function_bound_arguments(struct vm_function *bound, const vm_value *args, unsigned count, vm_value **all, unsigned *all_count);
 static int function_bound_name(struct vm_realm *realm, vm_value target, vm_value *name);
 static int function_append_text(struct wb_units *units, const char *text);
+static int function_params_are_simple(const uint16_t *units, size_t length);
+static int function_validate_expression(struct vm_realm *realm, const uint16_t *units, size_t length);
 
 static int function_bound_length(struct vm_realm *realm, vm_value target, unsigned bound_count, vm_value *length);
 
@@ -184,21 +186,65 @@ function_call_constructor(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_heap *heap;
 	struct wb_units source;
+	struct wb_units param_check;
+	struct wb_units display;
+	struct vm_function *callee;
+	struct vm_function *made;
+	struct vm_object *fallback;
+	struct vm_object *prototype;
 	struct vm_string *part;
 	struct vm_string *text;
+	struct vm_string *display_text;
+	struct vm_string *anon_name;
+	vm_value new_target;
+	vm_value text_val;
+	vm_value made_val;
+	vm_value display_val;
+	vm_value name_val;
+	vm_value name_key;
+	size_t mark;
+	size_t params_start;
+	size_t params_end;
+	size_t body_start;
 	unsigned index;
+	int kind;
+	int simple_params;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The source: (function anonymous(p1,...,pn\n) {\nbody\n}), with async and * by the kind. */
+	/* Captures the constructor kind and new.target before any argument conversion or script runs. */
+	heap = realm->heap;
+	callee = js_builtin_callee(realm);
+	kind = vm_value_as_int32(callee->data);
+	new_target = realm->new_target;
+	if (new_target == VM_VALUE_UNDEFINED)
+		new_target = vm_value_cell(callee);
+
+	/* Pins every heap value that must survive argument conversion, evaluation, and prototype lookup. */
 	wb_units_init(&source);
-	status = function_append_text(&source, function_kind_starts[vm_value_as_int32(js_builtin_callee(realm)->data)]);
+	wb_units_init(&param_check);
+	wb_units_init(&display);
+	text_val = VM_VALUE_UNDEFINED;
+	made_val = VM_VALUE_UNDEFINED;
+	display_val = VM_VALUE_UNDEFINED;
+	name_val = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &new_target);
+	vm_pin_local(heap, &text_val);
+	vm_pin_local(heap, &made_val);
+	vm_pin_local(heap, &display_val);
+	vm_pin_local(heap, &name_val);
+
+	/* Builds an anonymous function expression without an inner name binding: (function (p1,...,pn\n) {\nbody\n}). */
+	status = function_append_text(&source, function_kind_starts[kind]);
 	if (status == 0)
-		status = function_append_text(&source, " anonymous(");
+		status = function_append_text(&source, " (");
 	if (status != 0)
 		goto cleanup;
+	params_start = source.length;
 	for (index = 0; index + 1U < count; index++) {
 		if (index > 0) {
 			status = function_append_text(&source, ",");
@@ -217,11 +263,15 @@ function_call_constructor(
 		if (status != 0)
 			goto cleanup;
 	}
+	params_end = source.length;
 
-	/* The end of the parameters, the body and the end. */
+	/* Marks the boundary between the parameter list and the body. */
 	status = function_append_text(&source, "\n) {\n");
 	if (status != 0)
 		goto cleanup;
+	body_start = source.length;
+
+	/* Appends the function body when provided. */
 	if (count > 0) {
 		status = vm_to_string(realm, args[count - 1U], &part);
 		if (status != 0)
@@ -234,29 +284,178 @@ function_call_constructor(
 			goto cleanup;
 	}
 
-	/* The end of the function expression. */
+	/* Closes the function expression. */
 	status = function_append_text(&source, "\n})");
 	if (status != 0)
 		goto cleanup;
 
-	/* The source as a string, evaluated in the global scope. */
+	/* Builds and pins the UTF-16 source string for evaluation. */
 	status = vm_units_string(realm, source.data, source.length, &text);
 	if (status != 0)
 		goto cleanup;
+	text_val = vm_value_cell(text);
 
-	/* Evaluation reads the completed UTF-16 source and publishes its result. */
-	status = js_builtin_evaluate_dynamic(realm, text, 0, result);
+	/* Builds the source under the name "anonymous", which the policy's report and Function.prototype.toString show. */
+	status = function_append_text(&display, function_kind_starts[kind]);
+	if (status == 0)
+		status = function_append_text(&display, " anonymous(");
+	if (status == 0)
+		status = wb_units_append(&display, source.data + params_start, source.length - params_start);
+	if (status != 0)
+		goto cleanup;
+	status = vm_units_string(realm, display.data, display.length, &display_text);
+	if (status != 0)
+		goto cleanup;
+	display_val = vm_value_cell(display_text);
+
+	/* Checks the host's compile-strings policy once, before parsing parameters and body. */
+	if (realm->compile_strings != NULL) {
+		status = realm->compile_strings(realm, display_text);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Parses the parameters alone with an empty body unless they cannot leave the parameter list. */
+	simple_params = function_params_are_simple(source.data + params_start, params_end - params_start);
+	if (!simple_params) {
+		status = wb_units_append(&param_check, source.data + 1U, body_start - 1U);
+		if (status == 0)
+			status = function_append_text(&param_check, "\n}");
+		if (status != 0)
+			goto cleanup;
+		status = function_validate_expression(realm, param_check.data, param_check.length);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Parses the full function source as one complete function expression before evaluation. */
+	status = function_validate_expression(realm, source.data + 1U, source.length - 2U);
+	if (status != 0)
+		goto cleanup;
+
+	/* Evaluates the anonymous function expression in the global scope. */
+	text = (struct vm_string *)vm_value_as_cell(text_val);
+	status = js_builtin_evaluate_dynamic(realm, text, 0, &made_val);
+	if (status != 0)
+		goto cleanup;
+
+	/* Materializes a lazy stub before replacing its source text with the anonymous display form. */
+	made = vm_function_of(made_val);
+	if (made->code != NULL && (made->code->flags & VM_CODE_LAZY) != 0U && realm->lazy_compile != NULL) {
+		status = realm->lazy_compile(realm, made->code);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* Resolves the prototype from new.target after parsing succeeds, with the kind's fallback. */
+	if (kind == 0)
+		fallback = realm->function_prototype;
+	else
+		fallback = realm->intrinsics[function_kind_prototypes[kind]];
+	status = vm_construct_prototype(realm, new_target, fallback, &prototype);
+	if (status != 0)
+		goto cleanup;
+
+	/* Installs the resolved prototype on the constructed function. */
+	made = vm_function_of(made_val);
+	made->object.prototype = prototype;
+	vm_heap_barrier(heap, &made->object.cell, &prototype->cell);
+
+	/* Attaches the display source text, without its outer parentheses, to the function's code unit. */
+	made = vm_function_of(made_val);
+	display_text = (struct vm_string *)vm_value_as_cell(display_val);
+	made->code->source = display_text;
+	made->code->source_start = 1U;
+	made->code->source_end = display_text->length - 1U;
+	vm_heap_barrier(heap, &made->code->cell, &display_text->cell);
+
+	/* Sets the function's own name property and debug name to "anonymous" without an inner binding. */
+	status = js_builtin_string(realm, "anonymous", &name_val);
+	if (status != 0)
+		goto cleanup;
+	made = vm_function_of(made_val);
+	anon_name = (struct vm_string *)vm_value_as_cell(name_val);
+	made->code->name = anon_name;
+	vm_heap_barrier(heap, &made->code->cell, &anon_name->cell);
+	made->object.flags &= ~VM_OBJECT_DEFAULT_NAME;
+	name_key = vm_key_from_ascii(heap, "name");
+	if (name_key == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_property_put_own(heap, &made_val, name_key, &name_val, VM_PROPERTY_CONFIGURABLE);
+	if (status != 0)
+		goto cleanup;
+
+	/* Publishes the completed function. */
+	*result = made_val;
 
 cleanup:
-	/* The native source buffer is released on success and every failure. */
+	/* Releases GC pins and native source buffers on success and every failure. */
+	vm_pin_leave(heap, mark);
+	wb_units_release(&display);
+	wb_units_release(&param_check);
 	wb_units_release(&source);
 
-	/* Parsing or evaluation failure cannot publish a constructed function. */
+	/* Parsing, prototype lookup, or evaluation failure cannot publish a constructed function. */
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the function. */
 	return 0;
+}
+
+/* Reports whether parameter text contains only ASCII identifier characters, commas, spaces and tabs. */
+static int
+function_params_are_simple(
+	const uint16_t *units,
+	size_t length)
+{
+	size_t index;
+	uint16_t unit;
+
+	/* Rejects any character that could close the parameter list or start a comment or literal. */
+	for (index = 0; index < length; index++) {
+		unit = units[index];
+		if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') ||
+		    (unit >= '0' && unit <= '9') || unit == '_' || unit == '$' ||
+		    unit == ',' || unit == ' ' || unit == '\t')
+			continue;
+		return 0;
+	}
+
+	/* Every unit is safe to validate in a single parse with the body. */
+	return 1;
+}
+
+/* Validates that units parse as one standalone function expression with nothing after it. */
+static int
+function_validate_expression(
+	struct vm_realm *realm,
+	const uint16_t *units,
+	size_t length)
+{
+	struct js_program program;
+	struct js_syntax_error error;
+	int kind;
+	int status;
+
+	/* Parses the units as one standalone function expression. */
+	status = js_parse_function_expression(units, length, &program, &error);
+	if (status == 0) {
+		js_program_release(&program);
+		return 0;
+	}
+
+	/* Translates syntax and nesting errors into the corresponding JS error object. */
+	if (status == EINVAL) {
+		kind = js_syntax_error_kind(&error);
+		status = vm_throw_error(realm, kind, error.message);
+		return status;
+	}
+
+	/* Propagates an allocation failure. */
+	return status;
 }
 
 /* Function.prototype.call(thisArg, ...args). */
