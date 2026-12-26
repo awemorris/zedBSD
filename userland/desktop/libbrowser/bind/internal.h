@@ -1019,9 +1019,9 @@ struct bind_event {
 	 */
 	uint32_t surface_interface;
 	vm_value surface_value[BIND_EVENT_SURFACE_SLOTS];
-	/* An InputEvent's range of the edit (getTargetRanges), NULL for none, and the node the range starts at. */
+	/* An InputEvent's range of the edit (getTargetRanges), NULL for none, and the root of the tree it was in when the event was made. */
 	struct vm_cell *target_range;
-	struct vm_cell *target_start;
+	struct vm_cell *target_root;
 	/* While the event is dispatched: its path (the invocation targets, the target first), and for each item its closed-tree bits (EVENT_PATH_CLOSED_*), NULL when no item has any; NULL otherwise. */
 	struct vm_object *path;
 	struct vm_object *path_closed;

@@ -42,7 +42,8 @@
       var scope, p;
       if (!r) return null;
       scope = WEAK_MAP_GET(scopes, sel);
-      if (ROOT(START_NODE(r)) === scope.tree) return ends(r, st.backward);
+      // The root live() found: in the document's own tree, the usual case, nothing more is walked.
+      if (st.root === scope.tree) return ends(r, st.backward);
       p = RETARGET_POINT(START_NODE(r), START_OFFSET(r), scope.allowed, false);
       return p && ROOT(p[0]) === scope.tree ? [p[0], p[1], p[0], p[1]] : null;
     }
@@ -54,9 +55,12 @@
       var root = ROOT(node);
       return NODE_TYPE(root) === 11 ? SHADOW_ACTIVE(root) : root.activeElement;
     }
-    // The range, or null; a range a script moved out of the document no longer counts.
+    // The range, or null; a range a script moved out of the document no longer counts.  Keeps the root of the tree it starts
+    // in, for shown(), which is asked right after.
     function live(st) {
-      if (st.range && !holdsNode(st, START_NODE(st.range))) st.range = null;
+      if (!st.range) return st.range;
+      st.root = ROOT(START_NODE(st.range));
+      if (st.root !== st.doc && !holdsNode(st, st.root)) st.range = null;
       return st.range;
     }
     function changed(st) {
@@ -73,8 +77,8 @@
     }
     // The anchor's and the focus's boundary points of a range.
     function ends(range, backward) {
-      var start = [START_NODE(range), START_OFFSET(range)], end = [END_NODE(range), END_OFFSET(range)];
-      return backward ? [end[0], end[1], start[0], start[1]] : [start[0], start[1], end[0], end[1]];
+      if (backward) return [END_NODE(range), END_OFFSET(range), START_NODE(range), START_OFFSET(range)];
+      return [START_NODE(range), START_OFFSET(range), END_NODE(range), END_OFFSET(range)];
     }
     function sameEnds(a, b) { return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]; }
     // Whether a selection is painted: a range of text, or a caret in the host that has the focus.
@@ -281,7 +285,7 @@
       var s;
       if (doc !== g.document) return null;
       s = WEAK_MAP_GET(selections, doc);
-      if (!s) { s = new Selection(TOKEN, doc, { doc: doc, range: null, backward: false, queued: false, column: null, at: null }); WEAK_MAP_SET(selections, doc, s); }
+      if (!s) { s = new Selection(TOKEN, doc, { doc: doc, range: null, backward: false, queued: false, column: null, at: null, root: null }); WEAK_MAP_SET(selections, doc, s); }
       return s;
     }
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });

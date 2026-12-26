@@ -3,7 +3,8 @@
 # Shift+ArrowLeft in an edited box of an open and of a closed shadow tree; focus()
 # moving between two boxes of one tree; modify() and toString() on text right in
 # a shadow root; an edited box of the light tree slotted into a shadow tree; a
-# closed tree inside an open one; and that no node or place of a closed tree reaches a script outside it, through
+# closed tree inside an open one; closed boxes whose content changes while their
+# beforeinput is dispatched; and that no node or place of a closed tree reaches a script outside it, through
 # getSelection(), getComposedRanges(), the events' targets and paths,
 # getTargetRanges(), activeElement and the points of the viewport.
 # Last line: browser-selection-shadow-host-test: PASS or FAIL.
@@ -21,7 +22,7 @@ mkdir -p "$work" || exit 1
 cat > "$work/test.html" <<'HTML'
 <!DOCTYPE html><meta charset="utf-8"><title>selection in shadow trees</title>
 <style>body{margin:0;font:16px monospace}p{margin:0}.r{display:block;height:30px;line-height:30px}.r2{display:block;height:60px;line-height:30px}</style>
-<p class="r" id="s">static text</p><div class="r" id="a"></div><div class="r" id="b"></div><div class="r2" id="c"></div><div class="r" id="d"></div><div class="r" id="l"><div id="lbox" contenteditable slot="x" style="height:30px">light</div></div><div class="r" id="n"></div>
+<p class="r" id="s">static text</p><div class="r" id="a"></div><div class="r" id="b"></div><div class="r2" id="c"></div><div class="r" id="d"></div><div class="r" id="l"><div id="lbox" contenteditable slot="x" style="height:30px">light</div></div><div class="r" id="n"></div><div class="r" id="g"></div><div class="r" id="m"></div>
 <script>
 var failed = 0;
 function check(label, got, expected) {
@@ -49,6 +50,16 @@ I.innerHTML = box('nested text');
 var inI = I.getElementById('e'), heard = null;
 O.addEventListener('beforeinput', function (e) {
 	heard = e.getTargetRanges().length + ' ' + (e.target === innerHost);
+});
+var G = g.attachShadow({ mode: 'closed' }), M = m.attachShadow({ mode: 'closed' });
+G.innerHTML = box('brave text');
+M.innerHTML = box('brave box');
+var inG = G.getElementById('e'), inM = M.getElementById('e'), ranged = { g: '', m: '' };
+// The boxes change while their beforeinput is dispatched; the hosts still hear it.
+inG.addEventListener('beforeinput', function () { inG.textContent = ''; });
+inM.addEventListener('beforeinput', function () { inM.remove(); });
+[g, m].forEach(function (host) {
+	host.addEventListener('beforeinput', function (e) { ranged[host.id] += e.getTargetRanges().length; });
 });
 var inA = A.getElementById('e'), inB = B.getElementById('e'), first = C.getElementById('e'), second = C.getElementById('f');
 
@@ -173,10 +184,16 @@ function stepNested() {
 	check('nested-composed-end', composed.endContainer === O && composed.endOffset, 1);
 	check('nested-middle-hears', heard, '0 true');
 	check('nested-no-selection-outside', A.getSelection().anchorNode, null);
+}
+
+function stepChanged() {
+	check('changed-content-ranges', ranged.g, '0');
+	check('changed-box-removed', inM.parentNode, null);
+	check('changed-box-ranges', ranged.m, '0');
 	console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 }
 
-var steps = [stepOpen, stepClosed, stepTwo, stepRoot, stepAll, stepLight, stepNested], step = 0;
+var steps = [stepOpen, stepClosed, stepTwo, stepRoot, stepAll, stepLight, stepNested, stepChanged], step = 0;
 // A script that throws is a failure, whatever the checks it did not reach would have said.
 addEventListener('error', function (e) {
 	console.log('FAIL error: ' + e.message);
@@ -214,6 +231,7 @@ keys="$keys,ctrl+q"
 keys="$keys,press@40:45,ctrl+a,ctrl+q"
 keys="$keys,press@40:195,End,w,ctrl+q"
 keys="$keys,press@40:225,End,z,ctrl+q"
+keys="$keys,press@40:255,End,z,press@40:285,End,z,ctrl+q"
 timeout 60 "$browser" --run --settle-ms=300 --width=480 --height=360 --key="$keys" "$work/test.html" > "$work/test.out" 2>&1
 grep -E '^(PASS|FAIL|DONE) ' "$work/test.out"
 if grep -q '^DONE PASS$' "$work/test.out"; then

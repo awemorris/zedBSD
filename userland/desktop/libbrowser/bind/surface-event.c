@@ -357,6 +357,7 @@ bind_fire_input_event(
 {
 	struct bind_event *event;
 	struct dom_node *start;
+	struct dom_node *tree;
 	struct vm_cell *event_root;
 	struct vm_cell *target_root;
 	vm_value event_value;
@@ -399,16 +400,19 @@ bind_fire_input_event(
 	if (status == 0)
 		status = surface_event_put(window, event, "data", text);
 
-	/* The range of an editing host's edit, and the node it starts at, which tells who may be given it. */
+	/* The range of an editing host's edit. */
 	start = NULL;
 	if (status == 0 && input->target_range != NULL) {
 		event->target_range = input->target_range;
 		vm_heap_barrier(window->realm->heap, &event->cell, input->target_range);
 		status = bind_editing_range_start(window, target, input->target_range, &start);
 	}
+
+	/* The tree the range starts in, as it is when the event is made, tells who may be given the range. */
 	if (status == 0 && start != NULL) {
-		event->target_start = &start->cell;
-		vm_heap_barrier(window->realm->heap, &event->cell, &start->cell);
+		tree = dom_tree_root(start);
+		event->target_root = &tree->cell;
+		vm_heap_barrier(window->realm->heap, &event->cell, &tree->cell);
 	}
 
 	/* Whether it is part of a composition. */
@@ -1013,21 +1017,21 @@ static int
 surface_event_range_seen(
 	const struct bind_event *event)
 {
-	struct dom_node *start;
+	struct dom_node *tree;
 	struct dom_node *current;
 
 	/* There is none after the dispatch, or without a range. */
-	if (event->target_range == NULL || event->target_start == NULL || event->current_target == VM_VALUE_NULL)
+	if (event->target_range == NULL || event->target_root == NULL || event->current_target == VM_VALUE_NULL)
 		return 0;
-	start = (struct dom_node *)event->target_start;
+	tree = (struct dom_node *)event->target_root;
 
 	/* A window, which is no node, listens for its document. */
 	current = bind_node_of(event->current_target);
 	if (current == NULL)
-		current = &start->document->node;
+		current = &tree->document->node;
 
-	/* A shadow tree the listener is outside of hides the node. */
-	return dom_retarget(start, current) == start;
+	/* A shadow tree the listener is outside of hides its nodes. */
+	return dom_shadow_of(tree) == NULL || dom_shadow_including_ancestor(tree, current);
 }
 
 /*

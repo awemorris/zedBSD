@@ -200,9 +200,9 @@
       var n, dt, s, i, e;
       if (step === TARGET) {
         n = SELECTION.focus(g.document);
-        if (n && n.nodeType !== 1) n = n.parentNode;
-        if (n && SHADOW_HOST && n.nodeType === 11) n = SHADOW_HOST(n);
-        return n && n.nodeType === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
+        if (n && NODE_KIND(n) !== 1) n = NODE_PARENT(n);
+        if (n && SHADOW_HOST && NODE_KIND(n) === 11) n = SHADOW_HOST(n);
+        return n && NODE_KIND(n) === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
       }
       if (step === TRANSFER) {
         dt = create(value === undefined ? WRITE : READ);

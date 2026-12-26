@@ -2111,7 +2111,7 @@
       def(g, 'getComputedStyle', function getComputedStyle(element) {
         var pseudo = arguments[1];
         var cs = REFLECT_APPLY(nativeGetComputedStyle, this, arguments);
-        if (pseudo || !element || element.nodeType !== 1) return cs;
+        if (pseudo || !element || NODE_KIND(element) !== 1) return cs;
         var getPropertyValue = null;
         return new SAFE_PROXY(cs, {
           __proto__: null,
