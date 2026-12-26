@@ -68,7 +68,7 @@ static struct js_node *expr_object(struct js_parser *parser);
 static struct js_node *expr_template(struct js_parser *parser, int tagged);
 static struct js_node *expr_literal(struct js_parser *parser, int kind);
 static int expr_peek_is_arrow(struct js_parser *parser);
-static void expr_check_simple_target(struct js_parser *parser, const struct js_node *target, int binding);
+static void expr_check_simple_target(struct js_parser *parser, const struct js_node *target, int allow_call);
 static int expr_is_simple_parameters(const struct js_node *parameters);
 static void expr_collect_names(struct js_parser *parser, const struct js_node *pattern, struct wb_vector *names);
 
@@ -583,6 +583,8 @@ js_to_pattern(
 {
 	struct js_node *item;
 	struct js_node *pattern;
+	int saved_no_in;
+	int allow_call;
 
 	/* Each kind of expression that can be a pattern. */
 	switch (node->kind) {
@@ -596,19 +598,25 @@ js_to_pattern(
 			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
 		return node;
 	case JS_NODE_CALL:
-		/* A call only as a sloppy for-in or for-of head (Annex B), never in a destructuring or for import(). */
-		if (binding || parser->context.strict || (node->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) != 0U || parser->no_in != 2)
+		/* A call only as a for-in or for-of head, never in destructuring or for import(). */
+		if (binding || (node->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) != 0U || parser->no_in != 2)
 			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
 		return node;
 	case JS_NODE_PARENTHESIZED:
-		/* A parenthesized simple target, only in an assignment. */
+		/* A parenthesized simple target, only in an assignment (a call only as a for-in or for-of head). */
 		if (binding)
 			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
-		expr_check_simple_target(parser, node->first, 0);
+		allow_call = 0;
+		if (parser->no_in == 2)
+			allow_call = 1;
+		expr_check_simple_target(parser, node->first, allow_call);
 		return node;
 	case JS_NODE_ARRAY:
 		/* The elements become patterns; a spread becomes the rest, which must be last. */
 		node->kind = JS_NODE_ARRAY_PATTERN;
+		saved_no_in = parser->no_in;
+		if (parser->no_in == 2)
+			parser->no_in = 0;
 		for (item = node->first; item != NULL; item = item->next) {
 			if (item->kind == JS_NODE_HOLE)
 				continue;
@@ -627,12 +635,16 @@ js_to_pattern(
 			if (pattern != item)
 				*item = *pattern;
 		}
+		parser->no_in = saved_no_in;
 
 		/* The array is a pattern now. */
 		return node;
 	case JS_NODE_OBJECT:
 		/* Each property's value becomes a target; a spread becomes the rest, a plain name, last. */
 		node->kind = JS_NODE_OBJECT_PATTERN;
+		saved_no_in = parser->no_in;
+		if (parser->no_in == 2)
+			parser->no_in = 0;
 		for (item = node->first; item != NULL; item = item->next) {
 			if (item->op == JS_PROPERTY_SPREAD) {
 				if (item->next != NULL || (item->flags & JS_FLAG_DEFAULT) != 0U)
@@ -650,6 +662,7 @@ js_to_pattern(
 				js_fail_at(parser, item->line, item->column, "invalid destructuring target");
 			item->second = js_to_pattern(parser, item->second, binding);
 		}
+		parser->no_in = saved_no_in;
 
 		/* The object is a pattern now. */
 		return node;
@@ -658,7 +671,11 @@ js_to_pattern(
 		if (node->op != JS_P_ASSIGN)
 			js_fail_at(parser, node->first->line, node->first->column, "invalid destructuring target");
 		node->kind = JS_NODE_ASSIGNMENT_PATTERN;
+		saved_no_in = parser->no_in;
+		if (parser->no_in == 2)
+			parser->no_in = 0;
 		node->first = js_to_pattern(parser, node->first, binding);
+		parser->no_in = saved_no_in;
 		return node;
 	case JS_NODE_ASSIGNMENT_PATTERN:
 	case JS_NODE_ARRAY_PATTERN:
@@ -722,7 +739,7 @@ expr_assignment_cover(
 		target = js_to_pattern(parser, target, 0);
 		parser->cover_pending = outer;
 	} else {
-		expr_check_simple_target(parser, target, 0);
+		expr_check_simple_target(parser, target, 1);
 	}
 
 	/* Logical assignments never accept a call as a target, even in sloppy code or in parentheses. */
@@ -863,8 +880,8 @@ expr_yield(
 		}
 	}
 
-	/* Nor before in and of (a for head's yield); a line break ends yield even before *. */
-	if (parser->lexer.token.keyword == JS_W_IN || parser->lexer.token.keyword == JS_W_OF)
+	/* Nor before in (a for-in head's yield); a line break ends yield even before *. */
+	if (parser->lexer.token.keyword == JS_W_IN)
 		ends = 1;
 	if (ends)
 		return node;
@@ -1115,7 +1132,7 @@ expr_unary(
 			node->flags = JS_FLAG_PREFIX;
 			js_next(parser);
 			node->first = expr_unary(parser);
-			expr_check_simple_target(parser, node->first, 0);
+			expr_check_simple_target(parser, node->first, 1);
 			return node;
 		default:
 			break;
@@ -1171,7 +1188,7 @@ expr_postfix(
 		return operand;
 
 	/* The update. */
-	expr_check_simple_target(parser, operand, 0);
+	expr_check_simple_target(parser, operand, 1);
 	node = js_node_new(parser, JS_NODE_UPDATE);
 	node->op = token->punctuator;
 	node->offset = operand->offset;
@@ -2172,6 +2189,8 @@ js_parse_property_definition(
 		js_fail_at(parser, key->line, key->column, "yield cannot be a shorthand property here");
 	if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
 		js_fail_at(parser, key->line, key->column, "await cannot be a shorthand property here");
+	if (key->word == JS_W_ARGUMENTS && parser->context.no_arguments)
+		js_fail_at(parser, key->line, key->column, "arguments cannot be used in a class field or a static block");
 	if (key->word == JS_W_AWAIT)
 		parser->context.last_await_ident = key->offset + 1U;
 	property->flags |= JS_FLAG_SHORTHAND;
@@ -2339,7 +2358,7 @@ static void
 expr_check_simple_target(
 	struct js_parser *parser,
 	const struct js_node *target,
-	int binding)
+	int allow_call)
 {
 	/* Parentheses around a simple target are allowed. */
 	while (target->kind == JS_NODE_PARENTHESIZED)
@@ -2352,14 +2371,14 @@ expr_check_simple_target(
 	}
 
 	/* A member, outside an optional chain. */
-	if (target->kind == JS_NODE_MEMBER && !binding && (target->flags & JS_FLAG_OPTIONAL) == 0U)
+	if (target->kind == JS_NODE_MEMBER && (target->flags & JS_FLAG_OPTIONAL) == 0U)
 		return;
 
-	/* A call in sloppy code (it throws a ReferenceError when run: Annex B's web compatibility); import() is never a target. */
-	if (target->kind == JS_NODE_CALL && !binding && !parser->context.strict && (target->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) == 0U)
+	/* A call (it throws a ReferenceError when run: web compatibility); import() and optional calls are never targets. */
+	if (target->kind == JS_NODE_CALL && allow_call && (target->flags & (JS_FLAG_OPTIONAL | JS_FLAG_IMPORT_CALL)) == 0U)
 		return;
 
-	/* A call as a target is a runtime error only in sloppy code for web compatibility; refused here. */
+	/* Anything else is not a valid assignment target. */
 	js_fail_at(parser, target->line, target->column, "invalid assignment target");
 }
 
