@@ -156,21 +156,15 @@
       fromEntries(iterable) {
         ecmaRequireObjectCoercible(iterable);
         var obj = {};
-        var record = ecmaGetIterator(iterable);
-        for (;;) {
-          var step = ecmaIteratorStep(record);
-          if (step.done) return obj;
-          var item = step.value;
-          try {
-            if (!ecmaIsObject(item)) throw new ECMA_TYPE_ERROR('Iterator value is not an entry object');
-            var k = item[0];
-            var v = item[1];
-            ecmaCreateDataProperty(obj, k, v);
-          } catch (err) {
-            ecmaIteratorClose(record.iterator, true);
-            throw err;
-          }
+        // One descriptor for every entry (the definition keeps none of it), and the engine's own walk, which closes the iterator on a throw.
+        var entry = { __proto__: null, value: undefined, writable: true, enumerable: true, configurable: true };
+        for (var item of iterable) {
+          if (!ecmaIsObject(item)) throw new ECMA_TYPE_ERROR('Iterator value is not an entry object');
+          var k = item[0];
+          entry.value = item[1];
+          ECMA_DEFINE(obj, k, entry);
         }
+        return obj;
       }
     }.fromEntries);
   }
