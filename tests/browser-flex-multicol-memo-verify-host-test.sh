@@ -25,6 +25,7 @@ body{margin:0;font:16px/20px monospace}
 .mc{columns:2;column-gap:20px;column-fill:auto;height:80px}
 .b{height:50px;border:2px solid #000;margin-bottom:10px}
 </style>
+<div style="width:300px;display:flex;flex-direction:column"><div style="columns:2" id="mc0"><div style="height:90px"></div></div></div>
 <div class="f" id="f1">
 	<div class="mc" id="mc1">
 		<div class="b" id="b1">one</div>
@@ -37,9 +38,10 @@ body{margin:0;font:16px/20px monospace}
 	</div>
 </div>
 <script>
+const mc0 = document.getElementById('mc0').getBoundingClientRect();
 const mc1 = document.getElementById('mc1').getBoundingClientRect();
 const mc2 = document.getElementById('mc2').getBoundingClientRect();
-console.log('MEMO ' + Math.round(mc1.width) + 'x' + Math.round(mc1.height) + ' ' + Math.round(mc2.width) + 'x' + Math.round(mc2.height));
+console.log('MEMO ' + Math.round(mc0.width) + 'x' + Math.round(mc0.height) + ' ' + Math.round(mc1.width) + 'x' + Math.round(mc1.height) + ' ' + Math.round(mc2.width) + 'x' + Math.round(mc2.height));
 </script>
 PAGE
 
@@ -55,7 +57,7 @@ if grep -q "layout memo:" "$work/out"; then
 fi
 grep -o 'MEMO .*' "$work/out" > "$work/actual"
 cat > "$work/expected" <<'EXPECTED'
-MEMO 300x80 300x60
+MEMO 300x45 300x80 300x60
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-flex-multicol-memo-verify-host-test: PASS"
