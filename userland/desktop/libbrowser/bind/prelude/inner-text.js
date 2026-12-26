@@ -27,7 +27,8 @@
         IS_CONNECTED = getter(g.Node.prototype, 'isConnected'), TEXT_CONTENT = getter(g.Node.prototype, 'textContent'),
         CHARACTER_DATA = getter(g.CharacterData.prototype, 'data'), TEXT_SLOT = getter(g.Text.prototype, 'assignedSlot'),
         FIRST_ELEMENT = getter(g.Element.prototype, 'firstElementChild'), NEXT_ELEMENT = getter(g.Element.prototype, 'nextElementSibling'),
-        SHADOW_HOST = g.ShadowRoot ? getter(g.ShadowRoot.prototype, 'host') : null;
+        SHADOW_HOST = g.ShadowRoot ? getter(g.ShadowRoot.prototype, 'host') : null,
+        OWNER = getter(g.Node.prototype, 'ownerDocument');
     // The host of a shadow root, or null for what is none.
     var hostOfRoot = function (node) {
       if (!SHADOW_HOST || NODE_KIND(node) !== 11) return null;
@@ -54,16 +55,7 @@
       for (var i = 0; i < s.length; i++) if (!isSpace(s[i])) return true;
       return false;
     };
-    // Each match of a global expression replaced with what by gives for it.  The expression runs by the built-in exec.
-    var substitute = function (re, s, by) {
-      var out = '', from = 0, m;
-      while ((m = REGEXP_EXEC(re, s)) !== null) {
-        out += STRING_SLICE(s, from, m.index) + by(m[0]);
-        from = re.lastIndex;
-      }
-      return out + STRING_SLICE(s, from);
-    };
-    var blank = function () { return ' '; }, feed = function () { return '\n'; };
+    var feed = function () { return '\n'; };
     // Each run of white space as one space (a single space stays as it is); with lines, the line feeds stay and the spaces
     // next to one go.
     var collapsed = function (s, lines) {
@@ -122,11 +114,14 @@
     };
     // A fragment of the text with a <br> in place of each line break (an empty part makes no Text).
     var textFragment = function (element, value) {
-      var doc = element.ownerDocument, fragment = doc.createDocumentFragment(), parts = String(value).split(/\r\n|\r|\n/);
-      for (var i = 0; i < parts.length; i++) {
-        if (i > 0) fragment.appendChild(doc.createElement('br'));
-        if (parts[i] !== '') fragment.appendChild(doc.createTextNode(parts[i]));
-      }
+      var doc = OWNER(element), fragment = doc.createDocumentFragment(), text = SAFE_STRING(value);
+      var breaks = /\r\n|\r|\n/g, from = 0, m, part;
+      do {
+        m = REGEXP_EXEC(breaks, text);
+        part = STRING_SLICE(text, from, m ? m.index : text.length);
+        if (part !== '') fragment.appendChild(doc.createTextNode(part));
+        if (m) { fragment.appendChild(doc.createElement('br')); from = breaks.lastIndex; }
+      } while (m);
       return fragment;
     };
     var blockLevel = { 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'flow-root': 1, '-webkit-box': 1 };
@@ -875,7 +870,7 @@
           if (trailing) { out = STRING_SLICE(out, 0, -1); trailing = false; }
           var bCount = item.boundary;
           if (limits && absorbNewline && STRING_SLICE(out, -1) === '\n') bCount--;
-          if (bCount > 0) out += '\n'.repeat(bCount);
+          if (bCount > 0) out += STRING_REPEAT('\n', bCount);
           absorbNewline = false;
           afterCellTab = false;
           continue;
@@ -894,7 +889,7 @@
           if (trailing) out = STRING_SLICE(out, 0, -1);
           var breaks = pending;
           if (limits && absorbNewline && STRING_SLICE(out, -1) === '\n') breaks--;
-          if (breaks > 0) out += '\n'.repeat(breaks);
+          if (breaks > 0) out += STRING_REPEAT('\n', breaks);
           trailing = false;
         }
         pending = 0;
@@ -940,19 +935,19 @@
     OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'outerText', {
       get: function () { return renderedText(this, null); },
       set: function (value) {
-        var parent = this.parentNode;
+        var parent = NODE_PARENT(this), beside;
         if (!parent) throw new g.DOMException('The element has no parent.', 'NoModificationAllowedError');
-        var fragment = textFragment(this, value === null ? '' : value), prev = this.previousSibling, next = this.nextSibling;
+        var fragment = textFragment(this, value === null ? '' : value), prev = PREVIOUS_SIBLING(this), next = NEXT_SIBLING(this);
         // As the standard: the text joins a Text node next to it, and a replacement of nothing leaves one empty Text node.
-        if (!fragment.firstChild) fragment.appendChild(this.ownerDocument.createTextNode(''));
+        if (!FIRST_CHILD(fragment)) fragment.appendChild(OWNER(this).createTextNode(''));
         parent.replaceChild(fragment, this);
-        if (next && next.nodeType === 3 && next.previousSibling && next.previousSibling.nodeType === 3) {
-          next.previousSibling.appendData(next.data);
+        if (next && NODE_KIND(next) === 3 && (beside = PREVIOUS_SIBLING(next)) && NODE_KIND(beside) === 3) {
+          beside.appendData(CHARACTER_DATA(next));
           parent.removeChild(next);
         }
-        if (prev && prev.nodeType === 3 && prev.nextSibling && prev.nextSibling.nodeType === 3) {
-          prev.appendData(prev.nextSibling.data);
-          parent.removeChild(prev.nextSibling);
+        if (prev && NODE_KIND(prev) === 3 && (beside = NEXT_SIBLING(prev)) && NODE_KIND(beside) === 3) {
+          prev.appendData(CHARACTER_DATA(beside));
+          parent.removeChild(beside);
         }
       },
       configurable: true, enumerable: true
