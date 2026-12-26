@@ -42,6 +42,7 @@ struct resolver_question {
 };
 
 static uint32_t resolver_counter;
+static volatile uint32_t resolver_fork_reseed;
 static pthread_mutex_t resolver_counter_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int resolver_follow_alias(const struct resolver_config *config, uint16_t type, const struct sockaddr *server, socklen_t server_length, struct resolver_result *result, unsigned depth, int error);
@@ -1781,6 +1782,8 @@ query_id(
 	uint32_t hash;
 
 	(void)pthread_mutex_lock(&resolver_counter_lock);
+	if (__atomic_exchange_n(&resolver_fork_reseed, 0U, __ATOMIC_ACQ_REL) != 0U)
+		resolver_counter ^= (uint32_t)getpid() * 2654435761U;
 	hash = ++resolver_counter;
 	(void)pthread_mutex_unlock(&resolver_counter_lock);
 
@@ -3190,4 +3193,41 @@ getnetbyaddr(uint32_t network, int type)
 {
 	/* Returns the computed result. */
 	return network_find(NULL, network, type);
+}
+
+void __resolver_fork_lock(void);
+void __resolver_fork_unlock(void);
+void __resolver_fork_child(void);
+
+/*
+ * Acquires the resolver counter mutex before fork().
+ */
+void
+__resolver_fork_lock(
+	void)
+{
+	/* Holds resolver_counter_lock across fork(). */
+	(void)pthread_mutex_lock(&resolver_counter_lock);
+}
+
+/*
+ * Releases the resolver counter mutex after fork().
+ */
+void
+__resolver_fork_unlock(
+	void)
+{
+	/* Gives resolver_counter_lock back in both parent and child. */
+	(void)pthread_mutex_unlock(&resolver_counter_lock);
+}
+
+/*
+ * Marks the resolver query-ID counter to mix in the child's PID on next use.
+ */
+void
+__resolver_fork_child(
+	void)
+{
+	/* Avoids touching resolver_counter directly when the lock was not held. */
+	__atomic_store_n(&resolver_fork_reseed, 1U, __ATOMIC_RELEASE);
 }

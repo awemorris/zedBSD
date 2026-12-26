@@ -3545,3 +3545,28 @@ towctrans_l(
 	/* Succeeded: the mapped character. */
 	return mapped;
 }
+
+void __locale_fork_lock(void);
+void __locale_fork_unlock(void);
+
+/*
+ * Acquires the locale table spin lock before fork().
+ */
+void
+__locale_fork_lock(
+	void)
+{
+	/* Holds locale_lock_word across fork() so the child sees consistent tables. */
+	locale_lock();
+}
+
+/*
+ * Releases the locale table spin lock after fork().
+ */
+void
+__locale_fork_unlock(
+	void)
+{
+	/* Gives locale_lock_word back in both parent and child. */
+	locale_unlock();
+}
