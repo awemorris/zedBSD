@@ -145,6 +145,8 @@ static void grid_distribute(int value, int reversed, layout_unit free_space, int
 static int grid_live_tracks(const unsigned char *collapsed, int count);
 static layout_unit grid_fixed_row_gap(const struct layout_tree *tree, const struct layout_box *box);
 static int grid_ratio_width(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit gap, layout_unit *width);
+static int grid_ratio_width_floored(const struct layout_box *item);
+static int grid_ratio_content_width(struct layout_tree *tree, struct layout_box *item, struct css_style *own, layout_unit *width);
 static int grid_content_stretches(int value);
 static int grid_ratio_floor(struct layout_tree *tree, struct layout_box *item, int grows, layout_unit frame, layout_unit margins, layout_unit *width);
 
@@ -4323,6 +4325,80 @@ grid_ratio_width(
 }
 
 /*
+ * Tells whether a maximum a ratio transfers to an item's width keeps the content's width: a vertical item whose
+ * automatic minimum applies, and whose own maximum width is a length, a percentage or none.
+ */
+static int
+grid_ratio_width_floored(
+	const struct layout_box *item)
+{
+	const struct css_style *style;
+	int relative;
+
+	/* Only an item of a vertical writing mode; a horizontal one takes the transferred maximum as it is. */
+	style = item->style;
+	if (item->physical_style != NULL || style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* Only the automatic minimum of a box that shows its overflow. */
+	if (style->min_width.unit != CSS_UNIT_AUTO)
+		return 0;
+	if (style->overflow_x != CSS_OVERFLOW_VISIBLE || style->overflow_y != CSS_OVERFLOW_VISIBLE)
+		return 0;
+
+	/* A keyword maximum width is left to itself. */
+	relative = css_length_relative(&style->max_width);
+	if (style->max_width.unit != CSS_UNIT_NONE && style->max_width.unit != CSS_UNIT_PX && !relative)
+		return 0;
+
+	/* Succeeded: the content's width holds. */
+	return 1;
+}
+
+/*
+ * Measures an item's narrowest content width without its ratio, which would give the width from the height, and without
+ * a width the caller has written.  The style and the box's size and margins are left as they were.
+ */
+static int
+grid_ratio_content_width(
+	struct layout_tree *tree,
+	struct layout_box *item,
+	struct css_style *own,
+	layout_unit *width)
+{
+	struct css_length given;
+	layout_unit margin[4];
+	layout_unit kept_width;
+	layout_unit kept_height;
+	float ratio;
+	int error;
+
+	/* What the measurement writes: the sizes of the style, and of the box itself (percentage margins resolve in no room). */
+	given = own->width;
+	ratio = own->aspect_ratio;
+	kept_width = item->width;
+	kept_height = item->height;
+	memcpy(margin, item->margin, sizeof(margin));
+	own->width.unit = CSS_UNIT_AUTO;
+	own->aspect_ratio = 0.0f;
+
+	/* Measures the content, and puts everything back whatever it reports. */
+	error = layout_min_content(tree, item, width);
+	own->width = given;
+	own->aspect_ratio = ratio;
+	item->width = kept_width;
+	item->height = kept_height;
+	memcpy(item->margin, margin, sizeof(margin));
+
+	/* Reports a measurement that failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the content's width. */
+	return 0;
+}
+
+/*
  * Lays an item out as a block in its area's width. An auto-width item
  * stretches by default; non-stretch self-alignment uses its max-content
  * width capped by the area. Its style is put back afterwards.
@@ -4349,6 +4425,8 @@ grid_lay_item(
 	layout_unit transferred_max;
 	layout_unit transferred_min;
 	layout_unit ratio_height;
+	layout_unit least;
+	int floored;
 	struct css_length saved_height;
 	int left_auto;
 	int right_auto;
@@ -4472,6 +4550,24 @@ grid_lay_item(
 		}
 		if (transferred_max >= 0 && transferred_min >= 0 && transferred_max < transferred_min)
 			transferred_max = transferred_min;
+
+		/* A transferred maximum narrower than the width is no narrower than the content of a vertical item. */
+		floored = 0;
+		if (transferred_max >= 0 && content > transferred_max)
+			floored = grid_ratio_width_floored(item);
+		if (floored) {
+			error = grid_ratio_content_width(tree, item, own, &least);
+			if (error != 0) {
+				own->box_sizing = saved.box_sizing;
+				own->width = saved.width;
+				own->min_width = saved.min_width;
+				own->max_width = saved.max_width;
+				memcpy(own->margin, saved.margin, sizeof(saved.margin));
+				return error;
+			}
+			if (transferred_max < least)
+				transferred_max = least;
+		}
 		if (transferred_max >= 0 && content > transferred_max)
 			content = transferred_max;
 		if (transferred_min >= 0 && content < transferred_min)
@@ -4928,6 +5024,10 @@ grid_relay_item(
 	layout_unit side;
 	layout_unit sizing;
 	layout_unit bound;
+	layout_unit least;
+	layout_unit ratio_floor;
+	int floored;
+	int auto_floor;
 	int stretched;
 	int limited;
 	int justify;
@@ -5118,6 +5218,27 @@ grid_relay_item(
 		ratio_width = item->width;
 		if (saved.max_height.unit != CSS_UNIT_NONE) {
 			bound = grid_transfer_ratio_width(item, saved.box_sizing, maximum_height, side, frame);
+
+			/* A transferred maximum narrower than the width is no narrower than the content of a vertical item. */
+			floored = 0;
+			if (ratio_width > bound)
+				floored = grid_ratio_width_floored(item);
+			if (floored) {
+				error = grid_ratio_content_width(tree, item, own, &least);
+				if (error != 0) {
+					own->box_sizing = saved.box_sizing;
+					own->width = saved.width;
+					own->min_width = saved.min_width;
+					own->max_width = saved.max_width;
+					own->height = saved.height;
+					own->min_height = saved.min_height;
+					own->max_height = saved.max_height;
+					memcpy(own->margin, saved.margin, sizeof(saved.margin));
+					return error;
+				}
+				if (bound < least)
+					bound = least;
+			}
 			if (ratio_width > bound)
 				ratio_width = bound;
 		}
@@ -5148,6 +5269,7 @@ grid_relay_item(
 	own->max_height.unit = CSS_UNIT_NONE;
 
 	/* A height that only its limits hold stays automatic (percentages of it inside have no basis), between the limits in pixels. */
+	auto_floor = 0;
 	if (limited) {
 		own->height.unit = CSS_UNIT_AUTO;
 		if (saved.box_sizing == CSS_BOX_SIZING_BORDER && own->aspect_ratio > 0.0f && !own->aspect_auto) {
@@ -5172,6 +5294,14 @@ grid_relay_item(
 			}
 		}
 	}
+	/*
+	 * A box with a ratio keeps its automatic minimum at first, or the ratio's height would cut its content: a minimum of
+	 * nothing is what lets percentages inside resolve against that height, which the second layout below gives.
+	 */
+	if (limited && own->aspect_ratio > 0.0f && saved.min_height.unit == CSS_UNIT_AUTO) {
+		own->min_height = saved.min_height;
+		auto_floor = 1;
+	}
 	own->margin[CSS_LEFT].unit = CSS_UNIT_PX;
 	own->margin[CSS_LEFT].value = layout_to_px(item->margin[CSS_LEFT]);
 	own->margin[CSS_LEFT].offset = 0;
@@ -5184,6 +5314,21 @@ grid_relay_item(
 	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
 	error = layout_block(tree, item, width);
 	item->table_wrapper_height = 0;
+
+	/* A height the content did not make taller than the ratio's is laid out again with no minimum. */
+	if (error == 0 && auto_floor) {
+		/* The ratio relates the border boxes when the box was given in them. */
+		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+			ratio_floor = (layout_unit)((float)(item->width + side) / own->aspect_ratio) - frame;
+		else
+			ratio_floor = (layout_unit)((float)item->width / own->aspect_ratio);
+		if (item->height <= ratio_floor) {
+			own->min_height.unit = CSS_UNIT_PX;
+			own->min_height.value = 0;
+			own->min_height.offset = 0;
+			error = layout_block(tree, item, width);
+		}
+	}
 	own->box_sizing = saved.box_sizing;
 	own->width = saved.width;
 	own->min_width = saved.min_width;
