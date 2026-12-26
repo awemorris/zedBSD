@@ -3687,6 +3687,11 @@ software_image(
 	struct software_texel_axis *columns;
 	struct software_texel_axis across;
 	struct software_texel_axis down;
+	struct img_area_span stack_xspans[256];
+	uint32_t stack_area_row[256];
+	struct img_area_span *xspans;
+	struct img_area_span yspan;
+	uint32_t *area_row;
 	const uint32_t *sample_pixels;
 	const uint32_t *row0;
 	const uint32_t *row1;
@@ -3727,6 +3732,7 @@ software_image(
 	int last_x;
 	int first_y;
 	int last_y;
+	int col_count;
 	int direct;
 	int partial;
 	int mip_level;
@@ -3850,12 +3856,38 @@ software_image(
 		}
 	}
 
-	/* A scaled image's columns of texels, found once for its rows (each found per pixel if there is no room). */
+	/* A scaled image's columns of texels or precomputed area spans, found once for its rows. */
+	col_count = last_x - first_x;
 	columns = NULL;
-	if (!direct && !item->nearest && use_area == 0 && last_x > first_x) {
-		columns = malloc((size_t)(last_x - first_x) * sizeof(*columns));
+	xspans = NULL;
+	area_row = NULL;
+	if (!direct && !item->nearest && use_area == 0 && col_count > 0) {
+		columns = malloc((size_t)col_count * sizeof(*columns));
 		for (x = first_x; columns != NULL && x < last_x; x++)
 			software_texel_axis(((float)x + 0.5f - origin_x) * sample_scale_x, sample_w, &columns[x - first_x]);
+	}
+	if (!direct && !item->nearest && use_area != 0 && col_count > 0) {
+		if (col_count <= 256) {
+			xspans = stack_xspans;
+			area_row = stack_area_row;
+		} else {
+			xspans = malloc((size_t)col_count * sizeof(*xspans));
+			area_row = malloc((size_t)col_count * sizeof(*area_row));
+		}
+		if (xspans != NULL && area_row != NULL) {
+			for (x = first_x; x < last_x; x++) {
+				area_low_x = (double)sample_x + ((double)x - (double)origin_x) * (double)sample_scale_x;
+				area_high_x = (double)sample_x + ((double)(x + 1) - (double)origin_x) * (double)sample_scale_x;
+				img_area_span_init(&xspans[x - first_x], sample_x, sample_x + sample_w, area_low_x, area_high_x);
+			}
+		} else {
+			if (xspans != stack_xspans)
+				free(xspans);
+			if (area_row != stack_area_row)
+				free(area_row);
+			xspans = NULL;
+			area_row = NULL;
+		}
 	}
 
 	/* Each pixel: the image under its centre, by the share of its square covered.  An image drawn at its own size (on whole pixels) has a texel's centre under each pixel's, which it takes as it is. */
@@ -3872,6 +3904,11 @@ software_image(
 			software_texel_axis(((float)y + 0.5f - origin_y) * sample_scale_y, sample_h, &down);
 			row0 = sample_pixels + (size_t)(sample_y + down.first) * sample_stride + (size_t)sample_x;
 			row1 = sample_pixels + (size_t)(sample_y + down.second) * sample_stride + (size_t)sample_x;
+		} else if (!direct && !item->nearest && use_area != 0 && xspans != NULL && area_row != NULL) {
+			area_low_y = (double)sample_y + ((double)y - (double)origin_y) * (double)sample_scale_y;
+			area_high_y = (double)sample_y + ((double)(y + 1) - (double)origin_y) * (double)sample_scale_y;
+			img_area_span_init(&yspan, sample_y, sample_y + sample_h, area_low_y, area_high_y);
+			img_area_row(sample_pixels, sample_stride, xspans, col_count, &yspan, area_row);
 		}
 
 		/* A row an image at its own size covers wholly takes the texels in a run where the clip leaves the pixels whole. */
@@ -3905,20 +3942,24 @@ software_image(
 				u += texel_x;
 				texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
 			} else if (use_area != 0) {
-				area_low_x = (double)sample_x + ((double)x - (double)origin_x) * (double)sample_scale_x;
-				area_high_x = (double)sample_x + ((double)(x + 1) - (double)origin_x) * (double)sample_scale_x;
-				area_low_y = (double)sample_y + ((double)y - (double)origin_y) * (double)sample_scale_y;
-				area_high_y = (double)sample_y + ((double)(y + 1) - (double)origin_y) * (double)sample_scale_y;
-				texel = img_sample_area(sample_pixels,
-							sample_stride,
-							sample_x,
-							sample_y,
-							sample_x + sample_w,
-							sample_y + sample_h,
-							area_low_x,
-							area_high_x,
-							area_low_y,
-							area_high_y);
+				if (area_row != NULL) {
+					texel = area_row[x - first_x];
+				} else {
+					area_low_x = (double)sample_x + ((double)x - (double)origin_x) * (double)sample_scale_x;
+					area_high_x = (double)sample_x + ((double)(x + 1) - (double)origin_x) * (double)sample_scale_x;
+					area_low_y = (double)sample_y + ((double)y - (double)origin_y) * (double)sample_scale_y;
+					area_high_y = (double)sample_y + ((double)(y + 1) - (double)origin_y) * (double)sample_scale_y;
+					texel = img_sample_area(sample_pixels,
+								sample_stride,
+								sample_x,
+								sample_y,
+								sample_x + sample_w,
+								sample_y + sample_h,
+								area_low_x,
+								area_high_x,
+								area_low_y,
+								area_high_y);
+				}
 			} else {
 				place = columns != NULL ? &columns[x - first_x] : &across;
 				if (columns == NULL)
@@ -3941,6 +3982,10 @@ software_image(
 		}
 	}
 	free(columns);
+	if (xspans != stack_xspans)
+		free(xspans);
+	if (area_row != stack_area_row)
+		free(area_row);
 }
 
 /*

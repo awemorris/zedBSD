@@ -42,6 +42,8 @@ static void img_mip_halve(const uint32_t *source, int source_width, int source_h
 static void img_mip_halve_even(const uint32_t *source, int source_width, uint32_t *dest, int dest_width, int dest_height);
 static void img_mip_halve_polyphase(const uint32_t *source, int source_width, int source_height, uint32_t *dest, int dest_width, int dest_height);
 static uint32_t img_area_weight(int index, double low, double high);
+static uint32_t img_area_sample_span(const uint32_t *pixels, size_t stride, const struct img_area_span *xspan, const struct img_area_span *yspan);
+static void img_area_row_uniform_colfirst(const uint32_t *pixels, size_t stride, const struct img_area_span *xspans, int count, const struct img_area_span *yspan, uint32_t *out);
 
 /*
  * Computes the 1/2-step mip level needed for a downscale ratio.
@@ -213,6 +215,149 @@ img_bitmap_mip(
 }
 
 /*
+ * Precomputes the clamped source span and integer 256th edge weights for one
+ * destination pixel along a single axis.
+ */
+void
+img_area_span_init(
+	struct img_area_span *span,
+	int min_pos,
+	int max_pos,
+	double low,
+	double high)
+{
+	uint32_t left_weight;
+	uint32_t right_weight;
+	uint32_t interior;
+	int first;
+	int last;
+	int clamp;
+
+	/* Rejects an empty clamping range. */
+	if (max_pos <= min_pos) {
+		span->first = 0;
+		span->last = 0;
+		span->left_weight = 0U;
+		span->right_weight = 0U;
+		span->total_weight = 0U;
+		span->uniform = 0;
+		return;
+	}
+
+	/* Clamps the footprint strictly inside [min_pos, max_pos]. */
+	if (low < (double)min_pos)
+		low = (double)min_pos;
+	if (high > (double)max_pos)
+		high = (double)max_pos;
+
+	/* Falls back to a single clamped texel when the footprint has zero width. */
+	if (high <= low) {
+		clamp = (int)floor(low);
+		if (clamp < min_pos)
+			clamp = min_pos;
+		if (clamp >= max_pos)
+			clamp = max_pos - 1;
+		span->first = clamp;
+		span->last = clamp + 1;
+		span->left_weight = 256U;
+		span->right_weight = 0U;
+		span->total_weight = 256U;
+		span->uniform = 1;
+		return;
+	}
+
+	/* Computes integer texel bounds and trims zero-weight edge texels. */
+	first = (int)floor(low);
+	last = (int)ceil(high);
+	if (first < min_pos)
+		first = min_pos;
+	if (last > max_pos)
+		last = max_pos;
+	while (first < last && img_area_weight(first, low, high) == 0U)
+		first++;
+	while (last > first && img_area_weight(last - 1, low, high) == 0U)
+		last--;
+	if (last <= first) {
+		clamp = (int)floor(low);
+		if (clamp < min_pos)
+			clamp = min_pos;
+		if (clamp >= max_pos)
+			clamp = max_pos - 1;
+		span->first = clamp;
+		span->last = clamp + 1;
+		span->left_weight = 256U;
+		span->right_weight = 0U;
+		span->total_weight = 256U;
+		span->uniform = 1;
+		return;
+	}
+
+	/* Records the edge weights and total weight in 256ths. */
+	left_weight = img_area_weight(first, low, high);
+	span->first = first;
+	span->last = last;
+	span->left_weight = left_weight;
+	if (last == first + 1) {
+		span->right_weight = 0U;
+		span->total_weight = left_weight;
+		span->uniform = left_weight == 256U ? 1 : 0;
+		return;
+	}
+	right_weight = img_area_weight(last - 1, low, high);
+	interior = (uint32_t)(last - first - 2);
+	span->right_weight = right_weight;
+	span->total_weight = left_weight + interior * 256U + right_weight;
+	span->uniform = (left_weight == 256U && right_weight == 256U) ? 1 : 0;
+}
+
+/*
+ * Computes one destination row of premultiplied area-averaged pixels using
+ * precomputed per-column spans and a single vertical span.
+ */
+void
+img_area_row(
+	const uint32_t *pixels,
+	size_t stride,
+	const struct img_area_span *xspans,
+	int count,
+	const struct img_area_span *yspan,
+	uint32_t *out)
+{
+	int y_count;
+	int col;
+	int use_uniform;
+	int x_count;
+
+	/* Nothing to produce for an empty row or vertical span. */
+	if (count <= 0 || yspan->last <= yspan->first)
+		return;
+
+	/* Checks whether the whole row qualifies for the uniform integer fast path. */
+	use_uniform = 0;
+	if (yspan->uniform != 0) {
+		y_count = yspan->last - yspan->first;
+		if (y_count > 0 && y_count <= 255) {
+			use_uniform = 1;
+			for (col = 0; col < count; col++) {
+				x_count = xspans[col].last - xspans[col].first;
+				if (xspans[col].uniform == 0 || x_count <= 0 || x_count > 255) {
+					use_uniform = 0;
+					break;
+				}
+			}
+		}
+	}
+	if (use_uniform != 0) {
+		img_area_row_uniform_colfirst(pixels, stride, xspans, count, yspan, out);
+		return;
+	}
+
+	/* Falls back to per-column precomputed integer span averaging. */
+	for (col = 0; col < count; col++)
+		out[col] = img_area_sample_span(pixels, stride, &xspans[col], yspan);
+}
+
+/*
  * Computes the premultiplied area average over a continuous rectangle inside
  * [min_x, max_x) x [min_y, max_y).
  *
@@ -232,130 +377,21 @@ img_sample_area(
 	double low_y,
 	double high_y)
 {
-	const uint32_t *row;
-	uint64_t total_weight;
-	uint64_t sum_a;
-	uint64_t sum_r;
-	uint64_t sum_g;
-	uint64_t sum_b;
-	uint64_t row_weight;
-	uint64_t row_a;
-	uint64_t row_r;
-	uint64_t row_g;
-	uint64_t row_b;
-	uint32_t pixel;
-	uint32_t alpha;
-	uint32_t wx;
-	uint32_t wy;
-	uint32_t share;
-	uint32_t out_a;
-	uint32_t out_r;
-	uint32_t out_g;
-	uint32_t out_b;
-	int x0;
-	int x1;
-	int y0;
-	int y1;
-	int rx;
-	int ry;
-	int clamp_x;
-	int clamp_y;
+	struct img_area_span xspan;
+	struct img_area_span yspan;
+	uint32_t result;
 
 	/* Rejects an empty clamping region. */
 	if (max_x <= min_x || max_y <= min_y)
 		return 0U;
 
-	/* Clamps the sampling footprint strictly inside the allowed source rectangle. */
-	if (low_x < (double)min_x)
-		low_x = (double)min_x;
-	if (high_x > (double)max_x)
-		high_x = (double)max_x;
-	if (low_y < (double)min_y)
-		low_y = (double)min_y;
-	if (high_y > (double)max_y)
-		high_y = (double)max_y;
-
-	/* Falls back to the nearest clamped pixel if the footprint collapsed to zero area. */
-	if (high_x <= low_x || high_y <= low_y) {
-		clamp_x = (int)floor(low_x);
-		if (clamp_x < min_x)
-			clamp_x = min_x;
-		if (clamp_x >= max_x)
-			clamp_x = max_x - 1;
-		clamp_y = (int)floor(low_y);
-		if (clamp_y < min_y)
-			clamp_y = min_y;
-		if (clamp_y >= max_y)
-			clamp_y = max_y - 1;
-		return pixels[(size_t)clamp_y * stride + (size_t)clamp_x];
-	}
-
-	/* Finds the integer pixel range overlapping the clamped footprint. */
-	x0 = (int)floor(low_x);
-	x1 = (int)ceil(high_x);
-	y0 = (int)floor(low_y);
-	y1 = (int)ceil(high_y);
-	if (x0 < min_x)
-		x0 = min_x;
-	if (x1 > max_x)
-		x1 = max_x;
-	if (y0 < min_y)
-		y0 = min_y;
-	if (y1 > max_y)
-		y1 = max_y;
-
-	/* Accumulates premultiplied channel sums weighted by pixel overlap area. */
-	total_weight = 0U;
-	sum_a = 0U;
-	sum_r = 0U;
-	sum_g = 0U;
-	sum_b = 0U;
-	for (ry = y0; ry < y1; ry++) {
-		wy = img_area_weight(ry, low_y, high_y);
-		if (wy == 0U)
-			continue;
-		row = pixels + (size_t)ry * stride;
-		row_weight = 0U;
-		row_a = 0U;
-		row_r = 0U;
-		row_g = 0U;
-		row_b = 0U;
-		for (rx = x0; rx < x1; rx++) {
-			wx = img_area_weight(rx, low_x, high_x);
-			if (wx == 0U)
-				continue;
-			pixel = row[rx];
-			alpha = pixel >> 24;
-			row_weight += (uint64_t)wx;
-			if (alpha == 0U)
-				continue;
-			share = wx * alpha;
-			row_a += (uint64_t)share;
-			row_r += (uint64_t)share * (uint64_t)((pixel >> 16) & 0xffU);
-			row_g += (uint64_t)share * (uint64_t)((pixel >> 8) & 0xffU);
-			row_b += (uint64_t)share * (uint64_t)(pixel & 0xffU);
-		}
-		total_weight += (uint64_t)wy * row_weight;
-		sum_a += (uint64_t)wy * row_a;
-		sum_r += (uint64_t)wy * row_r;
-		sum_g += (uint64_t)wy * row_g;
-		sum_b += (uint64_t)wy * row_b;
-	}
-
-	/* Returns transparent black when nothing opaque was covered. */
-	if (total_weight == 0U || sum_a == 0U)
-		return 0U;
-
-	/* Unpremultiplies by the exact accumulated alpha weight so transparent pixels never bleed. */
-	out_a = (uint32_t)((sum_a + total_weight / 2U) / total_weight);
-	if (out_a == 0U)
-		return 0U;
-	out_r = (uint32_t)((sum_r + sum_a / 2U) / sum_a);
-	out_g = (uint32_t)((sum_g + sum_a / 2U) / sum_a);
-	out_b = (uint32_t)((sum_b + sum_a / 2U) / sum_a);
+	/* Builds the per-axis spans once and evaluates with integer arithmetic. */
+	img_area_span_init(&xspan, min_x, max_x, low_x, high_x);
+	img_area_span_init(&yspan, min_y, max_y, low_y, high_y);
+	result = img_area_sample_span(pixels, stride, &xspan, &yspan);
 
 	/* Succeeded: returns the averaged straight 0xAARRGGBB color. */
-	return (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+	return result;
 }
 
 /*
@@ -654,4 +690,338 @@ img_area_weight(
 
 	/* Reports the overlap weight in 256ths. */
 	return (uint32_t)scaled;
+}
+
+/* Evaluates one precomputed x/y span pair using integer-only arithmetic and an opaque fast path. */
+static uint32_t
+img_area_sample_span(
+	const uint32_t *pixels,
+	size_t stride,
+	const struct img_area_span *xspan,
+	const struct img_area_span *yspan)
+{
+	const uint32_t *row;
+	uint64_t total_weight;
+	uint64_t sum_a;
+	uint64_t sum_r;
+	uint64_t sum_g;
+	uint64_t sum_b;
+	uint64_t row_a;
+	uint64_t row_r;
+	uint64_t row_g;
+	uint64_t row_b;
+	uint64_t weight_y;
+	uint64_t weight_x;
+	uint32_t pixel;
+	uint32_t alpha;
+	uint32_t and_a;
+	uint32_t rb;
+	uint32_t g;
+	uint32_t out_a;
+	uint32_t out_r;
+	uint32_t out_g;
+	uint32_t out_b;
+	int x0;
+	int x1;
+	int y0;
+	int y1;
+	int rx;
+	int ry;
+	int all_opaque;
+
+	/* Rejects an empty span. */
+	x0 = xspan->first;
+	x1 = xspan->last;
+	y0 = yspan->first;
+	y1 = yspan->last;
+	if (x1 <= x0 || y1 <= y0)
+		return 0U;
+
+	/* Single texel needs no averaging. */
+	if (x1 == x0 + 1 && y1 == y0 + 1)
+		return pixels[(size_t)y0 * stride + (size_t)x0];
+
+	/* Uniform integer weights with small area: fast 32-bit opaque-first path. */
+	if (xspan->uniform != 0 && yspan->uniform != 0 && (x1 - x0) <= 255 && (y1 - y0) <= 255) {
+		rb = 0U;
+		g = 0U;
+		and_a = 0xff000000U;
+		for (ry = y0; ry < y1; ry++) {
+			row = pixels + (size_t)ry * stride;
+			for (rx = x0; rx < x1; rx++) {
+				pixel = row[rx];
+				and_a &= pixel;
+				rb += pixel & 0x00ff00ffU;
+				g += (pixel >> 8) & 0xffU;
+			}
+		}
+		if ((and_a >> 24) == 0xffU) {
+			total_weight = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+			out_r = (uint32_t)(((uint64_t)(rb >> 16) + total_weight / 2U) / total_weight);
+			out_g = (uint32_t)(((uint64_t)g + total_weight / 2U) / total_weight);
+			out_b = (uint32_t)(((uint64_t)(rb & 0xffffU) + total_weight / 2U) / total_weight);
+			return 0xff000000U | (out_r << 16) | (out_g << 8) | out_b;
+		}
+		total_weight = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
+		sum_a = 0U;
+		sum_r = 0U;
+		sum_g = 0U;
+		sum_b = 0U;
+		for (ry = y0; ry < y1; ry++) {
+			row = pixels + (size_t)ry * stride;
+			for (rx = x0; rx < x1; rx++) {
+				pixel = row[rx];
+				alpha = pixel >> 24;
+				if (alpha == 0U)
+					continue;
+				sum_a += (uint64_t)alpha;
+				sum_r += (uint64_t)alpha * (uint64_t)((pixel >> 16) & 0xffU);
+				sum_g += (uint64_t)alpha * (uint64_t)((pixel >> 8) & 0xffU);
+				sum_b += (uint64_t)alpha * (uint64_t)(pixel & 0xffU);
+			}
+		}
+		if (sum_a == 0U)
+			return 0U;
+		out_a = (uint32_t)((sum_a + total_weight / 2U) / total_weight);
+		if (out_a == 0U)
+			return 0U;
+		out_r = (uint32_t)((sum_r + sum_a / 2U) / sum_a);
+		out_g = (uint32_t)((sum_g + sum_a / 2U) / sum_a);
+		out_b = (uint32_t)((sum_b + sum_a / 2U) / sum_a);
+		return (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+	}
+
+	/* Weighted integer path: promotes opaque rows to premultiplied only if transparency appears. */
+	total_weight = (uint64_t)xspan->total_weight * (uint64_t)yspan->total_weight;
+	if (total_weight == 0U)
+		return 0U;
+	sum_a = 0U;
+	sum_r = 0U;
+	sum_g = 0U;
+	sum_b = 0U;
+	all_opaque = 1;
+	for (ry = y0; ry < y1; ry++) {
+		if (ry == y0)
+			weight_y = (uint64_t)yspan->left_weight;
+		else if (ry == y1 - 1)
+			weight_y = (uint64_t)yspan->right_weight;
+		else
+			weight_y = 256U;
+		row = pixels + (size_t)ry * stride;
+		and_a = 0xff000000U;
+		row_r = 0U;
+		row_g = 0U;
+		row_b = 0U;
+		if (all_opaque != 0) {
+			for (rx = x0; rx < x1; rx++) {
+				if (rx == x0)
+					weight_x = (uint64_t)xspan->left_weight;
+				else if (rx == x1 - 1)
+					weight_x = (uint64_t)xspan->right_weight;
+				else
+					weight_x = 256U;
+				pixel = row[rx];
+				and_a &= pixel;
+				row_r += weight_x * (uint64_t)((pixel >> 16) & 0xffU);
+				row_g += weight_x * (uint64_t)((pixel >> 8) & 0xffU);
+				row_b += weight_x * (uint64_t)(pixel & 0xffU);
+			}
+			if ((and_a >> 24) == 0xffU) {
+				sum_a += weight_y * (uint64_t)xspan->total_weight;
+				sum_r += weight_y * row_r;
+				sum_g += weight_y * row_g;
+				sum_b += weight_y * row_b;
+				continue;
+			}
+			sum_a *= 255U;
+			sum_r *= 255U;
+			sum_g *= 255U;
+			sum_b *= 255U;
+			all_opaque = 0;
+		}
+		row_a = 0U;
+		row_r = 0U;
+		row_g = 0U;
+		row_b = 0U;
+		for (rx = x0; rx < x1; rx++) {
+			if (rx == x0)
+				weight_x = (uint64_t)xspan->left_weight;
+			else if (rx == x1 - 1)
+				weight_x = (uint64_t)xspan->right_weight;
+			else
+				weight_x = 256U;
+			pixel = row[rx];
+			alpha = pixel >> 24;
+			if (alpha == 0U)
+				continue;
+			row_a += weight_x * (uint64_t)alpha;
+			row_r += weight_x * (uint64_t)alpha * (uint64_t)((pixel >> 16) & 0xffU);
+			row_g += weight_x * (uint64_t)alpha * (uint64_t)((pixel >> 8) & 0xffU);
+			row_b += weight_x * (uint64_t)alpha * (uint64_t)(pixel & 0xffU);
+		}
+		sum_a += weight_y * row_a;
+		sum_r += weight_y * row_r;
+		sum_g += weight_y * row_g;
+		sum_b += weight_y * row_b;
+	}
+
+	/* Emits opaque result without alpha division when every touched pixel was opaque. */
+	if (all_opaque != 0) {
+		out_r = (uint32_t)((sum_r + total_weight / 2U) / total_weight);
+		out_g = (uint32_t)((sum_g + total_weight / 2U) / total_weight);
+		out_b = (uint32_t)((sum_b + total_weight / 2U) / total_weight);
+		return 0xff000000U | (out_r << 16) | (out_g << 8) | out_b;
+	}
+	if (sum_a == 0U)
+		return 0U;
+	out_a = (uint32_t)((sum_a + total_weight / 2U) / total_weight);
+	if (out_a == 0U)
+		return 0U;
+	out_r = (uint32_t)((sum_r + sum_a / 2U) / sum_a);
+	out_g = (uint32_t)((sum_g + sum_a / 2U) / sum_a);
+	out_b = (uint32_t)((sum_b + sum_a / 2U) / sum_a);
+	return (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+}
+
+/* Column-first uniform area downscaler keeping channel sums in registers. */
+static void
+img_area_row_uniform_colfirst(
+	const uint32_t *pixels,
+	size_t stride,
+	const struct img_area_span *xspans,
+	int count,
+	const struct img_area_span *yspan,
+	uint32_t *out)
+{
+	const uint32_t *row;
+	const uint32_t *base;
+	uint64_t recip;
+	uint64_t recip_a;
+	uint32_t prev_area;
+	uint32_t area;
+	uint32_t half;
+	uint32_t half_a;
+	uint32_t p0;
+	uint32_t p1;
+	uint32_t p2;
+	uint32_t pixel;
+	uint32_t alpha;
+	uint32_t and_a;
+	uint32_t rb;
+	uint32_t sum_g;
+	uint32_t sum_r;
+	uint32_t sum_b;
+	uint32_t sum_a;
+	uint32_t out_a;
+	uint32_t out_r;
+	uint32_t out_g;
+	uint32_t out_b;
+	int y0;
+	int y1;
+	int y_count;
+	int x0;
+	int x1;
+	int x_count;
+	int rx;
+	int ry;
+	int col;
+
+	/* Averages each destination column's uniform block in registers with cached reciprocals. */
+	y0 = yspan->first;
+	y1 = yspan->last;
+	y_count = y1 - y0;
+	base = pixels + (size_t)y0 * stride;
+	prev_area = 0U;
+	recip = 0U;
+	for (col = 0; col < count; col++) {
+		x0 = xspans[col].first;
+		x1 = xspans[col].last;
+		x_count = x1 - x0;
+		area = (uint32_t)x_count * (uint32_t)y_count;
+		if (area != prev_area) {
+			prev_area = area;
+			recip = (((uint64_t)1U << 40) + (uint64_t)area - 1U) / (uint64_t)area;
+		}
+		half = area >> 1;
+
+		/* Optimistic opaque register accumulation when the first texel is opaque. */
+		row = base + x0;
+		if ((row[0] >> 24) == 0xffU) {
+			and_a = 0xff000000U;
+			rb = 0U;
+			sum_g = 0U;
+			if (x_count == 2) {
+				for (ry = 0; ry < y_count; ry++) {
+					p0 = row[0];
+					p1 = row[1];
+					and_a &= p0 & p1;
+					rb += (p0 & 0x00ff00ffU) + (p1 & 0x00ff00ffU);
+					sum_g += ((p0 >> 8) & 0xffU) + ((p1 >> 8) & 0xffU);
+					row += stride;
+				}
+			} else if (x_count == 3) {
+				for (ry = 0; ry < y_count; ry++) {
+					p0 = row[0];
+					p1 = row[1];
+					p2 = row[2];
+					and_a &= p0 & p1 & p2;
+					rb += (p0 & 0x00ff00ffU) + (p1 & 0x00ff00ffU) + (p2 & 0x00ff00ffU);
+					sum_g += ((p0 >> 8) & 0xffU) + ((p1 >> 8) & 0xffU) + ((p2 >> 8) & 0xffU);
+					row += stride;
+				}
+			} else {
+				for (ry = 0; ry < y_count; ry++) {
+					for (rx = 0; rx < x_count; rx++) {
+						pixel = row[rx];
+						and_a &= pixel;
+						rb += pixel & 0x00ff00ffU;
+						sum_g += (pixel >> 8) & 0xffU;
+					}
+					row += stride;
+				}
+			}
+			if ((and_a >> 24) == 0xffU) {
+				out_r = (uint32_t)(((uint64_t)((rb >> 16) + half) * recip) >> 40);
+				out_g = (uint32_t)(((uint64_t)(sum_g + half) * recip) >> 40);
+				out_b = (uint32_t)(((uint64_t)((rb & 0xffffU) + half) * recip) >> 40);
+				out[col] = 0xff000000U | (out_r << 16) | (out_g << 8) | out_b;
+				continue;
+			}
+		}
+
+		/* Translucent block: exact premultiplied integer accumulation with single reciprocal. */
+		sum_a = 0U;
+		sum_r = 0U;
+		sum_g = 0U;
+		sum_b = 0U;
+		row = base + x0;
+		for (ry = 0; ry < y_count; ry++) {
+			for (rx = 0; rx < x_count; rx++) {
+				pixel = row[rx];
+				alpha = pixel >> 24;
+				if (alpha == 0U)
+					continue;
+				sum_a += alpha;
+				sum_r += alpha * ((pixel >> 16) & 0xffU);
+				sum_g += alpha * ((pixel >> 8) & 0xffU);
+				sum_b += alpha * (pixel & 0xffU);
+			}
+			row += stride;
+		}
+		if (sum_a == 0U) {
+			out[col] = 0U;
+			continue;
+		}
+		out_a = (uint32_t)(((uint64_t)(sum_a + half) * recip) >> 40);
+		if (out_a == 0U) {
+			out[col] = 0U;
+			continue;
+		}
+		half_a = sum_a >> 1;
+		recip_a = (((uint64_t)1U << 40) + (uint64_t)sum_a - 1U) / (uint64_t)sum_a;
+		out_r = (uint32_t)(((uint64_t)(sum_r + half_a) * recip_a) >> 40);
+		out_g = (uint32_t)(((uint64_t)(sum_g + half_a) * recip_a) >> 40);
+		out_b = (uint32_t)(((uint64_t)(sum_b + half_a) * recip_a) >> 40);
+		out[col] = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+	}
 }

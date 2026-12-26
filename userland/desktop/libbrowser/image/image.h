@@ -71,6 +71,24 @@ struct img_mip {
 	struct img_mip *next;
 };
 
+/*
+ * Precomputed source span along one axis for one destination pixel (mip.c).
+ *
+ * first and last are inclusive/exclusive indices inside the clamped source
+ * range.  left_weight is the overlap in 256ths of first, right_weight is
+ * the overlap in 256ths of last - 1 (when last > first + 1), interior
+ * texels all have weight 256, and total_weight is their sum.  uniform is 1
+ * when every texel in first..last has weight 256.
+ */
+struct img_area_span {
+	int first;
+	int last;
+	uint32_t left_weight;
+	uint32_t right_weight;
+	uint32_t total_weight;
+	int uniform;
+};
+
 struct img_bitmap {
 	uint32_t *pixels;
 	struct img_hold *hold;
@@ -185,6 +203,8 @@ int img_decode_webp(const unsigned char *bytes, size_t length, struct img_bitmap
 const struct img_mip *img_bitmap_mip(const struct img_bitmap *bitmap, int level);
 int img_bitmap_mip_eligible(const struct img_bitmap *bitmap);
 int img_mip_level(double ratio);
+void img_area_span_init(struct img_area_span *span, int min_pos, int max_pos, double low, double high);
+void img_area_row(const uint32_t *pixels, size_t stride, const struct img_area_span *xspans, int count, const struct img_area_span *yspan, uint32_t *out);
 uint32_t img_sample_area(const uint32_t *pixels, size_t stride, int min_x, int min_y, int max_x, int max_y, double low_x, double high_x, double low_y, double high_y);
 void img_mip_release(struct img_mip *mip);
 size_t img_mip_bytes_used(void);
