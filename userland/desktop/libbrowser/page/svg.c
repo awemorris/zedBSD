@@ -600,6 +600,21 @@ struct svg_crossing {
 	const struct svg_edge *edge;
 };
 
+/*
+ * Presentation attributes and inline style declarations handled directly by
+ * svg_style_read without creating a CSS engine.  font-size is listed first so
+ * em lengths in subsequent attributes (such as stroke-width) use it.
+ * svg_image_needs_css shares this table so the fast path and CSS trigger
+ * cannot drift apart.
+ */
+static const char *const svg_fast_style_names[] = {
+	"font-size", "fill", "fill-opacity", "opacity", "fill-rule", "clip-rule",
+	"stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
+	"stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
+	"stroke-dashoffset", "color", "font-weight", "font-family",
+	"text-anchor", "dominant-baseline", "alignment-baseline", "visibility"
+};
+
 static const char *svg_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
@@ -693,6 +708,8 @@ static int svg_image_dashed(const struct dom_node *root);
 static int svg_comment_names_sheet(const struct dom_character_data *comment);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
+static int svg_fast_style_handles(const struct vm_string *text, size_t name_start, size_t name_length, size_t value_start, size_t value_length);
+static int svg_style_attr_needs_css(const struct vm_string *style);
 static int svg_image_needs_css(const struct dom_node *node, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
 static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const struct dom_element *named, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
@@ -5626,10 +5643,6 @@ svg_style_read(
 	int *hidden,
 	int root)
 {
-	/* font-size first: the element's own em lengths (stroke-width's) are of it. */
-	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "clip-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
-	    "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "color",
-	    "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline", "visibility" };
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
@@ -5652,13 +5665,13 @@ svg_style_read(
 	style->align = SVG_BASELINE_AUTO;
 
 	/* The attributes. */
-	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
-		if (root && svg_root_skips(names[index]))
+	for (index = 0; index < sizeof(svg_fast_style_names) / sizeof(svg_fast_style_names[0]); index++) {
+		if (root && svg_root_skips(svg_fast_style_names[index]))
 			continue;
 		wb_buffer_init(&buffer);
-		text = svg_attribute(element, names[index], &buffer);
+		text = svg_attribute(element, svg_fast_style_names[index], &buffer);
 		if (text != NULL)
-			svg_style_apply(style, element->node.document, names[index], text);
+			svg_style_apply(style, element->node.document, svg_fast_style_names[index], text);
 		wb_buffer_release(&buffer);
 	}
 
@@ -8494,16 +8507,174 @@ svg_image_render(
 	return error;
 }
 
-/* Tells whether an SVG image without style sheets has a basic-shape clip-path in any element's style attribute. */
+/* Tells whether a single inline style declaration is handled by the fast path without creating a CSS engine. */
+static int
+svg_fast_style_handles(
+	const struct vm_string *text,
+	size_t name_start,
+	size_t name_length,
+	size_t value_start,
+	size_t value_length)
+{
+	static const char *const extra_names[] = { "display", "mask-type", "stop-color", "stop-opacity" };
+	uint16_t name_buf[32];
+	uint16_t prefix[4];
+	uint16_t unit;
+	size_t index;
+	size_t at;
+	int matched;
+
+	/* A property name longer than our fast-path buffer is left to CSS. */
+	if (name_length == 0U || name_length > sizeof(name_buf) / sizeof(name_buf[0]))
+		return 0;
+
+	/* Copies the property name into a small stack buffer for matching. */
+	for (index = 0; index < name_length; index++)
+		name_buf[index] = vm_string_at(text, name_start + index);
+
+	/* Values containing var( or calc( require the CSS engine. */
+	for (at = 0; at + 4U <= value_length; at++) {
+		for (index = 0; index < 4U; index++)
+			prefix[index] = vm_string_at(text, value_start + at + index);
+		matched = svg_word_is(prefix, 4U, "var(");
+		if (matched)
+			return 0;
+		if (at + 5U <= value_length) {
+			unit = vm_string_at(text, value_start + at + 4U);
+			if (unit == '(' && svg_word_is(prefix, 4U, "calc"))
+				return 0;
+		}
+	}
+
+	/* Checks the shared svg_fast_style_names table first. */
+	for (index = 0; index < sizeof(svg_fast_style_names) / sizeof(svg_fast_style_names[0]); index++) {
+		matched = svg_word_is(name_buf, name_length, svg_fast_style_names[index]);
+		if (matched)
+			return 1;
+	}
+
+	/* Checks the other declarations handled directly by svg_style_read, svg_mask_cover and svg_gradient_stop. */
+	for (index = 0; index < sizeof(extra_names) / sizeof(extra_names[0]); index++) {
+		matched = svg_word_is(name_buf, name_length, extra_names[index]);
+		if (matched)
+			return 1;
+	}
+
+	/* clip-path and mask are handled without CSS only when none or url(...). */
+	if (svg_word_is(name_buf, name_length, "clip-path") ||
+	    svg_word_is(name_buf, name_length, "mask")) {
+		if (value_length == 0U)
+			return 1;
+		if (value_length >= 4U) {
+			for (index = 0; index < 4U; index++)
+				prefix[index] = vm_string_at(text, value_start + index);
+			if (svg_word_is(prefix, 4U, "none") || svg_word_is(prefix, 4U, "url("))
+				return 1;
+		}
+		return 0;
+	}
+
+	/* Unhandled property name (such as transform, translate, rotate, scale, or custom properties). */
+	return 0;
+}
+
+/* Tells whether an element's style attribute contains any declaration that the fast path cannot handle. */
+static int
+svg_style_attr_needs_css(
+	const struct vm_string *style)
+{
+	size_t pos;
+	size_t end;
+	size_t colon;
+	size_t name_start;
+	size_t name_end;
+	size_t value_start;
+	size_t value_end;
+	uint16_t unit;
+	int handled;
+
+	/* Declarations longer than svg_style_read's fixed buffer use CSS so nothing is truncated. */
+	if (style->length >= 1024U)
+		return 1;
+
+	/* Scans semicolon-separated declarations without heap allocation. */
+	pos = 0;
+	while (pos < style->length) {
+		end = pos;
+		colon = style->length;
+		while (end < style->length) {
+			unit = vm_string_at(style, end);
+			if (unit == ';')
+				break;
+			if (unit == ':' && colon == style->length)
+				colon = end;
+			end++;
+		}
+		if (colon < end) {
+			name_start = pos;
+			while (name_start < colon) {
+				unit = vm_string_at(style, name_start);
+				if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+					break;
+				name_start++;
+			}
+			name_end = colon;
+			while (name_end > name_start) {
+				unit = vm_string_at(style, name_end - 1U);
+				if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+					break;
+				name_end--;
+			}
+			value_start = colon + 1U;
+			while (value_start < end) {
+				unit = vm_string_at(style, value_start);
+				if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+					break;
+				value_start++;
+			}
+			value_end = end;
+			while (value_end > value_start) {
+				unit = vm_string_at(style, value_end - 1U);
+				if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+					break;
+				value_end--;
+			}
+			if (name_end > name_start) {
+				handled = svg_fast_style_handles(style,
+								 name_start,
+								 name_end - name_start,
+								 value_start,
+								 value_end - value_start);
+				if (!handled)
+					return 1;
+			}
+		}
+		pos = end < style->length ? end + 1U : end;
+	}
+
+	/* Every declaration in the style attribute is handled by the fast path. */
+	return 0;
+}
+
+/* Tells whether an SVG image without style sheets has an attribute or inline style declaration that needs the CSS engine. */
 static int
 svg_image_needs_css(
 	const struct dom_node *node,
 	int depth)
 {
+	static const char *const css_attrs[] = {
+		"transform-origin", "transform-box", "translate", "rotate", "scale"
+	};
 	const struct dom_element *element;
 	const struct dom_node *child;
-	struct wb_buffer buffer;
-	const char *value;
+	const struct vm_string *attr_name;
+	const struct vm_string *attr_value;
+	uint16_t prefix[4];
+	uint16_t unit;
+	size_t index;
+	size_t attr;
+	size_t start;
+	size_t end;
 	int needs;
 
 	if (depth > SVG_DEPTH)
@@ -8511,26 +8682,53 @@ svg_image_needs_css(
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
 		if (element->ns == DOM_NS_SVG) {
-			wb_buffer_init(&buffer);
-			value = svg_style_declaration(element, "clip-path", &buffer);
-			needs = 0;
-			if (value != NULL) {
-				while (*value == ' ' || *value == '\t' || *value == '\n' || *value == '\r' || *value == '\f')
-					value++;
-				if (*value != '\0' &&
-				    strncasecmp(value, "none", 4) != 0 &&
-				    strncasecmp(value, "url(", 4) != 0)
-					needs = 1;
+			/* Checks each attribute for CSS-only presentation attributes or unhandled style declarations. */
+			for (index = 0; index < element->attribute_count; index++) {
+				if (element->attributes[index].ns != DOM_NS_NONE)
+					continue;
+				attr_name = element->attributes[index].name;
+				attr_value = element->attributes[index].value;
+				for (attr = 0; attr < sizeof(css_attrs) / sizeof(css_attrs[0]); attr++) {
+					if (svg_same_name(attr_name, css_attrs[attr]))
+						return 1;
+				}
+				if (svg_same_name(attr_name, "clip-path")) {
+					start = 0;
+					while (start < attr_value->length) {
+						unit = vm_string_at(attr_value, start);
+						if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r' && unit != '\f')
+							break;
+						start++;
+					}
+					end = attr_value->length;
+					if (end > start) {
+						needs = 1;
+						if (end - start >= 4U) {
+							for (attr = 0; attr < 4U; attr++)
+								prefix[attr] = vm_string_at(attr_value, start + attr);
+							if (svg_word_is(prefix, 4U, "none") || svg_word_is(prefix, 4U, "url("))
+								needs = 0;
+						}
+						if (needs)
+							return 1;
+					}
+				} else if (svg_same_name(attr_name, "style")) {
+					needs = svg_style_attr_needs_css(attr_value);
+					if (needs)
+						return 1;
+				}
 			}
-			wb_buffer_release(&buffer);
-			if (needs)
-				return 1;
 		}
 	}
+
+	/* Checks descendant elements recursively. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		if (svg_image_needs_css(child, depth + 1))
+		needs = svg_image_needs_css(child, depth + 1);
+		if (needs)
 			return 1;
 	}
+
+	/* Nothing in this subtree requires the CSS engine. */
 	return 0;
 }
 
