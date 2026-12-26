@@ -130,6 +130,7 @@ static int task_inside(const char *folder, const struct stat *item);
 static int task_holds_source(const struct fm_task *task, const char *target, const struct stat *item);
 static int task_mixed(const struct fm_task *task);
 static void task_trash_base(const char *path, char *base, size_t size);
+static void task_trash_record(const char *trash, const char *name, char *path, size_t size);
 static void task_put_back(struct fm_task *task);
 static void task_drop_empty_records(const struct fm_task *task);
 static int task_step_reached(const struct fm_task *task, size_t owner, const char *path);
@@ -388,20 +389,26 @@ fm_task_moved(
 	const struct fm_step *step;
 	const struct fm_step *copy;
 	const char *source;
+	const char *last_dir;
 	char **sources;
 	char **targets;
 	size_t at;
 	size_t kept;
-	size_t existing;
-	size_t prefix;
-	int covered;
+	size_t last_dir_len;
+	int done;
+	int cmp;
 
 	*from = NULL;
 	*to = NULL;
 	*count = 0U;
+
+	/* Only a partially-failed move or trash task has individually-moved items to collect. */
 	if (index >= task->source_count || (task->kind != FM_TASK_MOVE && task->kind != FM_TASK_TRASH))
 		return 0;
-	if (fm_task_done(task, index) != 0 || task->step_count == 0U)
+
+	/* A finished source is recorded whole by its caller, and an empty plan moved nothing. */
+	done = fm_task_done(task, index);
+	if (done != 0 || task->step_count == 0U)
 		return 0;
 
 	/* Allocates pointer tables for the moved pairs. */
@@ -413,8 +420,16 @@ fm_task_moved(
 		return ENOMEM;
 	}
 
-	/* Reverse order visits a removed parent folder before its children. */
+	/*
+	 * Walks removal steps in reverse.  Because task_plan_walk plans in
+	 * depth-first LIFO order, a removed RMDIR folder is immediately
+	 * followed in reverse by all of its descendants, so comparing only
+	 * against the last kept RMDIR folder is O(N).  A file covers nothing
+	 * and never updates last_dir.
+	 */
 	kept = 0U;
+	last_dir = NULL;
+	last_dir_len = 0U;
 	for (at = task->step_count; at > 0U; at--) {
 		step = &task->steps[at - 1U];
 		if (step->owner != index || step->copied == 0U || step->done == 0)
@@ -423,22 +438,21 @@ fm_task_moved(
 		source = copy->link_source != NULL ? copy->link_source : copy->source;
 		if (source == NULL || copy->target == NULL)
 			continue;
-		covered = 0;
-		for (existing = 0U; existing < kept; existing++) {
-			prefix = strlen(sources[existing]);
-			if (strncmp(source, sources[existing], prefix) == 0 && source[prefix] == '/') {
-				covered = 1;
-				break;
-			}
+		if (last_dir != NULL) {
+			cmp = strncmp(source, last_dir, last_dir_len);
+			if (cmp == 0 && source[last_dir_len] == '/')
+				continue;
 		}
-
-		if (covered != 0)
-			continue;
 		sources[kept] = (char *)source;
 		targets[kept] = copy->target;
 		kept++;
+		if (step->kind == FM_STEP_RMDIR) {
+			last_dir = source;
+			last_dir_len = strlen(source);
+		}
 	}
 
+	/* Nothing from this source was both copied and removed. */
 	if (kept == 0U) {
 		free(sources);
 		free(targets);
@@ -1044,6 +1058,8 @@ task_plan_source(
 	int same_folder;
 	int nameless;
 	int error;
+	int trash_error;
+	int record_error;
 
 	/* The source and the folder it goes into (a copy's or a move's); its steps are its own. */
 	owner = task->source_index;
@@ -1063,9 +1079,11 @@ task_plan_source(
 	if (error != 0) {
 		error = errno;
 		if (error == ENOENT && task->kind == FM_TASK_DELETE) {
-			if (fm_trash_of(source, trash, sizeof(trash)) == 0) {
-				snprintf(target, sizeof(target), "%s/info/%s.trashinfo", trash, task_base(source));
-				if (lstat(target, &target_status) == 0) {
+			trash_error = fm_trash_of(source, trash, sizeof(trash));
+			if (trash_error == 0) {
+				task_trash_record(trash, task_base(source), target, sizeof(target));
+				record_error = lstat(target, &target_status);
+				if (record_error == 0) {
 					task->results[owner] = strdup(source);
 					task->record = strdup(target);
 					task->record_owner = owner;
@@ -1215,7 +1233,7 @@ task_plan_source(
 		}
 
 		/* The record goes once the item is back, after every step of it (a folder's contents are planned later). */
-		snprintf(target, sizeof(target), "%s/info/%s.trashinfo", trash, task_base(source));
+		task_trash_record(trash, task_base(source), target, sizeof(target));
 		task->record = strdup(target);
 		task->record_owner = owner;
 		if (task->record == NULL)
@@ -1225,13 +1243,17 @@ task_plan_source(
 		/* The tree, children before their folders; a trashed item's record goes once all of it is gone. */
 		task->results[owner] = strdup(source);
 		error = task_plan_delete(task, source, &status);
-		if (error == 0 && fm_trash_of(source, trash, sizeof(trash)) == 0) {
-			snprintf(target, sizeof(target), "%s/info/%s.trashinfo", trash, task_base(source));
-			if (lstat(target, &target_status) == 0) {
-				task->record = strdup(target);
-				task->record_owner = owner;
-				if (task->record == NULL)
-					error = ENOMEM;
+		if (error == 0) {
+			trash_error = fm_trash_of(source, trash, sizeof(trash));
+			if (trash_error == 0) {
+				task_trash_record(trash, task_base(source), target, sizeof(target));
+				record_error = lstat(target, &target_status);
+				if (record_error == 0) {
+					task->record = strdup(target);
+					task->record_owner = owner;
+					if (task->record == NULL)
+						error = ENOMEM;
+				}
 			}
 		}
 		break;
@@ -2981,6 +3003,17 @@ task_trash_base(
 	/* The name, cut there. */
 	memcpy(base, name, length);
 	base[length] = '\0';
+}
+
+/* Formats the .trashinfo record path for a named item in a trash directory. */
+static void
+task_trash_record(
+	const char *trash,
+	const char *name,
+	char *path,
+	size_t size)
+{
+	snprintf(path, size, "%s/info/%s.trashinfo", trash, name);
 }
 
 /*

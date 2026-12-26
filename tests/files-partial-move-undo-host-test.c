@@ -69,6 +69,7 @@ static void check_replace_partial_move(void);
 static void check_trash_partial_fail(void);
 static void check_over_eight_items(void);
 static void check_undo_midway_fail(void);
+static void check_sibling_folders_and_prefix_names(void);
 
 /* Reports whether path lies under one of the simulated second-FS prefixes. */
 static int
@@ -371,6 +372,7 @@ main(
 	check_trash_partial_fail();
 	check_over_eight_items();
 	check_undo_midway_fail();
+	check_sibling_folders_and_prefix_names();
 
 	if (app != NULL) {
 		fm_actions_release(app);
@@ -858,6 +860,48 @@ check_undo_midway_fail(void)
 	expect(holds("src/dir/ok1.txt", "data-1"), "undo-midway: ok1 restored to src");
 	expect(holds("dst/dir/ok2.txt", "data-2"), "undo-midway: unmovable ok2 kept safely at dst");
 	expect(holds("src/dir/bad.txt", "data-bad"), "undo-midway: stayed bad.txt untouched");
+
+	free(sources[0]);
+}
+
+/* Case 9: nested removed folders followed by another removed folder and prefix-matching sibling names a / ab. */
+static void
+check_sibling_folders_and_prefix_names(void)
+{
+	char *sources[1];
+
+	begin("sibling-folders-prefix");
+	mkdir(at("src/tree"), 0755);
+	mkdir(at("src/tree/a"), 0755);
+	mkdir(at("src/tree/a/sub"), 0755);
+	mkdir(at("src/tree/ab"), 0755);
+	mkdir(at("src/tree/c"), 0755);
+	put("src/tree/a/f1.txt", "in-a");
+	put("src/tree/a/sub/f1s.txt", "in-a-sub");
+	put("src/tree/ab/f2.txt", "in-ab");
+	put("src/tree/c/f3.txt", "in-c");
+	put("src/tree/z_bad.txt", "stayed-z");
+	chmod(at("src/tree/z_bad.txt"), 0000);
+
+	sources[0] = strdup(at("src/tree"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 1U, at("dst"));
+	finish();
+
+	expect(!exists(at("src/tree/a")) && holds("dst/tree/a/sub/f1s.txt", "in-a-sub"), "sibling-prefix: a moved");
+	expect(!exists(at("src/tree/ab")) && holds("dst/tree/ab/f2.txt", "in-ab"), "sibling-prefix: ab moved");
+	expect(!exists(at("src/tree/c")) && holds("dst/tree/c/f3.txt", "in-c"), "sibling-prefix: c moved");
+	expect(exists(at("src/tree/z_bad.txt")), "sibling-prefix: z_bad stayed");
+	expect(app->undo.undo_count == 1, "sibling-prefix: partial move recorded in undo");
+
+	fm_action_undo(app, 0);
+	finish();
+
+	chmod(at("src/tree/z_bad.txt"), 0644);
+	expect(holds("src/tree/a/f1.txt", "in-a"), "sibling-prefix: a/f1 restored");
+	expect(holds("src/tree/a/sub/f1s.txt", "in-a-sub"), "sibling-prefix: a/sub/f1s restored");
+	expect(holds("src/tree/ab/f2.txt", "in-ab"), "sibling-prefix: ab/f2 restored");
+	expect(holds("src/tree/c/f3.txt", "in-c"), "sibling-prefix: c/f3 restored");
+	expect(holds("src/tree/z_bad.txt", "stayed-z"), "sibling-prefix: z_bad untouched");
 
 	free(sources[0]);
 }

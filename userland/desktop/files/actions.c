@@ -1142,16 +1142,18 @@ actions_undo_item(
 			}
 
 			/* Across file systems a rename cannot do it: collected for one batched move task. */
-			if (exdev_from != NULL && exdev_to != NULL) {
-				if (redo != 0) {
-					exdev_from[exdev_count] = item->from[index];
-					exdev_to[exdev_count] = item->to[index];
-				} else {
-					exdev_from[exdev_count] = item->to[index];
-					exdev_to[exdev_count] = item->from[index];
-				}
-				exdev_count++;
+			if (exdev_from == NULL || exdev_to == NULL) {
+				fm_ui_message(app, "Out of memory");
+				continue;
 			}
+			if (redo != 0) {
+				exdev_from[exdev_count] = item->from[index];
+				exdev_to[exdev_count] = item->to[index];
+			} else {
+				exdev_from[exdev_count] = item->to[index];
+				exdev_to[exdev_count] = item->from[index];
+			}
+			exdev_count++;
 		}
 
 		/* Starts one move task for every cross-device item, regardless of FM_TASKS. */
