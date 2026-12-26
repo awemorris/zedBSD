@@ -30,9 +30,10 @@
  * another frame or place report INTERPRETER_AGAIN.  The machine code then
  * asks jit_bl_enter where to go on and jumps straight into that unit's code
  * (or a call's version), without going back to the loop; only a frame with no
- * code to enter goes back.  So every unit's native frame has the same shape (the entry of the
- * first unit is undone by the exit of the last), and the dispatcher's answer
- * (jit_bl_at) has no effect, so that whoever acts on it counts it once.
+ * code to enter goes back.  So every unit's native frame has the same shape
+ * (the entry of the first unit is undone by the exit of the last), and the
+ * dispatcher's answer (jit_bl_at) has no effect, so that whoever acts on it
+ * counts it once.
  *
  * On a machine with no macro assembler the compiler refuses every unit and
  * the interpreter runs every frame.
@@ -145,7 +146,7 @@ static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_
 static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why, uint32_t pc);
 static enum jit_bl_at jit_bl_at(const struct interpreter *run, struct jit_bl_target *target);
 static void jit_bl_entered(struct interpreter *run, struct vm_jit_heap *jit, const struct jit_bl_target *target);
-static const void *jit_bl_enter_short(struct interpreter *run, struct vm_jit_heap *jit, const uint64_t **consts);
+static const void *jit_bl_enter_short(const struct interpreter *run, struct vm_jit_heap *jit, const uint64_t **consts);
 static const void *VM_JIT_ABI jit_bl_enter(struct interpreter *run, uint64_t *out);
 
 /*
@@ -808,7 +809,7 @@ jit_bl_entered(
  */
 static const void *
 jit_bl_enter_short(
-	struct interpreter *run,
+	const struct interpreter *run,
 	struct vm_jit_heap *jit,
 	const uint64_t **consts)
 {

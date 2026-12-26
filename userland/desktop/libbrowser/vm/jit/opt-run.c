@@ -17,10 +17,12 @@
  * instruction, specialized, its plan and its machine code, placed in the
  * region with the baseline compiler's.  A unit has one version at a row.
  * The dispatcher (baseline.c) enters a row's version once it is sealed, at
- * calls, loop heads and returns alike; a loop's head in the baseline code
- * also jumps into its version by itself once linked to it; every other
- * instruction and every exit of a version runs on in the baseline code and
- * the step.
+ * calls, loop heads and returns alike.  The machine code goes into versions by
+ * itself too, a loop's head into the one linked to it and a call's entrance
+ * into the first instruction's, but only once the unit's budget ran out after
+ * the seal and the links were made (opt_run_refresh); until then the entrance
+ * goes into the baseline code.  Every other instruction and every exit of a
+ * version runs on in the baseline code and the step.
  *
  * A version whose operations would not take their operands too often is given
  * up and made again, with a longer wait each time; after
@@ -326,9 +328,10 @@ vm_jit_opt_budget(
 	if (versions != NULL) {
 		/*
 		 * A loop's version is linked into its head and a call's is
-		 * entered by the dispatcher, so neither asks for a hot; under the
-		 * stress nothing is linked and a loop's asks for one soon.  One
-		 * not yet sealed is looked at after a call's budget.
+		 * entered by the dispatcher and the calls' entrance, so neither
+		 * asks for a hot; under the stress nothing is linked and a loop's
+		 * asks for one soon.  One not yet sealed is looked at after a
+		 * call's budget.
 		 */
 		counting = 0;
 		waiting = 0;

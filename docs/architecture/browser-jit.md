@@ -584,7 +584,10 @@ and returns alike; every other instruction runs in the baseline code. A
 version that waits for its seal is looked after when its unit's budget runs
 out again: at a loop head the region is sealed at once, at a call it counts as
 a miss of unsealed code, as the dispatcher counts one for baseline code, so
-that `BROWSER_JIT_SEAL_MISSES` of them seal the region.
+that `BROWSER_JIT_SEAL_MISSES` of them seal the region. The same look makes the
+machine code's own ways into the version (the link below, and the short way of
+`jit_bl_enter`); between the seal and that look, a call from machine code goes
+into the baseline code.
 
 **The link of a loop head.** A loop head of the baseline code goes into the
 loop's version by itself, so that neither the dispatcher nor a hot unit is
@@ -643,7 +646,9 @@ The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
 the machine code of every version placed, `js.jit.opt.held.bytes` that of the
 versions held now, those given up and not yet freed among them;
 `js.jit.opt.link.count` the entries a loop head made by itself, which
-`js.jit.opt.enter.count` and `js.jit.enter.count` include); with them,
+`js.jit.opt.enter.count` and `js.jit.enter.count` include, so that a return to a
+linked loop head adds 2 to `js.jit.enter.count`: the baseline code's entry and
+the version's); with them,
 `js.jit.hot.count` and `js.jit.osr.count` count only units with no rows (for
 `osr`, none after the hot that moves the unit's loop into the machine code).
 
