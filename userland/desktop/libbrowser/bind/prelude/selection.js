@@ -173,17 +173,17 @@
       if (!holdsNode(st, START_NODE(range)) || live(st)) return;
       set(st, range, false);
     });
-    function empty() { var st = state(this); if (live(st)) set(st, null, false); }
-    def(Selection.prototype, 'removeAllRanges', function removeAllRanges() { empty.call(this); });
-    def(Selection.prototype, 'empty', function empty_() { empty.call(this); });
-    function collapse(node, off) {
-      var st = state(this), r;
-      if (node === null) { empty.call(this); return; }
+    function empty(sel) { var st = state(sel); if (live(st)) set(st, null, false); }
+    def(Selection.prototype, 'removeAllRanges', function removeAllRanges() { empty(this); });
+    def(Selection.prototype, 'empty', function empty_() { empty(this); });
+    function collapse(sel, node, off) {
+      var st = state(sel), r;
+      if (node === null) { empty(sel); return; }
       r = point(st, node, offset(off));
       if (holdsNode(st, node)) set(st, r, false);
     }
-    def(Selection.prototype, 'collapse', function collapse_(node, off = undefined) { collapse.call(this, node, off); });
-    def(Selection.prototype, 'setPosition', function setPosition(node, off = undefined) { collapse.call(this, node, off); });
+    def(Selection.prototype, 'collapse', function collapse_(node, off = undefined) { collapse(this, node, off); });
+    def(Selection.prototype, 'setPosition', function setPosition(node, off = undefined) { collapse(this, node, off); });
     function toEdge(sel, start, name) {
       var st = state(sel), r = live(st);
       if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Selection': there is no selection.", 'InvalidStateError');
