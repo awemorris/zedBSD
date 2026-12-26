@@ -1485,6 +1485,13 @@ unsigned ir_opt_release_slots(struct ir_func *func);
 void ir_opt_function(const struct ir_module *module, struct ir_func *func);
 
 /*
+ * Rewrites integer divisions and remainders by constant divisors in func
+ * into shifts, masks and multiplication; returns the number of instructions
+ * replaced.
+ */
+unsigned ir_divide_function(const struct ir_module *module, struct ir_func *func);
+
+/*
  * Optimizes every function of the module, the callees before their callers,
  * and copies the bodies of small functions, of functions called once and of
  * functions declared always_inline into the calls that name them.  The

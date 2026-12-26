@@ -382,7 +382,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes of -O2, which -Os runs too. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH;
 
 	/* -Os also copies less and leaves out the padding before a function. */
 	if (size != 0)
@@ -423,6 +423,7 @@ ir_opt_run(
 	struct ir_symbol *symbol;
 	uint32_t symbol_count;
 	uint32_t symbol_number;
+	unsigned divide_changes;
 	int optimizes;
 
 	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
@@ -454,6 +455,15 @@ ir_opt_run(
 
 		if (optimizes != 0)
 			optimize_function(symbol->func, module);
+
+		if ((symbol->func->passes & IR_PASS_CONST_ARITH) != 0) {
+			divide_changes = ir_divide_function(module, symbol->func);
+			if (divide_changes != 0) {
+				(void)ir_opt_cse(symbol->func);
+				(void)ir_opt_copy_propagate(symbol->func);
+				(void)ir_opt_dead_code(symbol->func);
+			}
+		}
 
 		if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
 			avoid_float_registers(module, symbol->func);
