@@ -19,6 +19,8 @@ SUDO_SOURCES := \
 	userland/base/sudo/process.c \
 	userland/base/sudo/command.c \
 	userland/base/sudo/authenticate.c \
+	userland/base/sudo/passkey.c \
+	userland/base/sudo/passkey-reply.c \
 	userland/base/sudo/remember.c \
 	userland/base/sudo/sudoers-read.c \
 	userland/base/sudo/sudoers-parse.c \

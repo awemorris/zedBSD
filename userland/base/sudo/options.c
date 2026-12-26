@@ -116,13 +116,15 @@ options_long(
 {
 	int help_differs;
 	int version_differs;
+	int passkey_differs;
 
-	/* Compares the word with the two names whole. */
+	/* Compares the word with the three names whole. */
 	help_differs = strcmp(word, "--help");
 	version_differs = strcmp(word, "--version");
+	passkey_differs = strcmp(word, "--passkey");
 
 	/* Any other name, "=value" and cut names included, is unknown. */
-	if (help_differs != 0 && version_differs != 0) {
+	if (help_differs != 0 && version_differs != 0 && passkey_differs != 0) {
 		options_unknown_name(word, error);
 		return EINVAL;
 	}
@@ -130,8 +132,10 @@ options_long(
 	/* The one that matched. */
 	if (help_differs == 0) {
 		options->help = 1;
-	} else {
+	} else if (version_differs == 0) {
 		options->version = 1;
+	} else {
+		options->passkey = 1;
 	}
 
 	/* Succeeded: the name is taken. */
@@ -307,6 +311,12 @@ options_check(
 		result = options_check_alone(options, error);
 		return result;
 	}
+
+	/* The line -S reads is a password, never a key's PIN, which only the terminal gives. */
+	if (options->passkey && options->from_stdin) {
+		options_conflict("--passkey", "-S", error);
+		return EINVAL;
+	}
 	if (options->validate) {
 		result = options_check_validate(options, error);
 		return result;
@@ -352,6 +362,12 @@ options_check(
 	if (options->preserve || options->variable_count != 0U || !options->forget)
 		return EINVAL;
 
+	/* -k alone asks nothing, so there is nothing for a key to do. */
+	if (options->passkey) {
+		options_conflict("-k", "--passkey", error);
+		return EINVAL;
+	}
+
 	/* Succeeded: the options go together. */
 	return 0;
 }
@@ -390,6 +406,8 @@ options_check_alone(
 		other = "-p";
 	else if (options->user != NULL)
 		other = "-u";
+	else if (options->passkey)
+		other = "--passkey";
 	else if (options->variable_count != 0U)
 		other = "VAR=value";
 	else if (options->command != NULL)

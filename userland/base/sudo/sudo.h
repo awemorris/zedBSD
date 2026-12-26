@@ -63,6 +63,20 @@
  */
 #define SUDO_REMEMBER_NANOSECONDS	((uint64_t)300U * 1000000000U)
 
+/* The longest answer of passkey that is read. */
+#define SUDO_PASSKEY_ANSWER_MAX		4096U
+
+/* What passkey's answer, as far as it was read, is (passkey_reply_read). */
+#define PASSKEY_ANSWER_MORE		0	/* not whole yet */
+#define PASSKEY_ANSWER_OK		1	/* its last line is "ok ..." */
+#define PASSKEY_ANSWER_FAIL		2	/* its last line is "fail ..." */
+#define PASSKEY_ANSWER_BAD		3	/* no answer of passkey's */
+
+/* What --passkey came to (passkey_authenticate). */
+#define PASSKEY_SIGNED			0	/* the security key signed the caller in */
+#define PASSKEY_USE_PASSWORD		1	/* no key: the password is asked, why said when there is a reason */
+#define PASSKEY_GIVEN_UP		2	/* the PIN's prompt was given up: nothing runs */
+
 /* What the caller's line of the shadow file says (account_state). */
 #define ACCOUNT_STATE_GOOD		0
 #define ACCOUNT_STATE_NO_PASSWORD	1	/* locked, or without a line: only a rule without a password */
@@ -268,6 +282,44 @@ int account_state_of(const struct spwd *shadow);
  * Returns 0 when it matched, ENOTTY without a terminal to ask on, or EACCES.
  */
 int authenticate(const char *name, const char *prompt, int from_stdin, struct sudo_record *record);
+
+/*
+ * Reads a secret as readpassphrase does, the signals that would end sudo held
+ * so that they end the read alone.  Returns buffer, or NULL with errno.
+ */
+char *authenticate_ask(const char *prompt, char *buffer, size_t size, int flags);
+
+/*
+ * Knows the caller, name with the user ID uid, by a security key registered
+ * for the account (--passkey).  Why it is not used is said, and passkey's
+ * word of a failure written to the log as record.  Returns PASSKEY_SIGNED,
+ * PASSKEY_USE_PASSWORD or PASSKEY_GIVEN_UP; a signal that ends sudo while
+ * passkey runs ends it first and is then raised.
+ */
+int passkey_authenticate(const char *name, uid_t uid, struct sudo_record *record);
+
+/*
+ * Reads what passkey wrote so far (ended: it will write no more).  *touch
+ * says whether it asked for a touch; line takes the last line once whole.
+ * Returns PASSKEY_ANSWER_*.
+ */
+int passkey_reply_read(const char *text, size_t length, int ended, int *touch, char *line, size_t size);
+
+/* Tells whether an "ok" line says just that uid was signed in.  Returns 1 or 0. */
+int passkey_reply_signed(const char *line, uid_t uid);
+
+/*
+ * Reads the "ok" line of "enrolled": whether uid has a security key that the
+ * sign-in methods take, and in *key_pin whether its PIN is asked.  Returns 1
+ * or 0.
+ */
+int passkey_reply_enrolled(const char *line, uid_t uid, int *key_pin);
+
+/* Gives the word of a "fail" line in word.  Returns 1, or 0 with word empty when it has none or does not fit. */
+int passkey_reply_word(const char *line, char *word, size_t size);
+
+/* What sudo says of passkey's word. */
+const char *passkey_reply_reason(const char *word);
 
 /*
  * Finds a command: a word with a slash as it is, any other in the search path.

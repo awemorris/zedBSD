@@ -108,7 +108,6 @@ authenticate(
 	int from_stdin,
 	struct sudo_record *record)
 {
-	struct sigaction saved[AUTHENTICATE_SIGNALS];
 	char password[ACCOUNT_PASSWORD_MAX + 2U];
 	char buffer[LOGIN_VERIFY_BUFFER];
 	struct passwd account;
@@ -132,10 +131,8 @@ authenticate(
 	/* Each try. */
 	for (index = 0; index < tries; index++) {
 		/* A signal ends the prompt rather than sudo. */
-		authenticate_hold(saved);
-		answer = readpassphrase(prompt, password, sizeof(password), flags);
+		answer = authenticate_ask(prompt, password, sizeof(password), flags);
 		failure = errno;
-		authenticate_release(saved);
 
 		/* Nothing was read: no terminal, or the prompt was given up. */
 		if (answer == NULL) {
@@ -166,6 +163,31 @@ authenticate(
 
 	/* No try matched. */
 	return EACCES;
+}
+
+/*
+ * Reads a secret at a prompt whose signals are held.
+ */
+char *
+authenticate_ask(
+	const char *prompt,
+	char *buffer,
+	size_t size,
+	int flags)
+{
+	struct sigaction saved[AUTHENTICATE_SIGNALS];
+	char *answer;
+	int failure;
+
+	/* The signals ignored over the read, which still ends at one of them. */
+	authenticate_hold(saved);
+	answer = readpassphrase(prompt, buffer, size, flags);
+	failure = errno;
+	authenticate_release(saved);
+	errno = failure;
+
+	/* Succeeded: what was read, or why not. */
+	return answer;
 }
 
 /* Ignores the signals of the prompt, keeping what they did before. */
