@@ -139,7 +139,7 @@
         if (ROOT(at[0]) !== doc || (extend && ROOT(START_NODE(base)) !== doc)) return refused();
         try {
           if (extend) {
-            extendTo(doc, spanAt(doc, node, offset, at, unit, null));
+            extendTo(doc, spanAt(doc, node, offset, at, unit, hit));
           } else {
             s = spanAt(doc, node, offset, at, unit, hit);
             SELECTION.span(doc, s[0], s[1], s[2], s[3]);

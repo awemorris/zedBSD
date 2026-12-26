@@ -14228,7 +14228,7 @@ static const char prelude_source_49[] =
 	"        if (ROOT(at[0]) !== doc || (extend && ROOT(START_NODE(base)) !== doc)) return refused();\n"
 	"        try {\n"
 	"          if (extend) {\n"
-	"            extendTo(doc, spanAt(doc, node, offset, at, unit, null));\n"
+	"            extendTo(doc, spanAt(doc, node, offset, at, unit, hit));\n"
 	"          } else {\n"
 	"            s = spanAt(doc, node, offset, at, unit, hit);\n"
 	"            SELECTION.span(doc, s[0], s[1], s[2], s[3]);\n"
