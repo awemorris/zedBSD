@@ -964,8 +964,17 @@ vm_heap_remove_tracer_fast(
 }
 #endif
 
-/* Counts a script entered on a borrower thread, which never should be (heap.c). */
+/*
+ * Whether the calling thread is one heaps are lent to (agent.c): 0 or 1, each
+ * thread's own.  Only vm_thread_set_borrower writes it; the collector asks it
+ * before it begins anything on this thread, and tells the heap's threads apart
+ * by its address.
+ */
+extern PORTABLE_THREAD_LOCAL int vm_borrower;
+
+/* Counts a script entered on a borrower thread, or a collection such a thread would have begun, neither of which ever should be (agent.c). */
 void vm_borrower_entry(void);
+void vm_borrower_slipped(void);
 
 /* Queues a microtask with an incumbent taken earlier (realm.c). */
 int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent);
