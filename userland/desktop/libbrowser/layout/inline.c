@@ -4586,7 +4586,9 @@ inline_ruby_room_under(
 {
 	struct layout_fragment strut;
 	layout_unit up;
+	layout_unit down;
 	layout_unit bottom;
+	layout_unit least;
 	int found;
 	int error;
 
@@ -4595,15 +4597,28 @@ inline_ruby_room_under(
 	if (error != 0)
 		return error;
 
-	/* One of no text has the room its own font leaves. */
-	if (!found) {
-		memset(&strut, 0, sizeof(strut));
-		strut.edge = 1;
-		layout_font_of(tree, box->style, &strut.font);
-		error = layout_ruby_em(tree, &strut, &up, &bottom);
-		if (error != 0)
-			return error;
-	}
+	/* The block's own font. */
+	memset(&strut, 0, sizeof(strut));
+	strut.edge = 1;
+	layout_font_of(tree, box->style, &strut.font);
+	error = layout_ruby_em(tree, &strut, &up, &down);
+	if (error != 0)
+		return error;
+
+	/* One of no text has the room that font leaves. */
+	if (!found)
+		bottom = down;
+
+	/*
+	 * Text raised off the baseline leaves no more than the baseline does: the middle of the font in a vertical line of
+	 * upright-or-mixed text.
+	 */
+	least = 0;
+	if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		least = (down - up) / 2;
+	if (bottom < least)
+		bottom = least;
 
 	/* What is under the text, unless an annotation is there, and the gap below the line. */
 	*room = above->height - above->baseline - bottom;

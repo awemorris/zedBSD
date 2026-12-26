@@ -5,6 +5,8 @@
 # around a box placed on a line with nothing on it.  Annotations and emphasis
 # marks still add their room, on the side they are on, and the line-height moves
 # the other side alone; a second line stays clear of an annotation under the first.
+# Text or a picture raised off the first line's baseline leaves no more room for
+# the second line's annotation than the baseline does.
 # Last line: browser-line-height-below-glyphs-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-line-height-below-glyphs-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -83,6 +85,32 @@ for (const id of ['ro', 'ru', 'eo', 'eu', 'vo']) {
 /* The annotation under the first line moves the second one down. */
 const second = id => document.querySelector('#' + id + ' i').getBoundingClientRect().top - box(id).top;
 log('rt', second('rt0') - second('rn0') > 8);
+
+/* How much farther down a first line of raised pieces puts a second, annotated one than a line of plain text does. */
+const raised = {
+	text: '<b style="vertical-align:14px">a</b>',
+	some: '<b style="vertical-align:14px">a</b>a',
+	low: '<b style="vertical-align:-14px">a</b>',
+	block: '<b style="display:inline-block;vertical-align:14px">a</b>',
+	image: '<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="width:9px;height:9px;vertical-align:14px">',
+};
+const marked = {ruby: '<ruby>a<rt>b</rt></ruby>', dot: '<span class="o">a</span>'};
+const flows = {h: '', v: 'writing-mode:vertical-rl;height:100px;width:auto', s: 'writing-mode:vertical-rl;text-orientation:sideways;height:100px;width:auto'};
+const measure = (flow, height, first, last) => {
+	const block = document.createElement('div');
+	block.className = 'x';
+	block.style.cssText = flows[flow] + ';line-height:' + height;
+	block.innerHTML = first + '<br>' + last;
+	document.body.appendChild(block);
+	const size = block.getBoundingClientRect()[flow === 'h' ? 'height' : 'width'];
+	block.remove();
+	return size;
+};
+for (const flow in flows)
+	for (const mark in marked)
+		for (const height of ['10px', '1'])
+			log(['raised', flow, mark, height].join('-'), Object.keys(raised).filter(shape => flow !== 's' || shape !== 'image').map(shape => shape + ' ' +
+			    Math.round(measure(flow, height, raised[shape], marked[mark]) - measure(flow, height, 'a', marked[mark]))).join(' '));
 for (const id of ['c0', 'e0', 'c4', 'e4', 'n4'])
 	log(id, (document.querySelector('#' + id + ' .m').getBoundingClientRect().top - box(id).top).toFixed(1));
 </script>
@@ -110,6 +138,18 @@ LH eo room 2.0
 LH eu room 2.0
 LH vo room 2.0
 LH rt true
+LH raised-h-ruby-10px text 14 some 14 low 14 block 14 image 13
+LH raised-h-ruby-1 text 11 some 14 low 14 block 11 image 7
+LH raised-h-dot-10px text 14 some 14 low 14 block 14 image 13
+LH raised-h-dot-1 text 11 some 14 low 14 block 11 image 7
+LH raised-v-ruby-10px text 9 some 14 low 14 block 9 image 9
+LH raised-v-ruby-1 text 6 some 14 low 14 block 6 image 3
+LH raised-v-dot-10px text 9 some 14 low 14 block 9 image 9
+LH raised-v-dot-1 text 6 some 14 low 14 block 6 image 3
+LH raised-s-ruby-10px text 14 some 14 low 14 block 14
+LH raised-s-ruby-1 text 11 some 14 low 14 block 11
+LH raised-s-dot-10px text 14 some 14 low 14 block 14
+LH raised-s-dot-1 text 11 some 14 low 14 block 11
 LH c0 -1.0
 LH e0 -2.0
 LH c4 1.0
