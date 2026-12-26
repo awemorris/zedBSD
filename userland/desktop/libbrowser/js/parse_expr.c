@@ -2189,6 +2189,8 @@ js_parse_property_definition(
 		js_fail_at(parser, key->line, key->column, "yield cannot be a shorthand property here");
 	if (key->word == JS_W_AWAIT && (parser->context.in_async || parser->module || parser->context.in_static_block))
 		js_fail_at(parser, key->line, key->column, "await cannot be a shorthand property here");
+	if (key->word == JS_W_ARGUMENTS && parser->context.no_arguments)
+		js_fail_at(parser, key->line, key->column, "arguments cannot be used in a class field or a static block");
 	if (key->word == JS_W_AWAIT)
 		parser->context.last_await_ident = key->offset + 1U;
 	property->flags |= JS_FLAG_SHORTHAND;

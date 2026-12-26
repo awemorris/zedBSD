@@ -55,6 +55,7 @@ static struct js_node *stmt_binding_array(struct js_parser *parser);
 static struct js_node *stmt_binding_object(struct js_parser *parser);
 static struct js_node *stmt_binding_element(struct js_parser *parser);
 static struct js_node *stmt_binding_identifier(struct js_parser *parser);
+static void stmt_check_lexical_binding(struct js_parser *parser, const struct js_node *pattern);
 
 /*
  * Parses a function's body (with its braces) or, for a NULL function, the
@@ -483,10 +484,9 @@ stmt_variables(
 		declarator = js_node_new(parser, JS_NODE_DECLARATOR);
 		declarator->first = js_parse_binding_target(parser);
 
-		/* let and const cannot bind the name let. */
-		if (kind != JS_P_VAR && declarator->first->kind == JS_NODE_IDENTIFIER &&
-		    declarator->first->word == JS_W_LET)
-			js_fail_at(parser, declarator->line, declarator->column, "let is disallowed as a lexically bound name");
+		/* let and const cannot bind the name let anywhere in the binding pattern. */
+		if (kind != JS_P_VAR)
+			stmt_check_lexical_binding(parser, declarator->first);
 
 		/* The initializer, required for const and patterns outside a for-in or for-of head. */
 		initialized = js_eat(parser, JS_P_ASSIGN);
@@ -1949,4 +1949,44 @@ stmt_binding_identifier(
 
 	/* Succeeded: the name. */
 	return name;
+}
+
+/* Rejects the identifier let anywhere inside a lexical binding pattern. */
+static void
+stmt_check_lexical_binding(
+	struct js_parser *parser,
+	const struct js_node *pattern)
+{
+	const struct js_node *item;
+
+	/* Inspects each binding node kind for a bound name of let. */
+	switch (pattern->kind) {
+	case JS_NODE_IDENTIFIER:
+		if (pattern->word == JS_W_LET)
+			js_fail_at(parser, pattern->line, pattern->column, "let is disallowed as a lexically bound name");
+		break;
+	case JS_NODE_ARRAY_PATTERN:
+		/* Checks every non-hole element of the array pattern. */
+		for (item = pattern->first; item != NULL; item = item->next) {
+			if (item->kind != JS_NODE_HOLE)
+				stmt_check_lexical_binding(parser, item);
+		}
+		break;
+	case JS_NODE_OBJECT_PATTERN:
+		/* Checks every property binding target or rest binding. */
+		for (item = pattern->first; item != NULL; item = item->next) {
+			if (item->kind == JS_NODE_REST) {
+				stmt_check_lexical_binding(parser, item->first);
+			} else {
+				stmt_check_lexical_binding(parser, item->second);
+			}
+		}
+		break;
+	case JS_NODE_ASSIGNMENT_PATTERN:
+	case JS_NODE_REST:
+		stmt_check_lexical_binding(parser, pattern->first);
+		break;
+	default:
+		break;
+	}
 }
