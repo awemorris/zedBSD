@@ -800,6 +800,7 @@
     class CSSMarginRule extends CSSRule {
       get name() { return this._kind; }
       get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
+      set style(v) { this.style.cssText = String(v); }
     }
     tag(CSSMarginRule, 'CSSMarginRule');
     class CSSNamespaceRule extends CSSRule {
