@@ -32,13 +32,19 @@
  * a search passes over a block whose reach the point is outside.  The reaches
  * are made only once a tree has been searched more than once as it stands, and
  * are forgotten whenever a box moves (layout_tree.hit_serial).  A reach may be
- * wider than it need be: that only makes a search look at more boxes.
+ * wider than it need be: that only makes a search look at more boxes.  With
+ * BROWSER_LAYOUT_HIT_CHECK=1 in the environment, each search is made again
+ * without the reaches and the process stops when the two differ.
  */
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
+#include "base/base.h"
+#include "base/thread.h"
 #include "layout/layout.h"
 #include "userland/desktop/portable.h"
 
@@ -95,6 +101,13 @@ struct hit_band {
  * only grows; the first number given is 2, as 0 and 1 mean a tree without reaches, and 64 bits are not gone round.
  */
 static uint64_t hit_reach_serial = 1;
+
+/* Whether a search is checked against one without the reaches: read from the environment once, at the first search. */
+static int hit_check;
+static struct wb_once hit_check_once = WB_ONCE_INIT;
+
+static void hit_check_read(void *argument);
+static const struct layout_box *hit_search(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 
 static void hit_reach_keep(const struct layout_tree *tree);
 static void hit_reach_box(struct layout_tree *tree, struct layout_box *box, uint64_t serial, int mapped, int depth, layout_unit *top, layout_unit *bottom);
@@ -1959,9 +1972,60 @@ hit_turn(
 	return box;
 }
 
-/* Searches the layers from the one painted last down to the first, the normal flow in its place among them. */
+/* Searches a point as hit_search does, making the reaches when they are due (and checking their answer when that is asked). */
 static const struct layout_box *
 hit_ordered(
+	const struct layout_tree *tree,
+	layout_unit x,
+	layout_unit y,
+	int what)
+{
+	const struct layout_box *found;
+	const struct layout_box *walked;
+	struct layout_tree *own;
+	uint64_t serial;
+
+	/* The reaches of the boxes, once enough searches without them have been made. */
+	hit_reach_keep(tree);
+	found = hit_search(tree, x, y, what);
+
+	/* Without the check, or without reaches to check, that is the answer. */
+	wb_once_run(&hit_check_once, hit_check_read, NULL);
+	if (!hit_check || tree->hit_serial < 2U)
+		return found;
+
+	/* The same search with every box looked at, then the reaches as they were. */
+	own = (struct layout_tree *)tree;
+	serial = own->hit_serial;
+	own->hit_serial = 1;
+	walked = hit_search(tree, x, y, what);
+	own->hit_serial = serial;
+
+	/* The two must be one. */
+	if (walked != found) {
+		fprintf(stderr, "layout: a point is hit in another box without the reaches (%d, %d)\n", x, y);
+		abort();
+	}
+
+	/* The box found, or NULL. */
+	return found;
+}
+
+/* Reads whether the answers of the searches are checked, once. */
+static void
+hit_check_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_LAYOUT_HIT_CHECK");
+	hit_check = value != NULL && strcmp(value, "1") == 0;
+}
+
+/* Searches the layers from the one painted last down to the first, the normal flow in its place among them. */
+static const struct layout_box *
+hit_search(
 	const struct layout_tree *tree,
 	layout_unit x,
 	layout_unit y,
@@ -1977,9 +2041,6 @@ hit_ordered(
 	int far;
 
 	hint.block = NULL;
-
-	/* The reaches of the boxes, once enough searches without them have been made. */
-	hit_reach_keep(tree);
 
 	/* The positioned boxes in painting order, as the tree keeps it (without them, only the flow is searched). */
 	if (layout_stacking_kept(tree, &order, &count, &flow_index) != 0) {
