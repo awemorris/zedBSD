@@ -123,6 +123,7 @@ static size_t skip_separators(const char *text, size_t position, size_t length);
 static int selector_text(const char *text, size_t maximum, int device_name);
 #if CONFIG_DRIVER_FS_FAT
 static int context_fail(struct kern_boot_source_context *context, unsigned slot, enum kern_boot_source_failure_stage stage, int error);
+static int slot_used(const struct kern_boot_parameters *parameters, unsigned slot);
 #endif
 static int runtime_mount_lookup(struct kern_boot_source_slot *source, const char *relative, struct path *result);
 
@@ -1513,8 +1514,10 @@ kern_boot_source_context_destroy(
  * Slot 0 falls back to the loader's origin partition when no selector
  * names it.  Each partition must be a FAT16 or FAT32 partition that no
  * earlier slot uses.  On failure the context records the failing slot
- * and stage and is destroyed.  A kernel built without FAT mounts none
- * and says which named slots it left out.
+ * and stage and is destroyed.  Only a slot whose partition is absent and
+ * that no parameter takes a file from is left empty, with a line in the
+ * log.  A kernel built without FAT mounts none and says which named slots
+ * it left out.
  */
 int
 kern_boot_source_context_mount(
@@ -1559,11 +1562,14 @@ kern_boot_source_context_mount(
 	/* Succeeded: no slot is mounted. */
 	return 0;
 #else
+	struct block_identity identity;
 	struct disk *disk;
 	const char *selector;
 	enum bootfat_type fat_type;
 	unsigned slot;
 	unsigned previous;
+	int absent;
+	int used;
 	int error;
 
 	/* Rejects a missing operand or a context that is published or in use. */
@@ -1586,7 +1592,12 @@ kern_boot_source_context_mount(
 		if (selector == NULL && slot != 0U)
 			continue;
 
-		/* Resolves the selector, the origin selector, or the origin disk. */
+		/* An unnamed slot 0 is what the loader's own selector names, if it gave one. */
+		if (selector == NULL)
+			selector = loader_origin_selector;
+
+		/* Resolves the selector or takes the origin disk, noting a partition that is not there. */
+		absent = 0;
 		if (selector != NULL) {
 			error = kern_boot_source_selector_validate(selector);
 			if (error != 0) {
@@ -1596,32 +1607,39 @@ kern_boot_source_context_mount(
 			}
 
 			error = block_identity_resolve(selector, &disk);
-			if (error != 0) {
-				error = context_fail(context, slot,
-				    KERN_BOOT_SOURCE_FAILURE_RESOLVE, error);
-				return error;
-			}
-		} else if (loader_origin_selector != NULL) {
-			error = kern_boot_source_selector_validate(
-			    loader_origin_selector);
-			if (error != 0) {
-				error = context_fail(context, slot,
-				    KERN_BOOT_SOURCE_FAILURE_SELECTOR, error);
-				return error;
-			}
-
-			error = block_identity_resolve(loader_origin_selector, &disk);
-			if (error != 0) {
-				error = context_fail(context, slot,
-				    KERN_BOOT_SOURCE_FAILURE_RESOLVE, error);
-				return error;
-			}
+			if (error == ENOENT)
+				absent = 1;
 		} else if (loader_origin != NULL) {
 			disk = loader_origin;
 			disk_ref(disk);
+
+			/* An origin known to hold another file system, such as a ramdisk's root, is no boot FAT. */
+			error = block_identity_get(disk, &identity);
+			if (error == 0 &&
+			    (identity.flags & KERN_BLKID_TYPE) != 0U &&
+			    kern_strcmp(identity.type, "vfat") != 0)
+				absent = 1;
+
+			/* An origin that cannot be identified is left to the checks below. */
+			error = 0;
 		} else {
+			absent = 1;
+			error = ENXIO;
+		}
+
+		/* The boot goes on without an absent partition that no parameter takes a file from. */
+		used = slot_used(parameters, slot);
+		if (absent && !used) {
+			disk_release(disk);
+			kern_logf("boot: boot%u (%s) is not found and no parameter uses it; the boot goes on without it\n",
+				  slot,
+				  selector != NULL ? selector : "the loader's partition");
+			continue;
+		}
+
+		if (error != 0) {
 			error = context_fail(context, slot,
-			    KERN_BOOT_SOURCE_FAILURE_RESOLVE, ENXIO);
+			    KERN_BOOT_SOURCE_FAILURE_RESOLVE, error);
 			return error;
 		}
 
@@ -2137,6 +2155,29 @@ context_fail(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/* Tells whether the overlay root, the overlay data or a swap source is a file of a boot slot. */
+static int
+slot_used(
+	const struct kern_boot_parameters *parameters,
+	unsigned slot)
+{
+	struct kern_boot_source_reference reference;
+	const char *value;
+	unsigned key;
+	int error;
+
+	/* Looks at overlay-root= to swap3=, the parameters that take a bootN: file. */
+	for (key = KERN_BOOT_PARAMETER_OVERLAY_ROOT; key <= KERN_BOOT_PARAMETER_SWAP3; key++) {
+		value = kern_boot_parameters_value(parameters, (enum kern_boot_parameter_key)key);
+		error = kern_boot_source_reference_parse(value, &reference);
+		if (error == 0 && reference.slot == slot)
+			return 1;
+	}
+
+	/* No parameter takes a file from the slot. */
 	return 0;
 }
 #endif

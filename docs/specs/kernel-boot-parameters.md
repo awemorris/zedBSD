@@ -134,7 +134,8 @@ quiet, and the `hal_printf probe` line is written with `hal_printf()`, so it is 
 `/dev/NAME` is a name that the kernel resolves itself during boot, before any
 device filesystem exists. UUID, LABEL, PARTUUID and PARTLABEL are matched by
 the kernel's block-identity resolver. A selector that matches nothing is an
-error, and one that matches more than one device is an ambiguity error.
+error, except for a boot slot that nothing uses (section 3), and one that
+matches more than one device is an ambiguity error.
 
 ## 3. Boot filesystem slots
 
@@ -147,6 +148,16 @@ error, and one that matches more than one device is an ambiguity error.
   `boot3` have no implicit value.
 - Two slots that resolve to one partition are an error. A slot must hold a
   FAT16 or FAT32 filesystem.
+- A slot whose partition is not there stops the boot only when
+  `overlay-root=`, `overlay-data=` or a `swapN=` takes a file from it.
+  Otherwise the kernel writes one line to the log, leaves the slot empty and
+  goes on: there is no `/boot/bootN`, and a later `bootN:PATH` is not found.
+  "Not there" means that the selector matches no disk (a kernel without the
+  driver of the disk that holds the loader's FAT is such a case) or, for a
+  slot 0 that neither `boot0=` nor a selector of the loader's names, that the
+  loader's partition is unknown or holds another filesystem. A malformed or
+  ambiguous selector, a disk that cannot be read, a named partition that is
+  not a FAT and a partition named twice always stop the boot.
 - A file reference is `bootN:PATH`, with the path rooted at that filesystem
   (one leading `/` is optional). A reference to an undefined slot is an
   error. An empty path, a `.` or `..` component, a backslash, a control
@@ -159,7 +170,8 @@ error, and one that matches more than one device is an ambiguity error.
   It probes the USB roots and the fixed disks together and waits for up to
   five seconds, only while no disk found so far has a partition with that FAT
   serial. A machine started from an internal disk does not wait for USB
-  storage; one started from a USB stick waits until the stick appears.
+  storage; one started from a USB stick waits until the stick appears. When
+  the wait ends without it, the slot is not there, as above.
 
 ## 4. Root
 
