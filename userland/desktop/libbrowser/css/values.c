@@ -10221,12 +10221,13 @@ values_single(
 				return error;
 
 			/*
-			 * outline-offset, column-width and border-spacing are lengths alone: a calculation with a percentage is
-			 * no value of theirs.
+			 * border-*-width, outline-width, outline-offset, column-width and border-spacing are lengths alone:
+			 * a calculation with a percentage is no value of theirs.
 			 */
 			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH ||
 			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y ||
 			     property == CSS_PROP_CONTAIN_INTRINSIC_WIDTH || property == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT ||
+			     (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH) ||
 			     (property >= CSS_PROP_SCROLL_MARGIN_TOP && property <= CSS_PROP_SCROLL_MARGIN_LEFT)) &&
 			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
 				return EINVAL;
