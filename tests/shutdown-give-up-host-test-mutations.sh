@@ -112,7 +112,7 @@ mutate_disk() {
 }
 
 # mutate_bad ID SUITE FILE PERL-EXPRESSION SCENARIO: applies the expression to
-# the copy of FILE (the limit or the buffer cache), and expects SCENARIO of
+# the copy of FILE (the limit, the shutdown or the buffer cache), and expects SCENARIO of
 # tests/SUITE-bad-sector-host-test.c to fail.
 mutate_bad() {
 	id=$1
@@ -126,7 +126,7 @@ mutate_bad() {
 		survived=$((survived + 1))
 		return
 	fi
-	LIMIT_C=$TREE/$LIMIT BUF=$TREE/$BUF_LAYER \
+	LIMIT_C=$TREE/$LIMIT BUF=$TREE/$BUF_LAYER SHUTDOWN_C=$TREE/$SHUTDOWN \
 	    sh "$ROOT/tests/$suite-bad-sector-host-test.sh" "$WORK/$id" "$scenario" >"$WORK/$id.log" 2>&1
 	if grep -q "^BUILD FAILED" "$WORK/$id.log"; then
 		echo "$id: DID NOT BUILD"
@@ -252,6 +252,16 @@ mutate lines-follow "$LIMIT" 's/\n\tif \(limit->advanced != round_number\)/\n\tl
 # The lines of the whole disk are counted, a neighbour's too.
 mutate_bad lines-of-the-leaf ufs "$BUF_LAYER" 's/if \(buffer->b_block \+ buffer->b_block_count <= start\)\n\t\t\tcontinue;\n\t\tif \(buffer->b_block >= end\)\n\t\t\tcontinue;\n\t\tcount\+\+;/count++;/' \
     lines-of-the-range
+# The last tries of a disk's lines.
+mutate_bad rest-error-kept ufs "$SHUTDOWN" 's/if \(\*lines != 0\)\n\t\treturn error;/if (*lines != 0 || left.flush_error == 0)\n\t\treturn error;/' \
+    line-rest-written
+mutate_bad rest-flush-dropped ufs "$SHUTDOWN" 's/return left\.flush_error;/return left.flush_error * 0;/' \
+    line-rest-flush-last
+mutate_bad rest-count-unsaid ufs "$SHUTDOWN" 's/error != 0 && error != ENXIO && lines != 0/error != 0 \&\& error != ENXIO \&\& lines == 0/' \
+    line-rest-lost
+mutate_bad rest-not-written ufs "$SHUTDOWN" 's/buf_write_left\(disk, SHUTDOWN_LINES_MS, &left\);/left.flush_error = 0;/' \
+    line-rest-written
+
 # The lines on the screen.
 # How long nothing was written is not looked at.
 mutate idle-not-looked-at "$LIMIT" 's/if \(idle >= SHUTDOWN_NOTICE_FIRST_MS\)/if (0)/' \

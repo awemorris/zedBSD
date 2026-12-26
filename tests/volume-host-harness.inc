@@ -131,6 +131,9 @@ static unsigned flushes;
 static unsigned during_flush_number;
 static void (*during_flush)(void);
 
+/* The one flush, by its number, that fails with EIO (0: none). */
+static unsigned flush_fails_number;
+
 /* What happens while the next write is under way (NULL: nothing). */
 static void (*during_write)(void);
 
@@ -145,6 +148,9 @@ static int pages_error;		/* what the page phase answers */
 /* The bytes a failed write says it moved, and the last line that asks for the power to stay on. */
 static size_t fail_bytes;
 static char shutdown_said[512];
+
+/* The last line that says a disk could not be flushed. */
+static char flush_said[256];
 
 /* Whether a sync is to run while the next line about a stop is logged. */
 static int sync_in_log;
@@ -508,6 +514,8 @@ image_submit(
 		error = EROFS;
 	} else if (bio->b_op == BIO_FLUSH) {
 		error = flush_error;
+		if (flush_fails_number != 0 && flushes == flush_fails_number)
+			error = EIO;
 		if (error != 0 && refuse_after_flush)
 			refused = 1;
 	} else if (bio->b_op == BIO_WRITE) {
@@ -806,6 +814,13 @@ kern_logf(
 	if (strstr(format, "do not turn") != NULL) {
 		__builtin_va_start(arguments, format);
 		(void)vsnprintf(shutdown_said, sizeof(shutdown_said), format, arguments);
+		__builtin_va_end(arguments);
+	}
+
+	/* Keeps the last line of a disk that could not be flushed. */
+	if (strstr(format, "could not be flushed") != NULL) {
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(flush_said, sizeof(flush_said), format, arguments);
 		__builtin_va_end(arguments);
 	}
 

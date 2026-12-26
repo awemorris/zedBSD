@@ -111,6 +111,10 @@
  *   lines-dead-30      the same, 30 s a failure
  *   lines-dead-90      the same, 90 s a failure
  *   lines-dead-content  the same for lines of files that fail with EIO
+ *   line-rest-written  one line of five fails 6 times: the last tries write it, and nothing is said
+ *   line-rest-lost     one fails 9 times: it is lost, and the log counts it
+ *   line-rest-flush-dead  every flush fails: the log gives the error and no count
+ *   line-rest-flush-last  only the flush after the last tries fails: the same
  *   lines-of-the-range  the count of a disk's dirty lines leaves a neighbour's out
  *   close-discards-ranges  a journal that goes without a commit writes nothing of its changes
  *   left-slow  slow bad lines ahead of a good one
@@ -235,6 +239,11 @@ static void scenario_lines_dead(void);
 static void scenario_lines_dead_30(void);
 static void scenario_lines_dead_90(void);
 static void scenario_lines_dead_content(void);
+static void scenario_line_rest_written(void);
+static void scenario_line_rest_lost(void);
+static void scenario_line_rest_flush_dead(void);
+static void scenario_line_rest_flush_last(void);
+static void one_bad_line(int fails);
 static void scenario_lines_of_the_range(void);
 static uint64_t spread_line(unsigned n);
 static void leave_bad_lines(unsigned count, uint64_t owner, int times);
@@ -414,6 +423,10 @@ static const struct scenario scenarios[] = {
 	{ "lines-dead-30", scenario_lines_dead_30 },
 	{ "lines-dead-90", scenario_lines_dead_90 },
 	{ "lines-dead-content", scenario_lines_dead_content },
+	{ "line-rest-written", scenario_line_rest_written },
+	{ "line-rest-lost", scenario_line_rest_lost },
+	{ "line-rest-flush-dead", scenario_line_rest_flush_dead },
+	{ "line-rest-flush-last", scenario_line_rest_flush_last },
 	{ "lines-of-the-range", scenario_lines_of_the_range },
 	{ "close-discards-ranges", scenario_close_discards_ranges },
 	{ "left-slow", scenario_left_slow },
@@ -3371,25 +3384,106 @@ lines_given_up(
 static void
 scenario_lines_dead(void)
 {
-	lines_given_up(0, 6000, 6, 67);
+	lines_given_up(0, 6000, 6, 85);
 }
 
 static void
 scenario_lines_dead_30(void)
 {
-	lines_given_up(0, 30000, 2, 95);
+	lines_given_up(0, 30000, 2, 125);
 }
 
 static void
 scenario_lines_dead_90(void)
 {
-	lines_given_up(0, 90000, 1, 180);
+	lines_given_up(0, 90000, 1, 270);
 }
 
 static void
 scenario_lines_dead_content(void)
 {
-	lines_given_up(99, 6000, 4, 75);
+	lines_given_up(99, 6000, 4, 93);
+}
+
+/*
+ * Five lines of metadata, the first failing that many times, 10 s each, and
+ * the shutdown's tries until one passes.
+ */
+static void
+one_bad_line(
+	int fails)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < 5; n++)
+		put_block(spread_line(n), 0, 7);
+	bad(spread_line(0), fails + 1);
+	bad_errno = ETIMEDOUT;
+	fail_cost = kern_ms_to_ticks(10000);
+	(void)shutdown_until_done();
+	printf("flushes %u\n", flushes);
+}
+
+static void
+scenario_line_rest_written(void)
+{
+	unsigned n;
+
+	one_bad_line(6);
+	for (n = 0; n < 5; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(flush_said[0] == '\0');
+}
+
+static void
+scenario_line_rest_lost(void)
+{
+	unsigned n;
+
+	one_bad_line(9);
+	CHECK(image_byte(spread_line(0)) != 7);
+	for (n = 1; n < 5; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(strstr(flush_said, "could not be flushed (error 42); blocks of its cache not written: 1") != NULL);
+}
+
+static void
+scenario_line_rest_flush_dead(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	put_block(spread_line(0), 0, 7);
+	flush_error = EIO;
+	(void)shutdown_until_done();
+	CHECK(strstr(flush_said, "could not be flushed (error 5)") != NULL);
+	CHECK(strstr(flush_said, "blocks of its cache") == NULL);
+}
+
+/*
+ * The same line as line-rest-written.  The volume never flushes here, so the
+ * first flush of the shutdown is the one after the last tries.
+ */
+static void
+scenario_line_rest_flush_last(void)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < 5; n++)
+		put_block(spread_line(n), 0, 7);
+	bad(spread_line(0), 7);
+	bad_errno = ETIMEDOUT;
+	fail_cost = kern_ms_to_ticks(10000);
+	flush_fails_number = flushes + 1U;
+	(void)shutdown_until_done();
+	printf("flushes %u, failed %u\n", flushes, flush_fails_number);
+	for (n = 0; n < 5; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(strstr(flush_said, "could not be flushed (error 5)") != NULL);
+	CHECK(strstr(flush_said, "blocks of its cache") == NULL);
 }
 
 /*
