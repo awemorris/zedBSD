@@ -15,6 +15,8 @@
  * of an instruction, and the last instruction does not run off the end.
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 

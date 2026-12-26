@@ -15,6 +15,8 @@
  * in C structures it does not trace (style, layout, the DOM's names).
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/internal.h"
 
 #include <assert.h>

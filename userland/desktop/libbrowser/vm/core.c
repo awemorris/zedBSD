@@ -6,16 +6,23 @@
  */
 
 /*
- * The calls C code makes on values it holds in slots (vm/core.h), as far as
- * their bodies are not in the files of what they work on (vm/object.c,
- * vm/access.c and vm/function.c).
+ * The calls C code makes on values it holds in slots (vm/core.h) whose work
+ * is done by a file that still takes and gives its values outside slots:
+ * vm/spread.c and vm/promise.c.  The others are in the files of what they
+ * work on.
  *
  * Each reads what it needs from its inputs' slots and hands the values on,
  * so that a result in the slot of an input takes nothing from the call: the
  * slot may be written as soon as the function below has begun.
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/bytecode.h"
+
+/* The two functions below this file, which vm/vm.h declares only to the files without VM_SLOT_API. */
+int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
+int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
 
 /*
  * Calls a function, or constructs with it, with the elements of an array as

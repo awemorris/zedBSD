@@ -39,6 +39,8 @@
  * table holds no pointers, only places among them.
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/internal.h"
 
 #include "base/stats.h"
@@ -146,6 +148,7 @@ static struct vm_shape_entry *shape_table_entry(const struct vm_shape_table *tab
 static int shape_table_put(struct vm_shape_table *table, vm_value key, uint32_t slot, uint32_t attributes);
 static struct vm_shape_table *shape_table_make(struct vm_shape *shape);
 static void shape_table_extend(struct vm_shape *shape, struct vm_shape *added);
+static void shape_root_visit(struct vm_visitor *visitor, void *context);
 static void shape_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void shape_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
@@ -187,7 +190,7 @@ vm_shape_root(
 
 	/* The heap keeps it (and through it every shape) as a root. */
 	heap->root_shape = root;
-	error = vm_heap_add_root_fast(heap, (struct vm_cell **)&heap->root_shape);
+	error = vm_root_add(heap, shape_root_visit, heap, VM_ROOT_FIXED_ONLY);
 	if (error != 0) {
 		heap->root_shape = NULL;
 		return NULL;
@@ -817,6 +820,19 @@ shape_table_extend(
 	table->last = added;
 	table->references++;
 	added->table = table;
+}
+
+/* Visits a heap's root shape, which every other shape of the heap is reached from. */
+static void
+shape_root_visit(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	const struct vm_heap *heap;
+
+	/* A shape stays where it is. */
+	heap = context;
+	vm_visit_fixed(visitor, heap->root_shape);
 }
 
 /* Marks a shape's parent, its key and the shapes its transitions lead to. */
