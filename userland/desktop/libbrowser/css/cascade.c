@@ -14378,8 +14378,8 @@ cascade_scheme_tokens(
 }
 
 /*
- * Keeps the unitless numbers an element's width and height attribute hints give through var(): for an <svg> they are its
- * natural size, which they cannot be as CSS widths.  A side whose value is anything else is left without a number.
+ * Keeps the pixels an element's width and height attribute hints give through var(), from a unitless number or a length in
+ * px: for an <svg> they are its natural size, whatever the CSS widths say.  A side whose var() gives anything else is marked.
  */
 static int
 cascade_svg_sides(
@@ -14397,8 +14397,9 @@ cascade_svg_sides(
 	size_t made;
 	int side;
 	int error;
+	float pixels;
 
-	/* No side has a number until a hint gives one. */
+	/* No side waits for var() until a hint says so. */
 	style->svg_side[0] = 0.0f;
 	style->svg_side[1] = 0.0f;
 
@@ -14424,20 +14425,43 @@ cascade_svg_sides(
 			side = 1;
 		else
 			continue;
-		style->svg_side[side] = 0.0f;
+
+		/* A side that waits for var() has nothing until its value turns out to be a number or a length. */
+		style->svg_side[side] = -1.0f;
 
 		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
 		wb_vector_clear(&tokens);
 		made = 0;
 		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
-		if (error == 0)
-			error = css_parse_property(&parse, CSS_PROP_FLEX_GROW, tokens.items, tokens.count, expanded, &made);
 		if (error == ENOMEM)
 			break;
 
-		/* A value that is no number gives the side none. */
-		if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_NUMBER)
-			style->svg_side[side] = expanded[0].value.number;
+		/* A reference that cannot be substituted gives the side nothing. */
+		if (error != 0) {
+			error = 0;
+			continue;
+		}
+		error = css_parse_property(&parse, CSS_PROP_FLEX_GROW, tokens.items, tokens.count, expanded, &made);
+		if (error == ENOMEM)
+			break;
+
+		/* A number is the pixels. */
+		pixels = 0.0f;
+		if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_NUMBER) {
+			pixels = expanded[0].value.number;
+		} else {
+			/* A value that is no number is read as a length, of which one in pixels counts. */
+			made = 0;
+			error = css_parse_property(&parse, CSS_PROP_WIDTH, tokens.items, tokens.count, expanded, &made);
+			if (error == ENOMEM)
+				break;
+			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX)
+				pixels = expanded[0].value.number;
+		}
+
+		/* Anything else, and a size that is not above nothing, leaves the side marked as given nothing. */
+		if (pixels > 0.0f)
+			style->svg_side[side] = pixels;
 		error = 0;
 	}
 
@@ -14448,7 +14472,7 @@ cascade_svg_sides(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the sides hold the numbers the hints gave. */
+	/* Succeeded: the sides hold the pixels the hints gave. */
 	return 0;
 }
 

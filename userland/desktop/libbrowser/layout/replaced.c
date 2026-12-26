@@ -25,7 +25,7 @@
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
-static int replaced_svg_void(const struct layout_box *box, const char *name);
+static int replaced_svg_void(const struct layout_box *box, int side);
 static int replaced_svg_sides(const struct layout_box *box, layout_unit *width, layout_unit *height);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
@@ -159,7 +159,7 @@ layout_replaced_size(
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 	width_void = 0;
 	if (!width_given && box->style->width.unit == CSS_UNIT_AUTO)
-		width_void = replaced_svg_void(box, sideways ? "height" : "width");
+		width_void = replaced_svg_void(box, sideways ? 1 : 0);
 
 	/* A standalone SVG document's root <svg> without an explicit width fills the viewport. */
 	if (!width_given && box->parent == NULL && replaced_is_svg(box) && containing_width < LAYOUT_MEASURE_ROOM) {
@@ -181,7 +181,7 @@ layout_replaced_size(
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 	height_void = 0;
 	if (!height_given && box->style->height.unit == CSS_UNIT_AUTO)
-		height_void = replaced_svg_void(box, sideways ? "width" : "height");
+		height_void = replaced_svg_void(box, sideways ? 0 : 1);
 
 	/* A standalone SVG document's root <svg> without an explicit height fills the viewport. */
 	if (!height_given && box->parent == NULL && replaced_is_svg(box) && height_definite) {
@@ -694,38 +694,21 @@ replaced_svg_length(
 	return 1;
 }
 
-/* Tells whether an svg's width or height attribute holds a var() reference, which gave its side nothing unless it resolved to a length or a number. */
+/* Tells whether an svg's width or height attribute (side 0 or 1) holds a var() reference, as the cascade found. */
 static int
 replaced_svg_void(
 	const struct layout_box *box,
-	const char *name)
+	int side)
 {
-	static const char lower[] = "var(";
-	const struct dom_element *element;
-	const struct vm_string *text;
-	size_t index;
-	size_t at;
+	int svg;
 
-	/* Only an <svg> has it, by the attribute of that name. */
-	if (!replaced_is_svg(box))
-		return 0;
-	element = (const struct dom_element *)box->node;
-	text = dom_attribute_ascii(element, name);
-	if (text == NULL)
+	/* Only an <svg> has it. */
+	svg = replaced_is_svg(box);
+	if (!svg)
 		return 0;
 
-	/* The name in either case, at any place. */
-	for (index = 0; index + 4U <= text->length; index++) {
-		for (at = 0; at < 4U; at++) {
-			if ((vm_string_at(text, index + at) | (at < 3U ? 0x20U : 0U)) != (uint16_t)lower[at])
-				break;
-		}
-		if (at == 4U)
-			return 1;
-	}
-
-	/* No reference. */
-	return 0;
+	/* Succeeded: the attribute waits for var(), whatever it gave. */
+	return box->style->svg_side[side] != 0.0f;
 }
 
 /*
@@ -745,7 +728,6 @@ replaced_svg_sides(
 	float number;
 	size_t side;
 	int unresolved;
-	int voided;
 
 	/* Each side in turn, in the attributes' order. */
 	unresolved = 0;
@@ -753,22 +735,21 @@ replaced_svg_sides(
 		sides[side] = 0;
 		number = box->style->svg_side[side];
 		if (number > 0.0f) {
-			/* A number is pixels, held within what no page needs. */
+			/* The pixels a var() gave, held within what no page needs. */
 			if (number > 1000000.0f)
 				number = 1000000.0f;
 			sides[side] = layout_from_px(number * box->style->zoom_eff);
 			continue;
 		}
 
-		/* A reference that resolved to a length is the style's own; one that gave nothing leaves the side unresolved. */
+		/* A reference that gave no pixels leaves the side unresolved, unless the style holds a length from it. */
 		physical = box->style;
 		if (box->physical_style != NULL)
 			physical = box->physical_style;
 		length = &physical->width;
 		if (side == 1U)
 			length = &physical->height;
-		voided = replaced_svg_void(box, names[side]);
-		if (voided && length->unit != CSS_UNIT_PX) {
+		if (number < 0.0f && length->unit != CSS_UNIT_PX) {
 			unresolved = 1;
 			continue;
 		}

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks aspect-ratio-only <svg> sizing in min-content/max-content and definite
 # containers, unresolved var() length attributes versus invalid tokens, and the
-# unitless numbers var() gives width and height attributes (the natural size).
+# unitless numbers and px lengths var() gives width and height attributes (the
+# natural size), whatever the style says.
 # Last line: browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-ratio-intrinsic-and-var-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -44,6 +45,9 @@ cat > "$work/page.html" <<'PAGE'
 <div id="v10" style="width:400px;--a:33;zoom:2"><svg height="var(--a)"></svg></div>
 <div id="v11" style="width:200px;--a:33"><svg height="var(--a)" viewBox="0 0 40 20" style="width:60px"></svg></div>
 <div id="v12" style="width:200px;--a:33"><svg height="var(--a)"></svg></div>
+<div id="l1" style="width:200px;--len:20px"><svg height="var(--len)" style="height:auto"></svg></div>
+<div id="l2" style="width:200px;--len:20px"><svg height="var(--len)" viewBox="0 0 40 20" style="height:auto"></svg></div>
+<div id="l3" style="width:200px;--a:33"><svg height="1var(--a)" style="height:auto"></svg></div>
 <script>
 for (const d of document.querySelectorAll('div')) {
 	const r = d.firstElementChild.getBoundingClientRect();
@@ -82,6 +86,9 @@ SVG v9 66.0x33.0
 SVG v10 600.0x66.0
 SVG v11 60.0x30.0
 SVG v12 300.0x33.0
+SVG l1 300.0x20.0
+SVG l2 40.0x20.0
+SVG l3 300.0x150.0
 SVG v12-changed 45.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
