@@ -14402,6 +14402,7 @@ cascade_svg_sides(
 	/* No side waits for var() until a hint says so. */
 	style->svg_side[0] = 0.0f;
 	style->svg_side[1] = 0.0f;
+	style->svg_side_lengths = 0;
 
 	/* The value parser's context: the heap's names, calculations in the scratch arena. */
 	parse.heap = engine->heap;
@@ -14428,6 +14429,7 @@ cascade_svg_sides(
 
 		/* A side that waits for var() has nothing until its value turns out to be a number or a length. */
 		style->svg_side[side] = -1.0f;
+		style->svg_side_lengths &= ~(1 << side);
 
 		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
 		wb_vector_clear(&tokens);
@@ -14455,8 +14457,10 @@ cascade_svg_sides(
 			error = css_parse_property(&parse, CSS_PROP_WIDTH, tokens.items, tokens.count, expanded, &made);
 			if (error == ENOMEM)
 				break;
-			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX)
+			if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_LENGTH && expanded[0].value.unit == CSS_DUNIT_PX) {
 				pixels = expanded[0].value.number;
+				style->svg_side_lengths |= 1 << side;
+			}
 		}
 
 		/* Anything else, and a size that is not above nothing, leaves the side marked as given nothing. */

@@ -25,6 +25,7 @@
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
+static float replaced_svg_side(const struct layout_box *box, int side);
 static int replaced_svg_void(const struct layout_box *box, int side);
 static int replaced_svg_sides(const struct layout_box *box, layout_unit *width, layout_unit *height);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
@@ -73,6 +74,8 @@ layout_replaced_size(
 	int pages;
 	int svg;
 	int svg_numbers;
+	float var_width;
+	float var_height;
 	int svg_given;
 	int svg_fills;
 	layout_unit svg_width;
@@ -199,8 +202,12 @@ layout_replaced_size(
 	svg_numbers = 0;
 	svg_fills = 0;
 	svg = replaced_is_svg(box);
-	if (svg && (box->style->svg_side[0] > 0.0f || box->style->svg_side[1] > 0.0f)) {
-		svg_numbers = 1;
+	if (svg) {
+		var_width = replaced_svg_side(box, 0);
+		var_height = replaced_svg_side(box, 1);
+		svg_numbers = var_width > 0.0f || var_height > 0.0f;
+	}
+	if (svg_numbers) {
 		svg_given = replaced_svg_sides(box, &svg_width, &svg_height);
 		if (!svg_given)
 			svg_fills = layout_replaced_fills(box);
@@ -694,12 +701,47 @@ replaced_svg_length(
 	return 1;
 }
 
+/*
+ * Gives what a var() gave an svg's width or height attribute (side 0 or 1) as css_style.svg_side says it, but nothing for a
+ * length the style itself holds: that one is a CSS size like any other attribute's.
+ */
+static float
+replaced_svg_side(
+	const struct layout_box *box,
+	int side)
+{
+	const struct css_style *physical;
+	const struct css_length *length;
+	float value;
+	int from_length;
+
+	/* A number, nothing and no var() are what they are. */
+	value = box->style->svg_side[side];
+	from_length = box->style->svg_side_lengths & (1 << side);
+	if (value <= 0.0f || from_length == 0)
+		return value;
+
+	/* The attribute's side of the style, which in a vertical domain's logical coordinates is the physical one. */
+	physical = box->style;
+	if (box->physical_style != NULL)
+		physical = box->physical_style;
+	length = &physical->width;
+	if (side == 1)
+		length = &physical->height;
+	if (length->unit == CSS_UNIT_PX)
+		return 0.0f;
+
+	/* Succeeded: an overridden length is still the attribute's own size. */
+	return value;
+}
+
 /* Tells whether an svg's width or height attribute (side 0 or 1) holds a var() reference, as the cascade found. */
 static int
 replaced_svg_void(
 	const struct layout_box *box,
 	int side)
 {
+	float value;
 	int svg;
 
 	/* Only an <svg> has it. */
@@ -708,7 +750,8 @@ replaced_svg_void(
 		return 0;
 
 	/* Succeeded: the attribute waits for var(), whatever it gave. */
-	return box->style->svg_side[side] != 0.0f;
+	value = replaced_svg_side(box, side);
+	return value != 0.0f;
 }
 
 /*
@@ -733,7 +776,7 @@ replaced_svg_sides(
 	unresolved = 0;
 	for (side = 0; side < 2U; side++) {
 		sides[side] = 0;
-		number = box->style->svg_side[side];
+		number = replaced_svg_side(box, (int)side);
 		if (number > 0.0f) {
 			/* The pixels a var() gave, held within what no page needs. */
 			if (number > 1000000.0f)
@@ -874,6 +917,8 @@ layout_replaced_fills(
 	layout_unit svg_height;
 	int svg;
 	int svg_given;
+	float var_width;
+	float var_height;
 
 	/* Only a replaced box that is no control. */
 	if (!box->replaced || box->control != DOM_CONTROL_NONE)
@@ -881,10 +926,14 @@ layout_replaced_fills(
 
 	/* An svg whose attributes give it a natural size through var() has one. */
 	svg = replaced_is_svg(box);
-	if (svg && (box->style->svg_side[0] > 0.0f || box->style->svg_side[1] > 0.0f)) {
-		svg_given = replaced_svg_sides(box, &svg_width, &svg_height);
-		if (svg_given)
-			return 0;
+	if (svg) {
+		var_width = replaced_svg_side(box, 0);
+		var_height = replaced_svg_side(box, 1);
+		if (var_width > 0.0f || var_height > 0.0f) {
+			svg_given = replaced_svg_sides(box, &svg_width, &svg_height);
+			if (svg_given)
+				return 0;
+		}
 	}
 
 	/* The ratio of a picture's viewBox, or an svg's own aspect-ratio with no natural size. */

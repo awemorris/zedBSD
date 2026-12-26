@@ -2162,6 +2162,8 @@ struct css_style {
 	 * its natural size: 0 for an attribute with no var(), negative for one whose var() gave no such value (not inherited).
 	 */
 	float svg_side[2];
+	/* Which of those came from a length (1 << side): the style holds such a length itself where nothing overrides the hint. */
+	int svg_side_lengths;
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
