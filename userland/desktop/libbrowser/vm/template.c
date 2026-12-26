@@ -24,6 +24,8 @@
  * runs, so a reader needs no reference count.
  */
 
+#define VM_SLOT_API 1
+
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 
@@ -129,8 +131,9 @@ struct vm_template {
  * The cells a heap has made for the strings and the BigInts of a template,
  * by their numbers (string_count and bigint_count of them), so that a cell
  * the template holds twice is one cell of the heap.  The arrays keep the
- * cells' addresses while later cells are made, so a tracer marks them by
- * value (no collection moves them meanwhile).
+ * cells' addresses while later cells are made, so each collection is told of
+ * the cells by their addresses, which keeps them where they are
+ * (template_memo_visit).
  */
 struct template_memo {
 	struct vm_string **strings;
@@ -206,7 +209,7 @@ static struct vm_code *template_code_cell(struct vm_heap *heap, const struct tem
 static struct vm_string *template_string_cell(struct vm_heap *heap, const struct vm_template *template, struct template_memo *memo, uint32_t index);
 static struct vm_bigint *template_bigint_cell(struct vm_heap *heap, const struct vm_template *template, struct template_memo *memo, uint32_t index);
 static int template_fill_cell(struct vm_heap *heap, const struct vm_template *template, struct vm_code **made, struct template_memo *memo, uint32_t index);
-static void template_memo_trace(struct vm_heap *heap, void *context);
+static void template_memo_visit(struct vm_visitor *visitor, void *context);
 
 /*
  * Finds the template published under a key.
@@ -332,7 +335,8 @@ vm_template_instantiate(
 {
 	struct vm_code **made;
 	struct template_memo memo;
-	struct vm_cell *root;
+	vm_value root;
+	size_t mark;
 	uint32_t index;
 	int error;
 
@@ -363,22 +367,16 @@ vm_template_instantiate(
 		free(made);
 		return ENOMEM;
 	}
-	root = &made[0]->cell;
-	error = vm_heap_add_root_fast(heap, &root);
+	error = vm_root_add(heap, template_memo_visit, &memo, VM_ROOT_FIXED_ONLY);
 	if (error != 0) {
 		free(memo.strings);
 		free(memo.bigints);
 		free(made);
 		return error;
 	}
-	error = vm_heap_add_tracer_fast(heap, template_memo_trace, &memo);
-	if (error != 0) {
-		vm_heap_remove_root_fast(heap, &root);
-		free(memo.strings);
-		free(memo.bigints);
-		free(made);
-		return error;
-	}
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &root);
+	vm_keep(&root, made[0]);
 
 	/*
 	 * Fills each code unit, in the order of the template, so that a cell
@@ -388,8 +386,8 @@ vm_template_instantiate(
 	error = 0;
 	for (index = 0; error == 0 && index < template->code_count; index++)
 		error = template_fill_cell(heap, template, made, &memo, index);
-	vm_heap_remove_tracer_fast(heap, template_memo_trace, &memo);
-	vm_heap_remove_root_fast(heap, &root);
+	vm_pin_leave(heap, mark);
+	vm_root_remove(heap, template_memo_visit, &memo);
 
 	/* Reports a code unit or a string the heap could not make. */
 	if (error != 0) {
@@ -975,10 +973,10 @@ template_code_cell(
 	return made;
 }
 
-/* Marks the cells the memo keeps by value: they stay where they are while the memo has their addresses. */
+/* Visits the cells the memo keeps by their addresses: none of them is moved while the memo has it. */
 static void
-template_memo_trace(
-	struct vm_heap *heap,
+template_memo_visit(
+	struct vm_visitor *visitor,
 	void *context)
 {
 	const struct template_memo *memo;
@@ -988,11 +986,11 @@ template_memo_trace(
 	memo = context;
 	for (index = 0; index < memo->string_count; index++) {
 		if (memo->strings[index] != NULL)
-			vm_heap_mark(heap, &memo->strings[index]->cell);
+			vm_visit_fixed(visitor, memo->strings[index]);
 	}
 	for (index = 0; index < memo->bigint_count; index++) {
 		if (memo->bigints[index] != NULL)
-			vm_heap_mark(heap, &memo->bigints[index]->cell);
+			vm_visit_fixed(visitor, memo->bigints[index]);
 	}
 }
 
@@ -1095,7 +1093,7 @@ template_fill_cell(
 		vm_heap_barrier(heap, &target->cell, string);
 	}
 
-	/* The constants, each with its barrier before the next allocation (the unit may be older than the cells made for it). */
+	/* The constants, the collector told of each before the next allocation (the unit may be older than the cells made for it). */
 	for (constant = 0; constant < source->constant_count; constant++) {
 		/* A number, undefined, null or a boolean is the same in every heap. */
 		if (source->constants[constant].kind == TEMPLATE_VALUE) {
@@ -1108,8 +1106,7 @@ template_fill_cell(
 			string = template_string_cell(heap, template, memo, source->constants[constant].index);
 			if (string == NULL)
 				return ENOMEM;
-			target->constants[constant] = vm_value_cell(string);
-			vm_heap_barrier(heap, &target->cell, string);
+			vm_write(heap, target, &target->constants[constant], vm_value_cell(string));
 			continue;
 		}
 
@@ -1118,8 +1115,7 @@ template_fill_cell(
 			big = template_bigint_cell(heap, template, memo, source->constants[constant].index);
 			if (big == NULL)
 				return ENOMEM;
-			target->constants[constant] = vm_value_cell(big);
-			vm_heap_barrier(heap, &target->cell, big);
+			vm_write(heap, target, &target->constants[constant], vm_value_cell(big));
 			continue;
 		}
 
@@ -1130,8 +1126,7 @@ template_fill_cell(
 			if (made[child] == NULL)
 				return ENOMEM;
 		}
-		target->constants[constant] = vm_value_cell(made[child]);
-		vm_heap_barrier(heap, &target->cell, made[child]);
+		vm_write(heap, target, &target->constants[constant], vm_value_cell(made[child]));
 	}
 
 	/* Succeeded: the unit is filled. */

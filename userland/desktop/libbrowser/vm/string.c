@@ -45,11 +45,23 @@
  *      a concatenation made once wastes nothing); from there on it is twice
  *      the length, so a string built by appending copies its characters a
  *      constant number of times in all.
+ *
+ * A string the script made, and a buffer, may be moved by a collection.  A
+ * function here that makes one takes the strings it reads as values, keeps
+ * them in slots (vm_pin_) while it allocates, and finds their characters
+ * afterwards; one that takes a struct vm_text * makes no cell that moves.
+ * The functions on a struct vm_string * only read, or give a string that
+ * stays where it is.
  */
+
+/* vm_string_tenure, which this file has, is of the older functions. */
+#define VM_SLOT_API 1
+#define VM_SLOT_API_OLDER 1
 
 #include "vm/internal.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <string.h>
 
 /* The longest string, in units (lengths are 32-bit and JavaScript caps them lower). */
@@ -63,16 +75,18 @@
 
 static int string_fits_latin1(const uint16_t *units, size_t length);
 static void string_trace(struct vm_heap *heap, struct vm_cell *cell);
-static struct vm_string *string_concat_flat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length, int is_wide);
-static struct vm_string *string_concat_in_place(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length);
-static struct vm_string *string_concat_buffered(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right, size_t length, int is_wide, unsigned generation);
+static void string_fill_units(struct vm_string *string, const uint16_t *units, size_t length);
+static int string_concat_flat(struct vm_heap *heap, vm_value left, vm_value right, size_t length, int is_wide, vm_value *result);
+static int string_concat_in_place(struct vm_heap *heap, vm_value left, vm_value right, size_t length, vm_value *result);
+static int string_concat_buffered(struct vm_heap *heap, vm_value left, vm_value right, size_t length, int is_wide, unsigned generation, vm_value *result);
 static struct vm_string_buffer *string_buffer_alloc(struct vm_heap *heap, size_t capacity, size_t unit_size);
-static struct vm_string *string_copy_as_old(struct vm_heap *heap, const struct vm_string *string);
-static void string_copy_units(void *destination, int destination_wide, const struct vm_string *source);
-static const void *string_characters(const struct vm_string *string);
-static PORTABLE_ALWAYS_INLINE struct vm_string *string_alloc(struct vm_heap *heap, size_t length, int wide, int old);
-static PORTABLE_ALWAYS_INLINE struct vm_string *string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length, int old);
-static PORTABLE_ALWAYS_INLINE struct vm_string *string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length, int old);
+static struct vm_string_buffer *string_buffer_of(const struct vm_text *text);
+static struct vm_string *string_copy_as_old(struct vm_heap *heap, const struct vm_text *text);
+static void string_copy_units(void *destination, int destination_wide, const struct vm_text *source);
+static const void *string_characters(const struct vm_text *text);
+static PORTABLE_ALWAYS_INLINE struct vm_string *string_alloc(struct vm_heap *heap, size_t length, int wide);
+static PORTABLE_ALWAYS_INLINE struct vm_string *string_alloc_fixed(struct vm_heap *heap, size_t length, int wide);
+static PORTABLE_ALWAYS_INLINE size_t string_size(size_t length, int wide);
 
 /*
  * The type of every string cell: a string owns nothing outside its cell,
@@ -96,16 +110,28 @@ static const struct vm_cell_type string_buffer_type = {
 };
 
 /*
- * Makes a string of length Latin-1 bytes.
+ * Makes a string of length Latin-1 bytes, which are in no string that may
+ * be moved.
  */
-struct vm_string *
-vm_string_from_latin1(
+int
+vm_string_new_latin1(
 	struct vm_heap *heap,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	vm_value *result)
 {
-	/* A string like any other cell. */
-	return string_from_latin1(heap, bytes, length, 0);
+	struct vm_string *string;
+
+	/* Allocates a narrow string and copies the bytes. */
+	string = string_alloc(heap, length, 0);
+	if (string == NULL)
+		return ENOMEM;
+	if (length != 0)
+		memcpy(vm_string_latin1_mutable(string), bytes, length);
+	*result = vm_value_cell(string);
+
+	/* Succeeded: the string holds the bytes. */
+	return 0;
 }
 
 /* Makes a string of Latin-1 bytes among the old cells (one that becomes an atom). */
@@ -115,47 +141,10 @@ vm_string_from_latin1_old(
 	const unsigned char *bytes,
 	size_t length)
 {
-	/* A string that is never young. */
-	return string_from_latin1(heap, bytes, length, 1);
-}
-
-/*
- * Makes a string of length UTF-16 units, narrowed to Latin-1 when every
- * unit is below 256.
- */
-struct vm_string *
-vm_string_from_units(
-	struct vm_heap *heap,
-	const uint16_t *units,
-	size_t length)
-{
-	/* A string like any other cell. */
-	return string_from_units(heap, units, length, 0);
-}
-
-/* Makes a string of UTF-16 units among the old cells (one that becomes an atom). */
-struct vm_string *
-vm_string_from_units_old(
-	struct vm_heap *heap,
-	const uint16_t *units,
-	size_t length)
-{
-	/* A string that is never young. */
-	return string_from_units(heap, units, length, 1);
-}
-
-/* Makes a string of Latin-1 bytes, among the old cells when old is set. */
-static PORTABLE_ALWAYS_INLINE struct vm_string *
-string_from_latin1(
-	struct vm_heap *heap,
-	const unsigned char *bytes,
-	size_t length,
-	int old)
-{
 	struct vm_string *string;
 
-	/* Allocates a narrow string and copies the bytes. */
-	string = string_alloc(heap, length, 0, old);
+	/* Allocates a narrow string that is never young and copies the bytes. */
+	string = string_alloc_fixed(heap, length, 0);
 	if (string == NULL)
 		return NULL;
 	if (length != 0)
@@ -165,67 +154,99 @@ string_from_latin1(
 	return string;
 }
 
-/* Makes a string of UTF-16 units (narrowed when they all fit a byte), among the old cells when old is set. */
-static PORTABLE_ALWAYS_INLINE struct vm_string *
-string_from_units(
+/*
+ * Makes a string of length UTF-16 units, narrowed to Latin-1 when every
+ * unit is below 256.  The units are in no string that may be moved.
+ */
+int
+vm_string_new_units(
 	struct vm_heap *heap,
 	const uint16_t *units,
 	size_t length,
-	int old)
+	vm_value *result)
 {
 	struct vm_string *string;
-	unsigned char *narrow;
-	size_t index;
 	int fits;
 
 	/* Allocates the narrow form when the units allow it. */
 	fits = string_fits_latin1(units, length);
-	string = string_alloc(heap, length, !fits, old);
+	string = string_alloc(heap, length, !fits);
+	if (string == NULL)
+		return ENOMEM;
+	string_fill_units(string, units, length);
+	*result = vm_value_cell(string);
+
+	/* Succeeded: the string holds the units. */
+	return 0;
+}
+
+/* Makes a string of UTF-16 units among the old cells (one that becomes an atom). */
+struct vm_string *
+vm_string_from_units_old(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	struct vm_string *string;
+	int fits;
+
+	/* Allocates the narrow form when the units allow it, never young. */
+	fits = string_fits_latin1(units, length);
+	string = string_alloc_fixed(heap, length, !fits);
 	if (string == NULL)
 		return NULL;
-
-	/* Copies the units, narrowing each to a byte in the narrow form. */
-	if (fits) {
-		narrow = vm_string_latin1_mutable(string);
-		for (index = 0; index < length; index++)
-			narrow[index] = (unsigned char)units[index];
-	} else {
-		memcpy(vm_string_units_mutable(string), units, length * sizeof(*units));
-	}
+	string_fill_units(string, units, length);
 
 	/* Succeeded: the string holds the units. */
 	return string;
 }
 
+/* Copies units into a string that was just made for them, each to a byte when it is narrow. */
+static void
+string_fill_units(
+	struct vm_string *string,
+	const uint16_t *units,
+	size_t length)
+{
+	unsigned char *narrow;
+	size_t index;
+
+	/* A wide string has the units as they are. */
+	if ((string->flags & VM_STRING_WIDE) != 0) {
+		memcpy(vm_string_units_mutable(string), units, length * sizeof(*units));
+		return;
+	}
+
+	/* A narrow one has the low byte of each, which is all of it. */
+	narrow = vm_string_latin1_mutable(string);
+	for (index = 0; index < length; index++)
+		narrow[index] = (unsigned char)units[index];
+}
+
 /*
  * Makes a string from UTF-8 bytes (malformed sequences become U+FFFD).
  */
-struct vm_string *
-vm_string_from_utf8(
+int
+vm_string_new_utf8(
 	struct vm_heap *heap,
 	const char *bytes,
-	size_t length)
+	size_t length,
+	vm_value *result)
 {
-	struct vm_string *string;
 	struct wb_units units;
 	int error;
 
-	/* Decodes the bytes into UTF-16. */
+	/* Decodes the bytes into UTF-16, and makes the string from the units. */
 	wb_units_init(&units);
 	error = wb_utf8_to_units((const unsigned char *)bytes, length, &units);
-	if (error != 0) {
-		wb_units_release(&units);
-		return NULL;
-	}
-
-	/* Makes the string from the units and frees them. */
-	string = vm_string_from_units(heap, units.data, units.length);
+	if (error == 0)
+		error = vm_string_new_units(heap, units.data, units.length, result);
 	wb_units_release(&units);
-	if (string == NULL)
-		return NULL;
+	if (error != 0)
+		return ENOMEM;
 
 	/* Succeeded: the string holds the decoded text. */
-	return string;
+	return 0;
 }
 
 /*
@@ -249,88 +270,107 @@ vm_string_from_utf8(
  *     a concatenation made once costs only the headers, and the next append
  *     is the one that makes room.
  */
-struct vm_string *
-vm_string_concat(
+int
+vm_string_new_concat(
 	struct vm_heap *heap,
-	const struct vm_string *left,
-	const struct vm_string *right)
+	vm_value left,
+	vm_value right,
+	vm_value *result)
 {
-	const struct vm_string_buffered *buffered;
-	struct vm_string_buffer *buffer;
-	struct vm_string *result;
+	const struct vm_text *left_text;
+	const struct vm_text *right_text;
+	const struct vm_string_buffer *buffer;
 	unsigned generation;
 	size_t length;
 	int is_wide;
+	int error;
 
 	/* Refuses a result longer than a string may be. */
-	length = (size_t)left->length + right->length;
+	left_text = vm_text_of(left);
+	right_text = vm_text_of(right);
+	length = (size_t)left_text->string.length + right_text->string.length;
 	if (length > STRING_MAX_LENGTH)
-		return NULL;
+		return ENOMEM;
 
 	/* An empty side leaves the other string as the result. */
-	if (right->length == 0)
-		return (struct vm_string *)(uintptr_t)left;
-	if (left->length == 0)
-		return (struct vm_string *)(uintptr_t)right;
+	if (right_text->string.length == 0) {
+		*result = left;
+		return 0;
+	}
+	if (left_text->string.length == 0) {
+		*result = right;
+		return 0;
+	}
 
 	/* The result is wide when either side is. */
 	is_wide = 0;
-	if ((left->flags & VM_STRING_WIDE) != 0 || (right->flags & VM_STRING_WIDE) != 0)
+	if (((left_text->string.flags | right_text->string.flags) & VM_STRING_WIDE) != 0)
 		is_wide = 1;
 
 	/* A string that was made from a buffer: appends in place or into a bigger buffer when it is the buffer's last. */
-	if ((left->flags & VM_STRING_BUFFERED) != 0) {
-		buffered = (const struct vm_string_buffered *)left;
-		buffer = buffered->buffer;
-		if (left->length != buffer->used || buffer->grown != 0U)
-			return string_concat_flat(heap, left, right, length, is_wide);
-		if (length <= buffer->capacity && (is_wide == 0 || (left->flags & VM_STRING_WIDE) != 0))
-			return string_concat_in_place(heap, left, right, length);
+	if ((left_text->string.flags & VM_STRING_BUFFERED) != 0) {
+		buffer = string_buffer_of(left_text);
+		if (left_text->string.length != buffer->used || buffer->grown != 0U) {
+			error = string_concat_flat(heap, left, right, length, is_wide, result);
+			return error;
+		}
+		if (length <= buffer->capacity && (is_wide == 0 || (left_text->string.flags & VM_STRING_WIDE) != 0)) {
+			error = string_concat_in_place(heap, left, right, length, result);
+			return error;
+		}
 
-		/* Makes the next buffer; only when it exists is this one marked grown (the mark is written after the allocations, which may collect). */
+		/* The next buffer, a generation on. */
 		generation = buffer->generation + 1U;
 		if (generation > STRING_GROWTH_EXACT)
 			generation = STRING_GROWTH_EXACT;
-		result = string_concat_buffered(heap, left, right, length, is_wide, generation);
-		if (result != NULL)
-			buffer->grown = 1U;
-		return result;
+		error = string_concat_buffered(heap, left, right, length, is_wide, generation, result);
+		return error;
 	}
 
-	/* A long result starts a buffer (with the room its heap cell has anyway). */
-	if (length >= STRING_BUFFER_MIN)
-		return string_concat_buffered(heap, left, right, length, is_wide, 0U);
-
-	/* A short result is an ordinary string. */
-	return string_concat_flat(heap, left, right, length, is_wide);
+	/* A long result starts a buffer (with the room its heap cell has anyway); a short one is an ordinary string. */
+	if (length >= STRING_BUFFER_MIN) {
+		error = string_concat_buffered(heap, left, right, length, is_wide, 0U, result);
+	} else {
+		error = string_concat_flat(heap, left, right, length, is_wide, result);
+	}
+	return error;
 }
 
 /* Makes an ordinary string of left followed by right. */
-static struct vm_string *
+static int
 string_concat_flat(
 	struct vm_heap *heap,
-	const struct vm_string *left,
-	const struct vm_string *right,
+	vm_value left,
+	vm_value right,
 	size_t length,
-	int is_wide)
+	int is_wide,
+	vm_value *result)
 {
+	const struct vm_text *left_text;
 	struct vm_string *string;
 	unsigned char *characters;
 	size_t unit_size;
+	size_t mark;
 
-	/* Allocates the string. */
-	string = vm_string_alloc(heap, length, is_wide);
+	/* Allocates the string, which may move the two. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &left);
+	vm_pin_argument(heap, &right);
+	string = string_alloc(heap, length, is_wide);
+	vm_pin_leave(heap, mark);
 	if (string == NULL)
-		return NULL;
+		return ENOMEM;
 
 	/* Copies each side, widening a narrow one when the result is wide. */
 	unit_size = is_wide ? 2U : 1U;
 	characters = (unsigned char *)(string + 1);
-	string_copy_units(characters, is_wide, left);
-	string_copy_units(characters + (size_t)left->length * unit_size, is_wide, right);
+	left_text = vm_text_of(left);
+	string_copy_units(characters, is_wide, left_text);
+	string_copy_units(characters + (size_t)left_text->string.length * unit_size, is_wide, vm_text_of(right));
+	*result = vm_value_cell(string);
 
 	/* Succeeded: the string holds both sides. */
-	return string;
+	return 0;
 }
 
 /*
@@ -338,64 +378,73 @@ string_concat_flat(
  * buffer itself.  The header is allocated first, so that a failure leaves
  * the buffer as it was.
  */
-static struct vm_string *
+static int
 string_concat_in_place(
 	struct vm_heap *heap,
-	const struct vm_string *left,
-	const struct vm_string *right,
-	size_t length)
+	vm_value left,
+	vm_value right,
+	size_t length,
+	vm_value *result)
 {
-	const struct vm_string_buffered *buffered;
 	struct vm_string_buffered *header;
 	struct vm_string_buffer *buffer;
 	unsigned char *characters;
 	size_t unit_size;
+	size_t mark;
 	int is_wide;
 
-	/* The header, which may collect: the buffer stays reachable through left, which the caller holds. */
-	buffered = (const struct vm_string_buffered *)left;
-	buffer = buffered->buffer;
-	is_wide = (left->flags & VM_STRING_WIDE) != 0;
+	/* The header, which may collect: the buffer stays through left, and may be elsewhere afterwards. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &left);
+	vm_pin_argument(heap, &right);
 	header = vm_heap_alloc(heap, &vm_string_type, sizeof(*header));
+	vm_pin_leave(heap, mark);
 	if (header == NULL)
-		return NULL;
+		return ENOMEM;
 
 	/* Writes right after the used units (it may be left itself or a prefix of the buffer: those units do not move). */
+	buffer = string_buffer_of(vm_text_of(left));
+	is_wide = vm_text_wide(vm_text_of(left));
 	unit_size = is_wide ? 2U : 1U;
 	characters = (unsigned char *)(buffer + 1);
-	string_copy_units(characters + (size_t)buffer->used * unit_size, is_wide, right);
+	string_copy_units(characters + (size_t)buffer->used * unit_size, is_wide, vm_text_of(right));
 	buffer->used = (uint32_t)length;
 
 	/* The header is the string of the longer prefix. */
 	header->string.length = (uint32_t)length;
 	header->string.flags = VM_STRING_BUFFERED | (is_wide ? VM_STRING_WIDE : 0U);
 	header->buffer = buffer;
+	*result = vm_value_cell(header);
 
 	/* Succeeded: the string holds both sides. */
-	return &header->string;
+	return 0;
 }
 
 /*
  * Makes the string of left followed by right in a new buffer whose
  * generation is given.  Its room is length units, or twice as many from
  * STRING_GROWTH_EXACT on (falling back to length when the heap cannot give
- * that much), and then as many units as its heap cell holds anyway.
+ * that much), and then as many units as its heap cell holds anyway.  The
+ * buffer left is in, if any, is marked grown.
  */
-static struct vm_string *
+static int
 string_concat_buffered(
 	struct vm_heap *heap,
-	const struct vm_string *left,
-	const struct vm_string *right,
+	vm_value left,
+	vm_value right,
 	size_t length,
 	int is_wide,
-	unsigned generation)
+	unsigned generation,
+	vm_value *result)
 {
+	const struct vm_text *left_text;
 	struct vm_string_buffered *header;
 	struct vm_string_buffer *buffer;
-	struct vm_cell *guard;
 	unsigned char *characters;
+	vm_value made;
 	size_t capacity;
 	size_t unit_size;
+	size_t mark;
 
 	/* The capacity: twice the length from the last generation on (still a string's length), else the length. */
 	unit_size = is_wide ? 2U : 1U;
@@ -407,42 +456,53 @@ string_concat_buffered(
 	}
 
 	/* The buffer, with all the room its heap cell has; when the larger one cannot be had, the exact one. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &left);
+	vm_pin_argument(heap, &right);
+	vm_pin_local(heap, &made);
 	buffer = string_buffer_alloc(heap, capacity, unit_size);
 	if (buffer == NULL && capacity > length) {
 		capacity = length;
 		buffer = string_buffer_alloc(heap, capacity, unit_size);
 	}
-	if (buffer == NULL)
-		return NULL;
+	if (buffer == NULL) {
+		vm_pin_leave(heap, mark);
+		return ENOMEM;
+	}
 	capacity = (vm_heap_cell_size(sizeof(*buffer) + capacity * unit_size) - sizeof(*buffer)) / unit_size;
 	if (capacity > STRING_MAX_LENGTH)
 		capacity = STRING_MAX_LENGTH;
 
-	/* Keeps the buffer while the header is allocated (that may collect, and the buffer is in no cell yet). */
-	guard = &buffer->cell;
-	if (vm_heap_add_root_fast(heap, &guard) != 0)
-		return NULL;
+	/* The header, while a slot has the buffer, which is in no cell yet. */
+	made = vm_value_cell(buffer);
 	header = vm_heap_alloc(heap, &vm_string_type, sizeof(*header));
-	vm_heap_remove_root_fast(heap, &guard);
+	vm_pin_leave(heap, mark);
 	if (header == NULL)
-		return NULL;
+		return ENOMEM;
 
 	/* Fills the buffer with both sides, widening a narrow one when the result is wide. */
+	buffer = (struct vm_string_buffer *)(void *)vm_value_as_cell(made);
 	characters = (unsigned char *)(buffer + 1);
-	string_copy_units(characters, is_wide, left);
-	string_copy_units(characters + (size_t)left->length * unit_size, is_wide, right);
+	left_text = vm_text_of(left);
+	string_copy_units(characters, is_wide, left_text);
+	string_copy_units(characters + (size_t)left_text->string.length * unit_size, is_wide, vm_text_of(right));
 	buffer->capacity = (uint32_t)capacity;
 	buffer->used = (uint32_t)length;
 	buffer->generation = (uint16_t)generation;
 	buffer->grown = 0U;
 
+	/* Only now that the new buffer has its string is the one before it marked grown. */
+	if ((left_text->string.flags & VM_STRING_BUFFERED) != 0)
+		string_buffer_of(left_text)->grown = 1U;
+
 	/* The header is the string of the whole buffer. */
 	header->string.length = (uint32_t)length;
 	header->string.flags = VM_STRING_BUFFERED | (is_wide ? VM_STRING_WIDE : 0U);
 	header->buffer = buffer;
+	*result = vm_value_cell(header);
 
 	/* Succeeded: the string holds both sides. */
-	return &header->string;
+	return 0;
 }
 
 /* Allocates a buffer cell with room for capacity units. */
@@ -455,6 +515,15 @@ string_buffer_alloc(
 	return vm_heap_alloc(heap, &string_buffer_type, sizeof(struct vm_string_buffer) + capacity * unit_size);
 }
 
+/* Finds the buffer of a string that has one (VM_STRING_BUFFERED), good until the next call that may collect. */
+static struct vm_string_buffer *
+string_buffer_of(
+	const struct vm_text *text)
+{
+	/* The header of such a string goes on with the buffer's address. */
+	return ((const struct vm_string_buffered *)(const void *)text)->buffer;
+}
+
 /*
  * Copies a string's characters to destination in the form of destination
  * (wide units when destination_wide, else bytes); a narrow source is widened
@@ -464,53 +533,53 @@ static void
 string_copy_units(
 	void *destination,
 	int destination_wide,
-	const struct vm_string *source)
+	const struct vm_text *source)
 {
 	const unsigned char *narrow;
 	uint16_t *wide;
 	size_t index;
 
 	/* Wide to wide, and narrow to narrow, are plain copies. */
-	if ((source->flags & VM_STRING_WIDE) != 0) {
+	if ((source->string.flags & VM_STRING_WIDE) != 0) {
 		assert(destination_wide);
-		memcpy(destination, string_characters(source), (size_t)source->length * sizeof(uint16_t));
+		memcpy(destination, string_characters(source), (size_t)source->string.length * sizeof(uint16_t));
 		return;
 	}
 	if (!destination_wide) {
-		memcpy(destination, string_characters(source), source->length);
+		memcpy(destination, string_characters(source), source->string.length);
 		return;
 	}
 
 	/* Narrow to wide widens each byte. */
 	narrow = string_characters(source);
 	wide = destination;
-	for (index = 0; index < source->length; index++)
+	for (index = 0; index < source->string.length; index++)
 		wide[index] = narrow[index];
 }
 
 /*
  * Copies a string into an ordinary one among the old cells, in its form, with
- * its hash when that is known (allocating may collect; the caller keeps the
- * source).  Returns NULL without memory.
+ * its hash when that is known.  It makes no cell that moves.  Returns NULL
+ * without memory.
  */
 static struct vm_string *
 string_copy_as_old(
 	struct vm_heap *heap,
-	const struct vm_string *string)
+	const struct vm_text *text)
 {
 	struct vm_string *copy;
 	int wide;
 
 	/* The copy, in the source's form. */
-	wide = (string->flags & VM_STRING_WIDE) != 0;
-	copy = string_alloc(heap, string->length, wide, 1);
+	wide = (text->string.flags & VM_STRING_WIDE) != 0;
+	copy = string_alloc_fixed(heap, text->string.length, wide);
 	if (copy == NULL)
 		return NULL;
-	string_copy_units(copy + 1, wide, string);
+	string_copy_units(copy + 1, wide, text);
 
 	/* The hash goes along when it is known. */
-	if ((string->flags & VM_STRING_HASHED) != 0) {
-		copy->hash = string->hash;
+	if ((text->string.flags & VM_STRING_HASHED) != 0) {
+		copy->hash = text->string.hash;
 		copy->flags |= VM_STRING_HASHED;
 	}
 
@@ -521,18 +590,14 @@ string_copy_as_old(
 /* Finds where a string's characters are: after its header, or in its buffer. */
 static const void *
 string_characters(
-	const struct vm_string *string)
+	const struct vm_text *text)
 {
-	const struct vm_string_buffered *buffered;
-
 	/* A string with a buffer has its characters at the start of it. */
-	if ((string->flags & VM_STRING_BUFFERED) != 0) {
-		buffered = (const struct vm_string_buffered *)string;
-		return buffered->buffer + 1;
-	}
+	if ((text->string.flags & VM_STRING_BUFFERED) != 0)
+		return string_buffer_of(text) + 1;
 
 	/* Any other string has them after its header. */
-	return string + 1;
+	return &text->string + 1;
 }
 
 /* Marks the buffer of a string that has one. */
@@ -562,7 +627,7 @@ vm_string_latin1(
 	assert((string->flags & VM_STRING_WIDE) == 0);
 
 	/* The bytes follow the header, or are in the buffer. */
-	return string_characters(string);
+	return string_characters(vm_text_of_string(string));
 }
 
 /*
@@ -575,7 +640,7 @@ vm_string_units(
 	assert((string->flags & VM_STRING_WIDE) != 0);
 
 	/* The units follow the header, or are in the buffer. */
-	return string_characters(string);
+	return string_characters(vm_text_of_string(string));
 }
 
 /*
@@ -590,10 +655,10 @@ vm_string_at(
 
 	/* A wide string stores the unit. */
 	if ((string->flags & VM_STRING_WIDE) != 0)
-		return ((const uint16_t *)string_characters(string))[index];
+		return ((const uint16_t *)string_characters(vm_text_of_string(string)))[index];
 
 	/* A narrow string stores its low byte. */
-	return ((const unsigned char *)string_characters(string))[index];
+	return ((const unsigned char *)string_characters(vm_text_of_string(string)))[index];
 }
 
 /*
@@ -834,55 +899,6 @@ vm_string_append_units(
 }
 
 /*
- * Allocates a string of length units in the narrow or the wide form; the
- * characters are left zero for the caller to fill.
- */
-struct vm_string *
-vm_string_alloc(
-	struct vm_heap *heap,
-	size_t length,
-	int wide)
-{
-	/* A string like any other cell. */
-	return string_alloc(heap, length, wide, 0);
-}
-
-/*
- * Allocates a string as vm_string_alloc does, among the old cells: one that
- * becomes an atom, which is never moved.
- */
-struct vm_string *
-vm_string_alloc_old(
-	struct vm_heap *heap,
-	size_t length,
-	int wide)
-{
-	/* A string that is never young. */
-	return string_alloc(heap, length, wide, 1);
-}
-
-/*
- * Copies a string into a new ordinary string among the old cells (to be
- * made an atom), with its characters in the same form and its hash.
- */
-struct vm_string *
-vm_string_copy_old(
-	struct vm_heap *heap,
-	struct vm_string *string)
-{
-	struct vm_string *copy;
-
-	/* The hash an atom has, which the copy takes with the characters. */
-	(void)vm_string_hash(string);
-	copy = string_copy_as_old(heap, string);
-	if (copy == NULL)
-		return NULL;
-
-	/* Succeeded: the copy has the source's characters. */
-	return copy;
-}
-
-/*
  * Reports a string with the same characters that is not young: the string
  * itself when it is old already, and a copy among the old cells otherwise.
  * It is for a C structure that keeps the string by its address for long: a
@@ -902,7 +918,7 @@ vm_string_tenure(
 		return string;
 
 	/* The copy, without which the string itself has to do. */
-	copy = string_copy_as_old(heap, string);
+	copy = string_copy_as_old(heap, vm_text_of_string(string));
 	if (copy == NULL)
 		return string;
 
@@ -921,13 +937,13 @@ vm_string_fix(
 	struct vm_heap *heap,
 	vm_value string)
 {
-	struct vm_string *source;
+	const struct vm_text *source;
 	struct vm_string *copy;
 
 	/* A string that stays already. */
-	source = (struct vm_string *)(void *)vm_value_as_cell(string);
-	if ((source->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0)
-		return source;
+	source = vm_text_of(string);
+	if ((source->string.flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0)
+		return (struct vm_string *)(void *)vm_value_as_cell(string);
 
 	/* The copy has its characters after its header, whatever the source has. */
 	copy = string_copy_as_old(heap, source);
@@ -966,7 +982,7 @@ vm_string_fixed_latin1(
 
 /*
  * Makes a string of length UTF-16 units that is never moved, narrowed as
- * vm_string_from_units does.
+ * vm_string_new_units does.
  */
 struct vm_string *
 vm_string_fixed_units(
@@ -1020,33 +1036,21 @@ vm_string_fixed_utf8(
 	return string;
 }
 
-/* Allocates a string's cell, among the old cells when old is set; the characters are left zero (inlined: the common allocation pays no extra call). */
+/* Allocates a string's cell; the characters are left zero (inlined: the common allocation pays no extra call). */
 static PORTABLE_ALWAYS_INLINE struct vm_string *
 string_alloc(
 	struct vm_heap *heap,
 	size_t length,
-	int wide,
-	int old)
+	int wide)
 {
 	struct vm_string *string;
-	size_t unit_size;
 	size_t size;
 
-	/* Refuses a string longer than a string may be. */
-	if (length > STRING_MAX_LENGTH)
+	/* Allocates the header and the characters in one cell; no size is a string's that is too long. */
+	size = string_size(length, wide);
+	if (size == 0U)
 		return NULL;
-
-	/* Allocates the header and the characters in one cell. */
-	unit_size = 1;
-	if (wide)
-		unit_size = 2;
-	size = sizeof(*string) + length * unit_size;
-	if (old) {
-		heap_strings_check(heap);
-		string = vm_heap_alloc_old(heap, &vm_string_type, size);
-	} else {
-		string = vm_heap_alloc(heap, &vm_string_type, size);
-	}
+	string = vm_heap_alloc(heap, &vm_string_type, size);
 	if (string == NULL)
 		return NULL;
 
@@ -1059,9 +1063,56 @@ string_alloc(
 	return string;
 }
 
+/* Allocates a string's cell as string_alloc does, among the old cells: it is never moved, and making it moves nothing. */
+static PORTABLE_ALWAYS_INLINE struct vm_string *
+string_alloc_fixed(
+	struct vm_heap *heap,
+	size_t length,
+	int wide)
+{
+	struct vm_string *string;
+	size_t size;
+
+	/* Allocates the cell, which a thread that shares the heap does only in its turn. */
+	size = string_size(length, wide);
+	if (size == 0U)
+		return NULL;
+	heap_strings_check(heap);
+	string = vm_heap_alloc_old(heap, &vm_string_type, size);
+	if (string == NULL)
+		return NULL;
+
+	/* Records the length and the form. */
+	string->length = (uint32_t)length;
+	if (wide)
+		string->flags = VM_STRING_WIDE;
+
+	/* Succeeded: the caller fills the characters. */
+	return string;
+}
+
+/* Reports the size of the cell of a string of length units, or 0 for one longer than a string may be. */
+static PORTABLE_ALWAYS_INLINE size_t
+string_size(
+	size_t length,
+	int wide)
+{
+	size_t unit_size;
+
+	/* Refuses a string longer than a string may be. */
+	if (length > STRING_MAX_LENGTH)
+		return 0;
+
+	/* The header, and the characters after it. */
+	unit_size = 1;
+	if (wide)
+		unit_size = 2;
+	return sizeof(struct vm_string) + length * unit_size;
+}
+
 /*
  * Finds the bytes of a narrow string that is still being filled (an
- * ordinary string made by vm_string_alloc, never one with a buffer).
+ * ordinary string, never one with a buffer).
  */
 unsigned char *
 vm_string_latin1_mutable(
@@ -1075,7 +1126,7 @@ vm_string_latin1_mutable(
 
 /*
  * Finds the units of a wide string that is still being filled (an
- * ordinary string made by vm_string_alloc, never one with a buffer).
+ * ordinary string, never one with a buffer).
  */
 uint16_t *
 vm_string_units_mutable(
