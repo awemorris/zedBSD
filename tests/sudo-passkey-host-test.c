@@ -1,0 +1,1006 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of sudo --passkey: the reading of passkey's answer
+ * (passkey-reply.c), the run of /usr/sbin/passkey and what sudo says, logs
+ * and leaves behind (passkey.c, with authenticate.c's prompt, record.c's log
+ * line and the C library's own readpassphrase), and the wait for a card just
+ * put on a reader (tap.c of passkey-fido2).  passkey is the stand-in of
+ * tests/sudo-passkey-fake.c; the child's change to root is noted by the
+ * stand-ins below; the log is a file.  Each run has a session and a pseudo
+ * terminal of its own, and the test types at it and signals it.  The expected
+ * values are worked out from the rules.
+ *
+ *   sudo-passkey-host-test FAKE_DIR
+ *
+ * Built by tests/sudo-passkey-host-test.sh.
+ */
+
+#include "userland/base/passkey-fido2/fido2.h"
+#include "userland/base/sudo/sudo.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CHECK(condition) check((condition) != 0, __LINE__, #condition)
+#define CHECK_TEXT(actual, expected) check_text((actual), (expected), __LINE__)
+
+/* The longest a run may take before the test gives it up. */
+#define RUN_MOST_MS	20000
+
+/* What the terminal is in a run. */
+#define RUN_TERMINAL		0
+#define RUN_NO_TERMINAL		1
+#define RUN_BACKGROUND		2
+
+/* The sentences sudo says, and the lines of a touch. */
+#define SAID_UNAVAILABLE	"sudo: security keys are not available here; using the password\n"
+#define SAID_TERMINAL		"sudo: a terminal is required for the security key; using the password\n"
+#define SAID_NOT_SET		"sudo: no security key is set up for kei; using the password\n"
+#define SAID_UNUSABLE		"sudo: the security key could not be used; using the password\n"
+#define SAID_WRONG_PIN		"sudo: the PIN of the security key was wrong; using the password\n"
+#define SAID_LOCKED		"sudo: the security key is locked, or must be plugged in again; using the password\n"
+#define SAID_NOT_TOUCHED	"sudo: no registered security key was touched; using the password\n"
+#define TOUCH_FIRST		"sudo: touch the security key, or lift it for a second and hold it to the NFC reader"
+#define TOUCH_SECOND		"sudo: press Enter for the password (a USB key plugged in now is seen only by the next sudo)"
+#define PIN_PROMPT		"[sudo] PIN of the security key for kei (empty for the password): "
+
+/* An answer of "enrolled" for kei with a key that may sign in. */
+#define ENROLLED_PIN		"w ok uid=1000 pin=0 fido2=1 key-pin=1 key-touch=1 methods=7\nx 0\n"
+#define ENROLLED_NO_PIN		"w ok uid=1000 pin=0 fido2=1 key-pin=0 key-touch=1 methods=4\nx 0\n"
+#define SIGNED			"w status touch\nw status touch\ns 100\nw ok uid=1000\nx 0\n"
+#define WAITING			"w status touch\nh\n"
+
+/* What the test types or signals once the terminal shows a text (NULL: at once), after a while. */
+struct step {
+	const char *after;
+	int delay_ms;
+	const char *type;
+	int signal_number;
+};
+
+/* What one run came to. */
+struct run {
+	int result;		/* what passkey_authenticate returned, -1 when it did not return */
+	int status;		/* the process's wait status */
+	int stopped;		/* whether it was ever stopped */
+	int echo;		/* whether the terminal echoes after it */
+	int milliseconds;
+	char terminal[8192];
+	char errors[4096];
+	char log[4096];
+	char calls[1024];
+	char facts[1024];
+	char request[1024];	/* auth-fido2's, empty when it was not asked */
+	char enrolled[256];	/* enrolled's request, empty when passkey was not run */
+	int left;		/* passkeys, and their children, still there */
+};
+
+static int checks;
+static int failures;
+static const char *work;
+
+static void check(int good, int line, const char *text);
+static void check_text(const char *actual, const char *expected, int line);
+static void test_reply(void);
+static void test_tap(void);
+static void test_signed(void);
+static void test_pin(void);
+static void test_refusals(void);
+static void test_answers(void);
+static void test_waits(void);
+static void test_signals(void);
+static void test_before(void);
+static void run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int terminal, const struct step *steps);
+static void run_child(uid_t uid, int terminal, const char *slave);
+static void run_authenticate(uid_t uid);
+static void run_left(struct run *run);
+static int run_now_ms(void);
+static void file_path(char *path, size_t size, const char *name);
+static void file_write(const char *name, const char *text, const char *mode);
+static void file_read(const char *name, char *text, size_t size);
+static void file_clear(const char *name);
+static int count_of(const char *text, const char *part);
+
+int test_setgroups(size_t count, const gid_t *groups);
+int test_setgid(gid_t gid);
+int test_setuid(uid_t uid);
+void test_syslog(int priority, const char *format, ...);
+void test_openlog(const char *name, int option, int facility);
+void test_closelog(void);
+
+int
+main(int argc, char **argv)
+{
+	if (argc != 2) {
+		fprintf(stderr, "usage: sudo-passkey-host-test FAKE_DIR\n");
+		return 2;
+	}
+	work = argv[1];
+	test_reply();
+	test_tap();
+	test_signed();
+	test_pin();
+	test_refusals();
+	test_answers();
+	test_waits();
+	test_signals();
+	test_before();
+	printf("sudo-passkey-host-test: %d checks, %d failures\n", checks, failures);
+	if (failures != 0) {
+		printf("sudo-passkey-host-test: FAIL\n");
+		return 1;
+	}
+	printf("sudo-passkey-host-test: PASS\n");
+	return 0;
+}
+
+/* Counts a check, and says where it failed. */
+static void
+check(int good, int line, const char *text)
+{
+	checks++;
+	if (!good) {
+		failures++;
+		printf("FAIL line %d: %s\n", line, text);
+	}
+}
+
+/* Counts a comparison of texts, and shows both when they differ. */
+static void
+check_text(const char *actual, const char *expected, int line)
+{
+	checks++;
+	if (strcmp(actual, expected) != 0) {
+		failures++;
+		printf("FAIL line %d: got '%s', expected '%s'\n", line, actual, expected);
+	}
+}
+
+/* The answer's reading on its own. */
+static void
+test_reply(void)
+{
+	static char long_text[SUDO_PASSKEY_ANSWER_MAX + 2U];
+	char line[SUDO_PASSKEY_ANSWER_MAX + 1U];
+	char word[32];
+	int key_pin;
+	int touch;
+	size_t index;
+	static const char *const words[][2] = {
+		{ "bad-key-pin", "the PIN of the security key was wrong" },
+		{ "key-locked", "the security key is locked, or must be plugged in again" },
+		{ "key-replug", "the security key is locked, or must be plugged in again" },
+		{ "no-key", "no registered security key was touched" },
+		{ "many-keys", "no registered security key was touched" },
+		{ "timeout", "no registered security key was touched" },
+		{ "busy", "the security key could not be used" },
+		{ "no-pin", "the security key could not be used" },
+		{ "style-off", "the security key could not be used" },
+		{ "not-enrolled", "the security key could not be used" },
+		{ "locked-account", "the security key could not be used" },
+		{ "cloned", "the security key could not be used" },
+		{ "bad-request", "the security key could not be used" },
+		{ "device", "the security key could not be used" },
+		{ "internal", "the security key could not be used" },
+		{ "canceled", "the security key could not be used" },
+		{ "no-such-word", "the security key could not be used" }
+	};
+
+#define READ(text, ended) passkey_reply_read(text, sizeof(text) - 1U, ended, &touch, line, sizeof(line))
+
+	CHECK(READ("", 0) == PASSKEY_ANSWER_MORE && touch == 0);
+	CHECK(READ("", 1) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("status touch\n", 0) == PASSKEY_ANSWER_MORE && touch == 1);
+	CHECK(READ("status touch\nstatus touch\n", 1) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("status touch\nstatus touch\nok uid=1000\n", 1) == PASSKEY_ANSWER_OK && touch == 1);
+	CHECK_TEXT(line, "ok uid=1000");
+	CHECK(READ("ok uid=1000\n", 0) == PASSKEY_ANSWER_MORE);
+	CHECK(READ("ok uid=1000\n", 1) == PASSKEY_ANSWER_OK && touch == 0);
+	CHECK(READ("ok uid=1000", 0) == PASSKEY_ANSWER_MORE);
+	CHECK(READ("ok uid=1000", 1) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("fail no-key\n", 1) == PASSKEY_ANSWER_FAIL);
+	CHECK_TEXT(line, "fail no-key");
+	CHECK(READ("ok uid=1000\nok uid=1000\n", 1) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("ok uid=1000\nx", 0) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("ok uid=1000\n\n", 1) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("status replug\n", 0) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("hello\n", 1) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("ok\n", 1) == PASSKEY_ANSWER_BAD);
+	CHECK(READ("ok uid=\0001000\n", 1) == PASSKEY_ANSWER_BAD);
+
+	/* 4096 bytes are an answer, one more is not. */
+	memset(long_text, 'a', sizeof(long_text));
+	memcpy(long_text, "ok ", 3U);
+	long_text[SUDO_PASSKEY_ANSWER_MAX - 1U] = '\n';
+	CHECK(passkey_reply_read(long_text, SUDO_PASSKEY_ANSWER_MAX, 1, &touch, line, sizeof(line)) == PASSKEY_ANSWER_OK);
+	long_text[SUDO_PASSKEY_ANSWER_MAX - 1U] = 'a';
+	long_text[SUDO_PASSKEY_ANSWER_MAX] = '\n';
+	CHECK(passkey_reply_read(long_text, SUDO_PASSKEY_ANSWER_MAX + 1U, 1, &touch, line, sizeof(line)) == PASSKEY_ANSWER_BAD);
+
+	/* Signed in: the caller's own user ID and nothing more. */
+	CHECK(passkey_reply_signed("ok uid=1000", 1000) == 1);
+	CHECK(passkey_reply_signed("ok uid=1001", 1000) == 0);
+	CHECK(passkey_reply_signed("ok uid=100", 1000) == 0);
+	CHECK(passkey_reply_signed("ok uid=10000", 1000) == 0);
+	CHECK(passkey_reply_signed("ok uid=1000 x", 1000) == 0);
+	CHECK(passkey_reply_signed("fail uid=1000", 1000) == 0);
+
+	/* A key that may sign in: the caller's, one or more, the security key among the methods. */
+	key_pin = 7;
+	CHECK(passkey_reply_enrolled("ok uid=1000 pin=0 fido2=1 key-pin=1 key-touch=1 methods=7", 1000, &key_pin) == 1);
+	CHECK(key_pin == 1);
+	CHECK(passkey_reply_enrolled("ok uid=1000 pin=1 fido2=2 key-pin=0 key-touch=0 methods=4 key=0123/6b", 1000, &key_pin) == 1);
+	CHECK(key_pin == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1001 fido2=1 key-pin=1 methods=7", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=10000 fido2=1 key-pin=1 methods=7", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1000 fido2=0 key-pin=1 methods=7", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1000 fido2=1 key-pin=1 methods=3", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1000 fido2=1 key-pin=2 methods=7", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1000 fido2=1 methods=7", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1000 key-pin=1 methods=7", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1000 fido2=x key-pin=1 methods=7", 1000, &key_pin) == 0);
+	CHECK(passkey_reply_enrolled("ok uid=1000 fido2= key-pin=1 methods=7", 1000, &key_pin) == 0);
+
+	/* The word of a refusal, and what sudo says of each. */
+	CHECK(passkey_reply_word("fail no-key", word, sizeof(word)) == 1);
+	CHECK_TEXT(word, "no-key");
+	CHECK(passkey_reply_word("fail ", word, sizeof(word)) == 0 && word[0] == '\0');
+	CHECK(passkey_reply_word("fail abcdefghijklmnopqrstuvwxyz012345", word, sizeof(word)) == 0 && word[0] == '\0');
+	for (index = 0U; index < sizeof(words) / sizeof(words[0]); index++)
+		CHECK_TEXT(passkey_reply_reason(words[index][0]), words[index][1]);
+#undef READ
+}
+
+/* One look after another at a slot, from nothing seen: '+' a card there, '-' none, each at its time. */
+static int
+looks(const char *what, const uint64_t *times)
+{
+	struct fido2_tap tap;
+	int fresh;
+	int count;
+	size_t index;
+
+	memset(&tap, 0, sizeof(tap));
+	count = 0;
+	for (index = 0U; what[index] != '\0'; index++) {
+		fresh = fido2_tap_step(&tap, what[index] == '+', times[index]);
+		if (fresh != 0)
+			count++;
+	}
+	return count;
+}
+
+/* The wait for a card just put on a reader (tap.c). */
+static void
+test_tap(void)
+{
+	struct fido2_tap tap;
+	uint64_t at;
+	int fresh;
+	int missed;
+
+	/* Lying there from the start and never moved: never new. */
+	memset(&tap, 0, sizeof(tap));
+	fresh = 0;
+	for (at = 0U; at <= 30000U; at += 100U)
+		fresh += fido2_tap_step(&tap, 1, at);
+	CHECK(fresh == 0);
+
+	/* Lifted at 100 ms and back: new after 800 ms of empty, not after 799. */
+	{
+		const uint64_t back_799[] = { 0, 100, 300, 500, 700, 899 };
+		const uint64_t back_800[] = { 0, 100, 300, 500, 700, 900 };
+
+		CHECK(looks("+----+", back_799) == 0);
+		CHECK(looks("+----+", back_800) == 1);
+	}
+
+	/* Empty from the start: the same. */
+	{
+		const uint64_t put_799[] = { 0, 200, 400, 600, 799 };
+		const uint64_t put_800[] = { 0, 200, 400, 600, 800 };
+
+		CHECK(looks("----+", put_799) == 0);
+		CHECK(looks("----+", put_800) == 1);
+	}
+
+	/* One look missed for 500 ms, the card there all along: not new. */
+	{
+		const uint64_t once[] = { 0, 100, 300, 500, 600 };
+
+		CHECK(looks("+---+", once) == 0);
+	}
+
+	/* Two misses with the card seen between them do not add up. */
+	{
+		const uint64_t twice[] = { 0, 100, 300, 500, 600, 700, 900, 1100, 1200 };
+
+		CHECK(looks("+---+---+", twice) == 0);
+	}
+
+	/* A gap of 300 ms between two looks keeps the count, one of 301 ms starts it anew. */
+	{
+		const uint64_t gap_300[] = { 0, 300, 600, 900, 1100 };
+		const uint64_t gap_301[] = { 0, 300, 601, 901, 1101 };
+
+		CHECK(looks("----+", gap_300) == 1);
+		CHECK(looks("----+", gap_301) == 0);
+	}
+
+	/* Once taken, the card there is not new again. */
+	{
+		const uint64_t after[] = { 0, 200, 400, 600, 800, 900, 1000 };
+
+		CHECK(looks("----+++", after) == 1);
+	}
+
+	/* A clock that did not move counts no time. */
+	memset(&tap, 0, sizeof(tap));
+	missed = fido2_tap_step(&tap, 0, 5000U);
+	missed += fido2_tap_step(&tap, 0, 5000U);
+	missed += fido2_tap_step(&tap, 1, 5000U);
+	CHECK(missed == 0);
+}
+
+/* A sign-in without a PIN: what is run, how, and what is said. */
+static void
+test_signed(void)
+{
+	static struct run run;
+
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.log, "");
+	CHECK_TEXT(run.enrolled, "enrolled\nkei\n");
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n\n");
+	CHECK(count_of(run.terminal, TOUCH_FIRST) == 1);
+	CHECK(count_of(run.terminal, TOUCH_SECOND) == 1);
+	CHECK(strstr(run.terminal, PIN_PROMPT) == NULL);
+	CHECK_TEXT(run.calls, "setgroups 0\nsetgid 0\nsetuid 0\nsetgroups 0\nsetgid 0\nsetuid 0\n");
+	CHECK_TEXT(run.facts,
+	    "argv0=passkey env=0 fds=0,1,2, cwd=/ leader=1 handlers=0 blocked=0 umask=077 null2=1\n");
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+}
+
+/* The PIN: asked when the account asks it, and what is sent. */
+static void
+test_pin(void)
+{
+	static struct run run;
+	static char pin[128];
+	static char expected[256];
+	struct step steps[] = { { PIN_PROMPT, 0, NULL, 0 }, { NULL, 0, NULL, 0 } };
+
+	/* Four bytes: sent, and never shown. */
+	steps[0].type = "1234\n";
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_SIGNED);
+	CHECK_TEXT(run.request, "auth-fido2\nkei\nsudo\n1234\n");
+	CHECK(strstr(run.terminal, "1234") == NULL);
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.log, "");
+
+	/* Empty: the password, nothing said, the key not asked. */
+	steps[0].type = "\n";
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.request, "");
+
+	/* Three bytes, 64 and 100, and a control character: not sent. */
+	steps[0].type = "123\n";
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.request, "");
+	CHECK_TEXT(run.log, "");
+	memset(pin, 'a', 64U);
+	(void)strcpy(pin + 64, "\n");
+	steps[0].type = pin;
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.request, "");
+	memset(pin, 'a', 100U);
+	(void)strcpy(pin + 100, "\n");
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.request, "");
+	steps[0].type = "12\00134\n";
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.request, "");
+
+	/* 63 bytes: sent. */
+	memset(pin, 'b', 63U);
+	(void)strcpy(pin + 63, "\n");
+	steps[0].type = pin;
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_SIGNED);
+	(void)snprintf(expected, sizeof(expected), "auth-fido2\nkei\nsudo\n%s", pin);
+	CHECK_TEXT(run.request, expected);
+
+	/* A wrong PIN is not asked again. */
+	steps[0].type = "9999\n";
+	run_sudo(&run, ENROLLED_PIN, "w fail bad-key-pin\nx 1\n", 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_WRONG_PIN);
+	CHECK(count_of(run.terminal, PIN_PROMPT) == 1);
+	CHECK(strstr(run.log, "passkey: bad-key-pin") != NULL);
+	CHECK(strstr(run.log, "9999") == NULL);
+
+	/* ^C at the prompt gives it up: nothing runs, the key is not asked. */
+	steps[0].type = "\003";
+	run_sudo(&run, ENROLLED_PIN, SIGNED, 1000, RUN_TERMINAL, steps);
+	CHECK(run.result == PASSKEY_GIVEN_UP);
+	CHECK_TEXT(run.request, "");
+	CHECK(strstr(run.log, "no password given") != NULL);
+	CHECK(run.echo);
+}
+
+/* A refusal of the key's: the sentence and the word in the log. */
+static void
+test_refusals(void)
+{
+	static struct run run;
+	static const char *const words[][2] = {
+		{ "key-locked", SAID_LOCKED },
+		{ "no-key", SAID_NOT_TOUCHED },
+		{ "timeout", SAID_NOT_TOUCHED },
+		{ "style-off", SAID_UNUSABLE },
+		{ "bad-request", SAID_UNUSABLE }
+	};
+	char script[128];
+	char logged[64];
+	size_t index;
+
+	for (index = 0U; index < sizeof(words) / sizeof(words[0]); index++) {
+		(void)snprintf(script, sizeof(script), "w fail %s\nx 1\n", words[index][0]);
+		run_sudo(&run, ENROLLED_NO_PIN, script, 1000, RUN_TERMINAL, NULL);
+		CHECK(run.result == PASSKEY_USE_PASSWORD);
+		CHECK_TEXT(run.errors, words[index][1]);
+		(void)snprintf(logged, sizeof(logged), "passkey: %s", words[index][0]);
+		CHECK(strstr(run.log, logged) != NULL);
+	}
+
+	/* enrolled refuses: passkey's word too, and the key not asked. */
+	run_sudo(&run, "w fail internal\nx 1\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK(strstr(run.log, "passkey: internal") != NULL);
+	CHECK_TEXT(run.request, "");
+
+	/* No key that may sign in. */
+	run_sudo(&run, "w ok uid=1000 fido2=0 key-pin=1 key-touch=1 methods=7\nx 0\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK_TEXT(run.errors, SAID_NOT_SET);
+	CHECK_TEXT(run.log, "");
+	CHECK_TEXT(run.request, "");
+	run_sudo(&run, "w ok uid=1000 fido2=1 key-pin=1 key-touch=1 methods=3\nx 0\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK_TEXT(run.errors, SAID_NOT_SET);
+	run_sudo(&run, "w ok uid=1001 fido2=1 key-pin=0 key-touch=1 methods=7\nx 0\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK_TEXT(run.errors, SAID_NOT_SET);
+	CHECK_TEXT(run.request, "");
+}
+
+/* Answers that do not sign the caller in, though they look like it. */
+static void
+test_answers(void)
+{
+	static struct run run;
+	static const char *const scripts[] = {
+		"w ok uid=1001\nx 0\n",
+		"w ok uid=1000\nw ok uid=1000\nx 0\n",
+		"w ok uid=1000\nx 1\n",
+		"p ok uid=1000\nx 0\n",
+		"b 4097\nw ok uid=1000\nx 0\n",
+		"w ok uid=1000\nz\nx 0\n",
+		"w ok uid=1000 id=x\nx 0\n",
+		"x 0\n"
+	};
+	size_t index;
+
+	for (index = 0U; index < sizeof(scripts) / sizeof(scripts[0]); index++) {
+		run_sudo(&run, ENROLLED_NO_PIN, scripts[index], 1000, RUN_TERMINAL, NULL);
+		CHECK(run.result == PASSKEY_USE_PASSWORD);
+		CHECK_TEXT(run.errors, SAID_UNUSABLE);
+		CHECK(strstr(run.log, "passkey: bad answer") != NULL);
+		CHECK(run.left == 0);
+	}
+
+	/* enrolled's answer too must end with status 0. */
+	run_sudo(&run, "w ok uid=1000 fido2=1 key-pin=0 key-touch=1 methods=7\nx 2\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK_TEXT(run.request, "");
+}
+
+/* Time and Enter: passkey is ended, with all it started. */
+static void
+test_waits(void)
+{
+	static struct run run;
+	struct step enter[] = { { TOUCH_SECOND, 200, "\n", 0 }, { NULL, 0, NULL, 0 } };
+	struct step early[] = { { NULL, 100, "\n", 0 }, { NULL, 0, NULL, 0 } };
+
+	/* The key waited for too long (the test's deadline is 3 s). */
+	run_sudo(&run, ENROLLED_NO_PIN, WAITING, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK(strstr(run.log, "passkey: no answer") != NULL);
+	CHECK(run.milliseconds >= 2900 && run.milliseconds < 6000);
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+
+	/* An answer never ended. */
+	run_sudo(&run, ENROLLED_NO_PIN, "w ok uid=1000\nh\n", 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK(run.left == 0);
+
+	/* One that ignores SIGTERM is killed; its own child goes with the group. */
+	run_sudo(&run, ENROLLED_NO_PIN, "t\ng\nw status touch\nh\n", 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK(run.left == 0);
+	run_sudo(&run, ENROLLED_NO_PIN, "g\nw status touch\nh\n", 1000, RUN_TERMINAL, NULL);
+	CHECK(run.left == 0);
+
+	/* enrolled waited for too long (2 s here). */
+	run_sudo(&run, "h\n", SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK(strstr(run.log, "passkey: no answer") != NULL);
+	CHECK(run.milliseconds >= 1900 && run.milliseconds < 4000);
+	CHECK_TEXT(run.request, "");
+	CHECK(run.left == 0);
+
+	/* Enter: the password at once, nothing more said. */
+	run_sudo(&run, ENROLLED_NO_PIN, WAITING, 1000, RUN_TERMINAL, enter);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, "");
+	CHECK_TEXT(run.log, "");
+	CHECK(run.milliseconds < 2500);
+	CHECK(run.left == 0);
+	CHECK(run.echo);
+
+	/* A line typed before the key was waited for is dropped. */
+	run_sudo(&run, ENROLLED_NO_PIN, "s 500\nw status touch\ns 300\nw ok uid=1000\nx 0\n", 1000, RUN_TERMINAL, early);
+	CHECK(run.result == PASSKEY_SIGNED);
+}
+
+/* Signals while the key is waited for: passkey ends first, then sudo by the signal. */
+static void
+test_signals(void)
+{
+	static struct run run;
+	static const int ending[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+	struct step steps[] = { { TOUCH_SECOND, 200, NULL, 0 }, { NULL, 0, NULL, 0 } };
+	struct step stop[] = { { TOUCH_SECOND, 200, NULL, SIGTSTP }, { NULL, 500, "\n", 0 }, { NULL, 0, NULL, 0 } };
+	size_t index;
+
+	for (index = 0U; index < sizeof(ending) / sizeof(ending[0]); index++) {
+		steps[0].signal_number = ending[index];
+		run_sudo(&run, ENROLLED_NO_PIN, WAITING, 1000, RUN_TERMINAL, steps);
+		CHECK(run.result == -1);
+		CHECK(WIFSIGNALED(run.status) && WTERMSIG(run.status) == ending[index]);
+		CHECK(run.left == 0);
+		CHECK(run.echo);
+		CHECK_TEXT(run.errors, "");
+	}
+
+	/* SIGTSTP is held off: sudo goes on, and Enter still answers. */
+	run_sudo(&run, ENROLLED_NO_PIN, WAITING, 1000, RUN_TERMINAL, stop);
+	CHECK(!run.stopped);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK(run.left == 0);
+}
+
+/* What keeps passkey from being run at all. */
+static void
+test_before(void)
+{
+	static struct run run;
+	char program[4096];
+	char aside[4096];
+
+	/* A system account. */
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 999, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNAVAILABLE);
+	CHECK_TEXT(run.enrolled, "");
+
+	/* No terminal, or not in its foreground. */
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_NO_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_TERMINAL);
+	CHECK_TEXT(run.enrolled, "");
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_BACKGROUND, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_TERMINAL);
+	CHECK_TEXT(run.enrolled, "");
+
+	/* No program that can be run. */
+	file_path(program, sizeof(program), "passkey");
+	CHECK(chmod(program, 0644) == 0);
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNAVAILABLE);
+	CHECK(chmod(program, 0755) == 0);
+
+	/* One that cannot be executed: sudo goes on to the password. */
+	file_path(aside, sizeof(aside), "passkey.real");
+	CHECK(rename(program, aside) == 0);
+	file_write("passkey", "not a program\n", "w");
+	CHECK(chmod(program, 0755) == 0);
+	run_sudo(&run, ENROLLED_NO_PIN, SIGNED, 1000, RUN_TERMINAL, NULL);
+	CHECK(run.result == PASSKEY_USE_PASSWORD);
+	CHECK_TEXT(run.errors, SAID_UNUSABLE);
+	CHECK(rename(aside, program) == 0);
+}
+
+/*
+ * Runs passkey_authenticate in a session of its own, with passkey's scripts,
+ * the terminal and the steps (ended by one without a text or a signal).
+ */
+static void
+run_sudo(struct run *run, const char *enrolled, const char *auth, uid_t uid, int terminal, const struct step *steps)
+{
+	struct termios settings;
+	struct pollfd waits;
+	const char *name;
+	char text[64];
+	pid_t child;
+	pid_t reaped;
+	size_t used;
+	ssize_t amount;
+	int master;
+	int slave;
+	int start;
+	int since;
+	int step;
+
+	memset(run, 0, sizeof(*run));
+	run->result = -1;
+	file_clear("facts");
+	file_clear("request-enrolled");
+	file_clear("request-auth-fido2");
+	file_clear("pids");
+	file_clear("grandchild");
+	file_clear("calls");
+	file_clear("log");
+	file_clear("errors");
+	file_clear("result");
+	file_write("script-enrolled", enrolled, "w");
+	file_write("script-auth-fido2", auth, "w");
+
+	master = posix_openpt(O_RDWR | O_NOCTTY);
+	if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
+		fprintf(stderr, "no pseudo terminal\n");
+		exit(2);
+	}
+	name = ptsname(master);
+	slave = open(name, O_RDWR | O_NOCTTY);
+	if (slave < 0)
+		exit(2);
+	start = run_now_ms();
+	(void)fflush(stdout);
+	child = fork();
+	if (child == 0) {
+		(void)close(master);
+		(void)close(slave);
+		run_child(uid, terminal, name);
+	}
+
+	/* The terminal's output is kept, and each step taken once it may be. */
+	used = 0U;
+	step = 0;
+	since = -1;
+	reaped = 0;
+	for (;;) {
+		waits.fd = master;
+		waits.events = POLLIN;
+		waits.revents = 0;
+		if (poll(&waits, 1U, 20) > 0 && (waits.revents & POLLIN) != 0) {
+			amount = read(master, run->terminal + used, sizeof(run->terminal) - 1U - used);
+			if (amount > 0)
+				used += (size_t)amount;
+			run->terminal[used] = '\0';
+		}
+		if (steps != NULL && (steps[step].type != NULL || steps[step].signal_number != 0) &&
+		    (steps[step].after == NULL || strstr(run->terminal, steps[step].after) != NULL)) {
+			if (since < 0)
+				since = run_now_ms();
+			if (run_now_ms() - since >= steps[step].delay_ms) {
+				if (steps[step].signal_number != 0)
+					(void)kill(child, steps[step].signal_number);
+				else
+					(void)!write(master, steps[step].type, strlen(steps[step].type));
+				step++;
+				since = -1;
+			}
+		}
+		reaped = waitpid(child, &run->status, WNOHANG | WUNTRACED);
+		if (reaped == child && WIFSTOPPED(run->status)) {
+			run->stopped = 1;
+			(void)kill(child, SIGCONT);
+			continue;
+		}
+		if (reaped == child)
+			break;
+		if (run_now_ms() - start > RUN_MOST_MS) {
+			(void)kill(child, SIGKILL);
+			(void)waitpid(child, &run->status, 0);
+			break;
+		}
+	}
+	run->milliseconds = run_now_ms() - start;
+
+	/* What the terminal had left to say, and what it was left as. */
+	for (;;) {
+		waits.fd = master;
+		waits.events = POLLIN;
+		waits.revents = 0;
+		if (poll(&waits, 1U, 50) <= 0 || (waits.revents & POLLIN) == 0)
+			break;
+		amount = read(master, run->terminal + used, sizeof(run->terminal) - 1U - used);
+		if (amount <= 0)
+			break;
+		used += (size_t)amount;
+		run->terminal[used] = '\0';
+	}
+	if (tcgetattr(slave, &settings) == 0)
+		run->echo = (settings.c_lflag & ECHO) != 0;
+	(void)close(slave);
+	(void)close(master);
+
+	file_read("result", text, sizeof(text));
+	if (text[0] != '\0')
+		run->result = atoi(text);
+	file_read("errors", run->errors, sizeof(run->errors));
+	file_read("log", run->log, sizeof(run->log));
+	file_read("calls", run->calls, sizeof(run->calls));
+	file_read("facts", run->facts, sizeof(run->facts));
+	file_read("request-enrolled", run->enrolled, sizeof(run->enrolled));
+	file_read("request-auth-fido2", run->request, sizeof(run->request));
+	run_left(run);
+}
+
+/* The process of one run: its session, its terminal, sudo's errors in a file. */
+static void
+run_child(uid_t uid, int terminal, const char *slave)
+{
+	struct rlimit none;
+	char path[4096];
+	pid_t child;
+	int descriptor;
+	int status;
+
+	(void)signal(SIGINT, SIG_DFL);
+	(void)signal(SIGQUIT, SIG_DFL);
+	(void)signal(SIGHUP, SIG_DFL);
+	(void)signal(SIGTERM, SIG_DFL);
+	(void)signal(SIGTSTP, SIG_DFL);
+	(void)signal(SIGPIPE, SIG_DFL);
+	none.rlim_cur = 0;
+	none.rlim_max = 0;
+	(void)setrlimit(RLIMIT_CORE, &none);
+	if (setsid() < 0)
+		_exit(90);
+	if (terminal != RUN_NO_TERMINAL) {
+		/* The first terminal a session leader opens is its controlling one. */
+		descriptor = open(slave, O_RDWR);
+		if (descriptor < 0)
+			_exit(91);
+	}
+	file_path(path, sizeof(path), "errors");
+	if (freopen(path, "w", stderr) == NULL)
+		_exit(92);
+
+	/* A background job: another process group, the terminal's foreground left to this one. */
+	if (terminal == RUN_BACKGROUND) {
+		child = fork();
+		if (child == 0) {
+			if (setpgid(0, 0) != 0)
+				_exit(93);
+			run_authenticate(uid);
+		}
+		(void)waitpid(child, &status, 0);
+		_exit(0);
+	}
+	run_authenticate(uid);
+}
+
+/* Asks passkey.c, and notes what it returned. */
+static void
+run_authenticate(uid_t uid)
+{
+	static const char *const variables[] = { "A=1" };
+	static char *arguments[] = { NULL };
+	struct sudo_record record;
+	char text[16];
+	int result;
+
+	memset(&record, 0, sizeof(record));
+	record.caller = "kei";
+	record.terminal = "/dev/pts/7";
+	record.directory = "/home/kei";
+	record.target = "root";
+	record.variables = variables;
+	record.path = "/bin/true";
+	record.arguments = arguments;
+	result = passkey_authenticate("kei", uid, &record);
+	(void)fflush(stderr);
+	(void)snprintf(text, sizeof(text), "%d\n", result);
+	file_write("result", text, "w");
+	_exit(0);
+}
+
+/* Counts the passkeys, and their children, still there after a little while. */
+static void
+run_left(struct run *run)
+{
+	char pids[512];
+	char more[64];
+	char *word;
+	int tries;
+	int alive;
+
+	file_read("pids", pids, sizeof(pids));
+	file_read("grandchild", more, sizeof(more));
+	(void)snprintf(pids + strlen(pids), sizeof(pids) - strlen(pids), "%s", more);
+	for (word = strtok(pids, "\n"); word != NULL; word = strtok(NULL, "\n")) {
+		alive = 1;
+		for (tries = 0; tries < 100 && alive; tries++) {
+			alive = kill((pid_t)atol(word), 0) == 0;
+			if (alive)
+				(void)poll(NULL, 0, 10);
+		}
+		if (alive) {
+			run->left++;
+			(void)kill((pid_t)atol(word), SIGKILL);
+		}
+	}
+}
+
+static int
+run_now_ms(void)
+{
+	struct timespec now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int)((uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U);
+}
+
+static void
+file_path(char *path, size_t size, const char *name)
+{
+	(void)snprintf(path, size, "%s/%s", work, name);
+}
+
+static void
+file_write(const char *name, const char *text, const char *mode)
+{
+	char path[4096];
+	FILE *file;
+
+	file_path(path, sizeof(path), name);
+	file = fopen(path, mode);
+	if (file == NULL || fputs(text, file) < 0 || fclose(file) != 0) {
+		fprintf(stderr, "cannot write %s\n", path);
+		exit(2);
+	}
+}
+
+static void
+file_read(const char *name, char *text, size_t size)
+{
+	char path[4096];
+	FILE *file;
+	size_t length;
+
+	text[0] = '\0';
+	file_path(path, sizeof(path), name);
+	file = fopen(path, "r");
+	if (file == NULL)
+		return;
+	length = fread(text, 1U, size - 1U, file);
+	text[length] = '\0';
+	(void)fclose(file);
+}
+
+/* Empties a file of the run before. */
+static void
+file_clear(const char *name)
+{
+	file_write(name, "", "w");
+}
+
+static int
+count_of(const char *text, const char *part)
+{
+	int count;
+
+	for (count = 0; (text = strstr(text, part)) != NULL; count++)
+		text += strlen(part);
+	return count;
+}
+
+/* The child's change to root, noted: the test runs without root. */
+int
+test_setgroups(size_t count, const gid_t *groups)
+{
+	char text[64];
+
+	(void)groups;
+	(void)snprintf(text, sizeof(text), "setgroups %zu\n", count);
+	file_write("calls", text, "a");
+	return 0;
+}
+
+int
+test_setgid(gid_t gid)
+{
+	char text[64];
+
+	(void)snprintf(text, sizeof(text), "setgid %u\n", (unsigned)gid);
+	file_write("calls", text, "a");
+	return 0;
+}
+
+int
+test_setuid(uid_t uid)
+{
+	char text[64];
+
+	(void)snprintf(text, sizeof(text), "setuid %u\n", (unsigned)uid);
+	file_write("calls", text, "a");
+	return 0;
+}
+
+/* The system log: a file the test reads. */
+void
+test_syslog(int priority, const char *format, ...)
+{
+	va_list list;
+	char line[2048];
+
+	(void)priority;
+	va_start(list, format);
+	(void)vsnprintf(line, sizeof(line) - 1U, format, list);
+	va_end(list);
+	(void)strcat(line, "\n");
+	file_write("log", line, "a");
+}
+
+void
+test_openlog(const char *name, int option, int facility)
+{
+	(void)name;
+	(void)option;
+	(void)facility;
+}
+
+void
+test_closelog(void)
+{
+}
