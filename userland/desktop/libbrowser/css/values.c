@@ -20061,13 +20061,23 @@ values_shape_arc(
 			command->large = values_shape_word(items[index], "large");
 			index++;
 		} else if (values_shape_word(items[index], "rotate")) {
+			struct values_fixed fixed;
+
 			if (have_rotate)
 				return EINVAL;
 			have_rotate = 1;
 			index++;
-			if (index >= found || spans[index] != 1U)
+			if (index >= found)
 				return EINVAL;
-			error = values_angle(items[index], &degrees);
+			if (spans[index] == 1U) {
+				error = values_angle(items[index], &degrees);
+			} else {
+				error = values_fixed_calc(items[index], spans[index], &fixed);
+				if (error == 0 && fixed.type != VALUES_FIXED_ANGLE)
+					error = EINVAL;
+				if (error == 0)
+					degrees = (float)fixed.value;
+			}
 			if (error != 0)
 				return error;
 			command->rotate = degrees;
