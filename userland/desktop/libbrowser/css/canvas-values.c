@@ -295,6 +295,7 @@ css_canvas_filter(
 	/* The functions, read as the filter property reads them. */
 	parse.heap = heap;
 	parse.arena = &arena;
+	parse.quirks = 0;
 	memset(&value, 0, sizeof(value));
 	error = css_parse_filters(&parse, tokens + first, total - first, &value);
 	if (error != 0)

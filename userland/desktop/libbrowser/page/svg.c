@@ -63,6 +63,7 @@
  */
 
 #include "base/stats.h"
+#include "bind/internal.h"
 #include "page/page.h"
 #include "svg/svg-conditions.h"
 #include "vector/vec-stroke.h"
@@ -10068,9 +10069,6 @@ page_svg_clip_shape(
 	int error;
 
 	page = (struct page *)context;
-	css = NULL;
-	if (page != NULL)
-		css = page->css;
 	memset(out, 0, sizeof(*out));
 
 	/* The clipPath of that id in the element's document. */
@@ -10084,6 +10082,13 @@ page_svg_clip_shape(
 		clip = found_any;
 	if (clip == NULL || !svg_name_is(clip, "clipPath"))
 		return 0;
+
+	/* Uses the style engine of the document that owns the clipPath element. */
+	css = NULL;
+	if (page != NULL && clip->node.document == page->document)
+		css = page->css;
+	else if (clip->node.document != NULL)
+		css = bind_style_context_current(clip->node.document->view);
 
 	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
 	memset(&base, 0, sizeof(base));

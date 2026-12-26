@@ -2929,6 +2929,7 @@ css_anchor_canonical(
 		count--;
 	parse.heap = heap;
 	parse.arena = &arena;
+	parse.quirks = 0;
 
 	/* position-area. */
 	if (area) {
@@ -3021,6 +3022,7 @@ css_anchor_shorthand_part(
 		count--;
 	parse.heap = heap;
 	parse.arena = &arena;
+	parse.quirks = 0;
 
 	/* The order, then the fallbacks. */
 	first = 0;
