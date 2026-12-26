@@ -182,7 +182,7 @@ static int frame_load_secure_above(struct page *page, struct dom_element *elemen
 static int frame_load_mixed(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_hop_rules(struct page *page, struct dom_element *element, struct wb_buffer *rules);
 static int frame_load_form_refused(struct frame_load *load);
-static int frame_load_csp(struct dom_element *element, const char *url, const char *asked, int *allowed);
+static int frame_load_csp(struct dom_element *element, int document, const char *url, const char *asked, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
@@ -1732,7 +1732,7 @@ frame_load_send(
 		 * document.  An object fails instead, one of another origin too.
 		 */
 		if (allowed || element->tag == DOM_TAG_OBJECT) {
-			error = frame_load_csp(element, wb_buffer_string(&location), NULL, &permitted);
+			error = frame_load_csp(element, 0, wb_buffer_string(&location), NULL, &permitted);
 			if (error != 0)
 				goto release_urls;
 			if (!permitted)
@@ -2446,12 +2446,14 @@ frame_load_refuse(
 
 /*
  * Asks the policies of the document that embeds an iframe or an object whether it may show a URL (frame-src, else
- * child-src, else default-src; of an object, object-src, else default-src).  asked is the URL first asked for when a
- * redirect led to url (NULL: none did).  A violation is told to that document.
+ * child-src, else default-src; of an object, object-src, else default-src).  document says an object's data turned out
+ * to be a document, which is asked of as an iframe's.  asked is the URL first asked for when a redirect led to url
+ * (NULL: none did).  A violation is told to that document.
  */
 static int
 frame_load_csp(
 	struct dom_element *element,
+	int document,
 	const char *url,
 	const char *asked,
 	int *allowed)
@@ -2466,12 +2468,12 @@ frame_load_csp(
 		return 0;
 
 	/* An object's picture is asked of the policies its load is first judged by (images.c). */
-	if (asked == NULL)
+	if (asked == NULL && !document)
 		page_object_note_policies(element);
 
 	/* The embedding window's policies answer. */
 	memset(&request, 0, sizeof(request));
-	request.kind = element->tag == DOM_TAG_OBJECT ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
+	request.kind = element->tag == DOM_TAG_OBJECT && !document ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
 	request.url = url;
 	request.asked = asked;
 	request.redirected = asked != NULL;
@@ -2861,6 +2863,7 @@ frame_load_activate(
 	int told;
 	int nosniff;
 	int attachment;
+	int framed;
 	enum dom_document_content content;
 	struct page_document_choice choice;
 	const char *decided;
@@ -2883,7 +2886,7 @@ frame_load_activate(
 	 * first URL does; any other keeps the document the frame has.
 	 */
 	if (load->error != ENOMEM && load->stopped.length != 0) {
-		error = frame_load_csp(load->element, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
+		error = frame_load_csp(load->element, 0, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 		if (error != 0)
 			return error;
 		if (permitted) {
@@ -2946,10 +2949,27 @@ frame_load_activate(
 		/* A redirect's end is asked of the embedding document's policies again (with its path not compared). */
 		permitted = 1;
 		if (strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0) {
-			error = frame_load_csp(load->element, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
+			error = frame_load_csp(load->element, 0, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
 			if (!permitted && load->element->tag == DOM_TAG_OBJECT)
+				return frame_load_object_failed(load);
+		}
+
+		/* An object's data that is a document is asked of the policies on frames too, first where it was asked for and then where a redirect ended. */
+		framed = load->element->tag == DOM_TAG_IFRAME;
+		if (!framed) {
+			error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+			if (error == 0)
+				framed = 1;
+		}
+		if (framed && load->element->tag == DOM_TAG_OBJECT) {
+			error = frame_load_csp(load->element, 1, wb_buffer_string(&load->requested), NULL, &permitted);
+			if (error == 0 && permitted && strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0)
+				error = frame_load_csp(load->element, 1, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
+			if (error != 0)
+				return error;
+			if (!permitted)
 				return frame_load_object_failed(load);
 		}
 
@@ -2966,9 +2986,9 @@ frame_load_activate(
 			return 0;
 		}
 
-		/* Nor is an attachment shown, which would be saved as a file. */
+		/* Nor is a document sent as an attachment shown, which would be saved as a file (an object's picture still is). */
 		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
-		if (load->element->tag != DOM_TAG_OBJECT && attachment) {
+		if (framed && attachment) {
 			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			return 0;
