@@ -293,10 +293,19 @@ struct sd_card_unit {
 	enum drv_sd_fault last_fault;
 
 	/*
-	 * Set when a card stayed in programming past its time; the request or
-	 * the check in progress waits for it no more.  Cleared as each starts.
+	 * Set when a card stayed in programming past its time; a recovery then
+	 * resets it without waiting again.  Cleared as each request and check
+	 * starts, and before the request sends the run again.
 	 */
 	int programming_expired;
+
+	/*
+	 * Set once the request in progress has sent a run again after such a
+	 * card was reset; it sends none again and moves none a block at a time,
+	 * so that the waits of one request stay bounded.  Cleared as each
+	 * request starts.
+	 */
+	int programming_resent;
 
 	/* Failed tries and runs that moved only a block at a time, since the attach, for the log. */
 	uint64_t errors;
@@ -651,6 +660,7 @@ forget_card(
 	unit->command_classes = 0;
 	unit->write_protected = 0;
 	unit->programming_expired = 0;
+	unit->programming_resent = 0;
 	unit->last_status = 0;
 	unit->last_fault = DRV_SD_FAULT_NONE;
 
@@ -1729,8 +1739,9 @@ transfer_run(
  * tries; a card that a recovery cannot bring back marks the unit failed.
  *
  * CRC errors move the clock down before the next try.  A write the card
- * refuses because it is protected is not tried again, nor is a run whose card
- * programmed past its time.
+ * refuses because it is protected is not tried again.  A run whose card
+ * programmed past its time is sent once more after the card is reset, once in
+ * a request; a second overrun ends it.
  */
 static int
 transfer_run_tries(
@@ -1743,6 +1754,7 @@ transfer_run_tries(
 	const char *direction;
 	enum drv_sd_fault fault;
 	unsigned attempt;
+	unsigned tries;
 	int recovered;
 	int slowed;
 	int error;
@@ -1754,7 +1766,8 @@ transfer_run_tries(
 
 	/* Tries the run, recovering the card between the tries. */
 	error = EIO;
-	for (attempt = 0; attempt < SD_RUN_TRIES; attempt++) {
+	tries = SD_RUN_TRIES;
+	for (attempt = 0; attempt < tries; attempt++) {
 		/* Moves the run; a run that moved ends the tries. */
 		error = transfer_run(unit, write, block, count, data);
 		if (error == 0)
@@ -1797,9 +1810,22 @@ transfer_run_tries(
 			break;
 		}
 
-		/* A card that programmed past its time was reset; the request waits for it no more. */
-		if (unit->programming_expired)
-			break;
+		/*
+		 * A card that programmed past its time was reset and brought
+		 * back.  The run is sent once more, so that a card that works
+		 * again does not cost the request.
+		 */
+		if (unit->programming_expired) {
+			/* A second overrun in one request ends the run. */
+			if (unit->programming_resent)
+				break;
+
+			/* Sends the run again, with a try of its own when none is left. */
+			unit->programming_resent = 1;
+			unit->programming_expired = 0;
+			if (attempt + 1U == tries)
+				tries++;
+		}
 	}
 
 	/* Reports why the run did not move. */
@@ -1836,7 +1862,7 @@ transfer_run_recovering(
 	/* A failed or overdue card, a protected card, or a run of one block has nothing left to try. */
 	if (unit->failed)
 		return error;
-	if (unit->programming_expired)
+	if (unit->programming_resent)
 		return error;
 	if (error == EROFS)
 		return error;
@@ -2336,6 +2362,7 @@ disk_submit(
 		/* CRC errors in a row, and a wait for programming, are counted within one request. */
 		unit->crc_streak = 0;
 		unit->programming_expired = 0;
+		unit->programming_resent = 0;
 
 		/* A card marked failed is not tried again. */
 		error = EIO;

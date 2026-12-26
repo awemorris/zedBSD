@@ -135,8 +135,13 @@ struct model {
 	int error_app;
 	int error_count;
 
-	/* A write keeps the card programming this long; CMD13 may answer another state for ever. */
+	/*
+	 * A write keeps the card programming this long, only the next write when
+	 * program_once is set; CMD13 may answer another state for ever.
+	 */
 	uint64_t program_us;
+	int program_once;
+	int fail_multiple_after_reset;
 	uint64_t busy_until;
 	unsigned stuck_state;
 	int status_error_skip;
@@ -464,8 +469,11 @@ run_blocks(
 		memcpy(command->data, card.memory + (size_t)block * 512U, (size_t)count * 512U);
 
 	/* A card may stay programming for long after a write. */
-	if (write && card.program_us != 0)
+	if (write && card.program_us != 0) {
 		card.busy_until = card.program_us == FOR_EVER ? FOR_EVER : fake_now + card.program_us;
+		if (card.program_once)
+			card.program_us = 0;
+	}
 
 	/* A card programs what it received before it is ready again. */
 	if (write && !multiple)
@@ -737,6 +745,8 @@ host_reset(
 	if (locks_held != 1)
 		card.unlocked_commands++;
 	card.resets++;
+	if (card.fail_multiple_after_reset)
+		card.fail_multiple = 1;
 	card.hung = 0;
 	card.app = 0;
 	if (card.swap_on_reset) {
@@ -2004,22 +2014,22 @@ scenario_stuck_programming(
 	error = submit(disk, BIO_WRITE, 2, 1, data);
 	spent = fake_now - before;
 	check(error == ETIMEDOUT, "a write whose programming never ends fails");
-	check(spent >= 10000000ULL && spent < 11500000ULL, "after one wait of 10 s");
-	check(count_sent(24, 0) == 1U && card.resets == 2U && gone_calls == 0, "the card is reset once, the write not sent again");
+	check(spent >= 20000000ULL && spent < 23000000ULL, "after two waits of 10 s");
+	check(count_sent(24, 0) == 2U && card.resets == 3U && gone_calls == 0, "the card is reset, the write sent once more, and no further");
 
 	/* The next request starts afresh and is retried as usual. */
 	card.program_us = 0;
 	clear_history();
 	card.data_crc = 1;
-	check(read_matches(disk, 2, 1) && card.resets == 2U, "the next request is retried without a reset");
+	check(read_matches(disk, 2, 1) && card.resets == 3U, "the next request is retried without a reset");
 
 	card.program_us = FOR_EVER;
 	clear_history();
 	before = fake_now;
 	error = submit(disk, BIO_WRITE, 8, 4, data);
 	spent = fake_now - before;
-	check(error == ETIMEDOUT && spent >= 10000000ULL && spent < 11500000ULL, "a multiple-block write waits 10 s once too");
-	check(count_sent(25, 0) == 1U && count_sent(24, 0) == 0U, "and is not moved a block at a time");
+	check(error == ETIMEDOUT && spent >= 20000000ULL && spent < 23000000ULL, "a multiple-block write waits 10 s twice too");
+	check(count_sent(25, 0) == 2U && count_sent(24, 0) == 0U, "and is not moved a block at a time");
 
 	/* A busy time the host gave up on, then programming that never ends. */
 	card.program_us = 0;
@@ -2030,8 +2040,66 @@ scenario_stuck_programming(
 	before = fake_now;
 	error = submit(disk, BIO_WRITE, 3, 1, data);
 	spent = fake_now - before;
-	check(error != 0 && spent >= 10000000ULL && spent < 11500000ULL, "a recovery waits 10 s once");
-	check(count_sent(24, 0) == 1U && count_sent(12, 0) == 1U, "it is not repeated, nor the write");
+	check(error == 0 && spent >= 10000000ULL && spent < 11500000ULL, "a recovery waits 10 s once, and the write sent again succeeds");
+	check(count_sent(24, 0) == 2U && count_sent(12, 0) == 1U, "the wait is not repeated");
+}
+
+static void
+scenario_programming_once(
+	void)
+{
+	struct disk *disk;
+	uint64_t before;
+	uint64_t spent;
+
+	/* A write whose programming never ends, on a card that works after the reset. */
+	disk = attached_card(1);
+	card.program_us = FOR_EVER;
+	card.program_once = 1;
+	before = fake_now;
+	check(write_reaches(disk, 2, 1, 0x31), "a write is sent again after the card is reset and succeeds");
+	spent = fake_now - before;
+	check(count_sent(24, 0) == 2U && card.resets == 2U, "it is sent twice with one reset");
+	check(spent >= 10000000ULL && spent < 11500000ULL, "after one wait of 10 s");
+
+	/* The next request has its own one more send. */
+	clear_history();
+	card.program_us = FOR_EVER;
+	check(write_reaches(disk, 8, 4, 0x32), "a later multiple-block write is sent again too");
+	check(count_sent(25, 0) == 2U && count_sent(24, 0) == 0U && card.resets == 3U, "with its own reset");
+}
+
+static void
+scenario_programming_last_try(
+	void)
+{
+	struct disk *disk;
+
+	/* Four tries lose their answer, and the fifth, the last, runs past the programming time. */
+	disk = attached_card(1);
+	card.program_us = FOR_EVER;
+	card.program_once = 1;
+	inject(24U, 0, DRV_SD_FAULT_NO_RESPONSE, 4);
+	check(write_reaches(disk, 2, 1, 0x33), "the last try's overrun still has the write sent again");
+	check(count_sent(24, 0) == 6U, "six sends");
+}
+
+static void
+scenario_programming_resent_fails(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct disk *disk;
+	int error;
+
+	/* The programming overruns once, and after the reset the whole run never moves. */
+	disk = attached_card(1);
+	card.program_us = FOR_EVER;
+	card.program_once = 1;
+	card.fail_multiple_after_reset = 1;
+	error = submit(disk, BIO_WRITE, 8, 4, data);
+	check(error != 0, "the write fails");
+	check(count_sent(25, 0) == 5U && count_sent(24, 0) == 0U, "and after an overrun it is not moved a block at a time");
 }
 
 static void
@@ -2049,8 +2117,8 @@ scenario_stuck_in_a_block(
 	card.program_us = FOR_EVER;
 	before = fake_now;
 	error = submit(disk, BIO_WRITE, 8, 4, data);
-	check(error == ETIMEDOUT && count_sent(24, 0) == 1U, "the request ends at the first block that waited 10 s");
-	check(fake_now - before < 12000000ULL, "with one wait");
+	check(error == ETIMEDOUT && count_sent(24, 0) == 2U, "the request ends at the first block that waited 10 s twice");
+	check(fake_now - before < 24000000ULL, "with two waits");
 }
 
 static void
@@ -2071,7 +2139,7 @@ scenario_check_after_stuck(
 	fake_now += 6000000ULL;
 	inject(13U, 0, DRV_SD_FAULT_NO_RESPONSE, 3);
 	error = drv_sd_card_check(0);
-	check(error == 0 && count_sent(12, 0) == 1U && card.resets == 2U, "a later check recovers without a reset");
+	check(error == 0 && count_sent(12, 0) == 1U && card.resets == 3U, "a later check recovers without a reset");
 }
 
 static void
@@ -2457,6 +2525,9 @@ static const struct {
 	{ "identify-gives-up", scenario_identify_gives_up },
 	{ "long-programming", scenario_long_programming },
 	{ "stuck-programming", scenario_stuck_programming },
+	{ "programming-once", scenario_programming_once },
+	{ "programming-last-try", scenario_programming_last_try },
+	{ "programming-resent-fails", scenario_programming_resent_fails },
 	{ "stuck-in-a-block", scenario_stuck_in_a_block },
 	{ "check-after-stuck", scenario_check_after_stuck },
 	{ "silent-programming", scenario_silent_programming },

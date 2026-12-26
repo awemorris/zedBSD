@@ -102,9 +102,14 @@ mutate program-wait-short 'SD_PROGRAM_WAIT_US		10000000ULL' 'SD_PROGRAM_WAIT_US	
 mutate program-wait-for-every-state 'if (state == SD_STATE_PROGRAMMING) {' 'if (state != 99U) {'
 mutate program-timeout-not-kept 'unit->programming_expired = 1;' 'unit->programming_expired = 0;'
 mutate program-timeout-recovers-again ' && !unit->programming_expired; again++' '; again++'
-mutate program-timeout-retries '		if (unit->programming_expired)
-			break;' ''
-mutate program-timeout-splits '	if (unit->programming_expired)
+mutate program-timeout-retries '			if (unit->programming_resent)
+				break;' ''
+mutate program-timeout-not-resent '			unit->programming_resent = 1;
+			unit->programming_expired = 0;' '			break;'
+mutate program-timeout-no-try-for-resend '				tries++;' '				(void)0;'
+mutate program-timeout-resend-not-renewed '		unit->programming_expired = 0;
+		unit->programming_resent = 0;' '		unit->programming_expired = 0;'
+mutate program-timeout-splits '	if (unit->programming_resent)
 		return error;' ''
 mutate program-timeout-outlives-request '		unit->crc_streak = 0;
 		unit->programming_expired = 0;' '		unit->crc_streak = 0;'
