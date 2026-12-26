@@ -44,9 +44,11 @@ PY
 # exercise fetches completing after element removal, href change, navigation,
 # and iframe removal.
 /usr/bin/python3 - "$work" <<'PY' > "$work/server.port" &
-import http.server, os, socketserver, sys, time
+import http.server, os, socketserver, sys, threading, time
 
 work = sys.argv[1]
+req_lock = threading.Lock()
+req_counts = {}
 with open(os.path.join(work, "red.png"), "rb") as f:
     RED = f.read()
 with open(os.path.join(work, "blue.png"), "rb") as f:
@@ -55,6 +57,44 @@ with open(os.path.join(work, "blue.png"), "rb") as f:
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path == "/frame-detached.html":
+            with req_lock:
+                req_counts.clear()
+        if path == "/frame-detached-inner.png":
+            with req_lock:
+                req_counts[path] = req_counts.get(path, 0) + 1
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(RED)
+            return
+        if path == "/frame-detached-inner.html":
+            body = (
+                b"<!DOCTYPE html><meta charset=utf-8><script>"
+                b"var d = document.createElement('div');"
+                b"d.innerHTML = '<svg><image href=\"/frame-detached-inner.png\" width=\"10\" height=\"10\"></image></svg>';"
+                b"var img = d.querySelector('image');"
+                b"img.addEventListener('load', function(){ parent.frameDetInnerEvents.push('load'); });"
+                b"img.addEventListener('error', function(){ parent.frameDetInnerEvents.push('error'); });"
+                b"window.keepDetInner = d;"
+                b"</script>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/req-count":
+            target = self.path.split("?", 1)[1] if "?" in self.path else ""
+            with req_lock:
+                count = req_counts.get(target, 0)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(str(count).encode("ascii"))
+            return
         if path.startswith("/slow-"):
             time.sleep(0.35)
             if "fail" in path:
@@ -294,19 +334,51 @@ setTimeout(function () {
 </body>
 HTML
 
+cat > "$work/frame-detached.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8">
+<body>
+<script>
+var failed = 0;
+window.frameDetInnerEvents = [];
+function check(label, got, want) {
+	if (got === want) {
+		console.log('PASS ' + label);
+	} else {
+		console.log('FAIL ' + label + ': got "' + got + '" want "' + want + '"');
+		failed = 1;
+	}
+}
+</script>
+<iframe id="frDetInner" src="/frame-detached-inner.html"></iframe>
+<script>
+setTimeout(function () {
+	check('iframe-detached-innerhtml-load', window.frameDetInnerEvents.join(','), 'load');
+	fetch('/req-count?/frame-detached-inner.png').then(function (r) {
+		return r.text();
+	}).then(function (reqCount) {
+		check('iframe-detached-innerhtml-requests', reqCount, '1');
+		console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
+	});
+}, 400);
+</script>
+</body>
+HTML
+
 failed=0
 run_mode() {
 	label=$1
-	shift
-	timeout 60 "$browser" "$@" --run --settle-ms=5000 --width=400 --height=300 "http://127.0.0.1:$port/test.html" > "$work/$label.out" 2>&1
+	page=$2
+	shift 2
+	timeout 60 "$browser" "$@" --run --settle-ms=5000 --width=400 --height=300 "http://127.0.0.1:$port/$page" > "$work/$label.out" 2>&1
 	grep -E '^(PASS|FAIL|DONE) ' "$work/$label.out" | sed "s/^/[$label] /"
 	if ! grep -q '^DONE PASS$' "$work/$label.out"; then
 		failed=1
 	fi
 }
 
-run_mode single
-run_mode threads --threads
+run_mode single test.html
+run_mode threads test.html --threads
+run_mode threads-frame-detached frame-detached.html --threads
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"

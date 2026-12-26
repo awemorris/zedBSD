@@ -4173,12 +4173,14 @@ images_note_settled(
 			}
 			image->arriving = 3;
 
+			/* An SVG <image> redraws only its picture pixels through svg_reference_generation above. */
+			if (dom_element_is(&watch->element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
+				continue;
+
 			/*
 			 * An <img> that had no picture is given the one that came where its box stands, when that moves no box
 			 * (page_img_patchable); any other element is laid out.
 			 */
-			if (dom_element_is(&watch->element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
-				continue;
 			if (dom_element_is(&watch->element->node, DOM_NS_HTML, DOM_TAG_IMG))
 				dom_changes_mark_paint(&watch->element->node);
 			else
@@ -5397,8 +5399,6 @@ page_images_inserted(
 	 * runs no script, so the subtree stays as it is.
 	 */
 	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if (dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE) && page->loader != NULL && page_client(page) != net_loader_own_client(page->loader))
-			continue;
 		if ((!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE)) ||
 		    bind_image_update_waits((struct dom_element *)walk) ||
 		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))

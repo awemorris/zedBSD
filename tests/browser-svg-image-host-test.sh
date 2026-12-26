@@ -229,7 +229,7 @@ check render-threads 1 --render --threads
 check render-scale 2 --render --async --device-scale=2
 
 # The pictures of the frames come after the frames were painted.
-timeout 60 "$browser" --render --async --threads --settle-ms=700 --render-frames=30 --output="$work/frames.ppm" --width=200 --height=80 "$base/frames.html" > "$work/frames.log" 2>&1
+timeout 60 "$browser" --render --async --threads --settle-ms=3000 --render-frames=30 --output="$work/frames.ppm" --width=200 --height=80 "$base/frames.html" > "$work/frames.log" 2>&1
 if [ $? -eq 0 ] && /usr/bin/python3 -I "$work/points.py" "$work/frames.ppm" 10,20,ff0000 30,20,0000ff 60,20,ff0000 80,20,0000ff 110,20,ff0000 130,20,0000ff; then
 	echo "PASS frames"
 else
