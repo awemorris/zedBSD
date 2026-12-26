@@ -69,6 +69,10 @@ At least one option is required.
 the user ID (`-u`) or home (`-d`, `-m`), and expiry (`-e`, `-f`). `passwd NAME`
 replaces the whole hash and so also unlocks a locked password.
 
+An expiry day written in `/etc/shadow` by hand is honored: from that day on the
+account cannot log in, by any program or method, and cannot use `sudo`. None of
+these commands changes the field; emptying it lets the account in again.
+
 ## userdel
 
 ```text

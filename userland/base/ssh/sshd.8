@@ -5,6 +5,8 @@ sshd \- secure shell server
 \fBsshd\fR [\fB\-D\fR] [\fB\-e\fR] [\fB\-t\fR] [\fB\-f\fR \fIconfig\fR]
 .SH DESCRIPTION
 Listen for SSH connections, authenticate them, and start a monitor process for every connection. The configuration is read from \fB/etc/ssh/sshd_config\fR unless \fB\-f\fR names another. The default configuration listens on port 22 of IPv4, uses the host key \fB/etc/ssh/ssh_host_ed25519_key\fR, permits password and public key authentication but not an empty password, and sets the \fBsftp\fR subsystem to \fB/usr/libexec/sftp\-server\fR. A user's keys are read from \fB.ssh/authorized_keys\fR in the home directory.
+.PP
+An account logs in neither with a password nor with a key when its shadow entry is missing, locked or expired (see \fBshadow\fR(5)), or when its shell is \fB/sbin/nologin\fR. The client is told only that the login failed; the system log (facility \fBauth\fR) says when an account has expired. A \fBsshd\fR that is not run by the superuser serves only its own account and does not read the shadow file.
 .SH OPTIONS
 .TP
 \fB\-f\fR \fIconfig\fR
@@ -48,5 +50,6 @@ sshd \-t
 .SH SEE ALSO
 .BR ssh (1),
 .BR ssh-keygen (1),
+.BR shadow (5),
 .BR sftp-server (8),
 .BR service (8)

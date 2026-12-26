@@ -58,7 +58,8 @@ that ship with the system acts on them.
 .I expire
 The day, counted as
 .IR lastchg ,
-on which the account expires.
+on which the account expires (the day begins at 00:00 UTC).
+An empty field, 0 or a negative number means that it does not expire.
 .TP
 .I flag
 Reserved; read and returned to the caller.
@@ -119,12 +120,21 @@ accepts an empty password for it, and nothing else.
 The automatic login of the session manager does not treat an empty field
 as a lock.
 .PP
-The automatic login of the session manager and the programs that check a
-security key also refuse an account whose
+An account whose
 .I expire
-is greater than zero and not later than today.
-.BR login (1)
-looks at the hash only.
+is greater than zero and not later than today is refused by every program
+that checks a password, a PIN or a security key, among them
+.BR login (1),
+.BR su (1),
+.BR sudo (1),
+.BR passwd (1)
+and the login and locked screens; by
+.BR sshd (8),
+with a password or a key; and by the automatic login of the session manager.
+The user is told the same as for a wrong password.
+Programs that already run are not stopped, and the superuser can still become
+the user with
+.BR su (1).
 .SS Syntax
 A line that begins with
 .B #

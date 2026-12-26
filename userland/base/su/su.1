@@ -4,7 +4,7 @@ su \- run a shell as another user
 .SH SYNOPSIS
 \fBsu\fR [\fB\-\fR] [\fB\-l\fR] [\fIuser\fR] [\fB\-c\fR \fIcommand\fR]
 .SH DESCRIPTION
-Run a shell, or with \fB\-c\fR a command through the shell, as \fIuser\fR, \fBroot\fR if none is named. The superuser needs no password; anyone else gives the target user's password, read from the terminal, or from standard input when there is no terminal. A locked account (a shadow entry starting with \fB!\fR or \fB*\fR) is refused like a wrong password. A failure costs two seconds. Each success and failure is written to the system log (facility \fBauth\fR).
+Run a shell, or with \fB\-c\fR a command through the shell, as \fIuser\fR, \fBroot\fR if none is named. The superuser needs no password; anyone else gives the target user's password, read from the terminal, or from standard input when there is no terminal. A locked account (a shadow entry starting with \fB!\fR or \fB*\fR) or an expired one is refused like a wrong password. A failure costs two seconds. Each success and failure is written to the system log (facility \fBauth\fR).
 .PP
 The shell is the target user's (\fB/bin/sh\fR if none) with the target's groups, group ID and user ID.
 .PP

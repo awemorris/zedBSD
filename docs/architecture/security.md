@@ -284,6 +284,14 @@ Only after every check passes does the tool change anything.
   account named by `/etc/keiland/autologin` when its shadow line is
   missing, its password is locked (`!` or `*` in front of the hash), or the
   account has expired. It shows the login screen instead.
+- **Expired accounts:** from the day in the shadow line's expiry field on, an
+  account is refused by `login`, `su`, `sudo`, `passwd`, `account-admin`,
+  `passkey` and `sshd` (with a password or a key), root's too. The password
+  checks share `login_verify` and the expiry rule `login_expired`
+  (`userland/base/login/verify.c`). The caller is told the same as for a wrong
+  password, after the same work; only the system log says that the account has
+  expired. An empty field, 0 or a negative number is no expiry. Running
+  programs are not stopped, and root can still use `su` to an expired account.
 
 ### Robustness
 
