@@ -785,7 +785,8 @@ writeback_mount_set(
 }
 
 /*
- * Closes optional admission and drains every enabled mount before device teardown.
+ * Closes optional admission and pauses every writer before device teardown;
+ * the shutdown writes the volumes itself.
  *
  * A failure leaves the boundary closed, so that the caller can still write the
  * volumes itself; the caller then opens it with writeback_shutdown_finish(0).
@@ -801,7 +802,6 @@ writeback_shutdown_begin(
 	unsigned index;
 	int acquired;
 	int error;
-	int media_error;
 
 	/* Serializes the boundary against policy construction and unmount tokens. */
 	error = policy_initialize();
@@ -825,7 +825,7 @@ writeback_shutdown_begin(
 
 	atomic_store_release(&policy_shutdown, 1);
 
-	/* Joins each worker before lending its reserved payload to the final drain. */
+	/* Joins each worker, so that none writes beside the shutdown's own writes. */
 	for (index = 0; index < WRITEBACK_DEVICE_MAX; index++) {
 		if (workers[index].state != WB_LIVE)
 			continue;
@@ -838,30 +838,7 @@ writeback_shutdown_begin(
 
 	mutex_unlock(&policy_control);
 
-	/* The shutdown gate retains the policy table without holding locks over I/O. */
-	for (index = 0; index < MOUNT_MAX; index++) {
-		if (policies[index].mount == NULL)
-			continue;
-
-		/* What the shutdown charges the volume for failing starts here. */
-		shutdown_limit_volume(policies[index].mount);
-		error = worker_sync_mount(policies[index].mount,
-		    policies[index].worker->memory.vaddr);
-
-		/* A medium that is gone takes nothing at a retry either; the last sync names it. */
-		if (error != 0) {
-			media_error = disk_media_status(policies[index].mount->m_disk);
-			if (media_error != 0)
-				error = 0;
-		}
-
-		/* A volume that is there and could not be drained holds the shutdown while it has time. */
-		error = shutdown_limit_settle(policies[index].mount, error);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: every volume with a writer is drained or given up. */
+	/* Succeeded: no writer runs any more. */
 	return 0;
 }
 

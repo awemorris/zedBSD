@@ -365,6 +365,14 @@ struct vm_object {
 	 */
 	int lost_error;
 
+	/*
+	 * Under the object registry lock, for a shutdown that writes a mount's
+	 * files: the number of the walk that last took the file, and how many
+	 * walks have taken it, 0 for a file no walk has tried yet.
+	 */
+	unsigned shutdown_pass;
+	unsigned shutdown_tries;
+
 	/* The registry list: the next and previous published objects. */
 	struct vm_object *next;
 	struct vm_object *previous;
@@ -600,8 +608,11 @@ int vm_object_sync_mount_buffer(struct mount *mount, void *scratch, size_t capac
  * left until the others are written, then waited for.
  */
 int vm_object_writeback_mount(struct mount *mount, void *scratch, size_t capacity);
-/* Counts the dirty pages of a mount's files, for a shutdown that sees whether a failing volume still takes any. */
-uint64_t vm_object_mount_dirty_pages(struct mount *mount);
+/*
+ * Counts the dirty pages of a mount's files, for a shutdown that sees whether
+ * a failing volume still takes any, and in *files the files that have one.
+ */
+uint64_t vm_object_mount_dirty_pages(struct mount *mount, uint64_t *files);
 
 int
 vm_object_sync_inode(

@@ -130,6 +130,9 @@ static unsigned parse_decimal_parts(const char *text, size_t length, struct fp_b
 static void fp_set_zero(struct zc_fp *result, int negative);
 static void fp_set_infinite(struct zc_fp *result, int negative);
 static void fp_set_nan(struct zc_fp *result);
+static unsigned nan_payload_width(enum zc_fp_format format);
+static void nan_payload_store(struct zc_fp *value, uint64_t high, uint64_t low, unsigned width);
+static void nan_payload_load(const struct zc_fp *value, unsigned width, uint64_t *high, uint64_t *low);
 static unsigned word_leading_zeros(uint64_t word);
 static void mul_64_to_128(uint64_t left, uint64_t right, uint64_t *high, uint64_t *low);
 static int wide_is_zero(const struct fp_wide *value);
@@ -320,8 +323,19 @@ zc_fp_round(
 	struct fp_wide wide;
 	struct zc_fp rounded;
 	unsigned status;
+	unsigned width;
+	uint64_t high;
+	uint64_t low;
 
-	/* Zero, infinity and NaN are representable in every format. */
+	/* A NaN keeps the upper bits of its payload that the format holds, and stays signaling. */
+	if (value->kind == ZC_FP_NAN) {
+		width = nan_payload_width(format);
+		nan_payload_load(value, width, &high, &low);
+		nan_payload_store(value, high, low, width);
+		return ZC_FP_EXACT;
+	}
+
+	/* Zero and infinity are representable in every format. */
 	if (value->kind != ZC_FP_FINITE)
 		return ZC_FP_EXACT;
 
@@ -332,6 +346,54 @@ zc_fp_round(
 
 	/* Succeeded: the status of the rounding. */
 	return status;
+}
+
+/*
+ * Converts value from one format to another; returns the status bits.
+ */
+unsigned
+zc_fp_convert(
+	struct zc_fp *value,
+	enum zc_fp_format from,
+	enum zc_fp_format to)
+{
+	unsigned status;
+
+	/* A change of format makes a signaling NaN quiet (IEEE 754-2008 6.2). */
+	if (value->kind == ZC_FP_NAN && from != to)
+		value->exponent = 0;
+
+	/* The value is rounded to the new format. */
+	status = zc_fp_round(value, to);
+
+	/* Succeeded: the status of the rounding. */
+	return status;
+}
+
+/*
+ * Makes a NaN of format from a payload given as an integer.
+ */
+void
+zc_fp_make_nan(
+	struct zc_fp *value,
+	enum zc_fp_format format,
+	int negative,
+	int signaling,
+	uint64_t payload_high,
+	uint64_t payload_low)
+{
+	unsigned width;
+
+	/* The sign, and the exponent field that tells a signaling NaN. */
+	memset(value, 0, sizeof(*value));
+	value->kind = ZC_FP_NAN;
+	value->negative = negative;
+	if (signaling != 0)
+		value->exponent = 1;
+
+	/* The integer's low bits are the format's payload. */
+	width = nan_payload_width(format);
+	nan_payload_store(value, payload_high, payload_low, width);
 }
 
 /*
@@ -371,10 +433,12 @@ zc_fp_sub(
 
 	/* Subtraction is the addition of the right operand with its sign flipped. */
 	negated = *right;
-	if (negated.negative)
-		negated.negative = 0;
-	else
-		negated.negative = 1;
+	if (negated.kind != ZC_FP_NAN) {
+		if (negated.negative)
+			negated.negative = 0;
+		else
+			negated.negative = 1;
+	}
 
 	/* Computes into a local so that result may be one of the operands. */
 	status = add_values(left, &negated, format, &difference);
@@ -1380,9 +1444,14 @@ special_result(
 	int negative;
 	int both_negative;
 
-	/* A NaN operand gives a quiet NaN without raising invalid. */
+	/* The first NaN operand is the result, quiet, without raising invalid. */
 	if (left->kind == ZC_FP_NAN || right->kind == ZC_FP_NAN) {
-		fp_set_nan(result);
+		if (left->kind == ZC_FP_NAN)
+			*result = *left;
+		else
+			*result = *right;
+
+		result->exponent = 0;
 		return ZC_FP_EXACT;
 	}
 
@@ -1917,6 +1986,62 @@ fp_set_nan(
 	result->kind = ZC_FP_NAN;
 }
 
+/* Returns the number of payload bits below the quiet bit of a NaN of format. */
+static unsigned
+nan_payload_width(
+	enum zc_fp_format format)
+{
+	const struct fp_format_info *info;
+
+	/* The x87 format stores its integer bit, which leaves 62 bits below the quiet bit. */
+	info = format_info(format);
+	if (info->explicit_integer_bit != 0)
+		return info->fraction_bits - 2;
+
+	/* The other formats have the quiet bit at the top of the fraction. */
+	return info->fraction_bits - 1;
+}
+
+/* Stores a right-aligned payload of width bits as the NaN's left-aligned one; bits above the width are dropped. */
+static void
+nan_payload_store(
+	struct zc_fp *value,
+	uint64_t high,
+	uint64_t low,
+	unsigned width)
+{
+	struct fp_wide wide;
+
+	/* Shifts the payload's top bit to bit 127; anything above it moves into the upper words. */
+	memset(&wide, 0, sizeof(wide));
+	wide.word[0] = low;
+	wide.word[1] = high;
+	wide_shift_left(&wide, 128 - width);
+	value->significand_high = wide.word[1];
+	value->significand_low = wide.word[0];
+}
+
+/* Returns the upper width bits of a NaN's left-aligned payload, right-aligned. */
+static void
+nan_payload_load(
+	const struct zc_fp *value,
+	unsigned width,
+	uint64_t *high,
+	uint64_t *low)
+{
+	struct fp_wide wide;
+	int ignored_sticky;
+
+	/* Shifts the bits that the width holds down to bit 0. */
+	memset(&wide, 0, sizeof(wide));
+	wide.word[0] = value->significand_low;
+	wide.word[1] = value->significand_high;
+	ignored_sticky = 0;
+	wide_shift_right_sticky(&wide, 128 - width, &ignored_sticky);
+	*high = wide.word[1];
+	*low = wide.word[0];
+}
+
 /* Counts the zero bits above the leading one of a 64-bit word (64 for zero). */
 static unsigned
 word_leading_zeros(
@@ -2286,6 +2411,7 @@ encode_binary(
 	uint64_t all_ones;
 	uint64_t low;
 	uint64_t high;
+	uint64_t quiet_bit;
 	unsigned fraction_bits;
 	unsigned shift;
 	int ignored_sticky;
@@ -2301,15 +2427,27 @@ encode_binary(
 	fraction_high = 0;
 	biased = 0;
 
-	/* Infinity has an all-ones exponent and a zero fraction; NaN adds the quiet bit (the top fraction bit). */
+	/* Infinity has an all-ones exponent and a zero fraction; NaN preserves its payload and quiet/signaling bit. */
 	if (value->kind == ZC_FP_INFINITE) {
 		biased = all_ones;
 	} else if (value->kind == ZC_FP_NAN) {
 		biased = all_ones;
-		if (fraction_bits >= 64)
-			fraction_high = (uint64_t)1 << (fraction_bits - 1 - 64);
-		else
-			fraction_low = (uint64_t)1 << (fraction_bits - 1);
+		nan_payload_load(value, fraction_bits - 1, &fraction_high, &fraction_low);
+		if (fraction_bits >= 64) {
+			quiet_bit = (uint64_t)1 << (fraction_bits - 1 - 64);
+			if (value->exponent == 0) {
+				fraction_high = fraction_high | quiet_bit;
+			} else if (fraction_low == 0 && fraction_high == 0) {
+				fraction_high = (uint64_t)1 << (fraction_bits - 2 - 64);
+			}
+		} else {
+			quiet_bit = (uint64_t)1 << (fraction_bits - 1);
+			if (value->exponent == 0) {
+				fraction_low = fraction_low | quiet_bit;
+			} else if (fraction_low == 0) {
+				fraction_low = (uint64_t)1 << (fraction_bits - 2);
+			}
+		}
 	} else if (value->kind == ZC_FP_FINITE) {
 		/*
 		 * The fraction is the significand bits below the leading one for a
@@ -2357,19 +2495,30 @@ encode_x87(
 {
 	uint64_t mantissa;
 	uint64_t exponent_field;
+	uint64_t quiet_bit;
+	uint64_t payload_high;
 	unsigned below;
 
 	/* The sign is bit 15 of the 16-bit sign-and-exponent word. */
 	mantissa = 0;
 	exponent_field = 0;
 
-	/* Infinity has the integer bit set and a zero fraction; NaN adds the quiet bit. */
+	/* Infinity has the integer bit set and a zero fraction; NaN preserves its payload and quiet/signaling bit. */
 	if (value->kind == ZC_FP_INFINITE) {
 		exponent_field = 0x7fff;
 		mantissa = FP_TOP_BIT;
 	} else if (value->kind == ZC_FP_NAN) {
 		exponent_field = 0x7fff;
-		mantissa = FP_TOP_BIT | ((uint64_t)1 << 62);
+		quiet_bit = (uint64_t)1 << 62;
+		nan_payload_load(value, 62, &payload_high, &mantissa);
+		if (value->exponent == 0) {
+			mantissa = mantissa | FP_TOP_BIT | quiet_bit;
+		} else {
+			if (mantissa == 0)
+				mantissa = (uint64_t)1 << 61;
+
+			mantissa = mantissa | FP_TOP_BIT;
+		}
 	} else if (value->kind == ZC_FP_FINITE) {
 		/* A normal value stores its leading bit as the integer bit; a subnormal one is shifted right with exponent field 0. */
 		if (value->exponent >= format_table[ZC_FP_X87_80].emin) {
@@ -2383,7 +2532,7 @@ encode_x87(
 				mantissa = value->significand_high >> below;
 		}
 	}
-	if (value->negative && value->kind != ZC_FP_NAN)
+	if (value->negative)
 		exponent_field = exponent_field | 0x8000;
 
 	/* The mantissa fills bytes 0 to 7 and the sign-and-exponent word bytes 8 and 9. */
@@ -2406,6 +2555,7 @@ decode_binary(
 	uint64_t fraction_high;
 	uint64_t biased;
 	uint64_t all_ones;
+	uint64_t quiet_bit;
 	unsigned fraction_bits;
 	unsigned zeros;
 	int sign;
@@ -2435,12 +2585,30 @@ decode_binary(
 		fraction_low = low & (((uint64_t)1 << fraction_bits) - 1);
 	}
 
-	/* An all-ones exponent field is an infinity (zero fraction) or a NaN (payload dropped). */
+	/* An all-ones exponent field is an infinity (zero fraction) or a NaN (sign, quiet bit and payload preserved). */
 	if (biased == all_ones) {
-		if (fraction_low == 0 && fraction_high == 0)
+		if (fraction_low == 0 && fraction_high == 0) {
 			fp_set_infinite(value, sign);
-		else
-			fp_set_nan(value);
+		} else {
+			value->kind = ZC_FP_NAN;
+			value->negative = sign;
+			if (fraction_bits >= 64) {
+				quiet_bit = (uint64_t)1 << (fraction_bits - 1 - 64);
+				value->exponent = 0;
+				if ((fraction_high & quiet_bit) == 0)
+					value->exponent = 1;
+
+				nan_payload_store(value, fraction_high & (quiet_bit - 1), fraction_low, fraction_bits - 1);
+			} else {
+				quiet_bit = (uint64_t)1 << (fraction_bits - 1);
+				value->exponent = 0;
+				if ((fraction_low & quiet_bit) == 0)
+					value->exponent = 1;
+
+				nan_payload_store(value, 0, fraction_low & (quiet_bit - 1), fraction_bits - 1);
+			}
+		}
+
 		return;
 	}
 
@@ -2486,6 +2654,7 @@ decode_x87(
 	uint64_t mantissa;
 	uint64_t sign_and_exponent;
 	uint64_t exponent_field;
+	uint64_t quiet_bit;
 	unsigned zeros;
 	int sign;
 
@@ -2497,10 +2666,21 @@ decode_x87(
 
 	/* An all-ones exponent field is an infinity (integer bit alone) or a NaN, which includes the unsupported forms. */
 	if (exponent_field == 0x7fff) {
-		if (mantissa == FP_TOP_BIT)
+		if (mantissa == FP_TOP_BIT) {
 			fp_set_infinite(value, sign);
-		else
+		} else if ((mantissa & FP_TOP_BIT) != 0) {
+			quiet_bit = (uint64_t)1 << 62;
+			value->kind = ZC_FP_NAN;
+			value->negative = sign;
+			value->exponent = 0;
+			if ((mantissa & quiet_bit) == 0)
+				value->exponent = 1;
+
+			nan_payload_store(value, 0, mantissa & (quiet_bit - 1), 62);
+		} else {
 			fp_set_nan(value);
+		}
+
 		return;
 	}
 

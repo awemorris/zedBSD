@@ -143,8 +143,11 @@ enum zc_fp_class {
  *
  * A FINITE value is (-1)^negative * significand * 2^(exponent - 127), the
  * significand being 128 bits with its top bit set: exponent is the weight
- * of the leading bit.  ZERO and INFINITE carry only the sign; NAN is a
- * quiet NaN without payload.
+ * of the leading bit.  ZERO and INFINITE carry only the sign.  NAN carries
+ * the sign in negative, 0 (quiet) or 1 (signaling) in exponent, and the
+ * payload in significand_high and significand_low, left-aligned: the bit
+ * next below the quiet bit is bit 127.  A narrower format holds the upper
+ * bits.
  */
 struct zc_fp {
 	enum zc_fp_class kind;
@@ -188,9 +191,21 @@ unsigned zc_fp_parse_hex(const char *text, size_t length, enum zc_fp_format form
 
 /*
  * Rounds value in place to format, to nearest, ties to even; returns the
- * status bits.
+ * status bits.  A NaN is only cut to the payload the format holds.
  */
 unsigned zc_fp_round(struct zc_fp *value, enum zc_fp_format format);
+
+/*
+ * Converts value in place from format from to format to, like
+ * zc_fp_round, and quiets a signaling NaN when the two formats differ.
+ */
+unsigned zc_fp_convert(struct zc_fp *value, enum zc_fp_format from, enum zc_fp_format to);
+
+/*
+ * Makes value a NaN of format whose payload is the low bits of the 128-bit
+ * integer (payload_high, payload_low), as many as the format holds.
+ */
+void zc_fp_make_nan(struct zc_fp *value, enum zc_fp_format format, int negative, int signaling, uint64_t payload_high, uint64_t payload_low);
 
 /*
  * Adds two values, rounding the exact sum to format; returns the status bits.
@@ -263,8 +278,8 @@ void zc_fp_encode(const struct zc_fp *value, enum zc_fp_format format, unsigned 
 /*
  * Reads the object bytes of a value in format.
  *
- * NaN payloads are dropped; x87 forms that are not normal, subnormal,
- * zero, infinity or NaN are read as NaN.
+ * NaN sign, quiet/signaling bit, and payload are preserved; x87 forms that
+ * are not normal, subnormal, zero, infinity or NaN are read as quiet NaN.
  */
 void zc_fp_decode(const unsigned char bytes[16], enum zc_fp_format format, struct zc_fp *value);
 

@@ -42,6 +42,7 @@
 #include "kern/process.h"
 #include "kern/random.h"
 #include "kern/sched.h"
+#include "kern/shutdown-limit.h"
 #include "kern/desktop-balancer.h"
 #include "kern/file-async.h"
 #include "kern/user-probe.h"
@@ -682,6 +683,9 @@ kernel_entry(
 	if (process_reaper_start() != 0)
 		hal_fatal(__FILE__, __LINE__,
 			  "process reaper initialization failed");
+
+	/* Keeps a thread to say a long shutdown, for when memory has none left for one. */
+	shutdown_limit_init();
 
 	/* Starts the thread that sends SIGIO; a file cannot ask for it before. */
 	error = file_async_start();

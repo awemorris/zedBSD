@@ -38,9 +38,9 @@
  * wait record: a woken thread keeps the record until it runs again, and a
  * thread that has ended but is not yet joined has none.
  *
- * WAIT_THREAD_GONE: the thread cannot run again (ended, or the idle thread);
- * it is not counted.  WAIT_THREAD_RUNS: ready or running.  WAIT_THREAD_SLEEPS:
- * asleep in the kernel.
+ * WAIT_THREAD_GONE: the thread has not been started yet or cannot run again
+ * (ended, or the idle thread); it is not counted.  WAIT_THREAD_RUNS: ready or
+ * running.  WAIT_THREAD_SLEEPS: asleep in the kernel.
  */
 #define WAIT_THREAD_GONE	0U
 #define WAIT_THREAD_RUNS	1U

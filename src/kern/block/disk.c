@@ -115,6 +115,7 @@ struct bio_async_endpoint {
 
 extern struct thread *thread_current(void) __attribute__((weak));
 extern void shutdown_limit_request(uint64_t, int) __attribute__((weak));
+extern void shutdown_limit_written(uint64_t) __attribute__((weak));
 extern bool hal_irq_disable(void) __attribute__((weak));
 extern void hal_irq_enable(void) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
@@ -2200,6 +2201,10 @@ bio_wait(
 		/* A shutdown counts the time of a failed request; a successful one ends the count so far. */
 		if (shutdown_limit_request != NULL)
 			shutdown_limit_request(bio->b_submitted, error);
+
+		/* What was written is said on the screen when the shutdown lasts. */
+		if (shutdown_limit_written != NULL && error == 0 && bio->b_op == BIO_WRITE)
+			shutdown_limit_written(bio->b_transferred);
 		return error;
 	}
 

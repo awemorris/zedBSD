@@ -90,6 +90,9 @@ void vm_jit_feedback_note(struct interpreter *run);
  */
 void vm_jit_feedback_seen(const struct vm_jit_feedback *feedback, uint8_t *seen);
 
+/* The same bits for the one instruction at pc (0 for a table that is none) (feedback.c). */
+uint32_t vm_jit_feedback_bits(const struct vm_jit_feedback *feedback, uint32_t pc);
+
 /* Records that the instruction at pc gave a result of int32s that was no int32, when it has a slot (feedback.c). */
 void vm_jit_feedback_result(struct vm_jit_feedback *feedback, uint32_t pc);
 

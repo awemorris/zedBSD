@@ -117,6 +117,7 @@ lib/zc_args.h
 lib/zc_diag.c
 lib/zc_elf.h
 lib/zc_elfr.c
+lib/zc_inflate.c
 lib/zc_elfw.c
 lib/zc_file.c
 lib/zc_float.c

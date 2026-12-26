@@ -144,6 +144,8 @@ static const struct zc_target *target;
 static unsigned symbol_info(const struct linked *result, unsigned type, const char *name, unsigned *section);
 static void write_input_file(const char *name, const char *text);
 static void test_archive_wants(void);
+static void test_wrap(void);
+static void test_hidden_referenced_by_shared(void);
 static void mark_secret_versioned(const char *path);
 static void make_versioned_ask(const char *binary);
 
@@ -944,7 +946,7 @@ test_library_of_relocatable(void)
 	char shared_path[PATH_MAX_HERE];
 	char archive_path[PATH_MAX_HERE];
 	char output[PATH_MAX_HERE];
-	char arguments[2048];
+	char arguments[4096];
 	char text[TEXT_MAX];
 	uint32_t found;
 	unsigned long process;
@@ -2520,6 +2522,336 @@ test_runpath(void)
 	remove(output);
 }
 
+/* Returns st_value of a global symbol in .symtab, or 0 if not found. */
+static uint64_t
+symtab_value(
+	const unsigned char *bytes,
+	const char *name)
+{
+	const unsigned char *header;
+	const unsigned char *string_header;
+	const unsigned char *entry;
+	const char *strings;
+	uint64_t table;
+	unsigned count;
+	unsigned index;
+
+	/* Finds .symtab (type 2). */
+	table = le(bytes + 0x28, 8);
+	count = (unsigned)le(bytes + 0x3c, 2);
+	header = NULL;
+	for (index = 1; index < count; index++) {
+		header = bytes + table + (size_t)index * 64U;
+		if (le(header + 4, 4) == SECTION_SYMTAB)
+			break;
+	}
+	if (index >= count)
+		return 0;
+
+	/* Searches for the named global symbol. */
+	string_header = bytes + table + (size_t)le(header + 0x28, 4) * 64U;
+	strings = (const char *)bytes + le(string_header + 0x18, 8);
+	count = (unsigned)(le(header + 0x20, 8) / SYM_SIZE);
+	for (index = 1; index < count; index++) {
+		entry = bytes + le(header + 0x18, 8) + (size_t)index * SYM_SIZE;
+		if ((entry[4] >> 4) == 0)
+			continue;
+		if (strcmp(strings + le(entry, 4), name) == 0)
+			return le(entry + 8, 8);
+	}
+
+	/* Not found. */
+	return 0;
+}
+
+/* Reads a 64-bit little-endian word stored at a virtual address in the output ELF. */
+static uint64_t
+read_vaddr64(
+	const unsigned char *bytes,
+	uint64_t vaddr)
+{
+	const unsigned char *header;
+	uint64_t table;
+	uint64_t sh_addr;
+	uint64_t sh_offset;
+	uint64_t sh_size;
+	unsigned count;
+	unsigned index;
+
+	/* Finds the section containing vaddr and reads the 8 bytes from its file image. */
+	table = le(bytes + 0x28, 8);
+	count = (unsigned)le(bytes + 0x3c, 2);
+	for (index = 1; index < count; index++) {
+		header = bytes + table + (size_t)index * 64U;
+		if (le(header + 4, 4) == 8U)
+			continue;
+		sh_addr = le(header + 0x10, 8);
+		sh_offset = le(header + 0x18, 8);
+		sh_size = le(header + 0x20, 8);
+		if (vaddr >= sh_addr && vaddr + 8U <= sh_addr + sh_size)
+			return le(bytes + sh_offset + (vaddr - sh_addr), 8);
+	}
+
+	/* Address not covered by any allocated file section. */
+	return 0;
+}
+
+/* Tests --wrap=SYMBOL and --wrap SYMBOL redirection and negative guard cases. */
+static void
+test_wrap(void)
+{
+	struct lk_options options;
+	struct zc_vec inputs;
+	struct zc_diag diag;
+	struct zc_buf file_bytes;
+	const char *binary;
+	char *bad_empty[1];
+	char *bad_missing[1];
+	char def_path[PATH_MAX_HERE];
+	char wrap_path[PATH_MAX_HERE];
+	char caller_path[PATH_MAX_HERE];
+	char loc_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[4096];
+	char text[TEXT_MAX];
+	uint64_t addr_foo;
+	uint64_t addr_wrap_foo;
+	uint64_t addr_other;
+	uint64_t addr_real_other;
+	uint64_t addr_loc_target;
+	uint64_t ptr_caller;
+	uint64_t ptr_wrap;
+	uint64_t ptr_real;
+	uint64_t ptr_same;
+	uint64_t ptr_loc;
+	uint64_t ptr_other;
+	uint64_t ptr_real_other;
+	FILE *sink;
+	size_t position;
+	int status;
+
+	/* Rejects empty and missing --wrap arguments. */
+	sink = tmpfile();
+	CHECK(sink != NULL);
+	zc_diag_init(&diag, "ld", sink);
+	lk_options_init(&options, target);
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	bad_empty[0] = "--wrap=";
+	position = 0;
+	status = lk_options_parse_word(&options, &inputs, bad_empty, 1, &position, &diag);
+	CHECK_I64(status, -1);
+	bad_missing[0] = "--wrap";
+	position = 0;
+	status = lk_options_parse_word(&options, &inputs, bad_missing, 1, &position, &diag);
+	CHECK_I64(status, -1);
+	lk_options_free(&options);
+	zc_vec_free(&inputs);
+	fclose(sink);
+
+	/* Builds four objects exercising positive wrap cases and three negative guard cases. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+	file_name(def_path, "wrap-def.o");
+	file_name(wrap_path, "wrap-impl.o");
+	file_name(caller_path, "wrap-caller.o");
+	file_name(loc_path, "wrap-loc.o");
+	file_name(output, "wrap-out");
+
+	/* def.o: defines global foo, other, __real_other, and a same-object reference to foo. */
+	write_input_file("wrap-def.o",
+		".data\n.p2align 3\n"
+		".globl foo\nfoo:\t.quad 10\n"
+		".globl other\nother:\t.quad 20\n"
+		".globl __real_other\n__real_other:\t.quad 30\n"
+		".globl ref_same\nref_same:\t.quad foo\n");
+
+	/* wrap.o: defines __wrap_foo and references __real_foo, other, and __real_other. */
+	write_input_file("wrap-impl.o",
+		".data\n.p2align 3\n"
+		".globl __wrap_foo\n__wrap_foo:\t.quad 11\n"
+		".globl ref_real\nref_real:\t.quad __real_foo\n"
+		".globl ref_other\nref_other:\t.quad other\n"
+		".globl ref_real_other\nref_real_other:\t.quad __real_other\n");
+
+	/* caller.o: entry _start, undefined reference to foo and direct reference to __wrap_foo. */
+	write_input_file("wrap-caller.o",
+		".text\n.globl _start\n_start:\n.long 0\n"
+		".data\n.p2align 3\n"
+		".globl ref_caller\nref_caller:\t.quad foo\n"
+		".globl ref_wrap\nref_wrap:\t.quad __wrap_foo\n");
+
+	/* loc.o: defines a file-local symbol named foo and references it; must not be wrapped. */
+	write_input_file("wrap-loc.o",
+		".data\n.p2align 3\n"
+		".globl loc_target\nloc_target:\n"
+		"foo:\t.quad 77\n"
+		".globl ref_loc\nref_loc:\t.quad foo\n");
+
+	/* Links with --wrap foo (two-word form) and -static. */
+	sprintf(arguments, "-static --wrap foo '%s' '%s' '%s' '%s'", def_path, wrap_path, caller_path, loc_path);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+	CHECK_STR(text, "");
+
+	/* Reads the linked binary and checks every resolved pointer. */
+	zc_buf_init(&file_bytes);
+	status = zc_file_read(output, &file_bytes);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		addr_foo = symtab_value(file_bytes.data, "foo");
+		addr_wrap_foo = symtab_value(file_bytes.data, "__wrap_foo");
+		addr_other = symtab_value(file_bytes.data, "other");
+		addr_real_other = symtab_value(file_bytes.data, "__real_other");
+		addr_loc_target = symtab_value(file_bytes.data, "loc_target");
+		CHECK(addr_foo != 0);
+		CHECK(addr_wrap_foo != 0);
+		CHECK(addr_foo != addr_wrap_foo);
+
+		/* Undefined reference to foo -> __wrap_foo; __real_foo -> foo. */
+		ptr_caller = read_vaddr64(file_bytes.data, symtab_value(file_bytes.data, "ref_caller"));
+		ptr_wrap = read_vaddr64(file_bytes.data, symtab_value(file_bytes.data, "ref_wrap"));
+		ptr_real = read_vaddr64(file_bytes.data, symtab_value(file_bytes.data, "ref_real"));
+		CHECK_U64(ptr_caller, addr_wrap_foo);
+		CHECK_U64(ptr_wrap, addr_wrap_foo);
+		CHECK_U64(ptr_real, addr_foo);
+
+		/* Guard 1: same-object reference to foo stays bound to foo. */
+		ptr_same = read_vaddr64(file_bytes.data, symtab_value(file_bytes.data, "ref_same"));
+		CHECK_U64(ptr_same, addr_foo);
+
+		/* Guard 2: local symbol named foo is not wrapped. */
+		ptr_loc = read_vaddr64(file_bytes.data, symtab_value(file_bytes.data, "ref_loc"));
+		CHECK_U64(ptr_loc, addr_loc_target);
+
+		/* Guard 3: non-wrapped symbols and __real_other are untouched. */
+		ptr_other = read_vaddr64(file_bytes.data, symtab_value(file_bytes.data, "ref_other"));
+		ptr_real_other = read_vaddr64(file_bytes.data, symtab_value(file_bytes.data, "ref_real_other"));
+		CHECK_U64(ptr_other, addr_other);
+		CHECK_U64(ptr_real_other, addr_real_other);
+	}
+	zc_buf_free(&file_bytes);
+
+	/* Also checks the --wrap=foo single-word form. */
+	sprintf(arguments, "-static --wrap=foo '%s' '%s' '%s' '%s'", def_path, wrap_path, caller_path, loc_path);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+	CHECK_STR(text, "");
+
+	/* Cleans up the test files. */
+	remove(def_path);
+	remove(wrap_path);
+	remove(caller_path);
+	remove(loc_path);
+	remove(output);
+}
+
+/* Tests that a PIE rejects a hidden definition referenced strongly by a needed shared object, with negative guards. */
+static void
+test_hidden_referenced_by_shared(void)
+{
+	const char *binary;
+	char lib_strong_obj[PATH_MAX_HERE];
+	char lib_strong_so[PATH_MAX_HERE];
+	char lib_weak_obj[PATH_MAX_HERE];
+	char lib_weak_so[PATH_MAX_HERE];
+	char def_hidden_path[PATH_MAX_HERE];
+	char def_protected_path[PATH_MAX_HERE];
+	char use_obj_path[PATH_MAX_HERE];
+	char main_unused_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[4096];
+	char text[TEXT_MAX];
+	int status;
+
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	file_name(lib_strong_obj, "hds-lib-strong.o");
+	file_name(lib_strong_so, "hds-lib-strong.so");
+	file_name(lib_weak_obj, "hds-lib-weak.o");
+	file_name(lib_weak_so, "hds-lib-weak.so");
+	file_name(def_hidden_path, "hds-def-hidden.o");
+	file_name(def_protected_path, "hds-def-protected.o");
+	file_name(use_obj_path, "hds-use-obj.o");
+	file_name(main_unused_path, "hds-main-unused.o");
+	file_name(output, "hds-out");
+
+	/* Shared library with a strong undefined reference to hsym. */
+	write_input_file("hds-lib-strong.o",
+		".text\n.globl lib_entry\nlib_entry:\nCALL hsym\n");
+	sprintf(arguments, "-shared '%s'", lib_strong_obj);
+	status = run_ld(binary, arguments, lib_strong_so, text);
+	CHECK_I64(status, 0);
+
+	/* Shared library with a weak undefined reference to hsym. */
+	write_input_file("hds-lib-weak.o",
+		".text\n.globl lib_weak_entry\nlib_weak_entry:\n.data\n.p2align 3\n.weak hsym\n.quad hsym\n");
+	sprintf(arguments, "-shared '%s'", lib_weak_obj);
+	status = run_ld(binary, arguments, lib_weak_so, text);
+	CHECK_I64(status, 0);
+
+	/* Object defining _start (calling lib_entry) and hidden hsym. */
+	write_input_file("hds-def-hidden.o",
+		".text\n.globl _start\n_start:\nCALL lib_entry\n"
+		".globl hsym\n.hidden hsym\nhsym:\n.long 0\n");
+
+	/* Object defining _start (calling lib_entry) and protected hsym. */
+	write_input_file("hds-def-protected.o",
+		".text\n.globl _start\n_start:\nCALL lib_entry\n"
+		".globl hsym\n.protected hsym\nhsym:\n.long 0\n");
+
+	/* Another object referencing hsym directly (same-output object reference). */
+	write_input_file("hds-use-obj.o",
+		".text\n.globl use_hsym\nuse_hsym:\nCALL hsym\n");
+
+	/* Object defining _start (not calling lib_entry) and hidden hsym. */
+	write_input_file("hds-main-unused.o",
+		".text\n.globl _start\n_start:\n.long 0\n"
+		".globl hsym\n.hidden hsym\nhsym:\n.long 0\n");
+
+	/* Target case: PIE with hidden hsym and needed DSO strongly referencing hsym must fail. */
+	sprintf(arguments, "-pie '%s' '%s'", def_hidden_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK(status != 0);
+	CHECK(strstr(text, "hidden symbol `hsym'") != NULL);
+
+	/* Guard 1: -shared with hidden hsym and DSO referencing hsym succeeds (matches GNU ld and lld). */
+	sprintf(arguments, "-shared '%s' '%s'", def_hidden_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+
+	/* Guard 2: PIE with weak DSO reference, or --as-needed unneeded DSO, succeeds. */
+	sprintf(arguments, "-pie '%s' '%s'", main_unused_path, lib_weak_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+	sprintf(arguments, "-pie '%s' --as-needed '%s'", main_unused_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+
+	/* Guard 3: PIE with protected hsym + DSO succeeds, and same-output object reference to hidden hsym succeeds. */
+	sprintf(arguments, "-pie '%s' '%s'", def_protected_path, lib_strong_so);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+	sprintf(arguments, "-static '%s' '%s'", main_unused_path, use_obj_path);
+	status = run_ld(binary, arguments, output, text);
+	CHECK_I64(status, 0);
+
+	/* Cleans up the test files. */
+	remove(lib_strong_obj);
+	remove(lib_strong_so);
+	remove(lib_weak_obj);
+	remove(lib_weak_so);
+	remove(def_hidden_path);
+	remove(def_protected_path);
+	remove(use_obj_path);
+	remove(main_unused_path);
+	remove(output);
+}
+
 int
 main(void)
 {
@@ -2561,6 +2893,8 @@ main(void)
 		test_fatal_warnings();
 		test_level_and_export();
 		test_runpath();
+		test_wrap();
+		test_hidden_referenced_by_shared();
 		remove_fixture_files();
 	}
 

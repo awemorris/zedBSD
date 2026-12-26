@@ -321,6 +321,8 @@ void buf_write_left(struct disk *disk, uint64_t limit_ms, struct buf_left *left)
  * any more are given up too, and nothing of it is read.
  */
 int buf_discard_dirty(struct disk *disk, struct buf_left *left);
+/* Counts the dirty lines of a disk's range, those a journal holds too. */
+uint64_t buf_dirty_lines(struct disk *disk);
 /*
  * One pass of buf_sync() and of buf_write_unjournaled() as a step of a
  * sync that counts what keeps failing (see struct disk_tries).

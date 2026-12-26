@@ -167,4 +167,21 @@ int zc_elf_write_rel(const struct zc_obj *obj, struct zc_buf *out, struct zc_dia
  */
 int zc_elf_read(const unsigned char *bytes, size_t size, const char *name, const struct zc_target *expected, struct zc_obj *obj, struct zc_diag *diag);
 
+/* Maximum uncompressed size accepted by zc_inflate_zlib (256 MiB). */
+#define ZC_INFLATE_MAX_SIZE	0x10000000U
+
+/*
+ * Decompresses a zlib stream (RFC 1950 / RFC 1951) into out, requiring the
+ * output length to equal expected_size.  Returns 0, or -1 on any error.
+ */
+int zc_inflate_zlib(const unsigned char *src, size_t src_len, size_t expected_size, struct zc_buf *out);
+
+/*
+ * Decompresses every SHF_COMPRESSED section of obj that uses ELFCOMPRESS_ZLIB
+ * in place, clearing SHF_COMPRESSED and reading implicit REL addends when the
+ * target uses REL.  Other compression types are left untouched.  Returns 0, or
+ * -1 after a diagnostic.
+ */
+int zc_elf_expand(struct zc_obj *obj, const char *name, struct zc_diag *diag);
+
 #endif

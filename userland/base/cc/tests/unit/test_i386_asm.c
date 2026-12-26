@@ -562,7 +562,6 @@ test_refusals(void)
 		const char *message;
 	} cases[] = {
 		{ "int f(int x){__asm__(\"nop\"::\"x\"(x));return x;}\n", "unsupported asm constraint 'x'" },
-		{ "int f(int x){__asm__(\"nop\"::\"Q\"(x));return x;}\n", "unsupported asm constraint 'Q'" },
 		{ "void f(void){__asm__ volatile(\"nop\":::\"rax\");}\n", "unknown asm clobber 'rax'" },
 		{ "void f(void){__asm__ volatile(\"nop\":::\"esp\");}\n", "the asm clobber 'esp' is the stack pointer or the frame pointer" },
 		{ "void f(void){__asm__ volatile(\"nop\":::\"ebp\");}\n", "the asm clobber 'ebp' is the stack pointer or the frame pointer" },
@@ -591,6 +590,128 @@ test_refusals(void)
 }
 
 /*
+ * Checks constraint Q (eax/ebx/ecx/edx) and modifier %h (%ah/%bh/%ch/%dh), plus negative guards.
+ */
+static void
+test_q_and_high_byte(void)
+{
+	static const char positive_source[] =
+		"unsigned char hi_q(unsigned short x) {\n"
+		"  unsigned char r;\n"
+		"  __asm__(\"movb %h1, %0\" : \"=Q\"(r) : \"Q\"(x));\n"
+		"  return r;\n"
+		"}\n"
+		"void hi_fixed(unsigned short a, unsigned short b, unsigned short c, unsigned short d) {\n"
+		"  __asm__ volatile(\"xorb %h0, %h0\" : : \"a\"(a));\n"
+		"  __asm__ volatile(\"xorb %h0, %h0\" : : \"b\"(b));\n"
+		"  __asm__ volatile(\"xorb %h0, %h0\" : : \"c\"(c));\n"
+		"  __asm__ volatile(\"xorb %h0, %h0\" : : \"d\"(d));\n"
+		"}\n"
+		"int r_uses_extra(int x) {\n"
+		"  __asm__ volatile(\"nop\" : \"+r\"(x) : : \"eax\", \"ebx\", \"ecx\", \"edx\");\n"
+		"  return x;\n"
+		"}\n";
+	static const char bad_esi[] =
+		"void f(unsigned short x) { __asm__ volatile(\"xorb %h0, %h0\" : : \"S\"(x)); }\n";
+	static const char bad_q_exhausted[] =
+		"int f(int x) { __asm__ volatile(\"nop\" : : \"Q\"(x) : \"eax\", \"ebx\", \"ecx\", \"edx\"); return x; }\n";
+	static const char q_all_free[] =
+		"void f(int a, int b, int c, int d, int e, int g) {\n"
+		"  __asm__ volatile(\"nop # %h0 %h1 %h2 %h3 %4 %5\" : \"+Q\"(a), \"+Q\"(b), \"+Q\"(c), \"+Q\"(d), \"+r\"(e), \"+r\"(g));\n"
+		"}\n";
+	static const char q_after_r[] =
+		"void f(int a, int b) { __asm__ volatile(\"nop # %0 %h1\" : : \"r\"(a), \"Q\"(b)); }\n";
+	static const char *const high_bytes[] = { "%ah", "%bh", "%ch", "%dh" };
+	const char *line;
+	const char *end;
+	const char *found;
+	char statement[128];
+	size_t length;
+	unsigned index;
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	int status;
+
+	/* Positive Q + %h, fixed a/b/c/d + %h, and Guard 3 (r still falls back to esi/edi). */
+	status = compile_to_text(&unit, positive_source, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(strstr((const char *)text.data, "xorb %ah, %ah") != NULL);
+		CHECK(strstr((const char *)text.data, "xorb %bh, %bh") != NULL);
+		CHECK(strstr((const char *)text.data, "xorb %ch, %ch") != NULL);
+		CHECK(strstr((const char *)text.data, "xorb %dh, %dh") != NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* With every register free the Q operands are in a, b, c and d, each in one, and the r operands in esi and edi. */
+	status = compile_to_text(&unit, q_all_free, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		line = strstr((const char *)text.data, "nop # ");
+		CHECK(line != NULL);
+		if (line != NULL) {
+			end = strchr(line, '\n');
+			length = end != NULL ? (size_t)(end - line) : strlen(line);
+			if (length >= sizeof(statement))
+				length = sizeof(statement) - 1;
+			memcpy(statement, line, length);
+			statement[length] = '\0';
+			for (index = 0; index < sizeof(high_bytes) / sizeof(high_bytes[0]); index++) {
+				found = strstr(statement, high_bytes[index]);
+				CHECK(found != NULL);
+			}
+
+			CHECK(strstr(statement, "%esi") != NULL);
+			CHECK(strstr(statement, "%edi") != NULL);
+		}
+
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* A Q operand after an r operand still gets a register with a byte form. */
+	status = compile_to_text(&unit, q_after_r, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		line = strstr((const char *)text.data, "nop # ");
+		CHECK(line != NULL);
+		if (line != NULL) {
+			/* The statement ends with the high byte register of the Q operand. */
+			found = strstr(line, "h\n");
+			CHECK(found != NULL);
+		}
+
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* Guard 1: %h on esi (constraint S) is rejected. */
+	status = fe_test_open(&unit, "i386", bad_esi, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_compile(&unit), 0);
+		zc_buf_init(&text);
+		CHECK(cg_compile(&unit.module, 0, &text, &unit.diag) != 0);
+		CHECK(fe_test_diag_contains(&unit, "has no byte form"));
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* Guard 2: Q with eax/ebx/ecx/edx all clobbered fails rather than picking esi/edi. */
+	status = fe_test_open(&unit, "i386", bad_q_exhausted, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_compile(&unit), 0);
+		zc_buf_init(&text);
+		CHECK(cg_compile(&unit.module, 0, &text, &unit.diag) != 0);
+		CHECK(fe_test_diag_contains(&unit, "no register is left"));
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -600,5 +721,6 @@ main(void)
 	test_text_of_statements();
 	test_string_instructions();
 	test_refusals();
+	test_q_and_high_byte();
 	return check_report("test_i386_asm");
 }

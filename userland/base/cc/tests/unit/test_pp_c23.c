@@ -1614,9 +1614,9 @@ test_line_limit_c23(void)
 	run_pedantic(PP_STD_C23, "#line 2147483647\nx\n", &result);
 	expect_text(&result, "x", 0, 0);
 
-	/* One more is an error. */
+	/* One more is a warning under -pedantic. */
 	run_pedantic(PP_STD_C23, "#line 2147483648\nx\n", &result);
-	CHECK_U64(result.errors, 1);
+	expect_text(&result, "x", 0, 1);
 }
 
 /* Checks the corners of numbers, header names and attribute operands. */

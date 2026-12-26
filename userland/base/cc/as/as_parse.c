@@ -1549,27 +1549,30 @@ as_align_for_instructions(
 }
 
 /*
- * Refuses an instruction about to be written off a multiple of four in an
- * assembly without the compressed instructions: the CPU it is for takes an
- * exception at a jump there.  Only data leaves such a place, so the error is
- * reported at the first instruction after it and not at those that follow.
+ * Refuses an instruction about to be written off its required alignment
+ * boundary (4 bytes on arm64 and on riscv64 without compressed instructions;
+ * 2 bytes on riscv64 with compressed instructions).  Only data leaves such a
+ * place, so on targets with code mapping state the error is reported at the
+ * first instruction after it and not at those that follow.
  */
 static void
 as_check_instruction_place(
 	struct as_ctx *ctx)
 {
 	const int *state;
+	uint64_t alignment;
 	uint64_t offset;
 
-	/* Only riscv64 without the compressed instructions. */
-	if (ctx->target->arch != ZC_ARCH_RISCV64)
+	/* Checks arm64 (4 bytes) and riscv64 (2 bytes with compressed instructions, 4 without) when using the real target ops. */
+	if (ctx->target->arch != ZC_ARCH_ARM64 && ctx->target->arch != ZC_ARCH_RISCV64)
 		return;
-	if ((ctx->text_flags & AS_TEXT_NO_COMPRESSED) == 0)
+	if (ctx->ops != as_target_ops_for(ctx->target->arch))
 		return;
 
-	/* A multiple of four is where an instruction belongs. */
+	/* An instruction must begin on a multiple of the architecture's instruction alignment. */
+	alignment = as_instruction_alignment(ctx);
 	offset = as_offset(ctx);
-	if (offset % 4 == 0)
+	if (offset % alignment == 0)
 		return;
 
 	/* After another instruction of the section (state 1) the error has been reported. */
@@ -1579,7 +1582,11 @@ as_check_instruction_place(
 			return;
 	}
 
-	zc_error(ctx->diag, &ctx->loc, "an instruction must begin on a multiple of four bytes, since the CPU does not run compressed instructions");
+	/* Preserves the riscv64 no-compressed diagnostic and reports misaligned instructions cleanly. */
+	if (ctx->target->arch == ZC_ARCH_RISCV64 && (ctx->text_flags & AS_TEXT_NO_COMPRESSED) != 0)
+		zc_error(ctx->diag, &ctx->loc, "an instruction must begin on a multiple of four bytes, since the CPU does not run compressed instructions");
+	else
+		zc_error(ctx->diag, &ctx->loc, "instruction at offset 0x%lx is not aligned to %lu bytes", (unsigned long)offset, (unsigned long)alignment);
 }
 
 /* Defines the labels at the start of a statement. */

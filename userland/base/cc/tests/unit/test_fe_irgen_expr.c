@@ -85,6 +85,7 @@ static void test_irgen_packed_bitfield_volatile(void);
 static void test_irgen_bitfield_room_volatile(void);
 static void test_irgen_volatile_discarded(void);
 static void test_irgen_volatile_chosen(void);
+static void test_irgen_unnamed_member_volatile(void);
 static void check_volatile_reads(const char *source, const struct volatile_case *cases, size_t count);
 static void check_volatile_range(const struct ir_func *func, enum ir_op op, int64_t low, int64_t high, unsigned long expected);
 
@@ -1801,6 +1802,7 @@ test_irgen_packed_bitfields(void)
 	test_irgen_bitfield_room_volatile();
 	test_irgen_volatile_discarded();
 	test_irgen_volatile_chosen();
+	test_irgen_unnamed_member_volatile();
 }
 
 /*
@@ -1884,6 +1886,29 @@ test_irgen_volatile_chosen(void)
 
 	/* A complex number is read the same way, and the copy of an assignment or an initialization is marked when either side is volatile. */
 	check_volatile_reads(plain_source, plain_cases, ZC_COUNTOF(plain_cases));
+}
+
+/*
+ * Checks that a member of a volatile unnamed struct or union is read as
+ * volatile: the members of such a member have its qualifiers, as those of a
+ * volatile object do.
+ */
+static void
+test_irgen_unnamed_member_volatile(void)
+{
+	static const char source[] =
+	    "struct S { struct { int a; } volatile; union { volatile struct { int c; }; long l; }; int b; };\n"
+	    "struct S y;\n"
+	    "int twice(void) { y.a; y.a; return y.b; }\n"
+	    "int through(struct S *p) { return p->a + p->c; }\n"
+	    "int plain(struct S *p) { return p->b; }\n";
+	static const struct volatile_case cases[] = {
+		{ "twice", 2, 0, 0 },
+		{ "through", 2, 0, 0 },
+		{ "plain", 0, 0, 0 }
+	};
+
+	check_volatile_reads(source, cases, ZC_COUNTOF(cases));
 }
 
 /* Generates the functions the cases name and checks how many volatile loads and copies each of them makes. */

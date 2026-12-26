@@ -69,8 +69,9 @@ enum wb_memory {
  * theirs or in another frame, and the time.  The js.jit.opt.* ones are the optimizing compiler's versions': the budgets
  * run out of units with versions' rows, the versions placed (without and with exits the stress forced), the entries into
  * them, the exits of operations (the code's and the stress's) and of loops' heads, the versions given up to be made again
- * (for their exits or the stress), the refusals (of units, of too large graphs, of faults and of too many exits) and the
- * compiles put off.
+ * (for their exits or the stress), the refusals (of units, of too large graphs, of faults and of too many exits), the
+ * compiles put off, the exits that added nothing to the type record (counted with BROWSER_JIT_VERIFY_IR) and the
+ * versions given up whose bytes their unit did not count.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -286,6 +287,8 @@ enum wb_stat {
 	WB_STAT_JS_JIT_OPT_REFUSE_BUG_COUNT,
 	WB_STAT_JS_JIT_OPT_REFUSE_EXITS_COUNT,
 	WB_STAT_JS_JIT_OPT_RETRY_COUNT,
+	WB_STAT_JS_JIT_OPT_EXIT_STALE_COUNT,
+	WB_STAT_JS_JIT_OPT_FAULT_BYTES_COUNT,
 	WB_STAT_JS_JIT_OPT_BYTES,
 	WB_STAT_JS_JIT_OPT_HELD_BYTES,
 	WB_STAT_LAYOUT_BUILD_US,

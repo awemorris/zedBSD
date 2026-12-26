@@ -102,6 +102,8 @@ enum attribute_kind {
 	ATTRIBUTE_ASSUME,
 	ATTRIBUTE_TARGET,
 	ATTRIBUTE_RETURNS_TWICE,
+	ATTRIBUTE_PERSISTENT,
+	ATTRIBUTE_RETAIN,
 	ATTRIBUTE_IGNORED
 };
 
@@ -126,6 +128,8 @@ static const struct attribute_entry attribute_table[] = {
 	{ "weak", ATTRIBUTE_WEAK },
 	{ "visibility", ATTRIBUTE_VISIBILITY },
 	{ "section", ATTRIBUTE_SECTION },
+	{ "persistent", ATTRIBUTE_PERSISTENT },
+	{ "retain", ATTRIBUTE_RETAIN },
 	{ "used", ATTRIBUTE_USED },
 	{ "noreturn", ATTRIBUTE_NORETURN },
 	{ "format", ATTRIBUTE_IGNORED },
@@ -367,6 +371,9 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_nanf", FE_BUILTIN_NANF, 1 },
 	{ "__builtin_nan", FE_BUILTIN_NAN, 1 },
 	{ "__builtin_nanl", FE_BUILTIN_NANL, 1 },
+	{ "__builtin_nansf", FE_BUILTIN_NANSF, 1 },
+	{ "__builtin_nans", FE_BUILTIN_NANS, 1 },
+	{ "__builtin_nansl", FE_BUILTIN_NANSL, 1 },
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
 	{ "__builtin_constant_p", FE_BUILTIN_CONSTANT_P, 1 },
@@ -723,6 +730,7 @@ static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attrs *attrs);
 static int attribute_int_argument(struct fe_ctx *ctx, const char *name, uint64_t *value);
 static int attribute_string_argument(struct fe_ctx *ctx, const char *name, const char **value);
 static void skip_attribute_arguments(struct fe_ctx *ctx);
+static int attribute_no_arguments(struct fe_ctx *ctx, const struct zc_loc *loc, const char *shown);
 static void skip_balanced(struct fe_ctx *ctx, unsigned depth);
 static int is_punct_next(struct fe_ctx *ctx, enum fe_punct punct);
 static void apply_aligned(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
@@ -772,7 +780,8 @@ static struct fe_expr *convert_real_argument(struct fe_ctx *ctx, struct fe_expr 
 static struct fe_expr *builtin_classify(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_choose_expr(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_classify(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
-static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
+static void parse_nan_payload(const struct fe_string *string, uint64_t *high, uint64_t *low);
+static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int nan_kind);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_constant_p(struct fe_ctx *ctx, struct fe_expr *call);
@@ -1013,6 +1022,10 @@ fe_builtin_apply_symbol_attrs(
 	if (attrs->weak != 0)
 		symbol->attrs.weak = 1;
 
+	/* An object persistent placed keeps its section against a later section attribute. */
+	if (attrs->persistent != 0)
+		symbol->attrs.persistent = 1;
+
 	/* The visibility goes into the symbol's st_other; the first one named is kept. */
 	if (attrs->has_visibility != 0 && symbol->attrs.has_visibility == 0) {
 		symbol->attrs.has_visibility = 1;
@@ -1027,9 +1040,12 @@ fe_builtin_apply_symbol_attrs(
 	if (attrs->alias != NULL)
 		symbol->attrs.alias = attrs->alias;
 
-	/* A used symbol is kept even when nothing refers to it. */
+	/* A used or retained symbol is kept even when nothing refers to it. */
 	if (attrs->used != 0)
 		symbol->attrs.used = 1;
+
+	if (attrs->retain != 0)
+		symbol->attrs.retain = 1;
 
 	/* The inlining attributes of a function stay with the symbol, so a definition keeps what its earlier declaration said. */
 	if (attrs->noinline != 0)
@@ -1076,7 +1092,7 @@ fe_builtin_apply_symbol_attrs(
 }
 
 /*
- * Judges section, weak, alias, packed, constructor, destructor and
+ * Judges section, persistent, weak, alias, packed, constructor, destructor and
  * returns_twice by what they were written on: one the place does not take
  * is reported and taken out of attrs.
  *
@@ -1105,6 +1121,15 @@ fe_builtin_check_place(
 			zc_error(ctx->diag, loc, "the 'section' attribute cannot be applied to '%s'", name);
 
 		attrs->section = NULL;
+	}
+
+	/* persistent places only an object of static storage, so anything else is left where it would be. */
+	if (attrs->persistent != 0 &&
+	    place != FE_PLACE_EXTERNAL_OBJECT &&
+	    place != FE_PLACE_INTERNAL_OBJECT &&
+	    place != FE_PLACE_STATIC_LOCAL) {
+		report_ignored_place(ctx, loc, "persistent", name, from_system);
+		attrs->persistent = 0;
 	}
 
 	/* A weak symbol has to have external linkage. */
@@ -1155,6 +1180,78 @@ fe_builtin_check_place(
 			attrs->returns_twice = 0;
 		}
 	}
+}
+
+/*
+ * Decides what persistent asks of one declaration of an object of static
+ * storage, after fe_builtin_check_place: placing it in .persistent, or nothing
+ * with a warning.
+ *
+ * Values referenced: the GNU C documentation of the variable attribute
+ * persistent (only an initialized object that is not const is placed in
+ * .persistent, which the startup code neither clears nor initializes again
+ * after a reset) and the diagnostics of GCC.
+ */
+void
+fe_builtin_resolve_persistent(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	struct fe_attrs *attrs,
+	const struct fe_attrs *earlier,
+	int has_initializer,
+	int is_const,
+	int is_thread_local,
+	const char *name,
+	int from_system)
+{
+	const char *reason;
+	int section_first;
+
+	/* Only a stored value that may change is worth keeping over a reset. */
+	reason = NULL;
+	if (attrs->persistent != 0) {
+		if (has_initializer == 0)
+			reason = "has no initializer";
+		else if (is_const != 0)
+			reason = "is const";
+		else if (is_thread_local != 0)
+			reason = "is thread-local";
+	}
+
+	if (reason != NULL) {
+		if (from_system == 0)
+			zc_warning(ctx->diag, loc, "'persistent' attribute is ignored on '%s', which %s", name, reason);
+
+		attrs->persistent = 0;
+	}
+
+	/* A section written first, here or on an earlier declaration, wins over persistent. */
+	section_first = 0;
+	if (attrs->persistent_after_section != 0)
+		section_first = 1;
+	else if (earlier != NULL && earlier->persistent == 0 && earlier->section != NULL)
+		section_first = 1;
+
+	if (attrs->persistent != 0 && section_first != 0) {
+		if (from_system == 0)
+			zc_warning(ctx->diag, loc, "'persistent' attribute is ignored on '%s': it conflicts with 'section'", name);
+
+		attrs->persistent = 0;
+	}
+
+	/* A section written after persistent, here or on a later declaration, is the one ignored. */
+	if (attrs->section != NULL &&
+	    (attrs->persistent != 0 ||
+	     (earlier != NULL && earlier->persistent != 0))) {
+		if (from_system == 0)
+			zc_warning(ctx->diag, loc, "'section' attribute is ignored on '%s': it conflicts with 'persistent'", name);
+
+		attrs->section = NULL;
+	}
+
+	/* The object is placed where it is neither cleared nor initialized again. */
+	if (attrs->persistent != 0)
+		attrs->section = pp_intern(ctx->pp, ".persistent", 11);
 }
 
 /*
@@ -1415,6 +1512,9 @@ fe_builtin_sema(
 	if (call->builtin == FE_BUILTIN_NANF ||
 	    call->builtin == FE_BUILTIN_NAN ||
 	    call->builtin == FE_BUILTIN_NANL ||
+	    call->builtin == FE_BUILTIN_NANSF ||
+	    call->builtin == FE_BUILTIN_NANS ||
+	    call->builtin == FE_BUILTIN_NANSL ||
 	    call->builtin == FE_BUILTIN_CPU_SUPPORTS ||
 	    call->builtin == FE_BUILTIN_CPU_IS)
 		as_values = 0;
@@ -1482,6 +1582,18 @@ fe_builtin_sema(
 
 	case FE_BUILTIN_NANL:
 		node = float_special(ctx, call, FE_FCT_LONG_DOUBLE, 1);
+		break;
+
+	case FE_BUILTIN_NANSF:
+		node = float_special(ctx, call, FE_FCT_FLOAT, 2);
+		break;
+
+	case FE_BUILTIN_NANS:
+		node = float_special(ctx, call, FE_FCT_DOUBLE, 2);
+		break;
+
+	case FE_BUILTIN_NANSL:
+		node = float_special(ctx, call, FE_FCT_LONG_DOUBLE, 2);
 		break;
 
 	case FE_BUILTIN_ALLOCA:
@@ -1975,6 +2087,127 @@ attribute_base_name(
 }
 
 /*
+ * Checks whether an unsupported attribute has a harmless no-op argument.
+ *
+ * Returns 1 when the argument is a harmless no-op (and its parentheses were
+ * consumed), -1 when parentheses were consumed but the argument is not a
+ * no-op, and 0 when no parentheses were consumed.
+ */
+int
+fe_builtin_attribute_is_harmless_noop(
+	struct fe_ctx *ctx,
+	const char *name)
+{
+	struct fe_expr *expr;
+	struct fe_const constant;
+	const struct fe_token *token;
+	const char *base;
+	const char *text;
+	size_t text_len;
+	int is_pfe;
+	int is_as;
+	int is_strub;
+	int is_sso;
+	int is_tv;
+	int status;
+	int matched;
+
+	base = attribute_base_name(ctx, name, strlen(name));
+	is_pfe = (strcmp(base, "patchable_function_entry") == 0);
+	is_as = (strcmp(base, "address_space") == 0);
+	is_strub = (strcmp(base, "strub") == 0);
+	is_sso = (strcmp(base, "scalar_storage_order") == 0);
+	is_tv = (strcmp(base, "target_version") == 0);
+	if (is_pfe == 0 && is_as == 0 && is_strub == 0 && is_sso == 0 && is_tv == 0)
+		return 0;
+
+	/* Without an argument list there is no harmless value to inspect. */
+	if (is_punct_next(ctx, FE_P_LPAREN) == 0)
+		return 0;
+
+	fe_advance(&ctx->lexer);
+
+	/* Integer-argument no-ops: patchable_function_entry(0[, 0]) and address_space(0). */
+	if (is_pfe != 0 || is_as != 0) {
+		expr = fe_parse_assignment(ctx);
+		matched = 0;
+		if (ctx->options->syntax_only != 0) {
+			if (expr->kind == FE_E_INT && expr->int_value == 0)
+				matched = 1;
+		} else {
+			expr = fe_sema_full_expr(ctx, expr);
+			status = fe_const_eval(ctx, expr, FE_CONST_INTEGRAL, &constant);
+			if (status == 1 && constant.kind == FE_CONST_INT &&
+			    constant.bits == 0 && constant.bits_high == 0)
+				matched = 1;
+		}
+
+		if (matched != 0) {
+			if (is_punct_next(ctx, FE_P_RPAREN) != 0) {
+				fe_advance(&ctx->lexer);
+				return 1;
+			}
+
+			if (is_pfe != 0 && is_punct_next(ctx, FE_P_COMMA) != 0) {
+				fe_advance(&ctx->lexer);
+				expr = fe_parse_assignment(ctx);
+				matched = 0;
+				if (ctx->options->syntax_only != 0) {
+					if (expr->kind == FE_E_INT && expr->int_value == 0)
+						matched = 1;
+				} else {
+					expr = fe_sema_full_expr(ctx, expr);
+					status = fe_const_eval(ctx, expr, FE_CONST_INTEGRAL, &constant);
+					if (status == 1 && constant.kind == FE_CONST_INT &&
+					    constant.bits == 0 && constant.bits_high == 0)
+						matched = 1;
+				}
+
+				if (matched != 0 && is_punct_next(ctx, FE_P_RPAREN) != 0) {
+					fe_advance(&ctx->lexer);
+					return 1;
+				}
+			}
+		}
+
+		skip_balanced(ctx, 1);
+		return -1;
+	}
+
+	/* String-argument no-ops: strub, scalar_storage_order, and target_version. */
+	token = fe_peek(&ctx->lexer, 0);
+	matched = 0;
+	if (token->kind == FE_T_STRING && token->element_size == 1 && token->element_count > 0) {
+		text = (const char *)token->bytes;
+		text_len = token->element_count - 1;
+		if (is_strub != 0) {
+			if ((text_len == 8 && memcmp(text, "disabled", 8) == 0) ||
+			    (text_len == 8 && memcmp(text, "callable", 8) == 0))
+				matched = 1;
+		} else if (is_tv != 0) {
+			if (text_len == 7 && memcmp(text, "default", 7) == 0)
+				matched = 1;
+		} else if (is_sso != 0) {
+			if (ctx->target->big_endian == 0 && text_len == 13 && memcmp(text, "little-endian", 13) == 0)
+				matched = 1;
+			else if (ctx->target->big_endian != 0 && text_len == 10 && memcmp(text, "big-endian", 10) == 0)
+				matched = 1;
+		}
+	}
+
+	if (matched != 0) {
+		fe_advance(&ctx->lexer);
+		if (is_punct_next(ctx, FE_P_RPAREN) != 0) {
+			fe_advance(&ctx->lexer);
+			return 1;
+		}
+	}
+
+	skip_balanced(ctx, 1);
+	return -1;
+}
+
+/*
  * Finds an attribute the compiler does not carry out by its name without
  * underscores and the way it is spelled (SPELLED_*); NULL when it is not one.
  */
@@ -2130,6 +2363,8 @@ fe_builtin_parse_named_attribute(
 	size_t count;
 	size_t index;
 	int different;
+	int noop;
+	int bare;
 
 	loc = *loc_in;
 	name = attribute_base_name(ctx, spelling, length);
@@ -2155,15 +2390,23 @@ fe_builtin_parse_named_attribute(
 		if (unsupported == NULL) {
 			/* Nothing is known to depend on it. */
 			zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", shown);
+			skip_attribute_arguments(ctx);
 		} else if ((unsupported->targets & (1U << ctx->target->arch)) == 0) {
 			/* It belongs to another processor and changes nothing here. */
 			zc_warning(ctx->diag, &loc, "'%s' attribute is ignored on this target", shown);
+			skip_attribute_arguments(ctx);
 		} else {
+			/* Harmless no-op arguments of selected attributes are silently accepted. */
+			noop = fe_builtin_attribute_is_harmless_noop(ctx, name);
+			if (noop == 1)
+				return 0;
+
 			/* The program would not mean what it says without it. */
 			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", shown);
+			if (noop == 0)
+				skip_attribute_arguments(ctx);
 		}
 
-		skip_attribute_arguments(ctx);
 		return 0;
 	}
 
@@ -2189,6 +2432,27 @@ fe_builtin_parse_named_attribute(
 
 	case ATTRIBUTE_SECTION:
 		apply_section(ctx, &loc, name, attrs);
+		break;
+
+	case ATTRIBUTE_PERSISTENT:
+		bare = attribute_no_arguments(ctx, &loc, shown);
+		if (bare == 0)
+			return 0;
+
+		/* The declaration decides later whether it has an effect; only the order against section is known here. */
+		attrs->persistent = 1;
+		if (attrs->section != NULL)
+			attrs->persistent_after_section = 1;
+
+		break;
+
+	case ATTRIBUTE_RETAIN:
+		bare = attribute_no_arguments(ctx, &loc, shown);
+		if (bare == 0)
+			return 0;
+
+		attrs->retain = 1;
+		attrs->used = 1;
 		break;
 
 	case ATTRIBUTE_ALIAS:
@@ -3255,6 +3519,39 @@ skip_attribute_arguments(
 }
 
 /*
+ * Reads the empty parentheses an attribute without arguments may have: 1, or
+ * 0 after an error for arguments, which are read past.
+ */
+static int
+attribute_no_arguments(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *shown)
+{
+	int has_parentheses;
+	int closed;
+
+	/* The name alone is the usual form. */
+	has_parentheses = is_punct_next(ctx, FE_P_LPAREN);
+	if (has_parentheses == 0)
+		return 1;
+
+	/* "()" says the same. */
+	fe_advance(&ctx->lexer);
+	closed = is_punct_next(ctx, FE_P_RPAREN);
+	if (closed != 0) {
+		fe_advance(&ctx->lexer);
+		return 1;
+	}
+
+	zc_error(ctx->diag, loc, "the '%s' attribute takes no argument", shown);
+	skip_balanced(ctx, 1);
+
+	/* Refused: the attribute has no effect. */
+	return 0;
+}
+
+/*
  * Reads tokens until depth open parentheses have been closed.
  *
  * It stops at the end of the file and, so that a missing parenthesis cannot
@@ -3437,26 +3734,124 @@ builtin_bswap(
 	return call;
 }
 
+/* Parses the optional integer payload of a NaN builtin string literal into 128 bits. */
+static void
+parse_nan_payload(
+	const struct fe_string *string,
+	uint64_t *high,
+	uint64_t *low)
+{
+	const unsigned char *bytes;
+	size_t length;
+	size_t index;
+	uint64_t hi;
+	uint64_t lo;
+	uint64_t hi8;
+	uint64_t lo8;
+	uint64_t hi2;
+	uint64_t lo2;
+	uint64_t carry;
+	unsigned base;
+	unsigned digit;
+	int ch;
+
+	/* Defaults to a zero payload when empty or not a valid integer tag. */
+	*high = 0;
+	*low = 0;
+	if (string == NULL || string->element_size != 1 || string->element_count <= 1)
+		return;
+
+	/* Stops at the first terminating NUL byte. */
+	bytes = string->bytes;
+	length = 0;
+	while (length < string->element_count - 1 && bytes[length] != 0)
+		length++;
+
+	if (length == 0)
+		return;
+
+	/* Determines the base from the C integer prefix: 0x/0X hex, leading 0 octal, else decimal. */
+	index = 0;
+	base = 10;
+	if (length >= 2 && bytes[0] == '0' && (bytes[1] == 'x' || bytes[1] == 'X')) {
+		base = 16;
+		index = 2;
+		if (index == length)
+			return;
+	} else if (bytes[0] == '0') {
+		base = 8;
+		index = 1;
+	}
+
+	/* Accumulates every digit into the 128-bit payload. */
+	hi = 0;
+	lo = 0;
+	for (; index < length; index++) {
+		ch = bytes[index];
+		if (ch >= '0' && ch <= '9')
+			digit = (unsigned)(ch - '0');
+		else if (ch >= 'a' && ch <= 'f')
+			digit = (unsigned)(ch - 'a' + 10);
+		else if (ch >= 'A' && ch <= 'F')
+			digit = (unsigned)(ch - 'A' + 10);
+		else
+			return;
+
+		if (digit >= base)
+			return;
+
+		if (base == 16) {
+			hi = (hi << 4) | (lo >> 60);
+			lo = (lo << 4) | (uint64_t)digit;
+		} else if (base == 8) {
+			hi = (hi << 3) | (lo >> 61);
+			lo = (lo << 3) | (uint64_t)digit;
+		} else {
+			hi8 = (hi << 3) | (lo >> 61);
+			lo8 = lo << 3;
+			hi2 = (hi << 1) | (lo >> 63);
+			lo2 = lo << 1;
+			lo = lo8 + lo2;
+			carry = 0;
+			if (lo < lo8)
+				carry = 1;
+
+			hi = hi8 + hi2 + carry;
+			lo = lo + (uint64_t)digit;
+			if (lo < (uint64_t)digit)
+				hi++;
+		}
+	}
+
+	*high = hi;
+	*low = lo;
+}
+
 /*
  * Folds an infinity or NaN builtin to a floating constant of the type.
  *
- * A NaN builtin takes a string literal that says which NaN is wanted; it is
- * required to be a literal and its text is not used, so the result is always
- * the quiet NaN without payload.
+ * nan_kind is 0 for infinity, 1 for quiet NaN, and 2 for signaling NaN.
+ * A NaN builtin takes a string literal whose optional integer tag sets the
+ * NaN payload.
  */
 static struct fe_expr *
 float_special(
 	struct fe_ctx *ctx,
 	struct fe_expr *call,
 	enum fe_float_const_type type,
-	int is_nan)
+	int nan_kind)
 {
 	struct fe_expr *node;
 	struct fe_expr *argument;
 	enum fe_type_kind kind;
+	enum zc_fp_format format;
+	uint64_t payload_high;
+	uint64_t payload_low;
 
 	/* A NaN builtin needs the string literal. */
-	if (is_nan != 0) {
+	payload_high = 0;
+	payload_low = 0;
+	if (nan_kind != 0) {
 		/* The argument has to be written as a literal, not computed. */
 		argument = call->args[0];
 		if (argument->kind != FE_E_STRING) {
@@ -3464,27 +3859,32 @@ float_special(
 			node = fe_sema_error(ctx, &call->loc);
 			return node;
 		}
+
+		parse_nan_payload(argument->string, &payload_high, &payload_low);
 	}
 
 	/* The constant has the type that the builtin's suffix names. */
 	kind = FE_TY_DOUBLE;
-	if (type == FE_FCT_FLOAT)
+	format = ZC_FP_BINARY64;
+	if (type == FE_FCT_FLOAT) {
 		kind = FE_TY_FLOAT;
-	else if (type == FE_FCT_LONG_DOUBLE)
+		format = ZC_FP_BINARY32;
+	} else if (type == FE_FCT_LONG_DOUBLE) {
 		kind = FE_TY_LDOUBLE;
+		format = ctx->target->long_double_format;
+	}
 
 	/* Builds the constant node at the place of the call. */
 	node = fe_expr_new(ctx, FE_E_FLOAT, &call->loc);
 	node->type = ctx->basic[kind];
 	node->float_type = type;
 	node->float_value.kind = ZC_FP_INFINITE;
-	if (is_nan != 0)
-		node->float_value.kind = ZC_FP_NAN;
-
 	node->float_value.negative = 0;
 	node->float_value.exponent = 0;
 	node->float_value.significand_high = 0;
 	node->float_value.significand_low = 0;
+	if (nan_kind != 0)
+		zc_fp_make_nan(&node->float_value, format, 0, nan_kind == 2, payload_high, payload_low);
 
 	/* Succeeded: the floating constant. */
 	return node;
