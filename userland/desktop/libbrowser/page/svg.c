@@ -648,7 +648,7 @@ static const char *svg_style_declaration(const struct dom_element *element, cons
 static void svg_content_start(struct svg_run *run, const struct dom_element *holder, struct svg_style *style);
 static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
-static int svg_mask_region(const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
+static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
 static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
 static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
@@ -1656,7 +1656,7 @@ svg_walk(
 			boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
 			if (boxed) {
 				boxed = svg_reference_box(canvas->run, element, style.font_size, box);
-				if (!boxed)
+				if (!boxed || canvas->run->box_unknown)
 					mask = NULL;
 			}
 		}
@@ -5641,7 +5641,9 @@ svg_reference_box_walk(
 			if (child->type != DOM_ELEMENT)
 				continue;
 			sub = (const struct dom_element *)child;
-			if (sub->ns != DOM_NS_SVG || svg_never_drawn(sub))
+			if (sub->ns != DOM_NS_SVG)
+				continue;
+			if (svg_never_drawn(sub) && !svg_name_is(sub, "foreignObject"))
 				continue;
 			copy = NULL;
 			kept = NULL;
@@ -10333,7 +10335,7 @@ svg_draw_clipped(
 	covered = NULL;
 	content = *matrix;
 	if (masks) {
-		regional = svg_mask_region(clip, element, style->font_size, region);
+		regional = svg_mask_region(canvas->run, clip, element, style->font_size, region);
 		if (regional)
 			covered = region;
 		boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
@@ -10495,10 +10497,11 @@ svg_mask_fraction(
 /*
  * Finds the region (x, y, width, height, in the element's user space) outside which a mask covers nothing, from its x,
  * y, width and height (-10%, -10%, 120% and 120% by default).  Tells whether one applies: with the default units of
- * the bounding box, only to an element with an outline of its own.
+ * the bounding box, only to an element whose bounding box can be told (no text in it).
  */
 static int
 svg_mask_region(
+	struct svg_run *run,
 	const struct dom_element *mask,
 	const struct dom_element *element,
 	float font_size,
@@ -10512,8 +10515,8 @@ svg_mask_region(
 	memset(box, 0, sizeof(box));
 	boxed = svg_mask_boxed(mask, "maskUnits", 1);
 	if (boxed) {
-		found = svg_reference_box(NULL, element, font_size, box);
-		if (!found)
+		found = svg_reference_box(run, element, font_size, box);
+		if (!found || run->box_unknown)
 			return 0;
 	}
 	svg_mask_region_in(mask, box, font_size, region);
