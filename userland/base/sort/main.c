@@ -187,7 +187,7 @@ static int ignored(unsigned char value, int flags);
 static int fold(unsigned char value, int flags);
 static int is_blank(char value);
 static int check_order(struct sort *sort, const char *name);
-static void write_output(struct sort *sort);
+static int write_output(struct sort *sort);
 static void *allocate(void *memory, size_t size);
 static void usage(void);
 
@@ -207,6 +207,7 @@ main(
 	int index;
 	int compare;
 	int status;
+	int write_status;
 	int output_status;
 	int read_failed;
 	int failed;
@@ -274,13 +275,13 @@ main(
 	if (read_failed && sort.output != NULL)
 		return 2;
 
-	/* Succeeded: sorted and written. */
+	/* Sorts the lines and writes them to standard output or the -o file. */
 	qsort(sort.lines, sort.line_count, sizeof(*sort.lines), compare_lines);
-	write_output(&sort);
+	write_status = write_output(&sort);
 
 	/* Output that could not be written is an error, which sort reports as 2. */
 	output_status = command_finish_output(0);
-	if (output_status != 0 || read_failed)
+	if (write_status != 0 || output_status != 0 || read_failed)
 		return 2;
 
 	/* Succeeded. */
@@ -1751,13 +1752,14 @@ check_order(
 }
 
 /* Writes the sorted lines, the first of equal keys only with -u. */
-static void
+static int
 write_output(
 	struct sort *sort)
 {
 	FILE *stream;
 	size_t index;
 	int result;
+	int status;
 
 	/* The output: standard output, or the -o file. */
 	stream = stdout;
@@ -1786,9 +1788,15 @@ write_output(
 		putc(sort->delimiter, stream);
 	}
 
-	/* The output is done with. */
-	if (stream != stdout)
-		fclose(stream);
+	/* Flushes and closes the named output file, reporting a write failure. */
+	if (stream != stdout) {
+		status = command_finish_stream(stream, sort->output, 0);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: all sorted lines were written. */
+	return 0;
 }
 
 /* Allocates or resizes memory, ending sort when there is none. */

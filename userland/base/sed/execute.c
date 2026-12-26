@@ -31,6 +31,7 @@
  */
 
 #include "userland/base/sed/sed.h"
+#include "userland/base/common/command.h"
 #include "userland/base/common/multibyte.h"
 
 #include <errno.h>
@@ -250,12 +251,27 @@ sed_execute(
 			break;
 	}
 
-	/* Succeeded: the file being edited replaced, the outputs flushed. */
+	/* Finishes any in-place edit and closes every named output file. */
 	finish_edit(&state);
 	close_outputs(&state);
-	if (state.quit_requested)
-		return state.exit_status;
-	return state.status;
+
+	/* Reports a quit status, preserving a write failure over a zero status. */
+	if (state.quit_requested) {
+		if (state.exit_status != 0)
+			return state.exit_status;
+		if (state.status != 0)
+			return state.status;
+
+		/* Succeeded: quit requested with status zero and no write failure. */
+		return 0;
+	}
+
+	/* Reports any read or write failure. */
+	if (state.status != 0)
+		return state.status;
+
+	/* Succeeded: the script completed without error. */
+	return 0;
 }
 
 /* Runs the script once over the pattern space; returns what to do next. */
@@ -1869,18 +1885,24 @@ buffer_reserve(
 		buffer->data[0] = '\0';
 }
 
-/* Flushes standard output and closes the files of w. */
+/* Closes every file of w, reporting write failures without closing standard streams. */
 static void
 close_outputs(
 	struct state *state)
 {
 	struct sed_output *output;
 
-	/* Standard output, then each file. */
-	fflush(stdout);
+	/*
+	 * Closes each named output file without closing stdout or stderr twice.
+	 * Standard output is flushed and checked by command_finish_output in main.
+	 * A failure on one file does not stop the rest from being closed.
+	 */
 	for (output = state->program->outputs; output != NULL;
 	     output = output->next) {
-		if (output->stream != stdout && output->stream != stderr)
-			fclose(output->stream);
+		if (output->stream != stdout && output->stream != stderr) {
+			state->status = command_finish_stream(output->stream,
+							      output->name,
+							      state->status);
+		}
 	}
 }

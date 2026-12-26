@@ -184,11 +184,11 @@ main(
 		i_index_for1 = j;
 	}
 
-	/* Handles a failed fclose operation. */
-	if (output != stdout && fclose(output))
+	/* Flushes and closes the named output file, reporting a write failure. */
+	if (output != stdout)
+		failed = command_finish_stream(output, output_path, failed);
 
-	/* Process each remaining element. */
-		failed = 1;
+	/* Releases the collected symbol references. */
 	for (i_index_for2 = 0; i_index_for2 < count; i_index_for2++) {
 		free(references[i_index_for2].name);
 		free(references[i_index_for2].file);
@@ -197,9 +197,11 @@ main(
 
 	/* Writes the table out, reporting standard output that could not be written. */
 	failed = command_finish_output(failed);
+	if (failed != 0)
+		return failed;
 
-	/* Returns the computed result. */
-	return failed;
+	/* Succeeded: the cross-reference table was written. */
+	return 0;
 }
 
 /* Supports the usage operation. */
