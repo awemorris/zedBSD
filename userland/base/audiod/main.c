@@ -47,7 +47,8 @@ static int listener = -1;
 static unsigned client_count;
 static unsigned shm_counter;
 
-static void bus_error(int signal_number);
+static void bus_error(int signal_number, siginfo_t *info, void *context);
+static int stream_page_replace(uintptr_t address);
 static int listen_socket(void);
 static void accept_client(void);
 static void read_client(struct audiod_client *client);
@@ -140,7 +141,8 @@ main(
 
 	/* A client that shrinks its shared memory faults the stream, not audiod. */
 	memset(&action, 0, sizeof(action));
-	action.sa_handler = bus_error;
+	action.sa_sigaction = bus_error;
+	action.sa_flags = SA_SIGINFO;
 	sigemptyset(&action.sa_mask);
 	sigaction(SIGBUS, &action, NULL);
 
@@ -240,16 +242,66 @@ main(
 	}
 }
 
-/* Leaves the stream being touched when its shared memory faults. */
+/* Ends the stream whose shared memory faults: left at once where its sound is moved, its access done again elsewhere. */
 static void
 bus_error(
-	int signal_number)
+	int signal_number,
+	siginfo_t *info,
+	void *context)
 {
+	int error;
+
 	(void)signal_number;
+	(void)context;
 	if (audiod_bus_armed)
 		siglongjmp(audiod_bus_jump, 1);
+
+	/* A stream's memory has a page there now. */
+	error = stream_page_replace((uintptr_t)info->si_addr);
+	if (error == 0)
+		return;
+
+	/* Any other fault ends audiod. */
 	signal(SIGBUS, SIG_DFL);
 	raise(SIGBUS);
+}
+
+/*
+ * Ends the stream whose shared memory holds an address, with an empty page
+ * of audiod's own there until the stream is unmapped.  Returns 0, or -1
+ * when no stream has the address.
+ */
+static int
+stream_page_replace(
+	uintptr_t address)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+	uintptr_t page_bytes;
+	void *page;
+
+	/* The stream that has the address. */
+	stream = NULL;
+	for (client = audiod_clients; client != NULL && stream == NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (address - (uintptr_t)stream->shm < stream->shm_bytes)
+				break;
+		}
+	}
+
+	/* None has it. */
+	if (stream == NULL)
+		return -1;
+
+	/* No longer played or recorded, and the page. */
+	stream->broken = 1;
+	page_bytes = (uintptr_t)sysconf(_SC_PAGESIZE);
+	page = mmap((void *)(address & ~(page_bytes - 1U)), page_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	if (page == MAP_FAILED)
+		return -1;
+
+	/* Succeeded: the access can be done again. */
+	return 0;
 }
 
 /* Listens on /run/audiod.sock, which everyone may use. */
