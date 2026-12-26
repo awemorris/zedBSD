@@ -334,8 +334,8 @@ credential, called styles:
   unless the account chose otherwise.
 
 The PIN and the security key are conveniences for the person at the machine.
-They are never accepted by `login` on the console, `su`, `sudo`, `passwd` or
-SSH, which take the password only. They are offered only for the people's
+`login` on the console, `su`, `sudo`, `passwd` and SSH do not take them now, and
+always take the password. They are offered only for the people's
 accounts (user ID 1000 and up), never for root or a system account, and only
 while the account's password is neither locked nor expired.
 

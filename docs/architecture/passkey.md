@@ -44,10 +44,10 @@ these registrations; it does not add its own screen for registering one.
 | While `passkey-fido2` uses the keys it claims them. | No other program can send a key a request that the user's touch would answer. |
 | A key's PIN is sent to one key only. | A key that does not know the PIN counts it as a wrong try. |
 | A registration takes exactly one key being present. | A second device cannot slip in its own credential. |
-| The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. A login always asks for a touch; an unlock may go without one only if the account chose so, and only after the lock screen's swipe. A key held to an NFC reader, or left lying on it, counts as touched. | The compositor of a session runs as its user, so it must not be able to name another account. |
+| The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. On an NFC reader, being there is the touch: a card already lying on the reader can answer a login with nobody doing anything. With that said, a login always asks for a touch; an unlock may go without one only if the account chose so, and only after the lock screen's swipe. | The compositor of a session runs as its user, so it must not be able to name another account. |
 | The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. | The methods can never shut an account out of the screens. |
 | Changing the PIN, the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
-| The console login, `su`, `sudo`, `passwd` and SSH always take the password, whatever the account's sign-in methods. Today they take nothing else and do not ask `passkey`. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
+| The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
 | An application never gets a key's PIN. The compositor shows its own dialog. | A program cannot cover that dialog or type into it. |
 | The relying party of account sign-in is `zedbsd.login`. | It cannot collide with a web site's. |
 
@@ -63,7 +63,25 @@ First decide what the program wants to prove, and to whom.
 | Work on a key itself (information, its PIN, stored credentials) | `fidoctl`; from the desktop, the `kl_system_account_key_*` calls | |
 | Be a new base program that speaks CTAP to a key for some other purpose | The source files of [`libpasskey`](#libpasskey) | Its own CTAP code |
 
-A root program that calls `passkey` has to know the following.
+The console login, `su`, `sudo` and SSH are checks of the first row too. Today
+none of them calls `passkey`: they check the password against `/etc/shadow`
+themselves (SSH also has its own public keys), and take no PIN and no security
+key of the account. That is what these programs do now, not a limit of
+`passkey`: nothing in it keeps a root program such as `sudo` from asking it.
+
+### Calling passkey from another root program
+
+What the program has to decide:
+
+| Question | What `passkey` gives |
+| --- | --- |
+| Which request asks for a key? | `auth-fido2 NAME login` follows the account's choice about the key's PIN and always asks a touch. `auth NAME fido2` always asks the PIN and a touch. `auth-fido2 NAME unlock` may go without the touch, and is for the lock screen only. |
+| May the account's sign-in methods refuse it? | They do. They are chosen for the login and lock screens, but every `auth` and `auth-fido2` request, a password's too, obeys them and may answer `fail style-off`. A program that must take the password whatever they are checks it as `login` does, not through `passkey`. |
+| Is the person who asks at this machine? | `passkey` does not know. It uses the keys of this machine, so a request made for a remote user (over SSH) would ask whoever sits here to touch a key. The caller refuses such a request itself. |
+| Does the answer prove that somebody is here now? | Not with NFC: a card left on the reader counts as touched. |
+| May the caller hold the lock of the account files? | No. `passkey` takes that lock itself for every change, and to store a key's new signature count after a sign-in; it would wait for its own caller. |
+
+What it has to know:
 
 - `passkey` is mode 0500 and not set-user-ID, and it checks the real user ID.
   A set-user-ID program has to make its real user ID 0 before running it.
@@ -76,18 +94,29 @@ A root program that calls `passkey` has to know the following.
 - The PIN and the keys sign in people's accounts only: user ID 1000 and up, the
   password not locked and the account not expired. For any other account, root
   included, the answer is `fail locked-account`.
-- There are two requests for a key. `auth NAME fido2` always asks the key's PIN
-  and a touch. `auth-fido2 NAME login` follows the account's choice about the
-  PIN and always asks a touch; `auth-fido2 NAME unlock` may go without the
-  touch, so it is for the lock screen only.
 - It counts no failures and adds no delay, and sets no time limit on a
   password or a PIN. `sessiond` does this for the screens; another caller has
   to do it itself.
 - `status touch` lines come before the answer: show the user that the key waits.
   Start `passkey` in a process group of its own; `SIGTERM` to that group cancels
   a key's attempt.
-- Every `auth` and `auth-fido2` request, a password's too, is subject to the
-  account's sign-in methods and may answer `fail style-off`.
+
+### Using a key from an application
+
+The calls are in `<keiland/keiland_security_key.h>`, on the thread that runs the
+application:
+
+1. `kl_security_key_capabilities`: go on only with `KL_SECURITY_KEY_AVAILABLE`.
+2. Clear a `struct kl_security_key_request`, set its `size` and fill it in: the
+   window, `KL_SECURITY_KEY_GET` or `_CREATE`, the relying party, the client data
+   and the credentials.
+3. `kl_security_key_start` returns at once. The dialog runs while the program
+   runs `kl_app_dispatch`; the request's `notify` may only wake the program.
+4. `kl_security_key_finished` gives 1 and the error once it ended;
+   `kl_security_key_cancel` asks it to end.
+5. After `KL_SECURITY_KEY_OK`, `kl_security_key_result` gives the answer, valid
+   until `kl_security_key_destroy`. Destroy every operation before the
+   application.
 
 ### The names
 
@@ -117,7 +146,10 @@ A root program that calls `passkey` has to know the following.
 
 - **Expecting an NFC reader in the application dialog.** Signing in to an
   account and `fidoctl` take keys on an NFC reader on zedBSD; the compositor's
-  engine looks at USB keys only.
+  engine looks at USB keys only. The reader's node is the session user's all the
+  same, which is how `fidoctl` opens it: the dialog's limit is what its engine
+  looks for, not a permission, and is no reason for an application to open the
+  node itself.
 - **Linking against `libpasskey`.** There is no library file and no installed
   header; a program compiles the sources.
 - **Assuming key sign-in exists everywhere.** See [Limits](#limits).
@@ -235,7 +267,7 @@ requires.
 | | zedBSD | Linux | FreeBSD | Windows |
 | --- | --- | --- | --- | --- |
 | USB HID | `/dev/input/hidrawN`, claimed with `HIDRAW_GRAB` | `/dev/hidrawN`, no claim | `/dev/u2f/N` (`u2f(4)`), one open at a time | the system's |
-| NFC reader | `/dev/smartcardN`, for account sign-in and `fidoctl`, where the kernel has the reader's driver (`CONFIG_DRIVER_USB_CCID`) | no | no | the system's |
+| NFC reader | `/dev/smartcardN`, for account sign-in and `fidoctl`, where the kernel has the reader's driver (`CONFIG_DRIVER_USB_CCID`) | no | no | the system's; not verified |
 | Account sign-in with a key | yes, where `passkey-fido2` is installed | no | no | does not apply |
 | Applications and web pages | the compositor's engine | the same, under Keiland's compositor | the same, under Keiland's compositor | `webauthn.dll` |
 
@@ -292,7 +324,8 @@ account and the removal of an account's lines. The format is in
   key's request answers `fail no-key`. It is not tied to one architecture: the
   default configurations of x86_64, the Raspberry Pi 4 and 5 and the VisionFive 2
   name it.
-- The console login, `su`, `sudo`, `passwd` and SSH take the password only.
+- The console login, `su`, `sudo`, `passwd` and SSH take no PIN and no security
+  key of an account now.
 - SSH with a key held on a security key, and unlocking an encrypted home with a
   key (PRF), do not exist now.
 - The application dialog does not use NFC readers. It is not offered on the login

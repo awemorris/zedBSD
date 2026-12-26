@@ -1134,6 +1134,7 @@ behaves like the desktop. sessiond starts it like this:
    | `READY` | `GO` once nothing else holds the display |
    | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
    | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
+   | `KEYOWNER` | `KEYOWNER user=NAME key-pin=0\|1 key-touch=0\|1 card=0\|1`: whose the security key there is, and what its sign-in asks; or `KEYOWNER reason`, passkey's own word. At most one a second |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
    | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
 
@@ -1156,9 +1157,23 @@ behaves like the desktop. sessiond starts it like this:
 
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`
-   is always the secret, never a request. The reasons of `FAIL` are
-   `bad-secret`, `locked`, `pin-off`, `no-key`, `timeout`, `device` and
-   `busy`.
+   is always the secret, never a request.
+
+The reason of a `FAIL` to `AUTH`, and to the lock screen's `UNLOCK`, is made
+from passkey's own ([the request](security.md#the-request)):
+
+| `FAIL` | passkey's reason |
+| --- | --- |
+| `bad-secret` | `bad-secret`, `no-such-user`, `not-enrolled`, `bad-key-pin`, `pin-policy`, and any word not in this table |
+| `locked` | `locked-account`, `key-locked`, `key-replug` |
+| `device` | `device`, `no-pin`, `not-allowed`, `pin-set` |
+| `timeout` | `timeout`, `canceled`; or none, when sessiond stopped passkey |
+| `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request` | the same word |
+| `internal` | `internal`; or none, when passkey ended by itself or is not there |
+| `pin-off` | none: sessiond has turned the PIN off and does not ask passkey |
+
+The session's other requests about the PIN and the keys (below) are told
+passkey's own word.
 
 The greeter has no privilege. It cannot read `/etc/shadow`, `/etc/passkey` or
 any user's home directory, and it is not given the security keys' device
@@ -1193,15 +1208,23 @@ screen ("Starting session") until the new compositor says `READY`; then
 sessiond has the greeter give the display back and end. The text console is
 never shown in between.
 
-The session compositor uses its control socket for a few requests:
+The session compositor uses its control socket for its requests. Those about
+signing in, and two others:
 
 | Request | Meaning |
 | --- | --- |
 | `UNLOCK style`, then the secret on the next line | The lock screen: check the session user's password, PIN or security key, as at login. The user is the session's, not a name the compositor sends. |
+| `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
+| `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
 | `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Security Keys pages). |
 | `ENROLL pin` / `ENROLL fido2 label`, then the current password and the new PIN or the key's PIN on the next lines | Set the PIN or register a security key for the session user. |
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
+| `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
+| `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
+| `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
+| `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
+| `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
 | `LOGOUT` | End the session and hand the display to a new greeter. |
 | `SERVICE name on\|off\|status` | A system service the Sharing page controls (sshd only; root or wheel). |
 
