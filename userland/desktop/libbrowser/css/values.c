@@ -93,6 +93,7 @@ enum values_shorthand {
 	SHORT_FLEX,
 	SHORT_FLEX_FLOW,
 	SHORT_GAP,
+	SHORT_MARKER,
 	SHORT_COLUMNS,
 	SHORT_WEBKIT_COLUMN_BREAK_BEFORE,
 	SHORT_WEBKIT_COLUMN_BREAK_AFTER,
@@ -473,6 +474,10 @@ static const struct values_name values_names[] = {
 	{ "fill-rule", CSS_PROP_FILL_RULE },
 	{ "clip-rule", CSS_PROP_CLIP_RULE },
 	{ "mask-type", CSS_PROP_MASK_TYPE },
+	{ "marker-start", CSS_PROP_MARKER_START },
+	{ "marker-mid", CSS_PROP_MARKER_MID },
+	{ "marker-end", CSS_PROP_MARKER_END },
+	{ "marker", SHORT_MARKER },
 	{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
 	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
 	{ "stop-color", CSS_PROP_STOP_COLOR },
@@ -2756,6 +2761,27 @@ css_parse_property(
 		return values_webkit_column_break(CSS_PROP_BREAK_INSIDE, 1, tokens, count, out, out_count);
 	case SHORT_GAP:
 		return values_pair(parse, CSS_PROP_ROW_GAP, CSS_PROP_COLUMN_GAP, tokens, count, out, out_count);
+	case SHORT_MARKER: {
+		struct css_value parsed;
+		int err;
+
+		memset(&parsed, 0, sizeof(parsed));
+		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+			parsed.kind = CSS_VALUE_KEYWORD;
+			parsed.keyword = 0;
+			err = 0;
+		} else if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"))) {
+			err = values_url(parse, tokens, count, &parsed);
+		} else {
+			err = EINVAL;
+		}
+		if (err != 0)
+			return err;
+		values_add(out, out_count, CSS_PROP_MARKER_START, &parsed);
+		values_add(out, out_count, CSS_PROP_MARKER_MID, &parsed);
+		values_add(out, out_count, CSS_PROP_MARKER_END, &parsed);
+		return 0;
+	}
 	case SHORT_BORDER_RADIUS:
 		return values_border_radius(parse, tokens, count, out, out_count);
 	case SHORT_RADIUS_TOP_LEFT:
@@ -10009,6 +10035,18 @@ values_single(
 		return 0;
 	}
 
+	/* marker-start, marker-mid and marker-end take none or url(). */
+	if (property == CSS_PROP_MARKER_START || property == CSS_PROP_MARKER_MID || property == CSS_PROP_MARKER_END) {
+		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
+		if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url")))
+			return values_url(parse, tokens, count, value);
+		return EINVAL;
+	}
+
 	/* clip takes auto or rect(). */
 	if (property == CSS_PROP_CLIP) {
 		/* Parse the selected component with its established native grammar. */
@@ -12166,6 +12204,11 @@ values_wide_keyword(
 	case SHORT_GAP:
 		values_add(out, made, CSS_PROP_ROW_GAP, value);
 		values_add(out, made, CSS_PROP_COLUMN_GAP, value);
+		return;
+	case SHORT_MARKER:
+		values_add(out, made, CSS_PROP_MARKER_START, value);
+		values_add(out, made, CSS_PROP_MARKER_MID, value);
+		values_add(out, made, CSS_PROP_MARKER_END, value);
 		return;
 	case SHORT_COLUMNS:
 		values_add(out, made, CSS_PROP_COLUMN_WIDTH, value);

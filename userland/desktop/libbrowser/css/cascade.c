@@ -1316,7 +1316,8 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
 	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN),
-	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0)
+	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0),
+	CASCADE_SVG_HINT("marker-start", 0), CASCADE_SVG_HINT("marker-mid", 0), CASCADE_SVG_HINT("marker-end", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -5448,6 +5449,9 @@ css_style_svg_paint_take(
 	style->dominant_baseline = from->dominant_baseline;
 	style->fill_url = from->fill_url;
 	style->stroke_url = from->stroke_url;
+	style->marker_start_url = from->marker_start_url;
+	style->marker_mid_url = from->marker_mid_url;
+	style->marker_end_url = from->marker_end_url;
 	style->svg_target = from->svg_target;
 	style->fill_url_fallback = from->fill_url_fallback;
 	style->stroke_url_fallback = from->stroke_url_fallback;
@@ -5466,7 +5470,9 @@ css_style_svg_paint_same(
 	    style->clip_rule == from->clip_rule &&
 	    style->mask_type == from->mask_type &&
 	    style->text_anchor == from->text_anchor && style->dominant_baseline == from->dominant_baseline && style->fill_url == from->fill_url &&
-	    style->stroke_url == from->stroke_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
+	    style->stroke_url == from->stroke_url &&
+	    style->marker_start_url == from->marker_start_url && style->marker_mid_url == from->marker_mid_url &&
+	    style->marker_end_url == from->marker_end_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
 	    style->stroke_url_fallback == from->stroke_url_fallback;
 }
 
@@ -6857,6 +6863,9 @@ cascade_compute(
 		style->stroke_kind = parent->stroke_kind;
 		style->fill_url = parent->fill_url;
 		style->stroke_url = parent->stroke_url;
+		style->marker_start_url = parent->marker_start_url;
+		style->marker_mid_url = parent->marker_mid_url;
+		style->marker_end_url = parent->marker_end_url;
 		style->fill_url_fallback = parent->fill_url_fallback;
 		style->stroke_url_fallback = parent->stroke_url_fallback;
 		style->fill_opacity = parent->fill_opacity;
@@ -24123,6 +24132,15 @@ cascade_apply(
 	case CSS_PROP_MASK_TYPE:
 		style->mask_type = value->keyword;
 		break;
+	case CSS_PROP_MARKER_START:
+		style->marker_start_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
+		break;
+	case CSS_PROP_MARKER_MID:
+		style->marker_mid_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
+		break;
+	case CSS_PROP_MARKER_END:
+		style->marker_end_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
+		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = value->keyword;
 		break;
@@ -25316,6 +25334,15 @@ cascade_inherit(
 		break;
 	case CSS_PROP_MASK_TYPE:
 		style->mask_type = parent->mask_type;
+		break;
+	case CSS_PROP_MARKER_START:
+		style->marker_start_url = parent->marker_start_url;
+		break;
+	case CSS_PROP_MARKER_MID:
+		style->marker_mid_url = parent->marker_mid_url;
+		break;
+	case CSS_PROP_MARKER_END:
+		style->marker_end_url = parent->marker_end_url;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = parent->text_anchor;

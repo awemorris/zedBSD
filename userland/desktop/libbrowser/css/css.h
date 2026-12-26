@@ -2033,6 +2033,10 @@ struct css_style {
 
 	/* clip-path: url(): the reference as written (an atom; NULL for none), which the painting looks up. */
 	struct vm_string *clip_url;
+	/* marker-start, marker-mid, marker-end: url() atom, or NULL for none (inherited). */
+	struct vm_string *marker_start_url;
+	struct vm_string *marker_mid_url;
+	struct vm_string *marker_end_url;
 	/* clip-path: circle(), ellipse(), inset(), polygon() (path() as the polygon around it) or a box alone, with its reference box; NULL for none. */
 	const struct css_shape *clip_shape;
 	/*

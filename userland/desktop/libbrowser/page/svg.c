@@ -7995,6 +7995,15 @@ svg_css_apply(
 	style->image_box[2] = computed->width;
 	style->image_box[3] = computed->height;
 	style->image_zoom = zoom;
+	style->marker_start[0] = '\0';
+	style->marker_mid[0] = '\0';
+	style->marker_end[0] = '\0';
+	if (computed->marker_start_url != NULL)
+		svg_ref_from_atom(style->marker_start, document, computed->marker_start_url);
+	if (computed->marker_mid_url != NULL)
+		svg_ref_from_atom(style->marker_mid, document, computed->marker_mid_url);
+	if (computed->marker_end_url != NULL)
+		svg_ref_from_atom(style->marker_end, document, computed->marker_end_url);
 	if (computed->display == CSS_DISPLAY_NONE)
 		*hidden = 1;
 }
@@ -8018,6 +8027,9 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_kind, sizeof(computed->stroke_kind));
 	hash = svg_hash_bytes(hash, &computed->fill_url, sizeof(computed->fill_url));
 	hash = svg_hash_bytes(hash, &computed->stroke_url, sizeof(computed->stroke_url));
+	hash = svg_hash_bytes(hash, &computed->marker_start_url, sizeof(computed->marker_start_url));
+	hash = svg_hash_bytes(hash, &computed->marker_mid_url, sizeof(computed->marker_mid_url));
+	hash = svg_hash_bytes(hash, &computed->marker_end_url, sizeof(computed->marker_end_url));
 	hash = svg_hash_bytes(hash, &computed->clip_url, sizeof(computed->clip_url));
 	hash = svg_hash_bytes(hash, &computed->clip_shape, sizeof(computed->clip_shape));
 	if (computed->clip_shape != NULL) {
@@ -8363,6 +8375,8 @@ svg_is_paint_def(
 	else if (svg_name_is(element, "linearGradient"))
 		match = 1;
 	else if (svg_name_is(element, "radialGradient"))
+		match = 1;
+	else if (svg_name_is(element, "marker"))
 		match = 1;
 	else if (svg_name_is(element, "pattern"))
 		match = 1;
