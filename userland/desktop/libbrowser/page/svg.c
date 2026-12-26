@@ -1290,6 +1290,7 @@ svg_render(
 	float css_height;
 	float saved_width;
 	float saved_height;
+	int root_unknown;
 	int standalone;
 	int no_size;
 	int natural_set;
@@ -1398,7 +1399,7 @@ svg_render(
 					canvas.sink->drop(&root_layer);
 			}
 			if (error == 0) {
-				error = svg_walk(&root_layer, &svg->node, &matrix, &style, 0);
+				/* Builds the root clip mask first so content that exhausts visit limits does not empty the mask. */
 				saved_width = svg_view_width;
 				saved_height = svg_view_height;
 				svg_view_width = css_width;
@@ -1409,20 +1410,23 @@ svg_render(
 				run.root_box[2] = css_width;
 				run.root_box[3] = css_height;
 				run.box_unknown = 0;
-				if (error == 0 && root_clip != NULL) {
+				if (root_clip != NULL) {
 					error = svg_clip_content(&root_mask, root_clip, svg, &clip_matrix, &style, 0);
-				} else if (error == 0 && root_shape != NULL) {
+				} else if (root_shape != NULL) {
 					memset(&root_outline, 0, sizeof(root_outline));
 					error = svg_clip_shape_build(&run, svg, &style, root_shape, &clip_matrix, &root_outline, &root_rule);
 					if (error == 0 && !run.box_unknown && root_outline.count > 0U)
 						error = svg_fill(&root_mask, &root_outline, 0xffffffffU, 1.0f, root_rule);
 					free(root_outline.points);
 				}
+				root_unknown = run.box_unknown;
 				run.root_clip_box = 0;
 				svg_view_width = saved_width;
 				svg_view_height = saved_height;
 				if (error == 0)
-					error = canvas.sink->join(&canvas, &root_layer, run.box_unknown ? NULL : &root_mask, 1.0f);
+					error = svg_walk(&root_layer, &svg->node, &matrix, &style, 0);
+				if (error == 0)
+					error = canvas.sink->join(&canvas, &root_layer, root_unknown ? NULL : &root_mask, 1.0f);
 				canvas.sink->drop(&root_layer);
 				canvas.sink->drop(&root_mask);
 			}
@@ -9808,6 +9812,7 @@ page_svg_record(
 	float saved_width;
 	float saved_height;
 	uint32_t alpha_byte;
+	int root_unknown;
 	int error;
 
 	*picture = NULL;
@@ -9875,7 +9880,7 @@ page_svg_record(
 					canvas.sink->drop(&root_layer);
 			}
 			if (error == 0) {
-				error = svg_walk(&root_layer, &svg->node, &frame.matrix, &style, 0);
+				/* Builds the root clip mask first so content that exhausts visit limits does not empty the mask. */
 				saved_width = svg_view_width;
 				saved_height = svg_view_height;
 				svg_view_width = css_width;
@@ -9886,13 +9891,15 @@ page_svg_record(
 				run.root_box[2] = css_width;
 				run.root_box[3] = css_height;
 				run.box_unknown = 0;
-				if (error == 0)
-					error = svg_clip_content(&root_mask, root_clip, svg, &clip_matrix, &style, 0);
+				error = svg_clip_content(&root_mask, root_clip, svg, &clip_matrix, &style, 0);
+				root_unknown = run.box_unknown;
 				run.root_clip_box = 0;
 				svg_view_width = saved_width;
 				svg_view_height = saved_height;
 				if (error == 0)
-					error = canvas.sink->join(&canvas, &root_layer, run.box_unknown ? NULL : &root_mask, 1.0f);
+					error = svg_walk(&root_layer, &svg->node, &frame.matrix, &style, 0);
+				if (error == 0)
+					error = canvas.sink->join(&canvas, &root_layer, root_unknown ? NULL : &root_mask, 1.0f);
 				canvas.sink->drop(&root_layer);
 				canvas.sink->drop(&root_mask);
 			}
