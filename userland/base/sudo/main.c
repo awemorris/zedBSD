@@ -6,442 +6,895 @@
  */
 
 /*
- * sudo: runs a command as root (or another user) for a member of the wheel
- * group, with the member's own password (ws160-p001).
+ * sudo: runs a command as root, or as another user, for a member of the wheel
+ * group who gives the member's own password.
  *
- *   sudo [-S] [-u user] command [argument ...]
- *   sudo [-S] [-u user] -s      the target's shell
- *   sudo [-S] [-u user] -i      the target's login shell, in its home
+ *   sudo [-bEHnS] [-g group] [-p prompt] [-u user] [VAR=value] command [argument ...]
+ *   sudo ... -s [command [argument ...]]   the target's shell
+ *   sudo ... -i [command [argument ...]]   the target's login shell, in its home
+ *   sudo -l [command [argument ...]]       what may be run
  *
- * The rule is the one of this release, without a sudoers file: root, and
- * the members of the group wheel (by name, as their primary group or named
- * in it), may run any command as any user; nobody else may.  A member
- * gives the member's own password, from the terminal, or from standard
- * input with -S; three tries on the terminal.  Nothing is remembered: each
- * run asks again.  A refusal costs two seconds; every run and refusal
- * goes to the system log (auth) with the terminal, the user and the
- * command.
+ * The rule, without a sudoers file: root, and the members of the group wheel
+ * (their primary group, or named in it), may run any command as any user;
+ * nobody else may.  A member gives the member's own password, from the
+ * terminal (three tries) or with -S from standard input; a locked or expired
+ * account is refused before it is asked.  Every refusal and run goes to the
+ * system log (auth).
  *
- * The command runs with the target's groups, group and user IDs, and an
- * environment made anew (account.c): the terminal's and the locale's
- * variables of the caller, the target's HOME, SHELL, USER and LOGNAME, the
- * secure PATH, and SUDO_USER, SUDO_UID, SUDO_GID and SUDO_COMMAND.  A
- * command without a slash is looked for in the secure PATH, never in the
- * caller's.
+ * The order is fixed: sudo makes itself safe, reads the command line, the
+ * caller, the target and the command, then applies the rule, authenticates,
+ * writes the log and only then runs the command with the target's IDs and an
+ * environment made anew.  A read of the account files that fails refuses.
  *
  * The program is set-user-ID root.  The exit status is the command's, or 1
  * when sudo refuses or fails, 2 for a wrong use.
  */
 
 #include "userland/base/common/account.h"
-#include "userland/base/login/verify.h"
+#include "userland/base/sudo/sudo.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
-#include <readpassphrase.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
+#include <sys/utsname.h>
 #include <syslog.h>
 #include <unistd.h>
 
-/* The exit statuses of sudo itself. */
-#define SUDO_FAILED		1
-#define SUDO_USAGE		2
+/* The pause after a refusal of the rule (seconds). */
+#define SUDO_REFUSAL_PAUSE	2U
 
-/* The tries on the terminal, and the pause after a refusal (seconds). */
-#define SUDO_TRIES		3
-#define SUDO_FAILURE_PAUSE	2U
+/* The password's prompt without -p. */
+#define SUDO_PROMPT_DEFAULT	"[sudo] password for %p: "
 
-/* The environment's room, and the logged command's. */
-#define SUDO_STORAGE		8192U
-#define SUDO_COMMAND_MAX	512U
+/* The room of the host's name, of a name or a path escaped into a message, and of a reason of the log. */
+#define SUDO_HOST_MAX		256U
+#define SUDO_MESSAGE_MAX	1024U
+#define SUDO_REASON_MAX		512U
 
-extern char **environ;
+/* The largest ID "#N" may name: the value above it stands for no ID. */
+#define SUDO_NUMBER_MOST	4294967294UL
 
-static int authenticate(const char *name, int from_stdin);
-static int find_command(const char *command, char *path, size_t size);
-static int executable(const char *path);
-static void command_text(char **argv, char *text, size_t size);
-static void standard_descriptors(void);
-static void usage(void);
+/*
+ * One run of sudo: what was asked, who asks, for whom and what, and the line
+ * of the log as far as it is known.  It lives as long as the process; its
+ * buffers hold the strings the other members point into.
+ */
+struct sudo_run {
+	struct sudo_options options;
+	struct sudo_error wrong;
+	struct sudo_caller caller;
+	struct passwd caller_entry;
+	struct passwd target_entry;
+	struct group group_entry;
+	struct sudo_target target;
+	struct sudo_command command;
+	struct sudo_record record;
+	char caller_buffer[SUDO_ACCOUNT_BUFFER];
+	char target_buffer[SUDO_ACCOUNT_BUFFER];
+	char group_buffer[SUDO_ACCOUNT_BUFFER];
+	char caller_number[24];		/* "#UID" until the caller's name is known */
+	char terminal[PATH_MAX];
+	char directory[PATH_MAX];
+	char shell_name[PATH_MAX];	/* the shell's argv[0] */
+	char *shell_arguments[4];	/* the shell's name, "-c" and its text */
+	char **arguments;		/* the command's argv */
+	const char *path;		/* what is run */
+	int state;			/* the caller's shadow line (ACCOUNT_STATE_*) */
+};
+
+static struct sudo_run sudo_run;
+
+static int caller_find(struct sudo_run *run);
+static int target_find(struct sudo_run *run);
+static int user_lookup(struct sudo_run *run, const char *word, int *known);
+static int group_lookup(struct sudo_run *run, const char *word, int *known);
+static int number_read(const char *word, uint32_t *value);
+static int command_resolve(struct sudo_run *run);
+static int shell_resolve(struct sudo_run *run);
+static int rule_check(struct sudo_run *run);
+static int identity_check(struct sudo_run *run);
+static void list_print(const struct sudo_run *run);
+static int command_run(struct sudo_run *run);
+static void refuse(struct sudo_run *run, const char *reason);
+static void refusal_record(const struct sudo_run *run, struct sudo_record *record);
+static void accounts_unreadable(struct sudo_run *run, const char *reason, const char *shown);
+static void groups_unreadable(struct sudo_run *run, int error, const char *name);
+static void environment_refused(int error, const char *refused);
+static void say_word(const char *before, const char *word, const char *after);
+static void print_word(const char *word);
+static void host_name(char *host, size_t size);
+static void print_version(void);
+static void usage(FILE *stream);
 
 int
 main(
 	int argc,
 	char **argv)
 {
-	char storage[SUDO_STORAGE];
-	char text[SUDO_COMMAND_MAX];
-	char path[1024];
-	char shell_name[64];
-	char caller_name[64];
-	char *variables[ACCOUNT_ENVIRONMENT_MAX];
-	char *shell_argv[2];
-	struct account_environment_input input;
-	struct passwd account;
-	struct passwd *caller;
-	struct passwd *target;
-	const char *target_name;
-	const char *shell;
-	const char *base;
-	const char *terminal;
-	char **command_argv;
-	size_t count;
-	uid_t real;
-	uid_t effective;
-	gid_t real_group;
-	int from_stdin;
-	int shell_mode;
-	int login_mode;
-	int member;
-	int option;
+	struct sudo_run *run;
+	int status;
 	int error;
 
-	/* Descriptors 0 to 2 open, the log, the options (up to the command). */
-	standard_descriptors();
-	openlog("sudo", LOG_PID, LOG_AUTH);
-	from_stdin = 0;
-	shell_mode = 0;
-	login_mode = 0;
-	target_name = "root";
-	for (;;) {
-		option = getopt(argc, argv, "Su:si");
-		if (option == -1)
-			break;
-		switch (option) {
-		case 'S':
-			from_stdin = 1;
-			break;
-		case 'u':
-			target_name = optarg;
-			break;
-		case 's':
-			shell_mode = 1;
-			break;
-		case 'i':
-			login_mode = 1;
-			break;
-		default:
-			usage();
-			return SUDO_USAGE;
-		}
-	}
-
-	/* The command, and the forms that are wrong. */
-	command_argv = argv + optind;
-	if (shell_mode + login_mode > 1 || (optind >= argc && !shell_mode && !login_mode) ||
-	    (optind < argc && (shell_mode || login_mode))) {
-		usage();
-		return SUDO_USAGE;
-	}
-
-	/* Installed set-user-ID root, or it can do nothing. */
-	effective = geteuid();
-	if (effective != 0) {
+	/* A safe process before anything of the caller's is read. */
+	run = &sudo_run;
+	memset(run, 0, sizeof(*run));
+	error = process_prepare(&run->caller);
+	if (error == EPERM) {
 		fprintf(stderr, "sudo: not installed set-user-ID root\n");
 		return SUDO_FAILED;
 	}
 
-	/* The caller, by the real user ID, and the terminal for the log. */
-	real = getuid();
-	real_group = getgid();
-	caller = getpwuid(real);
-	if (caller == NULL) {
-		fprintf(stderr, "sudo: who are you?\n");
-		return SUDO_FAILED;
-	}
-
-	/* Its name, kept. */
-	(void)snprintf(caller_name, sizeof(caller_name), "%s", caller->pw_name);
-	terminal = ttyname(STDIN_FILENO);
-	if (terminal == NULL)
-		terminal = "none";
-	text[0] = '\0';
-	if (optind < argc)
-		command_text(command_argv, text, sizeof(text));
-
-	/* root, or a member of wheel. */
-	member = 1;
-	if (real != 0)
-		member = account_in_wheel(caller_name, caller->pw_gid);
-	if (!member) {
-		syslog(LOG_NOTICE, "%s : refused (not in wheel) ; TTY=%s ; USER=%s ; COMMAND=%s", caller_name, terminal, target_name, text);
-		sleep(SUDO_FAILURE_PAUSE);
-		fprintf(stderr, "sudo: %s is not in the wheel group; this is logged\n", caller_name);
-		return SUDO_FAILED;
-	}
-
-	/* The member's own password, unless root asks. */
-	if (real != 0) {
-		error = authenticate(caller_name, from_stdin);
-		if (error != 0) {
-			syslog(LOG_NOTICE, "%s : refused (wrong password) ; TTY=%s ; USER=%s ; COMMAND=%s", caller_name, terminal, target_name, text);
-			fprintf(stderr, "sudo: authentication failed\n");
-			return SUDO_FAILED;
-		}
-	}
-
-	/* The target. */
-	target = getpwnam(target_name);
-	if (target == NULL) {
-		fprintf(stderr, "sudo: unknown user %s\n", target_name);
-		return SUDO_FAILED;
-	}
-
-	/* Its entry, copied; its shell. */
-	account = *target;
-	shell = account.pw_shell;
-	if (shell == NULL || shell[0] == '\0')
-		shell = "/bin/sh";
-
-	/* The command's path, from the secure PATH; a shell when asked. */
-	if (shell_mode || login_mode) {
-		(void)snprintf(path, sizeof(path), "%s", shell);
-		(void)snprintf(text, sizeof(text), "%s", shell);
-	} else {
-		error = find_command(command_argv[0], path, sizeof(path));
-		if (error != 0) {
-			fprintf(stderr, "sudo: %s: command not found\n", command_argv[0]);
-			return SUDO_FAILED;
-		}
-	}
-
-	/* Logged. */
-	syslog(LOG_NOTICE, "%s : TTY=%s ; USER=%s ; COMMAND=%s", caller_name, terminal, target_name, text);
-
-	/* The environment, made anew. */
-	memset(&input, 0, sizeof(input));
-	input.caller = environ;
-	input.home = account.pw_dir;
-	input.shell = shell;
-	input.user = account.pw_name;
-	input.sudo_user = caller_name;
-	input.sudo_uid = real;
-	input.sudo_gid = real_group;
-	input.sudo_command = text;
-	count = account_environment(&input, storage, sizeof(storage), variables, ACCOUNT_ENVIRONMENT_MAX);
-	if (count == 0U) {
-		fprintf(stderr, "sudo: the environment does not fit\n");
-		return SUDO_FAILED;
-	}
-
-	/* The target's groups, group and user. */
-	error = initgroups(account.pw_name, account.pw_gid);
-	if (error == 0)
-		error = setgid(account.pw_gid);
-	if (error == 0)
-		error = setuid(account.pw_uid);
+	/* Anything else that keeps sudo from being safe. */
 	if (error != 0) {
-		fprintf(stderr, "sudo: cannot become %s: %s\n", target_name, strerror(errno));
+		fprintf(stderr, "sudo: cannot set up a safe environment: %s\n", strerror(error));
 		return SUDO_FAILED;
 	}
+	openlog("sudo", LOG_PID, LOG_AUTH);
 
-	/* A shell: "-sh" in the home for a login shell. */
-	if (shell_mode || login_mode) {
-		base = strrchr(shell, '/');
-		if (base == NULL)
-			base = shell;
-		else
-			base++;
-		(void)snprintf(shell_name, sizeof(shell_name), "%s", base);
-		if (login_mode) {
-			(void)snprintf(shell_name, sizeof(shell_name), "-%s", base);
-			error = chdir(account.pw_dir);
-			if (error != 0)
-				(void)chdir("/");
+	/* The command line. */
+	error = options_parse(argc, argv, &run->options, &run->wrong);
+	if (error != 0) {
+		if (run->wrong.text[0] != '\0')
+			fprintf(stderr, "sudo: %s\n", run->wrong.text);
+		usage(stderr);
+		return SUDO_USAGE;
+	}
+
+	/* The questions that need nobody's authority. */
+	if (run->options.help) {
+		usage(stdout);
+		return 0;
+	}
+	if (run->options.version) {
+		print_version();
+		return 0;
+	}
+
+	/* Who asks. */
+	error = caller_find(run);
+	if (error != 0)
+		return SUDO_FAILED;
+
+	/* For whom. */
+	error = target_find(run);
+	if (error != 0)
+		return SUDO_FAILED;
+
+	/* What. */
+	error = command_resolve(run);
+	if (error != 0)
+		return SUDO_FAILED;
+
+	/* Whether the rule allows it. */
+	error = rule_check(run);
+	if (error != 0)
+		return SUDO_FAILED;
+
+	/* Whether it is really the caller. */
+	error = identity_check(run);
+	if (error != 0)
+		return SUDO_FAILED;
+
+	/* -l only tells. */
+	if (run->options.list) {
+		list_print(run);
+		return 0;
+	}
+
+	/* The command. */
+	status = command_run(run);
+	return status;
+}
+
+/* Finds who runs sudo, the groups and the shadow line, and begins the line of the log.  Returns 0, or -1 said. */
+static int
+caller_find(
+	struct sudo_run *run)
+{
+	gid_t groups[NGROUPS_MAX];
+	struct passwd *found;
+	const char *directory;
+	size_t count;
+	int error;
+
+	/* Where from, for every line of the log. */
+	process_terminal_name(&run->caller, run->terminal, sizeof(run->terminal));
+	run->record.terminal = run->terminal;
+	directory = getcwd(run->directory, sizeof(run->directory));
+	run->record.directory = directory;
+	(void)snprintf(run->caller_number, sizeof(run->caller_number), "#%u", (unsigned)run->caller.uid);
+	run->record.caller = run->caller_number;
+
+	/* The caller's entry, by the real user ID. */
+	found = NULL;
+	error = getpwuid_r(run->caller.uid, &run->caller_entry, run->caller_buffer, sizeof(run->caller_buffer), &found);
+	if (error != 0) {
+		accounts_unreadable(run, strerror(error), strerror(error));
+		return -1;
+	}
+
+	/* A user ID nobody has. */
+	if (found == NULL) {
+		fprintf(stderr, "sudo: who are you?\n");
+		return -1;
+	}
+	run->record.caller = run->caller_entry.pw_name;
+
+	/* The caller's groups, all of them or a refusal. */
+	error = groups_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, groups, NGROUPS_MAX, &count);
+	if (error != 0) {
+		groups_unreadable(run, error, run->caller_entry.pw_name);
+		return -1;
+	}
+
+	/* root needs no shadow line. */
+	if (run->caller.uid == 0)
+		return 0;
+	error = account_state(run->caller_entry.pw_name, &run->state);
+	if (error != 0) {
+		accounts_unreadable(run, strerror(error), strerror(error));
+		return -1;
+	}
+
+	/* Succeeded: the caller is known. */
+	return 0;
+}
+
+/* Finds the user and the group the command runs as, and their supplementary groups.  Returns 0, or -1 said. */
+static int
+target_find(
+	struct sudo_run *run)
+{
+	const struct passwd *entry;
+	const char *word;
+	gid_t group;
+	int known;
+	int error;
+
+	/* -g alone keeps the caller as the user. */
+	word = run->options.user;
+	if (word == NULL && run->options.group != NULL) {
+		run->target_entry = run->caller_entry;
+	} else {
+		if (word == NULL)
+			word = "root";
+		error = user_lookup(run, word, &known);
+		if (error != 0) {
+			accounts_unreadable(run, strerror(error), strerror(error));
+			return -1;
 		}
 
-		/* Its arguments. */
-		shell_argv[0] = shell_name;
-		shell_argv[1] = NULL;
-		execve(path, shell_argv, variables);
+		/* A user that is not there is told before any password. */
+		if (!known) {
+			refuse(run, "unknown target user");
+			say_word("unknown user ", word, "");
+			return -1;
+		}
+	}
+
+	/* The group: -g's, or the user's own. */
+	entry = &run->target_entry;
+	group = entry->pw_gid;
+	if (run->options.group != NULL) {
+		error = group_lookup(run, run->options.group, &known);
+		if (error != 0) {
+			accounts_unreadable(run, strerror(error), strerror(error));
+			return -1;
+		}
+
+		/* A group that is not there. */
+		if (!known) {
+			say_word("unknown group ", run->options.group, "");
+			return -1;
+		}
+		group = run->group_entry.gr_gid;
+	}
+
+	/* The supplementary groups, made anew from the group file, the primary one among them. */
+	error = groups_read(entry->pw_name, entry->pw_gid, run->target.groups, NGROUPS_MAX, &run->target.group_count);
+	if (error != 0) {
+		groups_unreadable(run, error, entry->pw_name);
+		return -1;
+	}
+
+	/* Who the command becomes. */
+	run->target.name = entry->pw_name;
+	run->target.uid = entry->pw_uid;
+	run->target.gid = group;
+	run->target.home = entry->pw_dir;
+	run->target.shell = entry->pw_shell;
+	if (entry->pw_shell == NULL || entry->pw_shell[0] == '\0')
+		run->target.shell = "/bin/sh";
+	run->record.target = run->target.name;
+
+	/* Succeeded: the target is known. */
+	return 0;
+}
+
+/* Looks up a user by name or "#UID" into target_entry; *known says whether it is there.  Returns 0 or errno. */
+static int
+user_lookup(
+	struct sudo_run *run,
+	const char *word,
+	int *known)
+{
+	struct passwd *found;
+	uint32_t number;
+	int good;
+	int error;
+
+	/* Not there, until it is found. */
+	*known = 0;
+	found = NULL;
+	if (word[0] == '\0')
+		return 0;
+
+	/* "#UID" names the user that has it; any other word is a name. */
+	if (word[0] == '#') {
+		good = number_read(word + 1, &number);
+		if (!good)
+			return 0;
+		error = getpwuid_r((uid_t)number, &run->target_entry, run->target_buffer, sizeof(run->target_buffer), &found);
 	} else {
-		execve(path, command_argv, variables);
+		error = getpwnam_r(word, &run->target_entry, run->target_buffer, sizeof(run->target_buffer), &found);
 	}
-
-	/* Not reached unless the command could not run. */
-	fprintf(stderr, "sudo: %s: %s\n", path, strerror(errno));
-	return SUDO_FAILED;
-}
-
-/*
- * Asks for and checks the member's own password: three tries on the
- * terminal, one from standard input.  Returns 0 when it matched.
- */
-static int
-authenticate(
-	const char *name,
-	int from_stdin)
-{
-	char password[ACCOUNT_PASSWORD_MAX + 2U];
-	char buffer[LOGIN_VERIFY_BUFFER];
-	char prompt[96];
-	struct passwd account;
-	char *read;
-	int tries;
-	int flags;
-	int index;
-	int error;
-
-	/* The prompt, and where the password is read from. */
-	(void)snprintf(prompt, sizeof(prompt), "[sudo] password for %s: ", name);
-	tries = SUDO_TRIES;
-	flags = RPP_ECHO_OFF | RPP_REQUIRE_TTY;
-	if (from_stdin) {
-		tries = 1;
-		flags = RPP_ECHO_OFF | RPP_STDIN;
-	}
-
-	/* Each try; login_verify erases the password whatever it answers. */
-	for (index = 0; index < tries; index++) {
-		read = readpassphrase(prompt, password, sizeof(password), flags);
-		if (read == NULL)
-			return -1;
-		error = login_verify(name, password, &account, buffer, sizeof(buffer));
-		memset(buffer, 0, sizeof(buffer));
-		if (error == 0)
-			return 0;
-
-		/* A wrong one: a pause, and the next try. */
-		sleep(SUDO_FAILURE_PAUSE);
-		if (index + 1 < tries)
-			fprintf(stderr, "Sorry, try again.\n");
-	}
-
-	/* No try matched. */
-	return -1;
-}
-
-/*
- * Finds a command: as given when it has a slash, otherwise in the secure
- * PATH.  Returns 0 with its path, or -1.
- */
-static int
-find_command(
-	const char *command,
-	char *path,
-	size_t size)
-{
-	const char *directory;
-	const char *end;
-	const char *slash;
-	size_t length;
-	int usable;
-
-	/* A path is taken as it is, when it is an executable file. */
-	slash = strchr(command, '/');
-	if (slash != NULL) {
-		usable = executable(command);
-		if (!usable)
-			return -1;
-		(void)snprintf(path, size, "%s", command);
-		return 0;
-	}
-
-	/* Each directory of the secure PATH. */
-	directory = ACCOUNT_SECURE_PATH;
-	while (*directory != '\0') {
-		/* The directory, up to the next colon. */
-		end = strchr(directory, ':');
-		if (end == NULL)
-			end = directory + strlen(directory);
-		length = (size_t)(end - directory);
-		(void)snprintf(path, size, "%.*s/%s", (int)length, directory, command);
-
-		/* An executable file there. */
-		usable = executable(path);
-		if (usable)
-			return 0;
-
-		/* The next one. */
-		directory = end;
-		if (*directory == ':')
-			directory++;
-	}
-
-	/* Not found. */
-	return -1;
-}
-
-/* Tells whether a path is a regular file someone may execute. */
-static int
-executable(
-	const char *path)
-{
-	struct stat status;
-	int error;
-
-	/* Its status. */
-	error = stat(path, &status);
 	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in *known. */
+	*known = found != NULL;
+	return 0;
+}
+
+/* Looks up a group by name or "#GID" into group_entry; *known says whether it is there.  Returns 0 or errno. */
+static int
+group_lookup(
+	struct sudo_run *run,
+	const char *word,
+	int *known)
+{
+	struct group *found;
+	uint32_t number;
+	int good;
+	int error;
+
+	/* Not there, until it is found. */
+	*known = 0;
+	found = NULL;
+	if (word[0] == '\0')
 		return 0;
 
-	/* A regular file with an execute bit. */
-	if ((status.st_mode & S_IFMT) != S_IFREG)
-		return 0;
-	if ((status.st_mode & 0111) == 0)
+	/* "#GID" names the group that has it; any other word is a name. */
+	if (word[0] == '#') {
+		good = number_read(word + 1, &number);
+		if (!good)
+			return 0;
+		error = getgrgid_r((gid_t)number, &run->group_entry, run->group_buffer, sizeof(run->group_buffer), &found);
+	} else {
+		error = getgrnam_r(word, &run->group_entry, run->group_buffer, sizeof(run->group_buffer), &found);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in *known. */
+	*known = found != NULL;
+	return 0;
+}
+
+/* Reads an ID in decimal digits alone, no sign or space, into *value.  Returns 1, or 0 when it is not one. */
+static int
+number_read(
+	const char *word,
+	uint32_t *value)
+{
+	const char *cursor;
+	unsigned long total;
+	unsigned long digit;
+
+	/* At least one digit. */
+	if (word[0] == '\0')
 		return 0;
 
-	/* Succeeded: it may run. */
+	/* Each digit, never past the largest ID. */
+	total = 0;
+	for (cursor = word; *cursor != '\0'; cursor++) {
+		if (*cursor < '0' || *cursor > '9')
+			return 0;
+		digit = (unsigned long)(*cursor - '0');
+		if (total > (SUDO_NUMBER_MOST - digit) / 10UL)
+			return 0;
+		total = total * 10UL + digit;
+	}
+
+	/* Succeeded: the ID. */
+	*value = (uint32_t)total;
 	return 1;
 }
 
-/* Writes the command and its arguments as one line for the log and SUDO_COMMAND. */
-static void
-command_text(
-	char **argv,
-	char *text,
-	size_t size)
+/* Finds what is run and its arguments.  -l without a command finds nothing.  Returns 0, or -1 said. */
+static int
+command_resolve(
+	struct sudo_run *run)
 {
-	size_t used;
-	size_t index;
-	int put;
+	const char *word;
+	int error;
 
-	/* Each word, a space between. */
-	used = 0;
-	text[0] = '\0';
-	for (index = 0; argv[index] != NULL && used < size; index++) {
-		if (index == 0U) {
-			put = snprintf(text + used, size - used, "%s", argv[index]);
-		} else {
-			put = snprintf(text + used, size - used, " %s", argv[index]);
+	/* Only what may be run is asked. */
+	if (run->options.list && run->options.command == NULL)
+		return 0;
+
+	/* A shell, or the command looked for in the secure PATH. */
+	if (run->options.shell || run->options.login) {
+		error = shell_resolve(run);
+		if (error != 0)
+			return -1;
+	} else {
+		word = run->options.command[0];
+		error = command_find(word, ACCOUNT_SECURE_PATH, &run->command);
+		if (error == ENOENT) {
+			say_word("", word, ": command not found");
+			return -1;
 		}
 
-		/* Stops when nothing more fits. */
-		if (put < 0)
-			break;
-		used += (size_t)put;
+		/* The look itself failed. */
+		if (error != 0) {
+			fprintf(stderr, "sudo: cannot look for the command: %s\n", strerror(error));
+			return -1;
+		}
+		run->path = run->command.path;
+		run->arguments = run->options.command;
 	}
+
+	/* The command of the log. */
+	run->record.path = run->path;
+	run->record.arguments = run->arguments + 1;
+
+	/* Succeeded: what to run is known. */
+	return 0;
 }
 
-/* Opens /dev/null on any of descriptors 0 to 2 that is closed. */
-static void
-standard_descriptors(void)
+/* The target's shell, "-sh" for a login shell, and "-c" with the words of a command.  Returns 0, or -1 said. */
+static int
+shell_resolve(
+	struct sudo_run *run)
 {
-	int descriptor;
-	int flags;
-	int index;
+	const char *shell;
+	const char *base;
+	char *text;
+	size_t size;
+	size_t index;
+	int error;
 
-	/* Each of the three. */
-	for (index = 0; index < 3; index++) {
-		flags = fcntl(index, F_GETFD);
-		if (flags != -1)
-			continue;
-		descriptor = open("/dev/null", O_RDWR);
-		if (descriptor < 0)
-			_exit(SUDO_FAILED);
+	/* A relative shell would be looked for where the caller stands. */
+	shell = run->target.shell;
+	if (shell[0] != '/') {
+		say_word("the shell of ", run->target.name, " is not an absolute path");
+		return -1;
 	}
+
+	/* Its name, with "-" for a login shell. */
+	base = strrchr(shell, '/');
+	base++;
+	if (run->options.login)
+		(void)snprintf(run->shell_name, sizeof(run->shell_name), "-%s", base);
+	else
+		(void)snprintf(run->shell_name, sizeof(run->shell_name), "%s", base);
+	run->shell_arguments[0] = run->shell_name;
+	run->shell_arguments[1] = NULL;
+	run->arguments = run->shell_arguments;
+	run->path = shell;
+
+	/* A shell without a command reads its own. */
+	if (run->options.command == NULL)
+		return 0;
+
+	/* The room of the command's text: at most three bytes for each one and a space after each word. */
+	size = 1U;
+	for (index = 0; run->options.command[index] != NULL; index++)
+		size += 3U * strlen(run->options.command[index]) + 3U;
+	text = malloc(size);
+	if (text == NULL) {
+		fprintf(stderr, "sudo: %s\n", strerror(ENOMEM));
+		return -1;
+	}
+
+	/* The words quoted for the shell. */
+	error = shell_command_text(run->options.command, text, size);
+	if (error != 0) {
+		fprintf(stderr, "sudo: the command is too long\n");
+		return -1;
+	}
+	run->shell_arguments[1] = "-c";
+	run->shell_arguments[2] = text;
+	run->shell_arguments[3] = NULL;
+
+	/* Succeeded: the shell and what it is given. */
+	return 0;
+}
+
+/* Applies the rule: root, or a member of wheel.  Returns 0, or -1 logged and said. */
+static int
+rule_check(
+	struct sudo_run *run)
+{
+	int in_wheel;
+	int error;
+
+	/* root may run anything. */
+	if (run->caller.uid == 0)
+		return 0;
+
+	/* Membership of wheel, or a refusal when the group cannot be read. */
+	error = account_wheel_read(run->caller_entry.pw_name, run->caller_entry.pw_gid, &in_wheel);
+	if (error != 0) {
+		accounts_unreadable(run, strerror(error), strerror(error));
+		return -1;
+	}
+
+	/* The line of the log before the pause, so that stopping sudo does not lose it. */
+	if (!in_wheel) {
+		refuse(run, "not in wheel");
+		(void)sleep(SUDO_REFUSAL_PAUSE);
+		say_word("", run->caller_entry.pw_name, " is not in the wheel group; this is logged");
+		return -1;
+	}
+
+	/* Succeeded: the rule allows it. */
+	return 0;
+}
+
+/* Makes sure the caller is who the user ID says: the account, then the password.  Returns 0, or -1 said. */
+static int
+identity_check(
+	struct sudo_run *run)
+{
+	struct sudo_record failure;
+	struct sudo_names names;
+	char host[SUDO_HOST_MAX];
+	char prompt[SUDO_PROMPT_MAX];
+	const char *format;
+	int error;
+
+	/* root is not asked. */
+	run->record.method = "none";
+	if (run->caller.uid == 0)
+		return 0;
+
+	/* A locked or expired account is refused before it is asked anything. */
+	if (run->state != ACCOUNT_STATE_GOOD) {
+		refuse(run, "account locked or expired");
+		fprintf(stderr, "sudo: the account is locked or has expired\n");
+		return -1;
+	}
+
+	/* -n asks nothing. */
+	if (run->options.noninteractive) {
+		refuse(run, "password required");
+		fprintf(stderr, "sudo: a password is required\n");
+		return -1;
+	}
+
+	/* The prompt, with -p's sequences replaced. */
+	host_name(host, sizeof(host));
+	names.host = host;
+	names.caller = run->caller_entry.pw_name;
+	names.target = run->target.name;
+	format = run->options.prompt;
+	if (format == NULL)
+		format = SUDO_PROMPT_DEFAULT;
+	(void)prompt_expand(format, &names, prompt, sizeof(prompt));
+
+	/* The caller's own password. */
+	refusal_record(run, &failure);
+	error = authenticate(run->caller_entry.pw_name, prompt, run->options.from_stdin, &failure);
+	if (error == ENOTTY) {
+		fprintf(stderr, "sudo: a terminal is required to read the password; use -S to read it from standard input\n");
+		return -1;
+	}
+
+	/* No try matched. */
+	if (error != 0) {
+		fprintf(stderr, "sudo: authentication failed\n");
+		return -1;
+	}
+	run->record.method = "password";
+
+	/* Succeeded: the caller is known. */
+	return 0;
+}
+
+/* What -l prints: the rule, or the command as it would be run. */
+static void
+list_print(
+	const struct sudo_run *run)
+{
+	char host[SUDO_HOST_MAX];
+	size_t index;
+
+	/* The command and its arguments, as they would be run. */
+	if (run->options.command != NULL) {
+		print_word(run->path);
+		for (index = 1; run->arguments[index] != NULL; index++) {
+			(void)fputc(' ', stdout);
+			print_word(run->arguments[index]);
+		}
+		(void)fputc('\n', stdout);
+		return;
+	}
+
+	/* The rule of a member of wheel, and of root. */
+	host_name(host, sizeof(host));
+	(void)fputs("User ", stdout);
+	print_word(run->caller_entry.pw_name);
+	(void)fputs(" may run the following commands on ", stdout);
+	print_word(host);
+	(void)fputs(":\n    (ALL : ALL) ALL\n", stdout);
+}
+
+/* Makes the environment, writes the log, becomes the target and runs the command.  Returns sudo's status. */
+static int
+command_run(
+	struct sudo_run *run)
+{
+	static char storage[SUDO_ENVIRONMENT_STORAGE];
+	static char *variables[SUDO_ENVIRONMENT_MAX + 1U];
+	static char command[SUDO_COMMAND_TEXT_MAX];
+	struct sudo_environment_input input;
+	char after[SUDO_REASON_MAX];
+	const char *refused;
+	pid_t child;
+	int error;
+
+	/* The environment, made anew; the rule of this release allows ALL of the commands. */
+	command_text(run->path, run->arguments + 1, command, sizeof(command));
+	memset(&input, 0, sizeof(input));
+	input.caller = run->caller.environment;
+	input.home = run->target.home;
+	input.shell = run->target.shell;
+	input.user = run->target.name;
+	input.path = ACCOUNT_SECURE_PATH;
+	input.variables = run->options.variables;
+	input.variable_count = run->options.variable_count;
+	input.preserve = run->options.preserve;
+	input.all_commands = 1;
+	input.sudo_user = run->caller_entry.pw_name;
+	input.sudo_uid = run->caller.uid;
+	input.sudo_gid = run->caller.gid;
+	input.sudo_command = command;
+	error = sudo_environment_build(&input, storage, sizeof(storage), variables, SUDO_ENVIRONMENT_MAX + 1U, &refused);
+	if (error != 0) {
+		environment_refused(error, refused);
+		return SUDO_FAILED;
+	}
+
+	/* The line of the log before the command runs. */
+	if (run->options.group != NULL)
+		run->record.group = run->group_entry.gr_name;
+	run->record.variables = run->options.variables;
+	run->record.variable_count = run->options.variable_count;
+	record_write(&run->record);
+
+	/* -b: the parent is done; the child goes on in its own process group. */
+	if (run->options.background) {
+		child = fork();
+		if (child < 0) {
+			fprintf(stderr, "sudo: cannot fork: %s\n", strerror(errno));
+			return SUDO_FAILED;
+		}
+		if (child > 0)
+			return 0;
+		(void)setpgid(0, 0);
+	}
+
+	/* The target's groups, group and user. */
+	error = process_become(&run->caller, &run->target);
+	if (error != 0) {
+		fprintf(stderr, "sudo: cannot become the target user: %s\n", strerror(error));
+		return SUDO_FAILED;
+	}
+
+	/* A login shell starts in the home, as the target, or in "/". */
+	if (run->options.login) {
+		error = chdir(run->target.home);
+		if (error != 0)
+			(void)chdir("/");
+	}
+
+	/* The command. */
+	closelog();
+	process_before_exec(&run->caller);
+	(void)execve(run->path, run->arguments, variables);
+
+	/* Not reached unless the command could not run. */
+	error = errno;
+	(void)snprintf(after, sizeof(after), ": %s", strerror(error));
+	say_word("", run->path, after);
+	return SUDO_FAILED;
+}
+
+/* Writes a refusal to the log. */
+static void
+refuse(
+	struct sudo_run *run,
+	const char *reason)
+{
+	struct sudo_record record;
+
+	/* The line so far, with why. */
+	refusal_record(run, &record);
+	record.refused = reason;
+	record_write(&record);
+}
+
+/* The line of the log as far as a refusal says it: who, from where, as whom and what. */
+static void
+refusal_record(
+	const struct sudo_run *run,
+	struct sudo_record *record)
+{
+	/* The fields a refusal leaves out: the group, the variables and the method. */
+	*record = run->record;
+	record->group = NULL;
+	record->variables = NULL;
+	record->variable_count = 0;
+	record->method = NULL;
+}
+
+/* Refuses because the account files could not be read; shown is reason as the terminal may show it. */
+static void
+accounts_unreadable(
+	struct sudo_run *run,
+	const char *reason,
+	const char *shown)
+{
+	char text[SUDO_REASON_MAX];
+
+	/* A read that failed must never read as "not there". */
+	(void)snprintf(text, sizeof(text), "account files unreadable: %s", reason);
+	refuse(run, text);
+	fprintf(stderr, "sudo: cannot read the account files: %s\n", shown);
+}
+
+/* Refuses because a user's groups could not all be read. */
+static void
+groups_unreadable(
+	struct sudo_run *run,
+	int error,
+	const char *name)
+{
+	char escaped[SUDO_MESSAGE_MAX];
+	char reason[SUDO_REASON_MAX];
+	char shown[SUDO_MESSAGE_MAX + 64U];
+	int failed;
+
+	/* A group file too large to read whole. */
+	if (error == EFBIG) {
+		accounts_unreadable(run, "/etc/group is larger than 64 KiB", "/etc/group is larger than 64 KiB");
+		return;
+	}
+
+	/* A user in more groups than a process may have. */
+	if (error == E2BIG) {
+		failed = text_escape(name, escaped, sizeof(escaped));
+		if (failed != 0)
+			(void)snprintf(escaped, sizeof(escaped), "the user");
+		(void)snprintf(reason, sizeof(reason), "%s is in more than %u groups", name, (unsigned)NGROUPS_MAX);
+		(void)snprintf(shown, sizeof(shown), "%s is in more than %u groups", escaped, (unsigned)NGROUPS_MAX);
+		accounts_unreadable(run, reason, shown);
+		return;
+	}
+
+	/* The read's own failure. */
+	accounts_unreadable(run, strerror(error), strerror(error));
+}
+
+/* Says why the environment could not be made. */
+static void
+environment_refused(
+	int error,
+	const char *refused)
+{
+	/* -E itself, or one variable of the command line. */
+	if (error == EPERM) {
+		if (refused == NULL)
+			fprintf(stderr, "sudo: you may not preserve the environment\n");
+		else
+			say_word("may not set ", refused, "");
+		return;
+	}
+
+	/* Too many variables or too many bytes. */
+	if (error == E2BIG) {
+		fprintf(stderr, "sudo: the environment does not fit\n");
+		return;
+	}
+
+	/* A value of sudo's own is missing. */
+	fprintf(stderr, "sudo: cannot make the environment: %s\n", strerror(error));
+}
+
+/* Says "sudo: ", before, the word made safe for a terminal, and after. */
+static void
+say_word(
+	const char *before,
+	const char *word,
+	const char *after)
+{
+	char escaped[SUDO_MESSAGE_MAX];
+	int error;
+
+	/* A word too long to show is not shown in part. */
+	error = text_escape(word, escaped, sizeof(escaped));
+	if (error != 0)
+		(void)snprintf(escaped, sizeof(escaped), "(a name too long to show)");
+	fprintf(stderr, "sudo: %s%s%s\n", before, escaped, after);
+}
+
+/* Prints a word on standard output, its control characters escaped. */
+static void
+print_word(
+	const char *word)
+{
+	char *escaped;
+	size_t size;
+	int error;
+
+	/* Room for every byte escaped. */
+	size = 4U * strlen(word) + 1U;
+	escaped = malloc(size);
+	if (escaped == NULL)
+		return;
+	error = text_escape(word, escaped, size);
+	if (error == 0)
+		(void)fputs(escaped, stdout);
+	free(escaped);
+}
+
+/* The host's name, "localhost" when there is none. */
+static void
+host_name(
+	char *host,
+	size_t size)
+{
+	int error;
+
+	/* A name cut short still ends. */
+	host[0] = '\0';
+	error = gethostname(host, size);
+	host[size - 1U] = '\0';
+	if (error != 0 || host[0] == '\0')
+		(void)snprintf(host, size, "localhost");
+}
+
+/* What -V prints. */
+static void
+print_version(void)
+{
+	struct utsname names;
+	int status;
+
+	/* The system's release is sudo's. */
+	status = uname(&names);
+	if (status < 0) {
+		printf("sudo (zedBSD)\n");
+		return;
+	}
+
+	/* With the release. */
+	printf("sudo (zedBSD) %s\n", names.release);
 }
 
 /* Says how sudo is used. */
 static void
-usage(void)
+usage(
+	FILE *stream)
 {
-	/* On standard error. */
-	fprintf(stderr, "usage: sudo [-S] [-u user] command [argument ...]\n"
-		"       sudo [-S] [-u user] -s | -i\n");
+	/* A command, a shell, or the questions. */
+	fputs("usage: sudo [-bEHnS] [-g group] [-p prompt] [-u user] [VAR=value] command [argument ...]\n"
+		"       sudo [-bEHnS] [-g group] [-p prompt] [-u user] [VAR=value] -s | -i [command [argument ...]]\n"
+		"       sudo -l [-HnS] [-g group] [-p prompt] [-u user] [command [argument ...]]\n"
+		"       sudo -h | --help | -V | --version\n", stream);
 }

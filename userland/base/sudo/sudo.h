@@ -133,6 +133,8 @@ struct sudo_record {
 	char *const *arguments;	/* after the command's own name, NULL-terminated, or NULL */
 };
 
+struct spwd;
+
 /* What sudo found of its caller before it changed anything about itself. */
 struct sudo_caller {
 	mode_t mask;
@@ -142,6 +144,7 @@ struct sudo_caller {
 	gid_t gid;
 	uint32_t terminal;	/* the controlling terminal's device number, 0 without one */
 	pid_t session;
+	char **environment;	/* the caller's, kept while sudo's own is empty */
 };
 
 /* Who a command runs as. */
@@ -214,13 +217,22 @@ void command_text(const char *path, char *const *arguments, char *text, size_t s
 void record_write(const struct sudo_record *record);
 
 /*
- * Puts sudo into a safe state before anything else and notes its caller.
- * Returns 0, or an errno value: the caller refuses.
+ * Puts sudo into a safe state before anything else and notes its caller: all
+ * three user IDs root, no environment, no inherited descriptor, timer or
+ * signal setting, resource limits that cannot make a command fail halfway.
+ * Returns 0, or an errno value (EPERM without a set-user-ID root program):
+ * the caller refuses.
  */
 int process_prepare(struct sudo_caller *caller);
 
 /* Changes to the target's groups, group and user.  Returns 0, or an errno value. */
 int process_become(const struct sudo_caller *caller, const struct sudo_target *target);
+
+/* The last settings before the command: its umask, signals at their defaults, only descriptors 0 to 2. */
+void process_before_exec(const struct sudo_caller *caller);
+
+/* Writes the name of the caller's controlling terminal for the log: its node, "#N", or "none". */
+void process_terminal_name(const struct sudo_caller *caller, char *name, size_t size);
 
 /*
  * The groups of a user in the text of a group file, the primary one first,
@@ -234,6 +246,17 @@ int groups_read(const char *name, gid_t primary, gid_t *groups, size_t capacity,
 
 /* Reads what the caller's shadow line says into *state.  Returns 0, or the errno value of a failed read. */
 int account_state(const char *name, int *state);
+
+/* What one shadow entry says, NULL for no line at all (ACCOUNT_STATE_*). */
+int account_state_of(const struct spwd *shadow);
+
+/*
+ * Asks the caller for the caller's own password with prompt and checks it,
+ * from the terminal (three tries) or from standard input (one).  Each failure
+ * is written to the log as record, with the reason set, before the pause.
+ * Returns 0 when it matched, ENOTTY without a terminal to ask on, or EACCES.
+ */
+int authenticate(const char *name, const char *prompt, int from_stdin, struct sudo_record *record);
 
 /*
  * Finds a command: a word with a slash as it is, any other in the search path.

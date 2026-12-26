@@ -90,7 +90,6 @@ main(int argc, char **argv)
 		printf("sudo-host-test: FAIL\n");
 		return 1;
 	}
-	printf("sudo-host-test: PASS\n");
 	return 0;
 }
 

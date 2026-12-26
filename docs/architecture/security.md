@@ -291,7 +291,8 @@ Only after every check passes does the tool change anything.
   checks share `login_verify` and the expiry rule `login_expired`
   (`userland/base/login/verify.c`). Who gave a password is told the same as for a
   wrong password, after the same work; only the system log says that the account
-  has expired. A PIN or a key is answered as for a locked account. An empty
+  has expired. `sudo` refuses its caller's locked or expired account before it
+  asks anything. A PIN or a key is answered as for a locked account. An empty
   field, 0 or a negative number is no expiry. A field that is not a number is
   read by the C library as a day long past, and the line is kept: a skipped line
   would look like an account without a shadow entry. Running programs are not
@@ -675,6 +676,43 @@ request the user's touch would answer. They are never given to the login
 screen. On an NFC reader only the contactless slot is used, and a slot
 another program holds is left alone.
 
+## sudo
+
+`/usr/bin/sudo` (`userland/base/sudo/`) is set-user-ID root. It authenticates
+the caller and then executes the command itself; no parent stays behind. The
+rule is fixed: root, and the members of `wheel`, may run any command as any
+user.
+
+- **A safe start.** Before it reads anything of the caller's it opens the
+  descriptors 0 to 2, records the caller, becomes root in all of its user IDs
+  (so the caller can neither signal nor trace it), keeps the environment aside
+  and empties it, closes every other descriptor, stops the timers, sets every
+  signal to its default, and raises the limits a root command needs. A step
+  that fails refuses the run. The limits are not lowered again for the
+  command; the caller's umask, with writing by group and others not allowed,
+  default signals and only the descriptors 0 to 2 are what the command gets.
+- **The identity.** The caller's own account is read from the shadow file
+  before anything is asked: a locked, expired or missing entry refuses the
+  caller, and a file that cannot be read refuses too. root is not asked. The
+  target's groups are built from `/etc/group`; the groups only the caller's
+  session holds are not passed on.
+- **The environment** is built from nothing: the terminal's and the locale's
+  variables whose values name no file, `-E`'s fixed list, the target's
+  `HOME`, `SHELL`, `USER` and `LOGNAME`, a fixed `PATH`, the variables given
+  on the command line (never `LD_*`, `IFS`, a shell's start-up variables or
+  `SUDO_*`) and `SUDO_*`. A variable that is not allowed, or an environment
+  that does not fit, refuses the run.
+- **The command** is looked for only in the fixed `PATH`, and the path run is
+  the one that was looked at, with its directory made canonical.
+- **The log** has one line per run and per refusal, written before the pause a
+  refusal costs. Names, paths and arguments have their control characters,
+  spaces and backslashes escaped, so that no word of the caller's can look like
+  another field or another line.
+
+What it does not protect against: the command shares the caller's terminal,
+so another program of the same user on that terminal can read what is typed
+to it or change the terminal's settings.
+
 ## Security keys for applications
 
 Applications sign in and register with a security key (WebAuthn) through the
@@ -719,14 +757,16 @@ account rules (`userland/base/common/account.c`):
   the result is written to a new file in `/etc` with the original's mode,
   synced, and renamed over the original. Then `/etc` is synced.
 - **The lock:** an exclusive `flock` on `/etc/shadow.lock`. `passwd`, `su`,
-  `sudo`, `account-admin`, `passkey` and `passkey-fido2` take it before they
-  change an account file or `/etc/passkey`. They try for 5 seconds and then
+  `account-admin`, `passkey` and `passkey-fido2` take it before they
+  change an account file or `/etc/passkey`. `sudo` changes neither and takes
+  no lock. They try for 5 seconds and then
   answer that the files are busy. The kernel releases the lock when its
   holder exits or dies, so a crashed tool never leaves it held, and a live
   holder's lock is never taken over. The lock file is never removed.
   Removing it would let a waiter lock a file that nobody else sees.
 - **wheel:** a user is in `wheel` when it is the primary group or the group
   names the user.
-- **Environment:** a command run as another user keeps only the terminal and
-  locale variables of the caller and sets `HOME`, `SHELL`, `USER`, `LOGNAME`
-  and a fixed `PATH`. `LD_*`, `IFS`, `ENV` and the rest never pass through.
+- **Environment:** a command run by `su` as another user keeps only the
+  terminal and locale variables of the caller and sets `HOME`, `SHELL`,
+  `USER`, `LOGNAME` and a fixed `PATH`. `LD_*`, `IFS`, `ENV` and the rest
+  never pass through. `sudo` makes its own environment ([sudo](#sudo)).

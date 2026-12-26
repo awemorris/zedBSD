@@ -6,12 +6,12 @@
  */
 
 /*
- * The accounts' shared core (account.c, ws160-p001): what passwd, su and
+ * The accounts' shared core (account.c): what passwd, su and
  * sudo (and, through passwd, Settings) need besides login's password check
  * (userland/base/login/verify.c): the new password's rules, its SHA-512
  * crypt hash, the safe replacement of a user's hash in /etc/shadow,
  * membership of the wheel group, and the cleaned environment of a command
- * run as another user; and for account-admin (ws089-p026), the lock of the
+ * run as another user; and for account-admin, the lock of the
  * account files and their whole-file read and atomic replacement.
  *
  * The pure parts (account_password_check, account_shadow_replace,
@@ -26,7 +26,7 @@
 
 /*
  * passwd, and the exit statuses of its batch mode (passwd -s), which
- * programs that change a password through it read (ws160-p002).
+ * programs that change a password through it read.
  */
 #ifndef ACCOUNT_PASSWD_PATH
 #define ACCOUNT_PASSWD_PATH		"/usr/bin/passwd"
@@ -38,7 +38,7 @@
 #define ACCOUNT_PASSWD_REFUSED		4
 #define ACCOUNT_PASSWD_MISMATCH		5
 
-/* account-admin, the program that administers the accounts for the desktop's Settings (ws089-p026). */
+/* account-admin, the program that administers the accounts for the desktop's Settings. */
 #ifndef ACCOUNT_ADMIN_PATH
 #define ACCOUNT_ADMIN_PATH		"/usr/libexec/account-admin"
 #endif
@@ -95,18 +95,14 @@ int account_file_write(const char *target, mode_t mode, const char *text, size_t
 
 /*
  * What account_environment builds from: the caller's environment (kept
- * only for the variables of the terminal and the locale), the target's
- * home, shell and name, and the SUDO_* variables when sudo_user is set.
+ * only for the variables of the terminal and the locale) and the target's
+ * home, shell and name.
  */
 struct account_environment_input {
 	char *const *caller;
 	const char *home;
 	const char *shell;
 	const char *user;
-	const char *sudo_user;
-	uid_t sudo_uid;
-	gid_t sudo_gid;
-	const char *sudo_command;
 };
 
 size_t account_environment(const struct account_environment_input *input, char *storage, size_t storage_size, char **variables, size_t capacity);

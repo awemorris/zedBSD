@@ -2,35 +2,83 @@
 .SH NAME
 sudo \- run a command as another user
 .SH SYNOPSIS
-\fBsudo\fR [\fB\-S\fR] [\fB\-u\fR \fIuser\fR] \fIcommand\fR [\fIargument\fR...]
+\fBsudo\fR [\fB\-bEHnS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fIcommand\fR [\fIargument\fR...]
 .br
-\fBsudo\fR [\fB\-S\fR] [\fB\-u\fR \fIuser\fR] \fB\-s\fR
+\fBsudo\fR [\fB\-bEHnS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fB\-s\fR | \fB\-i\fR [\fIcommand\fR [\fIargument\fR...]]
 .br
-\fBsudo\fR [\fB\-S\fR] [\fB\-u\fR \fIuser\fR] \fB\-i\fR
+\fBsudo\fR \fB\-l\fR [\fB\-HnS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIcommand\fR [\fIargument\fR...]]
+.br
+\fBsudo\fR \fB\-h\fR | \fB\-\-help\fR | \fB\-V\fR | \fB\-\-version\fR
 .SH DESCRIPTION
-Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. The rule is fixed and there is no sudoers file: \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may. A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input. Nothing is remembered; every run asks again. A refusal costs two seconds. Every run and refusal is written to the system log (facility \fBauth\fR) with the terminal, the user and the command.
+Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. The rule is fixed and there is no sudoers file: \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may.
 .PP
-The command runs with the target's groups, group ID and user ID, and with a new environment made of the caller's terminal and locale variables, the target's \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR, a safe \fBPATH\fR, and \fBSUDO_USER\fR, \fBSUDO_UID\fR, \fBSUDO_GID\fR and \fBSUDO_COMMAND\fR. A command without a slash is searched for in the safe \fBPATH\fR, never in the caller's.
+A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try). Nothing is remembered; every run asks again. A locked or expired account is refused before it is asked anything. A refusal costs two seconds.
 .PP
-The program runs with the set\-user\-ID bit.
+Every run and every refusal is written to the system log (facility \fBauth\fR) with the terminal, the directory, the user and the command. Spaces, backslashes and control characters inside the directory, the command and its arguments are written as \fB\e\fR\fIooo\fR.
+.PP
+The command runs with the target's groups, as the database has them, its group ID and its user ID; with \fB\-g\fR the named group is the primary one and the target's own stays among the others. A command without a slash is looked for in the safe \fBPATH\fR, never in the caller's. The directory of the command is made canonical before it is run.
+.PP
+The program runs with the set\-user\-ID bit. It starts from a safe state: the caller's signal settings, timers and environment are not used. The command gets only the descriptors 0, 1 and 2, default signals, the caller's umask with writing by group and others not allowed, and resource limits at least as high as a root command needs (no limit on the file size, the CPU time and the data). Because the ignoring of hangup is not passed on, write \fBsudo nohup\fR \fIcommand\fR, not \fBnohup sudo\fR \fIcommand\fR.
 .SH OPTIONS
 .TP
-\fB\-u\fR \fIuser\fR
-Run as \fIuser\fR.
+\fB\-b\fR
+Run the command in the background, after the password; \fBsudo\fR ends at once.
 .TP
-\fB\-s\fR
-Run the target's shell.
+\fB\-E\fR
+Keep also the display, desktop, editor, pager, terminal size, SSH and proxy variables of the caller. Not every variable is kept; name another one as \fIVAR\fR=\fIvalue\fR.
+.TP
+\fB\-g\fR \fIgroup\fR
+Run with \fIgroup\fR as the primary group, given by name or as \fB#\fIgid\fR. Without \fB\-u\fR the command runs as the caller.
+.TP
+\fB\-H\fR
+Accepted; \fBHOME\fR is always the target's.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show the usage.
 .TP
 \fB\-i\fR
-Run the target's login shell, in its home directory.
+Run the target's login shell, in its home directory (\fB/\fR if that cannot be entered); with a command, the shell runs it.
+.TP
+\fB\-l\fR
+Ask for the password, then show what the caller may run. With a command, show its path and arguments if it may be run; run nothing.
+.TP
+\fB\-n\fR
+Ask nothing. If a password is needed, fail.
+.TP
+\fB\-p\fR \fIprompt\fR
+The password's prompt. \fB%u\fR and \fB%p\fR are the caller, \fB%U\fR the target user, \fB%h\fR the host name up to its first dot, \fB%H\fR the whole host name and \fB%%\fR a percent sign. An empty prompt shows nothing.
 .TP
 \fB\-S\fR
 Read the password from standard input.
+.TP
+\fB\-s\fR
+Run the target's shell, taken from the password file (\fB/bin/sh\fR if empty); with a command, the shell runs it. The caller's \fBSHELL\fR is not used.
+.TP
+\fB\-u\fR \fIuser\fR
+Run as \fIuser\fR, given by name or as \fB#\fIuid\fR. The user must be in the password file.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version.
+.TP
+\fB\-\-\fR
+End the options.
+.PP
+With \fB\-s\fR or \fB\-i\fR, the words of the command are given to \fBshell \-c\fR as one line, each byte other than a letter, a digit, \fB_\fR, \fB\-\fR or \fB$\fR quoted; the shell therefore expands variables such as \fB$HOME\fR.
 .SH ENVIRONMENT
+The command gets a new environment: the caller's \fBTERM\fR, \fBCOLORTERM\fR, \fBLANG\fR, \fBLANGUAGE\fR, \fBLC_*\fR and \fBTZ\fR; what \fB\-E\fR keeps; the target's \fBHOME\fR, \fBSHELL\fR, \fBUSER\fR and \fBLOGNAME\fR; a safe \fBPATH\fR; the given \fIVAR\fR=\fIvalue\fR; and the variables below. Inherited values with control characters, values too long, values starting with \fB()\fR, and terminal or locale values with \fB/\fR or \fB%\fR are dropped, as is a \fBTZ\fR that could name a file.
+.PP
+\fIVAR\fR=\fIvalue\fR may not set \fBLD_*\fR, \fBIFS\fR, the variables a shell runs commands from (such as \fBENV\fR and \fBBASH_ENV\fR), \fBSUDO_*\fR, or a value starting with \fB()\fR.
 .TP
 SUDO_USER, SUDO_UID, SUDO_GID, SUDO_COMMAND
 Set for the command: who asked, and what.
+.SH FILES
+.TP
+.I /etc/passwd, /etc/group, /etc/shadow
+The users, the \fBwheel\fR group, the passwords and the expiry of accounts.
 .SH EXIT STATUS
+.TP
+0
+\fB\-h\fR, \fB\-V\fR and \fB\-l\fR succeeded, or \fB\-b\fR started the command.
 .TP
 1
 \fBsudo\fR refused or failed.
@@ -47,6 +95,15 @@ Edit a protected file:
 sudo vi /etc/hosts
 .EE
 .RE
+.PP
+Write to a file only root may write:
+.RS
+.EX
+echo text | sudo sh \-c 'cat >> /etc/motd'
+.EE
+.RE
+.SH BUGS
+The command shares the caller's terminal. Another program of the same user on that terminal can read what is typed to the command or change the terminal's settings.
 .SH SEE ALSO
 .BR su (1),
 .BR login (1),
