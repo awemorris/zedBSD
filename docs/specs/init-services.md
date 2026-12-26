@@ -105,7 +105,7 @@ are loaded, each with at most 16 argument fields.
 
 | Key | Meaning |
 | --- | --- |
-| `type` | `daemon` (default), `oneshot` or `respawn`. Init treats `respawn` like `daemon`; restarting is decided by `restart` alone |
+| `type` | `daemon` (default), `oneshot` or `respawn`. `respawn` is a `daemon` that is not given up for ending often (see [Supervision and restart](#supervision-and-restart)); `restart` decides whether it is started again |
 | `command` | Absolute path of the executable; required |
 | `arguments` | Whitespace-separated argv fields; no shell quoting |
 | `after` | Comma-separated ordering dependencies |
@@ -271,8 +271,13 @@ or candidate configuration, and no completion or line editing.
 
 When a supervised child exits, `restart=always` starts it again and
 `restart=on-failure` does so only after a non-zero or signalled exit. Init
-makes at most five automatic restarts per service and waits one second before
-each. A service that is not started again releases the service it replaces.
+waits one second before each. A service that ends within 60 seconds of being up
+is counted, and one that ran longer starts the count anew: after five such
+restarts in a row a service that ends soon again is not started again. A
+`respawn` service (the console's getty) is not given up, because its ends are
+what people do at the terminal: from then on init waits five seconds before each
+start. Only when its program cannot be run (it exits with 127 within a second)
+is it given up like the others. A service that is not started again releases the service it replaces.
 Once a halt, power-off or reboot was asked for, nothing is started: neither the
 service that ended nor the one it replaces, nor one that a held request asks
 for (`ECANCELED`, `start-failed`).
@@ -305,7 +310,7 @@ for bounds how late it begins:
 | The end of a service whose readiness failed | 5 seconds after `SIGTERM`, 5 more after `SIGKILL` | Ends the wait at once |
 | The end of a oneshot | none | Ends the wait at once |
 | The desktop taking the display | 30 seconds | Ends the wait at once |
-| The pause before a restart | 1 second | A signal ends it; a request is answered after it |
+| The pause before a restart | 1 second; 5 for a `respawn` service that keeps ending soon | A signal ends it; a request is answered after it |
 | A request being received | 5 seconds | Carried out next |
 | A `STOP` or `RESTART` request | 5 seconds after `SIGTERM`, 5 more after `SIGKILL` | Carried out next |
 

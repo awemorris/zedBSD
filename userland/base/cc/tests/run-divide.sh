@@ -6,9 +6,12 @@
 # SPDX-License-Identifier: Zlib
 #
 # Generates a C test program covering constant integer division and remainder
-# across 8/16/32/64-bit signed and unsigned types with volatile dividends,
+# across 8/16/32/64-bit signed and unsigned types with volatile dividends
+# (including per-divisor boundary dividends j*d-1, j*d, j*d+1 for 32/64-bit),
 # compiles it with zcc (-O2 and -Os) and clang (-O0), runs the host x86_64
-# binaries, and checks that all outputs match byte for byte.
+# binaries and (when user-mode qemu-aarch64 / qemu-riscv64 are present)
+# freestanding arm64 / riscv64 binaries, and checks that all outputs match
+# byte for byte.
 #
 # usage: sh run-divide.sh --zcc PATH --out DIR
 #
@@ -84,8 +87,73 @@ s64_divs = [
     -(1 << 62), -((1 << 63) - 1), -(1 << 63),
 ]
 
+def format_lit(val, ctype, is_signed, bits):
+    suffix = "UL" if bits == 64 else "U"
+    if is_signed and val == -(1 << (bits - 1)):
+        return f"(-({ctype})0x{(1 << (bits - 1)) - 1:x}{suffix} - 1)"
+    if val < 0:
+        return f"(-({ctype})0x{-val:x}{suffix})"
+    return f"(({ctype})0x{val:x}{suffix})"
+
+def boundary_dividends(d, is_signed, bits):
+    vals = set()
+    if not is_signed:
+        min_v = 0
+        max_v = (1 << bits) - 1
+        qmax = max_v // d
+        js = [1, 2, qmax // 2, qmax - 1, qmax]
+        for j in js:
+            if j < 1 or j > qmax:
+                continue
+            base = j * d
+            for delta in (-1, 0, 1):
+                cand = base + delta
+                if min_v <= cand <= max_v:
+                    vals.add(cand)
+        return sorted(vals)
+
+    min_v = -(1 << (bits - 1))
+    max_v = (1 << (bits - 1)) - 1
+    ad = -d if d < 0 else d
+
+    # Positive multiples m * |d| within [min_v, max_v].
+    qp_max = max_v // ad
+    if qp_max >= 1:
+        for m in (1, 2, qp_max // 2, qp_max - 1, qp_max):
+            if m < 1 or m > qp_max:
+                continue
+            base = m * ad
+            for delta in (-1, 0, 1):
+                cand = base + delta
+                if min_v <= cand <= max_v:
+                    vals.add(cand)
+
+    # Negative multiples -m * |d| within [min_v, max_v].
+    qn_max = (-min_v) // ad
+    if qn_max >= 1:
+        for m in (1, 2, qn_max // 2, qn_max - 1, qn_max):
+            if m < 1 or m > qn_max:
+                continue
+            base = -m * ad
+            for delta in (-1, 0, 1):
+                cand = base + delta
+                if min_v <= cand <= max_v:
+                    vals.add(cand)
+
+    # Always include the signed minimum value and its neighbor (skipping min_v / -1).
+    if d != -1:
+        vals.add(min_v)
+    if min_v + 1 <= max_v:
+        vals.add(min_v + 1)
+
+    return sorted(vals)
+
 lines = []
+lines.append("#ifdef FREESTANDING")
+lines.append("extern void out_bytes(const char *buf, unsigned long len);")
+lines.append("#else")
 lines.append("int printf(const char *fmt, ...);")
+lines.append("#endif")
 lines.append("typedef unsigned char u8;")
 lines.append("typedef signed char s8;")
 lines.append("typedef unsigned short u16;")
@@ -99,16 +167,25 @@ lines.append("static u64 hash = 0xcbf29ce484222325UL;")
 lines.append("static void mix(u64 v) { hash ^= v; hash *= 0x100000001b3UL; }")
 lines.append("static u64 rng = 0x51a7f3c9d2e40b17UL;")
 lines.append("static u64 next_r(void) { u64 x = rng; x ^= x >> 12; x ^= x << 25; x ^= x >> 27; rng = x; return x * 0x2545f4914f6cdd1dUL; }")
+lines.append("#ifdef FREESTANDING")
+lines.append("static void print_hash(u64 v) {")
+lines.append("    static const char hex[] = \"0123456789abcdef\";")
+lines.append("    char buf[17];")
+lines.append("    int i;")
+lines.append("    for (i = 0; i < 16; i++) buf[i] = hex[(v >> (60 - i * 4)) & 15UL];")
+lines.append("    buf[16] = '\\n';")
+lines.append("    out_bytes(buf, 17UL);")
+lines.append("}")
+lines.append("#else")
+lines.append("static void print_hash(u64 v) {")
+lines.append("    printf(\"%016lx\\n\", (unsigned long)v);")
+lines.append("}")
+lines.append("#endif")
 lines.append("")
 
-def emit_group(prefix, ctype, divs, fmt_div, is_signed, bits):
+def emit_group(prefix, ctype, divs, is_signed, bits, with_boundaries):
     for i, d in enumerate(divs):
-        if is_signed and d == -(1 << (bits - 1)):
-            d_lit = f"(-({ctype})0x{(1 << (bits - 1)) - 1:x}{'UL' if bits == 64 else 'U'} - 1)"
-        elif d < 0:
-            d_lit = f"(-({ctype}){-d}{'UL' if bits == 64 else 'U'})"
-        else:
-            d_lit = f"(({ctype})0x{d:x}{'UL' if bits == 64 else 'U'})"
+        d_lit = format_lit(d, ctype, is_signed, bits)
         lines.append(f"static void {prefix}_{i}(volatile {ctype} *p) {{")
         lines.append(f"    {ctype} x = *p;")
         lines.append(f"    {ctype} q = x / {d_lit};")
@@ -116,15 +193,26 @@ def emit_group(prefix, ctype, divs, fmt_div, is_signed, bits):
         lines.append(f"    mix((u64)(u{bits})q);")
         lines.append(f"    mix((u64)(u{bits})r);")
         lines.append("}")
+        if with_boundaries:
+            bvals = boundary_dividends(d, is_signed, bits)
+            lits = ", ".join(format_lit(v, ctype, is_signed, bits) for v in bvals)
+            lines.append(f"static void {prefix}_{i}_bounds(void) {{")
+            lines.append(f"    static const {ctype} vals[] = {{ {lits} }};")
+            lines.append("    unsigned k;")
+            lines.append("    for (k = 0; k < (unsigned)(sizeof(vals) / sizeof(vals[0])); k++) {")
+            lines.append(f"        volatile {ctype} v = vals[k];")
+            lines.append(f"        {prefix}_{i}(&v);")
+            lines.append("    }")
+            lines.append("}")
 
-emit_group("fu8", "u8", u8_divs, "u", False, 8)
-emit_group("fs8", "s8", s8_divs, "d", True, 8)
-emit_group("fu16", "u16", u16_divs, "u", False, 16)
-emit_group("fs16", "s16", s16_divs, "d", True, 16)
-emit_group("fu32", "u32", u32_divs, "u", False, 32)
-emit_group("fs32", "s32", s32_divs, "d", True, 32)
-emit_group("fu64", "u64", u64_divs, "lu", False, 64)
-emit_group("fs64", "s64", s64_divs, "ld", True, 64)
+emit_group("fu8", "u8", u8_divs, False, 8, False)
+emit_group("fs8", "s8", s8_divs, True, 8, False)
+emit_group("fu16", "u16", u16_divs, False, 16, False)
+emit_group("fs16", "s16", s16_divs, True, 16, False)
+emit_group("fu32", "u32", u32_divs, False, 32, True)
+emit_group("fs32", "s32", s32_divs, True, 32, True)
+emit_group("fu64", "u64", u64_divs, False, 64, True)
+emit_group("fs64", "s64", s64_divs, True, 64, True)
 
 lines.append("int main(void) {")
 lines.append("    int i;")
@@ -162,7 +250,15 @@ for i in range(len(u64_divs)):
 for i in range(len(s64_divs)):
     lines.append(f"        fs64_{i}(&vs64);")
 lines.append("    }")
-lines.append("    printf(\"%016lx\\n\", (unsigned long)hash);")
+for i in range(len(u32_divs)):
+    lines.append(f"    fu32_{i}_bounds();")
+for i in range(len(s32_divs)):
+    lines.append(f"    fs32_{i}_bounds();")
+for i in range(len(u64_divs)):
+    lines.append(f"    fu64_{i}_bounds();")
+for i in range(len(s64_divs)):
+    lines.append(f"    fs64_{i}_bounds();")
+lines.append("    print_hash(hash);")
 lines.append("    return 0;")
 lines.append("}")
 
@@ -178,19 +274,120 @@ fi
 
 for level in O2 Os; do
 	if ! "$zcc" -nostdinc -std=c99 -$level -c -o "$out/zcc-$level.o" "$out/divide_prog.c"; then
-		echo "run-divide: FAIL (zcc -$level compile)"
+		echo "run-divide: FAIL (zcc x86_64 -$level compile)"
 		exit 1
 	fi
 	if ! clang -w -o "$out/zcc-$level.bin" "$out/zcc-$level.o"; then
-		echo "run-divide: FAIL (zcc -$level link)"
+		echo "run-divide: FAIL (zcc x86_64 -$level link)"
 		exit 1
 	fi
-	"$out/zcc-$level.bin" > "$out/zcc-$level.out" || { echo "run-divide: FAIL (zcc -$level run)"; exit 1; }
+	"$out/zcc-$level.bin" > "$out/zcc-$level.out" || { echo "run-divide: FAIL (zcc x86_64 -$level run)"; exit 1; }
 	if ! cmp -s "$out/ref.out" "$out/zcc-$level.out"; then
-		echo "run-divide: FAIL (zcc -$level mismatch: ref=$(cat "$out/ref.out") got=$(cat "$out/zcc-$level.out"))"
+		echo "run-divide: FAIL (zcc x86_64 -$level mismatch: ref=$(cat "$out/ref.out") got=$(cat "$out/zcc-$level.out"))"
 		exit 1
 	fi
 done
 
-echo "run-divide: PASS (O2 Os hash=$(cat "$out/ref.out"))"
+passed="x86_64"
+skipped=""
+
+run_qemu_arch() {
+	arch=$1
+	qemu_bin=$2
+	clang_target=$3
+	start_asm=$4
+
+	if ! command -v "$qemu_bin" >/dev/null 2>&1; then
+		echo "run-divide: SKIP $arch ($qemu_bin not found; not counted as PASS)"
+		if [ -z "$skipped" ]; then
+			skipped="$arch"
+		else
+			skipped="$skipped,$arch"
+		fi
+		return 0
+	fi
+	if ! command -v ld.lld >/dev/null 2>&1; then
+		echo "run-divide: SKIP $arch (ld.lld not found; not counted as PASS)"
+		if [ -z "$skipped" ]; then
+			skipped="$arch"
+		else
+			skipped="$skipped,$arch"
+		fi
+		return 0
+	fi
+
+	if ! clang --target="$clang_target" -c -o "$out/start-$arch.o" "$start_asm"; then
+		echo "run-divide: FAIL ($arch start assemble)"
+		exit 1
+	fi
+
+	for level in O2 Os; do
+		if ! "$zcc" --target "$arch" -nostdinc -std=c99 -DFREESTANDING -$level -c -o "$out/zcc-$arch-$level.o" "$out/divide_prog.c"; then
+			echo "run-divide: FAIL (zcc $arch -$level compile)"
+			exit 1
+		fi
+		if ! ld.lld -static -o "$out/zcc-$arch-$level.bin" "$out/start-$arch.o" "$out/zcc-$arch-$level.o"; then
+			echo "run-divide: FAIL (zcc $arch -$level link)"
+			exit 1
+		fi
+		if ! "$qemu_bin" "$out/zcc-$arch-$level.bin" > "$out/zcc-$arch-$level.out"; then
+			echo "run-divide: FAIL (zcc $arch -$level run)"
+			exit 1
+		fi
+		if ! cmp -s "$out/ref.out" "$out/zcc-$arch-$level.out"; then
+			echo "run-divide: FAIL (zcc $arch -$level mismatch: ref=$(cat "$out/ref.out") got=$(cat "$out/zcc-$arch-$level.out"))"
+			exit 1
+		fi
+	done
+
+	passed="$passed $arch"
+	return 0
+}
+
+cat > "$out/start-arm64.s" << 'EOF'
+.text
+.globl _start
+_start:
+	bl main
+	mov x0, #0
+	mov x8, #94
+	svc #0
+
+.globl out_bytes
+out_bytes:
+	mov x2, x1
+	mov x1, x0
+	mov x0, #1
+	mov x8, #64
+	svc #0
+	ret
+EOF
+
+cat > "$out/start-riscv64.s" << 'EOF'
+.text
+.globl _start
+_start:
+	call main
+	li a0, 0
+	li a7, 94
+	ecall
+
+.globl out_bytes
+out_bytes:
+	mv a2, a1
+	mv a1, a0
+	li a0, 1
+	li a7, 64
+	ecall
+	ret
+EOF
+
+run_qemu_arch arm64 qemu-aarch64 aarch64-linux-gnu "$out/start-arm64.s"
+run_qemu_arch riscv64 qemu-riscv64 riscv64-linux-gnu "$out/start-riscv64.s"
+
+if [ -n "$skipped" ]; then
+	echo "run-divide: PASS ($passed; skipped=$skipped; O2 Os hash=$(cat "$out/ref.out"))"
+else
+	echo "run-divide: PASS ($passed; O2 Os hash=$(cat "$out/ref.out"))"
+fi
 exit 0

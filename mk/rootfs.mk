@@ -46,24 +46,17 @@ ROOTFS_SPOOL_FILES := \
 	--mode /var/spool/cron=0700 \
 	--mode /var/spool/at=0700
 
+# The services every image has.  A daemon that an image may leave out brings its
+# own definition in its package, so that init is not told to start a program
+# that is not there.
 ROOTFS_SERVICE_INPUTS := \
 	$(wildcard userland/base/init/services/*) \
 	userland/base/init/make-homes \
-	userland/base/bootlog/service \
-	userland/base/netclock/service \
-	userland/base/audiod/audiod.service \
-	userland/base/volumed/volumed.service \
-	userland/base/bluetoothd/bluetoothd.service \
 	userland/desktop/sessiond/greeter.service
 
 ROOTFS_SERVICE_FILES := \
 	$(foreach s,$(wildcard userland/base/init/services/*),--file /etc/service.d/$(notdir $(s))=$(s) --mode /etc/service.d/$(notdir $(s))=0644) \
 	--file /usr/libexec/make-homes=userland/base/init/make-homes --mode /usr/libexec/make-homes=0755 \
-	--file /etc/service.d/bootlog=userland/base/bootlog/service --mode /etc/service.d/bootlog=0644 \
-	--file /etc/service.d/netclock=userland/base/netclock/service --mode /etc/service.d/netclock=0644 \
-	--file /etc/service.d/audiod=userland/base/audiod/audiod.service --mode /etc/service.d/audiod=0644 \
-	--file /etc/service.d/volumed=userland/base/volumed/volumed.service --mode /etc/service.d/volumed=0644 \
-	--file /etc/service.d/bluetoothd=userland/base/bluetoothd/bluetoothd.service --mode /etc/service.d/bluetoothd=0644 \
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),--file /etc/service.d/greeter=userland/desktop/sessiond/greeter.service --mode /etc/service.d/greeter=0644) \
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),--file /etc/keiland/session=userland/desktop/sessiond/session.sh --mode /etc/keiland/session=0755) \
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),--file /etc/keiland/autologin=userland/desktop/sessiond/autologin --mode /etc/keiland/autologin=0644)

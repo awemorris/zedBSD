@@ -213,8 +213,8 @@ read_file_at(
 		if (line[length - 1] == '\n')
 			line[--length] = '\0';
 
-		/* Handles a failed ed buffer insert operation. */
-		if (ed_buffer_insert(&editor->buffer, position++, line) != 0) {
+		/* Inserts the line with its exact byte length, preserving NULs. */
+		if (ed_buffer_insert(&editor->buffer, position++, line, (size_t)length) != 0) {
 			status = -1;
 			break;
 		}
@@ -943,6 +943,7 @@ search_address(
 	int backward,
 	size_t *address)
 {
+	regmatch_t match;
 	size_t index;
 	size_t step;
 	int status;
@@ -967,8 +968,14 @@ search_address(
 				index = 0;
 		}
 
-		status = regexec(&editor->pattern, editor->buffer.line[index],
-				 0, NULL, 0);
+		/* Passes the full byte span so embedded NULs do not truncate matching. */
+		match.rm_so = 0;
+		match.rm_eo = (regoff_t)editor->buffer.line[index].length;
+		status = regexec(&editor->pattern,
+				 editor->buffer.line[index].text,
+				 1,
+				 &match,
+				 REG_STARTEND);
 		if (status == 0) {
 			*address = index;
 
@@ -1019,7 +1026,7 @@ editor_error(
 	editor->error = 1;
 }
 
-/* Supports the read input lines operation. */
+/* Reads input lines for a, i, or c until a lone dot or end of file. */
 static int
 read_input_lines(
 	struct editor *editor,
@@ -1029,27 +1036,33 @@ read_input_lines(
 	char *line;
 	size_t capacity;
 	long length;
+	int status;
 
 	line = NULL;
 	capacity = 0;
 
-	/* Process each remaining element. */
+	/* Reads and inserts each input line until a lone dot or EOF. */
 	while ((length = command_read_line(stream, &line, &capacity)) > 0) {
-		/* Checks the current data length. */
+		/* Strips the line terminator before storing the payload bytes. */
 		if (length != 0 && line[length - 1] == '\n')
 			line[--length] = '\0';
 
-		/* Selects the matching value. */
-		if (strcmp(line, ".") == 0)
+		/* A single dot ends input; a dot followed by NUL is data. */
+		if (length == 1 && line[0] == '.')
 			break;
 
-		/* Handles a failed ed buffer insert operation. */
-		if (ed_buffer_insert(&editor->buffer, position++, line) != 0) {
+		/* Inserts the line with its exact byte length, preserving NULs. */
+		status = ed_buffer_insert(&editor->buffer,
+					  position++,
+					  line,
+					  (size_t)length);
+		if (status != 0) {
 			free(line);
-
-			/* Reports operation failure. */
 			return -1;
 		}
+
+		/* The line stays in the buffer even if a later input line fails. */
+		editor->modified = 1;
 	}
 	free(line);
 
@@ -1057,11 +1070,15 @@ read_input_lines(
 	if (length == 0)
 		clearerr(stream);
 
-	/* Returns the computed result. */
-	return length < 0 ? -1 : 0;
+	/* Reports a read error from the command stream. */
+	if (length < 0)
+		return -1;
+
+	/* Succeeded: input mode ended cleanly. */
+	return 0;
 }
 
-/* Supports the print range operation. */
+/* Writes the inclusive range [first, last] to standard output, optionally numbered. */
 static int
 print_range(
 	struct editor *editor,
@@ -1070,27 +1087,38 @@ print_range(
 	int numbered)
 {
 	size_t index;
+	size_t written;
+	int status;
 
-	/* Handles the editor condition. */
+	/* Refuses an empty buffer or an invalid range. */
 	if (editor->buffer.count == 0 || first > last ||
 	    last >= editor->buffer.count)
-
-		/* Reports operation failure. */
 		return -1;
 
-	/* Process each remaining element. */
+	/* Writes each line's exact bytes followed by a newline. */
 	for (index = first; index <= last; index++) {
-		/* Handles a failed printf operation. */
-		if (numbered && printf("%zu\t", index + 1) < 0)
-			return -1;
+		if (numbered) {
+			status = printf("%zu\t", index + 1);
+			if (status < 0)
+				return -1;
+		}
 
-		/* Handles the end-of-file condition. */
-		if (puts(editor->buffer.line[index]) == EOF)
+		if (editor->buffer.line[index].length != 0) {
+			written = fwrite(editor->buffer.line[index].text,
+					 1,
+					 editor->buffer.line[index].length,
+					 stdout);
+			if (written != editor->buffer.line[index].length)
+				return -1;
+		}
+
+		status = fputc('\n', stdout);
+		if (status == EOF)
 			return -1;
 	}
 	editor->buffer.current = last;
 
-	/* Reports successful completion. */
+	/* Succeeded: the addressed lines were written. */
 	return 0;
 }
 
@@ -1186,12 +1214,13 @@ substitute_range(
 		if (status < 0)
 			break;
 
-		/* Checks the operation status. */
+		/* Marks the buffer modified as soon as a line changes. */
 		if (status > 0) {
 			changed = 1;
 			last_changed = index;
+			editor->modified = 1;
 
-			/* Handles a failed print range operation. */
+			/* Prints the substituted line when the p flag was given. */
 			if (print &&
 			    print_range(editor, index, index, 0) != 0) {
 				status = -1;
@@ -1336,7 +1365,7 @@ substitute_line(
 	int flags;
 	regmatch_t matches[10];
 	int status;
-	const char *line = editor->buffer.line[index];
+	const char *line = editor->buffer.line[index].text;
 	size_t offset = 0;
 	size_t length;
 	size_t match_start;
@@ -1347,8 +1376,8 @@ substitute_line(
 	int have_previous = 0;
 	int changed = 0;
 
-	/* Measures the line, which is searched from one match to the next. */
-	length = strlen(line);
+	/* Uses the stored byte length so embedded NULs remain part of the line. */
+	length = editor->buffer.line[index].length;
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -1404,8 +1433,8 @@ substitute_line(
 
 		/* Past an empty match, the next one starts after the character it stood before. */
 		if (match_start == match_end) {
-			/* Handles the line condition. */
-			if (line[offset] == '\0')
+			/* Stops once the empty match sat at the end of the line. */
+			if (offset >= length)
 				break;
 
 			/* Keeps that character, all of its bytes, and goes on after it. */
@@ -1416,20 +1445,20 @@ substitute_line(
 		}
 	}
 
-	/* Handles the changed condition. */
+	/* Leaves the line untouched when nothing matched. */
 	if (!changed) {
 		free(output.text);
 
-		/* Reports successful completion. */
+		/* Succeeded: no substitution was made on this line. */
 		return 0;
 	}
 
-	/* Handles a failed builder append operation. */
-	if (builder_append(&output, line + offset, strlen(line + offset)) != 0)
+	/* Appends the remaining bytes of the line after the last match. */
+	if (builder_append(&output, line + offset, length - offset) != 0)
 		goto fail;
 
-	/* Handles a failed ed buffer replace operation. */
-	if (ed_buffer_replace(&editor->buffer, index, output.text) != 0)
+	/* Replaces the line with the built output bytes. */
+	if (ed_buffer_replace(&editor->buffer, index, output.text, output.length) != 0)
 		goto fail;
 	free(output.text);
 
@@ -1517,6 +1546,7 @@ global_command(
 	size_t index;
 	int matched;
 	int status;
+	regmatch_t match;
 	struct range subrange;
 
 	delimiter = *command++;
@@ -1558,9 +1588,13 @@ global_command(
 	/* Marks every matching (or non-matching for v) line in the range. */
 	if (editor->buffer.count != 0) {
 		for (index = start; index <= end; index++) {
+			match.rm_so = 0;
+			match.rm_eo = (regoff_t)editor->buffer.line[index].length;
 			status = regexec(&editor->pattern,
-					 editor->buffer.line[index],
-					 0, NULL, 0);
+					 editor->buffer.line[index].text,
+					 1,
+					 &match,
+					 REG_STARTEND);
 			matched = 0;
 			if (status == 0)
 				matched = 1;
@@ -1753,8 +1787,8 @@ write_file(
 	/* Writes each line and its newline, as long as nothing failed. */
 	bytes = 0;
 	for (index = first; error == 0 && index <= last; index++) {
-		length = strlen(editor->buffer.line[index]);
-		error = command_write_all(descriptor, editor->buffer.line[index], length);
+		length = editor->buffer.line[index].length;
+		error = command_write_all(descriptor, editor->buffer.line[index].text, length);
 		if (error == 0)
 			error = command_write_all(descriptor, "\n", 1);
 		bytes += length + 1;

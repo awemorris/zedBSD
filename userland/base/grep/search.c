@@ -71,14 +71,12 @@ struct input {
 
 /*
  * A line: its bytes with a NUL after them, its number and where it starts
- * in the input.  text_length is how much of it a regex sees, which stops at
- * a NUL byte inside the line.
+ * in the input.
  */
 struct line {
 	char *data;
 	size_t length;
 	size_t capacity;
-	size_t text_length;
 	unsigned long number;
 	unsigned long long offset;
 };
@@ -621,9 +619,9 @@ regex_find(
 	int flags;
 	int result;
 
-	/* The regex sees the line only up to a NUL byte in it. */
-	if (limit > line->text_length)
-		limit = line->text_length;
+	/* Nothing starts past the end of the range. */
+	if (limit > line->length)
+		limit = line->length;
 	if (start > limit)
 		return 0;
 
@@ -640,7 +638,7 @@ regex_find(
 	match.rm_so = (regoff_t)start;
 	match.rm_eo = (regoff_t)limit;
 	flags |= REG_STARTEND;
-	if (limit < line->text_length)
+	if (limit < line->length)
 		flags |= REG_NOTEOL;
 	result = regexec(&pattern->regex, line->data, 1, &match, flags);
 	if (result != 0)
@@ -985,7 +983,6 @@ copy_line(
 	/* The bytes, and what is known of the line. */
 	memcpy(to->data, from->data, from->length + 1U);
 	to->length = from->length;
-	to->text_length = from->text_length;
 	to->number = from->number;
 	to->offset = from->offset;
 }
@@ -1042,7 +1039,6 @@ read_line(
 	memcpy(line->data, input->data + input->start, length);
 	line->data[length] = '\0';
 	line->length = length;
-	line->text_length = strlen(line->data);
 	line->number++;
 	line->offset = input->offset;
 

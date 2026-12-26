@@ -216,6 +216,8 @@ static void case_ready_ended_beside_action(void);
 static void case_round_stops(void);
 static void case_abandoned_is_stopped(void);
 static void case_reap_restarts(void);
+static int run_ends(struct service *service, int ends, uint64_t lives, int status);
+static void case_quick_ends(void);
 static void case_reap_after_action(void);
 static void case_reap_signal_in_pause(void);
 static void case_reap_request_in_pause(void);
@@ -1210,6 +1212,96 @@ case_reap_restarts(
 	CHECK(now_ms == 1000U, "reap_restarts: after a second");
 }
 
+/* Lets a service end a number of times, each time so long after its start; returns the starts that followed. */
+static int
+run_ends(
+	struct service *service,
+	int ends,
+	uint64_t lives,
+	int status)
+{
+	struct process *process;
+	int before;
+	int index;
+
+	before = fork_count;
+
+	/* Each end is found when it comes; a service that was left stopped has no more. */
+	for (index = 0; index < ends; index++) {
+		process = process_of(service->pid);
+		if (process == NULL)
+			break;
+		process->status = status;
+		process->ends_at = now_ms + lives;
+		now_ms = process->ends_at;
+		reap_children();
+	}
+
+	return fork_count - before;
+}
+
+/* A service that keeps ending soon is given up, but not the login of the console. */
+static void
+case_quick_ends(
+	void)
+{
+	struct service *service;
+	volatile uint64_t before;
+	volatile int starts;
+
+	/* A daemon that ends at once, whatever its status, is started again five times. */
+	reset();
+	service = add_service("daemon", 0);
+	service->restart_always = 1;
+	(void)spawn_service(service);
+	starts = 0;
+	RUN(starts = run_ends(service, 10, 100U, EXITED_ONE), "quick_ends");
+	CHECK(starts == 5, "quick_ends: a daemon is given up after five");
+	CHECK(service->pid == 0, "quick_ends: the daemon is left stopped");
+
+	/* The ends of one that ran for a good while do not add up. */
+	reset();
+	service = add_service("daemon", 0);
+	service->restart_failure = 1;
+	(void)spawn_service(service);
+	RUN(starts = run_ends(service, 10, 60000U, EXITED_ONE), "steady_ends");
+	CHECK(starts == 10, "steady_ends: started again each time");
+	RUN(starts = run_ends(service, 10, 59999U, EXITED_ONE), "steady_ends");
+	CHECK(starts == 4, "steady_ends: the last long run counts as the first of five");
+
+	/* The getty of the console comes back however often it ends. */
+	reset();
+	service = add_service("getty", 0);
+	service->type = SERVICE_RESPAWN;
+	service->restart_always = 1;
+	(void)spawn_service(service);
+	RUN(starts = run_ends(service, 5, 100U, EXITED_ONE), "respawn_ends");
+	CHECK(starts == 5, "respawn_ends: the first five");
+	CHECK(now_ms == 5500U, "respawn_ends: a second before each of them");
+	before = now_ms;
+	RUN(starts = run_ends(service, 15, 100U, EXITED_ONE), "respawn_ends");
+	CHECK(starts == 15, "respawn_ends: never given up");
+	CHECK(now_ms - before == 15U * 5100U, "respawn_ends: five seconds before each later one");
+	RUN(starts = run_ends(service, 3, 2000U, 127 << 8), "respawn_ends");
+	CHECK(starts == 3, "respawn_ends: a session that ended with 127");
+
+	/* A request for the power ends the longer pause. */
+	before = now_ms;
+	plan_signal(now_ms + 1500U, SIGUSR1);
+	RUN(starts = run_ends(service, 1, 0U, EXITED_ONE), "respawn_action");
+	CHECK(starts == 0, "respawn_action: not started");
+	CHECK(now_ms - before == 1500U, "respawn_action: at once");
+
+	/* A getty that is not there is given up. */
+	reset();
+	service = add_service("getty", 0);
+	service->type = SERVICE_RESPAWN;
+	service->restart_always = 1;
+	(void)spawn_service(service);
+	RUN(starts = run_ends(service, 10, 10U, 127 << 8), "respawn_missing");
+	CHECK(starts == 5, "respawn_missing: given up after five");
+}
+
 /* After a request, the services that end are collected and not started again. */
 static void
 case_reap_after_action(
@@ -2149,6 +2241,7 @@ main(
 	case_round_stops();
 	case_abandoned_is_stopped();
 	case_reap_restarts();
+	case_quick_ends();
 	case_reap_after_action();
 	case_reap_signal_in_pause();
 	case_reap_request_in_pause();

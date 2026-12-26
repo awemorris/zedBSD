@@ -2210,9 +2210,10 @@ c11_diagnostics_of_lines(
  *
  * Expectations: [C11] 6.7.2.1p13 (a specifier with no tag and a member list
  * declares an unnamed member; a typedef name, a tag or a typeof does not),
- * 6.7.5 (_Alignas raises the member's alignment), and GCC, which ignores
- * aligned and packed written before the keyword of such a member.  The sizes
- * and offsets are those of x86_64 worked out by hand.
+ * 6.7.5 (_Alignas raises the member's alignment), 6.7.3p2 and 6.7.4p2
+ * (restrict is for pointers to objects and inline for functions), and GCC,
+ * which ignores aligned and packed written before the keyword of such a
+ * member.  The sizes and offsets are those of x86_64 worked out by hand.
  */
 static void
 test_decl_anonymous_prefix(void)
@@ -2277,6 +2278,13 @@ test_decl_anonymous_prefix(void)
 		"struct c { const struct { struct { int n; }; }; int b; }; void f(struct c *p) { p->n++; }\n",
 		"struct c { const struct { int a; }; int b; }; void f(struct c *p, struct c *q) { *p = *q; }\n"
 	};
+	static const char *const specifiers[] = {
+		"struct c { restrict struct { int a; }; int b; }; void f(struct c *p) { p->a = 1; }\n",
+		"struct c { struct { int a; } restrict; int b; }; void f(struct c *p) { p->a = 1; }\n",
+		"struct c { inline struct { int a; }; int b; }; void f(struct c *p) { p->a = 1; }\n",
+		"union c { __inline__ union { int a; }; int b; }; void f(union c *p) { p->a = 1; }\n",
+		"struct c { struct { restrict struct { int a; }; }; int b; }; void f(struct c *p) { p->a = 1; }\n"
+	};
 	unsigned long warnings;
 	unsigned long errors;
 	unsigned index;
@@ -2301,6 +2309,12 @@ test_decl_anonymous_prefix(void)
 	for (index = 0; index < sizeof(writes) / sizeof(writes[0]); index++) {
 		c11_diagnostics_of_lines(&writes[index], 1, &warnings, &errors);
 		CHECK(errors > 0);
+	}
+
+	/* restrict and inline cannot stand before an unnamed member; its members are still found. */
+	for (index = 0; index < sizeof(specifiers) / sizeof(specifiers[0]); index++) {
+		c11_diagnostics_of_lines(&specifiers[index], 1, &warnings, &errors);
+		CHECK_U64(errors, 1);
 	}
 }
 

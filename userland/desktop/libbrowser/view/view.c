@@ -3937,6 +3937,8 @@ browser_view_focus(
 	struct browser_view *view,
 	int focused)
 {
+	struct page_pointer pointer;
+	int canceled;
 	int error;
 	int windowed;
 
@@ -3952,6 +3954,28 @@ browser_view_focus(
 
 	/* The view's own record, which a new page starts from. */
 	view->has_focus = focused;
+
+	/* Losing the focus gives up any press under way so no button or pressed document stays held. */
+	if (!focused && (view->buttons_down != 0U || view->press_button != -1 || view->press_frame != 0)) {
+		view_route_cancel(view);
+		view->press_button = -1;
+		view->buttons_down = 0U;
+		view->press_frame = 0;
+		if (view->page != NULL) {
+			view_pointer_at(view, view->pointer_x, view->pointer_y, 0, 0U, &pointer);
+			error = page_pointer_mouse(view->page, PAGE_POINTER_CANCEL, &pointer, &canceled);
+			if (error != 0)
+				return error;
+			error = page_list_box_release(view->page, 1);
+			if (error != 0)
+				return error;
+			error = page_range_release(view->page);
+			if (error != 0)
+				return error;
+			page_selecting_forget(view->page);
+		}
+	}
+
 	if (view->page == NULL)
 		return 0;
 
@@ -7492,6 +7516,8 @@ view_show_page(
 	}
 	view_page_adopt(view, page);
 	view->page = page;
+	view->press_button = -1;
+	view->press_frame = 0;
 	view_page_visible(view, page);
 	(void)view_focus_settle(view);
 
@@ -8529,6 +8555,8 @@ view_restore(
 	(void)page_window_focus(kept.page, view->has_focus);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
+	view->press_button = -1;
+	view->press_frame = 0;
 	(void)view_focus_settle(view);
 	view->page_serial++;
 	view->page_epoch = kept.page_epoch + (view_clock() - kept.left_at);

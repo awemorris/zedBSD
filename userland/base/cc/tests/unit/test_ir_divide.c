@@ -55,6 +55,7 @@ static void test_divisors_i64(const struct zc_target *target, uint64_t *rng);
 static void test_in_place_and_loc(const struct zc_target *target, uint64_t *rng);
 static void test_cse_div_rem(const struct zc_target *target);
 static void test_mulh_roundtrip_and_verify(const struct zc_target *target);
+static void test_mulh64_edges(const struct zc_target *target);
 static void test_preserved_and_levels(const struct zc_target *target, uint64_t *rng);
 static void test_targets(uint64_t *rng);
 
@@ -85,6 +86,7 @@ main(void)
 	test_in_place_and_loc(target, &rng);
 	test_cse_div_rem(target);
 	test_mulh_roundtrip_and_verify(target);
+	test_mulh64_edges(target);
 	test_preserved_and_levels(target, &rng);
 	test_targets(&rng);
 
@@ -1279,6 +1281,244 @@ test_mulh_roundtrip_and_verify(
 	ir_module_free(&module);
 	if (sink != NULL)
 		fclose(sink);
+}
+
+/* Verifies ir_mulh64, interpreter execution, and constant folding on edge values. */
+static void
+test_mulh64_edges(
+	const struct zc_target *target)
+{
+	/*
+	 * Each entry stores (left, right, expected_mulhu, expected_mulhs) as
+	 * 32-bit (high, low) pairs so the table stays portable ANSI C89.
+	 */
+	static const struct {
+		uint32_t a_hi;
+		uint32_t a_lo;
+		uint32_t b_hi;
+		uint32_t b_lo;
+		uint32_t u_hi;
+		uint32_t u_lo;
+		uint32_t s_hi;
+		uint32_t s_lo;
+	} cases[] = {
+		/* Zeros and ones. */
+		{ 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0x00000000UL, 0x00000000UL, 0xffffffffUL, 0xffffffffUL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0x80000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0x00000000UL, 0x00000001UL, 0x00000000UL, 0x00000001UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0x00000000UL, 0x00000001UL, 0x7fffffffUL, 0xffffffffUL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0x00000000UL, 0x00000001UL, 0x80000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0xffffffffUL, 0xffffffffUL },
+		{ 0x00000000UL, 0x00000001UL, 0xffffffffUL, 0xffffffffUL, 0x00000000UL, 0x00000000UL, 0xffffffffUL, 0xffffffffUL },
+		{ 0xffffffffUL, 0xffffffffUL, 0x00000000UL, 0x00000001UL, 0x00000000UL, 0x00000000UL, 0xffffffffUL, 0xffffffffUL },
+		/* Signed and unsigned maxima and minima. */
+		{ 0x7fffffffUL, 0xffffffffUL, 0x00000000UL, 0x00000002UL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0x7fffffffUL, 0xffffffffUL, 0x7fffffffUL, 0xffffffffUL, 0x3fffffffUL, 0xffffffffUL, 0x3fffffffUL, 0xffffffffUL },
+		{ 0x7fffffffUL, 0xffffffffUL, 0x80000000UL, 0x00000000UL, 0x3fffffffUL, 0xffffffffUL, 0xc0000000UL, 0x00000000UL },
+		{ 0x80000000UL, 0x00000000UL, 0x7fffffffUL, 0xffffffffUL, 0x3fffffffUL, 0xffffffffUL, 0xc0000000UL, 0x00000000UL },
+		{ 0x80000000UL, 0x00000000UL, 0x80000000UL, 0x00000000UL, 0x40000000UL, 0x00000000UL, 0x40000000UL, 0x00000000UL },
+		{ 0x80000000UL, 0x00000000UL, 0xffffffffUL, 0xffffffffUL, 0x7fffffffUL, 0xffffffffUL, 0x00000000UL, 0x00000000UL },
+		{ 0xffffffffUL, 0xffffffffUL, 0x80000000UL, 0x00000000UL, 0x7fffffffUL, 0xffffffffUL, 0x00000000UL, 0x00000000UL },
+		{ 0x80000000UL, 0x00000001UL, 0xffffffffUL, 0xffffffffUL, 0x80000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0xffffffffUL, 0xffffffffUL, 0xffffffffUL, 0xffffffffUL, 0xffffffffUL, 0xfffffffeUL, 0x00000000UL, 0x00000000UL },
+		{ 0xffffffffUL, 0xfffffffeUL, 0xffffffffUL, 0xfffffffeUL, 0xffffffffUL, 0xfffffffcUL, 0x00000000UL, 0x00000000UL },
+		{ 0xffffffffUL, 0xfffffffeUL, 0x00000000UL, 0x00000003UL, 0x00000000UL, 0x00000002UL, 0xffffffffUL, 0xffffffffUL },
+		/* 32-bit half carry boundaries and sign combinations. */
+		{ 0x00000000UL, 0xffffffffUL, 0x00000000UL, 0xffffffffUL, 0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL },
+		{ 0x00000001UL, 0x00000000UL, 0x00000001UL, 0x00000000UL, 0x00000000UL, 0x00000001UL, 0x00000000UL, 0x00000001UL },
+		{ 0x00000001UL, 0xffffffffUL, 0x00000001UL, 0xffffffffUL, 0x00000000UL, 0x00000003UL, 0x00000000UL, 0x00000003UL },
+		{ 0x80000000UL, 0x00000000UL, 0x00000000UL, 0x00000002UL, 0x00000000UL, 0x00000001UL, 0xffffffffUL, 0xffffffffUL },
+		{ 0x00000000UL, 0x00000002UL, 0x80000000UL, 0x00000000UL, 0x00000000UL, 0x00000001UL, 0xffffffffUL, 0xffffffffUL }
+	};
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_builder builder;
+	struct ir_func *func_u;
+	struct ir_func *func_s;
+	struct ir_func *entry;
+	struct ir_func *fold_u;
+	struct ir_func *fold_s;
+	struct ir_block *block;
+	struct ir_block *fail_block;
+	struct ir_block *next_block;
+	struct ir_call *call;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	uint64_t left;
+	uint64_t right;
+	uint64_t expect_u;
+	uint64_t expect_s;
+	uint64_t direct_u;
+	uint64_t direct_s;
+	ir_vreg va;
+	ir_vreg vb;
+	ir_vreg vr;
+	ir_vreg got_vreg;
+	ir_vreg cmp_vreg;
+	uint32_t sym_u;
+	uint32_t sym_s;
+	uint32_t sym_main;
+	uint32_t sym_fu;
+	uint32_t sym_fs;
+	unsigned folded;
+	unsigned mulh_left;
+	int verify_status;
+	int run_status;
+	char name_buf[32];
+	size_t idx;
+
+	/* Builds one module with runtime mulhu/mulhs functions and a main() checking all edge pairs. */
+	zc_diag_init(&diag, "test_ir_divide", stderr);
+	ir_module_init(&module, target, &diag);
+
+	sym_u = ir_symbol_get(&module, "mulhu_rt", IR_SYM_FUNCTION);
+	func_u = ir_func_new(&module, sym_u, IR_I64, NULL, 0);
+	(void)ir_param_add(func_u, IR_I64, NULL);
+	(void)ir_param_add(func_u, IR_I64, NULL);
+	va = ir_param_at(func_u, 0)->vreg;
+	vb = ir_param_at(func_u, 1)->vreg;
+	block = ir_block_new(func_u);
+	ir_builder_init(&builder, &module, func_u);
+	ir_builder_set_block(&builder, block);
+	vr = ir_emit_binary(&builder, IR_MULHU, IR_I64, ir_opd_vreg(va), ir_opd_vreg(vb));
+	ir_emit_ret(&builder, ir_opd_vreg(vr));
+
+	sym_s = ir_symbol_get(&module, "mulhs_rt", IR_SYM_FUNCTION);
+	func_s = ir_func_new(&module, sym_s, IR_I64, NULL, 0);
+	(void)ir_param_add(func_s, IR_I64, NULL);
+	(void)ir_param_add(func_s, IR_I64, NULL);
+	va = ir_param_at(func_s, 0)->vreg;
+	vb = ir_param_at(func_s, 1)->vreg;
+	block = ir_block_new(func_s);
+	ir_builder_init(&builder, &module, func_s);
+	ir_builder_set_block(&builder, block);
+	vr = ir_emit_binary(&builder, IR_MULHS, IR_I64, ir_opd_vreg(va), ir_opd_vreg(vb));
+	ir_emit_ret(&builder, ir_opd_vreg(vr));
+
+	sym_main = ir_symbol_get(&module, "main", IR_SYM_FUNCTION);
+	entry = ir_func_new(&module, sym_main, IR_I32, NULL, 0);
+	block = ir_block_new(entry);
+	fail_block = ir_block_new(entry);
+	ir_builder_init(&builder, &module, entry);
+	ir_builder_set_block(&builder, fail_block);
+	ir_emit_ret(&builder, ir_opd_imm(1U));
+	ir_builder_set_block(&builder, block);
+
+	/* Checks direct helper, emits interpreter calls, and folds constant-operand functions. */
+	for (idx = 0; idx < ZC_COUNTOF(cases); idx++) {
+		left = ((uint64_t)cases[idx].a_hi << 32) | (uint64_t)cases[idx].a_lo;
+		right = ((uint64_t)cases[idx].b_hi << 32) | (uint64_t)cases[idx].b_lo;
+		expect_u = ((uint64_t)cases[idx].u_hi << 32) | (uint64_t)cases[idx].u_lo;
+		expect_s = ((uint64_t)cases[idx].s_hi << 32) | (uint64_t)cases[idx].s_lo;
+
+		direct_u = ir_mulh64(left, right, 0);
+		direct_s = ir_mulh64(left, right, 1);
+		CHECK_U64(direct_u, expect_u);
+		CHECK_U64(direct_s, expect_s);
+
+		/* Builds constant-operand functions and verifies ir_opt_fold eliminates mulhu/mulhs. */
+		sprintf(name_buf, "mulhu_fold_%u", (unsigned)idx);
+		sym_fu = ir_symbol_get(&module, name_buf, IR_SYM_FUNCTION);
+		fold_u = ir_func_new(&module, sym_fu, IR_I64, NULL, 0);
+		next_block = ir_block_new(fold_u);
+		ir_builder_init(&builder, &module, fold_u);
+		ir_builder_set_block(&builder, next_block);
+		vr = ir_emit_binary(&builder, IR_MULHU, IR_I64, ir_opd_imm(left), ir_opd_imm(right));
+		ir_emit_ret(&builder, ir_opd_vreg(vr));
+		folded = ir_opt_fold(&module, fold_u);
+		CHECK(folded > 0);
+		mulh_left = count_op_type(fold_u, IR_MULHU, IR_I64);
+		CHECK_U64(mulh_left, 0U);
+
+		sprintf(name_buf, "mulhs_fold_%u", (unsigned)idx);
+		sym_fs = ir_symbol_get(&module, name_buf, IR_SYM_FUNCTION);
+		fold_s = ir_func_new(&module, sym_fs, IR_I64, NULL, 0);
+		next_block = ir_block_new(fold_s);
+		ir_builder_init(&builder, &module, fold_s);
+		ir_builder_set_block(&builder, next_block);
+		vr = ir_emit_binary(&builder, IR_MULHS, IR_I64, ir_opd_imm(left), ir_opd_imm(right));
+		ir_emit_ret(&builder, ir_opd_vreg(vr));
+		folded = ir_opt_fold(&module, fold_s);
+		CHECK(folded > 0);
+		mulh_left = count_op_type(fold_s, IR_MULHS, IR_I64);
+		CHECK_U64(mulh_left, 0U);
+
+		/* Appends calls to runtime and folded functions in main() and compares against expected results. */
+		ir_builder_init(&builder, &module, entry);
+		ir_builder_set_block(&builder, block);
+
+		call = ir_call_new(&module, 2U);
+		call->callee = ir_opd_global(sym_u, 0);
+		call->arg_count = 2U;
+		call->fixed_count = 2U;
+		call->ret_type = IR_I64;
+		call->args[0].value = ir_opd_imm(left);
+		call->args[0].type = IR_I64;
+		call->args[1].value = ir_opd_imm(right);
+		call->args[1].type = IR_I64;
+		got_vreg = ir_emit_call(&builder, call);
+		cmp_vreg = ir_emit_compare(&builder, IR_ICMP, IR_EQ, IR_I64, ir_opd_vreg(got_vreg), ir_opd_imm(expect_u));
+		next_block = ir_block_new(entry);
+		ir_emit_cbr(&builder, ir_opd_vreg(cmp_vreg), next_block, fail_block);
+		block = next_block;
+		ir_builder_set_block(&builder, block);
+
+		call = ir_call_new(&module, 2U);
+		call->callee = ir_opd_global(sym_s, 0);
+		call->arg_count = 2U;
+		call->fixed_count = 2U;
+		call->ret_type = IR_I64;
+		call->args[0].value = ir_opd_imm(left);
+		call->args[0].type = IR_I64;
+		call->args[1].value = ir_opd_imm(right);
+		call->args[1].type = IR_I64;
+		got_vreg = ir_emit_call(&builder, call);
+		cmp_vreg = ir_emit_compare(&builder, IR_ICMP, IR_EQ, IR_I64, ir_opd_vreg(got_vreg), ir_opd_imm(expect_s));
+		next_block = ir_block_new(entry);
+		ir_emit_cbr(&builder, ir_opd_vreg(cmp_vreg), next_block, fail_block);
+		block = next_block;
+		ir_builder_set_block(&builder, block);
+
+		call = ir_call_new(&module, 0U);
+		call->callee = ir_opd_global(sym_fu, 0);
+		call->arg_count = 0U;
+		call->fixed_count = 0U;
+		call->ret_type = IR_I64;
+		got_vreg = ir_emit_call(&builder, call);
+		cmp_vreg = ir_emit_compare(&builder, IR_ICMP, IR_EQ, IR_I64, ir_opd_vreg(got_vreg), ir_opd_imm(expect_u));
+		next_block = ir_block_new(entry);
+		ir_emit_cbr(&builder, ir_opd_vreg(cmp_vreg), next_block, fail_block);
+		block = next_block;
+		ir_builder_set_block(&builder, block);
+
+		call = ir_call_new(&module, 0U);
+		call->callee = ir_opd_global(sym_fs, 0);
+		call->arg_count = 0U;
+		call->fixed_count = 0U;
+		call->ret_type = IR_I64;
+		got_vreg = ir_emit_call(&builder, call);
+		cmp_vreg = ir_emit_compare(&builder, IR_ICMP, IR_EQ, IR_I64, ir_opd_vreg(got_vreg), ir_opd_imm(expect_s));
+		next_block = ir_block_new(entry);
+		ir_emit_cbr(&builder, ir_opd_vreg(cmp_vreg), next_block, fail_block);
+		block = next_block;
+		ir_builder_set_block(&builder, block);
+	}
+
+	ir_emit_ret(&builder, ir_opd_imm(0U));
+
+	/* Verifies and executes main() in the IR interpreter. */
+	verify_status = ir_verify(&module, &diag);
+	CHECK_I64(verify_status, 0);
+	if (verify_status == 0) {
+		ir_interp_options_init(&options);
+		run_status = ir_interp_run(&module, &options, &result);
+		CHECK_I64(run_status, 0);
+		CHECK_I64((int64_t)result.status, (int64_t)IR_INTERP_EXIT);
+		CHECK_I64(result.exit_code, 0);
+		ir_interp_result_free(&result);
+	}
+
+	ir_module_free(&module);
 }
 
 /* Verifies that divisor 0, signed -1, -O1 and -Os behave according to the rules. */

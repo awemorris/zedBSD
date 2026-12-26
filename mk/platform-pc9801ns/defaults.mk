@@ -139,7 +139,8 @@ BASE_PROGS := \
 	objdump
 
 PACKAGE_PROGS := \
-	ca-certificates
+	ca-certificates \
+	netclock
 
 ifneq ($(USE_SINGLE_BINARY),y)
 CONFIG_USERLAND_PROGRAMS          := $(BASE_PROGS) $(PACKAGE_PROGS)

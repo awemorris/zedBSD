@@ -3796,6 +3796,10 @@ record_content_matches(
 			if (left_member->type->kind != right_member->type->kind)
 				return 0;
 
+			/* Compatible members have identically qualified types (6.7.3p10). */
+			if (left_member->type->quals != right_member->type->quals)
+				return 0;
+
 			match = record_content_matches(left_member->type->record, right_member->type->record, &pair);
 			if (match == 0)
 				return 0;

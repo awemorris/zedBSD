@@ -19,6 +19,7 @@ IMAGEVIEW_SOURCES := \
 	userland/desktop/imageview/touch.c \
 	userland/desktop/imageview/share.c \
 	userland/desktop/files/trash.c \
+	userland/desktop/files/task.c \
 	userland/desktop/files/apps.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/artwork/mark.c \
