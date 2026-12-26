@@ -3043,46 +3043,51 @@ bind_window_install(
 	struct vm_function *constructors[BIND_INTERFACES];
 	struct vm_object *properties;
 	size_t name;
+	size_t mark;
 	int index;
 	int error;
 
 	/* The interfaces' prototypes take values made later, so the realm has their maker first. */
 	bind_surface_begin(window->realm);
 
+	memset(constructors, 0, sizeof(constructors));
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local_values(window->realm->heap, (vm_value *)(void *)constructors, BIND_INTERFACES);
+
 	/* The interfaces, parents first. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
 		error = window_make_interface(window, index, constructors);
 		if (error != 0)
-			return error;
+			{ vm_pin_leave(window->realm->heap, mark); return error; }
 	}
 
 	/* The isTrusted accessor each event has of its own. */
 	error = bind_event_install(window);
 	if (error != 0)
-		return error;
+		{ vm_pin_leave(window->realm->heap, mark); return error; }
 
 	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
 	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
 	if (properties == NULL)
-		return ENOMEM;
+		{ vm_pin_leave(window->realm->heap, mark); return ENOMEM; }
 	window->prototypes[BIND_WINDOW]->prototype = properties;
 	vm_heap_barrier(window->realm->heap, &window->prototypes[BIND_WINDOW]->cell, properties);
 	error = bind_define_tag(window->realm, properties, "WindowProperties");
 	if (error != 0)
-		return error;
+		{ vm_pin_leave(window->realm->heap, mark); return error; }
 	window->realm->global->prototype = window->prototypes[BIND_WINDOW];
 	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->prototypes[BIND_WINDOW]);
 
 	/* Its own properties: window, self, document and the console. */
 	error = window_define_globals(window);
 	if (error != 0)
-		return error;
+		{ vm_pin_leave(window->realm->heap, mark); return error; }
 
 	/* The attributes a page may replace. */
 	for (name = 0; name < sizeof(window_replaceable_names) / sizeof(window_replaceable_names[0]); name++) {
 		error = window_make_replaceable(window->realm, window_replaceable_names[name]);
 		if (error != 0)
-			return error;
+			{ vm_pin_leave(window->realm->heap, mark); return error; }
 	}
 
 	/* The global object can find its owning realm during live named lookup. */
@@ -3097,20 +3102,20 @@ bind_window_install(
 	/* The names the global object holds without the prelude, as values made when a page first uses them, and the order of all of its names. */
 	error = bind_surface_install(window, constructors);
 	if (error != 0)
-		return error;
+		{ vm_pin_leave(window->realm->heap, mark); return error; }
 
 	/* DOMRect inherits from DOMRectReadOnly, which the table made at once. */
 	error = bind_geometry_inherit(window, constructors);
 	if (error != 0)
-		return error;
+		{ vm_pin_leave(window->realm->heap, mark); return error; }
 
 	/* The crypto object takes the prototype of the interface Crypto, now that the table has made it. */
 	error = bind_subtle_install(window);
 	if (error != 0)
-		return error;
+		{ vm_pin_leave(window->realm->heap, mark); return error; }
 
 	/* Succeeded: the window is installed. */
-	return 0;
+	{ vm_pin_leave(window->realm->heap, mark); return 0; }
 }
 
 /*

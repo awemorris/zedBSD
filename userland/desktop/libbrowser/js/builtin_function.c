@@ -632,6 +632,7 @@ function_bind(
 	vm_native construct;
 	vm_value *data;
 	size_t allocation_count;
+	size_t mark;
 	vm_value data_array;
 	vm_value prototype_value;
 	vm_value length;
@@ -695,7 +696,10 @@ function_bind(
 	}
 
 	/* The data array owns every copied bound argument before native storage ends. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local_values(realm->heap, data, allocation_count);
 	status = js_builtin_array(realm, data, FUNCTION_BOUND_ARGS + bound_count, &data_array);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		goto cleanup;
 	roots[1] = vm_value_as_cell(data_array);

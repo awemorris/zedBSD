@@ -1381,7 +1381,8 @@ promise_combine_values(
 	struct promise_capability *capability,
 	uint32_t kind)
 {
-	struct promise_combinator *combinator;
+	struct promise_combinator *made;
+	vm_value combinator;
 	vm_value values;
 	vm_value promise_resolve;
 	vm_value iterator;
@@ -1399,6 +1400,7 @@ promise_combine_values(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &combinator);
 	vm_pin_local(realm->heap, &ignored);
 	vm_pin_argument(realm->heap, &iterable);
 	vm_pin_local(realm->heap, &iterator);
@@ -1435,17 +1437,18 @@ promise_combine_values(
 		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
 	}
-	combinator = vm_heap_alloc(realm->heap, &promise_combinator_type, sizeof(*combinator));
-	if (combinator == NULL) {
+	made = vm_heap_alloc(realm->heap, &promise_combinator_type, sizeof(*made));
+	if (made == NULL) {
 		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
 	}
-	combinator->values = values;
-	combinator->promise = capability->promise;
-	combinator->resolve = capability->resolve;
-	combinator->reject = capability->reject;
-	combinator->remaining = 1;
-	combinator->kind = kind;
+	made->values = values;
+	made->promise = capability->promise;
+	made->resolve = capability->resolve;
+	made->reject = capability->reject;
+	made->remaining = 1;
+	made->kind = kind;
+	combinator = vm_value_cell(made);
 
 	/* Each value in turn. */
 	for (index = 0;; index++) {
@@ -1458,12 +1461,12 @@ promise_combine_values(
 			break;
 
 		/* Its place in the array, and one more to come. */
-		status = vm_put(realm, combinator->values, vm_value_int32((int32_t)index), VM_VALUE_UNDEFINED);
+		status = vm_put(realm, promise_combinator_cast(combinator)->values, vm_value_int32((int32_t)index), VM_VALUE_UNDEFINED);
 		if (status != 0) {
 			vm_pin_leave(realm->heap, mark);
 			return status;
 		}
-		combinator->remaining++;
+		promise_combinator_cast(combinator)->remaining++;
 
 		/* The value as a promise of the constructor. */
 		status = vm_call(realm, promise_resolve, constructor, &value, 1, &next_promise);
@@ -1476,7 +1479,7 @@ promise_combine_values(
 		on_fulfilled = capability->resolve;
 		on_rejected = capability->reject;
 		if (kind == PROMISE_ALL || kind == PROMISE_ALL_SETTLED) {
-			status = promise_element_function(realm, combinator, index, 0, &on_fulfilled);
+			status = promise_element_function(realm, promise_combinator_cast(combinator), index, 0, &on_fulfilled);
 			if (status != 0) {
 				vm_pin_leave(realm->heap, mark);
 				return status;
@@ -1485,7 +1488,7 @@ promise_combine_values(
 
 		/* allSettled and any record a rejection too. */
 		if (kind == PROMISE_ALL_SETTLED || kind == PROMISE_ANY) {
-			status = promise_element_function(realm, combinator, index, 1, &on_rejected);
+			status = promise_element_function(realm, promise_combinator_cast(combinator), index, 1, &on_rejected);
 			if (status != 0) {
 				vm_pin_leave(realm->heap, mark);
 				return status;
@@ -1501,9 +1504,9 @@ promise_combine_values(
 	}
 
 	/* The iteration's own count; with nothing else to come the promise settles now. */
-	combinator->remaining--;
-	if (combinator->remaining == 0) {
-		status = promise_combinator_done(realm, combinator);
+	promise_combinator_cast(combinator)->remaining--;
+	if (promise_combinator_cast(combinator)->remaining == 0) {
+		status = promise_combinator_done(realm, promise_combinator_cast(combinator));
 		if (status != 0) {
 			vm_pin_leave(realm->heap, mark);
 			return status;
