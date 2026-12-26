@@ -51,9 +51,43 @@ enum img_kind {
  * ends it before it lets go of the bitmap (img_bitmap_release does not).
  */
 struct img_hold;
+struct img_mip;
 struct wb_buffer;
 struct canvas_log;
 struct canvas_frame;
+
+/*
+ * One halved level of a bitmap's downscaled copy (mip.c).
+ *
+ * Each level holds premultiplied-averaged straight 0xAARRGGBB pixels at
+ * half the dimensions of the level above it.  Once published on an
+ * img_hold, its fields and pixels are immutable until the hold frees it.
+ */
+struct img_mip {
+	uint32_t *pixels;
+	int width;
+	int height;
+	size_t bytes;
+	struct img_mip *next;
+};
+
+/*
+ * Precomputed source span along one axis for one destination pixel (mip.c).
+ *
+ * first and last are inclusive/exclusive indices inside the clamped source
+ * range.  left_weight is the overlap in 256ths of first, right_weight is
+ * the overlap in 256ths of last - 1 (when last > first + 1), interior
+ * texels all have weight 256, and total_weight is their sum.  uniform is 1
+ * when every texel in first..last has weight 256.
+ */
+struct img_area_span {
+	int first;
+	int last;
+	uint32_t left_weight;
+	uint32_t right_weight;
+	uint32_t total_weight;
+	int uniform;
+};
 
 struct img_bitmap {
 	uint32_t *pixels;
@@ -164,5 +198,17 @@ int img_jpeg_orientation(const unsigned char *bytes, size_t length);
 int img_decode_png(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
 int img_decode_gif(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
 int img_decode_webp(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
+
+/* Downscaled copies and local area averaging (mip.c). */
+const struct img_mip *img_bitmap_mip(const struct img_bitmap *bitmap, int level);
+int img_bitmap_mip_eligible(const struct img_bitmap *bitmap);
+int img_mip_level(double ratio);
+void img_area_span_init(struct img_area_span *span, int min_pos, int max_pos, double low, double high);
+void img_area_row(const uint32_t *pixels, size_t stride, const struct img_area_span *xspans, int count, const struct img_area_span *yspan, uint32_t *out);
+uint32_t img_sample_area(const uint32_t *pixels, size_t stride, int min_x, int min_y, int max_x, int max_y, double low_x, double high_x, double low_y, double high_y);
+void img_mip_release(struct img_mip *mip);
+size_t img_mip_bytes_used(void);
+struct img_mip **img_hold_mip_slot(struct img_hold *hold);
+int img_hold_allows_mip(const struct img_hold *hold, const uint32_t *pixels);
 
 #endif
