@@ -716,6 +716,8 @@ enum bind_link_status { BIND_LINK_NONE, BIND_LINK_PENDING, BIND_LINK_LOADED, BIN
  * host lives); for LOADED, bytes and length are the sheet's text (UTF-8, no byte order mark); clean says whether the
  * document may read the sheet's rules (the sheet is of the document's origin, or its CORS check passed).
  */
+struct bind_style_sheet;
+
 struct bind_link_state {
 	enum bind_link_status status;
 	const char *location;
@@ -1102,6 +1104,14 @@ struct bind_host {
 	 */
 	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
 	/*
+	 * Tells what the sheet an @import rule names is, for the sheet of a <style> or <link> element of the window's document
+	 * (element is that one).  base is the location of the sheet that holds the rule (NULL: a <style> element's own rule, whose
+	 * URL is written against the element's base URL); url is the rule's URL.  A location the host has not met is fetched.  For
+	 * LOADED and FAILED the state is as link_sheet_state's and href has the URL the CSSOM shows (no fragment) appended.  Only
+	 * the thread that runs the document's scripts calls it.  May be NULL: no @import has a sheet.  0 or ENOMEM.
+	 */
+	int (*import_sheet_state)(void *context, struct dom_element *element, const char *base, const char *url, struct bind_link_state *state, struct wb_buffer *href);
+	/*
 	 * A frame's cascade keeps its style engine over the changes of its document, dropping what they reach, instead of
 	 * making it again for each (0: made again; the cache of style and layout is off).
 	 */
@@ -1457,9 +1467,15 @@ struct dom_document *bind_window_child_document(struct bind_window *window);
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
 /*
  * What the cascade does with the sheet of a <link> that names location: BIND_SHEET_EDITED (units then has the sheet's text as
- * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  Makes no sheet.
+ * the CSSOM left it), DISABLED, or ORIGINAL (also when the link has no CSSOM sheet for that location yet).  *sheet gets that
+ * CSSOM sheet, or NULL.  Makes no sheet.
  */
-int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use);
+int bind_link_sheet_use(struct dom_element *element, const char *location, struct wb_units *units, enum bind_sheet_use *use, struct bind_style_sheet **sheet);
+/*
+ * The same for the sheet of the @import rule that begins at start in the text parent's sheet is parsed from and names
+ * location (parent: the CSSOM sheet of the importing sheet, or NULL when there is none, which uses it as fetched).
+ */
+int bind_import_sheet_use(struct bind_style_sheet *parent, size_t start, const char *location, struct wb_units *units, enum bind_sheet_use *use, struct bind_style_sheet **sheet);
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);

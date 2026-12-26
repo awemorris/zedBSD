@@ -2053,6 +2053,7 @@ page_start_scripts(
 	host.view_transition_names = page_view_transition_names;
 	host.link_sheet = page_sheets_link;
 	host.link_sheet_state = page_sheets_link_state;
+	host.import_sheet_state = page_sheets_import_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
 

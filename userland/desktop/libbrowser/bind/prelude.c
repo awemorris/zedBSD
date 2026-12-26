@@ -282,6 +282,8 @@ static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const
 static int prelude_fonts_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_import_sheet(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_import_rewrite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8793,6 +8795,38 @@ prelude_rule_replace(
 	return vm_native_run(realm, bind_cssom_rule_replace, args[0], args + 1, count - 1U, result);
 }
 
+/* importSheet(sheet, id): the sheet of an @import rule of a sheet, or null. */
+static int
+prelude_import_sheet(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 2U)
+		return 0;
+	return vm_native_run(realm, bind_cssom_import_sheet, args[0], args + 1, count - 1U, result);
+}
+
+/* importRewrite(sheet, id, text): writes a changed @import rule back and tells whether it was taken. */
+static int
+prelude_import_rewrite(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 3U)
+		return 0;
+	return vm_native_run(realm, bind_cssom_import_rewrite, args[0], args + 1, count - 1U, result);
+}
+
 /* setPopover(element, open, modal): whether the element is in the top layer, as a popover or as a modal dialog (the page is styled again). */
 static int
 prelude_set_popover(
@@ -11351,6 +11385,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "importSheet", 2, prelude_import_sheet, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "importSheet", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "importRewrite", 3, prelude_import_rewrite, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "importRewrite", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaQueries", 1, prelude_media_queries, NULL, &function);
 	if (status == 0)

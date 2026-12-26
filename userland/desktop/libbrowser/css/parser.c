@@ -57,6 +57,8 @@ struct parser_state {
 	struct wb_vector rules;
 	struct wb_vector imports;
 	struct wb_vector import_media;
+	/* The text offset of each @import's at-keyword (size_t), in step with imports. */
+	struct wb_vector import_starts;
 	struct wb_vector font_faces;
 	struct wb_vector try_rules;
 	struct wb_vector keyframes;
@@ -332,7 +334,7 @@ static int parser_at_rule(struct parser_state *state, const struct css_token *to
 static int parser_keep_imports(struct parser_state *state);
 static int parser_supports(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_supports_group(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
-static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count);
+static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count, size_t start);
 static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
@@ -515,6 +517,7 @@ parser_sheet_back(
 	wb_vector_init(&state.rules, sizeof(struct css_rule));
 	wb_vector_init(&state.imports, sizeof(struct vm_string *));
 	wb_vector_init(&state.import_media, sizeof(struct css_media *));
+	wb_vector_init(&state.import_starts, sizeof(size_t));
 	wb_vector_init(&state.font_faces, sizeof(struct css_font_face));
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
@@ -546,6 +549,7 @@ parser_sheet_back(
 	}
 	wb_vector_release(&state.imports);
 	wb_vector_release(&state.import_media);
+	wb_vector_release(&state.import_starts);
 	wb_vector_release(&state.font_faces);
 	if (error == 0 && state.keyframes.count != 0) {
 		sheet->keyframes = wb_arena_alloc(&sheet->arena, state.keyframes.count * sizeof(struct css_keyframes_rule));
@@ -1068,6 +1072,19 @@ css_sheet_import(
 {
 	/* The import's URL. */
 	return sheet->imports[index];
+}
+
+/*
+ * Gives where the at-keyword of one of a sheet's @import rules is in the text
+ * the sheet was parsed from (a UTF-16 offset).
+ */
+size_t
+css_sheet_import_start(
+	const struct css_sheet *sheet,
+	size_t index)
+{
+	/* The import's place. */
+	return sheet->import_starts[index];
 }
 
 /*
@@ -1891,7 +1908,7 @@ parser_at_rule(
 		    state->imports_state == PARSER_IMPORTS_OVER)
 			return 0;
 		state->imports_state = PARSER_IMPORTS_SEEN;
-		error = parser_import(state, tokens + 1, count - 1U);
+		error = parser_import(state, tokens + 1, count - 1U, tokens[0].source_start);
 		if (error == ENOMEM)
 			return error;
 		return 0;
@@ -2595,6 +2612,12 @@ parser_keep_imports(
 		return ENOMEM;
 	memcpy(sheet->import_media, state->import_media.items, count * sizeof(struct css_media *));
 
+	/* Where each is in the text. */
+	sheet->import_starts = wb_arena_alloc(&sheet->arena, count * sizeof(size_t));
+	if (sheet->import_starts == NULL)
+		return ENOMEM;
+	memcpy(sheet->import_starts, state->import_starts.items, count * sizeof(size_t));
+
 	/* Succeeded: the sheet has its imports. */
 	sheet->import_count = count;
 	return 0;
@@ -2818,7 +2841,8 @@ static int
 parser_import(
 	struct parser_state *state,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	size_t start)
 {
 	struct vm_heap *heap;
 	struct vm_string *url;
@@ -2946,6 +2970,11 @@ parser_import(
 	if (error != 0)
 		return ENOMEM;
 	error = wb_vector_push(&state->import_media, &media);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Keeps where the rule is in the text. */
+	error = wb_vector_push(&state->import_starts, &start);
 	if (error != 0)
 		return ENOMEM;
 

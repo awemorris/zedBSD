@@ -27,6 +27,8 @@ struct model_source {
 	/* Rendering joins close omitted block braces or an import terminator without changing source. */
 	unsigned closing;
 	int semicolon;
+	/* Where the rule began in the text the model was made from (a UTF-16 offset); SIZE_MAX for one inserted later. */
+	size_t start;
 };
 
 /* Live order and retained sources are separately owned without native DOM or VM roots. */
@@ -43,7 +45,8 @@ static int model_at_type(const struct css_token *token);
 static int model_scope_valid(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length);
 static int model_container_valid(const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length, int *valid);
 static int model_scope_selector(struct vm_heap *heap, const uint16_t *units, size_t length);
-static int model_keep(struct css_rule_model *model, const uint16_t *units, size_t length, int type, unsigned closing, int semicolon);
+static int model_keep(struct css_rule_model *model, const uint16_t *units, size_t length, size_t start, int type, unsigned closing, int semicolon);
+static size_t model_written(const struct model_source *source);
 static void model_source_destroy(struct model_source *source);
 
 /*
@@ -320,6 +323,9 @@ css_rule_model_insert(
 		return status;
 	}
 
+	/* The rule came from no place in the text the model was made from. */
+	source->start = SIZE_MAX;
+
 	/* Publish order and stable identity only after every fallible allocation succeeded. */
 	ordered = model->rules.items;
 	memmove(ordered + index + 1U, ordered + index, (count - index) * sizeof(*ordered));
@@ -396,6 +402,205 @@ css_rule_model_delete(
 	return 0;
 }
 
+/*
+ * Finds the current @import rule that begins at a place in the text the
+ * cascade uses: the original text the model was made from (edited 0), or the
+ * text css_rule_model_text writes now (edited non-zero).  Returns its identity,
+ * or 0 when no import rule begins there.
+ */
+uint32_t
+css_rule_model_import_at(
+	const struct css_rule_model *model,
+	int edited,
+	size_t start)
+{
+	struct model_source *source;
+	size_t index;
+	size_t offset;
+
+	/* The rules in order, with where each begins in the text in question. */
+	offset = 0;
+	for (index = 0; index < model->rules.count; index++) {
+		source = *(struct model_source **)wb_vector_at(&model->rules, index);
+		if (source->type == 3) {
+			if (!edited && source->start == start)
+				return source->id;
+			if (edited && offset == start)
+				return source->id;
+		}
+
+		/* The next rule begins after all that this one is written as. */
+		offset += model_written(source);
+	}
+
+	/* None begins there. */
+	return 0;
+}
+
+/*
+ * Tells whether a rule is still in the live list.
+ */
+int
+css_rule_model_present(
+	const struct css_rule_model *model,
+	uint32_t id)
+{
+	struct model_source *entry;
+	size_t index;
+
+	/* The archive keeps deleted rules too, which say they are gone. */
+	for (index = 0; index < model->entries.count; index++) {
+		entry = *(struct model_source **)wb_vector_at(&model->entries, index);
+		if (entry->id == id)
+			return entry->present;
+	}
+
+	/* An unknown identity is in no list. */
+	return 0;
+}
+
+/*
+ * Reads the URL one @import rule's text names, as the sheet parser reads it:
+ * appended to url (UTF-8) with *named set, or *named 0 when the text is no
+ * import the parser keeps (no URL, or a supports() condition that does not
+ * hold).  Returns 0 or ENOMEM.
+ */
+int
+css_rule_import_url(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	struct wb_buffer *url,
+	int *named)
+{
+	struct css_sheet *sheet;
+	size_t count;
+	int status;
+
+	/* The text alone as a sheet. */
+	*named = 0;
+	sheet = NULL;
+	status = css_sheet_create(&sheet, heap, units, length);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0)
+		return 0;
+
+	/* Exactly one import names a URL. */
+	count = css_sheet_import_count(sheet);
+	if (count == 1U) {
+		status = vm_string_to_utf8(css_sheet_import(sheet, 0), url);
+		if (status == 0)
+			*named = 1;
+	}
+	css_sheet_destroy(sheet);
+
+	/* Out of memory reports itself; any other failure leaves the text unnamed. */
+	if (status == ENOMEM)
+		return status;
+
+	/* Succeeded: the URL, if any, is appended. */
+	return 0;
+}
+
+/*
+ * Rewrites an @import rule in place with new source text of the same URL (only
+ * its layer, condition and media may differ), keeping its identity and place.
+ * Returns ENOENT for an unknown rule, EINVAL for text that is not one such
+ * import, or ENOMEM.
+ */
+int
+css_rule_model_rewrite_import(
+	struct css_rule_model *model,
+	const uint16_t *units,
+	size_t length,
+	uint32_t id)
+{
+	struct css_rule_model *candidate;
+	struct model_source *source;
+	struct model_source *entry;
+	struct model_source *made;
+	struct wb_buffer before;
+	struct wb_buffer after;
+	size_t index;
+	int named_before;
+	int named_after;
+	int differs;
+	int status;
+
+	/* The rule to rewrite, which must be an import. */
+	source = NULL;
+	for (index = 0; index < model->entries.count; index++) {
+		entry = *(struct model_source **)wb_vector_at(&model->entries, index);
+		if (entry->id == id) {
+			source = entry;
+			break;
+		}
+	}
+	if (source == NULL)
+		return ENOENT;
+	if (source->type != 3)
+		return EINVAL;
+
+	/* The new text parsed strictly into a model of its own. */
+	candidate = calloc(1, sizeof(*candidate));
+	if (candidate == NULL)
+		return ENOMEM;
+	candidate->heap = model->heap;
+	candidate->next_id = 1;
+	wb_vector_init(&candidate->rules, sizeof(struct model_source *));
+	wb_vector_init(&candidate->entries, sizeof(struct model_source *));
+	status = model_parse(candidate, units, length, 1);
+	if (status != 0) {
+		css_rule_model_destroy(candidate);
+		return status;
+	}
+
+	/* It must be one @import. */
+	if (candidate->rules.count != 1U) {
+		css_rule_model_destroy(candidate);
+		return EINVAL;
+	}
+	made = *(struct model_source **)wb_vector_at(&candidate->rules, 0);
+	if (made->type != 3) {
+		css_rule_model_destroy(candidate);
+		return EINVAL;
+	}
+
+	/* It must name the URL the rule names now, or another sheet would take the old one's place. */
+	wb_buffer_init(&before);
+	wb_buffer_init(&after);
+	named_before = 0;
+	named_after = 0;
+	status = css_rule_import_url(model->heap, source->units.data, source->units.length, &before, &named_before);
+	if (status == 0)
+		status = css_rule_import_url(model->heap, made->units.data, made->units.length, &after, &named_after);
+	differs = 1;
+	if (status == 0 && named_before && named_after && before.length == after.length)
+		differs = memcmp(before.data, after.data, before.length);
+	wb_buffer_release(&before);
+	wb_buffer_release(&after);
+	if (status != 0) {
+		css_rule_model_destroy(candidate);
+		return status;
+	}
+	if (differs != 0) {
+		css_rule_model_destroy(candidate);
+		return EINVAL;
+	}
+
+	/* The new text takes the old one's place; the identity, place and membership stay. */
+	wb_units_release(&source->units);
+	source->units = made->units;
+	wb_units_init(&made->units);
+	source->closing = made->closing;
+	source->semicolon = made->semicolon;
+	css_rule_model_destroy(candidate);
+
+	/* Succeeded: the rule has the new text. */
+	return 0;
+}
+
 /* Parses rule boundaries with original source spans and existing qualified-rule validation. */
 static int
 model_parse(
@@ -418,6 +623,8 @@ model_parse(
 	int semicolon;
 	int status;
 	int valid;
+	int imports_seen;
+	int imports_over;
 
 	/* Original token extents avoid independently scanning comments, escapes and strings. */
 	wb_arena_init(&arena, 0);
@@ -428,6 +635,8 @@ model_parse(
 	}
 
 	/* Iterate top-level rules without flattening recognized grouping rules. */
+	imports_seen = 0;
+	imports_over = 0;
 	index = 0;
 	while (index < count && tokens[index].type != CSS_TOKEN_EOF) {
 		/* CSS whitespace never creates a top-level rule. */
@@ -502,6 +711,10 @@ model_parse(
 			valid = 1;
 		}
 
+		/* An @import after other rules is not a rule of the sheet (the rendering parser ignores it). */
+		if (!strict && type == 3 && imports_over)
+			valid = 0;
+
 		/* Strict insertion cannot silently discard an invalid selector or unsupported source. */
 		if (!valid && strict) {
 			wb_arena_release(&arena);
@@ -510,10 +723,23 @@ model_parse(
 
 		/* Tolerant sheets retain only valid ordinary or recognized grouping sources. */
 		if (valid) {
-			status = model_keep(model, units + start_offset, end_offset - start_offset, type, closing, semicolon);
+			status = model_keep(model, units + start_offset, end_offset - start_offset, start_offset, type, closing, semicolon);
 			if (status != 0) {
 				wb_arena_release(&arena);
 				return status;
+			}
+
+			/*
+			 * After a rule other than an @import, or an @layer statement before any @import, no more @import counts.  An
+			 * @namespace ends nothing, as the rendering parser lets an @import follow one.
+			 */
+			if (type == 3) {
+				imports_seen = 1;
+			} else if (type == 100 && tokens[end - 1U].type == CSS_TOKEN_SEMICOLON) {
+				if (imports_seen)
+					imports_over = 1;
+			} else if (type != 10) {
+				imports_over = 1;
 			}
 		}
 
@@ -889,6 +1115,7 @@ model_keep(
 	struct css_rule_model *model,
 	const uint16_t *units,
 	size_t length,
+	size_t start,
 	int type,
 	unsigned closing,
 	int semicolon)
@@ -911,6 +1138,7 @@ model_keep(
 	source->present = 1;
 	source->closing = closing;
 	source->semicolon = semicolon;
+	source->start = start;
 
 	/* Source copying never retains the tokenizer's arena or the caller's input buffer. */
 	status = wb_units_append(&source->units, units, length);
@@ -940,6 +1168,21 @@ model_keep(
 
 	/* Succeeded: this model owns an immutable live source. */
 	return 0;
+}
+
+/* The number of units css_rule_model_text writes for one rule: its source, the closings and semicolon it omitted, and the line break. */
+static size_t
+model_written(
+	const struct model_source *source)
+{
+	size_t written;
+
+	written = source->units.length + source->closing + 1U;
+	if (source->semicolon)
+		written++;
+
+	/* Succeeded: the rule's length in the serialized text. */
+	return written;
 }
 
 /* Releases immutable C source storage without inspecting any heap cell. */

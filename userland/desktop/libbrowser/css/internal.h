@@ -1430,6 +1430,8 @@ struct css_sheet {
 	size_t rule_count;
 	struct vm_string **imports;
 	struct css_media **import_media;
+	/* Where each @import's at-keyword is in the text that was parsed (a UTF-16 offset), which names its rule in the CSSOM's source model. */
+	size_t *import_starts;
 	size_t import_count;
 	/*
 	 * The cascade layers the sheet names, each once, and the places that name them, in the order written.  They are ordered
