@@ -115,15 +115,85 @@ extern void __stdlib_fork_prepare(void) __attribute__((weak));
 extern void __stdlib_fork_parent(void) __attribute__((weak));
 extern void __stdlib_fork_child(void) __attribute__((weak));
 extern unsigned __libc_threads_created(void) __attribute__((weak));
-extern void __random_fork_lock(void) __attribute__((weak));
-extern void __random_fork_unlock(void) __attribute__((weak));
-extern void __random48_fork_lock(void) __attribute__((weak));
-extern void __random48_fork_unlock(void) __attribute__((weak));
-extern void __locale_fork_lock(void) __attribute__((weak));
-extern void __locale_fork_unlock(void) __attribute__((weak));
-extern void __resolver_fork_lock(void) __attribute__((weak));
-extern void __resolver_fork_unlock(void) __attribute__((weak));
-extern void __resolver_fork_child(void) __attribute__((weak));
+
+void __random_fork_lock(void);
+void __random_fork_unlock(void);
+void __random48_fork_lock(void);
+void __random48_fork_unlock(void);
+void __locale_fork_lock(void);
+void __locale_fork_unlock(void);
+void __resolver_fork_lock(void);
+void __resolver_fork_unlock(void);
+void __resolver_fork_child(void);
+
+/*
+ * Defaults for the fork hooks of the objects that own a lock or a state of
+ * their own.  A static program that does not use such an object does not
+ * link it, and then there is nothing to hold.  An object that is linked
+ * replaces the default with its own function.
+ */
+__attribute__((weak)) void
+__random_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__random_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__random48_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__random48_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__locale_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__locale_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__resolver_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__resolver_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__resolver_fork_child(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
 
 /*
  * The atomic runtime's fork hooks (atomic-runtime.c).  They hold and give
@@ -3981,14 +4051,10 @@ fork(
 	/* Acquires the leaf libc locks in fixed order when secondary threads exist. */
 	if (leaf_locks_held != 0U) {
 		timezone_acquire();
-		if (__random_fork_lock != NULL)
-			__random_fork_lock();
-		if (__random48_fork_lock != NULL)
-			__random48_fork_lock();
-		if (__locale_fork_lock != NULL)
-			__locale_fork_lock();
-		if (__resolver_fork_lock != NULL)
-			__resolver_fork_lock();
+		__random_fork_lock();
+		__random48_fork_lock();
+		__locale_fork_lock();
+		__resolver_fork_lock();
 	}
 
 	/* Holds the atomic runtime's lock words last, after the handlers that may still use them. */
@@ -4001,18 +4067,13 @@ fork(
 	if (result == 0) {
 		__libc_atomic_fork_child();
 		if (leaf_locks_held != 0U) {
-			if (__resolver_fork_unlock != NULL)
-				__resolver_fork_unlock();
-			if (__locale_fork_unlock != NULL)
-				__locale_fork_unlock();
-			if (__random48_fork_unlock != NULL)
-				__random48_fork_unlock();
-			if (__random_fork_unlock != NULL)
-				__random_fork_unlock();
+			__resolver_fork_unlock();
+			__locale_fork_unlock();
+			__random48_fork_unlock();
+			__random_fork_unlock();
 			timezone_release();
 		}
-		if (__resolver_fork_child != NULL)
-			__resolver_fork_child();
+		__resolver_fork_child();
 		if (__stdlib_fork_child != NULL)
 			__stdlib_fork_child();
 		alarm_fork_child();
@@ -4020,14 +4081,10 @@ fork(
 	} else {
 		__libc_atomic_fork_parent();
 		if (leaf_locks_held != 0U) {
-			if (__resolver_fork_unlock != NULL)
-				__resolver_fork_unlock();
-			if (__locale_fork_unlock != NULL)
-				__locale_fork_unlock();
-			if (__random48_fork_unlock != NULL)
-				__random48_fork_unlock();
-			if (__random_fork_unlock != NULL)
-				__random_fork_unlock();
+			__resolver_fork_unlock();
+			__locale_fork_unlock();
+			__random48_fork_unlock();
+			__random_fork_unlock();
 			timezone_release();
 		}
 		if (__stdlib_fork_parent != NULL)
