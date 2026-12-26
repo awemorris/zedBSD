@@ -479,9 +479,11 @@ getspnam_r(
 			continue;
 		error = shadow_parse(line, entry, buffer, size);
 
-		/* Handles an operation failure. */
-		if (error == EINVAL)
+		/* Skips a line that is no entry: it is not a failure of the lookup. */
+		if (error == EINVAL) {
+			error = 0;
 			continue;
+		}
 
 		/* Handles an operation failure. */
 		if (error || !strcmp(entry->sp_namp, name)) {
@@ -618,9 +620,11 @@ passwd_lookup(
 			continue;
 		error = passwd_parse(line, entry, buffer, size);
 
-		/* Handles an operation failure. */
-		if (error == EINVAL)
+		/* Skips a line that is no entry: it is not a failure of the lookup. */
+		if (error == EINVAL) {
+			error = 0;
 			continue;
+		}
 
 		/* Handles an operation failure. */
 		if (error != 0)
@@ -773,9 +777,11 @@ group_lookup(
 			continue;
 		error = group_parse(line, entry, buffer, size);
 
-		/* Handles an operation failure. */
-		if (error == EINVAL)
+		/* Skips a line that is no entry: it is not a failure of the lookup. */
+		if (error == EINVAL) {
+			error = 0;
 			continue;
+		}
 
 		/* Handles an operation failure. */
 		if (error != 0)
