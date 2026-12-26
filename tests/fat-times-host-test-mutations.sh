@@ -139,8 +139,10 @@ mutate M27 'mount_state = fat_mount_state(file->f_inode->i_mount);
 	fat_give_up(mount_state);' 'mount_state = fat_mount_state(file->f_inode->i_mount);'
 # M28: an fsync does not report the loss.
 mutate M28 'error = fat_report_loss(mount_state, &state->lost_seen);
-	} else if (file->f_inode != NULL &&' 'error = 0;
-	} else if (file->f_inode != NULL &&'
+
+		/*' 'error = 0;
+
+		/*'
 # M29: a close does not report the loss.
 mutate M29 'error = fat_report_loss(mount_state, &state->lost_seen);
 		} else if (writable &&' 'error = 0;

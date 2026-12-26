@@ -110,6 +110,11 @@ at least once, and so does the
 that drops the last reference to such a file opened for writing, unless
 .BR fsync (2)
 has already reported the loss on it.
+Once the loss has been reported,
+.BR fsync (2)
+on a file of the stopped volume fails with
+.B EROFS
+until the volume is mounted again, unless it was mounted read-only.
 A change made through a mapping is reported by
 .BR fsync (2)
 and

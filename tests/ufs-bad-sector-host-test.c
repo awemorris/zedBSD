@@ -103,7 +103,19 @@
  *   stop-refused      a disk that refuses the flush beside such a commit stops the volume
  *   stop-slow         tries of a slow disk are spaced from the end of the last one
  *   line-shutdown-limit  a shutdown gives up a volume whose flush times out for ever
- *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them
+ *   line-shutdown-bio  a shutdown is charged the time of failures, not of successes beside them,
+ *                      and says only the bytes it wrote
+ *   lines-once         a shutdown writes every line of lines that each fail once
+ *   lines-once-many    the same with three times as many
+ *   lines-dead         lines that time out for ever are given up: 6 s a failure
+ *   lines-dead-30      the same, 30 s a failure
+ *   lines-dead-90      the same, 90 s a failure
+ *   lines-dead-content  the same for lines of files that fail with EIO
+ *   line-rest-written  one line of five fails 6 times: the last tries write it, and nothing is said
+ *   line-rest-lost     one fails 9 times: it is lost, and the log counts it
+ *   line-rest-flush-dead  every flush fails: the log gives the error and no count
+ *   line-rest-flush-last  only the flush after the last tries fails: the same
+ *   lines-of-the-range  the count of a disk's dirty lines leaves a neighbour's out
  *   close-discards-ranges  a journal that goes without a commit writes nothing of its changes
  *   left-slow  slow bad lines ahead of a good one
  *   left-timeout  lines that time out stop nothing behind them
@@ -135,6 +147,19 @@
  *   left-revoked  a medium already gone takes no write and is given up
  *   left-revoked-during  the same for one that goes during the writes
  *   left-revoked-backing  the same for a medium lost behind the disk
+ *   lost-lines-discard  lines a removed medium never took are counted in one log line
+ *   lost-lines-partition  the lines written through a partition are said of the disk
+ *   lost-lines-none    a removed medium with nothing left to write says nothing
+ *   lost-lines-discarded  nor does it count lines discarded while it was there
+ *   lost-lines-held    a line held while the cache is emptied: one line, with all of them
+ *   lost-lines-shutdown  a shutdown says what a removed disk still in use had not taken
+ *   lost-lines-shutdown-none  and says nothing where there was nothing
+ *   lost-lines-stopped-gone  a shutdown after a stopped discard says what that one gave up
+ *   lost-lines-stopped-left  the same with what is still in the cache added
+ *   lost-lines-said-once  a discard that ends after the shutdown said it says nothing
+ *   lost-lines-during  a shutdown while the cache is being emptied says every line once
+ *   lost-lines-taken-once  the number of a disk is given out once, whoever asks again
+ *   lost-lines-mid-write  a medium that goes during the shutdown's writes takes every line
  *   left-not-live  the same for a partition that is no longer live
  *   left-edge  a shared line's writes take the partition's own blocks
  *   left-again  later writes try a line that failed again
@@ -231,6 +256,24 @@ static void scenario_stop_refused(void);
 static void scenario_stop_slow(void);
 static void scenario_line_shutdown_limit(void);
 static void scenario_line_shutdown_bio(void);
+static int plain_request(enum bio_op op);
+static void scenario_lines_once(void);
+static void scenario_lines_once_many(void);
+static void scenario_lines_dead(void);
+static void scenario_lines_dead_30(void);
+static void scenario_lines_dead_90(void);
+static void scenario_lines_dead_content(void);
+static void scenario_line_rest_written(void);
+static void scenario_line_rest_lost(void);
+static void scenario_line_rest_flush_dead(void);
+static void scenario_line_rest_flush_last(void);
+static void one_bad_line(int fails);
+static void scenario_lines_of_the_range(void);
+static uint64_t spread_line(unsigned n);
+static void leave_bad_lines(unsigned count, uint64_t owner, int times);
+static unsigned shutdown_until_done(void);
+static void lines_pass_once(unsigned count, unsigned tries_expected);
+static void lines_given_up(uint64_t owner, unsigned cost_ms, unsigned tries_expected, unsigned seconds);
 static void scenario_close_discards_ranges(void);
 static void scenario_left_slow(void);
 static void scenario_left_timeout(void);
@@ -262,6 +305,19 @@ static void scenario_line_discard_counts(void);
 static void scenario_left_revoked(void);
 static void scenario_left_revoked_during(void);
 static void scenario_left_revoked_backing(void);
+static void scenario_lost_lines_discard(void);
+static void scenario_lost_lines_partition(void);
+static void scenario_lost_lines_none(void);
+static void scenario_lost_lines_discarded(void);
+static void scenario_lost_lines_held(void);
+static void scenario_lost_lines_shutdown(void);
+static void scenario_lost_lines_shutdown_none(void);
+static void scenario_lost_lines_stopped_gone(void);
+static void scenario_lost_lines_stopped_left(void);
+static void scenario_lost_lines_said_once(void);
+static void scenario_lost_lines_during(void);
+static void scenario_lost_lines_taken_once(void);
+static void scenario_lost_lines_mid_write(void);
 static void scenario_left_not_live(void);
 static void scenario_left_edge(void);
 static void scenario_left_again(void);
@@ -413,6 +469,17 @@ static const struct scenario scenarios[] = {
 	{ "stop-slow", scenario_stop_slow },
 	{ "line-shutdown-limit", scenario_line_shutdown_limit },
 	{ "line-shutdown-bio", scenario_line_shutdown_bio },
+	{ "lines-once", scenario_lines_once },
+	{ "lines-once-many", scenario_lines_once_many },
+	{ "lines-dead", scenario_lines_dead },
+	{ "lines-dead-30", scenario_lines_dead_30 },
+	{ "lines-dead-90", scenario_lines_dead_90 },
+	{ "lines-dead-content", scenario_lines_dead_content },
+	{ "line-rest-written", scenario_line_rest_written },
+	{ "line-rest-lost", scenario_line_rest_lost },
+	{ "line-rest-flush-dead", scenario_line_rest_flush_dead },
+	{ "line-rest-flush-last", scenario_line_rest_flush_last },
+	{ "lines-of-the-range", scenario_lines_of_the_range },
 	{ "close-discards-ranges", scenario_close_discards_ranges },
 	{ "left-slow", scenario_left_slow },
 	{ "left-timeout", scenario_left_timeout },
@@ -444,6 +511,19 @@ static const struct scenario scenarios[] = {
 	{ "left-revoked", scenario_left_revoked },
 	{ "left-revoked-during", scenario_left_revoked_during },
 	{ "left-revoked-backing", scenario_left_revoked_backing },
+	{ "lost-lines-discard", scenario_lost_lines_discard },
+	{ "lost-lines-partition", scenario_lost_lines_partition },
+	{ "lost-lines-none", scenario_lost_lines_none },
+	{ "lost-lines-discarded", scenario_lost_lines_discarded },
+	{ "lost-lines-held", scenario_lost_lines_held },
+	{ "lost-lines-shutdown", scenario_lost_lines_shutdown },
+	{ "lost-lines-shutdown-none", scenario_lost_lines_shutdown_none },
+	{ "lost-lines-stopped-gone", scenario_lost_lines_stopped_gone },
+	{ "lost-lines-stopped-left", scenario_lost_lines_stopped_left },
+	{ "lost-lines-said-once", scenario_lost_lines_said_once },
+	{ "lost-lines-during", scenario_lost_lines_during },
+	{ "lost-lines-taken-once", scenario_lost_lines_taken_once },
+	{ "lost-lines-mid-write", scenario_lost_lines_mid_write },
 	{ "left-not-live", scenario_left_not_live },
 	{ "left-edge", scenario_left_edge },
 	{ "left-again", scenario_left_again },
@@ -3169,9 +3249,8 @@ scenario_stop_slow(void)
 }
 
 /*
- * A flush that times out for ever: the shutdown's 17th preparation, with the
- * tries 5 s apart for 12 and a minute apart after that, passes without the
- * volume, which has been stopped.
+ * A flush that times out for ever: the shutdown's 13th preparation, with the
+ * tries 5 s apart, passes without the volume, which has been stopped.
  */
 static void
 scenario_line_shutdown_limit(void)
@@ -3187,14 +3266,34 @@ scenario_line_shutdown_limit(void)
 	for (tries = 1; tries < 40; tries++) {
 		if (system_shutdown_prepare() == 0)
 			break;
-		if (tries <= 12)
-			pass_time(kern_ms_to_ticks(5000));
-		else
-			pass_time(kern_ms_to_ticks(60000));
+		pass_time(kern_ms_to_ticks(5000));
 	}
 	printf("%u preparations\n", tries);
-	CHECK(tries == 17);
+	CHECK(tries == 13);
 	CHECK(fsync_inode(volume->m_root) == EROFS);
+}
+
+/* Makes one request of 4 KiB of the free blocks, or a flush, and answers its result. */
+static int
+plain_request(
+	enum bio_op op)
+{
+	static uint8_t data[8U * TEST_SECTOR];
+	struct bio request;
+	int error;
+
+	kern_memset(&request, 0, sizeof(request));
+	request.b_op = op;
+	if (op != BIO_FLUSH) {
+		request.b_block = TEST_LINE;
+		request.b_block_count = 8;
+		request.b_data = data;
+	}
+	error = bio_submit(volume_disk, &request);
+	if (error != 0)
+		return error;
+	error = bio_wait(&request);
+	return error;
 }
 
 /*
@@ -3220,7 +3319,7 @@ scenario_line_shutdown_bio(void)
 	ANSWER(bio_submit(volume_disk, &bad), 0);
 	pass_time(10000);
 	ANSWER(bio_wait(&bad), ETIMEDOUT);
-	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(shutdown_limit_file(volume, ETIMEDOUT, 0) == 1);
 	CHECK(volume->m_shutdown.failing >= 10000 && volume->m_shutdown.failing < 10100);
 
 	/* A success submitted with a failure and waited for first covers the time they shared. */
@@ -3236,9 +3335,265 @@ scenario_line_shutdown_bio(void)
 	pass_time(5000);
 	ANSWER(bio_wait(&good), 0);
 	ANSWER(bio_wait(&bad), ETIMEDOUT);
-	CHECK(shutdown_limit_over(volume) == 0);
+	CHECK(shutdown_limit_file(volume, ETIMEDOUT, 0) == 1);
 	CHECK(volume->m_shutdown.failing - before < 100);
-	shutdown_limit_end();
+
+	/* What the screen says was written: not a read, a write that failed part way, or a flush. */
+	flush_error = 0;
+	ANSWER(plain_request(BIO_READ), 0);
+	write_error = EIO;
+	fail_bytes = 4096;
+	ANSWER(plain_request(BIO_WRITE), EIO);
+	write_error = 0;
+	ANSWER(plain_request(BIO_FLUSH), 0);
+	shutdown_limit_retry();
+	CHECK(strstr(shutdown_said, "this try wrote 0 KiB") != NULL);
+	ANSWER(plain_request(BIO_WRITE), 0);
+	shutdown_limit_retry();
+	CHECK(strstr(shutdown_said, "this try wrote 4 KiB") != NULL);
+	shutdown_limit_end(0);
+}
+
+/* The block where line n of the lines spread four apart begins. */
+static uint64_t
+spread_line(
+	unsigned n)
+{
+	return TEST_LINE + (uint64_t)n * 4U * TEST_LINE_BLOCKS;
+}
+
+/* Leaves lines of the cache dirty, each with one sector bad for so many times. */
+static void
+leave_bad_lines(
+	unsigned count,
+	uint64_t owner,
+	int times)
+{
+	unsigned n;
+	uint64_t at;
+
+	for (n = 0; n < count; n++) {
+		at = spread_line(n);
+		put_block(at, owner, 7);
+		bad(at, times);
+	}
+}
+
+/*
+ * Plays init: one preparation after another until one passes, 5 seconds apart
+ * for 12, then a minute apart.  Answers how many there were.
+ */
+static unsigned
+shutdown_until_done(void)
+{
+	unsigned tries;
+
+	for (tries = 1; tries < 100; tries++) {
+		if (system_shutdown_prepare() == 0)
+			break;
+		pass_time(kern_ms_to_ticks(tries <= 12 ? 5000 : 60000));
+	}
+	printf("%u preparations\n", tries);
+	return tries;
+}
+
+/* Lines that each fail once, after 6 seconds: every one is written. */
+static void
+lines_pass_once(
+	unsigned count,
+	unsigned tries_expected)
+{
+	unsigned n;
+	unsigned tries;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	leave_bad_lines(count, 0, 2);
+	fail_cost = kern_ms_to_ticks(6000);
+
+	tries = shutdown_until_done();
+	CHECK(tries == tries_expected);
+	for (n = 0; n < count; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
+}
+
+static void
+scenario_lines_once(void)
+{
+	lines_pass_once(20, 11);
+}
+
+static void
+scenario_lines_once_many(void)
+{
+	lines_pass_once(60, 31);
+}
+
+/* Forty lines that fail for ever: the volume is given up. */
+static void
+lines_given_up(
+	uint64_t owner,
+	unsigned cost_ms,
+	unsigned tries_expected,
+	unsigned seconds)
+{
+	uint64_t began;
+	uint64_t spent;
+	unsigned tries;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	leave_bad_lines(40, owner, 1);
+	bad_errno = owner == 0 ? ETIMEDOUT : EIO;
+	fail_cost = kern_ms_to_ticks(cost_ms);
+
+	began = ticks;
+	tries = shutdown_until_done();
+	spent = kern_ticks_to_ms(ticks - began);
+	printf("%llu ms\n", (unsigned long long)spent);
+	CHECK(tries == tries_expected);
+	CHECK(spent / 1000U == seconds);
+	CHECK(volume->m_shutdown.gave_up && stops_said == 1);
+}
+
+static void
+scenario_lines_dead(void)
+{
+	lines_given_up(0, 6000, 6, 85);
+}
+
+static void
+scenario_lines_dead_30(void)
+{
+	lines_given_up(0, 30000, 2, 125);
+}
+
+static void
+scenario_lines_dead_90(void)
+{
+	lines_given_up(0, 90000, 1, 270);
+}
+
+static void
+scenario_lines_dead_content(void)
+{
+	lines_given_up(99, 6000, 4, 93);
+}
+
+/*
+ * Five lines of metadata, the first failing that many times, 10 s each, and
+ * the shutdown's tries until one passes.
+ */
+static void
+one_bad_line(
+	int fails)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < 5; n++)
+		put_block(spread_line(n), 0, 7);
+	bad(spread_line(0), fails + 1);
+	bad_errno = ETIMEDOUT;
+	fail_cost = kern_ms_to_ticks(10000);
+	(void)shutdown_until_done();
+	printf("flushes %u\n", flushes);
+}
+
+static void
+scenario_line_rest_written(void)
+{
+	unsigned n;
+
+	one_bad_line(6);
+	for (n = 0; n < 5; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(flush_said[0] == '\0' && screen_reveals == 0);
+}
+
+static void
+scenario_line_rest_lost(void)
+{
+	unsigned n;
+
+	one_bad_line(9);
+	CHECK(image_byte(spread_line(0)) != 7);
+	for (n = 1; n < 5; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(strstr(flush_said, "could not be flushed (error 42); blocks of its cache not written: 1") != NULL);
+	CHECK(flush_said_shown != 0);
+
+	/* The medium is there, so no block is said to be lost with it. */
+	CHECK(lost_lines_said == 0);
+}
+
+static void
+scenario_line_rest_flush_dead(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	put_block(spread_line(0), 0, 7);
+	flush_error = EIO;
+	(void)shutdown_until_done();
+	CHECK(strstr(flush_said, "could not be flushed (error 5)") != NULL);
+	CHECK(strstr(flush_said, "blocks of its cache") == NULL);
+	CHECK(flush_said_shown != 0);
+}
+
+/*
+ * The same line as line-rest-written.  The volume never flushes here, so the
+ * first flush of the shutdown is the one after the last tries.
+ */
+static void
+scenario_line_rest_flush_last(void)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < 5; n++)
+		put_block(spread_line(n), 0, 7);
+	bad(spread_line(0), 7);
+	bad_errno = ETIMEDOUT;
+	fail_cost = kern_ms_to_ticks(10000);
+	flush_fails_number = flushes + 1U;
+	(void)shutdown_until_done();
+	printf("flushes %u, failed %u\n", flushes, flush_fails_number);
+	for (n = 0; n < 5; n++)
+		CHECK(image_byte(spread_line(n)) == 7);
+	CHECK(strstr(flush_said, "could not be flushed (error 5)") != NULL);
+	CHECK(strstr(flush_said, "blocks of its cache") == NULL);
+}
+
+/*
+ * Two partitions of one disk, each with dirty lines: a partition's count has
+ * its own lines alone, and the disk's has both.
+ */
+static void
+scenario_lines_of_the_range(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *first;
+	struct disk *second;
+	unsigned n;
+
+	first = partition("sda1", 1024, 1024);
+	second = partition("sda2", 2048, 1024);
+	kern_memset(data, 7, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	for (n = 0; n < 3; n++)
+		CHECK(disk_write_context(first, (uint64_t)n * 4U * TEST_LINE_BLOCKS, 1, data, &context) == 0);
+	for (n = 0; n < 5; n++)
+		CHECK(disk_write_context(second, (uint64_t)n * 4U * TEST_LINE_BLOCKS, 1, data, &context) == 0);
+
+	CHECK(buf_dirty_lines(first) == 3);
+	CHECK(buf_dirty_lines(second) == 5);
+	CHECK(buf_dirty_lines(volume_disk) == 8);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(buf_dirty_lines(volume_disk) == 0);
 }
 
 /* Forgets the mounts and mounts the volume again, as after a reboot. */
@@ -4263,6 +4618,228 @@ scenario_left_revoked_backing(void)
 	nothing_later();
 	CHECK(buf_discard_media(volume_disk) == EINVAL);
 	CHECK(dirty_bytes() == clean);
+}
+
+/* Lines a removed medium never took are counted once, in one line. */
+static void
+scenario_lost_lines_discard(void)
+{
+	uint64_t clean;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	dirty_lines(TEST_LINE, 3);
+	disk_media_revoke(volume_disk);
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(dirty_bytes() == clean);
+	CHECK(lost_lines_said == 1);
+	CHECK(kern_strcmp(lost_said, "disk: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
+
+	/* Nothing is left to say a second time. */
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(lost_lines_said == 1);
+}
+
+/* The lines of a partition are the lines of its disk, and are said of it. */
+static void
+scenario_lost_lines_partition(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct disk *part;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	part = partition("sda1", 1024, 1024);
+	kern_memset(data, 7, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	CHECK(disk_write_context(part, 0, 1, data, &context) == 0);
+	disk_media_revoke(volume_disk);
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(lost_lines_said == 1);
+	CHECK(kern_strcmp(lost_said, "disk: sda: the medium is gone; blocks of its cache lost: 1\n") == 0);
+}
+
+/* Lines the medium took are not lost. */
+static void
+scenario_lost_lines_none(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	dirty_lines(TEST_LINE, 3);
+	ANSWER(buf_sync(volume_disk), 0);
+	disk_media_revoke(volume_disk);
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(lost_lines_said == 0);
+}
+
+/* Lines no longer wanted, discarded while the medium is there, are not lost with it. */
+static void
+scenario_lost_lines_discarded(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	dirty_lines(TEST_LINE, 3);
+	ANSWER(buf_invalidate(volume_disk, TEST_LINE, 3U * TEST_LINE_BLOCKS, BUF_INVALIDATE_DISCARD), 0);
+	disk_media_revoke(volume_disk);
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(lost_lines_said == 0);
+}
+
+/* The line lost-lines-held keeps busy while the cache is emptied. */
+static struct buf *held_line;
+
+static void
+hold_line_now(void)
+{
+	held_line->b_busy = 1;
+}
+
+/* A call that could not take every line says nothing; the last one says them all. */
+static void
+scenario_lost_lines_held(void)
+{
+	uint64_t clean;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	dirty_lines(TEST_LINE, 3);
+	ANSWER(buf_get(volume_disk, TEST_LINE + 2U * TEST_LINE_BLOCKS, &held_line), 0);
+	buf_release(held_line);
+	disk_media_revoke(volume_disk);
+	during_release = hold_line_now;
+	CHECK(buf_discard_media(volume_disk) == EBUSY);
+	CHECK(lost_lines_said == 0);
+	held_line->b_busy = 0;
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(dirty_bytes() == clean);
+	CHECK(lost_lines_said == 1);
+	CHECK(kern_strcmp(lost_said, "disk: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
+}
+
+/* A shutdown meets a removed disk whose lines nothing has given up yet. */
+static void
+scenario_lost_lines_shutdown(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	dirty_lines(TEST_LINE, 3);
+	disk_media_revoke(volume_disk);
+	(void)shutdown_until_done();
+	CHECK(lost_lines_said == 1);
+	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
+	CHECK(lost_said_shown != 0);
+	CHECK(flush_said[0] == '\0');
+}
+
+/* A removed disk with nothing in the cache is left in silence. */
+static void
+scenario_lost_lines_shutdown_none(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	disk_media_revoke(volume_disk);
+	(void)shutdown_until_done();
+	CHECK(lost_lines_said == 0);
+	CHECK(screen_reveals == 0 && flush_said[0] == '\0');
+}
+
+/*
+ * Empties the cache of a removed disk as far as one held line allows: three
+ * dirty lines are there, and the line at the given block is held busy.
+ */
+static void
+stop_discard_at(
+	uint64_t block)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	dirty_lines(TEST_LINE, 3);
+	ANSWER(buf_get(volume_disk, block, &held_line), 0);
+	buf_release(held_line);
+	disk_media_revoke(volume_disk);
+	during_release = hold_line_now;
+	CHECK(buf_discard_media(volume_disk) == EBUSY);
+	CHECK(lost_lines_said == 0);
+}
+
+/* What the shutdown of a removed disk has to say for three lines. */
+static void
+check_shutdown_said_three(void)
+{
+	CHECK(lost_lines_said == 1);
+	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium is gone; blocks of its cache lost: 3\n") == 0);
+	CHECK(lost_said_shown != 0);
+}
+
+/* The held line is a clean one, so every dirty line is already given up. */
+static void
+scenario_lost_lines_stopped_gone(void)
+{
+	stop_discard_at(TEST_LINE + 3U * TEST_LINE_BLOCKS);
+	(void)shutdown_until_done();
+	check_shutdown_said_three();
+	held_line->b_busy = 0;
+}
+
+/* The held line is a dirty one: two are given up and one is left. */
+static void
+scenario_lost_lines_stopped_left(void)
+{
+	stop_discard_at(TEST_LINE + 2U * TEST_LINE_BLOCKS);
+	(void)shutdown_until_done();
+	check_shutdown_said_three();
+	held_line->b_busy = 0;
+}
+
+/* The discard goes on after the shutdown has said the number. */
+static void
+scenario_lost_lines_said_once(void)
+{
+	stop_discard_at(TEST_LINE + 2U * TEST_LINE_BLOCKS);
+	(void)shutdown_until_done();
+	CHECK(lost_lines_said == 1);
+	held_line->b_busy = 0;
+	CHECK(buf_discard_media(volume_disk) == 0);
+	CHECK(lost_lines_said == 1);
+}
+
+/* A shutdown that runs when the first line of three has been given up. */
+static void
+shut_down_now(void)
+{
+	(void)shutdown_until_done();
+}
+
+static void
+scenario_lost_lines_during(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	dirty_lines(TEST_LINE, 3);
+	disk_media_revoke(volume_disk);
+	during_release = shut_down_now;
+	CHECK(buf_discard_media(volume_disk) == 0);
+	check_shutdown_said_three();
+}
+
+/* Nothing to say takes nothing; a number once taken is not given out again. */
+static void
+scenario_lost_lines_taken_once(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	disk_media_revoke(volume_disk);
+	CHECK(buf_take_lost_lines(volume_disk) == 0);
+	CHECK(volume_disk->d_lost_said == 0);
+	volume_disk->d_lost_lines = 3;
+	CHECK(buf_take_lost_lines(volume_disk) == 3);
+	CHECK(buf_take_lost_lines(volume_disk) == 0);
+}
+
+/* The write under way as the medium goes is answered ESTALE, not ENXIO. */
+static void
+scenario_lost_lines_mid_write(void)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	dirty_lines(TEST_LINE, 10);
+	during_write = lose_medium_now;
+	(void)shutdown_until_done();
+	CHECK(lost_lines_said == 1);
+	CHECK(kern_strcmp(lost_said, "shutdown: sda: the medium is gone; blocks of its cache lost: 10\n") == 0);
+	CHECK(lost_said_shown != 0);
 }
 
 /*

@@ -1620,6 +1620,19 @@ test_complex_ir_shape(void)
 	fe_test_close(&unit);
 }
 
+/* A complex part is converted like a real value: a change of format quiets a NaN and rounds a number. */
+static void
+test_complex_converted_parts(void)
+{
+	static const unsigned char complex_float[8] = { 0x00, 0x00, 0xc0, 0x7f, 0x00, 0x00, 0x80, 0x3f };
+	static const unsigned char complex_double[16] = { 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0xf8, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0 };
+	static const unsigned char int_one[4] = { 1, 0, 0, 0 };
+
+	check_object_bytes("static float _Complex z = __builtin_complex(__builtin_nans(\"3\"), 1.0);\n", "z", complex_float, 8);
+	check_object_bytes("static double _Complex z = __builtin_nansf(\"1\");\n", "z", complex_double, 16);
+	check_object_bytes("static int x = __real__ (float _Complex)__builtin_complex(1.1, 1.0) == 1.1f;\n", "x", int_one, 4);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1636,6 +1649,7 @@ main(void)
 	test_complex_imaginary_constants();
 	test_complex_conjugate();
 	test_complex_static_initializers();
+	test_complex_converted_parts();
 	test_complex_arith_run();
 	test_complex_compare_run();
 	test_complex_convert_run();

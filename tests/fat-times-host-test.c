@@ -1228,7 +1228,8 @@ close_reporting(struct file *file)
 
 /*
  * A stopped volume can still be read.  The fsync of every file that was open
- * reports what was lost, once; then the sync does, once.
+ * reports what was lost, once, and every fsync after that answers EROFS, as
+ * nothing more can be made durable; then the sync reports the loss, once.
  */
 static void
 test_stopped_volume(const struct layout *layout)
@@ -1244,12 +1245,12 @@ test_stopped_volume(const struct layout *layout)
 
 	/* The file that owed the record, and the one that did not. */
 	check_number("stopped volume: fsync", (uint64_t)files[0]->f_ops->fsync(files[0]), EIO);
-	check_number("stopped volume: second fsync", (uint64_t)files[0]->f_ops->fsync(files[0]), 0);
+	check_number("stopped volume: second fsync", (uint64_t)files[0]->f_ops->fsync(files[0]), EROFS);
 	check_number("stopped volume: other fsync", (uint64_t)files[1]->f_ops->fsync(files[1]), EIO);
-	check_number("stopped volume: other second fsync", (uint64_t)files[1]->f_ops->fsync(files[1]), 0);
+	check_number("stopped volume: other second fsync", (uint64_t)files[1]->f_ops->fsync(files[1]), EROFS);
 
-	/* A file opened after the volume stopped has lost nothing. */
-	check_number("stopped volume: later fsync", (uint64_t)later->f_ops->fsync(later), 0);
+	/* A file opened after the volume stopped has lost nothing, and has nothing made durable. */
+	check_number("stopped volume: later fsync", (uint64_t)later->f_ops->fsync(later), EROFS);
 
 	/* What was reported is not reported again by the closes. */
 	check_number("stopped volume: close", close_reporting(files[0]), 0);

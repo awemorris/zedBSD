@@ -3480,7 +3480,7 @@ css_engine_container_unkept(
  * kept styles, the stale ones too (their values are what a recomputed style
  * is compared with), and the styles moved aside for what a change starts
  * from, are the only owners it marks; the layout trees keep copies of their
- * own.
+ * own of these values, and hold the engine for the others.
  */
 size_t
 css_engine_sweep_values(

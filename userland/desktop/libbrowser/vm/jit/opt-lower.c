@@ -14,10 +14,11 @@
  * with the comparisons kept from jumping on (no_fuse) and the head of the
  * next instruction bound right after it, where the template's cold path comes
  * back.  An instruction with no template is run by its own function, a typed
- * operation by its function.  The writes and the copies of the plan are
- * written as they are: nothing is decided here again.  No value of the frame
- * is held in a machine register from one node to the next; the typed values
- * are in the plan's slots of the native frame.
+ * operation by its machine code (typed-direct.c) or else its function.  The
+ * writes and the copies of the plan are written as they are: nothing is
+ * decided here again.  No value of the frame is held in a machine register
+ * from one node to the next; the typed values are in the plan's slots of the
+ * native frame.
  *
  * The layout: the prologue, which jumps to the address it is given; the
  * entry, which takes the slots below the native frame; the blocks; the cold
@@ -76,6 +77,7 @@ static void opt_lower_block(struct opt_lower *lower, uint32_t block);
 static void opt_lower_node(struct opt_lower *lower, uint32_t block, uint32_t node);
 static void opt_lower_generic(struct opt_lower *lower, const struct vm_jit_ir_node *made);
 static void opt_lower_step(struct opt_lower *lower, uint32_t pc);
+static void opt_lower_spend_budget(struct opt_lower *lower);
 static void opt_lower_typed(struct opt_lower *lower, uint32_t node, const struct vm_jit_typed *typed);
 static void opt_lower_loop(struct opt_lower *lower, uint32_t node);
 static void opt_lower_branch(struct opt_lower *lower, uint32_t block, uint32_t node);
@@ -94,6 +96,7 @@ static void opt_lower_exits(struct opt_lower *lower);
 static vm_masm_label opt_lower_out(struct opt_lower *lower, uint32_t exit);
 static size_t opt_lower_open(struct opt_lower *lower);
 static void opt_lower_close(struct opt_lower *lower, size_t start);
+static void opt_lower_operation(struct opt_lower *lower, uint32_t operation, uint32_t slot, vm_masm_label out, int forced);
 static void opt_lower_call(struct opt_lower *lower, uint32_t operation, uint32_t slot);
 static void opt_lower_take(struct opt_lower *lower, struct vm_jit_opt_code *made);
 static void opt_lower_release(struct opt_lower *lower);
@@ -460,6 +463,7 @@ opt_lower_node(
 {
 	const struct vm_jit_ir_node *made;
 	const struct vm_jit_typed *typed;
+	size_t start;
 
 	/* A typed operation, whatever its op. */
 	made = &lower->graph->nodes[node];
@@ -498,7 +502,15 @@ opt_lower_node(
 		break;
 	case VM_JIT_IR_CALL:
 	case VM_JIT_IR_CONSTRUCT:
-		/* A callee in a frame of its own leaves by the exit with RET, which goes on in its code. */
+		/*
+		 * A callee in a frame of its own leaves by the exit with RET,
+		 * which goes on in its code.  The caller goes on after it in
+		 * its baseline code, so a budget that waits for a loop's head
+		 * is spent first: the next one enters its version again.
+		 */
+		start = opt_lower_open(lower);
+		opt_lower_spend_budget(lower);
+		opt_lower_close(lower, start);
 		opt_lower_step(lower, made->pc);
 		break;
 	case VM_JIT_IR_JUMP:
@@ -519,6 +531,30 @@ opt_lower_node(
 		vm_masm_fail(&lower->bl.masm, EINVAL);
 		break;
 	}
+}
+
+/*
+ * Writes a budget of 0 over one of 1 into the unit the run is in, so that the
+ * head of a loop the unit comes to next in its baseline code enters its
+ * version.  Any other budget still counts, for a unit with no version of a
+ * loop to enter.
+ */
+static void
+opt_lower_spend_budget(
+	struct opt_lower *lower)
+{
+	struct vm_masm *m;
+	vm_masm_label kept;
+
+	/* As the loop head's template reads and writes it. */
+	m = &lower->bl.masm;
+	kept = vm_masm_label_new(m);
+	vm_masm_load64(m, VM_MASM_T1, VM_MASM_RUN, (int32_t)offsetof(struct interpreter, code));
+	vm_masm_load32s(m, VM_MASM_T2, VM_MASM_T1, (int32_t)offsetof(struct vm_code, jit_budget));
+	vm_masm_branch_imm(m, VM_MASM_NE, VM_MASM_T2, 1, kept);
+	vm_masm_mov_imm32(m, VM_MASM_T2, 0);
+	vm_masm_store32(m, VM_MASM_T2, VM_MASM_T1, (int32_t)offsetof(struct vm_code, jit_budget));
+	vm_masm_bind(m, kept);
 }
 
 /*
@@ -595,6 +631,7 @@ opt_lower_typed(
 	vm_masm_label out;
 	size_t start;
 	uint32_t slot;
+	int forced;
 
 	/* The plan of the operation: its operands, its slot and, when it may leave, its exit. */
 	m = &lower->bl.masm;
@@ -608,26 +645,23 @@ opt_lower_typed(
 		return;
 	}
 
-	/* The operands, 0 for a second one there is not. */
+	/* The operands. */
 	start = opt_lower_open(lower);
 	place = wb_vector_at(&lower->plan->operands, planned->first_operand);
 	opt_lower_load(lower, VM_MASM_T0, place);
 	if (typed->operands == 2U) {
 		place = wb_vector_at(&lower->plan->operands, planned->first_operand + 1U);
 		opt_lower_load(lower, VM_MASM_T1, place);
-	} else {
-		vm_masm_mov_imm32(m, VM_MASM_T1, 0);
 	}
 
-	/* The function, and the exit when it leaves, or always when the exit is forced. */
-	opt_lower_call(lower, lower->graph->nodes[node].op, slot);
+	/* The operation, with the exit it goes to when it leaves, or always when the exit is forced. */
+	out = VM_MASM_NO_LABEL;
+	forced = 0;
 	if (planned->exit != VM_JIT_OPT_NONE) {
 		out = opt_lower_out(lower, planned->exit);
-		if (opt_lower_forced(lower, planned->exit))
-			vm_masm_jump(m, out);
-		else
-			vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, out);
+		forced = opt_lower_forced(lower, planned->exit);
 	}
+	opt_lower_operation(lower, lower->graph->nodes[node].op, slot, out, forced);
 	opt_lower_close(lower, start);
 }
 
@@ -896,8 +930,7 @@ opt_lower_writes(
 
 		start = opt_lower_open(lower);
 		vm_masm_load_local(m, VM_MASM_T0, convert->from);
-		vm_masm_mov_imm32(m, VM_MASM_T1, 0);
-		opt_lower_call(lower, convert->operation, convert->to);
+		opt_lower_operation(lower, convert->operation, convert->to, VM_MASM_NO_LABEL, 0);
 		opt_lower_close(lower, start);
 	}
 
@@ -909,6 +942,57 @@ opt_lower_writes(
 		opt_lower_store(lower, &move->to);
 		opt_lower_close(lower, start);
 	}
+}
+
+/*
+ * Writes a typed operation whose operands are in T0 and T1 (T1 not set for one
+ * operand): the result goes to its slot, unless it leaves to out
+ * (VM_MASM_NO_LABEL when it never does), which a forced exit goes to at once.
+ * As machine code the result is made in T2; else its function writes the slot.
+ */
+static void
+opt_lower_operation(
+	struct opt_lower *lower,
+	uint32_t operation,
+	uint32_t slot,
+	vm_masm_label out,
+	int forced)
+{
+	const struct vm_jit_typed *typed;
+	struct vm_masm *m;
+	vm_jit_typed_direct direct;
+	int is_direct;
+
+	/* Machine code: the slot is written only past the way out. */
+	m = &lower->bl.masm;
+	is_direct = vm_jit_typed_is_direct(&lower->bl.heap->jit.config, operation);
+	if (is_direct) {
+		direct = vm_jit_typed_direct_of(operation);
+		direct(&lower->bl, VM_MASM_T2, VM_MASM_T0, VM_MASM_T1, out);
+		if (forced)
+			vm_masm_jump(m, out);
+		else
+			vm_masm_store_local(m, VM_MASM_T2, slot);
+		return;
+	}
+
+	/* The function, which takes 0 as the second operand of an operation of one. */
+	typed = vm_jit_typed_op(operation);
+	if (typed == NULL) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+	if (typed->operands == 1U)
+		vm_masm_mov_imm32(m, VM_MASM_T1, 0);
+	opt_lower_call(lower, operation, slot);
+
+	/* The exit, when the operation left, or always when the exit is forced. */
+	if (out == VM_MASM_NO_LABEL)
+		return;
+	if (forced)
+		vm_masm_jump(m, out);
+	else
+		vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, out);
 }
 
 /* Tells whether an exit's record is forced. */

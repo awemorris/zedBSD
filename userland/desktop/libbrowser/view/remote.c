@@ -591,6 +591,7 @@ static struct view_remote *remote_find(struct view_remotes *remotes, uint64_t nu
 static int remote_queue(struct view_remote *remote, struct remote_entry *entry, int bounded);
 static int remote_make_room(struct view_remote *remote, const struct remote_entry *entry);
 static int remote_entry_moves(const struct remote_entry *entry);
+static int remote_move_join(struct view_remote *remote, const struct remote_entry *entry);
 static int remote_up(struct view_remote *remote, struct remote_up *up);
 static void remote_up_free(struct remote_up *up);
 static int remote_deliver_open(struct bind_window *window, const struct remote_up *up);
@@ -636,8 +637,8 @@ static void remote_unload(struct view_remote *remote, int gone);
 static void remote_leave_page(struct view_remote *remote, int gone);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
-static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
-static void remote_click_captured(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_click(struct view_remote *remote, struct page_pointer *pointer);
+static void remote_pointer_place(struct page *page, struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
 static void remote_wheel(struct view_remote *remote, const struct page_pointer *pointer, int still);
@@ -663,7 +664,7 @@ static void remote_focus_moved(struct view_remotes *remotes, struct view_remote 
 static void remote_focus_lost(struct view_remotes *remotes, struct view_remote *remote, struct dom_element *element);
 static int remote_say(struct view_remote *remote, int kind, int op, uint64_t serial, int64_t navigation);
 static int64_t remote_navigations(const struct view_remotes *remotes);
-static void remote_menu(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_menu(struct view_remote *remote, struct page_pointer *pointer);
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
@@ -1925,6 +1926,7 @@ view_remotes_pointer(
 {
 	struct view_remote *remote;
 	struct remote_entry entry;
+	int joined;
 	int press;
 	int error;
 
@@ -1940,14 +1942,17 @@ view_remotes_pointer(
 	if (press)
 		entry.serial = remote_press_begin(remotes, frame);
 
-	/* To the frame, if it is there. */
+	/* To the frame, if it is there: a move joins the one that waits last. */
 	error = ENOENT;
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
 	if (remote != NULL) {
 		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
-		error = remote_queue(remote, &entry, 1);
+		error = 0;
+		joined = remote_move_join(remote, &entry);
+		if (!joined)
+			error = remote_queue(remote, &entry, 1);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -4282,6 +4287,50 @@ remote_entry_moves(
 }
 
 /*
+ * Puts a later move of the mouse in the place of the move that waits last in
+ * the frame's inbox, as the view's own mailbox does: 1, or 0 when the entry
+ * is no move or none waits there with the same buttons and modifiers.  The
+ * later one stands for both; whatever came between (a press, a release, a
+ * wheel, a key, the mouse leaving) keeps them apart, as only the last entry
+ * is looked at.
+ */
+static int
+remote_move_join(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	struct remote_entry *last;
+	int order;
+	int moves;
+	int joined;
+
+	/* Only a move of the mouse (a finger's is another kind of entry). */
+	if (entry->kind != REMOTE_ENTRY_POINTER)
+		return 0;
+	order = strcmp(entry->type, "mousemove");
+	if (order != 0)
+		return 0;
+
+	/* The inbox's last entry, under the frame's lock (the frame's thread was woken for it). */
+	joined = 0;
+	wb_mutex_lock(&remote->lock);
+
+	if (remote->inbox.count > 0) {
+		last = wb_vector_at(&remote->inbox, remote->inbox.count - 1U);
+		moves = last->kind == REMOTE_ENTRY_POINTER && strcmp(last->type, "mousemove") == 0;
+		if (moves && last->pointer.buttons == entry->pointer.buttons && last->pointer.modifiers == entry->pointer.modifiers &&
+		    last->pointer.contact == entry->pointer.contact) {
+			last->pointer = entry->pointer;
+			last->still = entry->still;
+			joined = 1;
+		}
+	}
+
+	wb_mutex_unlock(&remote->lock);
+	return joined;
+}
+
+/*
  * Queues an entry of a frame for the view's agent (on the frame's thread),
  * to be delivered by the thread that runs its parent's document (its
  * top's for one to the top), which is woken; dropped once the frame ended.
@@ -6014,11 +6063,10 @@ remote_input(
 	int order;
 	int slid;
 
-	/* The page's document's place of the pointer. */
+	/* The page as it is now before its input, and the pointer's place in its document. */
 	page = remote->own;
 	pointer = entry->pointer;
-	pointer.x = pointer.client_x + (int)page->scroll_x;
-	pointer.y = pointer.client_y + (int)page->scroll_y;
+	remote_pointer_place(page, &pointer);
 
 	/* A key goes to the focused element. */
 	if (entry->kind == REMOTE_ENTRY_KEY) {
@@ -6050,8 +6098,11 @@ remote_input(
 				page_selecting_forget(page);
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+				/* The boxes as the listeners of the press left them, then those of the slider's input and of the focus. */
+				(void)page_layout_current(page);
 				(void)page_range_press(page, &pointer);
 				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+				(void)page_layout_current(page);
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
 			} else {
@@ -6066,8 +6117,10 @@ remote_input(
 			(void)page_range_release(page);
 		}
 		remote_click(remote, &pointer);
-		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
+			remote_pointer_place(page, &pointer);
 			(void)page_selecting_release(page, &pointer);
+		}
 		return;
 	}
 
@@ -6127,9 +6180,12 @@ remote_input(
 		if (pointer.button == BROWSER_BUTTON_PRIMARY)
 			page_selecting_forget(page);
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+			/* The boxes as the listeners of the press left them, then those of the slider's input and of the focus. */
+			(void)page_layout_current(page);
 			(void)page_range_press(page, &pointer);
 			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
-			(void)page_focus_at(page, &pointer);
+			(void)page_layout_current(page);
+			(void)page_focus_pressed(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
 		} else {
 			remote_focus_decline(remote, entry->serial);
@@ -6154,12 +6210,27 @@ remote_input(
 		(void)page_list_box_release(page, canceled);
 		(void)page_range_release(page);
 	}
-	if (page->pointers[0].click_captured)
-		remote_click_captured(remote, &pointer);
-	else if (clicked)
+	/* A captured mouse's click comes wherever the button went up. */
+	if (clicked || page->pointers[0].click_captured)
 		remote_click(remote, &pointer);
-	if (pointer.button == BROWSER_BUTTON_PRIMARY)
+	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
+		remote_pointer_place(page, &pointer);
 		(void)page_selecting_release(page, &pointer);
+	}
+}
+
+/*
+ * Lays a frame's page out as it is now and places the pointer in its document by the scroll it has then, as the view
+ * does for its own page (view_update, view_pointer_at): a script may have changed the boxes or scrolled since.
+ */
+static void
+remote_pointer_place(
+	struct page *page,
+	struct page_pointer *pointer)
+{
+	(void)page_layout_current(page);
+	pointer->x = pointer->client_x + (int)page->scroll_x;
+	pointer->y = pointer->client_y + (int)page->scroll_y;
 }
 
 /*
@@ -6625,19 +6696,26 @@ remote_say(
 static void
 remote_menu(
 	struct view_remote *remote,
-	const struct page_pointer *pointer)
+	struct page_pointer *pointer)
 {
 	int canceled;
 
-	if (pointer->button == BROWSER_BUTTON_SECONDARY)
+	if (pointer->button == BROWSER_BUTTON_SECONDARY) {
+		/* The page as the listeners of the press left it. */
+		remote_pointer_place(remote->own, pointer);
 		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+	}
 }
 
-/* The click of a mouse an element captured, which is that element's wherever the button went up, and what it follows. */
+/*
+ * The click where a button or a finger went up, in the order of the view's own page (view_click): the main button's
+ * click goes to the element its press and release chose (a finger's, to the one under it), which a script may cancel,
+ * and then does what that element does and follows its link; another button's click is auxclick, which follows nothing.
+ */
 static void
-remote_click_captured(
+remote_click(
 	struct view_remote *remote,
-	const struct page_pointer *pointer)
+	struct page_pointer *pointer)
 {
 	struct wb_buffer href;
 	struct page *page;
@@ -6645,8 +6723,15 @@ remote_click_captured(
 	int follow;
 	int error;
 
-	/* The click, which a script may cancel. */
+	/* The page as the listeners of the release left it. */
 	page = remote->own;
+	remote_pointer_place(page, pointer);
+	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
+		(void)page_mouse_event(page, "auxclick", pointer, &canceled);
+		return;
+	}
+
+	/* The click, which a script may cancel. */
 	error = page_mouse_click(page, pointer, &canceled);
 	if (error != 0 || canceled) {
 		page->pointers[0].click = NULL;
@@ -6654,51 +6739,14 @@ remote_click_captured(
 		return;
 	}
 
-	/* What the element does, and the link the frame follows itself. */
+	/* What the element does, on the page as the click's listeners left it, and the link the frame follows itself. */
+	(void)page_layout_current(page);
 	wb_buffer_init(&href);
 	follow = 0;
 	error = page_click_activate(page, pointer, &href, &follow);
 	if (error == 0 && follow)
 		(void)remote_navigate_own(remote, wb_buffer_string(&href));
 	wb_buffer_release(&href);
-}
-
-/*
- * The click where a button or a finger went up (the pointer's place in the frame's document), which a script may
- * cancel, and what it follows; any other button's click is auxclick, which follows nothing.
- */
-static void
-remote_click(
-	struct view_remote *remote,
-	const struct page_pointer *pointer)
-{
-	struct wb_buffer href;
-	struct page *page;
-	int canceled;
-	int found;
-	int error;
-
-	/* The click, which a script may cancel. */
-	page = remote->own;
-	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
-		(void)page_mouse_event(page, "auxclick", pointer, &canceled);
-		return;
-	}
-	(void)page_mouse_event(page, "click", pointer, &canceled);
-	if (canceled)
-		return;
-
-	/* Follows the link under the click, which is the frame's navigation. */
-	wb_buffer_init(&href);
-	found = 0;
-	error = page_click_control(page, pointer->x, pointer->y, &href, &found);
-	if (error == 0 && found && href.length != 0)
-		(void)remote_navigate_own(remote, wb_buffer_string(&href));
-	wb_buffer_release(&href);
-
-	/* The link the click landed in, by the frame's own window's activation. */
-	if (error == 0 && !found)
-		(void)page_click_follow(page, pointer->x, pointer->y, 0, &found);
 }
 
 /* Tells the parent's agent once that the frame's document loaded (its window's load ran). */

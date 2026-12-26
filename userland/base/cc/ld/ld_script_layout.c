@@ -1246,9 +1246,7 @@ settle_section_bounds(
 	const struct lk_output_section *output;
 	const char *section_name;
 	size_t index;
-	size_t other;
 	int status;
-	int found;
 
 	/* Only the names the linker made, not the ones the script assigns. */
 	for (index = 0; index < ctx->globals.count; index++) {
@@ -1266,14 +1264,8 @@ settle_section_bounds(
 			continue;
 
 		/* The script may have put the input sections X into a section of another name. */
-		found = 0;
-		for (other = 0; other < ctx->outputs.count; other++) {
-			output = *(struct lk_output_section **)zc_vec_at(&ctx->outputs, other);
-			status = strcmp(output->name, section_name);
-			if (status == 0)
-				found = 1;
-		}
-		if (found != 0)
+		output = zc_hash_get(&ctx->output_names, section_name, strlen(section_name));
+		if (output != NULL)
 			continue;
 
 		/* Undefined as the inputs left it: weak when only weak references want it. */

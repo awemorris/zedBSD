@@ -51,6 +51,7 @@
 
 static int window_visibility_update(struct bind_window *window, int leaving);
 static struct bind_window *window_top(struct bind_window *window);
+static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
@@ -58,6 +59,7 @@ static int window_post_message(struct vm_realm *realm, vm_value this_value, cons
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int window_named_hidden(const struct vm_object *global, vm_value key);
 static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_frame_named_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -67,7 +69,7 @@ static int window_prevent_extensions(struct vm_object *object, int *allowed);
 static int window_make_replaceable(struct vm_realm *realm, const char *name);
 
 /*
- * Window's frames by index and live document id names (unenumerable) are virtual own properties; as the WindowProxy
+ * Window's frames by index and the named elements and frames of the document (unenumerable) are virtual own properties; as the WindowProxy
  * does, the window refuses to define any array index, to delete the index of a frame it has and to prevent extensions.
  */
 static const struct vm_native_operations window_named_native = {
@@ -1318,6 +1320,11 @@ bind_fire_window_load(
 	int status;
 	int loaded;
 
+	/* The document's svg elements hear theirs first; a window their listeners closed has none to hear. */
+	status = window_fire_svg_loads(window);
+	if (status != 0 || window->detached)
+		return status;
+
 	/* The dispatch between its two moments. */
 	bind_performance_moment(window, BIND_MOMENT_LOAD_START);
 	status = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
@@ -1329,6 +1336,56 @@ bind_fire_window_load(
 
 	/* Succeeded when the entry could be told too. */
 	return loaded;
+}
+
+/* Fires load, which does not bubble, at each outermost svg element of the window's document (one in no SVG content but a foreignObject's), in tree order. */
+static int
+window_fire_svg_loads(
+	struct bind_window *window)
+{
+	const struct bind_listeners *listeners;
+	struct dom_document *document;
+	struct dom_node *node;
+	struct dom_node *above;
+	struct vm_object *found;
+	size_t index;
+	int canceled;
+	int heard;
+	int status;
+
+	/* The elements are gathered before any listener changes the tree; the array keeps them. */
+	document = window->document;
+	found = NULL;
+	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&found);
+	if (status != 0)
+		return status;
+	for (node = document->node.first_child; status == 0 && node != NULL; node = dom_shadow_following(node, &document->node)) {
+		above = node->parent;
+		if (!dom_element_is(node, DOM_NS_SVG, DOM_TAG_SVG) || (above->type == DOM_ELEMENT &&
+		    ((struct dom_element *)above)->ns == DOM_NS_SVG && ((struct dom_element *)above)->tag != DOM_TAG_FOREIGNOBJECT))
+			continue;
+
+		/* Only one that something hears: a handler still in its attribute, a listener of its own, or a capturing one above. */
+		heard = dom_attribute_ascii((struct dom_element *)node, "onload") != NULL;
+		for (above = node; !heard && above != NULL; above = above->parent) {
+			listeners = (const struct bind_listeners *)above->listeners;
+			for (index = 0; !heard && listeners != NULL && index < listeners->count; index++)
+				heard = (above == node || listeners->items[index].capture) && vm_string_equal_ascii(listeners->items[index].type, "load");
+		}
+		if (heard && found == NULL)
+			found = vm_array_create(window->realm->heap, window->realm->array_prototype);
+		if (heard)
+			status = found == NULL ? ENOMEM : bind_array_push_node(window, found, node);
+	}
+
+	/* Each hears it, unless a listener before took it or the document away. */
+	for (index = 0; status == 0 && found != NULL && index < found->length && !window->detached && window->document == document; index++) {
+		node = bind_node_of(found->elements[index]);
+		if (dom_is_connected(node) && node->document == document)
+			status = bind_fire_event(window, node, "load", 0, &canceled);
+	}
+	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&found);
+	return status;
 }
 
 /*
@@ -2938,8 +2995,9 @@ bind_window_install(
 
 /*
  * Exposes the index-th frame of the document as a getter that keeps the index (making the frame's window can run the
- * prelude, which this may not), and a unique connected id of an element of any namespace (as browsers do) without hiding
- * an ordinary Window property.
+ * prelude, which this may not), and the names of the window's named access: a frame of the name, then the elements
+ * that have it as an id or a name (bind_window_named_items).  No name hides a property of the window or of a
+ * prototype of it.
  */
 static int
 window_named_get_own(
@@ -2949,22 +3007,33 @@ window_named_get_own(
 {
 	struct vm_realm *realm;
 	struct bind_window *window;
-	struct dom_node *walk;
-	struct dom_node *match;
-	struct dom_element *named;
 	struct vm_string *name;
-	struct vm_string *id;
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	int found;
+	int hidden;
 	int status;
 
 	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
 		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 		window = bind_window_of(realm);
-		if (window == NULL || (unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window))
+		if (window == NULL || window->detached || window->document == NULL)
 			return 0;
+
+		/* An index past the frames may be the id or the name of an element: its property is as a name's is. */
+		if ((unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window)) {
+			found = bind_window_named_items(window, key, &property->temporary);
+			if (found <= 0)
+				return found;
+			hidden = window_named_hidden(object, key);
+			if (hidden)
+				return 0;
+			property->holder = object;
+			property->value = &property->temporary;
+			property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
+			return 1;
+		}
 
 		/* The stack the collector scans keeps the new cells until the caller's property does. */
 		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &getter);
@@ -2993,10 +3062,13 @@ window_named_get_own(
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
-	match = NULL;
 
-	/* A frame of the name comes before an element of the id; it is an accessor, for the frame's window may take a context made now. */
+	/* A frame of the name comes before an element of it; it is an accessor, for the frame's window may take a context made now. */
 	if (bind_window_frame_named(window, name) != NULL) {
+		hidden = window_named_hidden(object, key);
+		if (hidden)
+			return 0;
+
 		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &getter);
 		if (status != 0)
 			return -status;
@@ -3015,40 +3087,40 @@ window_named_get_own(
 		return 1;
 	}
 
-	/* The document's table of ids answers while it can be made; otherwise the tree is walked. */
-	status = dom_document_named_id(window->document, name, &named);
-	if (status == 0) {
-		if (named == NULL)
-			return 0;
-		match = &named->node;
-	} else {
-		for (walk = bind_following(&window->document->node, &window->document->node);
-		     walk != NULL;
-		     walk = bind_following(walk, &window->document->node)) {
-			struct dom_element *element;
+	/* The elements that have the name, as an element or a list of several. */
+	found = bind_window_named_items(window, key, &property->temporary);
+	if (found <= 0)
+		return found;
+	hidden = window_named_hidden(object, key);
+	if (hidden)
+		return 0;
 
-			if (walk->type != DOM_ELEMENT)
-				continue;
-			element = (struct dom_element *)walk;
-			id = dom_attribute_ascii(element, "id");
-			if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
-				continue;
-			if (match != NULL)
-				return 0;
-			match = walk;
-		}
-		if (match == NULL)
-			return 0;
-	}
-
-	/* The existing DOM wrapper keeps identity across global and document access. */
-	status = bind_wrap(window, match, &property->temporary);
-	if (status != 0)
-		return -status;
+	/* Succeeded: the window holds it as a property a page may write over. */
 	property->holder = object;
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
 	return 1;
+}
+
+/* Tells whether a prototype of the window has a property of the key; nothing of the page runs. */
+static int
+window_named_hidden(
+	const struct vm_object *global,
+	vm_value key)
+{
+	struct vm_object *holder;
+	struct vm_property own;
+	int found;
+
+	/* Each object above the window, by its stored properties only. */
+	for (holder = global->prototype; holder != NULL; holder = holder->prototype) {
+		found = vm_object_get_own_ordinary(holder, key, &own);
+		if (found != 0)
+			return 1;
+	}
+
+	/* Succeeded: no prototype has it. */
+	return 0;
 }
 
 /* Lists the indices of the document's frames first among the window's own keys. */
@@ -4415,6 +4487,10 @@ window_trace(
 	bind_remote_trace(heap, window);
 	vm_heap_visit(heap, &window->listeners);
 	bind_timers_trace(heap, window);
+
+	/* The lists kept for the named properties. */
+	VM_HEAP_VISIT_FIELD(heap, window->named_lists);
+	VM_HEAP_VISIT_FIELD(heap, window->document_lists);
 
 	/* The storage objects made so far. */
 	VM_HEAP_VISIT_FIELD(heap, window->local_storage);

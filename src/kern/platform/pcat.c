@@ -940,7 +940,10 @@ wait_for_boot_disk(
 		present = boot_disk_present(uuid);
 	}
 
-	/* The VFS reports the missing boot FAT as it always has. */
+	/*
+	 * The VFS decides what the missing boot FAT means: it stops the boot
+	 * only if a parameter takes a file from it.
+	 */
 	if (!present) {
 		kern_logf("boot: boot-storage wait expired\n");
 		return;

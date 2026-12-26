@@ -835,6 +835,165 @@ test_keep_symbol_names(void)
 	run_free(&result);
 }
 
+/* Helper: assembles source for target and checks the st_type of symbol name. */
+static void
+check_sym_type_for(
+	const struct zc_target *target,
+	const char *source,
+	const char *sym_name,
+	unsigned expected_type)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	uint32_t sym_index;
+	const struct zc_obj_symbol *sym;
+	FILE *sink;
+	int status;
+
+	sink = tmpfile();
+	CHECK(sink != NULL);
+	zc_diag_init(&diag, "as", sink);
+	zc_obj_init(&obj, target);
+	status = as_assemble("tls.s", source, strlen(source), target, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		sym_index = zc_obj_find_symbol(&obj, sym_name);
+		CHECK(sym_index != ZC_OBJ_NONE);
+		if (sym_index != ZC_OBJ_NONE) {
+			sym = zc_obj_symbol_at(&obj, sym_index);
+			CHECK_U64(sym->type, expected_type);
+		}
+	}
+	zc_obj_free(&obj);
+	fclose(sink);
+}
+
+/* Checks STT_TLS on SHF_TLS definitions and TLS relocations across all targets, with negative guards. */
+static void
+test_tls_symbol_types(void)
+{
+	static const char x64_src[] =
+		".section .tdata,\"awT\",@progbits\n"
+		".globl tdef\n.type tdef,@object\ntdef:\n\t.long 1\n"
+		".globl tdef2\ntdef2:\n\t.long 2\n.type tdef2,@notype\n"
+		".text\n"
+		"\tmovq text@GOTTPOFF(%rip), %rax\n"
+		"\tdata16 leaq tgd@TLSGD(%rip), %rdi\n"
+		"\t.word 0x6666\n"
+		"\trex64 call __tls_get_addr@PLT\n"
+		"\tmovq pgot@GOTPCREL(%rip), %rcx\n"
+		".data\n.quad pdata\n.set abs_v, 4\n";
+	static const char i386_src[] =
+		".section .tdata,\"awT\",@progbits\n"
+		".globl tdef\ntdef:\n\t.long 1\n"
+		".text\n"
+		"\tmovl text@gotntpoff(%ebx), %eax\n"
+		"\tleal tgd@tlsgd(,%ebx,1), %eax\n"
+		"\tcall ___tls_get_addr@PLT\n"
+		"\tmovl pgot@GOT(%ebx), %ecx\n"
+		".data\n.long pdata\n";
+	static const char a64_src[] =
+		".section .tdata,\"awT\",@progbits\n"
+		".globl tdef\n.type tdef,%object\ntdef:\n\t.word 1\n"
+		".text\n"
+		"\tadrp x0, :gottprel:text\n"
+		"\tldr x0, [x0, :gottprel_lo12:text]\n"
+		"\tadrp x0, :tlsdesc:tdesc\n"
+		"\tldr x1, [x0, :tlsdesc_lo12:tdesc]\n"
+		"\tadd x0, x0, :tlsdesc_lo12:tdesc\n"
+		"\t.tlsdesccall tdesc\n\tblr x1\n"
+		"\tadrp x0, :got:pgot\n"
+		".data\n.xword pdata\n";
+	static const char rv_src[] =
+		".section .tdata,\"awT\",@progbits\n"
+		".globl tdef\ntdef:\n\t.word 1\n"
+		".text\n"
+		"\tlui a0, %tprel_hi(tle)\n"
+		"\tadd a0, a0, tp, %tprel_add(tle)\n"
+		"\taddi a0, a0, %tprel_lo(tle)\n"
+		"\tauipc a1, %tls_ie_pcrel_hi(tie)\n"
+		"\tauipc a2, %tls_gd_pcrel_hi(tgd)\n"
+		"\tcall __tls_get_addr@plt\n"
+		".data\n.dword pdata\n";
+	static const char ppc32_src[] =
+		".section .tdata,\"awT\",@progbits\n"
+		".globl tdef\ntdef:\n\t.long 1\n"
+		".text\n"
+		"\taddis 3, 2, tle@tprel@ha\n"
+		"\taddi 3, 3, tle@tprel@l\n"
+		"\taddi 3, 30, tgd@got@tlsgd\n"
+		"\tbl __tls_get_addr(tgd@tlsgd)@plt\n"
+		".data\n.long pdata\n";
+	static const char ppc64_src[] =
+		".section .tdata,\"awT\",@progbits\n"
+		".globl tdef\ntdef:\n\t.long 1\n"
+		".text\n"
+		"\taddis 3, 13, tle@tprel@ha\n"
+		"\taddi 3, 3, tle@tprel@l\n"
+		"\taddis 3, 2, tgd@got@tlsgd@ha\n"
+		"\taddi 3, 3, tgd@got@tlsgd@l\n"
+		"\tbl __tls_get_addr(tgd@tlsgd)\n"
+		".data\n.quad pdata\n";
+	static const char m68k_src[] =
+		".section .tdata,\"awT\",@progbits\n"
+		".globl tdef\ntdef:\n\t.long 1\n"
+		".text\n"
+		"\tmove.l #tle@TLSLE, %d0\n"
+		".data\n.long pdata\n";
+
+	/* x86_64: TLS def (overrides .type), TLS refs, and 3 negative guards. */
+	check_sym_type_for(&zc_target_x86_64, x64_src, "tdef", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_x86_64, x64_src, "tdef2", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_x86_64, x64_src, "text", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_x86_64, x64_src, "tgd", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_x86_64, x64_src, "__tls_get_addr", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_x86_64, x64_src, "pgot", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_x86_64, x64_src, "pdata", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_x86_64, x64_src, "abs_v", ZC_STT_NOTYPE);
+
+	/* i386 */
+	check_sym_type_for(&zc_target_i386, i386_src, "tdef", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_i386, i386_src, "text", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_i386, i386_src, "tgd", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_i386, i386_src, "___tls_get_addr", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_i386, i386_src, "pgot", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_i386, i386_src, "pdata", ZC_STT_NOTYPE);
+
+	/* arm64 */
+	check_sym_type_for(&zc_target_arm64, a64_src, "tdef", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_arm64, a64_src, "text", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_arm64, a64_src, "tdesc", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_arm64, a64_src, "pgot", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_arm64, a64_src, "pdata", ZC_STT_NOTYPE);
+
+	/* riscv64 */
+	check_sym_type_for(&zc_target_riscv64, rv_src, "tdef", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_riscv64, rv_src, "tle", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_riscv64, rv_src, "tie", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_riscv64, rv_src, "tgd", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_riscv64, rv_src, "__tls_get_addr", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_riscv64, rv_src, "pdata", ZC_STT_NOTYPE);
+
+	/* ppc32 */
+	check_sym_type_for(&zc_target_ppc32, ppc32_src, "tdef", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_ppc32, ppc32_src, "tle", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_ppc32, ppc32_src, "tgd", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_ppc32, ppc32_src, "__tls_get_addr", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_ppc32, ppc32_src, "pdata", ZC_STT_NOTYPE);
+
+	/* ppc64 */
+	check_sym_type_for(&zc_target_ppc64, ppc64_src, "tdef", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_ppc64, ppc64_src, "tle", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_ppc64, ppc64_src, "tgd", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_ppc64, ppc64_src, "__tls_get_addr", ZC_STT_NOTYPE);
+	check_sym_type_for(&zc_target_ppc64, ppc64_src, "pdata", ZC_STT_NOTYPE);
+
+	/* m68k */
+	check_sym_type_for(&zc_target_m68k, m68k_src, "tdef", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_m68k, m68k_src, "tle", ZC_STT_TLS);
+	check_sym_type_for(&zc_target_m68k, m68k_src, "pdata", ZC_STT_NOTYPE);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -863,6 +1022,7 @@ main(void)
 	test_sym_symbol_order();
 	test_sym_errors_continue();
 	test_keep_symbol_names();
+	test_tls_symbol_types();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_sym");

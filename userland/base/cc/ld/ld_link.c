@@ -66,18 +66,22 @@ lk_options_init(
 
 	/* The names the command line references as undefined. */
 	zc_vec_init(&options->undefined_names, sizeof(const char *));
+
+	/* The symbol names whose undefined references are redirected by --wrap. */
+	zc_vec_init(&options->wrap_names, sizeof(const char *));
 }
 
 /*
- * Frees what lk_options_parse_word allocated for the options (the lists of --export-dynamic-symbol-list files and of -u names, and the joined -rpath directories).
+ * Frees what lk_options_parse_word allocated for the options (the lists of --export-dynamic-symbol-list files, of -u names and of --wrap names, and the joined -rpath directories).
  */
 void
 lk_options_free(
 	struct lk_options *options)
 {
-	/* The file names and the -u names themselves belong to the command line. */
+	/* The file names, the -u names and the --wrap names themselves belong to the command line. */
 	zc_vec_free(&options->export_dynamic_lists);
 	zc_vec_free(&options->undefined_names);
+	zc_vec_free(&options->wrap_names);
 
 	/* The joined directories are the options' own, so the pointer to them ends too. */
 	if (options->joined_runpath != NULL) {
@@ -447,6 +451,21 @@ lk_options_parse_word(
 	/* Keeps the name; the link references it. */
 	if (matched > 0) {
 		list_slot = zc_vec_push(&options->undefined_names);
+		*list_slot = value;
+		*index = position;
+		return 0;
+	}
+
+	/* Redirects undefined references to a symbol through __wrap_name and __real_name. */
+	matched = parse_value_word(words, count, &position, "-wrap", NULL, &value, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		if (value[0] == '\0') {
+			zc_error(diag, NULL, "option `--wrap' needs a symbol name");
+			return -1;
+		}
+		list_slot = zc_vec_push(&options->wrap_names);
 		*list_slot = value;
 		*index = position;
 		return 0;

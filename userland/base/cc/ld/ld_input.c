@@ -74,6 +74,9 @@ lk_ctx_init(
 {
 	struct lk_file *common_file;
 	const struct zc_target *target;
+	const char *wrap_name;
+	size_t index;
+	size_t length;
 	uint32_t bss;
 	uint32_t got;
 
@@ -97,6 +100,7 @@ lk_ctx_init(
 	zc_vec_init(&ctx->files, sizeof(struct lk_file *));
 	zc_vec_init(&ctx->archives, sizeof(struct lk_archive *));
 	zc_hash_init(&ctx->symbol_table);
+	zc_hash_init(&ctx->wrapped_names);
 	zc_vec_init(&ctx->globals, sizeof(struct lk_symbol *));
 	zc_hash_init(&ctx->comdat);
 	zc_vec_init(&ctx->outputs, sizeof(struct lk_output_section *));
@@ -109,6 +113,14 @@ lk_ctx_init(
 	zc_vec_init(&ctx->needed, sizeof(const char *));
 	zc_vec_init(&ctx->export_patterns, sizeof(const char *));
 	zc_buf_init(&ctx->image);
+
+	/* Indexes the symbols named by --wrap so undefined references can look them up in constant time. */
+	for (index = 0; index < options->wrap_names.count; index++) {
+		wrap_name = *(const char **)zc_vec_at(&options->wrap_names, index);
+		length = strlen(wrap_name);
+		wrap_name = zc_arena_strndup(&ctx->arena, wrap_name, length);
+		zc_hash_put(&ctx->wrapped_names, wrap_name, length, (void *)wrap_name);
+	}
 
 	/* The synthetic file that holds the COMMON symbols: one NOBITS .bss that allocate_commons grows. */
 	zc_obj_init(&ctx->common_object, target);
@@ -201,6 +213,7 @@ lk_ctx_free(
 	zc_vec_free(&ctx->files);
 	zc_vec_free(&ctx->archives);
 	zc_hash_free(&ctx->symbol_table);
+	zc_hash_free(&ctx->wrapped_names);
 	zc_vec_free(&ctx->globals);
 	zc_hash_free(&ctx->comdat);
 	zc_vec_free(&ctx->outputs);
@@ -377,6 +390,13 @@ lk_load_archive_member(
 	entry = &archive->members[member];
 	entry->loaded = 1;
 
+	/* For a relocatable output that keeps debug sections, expands zlib-compressed sections before joining. */
+	if (ctx->options->kind == LK_OUTPUT_RELOCATABLE && ctx->options->strip == 0) {
+		status = zc_elf_expand(entry->object, entry->name, ctx->diag);
+		if (status != 0)
+			return -1;
+	}
+
 	/* The file takes over the member's object, which the link frees from now on. */
 	file = add_file(ctx, LK_FILE_OBJECT, entry->object, entry->name, 1);
 	entry->object = NULL;
@@ -504,6 +524,14 @@ load_object_bytes(
 
 	/* A relocatable file is an object of the link. */
 	if (object->elf_type == ZC_ET_REL) {
+		if (ctx->options->kind == LK_OUTPUT_RELOCATABLE && ctx->options->strip == 0) {
+			status = zc_elf_expand(object, path, ctx->diag);
+			if (status != 0) {
+				zc_obj_free(object);
+				free(object);
+				return -1;
+			}
+		}
 		file = add_file(ctx, LK_FILE_OBJECT, object, path, 1);
 		status = lk_symbols_add_file(ctx, file);
 		if (status != 0)

@@ -568,6 +568,9 @@ struct bind_window {
 	struct dom_node *current_script;
 	struct vm_object *location;
 	double time_origin;
+	/* The live lists of the names that several elements have, by name and without a prototype, for the window's and the document's named properties (NULL until the first). */
+	struct vm_object *named_lists;
+	struct vm_object *document_lists;
 	struct vm_object *local_storage;
 	struct vm_object *session_storage;
 	/* window.status, which holds what the page sets (NULL: the empty string). */
@@ -1923,6 +1926,9 @@ int bind_set_attribute_node(struct vm_realm *realm, vm_value this_value, const v
 int bind_remove_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* What a name of a window stands for among its document's elements, frames aside (collection.c): 1 and *value, 0, or a negative errno. */
+int bind_window_named_items(struct bind_window *window, vm_value key, vm_value *value);
 
 /* A legacy platform object's indices and names (collection.c). */
 int bind_legacy_index_key(vm_value key, uint32_t *index);

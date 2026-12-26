@@ -459,6 +459,92 @@ test_got(void)
 	free_object(&test);
 }
 
+/* R_386_GOT32X with a base register computes G + A - GOT; without one (ModRM 0x05) computes G + A in static and fails in PIC. */
+static void
+test_got32x(void)
+{
+	struct test_object test;
+	struct output_facts *facts;
+	struct lk_options options;
+	struct lk_input input;
+	struct zc_diag diag;
+	unsigned char text[20];
+	const unsigned char *code;
+	char output_path[256];
+	FILE *sink;
+	uint32_t got;
+	int status;
+
+	/* Bytes: [0..5] mov abs_a@GOT(%eax),%eax (8b 80 disp32); [6..11] mov abs_b@GOT,%eax (8b 05 disp32); [12..17] R_386_GOT32 with 0x05 preceding byte. */
+	memset(text, 0x90, sizeof(text));
+	text[0] = 0x8b;
+	text[1] = 0x80;
+	text[6] = 0x8b;
+	text[7] = 0x05;
+	text[12] = 0x8b;
+	text[13] = 0x05;
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_386_GOT32X, test.abs_a, 0);
+	zc_obj_add_reloc(test.object, test.text, 8, ZC_R_386_GOT32X, test.abs_b, 0);
+	zc_obj_add_reloc(test.object, test.text, 14, ZC_R_386_GOT32, test.abs_a, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	link_ok(&test, facts);
+
+	/* Verifies GOT32X with base (offset 0), GOT32X without base (GOT + 4), and Guard 3: GOT32 still uses G - GOT even after 0x05. */
+	got = (uint32_t)facts->got_address;
+	code = facts->bytes + TEXT_OFFSET;
+	CHECK_U64(get32(code + 2), 0);
+	CHECK_U64(get32(code + 8), got + 4U);
+	CHECK_U64(get32(code + 14), 0);
+	free(facts);
+	free_object(&test);
+
+	/* Guard 1: R_386_GOT32X without a base register must fail in PIE. */
+	memset(text, 0x90, sizeof(text));
+	text[0] = 0x8b;
+	text[1] = 0x05;
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_386_GOT32X, test.abs_a, 0);
+	sink = tmpfile();
+	CHECK(sink != NULL);
+	zc_diag_init(&diag, "ld", sink);
+	lk_options_init(&options, &zc_target_i386);
+	options.kind = LK_OUTPUT_PIE;
+	sprintf(output_path, "%s/zcc-got32x-pic-%lu.elf", getenv("TMPDIR") ? getenv("TMPDIR") : ".", (unsigned long)getpid());
+	options.output = output_path;
+	memset(&input, 0, sizeof(input));
+	input.object = test.object;
+	input.name = "got32x.o";
+	status = lk_link(&options, &input, 1, &diag);
+	CHECK(status != 0);
+	lk_options_free(&options);
+	fclose(sink);
+	remove(output_path);
+	free_object(&test);
+
+	/* Guard 2: R_386_GOT32X with symbol index 0 must fail. */
+	memset(text, 0x90, sizeof(text));
+	text[0] = 0x8b;
+	text[1] = 0x80;
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_386_GOT32X, 0, 0);
+	sink = tmpfile();
+	CHECK(sink != NULL);
+	zc_diag_init(&diag, "ld", sink);
+	lk_options_init(&options, &zc_target_i386);
+	options.kind = LK_OUTPUT_EXEC;
+	options.output = output_path;
+	memset(&input, 0, sizeof(input));
+	input.object = test.object;
+	input.name = "got32x-nosym.o";
+	status = lk_link(&options, &input, 1, &diag);
+	CHECK(status != 0);
+	lk_options_free(&options);
+	fclose(sink);
+	remove(output_path);
+	free_object(&test);
+}
+
 /* GOTOFF and GOTPC alone still make the table, an empty one: its start is the address they are computed from. */
 static void
 test_got_start(void)
@@ -1470,6 +1556,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_got();
+	test_got32x();
 	test_got_start();
 	test_local_exec();
 	test_initial_exec_rewrite();

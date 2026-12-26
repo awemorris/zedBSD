@@ -86,7 +86,9 @@ struct fe_declspec {
 	const struct fe_type *named;	/* struct/union/enum specifier, typedef-name, or __builtin_va_list */
 	int has_type_word;		/* any type specifier seen (decides the typedef-name rule) */
 	int names_tag;			/* named is what a struct, union or enum specifier written here names, not a typedef name or a typeof */
+	int has_member_list;		/* a struct or union specifier written here has a member list of its own, so without a tag it declares an unnamed member */
 	int has_auto;			/* C23: auto was written; it stands with another storage class, and with no type specifier it asks for the type to be inferred (C23 6.7.2p2, 6.7.10) */
+	int is_auto_type;		/* GNU __auto_type: infers the object's type from its initializer in every C standard */
 	int is_constexpr;		/* C23: constexpr was written; it stands with auto, register or static, and makes every object declared a named constant (C23 6.7.2p2, p16) */
 	struct fe_expr *typeof_expr;	/* the operand expression of a typeof specifier whose type is variably modified; evaluated before the declaration (C23 6.7.3.6p4); NULL for none */
 	struct fe_attrs attrs;
@@ -242,10 +244,11 @@ static const enum fe_type_kind enum_packed_signed_ladder[5] = {FE_TY_SCHAR, FE_T
 static const enum fe_type_kind enum_packed_unsigned_ladder[5] = {FE_TY_UCHAR, FE_TY_USHORT, FE_TY_UINT, FE_TY_ULONG, FE_TY_ULLONG};
 
 static int parse_external_declaration(struct fe_ctx *ctx);
+static int parse_block_declaration_body(struct fe_ctx *ctx, struct zc_vec *locals, const struct fe_attr_seq *leading, const struct fe_attrs *gnu);
 static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static int parse_declspec_nested(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
-static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind);
+static const struct fe_type *parse_struct_or_union(struct fe_ctx *ctx, enum fe_type_kind kind, int *has_member_list);
 static int parse_member_declarations(struct fe_ctx *ctx, struct fe_record *record);
 static const struct fe_type *parse_enum(struct fe_ctx *ctx);
 static struct fe_declarator *parse_declarator(struct fe_ctx *ctx, int allow_abstract, int allow_named);
@@ -387,6 +390,7 @@ fe_parse_translation_unit(
 	unsigned long start_line;
 	unsigned long start_column;
 	unsigned long claimed_before;
+	unsigned saved_extension;
 	int at_end;
 	int from_system;
 	int is_pending;
@@ -418,7 +422,9 @@ fe_parse_translation_unit(
 		start_column = token->loc.column;
 		claimed_before = ctx->lexer.pragmas_claimed;
 
+		saved_extension = ctx->extension_depth;
 		status = parse_external_declaration(ctx);
+		ctx->extension_depth = saved_extension;
 		declaration_count++;
 
 		/* A declaration that failed without consuming anything would repeat forever, so one token is dropped. */
@@ -587,6 +593,30 @@ fe_parse_block_declaration(
  */
 int
 fe_parse_block_declaration_after_attrs(
+	struct fe_ctx *ctx,
+	struct zc_vec *locals,
+	const struct fe_attr_seq *leading,
+	const struct fe_attrs *gnu)
+{
+	unsigned saved_extension;
+	int status;
+
+	/* Restores the __extension__ nesting depth after the declaration finishes. */
+	saved_extension = ctx->extension_depth;
+	status = parse_block_declaration_body(ctx, locals, leading, gnu);
+	ctx->extension_depth = saved_extension;
+
+	/* Reports whether the declaration failed. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the block declaration was parsed. */
+	return 0;
+}
+
+/* Parses a block declaration after any leading attributes have been read; 0, or -1 on error. */
+static int
+parse_block_declaration_body(
 	struct fe_ctx *ctx,
 	struct zc_vec *locals,
 	const struct fe_attr_seq *leading,
@@ -801,17 +831,27 @@ parse_external_declaration(
 	int status;
 	int nothing;
 
+	/* Leading __extension__ suppresses pedantic diagnostics for this declaration and allows __extension__;. */
+	while (token_is_keyword(ctx, 0, FE_KW_EXTENSION) != 0) {
+		ctx->extension_depth++;
+		fe_advance(&ctx->lexer);
+	}
+
 	/* __extension__ changes nothing in the attributes that may stand first. */
 	fe_skip_extension_before_attributes(ctx);
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 	from_system = token->from_system_header;
 
-	/* A lone semicolon is not a C90 declaration, but it is harmless. */
+	/* A lone semicolon is not a C90 declaration, but it is harmless unless -pedantic/-pedantic-errors is active. */
 	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
 	if (is_semicolon != 0) {
-		if (ctx->options->pedantic != 0 && token->from_system_header == 0)
-			zc_warning(ctx->diag, &loc, "ISO C does not allow an extra ';' outside of a function");
+		if (ctx->extension_depth == 0 && token->from_system_header == 0) {
+			if (ctx->options->pedantic_errors != 0)
+				zc_error(ctx->diag, &loc, "ISO C does not allow an extra ';' outside of a function");
+			else if (ctx->options->pedantic != 0)
+				zc_warning(ctx->diag, &loc, "ISO C does not allow an extra ';' outside of a function");
+		}
 
 		fe_advance(&ctx->lexer);
 		return 0;
@@ -1229,6 +1269,18 @@ parse_declspec_nested(
 
 			break;
 
+		case FE_KW_AUTO_TYPE:
+			/* __auto_type is a type specifier and cannot be repeated; other type words are checked after the loop. */
+			if (spec->is_auto_type != 0) {
+				zc_error(ctx->diag, &loc, "two or more data types in declaration specifiers");
+				failed = 1;
+			}
+
+			spec->is_auto_type = 1;
+			spec->has_type_word = 1;
+			fe_advance(&ctx->lexer);
+			break;
+
 		case FE_KW_TYPEOF:
 		case FE_KW_TYPEOF_UNQUAL:
 			/*
@@ -1255,9 +1307,9 @@ parse_declspec_nested(
 
 			/* Reads the specifier, which consumes its own tokens. */
 			if (keyword == FE_KW_STRUCT)
-				type = parse_struct_or_union(ctx, FE_TY_STRUCT);
+				type = parse_struct_or_union(ctx, FE_TY_STRUCT, &spec->has_member_list);
 			else if (keyword == FE_KW_UNION)
-				type = parse_struct_or_union(ctx, FE_TY_UNION);
+				type = parse_struct_or_union(ctx, FE_TY_UNION, &spec->has_member_list);
 			else
 				type = parse_enum(ctx);
 
@@ -1382,7 +1434,8 @@ parse_declspec_nested(
 			break;
 
 		case FE_KW_EXTENSION:
-			/* __extension__ only silences pedantic diagnostics, which the system headers do not get anyway. */
+			/* __extension__ silences pedantic diagnostics for the rest of this declaration. */
+			ctx->extension_depth++;
 			fe_advance(&ctx->lexer);
 			break;
 
@@ -1404,6 +1457,27 @@ parse_declspec_nested(
 		/* A token that is not a specifier word ends the sequence. */
 		if (finished != 0)
 			break;
+	}
+
+	/* __auto_type cannot stand with another type specifier or with typedef. */
+	if (spec->is_auto_type != 0) {
+		if (spec->named != NULL) {
+			zc_error(ctx->diag, &spec->loc, "two or more data types in declaration specifiers");
+			failed = 1;
+		} else {
+			for (word = 0; word < (unsigned)FE_SPEC_COUNT; word++) {
+				if (spec->counts[word] != 0) {
+					zc_error(ctx->diag, &spec->loc, "two or more data types in declaration specifiers");
+					failed = 1;
+					break;
+				}
+			}
+		}
+
+		if (spec->storage == FE_SC_TYPEDEF) {
+			zc_error(ctx->diag, &spec->loc, "'__auto_type' cannot be used with 'typedef'");
+			failed = 1;
+		}
 	}
 
 	/*
@@ -1474,6 +1548,12 @@ declspec_type(
 	int is_unsigned;
 	int is_signed;
 	unsigned long_count;
+
+	/* __auto_type is only allowed in an object declaration with an initializer. */
+	if (spec->is_auto_type != 0) {
+		zc_error(ctx->diag, &spec->loc, "'__auto_type' is only allowed in an object declaration with an initializer");
+		return ctx->basic[FE_TY_INT];
+	}
 
 	valid = 1;
 	has_words = 0;
@@ -1690,11 +1770,12 @@ declspec_type(
 	return type;
 }
 
-/* Parses a struct or union specifier and its member list. */
+/* Parses a struct or union specifier and its member list; *has_member_list is set when the list is written here. */
 static const struct fe_type *
 parse_struct_or_union(
 	struct fe_ctx *ctx,
-	enum fe_type_kind kind)
+	enum fe_type_kind kind,
+	int *has_member_list)
 {
 	const struct fe_token *token;
 	struct fe_record *record;
@@ -1752,6 +1833,7 @@ parse_struct_or_union(
 	/* A member list defines the type. */
 	has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 	if (has_brace != 0) {
+		*has_member_list = 1;
 		record = NULL;
 		if (tag != NULL)
 			record = tag_record(ctx, tag, kind, &tag_loc, 1);
@@ -1889,6 +1971,7 @@ parse_member_declarations(
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned count;
+	unsigned saved_extension;
 	unsigned long errors_before;
 	int is_semicolon;
 	int is_brace;
@@ -1908,8 +1991,10 @@ parse_member_declarations(
 	errors_before = ctx->diag->error_count;
 	failed = 0;
 
-	/* Reads declarations until the closing brace. */
+	/* Reads declarations until the closing brace; an __extension__ silences only the declaration it is in. */
+	saved_extension = ctx->extension_depth;
 	for (;;) {
+		ctx->extension_depth = saved_extension;
 		at_end = token_is_end(ctx);
 		if (at_end != 0) {
 			token = fe_peek(&ctx->lexer, 0);
@@ -1983,14 +2068,12 @@ parse_member_declarations(
 				continue;
 			}
 
-			/* The struct or union is written right here with no tag, so its members become members of this one. */
+			/* The struct or union is written right here with no tag, so its members become members of this one, whatever stands before its keyword. */
 			is_anonymous = 0;
 			if (spec.named != NULL &&
 			    (spec.named->kind == FE_TY_STRUCT ||
 			     spec.named->kind == FE_TY_UNION)) {
-				if (spec.named->record->tag == NULL &&
-				    spec.named->record->loc.line == spec.loc.line &&
-				    spec.named->record->loc.column == spec.loc.column)
+				if (spec.named->record->tag == NULL && spec.has_member_list != 0)
 					is_anonymous = 1;
 			}
 
@@ -2011,6 +2094,11 @@ parse_member_declarations(
 				entry.type = base;
 				entry.is_anonymous = 1;
 				entry.loc = spec.loc;
+
+				/* _Alignas raises the member's alignment; the packed and aligned attributes before the keyword do not apply to it, as in GCC. */
+				if (spec.alignas != 0)
+					apply_member_alignment(ctx, &entry, base, spec.alignas, &spec.loc);
+
 				slot = zc_vec_push(&members);
 				*slot = entry;
 				continue;
@@ -2047,6 +2135,8 @@ parse_member_declarations(
 			break;
 		}
 	}
+
+	ctx->extension_depth = saved_extension;
 
 	/* Takes the closing brace. */
 	is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
@@ -3904,6 +3994,7 @@ parse_parameter_list(
 	struct zc_loc loc;
 	struct zc_loc star_loc;
 	unsigned count;
+	unsigned saved_extension;
 	int is_close;
 	int is_void;
 	int is_ellipsis;
@@ -3960,14 +4051,17 @@ parse_parameter_list(
 		}
 	}
 
-	/* Reads declarations of parameters separated by commas. */
+	/* Reads declarations of parameters separated by commas; an __extension__ silences only its own parameter. */
 	info->prototyped = 1;
 	zc_vec_init(&params, sizeof(struct fe_param));
 	zc_vec_init(&symbols, sizeof(struct fe_symbol *));
 	zc_vec_init(&typeofs, sizeof(struct fe_expr *));
 	zc_vec_init(&lengths, sizeof(struct fe_expr *));
 	failed = 0;
+	saved_extension = ctx->extension_depth;
 	for (;;) {
+		ctx->extension_depth = saved_extension;
+
 		/* A trailing ellipsis makes the function variadic. */
 		is_ellipsis = token_is_punct(ctx, 0, FE_P_ELLIPSIS);
 		if (is_ellipsis != 0) {
@@ -4131,6 +4225,8 @@ parse_parameter_list(
 
 		break;
 	}
+
+	ctx->extension_depth = saved_extension;
 
 	/* Keeps the parameters and their symbols in the arena. */
 	count = (unsigned)params.count;
@@ -5093,6 +5189,7 @@ declare(
 	unsigned requested;
 	int is_function;
 	int is_const;
+	const struct fe_attrs *earlier;
 	int is_main;
 	int is_vm;
 	int is_thread_local;
@@ -5326,6 +5423,17 @@ declare(
 	fe_builtin_check_place(ctx, &loc, &symbol->attrs, place, name, from_system);
 	if (kind != FE_SYM_FUNCTION)
 		clear_function_attrs(&symbol->attrs);
+
+	/* persistent depends on what this declaration stores and on the sections the earlier ones named. */
+	earlier = NULL;
+	if (linkage != FE_LINK_NONE) {
+		entity = fe_scope_entity(ctx, name);
+		if (entity != NULL)
+			earlier = &entity->attrs;
+	}
+
+	is_const = object_is_const(type);
+	fe_builtin_resolve_persistent(ctx, &loc, &symbol->attrs, earlier, has_initializer, is_const, is_thread_local, name, from_system);
 
 	/* One declaration gives one visibility. */
 	if (symbol->attrs.visibility_conflict != 0)
@@ -5766,6 +5874,8 @@ parse_init_declarators(
 	    spec->has_auto != 0 &&
 	    spec->has_type_word == 0)
 		is_inferred = 1;
+	else if (spec->is_auto_type != 0)
+		is_inferred = 1;
 
 	if (is_inferred != 0)
 		base = ctx->basic[FE_TY_INT];
@@ -5814,8 +5924,10 @@ parse_init_declarators(
 			}
 
 			/*
-			 * The name hides the outer one while its initializer is read, and
-			 * a use of it there is an error.
+			 * The name of an auto or constexpr object hides the outer one while
+			 * its initializer is read, and a use of it there is an error; a
+			 * __auto_type name is declared only afterwards, so its initializer
+			 * still sees the outer one, as GCC does.
 			 *
 			 * Procedure referenced: [C23] 6.2.1p7 (the scope of an
 			 * identifier whose type is inferred begins after the
@@ -5827,7 +5939,7 @@ parse_init_declarators(
 				skip_initializer(ctx);
 			} else {
 				existing = fe_scope_lookup_current(ctx, declarator->name);
-				if (existing == NULL) {
+				if (existing == NULL && spec->is_auto_type == 0) {
 					marker = fe_scope_declare(ctx, declarator->name, FE_SYM_OBJECT, &loc);
 					marker->type = ctx->basic[FE_TY_INT];
 					marker->in_own_initializer = 1;
@@ -6210,6 +6322,7 @@ parse_old_style_declarations(
 	unsigned index;
 	unsigned found;
 	unsigned placed;
+	unsigned saved_extension;
 	int same;
 	int is_brace;
 	int is_semicolon;
@@ -6230,8 +6343,11 @@ parse_old_style_declarations(
 	/* The declarations are read in a scope of their own, like the parameters of a prototype. */
 	fe_scope_push(ctx, FE_SCOPE_PROTOTYPE);
 
-	/* Reads declarations until the opening brace of the body. */
+	/* Reads declarations until the opening brace of the body; an __extension__ silences only its own declaration. */
+	saved_extension = ctx->extension_depth;
 	for (;;) {
+		ctx->extension_depth = saved_extension;
+
 		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 		if (is_brace != 0)
 			break;
@@ -6340,6 +6456,8 @@ parse_old_style_declarations(
 		if (failed != 0)
 			break;
 	}
+
+	ctx->extension_depth = saved_extension;
 
 	/* A name that no declaration mentions is an int. */
 	for (index = 0; index < count; index++) {
@@ -7676,6 +7794,7 @@ specifier_keyword(
 	case FE_KW_VA_LIST:
 	case FE_KW_TYPEOF:
 	case FE_KW_TYPEOF_UNQUAL:
+	case FE_KW_AUTO_TYPE:
 	case FE_KW_BITINT:
 	case FE_KW_INT128:
 		return 1;
@@ -7798,18 +7917,29 @@ end_without_declarator(
 		return -1;
 	}
 
-	/* A tag or an enumeration with its constants is something. */
-	nothing = declares_nothing(spec);
-	if (nothing == 0)
-		return 0;
-
-	/* No object is declared that auto or register could be about, and neither may stand at file scope at all. */
+	/* auto and register may not stand in a file-scope declaration at all, even an empty tag declaration. */
 	if (ctx->function == NULL &&
 	    (spec->has_auto != 0 ||
 	     spec->storage == FE_SC_AUTO ||
 	     spec->storage == FE_SC_REGISTER)) {
 		zc_error(ctx->diag, &spec->loc, "a file-scope declaration cannot be 'auto' or 'register'");
 		return -1;
+	}
+
+	/* A tag or an enumeration with its constants is something, though qualifiers or storage classes on it are useless. */
+	nothing = declares_nothing(spec);
+	if (nothing == 0) {
+		if (from_system == 0) {
+			if (spec->quals != 0)
+				zc_warning(ctx->diag, &spec->loc, "useless type qualifier in empty declaration");
+
+			if (spec->storage_count != 0 ||
+			    spec->is_thread_local != 0 ||
+			    spec->is_constexpr != 0)
+				zc_warning(ctx->diag, &spec->loc, "useless storage class specifier in empty declaration");
+		}
+
+		return 0;
 	}
 
 	report_idle_declaration(ctx, &spec->loc, from_system, "declaration does not declare anything");
@@ -7894,8 +8024,8 @@ attrs_present(
 	if (attrs->has_visibility != 0 || attrs->section != NULL)
 		return 1;
 
-	/* used or noreturn was asked for. */
-	if (attrs->used != 0 || attrs->noreturn != 0)
+	/* used, retain, persistent or noreturn was asked for. */
+	if (attrs->used != 0 || attrs->retain != 0 || attrs->persistent != 0 || attrs->noreturn != 0)
 		return 1;
 
 	/* No attribute. */
@@ -7933,6 +8063,13 @@ fe_decl_merge_attrs(
 		into->has_visibility = 1;
 	}
 
+	/* persistent keeps whether a section was written before it, which decides between them. */
+	if (from->persistent != 0 && into->persistent == 0) {
+		into->persistent = 1;
+		if (into->section != NULL || from->persistent_after_section != 0)
+			into->persistent_after_section = 1;
+	}
+
 	/* The later section replaces the earlier. */
 	if (from->section != NULL)
 		into->section = from->section;
@@ -7941,9 +8078,12 @@ fe_decl_merge_attrs(
 	if (from->alias != NULL)
 		into->alias = from->alias;
 
-	/* A used symbol stays used. */
+	/* A used or retained symbol stays so. */
 	if (from->used != 0)
 		into->used = 1;
+
+	if (from->retain != 0)
+		into->retain = 1;
 
 	/* A function that may not be inlined, or has to be, stays so. */
 	if (from->noinline != 0)

@@ -11467,6 +11467,15 @@ fat_fsync(
 		/* Nothing is written; what was lost is told once. */
 		fat_give_up(mount_state);
 		error = fat_report_loss(mount_state, &state->lost_seen);
+
+		/*
+		 * A volume that stopped taking writes answers EROFS from then
+		 * on, without asking the disk, so that its pages are given up
+		 * at once; a volume mounted read-only has nothing to give up
+		 * and goes on to the flush.
+		 */
+		if (error == 0 && (file->f_inode->i_mount->m_flags & MOUNT_READ_ONLY) == 0)
+			error = EROFS;
 	} else if (file->f_inode != NULL &&
 		   (file->f_inode->i_flags & INODE_DEAD) != 0) {
 		error = fat_engine_flush(mount_state);

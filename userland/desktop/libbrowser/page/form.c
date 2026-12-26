@@ -5252,6 +5252,9 @@ page_list_box_press(
 	page->list_pressed = NULL;
 	page->list_scrolling = 0;
 	page->list_scroll_due = 0.0;
+
+	/* The option under the point of the page as the listeners before this left it. */
+	(void)page_layout_current(page);
 	node = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION))
 		return 0;
@@ -5294,9 +5297,12 @@ page_list_box_drag(
 	struct dom_element *select;
 	struct dom_node *node;
 
-	select = page->list_pressed;
-	if (select == NULL || (pointer->buttons & 1U) == 0U)
+	if (page->list_pressed == NULL || (pointer->buttons & 1U) == 0U)
 		return 0;
+
+	/* The boxes as the listeners of the move left them (the select is read after the layout). */
+	(void)page_layout_current(page);
+	select = page->list_pressed;
 	if (!dom_is_connected(&select->node) || dom_select_list_rows(select) == 0 || dom_element_disabled(select))
 		return 0;
 	page->list_x = pointer->x;

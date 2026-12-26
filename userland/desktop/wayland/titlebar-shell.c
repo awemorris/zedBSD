@@ -254,9 +254,9 @@ struct shell_strip {
  * preedit is what the input method composes in it (BUG-177), drawn at the
  * cursor and not part of the text; empty for none.  scroll is the byte
  * offset of the first character shown (on a character boundary): a text
- * wider than the field scrolls so that the cursor stays in sight
- * (ws074-p229, a long URL).  given is the text the client gave it: while
- * the field still has just that, a new one takes its place.
+ * wider than the field scrolls so that the cursor stays in sight (a long
+ * URL).  given is the text the client gave it: while the field still has
+ * just that, a new one takes its place.
  */
 struct shell_field {
 	struct kwl_object *surface;

@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "lib/zc.h"
+#include "lib/zc_args.h"
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "as/as.h"
@@ -55,9 +56,11 @@ as_main(
 	char **argv)
 {
 	struct as_options options;
+	struct zc_args expanded;
 	struct zc_diag diag;
 	struct zc_buf text;
 	struct zc_obj obj;
+	char expand_error[256];
 	const char *source_name;
 	int status;
 	int exit_status;
@@ -65,24 +68,33 @@ as_main(
 	/* Starts the diagnostics, named after the program, on the standard error. */
 	zc_diag_init(&diag, "as", NULL);
 
+	/* Expands any @file response files before parsing options and operands. */
+	status = zc_args_expand(&expanded, argc, argv, expand_error, sizeof(expand_error));
+	if (status != 0) {
+		zc_error(&diag, NULL, "%s", expand_error);
+		return 2;
+	}
+
 	/* Reads the command line; a bad one is reported with the usage text. */
-	status = as_parse_arguments(argc, argv, &options, &diag);
+	status = as_parse_arguments(expanded.count, expanded.values, &options, &diag);
 	if (status != 0) {
 		as_usage(stderr);
 		zc_vec_free(&options.inputs);
+		zc_args_free(&expanded);
 		return 2;
 	}
 
 	/* --version prints and stops: no input is read and no object is written. */
 	if (options.switches.identity != 0) {
-		zc_print_identity(stdout, zc_path_basename(argv[0]), options.target);
+		zc_print_identity(stdout, zc_path_basename(expanded.values[0]), options.target);
 		zc_vec_free(&options.inputs);
+		zc_args_free(&expanded);
 		return 0;
 	}
 
 	/* The version line comes before any message about the text. */
 	if (options.switches.verbose != 0)
-		zc_print_version_line(stderr, zc_path_basename(argv[0]), options.target);
+		zc_print_version_line(stderr, zc_path_basename(expanded.values[0]), options.target);
 
 	/* Reads every input into one text; an unreadable input ends the run before anything is assembled. */
 	zc_buf_init(&text);
@@ -90,6 +102,7 @@ as_main(
 	if (status != 0) {
 		zc_buf_free(&text);
 		zc_vec_free(&options.inputs);
+		zc_args_free(&expanded);
 		return 1;
 	}
 
@@ -114,6 +127,7 @@ as_main(
 	zc_obj_free(&obj);
 	zc_buf_free(&text);
 	zc_vec_free(&options.inputs);
+	zc_args_free(&expanded);
 
 	/* Reports 0 for a written object, 1 for an assembly or I/O error. */
 	return exit_status;
@@ -190,10 +204,10 @@ as_parse_arguments(
 			continue;
 		}
 
-		/* The target is named after "--target=", or in the next word after "-target" or "--target". */
+		/* The target is named after "--target=", or in the next word after "-target" or "--target", as a CPU name or triple. */
 		comparison = strncmp(word, "--target=", 9);
 		if (comparison == 0) {
-			options->target = zc_target_find(word + 9);
+			options->target = zc_target_find_triple(word + 9);
 			if (options->target == NULL) {
 				zc_error(diag, NULL, "unknown target '%s'", word + 9);
 				failed = 1;
@@ -210,7 +224,7 @@ as_parse_arguments(
 				continue;
 			}
 			index++;
-			options->target = zc_target_find(argv[index]);
+			options->target = zc_target_find_triple(argv[index]);
 			if (options->target == NULL) {
 				zc_error(diag, NULL, "unknown target '%s'", argv[index]);
 				failed = 1;

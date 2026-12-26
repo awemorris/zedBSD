@@ -49,7 +49,7 @@
 static const char *data_section(const struct ir_module *module, const struct ir_symbol *symbol, struct zc_buf *own);
 static const char *standard_data_section(const struct ir_module *module, const struct ir_symbol *symbol);
 static unsigned data_kind(const struct ir_module *module, const struct ir_symbol *symbol);
-static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, struct zc_buf *out);
+static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, int retain, struct zc_buf *out);
 static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
 static void emit_visibility(const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
 static void emit_bytes(const unsigned char *bytes, uint64_t length, struct zc_buf *out);
@@ -142,14 +142,14 @@ cg_emit_function_begin(
 	section = entry->section;
 	if (section == NULL) {
 		section = ".text";
-		if (module->function_sections) {
+		if (module->function_sections || entry->retain) {
 			zc_buf_printf(&own, ".text.%s", entry->name);
 			section = (const char *)own.data;
 		}
 	}
 
 	/* Switches to the section and says how the symbol is linked. */
-	emit_section_switch(module, section, SECTION_CODE, out);
+	emit_section_switch(module, section, SECTION_CODE, entry->retain, out);
 	zc_buf_free(&own);
 	emit_linkage(module, entry, entry->name, out);
 
@@ -206,7 +206,7 @@ cg_emit_data(
 	entry = ir_symbol_at(module, symbol);
 	section = data_section(module, entry, &own);
 	kind = data_kind(module, entry);
-	emit_section_switch(module, section, kind, out);
+	emit_section_switch(module, section, kind, entry->retain, out);
 	zc_buf_free(&own);
 	emit_linkage(module, entry, entry->name, out);
 
@@ -342,9 +342,9 @@ data_section(
 	if (symbol->section != NULL)
 		return symbol->section;
 
-	/* Without -fdata-sections the object goes to the standard section; a string literal always stays in the shared one. */
+	/* Without -fdata-sections or retain the object goes to the standard section; a string literal always stays in the shared one. */
 	standard = standard_data_section(module, symbol);
-	if (!module->data_sections)
+	if (!module->data_sections && !symbol->retain)
 		return standard;
 	if (symbol->string_literal)
 		return standard;
@@ -401,19 +401,21 @@ emit_section_switch(
 	const struct ir_module *module,
 	const char *section,
 	unsigned kind,
+	int retain,
 	struct zc_buf *out)
 {
 	const char *flags;
 	const char *type_name;
 	const char *marker;
+	const char *retain_flag;
 	int is_code_default;
 	int is_data_default;
 	int is_bss_default;
 
-	/* The three common sections have a short directive. */
-	is_code_default = (kind == SECTION_CODE && strcmp(section, ".text") == 0);
-	is_data_default = (kind == SECTION_DATA && strcmp(section, ".data") == 0);
-	is_bss_default = (kind == SECTION_BSS && strcmp(section, ".bss") == 0);
+	/* The three common sections have a short directive when not retained. */
+	is_code_default = (retain == 0 && kind == SECTION_CODE && strcmp(section, ".text") == 0);
+	is_data_default = (retain == 0 && kind == SECTION_DATA && strcmp(section, ".data") == 0);
+	is_bss_default = (retain == 0 && kind == SECTION_BSS && strcmp(section, ".bss") == 0);
 
 	if (is_code_default) {
 		zc_buf_puts(out, "\t.text\n");
@@ -457,8 +459,12 @@ emit_section_switch(
 	if (kind == SECTION_DATA && (strcmp(section, ".fini_array") == 0 || strncmp(section, ".fini_array.", 12) == 0))
 		type_name = "fini_array";
 
+	retain_flag = "";
+	if (retain != 0)
+		retain_flag = "R";
+
 	marker = type_marker(module);
-	zc_buf_printf(out, "\t.section %s,\"%s\",%s%s\n", section, flags, marker, type_name);
+	zc_buf_printf(out, "\t.section %s,\"%s%s\",%s%s\n", section, flags, retain_flag, marker, type_name);
 }
 
 /* Writes the linkage and visibility directives of a symbol. */
