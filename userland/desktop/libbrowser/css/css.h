@@ -2610,6 +2610,8 @@ int css_shadow_canonical(const struct vm_string *name, const struct vm_string *v
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
+int css_offset_path_data_compatible(const char *a, const char *b);
+int css_offset_path_data_mix(const char *a, const char *b, float share, char **out, size_t *out_length);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 /*

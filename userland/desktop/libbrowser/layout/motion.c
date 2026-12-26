@@ -18,9 +18,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dom/dom.h"
 #include "layout/layout.h"
+#include "net/net.h"
 #include "svg/svg-pathdata.h"
 #include "vector/vec-flatten.h"
+#include "vm/vm.h"
 
 /* Degrees to radians conversion constant. */
 #define MOTION_PI	3.14159265358979323846
@@ -242,6 +245,144 @@ layout_motion_point(
 }
 
 /*
+ * The node whose element a box's url() belongs to: the box's own, or for a
+ * ::before or ::after box its element's.  NULL when it cannot be told.
+ */
+static const struct dom_node *
+motion_url_owner(
+	const struct layout_box *box)
+{
+	if (box->node != NULL)
+		return box->node;
+
+	/* Only these two pseudo-elements' boxes stand in their element's box. */
+	if (box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return NULL;
+	if (box->parent == NULL)
+		return NULL;
+	return box->parent->node;
+}
+
+/*
+ * Finds the first element of an id in the tree the owner stands in: its
+ * document, or its shadow tree (NULL in *target when there is none).
+ * Returns zero, or nonzero when the tree cannot be searched.
+ */
+static int
+motion_url_find(
+	const struct dom_node *owner,
+	const char *name,
+	struct dom_element **target)
+{
+	const struct dom_node *root;
+	const struct dom_node *walk;
+	const struct vm_string *id;
+
+	*target = NULL;
+	root = dom_tree_root(owner);
+	if (root->type == DOM_DOCUMENT)
+		return dom_document_first_id(owner->document, name, target);
+	if (dom_shadow_of(root) == NULL)
+		return EINVAL;
+
+	for (walk = root->first_child; walk != NULL; ) {
+		if (walk->type == DOM_ELEMENT) {
+			id = dom_attribute_ascii((const struct dom_element *)walk, "id");
+			if (id != NULL && vm_string_equal_ascii(id, name)) {
+				*target = (struct dom_element *)walk;
+				return 0;
+			}
+		}
+
+		/* The next node in tree order within the shadow root. */
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != root && walk->next == NULL)
+			walk = walk->parent;
+		walk = walk == root ? NULL : walk->next;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether an id names no shape in the owner's tree: no element, or an
+ * element that is not an SVG shape.  A name that is not plain ASCII, or a
+ * tree that cannot be searched, is not told (0).
+ */
+static int
+motion_url_names_no_shape(
+	const struct dom_node *owner,
+	const char *name,
+	size_t length)
+{
+	static const char *const shapes[] = { "circle", "ellipse", "line", "path", "polygon", "polyline", "rect" };
+	struct dom_element *target;
+	size_t index;
+
+	for (index = 0U; index < length; index++) {
+		if (name[index] == '\0' || (unsigned char)name[index] >= 0x80U)
+			return 0;
+	}
+	if (motion_url_find(owner, name, &target) != 0)
+		return 0;
+
+	if (target == NULL || target->ns != DOM_NS_SVG || target->local_name == NULL)
+		return 1;
+	for (index = 0U; index < sizeof(shapes) / sizeof(shapes[0]); index++) {
+		if (vm_string_equal_ascii(target->local_name, shapes[index]))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Tells whether a same-document url() names no shape, so that offset-path
+ * places the box as path("m 0 0") does.  The fragment is looked up as it is
+ * written and with its percent escapes decoded.  A shape is not followed
+ * yet, and a box whose reference cannot be judged is not moved either.
+ */
+static int
+motion_url_unresolved(
+	const struct layout_box *box,
+	const struct vm_string *url)
+{
+	struct wb_buffer written;
+	struct wb_buffer decoded;
+	const struct dom_node *owner;
+	const char *name;
+	size_t length;
+	int unresolved;
+	int error;
+
+	/* Only a fragment names an element of this document. */
+	if (url == NULL || url->length < 2U || vm_string_at(url, 0) != '#')
+		return 0;
+
+	/* The element whose tree the name is looked up in. */
+	owner = motion_url_owner(box);
+	if (owner == NULL || owner->document == NULL)
+		return 0;
+
+	/* The name after the '#', in UTF-8, as written and decoded. */
+	wb_buffer_init(&written);
+	wb_buffer_init(&decoded);
+	unresolved = 0;
+	error = vm_string_to_utf8(url, &written);
+	if (error == 0) {
+		name = wb_buffer_string(&written) + 1;
+		length = written.length - 1U;
+		error = net_percent_decode(name, length, &decoded);
+		if (error == 0 && motion_url_names_no_shape(owner, name, length))
+			unresolved = motion_url_names_no_shape(owner, wb_buffer_string(&decoded), decoded.length);
+	}
+	wb_buffer_release(&written);
+	wb_buffer_release(&decoded);
+	return unresolved;
+}
+
+/*
  * Computes the motion path transform matrix for box at pre-transform border-box
  * document position (x, y) and stores it in box->motion->matrix.
  */
@@ -306,10 +447,17 @@ layout_motion_place(
 		return;
 	style = box->style;
 	op = style->offset_path;
-	if (op == NULL || op->kind == 0 || op->kind == CSS_OFFSET_URL) {
+	if (op == NULL || op->kind == 0) {
 		box->motion->set = 0;
 		css_matrix_identity(&box->motion->matrix);
 		return;
+	}
+	if (op->kind == CSS_OFFSET_URL) {
+		if (!motion_url_unresolved(box, op->url)) {
+			box->motion->set = 0;
+			css_matrix_identity(&box->motion->matrix);
+			return;
+		}
 	}
 
 	/* Border box position and size in CSS pixels. */
@@ -329,7 +477,13 @@ layout_motion_place(
 	doc_px = box_x;
 	doc_py = box_y;
 	angle = 0.0f;
-	if (op->kind == CSS_OFFSET_RAY) {
+	if (op->kind == CSS_OFFSET_URL) {
+		/* Unresolved same-document url(#id) acts like path("m 0 0"): anchored at box top-left, angle 0. */
+		doc_px = box_x;
+		doc_py = box_y;
+		angle = 0.0f;
+		have_point = 1;
+	} else if (op->kind == CSS_OFFSET_RAY) {
 		/* Starting position of ray(): at <position>, offset-position, auto (box top-left), or normal (center). */
 		if (op->at_given) {
 			sx = motion_length(&op->at[0], ref_box[2]);
