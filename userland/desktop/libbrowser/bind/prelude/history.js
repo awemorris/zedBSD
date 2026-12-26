@@ -2034,8 +2034,8 @@
           set: function (t, k, v) {
             var w = current(), r = far;
             if (r !== null) return REFLECT_SET(r, k, v);
-            // With no window, a location is only read as text.
-            if (w === null) { if (k === 'location') `${v}`; return true; }
+            // With no window, only a location is taken, and only read as text.
+            if (w === null) { if (k !== 'location') throw viewBlocked(); `${v}`; return true; }
             if (native.windowOutOfReach(w)) return viewSet(w, k, v);
             return REFLECT_SET(w, k, v);
           },

@@ -1,14 +1,15 @@
 #!/bin/sh
 # Checks the window a script kept of an iframe as the frame moves between
 # documents, on the Linux host, with the frames on the page's thread and on
-# their own (--threads).  The window of a data: document and of a sandboxed one
-# goes on being the frame's window when the frame moves to a page of another
-# origin, and takes messages wherever the frame goes; once the frame is removed
-# it is closed, keeps one Location and takes nothing.
+# their own (--threads).  The window of a blank, this origin's, a data: and a
+# sandboxed document goes on being the frame's window when the frame moves to a
+# page of another origin, and takes messages wherever the frame goes; once the
+# frame is removed it is closed, keeps one Location and takes only a location.
 # Chromium 156 answers differently in these lines: at a page of this origin
 # (...>X>S) the kept window is the current window again there (same, frames and
 # source-is-kept are true); a removed window of another origin has no self
-# (false); and a removed window last at this origin still gives its href.
+# (false); and a removed window last at this origin still gives its href and
+# takes a property.
 # Last line: browser-frame-window-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-frame-window-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -86,9 +87,16 @@ async function make(src, sandbox) {
   return [f, f.contentWindow];
 }
 async function go(f, src) { f.src = src; await up(); }
+// The blank document of a new frame without a source, and its window.
+function blank() {
+  var f = document.createElement('iframe');
+  document.body.append(f);
+  return [f, f.contentWindow];
+}
 function removed(name, w) {
   L(name, 'closed', T(() => w.closed), 'location-same', T(() => w.location === w.location), 'href', T(() => w.location.href),
-    'self', T(() => w.self === w), 'length', T(() => w.length), 'parent', T(() => w.parent), 'post', T(() => { w.postMessage('x', '*'); return 'sent'; }));
+    'self', T(() => w.self === w), 'length', T(() => w.length), 'parent', T(() => w.parent), 'post', T(() => { w.postMessage('x', '*'); return 'sent'; }),
+    'set', T(() => { w.x = 1; return 'set'; }), 'go', T(() => { w.location = 'about:blank'; return 'set'; }));
 }
 (async () => {
   var [f, w] = await make(DATA);
@@ -107,6 +115,19 @@ function removed(name, w) {
   await go(f, S + 'child.html?7'); await row('sandbox>X>S', f, w);
   f.remove();
   removed('sandbox removed', w);
+  [f, w] = blank();
+  await go(f, X + 'child.html?8'); await row('blank>X', f, w);
+  f.remove();
+  [f, w] = await make(S + 'child.html?9');
+  await go(f, X + 'child.html?10'); await row('S>X', f, w);
+  await go(f, X + 'child.html?11'); await row('S>X>X', f, w);
+  await go(f, S + 'child.html?12'); await row('S>X>S', f, w);
+  await go(f, X + 'child.html?13'); await row('S>X>S>X', f, w);
+  w.location = X + 'child.html?14'; await up(); await row('S>X location', f, w);
+  f.remove();
+  removed('S removed', w);
+  [f, w] = await make(S + 'child.html?15');
+  await go(f, DATA); await row('S>data', f, w);
   L('end');
 })();
 </script>"""
@@ -167,11 +188,19 @@ CHK data>X>X same true frames true answer c2 source-is-current true source-is-ke
 CHK data>X>S same false frames false answer c3 source-is-current true source-is-kept false closed false
 CHK at S document true tag c3
 CHK data>X>S>X same true frames true answer c4 source-is-current true source-is-kept true closed false
-CHK data removed closed true location-same true href throws SecurityError self true length 0 parent null post sent
+CHK data removed closed true location-same true href throws SecurityError self true length 0 parent null post sent set throws SecurityError go set
 CHK sandbox same true frames true answer c5 source-is-current true source-is-kept true closed false
 CHK sandbox>X same true frames true answer c6 source-is-current true source-is-kept true closed false
 CHK sandbox>X>S same false frames false answer c7 source-is-current true source-is-kept false closed false
-CHK sandbox removed closed true location-same true href throws SecurityError self true length 0 parent null post sent
+CHK sandbox removed closed true location-same true href throws SecurityError self true length 0 parent null post sent set throws SecurityError go set
+CHK blank>X same true frames true answer c8 source-is-current true source-is-kept true closed false
+CHK S>X same true frames true answer c10 source-is-current true source-is-kept true closed false
+CHK S>X>X same true frames true answer c11 source-is-current true source-is-kept true closed false
+CHK S>X>S same false frames false answer c12 source-is-current true source-is-kept false closed false
+CHK S>X>S>X same true frames true answer c13 source-is-current true source-is-kept true closed false
+CHK S>X location same true frames true answer c14 source-is-current true source-is-kept true closed false
+CHK S removed closed true location-same true href throws SecurityError self true length 0 parent null post sent set throws SecurityError go set
+CHK S>data same true frames true answer data source-is-current true source-is-kept true closed false
 CHK end
 EOF
 

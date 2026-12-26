@@ -16,6 +16,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* What a window made to follow its frame is held by: its realm (NULL: none prepared), itself and the proxy. */
+struct frame_follow {
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct vm_cell *roots[3];
+	unsigned registered;
+};
+
+static void frame_follow_prepare(struct bind_window *parent, struct dom_element *element, struct bind_window *retired, struct frame_follow *follow);
+static void frame_follow_finish(struct dom_element *element, const struct frame_follow *follow);
+static void frame_follow_drop(struct frame_follow *follow);
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
 static int frame_referrer_walk(const struct bind_window *window, struct wb_buffer *out, int *policy);
 static int frame_attribute_policy(const struct dom_element *element, const char *name, int form, struct wb_buffer *text);
@@ -372,11 +383,16 @@ bind_frame_retire(
 {
 	struct vm_realm *previous;
 	struct bind_window *retired;
+	struct frame_follow follow;
 
 	/* The window, if there is one, goes as a replaced one does. */
 	previous = (struct vm_realm *)element->child_context;
 	if (previous == NULL)
 		return;
+
+	/* The window the parent's scripts may hold is made ready to follow the frame. */
+	retired = previous->host;
+	frame_follow_prepare(parent, element, retired, &follow);
 	element->child_context = NULL;
 
 	/* A proxy the element's scripts were given goes on as the frame's window. */
@@ -386,12 +402,13 @@ bind_frame_retire(
 	}
 
 	element->frame_proxy = NULL;
-	retired = previous->host;
 	if (retired != NULL) {
 		retired->frame = NULL;
 		retired->realm->job_target = parent->realm;
 		bind_window_detach(retired);
 	}
+	frame_follow_finish(element, &follow);
+	frame_follow_drop(&follow);
 }
 
 /*
@@ -425,6 +442,7 @@ bind_frame_install(
 	struct bind_origin origin;
 	struct wb_buffer base;
 	const struct bind_frame_blank *kept;
+	struct frame_follow follow;
 	unsigned index;
 	unsigned registered;
 	int error;
@@ -630,6 +648,12 @@ bind_frame_install(
 	else if (error == 0 && initiator != NULL)
 		error = bind_csp_inherit(made, parent, parent->csp_count);
 
+	/* A window the parent's scripts hold of the document shown goes on into one the parent cannot reach. */
+	memset(&follow, 0, sizeof(follow));
+	previous = (struct vm_realm *)element->child_context;
+	if (error == 0 && previous != NULL && !bind_window_reachable(parent, made))
+		frame_follow_prepare(parent, element, previous->host, &follow);
+
 	/* Publish only after all fallible ownership initialization has succeeded. */
 	if (error == 0) {
 		made->parent_global = parent->realm->global;
@@ -668,6 +692,9 @@ bind_frame_install(
 		dom_node_barrier(&element->node, element->child_context);
 		element->child_loaded_epoch = element->child_epoch;
 		*window = made;
+
+		/* The window kept of the former document now shows this one, through a proxy. */
+		frame_follow_finish(element, &follow);
 	}
 
 	/* A window made for a context that is not published is retired while its realm is still held: no window goes before it is detached. */
@@ -675,6 +702,7 @@ bind_frame_install(
 		bind_window_detach(made);
 
 	/* Unwind only successfully registered temporary roots on every exit. */
+	frame_follow_drop(&follow);
 	wb_buffer_release(&base);
 
 	/* Remove each registered slot in reverse order; zero means no temporary owner remains rooted. */
@@ -689,6 +717,103 @@ bind_frame_install(
 
 	/* Succeeded: the element owns a complete collectible child context. */
 	return 0;
+}
+
+/*
+ * Makes the proxy a frame's window becomes once its document is retired.
+ * Only a window of a document the parent reaches is followed: only windows of
+ * the parent's origin can hold that cell itself, and the proxy shows them no
+ * more than the parent may see.  A failure leaves nothing prepared.
+ */
+static void
+frame_follow_prepare(
+	struct bind_window *parent,
+	struct dom_element *element,
+	struct bind_window *retired,
+	struct frame_follow *follow)
+{
+	vm_value arguments[2];
+	vm_value proxy;
+	int is_object;
+	int status;
+	int error;
+
+	/* A frame followed already, or one whose proxy the scripts were given, keeps that. */
+	memset(follow, 0, sizeof(*follow));
+	if (retired == NULL || parent->frame_proxy_maker == NULL || element->frame_window != NULL || element->frame_proxy != NULL)
+		return;
+
+	/* Only a cell that is still the realm's window, of a document the parent reaches. */
+	if (retired->realm->shown != retired->realm->global || !bind_window_reachable(parent, retired))
+		return;
+
+	/* The realm and its window are held while the proxy is made. */
+	follow->heap = parent->realm->heap;
+	follow->roots[0] = &retired->realm->cell;
+	follow->roots[1] = &retired->realm->shown->cell;
+	while (follow->registered < 3U) {
+		error = vm_heap_add_root(follow->heap, &follow->roots[follow->registered]);
+		if (error != 0)
+			return;
+		follow->registered++;
+	}
+
+	/* The parent's prelude makes it, of the element and the window it follows. */
+	status = bind_wrap(parent, &element->node, &arguments[0]);
+	if (status == 0) {
+		arguments[1] = vm_value_cell(retired->realm->shown);
+		status = vm_call(parent->realm, vm_value_cell(parent->frame_proxy_maker), VM_VALUE_UNDEFINED, arguments, 2, &proxy);
+	}
+
+	/* The load goes on without it when it cannot be made. */
+	if (status != 0) {
+		parent->realm->exception = VM_VALUE_UNDEFINED;
+		return;
+	}
+	is_object = vm_value_is_object(proxy);
+	if (!is_object)
+		return;
+
+	/* Succeeded: the window can be turned into the proxy. */
+	follow->roots[2] = vm_value_as_cell(proxy);
+	follow->realm = retired->realm;
+}
+
+/*
+ * Turns the retired document's window into the prepared proxy.  Without one,
+ * or without memory, the old window stays the retired document's.
+ */
+static void
+frame_follow_finish(
+	struct dom_element *element,
+	const struct frame_follow *follow)
+{
+	int error;
+
+	/* Nothing was prepared. */
+	if (follow->realm == NULL)
+		return;
+
+	/* The realm keeps a new global with all it held, and the old cell becomes the proxy. */
+	error = vm_realm_give_over(follow->realm, vm_value_cell(follow->roots[2]));
+	if (error != 0)
+		return;
+
+	/* Succeeded: what held the old window now follows the frame. */
+	element->frame_window = &follow->realm->shown->cell;
+	dom_node_barrier(&element->node, element->frame_window);
+}
+
+/* Lets go of what a followed window was held by. */
+static void
+frame_follow_drop(
+	struct frame_follow *follow)
+{
+	/* The roots that were registered, the last first. */
+	while (follow->registered != 0U) {
+		follow->registered--;
+		vm_heap_remove_root(follow->heap, &follow->roots[follow->registered]);
+	}
 }
 
 /*
