@@ -401,6 +401,61 @@ if [ "$(id -u)" != 0 ]; then
 130' "$got"
 fi
 
+# Address ranges, searches, offsets, delimiter escapes and empty-line advance.
+printf 'foo\nbar\nbaz\n' >ea
+check ed-addr-comma 'foo
+bar
+baz' "$(printf ',p\nQ\n' | run ed -s ea)"
+check ed-addr-comma-sub 'fXo
+bar
+baz' "$(printf ',s/o/X/\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-trailing-comma bar "$(printf '2,p\nQ\n' | run ed -s ea)"
+check ed-addr-leading-comma 'foo
+bar' "$(printf ',2p\nQ\n' | run ed -s ea)"
+check ed-addr-trailing-semi foo "$(printf '1;p\nQ\n' | run ed -s ea)"
+check ed-addr-semi 'bar
+bar
+baz' "$(printf '2\n;p\nQ\n' | run ed -s ea)"
+check ed-addr-double-comma baz "$(printf ',,p\nQ\n' | run ed -s ea)"
+check ed-addr-three 'foo
+bar' "$(printf '3,1,2p\nQ\n' | run ed -s ea)"
+check ed-addr-three-trailing foo "$(printf '3,1,p\nQ\n' | run ed -s ea)"
+check ed-addr-reversed '?' "$(printf '2,1p\nQ\n' | run ed -s ea)"
+check ed-addr-search-fwd bar "$(printf '/bar/p\nQ\n' | run ed -s ea)"
+check ed-addr-search-unclosed bar "$(printf '/bar\nQ\n' | run ed -s ea)"
+check ed-addr-search-wrap bar "$(printf '/ba/p\nQ\n' | run ed -s ea)"
+check ed-addr-search-back 'foo
+baz' "$(printf '1\n?ba?p\nQ\n' | run ed -s ea)"
+check ed-addr-search-current baz "$(printf '/baz/p\nQ\n' | run ed -s ea)"
+check ed-addr-search-miss '?' "$(printf '/zz/p\nQ\n' | run ed -s ea)"
+check ed-addr-search-empty '?' "$(printf '//p\nQ\n' | run ed -s ea)"
+check ed-addr-search-reuse 'bar
+baz' "$(printf '/ba/\n//p\nQ\n' | run ed -s ea)"
+check ed-addr-search-after-g 'foo
+foo' "$(printf 'g/o/p\n//p\nQ\n' | run ed -s ea)"
+check ed-addr-sub-reuse X "$(printf '/bar/s//X/\n2p\nQ\n' | run ed -s ea)"
+check ed-addr-search-comma bar "$(printf '/bar/,/ba/p\nQ\n' | run ed -s ea)"
+check ed-addr-search-semi 'bar
+baz' "$(printf '/bar/;/ba/p\nQ\n' | run ed -s ea)"
+check ed-addr-mixed-search 'foo
+bar
+baz' "$(printf '1,/baz/p\nQ\n' | run ed -s ea)"
+printf 'a/b\n' >es1
+printf 'a?b\n' >es2
+check ed-addr-esc-slash 'a/b' "$(printf '/a\\/b/p\nQ\n' | run ed -s es1)"
+check ed-addr-esc-quest 'a?b' "$(printf '?a\\?b?p\nQ\n' | run ed -s es2)"
+check ed-addr-off-dollar bar "$(printf '$-1p\nQ\n' | run ed -s ea)"
+check ed-addr-off-minus foo "$(printf -- '--p\nQ\n' | run ed -s ea)"
+check ed-addr-off-search bar "$(printf '/foo/+1p\nQ\n' | run ed -s ea)"
+check ed-addr-off-semi 'foo
+bar' "$(printf '1;+1p\nQ\n' | run ed -s ea)"
+check ed-addr-off-comma-oob '?' "$(printf '1,+1p\nQ\n' | run ed -s ea)"
+check ed-addr-blank-next 'foo
+bar' "$(printf '1\n\nQ\n' | run ed -s ea)"
+check ed-addr-blank-oob '?' "$(printf '\nQ\n' | run ed -s ea)"
+check ed-addr-empty-comma '?' "$(printf ',p\nQ\n' | run ed -s e3)"
+check ed-addr-empty-search '?' "$(printf '/a/p\nQ\n' | run ed -s e3)"
+
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 
