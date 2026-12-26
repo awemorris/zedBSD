@@ -6,7 +6,8 @@
  */
 
 /*
- * Host check of the Moonphaser SoC v1 device tree (mk/platform-mp1/mp1.dts).
+ * Host check of the Moonphaser SoC v1 device tree (lumiere-gpu's
+ * fw/mp1-bootloader/dts/mp1.dts).
  *
  * The tree is read by the two readers the kernel uses, the riscv64 HAL's
  * (built for a system without compressed instructions) and the drivers'
@@ -32,9 +33,9 @@
 #include <uapi/errno.h>
 
 #include "hal/riscv64/fdt.h"
-#include "bootloader/common/fdt-walk.h"
-#include "bootloader/mp1/fdt-fill.h"
-#include "bootloader/sbi/sbi.h"
+#include "mp1-common/fdt-walk.h"
+#include "mp1-bootloader/fdt-fill.h"
+#include "mp1-sbi/sbi.h"
 
 /* The room a tree is loaded into, the firmware's place for it. */
 #define TREE_ROOM		0x80000U

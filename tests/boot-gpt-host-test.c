@@ -6,8 +6,8 @@
  */
 
 /*
- * Host test of the boot loaders' GPT reader
- * (bootloader/common/gpt-read.c), and of its agreement with the kernel's
+ * Host test of the GPT reader of the Moonphaser SoC v1 loader (lumiere-gpu's
+ * fw/mp1-bootloader/gpt-read.c), and of its agreement with the kernel's
  * readers (src/drivers/disklabel/{pcat,gpt,mbr}.c), which are linked beside
  * it and read the same disks.
  *
@@ -41,7 +41,7 @@
 #include <drivers/kapi/partition.h>
 #include <uapi/errno.h>
 
-#include "bootloader/common/gpt-read.h"
+#include "mp1-bootloader/gpt-read.h"
 
 #define BLOCK		512U
 #define CARD_MAX	40960U

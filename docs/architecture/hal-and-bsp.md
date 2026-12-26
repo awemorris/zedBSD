@@ -760,12 +760,15 @@ CPU just parks.
 #### The Moonphaser SoC v1 (mp1)
 
 The addresses and interrupts of the SoC come from the device tree; the BSP
-(`src/hal/riscv64/bsp-mp1/`) names none of them. The boot ROM starts stage 1 of
-`bootloader/mp1/` from the SD card; stage 2 loads the SBI firmware
-(`bootloader/sbi/`), the device tree, the kernel and the initial ramdisk from the
-card's FAT32 partition and enters the firmware, which enters the kernel in
-supervisor mode. The card has a GPT or an MBR, and the loader lies between the
-GPT's entries and block 2048 (`bootloader/mp1/README.md` gives the layout).
+(`src/hal/riscv64/bsp-mp1/`) names none of them. The boot loader and the SBI
+firmware are lumiere-gpu's, which the build takes from a fixed commit of it
+(`mk/platform-mp1/firmware.mk`). The boot ROM starts stage 1 of the loader
+(lumiere-gpu's `fw/mp1-bootloader/`) from the SD card; stage 2 loads the SBI
+firmware (lumiere-gpu's `fw/mp1-sbi/`), the device tree, the kernel and the
+initial ramdisk from the card's FAT32 partition and enters the firmware, which
+enters the kernel in supervisor mode. The card has a GPT or an MBR, and the
+loader lies between the GPT's entries and block 2048 (lumiere-gpu's
+`fw/mp1-bootloader/README.md` gives the layout).
 
 The SoC is built with more than one CPU clock, and its time counter runs at
 that clock. Stage 2 therefore writes the CPU and peripheral clock rates that the

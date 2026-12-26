@@ -4,32 +4,40 @@
 #
 # SPDX-License-Identifier: Zlib
 #
-# Builds and runs tests/boot-gpt-host-test.c: the loader's GPT reader
-# (bootloader/common/gpt-read.c) beside the kernel's readers
-# (src/drivers/disklabel/{pcat,gpt,mbr}.c), and builds the loader's reader for
-# riscv64 to see that it needs no C library.
+# Builds and runs tests/boot-gpt-host-test.c: the GPT reader of the
+# Moonphaser SoC v1 loader (lumiere-gpu's fw/mp1-bootloader/gpt-read.c) beside
+# the kernel's readers (src/drivers/disklabel/{pcat,gpt,mbr}.c).
 #
 #     sh tests/boot-gpt-host-test.sh [OUTDIR]
 #     GPT_READ_C=/path/to/gpt-read.c sh tests/boot-gpt-host-test.sh [OUTDIR]
 #
-# GPT_READ_C names another gpt-read.c to test instead.  The host build runs
-# with gcc and with clang, both with the address and undefined behaviour
-# sanitizers.  The riscv64 build is made with the gcc cross compiler and with
-# the tree's clang and zcc (CLANG and ZCC name them; by default build/llvm and
-# build/zcc).  The disks of sgdisk and sfdisk are read when those tools are
-# there.  Without a tool of the riscv64 builds it runs the rest and exits 77.
-# Nothing is removed.  The last line is "PASS" or "FAIL".
+# lumiere-gpu's source is taken from MP1_LUMIERE_DIR, or from the cache of the
+# build (make PLATFORM=mp1 firmware).  GPT_READ_C names another gpt-read.c to
+# test instead.  It builds with gcc and with clang, both with the address and
+# undefined behaviour sanitizers.  The disks of sgdisk and sfdisk are read when
+# those tools are there.  The status is 77 when a tool or the source is
+# missing.  Nothing is removed.  The last line is "PASS" or "FAIL".
 
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-RISCV=${RISCV:-riscv64-linux-gnu-}
-CLANG=${CLANG:-$ROOT/build/llvm/bin/clang}
-ZCC=${ZCC:-$ROOT/build/zcc/bin/cc}
-READER=${GPT_READ_C:-$ROOT/bootloader/common/gpt-read.c}
 SGDISK=${SGDISK:-/usr/sbin/sgdisk}
 SFDISK=${SFDISK:-/usr/sbin/sfdisk}
 
-for tool in gcc clang truncate "${RISCV}gcc" "${RISCV}ld" "${RISCV}nm" "${RISCV}size"; do
+# lumiere-gpu's source: MP1_LUMIERE_DIR, or the cache of the commit
+# firmware.mk names (make PLATFORM=mp1 firmware).
+lumiere=${MP1_LUMIERE_DIR:-}
+if [ -z "$lumiere" ]; then
+	revision=$(sed -n 's/^override MP1_LUMIERE_REVISION := //p' "$ROOT/mk/platform-mp1/firmware.mk")
+	lumiere=$ROOT/build/sources/firmware/lumiere-gpu/$revision
+fi
+if [ ! -d "$lumiere/fw/mp1-bootloader" ]; then
+	echo "SKIP: no lumiere-gpu source in $lumiere; run \"make PLATFORM=mp1 firmware\" or set MP1_LUMIERE_DIR"
+	exit 77
+fi
+lumiere=$(cd "$lumiere" && pwd)
+READER=${GPT_READ_C:-$lumiere/fw/mp1-bootloader/gpt-read.c}
+
+for tool in gcc clang truncate; do
 	command -v "$tool" >/dev/null 2>&1 || { echo "skip: $tool is not on this host"; exit 77; }
 done
 
@@ -73,8 +81,8 @@ fi
 
 KERNEL="$ROOT/src/drivers/disklabel/pcat.c $ROOT/src/drivers/disklabel/gpt.c $ROOT/src/drivers/disklabel/mbr.c"
 # The readers' result names.
-NAMES="$ROOT/bootloader/common/fat32-read.c $ROOT/bootloader/bios/fat-directory.c"
-FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT/include -I$ROOT"
+NAMES="$lumiere/fw/mp1-bootloader/fat32-read.c $lumiere/fw/mp1-bootloader/fat-directory.c"
+FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT/include -I$lumiere/fw"
 
 for cc in gcc clang; do
 	$cc $FLAGS "$ROOT/tests/boot-gpt-host-test.c" "$READER" $NAMES $KERNEL -o "$WORK/test-$cc" || fail "BUILD FAILED ($cc)"
@@ -84,40 +92,5 @@ for cc in gcc clang; do
 	mkdir -p "$WORK/run-$cc" || fail "cannot make $WORK/run-$cc"
 	timeout 1800 "$WORK/test-$cc" "$WORK/run-$cc" "$sg" "$sf" || fail "test FAILED ($cc)"
 done
-
-# The reader links into one object that needs nothing else.
-RVFLAGS="-march=rv64ima_zicsr_zifencei -mabi=lp64 -ffreestanding -Os -Wall -Wextra -Werror -I$ROOT"
-
-# Builds the reader with one compiler: NAME COMPILER...
-riscv_build() {
-	name=$1
-	shift
-	echo "== riscv64 $name =="
-	out="$WORK/riscv64-$name"
-	mkdir -p "$out"
-	"$@" $RVFLAGS -c "$READER" -o "$out/gpt-read.o" || fail "riscv64 build ($name)"
-	undefined=$(${RISCV}nm -u "$out/gpt-read.o") || fail "nm ($name)"
-	[ -z "$undefined" ] || fail "undefined symbols ($name): $undefined"
-	${RISCV}size "$out/gpt-read.o" || fail "size ($name)"
-}
-
-riscv_build gcc ${RISCV}gcc
-RVFLAGS="$RVFLAGS -mcmodel=medany -fno-pic"
-missing=""
-if [ -x "$CLANG" ]; then
-	riscv_build clang "$CLANG" --target=riscv64-unknown-elf
-else
-	missing="$missing clang ($CLANG)"
-fi
-if [ -x "$ZCC" ]; then
-	riscv_build zcc "$ZCC" --target=riscv64-unknown-zedbsd -nostdinc -isystem "$ROOT/include/libc"
-else
-	missing="$missing zcc ($ZCC)"
-fi
-
-if [ -n "$missing" ]; then
-	echo "skip: riscv64 builds not made:$missing"
-	exit 77
-fi
 
 echo PASS
