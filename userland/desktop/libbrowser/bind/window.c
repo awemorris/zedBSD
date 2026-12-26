@@ -4213,8 +4213,8 @@ bind_window_post(
 		if (status != 0)
 			goto cleanup;
 
-		/* The writer ran the page's code, which may have taken either window away. */
-		if (sender->detached || window->detached || !allowed) {
+		/* The writer ran the page's code, which may have taken the target away; a sender gone meanwhile still posted. */
+		if (window->detached || !allowed) {
 			bind_port_drop(sender, &tape);
 			goto cleanup;
 		}
