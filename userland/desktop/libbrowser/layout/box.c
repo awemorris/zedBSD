@@ -468,9 +468,11 @@ layout_build_reusing(
 {
 	int error;
 
-	/* The boxes the new tree takes leave the previous one, which must not give the painting order it kept for them. */
-	if (previous != NULL)
+	/* The boxes the new tree takes leave the previous one, which must not give the painting order or the reaches it kept for them. */
+	if (previous != NULL) {
 		previous->stack_kept = 0;
+		previous->hit_serial = 0;
+	}
 
 	/* The tree, then the index of the previous one goes. */
 	error = box_build_tree(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
@@ -1022,6 +1024,7 @@ layout_release(
 	tree->stack_count = 0;
 	tree->stack_room = 0;
 	tree->stack_kept = 0;
+	tree->hit_serial = 0;
 }
 
 /* Reads whether a style written late stops the process, once. */
@@ -1416,6 +1419,14 @@ box_linear_part(
 	const struct css_matrix *offset;
 
 	offset = box != NULL && box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+
+	/* Most styles have no transform at all, and their matrix is the identity (asked of many boxes for a point). */
+	if (style->transform_op_count == 0 && style->transform_own == 0 && offset == NULL) {
+		css_matrix_identity(matrix);
+		return 0;
+	}
+
+	/* The linear part of the transform there is. */
 	css_transform_own_matrix_moved(style, 0.0f, 0.0f, offset, matrix);
 	return fabsf(matrix->a - 1.0f) >= 1e-5f || fabsf(matrix->d - 1.0f) >= 1e-5f || fabsf(matrix->b) >= 1e-5f || fabsf(matrix->c) >= 1e-5f;
 }
@@ -5930,6 +5941,9 @@ layout_box_patch_paint(
 	int moving;
 	int stacking;
 	int error;
+
+	/* What a point can hit may move: the reaches kept for the searches are forgotten, whatever is patched. */
+	tree->hit_serial = 0;
 
 	/* Room for the functions of a new transform, before anything changes. */
 	style = box->own_style;

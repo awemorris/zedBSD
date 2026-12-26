@@ -539,6 +539,15 @@ struct layout_box {
 	struct layout_box *first_child;
 	struct layout_box *last_child;
 	struct layout_box *next;
+	/*
+	 * How far up and down a point can hit a block or anything searched with it, in the coordinates the block is painted in
+	 * (hit.c): from hit_top to above hit_bottom.  They stand while hit_serial is the tree's; hit_mapped tells that a box
+	 * above maps what is painted in it, so that a point of the page is not in those coordinates.  Blocks alone have them.
+	 */
+	layout_unit hit_top;
+	layout_unit hit_bottom;
+	uint64_t hit_serial;
+	unsigned char hit_mapped;
 	int children_inline;
 	int out_of_flow;
 	int floating;
@@ -1354,6 +1363,14 @@ struct layout_tree {
 	int stack_kept;
 	/* How many times that order was made: an order asked for again after it was forgotten takes another number. */
 	uint64_t stack_serial;
+	/*
+	 * The reaches hit.c keeps in the boxes: 0 when no point was searched since a box last moved, 1 when one was and there are
+	 * no reaches, else the number of the reaches that stand (layout_box.hit_serial), which no other tree has.
+	 */
+	uint64_t hit_serial;
+	/* How many boxes the searches looked at while hit_serial was 1, and how many the last making of the reaches walked (0: none was made). */
+	uint64_t hit_looks;
+	uint64_t hit_boxes;
 	/* The focused element while the view has its program's focus (NULL: none), which the painting shows (a list box's chosen rows); the page sets it before each painting. */
 	const struct dom_element *focused;
 	/* The slider the main button is held on (NULL: none), which the painting shows pressed; set with focused. */
