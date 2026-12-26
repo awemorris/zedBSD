@@ -2793,6 +2793,18 @@ flex_base_size(
 		item->base = resolved - sizing;
 	}
 
+	/* A stretch basis fills the definite main size less margins and frame. */
+	if (item->base < 0 &&
+	    basis->unit == CSS_UNIT_STRETCH &&
+	    available >= 0 &&
+	    !(box->height_indefinite && !row) &&
+	    (tree->measuring == 0 || (!row && box->style->height.unit == CSS_UNIT_PX))) {
+		resolved = available - item->margin_start - item->margin_end - item->frame;
+		if (resolved < 0)
+			resolved = 0;
+		item->base = resolved;
+	}
+
 	/* A definite cross size supplies the content basis through the ratio. */
 	if (item->base < 0) {
 		/* Replaced content keeps its separate intrinsic sizing path. */
@@ -2847,7 +2859,8 @@ flex_base_size(
 
 	/* An explicit content basis ignores the non-replaced preferred main size. */
 	if (item->base < 0 &&
-	    (basis->unit == CSS_UNIT_CONTENT || (basis == &own->flex_basis && css_length_relative(basis))) &&
+	    (basis->unit == CSS_UNIT_CONTENT ||
+	     (basis == &own->flex_basis && (css_length_relative(basis) || basis->unit == CSS_UNIT_STRETCH))) &&
 	    (!child->replaced || layout_replaced_is_canvas(child))) {
 		error = flex_content_basis(tree, box, child, row, &item->base);
 		if (error != 0)
@@ -2866,7 +2879,7 @@ flex_base_size(
 			 * of the item takes it), but a button is no narrower than its text.
 			 */
 			given = own->width;
-			if (cyclic && css_length_relative(&given) && !layout_replaced_compressible(child))
+			if (cyclic && (css_length_relative(&given) || given.unit == CSS_UNIT_STRETCH) && !layout_replaced_compressible(child))
 				own->width.unit = CSS_UNIT_AUTO;
 			error = layout_block(tree, child, box->width);
 			own->width = given;
@@ -2936,8 +2949,13 @@ flex_base_size(
 	/* Resolves the main-axis limits after the unconstrained base is measured. */
 	if (row) {
 		/* An explicit width minimum limits the eventual hypothetical size. */
-		if (own->min_width.unit == CSS_UNIT_PX || (css_length_relative(&own->min_width) && !cyclic))
+		if (own->min_width.unit == CSS_UNIT_PX || (css_length_relative(&own->min_width) && !cyclic)) {
 			item->minimum = flex_length(&own->min_width, box->width) - sizing;
+		} else if (own->min_width.unit == CSS_UNIT_STRETCH && available >= 0 && !cyclic) {
+			item->minimum = available - item->margin_start - item->margin_end - item->frame;
+			if (item->minimum < 0)
+				item->minimum = 0;
+		}
 
 		/* A keyword minimum is the width it stands for (fit-content: the room, within the two; as narrow as the content goes without one). */
 		if (own->min_width.unit == CSS_UNIT_MAX_CONTENT) {
@@ -2960,6 +2978,10 @@ flex_base_size(
 		if (own->max_width.unit == CSS_UNIT_PX ||
 		    (css_length_relative(&own->max_width) && (!cyclic || (box->width == 0 && layout_replaced_compressible(child))))) {
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;
+			if (item->maximum < 0)
+				item->maximum = 0;
+		} else if (own->max_width.unit == CSS_UNIT_STRETCH && available >= 0 && !cyclic) {
+			item->maximum = available - item->margin_start - item->margin_end - item->frame;
 			if (item->maximum < 0)
 				item->maximum = 0;
 		}
@@ -2985,13 +3007,22 @@ flex_base_size(
 	} else {
 		/* Explicit height limits apply on a column main axis (percentages of a definite height). */
 		if (own->min_height.unit == CSS_UNIT_PX ||
-		    (css_length_relative(&own->min_height) && available >= 0))
+		    (css_length_relative(&own->min_height) && available >= 0)) {
 			item->minimum = flex_length(&own->min_height, available) - sizing;
+		} else if (own->min_height.unit == CSS_UNIT_STRETCH && available >= 0 && !box->height_indefinite) {
+			item->minimum = available - item->margin_start - item->margin_end - item->frame;
+			if (item->minimum < 0)
+				item->minimum = 0;
+		}
 
 		/* A finite height maximum is independent of the measured base (one the frame exceeds leaves no content, not no limit). */
 		if (own->max_height.unit == CSS_UNIT_PX ||
 		    (css_length_relative(&own->max_height) && available >= 0)) {
 			item->maximum = flex_length(&own->max_height, available) - sizing;
+			if (item->maximum < 0)
+				item->maximum = 0;
+		} else if (own->max_height.unit == CSS_UNIT_STRETCH && available >= 0 && !box->height_indefinite) {
+			item->maximum = available - item->margin_start - item->margin_end - item->frame;
 			if (item->maximum < 0)
 				item->maximum = 0;
 		}
@@ -3506,7 +3537,10 @@ flex_own_height(
 		return style->width.unit == CSS_UNIT_AUTO;
 
 	/* A width that is neither its content's nor the column's. */
-	if (style->width.unit != CSS_UNIT_AUTO && style->width.unit != CSS_UNIT_MAX_CONTENT && style->width.unit != CSS_UNIT_FIT_CONTENT)
+	if (style->width.unit != CSS_UNIT_AUTO &&
+	    style->width.unit != CSS_UNIT_MAX_CONTENT &&
+	    style->width.unit != CSS_UNIT_FIT_CONTENT &&
+	    style->width.unit != CSS_UNIT_STRETCH)
 		return 0;
 
 	/* A ratio with a height to work from. */
@@ -3542,8 +3576,29 @@ flex_ratio_cross_length(
 	int unit;
 	int error;
 
-	/* Any other length, any of a picture, and any of an item of another writing mode, whose width is not its content's inline size. */
+	/* A stretch cross size resolves against a definite cross basis. */
 	unit = length->unit;
+	if (unit == CSS_UNIT_STRETCH) {
+		if (basis < 0 || (!row && tree->measuring != 0 && container->style->width.unit != CSS_UNIT_PX)) {
+			*size = -1;
+			return 0;
+		}
+		if (row) {
+			frame = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+			most = basis - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
+		} else {
+			frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+			most = basis - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
+		}
+		if (most < 0)
+			most = 0;
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			most += frame;
+		*size = most;
+		return 0;
+	}
+
+	/* Any other length, any of a picture, and any of an item of another writing mode, whose width is not its content's inline size. */
 	keyword = layout_length_keyword(length);
 	if (row || child->replaced || child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || !keyword) {
 		*size = flex_ratio_definite_length(length, basis);
@@ -5065,6 +5120,7 @@ flex_relay_cross_item(
 	struct flex_pack after;
 	int align;
 	int stretched;
+	int limit_only;
 	int same;
 	int error;
 
@@ -5074,12 +5130,15 @@ flex_relay_cross_item(
 	frame = child->border[CSS_TOP] + child->padding[CSS_TOP] +
 	    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
-	/* A definite percentage, or an automatic cross size stretched to the line. */
+	/* A definite percentage, a stretch cross size, an automatic cross size stretched to the line, or a stretch cross limit. */
 	stretched = 0;
+	limit_only = 0;
 	if (css_length_relative(&child->style->height) && percentage_basis >= 0) {
 		height = flex_length(&child->style->height, percentage_basis);
 		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			height -= frame;
+	} else if (child->style->height.unit == CSS_UNIT_STRETCH) {
+		height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 	} else if (child->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		/* An auto margin across takes the free space instead: the item is not stretched. */
 		if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
@@ -5118,15 +5177,25 @@ flex_relay_cross_item(
 				}
 			}
 		}
+	} else if (child->style->min_height.unit == CSS_UNIT_STRETCH ||
+	    child->style->max_height.unit == CSS_UNIT_STRETCH) {
+		limit_only = 1;
+		height = child->height;
 	} else {
 		return 0;
 	}
 
-	/* Its maximum and then its minimum hold it (a percentage only of the container's definite height). */
+	/* Its maximum and then its minimum hold it (percentages only of a definite container height; stretch against the line). */
 	if (child->style->max_height.unit == CSS_UNIT_PX || (percentage_basis >= 0 && css_length_relative(&child->style->max_height))) {
 		limit = flex_length(&child->style->max_height, percentage_basis);
 		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
+		if (height > limit)
+			height = limit;
+	} else if (child->style->max_height.unit == CSS_UNIT_STRETCH) {
+		limit = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
+		if (limit < 0)
+			limit = 0;
 		if (height > limit)
 			height = limit;
 	}
@@ -5136,11 +5205,21 @@ flex_relay_cross_item(
 			limit -= frame;
 		if (height < limit)
 			height = limit;
+	} else if (child->style->min_height.unit == CSS_UNIT_STRETCH) {
+		limit = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
+		if (limit < 0)
+			limit = 0;
+		if (height < limit)
+			height = limit;
 	}
 
 	/* No cross size is negative. */
 	if (height < 0)
 		height = 0;
+
+	/* A stretch cross limit that leaves the first-pass height unchanged needs no second layout. */
+	if (limit_only && height == child->height)
+		return 0;
 
 	/*
 	 * An item stretched to the height it already has, that was last laid out as it is now (its record holds)

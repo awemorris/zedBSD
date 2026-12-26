@@ -5141,12 +5141,23 @@ grid_relay_item(
 		content = layout_length_percent(height, &item->style->height);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
+	} else if (item->style->height.unit == CSS_UNIT_STRETCH) {
+		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
 	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
-	} else if ((item->style->height.unit == CSS_UNIT_PX ||
+	} else if (((item->style->height.unit == CSS_UNIT_PX ||
 	    (item->style->height.unit == CSS_UNIT_AUTO && !item->replaced)) &&
-	    (css_length_relative(&item->style->min_height) || css_length_relative(&item->style->max_height))) {
-		/* The content's height, once a limit that is a percentage of the area changes it. */
+	    (css_length_relative(&item->style->min_height) ||
+	     css_length_relative(&item->style->max_height) ||
+	     item->style->min_height.unit == CSS_UNIT_STRETCH ||
+	     item->style->max_height.unit == CSS_UNIT_STRETCH)) ||
+	    ((item->style->height.unit == CSS_UNIT_MIN_CONTENT ||
+	     item->style->height.unit == CSS_UNIT_MAX_CONTENT ||
+	     item->style->height.unit == CSS_UNIT_FIT_CONTENT) &&
+	    !item->replaced &&
+	    (item->style->min_height.unit == CSS_UNIT_STRETCH ||
+	     item->style->max_height.unit == CSS_UNIT_STRETCH))) {
+		/* The content's height, once a limit that is a percentage or stretch of the area changes it. */
 		content = grid_clamp_height(item, item->height, height, frame);
 		if (content == item->height)
 			return 0;
@@ -5161,8 +5172,8 @@ grid_relay_item(
 		if (nested)
 			return 0;
 
-		/* A height that was auto is set to the limit for the second layout. */
-		limited = item->style->height.unit == CSS_UNIT_AUTO;
+		/* A height that was auto or an intrinsic keyword is held by its limits for the second layout. */
+		limited = item->style->height.unit != CSS_UNIT_PX;
 	} else {
 		return 0;
 	}
@@ -5464,7 +5475,7 @@ grid_clamp_height(
 {
 	layout_unit limit;
 
-	/* The maximum, a length or a percentage of the area. */
+	/* The maximum, a length, percentage or stretch of the area. */
 	if (item->style->max_height.unit == CSS_UNIT_PX || css_length_relative(&item->style->max_height)) {
 		if (item->style->max_height.unit == CSS_UNIT_PX)
 			limit = layout_from_px(item->style->max_height.value);
@@ -5472,6 +5483,12 @@ grid_clamp_height(
 			limit = layout_length_percent(area, &item->style->max_height);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
+		if (limit < 0)
+			limit = 0;
+		if (content > limit)
+			content = limit;
+	} else if (item->style->max_height.unit == CSS_UNIT_STRETCH) {
+		limit = area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
 		if (limit < 0)
 			limit = 0;
 		if (content > limit)
@@ -5486,6 +5503,12 @@ grid_clamp_height(
 			limit = layout_length_percent(area, &item->style->min_height);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
+		if (limit > content)
+			content = limit;
+	} else if (item->style->min_height.unit == CSS_UNIT_STRETCH) {
+		limit = area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+		if (limit < 0)
+			limit = 0;
 		if (limit > content)
 			content = limit;
 	}

@@ -227,7 +227,7 @@ static int position_height_carried(const struct layout_box *child, layout_unit *
 static layout_unit position_sizing_height(const struct layout_box *box, layout_unit basis);
 static layout_unit position_content_height(const struct layout_box *box, layout_unit basis);
 static layout_unit position_ancestor_height(const struct layout_box *box);
-static layout_unit position_height(const struct css_length *length, layout_unit basis);
+static layout_unit position_height(const struct layout_box *box, const struct css_length *length, layout_unit basis);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static void position_min_content_under(const struct layout_tree *tree, struct layout_box *box);
 static int position_min_content_kept(const struct layout_tree *tree, struct layout_box *box);
@@ -660,9 +660,9 @@ layout_shrink_to_fit(
 		return error;
 	}
 
-	/* A percentage is indefinite while an ancestor's intrinsic width is being measured. */
+	/* A percentage or stretch width is indefinite while an ancestor's intrinsic width is being measured. */
 	width = box->style->width;
-	indefinite_percentage = tree->measuring != 0 && css_length_relative(&width);
+	indefinite_percentage = tree->measuring != 0 && (css_length_relative(&width) || width.unit == CSS_UNIT_STRETCH);
 	if (width.unit != CSS_UNIT_AUTO && !indefinite_percentage) {
 		error = layout_block(tree, box, room);
 		return error;
@@ -1224,7 +1224,7 @@ layout_carried_width(
 		return 0;
 
 	/* The height of the box that box-sizing names. */
-	height = position_sizing_height(box, tree->containing_height_definite ? tree->containing_height : -1);
+	height = position_sizing_height(box, (tree->containing_height_definite && (box->style->height.unit != CSS_UNIT_STRETCH || tree->in_columns == 0)) ? tree->containing_height : -1);
 	if (height < 0)
 		return 0;
 
@@ -1280,13 +1280,13 @@ position_carried_limits(
 		return width;
 
 	/* The maximum, then the minimum, which wins. */
-	height = position_height(&style->max_height, basis);
+	height = position_height(box, &style->max_height, basis);
 	if (height >= 0) {
 		limit = position_carry(box, frame, upright, height);
 		if (width > limit)
 			width = limit;
 	}
-	height = position_height(&style->min_height, basis);
+	height = position_height(box, &style->min_height, basis);
 	if (height >= 0) {
 		limit = position_carry(box, frame, upright, height);
 		if (width < limit)
@@ -1714,8 +1714,8 @@ position_ancestor_height(
 		return height;
 	}
 
-	/* A percentage height resolves only against a definite ancestor content height. */
-	if (css_length_relative(&box->style->height)) {
+	/* A percentage or stretch height resolves only against a definite ancestor content height. */
+	if (css_length_relative(&box->style->height) || box->style->height.unit == CSS_UNIT_STRETCH) {
 		basis = position_ancestor_height(box->parent);
 		if (basis < 0)
 			return -1;
@@ -1746,15 +1746,15 @@ position_sizing_height(
 	/* A height that depends on the content is not definite. */
 	if (box->height_indefinite)
 		return -1;
-	height = position_height(&box->style->height, basis);
+	height = position_height(box, &box->style->height, basis);
 	if (height < 0)
 		return -1;
 
 	/* The maximum, then the minimum, which wins. */
-	limit = position_height(&box->style->max_height, basis);
+	limit = position_height(box, &box->style->max_height, basis);
 	if (limit >= 0 && height > limit)
 		height = limit;
-	limit = position_height(&box->style->min_height, basis);
+	limit = position_height(box, &box->style->min_height, basis);
 	if (limit >= 0 && height < limit)
 		height = limit;
 
@@ -1762,9 +1762,10 @@ position_sizing_height(
 	return height;
 }
 
-/* Finds a height given in pixels, or as a percentage of a definite one (basis, or -1 when there is none); -1 for any other. */
+/* Finds a height given in pixels, or as a percentage or stretch of a definite one (basis, or -1 when there is none); -1 for any other. */
 static layout_unit
 position_height(
+	const struct layout_box *box,
 	const struct css_length *length,
 	layout_unit basis)
 {
@@ -1773,6 +1774,14 @@ position_height(
 	/* Pixels. */
 	if (length->unit == CSS_UNIT_PX) {
 		height = layout_from_px(length->value);
+		return height;
+	}
+
+	/* A stretch height against a definite basis. */
+	if (length->unit == CSS_UNIT_STRETCH && basis >= 0) {
+		height = layout_stretch_height(box, basis);
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			height += box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		return height;
 	}
 
@@ -2638,7 +2647,9 @@ position_block_width(
 
 	/* The content: the width the child was given, or measured (unless its ratio gave the width from its height) and limited. */
 	width = child->width;
-	if (child->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&child->style->width)) {
+	if (child->style->width.unit == CSS_UNIT_AUTO ||
+	    css_length_relative(&child->style->width) ||
+	    child->style->width.unit == CSS_UNIT_STRETCH) {
 		carried = position_height_carried(child, &width);
 		if (!carried) {
 			width = position_measured_width(child, narrow, before, depth + 1);
@@ -2875,10 +2886,13 @@ position_float_border(
 	layout_unit width;
 	layout_unit frame;
 
-	/* A float no percentage of the width being measured sized is as wide as it was laid out. */
+	/* A float no percentage or stretch of the width being measured sized is as wide as it was laid out. */
 	if (!css_length_relative(&child->style->width) &&
 	    !css_length_relative(&child->style->min_width) &&
-	    !css_length_relative(&child->style->max_width)) {
+	    !css_length_relative(&child->style->max_width) &&
+	    child->style->width.unit != CSS_UNIT_STRETCH &&
+	    child->style->min_width.unit != CSS_UNIT_STRETCH &&
+	    child->style->max_width.unit != CSS_UNIT_STRETCH) {
 		width = position_sum(child->width, position_frame(child));
 		return width;
 	}
@@ -3728,8 +3742,11 @@ position_place_once(
 	layout_unit frame_width;
 	layout_unit frame_height;
 	layout_unit bound;
+	layout_unit imcb_height;
+	layout_unit stretch_height;
 	int width_converted;
 	int height_converted;
+	int stretch_height_converted;
 	int saved_sizing;
 	int saved_width_sizing;
 	struct css_length saved_width;
@@ -3888,6 +3905,30 @@ position_place_once(
 		room -= left;
 	if (has_right)
 		room -= right;
+	imcb_height = area_height;
+	if (has_top)
+		imcb_height -= top;
+	if (has_bottom)
+		imcb_height -= bottom;
+
+	/* Both vertical sides auto: available height runs from the static position to the far edge, or symmetrically around a center. */
+	if (!has_top && !has_bottom) {
+		if (box->static_y_align == CSS_ALIGN_END ||
+		    box->static_y_align == CSS_ALIGN_SELF_END) {
+			imcb_height = box->static_y + box->static_y_area_height - area_top;
+		} else if (box->static_y_align == CSS_ALIGN_CENTER) {
+			content = box->static_y + box->static_y_area_height / 2;
+			imcb_height = 2 * (content - area_top);
+			if (imcb_height > 2 * (area_top + area_height - content))
+				imcb_height = 2 * (area_top + area_height - content);
+		} else {
+			imcb_height = area_top + area_height - box->static_y;
+		}
+	}
+
+	/* A static position past the containing block's far vertical side leaves nothing. */
+	if (imcb_height < 0)
+		imcb_height = 0;
 
 	/* Both sides auto: the box has what its containing block leaves from its static position on, away from the side it stands at (or evenly around a center).  static_x_align_from_right says that its alignment puts it against its area's right edge, which it grows to the left of. */
 	if (!has_left && !has_right && (box->static_x_align == CSS_ALIGN_AUTO || box->static_x_align_from_right)) {
@@ -3950,6 +3991,41 @@ position_place_once(
 		aligned_y = has_top && has_bottom && position_self_aligned(own->align_self);
 	}
 
+	/* Vertical stretch sizes resolve against the inset-modified containing block height. */
+	saved_style_height = own->height;
+	saved_orthogonal_height = own->height;
+	saved_sizing = own->box_sizing;
+	saved_min_height = own->min_height;
+	saved_max_height = own->max_height;
+	stretch_height_converted = 0;
+	if (own->height.unit == CSS_UNIT_STRETCH ||
+	    own->min_height.unit == CSS_UNIT_STRETCH ||
+	    own->max_height.unit == CSS_UNIT_STRETCH) {
+		stretch_height_converted = 1;
+		layout_box_model(box, area_width);
+		frame_height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		stretch_height = imcb_height - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] - frame_height;
+		if (stretch_height < 0)
+			stretch_height = 0;
+		if (saved_sizing == CSS_BOX_SIZING_BORDER)
+			stretch_height += frame_height;
+		if (own->height.unit == CSS_UNIT_STRETCH) {
+			own->height.unit = CSS_UNIT_PX;
+			own->height.value = layout_to_px(stretch_height);
+			own->height.offset = 0;
+		}
+		if (own->min_height.unit == CSS_UNIT_STRETCH) {
+			own->min_height.unit = CSS_UNIT_PX;
+			own->min_height.value = layout_to_px(stretch_height);
+			own->min_height.offset = 0;
+		}
+		if (own->max_height.unit == CSS_UNIT_STRETCH) {
+			own->max_height.unit = CSS_UNIT_PX;
+			own->max_height.value = layout_to_px(stretch_height);
+			own->max_height.offset = 0;
+		}
+	}
+
 	/* An auto height fills the room between a top and a bottom, unless it is aligned, a picture's, or made by an aspect-ratio from a width that is known. */
 	fills_y = own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !aligned_y &&
 	    (!box->replaced || box->control != DOM_CONTROL_NONE);
@@ -3961,11 +4037,6 @@ position_place_once(
 	 * A box of an auto height between a top and a bottom has a definite height, the room between them (less its
 	 * max-height and more its min-height), for the percentage heights of its children.
 	 */
-	saved_style_height = own->height;
-	saved_orthogonal_height = own->height;
-	saved_sizing = own->box_sizing;
-	saved_min_height = own->min_height;
-	saved_max_height = own->max_height;
 	width_converted = 0;
 	height_converted = 0;
 	if (fills_y &&
@@ -4086,7 +4157,7 @@ position_place_once(
 		own->min_width = saved_box_min_width;
 		own->max_width = saved_box_max_width;
 	}
-	if (height_converted) {
+	if (height_converted || stretch_height_converted) {
 		own->min_height = saved_min_height;
 		own->max_height = saved_max_height;
 	}

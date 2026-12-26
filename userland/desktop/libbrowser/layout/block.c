@@ -237,6 +237,7 @@ layout_block_beside(
 	int own_context;
 	int intrinsic;
 	int height_definite;
+	int stretch_height_definite;
 	int saved_height_definite;
 	int limits_written;
 	int wanted;
@@ -387,14 +388,18 @@ layout_block_beside(
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
-	/* A pixel height is definite; a percentage is definite only when its containing block's height is. */
+	/* A pixel height is definite; a percentage or stretch is definite only when its containing block's height is. */
 	height_definite = 0;
 	specified_height = 0;
+	stretch_height_definite = tree->containing_height_definite && tree->in_columns == 0;
 	if (box->style->height.unit == CSS_UNIT_PX) {
 		specified_height = layout_from_px(box->style->height.value);
 		height_definite = 1;
 	} else if (css_length_relative(&box->style->height) && tree->containing_height_definite) {
 		specified_height = layout_length_percent(tree->containing_height, &box->style->height);
+		height_definite = 1;
+	} else if (box->style->height.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		specified_height = layout_stretch_height(box, tree->containing_height) + sizing;
 		height_definite = 1;
 	}
 
@@ -434,6 +439,8 @@ layout_block_beside(
 			bound = layout_from_px(box->style->max_height.value);
 		else if (css_length_relative(&box->style->max_height) && tree->containing_height_definite)
 			bound = layout_length_percent(tree->containing_height, &box->style->max_height);
+		else if (box->style->max_height.unit == CSS_UNIT_STRETCH && stretch_height_definite)
+			bound = layout_stretch_height(box, tree->containing_height) + sizing;
 		if (bound >= 0 && specified_height > bound)
 			specified_height = bound;
 		bound = -1;
@@ -441,6 +448,8 @@ layout_block_beside(
 			bound = layout_from_px(box->style->min_height.value);
 		else if (css_length_relative(&box->style->min_height) && tree->containing_height_definite)
 			bound = layout_length_percent(tree->containing_height, &box->style->min_height);
+		else if (box->style->min_height.unit == CSS_UNIT_STRETCH && stretch_height_definite)
+			bound = layout_stretch_height(box, tree->containing_height) + sizing;
 		if (bound >= 0 && specified_height < bound)
 			specified_height = bound;
 		height = specified_height - sizing;
@@ -468,9 +477,16 @@ layout_block_beside(
 	    (box->style->flex_wrap == CSS_FLEX_NOWRAP || box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE))
 		limits_written = 1;
 	if (height_definite || !tree->containing_height_definite ||
-	    (!css_length_relative(&box->style->min_height) && !css_length_relative(&box->style->max_height)))
+	    (!css_length_relative(&box->style->min_height) &&
+	     !css_length_relative(&box->style->max_height) &&
+	     !(stretch_height_definite &&
+	       (box->style->min_height.unit == CSS_UNIT_STRETCH || box->style->max_height.unit == CSS_UNIT_STRETCH))))
 		limits_written = 0;
-	if (css_length_relative(&box->style->height) || limits_written) {
+	if (!height_definite && stretch_height_definite &&
+	    (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    box->style->min_height.unit == CSS_UNIT_STRETCH)
+		limits_written = 1;
+	if (css_length_relative(&box->style->height) || box->style->height.unit == CSS_UNIT_STRETCH || limits_written) {
 		written = layout_style_w(tree, box);
 		if (written == NULL)
 			return ENOMEM;
@@ -485,29 +501,37 @@ layout_block_beside(
 		tree->containing_height_definite = height_definite && !box->height_indefinite;
 	}
 
-	/* Descendants see a resolved percentage as pixels, or an indefinite percentage as auto. */
+	/* Descendants see a resolved percentage or stretch height as pixels, or an indefinite one as auto. */
 	saved_style_height = box->style->height;
-	if (height_definite && css_length_relative(&saved_style_height)) {
+	if (height_definite && (css_length_relative(&saved_style_height) || saved_style_height.unit == CSS_UNIT_STRETCH)) {
 		written->height.unit = CSS_UNIT_PX;
 		written->height.value = layout_to_px(specified_height + sizing);
 		written->height.offset = 0;
-	} else if (!height_definite && css_length_relative(&saved_style_height)) {
+	} else if (!height_definite && (css_length_relative(&saved_style_height) || saved_style_height.unit == CSS_UNIT_STRETCH)) {
 		written->height.unit = CSS_UNIT_AUTO;
 		written->height.value = 0;
 		written->height.offset = 0;
 	}
 
-	/* So do those of a flex or grid container of an auto height. */
+	/* So do those of a flex, grid or table container of an auto height. */
 	saved_style_minimum = box->style->min_height;
 	saved_style_maximum = box->style->max_height;
 	if (limits_written && css_length_relative(&saved_style_minimum)) {
 		written->min_height.unit = CSS_UNIT_PX;
 		written->min_height.value = layout_to_px(block_resolve(&saved_style_minimum, saved_containing_height));
 		written->min_height.offset = 0;
+	} else if (limits_written && saved_style_minimum.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		written->min_height.unit = CSS_UNIT_PX;
+		written->min_height.value = layout_to_px(layout_stretch_height(box, saved_containing_height) + sizing);
+		written->min_height.offset = 0;
 	}
 	if (limits_written && css_length_relative(&saved_style_maximum)) {
 		written->max_height.unit = CSS_UNIT_PX;
 		written->max_height.value = layout_to_px(block_resolve(&saved_style_maximum, saved_containing_height));
+		written->max_height.offset = 0;
+	} else if (limits_written && saved_style_maximum.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		written->max_height.unit = CSS_UNIT_PX;
+		written->max_height.value = layout_to_px(layout_stretch_height(box, saved_containing_height) + sizing);
 		written->max_height.offset = 0;
 	}
 
@@ -640,6 +664,10 @@ layout_block_beside(
 			height = 0;
 		if (box->height > height)
 			box->height = height;
+	} else if (box->style->max_height.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		height = layout_stretch_height(box, saved_containing_height);
+		if (box->height > height)
+			box->height = height;
 	}
 
 	/* min-height raises a shorter box, including one lowered by a smaller max-height. */
@@ -649,6 +677,10 @@ layout_block_beside(
 		if (css_length_relative(&box->style->min_height))
 			basis = saved_containing_height;
 		height = block_resolve(&box->style->min_height, basis) - sizing;
+		if (box->height < height)
+			box->height = height;
+	} else if (box->style->min_height.unit == CSS_UNIT_STRETCH && stretch_height_definite) {
+		height = layout_stretch_height(box, saved_containing_height);
 		if (box->height < height)
 			box->height = height;
 	}
@@ -1501,6 +1533,72 @@ block_columns(
 }
 
 /*
+ * Resolves a stretch content width within a definite available room.
+ *
+ * Margins, borders and paddings are subtracted regardless of box-sizing, and
+ * the resulting content width is clamped to zero.
+ */
+layout_unit
+layout_stretch_width(
+	const struct layout_box *box,
+	layout_unit room)
+{
+	layout_unit frame;
+	layout_unit width;
+
+	/* Subtracts the horizontal frame and margins from the available room. */
+	frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
+	if (width < 0)
+		width = 0;
+
+	/* Succeeded: reports the non-negative content width. */
+	return width;
+}
+
+/*
+ * Resolves a stretch content height within a definite containing height.
+ *
+ * Vertical margins that collapse through a non-BFC parent's borderless,
+ * paddingless edge are not subtracted from the containing height.
+ */
+layout_unit
+layout_stretch_height(
+	const struct layout_box *box,
+	layout_unit containing_height)
+{
+	layout_unit margin_top;
+	layout_unit margin_bottom;
+	layout_unit frame;
+	layout_unit height;
+	int parent_bfc;
+
+	/* Starts from the box's resolved vertical margins. */
+	margin_top = box->margin[CSS_TOP];
+	margin_bottom = box->margin[CSS_BOTTOM];
+
+	/* Excludes vertical margins that collapse with a non-BFC parent's edges. */
+	if (!box->out_of_flow && box->floating == CSS_FLOAT_NONE && !box->atomic && box->parent != NULL) {
+		parent_bfc = layout_owns_context(box->parent);
+		if (!parent_bfc) {
+			if (box->parent->border[CSS_TOP] == 0 && box->parent->padding[CSS_TOP] == 0)
+				margin_top = 0;
+			if (box->parent->border[CSS_BOTTOM] == 0 && box->parent->padding[CSS_BOTTOM] == 0)
+				margin_bottom = 0;
+		}
+	}
+
+	/* Subtracts the vertical frame and remaining margins, clamping at zero. */
+	frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	height = containing_height - margin_top - margin_bottom - frame;
+	if (height < 0)
+		height = 0;
+
+	/* Succeeded: reports the non-negative content height. */
+	return height;
+}
+
+/*
  * Tells whether a box starts a block formatting context of its own (the root,
  * floats, boxes out of the flow, clipping boxes, inline blocks, cells, flex).
  */
@@ -1672,7 +1770,8 @@ block_width(
 
 	/* An auto width fills the containing block, unless an aspect-ratio makes it from a definite height. */
 	carried = 0;
-	if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width)))
+	if (box->style->width.unit == CSS_UNIT_AUTO ||
+	    (cyclic && (css_length_relative(&box->style->width) || box->style->width.unit == CSS_UNIT_STRETCH)))
 		carried = layout_carried_width(tree, box, &width);
 	if (carried) {
 		/* The ratio's width of the content, raised to the content's narrowest. */
@@ -1690,7 +1789,10 @@ block_width(
 		} else {
 			width = (layout_unit)((float)ratio_height * box->style->aspect_ratio) - sizing;
 		}
-	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
+	} else if (box->style->width.unit == CSS_UNIT_STRETCH && !cyclic) {
+		width = layout_stretch_width(box, room);
+	} else if (box->style->width.unit == CSS_UNIT_AUTO ||
+	    (cyclic && (css_length_relative(&box->style->width) || box->style->width.unit == CSS_UNIT_STRETCH))) {
 		width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
 	} else {
 		width = block_resolve(&box->style->width, containing_width) - sizing;
@@ -1701,10 +1803,18 @@ block_width(
 		limit = block_resolve(&box->style->max_width, containing_width) - sizing;
 		if (width > limit)
 			width = limit;
+	} else if (!unlimited && box->style->max_width.unit == CSS_UNIT_STRETCH && !cyclic) {
+		limit = layout_stretch_width(box, room);
+		if (width > limit)
+			width = limit;
 	}
 
 	/* min-width wins over max-width, and no width is negative. */
-	limit = block_resolve(&box->style->min_width, cyclic ? 0 : containing_width) - sizing;
+	if (box->style->min_width.unit == CSS_UNIT_STRETCH) {
+		limit = cyclic ? 0 : layout_stretch_width(box, room);
+	} else {
+		limit = block_resolve(&box->style->min_width, cyclic ? 0 : containing_width) - sizing;
+	}
 	if (width < limit)
 		width = limit;
 	if (width < 0)

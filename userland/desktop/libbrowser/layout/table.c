@@ -289,19 +289,25 @@ layout_table(
 			min_limit -= frame;
 		if (min_limit < 0)
 			min_limit = 0;
+		if (box->style->min_width.unit == CSS_UNIT_STRETCH && containing_width < LAYOUT_MEASURE_ROOM)
+			min_limit = layout_stretch_width(box, containing_width);
 
 		/* An auto table is as wide as it wants (at most the room), and never narrower than its min-width, columns' least or captions'. */
 		box->grid_content = table_wanted(&state, spacing, sum_most);
 		if (box->grid_content < caption_least)
 			box->grid_content = caption_least;
 		used = box->width;
-		if (box->style->width.unit == CSS_UNIT_AUTO && used > box->grid_content)
+		if ((box->style->width.unit == CSS_UNIT_AUTO ||
+		     (box->style->width.unit == CSS_UNIT_STRETCH && containing_width >= LAYOUT_MEASURE_ROOM)) &&
+		    used > box->grid_content)
 			used = box->grid_content;
 		if (used < min_limit)
 			used = min_limit;
 		if (used < sum_least)
 			used = sum_least;
-		if (box->style->width.unit == CSS_UNIT_AUTO && used < caption_least && caption_least <= box->width)
+		if ((box->style->width.unit == CSS_UNIT_AUTO ||
+		     (box->style->width.unit == CSS_UNIT_STRETCH && containing_width >= LAYOUT_MEASURE_ROOM)) &&
+		    used < caption_least && caption_least <= box->width)
 			used = caption_least;
 
 		/*
@@ -309,7 +315,9 @@ layout_table(
 		 * left to it: its wants in a room wide enough (its max-content width),
 		 * its columns' and captions' least in no room (its min-content width).
 		 */
-		if (box->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&box->style->width)) {
+		if (box->style->width.unit == CSS_UNIT_AUTO ||
+		    css_length_relative(&box->style->width) ||
+		    box->style->width.unit == CSS_UNIT_STRETCH) {
 			if (box->width < box->grid_content)
 				box->grid_content = box->width;
 			if (box->grid_content < sum_least)

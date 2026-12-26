@@ -8579,6 +8579,9 @@ computed_length(
 	case CSS_UNIT_CONTENT:
 		error = computed_ascii("content", out);
 		break;
+	case CSS_UNIT_STRETCH:
+		error = computed_ascii("stretch", out);
+		break;
 	default:
 		error = computed_ascii("fit-content", out);
 		break;
