@@ -140,15 +140,15 @@ extern void __stdlib_fork_parent(void) __attribute__((weak));
 extern void __stdlib_fork_child(void) __attribute__((weak));
 extern void __account_thread_exit(void) __attribute__((weak));
 extern unsigned __libc_threads_created(void) __attribute__((weak));
-extern void __random_fork_lock(void) __attribute__((weak));
-extern void __random_fork_unlock(void) __attribute__((weak));
-extern void __random48_fork_lock(void) __attribute__((weak));
-extern void __random48_fork_unlock(void) __attribute__((weak));
-extern void __locale_fork_lock(void) __attribute__((weak));
-extern void __locale_fork_unlock(void) __attribute__((weak));
-extern void __resolver_fork_lock(void) __attribute__((weak));
-extern void __resolver_fork_unlock(void) __attribute__((weak));
-extern void __resolver_fork_child(void) __attribute__((weak));
+static void __random_fork_lock(void) { }
+static void __random_fork_unlock(void) { }
+static void __random48_fork_lock(void) { }
+static void __random48_fork_unlock(void) { }
+static void __locale_fork_lock(void) { }
+static void __locale_fork_unlock(void) { }
+static void __resolver_fork_lock(void) { }
+static void __resolver_fork_unlock(void) { }
+static void __resolver_fork_child(void) { }
 
 int zed_create(unsigned long *result, const struct zed_attributes *attributes, void *(*start)(void *), void *argument);
 void zed_thread_exit(void *value) __attribute__((__noreturn__));
