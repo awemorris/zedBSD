@@ -5120,6 +5120,7 @@ flex_relay_cross_item(
 	struct flex_pack after;
 	int align;
 	int stretched;
+	int limit_only;
 	int same;
 	int error;
 
@@ -5129,13 +5130,14 @@ flex_relay_cross_item(
 	frame = child->border[CSS_TOP] + child->padding[CSS_TOP] +
 	    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
-	/* A definite percentage, a stretch cross size, or an automatic cross size stretched to the line. */
+	/* A definite percentage, a stretch cross size, an automatic cross size stretched to the line, or a stretch cross limit. */
 	stretched = 0;
+	limit_only = 0;
 	if (css_length_relative(&child->style->height) && percentage_basis >= 0) {
 		height = flex_length(&child->style->height, percentage_basis);
 		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			height -= frame;
-	} else if (child->style->height.unit == CSS_UNIT_STRETCH && percentage_basis >= 0) {
+	} else if (child->style->height.unit == CSS_UNIT_STRETCH) {
 		height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 	} else if (child->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		/* An auto margin across takes the free space instead: the item is not stretched. */
@@ -5175,18 +5177,22 @@ flex_relay_cross_item(
 				}
 			}
 		}
+	} else if (child->style->min_height.unit == CSS_UNIT_STRETCH ||
+	    child->style->max_height.unit == CSS_UNIT_STRETCH) {
+		limit_only = 1;
+		height = child->height;
 	} else {
 		return 0;
 	}
 
-	/* Its maximum and then its minimum hold it (a percentage or stretch only of the container's definite height). */
+	/* Its maximum and then its minimum hold it (percentages only of a definite container height; stretch against the line). */
 	if (child->style->max_height.unit == CSS_UNIT_PX || (percentage_basis >= 0 && css_length_relative(&child->style->max_height))) {
 		limit = flex_length(&child->style->max_height, percentage_basis);
 		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
 		if (height > limit)
 			height = limit;
-	} else if (child->style->max_height.unit == CSS_UNIT_STRETCH && percentage_basis >= 0) {
+	} else if (child->style->max_height.unit == CSS_UNIT_STRETCH) {
 		limit = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 		if (limit < 0)
 			limit = 0;
@@ -5199,7 +5205,7 @@ flex_relay_cross_item(
 			limit -= frame;
 		if (height < limit)
 			height = limit;
-	} else if (child->style->min_height.unit == CSS_UNIT_STRETCH && percentage_basis >= 0) {
+	} else if (child->style->min_height.unit == CSS_UNIT_STRETCH) {
 		limit = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 		if (limit < 0)
 			limit = 0;
@@ -5210,6 +5216,10 @@ flex_relay_cross_item(
 	/* No cross size is negative. */
 	if (height < 0)
 		height = 0;
+
+	/* A stretch cross limit that leaves the first-pass height unchanged needs no second layout. */
+	if (limit_only && height == child->height)
+		return 0;
 
 	/*
 	 * An item stretched to the height it already has, that was last laid out as it is now (its record holds)
