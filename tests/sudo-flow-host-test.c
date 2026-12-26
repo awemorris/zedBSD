@@ -24,6 +24,7 @@
 #include "userland/base/sudo/sudo.h"
 
 #include <crypt.h>
+#include <dirent.h>
 #include <errno.h>
 #include <grp.h>
 #include <pwd.h>
@@ -49,8 +50,10 @@
 
 int sudo_main(int argc, char **argv);
 
-/* The group file groups_read reads. */
+/* The group file groups_read reads, and where and whose the memory of authentications is. */
 const char *sudo_test_group_file = "/nonexistent/group";
+const char *sudo_test_memory = "/nonexistent/memory";
+uid_t sudo_test_owner;
 
 static int checks;
 static int failures;
@@ -73,6 +76,11 @@ static int test_chdir_error;
 static int test_setpgid_error;
 static int test_become_error;
 static uid_t test_effective;
+static uint32_t test_terminal;
+static pid_t test_session;		/* 0: nothing is remembered */
+static long test_clock;			/* the monotonic clock, seconds */
+static int test_clock_fails;
+static int test_wheel_empty;
 static char *test_environment_of_caller[] = { "TERM=xterm", "SECRET=1", NULL };
 
 /* What the run did. */
@@ -110,6 +118,9 @@ static void test_commands(void);
 static void test_shells(void);
 static void test_others(void);
 static void test_hidden(void);
+static void test_memory(void);
+static void memory_clear(void);
+static int memory_has(long session);
 static void test_command_find(void);
 static void test_account_core(void);
 
@@ -134,6 +145,10 @@ main(int argc, char **argv)
 		return 2;
 	}
 	(void)snprintf(hash_of_secret, sizeof(hash_of_secret), "%s", hash);
+	(void)snprintf(path, sizeof(path), "%s/flow-memory", work);
+	sudo_test_memory = strdup(path);
+	sudo_test_owner = getuid();
+	memory_clear();
 	test_success();
 	test_password();
 	test_account();
@@ -142,6 +157,7 @@ main(int argc, char **argv)
 	test_shells();
 	test_others();
 	test_hidden();
+	test_memory();
 	test_command_find();
 	test_account_core();
 	printf("sudo-flow-host-test: %d checks, %d failures\n", checks, failures);
@@ -216,6 +232,11 @@ reset(void)
 	test_setpgid_error = 0;
 	test_become_error = 0;
 	test_effective = 1000;
+	test_terminal = 0x8801U;
+	test_session = 0;
+	test_clock = 1000;
+	test_clock_fails = 0;
+	test_wheel_empty = 0;
 }
 
 /* Runs "sudo word..." (ended by NULL), keeping what it wrote and did. */
@@ -716,8 +737,10 @@ test_others(void)
 	CHECK(strncmp(output, "usage: sudo ", 12) == 0 && errors[0] == '\0');
 	CHECK(RUN("-V") == 0);
 	CHECK(strncmp(output, "sudo (zedBSD) ", 14) == 0);
-	CHECK(RUN("-k") == 2);
-	CHECK(strncmp(errors, "sudo: unknown option -- k\nusage: sudo ", 38) == 0);
+	CHECK(RUN("-A") == 2);
+	CHECK(strncmp(errors, "sudo: unknown option -- A\nusage: sudo ", 38) == 0);
+	CHECK(RUN("-K", "true") == 2);
+	CHECK(strncmp(errors, "sudo: -K and a command cannot be used together\nusage: sudo ", 56) == 0);
 	CHECK(RUN("-b") == 2);
 	CHECK(strncmp(errors, "usage: sudo ", 12) == 0);
 	CHECK(log_count == 0);
@@ -940,6 +963,243 @@ test_account_core(void)
 	CHECK_TEXT(joined, expected);
 }
 
+/* A session's memory: who is not asked, and who still is. */
+static void
+test_memory(void)
+{
+	char path[4096];
+	char bytes[64];
+	const char *truth;
+	const char *asked = "prepare;openlog;shadow;prompt;shadow;log;become;closelog;before;exec";
+	const char *unasked = "prepare;openlog;shadow;log;become;closelog;before;exec";
+	const char *required = "sudo: a password is required\n";
+	FILE *file;
+	size_t size;
+
+	truth = directory_of("/bin/true");
+
+	/* The first run asks; the next one of the session does not. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(memory_has(4242));
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, unasked);
+	CHECK(prompt_seen[0] == '\0');
+	CHECK_TEXT(logs[0], expected_log("kei : |USER=root ; METHOD=remembered ; COMMAND=%s", truth));
+	CHECK(RUN("-l") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+
+	/* The record is 24 bytes and has no password in it. */
+	(void)snprintf(path, sizeof(path), "%s/1000.4242", sudo_test_memory);
+	file = fopen(path, "r");
+	size = file == NULL ? 0U : fread(bytes, 1U, sizeof(bytes), file);
+	if (file != NULL)
+		(void)fclose(file);
+	CHECK(size == 24U && memmem(bytes, size, "secret", 6U) == NULL);
+
+	/* -S reads the password all the same; -S -n cannot, so it is refused. */
+	CHECK(RUN("-S", "true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(RUN("-S", "-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(events, unasked);
+
+	/* Another terminal or session is asked; -n writes nothing. */
+	test_terminal = 0x8802U;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	test_terminal = 0x8801U;
+	test_session = 4243;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	test_session = 4242;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+
+	/* Five minutes from the last use, on a clock the date does not move. */
+	test_clock += 299;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+	test_clock += 299;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK(strstr(events, "exec") != NULL);
+	test_clock += 300;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	CHECK(RUN("true") == 1);
+	test_clock -= 1;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	test_clock += 1;
+
+	/* -k with a command asks, and neither refreshes nor writes. */
+	test_clock += 200;
+	CHECK(RUN("-k", "true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(strstr(logs[0], "METHOD=password") != NULL);
+	test_clock += 150;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(errors, required);
+	memory_clear();
+	CHECK(RUN("-k", "true") == 1);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("-k", "-s") == 1);
+	CHECK(!memory_has(4242));
+	CHECK(RUN("-k", "-l") == 0);
+	CHECK(!memory_has(4242));
+
+	/* -k alone forgets this session, reads nothing and says nothing; -K all of them. */
+	CHECK(RUN("true") == 1);
+	test_session = 4243;
+	CHECK(RUN("true") == 1);
+	test_session = 4242;
+	CHECK(RUN("-k") == 0);
+	CHECK_TEXT(events, "prepare;openlog");
+	CHECK(log_count == 0 && errors[0] == '\0' && output[0] == '\0');
+	CHECK(!memory_has(4242) && memory_has(4243));
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("-K") == 0);
+	CHECK_TEXT(events, "prepare;openlog");
+	CHECK(log_count == 0);
+	CHECK(!memory_has(4242) && !memory_has(4243));
+	test_terminal = 0;
+	CHECK(RUN("-k") == 0);
+	CHECK_TEXT(events, "prepare;openlog");
+
+	/* -v asks and remembers, and runs nothing. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("-v") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow;prompt;shadow");
+	CHECK(log_count == 0);
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(events, unasked);
+	test_clock += 299;
+	CHECK(RUN("-v") == 0);
+	CHECK_TEXT(events, "prepare;openlog;shadow");
+	test_clock += 299;
+	CHECK(RUN("-n", "-v") == 0);
+	CHECK(RUN("-v", "-S") == 0);
+	CHECK(strstr(events, "prompt") != NULL);
+	memory_clear();
+	CHECK(RUN("-k", "-v") == 0);
+	CHECK(strstr(events, "prompt") != NULL && !memory_has(4242));
+	CHECK(RUN("-n", "-v") == 1);
+	CHECK_TEXT(errors, required);
+	CHECK_TEXT(logs[0], expected_log("kei : refused (password required) ; |USER=root"));
+	test_uid = 1001;
+	test_gid = 1001;
+	CHECK(RUN("-v") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	CHECK_TEXT(logs[0], expected_log("guest : refused (not in wheel) ; |USER=root"));
+
+	/* A memory never lets a locked, expired or removed account through. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	CHECK(RUN("true") == 1);
+	test_shadow_hash = "!$6$x";
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	CHECK(strstr(logs[0], "refused (account locked or expired)") != NULL);
+	CHECK(RUN("-v") == 1);
+	CHECK(strstr(events, "exec") == NULL);
+	test_shadow_hash = hash_of_secret;
+	test_shadow_expire = (long)(time(NULL) / 86400);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	test_shadow_expire = -1;
+	test_shadow_present = 0;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	test_shadow_present = 1;
+	test_shadow_error = EIO;
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log");
+	test_shadow_error = 0;
+	test_wheel_empty = 1;
+	test_gid = 1000;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(events, "prepare;openlog;shadow;log;sleep 2");
+	test_wheel_empty = 0;
+	CHECK(RUN("-n", "true") == 1);
+	CHECK_TEXT(events, unasked);
+
+	/* Without a session, a terminal or a clock nothing is remembered. */
+	reset();
+	memory_clear();
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	test_session = 4242;
+	test_terminal = 0;
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(!memory_has(4242) && !memory_has(0));
+	test_terminal = 0x8801U;
+	test_clock_fails = 1;
+	CHECK(RUN("true") == 1);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	test_clock_fails = 0;
+
+	/* root is not asked and nothing is written, not even the directory. */
+	memory_clear();
+	test_uid = 0;
+	test_gid = 0;
+	CHECK(RUN("-v") == 0);
+	CHECK(access(sudo_test_memory, F_OK) != 0);
+
+	/* A directory others can reach: asked every time, and said. */
+	reset();
+	memory_clear();
+	test_session = 4242;
+	(void)mkdir(sudo_test_memory, 0755);
+	(void)chmod(sudo_test_memory, 0755);
+	CHECK(RUN("true") == 1);
+	CHECK(log_count == 2 && strstr(logs[0], "is not private; nothing is remembered") != NULL);
+	CHECK(RUN("true") == 1);
+	CHECK_TEXT(events, asked);
+	CHECK(!memory_has(4242));
+	memory_clear();
+}
+
+/* Removes the memory's directory. */
+static void
+memory_clear(void)
+{
+	char path[8192];
+	struct dirent *entry;
+	DIR *stream;
+
+	(void)chmod(sudo_test_memory, 0700);
+	stream = opendir(sudo_test_memory);
+	if (stream != NULL) {
+		while ((entry = readdir(stream)) != NULL) {
+			(void)snprintf(path, sizeof(path), "%s/%s", sudo_test_memory, entry->d_name);
+			(void)unlink(path);
+		}
+		(void)closedir(stream);
+	}
+	(void)rmdir(sudo_test_memory);
+}
+
+/* Whether the record of kei's session is there. */
+static int
+memory_has(long session)
+{
+	char path[8192];
+
+	(void)snprintf(path, sizeof(path), "%s/1000.%ld", sudo_test_memory, session);
+	return access(path, F_OK) == 0;
+}
+
 /* The stand-ins. */
 
 int
@@ -949,7 +1209,8 @@ process_prepare(struct sudo_caller *caller)
 	memset(caller, 0, sizeof(*caller));
 	caller->uid = test_uid;
 	caller->gid = test_gid;
-	caller->terminal = 1;
+	caller->terminal = test_terminal;
+	caller->session = test_session;
 	caller->environment = test_environment_of_caller;
 	return test_prepare_error;
 }
@@ -1081,6 +1342,7 @@ struct group *
 test_getgrnam(const char *name)
 {
 	static char *members[] = { "kei", NULL };
+	static char *nobody[] = { NULL };
 	static struct group wheel;
 
 	if (test_wheel_error != 0) {
@@ -1091,7 +1353,7 @@ test_getgrnam(const char *name)
 		return NULL;
 	wheel.gr_name = "wheel";
 	wheel.gr_gid = 10;
-	wheel.gr_mem = members;
+	wheel.gr_mem = test_wheel_empty ? nobody : members;
 	return &wheel;
 }
 
@@ -1221,6 +1483,19 @@ test_execve(const char *path, char *const argv[], char *const envp[])
 		    "%s\n", envp[index]);
 	errno = ENOEXEC;
 	return -1;
+}
+
+int
+test_clock_gettime(clockid_t clock, struct timespec *time)
+{
+	CHECK(clock == CLOCK_MONOTONIC);
+	if (test_clock_fails) {
+		errno = EINVAL;
+		return -1;
+	}
+	time->tv_sec = (time_t)test_clock;
+	time->tv_nsec = 0;
+	return 0;
 }
 
 uid_t

@@ -1,11 +1,12 @@
 #!/bin/sh
-# Builds and runs tests/sudo-host-test.c (sudo's parts that work on their
-# arguments, and its reading of the group file) and tests/sudo-flow-host-test.c
-# (the run of sudo from its command line to the exec, with stand-ins for the
-# accounts, the terminal, the log and the process), and
-# tests/sudo-process-host-test.c (process.c with stand-ins for the system
-# calls), under ASan and UBSan, from the top of the tree.  The compiler is $CC, cc by default.  The last line is
-# `sudo-host-test: PASS` or `FAIL`; exits 2 if it cannot build.
+# Builds and runs, under ASan and UBSan from the top of the tree:
+# tests/sudo-host-test.c (sudo's parts that work on their arguments, and its
+# reading of the group file), tests/sudo-flow-host-test.c (the run of sudo from
+# its command line to the exec, with stand-ins for the accounts, the terminal,
+# the log and the process) and tests/sudo-process-host-test.c (process.c with
+# stand-ins for the system calls).  The memory of authentications has its own,
+# tests/sudo-remember-host-test.sh.  The compiler is $CC, cc by default.  The
+# last line is `sudo-host-test: PASS` or `FAIL`; exits 2 if it cannot build.
 #   sh tests/sudo-host-test.sh [BUILD_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -46,7 +47,11 @@ cat > "$out/include/flow-stand-ins.h" <<'EOF' || exit 2
 #include <shadow.h>
 #include <syslog.h>
 #include <unistd.h>
+#include <time.h>
 extern const char *sudo_test_group_file;
+extern const char *sudo_test_memory;
+extern uid_t sudo_test_owner;
+int test_clock_gettime(clockid_t, struct timespec *);
 int test_getpwnam_r(const char *, struct passwd *, char *, size_t, struct passwd **);
 int test_getpwuid_r(uid_t, struct passwd *, char *, size_t, struct passwd **);
 int test_getgrnam_r(const char *, struct group *, char *, size_t, struct group **);
@@ -79,11 +84,13 @@ int test_gethostname(char *, size_t);
 #define chdir test_chdir
 #define execve test_execve
 #define gethostname test_gethostname
+#define clock_gettime(clock, time) test_clock_gettime(clock, time)
 EOF
 flow="$flags -I$out/include -DACCOUNT_GROUP_FILE=sudo_test_group_file"
+flow="$flow -DREMEMBER_DIRECTORY=sudo_test_memory -DREMEMBER_OWNER=sudo_test_owner"
 objects=
 for source in sudo/main sudo/authenticate sudo/record sudo/options sudo/prompt sudo/environment sudo/command \
-    sudo/groups login/verify common/account; do
+    sudo/groups sudo/remember login/verify common/account; do
 	object=$out/flow-$(echo "$source" | tr / -).o
 	renamed=
 	[ "$source" = sudo/main ] && renamed=-Dmain=sudo_main

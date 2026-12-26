@@ -23,6 +23,8 @@ static int options_long(const char *word, struct sudo_options *options, struct s
 static int options_short(int argc, char **argv, int *index, struct sudo_options *options, struct sudo_error *error);
 static int options_variable(const char *word);
 static int options_check(const struct sudo_options *options, struct sudo_error *error);
+static int options_check_alone(const struct sudo_options *options, struct sudo_error *error);
+static int options_check_validate(const struct sudo_options *options, struct sudo_error *error);
 static void options_unknown_name(const char *word, struct sudo_error *error);
 static void options_conflict(const char *first, const char *second, struct sudo_error *error);
 
@@ -180,6 +182,12 @@ options_short(
 		case 'i':
 			options->login = 1;
 			break;
+		case 'K':
+			options->remove_all = 1;
+			break;
+		case 'k':
+			options->forget = 1;
+			break;
 		case 'l':
 			options->list = 1;
 			break;
@@ -191,6 +199,9 @@ options_short(
 			break;
 		case 's':
 			options->shell = 1;
+			break;
+		case 'v':
+			options->validate = 1;
 			break;
 		case 'V':
 			options->version = 1;
@@ -289,6 +300,18 @@ options_check(
 	const struct sudo_options *options,
 	struct sudo_error *error)
 {
+	int result;
+
+	/* -K removes every memory and does nothing else; -v only asks. */
+	if (options->remove_all) {
+		result = options_check_alone(options, error);
+		return result;
+	}
+	if (options->validate) {
+		result = options_check_validate(options, error);
+		return result;
+	}
+
 	/* One command cannot be given to a shell and to a login shell. */
 	if (options->shell && options->login) {
 		options_conflict("-s", "-i", error);
@@ -321,11 +344,103 @@ options_check(
 	if (options->background)
 		return EINVAL;
 
-	/* Without a command there is a shell or a listing, or nothing to do (-E and variables need the same). */
-	if (!options->shell && !options->login && !options->list)
+	/* A shell or a listing takes no command. */
+	if (options->shell || options->login || options->list)
+		return 0;
+
+	/* -E and variables need a command or a shell; -k alone only forgets; anything else is nothing to do. */
+	if (options->preserve || options->variable_count != 0U || !options->forget)
 		return EINVAL;
 
 	/* Succeeded: the options go together. */
+	return 0;
+}
+
+/* Refuses anything beside -K, which only removes every memory. */
+static int
+options_check_alone(
+	const struct sudo_options *options,
+	struct sudo_error *error)
+{
+	const char *other;
+
+	/* The first of the others given, as the reason names it. */
+	other = NULL;
+	if (options->background)
+		other = "-b";
+	else if (options->preserve)
+		other = "-E";
+	else if (options->forget)
+		other = "-k";
+	else if (options->list)
+		other = "-l";
+	else if (options->noninteractive)
+		other = "-n";
+	else if (options->from_stdin)
+		other = "-S";
+	else if (options->shell)
+		other = "-s";
+	else if (options->login)
+		other = "-i";
+	else if (options->validate)
+		other = "-v";
+	else if (options->group != NULL)
+		other = "-g";
+	else if (options->prompt != NULL)
+		other = "-p";
+	else if (options->user != NULL)
+		other = "-u";
+	else if (options->variable_count != 0U)
+		other = "VAR=value";
+	else if (options->command != NULL)
+		other = "a command";
+
+	/* -K alone. */
+	if (other != NULL) {
+		options_conflict("-K", other, error);
+		return EINVAL;
+	}
+
+	/* Succeeded: -K stands alone. */
+	return 0;
+}
+
+/* Refuses what cannot go with -v, which asks and runs nothing. */
+static int
+options_check_validate(
+	const struct sudo_options *options,
+	struct sudo_error *error)
+{
+	const char *other;
+
+	/* The first that names a run, a user or a list. */
+	other = NULL;
+	if (options->user != NULL)
+		other = "-u";
+	else if (options->group != NULL)
+		other = "-g";
+	else if (options->background)
+		other = "-b";
+	else if (options->shell)
+		other = "-s";
+	else if (options->login)
+		other = "-i";
+	else if (options->list)
+		other = "-l";
+	else if (options->preserve)
+		other = "-E";
+	else if (options->variable_count != 0U)
+		other = "VAR=value";
+	else if (options->command != NULL)
+		other = "a command";
+
+	/* -v with what only asks: -k, -n, -S, -p. */
+	if (other != NULL) {
+		options_conflict("-v", other, error);
+		return EINVAL;
+	}
+
+	/* Succeeded: -v only asks. */
 	return 0;
 }
 

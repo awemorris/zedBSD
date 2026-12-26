@@ -18,6 +18,7 @@
 #include "userland/base/sudo/sudo.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -203,6 +204,14 @@ test_prepare(void)
 	CHECK(process_prepare(&caller) == 0);
 	environ = saved;
 	CHECK(strncmp(calls, "open /dev/null;getgroups;", 25) == 0);
+
+	/* One that cannot be opened refuses, before anything else. */
+	reset();
+	test_closed_descriptor = 2;
+	fail_call = "open /dev/null";
+	CHECK(process_prepare(&caller) == EIO);
+	environ = saved;
+	CHECK_TEXT(calls, "open /dev/null");
 
 	/* An answer about another process is not believed. */
 	reset();
@@ -430,7 +439,9 @@ test_fcntl(int descriptor, int command, ...)
 int
 test_open(const char *path, int flags, ...)
 {
-	(void)flags;
+	/* A closed standard descriptor is opened for reading and writing. */
+	if (strcmp(path, "/dev/null") == 0)
+		CHECK(flags == O_RDWR);
 	if (note("open %s", path))
 		return -1;
 	return 7;

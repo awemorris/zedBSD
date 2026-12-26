@@ -2,17 +2,23 @@
 .SH NAME
 sudo \- run a command as another user
 .SH SYNOPSIS
-\fBsudo\fR [\fB\-bEHnS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fIcommand\fR [\fIargument\fR...]
+\fBsudo\fR [\fB\-bEHknS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fIcommand\fR [\fIargument\fR...]
 .br
-\fBsudo\fR [\fB\-bEHnS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fB\-s\fR | \fB\-i\fR [\fIcommand\fR [\fIargument\fR...]]
+\fBsudo\fR [\fB\-bEHknS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIVAR\fR=\fIvalue\fR] \fB\-s\fR | \fB\-i\fR [\fIcommand\fR [\fIargument\fR...]]
 .br
-\fBsudo\fR \fB\-l\fR [\fB\-HnS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIcommand\fR [\fIargument\fR...]]
+\fBsudo\fR \fB\-l\fR [\fB\-HknS\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-p\fR \fIprompt\fR] [\fB\-u\fR \fIuser\fR] [\fIcommand\fR [\fIargument\fR...]]
+.br
+\fBsudo\fR \fB\-v\fR [\fB\-HknS\fR] [\fB\-p\fR \fIprompt\fR]
+.br
+\fBsudo\fR \fB\-k\fR | \fB\-K\fR
 .br
 \fBsudo\fR \fB\-h\fR | \fB\-\-help\fR | \fB\-V\fR | \fB\-\-version\fR
 .SH DESCRIPTION
 Run \fIcommand\fR as \fIuser\fR, \fBroot\fR by default. The rule is fixed and there is no sudoers file: \fBroot\fR, and the members of the group \fBwheel\fR (by name, as their primary group or listed in it), may run any command as any user; nobody else may.
 .PP
-A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try). Nothing is remembered; every run asks again. A locked or expired account is refused before it is asked anything. A wrong password, and the refusal of a user outside \fBwheel\fR, cost two seconds. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
+A member gives the member's own password, read from the terminal (three tries) or, with \fB\-S\fR, from standard input (one try). A locked or expired account is refused before it is asked anything. A wrong password, and the refusal of a user outside \fBwheel\fR, cost two seconds. Stopping \fBsudo\fR at the password prompt (\fB^Z\fR) gives the prompt up: when it is continued, it ends without running anything.
+.PP
+After the password, \fBsudo\fR does not ask again for five minutes in the same session on the same controlling terminal, and each run that goes unasked starts the five minutes anew. The memory is a small file in \fB/run/sudo\fR, which only \fBroot\fR reaches; it holds no password and is gone after a reboot. Nothing is remembered without a controlling terminal. With \fB\-S\fR the password is always read, and the memory is not used: unlike the \fBsudo\fR of other systems, because a password line left unread would go to the command. A locked or expired account, and a user no longer in \fBwheel\fR, are refused all the same.
 .PP
 Every run and every refusal is written to the system log (facility \fBauth\fR) with the terminal, the directory, the user and the command. Spaces, backslashes and control characters inside the directory, the command and its arguments are written as \fB\e\fR\fIooo\fR.
 .PP
@@ -39,6 +45,12 @@ Show the usage.
 \fB\-i\fR
 Run the target's login shell, in its home directory (\fB/\fR if that cannot be entered); with a command, the shell runs it.
 .TP
+\fB\-K\fR
+Forget the memory of every session of the caller. No other option that does something, and no command, can be given with it.
+.TP
+\fB\-k\fR
+Alone, forget the memory of this session, without asking anything. With a command, \fB\-s\fR, \fB\-i\fR, \fB\-l\fR or \fB\-v\fR, ask for the password and neither use nor change the memory.
+.TP
 \fB\-l\fR
 Ask for the password, then show what the caller may run. With a command, show its path and arguments if it may be run; run nothing.
 .TP
@@ -60,6 +72,9 @@ Run as \fIuser\fR, given by name or as \fB#\fIuid\fR. The user must be in the pa
 \fB\-V\fR, \fB\-\-version\fR
 Show the version.
 .TP
+\fB\-v\fR
+Ask for the password, unless it is remembered, and remember it; run nothing. It cannot be given with a command or with \fB\-b\fR, \fB\-E\fR, \fB\-g\fR, \fB\-i\fR, \fB\-l\fR, \fB\-s\fR, \fB\-u\fR or \fIVAR\fR=\fIvalue\fR.
+.TP
 \fB\-\-\fR
 End the options.
 .PP
@@ -75,10 +90,13 @@ Set for the command: who asked, and what.
 .TP
 .I /etc/passwd, /etc/group, /etc/shadow
 The users, the \fBwheel\fR group, the passwords and the expiry of accounts.
+.TP
+.I /run/sudo
+The memory of authentications, one file for each session.
 .SH EXIT STATUS
 .TP
 0
-\fB\-h\fR, \fB\-V\fR and \fB\-l\fR succeeded, or \fB\-b\fR started the command.
+\fB\-h\fR, \fB\-V\fR, \fB\-l\fR, \fB\-v\fR, \fB\-k\fR or \fB\-K\fR succeeded, or \fB\-b\fR started the command.
 .TP
 1
 \fBsudo\fR refused or failed.
@@ -111,6 +129,8 @@ sudo \-s echo a b
 .RE
 .SH BUGS
 The command shares the caller's terminal. Another program of the same user on that terminal can read what is typed to the command or change the terminal's settings.
+.PP
+For the five minutes, any other program in the same session on the same terminal, such as one left in the background, can use \fBsudo\fR without the password. \fBsudo \-k\fR ends it.
 .SH SEE ALSO
 .BR su (1),
 .BR login (1),

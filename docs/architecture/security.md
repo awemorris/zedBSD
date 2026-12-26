@@ -14,7 +14,9 @@ of the graphical login. Later sections will cover the other privileged paths.
   format, checks the caller and the request, does the work and exits. There
   is no general command channel and no shell.
 - **The administrator proves presence.** A change to the accounts needs the
-  administrator's own password at the time of the change, the same as `sudo`.
+  administrator's own password at the time of the change. The desktop's
+  account changes ask every time; [`sudo`](#sudo) remembers the password for
+  five minutes on the terminal it was given at.
   A change to a system setting that touches no account (the login screen's
   language, the time zone) needs the administrator's allowance in the
   compositor's own dialog: an admin action with `wheel consent`, which
@@ -709,9 +711,33 @@ user.
   spaces and backslashes escaped, so that no word of the caller's can look like
   another field or another line.
 
+### The memory of an authentication
+
+For five minutes after the password, `sudo` does not ask again from the same
+session on the same controlling terminal (both taken from the kernel's record
+of the process, not from standard input). A run that goes unasked starts the
+five minutes anew; `-v` asks without running anything, `-k` forgets this
+session and `-K` every session of the caller.
+
+- **What is kept.** One file per session, `/run/sudo/UID.SESSION`, root's own,
+  in a directory only root can reach, on the memory file system every boot
+  makes anew. It holds the user ID, the terminal, the session and the time on
+  the monotonic clock, which no setting of the date moves. The password is not
+  in it, and nothing made from it.
+- **Every doubt asks.** A directory or a file that is not private, a link, a
+  size or a field that differs, a time in the future, no terminal or no clock:
+  the password is asked. A directory that others can reach is also told in the
+  log.
+- **A memory replaces only the password.** The caller's account and the rule
+  are checked on every run, so locking or expiring the account, or taking the
+  user out of `wheel`, ends it at once. The log says `METHOD=remembered`.
+- **`-S` never uses it**: the password line it would leave unread would reach
+  the command. `-k` with a command neither reads nor writes it.
+
 What it does not protect against: the command shares the caller's terminal,
 so another program of the same user on that terminal can read what is typed
-to it or change the terminal's settings.
+to it or change the terminal's settings. Within the five minutes, any program
+of the same session on the same terminal can use `sudo` without the password.
 
 ## Security keys for applications
 

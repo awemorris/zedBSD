@@ -57,6 +57,12 @@
 #define SUDO_ACCOUNT_BUFFER		8192U
 #define SUDO_GROUPS_FILE_MAX		65536U
 
+/*
+ * How long an authentication is remembered: 5 minutes, in nanoseconds of the
+ * monotonic clock.  No setting may make it longer than 60 minutes (remember.c).
+ */
+#define SUDO_REMEMBER_NANOSECONDS	((uint64_t)300U * 1000000000U)
+
 /* What the caller's line of the shadow file says (account_state). */
 #define ACCOUNT_STATE_GOOD		0
 #define ACCOUNT_STATE_NO_PASSWORD	1	/* locked, or without a line: only a rule without a password */
@@ -263,5 +269,36 @@ int authenticate(const char *name, const char *prompt, int from_stdin, struct su
  * Returns 0, ENOENT when there is none, or the errno value of a failed look.
  */
 int command_find(const char *word, const char *search, struct sudo_command *command);
+
+/* What a memory of authentication is of: the caller, its controlling terminal and its session. */
+struct remember_key {
+	uint32_t uid;
+	uint32_t terminal;
+	uint32_t session;
+};
+
+/* The 24 bytes of a record: who authenticated, where, and when (monotonic nanoseconds).  No secret. */
+struct remember_record {
+	uint32_t magic;
+	uint32_t uid;
+	uint32_t terminal;
+	uint32_t session;
+	uint64_t when;
+};
+
+/* Tells whether size bytes read are a record of key that still holds at now, both in nanoseconds. */
+int remember_record_good(const void *bytes, size_t size, const struct remember_key *key, uint64_t now, uint64_t timeout);
+
+/* Tells whether the session's record lets the caller go unasked.  Returns 1, or 0: ask. */
+int remember_valid(const struct remember_key *key, uint64_t timeout);
+
+/* Writes the session's record with the time of now; a failure only means that the next run asks. */
+void remember_store(const struct remember_key *key);
+
+/* Removes the session's record. */
+void remember_forget(const struct remember_key *key);
+
+/* Removes every record of a user. */
+void remember_forget_all(uid_t uid);
 
 #endif
