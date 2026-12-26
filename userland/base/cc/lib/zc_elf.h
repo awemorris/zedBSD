@@ -40,6 +40,13 @@
 #define ZC_EV_CURRENT	1
 
 /*
+ * OS ABI value (e_ident[EI_OSABI]).
+ *
+ * Values referenced: [GABI] 2013 draft (10 June 2013), "ELF Header", e_ident[EI_OSABI]: ELFOSABI_GNU 3.
+ */
+#define ZC_ELFOSABI_GNU	3
+
+/*
  * Object file types (e_type).
  *
  * Values referenced: [GABI] 2013 draft (10 June 2013), "ELF Header", e_type.

@@ -1404,6 +1404,105 @@ test_retain_same_name(void)
 	release_object(objects[1]);
 }
 
+/* Returns the OS ABI byte of an ELF file, or -1. */
+static int
+osabi_of(
+	const char *path)
+{
+	unsigned char *bytes;
+	size_t size;
+	int value;
+
+	/* The byte is in the identification, which every ELF file has. */
+	bytes = read_file(path, &size);
+	if (bytes == NULL)
+		return -1;
+	value = -1;
+	if (size > ZC_EI_OSABI)
+		value = bytes[ZC_EI_OSABI];
+	free(bytes);
+	return value;
+}
+
+/* Reports whether a file holds the text somewhere. */
+static int
+file_has(
+	const char *path,
+	const char *text)
+{
+	unsigned char *bytes;
+	size_t size;
+	size_t length;
+	size_t at;
+	int different;
+
+	/* Compares at every place of the file. */
+	bytes = read_file(path, &size);
+	if (bytes == NULL)
+		return -1;
+	length = strlen(text);
+	for (at = 0; at + length <= size; at++) {
+		different = memcmp(bytes + at, text, length);
+		if (different == 0) {
+			free(bytes);
+			return 1;
+		}
+	}
+	free(bytes);
+	return 0;
+}
+
+/* The output of -r names the GNU OS ABI only when it has a retained section, a program made from it never does, and GNU ld keeps the section. */
+static void
+test_retain_osabi(void)
+{
+	struct zc_obj *objects[1];
+	const char *binary;
+	char message[TEXT_MAX];
+	char command[1024];
+	int status;
+
+	/* Without a retained section the byte is 0. */
+	objects[0] = assemble("\t.globl _start\n_start:\tret\n\t.section plain,\"a\"\n\t.ascii \"marker-plain\"\n");
+	status = link_relocatable(objects, 1, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(osabi_of(output_path), 0);
+	release_object(objects[0]);
+
+	/* With one it is ELFOSABI_GNU. */
+	objects[0] = assemble("\t.globl _start\n_start:\tret\n\t.section plain,\"a\"\n\t.ascii \"marker-plain\"\n\t.section kept,\"aR\"\n\t.ascii \"marker-kept\"\n");
+	status = link_relocatable(objects, 1, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(osabi_of(output_path), ZC_ELFOSABI_GNU);
+	release_object(objects[0]);
+
+	/* A program linked from it by this ld has the byte 0, and keeps the retained section only. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary != NULL) {
+		CHECK(strlen(binary) + strlen(second_path) + strlen(output_path) + 64 < sizeof(command));
+		sprintf(command, "'%s/ld' -e _start --gc-sections -o '%s' '%s'", binary, second_path, output_path);
+		status = system(command);
+		CHECK_I64(status, 0);
+		CHECK_I64(osabi_of(second_path), 0);
+		CHECK_I64(file_has(second_path, "marker-kept"), 1);
+		CHECK_I64(file_has(second_path, "marker-plain"), 0);
+		remove(second_path);
+	}
+
+	/* GNU ld, where the host has one for this target, reads the flag because of the byte. */
+	status = system("ld -V 2>/dev/null | grep GNU >/dev/null && ld -V | grep elf_x86_64 >/dev/null");
+	if (status == 0) {
+		sprintf(command, "ld -m elf_x86_64 -e _start --gc-sections -o '%s' '%s'", second_path, output_path);
+		status = system(command);
+		CHECK_I64(status, 0);
+		CHECK_I64(file_has(second_path, "marker-kept"), 1);
+		CHECK_I64(file_has(second_path, "marker-plain"), 0);
+		remove(second_path);
+	}
+	remove(output_path);
+}
+
 /* -Map with -r is an error, and no file is written. */
 static void
 test_map_with_relocatable(void)
@@ -2412,6 +2511,7 @@ main(void)
 	test_attributes();
 	test_link_order();
 	test_retain_same_name();
+	test_retain_osabi();
 	test_compressed();
 	test_compressed_rel();
 	test_inflate_and_expand();

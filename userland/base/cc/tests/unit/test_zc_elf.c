@@ -1532,6 +1532,16 @@ test_write_minimal(void)
 	if (out.length == TEST_MINIMAL_SIZE)
 		CHECK_MEM(out.data, expected, TEST_MINIMAL_SIZE);
 
+	/* The OS ABI byte is 0 for the object as it is, and names the GNU ABI once one section is retained. */
+	CHECK_U64(out.data[ZC_EI_OSABI], 0);
+	zc_obj_section_at(&obj, 1)->flags |= ZC_SHF_GNU_RETAIN;
+	zc_buf_init(&again);
+	status = zc_elf_write_rel(&obj, &again, &diag);
+	CHECK(status == 0);
+	CHECK_U64(again.data[ZC_EI_OSABI], ZC_ELFOSABI_GNU);
+	zc_buf_free(&again);
+	zc_obj_section_at(&obj, 1)->flags &= ~(uint64_t)ZC_SHF_GNU_RETAIN;
+
 	/* A second write of the same object gives the same bytes. */
 	zc_buf_init(&again);
 	status = zc_elf_write_rel(&obj, &again, &diag);
