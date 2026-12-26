@@ -615,6 +615,19 @@ test_q_and_high_byte(void)
 		"void f(unsigned short x) { __asm__ volatile(\"xorb %h0, %h0\" : : \"S\"(x)); }\n";
 	static const char bad_q_exhausted[] =
 		"int f(int x) { __asm__ volatile(\"nop\" : : \"Q\"(x) : \"eax\", \"ebx\", \"ecx\", \"edx\"); return x; }\n";
+	static const char q_all_free[] =
+		"void f(int a, int b, int c, int d, int e, int g) {\n"
+		"  __asm__ volatile(\"nop # %h0 %h1 %h2 %h3 %4 %5\" : \"+Q\"(a), \"+Q\"(b), \"+Q\"(c), \"+Q\"(d), \"+r\"(e), \"+r\"(g));\n"
+		"}\n";
+	static const char q_after_r[] =
+		"void f(int a, int b) { __asm__ volatile(\"nop # %0 %h1\" : : \"r\"(a), \"Q\"(b)); }\n";
+	static const char *const high_bytes[] = { "%ah", "%bh", "%ch", "%dh" };
+	const char *line;
+	const char *end;
+	const char *found;
+	char statement[128];
+	size_t length;
+	unsigned index;
 	struct fe_test_unit unit;
 	struct zc_buf text;
 	int status;
@@ -627,6 +640,48 @@ test_q_and_high_byte(void)
 		CHECK(strstr((const char *)text.data, "xorb %bh, %bh") != NULL);
 		CHECK(strstr((const char *)text.data, "xorb %ch, %ch") != NULL);
 		CHECK(strstr((const char *)text.data, "xorb %dh, %dh") != NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* With every register free the Q operands are in a, b, c and d, each in one, and the r operands in esi and edi. */
+	status = compile_to_text(&unit, q_all_free, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		line = strstr((const char *)text.data, "nop # ");
+		CHECK(line != NULL);
+		if (line != NULL) {
+			end = strchr(line, '\n');
+			length = end != NULL ? (size_t)(end - line) : strlen(line);
+			if (length >= sizeof(statement))
+				length = sizeof(statement) - 1;
+			memcpy(statement, line, length);
+			statement[length] = '\0';
+			for (index = 0; index < sizeof(high_bytes) / sizeof(high_bytes[0]); index++) {
+				found = strstr(statement, high_bytes[index]);
+				CHECK(found != NULL);
+			}
+
+			CHECK(strstr(statement, "%esi") != NULL);
+			CHECK(strstr(statement, "%edi") != NULL);
+		}
+
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* A Q operand after an r operand still gets a register with a byte form. */
+	status = compile_to_text(&unit, q_after_r, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		line = strstr((const char *)text.data, "nop # ");
+		CHECK(line != NULL);
+		if (line != NULL) {
+			/* The statement ends with the high byte register of the Q operand. */
+			found = strstr(line, "h\n");
+			CHECK(found != NULL);
+		}
+
 		zc_buf_free(&text);
 		fe_test_close(&unit);
 	}
