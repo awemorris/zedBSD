@@ -118,6 +118,12 @@
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
   // What the prelude's own interfaces construct their objects and round their numbers with (a page may replace these globals).
   var REFLECT_CONSTRUCT = Reflect.construct, OBJECT_SET_PROTOTYPE_OF = Object.setPrototypeOf, MATH_ROUND = Math.round;
+  // An empty array with no prototype, for the arrays of the prelude that keep nodes: nothing a page puts on Array.prototype
+  // or Object.prototype is met by a write to a new place or a read of an absent one.
+  function nodeArray() { return OBJECT_SET_PROTOTYPE_OF([], null); }
+  // createElement as the engine has it, before the parts that add to it: the elements editing makes are the platform's own,
+  // and no function of the page meets one before it is in its tree.
+  var NATIVE_CREATE_ELEMENT = g.Document ? UNCURRY(g.Document.prototype.createElement) : null;
   // A TypeError of a call of the platform as Blink throws one: its message starts with what failed (the context), and the first line of
   // its stack does not (the stack keeps the message the error was made with; the context is put on the message after, enumerable).
   function contextTypeError(context, message) {

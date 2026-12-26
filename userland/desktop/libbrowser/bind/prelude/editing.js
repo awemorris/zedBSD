@@ -17,7 +17,7 @@
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
     var NAME = getter(g.Element.prototype, 'localName');
-    var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = UNCURRY(D.createElement), CREATE_RANGE = UNCURRY(D.createRange),
+    var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = NATIVE_CREATE_ELEMENT, CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
         END_OFFSET = getter(AR, 'endOffset'), RANGE_TEXT = UNCURRY(R.toString), TEXT_CONTENT = getter(N, 'textContent');
@@ -570,25 +570,28 @@
       if (open) release(host, node, end);
       return [node, end];
     }
+    // What a range a deletion takes is (TABLE, UNIT or 0), its fifth place; a range of the four ends has none, and reading
+    // one would look it up on what a page can add to.
+    function taken(t) { return t.length > 4 ? t[4] : 0; }
     // Takes a range out of the host and joins the line after it to the line before it: what stays around it keeps the white
     // space it showed, and what it emptied goes.  The range's start moves to where an edit goes on; joined says that what is
     // left of the text after it is drawn beside other space now.
     function erase(host, t, joined) {
-      var last, end, a, b, cells, front, keep, up, display;
+      var last, end, a, b, cells, front, keep, up, display, what = taken(t);
       squeeze(host, t, 2);
       squeeze(host, t, 0);
       last = t[2];
       // What is looked at before anything goes: the blocks of the two ends and which of them is to stay.
       a = EDITING.blockOf(host, t[0]);
       b = EDITING.blockOf(host, t[2]);
-      cells = t[4] === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
+      cells = what === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
       front = nothing(host, t[0], t[1], false);
       keep = !within(a, b) && !within(b, a) && !EDITING.marked(host, a, b) && EDITING.marked(host, b, a);
       display = style(a).display;
-      if (t[4] === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
+      if (what === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
       end = EDITING.clear(host, t);
       // A thing taken whole joins nothing.
-      if (t[4] === UNIT) {
+      if (what === UNIT) {
         clearEnd(host, t[0], t[5]);
         return;
       }
@@ -605,7 +608,7 @@
       }
       // Where the range began at its line's start and the line it ended in has something left, one block may stay whole.
       end = held(host, end[0], end[1]);
-      if (end && front && t[4] !== TABLE && !nothing(host, end[0], end[1], true)) {
+      if (end && front && what !== TABLE && !nothing(host, end[0], end[1], true)) {
         // A block that holds the other, or that has something of its own before the range, is not taken apart.
         if (within(a, b) || filled(a) || holds(a)) prune(host, t[0]);
         else if (keep) {
@@ -650,7 +653,7 @@
       }
       if (collapsed && kind !== INSERT && !split) return false;
       if (!collapsed) erase(host, t, kind !== INSERT);
-      if (!collapsed && t[4] === UNIT) {
+      if (!collapsed && taken(t) === UNIT) {
         // The caret stays where it was before the thing taken whole, which may have stood before it in its parent.
         at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
         if (at) SELECTION.put(g.document, at[0], at[1]);

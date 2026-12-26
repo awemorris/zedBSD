@@ -2109,7 +2109,8 @@
     var nativeGetComputedStyle = g.getComputedStyle;
     if (typeof nativeGetComputedStyle === 'function') {
       def(g, 'getComputedStyle', function getComputedStyle(element) {
-        var pseudo = arguments[1];
+        // Read only when given: an absent one would be looked up on what a page can add to.
+        var pseudo = arguments.length > 1 ? arguments[1] : undefined;
         var cs = REFLECT_APPLY(nativeGetComputedStyle, this, arguments);
         if (pseudo || !element || NODE_KIND(element) !== 1) return cs;
         var getPropertyValue = null;

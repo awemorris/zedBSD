@@ -123,12 +123,12 @@
     // copy of the node's block, the innermost copy and the boundary on the side before; null when the page's own code took
     // unit away while it was copied.
     function divide(host, unit, node, offset, make) {
-      var block = blockOf(host, node), b = boundary(node, offset), e, c, i, j, stop = null, outer = [];
-      var levels = [], moves = [], list, copies = [], top, inner, line, place;
+      var block = blockOf(host, node), b = boundary(node, offset), e, c, i, j, stop = null, outer = nodeArray();
+      var levels = nodeArray(), moves = nodeArray(), list, copies = nodeArray(), top, inner, line, place;
       // The levels from the innermost up, and what follows the boundary (the branch) at each.
       c = b.next;
       for (e = b.parent; e !== host; e = PARENT(e)) {
-        list = [];
+        list = nodeArray();
         for (; c; c = NEXT(c)) list[list.length] = c;
         levels[levels.length] = e;
         moves[moves.length] = list;
@@ -216,7 +216,7 @@
     // Takes an empty item out of its list, to a new item after its parent item, or to a paragraph after the list; the items that
     // follow it go into a list of their own after it.
     function leaveList(host, li) {
-      var list = PARENT(li), parent = PARENT(list), rest = [], c, nested, made, br, copy, i;
+      var list = PARENT(li), parent = PARENT(list), rest = nodeArray(), c, nested, made, br, copy, i;
       for (c = NEXT(li); c; c = NEXT(c)) rest[rest.length] = c;
       nested = NAME(parent) === 'li';
       for (c = NEXT(list); nested && c; c = NEXT(c)) if (shows(c)) nested = false;
@@ -255,7 +255,7 @@
     // Puts an empty paragraph before a boundary at the start of a paragraph: a copy of unit and of the elements inside it
     // before it, or in the host itself a new paragraph before the boundary's child.  Gives where the caret stays, or goes.
     function openBefore(host, unit, node, offset) {
-      var block = blockOf(host, node), path = [], e, i, named, made, place, br, empty, child, old, more;
+      var block = blockOf(host, node), path = nodeArray(), e, i, named, made, place, br, empty, child, old, more;
       br = CREATE_ELEMENT(OWNER(host), 'br');
       if (unit !== host) {
         for (e = isText(node) ? PARENT(node) : node; e && e !== unit; e = PARENT(e)) path[path.length] = e;
@@ -365,7 +365,7 @@
     var lastClearOrig = null;
     // Takes out what a range covers, the start staying where it is: gives where the end is left.
     function clear(host, t) {
-      var from = t[0], to = t[2], path = [], chain = [], nodes = [], common, c, e, first, stop, mark = null, i, k, orig;
+      var from = t[0], to = t[2], path = nodeArray(), chain = nodeArray(), nodes = nodeArray(), common, c, e, first, stop, mark = null, i, k, orig;
       orig = SELECTION.points(g.document);
       lastClearOrig = orig && isElement(orig[2]) ? { __proto__: null, endNode: orig[2], afterEnd: childAt(orig[2], orig[3]) } : null;
       if (from === to && isText(from)) {
@@ -517,7 +517,7 @@
     }
     // Moves the first line of the block b into the block a, where the caret t stays; last is the node the range ended in.
     function join(host, t, a, b, last) {
-      var e, c, cut = null, at, top = null, start, from, stop, moves = [], before, prior, i, first, prev, size;
+      var e, c, cut = null, at, top = null, start, from, stop, moves = nodeArray(), before, prior, i, first, prev, size;
       var inside = within(a, b), orig = lastClearOrig;
       var endedAfterB = !!(orig && orig.endNode !== b && within(orig.endNode, b));
       lastClearOrig = null;
