@@ -3142,6 +3142,8 @@ window_named_get_own(
 
 	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
 		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
+		HACK_ENTER(realm->heap);
+		HACK_PIN(object); HACK_PIN(key);
 		window = bind_window_of(realm);
 		if (window == NULL || window->detached || window->document == NULL)
 			return 0;
@@ -3184,6 +3186,8 @@ window_named_get_own(
 		return found < 0 ? found : 0;
 
 	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
+	HACK_ENTER(realm->heap);
+	HACK_PIN(object); HACK_PIN(key);
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
@@ -3198,6 +3202,7 @@ window_named_get_own(
 		if (status != 0)
 			return -status;
 		getter->data = key;
+		HACK_PIN(getter);
 		status = js_builtin_function(realm, "", 1, window_global_replace, NULL, &setter);
 		if (status != 0)
 			return -status;

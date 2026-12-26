@@ -47,6 +47,7 @@
 
 #include <assert.h>
 #include <stddef.h>
+#include <string.h>
 
 /*
  * A property's key: an atom, a symbol, or an array index as a number.  It is
@@ -245,6 +246,10 @@ vm_pin_descriptor(
 	vm_pin_local_values(heap, &descriptor->value, 3U);
 }
 
+struct hack_mark { struct vm_heap *heap; size_t mark; };
+static __inline void hack_leave(struct hack_mark *m) { vm_pin_leave(m->heap, m->mark); }
+#define HACK_ENTER(h) struct hack_mark hack_mark_ __attribute__((cleanup(hack_leave))) = { (h), vm_pin_enter(h) }
+#define HACK_PIN(v) vm_pin_local_values(hack_mark_.heap, (vm_value *)(void *)&(v), sizeof(v) / sizeof(vm_value))
 /* Visits a slot: its cell, if it holds one, is kept, and the slot has the cell's address after the collection. */
 static __inline void
 vm_visit_value(

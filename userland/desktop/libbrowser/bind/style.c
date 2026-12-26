@@ -420,7 +420,8 @@ int
 bind_style_install(
 	struct bind_window *window)
 {
-	struct vm_object *css;
+	vm_value css;
+	size_t mark;
 	int status;
 
 	/* The accessors, listed once and added at once. */
@@ -430,8 +431,13 @@ bind_style_install(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &css);
+	css = VM_VALUE_EMPTY;
+
 	/* The CSS namespace consults the same declaration parser as inline style. */
-	css = NULL;
+	css = VM_VALUE_EMPTY;
 	{
 		/* The prelude may have made the namespace already (it adds methods written in the page's own language). */
 		vm_value existing;
@@ -439,29 +445,40 @@ bind_style_install(
 
 		key = vm_key_from_ascii(window->realm->heap, "CSS");
 		if (key != VM_VALUE_EMPTY && vm_object_get(window->realm->heap, window->realm->global, key, &existing) == 0 && vm_value_is_object(existing))
-			css = (struct vm_object *)vm_value_as_cell(existing);
+			css = existing;
 	}
-	if (css == NULL) {
-		css = vm_object_create(window->realm->heap, window->realm->object_prototype);
-		if (css == NULL)
+	if (css == VM_VALUE_EMPTY) {
+		css = vm_value_cell(vm_object_create(window->realm->heap, window->realm->object_prototype));
+		if (css == VM_VALUE_EMPTY) {
+			vm_pin_leave(window->realm->heap, mark);
 			return ENOMEM;
-		status = js_builtin_value(window->realm, window->realm->global, "CSS", vm_value_cell(css), JS_BUILTIN_METHOD);
-		if (status != 0)
+		}
+		status = js_builtin_value(window->realm, window->realm->global, "CSS", css, JS_BUILTIN_METHOD);
+		if (status != 0) {
+			vm_pin_leave(window->realm->heap, mark);
 			return status;
+		}
 	}
-	status = bind_define_operation(window->realm, css, "supports", 1, style_css_supports);
-	if (status != 0)
+	status = bind_define_operation(window->realm, vm_object_of(css), "supports", 1, style_css_supports);
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
-	status = bind_define_operation(window->realm, css, "escape", 1, style_css_escape);
-	if (status != 0)
+	}
+	status = bind_define_operation(window->realm, vm_object_of(css), "escape", 1, style_css_escape);
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* The namespace names itself to Object.prototype.toString. */
-	status = bind_define_tag(window->realm, css, "CSS");
-	if (status != 0)
+	status = bind_define_tag(window->realm, vm_object_of(css), "CSS");
+	if (status != 0) {
+		vm_pin_leave(window->realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the prototype has the accessors. */
+	vm_pin_leave(window->realm->heap, mark);
 	return 0;
 }
 
@@ -640,6 +657,7 @@ bind_style(
 	struct bind_window *window;
 	struct vm_object *declaration;
 	struct dom_node *node;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -653,16 +671,23 @@ bind_style(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The declaration, which keeps the element's object. */
 	declaration = vm_object_create(realm->heap, window->prototypes[BIND_CSS_STYLE_DECLARATION]);
-	if (declaration == NULL)
+	if (declaration == NULL) {
+		vm_pin_leave(realm->heap, mark);
 		return ENOMEM;
+	}
 	declaration->kind = VM_KIND_PLATFORM;
 	declaration->internal = this_value;
 	declaration->native_operations = &style_native;
 
 	/* Succeeded: the declaration. */
 	*result = vm_value_cell(declaration);
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -946,40 +971,58 @@ style_cache_store(
 	int exact,
 	const struct style_starts *starts)
 {
-	struct vm_object *cache;
-	struct vm_object *places;
+	vm_value cache;
+	vm_value places;
 	struct vm_cell *root;
 	uint32_t count;
 	uint32_t at;
 	int32_t index;
 	int present;
 	int keep;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &cache);
+	cache = VM_VALUE_EMPTY;
+	vm_pin_argument(realm->heap, &key);
+	vm_pin_local(realm->heap, &places);
+	places = VM_VALUE_EMPTY;
+
 	/* The element's array, made the first time. */
-	cache = element->inline_style_cache;
-	if (cache == NULL) {
+	cache = vm_value_cell(element->inline_style_cache);
+	if (cache == VM_VALUE_EMPTY) {
 		vm_heap_pretenure_begin(realm->heap);
-		status = bind_array_create(realm, &cache);
+		status = bind_array_create(realm, &made);
+		if (status == 0)
+			cache = vm_value_cell(made);
 		vm_heap_pretenure_end(realm->heap);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		root = &cache->cell;
+		}
+		root = vm_value_as_cell(cache);
 		status = vm_heap_add_root(realm->heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
+		}
 		for (index = 0; index < 7 && status == 0; index++)
-			status = vm_object_define(realm->heap, cache, vm_value_int32(index), VM_VALUE_UNDEFINED, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(cache), vm_value_int32(index), VM_VALUE_UNDEFINED, VM_PROPERTY_DEFAULT);
 		vm_heap_remove_root(realm->heap, &root);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(realm->heap, mark);
 			return status;
-		element->inline_style_cache = cache;
-		dom_node_barrier(&element->node, cache);
+		}
+		element->inline_style_cache = vm_object_of(cache);
+		dom_node_barrier(&element->node, vm_object_of(cache));
 	}
 
 	/* Forgets the places kept for an earlier text; they are kept again below when this one has them. */
-	cache->elements[6] = VM_VALUE_UNDEFINED;
-	places = NULL;
+	vm_object_of(cache)->elements[6] = VM_VALUE_UNDEFINED;
+	places = VM_VALUE_EMPTY;
 	keep = 0;
 	if (starts != NULL && starts->kept) {
 		keep = vm_value_is_cell(key);
@@ -989,40 +1032,43 @@ style_cache_store(
 	status = 0;
 	count = vm_object_of(list->names)->length + 1U;
 	if (keep) {
-		present = vm_value_is_object(cache->elements[5]);
+		present = vm_value_is_object(vm_object_of(cache)->elements[5]);
 		if (present) {
-			places = (struct vm_object *)vm_value_as_cell(cache->elements[5]);
+			places = vm_object_of(cache)->elements[5];
 		} else {
-			status = bind_array_create(realm, &places);
+			status = bind_array_create(realm, &made);
+			if (status == 0)
+				places = vm_value_cell(made);
 			if (status == 0) {
-				cache->elements[5] = vm_value_cell(places);
-				vm_heap_barrier(realm->heap, &cache->cell, places);
+				vm_object_of(cache)->elements[5] = places;
+				vm_heap_barrier(realm->heap, vm_value_as_cell(cache), vm_object_of(places));
 			}
 		}
 	}
 
 	/* Gives the array a number for every place (the numbers are set below, after the last allocation). */
-	while (keep && status == 0 && places->length < count) {
-		status = vm_object_define(realm->heap, places, vm_value_int32((int32_t)places->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
+	while (keep && status == 0 && vm_object_of(places)->length < count) {
+		status = vm_object_define(realm->heap, vm_object_of(places), vm_value_int32((int32_t)vm_object_of(places)->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
 	}
 
 	/* Keeps no places when they could not be made (the declarations are kept all the same). */
 	if (status != 0)
-		places = NULL;
+		places = VM_VALUE_EMPTY;
 
 	/* Stores the places of the parts. */
-	for (at = 0; places != NULL && at < count; at++)
-		places->elements[at] = vm_value_int32((int32_t)starts->at[at]);
+	for (at = 0; places != VM_VALUE_EMPTY && at < count; at++)
+		vm_object_of(places)->elements[at] = vm_value_int32((int32_t)starts->at[at]);
 
 	/* Succeeded: the declarations and the source they stand for (stored with no allocation before the barrier). */
-	cache->elements[1] = list->names;
-	cache->elements[2] = list->values;
-	cache->elements[3] = list->priorities;
-	cache->elements[4] = vm_value_boolean(exact);
-	if (places != NULL)
-		cache->elements[6] = key;
-	cache->elements[0] = key;
-	vm_heap_barrier_owner(realm->heap, &cache->cell);
+	vm_object_of(cache)->elements[1] = list->names;
+	vm_object_of(cache)->elements[2] = list->values;
+	vm_object_of(cache)->elements[3] = list->priorities;
+	vm_object_of(cache)->elements[4] = vm_value_boolean(exact);
+	if (places != VM_VALUE_EMPTY)
+		vm_object_of(cache)->elements[6] = key;
+	vm_object_of(cache)->elements[0] = key;
+	vm_heap_barrier_owner(realm->heap, vm_value_as_cell(cache));
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2331,6 +2377,9 @@ style_set(
 	vm_keep(&held_name, name);
 	vm_keep(&held_value, value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+
 	/* A value that is not one declaration's, or that the engine does not read, changes nothing. */
 	quirks = style_element_quirks(element);
 	status = style_value_close(realm, value, &value);
@@ -2544,11 +2593,13 @@ write:
 
 cleanup:
 	/* The list and the inputs are let go after every validation or mutation outcome. */
-	vm_pin_leave(realm->heap, mark);
 
 	/* Reports a failed validation or attribute update. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -2601,6 +2652,10 @@ style_remove(
 	vm_pin_local(realm->heap, &held_old);
 	vm_pin_local(realm->heap, &held_name);
 	vm_keep(&held_name, name);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &joined);
+	vm_pin_local(realm->heap, &key);
 
 	/* The declarations as they are. */
 	status = style_read(realm, element, &list, 1, &exact, &key);
@@ -2699,9 +2754,11 @@ cleanup:
 	/* The caller receives the value before it and the transient list are let go. */
 	if (status == 0)
 		*old_value = held_old;
-	vm_pin_leave(realm->heap, mark);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -8773,13 +8830,19 @@ style_accessor(
 	struct vm_string *property,
 	vm_value *value)
 {
-	struct vm_function *getter;
+	vm_value getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	struct vm_cell *roots[3];
 	char function_name[STYLE_NAME_MAX + 4U];
 	unsigned registered;
+	struct vm_function *made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
 
 	/* The getter and the setter, which keep the property's name. */
 	roots[0] = &property->cell;
@@ -8795,12 +8858,13 @@ style_accessor(
 
 	/* Both functions retain the same property name for later callbacks. */
 	(void)snprintf(function_name, sizeof(function_name), "get %s", name);
-	status = js_builtin_function(realm, function_name, 0, style_member_get, NULL, &getter);
+	status = js_builtin_function(realm, function_name, 0, style_member_get, NULL, &made);
 	if (status != 0)
 		goto cleanup;
-	roots[1] = &getter->object.cell;
-	getter->data = vm_value_cell(property);
-	vm_heap_barrier(realm->heap, &getter->object.cell, property);
+	getter = vm_value_cell(made);
+	roots[1] = vm_value_as_cell(getter);
+	vm_function_of(getter)->data = vm_value_cell(property);
+	vm_heap_barrier(realm->heap, vm_value_as_cell(getter), property);
 	(void)snprintf(function_name, sizeof(function_name), "set %s", name);
 	status = js_builtin_function(realm, function_name, 1, style_member_set, NULL, &setter);
 	if (status != 0)
@@ -8810,7 +8874,7 @@ style_accessor(
 	vm_heap_barrier(realm->heap, &setter->object.cell, property);
 
 	/* The accessor, which takes the two functions before anything else is allocated. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+	accessor = vm_accessor_create(realm->heap, getter, vm_value_cell(setter));
 	if (accessor == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -8825,10 +8889,13 @@ cleanup:
 	}
 
 	/* Reports a failed function or accessor. */
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
 		return status;
+	}
 
 	/* Succeeded: the accessor is made. */
+	vm_pin_leave(realm->heap, mark);
 	return 0;
 }
 
@@ -9330,6 +9397,9 @@ style_set_property(
 	int important;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &old_value);
+
 	/* The element, the name, the value and the priority. */
 	*result = VM_VALUE_UNDEFINED;
 	status = style_element(realm, this_value, &element);
@@ -9521,14 +9591,21 @@ style_own_keys(
 	uint32_t length;
 	uint32_t index;
 	vm_value key;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(heap);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &key);
+
 	/* How many declarations there are. */
 	status = style_native_name(object, UINT32_MAX, &key, &length);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 	if (length > (uint32_t)INT32_MAX)
 		length = (uint32_t)INT32_MAX;
 
@@ -9536,11 +9613,14 @@ style_own_keys(
 	for (index = 0; index < length; index++) {
 		key = vm_value_int32((int32_t)index);
 		status = wb_vector_push(keys, &key);
-		if (status != 0)
+		if (status != 0) {
+			vm_pin_leave(heap, mark);
 			return status;
+		}
 	}
 
 	/* Succeeded: the keys. */
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 
@@ -9579,6 +9659,7 @@ style_delete(
 	uint32_t index;
 	vm_value name;
 	int is_index;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(heap);
@@ -9590,13 +9671,20 @@ style_delete(
 	if (!is_index)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &name);
+
 	/* An index with a declaration stays; one without succeeds. */
 	*handled = 1;
 	status = style_native_name(object, index, &name, &length);
-	if (status != 0)
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
 		return status;
+	}
 	if (name != VM_VALUE_EMPTY)
 		*deleted = 0;
+	vm_pin_leave(heap, mark);
 	return 0;
 }
 
@@ -9724,6 +9812,9 @@ style_member_set(
 		return status;
 	callee = js_builtin_callee(realm);
 	name = (struct vm_string *)vm_value_as_cell(callee->data);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &old_value);
 
 	/* Null removes the property, as the empty string does. */
 	given = js_argument(args, count, 0);

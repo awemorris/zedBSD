@@ -729,6 +729,9 @@ event_dispatch_run(
 	struct vm_object *made;
 	size_t mark;
 	int status;
+	HACK_ENTER(window->realm->heap);
+	memset(&first_target, 0, sizeof(first_target)); HACK_PIN(first_target);
+	memset(&first_related, 0, sizeof(first_related)); HACK_PIN(first_related);
 
 	/* The event, and what it names before the dispatch (the relatedTarget is retained: the dispatch replaces it). */
 	event = bind_event_of(event_value);
@@ -5555,6 +5558,9 @@ event_build_path(
 	uint32_t length;
 	int is_load;
 	int status;
+	HACK_ENTER(window->realm->heap);
+	HACK_PIN(target);
+	HACK_PIN(path);
 
 	/* The target is the path's start. */
 	*empty = 0;
@@ -5624,6 +5630,13 @@ event_retargets(
 	vm_value wrapped;
 	uint32_t index;
 	int status;
+	HACK_ENTER(window->realm->heap);
+	memset(&global, 0, sizeof(global)); HACK_PIN(global);
+	memset(&wrapped, 0, sizeof(wrapped)); HACK_PIN(wrapped);
+	HACK_PIN(target);
+	HACK_PIN(path);
+	HACK_PIN(targets);
+	HACK_PIN(relateds);
 
 	/* An event of a target that is not a node, or of the window's load, is not retargeted. */
 	origin = bind_node_of(target);
@@ -5679,6 +5692,9 @@ event_closed_bits(
 	uint32_t index;
 	int32_t bits;
 	int status;
+	HACK_ENTER(window->realm->heap);
+	memset(&closed_root, 0, sizeof(closed_root)); HACK_PIN(closed_root);
+	HACK_PIN(path);
 
 	*closed = NULL;
 	closed_root = NULL;

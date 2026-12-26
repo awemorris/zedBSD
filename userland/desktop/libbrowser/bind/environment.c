@@ -2366,6 +2366,11 @@ environment_install_structured_clone(
 	size_t mark;
 	size_t slot;
 	int status;
+	HACK_ENTER(window->realm->heap);
+	memset(&detached, 0, sizeof(detached)); HACK_PIN(detached);
+	memset(&kind, 0, sizeof(kind)); HACK_PIN(kind);
+	memset(&copy, 0, sizeof(copy)); HACK_PIN(copy);
+	memset(&release, 0, sizeof(release)); HACK_PIN(release);
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
