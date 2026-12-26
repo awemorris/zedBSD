@@ -8304,8 +8304,9 @@ css_style_contains_fixed(
 	if (!root && (style->filter_count != 0 || style->backdrop_filter_count != 0))
 		return 1;
 
-	/* Layout or paint containment, which content-visibility auto and hidden bring. */
-	return contained && ((style->contain & 6U) != 0 || style->content_visibility != 0);
+	/* Layout or paint containment, which content-visibility and will-change: contain bring where containment applies. */
+	return contained && ((style->contain & 6U) != 0 || style->content_visibility != 0 ||
+	    (style->will_change_contains & CSS_WILL_CHANGE_CONTAIN) != 0);
 }
 
 /* Makes one URL of a style attribute's declaration absolute with the engine's resolver; one it cannot resolve stays. */

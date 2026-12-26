@@ -3428,6 +3428,7 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_WILL_CHANGE_INLINE 0x04
 #define CSS_WILL_CHANGE_CONTEXT 0x08
 #define CSS_WILL_CHANGE_ABSOLUTE 0x10
+#define CSS_WILL_CHANGE_CONTAIN 0x20
 
 /* scroll-snap-type (css_style.scroll_snap_type): the axis in the low three bits, mandatory added to it; 0 is none. */
 #define CSS_SNAP_NONE 0

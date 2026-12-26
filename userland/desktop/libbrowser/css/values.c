@@ -9502,9 +9502,10 @@ values_single(
 				error = wb_units_append(&joined, tokens[at].text, tokens[at].length);
 			if (css_ident_equal(&tokens[at], "transform") || css_ident_equal(&tokens[at], "perspective") ||
 			    css_ident_equal(&tokens[at], "translate") || css_ident_equal(&tokens[at], "rotate") ||
-			    css_ident_equal(&tokens[at], "scale") || css_ident_equal(&tokens[at], "contain") ||
-			    css_ident_equal(&tokens[at], "offset-path"))
+			    css_ident_equal(&tokens[at], "scale") || css_ident_equal(&tokens[at], "offset-path"))
 				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "contain"))
+				value->keyword |= CSS_WILL_CHANGE_CONTAIN | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
 				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "opacity"))
