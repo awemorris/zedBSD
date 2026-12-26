@@ -1051,8 +1051,10 @@ enum css_language {
 	CSS_LANGUAGE_DEFAULT,
 	/* Japanese: the kanji take the Japanese forms. */
 	CSS_LANGUAGE_JAPANESE,
-	/* Chinese or Korean: the kanji take the forms of the general fallback. */
-	CSS_LANGUAGE_OTHER_HAN
+	/* Korean: the kanji take the forms of the general fallback. */
+	CSS_LANGUAGE_KOREAN,
+	/* Chinese: the kanji take the forms of the general fallback, and lines may break before a few more marks. */
+	CSS_LANGUAGE_CHINESE
 };
 
 /* The most arguments a min(), max() or clamp() keeps. */
@@ -2172,6 +2174,17 @@ struct css_style {
 
 	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
 	struct css_length svg_geometry[7];
+
+	/*
+	 * The pixels an <svg>'s width and height attributes give through var() (a unitless number or a length in px), which are
+	 * its natural size: 0 for an attribute with no var(), negative for one whose var() gave no such value (not inherited).
+	 */
+	float svg_side[2];
+	/*
+	 * Which sides a presentational hint still holds with a length (1 << side): no later value took the side from it, so the
+	 * attribute is a CSS size there like any other one's.
+	 */
+	int svg_side_hinted;
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;

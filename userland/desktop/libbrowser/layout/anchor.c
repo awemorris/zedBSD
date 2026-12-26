@@ -1119,6 +1119,9 @@ layout_anchor_try(
 		style->position_anchor = rule->position_anchor;
 		style->justify_self = rule->justify_self;
 		style->align_self = rule->align_self;
+
+		/* Under a named fallback an svg's presentational hint holds neither side: what var() gave an attribute is its size. */
+		style->svg_side_hinted = 0;
 	}
 	if (item->area >= 0)
 		style->position_area = item->area;
@@ -1212,6 +1215,8 @@ anchor_flip(
 
 	/* Over the diagonal the sizes change places too, and the two self-alignments. */
 	if (how == 2) {
+		/* A presentational hint's hold goes with its size. */
+		style->svg_side_hinted = ((style->svg_side_hinted & 1) << 1) | ((style->svg_side_hinted & 2) >> 1);
 		length = style->width;
 		style->width = style->height;
 		style->height = length;

@@ -45,16 +45,22 @@ enum linebreak_hangul_class {
 	LINEBREAK_HANGUL_H3
 };
 
+static int linebreak_in_ranges(uint32_t c, const struct linebreak_range *ranges, size_t count);
 static int linebreak_is_cjk(uint32_t c);
 static int linebreak_is_cjk_letter(uint32_t c);
+static int linebreak_is_cj(uint32_t c);
+static int linebreak_is_ns(uint32_t c);
+static int linebreak_cj_forbids_break(void);
 static int linebreak_is_emoji(uint32_t c);
 static int linebreak_is_ri(uint32_t c);
 static int linebreak_is_emoji_extend(uint32_t c);
 static int linebreak_joins_ideograph(uint32_t before, uint32_t after);
+static int linebreak_is_fullwidth_sign(uint32_t c);
+static int linebreak_is_other_letter(uint32_t c);
 static int linebreak_is_ideographic(uint32_t c);
 static enum linebreak_hangul_class linebreak_hangul_class(uint32_t c);
 static int linebreak_hangul_no_break(enum linebreak_hangul_class before, enum linebreak_hangul_class after);
-static int linebreak_no_break_before(uint32_t c);
+static int linebreak_no_break_before(uint32_t c, int chinese);
 static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
 static int linebreak_beside_dash(uint32_t before, uint32_t after);
@@ -77,12 +83,14 @@ text_is_space(
 }
 
 /*
- * Tells whether a line may break between two code points.
+ * Tells whether a line may break between two code points; chinese is nonzero
+ * when the text of the one before is Chinese.
  */
 int
 text_break_between(
 	uint32_t before,
-	uint32_t after)
+	uint32_t after,
+	int chinese)
 {
 	int space;
 	int cjk_before;
@@ -97,7 +105,7 @@ text_break_between(
 		return 1;
 
 	/* Never before closing punctuation, never after opening punctuation. */
-	forbidden = linebreak_no_break_before(after);
+	forbidden = linebreak_no_break_before(after, chinese);
 	if (forbidden)
 		return 0;
 	forbidden = linebreak_no_break_after(before);
@@ -185,10 +193,11 @@ text_break_previous(
 int
 text_break_keep_all(
 	uint32_t before,
-	uint32_t after)
+	uint32_t after,
+	int chinese)
 {
 	/* Only where a line may break anyway. */
-	if (!text_break_between(before, after))
+	if (!text_break_between(before, after, chinese))
 		return 0;
 
 	/* After a space, a zero width space or a soft hyphen. */
@@ -214,9 +223,10 @@ text_break_keep_all(
 int
 text_break_letters(
 	uint32_t before,
-	uint32_t after)
+	uint32_t after,
+	int chinese)
 {
-	if (linebreak_no_break_before(after) || linebreak_no_break_after(before))
+	if (linebreak_no_break_before(after, chinese) || linebreak_no_break_after(before))
 		return 0;
 	if (linebreak_is_glue(before) || linebreak_is_glue(after))
 		return 0;
@@ -243,8 +253,10 @@ static int
 linebreak_is_cjk(
 	uint32_t c)
 {
-	/* CJK punctuation, hiragana, katakana and the halfwidth forms. */
+	/* CJK punctuation, hiragana, katakana, katakana phonetic extensions and the halfwidth forms. */
 	if (c >= 0x3000U && c <= 0x30ffU)
+		return 1;
+	if (c >= 0x31f0U && c <= 0x31ffU)
 		return 1;
 	if (c >= 0xff00U && c <= 0xffefU)
 		return 1;
@@ -395,15 +407,30 @@ linebreak_is_emoji_extend(
  * Tells whether an ideograph or an emoji stays with the character beside it:
  * a quotation mark on either side (UAX #14 LB19), a vertical bar or a zero
  * width space after it (LB21, LB7), a currency, plus or backslash sign before
- * it and a percent, degree or cent sign after it (LB23a).
+ * it and a percent, degree or cent sign after it (LB23a).  A fullwidth
+ * currency or percent sign also stays with a letter or digit that is not CJK,
+ * on either side.
  */
 static int
 linebreak_joins_ideograph(
 	uint32_t before,
 	uint32_t after)
 {
+	int sign_before;
+	int sign_after;
+	int letter_before;
+	int letter_after;
+
 	/* The marks that stay whatever is on the other side. */
 	if (linebreak_is_quote(before) || linebreak_is_quote(after) || after == '|' || after == 0x200bU)
+		return 1;
+
+	/* A fullwidth sign beside a letter or digit of another script. */
+	sign_before = linebreak_is_fullwidth_sign(before);
+	sign_after = linebreak_is_fullwidth_sign(after);
+	letter_before = linebreak_is_other_letter(before);
+	letter_after = linebreak_is_other_letter(after);
+	if ((sign_before && letter_after) || (letter_before && sign_after))
 		return 1;
 
 	/* The signs before a number, and those after one. */
@@ -415,6 +442,9 @@ linebreak_joins_ideograph(
 	case 0x00a5U:	/* yen sign */
 	case 0x20acU:	/* euro sign */
 	case 0xff04U:	/* fullwidth dollar sign */
+	case 0xffe1U:	/* fullwidth pound sign */
+	case 0xffe5U:	/* fullwidth yen sign */
+	case 0xffe6U:	/* fullwidth won sign */
 		return linebreak_is_ideographic(after);
 	default:
 		break;
@@ -425,6 +455,8 @@ linebreak_joins_ideograph(
 	case 0x00b0U:	/* degree sign */
 	case 0x2030U:	/* per mille sign */
 	case 0xff05U:	/* fullwidth percent sign */
+	case 0xffe0U:	/* fullwidth cent sign */
+	case 0x2103U:	/* degree celsius */
 		return linebreak_is_ideographic(before);
 	default:
 		break;
@@ -432,6 +464,28 @@ linebreak_joins_ideograph(
 
 	/* Nothing else keeps them together. */
 	return 0;
+}
+
+/* Tells whether a code point is a fullwidth currency or percent sign. */
+static int
+linebreak_is_fullwidth_sign(
+	uint32_t c)
+{
+	/* The fullwidth dollar and percent signs, and the fullwidth cent, pound, yen and won signs. */
+	return c == 0xff04U || c == 0xff05U || c == 0xffe0U || c == 0xffe1U || c == 0xffe5U || c == 0xffe6U;
+}
+
+/* Tells whether a code point is a letter or digit that is not CJK: an ASCII one, or one from U+00C0 to U+1FFF. */
+static int
+linebreak_is_other_letter(
+	uint32_t c)
+{
+	/* The ASCII digits and letters. */
+	if ((c >= '0' && c <= '9') || ((c | 0x20U) >= 'a' && (c | 0x20U) <= 'z'))
+		return 1;
+
+	/* The letters of the other scripts below the CJK blocks. */
+	return c >= 0x00c0U && c <= 0x1fffU;
 }
 
 /* Tells whether a code point is an ideograph, a kana, a hangul syllable or an emoji with its modifier (not a flag's half). */
@@ -449,9 +503,11 @@ linebreak_is_cjk_letter(
 	uint32_t c)
 {
 	/* The iteration and closing marks, hiragana and katakana (not the double hyphen and the middle dot). */
-	if (c >= 0x3005U && c <= 0x3007U)
+	if ((c >= 0x3005U && c <= 0x3007U) || c == 0x303bU)
 		return 1;
-	if (c >= 0x3041U && c <= 0x30ffU && c != 0x30a0U && c != 0x30fbU)
+	if (c == 0x30a0U || c == 0x30fbU)
+		return 0;
+	if (c >= 0x3041U && c <= 0x30ffU)
 		return 1;
 
 	/* The fullwidth digits and Latin letters, and the halfwidth katakana. */
@@ -530,12 +586,197 @@ linebreak_hangul_no_break(
 	return 0;
 }
 
-/* Tells whether a line may not break before a code point (closing punctuation, small kana). */
+/*
+ * UAX #14 Line_Break class CJ (Conditional Japanese Starter).
+ *
+ * Generated from Unicode 15.1.0 /usr/share/unicode/LineBreak.txt (class CJ)
+ * by merging contiguous code points into sorted inclusive ranges.
+ */
+static const struct linebreak_range linebreak_cj_ranges[] = {
+	{ 0x3041U, 0x3041U },
+	{ 0x3043U, 0x3043U },
+	{ 0x3045U, 0x3045U },
+	{ 0x3047U, 0x3047U },
+	{ 0x3049U, 0x3049U },
+	{ 0x3063U, 0x3063U },
+	{ 0x3083U, 0x3083U },
+	{ 0x3085U, 0x3085U },
+	{ 0x3087U, 0x3087U },
+	{ 0x308eU, 0x308eU },
+	{ 0x3095U, 0x3096U },
+	{ 0x30a1U, 0x30a1U },
+	{ 0x30a3U, 0x30a3U },
+	{ 0x30a5U, 0x30a5U },
+	{ 0x30a7U, 0x30a7U },
+	{ 0x30a9U, 0x30a9U },
+	{ 0x30c3U, 0x30c3U },
+	{ 0x30e3U, 0x30e3U },
+	{ 0x30e5U, 0x30e5U },
+	{ 0x30e7U, 0x30e7U },
+	{ 0x30eeU, 0x30eeU },
+	{ 0x30f5U, 0x30f6U },
+	{ 0x30fcU, 0x30fcU },
+	{ 0x31f0U, 0x31ffU },
+	{ 0xff67U, 0xff70U },
+	{ 0x1b132U, 0x1b132U },
+	{ 0x1b150U, 0x1b152U },
+	{ 0x1b155U, 0x1b155U },
+	{ 0x1b164U, 0x1b167U }
+};
+
+/*
+ * UAX #14 Line_Break class NS (Nonstarter).
+ *
+ * Generated from Unicode 15.1.0 /usr/share/unicode/LineBreak.txt (class NS)
+ * by merging contiguous code points into sorted inclusive ranges.
+ */
+static const struct linebreak_range linebreak_ns_ranges[] = {
+	{ 0x17d6U, 0x17d6U },
+	{ 0x203cU, 0x203dU },
+	{ 0x2047U, 0x2049U },
+	{ 0x3005U, 0x3005U },
+	{ 0x301cU, 0x301cU },
+	{ 0x303bU, 0x303cU },
+	{ 0x309bU, 0x309eU },
+	{ 0x30a0U, 0x30a0U },
+	{ 0x30fbU, 0x30fbU },
+	{ 0x30fdU, 0x30feU },
+	{ 0xa015U, 0xa015U },
+	{ 0xfe54U, 0xfe55U },
+	{ 0xff1aU, 0xff1bU },
+	{ 0xff65U, 0xff65U },
+	{ 0xff9eU, 0xff9fU },
+	{ 0x16fe0U, 0x16fe3U },
+	{ 0x1f679U, 0x1f67bU }
+};
+
+/* Tells whether a code point falls in a sorted inclusive range table. */
 static int
-linebreak_no_break_before(
+linebreak_in_ranges(
+	uint32_t c,
+	const struct linebreak_range *ranges,
+	size_t count)
+{
+	size_t low;
+	size_t high;
+	size_t mid;
+
+	/* Rejects code points outside the table's endpoints in constant time. */
+	if (count == 0U || c < ranges[0].first || c > ranges[count - 1U].last)
+		return 0;
+
+	/* Binary search over the sorted inclusive range table. */
+	low = 0U;
+	high = count;
+	while (low < high) {
+		mid = low + (high - low) / 2U;
+		if (c < ranges[mid].first)
+			high = mid;
+		else if (c > ranges[mid].last)
+			low = mid + 1U;
+		else
+			return 1;
+	}
+
+	/* Succeeded: the code point is not in the table. */
+	return 0;
+}
+
+/* Tells whether a code point belongs to UAX #14 Line_Break class CJ. */
+static int
+linebreak_is_cj(
 	uint32_t c)
 {
-	/* The characters a Japanese line must not start with. */
+	size_t count;
+	int found;
+
+	/* Searches the sorted UAX #14 CJ range table. */
+	count = sizeof(linebreak_cj_ranges) / sizeof(linebreak_cj_ranges[0]);
+	found = linebreak_in_ranges(c, linebreak_cj_ranges, count);
+
+	/* Reports whether the code point is a conditional Japanese starter. */
+	return found;
+}
+
+/* Tells whether a code point belongs to UAX #14 Line_Break class NS. */
+static int
+linebreak_is_ns(
+	uint32_t c)
+{
+	size_t count;
+	int found;
+
+	/* Searches the sorted UAX #14 NS range table. */
+	count = sizeof(linebreak_ns_ranges) / sizeof(linebreak_ns_ranges[0]);
+	found = linebreak_in_ranges(c, linebreak_ns_ranges, count);
+
+	/* Reports whether the code point is a nonstarter. */
+	return found;
+}
+
+/*
+ * Reports whether UAX #14 class CJ forbids a break before it under the active
+ * line-break strictness (CSS Text 3 section 5.3).
+ *
+ * Under auto, normal and loose, CJ is treated as ID so breaks before small
+ * kana and the prolonged sound mark are allowed; only strict treats CJ as NS.
+ */
+static int
+linebreak_cj_forbids_break(void)
+{
+	/* Default auto/normal strictness allows breaks before CJ characters. */
+	return 0;
+}
+
+/*
+ * Tells whether a line may not break before a code point (UAX #14 NS, CL, EX, and conditional CJ).  In Chinese text CSS
+ * Text allows a break before the wave dash (U+301C) and the katakana-hiragana double hyphen (U+30A0).
+ */
+static int
+linebreak_no_break_before(
+	uint32_t c,
+	int chinese)
+{
+	int is_ns;
+	int is_cj;
+	int forbid_cj;
+
+	/* Fast path for ASCII closing punctuation and infix separators. */
+	if (c < 0x80U) {
+		switch (c) {
+		case '!':
+		case '?':
+		case ',':
+		case '.':
+		case '/':
+		case ':':
+		case ';':
+		case ')':
+		case ']':
+		case '}':
+			return 1;
+		default:
+			return 0;
+		}
+	}
+
+	/* The two nonstarters Chinese text lets a line begin with. */
+	if (chinese && (c == 0x301cU || c == 0x30a0U))
+		return 0;
+
+	/* UAX #14 LB21 forbids breaks before NS (nonstarters). */
+	is_ns = linebreak_is_ns(c);
+	if (is_ns)
+		return 1;
+
+	/* UAX #14 CJ is resolved to NS or ID by the single CJ policy point. */
+	is_cj = linebreak_is_cj(c);
+	if (is_cj) {
+		forbid_cj = linebreak_cj_forbids_break();
+		return forbid_cj;
+	}
+
+	/* Closing punctuation, fullwidth exclamation/interrogation, and non-starting dashes. */
 	switch (c) {
 	case 0x3001U:	/* 、 */
 	case 0x3002U:	/* 。 */
@@ -546,30 +787,11 @@ linebreak_no_break_before(
 	case 0xff09U:	/* ） */
 	case 0x3015U:	/* 〕 */
 	case 0x3011U:	/* 】 */
-	case 0x30fcU:	/* ー */
-	case 0x3063U:	/* っ */
-	case 0x30c3U:	/* ッ */
-	case 0x3083U:	/* ゃ */
-	case 0x3085U:	/* ゅ */
-	case 0x3087U:	/* ょ */
-	case 0x30e3U:	/* ャ */
-	case 0x30e5U:	/* ュ */
-	case 0x30e7U:	/* ョ */
 	case 0xff01U:	/* ！ */
 	case 0xff1fU:	/* ？ */
 	case 0x2010U:	/* hyphen */
 	case 0x2013U:	/* en dash */
 	case 0x2026U:	/* horizontal ellipsis */
-	case '!':
-	case '?':
-	case ',':
-	case '.':
-	case '/':
-	case ':':
-	case ';':
-	case ')':
-	case ']':
-	case '}':
 		return 1;
 	default:
 		return 0;
