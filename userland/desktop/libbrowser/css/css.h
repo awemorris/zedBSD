@@ -1661,6 +1661,12 @@ enum css_mask_mode {
 	CSS_MASK_LUMINANCE
 };
 
+/* The modes of mask-type (CSS Masking 1 §8.2); 0 is the initial luminance. */
+enum css_mask_type {
+	CSS_MASK_TYPE_LUMINANCE,
+	CSS_MASK_TYPE_ALPHA
+};
+
 /*
  * The layers of a mask and the lists they come from, when they are not the
  * one plain layer the style's mask_* fields hold.
@@ -1978,6 +1984,7 @@ struct css_style {
 	int stroke_linejoin;
 	int fill_rule;
 	int clip_rule;
+	int mask_type;
 	int text_anchor;
 	int dominant_baseline;
 	struct vm_string *fill_url;

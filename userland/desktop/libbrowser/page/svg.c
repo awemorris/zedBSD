@@ -25,8 +25,8 @@
  * the luminance of its color as coverage (the alpha with mask-type alpha).
  * Only an element with an outline of its own has a bounding box here: on a
  * group a mask's region in the units of the box is not applied, and a mask
- * whose content is in those units does not apply at all.  A mask-type of a
- * class is not looked at (the style attribute's and the attribute are).  The
+ * whose content is in those units does not apply at all.  mask-type is taken
+ * from CSS (style sheets, style attributes and presentation attributes).  The
  * style sheets' rules
  * reach the svg's descendants (their color, fill, stroke, opacity, display,
  * font-size, font-weight and a gradient stop's color and opacity); an element
@@ -659,7 +659,7 @@ static int svg_mask_boxed(const struct dom_element *mask, const char *name, int 
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
 static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, const struct svg_style *style, float region[4], int *regional);
 static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
-static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
+static void svg_mask_cover(struct svg_run *run, const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
 static int svg_shape_arc(struct svg_shape *shape, const struct svg_matrix *matrix, float x0, float y0, float rx, float ry, float rotation, int large, int sweep, float x1, float y1);
@@ -7783,6 +7783,7 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_linejoin, sizeof(computed->stroke_linejoin));
 	hash = svg_hash_bytes(hash, &computed->fill_rule, sizeof(computed->fill_rule));
 	hash = svg_hash_bytes(hash, &computed->clip_rule, sizeof(computed->clip_rule));
+	hash = svg_hash_bytes(hash, &computed->mask_type, sizeof(computed->mask_type));
 	hash = svg_hash_bytes(hash, &computed->text_anchor, sizeof(computed->text_anchor));
 	hash = svg_hash_bytes(hash, &computed->dominant_baseline, sizeof(computed->dominant_baseline));
 	hash = svg_hash_bytes(hash, &computed->opacity, sizeof(computed->opacity));
@@ -10505,7 +10506,7 @@ page_svg_mask(
 
 	/* What was drawn becomes the coverage. */
 	if (error == 0)
-		svg_mask_cover(mask, &matrix, region, place->mode, &canvas);
+		svg_mask_cover(&run, mask, &matrix, region, place->mode, &canvas);
 	if (error == 0)
 		error = img_bitmap_create(bitmap, width, height);
 	if (error == 0) {
@@ -11258,7 +11259,7 @@ svg_draw_clipped(
 
 	/* A mask's content becomes its coverage. */
 	if (error == 0 && masks)
-		svg_mask_cover(clip, matrix, covered, CSS_MASK_MATCH, &mask);
+		svg_mask_cover(canvas->run, clip, matrix, covered, CSS_MASK_MATCH, &mask);
 	if (error == 0)
 		error = canvas->sink->join(canvas, &layer, &mask, opacity);
 	canvas->sink->drop(&layer);
@@ -11447,12 +11448,14 @@ svg_mask_region_in(
  */
 static void
 svg_mask_cover(
+	struct svg_run *run,
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
 	const float *region,
 	int mode,
 	struct svg_canvas *mask)
 {
+	const struct css_style *computed;
 	struct wb_buffer buffer;
 	struct svg_matrix inverse;
 	const char *text;
@@ -11466,29 +11469,36 @@ svg_mask_cover(
 	int alpha;
 	int row;
 	int column;
+	int error;
 
 	/* A recording has no pixels. */
 	if (mask->pixels == NULL)
 		return;
 
-	/* The mask-mode of the layer that names the element, else its mask-type, in the style attribute or as the attribute. */
+	/* The mask-mode of the layer that names the element, else its computed mask-type (or without CSS, the style attribute or attribute). */
 	alpha = 0;
 	if (mode == CSS_MASK_ALPHA) {
 		alpha = 1;
 	} else if (mode == CSS_MASK_MATCH) {
-		wb_buffer_init(&buffer);
-		text = svg_style_declaration(element, "mask-type", &buffer);
-		if (text == NULL)
-			text = svg_attribute(element, "mask-type", &buffer);
-		if (text != NULL) {
-			/* The value follows the colon, after any spaces. */
-			while (*text == ' ')
-				text++;
-			other = strncmp(text, "alpha", 5);
-			if (other == 0)
+		if (run != NULL && run->css != NULL && run->scratch != NULL) {
+			error = svg_css_style(run, (struct dom_element *)element, run->scratch, &computed);
+			if (error == 0 && computed != NULL && computed->mask_type == CSS_MASK_TYPE_ALPHA)
 				alpha = 1;
+		} else {
+			wb_buffer_init(&buffer);
+			text = svg_style_declaration(element, "mask-type", &buffer);
+			if (text == NULL)
+				text = svg_attribute(element, "mask-type", &buffer);
+			if (text != NULL) {
+				/* The value follows the colon, after any spaces. */
+				while (*text == ' ')
+					text++;
+				other = strncmp(text, "alpha", 5);
+				if (other == 0)
+					alpha = 1;
+			}
+			wb_buffer_release(&buffer);
 		}
-		wb_buffer_release(&buffer);
 	}
 
 	/* A transform that flattens the picture drew nothing, so it needs no region. */

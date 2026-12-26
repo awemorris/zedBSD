@@ -284,6 +284,7 @@ enum computed_property {
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
 	COMPUTED_CLIP_RULE,
+	COMPUTED_MASK_TYPE,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
 	COMPUTED_CONTAINER_NAME,
@@ -871,6 +872,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
 	{ "clip-rule", COMPUTED_CLIP_RULE },
+	{ "mask-type", COMPUTED_MASK_TYPE },
 	{ "contain", COMPUTED_CONTAIN },
 	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
@@ -898,6 +900,7 @@ static const char *const computed_clips[] = { "border-box", "padding-box", "cont
 static const char *const computed_mask_boxes[] = { "border-box", "padding-box", "content-box", "no-clip" };
 static const char *const computed_mask_composites[] = { "add", "subtract", "intersect", "exclude" };
 static const char *const computed_mask_modes[] = { "match-source", "alpha", "luminance" };
+static const char *const computed_mask_types[] = { "luminance", "alpha" };
 
 /* The names of the reference boxes of shape-outside and clip-path, by enum css_shape_box. */
 static const char *const computed_shape_boxes[] = {
@@ -5671,6 +5674,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_CLIP_RULE:
 		error = computed_name(computed_fill_rules, 2, style->clip_rule, out);
+		break;
+	case COMPUTED_MASK_TYPE:
+		error = computed_name(computed_mask_types, 2, style->mask_type, out);
 		break;
 	case COMPUTED_OBJECT_FIT:
 		error = computed_name(computed_object_fits, 5, style->object_fit, out);

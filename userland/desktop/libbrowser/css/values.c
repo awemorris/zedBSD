@@ -466,6 +466,7 @@ static const struct values_name values_names[] = {
 	{ "stroke-dasharray", CSS_PROP_STROKE_DASHARRAY },
 	{ "fill-rule", CSS_PROP_FILL_RULE },
 	{ "clip-rule", CSS_PROP_CLIP_RULE },
+	{ "mask-type", CSS_PROP_MASK_TYPE },
 	{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
 	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
 	{ "stop-color", CSS_PROP_STOP_COLOR },
@@ -1637,6 +1638,13 @@ static const struct values_keyword values_mask_modes[] = {
 	{ "match-source", CSS_MASK_MATCH },
 	{ "alpha", CSS_MASK_ALPHA },
 	{ "luminance", CSS_MASK_LUMINANCE },
+	{ NULL, 0 }
+};
+
+/* The values of mask-type. */
+static const struct values_keyword values_mask_types[] = {
+	{ "luminance", CSS_MASK_TYPE_LUMINANCE },
+	{ "alpha", CSS_MASK_TYPE_ALPHA },
 	{ NULL, 0 }
 };
 
@@ -10423,6 +10431,9 @@ values_single(
 	case CSS_PROP_FILL_RULE:
 	case CSS_PROP_CLIP_RULE:
 		table = values_fill_rule;
+		break;
+	case CSS_PROP_MASK_TYPE:
+		table = values_mask_types;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		table = values_text_anchor;
