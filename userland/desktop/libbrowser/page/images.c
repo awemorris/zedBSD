@@ -4377,7 +4377,6 @@ images_svg(
 	uint32_t generation;
 	int kept = 0;
 	int has_text = 0;
-	int ref_epoch_changed = 0;
 	int error;
 
 	/* The paint the page's style gives the svg. */
@@ -4400,8 +4399,6 @@ images_svg(
 	 * markup changed since (the epoch is read before the digest, so a change while it is worked out is worked out again).
 	 */
 	epoch = css != NULL ? css_engine_svg_epoch(css) : 0;
-	if (image != NULL && css != NULL && image->style_epoch != epoch && page_svg_has_references(element))
-		ref_epoch_changed = 1;
 	if (image != NULL && css != NULL && image->style_css == css && image->style_epoch == epoch && image->style_document == document &&
 	    image->style_generation == document->svg_markup_generation && image->style_fonts == paint.font_serial && !css_animation_is_off()) {
 		digest = image->style_digest;
@@ -4435,7 +4432,7 @@ images_svg(
 	}
 	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation != generation && !page_svg_has_references(element))
 		image->reference_generation = generation;
-	if (image != NULL && !ref_epoch_changed && image->markup_digest == digest_markup && image->style_digest == digest && image->reference_generation == generation) {
+	if (image != NULL && image->markup_digest == digest_markup && image->style_digest == digest && image->reference_generation == generation) {
 		if (image->failed)
 			return NULL;
 		return &image->bitmap;
