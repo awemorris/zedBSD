@@ -2552,13 +2552,15 @@ page_xml_scripts_run(
 		registered++;
 	}
 
-	/* Marks every script as the parser's before any of them runs. */
+	/* Marks every script as the parser's and every meta as awaiting its turn before any script runs. */
 	for (index = 0; error == 0 && index < scripts.count; index++) {
-		/* A meta is not a script. */
+		/* A meta awaits its turn unless an earlier script already applied its pragma. */
 		entry = wb_vector_at(&scripts, index);
 		meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
-		if (meta)
+		if (meta) {
+			(*entry)->flags |= DOM_NODE_META_PENDING;
 			continue;
+		}
 		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 
 		/* A module is marked started: an XML document never runs one. */
@@ -2590,7 +2592,11 @@ page_xml_scripts_run(
 				 * One in another document or in a template's contents stays the parser's, and so does every one
 				 * under a policy.
 				 */
-				if (meta || window->csp_count != 0U)
+				if (meta) {
+					(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
+					continue;
+				}
+				if (window->csp_count != 0U)
 					continue;
 				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
 					continue;
@@ -2603,8 +2609,11 @@ page_xml_scripts_run(
 				continue;
 			}
 
-			/* A meta gives its pragma, if it has one. */
+			/* A meta gives its pragma once, if an earlier script has not already applied it. */
 			if (meta) {
+				if (((*entry)->flags & DOM_NODE_META_PENDING) == 0U)
+					continue;
+				(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
@@ -2628,6 +2637,13 @@ page_xml_scripts_run(
 			if (window->csp_count != 0U && ready[index] != 0U && ((*entry)->flags & DOM_NODE_SCRIPT_STARTED) == 0U)
 				(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 		}
+	}
+
+	/* Clears any pending meta flag left if execution stopped early. */
+	for (index = 0; index < scripts.count; index++) {
+		entry = wb_vector_at(&scripts, index);
+		if (((*entry)->flags & DOM_NODE_META_PENDING) != 0U)
+			(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 	}
 
 	/* Drop every successfully registered slot before releasing its native table. */
