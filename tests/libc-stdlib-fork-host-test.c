@@ -42,6 +42,17 @@ extern void __libc_sigev_fork_child(void) __attribute__((weak));
 extern void __stdlib_fork_prepare(void) __attribute__((weak));
 extern void __stdlib_fork_parent(void) __attribute__((weak));
 extern void __stdlib_fork_child(void) __attribute__((weak));
+extern void __random_fork_lock(void) __attribute__((weak));
+extern void __random_fork_unlock(void) __attribute__((weak));
+extern void __random48_fork_lock(void) __attribute__((weak));
+extern void __random48_fork_unlock(void) __attribute__((weak));
+extern void __locale_fork_lock(void) __attribute__((weak));
+extern void __locale_fork_unlock(void) __attribute__((weak));
+extern void __resolver_fork_lock(void) __attribute__((weak));
+extern void __resolver_fork_unlock(void) __attribute__((weak));
+extern void __resolver_fork_child(void) __attribute__((weak));
+static void timezone_acquire(void) {}
+static void timezone_release(void) {}
 
 /* Simulated pthread threads_created flag controlled per test phase. */
 static unsigned simulated_threads_created;
