@@ -28037,6 +28037,34 @@ cascade_animation_mix(
 		style->offset_position[0] = edges[0];
 		style->offset_position[1] = edges[1];
 		return 1;
+	case CSS_PROP_FONT_STYLE:
+		/* Two oblique values (bare oblique defaults to 14deg) mix linearly within [-90deg, 90deg]. */
+		if ((from->font_style != CSS_FONT_STYLE_OBLIQUE && from->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE) ||
+		    (to->font_style != CSS_FONT_STYLE_OBLIQUE && to->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE))
+			return 0;
+		{
+			float angle_from;
+			float angle_to;
+			float angle;
+
+			angle_from = from->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? from->font_oblique : 14.0f;
+			angle_to = to->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? to->font_oblique : 14.0f;
+			angle = angle_from + (angle_to - angle_from) * share;
+			if (angle < -90.0f)
+				angle = -90.0f;
+			if (angle > 90.0f)
+				angle = 90.0f;
+			if (angle == 0.0f) {
+				style->font_style = CSS_FONT_STYLE_NORMAL;
+				style->font_oblique = 0.0f;
+				style->font_italic = 0;
+			} else {
+				style->font_style = CSS_FONT_STYLE_OBLIQUE_ANGLE;
+				style->font_oblique = angle;
+				style->font_italic = angle > 0.0f;
+			}
+			return 1;
+		}
 	case CSS_PROP_OFFSET_PATH:
 		/* Two path() or two ray() values mix into one the shared table keeps. */
 		return cascade_offset_path_mix(intern, holder, from->offset_path, to->offset_path, share, style);
