@@ -14,7 +14,7 @@ Copy standard input to standard output, translating, deleting or squeezing chara
 .PP
 Translation maps each character of \fIstring1\fR to the one at the same place in \fIstring2\fR; a shorter \fIstring2\fR is extended with its last character. Deletion removes the characters of \fIstring1\fR. Squeezing replaces each run of a character of the last string given with a single one.
 .PP
-With \fB\-c\fR or \fB\-C\fR the characters not in \fIstring1\fR are used, in byte order.
+With \fB\-c\fR or \fB\-C\fR the characters not in \fIstring1\fR are used, in code order.
 .SH OPTIONS
 .TP
 \fB\-c\fR, \fB\-C\fR
@@ -28,6 +28,10 @@ Squeeze runs of the characters of the last string given.
 .TP
 \fB\-t\fR
 Cut \fIstring1\fR to the length of \fIstring2\fR instead of extending \fIstring2\fR.
+.SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters, character classes and case conversions are used.
 .SH EXIT STATUS
 0 on success, nonzero on an error.
 .SH EXAMPLES

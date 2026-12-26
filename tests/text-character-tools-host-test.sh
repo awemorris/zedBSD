@@ -31,6 +31,7 @@ FMT_MAIN=${FMT_MAIN:-$ROOT/userland/base/fmt/main.c}
 UNIQ_MAIN=${UNIQ_MAIN:-$ROOT/userland/base/uniq/main.c}
 JOIN_MAIN=${JOIN_MAIN:-$ROOT/userland/base/join/main.c}
 PASTE_MAIN=${PASTE_MAIN:-$ROOT/userland/base/paste/main.c}
+TR_MAIN=${TR_MAIN:-$ROOT/userland/base/tr/main.c}
 MULTIBYTE_SRC=${MULTIBYTE_SRC:-$ROOT/userland/base/common/multibyte.c}
 mkdir -p "$WORK/bin" "$WORK/files" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
@@ -55,6 +56,7 @@ $CC $SAN $FLAGS $RENAME "$FMT_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/
 $CC $SAN $FLAGS $RENAME "$UNIQ_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/uniq" || exit 2
 $CC $SAN $FLAGS $RENAME "$JOIN_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/join" || exit 2
 $CC $SAN $FLAGS $RENAME "$PASTE_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/paste" || exit 2
+$CC $SAN $FLAGS $RENAME "$TR_MAIN" "$COMMON/command.c" "$MULTIBYTE_SRC" "$WORK/shim.o" -o "$BIN/tr" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -402,6 +404,29 @@ check paste-d-escapes 'a	b、x' "$(timeout 20 "$BIN/paste" -d '\t、' p1 p2 p3 |
 check paste-d-zero 'ab、x' "$(timeout 20 "$BIN/paste" -d '\0、' p1 p2 p3 | head -n 1)"
 check paste-d-bad 61ff62e6bca2780a "$(timeout 20 "$BIN/paste" -d "$(printf '\377漢')" p1 p2 p3 | head -n 1 | hx)"
 
+# tr: UTF-8 code points, escapes, ranges, classes, complement, squeeze, invalid bytes, NUL, and last-wins.
+check tr-accent 'Ea' "$(run_tool tr '\303\251a\n' 'é' 'E')"
+check tr-wide '字a' "$(run_tool tr '漢a\n' '漢' '字')"
+check tr-emoji 'Xa' "$(run_tool tr '\360\237\230\200a\n' '😀' 'X')"
+check tr-combining 'eXa' "$(run_tool tr 'e\314\201a\n' "$(printf '\314\201')" 'X')"
+check tr-octal-utf8 'x' "$(run_tool tr '\303\251\n' '\303\251' 'x')"
+check tr-upper-lower 'àé' "$(run_tool tr '\303\200\303\211\n' '[:upper:]' '[:lower:]')"
+check tr-lower-upper 'ÀÉ' "$(run_tool tr '\303\240\303\251\n' '[:lower:]' '[:upper:]')"
+check tr-class-aligned 'àé2' "$(run_tool tr '\303\200\303\2111\n' '[:upper:]1' '[:lower:]2')"
+check tr-range-mb 'abc' "$(run_tool tr 'あぃい\n' 'あ-い' 'a-c')"
+check tr-range-rev 1 "$(run_tool tr 'a\n' 'い-あ' 'a-c' >/dev/null 2>&1; echo $?)"
+check tr-repeat '漢字漢' "$(run_tool tr 'abc\n' 'a-c' '[漢*1][字*1]漢')"
+check tr-fill '漢漢漢' "$(run_tool tr 'abc\n' 'a-c' '[漢*]')"
+check tr-last-wins 'YW' "$(run_tool tr 'a\303\251\n' 'aaéé' 'XYZW')"
+check tr-cd-wide 'a' "$(run_tool tr '漢a\n' -cd 'a-z\n')"
+check tr-cd-bad 'ab' "$(run_tool tr 'a\377\346\274b\n' -cd 'a-z\n')"
+check tr-keep-bad 41ff620a "$(run_tool tr 'a\377b\n' 'a' 'A' | hx)"
+check tr-short-eof 41e6bc "$(run_tool tr 'a\346\274' 'a' 'A' | hx)"
+check tr-squeeze-mb '漢é' "$(run_tool tr '漢漢\303\251\303\251\n' -s '漢é')"
+check tr-nul 'aXb' "$(run_tool tr 'a\0b\n' '\0' 'X')"
+check tr-slow-pipe 'Ea' "$(slow_pipe c3a9610a tr 'é' 'E')"
+check tr-again 0 "$(tool_again tr 'a\346\274' 'a' 'A')"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-wc-m 10 "$(w 'あいう\n' -m)"
@@ -422,6 +447,8 @@ check c-uniq-i 'éa
 Éa' "$(run_tool uniq '\303\251a\n\303\211a\n' -i)"
 check c-join-t-mb 1 "$(timeout 20 "$BIN/join" -t、 j1 j2 >/dev/null 2>&1; echo $?)"
 check c-paste-d-mb 61e36280780a "$(timeout 20 "$BIN/paste" -d '、' p1 p2 p3 | head -n 1 | hx)"
+check c-tr-accent 4545610a "$(run_tool tr '\303\251a\n' '\303\251' 'E' | hx)"
+check c-tr-upper c380610a "$(run_tool tr '\303\200A\n' '[:upper:]' '[:lower:]' | hx)"
 
 # A sanitizer report on the program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
