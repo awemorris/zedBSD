@@ -1022,7 +1022,9 @@ async_request_trace(
  * Queues a resumption of an async generator (next, return or throw, by
  * how) and gives the promise of its iterator result.  A receiver that is
  * no async generator gives a promise rejected with a TypeError, and does
- * not throw.  Returns 0 or an errno value.
+ * not throw.  The generator's body may run at once; what the C code that asks
+ * holds is not known here, so that counts as a call without a cover (vm/gc.h).
+ * Returns 0 or an errno value.
  */
 int
 vm_async_generator_enqueue(
@@ -1032,9 +1034,11 @@ vm_async_generator_enqueue(
 	vm_value value,
 	vm_value *promise)
 {
+	struct vm_segment_call call;
 	struct vm_async_request *request;
 	struct vm_generator *generator;
 	struct vm_object *object;
+	struct vm_agent *agent;
 	struct vm_cell *root;
 	vm_value reason;
 	vm_value made;
@@ -1087,9 +1091,12 @@ vm_async_generator_enqueue(
 	generator->queue_last = request;
 	vm_heap_barrier(realm->heap, &generator->cell, request);
 
-	/* A generator that is not running goes on with the queue now. */
+	/* A generator that is not running goes on with the queue now, and the C code that asked waits meanwhile. */
 	if (generator->state != VM_GENERATOR_RUNNING && generator->state != VM_GENERATOR_AWAITING_RETURN) {
+		agent = realm->heap->agent;
+		vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
 		status = async_generator_drain(realm, generator);
+		vm_segment_leave(agent, &call);
 		if (status != 0)
 			goto cleanup;
 	}

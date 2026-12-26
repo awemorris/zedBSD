@@ -254,9 +254,9 @@ and does nothing in any other, which goes on on the side that keeps cells:
   count is made 0. While a call is counted as running, the count stays, and
   nothing is let go of.
 - The cover of a piece of the host's work is no cover on another thread, and
-  `vm_cover_task_end` there ends nothing. A native's cover does not know its
-  thread, so the rule above that none is used on another is the caller's to
-  keep.
+  `vm_cover_task_end` there ends nothing. A native's cover that is used on
+  another thread within such a piece of work ends a test program, but any other
+  does not notice it: the rule above is the caller's to keep.
 
 A realm that a callback set aside (`vm_incumbent_enter`) needs no slot: the
 collector finds it until `vm_incumbent_leave`. Between the two the function

@@ -355,6 +355,9 @@ vm_cover_holds(
 	if (agent->segment == &agent->task_segment)
 		return vm_cover_task_check(agent);
 
+	/* So does a native's under it, which only a test looks at; under no such work the outermost call has no cover. */
+	VM_COVER_CHECK(agent->began_on == NULL || vm_cover_task_check(agent));
+
 	/* It is this stretch's. */
 	return 1;
 }
