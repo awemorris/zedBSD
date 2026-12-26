@@ -89,8 +89,9 @@ is a program that does its work and exits;
 waits for it, and the service is complete when the program exits with the
 status 0 and failed otherwise.
 .B respawn
-is accepted and is treated as
-.BR daemon ;
+is a
+.B daemon
+that is not given up for ending often, such as the login of the console;
 whether the program is started again is decided by
 .BR restart .
 Any other value makes the definition invalid.
@@ -131,8 +132,13 @@ starts it again,
 starts it again unless it exited with the status 0, and
 .B no
 does not.
-A service is started again after a pause of one second, and at most five
-times; after that it is left stopped.
+A service is started again after a pause of one second.
+One that ends within 60 seconds of its start is started again at most five
+times in a row; after that it is left stopped.
+A
+.B respawn
+service is then started again after five seconds each time instead, unless its
+program cannot be run.
 Any other value is taken as
 .BR no
 by

@@ -142,6 +142,18 @@ mutate M40 's/services\[index\]\.end_success = success;/services[index].end_succ
 mutate M41 's/(if \(!service->end_undecided\)\n\t\t\tcontinue;\n\t\t)service->end_undecided = 0;\n/$1/'
 # M42: the desktop's wait collects the ended services only after it looked for the mark.
 mutate M42 's/(decides what a stop.s wait left to decide\. \*\/\n\t\t)reap_children\(\);/$1/; s/(\t\trunning = desktop_running\(\);\n)/\t\treap_children();\n$1/'
+# M43: the long runs do not start the count of the quick ends anew.
+mutate M43 's/service->failures = 0;/;/'
+# M44: a respawn service is given up like a daemon.
+mutate M44 's/service->type != SERVICE_RESPAWN \|\| service->unrunnable/1/'
+# M45: a program that cannot be run is started for ever.
+mutate M45 's/ \|\| service->unrunnable\)/)/'
+# M46: a daemon that keeps ending is never given up.
+mutate M46 's/service->failures >= SERVICE_QUICK_ENDS_MAX/0/'
+# M47: every end with 127 counts as a program that cannot be run.
+mutate M47 's/ &&\n\t    lived < SERVICE_UNRUNNABLE_MS//'
+# M48: the longer pause goes on after a system action was asked for.
+mutate M48 's/pause_left > 0 && action_requested == 0/pause_left > 0/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'
