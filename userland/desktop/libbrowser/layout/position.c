@@ -4314,9 +4314,17 @@ position_static_self_x(
 	while (parent != NULL && parent->kind == LAYOUT_INLINE)
 		parent = parent->parent;
 
-	/* Resolves logical alignment against the enclosing block's direction (or the box's own for self-start/self-end). */
+	/*
+	 * Resolves logical alignment against the enclosing block's direction (or the box's own for self-start/self-end).  A box
+	 * of a vertical writing mode has its block axis along the line, so vertical-rl starts from the right whatever its
+	 * direction is.
+	 */
 	parent_rtl = parent != NULL && parent->style->direction == CSS_DIRECTION_RTL;
 	self_rtl = own->direction == CSS_DIRECTION_RTL;
+	if (own->writing_mode == CSS_WRITING_VERTICAL_RL)
+		self_rtl = 1;
+	if (own->writing_mode == CSS_WRITING_VERTICAL_LR)
+		self_rtl = 0;
 	if (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END)
 		align = position_physical(own->justify_self, self_rtl);
 	else
@@ -4380,6 +4388,7 @@ position_static_self_y(
 	layout_unit free_height;
 	int kind;
 	int safe;
+	int align_self;
 
 	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->align_self))
@@ -4394,21 +4403,30 @@ position_static_self_y(
 	free_height = static_height - box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
 	safe = (own->flex_keywords & 128u) != 0;
 
+	/* A box of a vertical writing mode whose direction is rtl runs its inline axis upwards: its own start and end are swapped. */
+	align_self = own->align_self;
+	if (own->writing_mode != CSS_WRITING_HORIZONTAL_TB && own->direction == CSS_DIRECTION_RTL) {
+		if (align_self == CSS_ALIGN_SELF_START)
+			align_self = CSS_ALIGN_SELF_END;
+		else if (align_self == CSS_ALIGN_SELF_END)
+			align_self = CSS_ALIGN_SELF_START;
+	}
+
 	/* Places the box centered on, above, or below the static position. */
-	if (own->align_self == CSS_ALIGN_CENTER) {
+	if (align_self == CSS_ALIGN_CENTER) {
 		if (free_height < 0 && safe)
 			free_height = 0;
 		*y = box->static_y + box->margin[CSS_TOP] + free_height / 2;
 		return 1;
 	}
-	if (position_aligned(own->align_self)) {
+	if (position_aligned(align_self)) {
 		if (free_height < 0 && safe)
 			*y = box->static_y + box->margin[CSS_TOP];
 		else
 			*y = box->static_y + static_height - box->margin[CSS_BOTTOM] - outer_height;
 		return 1;
 	}
-	if (own->align_self == CSS_ALIGN_START || own->align_self == CSS_ALIGN_SELF_START || own->align_self == CSS_ALIGN_FLEX_START) {
+	if (align_self == CSS_ALIGN_START || align_self == CSS_ALIGN_SELF_START || align_self == CSS_ALIGN_FLEX_START) {
 		*y = box->static_y + box->margin[CSS_TOP];
 		return 1;
 	}

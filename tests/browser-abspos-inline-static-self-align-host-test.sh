@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks justify-self and align-self on absolutely positioned block boxes
 # with auto insets inside inline formatting contexts (LTR, RTL, explicit top,
-# safe overflow, multi-line, and block-sibling control).
+# safe overflow, multi-line, and block-sibling control), and self-start and
+# self-end on boxes with a vertical writing mode.
 # Last line: browser-abspos-inline-static-self-align-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-abspos-inline-static-self-align-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -24,6 +25,9 @@ cat > "$work/page.html" <<'PAGE'
 body{margin:0;font:16px/20px monospace}
 .t{position:relative;width:300px;margin-bottom:80px}
 .m{position:absolute;width:20px;height:10px}
+.d{position:relative;width:200px;line-height:20px;margin-bottom:40px}
+.d i{display:inline-block;vertical-align:top;width:40px;height:20px}
+.n{position:absolute;width:30px;height:8px}
 </style>
 <div class="t" id="a0">ab<span style="font-size:30px;line-height:30px">c<div class="m" style="align-self:end;justify-self:end"></div>d</span></div>
 <div class="t" id="a1">ab<span style="font-size:30px;line-height:30px">c<div class="m" style="align-self:center;justify-self:center"></div>d</span></div>
@@ -34,11 +38,26 @@ body{margin:0;font:16px/20px monospace}
 <div class="t" id="a6">ab<span>c<div class="m" style="top:0;align-self:end;justify-self:end"></div>d</span></div>
 <div class="t" id="a7">ab<div class="m" style="align-self:safe end;justify-self:safe end"></div></div>
 <div class="t" id="a8">line1<br>ab<div class="m" style="align-self:end;justify-self:end"></div></div>
+<div class="d" id="d0"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;justify-self:self-start"></div></div>
+<div class="d" id="d1"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;justify-self:self-end"></div></div>
+<div class="d" id="d2"><i></i><br><i></i><div class="n" style="writing-mode:vertical-lr;direction:rtl;justify-self:self-start"></div></div>
+<div class="d" id="d3"><i></i><br><i></i><div class="n" style="writing-mode:vertical-lr;direction:rtl;justify-self:self-end"></div></div>
+<div class="d" id="d4" style="direction:rtl"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:ltr;justify-self:self-start"></div></div>
+<div class="d" id="d5" style="direction:rtl"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:ltr;justify-self:self-end"></div></div>
+<div class="d" id="d6"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:rtl;align-self:self-start"></div></div>
+<div class="d" id="d7"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:rtl;align-self:self-end"></div></div>
+<div class="d" id="d8"><i></i><br><i></i><div class="n" style="writing-mode:vertical-rl;direction:ltr;align-self:self-end"></div></div>
 <script>
 for (const t of document.querySelectorAll('.t')) {
 	const p = t.getBoundingClientRect();
 	const m = t.querySelector('.m').getBoundingClientRect();
 	console.log('ABS ' + t.id + ' ' + (m.left - p.left).toFixed(1) + ',' + (m.top - p.top).toFixed(1));
+}
+// The y of these is measured from under the two lines of 20px.
+for (const d of document.querySelectorAll('.d')) {
+	const p = d.getBoundingClientRect();
+	const n = d.querySelector('.n').getBoundingClientRect();
+	console.log('ABS ' + d.id + ' ' + (n.left - p.left).toFixed(1) + ',' + (n.top - p.top - 40).toFixed(1));
 }
 </script>
 PAGE
@@ -55,6 +74,15 @@ ABS a5 280.0,10.0
 ABS a6 -20.0,0.0
 ABS a7 0.0,30.0
 ABS a8 -20.0,50.0
+ABS d0 -30.0,0.0
+ABS d1 0.0,0.0
+ABS d2 0.0,0.0
+ABS d3 -30.0,0.0
+ABS d4 200.0,0.0
+ABS d5 170.0,0.0
+ABS d6 0.0,12.0
+ABS d7 0.0,0.0
+ABS d8 0.0,12.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-abspos-inline-static-self-align-host-test: PASS"
