@@ -2157,6 +2157,9 @@ struct css_style {
 	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
 	struct css_length svg_geometry[7];
 
+	/* The unitless numbers an <svg>'s width and height attributes give through var(), which are its natural size; 0 for none (not inherited). */
+	float svg_side[2];
+
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
 	int aspect_auto;

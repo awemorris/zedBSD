@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks aspect-ratio-only <svg> sizing in min-content/max-content and definite
-# containers, plus unresolved var() length attributes versus invalid tokens.
+# containers, unresolved var() length attributes versus invalid tokens, and the
+# unitless numbers var() gives width and height attributes (the natural size).
 # Last line: browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-ratio-intrinsic-and-var-attr-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -31,11 +32,27 @@ cat > "$work/page.html" <<'PAGE'
 <div id="s9" style="width:300px;--a:abc"><svg width="60" height="var(--a)"></svg></div>
 <div id="s10" style="width:100px"><svg style="aspect-ratio:2"></svg></div>
 <div id="s11" style="width:min-content"><svg style="aspect-ratio:2;height:50px"></svg></div>
+<div id="v1" style="width:200px;--a:33"><svg height="var(--n, 40)"></svg></div>
+<div id="v2" style="width:200px;--a:33"><svg height="var(--n, 40)" style="max-height:30px"></svg></div>
+<div id="v3" style="width:200px;--a:33"><svg height="var(--a)" viewBox="0 0 40 20"></svg></div>
+<div id="v4" style="width:200px;--a:33"><svg width="var(--a)" viewBox="0 0 40 20"></svg></div>
+<div id="v5" style="width:200px;--a:33"><svg width="var(--a)" height="var(--a)" viewBox="0 0 40 20"></svg></div>
+<div id="v6" style="width:200px;--a:33"><svg width="var(--a)" height="var(--a)" style="width:50%"></svg></div>
+<div id="v7" style="width:200px;--a:33"><svg width="80" height="var(--a)" viewBox="0 0 40 20"></svg></div>
+<div id="v8" style="width:200px;--a:33"><svg height="calc(var(--a))"></svg></div>
+<div id="v9" style="width:200px;--a:33"><svg height="var(--a)" style="aspect-ratio:2"></svg></div>
+<div id="v10" style="width:400px;--a:33;zoom:2"><svg height="var(--a)"></svg></div>
+<div id="v11" style="width:200px;--a:33"><svg height="var(--a)" viewBox="0 0 40 20" style="width:60px"></svg></div>
+<div id="v12" style="width:200px;--a:33"><svg height="var(--a)"></svg></div>
 <script>
 for (const d of document.querySelectorAll('div')) {
 	const r = d.firstElementChild.getBoundingClientRect();
 	console.log('SVG ' + d.id + ' ' + r.width.toFixed(1) + 'x' + r.height.toFixed(1));
 }
+const last = document.getElementById('v12');
+last.style.setProperty('--a', '45');
+last.style.width = '210px';
+console.log('SVG v12-changed ' + last.firstElementChild.getBoundingClientRect().height.toFixed(1));
 </script>
 PAGE
 
@@ -53,6 +70,19 @@ SVG s8 60.0x40.0
 SVG s9 60.0x0.0
 SVG s10 100.0x50.0
 SVG s11 100.0x50.0
+SVG v1 300.0x40.0
+SVG v2 300.0x30.0
+SVG v3 66.0x33.0
+SVG v4 33.0x16.5
+SVG v5 33.0x33.0
+SVG v6 100.0x100.0
+SVG v7 80.0x33.0
+SVG v8 300.0x33.0
+SVG v9 66.0x33.0
+SVG v10 600.0x66.0
+SVG v11 60.0x30.0
+SVG v12 300.0x33.0
+SVG v12-changed 45.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-svg-ratio-intrinsic-and-var-attr-host-test: PASS"

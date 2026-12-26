@@ -1389,6 +1389,7 @@ static int cascade_write_token(struct wb_units *out, const struct css_token *tok
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
+static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
 static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
@@ -6873,6 +6874,8 @@ cascade_compute(
 	error = cascade_customs(engine, style, matches, list.count);
 	if (error == 0)
 		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
+	if (error == 0)
+		error = cascade_svg_sides(engine, style, matches, list.count, &scratch);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -14371,6 +14374,81 @@ cascade_scheme_tokens(
 		hash.source_end = items[index].source_end;
 		items[index] = hash;
 	}
+	return 0;
+}
+
+/*
+ * Keeps the unitless numbers an element's width and height attribute hints give through var(): for an <svg> they are its
+ * natural size, which they cannot be as CSS widths.  A side whose value is anything else is left without a number.
+ */
+static int
+cascade_svg_sides(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count,
+	struct wb_arena *scratch)
+{
+	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	const struct css_declaration *declaration;
+	struct css_parse parse;
+	struct wb_vector tokens;
+	size_t index;
+	size_t made;
+	int side;
+	int error;
+
+	/* No side has a number until a hint gives one. */
+	style->svg_side[0] = 0.0f;
+	style->svg_side[1] = 0.0f;
+
+	/* The value parser's context: the heap's names, calculations in the scratch arena. */
+	parse.heap = engine->heap;
+	parse.arena = scratch;
+
+	/* Reads each width and height hint that waits for var(), in cascade order, so the later one of a side wins. */
+	wb_vector_init(&tokens, sizeof(struct css_token));
+	error = 0;
+	for (index = 0; index < count; index++) {
+		/* Only a presentational hint. */
+		if (matches[index].context != 0U)
+			continue;
+		declaration = matches[index].declaration;
+		if (declaration->property != CSS_PROP_PENDING)
+			continue;
+
+		/* Only of a width or a height. */
+		if (declaration->pending_property == CSS_PROP_WIDTH)
+			side = 0;
+		else if (declaration->pending_property == CSS_PROP_HEIGHT)
+			side = 1;
+		else
+			continue;
+		style->svg_side[side] = 0.0f;
+
+		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
+		wb_vector_clear(&tokens);
+		made = 0;
+		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
+		if (error == 0)
+			error = css_parse_property(&parse, CSS_PROP_FLEX_GROW, tokens.items, tokens.count, expanded, &made);
+		if (error == ENOMEM)
+			break;
+
+		/* A value that is no number gives the side none. */
+		if (error == 0 && made == 1U && expanded[0].value.kind == CSS_VALUE_NUMBER)
+			style->svg_side[side] = expanded[0].value.number;
+		error = 0;
+	}
+
+	/* The substituted tokens are no longer needed. */
+	wb_vector_release(&tokens);
+
+	/* Reports that there was no memory. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sides hold the numbers the hints gave. */
 	return 0;
 }
 
