@@ -2325,6 +2325,7 @@ block_children(
 	int counting;
 	int reached;
 	int here;
+	size_t floats_before;
 	int error;
 
 	/*
@@ -2397,6 +2398,7 @@ block_children(
 
 		/* A child with its own formatting context keeps out of the floats beside it; another has them inside it, where they are. */
 		own_context = layout_owns_context(child);
+		floats_before = layout_floats_count(tree);
 		if (own_context) {
 			below = estimate;
 			error = block_beside_floats(tree, child, box->width, &below);
@@ -2447,6 +2449,8 @@ block_children(
 			} else {
 				child->y = collapsed_y;
 			}
+			if (!own_context && child->y != estimate)
+				layout_shift_floats(tree, floats_before, child->y - estimate);
 
 			/* All of its margins join the margin carried on. */
 			pending = layout_margin_combine(combined, child_bottom);
@@ -2469,6 +2473,8 @@ block_children(
 				box->collapsed_top = layout_margin_combine(own_top, pending);
 			}
 		}
+		if (!own_context && child->y != estimate)
+			layout_shift_floats(tree, floats_before, child->y - estimate);
 
 		/* The box's content ends at the end of the child a clamp cut in; what comes after stacks under it and is not counted. */
 		if (here) {

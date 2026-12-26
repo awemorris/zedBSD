@@ -110,6 +110,37 @@ layout_context_end(
 }
 
 /*
+ * Shifts floats recorded since from vertically by dy when their containing
+ * block's final position differs from the estimate used while laying it out,
+ * keeping each entry's reach prefix accurate.
+ */
+void
+layout_shift_floats(
+	struct layout_tree *tree,
+	size_t from,
+	layout_unit dy)
+{
+	struct float_rect *rect;
+	const struct float_rect *prev;
+	layout_unit reach;
+	size_t index;
+
+	if (tree->floats == NULL || dy == 0 || from >= tree->floats->count)
+		return;
+	for (index = from; index < tree->floats->count; index++) {
+		rect = wb_vector_at(tree->floats, index);
+		rect->y += dy;
+		reach = rect->height > 0 ? rect->y + rect->height : rect->y;
+		if (index > 0) {
+			prev = wb_vector_at(tree->floats, index - 1U);
+			if (prev->reach > reach)
+				reach = prev->reach;
+		}
+		rect->reach = reach;
+	}
+}
+
+/*
  * Places a laid out float in the current block's content box: no higher
  * than y_min, as high as it fits beside the other floats, at its side;
  * sets its x and y (its border box, relative to the content box) and adds
