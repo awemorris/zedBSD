@@ -1761,6 +1761,7 @@ page_auto_judge(
 	size_t index;
 	unsigned state;
 	int current;
+	int near;
 	int held;
 	int given;
 	int error;
@@ -1813,18 +1814,23 @@ page_auto_judge(
 	for (index = 0; index < count; index++) {
 		element = (struct dom_element *)items[index].target;
 
+		/* Merely touching the viewport margin edge with zero overlap is not near. */
+		near = items[index].found && items[index].intersects &&
+		    !(items[index].target_rect[2] > 0.0 && items[index].rect[2] <= 0.0) &&
+		    !(items[index].target_rect[3] > 0.0 && items[index].rect[3] <= 0.0);
+
 		/* Tells whether the focus is in it. */
 		held = geometry_auto_held(page, element);
 
 		/* Or an element of the top layer (what opens in skipped content has it shown, page_auto_reveal: one skipped has none). */
 		if (!held &&
 		    element->auto_state != DOM_AUTO_SKIPPED &&
-		    (!items[index].found || !items[index].intersects))
+		    !near)
 			held = geometry_auto_top(&element->node, 0);
 
 		/* Marks it where its state changed. */
 		state = DOM_AUTO_SKIPPED;
-		if ((items[index].found && items[index].intersects) || held)
+		if (near || held)
 			state = DOM_AUTO_SHOWN;
 		if (state != element->auto_state)
 			geometry_auto_set(page, element, state);
