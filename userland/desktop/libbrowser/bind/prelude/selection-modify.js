@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- What Selection.modify() (selection.js) moves a caret by: the drawn places of the page in document order (those of one editing region), and the lines, words, sentences and paragraphs made of them
-  if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
+  if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.ShadowRoot === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, STRING_LAST_INDEX_OF = UNCURRY(String.prototype.lastIndexOf);
     var KIND = getter(N, 'nodeType'), PARENT = getter(N, 'parentNode'), FIRST = getter(N, 'firstChild'), LAST = getter(N, 'lastChild'),
         NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling');
+    var ROOT = UNCURRY(N.getRootNode), HOST = getter(g.ShadowRoot.prototype, 'host');
     var DATA = getter(g.CharacterData.prototype, 'data'), NAME = getter(g.Element.prototype, 'localName');
     var STYLE = g.getComputedStyle, ABS = Math.abs, REPLACE = UNCURRY(String.prototype.replace);
     // The displays whose boxes start and end a paragraph.
@@ -35,16 +36,16 @@
 
     // The region of a view that reaches the leaves of every region.
     var ANY = {};
-    // What one call of modify() reads of the document: its root, the editing region the move stays in and the regions,
-    // styles and character boundaries it has asked for.
+    // What one call of modify() reads of the document: its root (the shadow root the selection is in, which a move does
+    // not leave), the editing region the move stays in and the regions, styles and character boundaries it has asked for.
     function view(doc, node) {
-      var v = { root: doc.body || doc.documentElement, region: null, regions: new SAFE_MAP(), styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
+      var tree = ROOT(node), v = { __proto__: null, root: KIND(tree) === 11 ? tree : doc.body || doc.documentElement, region: null, regions: new SAFE_MAP(), styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
       v.region = regionOf(v, KIND(node) === 1 ? node : PARENT(node));
       return v;
     }
     // The same view reaching every region.
     function whole(v) {
-      return { root: v.root, region: ANY, regions: v.regions, styles: v.styles, clusters: v.clusters };
+      return { __proto__: null, root: v.root, region: ANY, regions: v.regions, styles: v.styles, clusters: v.clusters };
     }
     // The editing region an element's content is in: its editing host when it is editable; the outermost element that is
     // not editable within a host, for what a host holds that is not; else null, the content outside every host.
@@ -62,7 +63,10 @@
       MAP_SET(v.regions, element, region);
       return region;
     }
+    // The element whose style a shadow root's own content takes: its host.
+    function styled(element) { return element && KIND(element) === 11 ? HOST(element) : element; }
     function styleOf(v, element) {
+      element = styled(element);
       var s = MAP_GET(v.styles, element);
       if (s === undefined) { s = REFLECT_APPLY(STYLE, g, [element]); MAP_SET(v.styles, element, s); }
       return s;
@@ -79,7 +83,7 @@
       var kind = KIND(node), parent, data, list, i;
       if (kind !== 3 && kind !== 4) return isBreak(v, node);
       data = DATA(node);
-      parent = PARENT(node);
+      parent = styled(PARENT(node));
       if (data.length === 0 || !parent || KIND(parent) !== 1 || styleOf(v, parent).visibility !== 'visible') return false;
       if (v.loose || !REGEXP_TEST(BLANK, data)) return true;
       // White space alone may have collapsed to nothing.
@@ -228,7 +232,7 @@
     // The leaves of a block around a node, their text joined, and where each leaf starts in it.  Cut into lines, it ends
     // at a line break too (the break is the last of the line it ends), as a paragraph does.
     function run(v, node, cut) {
-      var block = blockOf(v, node), first = node, leaf, leaves = [], starts = [], text = '';
+      var block = blockOf(v, node), first = node, leaf, leaves = nodeArray(), starts = [], text = '';
       while ((leaf = previousLeaf(v, first)) && blockOf(v, leaf) === block && !(cut && !isText(leaf))) first = leaf;
       for (leaf = first; leaf && blockOf(v, leaf) === block; leaf = nextLeaf(v, leaf)) {
         leaves[leaves.length] = leaf;
@@ -371,7 +375,7 @@
     // The view the units of a press are found in: it takes white space alone as drawn without asking the layout, which
     // costs a walk of the paragraph's lines for each, and reaches every region from outside the editing hosts.
     function loose(v) {
-      return { root: v.root, region: v.region === null ? ANY : v.region, regions: v.regions, styles: v.styles, clusters: v.clusters, loose: true };
+      return { __proto__: null, root: v.root, region: v.region === null ? ANY : v.region, regions: v.regions, styles: v.styles, clusters: v.clusters, loose: true };
     }
     // The button a node is in, within its paragraph, or null.
     function buttonOf(node, block) {
@@ -399,7 +403,7 @@
     // ([leaf, text]) and where the text stops, [leaf, offset], or null at the paragraph's edge.  It stops at the nearest
     // line break the text keeps, and for a word, narrow, once it is past a whole word and the white space after it.
     function sideOf(v, all, p, block, forward, narrow) {
-      var leaves = [], edge = null, seen = false, leaf = p.n, last = p.n, text, part, at;
+      var leaves = nodeArray(), edge = null, seen = false, leaf = p.n, last = p.n, text, part, at;
       while (leaf) {
         text = textOf(v, leaf);
         // The part seen from the place: the place's own leaf is cut at it.
@@ -429,7 +433,7 @@
     // at the place needs, so that a press in a long paragraph does not walk all of it.
     function around(v, p, narrow) {
       var all = loose(v), block = blockOf(v, p.n), back, ahead, leaf, i, lo, hi, index = 0;
-      var leaves = [], starts = [], text = '';
+      var leaves = nodeArray(), starts = [], text = '';
       // A line break's place is the end of the text before it.
       if (!isText(p.n)) {
         leaf = beyond(v, all, p.n, block, false, narrow);

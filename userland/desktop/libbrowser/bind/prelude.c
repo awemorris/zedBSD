@@ -113,6 +113,7 @@ struct prelude_open_features {
 #define PRELUDE_EDITING_COMPOSE		4
 #define PRELUDE_EDITING_AROUND_TARGET	5
 #define PRELUDE_EDITING_AROUND		6
+#define PRELUDE_EDITING_RANGE_START	7
 
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static long prelude_feature_number(const char *value, size_t length);
@@ -6337,7 +6338,7 @@ prelude_composition_changed(
 	return 0;
 }
 
-/* setSelectionHook(function): the function bind_selection_place, bind_selection_text and bind_selection_point call (what, node, offset, hit, how). */
+/* setSelectionHook(function): the function bind_selection_place, bind_selection_text, bind_selection_point and bind_selection_focused call (what, node, offset, hit, how). */
 static int
 prelude_set_selection_hook(
 	struct vm_realm *realm,
@@ -6403,6 +6404,31 @@ bind_editing_target(
 		return status;
 
 	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * The node a StaticRange the editing hook made starts at.
+ */
+int
+bind_editing_range_start(
+	struct bind_window *window,
+	struct dom_node *host,
+	struct vm_cell *range,
+	struct dom_node **start)
+{
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The hook answers from what it keeps of the range, which a page's property on the object cannot change. */
+	*start = NULL;
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_RANGE_START, 0, vm_value_cell(range), VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*start = bind_node_of(returned);
+
+	/* Succeeded: the node, or none. */
 	return 0;
 }
 
@@ -6636,8 +6662,9 @@ bind_editing_move(
 }
 
 /*
- * The start and end of the window's selection, while both are in its
- * document.
+ * The start and end of the window's selection, while it is in its document
+ * (in the tree of the document or in one of its shadow trees; the two ends
+ * are always in one tree).
  */
 int
 bind_selection_points(
@@ -6648,8 +6675,6 @@ bind_selection_points(
 	uint32_t *end_offset,
 	int *backward)
 {
-	const struct dom_node *walk;
-	const struct dom_node *root;
 	int found;
 
 	/* A selection that holds a range. */
@@ -6660,15 +6685,8 @@ bind_selection_points(
 		return 0;
 
 	/* One a script moved out of the document no longer counts. */
-	root = NULL;
-	for (walk = *start; walk != NULL; walk = walk->parent)
-		root = walk;
-	if (root != &window->document->node)
-		return 0;
-	root = NULL;
-	for (walk = *end; walk != NULL; walk = walk->parent)
-		root = walk;
-	if (root != &window->document->node)
+	found = dom_is_connected(*start);
+	if (!found)
 		return 0;
 
 	/* Which end the focus is at. */
@@ -6736,6 +6754,34 @@ bind_selection_place(
 	if (status != 0)
 		return status;
 	return bind_checkpoint(window);
+}
+
+/*
+ * Tells the window's selection that an element gets the focus, just before
+ * the element's focus event is fired: an editing host gets a caret.
+ */
+int
+bind_selection_focused(
+	struct bind_window *window,
+	struct dom_node *node)
+{
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's hook there is no selection to move. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The element, as the hook takes it. */
+	arguments[0] = vm_value_int32(3);
+	status = bind_wrap(window, node, &arguments[1]);
+	if (status != 0)
+		return status;
+
+	/* The hook (one that threw is reported and leaves the selection as it is). */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 2U, &returned);
+	return bind_callback_status(window, status, "the selection");
 }
 
 /*

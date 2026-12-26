@@ -7,7 +7,8 @@
   // the word there and a third the paragraph (selection-modify.js), and a drag then extends by those; an element of
   // user-select all is taken whole; a press with shift extends from where the selection started.  What the drag started with
   // is kept as a live range, and the drag goes on only while the selection's ends are those it made (a script that moves
-  // them ends it; one that sets the same ends again, with another range, does not).
+  // them ends it; one that sets the same ends again, with another range, does not).  A selection made in a shadow tree stays
+  // in that tree: a drag that leaves it stops at its start or end, or at the start or end of the host edited.
   if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.ShadowRoot === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var AR = g.AbstractRange.prototype, R = g.Range.prototype;
@@ -16,10 +17,22 @@
     var SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd), COMPARE_POINT = UNCURRY(R.comparePoint),
         CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), ROOT = UNCURRY(g.Node.prototype.getRootNode),
         PREVIOUS = getter(g.Node.prototype, 'previousSibling'), LAST = getter(g.Node.prototype, 'lastChild'),
-        HOST = getter(g.ShadowRoot.prototype, 'host');
+        HOST = getter(g.ShadowRoot.prototype, 'host'), COMPARE_POSITION = UNCURRY(g.Node.prototype.compareDocumentPosition),
+        COMPOSED = { __proto__: null, composed: true };
     // What the drag started with (a collapsed range for a caret), what it extends by (0 places, 2 words, 4 paragraphs), the
     // ends of the selection the pointer last made, and the unit the drag reached last (a live range, or null).
     var base = null, unit = 0, made = null, reach = null;
+    // Whether a node is still in the document, in its own tree or in one of its shadow trees.
+    function connected(node) { return ROOT(node, COMPOSED) === g.document; }
+    // Whether a node is in the tree root or in a shadow tree inside it.
+    function within(node, root) {
+      var own = ROOT(node);
+      while (own !== root) {
+        if (NODE_KIND(own) !== 11) return false;
+        own = ROOT(HOST(own));
+      }
+      return true;
+    }
     function unchanged(doc) {
       var now = SELECTION.points(doc);
       return !!now && !!made && SELECTION.same(now, made);
@@ -72,14 +85,23 @@
       }
       return found;
     }
-    // The point where the pointer may select: a shadow tree stops at its host; a drag that began in an island of a host stops
-    // at the island's start or end elsewhere in the host; one that began in a host's edited content stops at the host's start
-    // or end outside it, and before or after an island in it; and an editing host the node from is not in stops before the
-    // host.  Before or after is by where the start (of the range start) is.  Null for none in the document.
+    // The point where the pointer may select: a drag that left the tree it started in (from's) stops at the start or end of
+    // that tree, or of the host edited there, and one into a shadow tree inside it stops before or after the shadow host; a
+    // drag that began in an island of a host stops at the island's start or end elsewhere in the host; one that began in a
+    // host's edited content stops at the host's start or end outside it, and before or after an island in it; and an editing
+    // host the node from is not in stops before the host.  Before or after is by where the start (of the range start) is.
+    // Null for none in the document.
     function outside(node, offset, from, start) {
-      var doc = g.document, stop = null, n = node, root, host, fromHost, held, box, parent, index;
-      for (root = ROOT(n); root !== doc; root = ROOT(n)) {
-        if (NODE_KIND(root) !== 11) return null;
+      var stop = null, n = node, own = ROOT(from), a, root, host, fromHost, held, box, parent, index;
+      if (!within(n, own)) {
+        // The pointer left the tree the drag is in.  from and the point are taken up to hosts in one tree, to tell whether
+        // the point is before from or after it.
+        box = SELECTION.host(from) || own;
+        for (a = from; !within(n, ROOT(a)); a = HOST(ROOT(a))) if (NODE_KIND(ROOT(a)) !== 11) return null;
+        while (ROOT(n) !== ROOT(a)) n = HOST(ROOT(n));
+        return COMPARE_POSITION(a, n) & 2 ? [box, 0] : [box, LAST(box) ? indexOf(LAST(box)) + 1 : 0];
+      }
+      for (root = ROOT(n); root !== own; root = ROOT(n)) {
         n = HOST(root);
         stop = n;
       }
@@ -99,14 +121,14 @@
       index = indexOf(stop);
       return COMPARE_POINT(start, parent, index) >= 0 ? [parent, index] : [parent, index + 1];
     }
-    // Whether a point is inside a range of text.
+    // Whether a point is inside a range of text; a point of another tree is not (comparePoint takes only the range's).
     function inside(range, at) {
-      if (!range || COLLAPSED(range) || COMPARE_POINT(range, at[0], at[1]) !== 0) return false;
+      if (!range || COLLAPSED(range) || ROOT(START_NODE(range)) !== ROOT(at[0]) || COMPARE_POINT(range, at[0], at[1]) !== 0) return false;
       return at[0] !== END_NODE(range) || at[1] !== END_OFFSET(range);
     }
     // Whether a unit kept as a range still answers for a point: a word not at its end, a paragraph at either.
     function covers(range, at) {
-      if (!range || COLLAPSED(range) || ROOT(START_NODE(range)) !== g.document) return false;
+      if (!range || COLLAPSED(range) || ROOT(START_NODE(range)) !== ROOT(at[0])) return false;
       return unit === 4 ? COMPARE_POINT(range, at[0], at[1]) === 0 : inside(range, at);
     }
     // how: 8 begins at the point (with 1, a press with shift: extends from what the selection started with; with 2 or 4, the
@@ -128,7 +150,7 @@
         extend = false;
         if (how & 1) {
           // Shift extends from the start of the drag or press that made the selection, else from its anchor.
-          if (!base || !unchanged(doc) || ROOT(START_NODE(base)) !== doc) {
+          if (!base || !unchanged(doc) || !connected(START_NODE(base))) {
             from = SELECTION.anchor(doc);
             base = from && collapsedAt(from[0], from[1]);
             unit = 0;
@@ -141,9 +163,9 @@
         if (!at) return refused();
         range = SELECTION.range(doc);
         if ((how & 16) && inside(range, at)) { made = SELECTION.points(doc); return 2; }
-        if (!native.fire(hit, new SAFE_EVENT('selectstart', { __proto__: null, bubbles: true, cancelable: true, composed: true }), 'selectstart')) return refused();
+        if (!native.fire(hit, new SAFE_EVENT('selectstart', { __proto__: null, bubbles: true, cancelable: true }), 'selectstart')) return refused();
         // The listeners may have changed the page: the point must still be in the document.
-        if (ROOT(at[0]) !== doc || (extend && ROOT(START_NODE(base)) !== doc)) return refused();
+        if (!connected(at[0]) || (extend && !connected(START_NODE(base)))) return refused();
         try {
           if (extend) {
             extendTo(doc, spanAt(doc, node, offset, at, unit, hit));
@@ -165,7 +187,7 @@
         else SELECTION.put(doc, null, 0);
         return 0;
       }
-      if (!base || !unchanged(doc) || ROOT(START_NODE(base)) !== doc) return 1;
+      if (!base || !unchanged(doc) || !connected(START_NODE(base))) return 1;
       at = outside(node, offset, START_NODE(base), base);
       if (!at) return 0;
       // A move within the unit the drag started with or reached last finds no unit anew.

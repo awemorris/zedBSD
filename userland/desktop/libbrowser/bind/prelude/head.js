@@ -113,11 +113,15 @@
   // RegExp.prototype.test looks up the expression's exec, which a page may replace; the built-in exec is called directly.
   function REGEXP_TEST(re, s) { return REGEXP_EXEC(re, s) !== null; }
   var STRING_SLICE = UNCURRY(String.prototype.slice), STRING_INDEX_OF = UNCURRY(String.prototype.indexOf);
-  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);
+  var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase), STRING_TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
   // What the loader of import() uses (a page may replace these globals while a script of it is running).
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
   // What the prelude's own interfaces construct their objects and round their numbers with (a page may replace these globals).
   var REFLECT_CONSTRUCT = Reflect.construct, OBJECT_SET_PROTOTYPE_OF = Object.setPrototypeOf, MATH_ROUND = Math.round;
+  // An empty array for the prelude's own lists of nodes, which use nothing of the page's.
+  function nodeArray() { return OBJECT_SET_PROTOTYPE_OF([], null); }
+  // createElement as the engine has it, for the elements editing makes: they are the platform's own.
+  var NATIVE_CREATE_ELEMENT = g.Document ? UNCURRY(g.Document.prototype.createElement) : null;
   // A TypeError of a call of the platform as Blink throws one: its message starts with what failed (the context), and the first line of
   // its stack does not (the stack keeps the message the error was made with; the context is put on the message after, enumerable).
   function contextTypeError(context, message) {

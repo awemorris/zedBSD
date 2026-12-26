@@ -8,7 +8,7 @@
   // the page ran.
   // What the parts that split and join blocks (editing-blocks) and this part give each other; this part is read first, so they
   // look up each name when they call it.  The separator is the element a new paragraph is made of where no block gives one.
-  var EDITING = { paragraph: null, lineBreak: null, separator: 'div' };
+  var EDITING = { paragraph: null, lineBreak: null, staticRange: null, separator: 'div' };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, R = g.Range.prototype, AR = g.AbstractRange.prototype, D = g.Document.prototype, CD = g.CharacterData.prototype;
@@ -17,7 +17,7 @@
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
     var NAME = getter(g.Element.prototype, 'localName');
-    var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = UNCURRY(D.createElement), CREATE_RANGE = UNCURRY(D.createRange),
+    var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = NATIVE_CREATE_ELEMENT, CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
         END_OFFSET = getter(AR, 'endOffset'), RANGE_TEXT = UNCURRY(R.toString), TEXT_CONTENT = getter(N, 'textContent');
@@ -25,7 +25,7 @@
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;
-    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;
+    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
     var TABLE = 1, UNIT = 2;
@@ -82,6 +82,8 @@
       WEAK_MAP_SET(ENDS, r, t);
       return r;
     }
+    // What getComposedRanges() (selection.js) makes its ranges with.
+    EDITING.staticRange = staticRange;
 
     // The only three functions of an edit that change the DOM, so that a record of the changes is kept here.  A node with a parent
     // given to put is first taken out through pull.
@@ -568,25 +570,27 @@
       if (open) release(host, node, end);
       return [node, end];
     }
+    // What a range a deletion takes is (TABLE, UNIT or 0), its fifth place; 0 for a range of the four ends alone.
+    function taken(t) { return t.length > 4 ? t[4] : 0; }
     // Takes a range out of the host and joins the line after it to the line before it: what stays around it keeps the white
     // space it showed, and what it emptied goes.  The range's start moves to where an edit goes on; joined says that what is
     // left of the text after it is drawn beside other space now.
     function erase(host, t, joined) {
-      var last, end, a, b, cells, front, keep, up, display;
+      var last, end, a, b, cells, front, keep, up, display, what = taken(t);
       squeeze(host, t, 2);
       squeeze(host, t, 0);
       last = t[2];
       // What is looked at before anything goes: the blocks of the two ends and which of them is to stay.
       a = EDITING.blockOf(host, t[0]);
       b = EDITING.blockOf(host, t[2]);
-      cells = t[4] === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
+      cells = what === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
       front = nothing(host, t[0], t[1], false);
       keep = !within(a, b) && !within(b, a) && !EDITING.marked(host, a, b) && EDITING.marked(host, b, a);
       display = style(a).display;
-      if (t[4] === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
+      if (what === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
       end = EDITING.clear(host, t);
       // A thing taken whole joins nothing.
-      if (t[4] === UNIT) {
+      if (what === UNIT) {
         clearEnd(host, t[0], t[5]);
         return;
       }
@@ -603,7 +607,7 @@
       }
       // Where the range began at its line's start and the line it ended in has something left, one block may stay whole.
       end = held(host, end[0], end[1]);
-      if (end && front && t[4] !== TABLE && !nothing(host, end[0], end[1], true)) {
+      if (end && front && what !== TABLE && !nothing(host, end[0], end[1], true)) {
         // A block that holds the other, or that has something of its own before the range, is not taken apart.
         if (within(a, b) || filled(a) || holds(a)) prune(host, t[0]);
         else if (keep) {
@@ -648,7 +652,7 @@
       }
       if (collapsed && kind !== INSERT && !split) return false;
       if (!collapsed) erase(host, t, kind !== INSERT);
-      if (!collapsed && t[4] === UNIT) {
+      if (!collapsed && taken(t) === UNIT) {
         // The caret stays where it was before the thing taken whole, which may have stood before it in its parent.
         at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
@@ -855,9 +859,11 @@
           kind === LEFT || kind === RIGHT ? 'character' : 'lineboundary');
       return true;
     }
-    // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around).
+    // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around),
+    // and the start node of a range it gave (_range_start).
     native.setEditingHook(function (what, host, kind, data, extra) {
       var t, a;
+      if (what === RANGE_START) { t = WEAK_MAP_GET(ENDS, data); return t ? t[0] : null; }
       // What is asked only outside a composition lets go of one the page ended, which is still kept here.
       if (what === TARGET || what === APPLY || what === MOVE || ((what === AROUND_TARGET || what === AROUND) && !extra)) composition = null;
       if (what === APPLY) return apply(host, kind, data);

@@ -1024,8 +1024,9 @@ struct bind_event {
 	 */
 	uint32_t surface_interface;
 	vm_value surface_value[BIND_EVENT_SURFACE_SLOTS];
-	/* An InputEvent's range of the edit (getTargetRanges), NULL for none. */
+	/* An InputEvent's range of the edit (getTargetRanges), NULL for none, and the root of the tree it was in when the event was made. */
 	struct vm_cell *target_range;
+	struct vm_cell *target_root;
 	/* While the event is dispatched: its path (the invocation targets, the target first), and for each item its closed-tree bits (EVENT_PATH_CLOSED_*), NULL when no item has any; NULL otherwise. */
 	struct vm_object *path;
 	struct vm_object *path_closed;
@@ -1874,6 +1875,8 @@ int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const 
 int bind_string(struct vm_realm *realm, const char *ascii, vm_value *value);
 int bind_define_operation(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native method);
 int bind_install_prelude(struct bind_window *window);
+/* The node a StaticRange of an editing host's edit (bind_editing_target and the like) starts at, into *start (NULL: none). */
+int bind_editing_range_start(struct bind_window *window, struct dom_node *host, struct vm_cell *range, struct dom_node **start);
 /* Gives the function a script group's source evaluates to (bind/surface-js/<name>.js), compiled once for the heap (0, ENOENT for no such group, or an error number). */
 int bind_prelude_group(struct vm_realm *realm, const char *name, vm_value *function);
 /* Gives the top-level window of a frame's window (NULL: none; see bind/prelude.c). */

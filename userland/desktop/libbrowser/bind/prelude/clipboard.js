@@ -194,12 +194,15 @@
     // looking at what a page put in the way of the interfaces; the end of the event, which empties the DataTransfer and gives the plain
     // text a listener of a copy left there (null: none); and the selection's text.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6;
+    // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
+    var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     native.setClipboardHook(function (step, value, data) {
       var n, dt, s, i, e;
       if (step === TARGET) {
         n = SELECTION.focus(g.document);
-        if (n && n.nodeType !== 1) n = n.parentNode;
-        return n && n.nodeType === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
+        if (n && NODE_KIND(n) !== 1) n = NODE_PARENT(n);
+        if (n && SHADOW_HOST && NODE_KIND(n) === 11) n = SHADOW_HOST(n);
+        return n && NODE_KIND(n) === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
       }
       if (step === TRANSFER) {
         dt = create(value === undefined ? WRITE : READ);
