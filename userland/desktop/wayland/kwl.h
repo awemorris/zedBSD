@@ -447,14 +447,17 @@ enum kwl_contact_source {
 #define KWL_SHM_XRGB8888	1U
 
 /*
- * A wl_shm_pool's memory: the client's file and the size it declares.  The
- * rows are read from the file when they are copied.  The pool object and each
- * buffer made from it hold a reference; the last one closes the file.
+ * A wl_shm_pool's memory: the client's fd, mapped read-only once at
+ * creation and again at resize.  The pool object and each buffer made from
+ * it hold a reference; the mapping goes with the last.  broken is set once a
+ * fault came while rows were copied from it, and the pool is not read again.
  */
 struct kwl_pool {
 	int fd;
+	void *map;
 	size_t size;
 	unsigned references;
+	unsigned broken;
 };
 
 /* Where a wl_shm buffer's pixels are in its pool. */
@@ -3051,6 +3054,7 @@ void kwl_shm_image_destroy(struct kwl_server *server, struct kwl_object *surface
 void kwl_pool_put(struct kwl_pool *pool);
 int kwl_shm_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 int kwl_shm_bind(struct kwl_object *shm);
+void kwl_shm_guard_open(uint32_t width_most);
 void kwl_cursor_default(struct kwl_server *server);
 int kwl_cursor_client_shown(struct kwl_server *server);
 
