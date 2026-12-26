@@ -90,6 +90,10 @@ static void test_editors(void);
 static void test_lock(void);
 static void test_beside(void);
 static void test_failures(void);
+static void test_quiet(void);
+static void test_moved(void);
+static void test_copy_kinds(void);
+static void test_signals(void);
 static void test_usage(void);
 
 int
@@ -141,6 +145,10 @@ main(int argc, char **argv)
 	test_lock();
 	test_beside();
 	test_failures();
+	test_quiet();
+	test_moved();
+	test_copy_kinds();
+	test_signals();
 	test_usage();
 
 	printf("sudo-visudo-host-test: %d checks, %d failures\n", checks, failures);
@@ -347,7 +355,11 @@ editor_is(const char *name, const char *body)
 	variables(NULL, NULL, value);
 }
 
-/* Runs visudo with up to three words, input on its standard input.  Returns its exit status. */
+/*
+ * Runs visudo with up to three words, input on its standard input; with no
+ * input, standard input is a pipe that stays open and empty.  Returns its exit
+ * status, or 128 and the number of the signal that ended it.
+ */
 static int
 run(const char *input, const char *first, const char *second, const char *third)
 {
@@ -358,9 +370,16 @@ run(const char *input, const char *first, const char *second, const char *third)
 	int in;
 	int out;
 	int err;
+	int held[2];
 	pid_t child;
 
-	write_file("input", input, 0600);
+	write_file("input", input != NULL ? input : "", 0600);
+	held[0] = -1;
+	held[1] = -1;
+	if (input == NULL && pipe(held) != 0) {
+		perror("pipe");
+		exit(2);
+	}
 	argc = 0;
 	(void)strcpy(words[0], "visudo");
 	argv[argc++] = words[0];
@@ -381,7 +400,9 @@ run(const char *input, const char *first, const char *second, const char *third)
 	(void)fflush(NULL);
 	child = fork();
 	if (child == 0) {
-		in = open(path_of("input"), O_RDONLY);
+		if (held[1] >= 0)
+			(void)close(held[1]);
+		in = held[0] >= 0 ? held[0] : open(path_of("input"), O_RDONLY);
 		out = open(path_of("out"), O_WRONLY | O_CREAT | O_TRUNC, 0600);
 		err = open(path_of("err"), O_WRONLY | O_CREAT | O_TRUNC, 0600);
 		if (in < 0 || out < 0 || err < 0 || dup2(in, 0) < 0 || dup2(out, 1) < 0 || dup2(err, 2) < 0)
@@ -397,13 +418,17 @@ run(const char *input, const char *first, const char *second, const char *third)
 	status = -1;
 	if (child > 0)
 		(void)waitpid(child, &status, 0);
+	if (held[0] >= 0) {
+		(void)close(held[0]);
+		(void)close(held[1]);
+	}
 	(void)snprintf(out_text, sizeof(out_text), "%s", read_file("out"));
 	(void)snprintf(err_text, sizeof(err_text), "%s", read_file("err"));
 	CHECK(strstr(err_text, "runtime error") == NULL && strstr(err_text, "Sanitizer") == NULL);
-	if (!WIFEXITED(status)) {
-		printf("visudo was ended by signal %d\n", WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+	if (WIFSIGNALED(status))
+		return 128 + WTERMSIG(status);
+	if (!WIFEXITED(status))
 		return -1;
-	}
 	return WEXITSTATUS(status);
 }
 
@@ -1060,17 +1085,184 @@ test_failures(void)
 	sudo_test_owner = getuid();
 }
 
+/* -q says nothing of what a check finds; -s changes nothing. */
+static void
+test_quiet(void)
+{
+	char file[4096];
+
+	start();
+	(void)snprintf(file, sizeof(file), "%s", path_of("other"));
+	sudoers_put(good_one, 0440);
+	CHECK(run("", "-cq", NULL, NULL) == 0);
+	CHECK(out_text[0] == '\0' && err_text[0] == '\0');
+	sudoers_put(good_one, 0666);
+	CHECK(run("", "-cq", NULL, NULL) == 1);
+	CHECK(out_text[0] == '\0' && err_text[0] == '\0');
+	write_file("other", wrong_text, 0600);
+	CHECK(run("", "-cq", "-f", file) == 1);
+	CHECK(out_text[0] == '\0' && err_text[0] == '\0');
+	write_file("other", good_one, 0600);
+	CHECK(run("", "-cq", "-f", file) == 0);
+	CHECK(out_text[0] == '\0' && err_text[0] == '\0');
+	CHECK(run("", "-cs", "-f", file) == 0);
+	CHECK(printed("other: parsed OK"));
+	start();
+	CHECK(run("", "-cq", NULL, NULL) == 1);
+	CHECK(said("unable to open"));
+
+	/* In an edit they change nothing: the wrong line is still said. */
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", "printf 'nonsense\\n' > \"$f\"");
+	CHECK(run("x\n", "-qs", NULL, NULL) == 1);
+	CHECK(said("etc/sudoers:1: "));
+}
+
+/*
+ * A part of the path, or the file, changed while the editor runs does not turn
+ * the edit to another file.  beside: the copy is beside the file.
+ */
+static void
+test_moved(void)
+{
+	char file[4096];
+	int beside;
+
+	if (geteuid() == 0)
+		return;
+	(void)snprintf(file, sizeof(file), "%s", path_of("etc/d/rules"));
+	for (beside = 0; beside < 2; beside++) {
+		start();
+		if (beside)
+			write_file("run/sudo", "not a directory\n", 0600);
+		CHECK(mkdir(path_of("etc/d"), 0700) == 0);
+		CHECK(mkdir(path_of("etc/away"), 0700) == 0);
+		write_file("etc/d/rules", good_one, 0600);
+		write_file("etc/away/rules", "# another file\n", 0600);
+		editor_is("edit", "printf 'root ALL=(ALL:ALL) ALL\\nkei ALL=ALL\\n' > \"$f\"; "
+		    "mv \"$W/etc/d\" \"$W/etc/d.old\"; ln -s \"$W/etc/away\" \"$W/etc/d\"");
+		CHECK(run("", "-f", file, NULL) == 0);
+		CHECK(holds("etc/away/rules", "# another file\n"));
+		CHECK(holds("etc/d.old/rules", good_two));
+		CHECK(!left_over("etc/away"));
+		CHECK(!left_over("etc/d.old"));
+	}
+
+	/* The name itself made a link to another file: nothing is replaced. */
+	start();
+	write_file("etc/sudoers", good_one, 0440);
+	write_file("other", "# another file\n", 0600);
+	editor_is("edit", "printf 'root ALL=(ALL:ALL) ALL\\nkei ALL=ALL\\n' > \"$f\"; ln -sf \"$W/other\" \"$W/etc/sudoers\"");
+	CHECK(run("", NULL, NULL, NULL) == 1);
+	CHECK(said("busy, try again later"));
+	CHECK(holds("other", "# another file\n"));
+	CHECK(S_ISLNK(status_of("etc/sudoers").st_mode));
+	CHECK(holds(copy_of(), good_two));
+	CHECK(!left_over("etc"));
+}
+
+/* An empty copy of a file that was not, and a copy that is no file. */
+static void
+test_copy_kinds(void)
+{
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", ": > \"$f\"");
+	CHECK(run("", NULL, NULL, NULL) == 1);
+	CHECK(said("left an empty file"));
+	CHECK(holds("etc/sudoers", good_one));
+	CHECK(!exists(copy_of()));
+
+	/* After e as well. */
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", "if test -e \"$W/count\"; then : > \"$f\"; else : > \"$W/count\"; printf 'nonsense\\n' > \"$f\"; fi");
+	CHECK(run("e\n", NULL, NULL, NULL) == 1);
+	CHECK(said("left an empty file"));
+	CHECK(holds("etc/sudoers", good_one));
+
+	/* A file that was empty may stay so. */
+	start();
+	sudoers_put("", 0644);
+	editor_is("edit", ":");
+	CHECK(run("", NULL, NULL, NULL) == 0);
+	CHECK(holds("etc/sudoers", ""));
+	CHECK((status_of("etc/sudoers").st_mode & 07777) == 0440);
+
+	/* A FIFO in the copy's place is not read as an empty file. */
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", "mv \"$f\" \"$W/moved\"; mkfifo \"$f\"");
+	CHECK(run("", NULL, NULL, NULL) == 1);
+	CHECK(said("not a regular file"));
+	CHECK(holds("etc/sudoers", good_one));
+	CHECK(!exists(copy_of()));
+	remove_tree(path_of("moved"));
+
+	/* A new file too. */
+	start();
+	editor_is("edit", "mv \"$f\" \"$W/moved\"; mkfifo \"$f\"");
+	CHECK(run("", NULL, NULL, NULL) == 1);
+	CHECK(said("not a regular file"));
+	CHECK(!exists("etc/sudoers"));
+	remove_tree(path_of("moved"));
+}
+
+/* A signal that ends visudo takes the copy with it; then it ends by that signal. */
+static void
+test_signals(void)
+{
+	char file[4096];
+
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", "printf 'nonsense\\n' > \"$f\"; kill -HUP $PPID");
+	CHECK(run("", NULL, NULL, NULL) == 128 + SIGHUP);
+	CHECK(!exists(copy_of()));
+	CHECK(holds("etc/sudoers", good_one));
+
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", "printf 'nonsense\\n' > \"$f\"; kill -TERM $PPID");
+	CHECK(run("", NULL, NULL, NULL) == 128 + SIGTERM);
+	CHECK(!exists(copy_of()));
+	CHECK(holds("etc/sudoers", good_one));
+
+	/* An interrupt at the question: the editor's end comes first, then the signals. */
+	start();
+	sudoers_put(good_one, 0440);
+	editor_is("edit", "printf 'nonsense\\n' > \"$f\"; "
+	    "( sleep 1; while kill -INT $PPID 2>/dev/null; do sleep 1; done ) > /dev/null 2>&1 &");
+	CHECK(run(NULL, NULL, NULL, NULL) == 128 + SIGINT);
+	CHECK(said("What now? "));
+	CHECK(!exists(copy_of()));
+	CHECK(holds("etc/sudoers", good_one));
+
+	/* The copy beside the file goes too. */
+	if (geteuid() == 0)
+		return;
+	start();
+	write_file("run/sudo", "not a directory\n", 0600);
+	write_file("etc/rules", good_one, 0600);
+	(void)snprintf(file, sizeof(file), "%s", path_of("etc/rules"));
+	editor_is("edit", "kill -HUP $PPID");
+	CHECK(run("", "-f", file, NULL) == 128 + SIGHUP);
+	CHECK(!left_over("etc"));
+	CHECK(holds("etc/rules", good_one));
+}
+
 static void
 test_usage(void)
 {
 	start();
 	editor_is("edit", ":");
 	CHECK(run("", "-x", NULL, NULL) == 1);
-	CHECK(said("usage: visudo [-c] [-f file | file]"));
+	CHECK(said("usage: visudo [-cqs] [-f file | file]"));
 	CHECK(run("", "extra", "more", NULL) == 1);
-	CHECK(said("usage: visudo [-c] [-f file | file]"));
+	CHECK(said("usage: visudo [-cqs] [-f file | file]"));
 	CHECK(run("", "-f", "one", "two") == 1);
-	CHECK(said("usage: visudo [-c] [-f file | file]"));
+	CHECK(said("usage: visudo [-cqs] [-f file | file]"));
 	CHECK(run("", "-f", NULL, NULL) == 1);
 	CHECK(!exists("log"));
 	CHECK(!exists("etc/sudoers"));

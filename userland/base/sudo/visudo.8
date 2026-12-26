@@ -2,7 +2,7 @@
 .SH NAME
 visudo \- edit the rules of sudo
 .SH SYNOPSIS
-\fBvisudo\fR [\fB\-c\fR] [\fB\-f\fR \fIfile\fR | \fIfile\fR]
+\fBvisudo\fR [\fB\-cqs\fR] [\fB\-f\fR \fIfile\fR | \fIfile\fR]
 .SH DESCRIPTION
 \fBvisudo\fR edits \fB/etc/sudoers\fR (see \fBsudoers\fR(5)) and installs what the editor left only after checking it. It is not set\-user\-ID: what the caller may read and write decides what it may do, so editing \fB/etc/sudoers\fR takes \fBroot\fR, as with \fBsudo visudo\fR.
 .PP
@@ -19,13 +19,19 @@ Install the text all the same, errors and all.
 .PP
 A right text is installed in one step, so that the file is always either the old one or the new one. \fB/etc/sudoers\fR becomes \fBroot\fR's, of group 0, with the mode 0440; another file keeps its owner, group and mode, and a new one gets the mode 0440. A text that is the same as before is not installed again, unless \fB/etc/sudoers\fR is not as described here, which putting it in place corrects.
 .PP
-A symbolic link is followed, and the file it names is edited, or made; the link stays.
+A symbolic link is followed, and the file it names is edited, or made; the link stays. A name whose links cannot be followed, or that is not a regular file, cannot be corrected by \fBvisudo\fR: \fBroot\fR removes that name and then uses \fBvisudo\fR.
 .PP
-If the editor cannot be started, or a signal ends it, the file is left as it was. Its exit status is otherwise not looked at.
+If the editor cannot be started, or a signal ends it, the file is left as it was. Its exit status is otherwise not looked at. When it leaves an empty copy of a file that was not empty, the file is left as it was too.
 .SH OPTIONS
 .TP
 \fB\-c\fR
 Check only. Without \fB\-f\fR, \fB/etc/sudoers\fR is checked as \fBsudo\fR takes it, its owner and mode as well as its lines; with \fB\-f\fR, the lines of the file.
+.TP
+\fB\-q\fR
+With \fB\-c\fR, say neither what is wrong with the text nor that it is right; the exit status says.
+.TP
+\fB\-s\fR
+Accepted. There are no aliases to be strict about.
 .TP
 \fB\-f\fR \fIfile\fR
 Edit or check \fIfile\fR instead of \fB/etc/sudoers\fR. The file may also be given alone, without \fB\-f\fR.
