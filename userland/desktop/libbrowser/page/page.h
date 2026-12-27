@@ -374,7 +374,8 @@ struct page_cache_counts {
  * layout_serial counts the layouts; box_index (box_index_capacity slots,
  * open addressing by the node) finds each node's first box of the layout
  * whose serial box_index_serial is, made when a script first asks after a
- * layout (geometry.c).
+ * layout (geometry.c).  box_index_lined is nonzero once the index also holds,
+ * for each text node, the range of its block's lines that hold pieces of it.
  */
 /*
  * How an embedder gives a page's iframes threads of their own: attach
@@ -1410,6 +1411,7 @@ struct page {
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;
+	unsigned char box_index_lined;
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
@@ -2161,6 +2163,7 @@ void page_rendering(void *context);
 int page_layout_current(struct page *page);
 int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 const struct layout_box *page_first_box(struct page *page, const struct dom_node *node);
+void page_text_lines(struct page *page, const struct dom_node *node, size_t *first, size_t *end);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);

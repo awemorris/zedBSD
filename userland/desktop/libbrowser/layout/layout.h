@@ -2115,6 +2115,7 @@ layout_unit layout_leading_above(layout_unit leading);
 int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
+size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);
