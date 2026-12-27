@@ -682,6 +682,9 @@ enum vulkan_device_extension_bits {
 	VULKAN_DEVICE_NATIVE_COMPUTE = 262144
 };
 
+/* The device extensions vkEnumerateDeviceExtensionProperties can name at once: one for each bit above. */
+#define VULKAN_DEVICE_EXTENSION_COUNT 19U
+
 /*
  * Owns a completed reply after the transport transaction unlocks.
  * refused says the executor turned a refusable transaction down with an

@@ -510,7 +510,7 @@ vkEnumerateDeviceExtensionProperties(
 {
 	struct VkPhysicalDevice_T *physical;
 	/* Room for every device extension named below at once. */
-	VkExtensionProperties available[19];
+	VkExtensionProperties available[VULKAN_DEVICE_EXTENSION_COUNT];
 	uint32_t count;
 	VkResult status;
 

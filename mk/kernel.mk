@@ -727,7 +727,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/vk/vk-video-hcp.c \
 	src/drivers/gpu/i915/vk/vk.c
 ifneq ($(filter y,$(CONFIG_GPU_NATIVE_COMPUTE)),)
-KERN_SOURCES += $(wildcard src/drivers/gpu/i915/vk/vk-native.c)
+KERN_SOURCES += src/drivers/gpu/i915/vk/vk-native.c
 endif
 KERN_MANPAGES += i915
 KERN_REQ_FIRMWARE += i915-firmware
