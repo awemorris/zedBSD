@@ -111,6 +111,7 @@ click_element(
 	vm_value target;
 	int disabled;
 	int canceled;
+	size_t mark;
 	int status;
 
 	/* A disabled built-in or an already executing click has no script-visible side effect. */
@@ -118,20 +119,25 @@ click_element(
 	if (disabled || element->click_in_progress)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &target);
+	vm_pin_local(window->realm->heap, &value);
+
 	/* The click event, rooted with the element until its dispatch ends. */
 	status = bind_event_prepare(window, &element->node, BIND_POINTER_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &value, &target, &event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	bind_event_set_pointer(event, NULL);
 	roots[0] = &element->node.cell;
 	roots[1] = vm_value_as_cell(value);
 	status = vm_heap_add_root(window->realm->heap, &roots[0]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	status = vm_heap_add_root(window->realm->heap, &roots[1]);
 	if (status != 0) {
 		vm_heap_remove_root(window->realm->heap, &roots[0]);
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* A script's click is untrusted and has no place; one that stands for another is as trusted as it, at its place. */
@@ -160,10 +166,10 @@ click_element(
 	vm_heap_remove_root(window->realm->heap, &roots[1]);
 	vm_heap_remove_root(window->realm->heap, &roots[0]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the click is dispatched and its activation done. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -184,6 +190,7 @@ bind_click_dispatch(
 	struct bind_event *event;
 	struct dom_element *element;
 	struct dom_node *node;
+	size_t mark;
 	int status;
 
 	/* The element the click activates, if it is a click. */
@@ -204,10 +211,15 @@ bind_click_dispatch(
 	if (element->node.document->view != NULL)
 		owner = element->node.document->view;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(node->document->heap);
+	vm_pin_argument(node->document->heap, &event_value);
+	vm_pin_argument(node->document->heap, &target);
+
 	/* The activation before, the dispatch, and the activation after. */
 	status = click_begin(owner, &activation, element, node, event->composed);
 	if (status != 0)
-		return status;
+		return vm_pin_return(node->document->heap, mark, status);
 	activation.place.trusted = event->trusted;
 	activation.place.scaled = 1;
 	activation.place.mouse = event->mouse;
@@ -217,10 +229,10 @@ bind_click_dispatch(
 	status = bind_dispatch(window, target, event_value, canceled);
 	status = click_end(owner, &activation, *canceled, status);
 	if (status != 0)
-		return status;
+		return vm_pin_return(node->document->heap, mark, status);
 
 	/* Succeeded: the event is dispatched and the element activated. */
-	return 0;
+	return vm_pin_return(node->document->heap, mark, 0);
 }
 
 /*
@@ -1132,12 +1144,18 @@ click_event(
 	struct bind_event *event;
 	vm_value value;
 	vm_value target;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &target);
+	vm_pin_local(window->realm->heap, &value);
 
 	/* The target wrapper is already retained by its explicitly rooted native node. */
 	status = bind_event_prepare(window, &element->node, interface, type, flags, &value, &target, &event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The registered slot retains the prepared event across listener callbacks. */
 	*root = vm_value_as_cell(value);
@@ -1152,10 +1170,10 @@ click_event(
 	/* The root slot follows this event through every listener and dispatcher checkpoint. */
 	status = bind_dispatch(window, target, value, canceled);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: every listener saw the retained actual event graph. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Restores checkbox state or the retained radio only when it still belongs to the current group. */

@@ -462,22 +462,32 @@ bind_get_root_node(
 	vm_value value;
 	int present;
 	int composed;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	node = bind_node_of(this_value);
-	if (node == NULL)
-		return bind_throw_illegal(realm);
+	if (node == NULL) {
+		status = bind_throw_illegal(realm);
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	composed = 0;
 	if (vm_value_is_object(js_argument(args, count, 0))) {
 		status = bind_get_option(realm, js_argument(args, count, 0), "composed", &present, &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		composed = vm_to_boolean(value);
 	}
 	node = dom_tree_root(node);
 	while (composed && dom_shadow_host(node) != NULL)
 		node = dom_tree_root(&dom_shadow_host(node)->node);
-	return bind_wrap(bind_window_of(realm), node, result);
+	status = bind_wrap(bind_window_of(realm), node, result);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -520,12 +530,14 @@ slot_assigned(
 {
 	struct bind_window *window;
 	struct dom_node *node;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_cell *array_root;
 	vm_value options;
 	vm_value value;
 	int present;
 	int flatten;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
 	/* The slot. */
@@ -533,35 +545,43 @@ slot_assigned(
 	if (!dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
 		return bind_throw_illegal(realm);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &value);
+
 	/* The options: a dictionary, or undefined or null for the defaults. */
 	flatten = 0;
 	options = js_argument(args, count, 0);
 	if (options != VM_VALUE_UNDEFINED && options != VM_VALUE_NULL) {
-		if (!vm_value_is_object(options))
-			return vm_throw_type_error(realm, elements ?
+		if (!vm_value_is_object(options)) {
+			status = vm_throw_type_error(realm, elements ?
 			    "Failed to execute 'assignedElements' on 'HTMLSlotElement': The provided value is not of type 'AssignedNodesOptions'." :
 			    "Failed to execute 'assignedNodes' on 'HTMLSlotElement': The provided value is not of type 'AssignedNodesOptions'.");
+			return vm_pin_return(realm->heap, mark, status);
+		}
 		status = bind_get_option(realm, options, "flatten", &present, &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		flatten = present && vm_to_boolean(value);
 	}
 
 	/* A new array each time. */
 	window = bind_window_of(realm);
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
-		return status;
-	array_root = &array->cell;
+		return vm_pin_return(realm->heap, mark, status);
+	array = vm_value_cell(made);
+	array_root = vm_value_as_cell(array);
 	status = vm_heap_add_root(realm->heap, &array_root);
 	if (status != 0)
-		return status;
-	status = slot_append(window, array, (struct dom_element *)node, flatten, elements);
+		return vm_pin_return(realm->heap, mark, status);
+	status = slot_append(window, vm_object_of(array), (struct dom_element *)node, flatten, elements);
 	vm_heap_remove_root(realm->heap, &array_root);
 	if (status != 0)
-		return status;
-	*result = vm_value_cell(array);
-	return 0;
+		return vm_pin_return(realm->heap, mark, status);
+	*result = array;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -577,6 +597,8 @@ slot_append(
 	int elements)
 {
 	struct dom_node *node;
+	vm_value array_value;
+	size_t mark;
 	int status;
 
 	/* A slot outside a shadow tree has none, even flattened. */
@@ -584,23 +606,28 @@ slot_append(
 		return 0;
 	node = dom_slot_next_assigned(slot, NULL);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(slot->node.document->heap);
+	array_value = vm_value_cell(array);
+	vm_pin_argument(slot->node.document->heap, &array_value);
+
 	/* Flattened, a slot that has none shows its children that could be assigned. */
 	if (node == NULL && flatten) {
 		for (node = slot->node.first_child; node != NULL; node = node->next) {
 			if (node->type != DOM_ELEMENT && node->type != DOM_TEXT)
 				continue;
-			status = slot_append_node(window, array, node, flatten, elements);
+			status = slot_append_node(window, vm_object_of(array_value), node, flatten, elements);
 			if (status != 0)
-				return status;
+				return vm_pin_return(slot->node.document->heap, mark, status);
 		}
-		return 0;
+		return vm_pin_return(slot->node.document->heap, mark, 0);
 	}
 	for (; node != NULL; node = dom_slot_next_assigned(slot, node)) {
-		status = slot_append_node(window, array, node, flatten, elements);
+		status = slot_append_node(window, vm_object_of(array_value), node, flatten, elements);
 		if (status != 0)
-			return status;
+			return vm_pin_return(slot->node.document->heap, mark, status);
 	}
-	return 0;
+	return vm_pin_return(slot->node.document->heap, mark, 0);
 }
 
 /* Appends one node of a slot (a slot of a shadow tree in its place when flattened) to an array. */

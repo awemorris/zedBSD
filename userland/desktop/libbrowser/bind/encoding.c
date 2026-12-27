@@ -227,6 +227,9 @@ encoding_encode(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &input_value);
+
 	/* The string; undefined is the empty string. */
 	input_value = js_argument(args, count, 0);
 	if (input_value == VM_VALUE_UNDEFINED) {
@@ -281,7 +284,7 @@ encoding_encode_into(
 {
 	unsigned char bytes[4];
 	struct vm_string *length_atom;
-	struct vm_object *report;
+	vm_value report;
 	vm_value input;
 	vm_value destination;
 	vm_value length_value;
@@ -310,6 +313,10 @@ encoding_encode_into(
 		status = vm_throw_type_error(realm, "Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.");
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &length_value);
+	vm_pin_local(realm->heap, &report);
 
 	/* How many bytes it holds. */
 	length_atom = vm_atom_from_ascii(realm->heap, "length");
@@ -344,18 +351,18 @@ encoding_encode_into(
 	}
 
 	/* The report. */
-	report = vm_object_create(realm->heap, realm->object_prototype);
-	if (report == NULL)
+	report = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (report == VM_VALUE_EMPTY)
 		return ENOMEM;
-	status = js_builtin_value(realm, report, "read", vm_value_number((double)read), VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(report), "read", vm_value_number((double)read), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
-	status = js_builtin_value(realm, report, "written", vm_value_number((double)written), VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(report), "written", vm_value_number((double)written), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the counts. */
-	*result = vm_value_cell(report);
+	*result = report;
 	return 0;
 }
 
@@ -402,6 +409,9 @@ encoding_decoder_construct(
 		if (status != 0)
 			return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &option);
 
 	/* fatal and ignoreBOM, read before the label is judged. */
 	fatal = 0;
@@ -565,6 +575,9 @@ encoding_decode(
 	int stream;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &option);
+
 	/* The decoder and whether more bytes follow. */
 	status = encoding_decoder_of(realm, this_value, &decoder);
 	if (status != 0)
@@ -721,6 +734,7 @@ encoding_bytes(
 	size_t typed_length;
 	int typed;
 	int is_object;
+	size_t mark;
 	int status;
 
 	/* An ArrayBuffer or a view of one is copied whole. */
@@ -739,35 +753,41 @@ encoding_bytes(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &element);
+	vm_pin_argument(realm->heap, &input);
+	vm_pin_local(realm->heap, &length_value);
+
 	/* How many. */
 	length_atom = vm_atom_from_ascii(realm->heap, "length");
 	if (length_atom == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = vm_get(realm, input, vm_value_cell(length_atom), &length_value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_to_uint32(realm, length_value, &length);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Each byte. */
 	for (index = 0; index < length; index++) {
 		status = vm_get(realm, input, vm_value_int32((int32_t)index), &element);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		status = vm_to_uint32(realm, element, &byte);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 
 		/* Its low eight bits. */
 		value = (unsigned char)(byte & 0xffU);
 		status = wb_buffer_append(bytes, &value, 1);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: the bytes. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

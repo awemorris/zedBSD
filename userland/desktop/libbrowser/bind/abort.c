@@ -78,19 +78,26 @@ bind_abort_install(
 {
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* Makes each native, as a method of the object. */
 	for (index = 0; index < sizeof(abort_natives) / sizeof(abort_natives[0]); index++) {
 		status = js_builtin_function(realm, abort_natives[index].name, abort_natives[index].length, abort_natives[index].native, NULL, &function);
 		if (status == 0)
-			status = js_builtin_value(realm, natives, abort_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(natives_value), abort_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -545,10 +552,11 @@ abort_signal_abort(
 {
 	struct bind_abort *state;
 	struct bind_abort *dependent;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_cell *root;
 	vm_value reason;
 	size_t index;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -562,22 +570,26 @@ abort_signal_abort(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* Makes the array of the signals to report, which survives the appends. */
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
-	root = &array->cell;
+	array = vm_value_cell(made);
+	root = vm_value_as_cell(array);
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
 
 	/* Gathers the signal and the dependents not aborted yet; the flag stops the collector from dropping one meanwhile. */
 	state->gathering = 1;
-	status = abort_append(realm->heap, array, state->object);
+	status = abort_append(realm->heap, vm_object_of(array), state->object);
 	for (index = 0; status == 0 && index < state->dependents.count; index++) {
 		dependent = (struct bind_abort *)abort_item(&state->dependents, index);
 		if (!dependent->aborted)
-			status = abort_append(realm->heap, array, dependent->object);
+			status = abort_append(realm->heap, vm_object_of(array), dependent->object);
 	}
 	state->gathering = 0;
 	vm_heap_remove_root(realm->heap, &root);
@@ -594,7 +606,7 @@ abort_signal_abort(
 	}
 
 	/* Succeeded: the signals to fire events at are reported. */
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 

@@ -52,28 +52,33 @@ js_builtin_install_boolean(
 	struct vm_realm *realm)
 {
 	struct vm_function *constructor;
-	struct vm_object *prototype;
+	vm_value prototype;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* Boolean.prototype: a Boolean object of false. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
-	prototype->kind = VM_KIND_BOOLEAN;
-	prototype->internal = VM_VALUE_FALSE;
-	realm->intrinsics[VM_INTRINSIC_BOOLEAN_PROTOTYPE] = prototype;
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	vm_object_of(prototype)->kind = VM_KIND_BOOLEAN;
+	vm_object_of(prototype)->internal = VM_VALUE_FALSE;
+	realm->intrinsics[VM_INTRINSIC_BOOLEAN_PROTOTYPE] = vm_object_of(prototype);
 
 	/* The constructor and the methods. */
-	error = js_builtin_constructor(realm, "Boolean", 1, boolean_call, boolean_construct, prototype, &constructor);
+	error = js_builtin_constructor(realm, "Boolean", 1, boolean_call, boolean_construct, vm_object_of(prototype), &constructor);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "toString", 0, boolean_to_string);
+		error = js_builtin_method(realm, vm_object_of(prototype), "toString", 0, boolean_to_string);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "valueOf", 0, boolean_value_of);
+		error = js_builtin_method(realm, vm_object_of(prototype), "valueOf", 0, boolean_value_of);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: Boolean is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -83,70 +88,78 @@ int
 js_builtin_install_number(
 	struct vm_realm *realm)
 {
-	struct vm_function *constructor;
-	struct vm_object *prototype;
+	vm_value constructor;
+	vm_value prototype;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* Number.prototype: a Number object of 0. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
-	prototype->kind = VM_KIND_NUMBER;
-	prototype->internal = vm_value_int32(0);
-	realm->intrinsics[VM_INTRINSIC_NUMBER_PROTOTYPE] = prototype;
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	vm_object_of(prototype)->kind = VM_KIND_NUMBER;
+	vm_object_of(prototype)->internal = vm_value_int32(0);
+	realm->intrinsics[VM_INTRINSIC_NUMBER_PROTOTYPE] = vm_object_of(prototype);
 
 	/* The constructor. */
-	error = js_builtin_constructor(realm, "Number", 1, number_call, number_construct, prototype, &constructor);
+	error = js_builtin_constructor(realm, "Number", 1, number_call, number_construct, vm_object_of(prototype), &made);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
+	constructor = vm_value_cell(made);
 
 	/* The constants (read-only, fixed). */
-	error = number_constant(realm, &constructor->object, "EPSILON", 2.220446049250313e-16);
+	error = number_constant(realm, vm_object_of(constructor), "EPSILON", 2.220446049250313e-16);
 	if (error == 0)
-		error = number_constant(realm, &constructor->object, "MAX_SAFE_INTEGER", NUMBER_MAX_SAFE);
+		error = number_constant(realm, vm_object_of(constructor), "MAX_SAFE_INTEGER", NUMBER_MAX_SAFE);
 	if (error == 0)
-		error = number_constant(realm, &constructor->object, "MIN_SAFE_INTEGER", -NUMBER_MAX_SAFE);
+		error = number_constant(realm, vm_object_of(constructor), "MIN_SAFE_INTEGER", -NUMBER_MAX_SAFE);
 	if (error == 0)
-		error = number_constant(realm, &constructor->object, "MAX_VALUE", 1.7976931348623157e308);
+		error = number_constant(realm, vm_object_of(constructor), "MAX_VALUE", 1.7976931348623157e308);
 	if (error == 0)
-		error = number_constant(realm, &constructor->object, "MIN_VALUE", 5e-324);
+		error = number_constant(realm, vm_object_of(constructor), "MIN_VALUE", 5e-324);
 	if (error == 0)
-		error = number_constant(realm, &constructor->object, "NaN", NAN);
+		error = number_constant(realm, vm_object_of(constructor), "NaN", NAN);
 	if (error == 0)
-		error = number_constant(realm, &constructor->object, "NEGATIVE_INFINITY", -INFINITY);
+		error = number_constant(realm, vm_object_of(constructor), "NEGATIVE_INFINITY", -INFINITY);
 	if (error == 0)
-		error = number_constant(realm, &constructor->object, "POSITIVE_INFINITY", INFINITY);
+		error = number_constant(realm, vm_object_of(constructor), "POSITIVE_INFINITY", INFINITY);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The predicates (parseFloat and parseInt are the global ones, added with them). */
-	error = js_builtin_method(realm, &constructor->object, "isFinite", 1, number_is_finite);
+	error = js_builtin_method(realm, vm_object_of(constructor), "isFinite", 1, number_is_finite);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "isInteger", 1, number_is_integer);
+		error = js_builtin_method(realm, vm_object_of(constructor), "isInteger", 1, number_is_integer);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "isNaN", 1, number_is_nan);
+		error = js_builtin_method(realm, vm_object_of(constructor), "isNaN", 1, number_is_nan);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "isSafeInteger", 1, number_is_safe_integer);
+		error = js_builtin_method(realm, vm_object_of(constructor), "isSafeInteger", 1, number_is_safe_integer);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The prototype's methods. */
-	error = js_builtin_method(realm, prototype, "toExponential", 1, number_to_exponential);
+	error = js_builtin_method(realm, vm_object_of(prototype), "toExponential", 1, number_to_exponential);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "toFixed", 1, number_to_fixed);
+		error = js_builtin_method(realm, vm_object_of(prototype), "toFixed", 1, number_to_fixed);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "toLocaleString", 0, number_to_locale_string);
+		error = js_builtin_method(realm, vm_object_of(prototype), "toLocaleString", 0, number_to_locale_string);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "toPrecision", 1, number_to_precision);
+		error = js_builtin_method(realm, vm_object_of(prototype), "toPrecision", 1, number_to_precision);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "toString", 1, number_to_string);
+		error = js_builtin_method(realm, vm_object_of(prototype), "toString", 1, number_to_string);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "valueOf", 0, number_value_of);
+		error = js_builtin_method(realm, vm_object_of(prototype), "valueOf", 0, number_value_of);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: Number is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Boolean(value) called: ToBoolean. */
@@ -213,6 +226,9 @@ boolean_to_string(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
 
 	/* The boolean, as "true" or "false". */
 	status = boolean_this(realm, this_value, &value);
@@ -309,6 +325,9 @@ number_call(
 	*result = vm_value_int32(0);
 	if (count == 0)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &numeric);
 
 	/* The numeric: a BigInt becomes the nearest number. */
 	status = vm_to_numeric(realm, args[0], &numeric);
@@ -651,6 +670,9 @@ number_to_exponential(
 	double digits;
 	int infinite;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &digits_value);
 
 	/* The number, then the digits (converted before a non-finite number is written). */
 	status = number_this(realm, this_value, &number);

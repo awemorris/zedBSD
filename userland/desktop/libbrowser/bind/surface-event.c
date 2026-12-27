@@ -179,6 +179,7 @@ bind_surface_event_set(
 	uint32_t number;
 	uint32_t index;
 	uint32_t slot;
+	size_t mark;
 	int status;
 
 	/* Which member the setter is, and the receiver that must be an event of its interface. */
@@ -199,15 +200,19 @@ bind_surface_event_set(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	/* The value as the attribute's type, and nothing else happens (the event is not canceled by it). */
 	status = surface_event_convert(realm, member, js_argument(args, count, 0), &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	event->surface_value[slot] = value;
 	vm_heap_barrier_value(realm->heap, &event->cell, value);
 
 	/* Succeeded: the attribute holds the value. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* TextEvent.initTextEvent(type, bubbles, cancelable, view, data). */
@@ -271,6 +276,7 @@ bind_surface_event_target_ranges(
 	uint32_t index;
 	uint32_t count_ranges;
 	int seen;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -285,6 +291,10 @@ bind_surface_event_target_ranges(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &range);
+
 	/* A new array each time, with the edit's range when it has one. */
 	range = VM_VALUE_UNDEFINED;
 	count_ranges = 0U;
@@ -295,10 +305,10 @@ bind_surface_event_target_ranges(
 	}
 	status = js_builtin_array(realm, &range, count_ranges, result);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the ranges are given. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -313,9 +323,10 @@ bind_surface_event_attach(
 	vm_value value,
 	struct bind_event *event)
 {
-	struct vm_object *object;
+	vm_value object;
 	struct vm_object *prototype;
 	struct vm_cell *event_root;
+	size_t mark;
 	int status;
 
 	/* The interface of the event, which its attributes' getters ask for. */
@@ -323,23 +334,27 @@ bind_surface_event_attach(
 	if (window->surface_objects == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &object);
+
 	/* The prototype, made while the event is kept alive. */
-	object = (struct vm_object *)vm_value_as_cell(value);
-	event_root = &object->cell;
+	object = value;
+	event_root = vm_value_as_cell(object);
 	status = vm_heap_add_root(window->realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	status = bind_surface_prototype(window, number, &prototype);
 	if (status == 0) {
-		object->prototype = prototype;
-		vm_heap_barrier(window->realm->heap, &object->cell, prototype);
+		vm_object_of(object)->prototype = prototype;
+		vm_heap_barrier(window->realm->heap, vm_value_as_cell(object), prototype);
 	}
 	vm_heap_remove_root(window->realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the event is of the interface. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -365,7 +380,15 @@ bind_fire_input_event(
 	vm_value kind;
 	vm_value text;
 	unsigned flags;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(target->document->heap);
+	vm_pin_local(target->document->heap, &event_value);
+	vm_pin_local(target->document->heap, &kind);
+	vm_pin_local(target->document->heap, &target_value);
+	vm_pin_local(target->document->heap, &text);
 
 	/* The event; its view stays null, as browsers leave it for the user's edits. */
 	*canceled = 0;
@@ -374,18 +397,18 @@ bind_fire_input_event(
 		flags |= BIND_EVENT_CANCELABLE;
 	status = surface_event_prepare(window, target, "InputEvent", input->type, flags, &event_value, &target_value, &event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 
 	/* Both are kept alive while the strings are made. */
 	event_root = vm_value_as_cell(event_value);
 	status = vm_heap_add_root(window->realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 	target_root = vm_value_as_cell(target_value);
 	status = vm_heap_add_root(window->realm->heap, &target_root);
 	if (status != 0) {
 		vm_heap_remove_root(window->realm->heap, &event_root);
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 	}
 
 	/* The kind of the edit. */
@@ -421,15 +444,15 @@ bind_fire_input_event(
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	vm_heap_remove_root(window->realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 
 	/* Succeeded: the page heard of the edit. */
-	return 0;
+	return vm_pin_return(target->document->heap, mark, 0);
 }
 
 /*
@@ -563,13 +586,20 @@ surface_event_fire_data(
 	vm_value event_value;
 	vm_value target_value;
 	vm_value text;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(target->document->heap);
+	vm_pin_local(target->document->heap, &event_value);
+	vm_pin_local(target->document->heap, &target_value);
+	vm_pin_local(target->document->heap, &text);
 
 	/* The event, seen from the window. */
 	*canceled = 0;
 	status = surface_event_prepare(window, target, interface, type, flags, &event_value, &target_value, &event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 	event->view = vm_value_cell(window->realm->global);
 	vm_heap_barrier_value(window->realm->heap, &event->cell, event->view);
 
@@ -577,12 +607,12 @@ surface_event_fire_data(
 	event_root = vm_value_as_cell(event_value);
 	status = vm_heap_add_root(window->realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 	target_root = vm_value_as_cell(target_value);
 	status = vm_heap_add_root(window->realm->heap, &target_root);
 	if (status != 0) {
 		vm_heap_remove_root(window->realm->heap, &event_root);
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 	}
 
 	/* The text. */
@@ -592,15 +622,15 @@ surface_event_fire_data(
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	vm_heap_remove_root(window->realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
 	if (status != 0)
-		return status;
+		return vm_pin_return(target->document->heap, mark, status);
 
 	/* Succeeded: the event is dispatched. */
-	return 0;
+	return vm_pin_return(target->document->heap, mark, 0);
 }
 
 /* Lists an interface and its parents in the table, the interface first; EINVAL for a number the table does not have or too long a chain. */
@@ -777,6 +807,7 @@ surface_event_init(
 	uint32_t level;
 	uint32_t position;
 	uint32_t first_slot;
+	size_t mark;
 	int status;
 
 	/* The interface and its table parents. */
@@ -784,13 +815,17 @@ surface_event_init(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &init);
+
 	/* Each one's dictionary in turn, its values after the parents'. */
 	first_slot = 0;
 	for (level = count; level > 0; level--) {
 		entry = bind_surface_entry(chain[level - 1U]);
 		status = surface_event_init_entry(realm, init, entry, first_slot, event);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		for (position = 0; position < entry->member_count; position++) {
 			member = bind_surface_entry_member(entry, position);
 			if (surface_event_is_attribute(member))
@@ -799,7 +834,7 @@ surface_event_init(
 	}
 
 	/* Succeeded: the event has the init's values. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -824,7 +859,14 @@ surface_event_init_entry(
 	uint32_t slot;
 	uint32_t next_slot;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	vm_pin_argument(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
 
 	/* The name that was read last, so that the next one is the smallest after it. */
 	last = "";
@@ -849,25 +891,25 @@ surface_event_init_entry(
 			break;
 		last = next->name;
 		if (next_slot >= BIND_EVENT_SURFACE_SLOTS)
-			return EINVAL;
+			return vm_pin_return(realm->heap, mark, EINVAL);
 
 		/* The member of the init, when it has one. */
 		status = bind_get_option(realm, init, next->name, &present, &given);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		if (!present)
 			continue;
 
 		/* The value of its type, kept by the event. */
 		status = surface_event_convert(realm, next, given, &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		event->surface_value[next_slot] = value;
 		vm_heap_barrier_value(realm->heap, &event->cell, value);
 	}
 
 	/* Succeeded: the interface's members are taken. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Converts a value given for an attribute to what the event keeps, by the attribute's IDL type. */
@@ -1074,6 +1116,7 @@ surface_event_legacy_init(
 	uint32_t slot;
 	int bubbles;
 	int cancelable;
+	size_t mark;
 	int status;
 
 	/* The receiver must be an event of the initializer's interface. */
@@ -1093,30 +1136,35 @@ surface_event_legacy_init(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &data);
+	vm_pin_local(realm->heap, &view);
+
 	/* The arguments in their order, each converted once. */
 	status = bind_to_atom(realm, args[0], 0, &type);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 	status = bind_event_window_value(realm, js_argument(args, count, 3), &view);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	given = js_argument(args, count, 4);
 	if (given == VM_VALUE_UNDEFINED) {
 		status = bind_string(realm, missing, &data);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	} else {
 		status = bind_to_string(realm, given, &text);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		data = vm_value_cell(text);
 	}
 
 	/* A dispatch in progress is not rewritten. */
 	if (event->dispatching)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The base state anew, then the view, the detail and the data. */
 	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
@@ -1127,5 +1175,5 @@ surface_event_legacy_init(
 	vm_heap_barrier_value(realm->heap, &event->cell, data);
 
 	/* Succeeded: the event is initialized. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }

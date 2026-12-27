@@ -63,9 +63,9 @@ int
 js_builtin_install_error(
 	struct vm_realm *realm)
 {
-	struct vm_function *base;
+	vm_value base;
 	struct vm_function *constructor;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_function *stack_getter;
 	struct vm_function *stack_setter;
 	struct vm_property property;
@@ -74,24 +74,32 @@ js_builtin_install_error(
 	int is_object;
 	int found;
 	int kind;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &base);
+	vm_pin_local(realm->heap, &empty);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* Error.prototype: its name, an empty message and toString. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE] = prototype;
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE] = vm_object_of(prototype);
 	error = js_builtin_string(realm, "", &empty);
 	if (error == 0)
-		error = js_builtin_value(realm, prototype, "message", empty, JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "message", empty, JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "toString", 0, error_to_string);
+		error = js_builtin_method(realm, vm_object_of(prototype), "toString", 0, error_to_string);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Error.prototype.toString, which tells an object a key of an access to undefined or null names as an error. */
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_TO_STRING);
-	found = vm_object_get_own_ordinary(prototype, key, &property);
+	found = vm_object_get_own_ordinary(vm_object_of(prototype), key, &property);
 	is_object = 0;
 	if (found > 0)
 		is_object = vm_value_is_object(*property.value);
@@ -99,42 +107,43 @@ js_builtin_install_error(
 		realm->intrinsics[VM_INTRINSIC_ERROR_TO_STRING] = (struct vm_object *)vm_value_as_cell(*property.value);
 
 	/* Error itself (its data says the kind), and its prototype's name. */
-	error = error_install_kind(realm, VM_ERROR_PLAIN, NULL, &base);
+	error = error_install_kind(realm, VM_ERROR_PLAIN, NULL, &made);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
+	base = vm_value_cell(made);
 
 	/* Error is what the stack limit is read from, and where captureStackTrace is. */
-	realm->intrinsics[VM_INTRINSIC_ERROR] = &base->object;
-	error = js_builtin_value(realm, &base->object, "stackTraceLimit", vm_value_int32(10), JS_BUILTIN_METHOD);
+	realm->intrinsics[VM_INTRINSIC_ERROR] = vm_object_of(base);
+	error = js_builtin_value(realm, vm_object_of(base), "stackTraceLimit", vm_value_int32(10), JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_method(realm, &base->object, "captureStackTrace", 2, error_capture_stack_trace);
+		error = js_builtin_method(realm, vm_object_of(base), "captureStackTrace", 2, error_capture_stack_trace);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The getter and setter every error's own stack accessor is made of (Error.prototype has no stack). */
 	error = js_builtin_function(realm, "", 0, error_stack_get, NULL, &stack_getter);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	realm->intrinsics[VM_INTRINSIC_ERROR_STACK_GETTER] = &stack_getter->object;
 	error = js_builtin_function(realm, "", 1, error_stack_set, NULL, &stack_setter);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	realm->intrinsics[VM_INTRINSIC_ERROR_STACK_SETTER] = &stack_setter->object;
 
 	/* The native errors, each a child of Error. */
 	for (kind = VM_ERROR_TYPE; kind <= VM_ERROR_URI; kind++) {
-		error = error_install_kind(realm, kind, base, &constructor);
+		error = error_install_kind(realm, kind, vm_function_of(base), &constructor);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* %ThrowTypeError%. */
 	error = error_throw_type_error_make(realm);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the errors are installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes one error kind's prototype (a child of Error.prototype for a native error) and constructor. */
@@ -146,47 +155,57 @@ error_install_kind(
 	struct vm_function **made)
 {
 	struct vm_function *constructor;
-	struct vm_object *prototype;
+	vm_value prototype;
 	vm_value name;
 	vm_value empty;
+	vm_value base_value;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	base_value = vm_value_cell(base);
+	vm_pin_argument(realm->heap, &base_value);
+	vm_pin_local(realm->heap, &empty);
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* The prototype: Error.prototype itself, or a new child of it with an empty message. */
-	prototype = realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE];
+	prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE]);
 	if (kind != VM_ERROR_PLAIN) {
-		prototype = vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE]);
-		if (prototype == NULL)
-			return ENOMEM;
-		realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind] = prototype;
+		prototype = vm_value_cell(vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE]));
+		if (prototype == VM_VALUE_EMPTY)
+			return vm_pin_return(realm->heap, mark, ENOMEM);
+		realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind] = vm_object_of(prototype);
 		error = js_builtin_string(realm, "", &empty);
 		if (error == 0)
-			error = js_builtin_value(realm, prototype, "message", empty, JS_BUILTIN_METHOD);
+			error = js_builtin_value(realm, vm_object_of(prototype), "message", empty, JS_BUILTIN_METHOD);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The prototype's name. */
 	error = js_builtin_string(realm, error_names[kind], &name);
 	if (error == 0)
-		error = js_builtin_value(realm, prototype, "name", name, JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "name", name, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The constructor (called or constructed alike), which knows its kind from its data. */
-	error = js_builtin_constructor(realm, error_names[kind], 1, error_create, error_create, prototype, &constructor);
+	error = js_builtin_constructor(realm, error_names[kind], 1, error_create, error_create, vm_object_of(prototype), &constructor);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	constructor->data = vm_value_int32(kind);
 
 	/* A native error's constructor inherits from Error. */
-	if (base != NULL) {
-		constructor->object.prototype = &base->object;
-		vm_heap_barrier(realm->heap, &constructor->object.cell, &base->object.cell);
+	if (base_value != VM_VALUE_EMPTY) {
+		constructor->object.prototype = vm_object_of(base_value);
+		vm_heap_barrier(realm->heap, &constructor->object.cell, vm_value_as_cell(base_value));
 	}
 
 	/* Succeeded: the kind is installed. */
 	*made = constructor;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes an error of the constructor's kind (Error(message, options), with or without new). */
@@ -200,7 +219,7 @@ error_create(
 {
 	struct vm_function *constructor;
 	struct vm_object *prototype;
-	struct vm_object *made;
+	vm_value made;
 	struct vm_string *message;
 	vm_value new_target;
 	vm_value message_value;
@@ -214,6 +233,13 @@ error_create(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &cause);
+	vm_pin_local(realm->heap, &has_cause);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &new_target);
+	vm_pin_local(realm->heap, &options);
+
 	/* The constructor and new.target (the constructor itself when called without new). */
 	constructor = js_builtin_callee(realm);
 	kind = vm_value_as_int32(constructor->data);
@@ -225,13 +251,13 @@ error_create(
 	status = vm_construct_prototype(realm, new_target, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind], &prototype);
 	if (status != 0)
 		return status;
-	made = vm_object_create(realm->heap, prototype);
-	if (made == NULL)
+	made = vm_value_cell(vm_object_create(realm->heap, prototype));
+	if (made == VM_VALUE_EMPTY)
 		return ENOMEM;
-	made->kind = VM_KIND_ERROR;
+	vm_object_of(made)->kind = VM_KIND_ERROR;
 
 	/* Its own stack property, which tells the call stack when read (before the message, as V8 orders them). */
-	status = vm_error_stack_define(realm, made);
+	status = vm_error_stack_define(realm, vm_object_of(made));
 	if (status != 0)
 		return status;
 
@@ -241,7 +267,7 @@ error_create(
 		status = vm_to_string(realm, args[0], &message);
 		if (status != 0)
 			return status;
-		status = js_builtin_value(realm, made, "message", vm_value_cell(message), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(made), "message", vm_value_cell(message), JS_BUILTIN_METHOD);
 		if (status != 0)
 			return status;
 	} else {
@@ -264,19 +290,19 @@ error_create(
 			status = vm_get(realm, options, key, &cause);
 			if (status != 0)
 				return status;
-			status = js_builtin_value(realm, made, "cause", cause, JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(made), "cause", cause, JS_BUILTIN_METHOD);
 			if (status != 0)
 				return status;
 		}
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, made, new_target, vm_value_cell(message));
+	status = vm_error_capture(realm, vm_object_of(made), new_target, vm_value_cell(message));
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the error. */
-	*result = vm_value_cell(made);
+	*result = made;
 	return 0;
 }
 
@@ -326,69 +352,75 @@ error_header(
 	struct vm_string *joined;
 	vm_value key;
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_local(realm->heap, &value);
 
 	/* The name ("Error" when undefined). */
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_NAME);
 	status = vm_get(realm, target, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (value == VM_VALUE_UNDEFINED) {
 		status = js_builtin_string(realm, "Error", &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* As a string. */
 	status = vm_to_string(realm, value, &name);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The message it was made with, else the one it has ("" when undefined), as a string. */
 	message = original;
 	if (message == NULL) {
 		key = vm_key_from_ascii(realm->heap, "message");
 		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
+			return vm_pin_return(realm->heap, mark, ENOMEM);
 		status = vm_get(realm, target, key, &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		if (value == VM_VALUE_UNDEFINED) {
 			status = js_builtin_string(realm, "", &value);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 		}
 		status = vm_to_string(realm, value, &message);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* An empty name gives the message; an empty message the name. */
 	if (name->length == 0) {
 		*result = vm_value_cell(message);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* An empty message gives the name. */
 	if (message->length == 0) {
 		*result = vm_value_cell(name);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* Otherwise both with ": " between them. */
 	separator = vm_string_from_utf8(realm->heap, ": ", 2);
 	if (separator == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = vm_concat(realm, name, separator, &joined);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_concat(realm, joined, message, &joined);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the text. */
 	*result = vm_value_cell(joined);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -405,7 +437,7 @@ error_stack_get(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_stack_trace *trace;
+	vm_value trace;
 	struct vm_object *object;
 	struct vm_string *text;
 	int is_object;
@@ -427,25 +459,28 @@ error_stack_get(
 	if (object->internal == VM_VALUE_EMPTY)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &trace);
+
 	/* A value assigned to the property is what it tells. */
 	if (!vm_value_is_cell(object->internal) ||
 	    vm_value_as_cell(object->internal)->type != &vm_stack_trace_type) {
 		*result = object->internal;
 		return 0;
 	}
-	trace = (struct vm_stack_trace *)vm_value_as_cell(object->internal);
+	trace = object->internal;
 
 	/* The text, written the first time; the frames are no longer kept after it. */
-	if (trace->text == VM_VALUE_EMPTY) {
-		status = error_stack_format(realm, this_value, trace, &text);
+	if (vm_stack_trace_of(trace)->text == VM_VALUE_EMPTY) {
+		status = error_stack_format(realm, this_value, vm_stack_trace_of(trace), &text);
 		if (status != 0)
 			return status;
-		vm_write(realm->heap, trace, &trace->text, vm_value_cell(text));
-		trace->count = 0;
+		vm_write(realm->heap, vm_stack_trace_of(trace), &vm_stack_trace_of(trace)->text, vm_value_cell(text));
+		vm_stack_trace_of(trace)->count = 0;
 	}
 
 	/* Succeeded: the text. */
-	*result = trace->text;
+	*result = vm_stack_trace_of(trace)->text;
 	return 0;
 }
 
@@ -486,12 +521,17 @@ error_stack_define(
 {
 	struct vm_descriptor descriptor;
 	vm_value key;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.value);
 
 	/* The key and the descriptor of a plain data property. */
 	key = vm_key_from_ascii(realm->heap, "stack");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	memset(&descriptor, 0, sizeof(descriptor));
 	descriptor.has = VM_HAS_VALUE | VM_HAS_WRITABLE | VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
 	descriptor.attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
@@ -500,10 +540,10 @@ error_stack_define(
 	/* The definition, which an object may refuse. */
 	status = vm_define_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, &descriptor, done);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the property is defined unless *done says the object refused. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Error.captureStackTrace(target, skipUntil): gives the object a stack property of the call stack here, without the frames up to the function skipUntil. */
@@ -532,6 +572,9 @@ error_capture_stack_trace(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &target);
 
 	/* Only an object can have the property. */
 	*result = VM_VALUE_UNDEFINED;
@@ -650,37 +693,45 @@ error_stack_format(
 	struct vm_string *message;
 	vm_value header;
 	uint32_t index;
+	vm_value trace_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &header);
+	trace_value = vm_value_cell(trace);
+	vm_pin_argument(realm->heap, &trace_value);
 
 	/* The first line is what Error.prototype.toString says of the target, with the message an error was made with (it may throw). */
 	message = NULL;
-	if (trace->message != VM_VALUE_EMPTY)
-		message = (struct vm_string *)vm_value_as_cell(trace->message);
+	if (vm_stack_trace_of(trace_value)->message != VM_VALUE_EMPTY)
+		message = (struct vm_string *)vm_value_as_cell(vm_stack_trace_of(trace_value)->message);
 	status = error_header(realm, target, message, &header);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A getter of the name or the message may have read the stack, which wrote it: that text stands. */
-	if (trace->text != VM_VALUE_EMPTY) {
-		*text = (struct vm_string *)vm_value_as_cell(trace->text);
-		return 0;
+	if (vm_stack_trace_of(trace_value)->text != VM_VALUE_EMPTY) {
+		*text = (struct vm_string *)vm_value_as_cell(vm_stack_trace_of(trace_value)->text);
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 	wb_units_init(&out);
 	status = error_stack_string(realm, &out, (const struct vm_string *)vm_value_as_cell(header));
 
 	/* A line for each frame, the innermost first. */
-	for (index = 0; status == 0 && index < trace->count; index++)
-		status = error_stack_frame(realm, &out, &trace->frames[index]);
+	for (index = 0; status == 0 && index < vm_stack_trace_of(trace_value)->count; index++)
+		status = error_stack_frame(realm, &out, &vm_stack_trace_of(trace_value)->frames[index]);
 
 	/* The text as a string. */
 	if (status == 0)
 		status = vm_units_string(realm, out.data, out.length, text);
 	wb_units_release(&out);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the text. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1481,28 +1532,36 @@ static int
 error_throw_type_error_make(
 	struct vm_realm *realm)
 {
-	struct vm_function *function;
+	vm_value function;
 	vm_value empty;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &empty);
+	vm_pin_local(realm->heap, &function);
+
 	/* The function. */
-	error = js_builtin_function(realm, "", 0, error_throw_type_error, NULL, &function);
+	error = js_builtin_function(realm, "", 0, error_throw_type_error, NULL, &made);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
+	function = vm_value_cell(made);
 
 	/* Its name and length cannot change. */
 	error = js_builtin_string(realm, "", &empty);
 	if (error == 0)
-		error = js_builtin_value(realm, &function->object, "name", empty, 0);
+		error = js_builtin_value(realm, vm_object_of(function), "name", empty, 0);
 	if (error == 0)
-		error = js_builtin_value(realm, &function->object, "length", vm_value_int32(0), 0);
+		error = js_builtin_value(realm, vm_object_of(function), "length", vm_value_int32(0), 0);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* It takes no new property. */
-	function->object.flags |= VM_OBJECT_NOT_EXTENSIBLE;
-	realm->intrinsics[VM_INTRINSIC_THROW_TYPE_ERROR] = &function->object;
+	vm_function_of(function)->object.flags |= VM_OBJECT_NOT_EXTENSIBLE;
+	realm->intrinsics[VM_INTRINSIC_THROW_TYPE_ERROR] = vm_object_of(function);
 
 	/* Succeeded: %ThrowTypeError% exists. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }

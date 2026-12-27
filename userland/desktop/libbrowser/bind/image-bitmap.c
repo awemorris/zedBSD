@@ -237,26 +237,33 @@ bind_image_bitmap_natives(
 	struct vm_object *natives)
 {
 	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* Whether a value is a picture source. */
 	status = js_builtin_function(realm, "bitmapIsSource", 1, image_bitmap_native_is_source, NULL, &function);
 	if (status != 0)
-		return status;
-	status = js_builtin_value(realm, natives, "bitmapIsSource", vm_value_cell(function), JS_BUILTIN_METHOD);
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "bitmapIsSource", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The ImageBitmap of one. */
 	status = js_builtin_function(realm, "bitmapMake", IMAGE_BITMAP_MAKE_ARGUMENTS, image_bitmap_native_make, NULL, &function);
 	if (status != 0)
-		return status;
-	status = js_builtin_value(realm, natives, "bitmapMake", vm_value_cell(function), JS_BUILTIN_METHOD);
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "bitmapMake", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the prelude has the natives. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

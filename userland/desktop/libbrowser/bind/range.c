@@ -367,6 +367,7 @@ range_surround_native(
 {
 	struct dom_node *fragment;
 	vm_value extracted;
+	size_t mark;
 	int status;
 
 	/* Partial non-Text refusal precedes invalid parent kind checks and extraction. */
@@ -382,13 +383,17 @@ range_surround_native(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &extracted);
+
 	/* Extraction supplies actual moved identities and native live boundary repair. */
 	status = range_extract(realm, state, &extracted);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	fragment = bind_node_of(extracted);
 	if (fragment == NULL)
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 
 	/* The output remains alive even when insertion overwrites its reference and parent scratch roots. */
 	roots[5] = &fragment->cell;
@@ -396,26 +401,26 @@ range_surround_native(
 	/* Clear ordinary children using real removal, frame retirement, weak repair and one owner notice. */
 	status = bind_replace_all(realm, parent, NULL);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The current start may differ after extraction and clearing an ancestor parent. */
 	roots[2] = &state->start.node->cell;
 	status = range_insert_native(realm, state, parent, roots);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Append validates cycles and parent kind before transferring all extracted original identities. */
 	status = bind_insert(realm, parent, fragment, NULL);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Final selection uses the actual post-insertion parent and index, never visible point fields. */
 	status = range_execute(realm, state, parent, NULL, 0, RANGE_SELECT_NODE);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: all seven surround steps completed in their observable order. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Rejects native endpoint ancestor branches that are partially contained and not Text. */
@@ -1777,6 +1782,7 @@ range_create(
 	struct range_state *state;
 	struct vm_cell *roots[2];
 	vm_value snapshot;
+	size_t mark;
 	int status;
 
 	/* A foreign heap cannot share traced native cells with this embedding. */
@@ -1797,18 +1803,22 @@ range_create(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &snapshot);
+
 	/* XML factory snapshots remain independent of any current Window view. */
 	if (document->binding_prototypes != NULL) {
 		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_RANGE), &snapshot);
 		if (status != 0) {
 			range_unroot(realm->heap, roots, 2);
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 
 		/* Missing prototypes cannot publish a partly initialized native factory result. */
 		if (snapshot == VM_VALUE_UNDEFINED) {
 			range_unroot(realm->heap, roots, 2);
-			return EINVAL;
+			return vm_pin_return(realm->heap, mark, EINVAL);
 		}
 
 		/* The actual XML factory snapshot owns this concrete native prototype. */
@@ -1824,7 +1834,7 @@ range_create(
 		/* An embedding without a binding owner cannot provide native interface methods. */
 		if (window == NULL) {
 			range_unroot(realm->heap, roots, 2);
-			return EINVAL;
+			return vm_pin_return(realm->heap, mark, EINVAL);
 		}
 
 		/* The receiver Document chooses the concrete interface from its actual Window. */
@@ -1835,7 +1845,7 @@ range_create(
 	state = vm_heap_alloc(document->heap, &range_type, sizeof(*state));
 	if (state == NULL) {
 		range_unroot(realm->heap, roots, 2);
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	}
 
 	/* Initialize both boundaries before publishing this traced state. */
@@ -1851,14 +1861,14 @@ range_create(
 	status = range_commit(state, state->start, state->end);
 	if (status != 0) {
 		range_unroot(realm->heap, roots, 2);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Only a complete native graph is published as a branded platform object. */
 	wrapper = vm_object_create(document->heap, prototype);
 	if (wrapper == NULL) {
 		range_unroot(realm->heap, roots, 2);
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	}
 
 	/* Publish the complete state with a private native platform brand. */
@@ -1868,7 +1878,7 @@ range_create(
 	range_unroot(realm->heap, roots, 2);
 
 	/* Succeeded: the result wrapper now owns its native creator and endpoint graph. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Constructs a range at the current global object's actual associated Document. */
@@ -2378,6 +2388,9 @@ range_clone(
 		range_unroot(realm->heap, roots, 1);
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &cloned);
 
 	/* Ordinary and borrowed calls both choose the source's original Document/XML prototype owner. */
 	cloned = VM_VALUE_UNDEFINED;

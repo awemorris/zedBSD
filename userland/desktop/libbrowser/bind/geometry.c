@@ -235,12 +235,18 @@ bind_geometry_install(
 {
 	const struct geometry_rect_member *member;
 	struct vm_realm *realm;
-	struct vm_function *getter;
+	vm_value getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	char function_name[16];
 	vm_value setter_value;
+	struct vm_function *made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &getter);
 
 	/* Each member of the table, whose getter and setter are named "get NAME" and "set NAME". */
 	realm = window->realm;
@@ -248,30 +254,31 @@ bind_geometry_install(
 		if (!member->writable)
 			continue;
 		(void)snprintf(function_name, sizeof(function_name), "get %s", member->name);
-		status = js_builtin_function(realm, function_name, 0, geometry_rect_get, NULL, &getter);
+		status = js_builtin_function(realm, function_name, 0, geometry_rect_get, NULL, &made);
 		if (status != 0)
-			return status;
-		getter->data = vm_value_int32(member->part);
+			return vm_pin_return(window->realm->heap, mark, status);
+		getter = vm_value_cell(made);
+		vm_function_of(getter)->data = vm_value_int32(member->part);
 
 		/* The setter. */
 		(void)snprintf(function_name, sizeof(function_name), "set %s", member->name);
 		status = js_builtin_function(realm, function_name, 1, geometry_rect_set, NULL, &setter);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 		setter->data = vm_value_int32(member->part);
 		setter_value = vm_value_cell(setter);
 
 		/* The accessor on the prototype. */
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), setter_value);
+		accessor = vm_accessor_create(realm->heap, getter, setter_value);
 		if (accessor == NULL)
-			return ENOMEM;
+			return vm_pin_return(window->realm->heap, mark, ENOMEM);
 		status = js_builtin_value(realm, window->prototypes[BIND_DOM_RECT], member->name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* Succeeded: the prototype has every member. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -287,11 +294,13 @@ bind_geometry_inherit(
 	const struct surface_interface *entry;
 	const struct surface_member *named;
 	struct vm_realm *realm;
-	struct vm_object *constructor;
+	vm_value constructor;
 	struct vm_object *prototype;
 	uint32_t number;
 	uint32_t index;
 	int done;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
 	/* DOMRectReadOnly, which the table made at once. */
@@ -300,41 +309,46 @@ bind_geometry_inherit(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &constructor);
+
 	/* Its first members are the parts, in the order its getter reads them by. */
 	entry = bind_surface_entry(number);
 	if (entry == NULL)
-		return EINVAL;
+		return vm_pin_return(window->realm->heap, mark, EINVAL);
 	for (index = 0; index < GEOMETRY_RECT_PARTS; index++) {
 		named = bind_surface_entry_member(entry, index);
 		if (named == NULL || strcmp(named->name, geometry_rect_members[index].name) != 0)
-			return EINVAL;
+			return vm_pin_return(window->realm->heap, mark, EINVAL);
 	}
-	status = bind_surface_object(window, number, &constructor);
+	status = bind_surface_object(window, number, &made);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
+	constructor = vm_value_cell(made);
 	status = bind_surface_prototype(window, number, &prototype);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* DOMRect's prototype and interface object inherit from it. */
 	status = vm_set_prototype(realm, window->prototypes[BIND_DOM_RECT], prototype, &done);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	if (!done)
-		return EINVAL;
-	status = vm_set_prototype(realm, &constructors[BIND_DOM_RECT]->object, constructor, &done);
+		return vm_pin_return(window->realm->heap, mark, EINVAL);
+	status = vm_set_prototype(realm, &constructors[BIND_DOM_RECT]->object, vm_object_of(constructor), &done);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	if (!done)
-		return EINVAL;
+		return vm_pin_return(window->realm->heap, mark, EINVAL);
 
 	/* The static of DOMRect's own. */
 	status = bind_define_operation(realm, &constructors[BIND_DOM_RECT]->object, "fromRect", 0, geometry_rect_from_rect);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: DOMRect is a DOMRectReadOnly. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -409,8 +423,9 @@ bind_rect_list_create(
 	vm_value *result)
 {
 	struct vm_value_list held;
-	struct vm_object *list;
+	vm_value list;
 	uint32_t index;
+	size_t mark;
 	int status;
 
 	/* The rectangles stay where they are while their addresses are in the caller's array. */
@@ -420,26 +435,34 @@ bind_rect_list_create(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list);
+
 	/* An empty list. */
-	list = geometry_rect_list_begin(realm);
-	if (list == NULL) {
+	list = vm_value_cell(geometry_rect_list_begin(realm));
+	if (list == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto done;
 	}
 
 	/* Its entries, then its number and its policy. */
 	for (index = 0; index < count; index++) {
-		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), rects[index], VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+		status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), rects[index], VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
 			goto done;
 	}
 
 	/* Succeeded: the list. */
-	geometry_rect_list_end(list, count, result);
+	geometry_rect_list_end(vm_object_of(list), count, result);
 	status = 0;
 
 done:
 	vm_heap_remove_tracer(realm->heap, vm_value_list_trace, &held);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -572,7 +595,7 @@ bind_get_client_rects(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct bind_box box;
-	struct vm_object *list;
+	vm_value list;
 	struct bind_rect local[64];
 	struct bind_rect *parts;
 	vm_value rect;
@@ -581,6 +604,7 @@ bind_get_client_rects(
 	size_t lines;
 	size_t index;
 	int found;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -603,21 +627,27 @@ bind_get_client_rects(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list);
+	list = VM_VALUE_EMPTY;
+	vm_pin_local(realm->heap, &rect);
+
 	/* Each rectangle goes into the list as it is made, which keeps it for the collector. */
 	if (lines > 0U) {
-		list = geometry_rect_list_begin(realm);
-		status = list == NULL ? ENOMEM : 0;
+		list = vm_value_cell(geometry_rect_list_begin(realm));
+		status = list == VM_VALUE_EMPTY ? ENOMEM : 0;
 		for (index = 0; status == 0 && index < lines; index++) {
 			status = geometry_rect_create(window, parts[index].x - scroll_x, parts[index].y - scroll_y, parts[index].width, parts[index].height, &rect);
 			if (status == 0)
-				status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), rect, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+				status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), rect, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 		}
 		if (parts != local)
 			free(parts);
 		if (status != 0)
-			return status;
-		geometry_rect_list_end(list, (uint32_t)lines, result);
-		return 0;
+			return vm_pin_return(realm->heap, mark, status);
+		geometry_rect_list_end(vm_object_of(list), (uint32_t)lines, result);
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 	if (parts != local)
 		free(parts);
@@ -625,10 +655,13 @@ bind_get_client_rects(
 	/* The rectangle in the viewport, where it is painted. */
 	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, &rect);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the list. */
-	return bind_rect_list_create(realm, &rect, 1U, result);
+	status = bind_rect_list_create(realm, &rect, 1U, result);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -1301,16 +1334,21 @@ geometry_align_option(
 	struct vm_string *text;
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	status = bind_get_option(realm, options, name, &present, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (!present)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	status = bind_to_string(realm, value, &text);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (vm_string_equal_ascii(text, "start"))
 		*align = ALIGN_START;
 	else if (vm_string_equal_ascii(text, "end"))
@@ -1319,7 +1357,7 @@ geometry_align_option(
 		*align = ALIGN_CENTER;
 	else if (vm_string_equal_ascii(text, "nearest"))
 		*align = ALIGN_NEAREST;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1377,14 +1415,19 @@ bind_scroll_into_view(
 	int block_align;
 	int inline_align;
 	int smooth;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
 
 	/* The element and where its edges go. */
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	status = geometry_element_this(realm, this_value, &element);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	argument = js_argument(args, count, 0);
 	block_align = ALIGN_START;
 	inline_align = ALIGN_NEAREST;
@@ -1396,14 +1439,14 @@ bind_scroll_into_view(
 		if (status == 0)
 			status = geometry_align_option(realm, argument, "inline", &inline_align);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	} else if (argument == VM_VALUE_FALSE) {
 		block_align = ALIGN_END;
 	}
 
 	/* Succeeded: the element's scroll containers, document and frames move. */
 	geometry_reveal(window, element, block_align, inline_align, smooth);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -2356,7 +2399,14 @@ geometry_rect_new(
 	struct vm_object *prototype;
 	double numbers[4];
 	unsigned index;
+	vm_value fallback_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	fallback_value = vm_value_cell(fallback);
+	vm_pin_argument(realm->heap, &fallback_value);
 
 	/* Each of the four numbers, an argument left out or undefined being 0. */
 	window = bind_window_of(realm);
@@ -2368,19 +2418,19 @@ geometry_rect_new(
 		/* The argument as a number. */
 		status = vm_to_number(realm, args[index], &numbers[index]);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The prototype a class that extends the interface gives. */
-	status = vm_construct_prototype(realm, realm->new_target, fallback, &prototype);
+	status = vm_construct_prototype(realm, realm->new_target, vm_object_of(fallback_value), &prototype);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the rectangle. */
 	status = geometry_rect_make(window, prototype, numbers, is_mutable, result);
 	if (status != 0)
-		return status;
-	return 0;
+		return vm_pin_return(realm->heap, mark, status);
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -2401,6 +2451,7 @@ geometry_rect_init(
 	vm_value value;
 	unsigned index;
 	int present;
+	size_t mark;
 	int status;
 
 	/* Nothing given: a rectangle of zeros. */
@@ -2413,20 +2464,25 @@ geometry_rect_init(
 	if (!vm_value_is_object(init))
 		return vm_throw_type_error(realm, type_error);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
+
 	/* Each member that is there. */
 	for (index = 0; index < 4U; index++) {
 		status = bind_get_option(realm, init, names[index], &present, &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		if (!present || value == VM_VALUE_UNDEFINED)
 			continue;
 		status = vm_to_number(realm, value, &numbers[places[index]]);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: the numbers are read. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes a DOMRect from a DOMRectInit (DOMRect.fromRect). */
@@ -2625,32 +2681,37 @@ bind_dom_rect_to_json(
 {
 	const struct geometry_rect_member *member;
 	struct geometry_rect *rect;
-	struct vm_object *object;
+	vm_value object;
 	double number;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+
 	/* The rectangle and a plain object. */
 	status = geometry_rect_of(realm, this_value, &rect);
 	if (status != 0)
-		return status;
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, status);
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Each member, as a data property. */
 	for (member = geometry_rect_members; member->name != NULL; member++) {
 		number = geometry_rect_value(rect, member->part);
-		status = js_builtin_value(realm, object, member->name, vm_value_number(number), VM_PROPERTY_DEFAULT);
+		status = js_builtin_value(realm, vm_object_of(object), member->name, vm_value_number(number), VM_PROPERTY_DEFAULT);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: the object. */
-	*result = vm_value_cell(object);
-	return 0;
+	*result = object;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports one part of a rectangle: its place, its size or one of its edges. */
@@ -3073,26 +3134,33 @@ geometry_scroll_behavior(
 	struct vm_string *text;
 	vm_value value;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	*smooth = 0;
 	status = bind_get_option(realm, options, "behavior", &present, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (!present)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	status = bind_to_string(realm, value, &text);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (vm_string_equal_ascii(text, "smooth")) {
 		*smooth = 1;
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
-	if (!vm_string_equal_ascii(text, "auto") && !vm_string_equal_ascii(text, "instant"))
-		return vm_throw_type_error(realm, "behavior is not \"auto\", \"instant\" or \"smooth\"");
+	if (!vm_string_equal_ascii(text, "auto") && !vm_string_equal_ascii(text, "instant")) {
+		status = vm_throw_type_error(realm, "behavior is not \"auto\", \"instant\" or \"smooth\"");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* Succeeded: the scroll is made at once. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -3114,7 +3182,13 @@ geometry_scroll_arguments(
 	vm_value value;
 	int is_object;
 	int present;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &first);
+	vm_pin_local(realm->heap, &value);
 
 	/* Nothing given yet. */
 	*x = 0.0;
@@ -3129,48 +3203,48 @@ geometry_scroll_arguments(
 	if (is_object || count == 0 || first == VM_VALUE_UNDEFINED) {
 		status = geometry_scroll_behavior(realm, first, smooth);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		status = bind_get_option(realm, first, "left", &present, &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		if (present) {
 			status = vm_to_number(realm, value, x);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			*given_x = 1;
 		}
 
 		/* Then its top. */
 		status = bind_get_option(realm, first, "top", &present, &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		if (present) {
 			status = vm_to_number(realm, value, y);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			*given_y = 1;
 		}
 
 		/* The coordinates as numbers that are finite. */
 		*x = geometry_finite(*x);
 		*y = geometry_finite(*y);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* Two numbers. */
 	status = vm_to_number(realm, first, x);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_to_number(realm, js_argument(args, count, 1), y);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: both, as numbers that are finite. */
 	*x = geometry_finite(*x);
 	*y = geometry_finite(*y);
 	*given_x = 1;
 	*given_y = 1;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Asks the host to scroll the document to a place (it keeps the place inside the document). */
@@ -3825,26 +3899,31 @@ geometry_rect_list_item(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *list;
+	vm_value list;
 	uint32_t index;
+	struct vm_object *made;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &list);
+
 	/* The list and the place. */
-	status = geometry_rect_list_of(realm, this_value, &list);
+	status = geometry_rect_list_of(realm, this_value, &made);
 	if (status != 0)
 		return status;
+	list = vm_value_cell(made);
 	status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
 	if (status != 0)
 		return status;
 
 	/* A place past the end has no rectangle. */
-	if (index >= list->reserved) {
+	if (index >= vm_object_of(list)->reserved) {
 		*result = VM_VALUE_NULL;
 		return 0;
 	}
 
 	/* Succeeded: the rectangle, an entry the list was made with. */
-	status = vm_object_get(realm->heap, list, vm_value_int32((int32_t)index), result);
+	status = vm_object_get(realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), result);
 	if (status != 0)
 		return status;
 	return 0;

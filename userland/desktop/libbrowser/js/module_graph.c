@@ -209,6 +209,7 @@ module_graph_get(
 	vm_value metadata;
 	struct vm_object *meta_object;
 	int refused;
+	size_t mark;
 	int status;
 
 	*entry = NULL;
@@ -252,6 +253,10 @@ module_graph_get(
 	}
 	wb_units_release(&source);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(graph->realm->heap);
+	vm_pin_local(graph->realm->heap, &metadata);
+
 	/* The host's metadata for the module's code, before any function is made in it (a JSON module has no code of the page's). */
 	if (status == 0 && !json && graph->source != NULL) {
 		metadata = VM_VALUE_UNDEFINED;
@@ -280,14 +285,15 @@ module_graph_get(
 		found->load_state = -1;
 		found->next = graph->entries;
 		graph->entries = found;
-		return module_graph_fail(graph, found, status);
+		status = module_graph_fail(graph, found, status);
+		return vm_pin_return(graph->realm->heap, mark, status);
 	}
 
 	/* Any other failure leaves nothing, so the URL is asked for again. */
 	if (status != 0) {
 		free(found->url);
 		free(found);
-		return status;
+		return vm_pin_return(graph->realm->heap, mark, status);
 	}
 	found->dependency_count = js_module_import_count(found->module);
 	if (found->dependency_count != 0) {
@@ -297,13 +303,13 @@ module_graph_get(
 			js_module_release(found->module);
 			free(found->url);
 			free(found);
-			return ENOMEM;
+			return vm_pin_return(graph->realm->heap, mark, ENOMEM);
 		}
 	}
 	found->next = graph->entries;
 	graph->entries = found;
 	*entry = found;
-	return 0;
+	return vm_pin_return(graph->realm->heap, mark, 0);
 }
 
 /* Fetches every module the graph requests, relative to its owner, and tells each module the ones it requests. */

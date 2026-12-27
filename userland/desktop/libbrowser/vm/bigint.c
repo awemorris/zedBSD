@@ -940,25 +940,30 @@ vm_bigint_compare_double(
 	struct vm_bigint *whole;
 	vm_value cell;
 	double floored;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &cell);
 
 	if (number != number) {
 		*order = 2;
-		return 0;
+		return vm_pin_return(heap, mark, 0);
 	}
 	if (isinf(number)) {
 		*order = number > 0 ? -1 : 1;
-		return 0;
+		return vm_pin_return(heap, mark, 0);
 	}
 	floored = floor(number);
 	error = vm_bigint_from_double(heap, floored, &cell);
 	if (error != 0)
-		return error;
+		return vm_pin_return(heap, mark, error);
 	whole = (struct vm_bigint *)vm_value_as_cell(cell);
 	*order = vm_bigint_compare(a, whole);
 	if (*order == 0 && number > floored)
 		*order = -1;
-	return 0;
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* The shift of a BigInt by a count that is a BigInt (a negative count shifts the other way). */

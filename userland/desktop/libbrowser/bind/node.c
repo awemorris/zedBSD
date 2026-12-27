@@ -175,6 +175,7 @@ bind_interface_prototype(
 {
 	struct bind_window *owner;
 	vm_value snapshot;
+	size_t mark;
 	int status;
 
 	/* A borrowed method still creates objects in the Document's owning realm; a template's contents, in that of the document they are for. */
@@ -201,30 +202,34 @@ bind_interface_prototype(
 		}
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(document->heap);
+	vm_pin_local(document->heap, &snapshot);
+
 	/* XML factory nodes use a traced snapshot even through another realm's method. */
 	if (document->binding_prototypes != NULL) {
 		status = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(index), &snapshot);
 		if (status != 0)
-			return status;
+			return vm_pin_return(document->heap, mark, status);
 
 		/* Only the private snapshot's object entries can supply a native prototype. */
 		if (snapshot == VM_VALUE_UNDEFINED)
-			return EINVAL;
+			return vm_pin_return(document->heap, mark, EINVAL);
 
 		/* The retained owning snapshot supplies this exact native interface prototype. */
 		*prototype = (struct vm_object *)vm_value_as_cell(snapshot);
-		return 0;
+		return vm_pin_return(document->heap, mark, 0);
 	}
 
 	/* Ordinary parser nodes still require their existing live binding owner. */
 	if (window == NULL)
-		return EINVAL;
+		return vm_pin_return(document->heap, mark, EINVAL);
 
 	/* Ordinary owning Windows expose the same interface table identities. */
 	*prototype = window->prototypes[index];
 
 	/* Succeeded: the prototype is found. */
-	return 0;
+	return vm_pin_return(document->heap, mark, 0);
 }
 
 /*
@@ -236,11 +241,13 @@ bind_wrap(
 	struct dom_node *node,
 	vm_value *value)
 {
-	struct vm_object *wrapper;
-	struct vm_object *prototype;
+	vm_value wrapper;
+	vm_value prototype;
 	struct vm_heap *heap;
 	struct vm_cell *node_root;
 	int status;
+	struct vm_object *made;
+	size_t mark;
 	int index;
 
 	/* A node keeps its object once it has one. */
@@ -256,37 +263,43 @@ bind_wrap(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &prototype);
+	vm_pin_local(heap, &wrapper);
+
 	/* The object, with the prototype of the node's most specific interface. */
 	index = bind_node_interface_index(node);
-	status = bind_interface_prototype(window, node->document, index, &prototype);
+	status = bind_interface_prototype(window, node->document, index, &made);
 	if (status != 0) {
 		vm_heap_remove_root(heap, &node_root);
-		return status;
+		return vm_pin_return(heap, mark, status);
 	}
+	prototype = vm_value_cell(made);
 
 	/* Allocates in the shared owning heap without a raw Window lifetime dependency, among the old cells (the node keeps it for its own life). */
 	vm_heap_pretenure_begin(heap);
-	wrapper = vm_object_create(heap, prototype);
+	wrapper = vm_value_cell(vm_object_create(heap, vm_object_of(prototype)));
 	vm_heap_pretenure_end(heap);
-	if (wrapper == NULL) {
+	if (wrapper == VM_VALUE_EMPTY) {
 		vm_heap_remove_root(heap, &node_root);
-		return ENOMEM;
+		return vm_pin_return(heap, mark, ENOMEM);
 	}
 
 	/* It stands for the node, and the node keeps it. */
-	wrapper->kind = VM_KIND_PLATFORM;
-	wrapper->internal = vm_value_cell(node);
+	vm_object_of(wrapper)->kind = VM_KIND_PLATFORM;
+	vm_object_of(wrapper)->internal = vm_value_cell(node);
 	if (index == BIND_HTML_FORM_ELEMENT)
-		wrapper->native_operations = &bind_form_native;
+		vm_object_of(wrapper)->native_operations = &bind_form_native;
 	if (index == BIND_HTML_SELECT_ELEMENT)
-		wrapper->native_operations = &bind_select_native;
+		vm_object_of(wrapper)->native_operations = &bind_select_native;
 
 	/* A document's location is its own, which its names never hide. */
 	if (index == BIND_HTML_DOCUMENT || index == BIND_XML_DOCUMENT) {
-		status = node_document_location(heap, wrapper, prototype);
+		status = node_document_location(heap, vm_object_of(wrapper), vm_object_of(prototype));
 		if (status != 0) {
 			vm_heap_remove_root(heap, &node_root);
-			return status;
+			return vm_pin_return(heap, mark, status);
 		}
 	}
 
@@ -294,15 +307,15 @@ bind_wrap(
 	if (index == BIND_HTML_DOCUMENT) {
 		((struct dom_document *)node)->named_operations = &bind_document_named_native;
 		if (((struct dom_document *)node)->named_seen)
-			wrapper->native_operations = &bind_document_named_native;
+			vm_object_of(wrapper)->native_operations = &bind_document_named_native;
 	}
-	node->wrapper = wrapper;
-	dom_node_barrier(node, wrapper);
+	node->wrapper = vm_object_of(wrapper);
+	dom_node_barrier(node, vm_object_of(wrapper));
 
 	/* Succeeded: the value is the node's object. */
-	*value = vm_value_cell(wrapper);
+	*value = wrapper;
 	vm_heap_remove_root(heap, &node_root);
-	return 0;
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -321,6 +334,8 @@ node_document_location(
 	struct vm_cell *wrapper_root;
 	vm_value key;
 	int found;
+	vm_value wrapper_value;
+	size_t mark;
 	int status;
 
 	/* The object stays alive while its property is added. */
@@ -334,14 +349,23 @@ node_document_location(
 		return ENOMEM;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	wrapper_value = vm_value_cell(wrapper);
+	vm_pin_argument(heap, &wrapper_value);
+
 	/* The prototype's accessor, as the object's own one that stays. */
 	status = 0;
 	found = vm_object_find(heap, prototype, key, &property);
 	if (found < 0)
 		status = EINVAL;
 	else if (found > 0 && (property.attributes & VM_PROPERTY_ACCESSOR) != 0)
-		status = vm_object_define(heap, wrapper, key, *property.value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE);
+		status = vm_object_define(heap, vm_object_of(wrapper_value), key, *property.value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE);
 	vm_heap_remove_root(heap, &wrapper_root);
+
+	/* Gives the slots back. */
+	vm_pin_leave(heap, mark);
+
 	return status;
 }
 
@@ -953,6 +977,8 @@ bind_array_push_node(
 	struct vm_cell *wrapper_root;
 	struct vm_heap *node_heap;
 	vm_value wrapper;
+	vm_value array_value;
+	size_t mark;
 	int error;
 
 	/* The result array survives wrapper construction in its caller's heap. */
@@ -961,11 +987,17 @@ bind_array_push_node(
 	if (error != 0)
 		return error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	array_value = vm_value_cell(array);
+	vm_pin_argument(window->realm->heap, &array_value);
+	vm_pin_local(window->realm->heap, &wrapper);
+
 	/* The node's object. */
 	error = bind_wrap(window, node, &wrapper);
 	if (error != 0) {
 		vm_heap_remove_root(window->realm->heap, &array_root);
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 	}
 
 	/* The wrapper's owning heap may differ from the array's heap. */
@@ -974,18 +1006,18 @@ bind_array_push_node(
 	error = vm_heap_add_root(node_heap, &wrapper_root);
 	if (error != 0) {
 		vm_heap_remove_root(window->realm->heap, &array_root);
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 	}
 
 	/* At the array's end. */
-	error = vm_object_define(window->realm->heap, array, vm_value_int32((int32_t)array->length), wrapper, VM_PROPERTY_DEFAULT);
+	error = vm_object_define(window->realm->heap, vm_object_of(array_value), vm_value_int32((int32_t)vm_object_of(array_value)->length), wrapper, VM_PROPERTY_DEFAULT);
 
 	/* Each temporary root leaves the heap that owns its cell. */
 	vm_heap_remove_root(node_heap, &wrapper_root);
 	vm_heap_remove_root(window->realm->heap, &array_root);
 
 	/* Reports the append or allocation outcome. */
-	return error;
+	return vm_pin_return(window->realm->heap, mark, error);
 }
 
 /*
@@ -1123,6 +1155,9 @@ node_name_get(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
@@ -1296,6 +1331,9 @@ node_text_content_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
 	if (status != 0)
@@ -1387,6 +1425,9 @@ node_text_content_set(
 	vm_value value;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The node. */
 	*result = VM_VALUE_UNDEFINED;
 	status = bind_this_node(realm, this_value, &node);
@@ -1454,6 +1495,9 @@ node_parent_node(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
 	if (status != 0)
@@ -1483,6 +1527,9 @@ node_parent_element(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
@@ -1518,6 +1565,9 @@ node_first_child(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
 	if (status != 0)
@@ -1546,6 +1596,9 @@ node_last_child(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
@@ -1576,6 +1629,9 @@ node_previous_sibling(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
 	if (status != 0)
@@ -1604,6 +1660,9 @@ node_next_sibling(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
@@ -1634,6 +1693,9 @@ node_owner_document(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The node. */
 	status = bind_this_node(realm, this_value, &node);
@@ -2419,27 +2481,32 @@ node_attr_value_set(
 {
 	struct vm_string *string;
 	vm_value empty;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &empty);
 
 	/* The value as a string. */
 	if (value == VM_VALUE_NULL) {
 		status = bind_string(realm, "", &empty);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		string = (struct vm_string *)vm_value_as_cell(empty);
 	} else {
 		status = bind_to_string(realm, value, &string);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The Attr (and the element it is on) takes it. */
 	status = dom_attr_set_value((struct dom_attr *)node, string);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the value is set. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

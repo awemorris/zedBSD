@@ -34,6 +34,15 @@ struct iterator_state {
 	int active;
 };
 
+/* Reads a value as the iterator_state it is, until the next call that may collect. */
+static __inline struct iterator_state *
+iterator_state_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct iterator_state *)(void *)vm_value_as_cell(value);
+}
+
 static void iterator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void iterator_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int iterator_root(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -100,6 +109,7 @@ bind_create_node_iterator(
 	vm_value argument;
 	uint32_t mask;
 	int valid;
+	size_t mark;
 	int status;
 
 	/* Receiver Document branding precedes every potentially user-defined conversion. */
@@ -131,6 +141,11 @@ bind_create_node_iterator(
 			return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &filter);
+	vm_pin_local(realm->heap, &snapshot);
+
 	/* Object callbacks stay uninspected until actual filtering, and undefined means null. */
 	filter = js_argument(args, count, 2);
 	if (filter == VM_VALUE_UNDEFINED) {
@@ -140,10 +155,10 @@ bind_create_node_iterator(
 		if (!valid) {
 			status = vm_throw_type_error(realm, "The filter is not an object.");
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 
 			/* Succeeded: the incompatible operation is reported as a VM exception. */
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
 
@@ -152,7 +167,7 @@ bind_create_node_iterator(
 	if (document->binding_prototypes != NULL) {
 		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_NODE_ITERATOR), &snapshot);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 
 		/* Uses the receiver's retained relevant-realm prototype. */
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
@@ -167,7 +182,7 @@ bind_create_node_iterator(
 	/* Allocates a fully traced native graph before any weak token becomes visible. */
 	state = vm_heap_alloc(document->heap, &iterator_type, sizeof(*state));
 	if (state == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Initial traversal starts before the root and invokes no callback at construction. */
 	state->root = root;
@@ -179,7 +194,7 @@ bind_create_node_iterator(
 	/* The relevant prototype and native state belong to the visible wrapper graph. */
 	wrapper = vm_object_create(document->heap, prototype);
 	if (wrapper == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Publishes native state only through its correctly branded wrapper. */
 	wrapper->kind = VM_KIND_PLATFORM;
@@ -188,14 +203,14 @@ bind_create_node_iterator(
 	/* Root ownership controls removal notifications even for cross-Document factories. */
 	status = dom_removal_subscribe(root->document, state, iterator_removed, &state->subscription);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* This optional weak association follows the actual root through checked Document adoption. */
 	dom_removal_set_root(state->subscription, root);
 	*result = vm_value_cell(wrapper);
 
 	/* Succeeded: the collectible iterator owns exactly one weak removal token. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Traces permanent and in-flight nodes independently of the weak registration. */
@@ -454,40 +469,47 @@ iterator_move(
 	int forward,
 	vm_value *result)
 {
-	struct iterator_state *state;
+	vm_value state;
 	struct dom_node *node;
 	uint32_t accepted;
+	struct iterator_state *made;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &state);
+
 	/* A native receiver is required before touching its cursor protocol. */
-	status = iterator_this(realm, this_value, &state);
+	status = iterator_this(realm, this_value, &made);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
+	state = vm_value_cell(made);
 
 	/* Nested traversal cannot overwrite an outer operation's candidate and pending edge. */
-	if (state->active) {
+	if (iterator_state_cast(state)->active) {
 		status = bind_throw_dom(realm, "InvalidStateError", "The iterator filter is active.");
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 
 		/* Succeeded: the incompatible operation is reported as a VM exception. */
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* Each attempt begins with a distinct copy of the permanent reference position. */
-	state->candidate = state->reference;
-	while (state->candidate.node != NULL) {
-		node = state->candidate.node;
+	iterator_state_cast(state)->candidate = iterator_state_cast(state)->reference;
+	while (iterator_state_cast(state)->candidate.node != NULL) {
+		node = iterator_state_cast(state)->candidate.node;
 		if (forward) {
 			/* A before-position visits this node; an after-position advances in live preorder. */
-			if (!state->candidate.before)
-				node = iterator_following(node, state->root, 1);
-			state->candidate.before = 0;
+			if (!iterator_state_cast(state)->candidate.before)
+				node = iterator_following(node, iterator_state_cast(state)->root, 1);
+			iterator_state_cast(state)->candidate.before = 0;
 		} else {
 			/* Reverse traversal visits this after-position or its preceding live node. */
-			if (state->candidate.before)
-				node = iterator_preceding(node, state->root);
-			state->candidate.before = 1;
+			if (iterator_state_cast(state)->candidate.before)
+				node = iterator_preceding(node, iterator_state_cast(state)->root);
+			iterator_state_cast(state)->candidate.before = 1;
 		}
 
 		/* Exhaustion preserves the permanent reference including its original pointer side. */
@@ -495,45 +517,45 @@ iterator_move(
 			break;
 
 		/* The original argument remains traced while pre-removal repair can replace candidate.node. */
-		state->candidate.node = node;
-		state->pending = node;
-		vm_heap_barrier(realm->heap, &state->cell, node);
-		status = iterator_filter(realm, state, node, &accepted);
+		iterator_state_cast(state)->candidate.node = node;
+		iterator_state_cast(state)->pending = node;
+		vm_heap_barrier(realm->heap, vm_value_as_cell(state), node);
+		status = iterator_filter(realm, iterator_state_cast(state), node, &accepted);
 		if (status != 0) {
-			state->candidate.node = NULL;
-			state->pending = NULL;
-			return status;
+			iterator_state_cast(state)->candidate.node = NULL;
+			iterator_state_cast(state)->pending = NULL;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 
 		/* Wrapping the accepted original node happens before publishing adjusted reference state. */
 		if (accepted == 1U) {
 			status = bind_wrap(bind_window_of(realm), node, result);
 			if (status != 0) {
-				state->candidate.node = NULL;
-				state->pending = NULL;
-				return status;
+				iterator_state_cast(state)->candidate.node = NULL;
+				iterator_state_cast(state)->pending = NULL;
+				return vm_pin_return(realm->heap, mark, status);
 			}
 
 			/* Publishes the repaired reference only after wrapping succeeds. */
-			state->reference = state->candidate;
-			state->candidate.node = NULL;
-			state->pending = NULL;
+			iterator_state_cast(state)->reference = iterator_state_cast(state)->candidate;
+			iterator_state_cast(state)->candidate.node = NULL;
+			iterator_state_cast(state)->pending = NULL;
 
 			/* Succeeded: a possibly detached original node and its repaired cursor are available. */
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 
 		/* Rejected and skipped nodes both leave their children visible in NodeIterator. */
-		state->pending = NULL;
+		iterator_state_cast(state)->pending = NULL;
 	}
 
 	/* No accepted result leaves any stale in-flight graph or permanent cursor change. */
-	state->candidate.node = NULL;
-	state->pending = NULL;
+	iterator_state_cast(state)->candidate.node = NULL;
+	iterator_state_cast(state)->pending = NULL;
 	*result = VM_VALUE_NULL;
 
 	/* Succeeded: traversal exhausted the actual root tree in this direction. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports the immutable iterator root. */

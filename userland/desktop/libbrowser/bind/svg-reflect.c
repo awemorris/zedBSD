@@ -1190,36 +1190,42 @@ svg_reflect_length_wrapper(
 	struct vm_object *object;
 	vm_value snapshot;
 	int valid;
+	size_t mark;
 	int error;
 
 	/* A factory's document keeps its own copy of the binding's prototypes. */
 	document = state->owner->node.document;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(document->heap);
+	vm_pin_local(document->heap, &snapshot);
+
 	if (document->binding_prototypes != NULL) {
 		error = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(interface), &snapshot);
 		if (error != 0)
-			return error;
+			return vm_pin_return(document->heap, mark, error);
 		valid = vm_value_is_object(snapshot);
 		if (!valid)
-			return EINVAL;
+			return vm_pin_return(document->heap, mark, EINVAL);
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
 	} else {
 		/* Any other document's objects are its window's, never the calling realm's. */
 		window = bind_document_window(document);
 		if (window == NULL)
-			return EINVAL;
+			return vm_pin_return(document->heap, mark, EINVAL);
 		prototype = window->prototypes[interface];
 	}
 
 	/* The object, which holds the record. */
 	object = vm_object_create(document->heap, prototype);
 	if (object == NULL)
-		return ENOMEM;
+		return vm_pin_return(document->heap, mark, ENOMEM);
 	object->kind = VM_KIND_PLATFORM;
 	object->internal = vm_value_cell(state);
 	*out = object;
 
 	/* Succeeded: the wrapper is made. */
-	return 0;
+	return vm_pin_return(document->heap, mark, 0);
 }
 
 /* The getter of an element's member: which interface and attribute the running function is for, and the element's object for it. */

@@ -107,52 +107,63 @@ bind_media_natives(
 	struct vm_object *natives)
 {
 	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* mediaState(element): the element's numbers. */
 	status = js_builtin_function(realm, "mediaState", 1, media_native_state, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaState", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaState", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* mediaCall(element, request, value): a play, a seek, a load, a rate... */
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaCall", 3, media_native_call, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaCall", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaCall", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* mediaRanges(element, which): buffered, seekable or played as start and end numbers. */
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaRanges", 2, media_native_ranges, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaRanges", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaRanges", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* mediaCurrentSrc(element) and mediaErrorMessage(element): text. */
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaCurrentSrc", 1, media_native_current_src, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaCurrentSrc", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaCurrentSrc", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaErrorMessage", 1, media_native_error_message, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaErrorMessage", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaErrorMessage", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* setMediaHook(function): the function the host's news comes to. */
 	if (status == 0)
 		status = js_builtin_function(realm, "setMediaHook", 1, media_native_set_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setMediaHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "setMediaHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* mediaType(type, use): the browser's answer about a media type. */
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaType", 2, media_native_type, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaType", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaType", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* mediaDecoding(type, use, kind, width, height, framerate): whether a configuration can be decoded, and smoothly. */
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaDecoding", 6, media_native_decoding, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaDecoding", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaDecoding", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -175,6 +186,8 @@ bind_media_notify(
 	struct vm_string *string;
 	vm_value arguments[3];
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* No answer unless the hook gives one. */
@@ -184,28 +197,37 @@ bind_media_notify(
 	if (window->media_hook == NULL || window->detached)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The arguments: what, the element's wrapper, and the text last (a string made now is not left across another allocation). */
 	arguments[0] = vm_value_int32(what);
 	status = bind_wrap(window, &element->node, &arguments[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	arguments[2] = VM_VALUE_NULL;
 	if (text != NULL) {
 		string = vm_string_from_utf8(realm->heap, text, strlen(text));
 		if (string == NULL)
-			return ENOMEM;
+			return vm_pin_return(window->realm->heap, mark, ENOMEM);
 		arguments[2] = vm_value_cell((struct vm_cell *)string);
 	}
 
 	/* The call; a hook that throws, or stops by an error the engine could not report, is said and answers nothing. */
 	status = vm_call(realm, vm_value_cell(window->media_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
-	if (status != 0)
-		return bind_callback_status(window, status, "a media element");
+	if (status != 0) {
+		status = bind_callback_status(window, status, "a media element");
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
 
 	/* A number answers. */
 	if (answer != NULL && vm_value_is_number(returned))
 		*answer = (int)vm_value_as_number(returned);
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Finds the element of this (a TypeError for anything else). */
@@ -335,9 +357,10 @@ media_native_state(
 	struct bind_media state;
 	struct bind_window *window;
 	struct dom_element *element;
-	struct vm_object *array;
+	vm_value array;
 	double numbers[MEDIA_STATE_COUNT];
 	int index;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -377,16 +400,20 @@ media_native_state(
 	numbers[16] = (double)state.decoded;
 	numbers[17] = (double)state.dropped;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* The array of them. */
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
+	array = vm_value_cell(made);
 	for (index = 0; index < MEDIA_STATE_COUNT; index++) {
-		status = vm_object_define(realm->heap, array, vm_value_int32(index), vm_value_number(numbers[index]), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(index), vm_value_number(numbers[index]), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 
@@ -448,12 +475,13 @@ media_native_ranges(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct vm_object *array;
+	vm_value array;
 	struct wb_vector ranges;
 	double which;
 	double edge;
 	size_t index;
 	int error;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -477,16 +505,21 @@ media_native_ranges(
 		}
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* The array of them. */
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
+	if (status == 0)
+		array = vm_value_cell(made);
 	for (index = 0; status == 0 && index < ranges.count; index++) {
 		edge = *(double *)wb_vector_at(&ranges, index);
-		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_number(edge), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), vm_value_number(edge), VM_PROPERTY_DEFAULT);
 	}
 	wb_vector_release(&ranges);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 

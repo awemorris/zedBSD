@@ -812,6 +812,7 @@ bind_remote_deliver(
 	unsigned registered;
 	unsigned index;
 	int canceled;
+	size_t mark;
 	int status;
 
 	/* A window gone, or of another origin than the one the message may go to (the ports the message carries are closed). */
@@ -836,6 +837,13 @@ bind_remote_deliver(
 		bind_port_drop(window, tape);
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &ports);
+	vm_pin_local(window->realm->heap, &source);
+	vm_pin_local(window->realm->heap, &value);
 
 	/* The temporary roots: what the reader made of the tape (the value and the ports) and the event. */
 	roots[0] = NULL;
@@ -915,6 +923,10 @@ done:
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
 	return status;
 }
 
@@ -940,6 +952,7 @@ bind_remote_read(
 	struct vm_cell *root;
 	vm_value array;
 	vm_value read;
+	size_t mark;
 	int status;
 
 	/* The window's prelude runs its own page's code, which may take the window away. */
@@ -951,6 +964,11 @@ bind_remote_read(
 		bind_port_drop(window, tape);
 		return 0;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &array);
+	vm_pin_local(window->realm->heap, &read);
 
 	/* The tape's array is a temporary root while the reader runs. */
 	root = NULL;
@@ -972,7 +990,7 @@ bind_remote_read(
 		vm_heap_remove_root(realm->heap, &root);
 	}
 	if (status == 0)
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 
 	/* A message that could not be read: nobody takes it, and a task asked to end goes on ending. */
 	*holder = NULL;
@@ -980,10 +998,10 @@ bind_remote_read(
 	*ports = VM_VALUE_UNDEFINED;
 	bind_port_drop(window, tape);
 	if (status == VM_TERMINATED)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	realm->exception = VM_VALUE_UNDEFINED;
 	bind_console(window, BIND_CONSOLE_ERROR, "A message from a frame of another origin could not be read");
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -1118,12 +1136,14 @@ bind_remote_ready(
 		{ "portAdopt", 1, bind_port_adopt },
 	};
 	struct vm_realm *realm;
-	struct vm_object *object;
-	struct vm_function *function;
+	vm_value object;
+	vm_value function;
 	vm_value maker;
 	vm_value args[2];
 	vm_value ignored;
 	size_t index;
+	struct vm_function *made;
+	size_t mark;
 	int status;
 
 	/* Once. */
@@ -1131,22 +1151,34 @@ bind_remote_ready(
 		return 0;
 	realm = window->realm;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	args[0] = VM_VALUE_UNDEFINED;
+	args[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, args, 2U);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &maker);
+	vm_pin_local(realm->heap, &object);
+
 	/* The natives. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
-		return ENOMEM;
-	args[0] = vm_value_cell(object);
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	args[0] = object;
 	args[1] = vm_value_cell(realm->global);
 	for (index = 0; index < sizeof(natives) / sizeof(natives[0]); index++) {
-		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &function);
+		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &made);
+		if (status == 0)
+			function = vm_value_cell(made);
 		if (status == 0 && natives[index].native == remote_blocked) {
-			status = js_builtin_string(realm, REMOTE_BLOCKED, &function->data);
-			vm_heap_barrier_value(realm->heap, &function->object.cell, function->data);
+			status = js_builtin_string(realm, REMOTE_BLOCKED, &vm_function_of(function)->data);
+			vm_heap_barrier_value(realm->heap, vm_value_as_cell(function), vm_function_of(function)->data);
 		}
 		if (status == 0)
-			status = js_builtin_value(realm, object, natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(object), natives[index].name, function, JS_BUILTIN_METHOD);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The source, run with them. */
@@ -1155,15 +1187,15 @@ bind_remote_ready(
 		status = vm_call(realm, maker, VM_VALUE_UNDEFINED, args, 2, &ignored);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	}
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (window->remote_maker == NULL)
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 
 	/* Succeeded: the functions are the window's. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* setRemote(maker, write, read, lookup): the remote prelude's functions. */
@@ -1228,6 +1260,11 @@ remote_post(
 		status = bind_remote_ready(sender);
 	if (status != 0)
 		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	pass[0] = VM_VALUE_UNDEFINED;
+	pass[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pass, 2U);
 
 	/* The message and its transfer list written by the sender's prelude (its transfer list let go even when nothing is sent). */
 	pass[0] = js_argument(args, count, 2);
@@ -1694,13 +1731,22 @@ remote_make(
 	vm_value *result)
 {
 	vm_value args[3];
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		args[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, args, 3U);
+	vm_pin_argument(window->realm->heap, &owner);
 
 	/* The maker, run with the window's natives. */
 	*result = VM_VALUE_NULL;
 	status = bind_remote_ready(window);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	args[0] = vm_value_int32(kind);
 	args[1] = vm_value_number((double)frame);
 	args[2] = owner;
@@ -1708,9 +1754,9 @@ remote_make(
 	if (status == VM_THROWN) {
 		window->realm->exception = VM_VALUE_UNDEFINED;
 		*result = VM_VALUE_NULL;
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	}
-	return status;
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /* Copies the prelude's tape (an array of plain items) out of the heap. */
@@ -1727,24 +1773,33 @@ bind_remote_tape_write(
 	double length;
 	size_t index;
 	size_t at;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &array);
+	vm_pin_local(realm->heap, &length_value);
+	vm_pin_local(realm->heap, &value);
 
 	/* Its length. */
 	if (!vm_value_is_object(array))
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	status = vm_get(realm, array, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 	if (status == 0)
 		status = vm_to_number(realm, length_value, &length);
 	if (status != 0)
-		return status;
-	if (length < 0.0 || length > (double)REMOTE_TAPE_MAX)
-		return bind_throw_dom(realm, "DataCloneError", "The message is too large to be cloned.");
+		return vm_pin_return(realm->heap, mark, status);
+	if (length < 0.0 || length > (double)REMOTE_TAPE_MAX) {
+		status = bind_throw_dom(realm, "DataCloneError", "The message is too large to be cloned.");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* Each item. */
 	for (index = 0; index < (size_t)length; index++) {
 		status = vm_get(realm, array, vm_value_int32((int32_t)index), &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		memset(&item, 0, sizeof(item));
 		if (value == VM_VALUE_UNDEFINED) {
 			item.type = BIND_TAPE_UNDEFINED;
@@ -1763,21 +1818,21 @@ bind_remote_tape_write(
 			item.length = string->length;
 			item.units = malloc(item.length == 0 ? 1U : item.length * sizeof(uint16_t));
 			if (item.units == NULL)
-				return ENOMEM;
+				return vm_pin_return(realm->heap, mark, ENOMEM);
 			for (at = 0; at < item.length; at++)
 				item.units[at] = vm_string_at(string, at);
 		} else {
-			return EINVAL;
+			return vm_pin_return(realm->heap, mark, EINVAL);
 		}
 		status = wb_vector_push(&tape->items, &item);
 		if (status != 0) {
 			free(item.units);
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 	}
 
 	/* Succeeded: the tape holds the message. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1803,7 +1858,12 @@ bind_remote_write(
 	size_t mark;
 	size_t carried;
 	size_t index;
+	size_t height;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(caller->heap);
+	vm_pin_local(caller->heap, &written);
 
 	/* The writer, then the ends it carried, taken off the list at once (nothing it runs later can add to them). */
 	realm = window->realm;
@@ -1869,6 +1929,10 @@ bind_remote_write(
 		status = bind_throw_dom(caller, "DataCloneError", "The message could not be cloned: out of memory.");
 	else if (status == EINVAL)
 		status = bind_throw_dom(caller, "DataCloneError", "The message could not be cloned.");
+
+	/* Gives the slots back. */
+	vm_pin_leave(caller->heap, height);
+
 	return status;
 }
 

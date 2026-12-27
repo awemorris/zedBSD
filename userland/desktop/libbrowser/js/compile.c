@@ -1007,6 +1007,7 @@ js_run_script_source_covered(
 	vm_value callee;
 	vm_value this_value;
 	size_t mark;
+	size_t height;
 	int status;
 
 	/* The tree. */
@@ -1015,11 +1016,15 @@ js_run_script_source_covered(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &metadata);
+
 	/* The code (the tree is no longer needed after it). */
 	status = js_compile(realm, &program, &function, error);
 	js_program_release(&program);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, height, status);
 
 	/* The source metadata, before any closure can be made. */
 	function->source = metadata;
@@ -1038,10 +1043,10 @@ js_run_script_source_covered(
 	status = vm_function_call_covered(cover, realm, &callee, &this_value, NULL, 0, result);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, height, status);
 
 	/* Succeeded: the script ran to its end. */
-	return 0;
+	return vm_pin_return(realm->heap, height, 0);
 }
 
 /* Parses and compiles one module with an environment its owner can retain. */
@@ -1661,13 +1666,14 @@ module_namespace_env(
 	struct module_resolve_visit *sorted;
 	struct module_resolution found;
 	struct module_names names;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_string *text;
 	struct vm_heap *heap;
 	struct vm_env *target_env;
 	size_t index;
 	size_t count;
 	int kind;
+	size_t mark;
 	int status;
 
 	/* Made already. */
@@ -1675,18 +1681,22 @@ module_namespace_env(
 	if (*env != NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(module->realm->heap);
+	vm_pin_local(module->realm->heap, &object);
+
 	/* The environment (rooted by the module), then the object in it. */
 	heap = module->realm->heap;
 	module->namespace_env = vm_env_create(heap, NULL, 1);
 	if (module->namespace_env == NULL)
-		return ENOMEM;
-	object = vm_object_create(heap, NULL);
-	if (object == NULL) {
+		return vm_pin_return(module->realm->heap, mark, ENOMEM);
+	object = vm_value_cell(vm_object_create(heap, NULL));
+	if (object == VM_VALUE_EMPTY) {
 		module->namespace_env = NULL;
-		return ENOMEM;
+		return vm_pin_return(module->realm->heap, mark, ENOMEM);
 	}
-	vm_env_slots(module->namespace_env)[0] = vm_value_cell(object);
-	vm_heap_barrier(heap, &module->namespace_env->cell, &object->cell);
+	vm_env_slots(module->namespace_env)[0] = object;
+	vm_heap_barrier(heap, &module->namespace_env->cell, vm_value_as_cell(object));
 
 	/* The names that resolve to one binding, in code unit order. */
 	memset(&names, 0, sizeof(names));
@@ -1719,8 +1729,8 @@ module_namespace_env(
 	}
 	if (status == 0) {
 		table->count = 0;
-		object->internal = vm_value_cell(table);
-		vm_heap_barrier(heap, &object->cell, &table->cell);
+		vm_object_of(object)->internal = vm_value_cell(table);
+		vm_heap_barrier(heap, vm_value_as_cell(object), &table->cell);
 	}
 	for (index = 0; index < count && status == 0; index++) {
 		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
@@ -1757,16 +1767,16 @@ module_namespace_env(
 		if (text == NULL)
 			status = ENOMEM;
 		else
-			status = vm_object_define(heap, object, vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
+			status = vm_object_define(heap, vm_object_of(object), vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
 	}
 	if (status != 0) {
 		module->namespace_env = NULL;
-		return status;
+		return vm_pin_return(module->realm->heap, mark, status);
 	}
-	object->native_operations = &module_namespace_native;
-	object->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+	vm_object_of(object)->native_operations = &module_namespace_native;
+	vm_object_of(object)->flags |= VM_OBJECT_NOT_EXTENSIBLE;
 	*env = module->namespace_env;
-	return 0;
+	return vm_pin_return(module->realm->heap, mark, 0);
 }
 
 /* Throws the SyntaxError of an import or re-export whose name the requested module does not give (or gives ambiguously). */

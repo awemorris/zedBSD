@@ -92,22 +92,29 @@ bind_mse_natives(
 {
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* Each native, made and put on the prelude's object by its name. */
 	status = 0;
 	for (index = 0; status == 0 && index < sizeof(mse_natives) / sizeof(mse_natives[0]); index++) {
 		status = js_builtin_function(realm, mse_natives[index].name, mse_natives[index].length, mse_natives[index].function, NULL, &function);
 		if (status == 0)
-			status = js_builtin_value(realm, natives, mse_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(natives_value), mse_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 	}
 
 	/* Reports why a native could not be added. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the prelude has the natives. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -431,13 +438,14 @@ mse_native_buffered(
 {
 	const struct bind_mse_calls *calls;
 	struct bind_window *window;
-	struct vm_object *array;
+	vm_value array;
 	struct wb_vector ranges;
 	uint32_t source;
 	uint32_t buffer;
 	double edge;
 	size_t index;
 	int error;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -462,18 +470,23 @@ mse_native_buffered(
 		return mse_throw(realm, error);
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* The array of them, the starts and the ends in turn. */
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
+	if (status == 0)
+		array = vm_value_cell(made);
 	for (index = 0; status == 0 && index < ranges.count; index++) {
 		edge = *(double *)wb_vector_at(&ranges, index);
-		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_number(edge), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), vm_value_number(edge), VM_PROPERTY_DEFAULT);
 	}
 	wb_vector_release(&ranges);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the array. */
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 

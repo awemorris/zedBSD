@@ -490,17 +490,22 @@ session_tape_of(
 	int *has)
 {
 	const struct bind_tape_item *head;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
 
 	*has = 0;
 	if (!vm_value_is_object(value))
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	status = bind_remote_ready(window);
 	if (status != 0) {
 		if (status == ENOMEM)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 	bind_tape_init(tape);
 	status = bind_remote_write(realm, window, &value, 1, tape);
@@ -514,12 +519,12 @@ session_tape_of(
 		if (status == VM_THROWN)
 			realm->exception = VM_VALUE_UNDEFINED;
 		if (status == ENOMEM)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 	*has = 1;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* A state read back into the window's heap (null for none). */
@@ -534,21 +539,29 @@ session_value_of(
 	struct vm_cell *root;
 	vm_value array;
 	vm_value read;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &read);
 
 	*value = VM_VALUE_NULL;
 	if (!has)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	status = bind_remote_ready(window);
-	if (status != 0)
-		return status == ENOMEM ? status : 0;
+	if (status != 0) {
+		status = status == ENOMEM ? status : 0;
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	status = bind_remote_tape_read(realm, tape, &array);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	root = vm_value_as_cell(array);
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
 	/* The reader gives [value, ports]. */
 	if (status == 0 && vm_value_is_object(read))
@@ -560,7 +573,7 @@ session_value_of(
 		bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
 		status = 0;
 	}
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 static int
@@ -589,17 +602,25 @@ session_entry_value(
 	vm_value fields[11];
 	struct vm_cell *root;
 	unsigned index;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 11U; slot++)
+		fields[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, fields, 11U);
 
 	for (index = 0; index < 11U; index++)
 		fields[index] = VM_VALUE_UNDEFINED;
 	status = js_builtin_array(realm, fields, 11, result);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	root = vm_value_as_cell(*result);
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	fields[0] = vm_value_number((double)entry->handle);
 	status = session_string(realm, entry->url, &fields[1]);
 	if (status == 0)
@@ -635,7 +656,7 @@ session_entry_value(
 	if (status == 0)
 		status = vm_set(realm, *result, vm_value_int32(10), vm_value_boolean(entry->rewritten), 1);
 	vm_heap_remove_root(realm->heap, &root);
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Whether a document (its origin and its document's number) is shown an entry: one of its own document, or of its origin. */
@@ -849,6 +870,7 @@ session_take(
 	size_t index;
 	size_t at;
 	int type;
+	size_t slot;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -895,6 +917,13 @@ session_take(
 	window->session_doc = doc;
 	session->live_doc = doc;
 	session->doc_handle_base = session->next_handle;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &list);
+	for (slot = 0; slot < 5U; slot++)
+		parts[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 5U);
 
 	/* What the document sees of it. */
 	roots[0] = NULL;
@@ -999,14 +1028,19 @@ session_string_field(
 {
 	struct wb_buffer text;
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	*out = NULL;
 	status = vm_get(realm, item, vm_value_int32(index), &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (!vm_value_is_string(value))
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	wb_buffer_init(&text);
 	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), &text);
 	if (status == 0 && max != 0 && text.length > max)
@@ -1017,7 +1051,7 @@ session_string_field(
 			status = ENOMEM;
 	}
 	wb_buffer_release(&text);
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Whether a document of url may have an entry of target (its origin and credentials, as pushState asks). */
@@ -1130,6 +1164,12 @@ session_leave(
 	wb_mutex_unlock(&session->lock);
 	if (writer == NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &entries);
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &length_value);
+	vm_pin_local(realm->heap, &value);
 
 	/* The kind of navigation. */
 	wb_buffer_init(&text);
@@ -1593,18 +1633,26 @@ bind_session_attach(
 {
 	vm_value argument;
 	vm_value returned;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
 
 	window->remote_session = session;
 	if (window->detached || window->joint_hook == NULL)
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	argument = vm_value_int32(3);
 	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, &argument, 1, &returned);
 	if (status == VM_THROWN) {
 		window->realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	}
-	return status == ENOMEM ? status : 0;
+	status = status == ENOMEM ? status : 0;
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /*
@@ -1713,14 +1761,21 @@ bind_session_install(
 	};
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	for (index = 0; index < sizeof(list) / sizeof(list[0]); index++) {
 		status = js_builtin_function(realm, list[index].name, list[index].length, list[index].native, NULL, &function);
 		if (status == 0)
-			status = js_builtin_value(realm, natives, list[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(natives_value), list[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
