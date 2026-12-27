@@ -5567,8 +5567,6 @@ page_images_object_adopt(
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : location,
 		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
 		error = images_decode(page, image, response->body.data, response->body.length);
-		if (error == ENOMEM)
-			return error;
 		if (error != 0)
 			image->failed = 1;
 		images_note_settled(page, 0);
