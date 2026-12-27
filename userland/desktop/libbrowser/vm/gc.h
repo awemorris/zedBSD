@@ -594,7 +594,12 @@ vm_object_prototype(
 	return vm_object_of(object->link.prototype);
 }
 
-/* Reports the elements of an object that is not stale: element_capacity values. */
+/*
+ * Reports the elements of an object that is not stale: element_capacity
+ * values.  They are part of the cell, so the address is good only until the
+ * next call that may collect or that may give the object an element or a
+ * property, also where the object itself is in a slot: take it again then.
+ */
 static PORTABLE_ALWAYS_INLINE vm_value *
 vm_object_elements(
 	const struct vm_object *object)

@@ -127,6 +127,7 @@ static int regexp_replace_plain(struct vm_realm *realm, vm_value regexp, vm_valu
 static int regexp_method_is(struct vm_realm *realm, struct vm_object *object, unsigned which, vm_native native);
 static int regexp_replace_matches(struct vm_realm *realm, struct vm_object *object, const struct js_regexp_program *program, struct vm_string *string, vm_value *last_index, size_t **spans, uint32_t *match_count);
 static int regexp_replace_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value replace_value, struct vm_string *replacement_text, vm_value *last_index, vm_value *result);
+static int regexp_substitute_array(struct vm_realm *realm, struct vm_string *matched, struct vm_string *string, size_t position, vm_value array, vm_value named, struct vm_string *replacement, vm_value *result);
 static int regexp_groups(struct vm_realm *realm, const struct js_regexp_program *program, const vm_value *captures, vm_value *result);
 static int regexp_exec_plain(struct vm_realm *realm, vm_value regexp, vm_value **last_index);
 static int regexp_method_key_is(struct vm_object *object, vm_value key, vm_native native);
@@ -454,7 +455,6 @@ js_regexp_symbol_replace(
 	struct vm_string *matched;
 	struct vm_string *capture_string;
 	struct vm_object *results_object;
-	struct vm_object *arguments;
 	vm_value results;
 	vm_value found;
 	vm_value value;
@@ -576,8 +576,6 @@ js_regexp_symbol_replace(
 			error = vm_get(realm, found, vm_common_key_get(realm->heap, VM_COMMON_KEY_GROUPS), &named);
 		if (error != 0)
 			break;
-		arguments = vm_object_of(arguments_value);
-
 		/* A function is called with the match, the captures, the position, the string (and the groups). */
 		if (functional) {
 			error = regexp_push_value(realm, arguments_value, vm_value_number((double)position));
@@ -586,7 +584,7 @@ js_regexp_symbol_replace(
 			if (error == 0 && named != VM_VALUE_UNDEFINED)
 				error = regexp_push_value(realm, arguments_value, named);
 			if (error == 0)
-				error = vm_call(realm, replace_value, VM_VALUE_UNDEFINED, vm_object_elements(vm_object_now(arguments)), vm_object_now(arguments)->length, &replaced);
+				error = vm_call_array(realm, replace_value, VM_VALUE_UNDEFINED, arguments_value, 0, &replaced);
 			if (error == 0)
 				error = vm_to_string(realm, replaced, &capture_string);
 			if (error != 0)
@@ -601,8 +599,7 @@ js_regexp_symbol_replace(
 			}
 
 			/* The substitution of the replacement string. */
-			error = js_regexp_substitution(realm, matched, string, position, &vm_object_elements(vm_object_now(arguments))[1], capture_count, named,
-			    replacement_text, &replaced);
+			error = regexp_substitute_array(realm, matched, string, position, arguments_value, named, replacement_text, &replaced);
 			if (error != 0)
 				break;
 		}
@@ -1763,6 +1760,52 @@ js_regexp_symbol_split(
 	/* Succeeded: the parts. */
 	*result = list;
 	return 0;
+}
+
+/*
+ * Expands a replacement string's $ patterns for one match whose captures
+ * follow the match in an array of the engine's own.  The expansion reads the
+ * named captures, which may run a script, so it is given a copy of them.
+ */
+static int
+regexp_substitute_array(
+	struct vm_realm *realm,
+	struct vm_string *matched,
+	struct vm_string *string,
+	size_t position,
+	vm_value array,
+	vm_value named,
+	struct vm_string *replacement,
+	vm_value *result)
+{
+	struct vm_value_list held;
+	const struct vm_object *object;
+	vm_value *values;
+	uint32_t count;
+	int error;
+
+	/* The match and its captures. */
+	object = vm_object_of(array);
+	count = object->length;
+	values = malloc((size_t)count * sizeof(*values));
+	if (values == NULL)
+		return ENOMEM;
+	memcpy(values, vm_object_elements(object), (size_t)count * sizeof(*values));
+
+	/* The collector keeps the copies while the expansion runs. */
+	held.values = values;
+	held.count = count;
+	error = vm_heap_add_tracer(realm->heap, vm_value_list_trace, &held);
+	if (error != 0) {
+		free(values);
+		return error;
+	}
+
+	/* The expansion. */
+	error = js_regexp_substitution(realm, matched, string, position, values + 1, count - 1U, named, replacement, result);
+	vm_heap_remove_tracer(realm->heap, vm_value_list_trace, &held);
+	free(values);
+	return error;
 }
 
 /*

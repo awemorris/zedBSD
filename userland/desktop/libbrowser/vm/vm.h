@@ -720,17 +720,20 @@ struct vm_bigint {
  * its elements (the values of its index properties with the default
  * attributes, densely, VM_VALUE_EMPTY for a hole).
  *
- * All of it is one cell: this structure, the fields of the object's own
- * type, if any, the slots, and the elements, which begin elements_at bytes
- * from the cell's start and go on to its end.  The slots begin where the
- * shape says and end where the elements begin.  So an object that needs more
- * room is replaced by a larger one (vm_object_replace, vm/object.c), and
- * the old cell is stale from then on: its shape is no object's, it has room
- * for no element, and link.newer is the object that took its place.  A value
- * that refers to a stale object stands for the object in use, and
- * vm_object_of and vm_object_now report that one; the collector puts it into
- * the slots it visits.  Of a stale object only the type, kind and a
- * function's code, realm, native, construct and env may be read.
+ * All of it is one cell: this structure, the fields of the object's own type,
+ * if any, the slots, and the elements, which begin elements_at bytes from the
+ * cell's start and go on to its end.  The slots begin where the shape says
+ * and end where the elements begin.  So an object that needs more room is
+ * replaced by a larger one (vm_object_replace, vm/object.c), and the old cell
+ * is stale from then on: its shape is no object's, it has room for no
+ * element, and link.newer is the object that took its place.  So the address
+ * of a slot or of the elements is good only until the next call that may
+ * collect or that may give the object an element or a property, and is taken
+ * again after it, however the object is kept.  A value that refers to a stale
+ * object stands for the object in use, and vm_object_of and vm_object_now
+ * report that one; the collector puts it into the slots it visits.  Of a
+ * stale object only the type, kind and a function's code, realm, native,
+ * construct and env may be read.
  *
  * link.prototype is an object's value, or VM_VALUE_NULL for none
  * (vm_object_prototype and vm_object_put_prototype read and write it).  For
@@ -812,7 +815,9 @@ struct vm_accessor {
 
 /*
  * A property found on an object: the object that has it, its attributes
- * and where its value is (a slot or an element).
+ * and where its value is (a slot or an element, in the object's cell, so the
+ * address is good only until the next call that may collect or that may give
+ * the object an element or a property).
  */
 struct vm_property {
 	struct vm_object *holder;

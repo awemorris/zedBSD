@@ -176,11 +176,38 @@ that is no native:
 
 Without the registration of `owner` this may write to freed memory. Nothing
 reads `owner` after `bytes` is taken, so the compiler need not keep it, and a
-collection inside `vm_object_new` may then free the object with its bytes. The
-same holds for an object's own `elements` and `slots`. When the call between
-runs a script, take the pointer again as well: the script may have replaced
-what it points to. (The receiver and the `args` of a native are held by its
+collection inside `vm_object_new` may then free the object with its bytes. When
+the call between runs a script, take the pointer again as well: the script may
+have replaced what it points to. (The receiver and the `args` of a native are held by its
 caller; every other value is yours to register.)
+
+### Slots and elements: part of the object's cell
+
+The slots of an object's named properties and its elements are no body: they
+are in the cell itself, behind the structure. An object that needs more room is
+replaced by a larger cell, and a value that refers to the old one stands for
+the new one (`vm_object_of`, `vm_object_now`). **The address that
+`vm_object_elements` or `vm_object_slots` reports is therefore good only until
+the next call that may collect, or that may give the object a property or an
+element. Registering the object does not make it last longer: take the address
+again after the call.** Here `array` is registered:
+
+```c
+	/* Wrong: elements is an address in the cell the array had before the call. */
+	elements = vm_object_elements(vm_object_of(array));
+	status = vm_object_new(heap, prototype, &made);
+	if (status == 0)
+		first = elements[0];
+
+	/* Right: the array's cell is asked for again. */
+	status = vm_object_new(heap, prototype, &made);
+	if (status == 0)
+		first = vm_object_elements(vm_object_of(array))[0];
+```
+
+For the same reason such an address is never given to a function that may
+collect, as a list of arguments either: copy the values to registered slots, or
+give the array (`vm_function_call_array`).
 
 ## Covers: the word that every fixed cell is kept
 
