@@ -5981,6 +5981,8 @@ page_range_press(
 {
 	struct dom_node *node;
 	struct dom_element *element;
+	struct wb_units before;
+	int connected;
 	int kind;
 	int disabled;
 	int error;
@@ -6016,6 +6018,20 @@ page_range_press(
 	error = form_range_point(page, element, pointer, 1);
 	if (error != 0)
 		return error;
+
+	/* If input detached the slider or changed its type, stop tracking it and drop its pending edit before any blur. */
+	element = page->range_pressed;
+	if (element != NULL) {
+		connected = dom_is_connected(&element->node);
+		kind = dom_control_kind(element);
+		if (!connected || kind != DOM_CONTROL_RANGE) {
+			page->range_pressed = NULL;
+			page_pointer_drag(page, NULL);
+			wb_units_init(&before);
+			dom_control_take_edit(element, &before);
+			wb_units_release(&before);
+		}
+	}
 
 	/* Succeeded: the press is on the slider. */
 	return 0;
@@ -6074,6 +6090,7 @@ page_range_release(
 	struct page *page)
 {
 	struct dom_element *element;
+	struct wb_units before;
 	int connected;
 	int kind;
 	int error;
@@ -6095,11 +6112,16 @@ page_range_release(
 	/* It is painted at rest again. */
 	page->focus_generation++;
 
-	/* A slider a script took out or made something else has nothing to commit. */
+	/* A slider a script took out or made something else has nothing to commit; drop its pending edit so a later blur does not fire change. */
 	connected = dom_is_connected(&element->node);
 	kind = dom_control_kind(element);
-	if (connected && kind == DOM_CONTROL_RANGE)
+	if (connected && kind == DOM_CONTROL_RANGE) {
 		error = page_edit_commit(page, element);
+	} else {
+		wb_units_init(&before);
+		dom_control_take_edit(element, &before);
+		wb_units_release(&before);
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
@@ -6226,6 +6248,7 @@ page_range_touch_up(
 	struct page_pointer_state *state)
 {
 	struct dom_element *element;
+	struct wb_units before;
 	int connected;
 	int disabled;
 	int kind;
@@ -6239,8 +6262,12 @@ page_range_touch_up(
 	connected = dom_is_connected(&element->node);
 	disabled = dom_element_disabled(element);
 	kind = dom_control_kind(element);
-	if (!connected || disabled || kind != DOM_CONTROL_RANGE)
+	if (!connected || disabled || kind != DOM_CONTROL_RANGE) {
+		wb_units_init(&before);
+		dom_control_take_edit(element, &before);
+		wb_units_release(&before);
 		return 0;
+	}
 
 	/* The listeners of change may take the element out, so it stays a root while they run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -6286,7 +6313,8 @@ page_range_key(
 	int *handled)
 {
 	struct dom_element *element;
-	int connected;
+	struct wb_units before;
+	int canceled;
 	int disabled;
 	int changed;
 	int kind;
@@ -6324,12 +6352,12 @@ page_range_key(
 	changed = 0;
 	error = form_range_step(page, element, move, &changed);
 
-	/* Then change, which a key does not wait for. */
+	/* Then change, which a key does not wait for, even when input reverted the value or changed the element. */
 	if (error == 0 && changed) {
-		connected = dom_is_connected(&element->node);
-		kind = dom_control_kind(element);
-		if (connected && kind == DOM_CONTROL_RANGE)
-			error = page_edit_commit(page, element);
+		wb_units_init(&before);
+		dom_control_take_edit(element, &before);
+		wb_units_release(&before);
+		error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)

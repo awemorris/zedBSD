@@ -322,8 +322,11 @@ sanitize_range(
 		if (status != 0)
 			return status;
 
-		/* A distance from the base past the largest number has no step to round to: the clamped value stays. */
-		if (isfinite(stepped))
+		/*
+		 * A distance from the base past the largest number has no step to round to, and a range with no step
+		 * multiple between its minimum and maximum has none either: the clamped value stays.
+		 */
+		if (isfinite(stepped) && stepped >= range.minimum && stepped <= range.maximum)
 			value = stepped;
 	}
 

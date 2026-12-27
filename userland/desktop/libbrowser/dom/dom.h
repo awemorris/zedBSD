@@ -404,6 +404,8 @@ struct dom_attr {
 struct dom_control {
 	struct wb_units value;
 	int dirty;
+	/* Range constraint changes can establish the current value without setting the dirty flag. */
+	int value_initialized;
 	/* The user edited the value since change was last told of (or not needed), and the value it had before the first such edit. */
 	int edited;
 	struct wb_units unedited;
@@ -1572,6 +1574,8 @@ size_t dom_textarea_text_length(const struct dom_element *element);
 /* Native input text prepares owned storage before changing dirty value state. */
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
+int dom_input_range_before_attribute(struct dom_element *element, const struct vm_string *name);
+void dom_input_range_after_attribute(struct dom_element *element, const struct vm_string *name);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 int dom_control_set_custom_error(struct dom_element *element, int custom);
