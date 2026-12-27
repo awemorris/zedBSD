@@ -1112,13 +1112,18 @@ runs
 share their part of the stack frame),
 .B const\-arith
 (divisions by constants made of shifts and multiplications, and
-multiplications by powers of two made shifts)
-and
+multiplications by powers of two made shifts),
 .B place
 (on riscv64, a conditional branch to the block that follows is inverted, so
-that the block is reached by falling through);
+that the block is reached by falling through)
+and
+.B loop\-test
+(the test of a short loop is copied to the end of the loop, so that a round
+takes one conditional branch);
 .B \-Os
-also runs
+runs these but
+.BR loop\-test ,
+which makes the code larger, and also runs
 .B size\-inline
 (smaller inlining limits) and
 .B no\-function\-align

@@ -367,8 +367,9 @@ static const struct {
 };
 
 /*
- * Returns the set of passes a level of optimization runs, and -Os (size) adds
- * the passes that only make the code smaller.
+ * Returns the set of passes a level of optimization runs.  -Os (size) leaves
+ * out the pass that makes the code larger and adds the passes that only make
+ * it smaller.
  */
 uint32_t
 ir_passes_for(
@@ -381,8 +382,12 @@ ir_passes_for(
 	if (level < 2)
 		return 0;
 
-	/* The passes of -O2, which -Os runs too. */
+	/* The passes both -O2 and -Os run. */
 	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE;
+
+	/* A copy of a loop's test makes the code larger, so only -O2 runs it. */
+	if (size == 0)
+		passes |= IR_PASS_LOOP_TEST;
 
 	/* -Os also copies less and leaves out the padding before a function. */
 	if (size != 0)
