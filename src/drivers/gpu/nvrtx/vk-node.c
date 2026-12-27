@@ -341,8 +341,8 @@ nvrtx_vk_memory_import(
 }
 
 /*
- * Allocates a run of the executor's own GPU memory: VRAM the CPU writes
- * through its window and the work channel reads at *va.
+ * Allocates a run of the executor's own GPU memory: zeroed VRAM the CPU
+ * writes through its window and the work channel reads at *va.
  */
 int
 nvrtx_vk_gpu_alloc(
@@ -369,6 +369,15 @@ nvrtx_vk_gpu_alloc(
 		error = nvrtx_bo_map(session->node->gpu, &run->bo);
 	if (error != 0) {
 		nvrtx_bo_free(session->node->gpu, &run->bo);
+		kern_free(run);
+		return error;
+	}
+
+	/* Cleared before anything reads it; VRAM the copy engine may still write is not given back. */
+	error = nvrtx_bo_clear(session->node->gpu, &run->bo);
+	if (error != 0) {
+		if (error != EBUSY)
+			nvrtx_bo_free(session->node->gpu, &run->bo);
 		kern_free(run);
 		return error;
 	}
