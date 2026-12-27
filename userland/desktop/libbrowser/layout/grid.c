@@ -5143,7 +5143,7 @@ grid_relay_item(
 	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		content = grid_area_content(item, height, frame);
 	} else if (((item->style->height.unit == CSS_UNIT_PX ||
-	    (item->style->height.unit == CSS_UNIT_AUTO && !item->replaced)) &&
+	    item->style->height.unit == CSS_UNIT_AUTO) &&
 	    (css_length_relative(&item->style->min_height) ||
 	     css_length_relative(&item->style->max_height) ||
 	     item->style->min_height.unit == CSS_UNIT_STRETCH ||
@@ -5251,7 +5251,7 @@ grid_relay_item(
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO && ratio_width > 0 &&
 	    ratio_height > 0 &&
 	    ((align == CSS_ALIGN_STRETCH && justify != CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) ||
-	    saved.height.unit != CSS_UNIT_AUTO)) {
+	    saved.height.unit != CSS_UNIT_AUTO || limited)) {
 		/* A stretched or definite-height replaced item keeps its aspect ratio in the other axis. */
 		side = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
 		if (own->aspect_ratio <= 0.0f || own->aspect_auto)
