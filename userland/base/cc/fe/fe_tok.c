@@ -1107,6 +1107,11 @@ collect_pragma(
 		pragma->token_count = (unsigned)inside.count;
 	}
 
+	/* #pragma pack is carried out in source order alongside the options pragmas. */
+	different = strcmp(begin->spelling, "pack");
+	if (different == 0)
+		pragma->kind = FE_PRAGMA_OPTIONS;
+
 	/* GCC names the options pragmas as well as three loop pragmas. */
 	different = strcmp(begin->spelling, "GCC");
 	if (different == 0 && pragma->token_count != 0) {

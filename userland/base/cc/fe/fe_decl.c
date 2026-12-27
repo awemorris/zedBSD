@@ -2050,6 +2050,12 @@ parse_member_declarations(
 			continue;
 		}
 
+		/* Function specifiers belong only to function declarations (C11 6.7.2.1p1, 6.7.4p2). */
+		if (spec.is_inline != 0 || spec.is_noreturn != 0) {
+			zc_error(ctx->diag, &spec.loc, "a function specifier in a declaration that declares no function");
+			failed = 1;
+		}
+
 		base = declspec_type(ctx, &spec);
 
 		/* A declaration with no declarator is an unnamed struct or union member, or declares only a tag. */
@@ -2079,11 +2085,9 @@ parse_member_declarations(
 
 			/* An unnamed struct or union brings its members into the enclosing one. */
 			if (is_anonymous != 0) {
-				/* restrict is for pointers and inline for functions; the members are kept, so later uses of them are not errors too. */
+				/* restrict is for pointers; the members are kept, so later uses of them are not errors too. */
 				if ((spec.quals & FE_QUAL_RESTRICT) != 0)
 					zc_error(ctx->diag, &loc, "restrict requires a pointer type");
-				if (spec.is_inline != 0)
-					zc_error(ctx->diag, &loc, "a function specifier in a declaration that declares no function");
 
 				count = (unsigned)members.count;
 				collides = anonymous_names_collide(ctx, (const struct fe_member *)members.items, count, spec.named->record);
@@ -2148,6 +2152,10 @@ parse_member_declarations(
 	is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
 	if (is_brace != 0)
 		fe_advance(&ctx->lexer);
+
+	/* Carries out #pragma pack lines seen up to the closing brace, then records the active packing alignment. */
+	fe_builtin_carry_out_options(ctx);
+	record->pack_align = ctx->pack_align;
 
 	/* Attributes after the closing brace change the layout, so they are applied before the record is completed. */
 	memset(&trailing, 0, sizeof(trailing));

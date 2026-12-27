@@ -950,9 +950,9 @@ The last of the two options wins.
 Do not warn about unknown pragma lines.
 .TP
 .B \-Wpragmas
-Warn about each
+Warn about malformed, invalid or unmatched
 .B "#pragma pack"
-line, whose packing is not carried out.
+lines.
 This is the default.
 The last of this option and
 .B \-Wno-pragmas
@@ -3270,20 +3270,33 @@ and a
 without a string are ignored with a warning.
 .PP
 .B "#pragma pack"
-in any form is not carried out: the structures and unions after it are laid
-out as without it.
-Every such line, in a system header too, draws the warning
-.RB \(lq "#pragma pack ignored: the layout of structures and unions is not packed" \(rq
-unless
+caps the alignment of structure and union members (including
+.B _Alignas
+and member
+.B aligned
+attributes, but not a tag's
+.B aligned
+attribute or zero-width bit-fields) at
+.IR N
+(1, 2, 4, 8 or 16);
+.B pack()
+and
+.B pack(0)
+restore the default alignment.
+The forms
+.B pack(push[, id][, N]) ,
+.B pack(pop[, id])
+and
+.B pack(show)
+are also supported, with macro expansion inside the parentheses.
+For a pragma inside a structure or union definition, the packing in effect
+at the closing brace applies.
+Malformed lines, invalid alignments, unmatched pops and trailing tokens draw
+a warning unless
 .B \-Wno-pragmas
 or
 .B \-w
-is given; under
-.B \-Werror
-it is an error.
-The
-.B packed
-attribute packs a structure.
+is given.
 .PP
 Every other pragma, including those whose first word is
 .B omp

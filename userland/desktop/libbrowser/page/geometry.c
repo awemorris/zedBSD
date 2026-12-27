@@ -3175,6 +3175,9 @@ geometry_tree_box_layout(
 {
 	struct layout_rect rect;
 	const struct layout_box *up;
+	const struct layout_box *next;
+	double sx;
+	double sy;
 	layout_unit margin[4];
 	layout_unit padding[4];
 	int own;
@@ -3228,6 +3231,17 @@ geometry_tree_box_layout(
 	for (up = first; up != NULL; up = layout_above(up)) {
 		box->moved_x += layout_to_px(up->transform_dx);
 		box->moved_y += layout_to_px(up->transform_dy);
+	}
+
+	/* How far scrolled ancestors along its containing-block chain shifted it. */
+	for (up = first; up != NULL; up = next) {
+		next = up->out_of_flow ? layout_containing_box(up) : layout_above(up);
+		if (next == NULL)
+			break;
+		if (layout_scroll_offset(next, &sx, &sy)) {
+			box->moved_x -= layout_to_px(layout_from_px((float)sx));
+			box->moved_y -= layout_to_px(layout_from_px((float)sy));
+		}
 	}
 
 	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box (one cut around its blocks too) not. */
