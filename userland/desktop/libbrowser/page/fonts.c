@@ -251,6 +251,8 @@ static int fonts_source_readable(const struct css_font_face *face, size_t index)
 static int fonts_same(const struct page_font *left, const struct page_font *right);
 static uint16_t fonts_fold(uint16_t unit);
 static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
+static struct bind_window *fonts_window(const struct page *page, const struct page_font *font);
+static int fonts_policy_refused(struct page *page, const struct page_font *font, const char *location, const char *reached);
 static void fonts_start(struct page_font *font);
 static struct page_font *fonts_find_leader(struct page_font *font, const char *location);
 static void fonts_settle_followers(struct page_font *leader);
@@ -1679,6 +1681,54 @@ fonts_settle_followers(
 	}
 }
 
+/* Returns the live window whose CSP governs a font's fetches, or NULL. */
+static struct bind_window *
+fonts_window(
+	const struct page *page,
+	const struct page_font *font)
+{
+	struct bind_window *window;
+
+	if (page == NULL || page->window == NULL || page->window->detached)
+		return NULL;
+	if (!font->framed)
+		return page->window;
+	for (window = page->windows; window != NULL; window = window->list_next) {
+		if (!window->detached && window->document != NULL && window->document->font_scope == font->scope)
+			return window;
+	}
+	return NULL;
+}
+
+/* Tells whether the font's document's Content-Security-Policy refuses location (or a redirect to reached). */
+static int
+fonts_policy_refused(
+	struct page *page,
+	const struct page_font *font,
+	const char *location,
+	const char *reached)
+{
+	struct bind_window *window;
+	struct bind_csp_request request;
+	int allowed;
+	int error;
+
+	window = fonts_window(page, font);
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_FONT;
+	request.url = location;
+	if (reached != NULL) {
+		request.asked = location;
+		request.url = reached;
+		request.redirected = 1;
+	}
+	allowed = 0;
+	error = bind_csp_check(window, &request, &allowed, NULL);
+	return error != 0 || !allowed;
+}
+
 /*
  * Starts fetching a font's current source: an http or https one with a
  * loader without blocking (the callback follows), any other now.  A source
@@ -1694,7 +1744,9 @@ fonts_start(
 	struct page_prefetched *taken;
 	struct page_font *leader;
 	struct page *page;
+	struct bind_window *window;
 	struct wb_buffer bytes;
+	struct wb_buffer csp_rules;
 	const char *location;
 	int64_t begun;
 	int remote;
@@ -1712,6 +1764,19 @@ fonts_start(
 	if (page->fonts_watched && !font->quiet) {
 		font->just_started = 1;
 		page->fonts_start_due = 1;
+	}
+
+	/* Enforce Content-Security-Policy font-src before consulting caches, preloads, or the network. */
+	if (fonts_policy_refused(page, font, location, NULL)) {
+		fonts_next_source(font);
+		fonts_settle_followers(font);
+		if (vm_script_depth(page->heap) != 0) {
+			font->held = 1;
+			page->fonts_held = 1;
+			return;
+		}
+		page->fonts_generation++;
+		return;
 	}
 
 	/* An http or https font the process keeps fresh comes at once; any other with a loader is fetched without blocking. */
@@ -1737,20 +1802,34 @@ fonts_start(
 		taken->font_waiter = font;
 		return;
 	} else if (taken != NULL) {
-		/* The page's preload of it came: read as a fetch's response would be. */
-		fonts_read(font, (const unsigned char *)taken->bytes.data, taken->bytes.length);
+		/* The page's preload of it came: enforce redirect CSP before reading. */
+		if (taken->final_url != NULL && strcmp(taken->final_url, location) != 0 &&
+		    fonts_policy_refused(page, font, location, taken->final_url))
+			fonts_next_source(font);
+		else
+			fonts_read(font, (const unsigned char *)taken->bytes.data, taken->bytes.length);
 		wb_buffer_release(&taken->bytes);
 	} else if (page->loader != NULL && remote) {
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&bytes);
+		wb_buffer_init(&csp_rules);
 		error = page_referrer_send(page, NULL, &bytes, &send);
 		if (font->framed) {
 			send.referrer = font->referrer;
 			send.referrer_policy = font->referrer_policy;
 			page_cookie_send(page, font->initiator, &send);
 		}
+		window = fonts_window(page, font);
+		if (error == 0 && window != NULL && window->csp_count != 0) {
+			error = bind_csp_hop_rules(window, BIND_CSP_FONT, &csp_rules);
+			if (error == 0 && csp_rules.length != 0) {
+				send.hop_check = bind_csp_hop_refused;
+				send.hop_rules = wb_buffer_string(&csp_rules);
+			}
+		}
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), location, NET_FETCH_FONT, &send, fonts_arrived, font, &font->request);
+		wb_buffer_release(&csp_rules);
 		wb_buffer_release(&bytes);
 		if (error != 0) {
 			fonts_next_source(font);
@@ -1946,6 +2025,12 @@ fonts_arrived(
 	response = net_request_response(request);
 	if (font->scope == font->page->document->font_scope)
 		page_resource_timing_request(font->page, "css", font->sources[font->source], 0, request, 0);
+	if (error == EPERM && net_request_stopped(request) != NULL)
+		(void)fonts_policy_refused(font->page, font, font->sources[font->source], net_request_stopped(request));
+	if (error == 0 && response->url.length != 0 && strcmp(wb_buffer_string(&response->url), font->sources[font->source]) != 0) {
+		if (fonts_policy_refused(font->page, font, font->sources[font->source], wb_buffer_string(&response->url)))
+			error = EACCES;
+	}
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 	font->keep_ms = 0U;
@@ -1986,7 +2071,9 @@ page_fonts_preload_end(
 	font->waiting_on = NULL;
 
 	/* One that ended badly (or was let go): the font's own fetch, and the faces that waited for it fetch their own. */
-	if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+	if (entry->error != 0 || entry->status < 200 || entry->status > 299 ||
+	    (entry->final_url != NULL && strcmp(entry->final_url, font->sources[font->source]) != 0 &&
+	    fonts_policy_refused(font->page, font, font->sources[font->source], entry->final_url))) {
 		page = font->page;
 		for (index = 0; index < page->fonts.count; index++) {
 			other = *(struct page_font **)wb_vector_at(&page->fonts, index);
@@ -2510,6 +2597,8 @@ page_fonts_wanted(
 			break;
 	}
 	if (index == page->fonts.count || font->state != FONTS_DECLARED || !net_loader_takes(font->sources[font->source]))
+		return;
+	if (fonts_window(page, font) != NULL && fonts_window(page, font)->csp_count != 0)
 		return;
 
 	/* Open from the kept file, as if fetched and laid out. */
