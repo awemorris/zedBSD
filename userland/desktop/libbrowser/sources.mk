@@ -308,6 +308,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/storage.c \
 	$(LIBBROWSER_DIR)/page/images.c \
 	$(LIBBROWSER_DIR)/page/svg.c \
+	$(LIBBROWSER_DIR)/page/svg-filter-read.c \
 	$(LIBBROWSER_DIR)/page/media.c \
 	$(LIBBROWSER_DIR)/page/media-range.c \
 	$(LIBBROWSER_DIR)/page/media-element.c \
