@@ -21,8 +21,14 @@
  * has been reset.  The SoC has no bus mastering switch, so the start's and
  * the stop's reset of the GPU is what ends its accesses to memory.
  *
+ * The attach first puts the GPU through the SoC's reset line for it.  A
+ * reset of the processors alone takes the memory interconnect with them but
+ * not the GPU, so a GPU that was drawing waits for answers that never come,
+ * and its own reset, which waits for its memory accesses to end, never ends.
+ *
  * Values referenced: lumiere-gpu 191eea56 fw/mp1-bootloader/dts/mp1.dts
- * (the gpu node: its compatible, registers, interrupt and status).
+ * (the gpu node: its compatible, registers, interrupt, status and
+ * lumiere,sysregs; the system controller's registers).
  */
 
 #include <stdbool.h>
@@ -30,6 +36,7 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
+#include <drivers/kapi/device-io.h>
 #include <drivers/kapi/irq.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
@@ -52,6 +59,20 @@
 
 /* The register window the driver maps: one page, of which GHCI 1.0 uses the first 1 KiB. */
 #define REGISTER_BYTES			0x1000U
+
+/*
+ * The system controller's reset control register: a set bit lets a block
+ * run, a clear one holds it in reset.  The register window is one page.
+ *
+ * Values referenced: lumiere-gpu ff7b9ea9 rtl/soc/mp1/sysregs/mp_sysregs.v
+ * (RESET_CTRL).
+ */
+#define SYSREGS_BYTES			0x1000U
+#define SYSREGS_RESET_CONTROL		0x14U
+#define SYSREGS_RESET_BITS		32U
+
+/* How long the GPU is held in reset, and given to leave it, in milliseconds. */
+#define RESET_HOLD_MS			2U
 
 /* The tries at letting the handler go while it may still run on another processor, a millisecond apart. */
 #define RELEASE_TRIES			1000U
@@ -77,6 +98,7 @@ struct ghci_fdt {
  */
 static struct ghci_fdt *attached;
 
+static int pulse_reset(const struct drv_fdt *fdt, uint32_t node);
 static int read_interrupt(const struct drv_fdt *fdt, uint32_t node, int *irq);
 static int interrupt_take(struct ghci_device *device);
 static void handle_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument);
@@ -140,6 +162,11 @@ drv_ghci_fdt_attach(
 
 	/* Finds the interrupt line; the GPU is not polled, so a node without one is broken. */
 	error = read_interrupt(fdt, node, &irq);
+	if (error != 0)
+		return error;
+
+	/* Puts the GPU in its power-on state, whatever it was doing before this kernel. */
+	error = pulse_reset(fdt, node);
 	if (error != 0)
 		return error;
 
@@ -211,6 +238,83 @@ drv_ghci_fdt_shutdown(
 
 	/* Stops the GPU's accesses to memory. */
 	ghci_device_quiet(&attached->device);
+}
+
+/*
+ * Puts the GPU through the reset line its node names: lumiere,sysregs holds
+ * the system controller's phandle and the GPU's bit in its reset control.
+ *
+ * The GPU may have accesses to memory under way: the interconnect ends them
+ * in its place, so none of them stops the writes of the rest of the system.
+ *
+ * A node that names no line has none to use, which is no error.  Returns
+ * ENXIO for a line the tree describes wrongly, or the error of the mapping.
+ */
+static int
+pulse_reset(
+	const struct drv_fdt *fdt,
+	uint32_t node)
+{
+	const uint8_t *value;
+	void *registers;
+	volatile uint8_t *control;
+	uint64_t address;
+	uint64_t size;
+	uint32_t length;
+	uint32_t phandle;
+	uint32_t bit;
+	uint32_t controller;
+	uint32_t running;
+	int error;
+
+	/* A GPU without the property is reset by its own register alone. */
+	error = drv_fdt_property(fdt, node, "lumiere,sysregs", &value, &length);
+	if (error != 0)
+		return 0;
+
+	/* The controller's phandle and the GPU's bit. */
+	if (length < 8U)
+		return ENXIO;
+	phandle = (uint32_t)drv_fdt_cells_value(value, 0U, 1U);
+	bit = (uint32_t)drv_fdt_cells_value(value, 1U, 1U);
+	if (bit >= SYSREGS_RESET_BITS)
+		return ENXIO;
+
+	/* Finds the controller's registers. */
+	error = drv_fdt_find_phandle(fdt, phandle, &controller);
+	if (error != 0)
+		return ENXIO;
+	error = drv_fdt_reg(fdt, controller, 0U, &address, &size);
+	if (error != 0)
+		return ENXIO;
+	if (size < SYSREGS_BYTES)
+		return ENXIO;
+	if ((address & (SYSREGS_BYTES - 1U)) != 0U)
+		return ENXIO;
+
+	/* Maps them for the time of the reset. */
+	error = kern_device_map(address, SYSREGS_BYTES, KERN_DEVICE_UNCACHED, &registers);
+	if (error != 0)
+		return error;
+	control = (volatile uint8_t *)registers + SYSREGS_RESET_CONTROL;
+
+	/*
+	 * Holds the GPU in reset, leaving the other blocks' bits; the read
+	 * back makes sure the write arrived before the time is counted.
+	 */
+	running = kern_mmio_read32(control);
+	kern_mmio_write32(control, running & ~(1U << bit));
+	(void)kern_mmio_read32(control);
+	ghci_sleep_ms(RESET_HOLD_MS);
+
+	/* Lets it go, and gives it time to come out before its registers are read. */
+	kern_mmio_write32(control, running | (1U << bit));
+	(void)kern_mmio_read32(control);
+	ghci_sleep_ms(RESET_HOLD_MS);
+
+	/* Succeeded: the GPU is as it is after power on. */
+	(void)kern_device_unmap(registers, SYSREGS_BYTES);
+	return 0;
 }
 
 /* Reads the one cell of the node's interrupt, the line's number; ENXIO for none or zero. */
