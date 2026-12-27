@@ -5,7 +5,7 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-browser="${BROWSER_BIN:-$root/build/browser-linux/bin/browser}"
+browser="${BROWSER:-$root/build/browser-linux/bin/browser}"
 
 if [ ! -x "$browser" ]; then
 	printf 'browser-cookie-nameless-host-test: missing %s\n' "$browser" >&2
