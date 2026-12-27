@@ -71,6 +71,7 @@ static int engine_may_release(void *context);
 static int engine_is_between(const struct vm_heap *heap);
 static void engine_turn(struct vm_heap *heap, int64_t wait_us);
 static void engine_count(struct vm_heap *heap);
+static void engine_count_collections(struct vm_heap *heap, int idle);
 static size_t engine_used(const struct vm_heap *heap);
 static void engine_later_free(struct vm_heap *heap);
 
@@ -635,6 +636,7 @@ engine_turn(
 
 	/* The process's sums. */
 	engine_count(heap);
+	engine_count_collections(heap, wait_us != 0);
 }
 
 /* Brings the process's sums of the bytes of the heaps up to what this one has now. */
@@ -649,6 +651,53 @@ engine_count(
 	wb_stats_add(WB_STAT_JS_LIVE_BYTES, (int64_t)used - (int64_t)heap->stats_live_bytes);
 	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)used - (int64_t)heap->stats_live_bytes);
 	heap->stats_live_bytes = used;
+}
+
+/*
+ * Adds the collections since the last time to the process's counters, under
+ * the names the other heap has: a copy of the young cells is its minor
+ * collection, and one of all the cells while the thread waited (idle) held up
+ * nothing and is counted apart.
+ */
+static void
+engine_count_collections(
+	struct vm_heap *heap,
+	int idle)
+{
+	const struct heap_counts *now;
+	const struct heap_counts *before;
+	int64_t took;
+
+	/* The copies. */
+	now = &heap->space.counts;
+	before = &heap->counted;
+	if (now->copies != before->copies) {
+		wb_stats_add(WB_STAT_JS_GC_MINOR_COUNT, (int64_t)(now->copies - before->copies));
+		wb_stats_add(WB_STAT_JS_GC_MINOR_US, (int64_t)((now->copy_time - before->copy_time) / 1000U));
+		wb_stats_max(WB_STAT_JS_GC_MINOR_MAX_US, (int64_t)(now->copy_most / 1000U));
+	}
+	if (now->copied_bytes != before->copied_bytes || now->promoted_bytes != before->promoted_bytes) {
+		wb_stats_add(WB_STAT_JS_GC_SURVIVOR_BYTES, (int64_t)(now->copied_bytes - before->copied_bytes));
+		wb_stats_add(WB_STAT_JS_GC_PROMOTED_BYTES, (int64_t)(now->promoted_bytes - before->promoted_bytes));
+	}
+
+	/* Those of all the cells. */
+	if (now->olds != before->olds) {
+		took = (int64_t)((now->old_time - before->old_time) / 1000U);
+		if (idle) {
+			wb_stats_add(WB_STAT_JS_GC_IDLE_COUNT, (int64_t)(now->olds - before->olds));
+			wb_stats_add(WB_STAT_JS_GC_IDLE_US, took);
+		} else {
+			wb_stats_add(WB_STAT_JS_GC_COUNT, (int64_t)(now->olds - before->olds));
+			wb_stats_add(WB_STAT_JS_GC_US, took);
+			wb_stats_max(WB_STAT_JS_GC_MAX_US, (int64_t)(now->old_most / 1000U));
+		}
+	}
+
+	/* They are counted, and the longest is that of the next ones. */
+	heap->space.counts.copy_most = 0;
+	heap->space.counts.old_most = 0;
+	heap->counted = heap->space.counts;
 }
 
 /* Reports the bytes of the cells there are. */

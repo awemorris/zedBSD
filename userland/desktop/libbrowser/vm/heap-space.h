@@ -281,9 +281,11 @@ struct heap_counts {
 	uint64_t cells_refused;
 	/* The chunks a copy asked the system for after the last spare one: any at all says that too few were reckoned for it, which is an error of the heap. */
 	uint64_t spare_late;
-	/* How long all of either took, in nanoseconds. */
+	/* How long all of either took, and the longest of each since the user last set that to 0, in nanoseconds. */
 	uint64_t copy_time;
 	uint64_t old_time;
+	uint64_t copy_most;
+	uint64_t old_most;
 	uint64_t copied_bytes;
 	uint64_t promoted_bytes;
 	uint64_t freed_fixed;

@@ -7458,6 +7458,11 @@ script_settle_rounds(
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
 	network_waited = 0;
 	for (rounds = 0; rounds < SCRIPT_SETTLE_ROUNDS; rounds++) {
+#if VM_HEAP_NEW
+		/* No script and no C code of the round before runs any more, as in the window's rounds. */
+		vm_pin_round_end(page->heap);
+#endif
+
 		/* Discover newly connected sources and dispatch already copied native response tasks. */
 		error = page_frames_checkpoint(page);
 		if (error != 0)

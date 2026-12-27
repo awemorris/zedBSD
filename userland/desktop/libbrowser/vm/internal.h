@@ -740,6 +740,9 @@ struct vm_heap {
 	int round_only;
 	int release;
 
+	/* What the space had counted when the process's counters were last brought up to it. */
+	struct heap_counts counted;
+
 	/* How many realms an embedder owns (vm_realm_create), which it ends before the heap. */
 	unsigned realms_owned;
 #endif

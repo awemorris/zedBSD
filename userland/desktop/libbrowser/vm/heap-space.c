@@ -1321,6 +1321,7 @@ space_collect_counted(
 	int release)
 {
 	uint64_t began;
+	uint64_t took;
 	int error;
 
 	/* The time is that of the collection alone. */
@@ -1332,12 +1333,17 @@ space_collect_counted(
 		space->old_took = space->old_ended - began;
 		space->counts.olds++;
 		space->counts.old_time += space->old_took;
+		if (space->old_took > space->counts.old_most)
+			space->counts.old_most = space->old_took;
 
 		/* A copy may find what it freed. */
 		space->copy_wait = 0;
 	} else {
 		error = heap_copy(space);
-		space->counts.copy_time += wb_os_monotonic_ns() - began;
+		took = wb_os_monotonic_ns() - began;
+		space->counts.copy_time += took;
+		if (took > space->counts.copy_most)
+			space->counts.copy_most = took;
 
 		/* One that did not begin is none, and is not tried again at once. */
 		if (error == 0) {
