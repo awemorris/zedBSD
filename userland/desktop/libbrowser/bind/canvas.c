@@ -56,9 +56,9 @@
  * - canvasEncode(canvas, kind, quality): the picture of a canvas element or
  *   an OffscreenCanvas as a PNG (quality undefined) or a JPEG (quality 0 to
  *   100), a data: URL (kind 0) or an ArrayBuffer (kind 1); undefined for an
- *   element with no area.  A canvas that may not be
- *   read throws a SecurityError; an OffscreenCanvas that was transferred, has
- *   no area or is too large for pixels throws too.
+ *   element with no area.  A canvas that may not be read throws a
+ *   SecurityError; an OffscreenCanvas that was transferred, has no area or is
+ *   too large for pixels throws too.
  * - canvasOp(context, operation, numbers...): one of the drawing state's
  *   and path's operations (the CANVAS_OP_ values), with the numbers the
  *   prelude has already converted and checked.
@@ -3923,9 +3923,10 @@ canvas_native_measure(
 /*
  * Encodes the picture of a canvas element or an OffscreenCanvas as a PNG or a
  * JPEG (canvasEncode(canvas, kind, quality), a PNG when the quality is
- * undefined): a "data:" URL string for kind 0, an ArrayBuffer for kind 1.  An element with no area, or one too large to
- * have pixels, gives undefined.  A canvas that something of another origin
- * was drawn on throws a SecurityError.
+ * undefined): a "data:" URL string for kind 0, an ArrayBuffer for kind 1.
+ * An element with no area, or one too large to have pixels, gives undefined.
+ * A canvas that something of another origin was drawn on throws a
+ * SecurityError.
  */
 static int
 canvas_native_encode(
