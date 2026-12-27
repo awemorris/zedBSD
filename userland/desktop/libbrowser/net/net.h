@@ -98,6 +98,8 @@ struct net_response {
 	int undecoded;
 	/* The redirects of the fetch that went to another origin than the URL they came from, wherever it ended. */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	char reason[NET_TLS_REASON_MAX];
 };
 
@@ -472,6 +474,10 @@ int net_http_is_web(const char *scheme);
 int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);
 int net_referrer_policy_parse(const char *text, size_t length, int form);
 void net_http_drop_body_headers(char *headers);
+/* Tells whether the Origin header in headers is same-origin with url (0 when missing, null, or unparseable). */
+int net_http_header_origin_same(const struct net_url *url, const char *headers);
+/* Allocates a copy of headers with its Origin header replaced by "Origin: null\r\n". */
+int net_http_header_origin_null(const char *headers, char **out);
 int net_http_referrer_policy_header(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 

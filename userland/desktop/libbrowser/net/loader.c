@@ -3186,6 +3186,7 @@ loader_finish(
 	long number;
 	int differs;
 	char *null_origin;
+	char *tainted_lines;
 	int same;
 	int moved;
 	int recording;
@@ -3407,6 +3408,18 @@ loader_finish(
 	/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 	if (!net_url_same_origin(&request->url, &next))
 		request->response.origin_changes++;
+	if (request->mode == NET_MODE_CORS &&
+	    !net_url_same_origin(&request->url, &next) && !net_http_header_origin_same(&request->url, request->headers)) {
+		request->response.origin_tainted = 1;
+		tainted_lines = NULL;
+		error = net_http_header_origin_null(request->headers, &tainted_lines);
+		if (error != 0) {
+			net_url_release(&next);
+			return error;
+		}
+		free(request->headers);
+		request->headers = tainted_lines;
+	}
 
 	/* Its origin is told to no other origin it is redirected to. */
 	same = 1;
