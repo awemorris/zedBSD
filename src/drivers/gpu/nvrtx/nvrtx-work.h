@@ -14,9 +14,9 @@
  * the golden context's addresses, then the driver's own pages (the ring, the
  * semaphore and the fences' push buffers), then the runs the device maps for
  * its users and the regions of the sessions' own channels, which share the
- * space.  Each submission takes two ring entries: the caller's push buffer
- * segment, then a fence of the driver's that releases the next value of the
- * semaphore.
+ * space up to the shader units' memory windows at its end.  Each submission
+ * takes two ring entries: the caller's push buffer segment, then a fence of
+ * the driver's that releases the next value of the semaphore.
  */
 
 #ifndef DRIVERS_GPU_NVRTX_WORK_H
@@ -41,6 +41,19 @@
 /* The driver's own pages, after the graphics context's buffers, and the first address a mapping gets. */
 #define NVRTX_WORK_VA_DRIVER		0x28000000ULL
 #define NVRTX_WORK_VA_USER		0x28100000ULL
+
+/*
+ * Where the addresses mappings get end: the shared and local memory windows
+ * of the shader units (compute-launch.c, draw-push.c) take the 32 MiB from
+ * here up to 4 GiB.  A shader's load or store of global memory inside a
+ * window does not reach the memory mapped there, so nothing a shader
+ * reaches may lie in them.
+ *
+ * Values referenced: Mesa 26.3.1 src/nouveau/vulkan/nvk_cmd_dispatch.c
+ * (nvk_push_dispatch_state_init: the windows, and the need to keep them
+ * out of the space buffers get).
+ */
+#define NVRTX_WORK_VA_TOP		0xfe000000ULL
 
 /*
  * The sessions' own channels: their numbers on the graphics runlist (after

@@ -1496,8 +1496,8 @@ work_tables(
 		return error;
 	}
 
-	/* Hands out the rest of the range to the runs mapped for users. */
-	nvrtx_heap_init(&work->va, NVRTX_WORK_VA_USER, NVRTX_WORK_VA_BASE + NVRTX_WORK_VA_BYTES);
+	/* Hands out the rest of the range, below the shader units' memory windows, to the runs mapped for users. */
+	nvrtx_heap_init(&work->va, NVRTX_WORK_VA_USER, NVRTX_WORK_VA_TOP);
 
 	/* Succeeded: the tables are in the VRAM. */
 	nvrtx_stage_mark("work-channel page tables at %llx", (unsigned long long)(work->arena.vram + WORK_TABLES_AT));
