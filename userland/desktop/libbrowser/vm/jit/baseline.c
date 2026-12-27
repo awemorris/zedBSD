@@ -148,6 +148,7 @@ static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_
 static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why, uint32_t pc);
 static enum jit_bl_at jit_bl_at(const struct interpreter *run, struct jit_bl_target *target);
 static void jit_bl_entered(struct interpreter *run, struct vm_jit_heap *jit, const struct jit_bl_target *target);
+static void jit_bl_ready(const struct vm_code *code, const struct vm_jit_heap *jit, struct vm_jit_baseline *baseline);
 static const void *jit_bl_enter_short(const struct interpreter *run, struct vm_jit_heap *jit, const uint64_t **consts);
 static const void *VM_JIT_ABI jit_bl_enter(struct interpreter *run, uint64_t *out);
 
@@ -795,9 +796,44 @@ jit_bl_entered(
 		jit->counts.opt_enter++;
 	} else {
 		run->code->jit->baseline->sealed = 1;
+		jit_bl_ready(run->code, jit, run->code->jit->baseline);
 	}
 	jit->counts.enter++;
 	jit->counts.dirty = 1;
+}
+
+/*
+ * Lets a call and a return go straight into a unit's sealed baseline code
+ * (call.c).  A call only goes into a function with a plain frame whose first
+ * instruction has code to enter.  The marks go with the code, which a flush
+ * frees and whose generation a disabled heap leaves behind, so nothing ever
+ * takes them back.
+ */
+static void
+jit_bl_ready(
+	const struct vm_code *code,
+	const struct vm_jit_heap *jit,
+	struct vm_jit_baseline *baseline)
+{
+	uint32_t entry;
+
+	/* The stress refuses entries in the dispatcher, which these ways would go around. */
+	if (jit->config.stress_exit != 0U)
+		return;
+
+	/* A return goes on in this code from any instruction with a place. */
+	baseline->ready = jit->region.generation;
+
+	/* A call needs a frame of parameters and registers alone, made with nothing else. */
+	if ((code->flags & (VM_CODE_CLASS | VM_CODE_LAZY | VM_CODE_ARGUMENTS | VM_CODE_RAW |
+	    VM_CODE_GENERATOR | VM_CODE_ASYNC)) != 0U)
+		return;
+
+	/* And a first instruction that is not only the step's. */
+	entry = baseline->pcmap[0];
+	if (entry == 0U || (entry & VM_JIT_PC_STEP) != 0U)
+		return;
+	baseline->ready_call = jit->region.generation;
 }
 
 /*

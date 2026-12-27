@@ -175,6 +175,13 @@ struct vm_jit_baseline {
 	struct vm_jit_bl_loop *loops;	/* the loops' heads that can be linked to a version (NULL for none) */
 	uint32_t loop_count;
 	uint8_t sealed;			/* the dispatcher saw the code sealed (it stays so for the unit's generation) */
+	/*
+	 * Where a call or a return goes on without asking the dispatcher: the
+	 * region's generation while this code is sealed and may be entered (0
+	 * before), and the same for a call of the function.
+	 */
+	uint32_t ready;
+	uint32_t ready_call;
 	uint32_t islands;		/* the cold paths' islands among the instructions (the tests read it) */
 	struct vm_masm_site *sites;	/* the calls to link when the code is placed, then NULL */
 	uint32_t site_count;
