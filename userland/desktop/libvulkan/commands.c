@@ -33,14 +33,6 @@ enum vulkan_command_state {
 	VULKAN_COMMAND_INVALID
 };
 
-/* Tracks a command pool's implicit command-buffer lifetime and native queue family. */
-struct vulkan_command_pool {
-	struct vulkan_object object;
-	struct VkDevice_T *device;
-	VkCommandPoolCreateFlags flags;
-	uint32_t family;
-};
-
 
 static VkBool32 command_record_begin(struct VkCommandBuffer_T *command, struct vulkan_writer *writer, uint32_t opcode);
 static void command_record_finish(struct VkCommandBuffer_T *command, struct vulkan_writer *writer);
@@ -425,6 +417,9 @@ vkBeginCommandBuffer(
 	command->recording.error = VK_SUCCESS;
 	command->record_count = 0U;
 	command->event_count = 0U;
+
+	/* No pipeline is bound to a recording that has not begun. */
+	command->native_bound.native = VK_FALSE;
 
 	/* The discarded recording's swapchain-image writes are never submitted. */
 	vulkan_content_clear(command);
@@ -1765,6 +1760,7 @@ command_buffer_initial(
 	command->event_count = 0U;
 	command->error = VK_SUCCESS;
 	command->state = VULKAN_COMMAND_INITIAL;
+	command->native_bound.native = VK_FALSE;
 
 	/* The discarded recording's swapchain-image writes are never submitted. */
 	vulkan_content_clear(command);

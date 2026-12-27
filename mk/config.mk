@@ -273,6 +273,12 @@ CONFIG_GPU_JOB_EXECUTION_MS       ?= 60000
 CONFIG_GPU_JOB_STOP_MS            ?= 10000
 CONFIG_GPU_CONTROL_MS             ?= 10000
 
+# [GPU Native Compute]
+#  - Description: Take compute kernels already built for the GPU's
+#    instruction set (VK_ZEDBSD_native_compute).
+#  - Depends: CONFIG_DRIVER_GPU
+CONFIG_GPU_NATIVE_COMPUTE         ?= n
+
 ########################
 # GPU Drivers (/dev/gpuN)
 ########################

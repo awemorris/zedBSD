@@ -2171,7 +2171,54 @@ enum gpu_op {
 	 * Sent by: libvulkan/video.c: vkCmdEncodeVideoKHR.
 	 * Order: inside a coding scope (GPU_OP_CMD_BEGIN_VIDEO_CODING).
 	 */
-	GPU_OP_CMD_ENCODE_VIDEO = 0x10010
+	GPU_OP_CMD_ENCODE_VIDEO = 0x10010,
+
+	/*
+	 * vkGetPhysicalDeviceNativeComputePropertiesZEDBSD: reads what the
+	 * device takes of native compute kernels (VK_ZEDBSD_native_compute).
+	 * Sent only to a device whose native capset word has the native compute
+	 * bit; a device without it refuses the four commands of native compute.
+	 * Arguments: [physical device].
+	 * Reply: [number][VkResult][struct gpu_native_properties] (its 34 words,
+	 * uapi/gpu-native.h).
+	 * Sent by: libvulkan/native-compute.c: vulkan_native_compute_load, once
+	 * at discovery; the answer is cached.
+	 */
+	GPU_OP_GET_PHYSICAL_DEVICE_NATIVE_COMPUTE_PROPERTIES = 0x10011,
+
+	/*
+	 * vkCreateNativePipelineZEDBSD: makes a compute pipeline of one program
+	 * blob (struct gpu_native_program and its sections).  The object is a
+	 * VkPipeline of the compute bind point: GPU_OP_CMD_BIND_PIPELINE and
+	 * GPU_OP_DESTROY_PIPELINE take it.
+	 * Arguments: [device][u64 blob bytes][the blob, padded to 4 bytes]
+	 * [u64 1][pipeline].  A blob larger than one command goes through
+	 * GPU_OP_EXECUTE_STREAMS as any large command does.
+	 * Reply: [number][VkResult][u64 1][pipeline].
+	 * Sent by: libvulkan/native-compute.c: vkCreateNativePipelineZEDBSD.
+	 */
+	GPU_OP_CREATE_NATIVE_PIPELINE = 0x10012,
+
+	/*
+	 * vkGetBufferNativeAddressZEDBSD: reads the GPU address of the first
+	 * byte of a buffer bound to memory; an unbound buffer is refused.
+	 * Arguments: [device][buffer].
+	 * Reply: [number][VkResult][u64 address].
+	 * Sent by: libvulkan/native-compute.c: vkGetBufferNativeAddressZEDBSD.
+	 */
+	GPU_OP_GET_NATIVE_BUFFER_ADDRESS = 0x10013,
+
+	/*
+	 * vkCmdDispatchNativeZEDBSD, recorded (no reply): runs the bound native
+	 * pipeline over groups of work-groups.  It is a record like the others,
+	 * [u32 number][u32 0][command buffer], followed by
+	 * [struct gpu_native_dispatch][u64 push bytes][the push bytes].  The
+	 * push bytes are a multiple of 4 and exactly the program's push_bytes.
+	 * Sent by: libvulkan/native-compute.c: vkCmdDispatchNativeZEDBSD.
+	 * Order: after GPU_OP_CMD_BIND_PIPELINE of a native pipeline to the
+	 * compute bind point.
+	 */
+	GPU_OP_CMD_DISPATCH_NATIVE = 0x10014
 };
 
 #endif

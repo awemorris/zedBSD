@@ -177,11 +177,15 @@ func main(args) {
             output = output + "\n\t/* The secondaries' swapchain-image writes become this command buffer's. */\n\tvulkan_content_note_secondaries(command, commandBufferCount, pCommandBuffers);\n";
             hooks = hooks + 1;
         }
+        if (name == "vkCmdBindPipeline") {
+            output = output + "\n\t/* A native kernel's dispatch checks itself against the compute pipeline bound here. */\n\tif ((command->pool->device->enabled_extensions & VULKAN_DEVICE_NATIVE_COMPUTE) != 0)\n\t\tvulkan_native_compute_bind(command, pipelineBindPoint, pipeline);\n";
+            hooks = hooks + 1;
+        }
         output = output + "\n\t/* Succeeded: the command is recorded or its first error is retained by the command buffer. */\n\treturn;\n}\n";
         count = count + 1;
     }
     if (count != 44) { System.error("expected forty-four Vulkan 1.0 recording commands, got " + count); }
-    if (hooks != 12) { System.error("expected twelve hooks (seven swapchain-content, five library), got " + hooks); }
+    if (hooks != 13) { System.error("expected thirteen hooks (seven swapchain-content, five library, one native kernel), got " + hooks); }
     FileUtil.writeText(args[1], output);
     print("maintained forty-four standard recording entry points");
 }

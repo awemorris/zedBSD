@@ -509,7 +509,8 @@ vkEnumerateDeviceExtensionProperties(
 	VkExtensionProperties *pProperties)
 {
 	struct VkPhysicalDevice_T *physical;
-	VkExtensionProperties available[16];
+	/* Room for every device extension named below at once. */
+	VkExtensionProperties available[19];
 	uint32_t count;
 	VkResult status;
 
@@ -527,7 +528,7 @@ vkEnumerateDeviceExtensionProperties(
 		count++;
 	}
 
-	/* The changed rectangles of a present, with the swapchain (BUG-221). */
+	/* The changed rectangles of a present, with the swapchain. */
 	if (physical->supported_extensions & VULKAN_DEVICE_INCREMENTAL_PRESENT) {
 		strcpy(available[count].extensionName, VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME);
 		available[count].specVersion = VK_KHR_INCREMENTAL_PRESENT_SPEC_VERSION;
@@ -627,6 +628,13 @@ vkEnumerateDeviceExtensionProperties(
 	if (physical->supported_extensions & VULKAN_DEVICE_VIDEO_ENCODE_H264) {
 		strcpy(available[count].extensionName, VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME);
 		available[count].specVersion = VK_KHR_VIDEO_ENCODE_H264_SPEC_VERSION;
+		count++;
+	}
+
+	/* Kernels built for the device's instruction set, named only when the native renderer takes them. */
+	if (physical->supported_extensions & VULKAN_DEVICE_NATIVE_COMPUTE) {
+		strcpy(available[count].extensionName, VK_ZEDBSD_NATIVE_COMPUTE_EXTENSION_NAME);
+		available[count].specVersion = VK_ZEDBSD_NATIVE_COMPUTE_SPEC_VERSION;
 		count++;
 	}
 
@@ -1500,6 +1508,11 @@ physical_load(
 
 	/* Asks the codec operations of each family when the renderer promised video decode. */
 	status = physical_load_video(physical);
+	if (status != VK_SUCCESS)
+		return status;
+
+	/* Asks what a native kernel may be when the renderer promised to take them. */
+	status = vulkan_native_compute_load(physical);
 	if (status != VK_SUCCESS)
 		return status;
 

@@ -35,6 +35,10 @@ vkCmdBindPipeline(
 	/* Retain this complete command independently of caller pointer lifetimes. */
 	command_record_finish(command, &writer);
 
+	/* A native kernel's dispatch checks itself against the compute pipeline bound here. */
+	if ((command->pool->device->enabled_extensions & VULKAN_DEVICE_NATIVE_COMPUTE) != 0)
+		vulkan_native_compute_bind(command, pipelineBindPoint, pipeline);
+
 	/* Succeeded: the command is recorded or its first error is retained by the command buffer. */
 	return;
 }

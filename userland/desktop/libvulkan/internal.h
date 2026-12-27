@@ -191,6 +191,12 @@ struct VkPhysicalDevice_T {
 	 * promises video decode; otherwise every entry stays zero.
 	 */
 	VkVideoCodecOperationFlagsKHR queue_video_operations[VULKAN_QUEUE_TIMELINE_COUNT];
+	/*
+	 * What the renderer reports of kernels built for its instruction set,
+	 * asked once and only when its native word promises them; otherwise
+	 * every word stays zero and the extension is not named.
+	 */
+	struct gpu_native_properties native_properties;
 };
 
 /* Owns logical-device children and briefly serializes host sync state. */
@@ -376,6 +382,36 @@ struct vulkan_event_record {
 	enum vulkan_event_action action;
 };
 
+/* Tracks a command pool's implicit command-buffer lifetime and native queue family. */
+struct vulkan_command_pool {
+	struct vulkan_object object;
+	struct VkDevice_T *device;
+	VkCommandPoolCreateFlags flags;
+	uint32_t family;
+};
+
+/*
+ * What a dispatch of a native kernel is checked against while it is
+ * recorded: taken from the program when the pipeline is made.  native is
+ * VK_FALSE for every ordinary pipeline, and then the other words are zero.
+ */
+struct vulkan_native_facts {
+	VkBool32 native;
+	uint32_t flags;
+	uint32_t shared_bytes;
+	uint32_t push_bytes;
+	uint32_t required_local_size[3];
+};
+
+/* A pipeline retains only the metadata needed to validate derivative base ownership and native dispatches. */
+struct vulkan_pipeline {
+	struct vulkan_object object;
+	VkPipelineCreateFlags flags;
+	VkPipelineBindPoint bind_point;
+	VkBool32 created;
+	struct vulkan_native_facts native;
+};
+
 struct VkCommandBuffer_T {
 	struct vulkan_object object;
 	struct vulkan_command_pool *pool;
@@ -464,6 +500,12 @@ struct VkCommandBuffer_T {
 	uint32_t pass_subpass;
 	/* True while vkCmdNextSubpass begins the next subpass's render pass. */
 	VkBool32 pass_moving;
+	/*
+	 * The facts of the compute pipeline bound last, kept only when the
+	 * device enables VK_ZEDBSD_native_compute: a copy, so a destroyed
+	 * pipeline leaves nothing dangling.
+	 */
+	struct vulkan_native_facts native_bound;
 };
 
 /* Keeps one allocation alive independently of its active mapped view. */
@@ -636,7 +678,8 @@ enum vulkan_device_extension_bits {
 	VULKAN_DEVICE_VIDEO_DECODE_H265 = 16384,
 	VULKAN_DEVICE_SWAPCHAIN_MAINTENANCE1 = 32768,
 	VULKAN_DEVICE_VIDEO_ENCODE_QUEUE = 65536,
-	VULKAN_DEVICE_VIDEO_ENCODE_H264 = 131072
+	VULKAN_DEVICE_VIDEO_ENCODE_H264 = 131072,
+	VULKAN_DEVICE_NATIVE_COMPUTE = 262144
 };
 
 /*
@@ -744,6 +787,11 @@ struct vulkan_context {
 	VkBool32 video_h264;
 	VkBool32 video_h265;
 	VkBool32 video_encode_h264;
+	/*
+	 * The native renderer's promise that it takes kernels already built
+	 * for its instruction set (VK_ZEDBSD_native_compute).
+	 */
+	VkBool32 native_compute;
 	/*
 	 * The native renderer's promise that GPU_COMMAND runs a transaction at
 	 * once on the caller's thread, its replies written when the call
@@ -1578,6 +1626,14 @@ void vulkan_timing_report(void);
 /* The caller owns queue->mutex across submission and presentation publication. */
 void vulkan_queue_finish(struct VkQueue_T *queue);
 VkResult vulkan_queue_submit_locked(struct VkQueue_T *queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence);
+
+/*
+ * Native kernels (native-compute.c): the report of a physical device that
+ * is promised them, and the facts a command buffer keeps of the compute
+ * pipeline bound to it.
+ */
+VkResult vulkan_native_compute_load(struct VkPhysicalDevice_T *physical);
+void vulkan_native_compute_bind(struct VkCommandBuffer_T *command, VkPipelineBindPoint bind_point, VkPipeline pipeline);
 
 #include "codec.h"
 

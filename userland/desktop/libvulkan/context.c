@@ -42,6 +42,7 @@
 #define VULKAN_NATIVE_CAPSET_CORE11_QUERIES 8U
 #define VULKAN_NATIVE_CAPSET_CORE12_QUERIES 16U
 #define VULKAN_NATIVE_CAPSET_VIDEO_ENCODE_H264 32U
+#define VULKAN_NATIVE_CAPSET_NATIVE_COMPUTE 64U
 
 /*
  * How many context mutexes the calling thread holds through
@@ -277,7 +278,9 @@ vulkan_context_open(
 	 * instance created for Vulkan 1.2, of the 1.2 feature structure on a
 	 * device creation and of vkCreateRenderPass2
 	 * (GPU_OP_CREATE_RENDER_PASS2) for the render passes that resolve depth
-	 * or stencil; unknown bits are ignored so a later renderer stays
+	 * or stencil, the native-compute bit its promise that it takes kernels
+	 * built for its instruction set (VK_ZEDBSD_native_compute); unknown
+	 * bits are ignored so a later renderer stays
 	 * usable.  A Venus host, which has no native word, is a Vulkan 1.1
 	 * implementation and answers those queries itself, and the 1.2 ones
 	 * when its device is Vulkan 1.2 (instance.c asks only then).
@@ -299,6 +302,9 @@ vulkan_context_open(
 		if (native_magic == VULKAN_NATIVE_CAPSET_MAGIC &&
 		    (native_flags & VULKAN_NATIVE_CAPSET_VIDEO_ENCODE_H264) != 0)
 			context->video_encode_h264 = VK_TRUE;
+		if (native_magic == VULKAN_NATIVE_CAPSET_MAGIC &&
+		    (native_flags & VULKAN_NATIVE_CAPSET_NATIVE_COMPUTE) != 0)
+			context->native_compute = VK_TRUE;
 		if (native_magic == VULKAN_NATIVE_CAPSET_MAGIC &&
 		    (native_flags & VULKAN_NATIVE_CAPSET_CORE11_QUERIES) == 0)
 			context->core11_queries = VK_FALSE;
