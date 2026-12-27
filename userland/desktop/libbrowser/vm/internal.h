@@ -25,14 +25,17 @@
 /* The size and alignment of a block of small cells. */
 #define VM_BLOCK_SIZE		(64U * 1024U)
 
-/* The alignment of every cell (the low bits of a boxed pointer are free). */
+/* The alignment of a block's first cell and of a large cell, and the size of the smallest cell. */
 #define VM_CELL_ALIGN		16U
+
+/* The bytes a cell's size counts by (struct vm_cell): every cell is at a multiple of it (the low three bits of a boxed pointer are free). */
+#define VM_CELL_UNIT		8U
 
 /* The most cells a block can hold (all of the smallest size). */
 #define VM_BLOCK_CELLS_MAX	(VM_BLOCK_SIZE / VM_CELL_ALIGN)
 
 /* How many size classes of small cells there are. */
-#define VM_SIZE_CLASSES		29U
+#define VM_SIZE_CLASSES		37U
 
 /* The one-unit strings below this unit are cached as atoms in the heap. */
 #define VM_CHAR_ATOMS		256U

@@ -322,7 +322,7 @@ edges_place(
 	size_t slot;
 
 	/* Spreads the address, whose low bits are the cell alignment's, over the table. */
-	bits = (uint64_t)((uintptr_t)owner / VM_CELL_ALIGN) * 0x9E3779B97F4A7C15ULL;
+	bits = (uint64_t)((uintptr_t)owner / VM_CELL_UNIT) * 0x9E3779B97F4A7C15ULL;
 	slot = (size_t)(bits >> 32) & (walk->owner_capacity - 1U);
 
 	/* Probes the places one after the other from there. */

@@ -125,9 +125,6 @@
 /* The most bytes that wait for the end of a round to be freed (vm_heap_free_later): a script that runs for long gives up no more to it. */
 #define HEAP_LATER_MAX		(64U * 1024U * 1024U)
 
-/* The bytes a cell's size counts by (struct vm_cell). */
-#define HEAP_CELL_UNIT		8U
-
 /* The size of the block-address set when the first block arrives. */
 #define HEAP_BLOCK_SET_MIN	64U
 
@@ -182,12 +179,24 @@
 /*
  * The sizes of the small cells, smallest first.
  *
- * Every size is a multiple of the cell alignment.  The steps widen as the
- * sizes grow so a cell wastes at most about a quarter of its size.
+ * Every size is a multiple of 8, the unit of a cell's size.  The steps
+ * widen as the sizes grow so a cell wastes at most about a quarter of its
+ * size.
  */
 static const uint32_t heap_class_sizes[VM_SIZE_CLASSES] = {
-	16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256,
+	16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128,
+	144, 160, 168, 176, 192, 208, 224, 240, 256,
 	320, 384, 448, 512, 640, 768, 896, 1024, 1280, 1536, 2048, 3072, 4096
+};
+
+/*
+ * The class of a size of up to HEAP_NEAR_UNITS units, by the units it
+ * takes: what the walk over heap_class_sizes finds for it.
+ */
+#define HEAP_NEAR_UNITS		32U
+static const uint8_t heap_near_classes[HEAP_NEAR_UNITS + 1U] = {
+	0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+	15, 15, 16, 16, 17, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23
 };
 
 /* A cell a collection moved, until it ends (struct vm_forwarded): nothing to trace or finalize. */
@@ -656,7 +665,7 @@ vm_heap_alloc(
 
 		/* Succeeded: the large cell has its type (and its card is dirty when it is old among young cells). */
 		cell->type = type;
-		cell->size = (uint32_t)((size + HEAP_CELL_UNIT - 1U) / HEAP_CELL_UNIT);
+		cell->size = (uint32_t)((size + VM_CELL_UNIT - 1U) / VM_CELL_UNIT);
 		heap_card_dirty_new(heap, cell);
 		return cell;
 	}
@@ -698,7 +707,7 @@ vm_heap_alloc(
 	/* Clears the cell and gives it its type. */
 	memset(cell, 0, heap_class_sizes[size_class]);
 	cell->type = type;
-	cell->size = heap_class_sizes[size_class] / HEAP_CELL_UNIT;
+	cell->size = heap_class_sizes[size_class] / VM_CELL_UNIT;
 
 	/* A cell made outside the young cells while there are some starts with a dirty card (no barrier follows its first stores). */
 	heap_card_dirty_new(heap, cell);
@@ -2256,8 +2265,14 @@ heap_size_class(
 	if (size > VM_SMALL_MAX)
 		return 0;
 
-	/* Walks the classes from the smallest. */
-	for (index = 0; index < VM_SIZE_CLASSES; index++) {
+	/* Most cells are small enough for the table. */
+	if (size <= HEAP_NEAR_UNITS * VM_CELL_UNIT) {
+		*size_class = heap_near_classes[(size + VM_CELL_UNIT - 1U) / VM_CELL_UNIT];
+		return 1;
+	}
+
+	/* Walks the classes past the table's last. */
+	for (index = heap_near_classes[HEAP_NEAR_UNITS] + 1U; index < VM_SIZE_CLASSES; index++) {
 		/* Stops at the first class big enough. */
 		if (heap_class_sizes[index] >= size) {
 			*size_class = index;
@@ -5169,7 +5184,7 @@ heap_alloc_young(
 	/* Cleared, with its type. */
 	memset(cell, 0, block->cell_size);
 	cell->type = type;
-	cell->size = block->cell_size / HEAP_CELL_UNIT;
+	cell->size = block->cell_size / VM_CELL_UNIT;
 	if (type->finalize != NULL)
 		block->finalizes = 1U;
 	heap->live_bytes += block->cell_size;
