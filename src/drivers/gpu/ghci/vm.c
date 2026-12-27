@@ -1801,7 +1801,7 @@ static int
 has_isolation(
 	const struct ghci_device *device)
 {
-	return has_walker(device) || ghci_caps_has(&device->caps, GHCI_HAS_PROT);
+	return ghci_caps_has(&device->caps, GHCI_HAS_ISOLATION);
 }
 
 /* Finds a free session number 1 to max_sessions.  Returns it, or 0 when none is free. */
