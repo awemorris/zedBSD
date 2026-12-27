@@ -3223,9 +3223,13 @@ object_proxy_trace(
 {
 	struct vm_proxy *proxy;
 
+	/* The object's shape, prototype, slots and elements; a stale one has only the Proxy that took its place. */
+	vm_object_trace(visitor, cell);
+	if ((cell->gc & VM_GC_STALE) != 0U)
+		return;
+
 	/* Revocation clears both protocol fields, allowing their former graphs to be reclaimed. */
 	proxy = (struct vm_proxy *)cell;
-	vm_object_trace(visitor, cell);
 	vm_visit_value(visitor, &proxy->target);
 	vm_visit_value(visitor, &proxy->handler);
 }
