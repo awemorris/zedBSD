@@ -136,6 +136,7 @@ static void media_dequeue(struct media_reader *reader);
 static void media_video_reset(struct media_reader *reader);
 static int media_queue_full(const struct media_reader *reader);
 static void media_wait_room(struct vp_media *media);
+static double media_clock_heard(struct vp_media *media, uint64_t frames);
 static int media_sound(struct media_reader *reader, double time);
 static int media_seek(struct media_reader *reader);
 static void media_fail(struct media_reader *reader, int error);
@@ -342,8 +343,10 @@ vp_media_pause(
 		return;
 	}
 
-	/* The clock stands where it is. */
+	/* The clock stands at the position last reckoned, which the sound goes on from when it plays again. */
 	now = vp_media_clock(media);
+	if (media->has_audio && !media->seek_wanted)
+		now = media_clock_heard(media, vp_audio_clock_position(media->audio));
 	media->state = VP_PAUSED;
 	media->clock_time = now;
 
@@ -394,21 +397,21 @@ vp_media_clock(
 {
 	uint64_t frames;
 	uint64_t now;
+	double heard;
 
 	/* Standing still. */
 	if (media->state != VP_PLAYING || media->seek_wanted)
 		return media->clock_time;
 
-	/* The sound read since the anchor. */
+	/* The sound heard since the anchor, up to this moment. */
+	now = media_now_us();
 	if (media->has_audio && media->audio != NULL && media->audio->created) {
-		frames = vp_audio_clock_position(media->audio);
-		if (frames < media->clock_frames)
-			return media->clock_time;
-		return media->clock_time + (double)(frames - media->clock_frames) / (double)media->audio->rate;
+		frames = vp_audio_clock_running(media->audio, media->clock_us, now);
+		heard = media_clock_heard(media, frames);
+		return heard;
 	}
 
 	/* The time since the anchor. */
-	now = media_now_us();
 	return media->clock_time + (double)(now - media->clock_us) / 1000000.0;
 }
 
@@ -1156,6 +1159,25 @@ media_wait_room(
 		(void)kl_cond_wait_for(&media->wake, &media->lock, MEDIA_WAIT_MS);
 
 	kl_mutex_unlock(&media->lock);
+}
+
+/* Gives the clock's time (seconds) at a position heard: the anchor's time and the sound since it. */
+static double
+media_clock_heard(
+	struct vp_media *media,
+	uint64_t frames)
+{
+	double seconds;
+
+	/* Nothing heard since the anchor, or no stream to hear. */
+	if (frames <= media->clock_frames || !media->audio->created)
+		return media->clock_time;
+
+	/* The sound since the anchor. */
+	seconds = (double)(frames - media->clock_frames) / (double)media->audio->rate;
+
+	/* Succeeded: the time at that position. */
+	return media->clock_time + seconds;
 }
 
 /* Converts the sound received and writes it, waiting for room; nonzero when a seek or the end came meanwhile. */
