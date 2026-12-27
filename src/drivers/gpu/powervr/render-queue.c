@@ -2022,12 +2022,23 @@ powervr_render_reset(
 {
 	struct powervr_render *render;
 	struct powervr_session *session;
+	struct powervr_session *kept;
 	struct powervr_buffer *buffer;
 	unsigned long enabled;
 	int error;
 
-	/* Restarts the firmware: it stops the processor, powers the core off and on, and boots it. */
+	/*
+	 * Until the reset ends, nothing is asked of the firmware but its
+	 * restart, and every buffer let go is kept, to be freed at the end.
+	 */
 	render = device;
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	render->faulted = 1;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	/* Restarts the firmware: it stops the processor, powers the core off and on, and boots it. */
 	mutex_lock(&render->core->lock);
 
 	error = powervr_firmware_restart(render->core);
@@ -2036,15 +2047,30 @@ powervr_render_reset(
 		kern_logf("powervr: device lost: firmware restart failed (%d)\n", error);
 	}
 
-	/* The kept sessions' records belonged to the stopped firmware: their runs go, their old places with it. */
-	while (render->kept_sessions != NULL) {
-		session = render->kept_sessions;
-		render->kept_sessions = session->next;
-		powervr_session_firmware_discard(session);
-		kern_free(session);
-	}
+	/* The kept sessions leave the node's list, which only this reset frees. */
+	kept = render->kept_sessions;
+	render->kept_sessions = NULL;
 
 	mutex_unlock(&render->core->lock);
+
+	/*
+	 * Each kept session: its work's memory first, which walks the session's
+	 * handles, then its records and tables, which belonged to the stopped
+	 * firmware and take handles with them.
+	 */
+	while (kept != NULL) {
+		session = kept;
+		kept = session->next;
+		powervr_session_work_free(render, session);
+
+		mutex_lock(&render->core->lock);
+
+		powervr_session_firmware_discard(session);
+
+		mutex_unlock(&render->core->lock);
+
+		kern_free(session);
+	}
 
 	/* The kept buffers: nothing reaches them any more. */
 	enabled = spin_lock_irqsave(&render->queue_lock);

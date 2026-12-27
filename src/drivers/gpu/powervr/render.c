@@ -756,11 +756,25 @@ powervr_render_abandon(
 	if (render->core != core)
 		return;
 
-	/* The kept sessions: their records' heap is gone with the firmware. */
+	/* The firmware is gone: nothing is asked of it, and every buffer let go is kept. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	render->faulted = 1;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	/* The kept sessions: their work's memory first, then their records, whose heap is gone with the firmware. */
 	while (render->kept_sessions != NULL) {
 		session = render->kept_sessions;
 		render->kept_sessions = session->next;
+		powervr_session_work_free(render, session);
+
+		mutex_lock(&render->core->lock);
+
 		powervr_session_firmware_discard(session);
+
+		mutex_unlock(&render->core->lock);
+
 		kern_free(session);
 	}
 

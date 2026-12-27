@@ -792,6 +792,8 @@ int powervr_session_firmware_destroy(struct powervr_render *render, struct power
  * Returns a kept session's records and tables once the firmware that knew
  * them is gone, without touching their old places in its heap; the fixed
  * area's pages join the node's kept buffers, which the caller frees next.
+ * powervr_session_work_free goes before it: handles freed here stay on the
+ * session's lists, which that walks.
  */
 void powervr_session_firmware_discard(struct powervr_session *session);
 
