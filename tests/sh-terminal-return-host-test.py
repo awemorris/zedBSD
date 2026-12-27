@@ -173,15 +173,22 @@ with open("stops.py", "w") as stream:
                  "print('default-%d' % sum(signal.getsignal(s) == signal.SIG_DFL for s in stops))\n")
 session = Session()
 mark = session.send(b"PS1='inner> ' " + shell.encode() + b" -i &\n")
-session.wait_for(b"ready> ", mark)
+# It has started without the terminal once reading its first line has stopped it.
+stopped = False
+for attempt in range(40):
+    session.send(b"jobs\n")
+    stopped = session.wait_for(b"Stopped", mark, 0.25)
+    if stopped:
+        break
 mark = session.send(b"fg\n")
-session.wait_for(b"inner> ", mark)
+session.wait_for(b"\ninner> ", mark)
+late = mark
 session.send(b"trap 'echo caught-$((40+2))' TSTP; set -m\n")
 mark = session.send(b"/usr/bin/python3 -I stops.py\n")
-passed = session.wait_for(b"default-3", mark, 5.0)
+passed = session.wait_for(b"default-3", mark, 5.0) and stopped
 mark = session.send(b"/bin/true; X=1 /bin/true; kill -TSTP $$; echo second-$((40+2))\n")
 passed = session.wait_for(b"second-42", mark, 5.0) and passed
-passed = b"caught-42" in session.seen[mark:] and b"Stopped" not in session.seen and passed
+passed = b"caught-42" in session.seen[mark:] and b"Stopped" not in session.seen[late:] and passed
 report("job control started late", passed, session)
 session.close()
 
