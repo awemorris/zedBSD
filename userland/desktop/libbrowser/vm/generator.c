@@ -288,7 +288,7 @@ generator_resume_run(
 	}
 
 	/* An object of another kind is not one either. */
-	object = (struct vm_object *)vm_value_as_cell(generator_value);
+	object = vm_object_of(generator_value);
 	if (object->kind != VM_KIND_GENERATOR) {
 		status = vm_throw_type_error(realm, "next method called on incompatible receiver");
 		return status;
@@ -461,6 +461,9 @@ vm_generator_function(
 	const struct vm_generator *generator;
 	const struct vm_cell *run;
 	int is_cell;
+
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_const_object_now(object);
 
 	/* Only a generator object holds a run. */
 	if (object->kind != VM_KIND_GENERATOR && object->kind != VM_KIND_ASYNC_GENERATOR)
@@ -916,7 +919,7 @@ generator_object(
 	/* An object is the prototype; anything else gives the realm's (Object.prototype before the built-ins). */
 	is_object = vm_value_is_object(value);
 	if (is_object) {
-		prototype = (struct vm_object *)vm_value_as_cell(value);
+		prototype = vm_object_of(value);
 	} else if ((vm_function_of(function_value)->code->flags & VM_CODE_ASYNC) != 0U && realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE] != NULL) {
 		prototype = realm->intrinsics[VM_INTRINSIC_ASYNC_GENERATOR_PROTOTYPE];
 	} else if ((vm_function_of(function_value)->code->flags & VM_CODE_ASYNC) == 0U && realm->intrinsics[VM_INTRINSIC_GENERATOR_PROTOTYPE] != NULL) {
@@ -1141,7 +1144,7 @@ vm_async_generator_enqueue(
 	generator = VM_VALUE_EMPTY;
 	is_object = vm_value_is_object(generator_value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(generator_value);
+		object = vm_object_of(generator_value);
 		if (object->kind == VM_KIND_ASYNC_GENERATOR)
 			generator = object->internal;
 	}

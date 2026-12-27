@@ -1861,9 +1861,9 @@ timer_run(
 		count = 1;
 	} else if (timer->arguments != VM_VALUE_UNDEFINED) {
 		/* Copies only the established maximum number of saved callback arguments. */
-		array = (struct vm_object *)vm_value_as_cell(timer->arguments);
+		array = vm_object_of(timer->arguments);
 		for (count = 0; count < array->length && count < TIMER_ARGUMENTS_MAX; count++)
-			arguments[count] = array->elements[count];
+			arguments[count] = vm_object_elements(array)[count];
 	}
 
 	/*

@@ -745,13 +745,13 @@ frame_follow_prepare(
 		return;
 
 	/* Only a cell that is still the realm's window, of a document the parent reaches. */
-	if (retired->realm->shown != retired->realm->global || !bind_window_reachable(parent, retired))
+	if (!vm_same_object_at(retired->realm->shown, retired->realm->global) || !bind_window_reachable(parent, retired))
 		return;
 
 	/* The realm and its window are held while the proxy is made. */
 	follow->heap = parent->realm->heap;
 	follow->roots[0] = &retired->realm->cell;
-	follow->roots[1] = &retired->realm->shown->cell;
+	follow->roots[1] = &vm_object_now(retired->realm->shown)->cell;
 	while (follow->registered < 3U) {
 		error = vm_heap_add_root(follow->heap, &follow->roots[follow->registered]);
 		if (error != 0)
@@ -807,7 +807,7 @@ frame_follow_finish(
 		return;
 
 	/* Succeeded: what held the old window now follows the frame. */
-	element->frame_window = &follow->realm->shown->cell;
+	element->frame_window = &vm_object_now(follow->realm->shown)->cell;
 	dom_node_barrier(&element->node, element->frame_window);
 }
 

@@ -2568,7 +2568,7 @@ prelude_rect_list(
 	/* The array and its length. */
 	if (!vm_value_is_object(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "rectList: parameter 1 is not an array.");
-	array = js_argument(args, count, 0);
+	array = vm_value_cell(vm_object_of(js_argument(args, count, 0)));
 	status = vm_get(realm, array, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 	if (status != 0)
 		return status;
@@ -2700,11 +2700,11 @@ prelude_method(
 	*result = VM_VALUE_UNDEFINED;
 	f = js_argument(args, count, 0);
 	callable = vm_value_is_callable(f);
-	if (!callable || ((struct vm_object *)vm_value_as_cell(f))->kind != VM_KIND_FUNCTION)
+	if (!callable || (vm_object_of(f))->kind != VM_KIND_FUNCTION)
 		return 0;
 
 	/* Succeeded when it is made a method (or left as it is). */
-	return vm_function_make_method(realm->heap, (struct vm_function *)vm_value_as_cell(f));
+	return vm_function_make_method(realm->heap, vm_function_of(f));
 }
 
 /*
@@ -2745,7 +2745,7 @@ prelude_publish(
 	publish.constructor_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_CONSTRUCTOR);
 
 	/* All the changes are made at once. */
-	status = vm_object_map_attributes(realm->heap, (struct vm_object *)vm_value_as_cell(object), prelude_publish_attributes, &publish);
+	status = vm_object_map_attributes(realm->heap, vm_object_of(object), prelude_publish_attributes, &publish);
 	if (status != 0)
 		return status;
 
@@ -2868,7 +2868,7 @@ prelude_define(
 	/* The definition, which must be allowed. */
 	done = 0;
 	if (status == 0)
-		status = vm_define_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, &descriptor, &done);
+		status = vm_define_own_property(realm, vm_object_of(target), key, &descriptor, &done);
 	if (status == 0 && !done)
 		status = vm_throw_type_error(realm, "Cannot redefine property");
 	vm_heap_remove_tracer(realm->heap, prelude_trace_descriptor, &descriptor);
@@ -2924,7 +2924,7 @@ prelude_name_accessor(
 	callable = vm_value_is_callable(accessor);
 	if (!callable)
 		return vm_pin_return(realm->heap, mark, 0);
-	object = accessor;
+	object = vm_value_cell(vm_object_of(accessor));
 	if (vm_object_of(object)->kind != VM_KIND_FUNCTION)
 		return vm_pin_return(realm->heap, mark, 0);
 
@@ -2952,7 +2952,7 @@ prelude_name_accessor(
 	}
 
 	/* A name that cannot be changed, or added, stays as it is. */
-	if (found == 0 && (vm_object_of(object)->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
+	if (found == 0 && (vm_object_now(vm_object_of(object))->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
 		return vm_pin_return(realm->heap, mark, 0);
 	if (found > 0) {
 		if ((property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U)
@@ -3052,12 +3052,12 @@ prelude_adopt_children(
 	is_to = vm_value_is_object(to_value);
 	if (!is_from || !is_to)
 		return 0;
-	from = from_value;
-	to = to_value;
+	from = vm_value_cell(vm_object_of(from_value));
+	to = vm_value_cell(vm_object_of(to_value));
 
 	/* The global object's properties, listed before any prototype changes (which changes none of them). */
 	global = vm_value_cell(realm->global);
-	properties = vm_shape_count(vm_object_of(global)->shape);
+	properties = vm_shape_count(vm_object_now(vm_object_of(global))->shape);
 	keys = calloc(properties + 1U, sizeof(*keys));
 	slots = calloc(properties + 1U, sizeof(*slots));
 	attributes = calloc(properties + 1U, sizeof(*attributes));
@@ -3069,19 +3069,19 @@ prelude_adopt_children(
 		free(attributes);
 		return ENOMEM;
 	}
-	vm_shape_keys(vm_object_of(global)->shape, keys, slots, attributes);
+	vm_shape_keys(vm_object_now(vm_object_of(global))->shape, keys, slots, attributes);
 
 	/* Each function whose prototype is from takes to instead; a value made later is not yet a function and is passed over. */
 	status = 0;
 	for (index = 0; status == 0 && index < properties; index++) {
 		if ((attributes[index] & VM_PROPERTY_ACCESSOR) != 0U)
 			continue;
-		value = vm_object_of(global)->slots[slots[index]];
+		value = *vm_object_slot(vm_object_of(global), slots[index]);
 		callable = vm_value_is_callable(value);
 		if (!callable)
 			continue;
-		child = (struct vm_object *)vm_value_as_cell(value);
-		if (child == vm_object_of(to) || child->prototype != vm_object_of(from))
+		child = vm_object_of(value);
+		if (vm_same_object_at(child, vm_object_of(to)) || !vm_same_object_at(vm_object_prototype(child), vm_object_of(from)))
 			continue;
 		status = vm_set_prototype(realm, child, vm_object_of(to), &done);
 	}
@@ -3171,7 +3171,7 @@ prelude_form_query(
 	/* The pairs. */
 	if (!vm_value_is_object(js_argument(args, count, 1)))
 		return vm_throw_type_error(realm, "formQuery: parameter 2 is not an array.");
-	list = js_argument(args, count, 1);
+	list = vm_value_cell(vm_object_of(js_argument(args, count, 1)));
 	status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 	if (status != 0)
 		return status;
@@ -3192,7 +3192,7 @@ prelude_form_query(
 			status = vm_throw_type_error(realm, "formQuery: an entry is not an array.");
 			break;
 		}
-		pair = item;
+		pair = vm_value_cell(vm_object_of(item));
 
 		/* The separator, and the name. */
 		if (query.length != 0)
@@ -4307,7 +4307,7 @@ prelude_frame_holds(
 	/* The element forgets both when it leaves its document. */
 	element = (struct dom_element *)node;
 	cell = vm_value_as_cell(window_value);
-	if (cell == element->frame_window || cell == element->frame_proxy)
+	if (vm_same_object(vm_value_cell(cell), vm_value_cell(element->frame_window)) || vm_same_object(vm_value_cell(cell), vm_value_cell(element->frame_proxy)))
 		*result = VM_VALUE_TRUE;
 
 	/* Succeeded: the answer is reported. */
@@ -4732,7 +4732,7 @@ prelude_joint_traverse(
 		*result = vm_value_boolean(status == 0);
 		return status == ENOMEM ? status : 0;
 	}
-	if (child == NULL || child == window || child->detached || child->joint_hook == NULL || child->top_global != window->realm->global)
+	if (child == NULL || child == window || child->detached || child->joint_hook == NULL || !vm_same_object_at(child->top_global, window->realm->global))
 		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -5381,7 +5381,7 @@ prelude_flag_set(
 	key = vm_key_from_ascii(realm->heap, name);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	return vm_object_set(realm->heap, (struct vm_object *)vm_value_as_cell(object), key, VM_VALUE_TRUE, &done);
+	return vm_object_set(realm->heap, vm_object_of(object), key, VM_VALUE_TRUE, &done);
 }
 
 /*
@@ -5666,7 +5666,7 @@ prelude_navigator_relation(
 	if (source == target)
 		return 0;
 	if (target->parent_global == NULL && !target->remote_framed) {
-		*relation = source->top_global == target->realm->global ? BIND_NAVIGATOR_TOP : BIND_NAVIGATOR_OTHER;
+		*relation = vm_same_object_at(source->top_global, target->realm->global) ? BIND_NAVIGATOR_TOP : BIND_NAVIGATOR_OTHER;
 		return 0;
 	}
 	for (window = target; window->parent_global != NULL; window = parent) {
@@ -5741,7 +5741,7 @@ prelude_navigation_call(
 	window->navigator_origin = wb_buffer_string(&origin);
 	window->navigator_url = wb_buffer_string(&url);
 	window->navigation_depth++;
-	status = vm_call(realm, callee->data, this_value, args, count, result);
+	status = vm_call(realm, vm_function_now(callee)->data, this_value, args, count, result);
 	window->navigation_depth--;
 	window->navigator_sandbox = saved_sandbox;
 	window->navigator_activation = saved_activation;
@@ -5846,7 +5846,7 @@ prelude_call_as(
 	incumbent = NULL;
 	value = js_argument(args, count, 0);
 	if (vm_value_is_object(value) && vm_value_as_cell(value)->type == &vm_function_type) {
-		token = (struct vm_function *)vm_value_as_cell(value);
+		token = vm_function_of(value);
 		if (token->native == prelude_incumbent_token)
 			incumbent = token->realm;
 	}
@@ -7455,7 +7455,7 @@ prelude_media_query_array(
 			goto cleanup;
 		start = *end + 2U;
 	}
-	*result = array;
+	*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
 
 cleanup:
 	vm_heap_remove_root(realm->heap, &root);
@@ -8358,7 +8358,7 @@ prelude_view_transition_active(
 		return status;
 	used = 0;
 	if (vm_value_is_object(js_argument(args, count, 1))) {
-		list = js_argument(args, count, 1);
+		list = vm_value_cell(vm_object_of(js_argument(args, count, 1)));
 		status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 		if (status != 0)
 			return status;
@@ -8809,7 +8809,7 @@ prelude_css_animations(
 		if (status != 0)
 			goto cleanup;
 	}
-	*result = array;
+	*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
 
 cleanup:
 	wb_vector_release(&listed);
@@ -8909,7 +8909,7 @@ prelude_transition_change(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 3U || !vm_value_is_object(args[2]))
 		return 0;
-	out = args[2];
+	out = vm_value_cell(vm_object_of(args[2]));
 
 	/* The property's name, in ASCII. */
 	status = vm_to_string(realm, args[1], &string);
@@ -9828,7 +9828,7 @@ prelude_custom_tree(
 	argument = js_argument(args, count, 1);
 	name = vm_value_is_string(argument) ? (struct vm_string *)vm_value_as_cell(argument) : NULL;
 	argument = js_argument(args, count, 2);
-	roots_array = vm_value_is_object(argument) ? (struct vm_object *)vm_value_as_cell(argument) : NULL;
+	roots_array = vm_value_is_object(argument) ? vm_object_of(argument) : NULL;
 
 	/* Nothing to find for a name no element of the document waits for, when no shadow root is asked for or can be met. */
 	if (name != NULL && !dom_custom_waiting(root->document, name) && (roots_array == NULL || !root->document->shadow_attached))
@@ -10312,11 +10312,11 @@ prelude_paint_candidates(
 			continue;
 		status = bind_array_push_node(window, vm_object_of(array), items[index].node);
 		if (status == 0)
-			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_of(array)->length), vm_value_int32(items[index].kind), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length), vm_value_int32(items[index].kind), VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_of(array)->length), vm_value_number(items[index].size), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length), vm_value_number(items[index].size), VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_of(array)->length),
+			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length),
 			    items[index].url != NULL ? vm_value_cell(items[index].url) : VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
 	}
 	wb_vector_release(&list);

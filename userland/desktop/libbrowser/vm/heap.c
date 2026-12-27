@@ -163,6 +163,9 @@
 #define HEAP_BLIND_FIXED	0x2U
 #define HEAP_BLIND_STRING	0x4U
 #define HEAP_BLIND_ALL		(HEAP_BLIND_SCRIPT | HEAP_BLIND_FIXED | HEAP_BLIND_STRING)
+
+/* The value the test of replacing objects fills the slots and the elements of a replaced one with: a number no script is likely to use. */
+#define HEAP_STALE_FILL		vm_value_int32(0x5A5A5A5A)
 #endif
 
 /* Eight clean cards read as one word. */
@@ -265,6 +268,7 @@ static void heap_test_point(const struct vm_heap *heap);
 static void heap_test_stack(struct vm_heap *heap, const void *base);
 static void heap_test_thread(const struct vm_heap *heap);
 static void heap_refuse_move(void);
+static void heap_check_stales(struct vm_heap *heap);
 #endif
 static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
@@ -424,6 +428,11 @@ vm_heap_create(
 	/* A test program that names what goes with that test and not the test itself would test nothing. */
 	if (!created->move_stress)
 		heap_refuse_move();
+
+	/* The test of replacing objects, when the environment asks for it: every property and element added replaces the object. */
+	verify = getenv("VM_GC_GROW");
+	if (verify != NULL && verify[0] != '\0' && strcmp(verify, "0") != 0)
+		created->grow_always = 1;
 #endif
 
 	/* The young cells, which only the environment turns on, over the sizes the embedder sets (vm_heap_set_young): none (not set, or 0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
@@ -479,6 +488,11 @@ vm_heap_destroy(
 	/* A NULL heap is nothing to destroy. */
 	if (heap == NULL)
 		return;
+
+#if VM_GC_TEST_STACK
+	/* The last look at the replaced objects, whose cells are still there. */
+	heap_check_stales(heap);
+#endif
 
 #if HEAP_FAKE_FRAMES
 	/* The loops below read the poisoned places. */
@@ -606,6 +620,10 @@ vm_heap_set_stack_base(
  */
 #define HEAP_STALE_BYTES	(256U * 1024U)
 #define HEAP_STALE_CALLS	16U
+
+/* How many times stale objects are met before a collection is due for them: this many at least, and this many for each live cell. */
+#define HEAP_FOLLOWS_LEAST	65536U
+#define HEAP_FOLLOWS_PER_CELL	4U
 
 /*
  * Allocates a cell of size bytes of the given type, cleared to zero.
@@ -780,6 +798,39 @@ vm_heap_test_grow(
 	/* The new array: twice the room there is. */
 	heap->allocated_since += (held + 1U) * 2U * sizeof(vm_value);
 }
+
+/*
+ * Fills the slots and the elements of an object that is being replaced, in
+ * the test of replacing objects, with a value that shows who still reads them
+ * by their old address.  Who still writes there is found by the next look at
+ * them (heap_check_stales): when there are VM_TEST_STALES, at the start of
+ * the next collection, or as the heap goes.
+ */
+void
+vm_heap_fill_stale(
+	struct vm_heap *heap,
+	const struct vm_cell *cell,
+	vm_value *words,
+	size_t count)
+{
+	struct vm_test_stale *stale;
+	size_t word;
+
+	/* The ones filled before make place for it. */
+	if (heap->test_stale_count == VM_TEST_STALES)
+		heap_check_stales(heap);
+
+	/* All it had, now in the object that takes its place. */
+	for (word = 0; word < count; word++)
+		words[word] = HEAP_STALE_FILL;
+
+	/* Where to look. */
+	stale = &heap->test_stales[heap->test_stale_count];
+	stale->cell = cell;
+	stale->words = words;
+	stale->count = count;
+	heap->test_stale_count++;
+}
 #endif
 
 /*
@@ -827,6 +878,9 @@ vm_heap_collect(
 #if VM_GC_TEST_STACK
 	/* Nor in a stretch of code that said nothing would. */
 	heap_test_point(heap);
+
+	/* The replaced objects are looked at while their cells are still where they were. */
+	heap_check_stales(heap);
 #endif
 
 #if HEAP_FAKE_FRAMES
@@ -948,6 +1002,7 @@ heap_collect_end(
 	heap_collect_at(heap, due);
 	heap->allocated_since = 0;
 	heap->external_since = 0;
+	heap->stale_follows = 0;
 	heap->stack_stale = HEAP_STALE_CALLS;
 	heap->collections++;
 	heap_young_start(heap);
@@ -1018,6 +1073,25 @@ heap_due_bytes(
 
 	/* The count from one collection to the next. */
 	return due;
+}
+
+/*
+ * Counts a read or a write that met a stale object by a value no one has
+ * put right.  A collection puts right all of them, so one is due when as
+ * much was lost to them as it costs, taken to be some of them for each live
+ * cell; the next allocation makes it.
+ */
+void
+vm_heap_followed(
+	struct vm_heap *heap)
+{
+	/* Too few yet to pay for a collection. */
+	heap->stale_follows++;
+	if (heap->stale_follows < HEAP_FOLLOWS_LEAST || heap->stale_follows / HEAP_FOLLOWS_PER_CELL < heap->live_cells)
+		return;
+
+	/* The count starts again at the collection. */
+	heap_collect_at(heap, 1U);
 }
 
 /* Sets how many bytes are allocated from one collection to the next, which the allocations look at as well. */
@@ -4262,6 +4336,31 @@ heap_test_point(
 	abort();
 }
 
+/* Ends the program when the slots or the elements of a replaced object were written since they were filled (vm_heap_fill_stale), and forgets those it looked at. */
+static void
+heap_check_stales(
+	struct vm_heap *heap)
+{
+	const struct vm_test_stale *stale;
+	unsigned index;
+	size_t word;
+
+	/* Each one filled since the last look. */
+	for (index = 0; index < heap->test_stale_count; index++) {
+		stale = &heap->test_stales[index];
+		for (word = 0; word < stale->count; word++) {
+			/* As it was filled. */
+			if (stale->words[word] == HEAP_STALE_FILL)
+				continue;
+
+			/* The value went to an object no one reads any more. */
+			fprintf(stderr, "browser: gc: a replaced %s was written by its old address: value %zu of its %zu slots and elements\n", stale->cell->type->name, word, stale->count);
+			abort();
+		}
+	}
+	heap->test_stale_count = 0;
+}
+
 /*
  * Notes the thread the heap's tasks run on from now on, by the base of its
  * stack.  A base the heap had before is put back by the thread that ran the
@@ -6002,6 +6101,11 @@ heap_minor(
 	/* Only with young cells (or cards to keep for them), outside a collection, and not while the heap is lent. */
 	if (heap->pool_count == 0U || heap->head.owner_size == 0U || heap->collecting || heap->lent != 0U || vm_borrower)
 		return;
+
+#if VM_GC_TEST_STACK
+	/* The replaced objects are looked at while their cells are still where they were. */
+	heap_check_stales(heap);
+#endif
 
 #if HEAP_FAKE_FRAMES
 	/* The collector reads the poisoned places (a major collection that begins with this one has let go of them). */

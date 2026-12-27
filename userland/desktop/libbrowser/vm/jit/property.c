@@ -31,7 +31,7 @@
 static PORTABLE_ALWAYS_INLINE int property_is_object(const struct vm_cell *cell);
 static PORTABLE_ALWAYS_INLINE int property_read(const struct interpreter *run, vm_value value, const struct vm_inline_cache *cache, vm_value *result);
 static PORTABLE_NOINLINE int property_read_miss(struct interpreter *run, vm_value *regs);
-static PORTABLE_NOINLINE int property_write_miss(struct interpreter *run, const vm_value *regs);
+static PORTABLE_NOINLINE int property_write_miss(struct interpreter *run, vm_value *regs);
 static PORTABLE_NOINLINE int property_global_read_miss(struct interpreter *run, vm_value *regs);
 static PORTABLE_NOINLINE int property_global_write_miss(struct interpreter *run, const vm_value *regs);
 
@@ -326,7 +326,7 @@ property_read(
 		return 0;
 	holder = object;
 	for (level = 0; level < cache->depth; level++) {
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		if (holder != cache->objects[level] || holder->shape != cache->shapes[level + 1U])
 			return 0;
 		plain = vm_cache_plain(holder);
@@ -361,7 +361,7 @@ property_read_miss(
 	/* The read through the instruction's cache, which may call a getter. */
 	code = run->code;
 	words = &code->words[run->pc];
-	status = vm_get_cached(run->realm, code, run->pc, regs[words[2]], code->constants[words[3]], &run->slots[0]);
+	status = vm_get_cached(run->realm, code, run->pc, &regs[words[2]], code->constants[words[3]], &run->slots[0]);
 
 	/* The value leaves the run's slot, which keeps nothing alive afterwards. */
 	value = run->slots[0];
@@ -381,7 +381,7 @@ property_read_miss(
 static PORTABLE_NOINLINE int
 property_write_miss(
 	struct interpreter *run,
-	const vm_value *regs)
+	vm_value *regs)
 {
 	struct vm_code *code;
 	const uint32_t *words;
@@ -400,7 +400,7 @@ property_write_miss(
 		strict = 1;
 
 	/* The write through the instruction's cache, which may call a setter. */
-	status = vm_set_cached(run->realm, code, run->pc, regs[words[1]], code->constants[words[2]], regs[words[3]], strict);
+	status = vm_set_cached(run->realm, code, run->pc, &regs[words[1]], code->constants[words[2]], regs[words[3]], strict);
 	return status;
 }
 

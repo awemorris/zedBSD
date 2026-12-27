@@ -188,7 +188,7 @@ js_builtin_install_object(
 	if (found > 0)
 		is_object = vm_value_is_object(*property.value);
 	if (is_object)
-		realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING] = (struct vm_object *)vm_value_as_cell(*property.value);
+		realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING] = vm_object_of(*property.value);
 
 	/* Succeeded: Object is installed. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -307,7 +307,7 @@ object_construct(
 	/* new.target other than Object: an ordinary object from its prototype. */
 	constructor = js_builtin_callee(realm);
 	self = vm_value_cell(constructor);
-	if (realm->new_target != self) {
+	if (!vm_same_object(realm->new_target, self)) {
 		status = vm_construct_prototype(realm, realm->new_target, realm->object_prototype, &prototype);
 		if (status != 0)
 			return status;
@@ -395,13 +395,13 @@ object_assign(
 		if (status == 0) {
 			roots[1] = vm_value_as_cell(source);
 			wb_vector_clear(&keys);
-			status = object_own_keys(realm, (struct vm_object *)vm_value_as_cell(source), 1, &keys);
+			status = object_own_keys(realm, vm_object_of(source), 1, &keys);
 		}
 
 		/* Each own enumerable property, read and set (strictly: a refusal throws). */
 		for (item = 0; status == 0 && item < keys.count; item++) {
 			key = *(vm_value *)wb_vector_at(&keys, item);
-			status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(source), key, &attributes, &found);
+			status = vm_get_own_attributes(realm, vm_object_of(source), key, &attributes, &found);
 			if (status != 0)
 				break;
 
@@ -475,7 +475,7 @@ object_create(
 	/* An object is the prototype; null none. */
 	prototype = NULL;
 	if (is_object)
-		prototype = (struct vm_object *)vm_value_as_cell(proto);
+		prototype = vm_object_of(proto);
 
 	/* The object. */
 	made = vm_object_create(realm->heap, prototype);
@@ -593,12 +593,12 @@ object_define_all(
 	if (status != 0)
 		goto cleanup;
 	descriptors_traced = 1;
-	status = object_own_keys(realm, (struct vm_object *)vm_value_as_cell(properties), 1, &keys);
+	status = object_own_keys(realm, vm_object_of(properties), 1, &keys);
 
 	/* Convert every enumerable descriptor before any definition can change the target. */
 	for (item = 0; status == 0 && item < keys.count; item++) {
 		key = *(vm_value *)wb_vector_at(&keys, item);
-		status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(properties), key, &own, &found);
+		status = vm_get_own_property(realm, vm_object_of(properties), key, &own, &found);
 		if (status != 0)
 			break;
 
@@ -754,7 +754,7 @@ object_freeze(
 		return 0;
 
 	/* Every property read-only and fixed, and no new ones. */
-	status = object_set_integrity(realm, (struct vm_object *)vm_value_as_cell(value), OBJECT_FROZEN);
+	status = object_set_integrity(realm, vm_object_of(value), OBJECT_FROZEN);
 	if (status != 0)
 		return status;
 
@@ -802,7 +802,7 @@ object_get_own_property_descriptor(
 
 	/* The descriptor as an object, or undefined. */
 	*result = VM_VALUE_UNDEFINED;
-	status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+	status = vm_get_own_property(realm, vm_object_of(object), key, &descriptor, &found);
 	if (status != 0)
 		return status;
 
@@ -887,12 +887,12 @@ object_get_own_property_descriptors(
 	if (status != 0)
 		goto cleanup;
 	traced = 1;
-	status = object_own_keys(realm, (struct vm_object *)vm_value_as_cell(object), 1, &keys);
+	status = object_own_keys(realm, vm_object_of(object), 1, &keys);
 
 	/* Each still-existing own property contributes one independently rooted descriptor representation. */
 	for (item = 0; status == 0 && item < keys.count; item++) {
 		key = *(vm_value *)wb_vector_at(&keys, item);
-		status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+		status = vm_get_own_property(realm, vm_object_of(object), key, &descriptor, &found);
 		if (status != 0)
 			break;
 
@@ -974,7 +974,7 @@ object_get_own_property_names(
 	if (status != 0)
 		goto cleanup;
 	names_traced = 1;
-	status = object_own_keys(realm, (struct vm_object *)vm_value_as_cell(object), 0, &keys);
+	status = object_own_keys(realm, vm_object_of(object), 0, &keys);
 
 	/* Each as a string, in an array. */
 	for (item = 0; status == 0 && item < keys.count; item++) {
@@ -1051,7 +1051,7 @@ object_get_own_property_symbols(
 	if (status != 0)
 		goto cleanup;
 	symbols_traced = 1;
-	status = object_own_keys(realm, (struct vm_object *)vm_value_as_cell(object), 1, &keys);
+	status = object_own_keys(realm, vm_object_of(object), 1, &keys);
 
 	/* Only the symbols. */
 	for (item = 0; status == 0 && item < keys.count; item++) {
@@ -1105,7 +1105,7 @@ object_get_prototype_of(
 	status = vm_to_object(realm, js_argument(args, count, 0), &value);
 	if (status != 0)
 		return status;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	status = vm_get_prototype(realm, object, result);
 	if (status != 0)
 		return status;
@@ -1149,7 +1149,7 @@ object_has_own(
 		goto cleanup;
 
 	/* Ask the actual internal own-property method without invoking its value getter or making a value made later. */
-	status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
+	status = vm_get_own_attributes(realm, vm_object_of(object), key, &attributes, &found);
 	if (status != 0)
 		goto cleanup;
 
@@ -1211,7 +1211,7 @@ object_is_extensible(
 		return 0;
 
 	/* Proxy traps and ordinary policy report actual extensibility in the current realm. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	status = vm_is_extensible(realm, object, &extensible);
 	if (status != 0)
 		return status;
@@ -1245,7 +1245,7 @@ object_is_frozen(
 		return 0;
 
 	/* The actual integrity operation reports status separately from its Boolean. */
-	status = object_test_integrity(realm, (struct vm_object *)vm_value_as_cell(value), OBJECT_FROZEN, &frozen);
+	status = object_test_integrity(realm, vm_object_of(value), OBJECT_FROZEN, &frozen);
 	if (status != 0)
 		return status;
 
@@ -1278,7 +1278,7 @@ object_is_sealed(
 		return 0;
 
 	/* The actual integrity operation reports status separately from its Boolean. */
-	status = object_test_integrity(realm, (struct vm_object *)vm_value_as_cell(value), OBJECT_SEALED, &sealed);
+	status = object_test_integrity(realm, vm_object_of(value), OBJECT_SEALED, &sealed);
 	if (status != 0)
 		return status;
 
@@ -1334,7 +1334,7 @@ object_prevent_extensions(
 		return 0;
 
 	/* Native policy must permit the transition before any extensibility state changes. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	status = vm_prevent_extensions(realm, object, &done);
 	if (status != 0)
 		return status;
@@ -1372,7 +1372,7 @@ object_seal(
 		return 0;
 
 	/* Every property fixed, and no new ones. */
-	status = object_set_integrity(realm, (struct vm_object *)vm_value_as_cell(value), OBJECT_SEALED);
+	status = object_set_integrity(realm, vm_object_of(value), OBJECT_SEALED);
 	if (status != 0)
 		return status;
 
@@ -1422,8 +1422,8 @@ object_set_prototype_of(
 	/* The change must be allowed. */
 	prototype = NULL;
 	if (proto != VM_VALUE_NULL)
-		prototype = (struct vm_object *)vm_value_as_cell(proto);
-	status = vm_set_prototype(realm, (struct vm_object *)vm_value_as_cell(value), prototype, &done);
+		prototype = vm_object_of(proto);
+	status = vm_set_prototype(realm, vm_object_of(value), prototype, &done);
 	if (status != 0)
 		return status;
 	if (!done) {
@@ -1496,7 +1496,7 @@ object_has_own_property(
 		goto cleanup;
 
 	/* Ask the actual internal own-property method without invoking its value getter or making a value made later. */
-	status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
+	status = vm_get_own_attributes(realm, vm_object_of(object), key, &attributes, &found);
 	if (status != 0)
 		goto cleanup;
 
@@ -1561,7 +1561,7 @@ object_is_prototype_of(
 
 	/* Each actual prototype method decides the next link, including repeated links with changing traps. */
 	while (roots[1] != NULL) {
-		status = vm_get_prototype(realm, (struct vm_object *)roots[1], &prototype);
+		status = vm_get_prototype(realm, vm_object_of(vm_value_cell(roots[1])), &prototype);
 		if (status != 0)
 			goto cleanup;
 		if (prototype == VM_VALUE_NULL)
@@ -1569,7 +1569,7 @@ object_is_prototype_of(
 
 		/* Retain a freshly returned object before any later trap can collect it. */
 		roots[1] = vm_value_as_cell(prototype);
-		if (prototype == object) {
+		if (vm_same_object(prototype, object)) {
 			*result = VM_VALUE_TRUE;
 			break;
 		}
@@ -1633,7 +1633,7 @@ object_property_is_enumerable(
 		goto cleanup;
 
 	/* Ask the actual own property's attributes (a value made later is not made) before inspecting its enumerable flag. */
-	status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
+	status = vm_get_own_attributes(realm, vm_object_of(object), key, &attributes, &found);
 	if (status != 0)
 		goto cleanup;
 
@@ -1730,7 +1730,7 @@ object_to_string(
 		status = vm_to_object(realm, this_value, &value);
 		if (status != 0)
 			return status;
-		object = value;
+		object = vm_value_cell(vm_object_of(value));
 		roots[0] = vm_value_as_cell(object);
 		roots[1] = NULL;
 		roots[2] = NULL;
@@ -1850,7 +1850,7 @@ object_proto_get(
 		return status;
 
 	/* Query the actual internal prototype, including native Proxy traps. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	status = vm_get_prototype(realm, object, result);
 	if (status != 0)
 		return status;
@@ -1893,8 +1893,8 @@ object_proto_set(
 	/* The change must be allowed. */
 	prototype = NULL;
 	if (proto != VM_VALUE_NULL)
-		prototype = (struct vm_object *)vm_value_as_cell(proto);
-	status = vm_set_prototype(realm, (struct vm_object *)vm_value_as_cell(this_value), prototype, &done);
+		prototype = vm_object_of(proto);
+	status = vm_set_prototype(realm, vm_object_of(this_value), prototype, &done);
 	if (status != 0)
 		return status;
 	if (!done) {
@@ -2006,7 +2006,7 @@ object_require(
 	}
 
 	/* Succeeded: the object. */
-	*object = (struct vm_object *)vm_value_as_cell(value);
+	*object = vm_object_of(value);
 	return 0;
 }
 
@@ -2215,12 +2215,12 @@ object_list(
 	if (status != 0)
 		goto cleanup;
 	items_traced = 1;
-	status = object_own_keys(realm, (struct vm_object *)vm_value_as_cell(object), 0, &keys);
+	status = object_own_keys(realm, vm_object_of(object), 0, &keys);
 
 	/* Each one still there and enumerable. */
 	for (index = 0; status == 0 && index < keys.count; index++) {
 		key = *(vm_value *)wb_vector_at(&keys, index);
-		status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
+		status = vm_get_own_attributes(realm, vm_object_of(object), key, &attributes, &found);
 		if (status != 0)
 			break;
 
@@ -2309,6 +2309,9 @@ object_set_integrity(
 	size_t mark;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &descriptor.getter);
@@ -2342,7 +2345,7 @@ object_set_integrity(
 	}
 
 	/* A function's default name stays the default one (V8 changes no name's accessor for an integrity level). */
-	default_name = vm_object_of(object_value)->flags & VM_OBJECT_DEFAULT_NAME;
+	default_name = vm_object_now(vm_object_of(object_value))->flags & VM_OBJECT_DEFAULT_NAME;
 
 	/* Sealing defines configurable:false directly; only freezing first asks each key for its current descriptor. */
 	status = object_own_keys(realm, vm_object_of(object_value), 1, &keys);
@@ -2379,7 +2382,7 @@ object_set_integrity(
 
 cleanup:
 	/* The default name stays, whether every key was defined or not. */
-	vm_object_of(object_value)->flags |= default_name;
+	vm_object_now(vm_object_of(object_value))->flags |= default_name;
 
 	/* Neither copied keys nor the converted input object remain rooted after completion. */
 	if (traced)
@@ -2423,7 +2426,7 @@ object_test_integrity(
 
 	/* The original input and every copied key survive reentrant extent, key and descriptor traps. */
 	*holds = 0;
-	object_root = vm_value_as_cell(object_value);
+	object_root = &vm_object_now(vm_object_of(object_value))->cell;
 	status = vm_heap_add_root(realm->heap, &object_root);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
@@ -2551,7 +2554,7 @@ object_accessor_half(
 	}
 
 	/* The definition. */
-	status = object_define_or_throw(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor);
+	status = object_define_or_throw(realm, vm_object_of(object), key, &descriptor);
 	vm_heap_remove_root(realm->heap, &object_root);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
@@ -2619,7 +2622,7 @@ object_lookup_half(
 
 	/* The nearest actual own descriptor decides without invoking its accessor or reading another prototype. */
 	while (roots[1] != NULL) {
-		status = vm_get_own_property(realm, (struct vm_object *)roots[1], key, &descriptor, &found);
+		status = vm_get_own_property(realm, vm_object_of(vm_value_cell(roots[1])), key, &descriptor, &found);
 		if (status != 0)
 			goto cleanup;
 		if (found) {
@@ -2635,7 +2638,7 @@ object_lookup_half(
 		}
 
 		/* Only descriptor absence follows the actual prototype method. */
-		status = vm_get_prototype(realm, (struct vm_object *)roots[1], &prototype);
+		status = vm_get_prototype(realm, vm_object_of(vm_value_cell(roots[1])), &prototype);
 		if (status != 0)
 			goto cleanup;
 		if (prototype == VM_VALUE_NULL)
@@ -2668,6 +2671,9 @@ object_tag(
 	const struct vm_object *object)
 {
 	int callable;
+
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_const_object_now(object);
 
 	/* A function by being callable. */
 	callable = vm_value_is_callable(value);

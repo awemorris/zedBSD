@@ -643,7 +643,7 @@ encoding_decoder_of(
 	}
 
 	/* One the binding made. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -688,7 +688,7 @@ encoding_encoder_check(
 	}
 
 	/* One the binding made. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM) {
 		status = bind_throw_illegal(realm);
 		return status;

@@ -857,8 +857,7 @@ realm_fill(
 	if (error != 0)
 		goto cleanup;
 	object = vm_object_of(made);
-	object->prototype = realm->object_prototype;
-	vm_heap_barrier(heap, &object->cell, realm->object_prototype);
+	vm_object_put_prototype(heap, object, realm->object_prototype);
 	realm->function_prototype = object;
 
 	/* Array.prototype: an array whose prototype is Object.prototype. */
@@ -926,6 +925,9 @@ realm_create(
 	struct vm_realm **realm)
 {
 	struct vm_realm *made;
+	struct vm_object *global;
+	struct vm_object *anchor;
+	struct vm_object *prototype;
 	void *memory;
 	vm_value kept;
 	size_t mark;
@@ -1020,9 +1022,12 @@ realm_create(
 
 	/* Saved globals and bare prototype objects retain their child's lifetime. */
 	if (managed) {
-		vm_write(heap, made->global, &made->global->internal, vm_value_cell(made));
-		vm_write(heap, made->anchor, &made->anchor->internal, vm_value_cell(made));
-		vm_write(heap, made->object_prototype, &made->object_prototype->internal, vm_value_cell(made));
+		global = vm_object_now(made->global);
+		vm_write(heap, global, &global->internal, vm_value_cell(made));
+		anchor = vm_object_now(made->anchor);
+		vm_write(heap, anchor, &anchor->internal, vm_value_cell(made));
+		prototype = vm_object_now(made->object_prototype);
+		vm_write(heap, prototype, &prototype->internal, vm_value_cell(made));
 	}
 
 	/* Succeeded: the caller receives a fully initialized realm. */
@@ -1100,6 +1105,70 @@ realm_visit(
 	realm_trace(visitor->heap, context);
 }
 
+/* Puts right an object's named properties that have a stale object's value. */
+static void
+realm_follow_slots(
+	struct vm_heap *heap,
+	struct vm_object *object)
+{
+	vm_value *slots;
+	uint32_t count;
+	uint32_t index;
+
+	/* Each slot in use. */
+	slots = vm_object_slots(object);
+	count = vm_shape_slot_count(object->shape);
+	for (index = 0; index < count; index++) {
+		if (vm_value_is_stale(slots[index]))
+			vm_write(heap, object, &slots[index], vm_value_newest(slots[index]));
+	}
+}
+
+/*
+ * Puts right the realm's own references to objects that were replaced since
+ * they were stored: one that is stale stands for the object in use, but each
+ * use of it takes a step more.  The embedder calls it when it has made what
+ * scripts are to find; a collection does the same.
+ */
+void
+vm_realm_follow(
+	struct vm_realm *realm)
+{
+	uint32_t index;
+
+	/* The values the objects have of each other: the global object's names, and a prototype's constructor. */
+	if (realm->global != NULL)
+		realm_follow_slots(realm->heap, vm_object_now(realm->global));
+	for (index = 0; index < VM_INTRINSICS; index++) {
+		if (realm->intrinsics[index] != NULL)
+			realm_follow_slots(realm->heap, vm_object_now(realm->intrinsics[index]));
+	}
+
+	/* The prototypes the interpreter makes objects with. */
+	if (realm->object_prototype != NULL)
+		realm->object_prototype = vm_object_now(realm->object_prototype);
+	if (realm->function_prototype != NULL)
+		realm->function_prototype = vm_object_now(realm->function_prototype);
+	if (realm->array_prototype != NULL)
+		realm->array_prototype = vm_object_now(realm->array_prototype);
+
+	/* The other intrinsic objects. */
+	for (index = 0; index < VM_INTRINSICS; index++) {
+		if (realm->intrinsics[index] != NULL)
+			realm->intrinsics[index] = vm_object_now(realm->intrinsics[index]);
+	}
+
+	/* The global object, and what stands beside it. */
+	if (realm->global != NULL)
+		realm->global = vm_object_now(realm->global);
+	if (realm->shown != NULL)
+		realm->shown = vm_object_now(realm->shown);
+	if (realm->anchor != NULL)
+		realm->anchor = vm_object_now(realm->anchor);
+	if (realm->lexicals != NULL)
+		realm->lexicals = vm_object_now(realm->lexicals);
+}
+
 /* Marks a realm's objects and its exception. */
 static void
 realm_trace(
@@ -1110,9 +1179,12 @@ realm_trace(
 	uint32_t index;
 
 	/*
-	 * The intrinsic objects, where made, by value: they are made old and
-	 * never move, since C structures keep their addresses as well (the test
-	 * of moving moves them all the same, VM_HEAP_TRACE_FIELD).
+	 * The intrinsic objects, where made, by value: they are made old, and a
+	 * collection leaves them where they are, since C structures keep their
+	 * addresses as well (the test of moving moves them all the same).  One
+	 * that got more slots or elements than it had room for is in another
+	 * cell since then, which the field has from here on
+	 * (VM_HEAP_TRACE_FIELD); its old address leads there.
 	 */
 	realm = context;
 	if (realm->object_prototype != NULL)

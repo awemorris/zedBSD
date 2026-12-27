@@ -130,7 +130,7 @@ bind_image_bitmap_of(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	is_cell = vm_value_is_cell(object->internal);
 	if (object->kind != VM_KIND_PLATFORM || !is_cell)
 		return NULL;
