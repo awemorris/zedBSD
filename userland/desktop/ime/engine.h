@@ -149,7 +149,8 @@ struct ime_output {
  * cursor; content_type tells it what the field holds (the hints and the
  * purpose of text-input-v3); save writes what the engine has learned to
  * its file, away from the keys (the Wayland side calls it once no key has
- * come for a while); destroy writes what is still unsaved and frees the
+ * come for a while), and is NULL for an engine that learns nothing;
+ * destroy writes what is still unsaved and frees the
  * engine.  An engine with modes that are languages of their own to the
  * desktop (SKK's kana, katakana, Latin and wide Latin, WS154) gives the ID
  * and label of the mode it is in (mode), and takes a mode by its ID
