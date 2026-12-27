@@ -50,6 +50,7 @@ enum kl_mark_look {
 };
 
 void kl_mark_raster(unsigned layer, unsigned pixels, uint8_t *coverage, size_t stride);
+void kl_mark_raster_layers(unsigned pixels, uint8_t *const coverage[KL_MARK_LAYERS], size_t stride);
 
 /*
  * Reports the colour of a layer in a look, as 0xAARRGGBB (the alpha is the

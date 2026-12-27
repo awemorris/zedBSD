@@ -135,6 +135,24 @@ struct mark_frame {
 	float outline;
 };
 
+/*
+ * A sample point measured once for every layer: whether it is within the
+ * flower's reach (nothing else is set when it is not), its height and
+ * the square of its distance from the middle, the point turned back by the
+ * swirl, how far along the nearest petal and how deep in it that is, and
+ * whether the point is in the heart.
+ */
+struct mark_point {
+	int reached;
+	float y;
+	float squared;
+	float turned_x;
+	float turned_y;
+	float along;
+	float depth;
+	int in_heart;
+};
+
 static void mark_frame_init(struct mark_frame *frame, float unit);
 static void mark_unswirl(float x, float y, float *out_x, float *out_y);
 static void mark_nearest(const float axes[MARK_PETALS][2], float x, float y, float *along, float *across);
@@ -144,7 +162,8 @@ static float mark_petal_depth(float along, float across);
 static float mark_vein(const struct mark_frame *frame, float x, float y);
 static float mark_shade(const struct mark_frame *frame, float along, float depth);
 static float mark_rim(float depth);
-static float mark_sample(const struct mark_frame *frame, unsigned layer, float x, float y);
+static void mark_measure(const struct mark_frame *frame, float x, float y, struct mark_point *point);
+static float mark_weigh(const struct mark_frame *frame, unsigned layer, const struct mark_point *point);
 
 /*
  * Renders one layer of the mark into a square of coverage pixels a side
@@ -158,6 +177,7 @@ kl_mark_raster(
 	size_t stride)
 {
 	struct mark_frame frame;
+	struct mark_point point;
 	float unit;
 	float middle;
 	float x;
@@ -190,12 +210,72 @@ kl_mark_raster(
 				for (sx = 0; sx < MARK_SAMPLES; sx++) {
 					x = ((float)column + ((float)sx + 0.5f) / MARK_SAMPLES - middle) / unit;
 					y = ((float)row + ((float)sy + 0.5f) / MARK_SAMPLES - middle) / unit;
-					sum += mark_sample(&frame, layer, x, y);
+					mark_measure(&frame, x, y, &point);
+					sum += mark_weigh(&frame, layer, &point);
 				}
 			}
 
 			/* The pixel's coverage. */
 			coverage[(size_t)row * stride + column] = (uint8_t)(sum * 255.0f / (MARK_SAMPLES * MARK_SAMPLES) + 0.5f);
+		}
+	}
+}
+
+/*
+ * Renders every layer of the mark at a size, one square of coverage each
+ * (rows stride bytes apart), exactly as kl_mark_raster renders them one at
+ * a time.  The layers share the measuring of each sample, which is nearly
+ * all of the work.
+ */
+void
+kl_mark_raster_layers(
+	unsigned pixels,
+	uint8_t *const coverage[KL_MARK_LAYERS],
+	size_t stride)
+{
+	struct mark_frame frame;
+	struct mark_point point;
+	float sums[KL_MARK_LAYERS];
+	float unit;
+	float middle;
+	float x;
+	float y;
+	unsigned column;
+	unsigned layer;
+	unsigned row;
+	unsigned sx;
+	unsigned sy;
+
+	/* The flower's unit in pixels, the middle of the square and the frame at this size. */
+	unit = (float)pixels * MARK_SCALE;
+	middle = (float)pixels / 2.0f;
+	mark_frame_init(&frame, unit);
+
+	/* Each pixel: every layer's weight summed over its samples. */
+	for (row = 0; row < pixels; row++) {
+		for (column = 0; column < pixels; column++) {
+			for (layer = 0; layer < KL_MARK_LAYERS; layer++)
+				sums[layer] = 0.0f;
+			for (sy = 0; sy < MARK_SAMPLES; sy++) {
+				for (sx = 0; sx < MARK_SAMPLES; sx++) {
+					x = ((float)column + ((float)sx + 0.5f) / MARK_SAMPLES - middle) / unit;
+					y = ((float)row + ((float)sy + 0.5f) / MARK_SAMPLES - middle) / unit;
+					mark_measure(&frame, x, y, &point);
+					if (!point.reached)
+						continue;
+
+					/* The sample's weight in each layer; a small mark has no veins. */
+					for (layer = 0; layer < KL_MARK_LAYERS; layer++) {
+						if (layer == KL_MARK_VEIN && pixels < MARK_VEIN_PIXELS)
+							continue;
+						sums[layer] += mark_weigh(&frame, layer, &point);
+					}
+				}
+			}
+
+			/* The pixel's coverage in each layer. */
+			for (layer = 0; layer < KL_MARK_LAYERS; layer++)
+				coverage[layer][(size_t)row * stride + column] = (uint8_t)(sums[layer] * 255.0f / (MARK_SAMPLES * MARK_SAMPLES) + 0.5f);
 		}
 	}
 }
@@ -515,74 +595,84 @@ mark_rim(
 	return fade * fade;
 }
 
-/* Reports how much a layer weighs at one sample point (0 outside its shape). */
-static float
-mark_sample(
+/* Measures a sample point for the layers: where it is in the nearest petal and in the heart. */
+static void
+mark_measure(
 	const struct mark_frame *frame,
-	unsigned layer,
 	float x,
-	float y)
+	float y,
+	struct mark_point *point)
 {
-	float turned_x;
-	float turned_y;
-	float along;
 	float across;
-	float depth;
-	float squared;
-	float weight;
-	int in_heart;
 
 	/* Beyond the flower's reach nothing is drawn. */
-	squared = x * x + y * y;
-	if (squared > MARK_REACH_SQUARED)
-		return 0.0f;
+	point->reached = 0;
+	point->squared = x * x + y * y;
+	if (point->squared > MARK_REACH_SQUARED)
+		return;
+	point->reached = 1;
+	point->y = y;
 
 	/* The point turned back by the swirl, and how deep it is in the nearest petal. */
-	mark_unswirl(x, y, &turned_x, &turned_y);
-	mark_nearest(frame->petal, turned_x, turned_y, &along, &across);
-	depth = mark_petal_depth(along, across);
+	mark_unswirl(x, y, &point->turned_x, &point->turned_y);
+	mark_nearest(frame->petal, point->turned_x, point->turned_y, &point->along, &across);
+	point->depth = mark_petal_depth(point->along, across);
 
 	/* Whether the point is in the heart. */
-	in_heart = 0;
-	if (squared < MARK_HEART_RADIUS * MARK_HEART_RADIUS)
-		in_heart = 1;
+	point->in_heart = 0;
+	if (point->squared < MARK_HEART_RADIUS * MARK_HEART_RADIUS)
+		point->in_heart = 1;
+}
+
+/* Reports how much a layer weighs at a measured sample point (0 outside its shape). */
+static float
+mark_weigh(
+	const struct mark_frame *frame,
+	unsigned layer,
+	const struct mark_point *point)
+{
+	float weight;
+
+	/* Beyond the flower's reach nothing is drawn. */
+	if (!point->reached)
+		return 0.0f;
 
 	/* Weighs the point by the layer it is sampled for. */
 	switch (layer) {
 	case KL_MARK_PETAL:
 		/* The petals are even. */
-		if (depth < 0.0f)
+		if (point->depth < 0.0f)
 			return 0.0f;
 		return 1.0f;
 	case KL_MARK_PETAL_SHADE:
 		/* The shade towards the heart and along the outline. */
-		weight = mark_shade(frame, along, depth);
+		weight = mark_shade(frame, point->along, point->depth);
 		return weight;
 	case KL_MARK_HEART:
 		/* The heart is even. */
-		if (!in_heart)
+		if (!point->in_heart)
 			return 0.0f;
 		return 1.0f;
 	case KL_MARK_HEART_SHADE:
 		/* The heart's shade is faint in the middle and warm at its edge. */
-		if (!in_heart)
+		if (!point->in_heart)
 			return 0.0f;
-		return 0.1f + 0.9f * squared / (MARK_HEART_RADIUS * MARK_HEART_RADIUS);
+		return 0.1f + 0.9f * point->squared / (MARK_HEART_RADIUS * MARK_HEART_RADIUS);
 	case KL_MARK_VEIN:
 		/* The veins through the gaps, from inside the heart. */
-		weight = mark_vein(frame, turned_x, turned_y);
+		weight = mark_vein(frame, point->turned_x, point->turned_y);
 		return weight;
 	case KL_MARK_RIM:
 		/* The light just inside the petals' outline, not over the heart. */
-		if (in_heart)
+		if (point->in_heart)
 			return 0.0f;
-		weight = mark_rim(depth);
+		weight = mark_rim(point->depth);
 		return weight;
 	case KL_MARK_SHEEN:
 		/* The light over the upper part of the flower, fading downwards. */
-		if (depth < 0.0f && !in_heart)
+		if (point->depth < 0.0f && !point->in_heart)
 			return 0.0f;
-		weight = 1.0f - (y - MARK_SHEEN_TOP) / MARK_SHEEN_DEPTH;
+		weight = 1.0f - (point->y - MARK_SHEEN_TOP) / MARK_SHEEN_DEPTH;
 		if (weight < 0.0f)
 			return 0.0f;
 		return weight * weight;

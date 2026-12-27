@@ -66,6 +66,12 @@
 #define ICON_TILE_STRIPE_HALF	0.035f
 #define ICON_TILE_STRIPE_LIGHT	0.2f
 
+/*
+ * How many places of one colour the diagonal crosses: the first band, the
+ * middle one before, in and after its stripe, and the last band.
+ */
+#define ICON_TILE_PLACES	5U
+
 /* Degrees in a turn, and radians in a degree. */
 #define ICON_TURN		360.0f
 #define ICON_RADIANS		0.017453293f
@@ -711,6 +717,7 @@ static float icon_box_distance(float x, float y, float x0, float y0, float x1, f
 static float icon_triangle_distance(const struct icon_part *part, float x, float y);
 static float icon_clamp(float value);
 static void icon_tile_colour(const struct icon_bands *bands, unsigned pixels, unsigned column, unsigned row, float *colour);
+static int icon_tile_place(unsigned pixels, float x, float y);
 static void icon_channels(uint32_t rgb, float *channels);
 
 /*
@@ -819,6 +826,7 @@ kwl_icon_tile(
 {
 	static uint8_t picture[GLASS_ICON_TILE_MOST * GLASS_ICON_TILE_MOST];
 	const struct icon_bands *bands;
+	float solid[ICON_TILE_PLACES][3];
 	float colour[3];
 	float distance;
 	float radius;
@@ -833,6 +841,9 @@ kwl_icon_tile(
 	unsigned offset;
 	unsigned column;
 	unsigned row;
+	unsigned known;
+	int first;
+	int last;
 
 	/* The square starts transparent; only an application's picture at a size the buffer holds has a tile. */
 	for (row = 0; row < pixels; row++)
@@ -856,6 +867,7 @@ kwl_icon_tile(
 	/* Each pixel of the tile: its band colour, as much of it as the rounded square covers less the picture's cover. */
 	bands = &icon_app_bands[icon - GLASS_ICON_FIRST_APP];
 	radius = (float)pixels * GLASS_ICON_TILE_RADIUS;
+	known = 0U;
 	for (row = 0; row < pixels; row++) {
 		for (column = 0; column < pixels; column++) {
 			/* How much of the pixel the rounded square covers; outside it the pixel stays transparent. */
@@ -873,8 +885,25 @@ kwl_icon_tile(
 				cut = (float)picture[(row - offset) * picture_pixels + column - offset] / 255.0f;
 			alpha = shape * (1.0f - cut);
 
-			/* The bands' colour, premultiplied by what is left. */
-			icon_tile_colour(bands, pixels, column, row, colour);
+			/*
+			 * The bands' colour.  A pixel whose first and last
+			 * subsamples along the diagonal are in the same place
+			 * (its lower left and upper right ones) is one colour
+			 * throughout, worked out once a tile.
+			 */
+			first = icon_tile_place(pixels, (float)column + 0.5f / (float)ICON_TILE_SAMPLES, (float)row + ((float)ICON_TILE_SAMPLES - 0.5f) / (float)ICON_TILE_SAMPLES);
+			last = icon_tile_place(pixels, (float)column + ((float)ICON_TILE_SAMPLES - 0.5f) / (float)ICON_TILE_SAMPLES, (float)row + 0.5f / (float)ICON_TILE_SAMPLES);
+			if (first != last) {
+				icon_tile_colour(bands, pixels, column, row, colour);
+			} else {
+				if ((known & (1U << first)) == 0U) {
+					icon_tile_colour(bands, pixels, column, row, solid[first]);
+					known |= 1U << first;
+				}
+				memcpy(colour, solid[first], sizeof(colour));
+			}
+
+			/* Premultiplied by what is left. */
 			opacity = (uint32_t)(alpha * 255.0f + 0.5f);
 			red = (uint32_t)(colour[0] * alpha * 255.0f + 0.5f);
 			green = (uint32_t)(colour[1] * alpha * 255.0f + 0.5f);
@@ -1225,6 +1254,40 @@ icon_tile_colour(
 	/* The average. */
 	for (channel = 0; channel < 3U; channel++)
 		colour[channel] /= (float)(ICON_TILE_SAMPLES * ICON_TILE_SAMPLES);
+}
+
+/*
+ * Tells which place of one colour (0 to ICON_TILE_PLACES - 1, rising along
+ * the diagonal) a point of a tile is in, by the same measures as
+ * icon_tile_colour.
+ */
+static int
+icon_tile_place(
+	unsigned pixels,
+	float x,
+	float y)
+{
+	float along;
+	float stripe;
+	unsigned band;
+
+	/* The band. */
+	along = (x + ((float)pixels - y)) / (2.0f * (float)pixels);
+	band = (unsigned)(along * (float)ICON_TILE_BANDS);
+	if (band == 0U)
+		return 0;
+	if (band >= ICON_TILE_BANDS - 1U)
+		return 4;
+
+	/* The middle band's stripe, and the parts either side of it. */
+	stripe = fabsf(along - ICON_TILE_STRIPE);
+	if (stripe < ICON_TILE_STRIPE_HALF)
+		return 2;
+	if (along < ICON_TILE_STRIPE)
+		return 1;
+
+	/* Past the stripe. */
+	return 3;
 }
 
 /* Splits a colour (0xRRGGBB) into its red, green and blue, 0 to 1. */
