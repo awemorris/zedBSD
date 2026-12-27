@@ -5280,7 +5280,8 @@ flex_relay_cross_item(
 	    child->memo->epoch == tree->memo_epoch && child->memo->last->state == flex_memo_state(child) &&
 	    (((tree->sizing != 0 || tree->measuring != 0) && tree->in_columns == 0) || (!child->sized && !child->hollow)) &&
 	    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE ?
-	    child->width == item->size && flex_table_definite_free(child, 0) : flex_definite_free(child, 0, 0));
+	    child->width == item->size && child->style->max_height.unit == CSS_UNIT_NONE && flex_table_definite_free(child, 0) :
+	    flex_definite_free(child, 0, 0));
 	memset(&before, 0, sizeof(before));
 	if (same) {
 		if (!layout_memo_verifying()) {
