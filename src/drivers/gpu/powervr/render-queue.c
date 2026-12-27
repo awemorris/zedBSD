@@ -1281,16 +1281,28 @@ powervr_render_quarantine(
 /*
  * Has the core drop what its MMU cached of every table, and arms the
  * device's quarantine when the firmware did not do it: from then on no
- * buffer is freed until a reset.  The core's lock is held, so ending the
- * sessions' callbacks is left to the service.
+ * buffer is freed until a reset.  A device already in quarantine answers
+ * EIO without asking the firmware, which may not answer.  The core's lock
+ * is held, so ending the sessions' callbacks is left to the service.
  */
 int
 powervr_render_mmu_flush(
 	struct powervr_render *render)
 {
 	unsigned long enabled;
+	unsigned faulted;
 	unsigned first;
 	int error;
+
+	/* In quarantine nothing is freed, so there is nothing to wait for. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	faulted = render->faulted;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	if (faulted)
+		return EIO;
 
 	/* Has the firmware drop the cached entries, and waits for it. */
 	error = powervr_command_mmu_flush(render->core);
