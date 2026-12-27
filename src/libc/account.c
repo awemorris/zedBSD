@@ -1417,3 +1417,28 @@ shadow_expire(
 	day = strtol(text, NULL, 10);
 	return day;
 }
+
+void __account_fork_lock(void);
+void __account_fork_unlock(void);
+
+/*
+ * Acquires the account database cursor mutex before fork().
+ */
+void
+__account_fork_lock(
+	void)
+{
+	/* Holds account_lock across fork() before environment_lock and heap_lock. */
+	(void)pthread_mutex_lock(&account_lock);
+}
+
+/*
+ * Releases the account database cursor mutex after fork().
+ */
+void
+__account_fork_unlock(
+	void)
+{
+	/* Gives account_lock back in both parent and child. */
+	(void)pthread_mutex_unlock(&account_lock);
+}

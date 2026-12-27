@@ -51,9 +51,12 @@ extern void __random48_fork_lock(void) __attribute__((weak));
 extern void __random48_fork_unlock(void) __attribute__((weak));
 extern void __locale_fork_lock(void) __attribute__((weak));
 extern void __locale_fork_unlock(void) __attribute__((weak));
+static void __locale_db_fork_lock(void) { }
+static void __locale_db_fork_unlock(void) { }
 extern void __resolver_fork_lock(void) __attribute__((weak));
 extern void __resolver_fork_unlock(void) __attribute__((weak));
 extern void __resolver_fork_child(void) __attribute__((weak));
+static void __syslog_fork_child(void) { }
 
 unsigned __libc_threads_created(void);
 
