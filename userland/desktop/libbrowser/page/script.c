@@ -4824,6 +4824,8 @@ script_node_removed(
 	page = (struct page *)context;
 	if (page == NULL || node == NULL)
 		return;
+	if (node->parent != NULL && node->parent->type == DOM_ELEMENT && dom_is_connected(node))
+		(void)page_sheets_style_changed(page, (struct dom_element *)node->parent);
 	page_focus_node_removed(page, node);
 }
 
@@ -4887,6 +4889,14 @@ script_node_inserted(
 		return 0;
 
 	/* A node inserted into a script element prepares that script first: its children changed. */
+	if (node->parent != NULL && node->parent->type == DOM_ELEMENT) {
+		error = page_sheets_style_changed(page, (struct dom_element *)node->parent);
+		if (error != 0)
+			return error;
+	}
+	error = page_sheets_style_inserted(page, node);
+	if (error != 0)
+		return error;
 	script = 0;
 	if (node->parent != NULL)
 		script = script_element_node(node->parent);

@@ -2751,6 +2751,110 @@ sheets_collect_frame_links(
 	return 0;
 }
 
+/* Tells whether a style element's text contains an ASCII case-insensitive "@import". */
+static int
+sheets_style_has_import(
+	struct dom_element *element)
+{
+	static const char needle[] = "@import";
+	struct wb_units units;
+	size_t index;
+	size_t match;
+	uint16_t ch;
+	int found;
+
+	wb_units_init(&units);
+	if (bind_style_sheet_source(element, &units) != 0) {
+		wb_units_release(&units);
+		return 0;
+	}
+	found = 0;
+	match = 0;
+	for (index = 0; index < units.length; index++) {
+		ch = units.data[index];
+		if (ch >= 'A' && ch <= 'Z')
+			ch = (uint16_t)(ch - 'A' + 'a');
+		if (ch == (uint16_t)(unsigned char)needle[match]) {
+			match++;
+			if (match == sizeof(needle) - 1U) {
+				found = 1;
+				break;
+			}
+		} else {
+			match = (ch == '@') ? 1U : 0U;
+		}
+	}
+	wb_units_release(&units);
+	return found;
+}
+
+/* Tells whether a node is an HTML or SVG <style> element. */
+static int
+sheets_is_style_element(
+	const struct dom_node *node)
+{
+	return dom_element_is(node, DOM_NS_HTML, DOM_TAG_STYLE) ||
+	    (dom_element_is(node, DOM_NS_SVG, DOM_TAG_STYLE) &&
+	    vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "style"));
+}
+
+/*
+ * Queues a load event for a connected <style> element whose children changed
+ * or which was just inserted (HTML update a style block).  Sheets with @import
+ * wait for sheets_put_style so load/error fires once their imports settle.
+ */
+int
+page_sheets_style_changed(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct page_link_event event;
+	int error;
+
+	if (page == NULL || element == NULL || !sheets_is_style_element(&element->node))
+		return 0;
+	if (!bind_style_type_css(element))
+		return 0;
+	if (sheets_style_has_import(element)) {
+		element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+		return 0;
+	}
+	event.element = element;
+	event.failed = 0;
+	element->node.flags |= DOM_NODE_LINK_LOADED;
+	error = wb_vector_push(&page->link_events, &event);
+	return error;
+}
+
+/* Queues load events for connected <style> elements in a newly inserted subtree. */
+int
+page_sheets_style_inserted(
+	struct page *page,
+	struct dom_node *root)
+{
+	struct dom_node *node;
+	int error;
+
+	if (page == NULL || root == NULL)
+		return 0;
+	node = root;
+	while (node != NULL) {
+		if (sheets_is_style_element(node)) {
+			error = page_sheets_style_changed(page, (struct dom_element *)node);
+			if (error != 0)
+				return error;
+		}
+		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+	return 0;
+}
+
 int
 page_sheets_fire_links(
 	struct page *page)
@@ -2758,6 +2862,8 @@ page_sheets_fire_links(
 	struct page_link_event *events;
 	struct page_link_event event;
 	size_t count;
+	size_t skip;
+	int loading;
 	int canceled;
 	int error;
 
@@ -2775,20 +2881,28 @@ page_sheets_fire_links(
 	if (count == 0)
 		return 0;
 
+	/* Preload links do not block parsing scripts; defer their events until parsing finishes. */
+	loading = page->window != NULL && strcmp(page->window->ready_state, "loading") == 0;
+
 	/*
 	 * The events that wait now, each taken out of the page just before it is fired: the ones after it stay there, where
 	 * the page keeps their elements alive (a handler may take them out of the document), and the ones a handler's
 	 * styling adds go behind them, for the next time.
 	 */
+	skip = 0;
 	error = 0;
-	while (count > 0 && page->link_events.count > 0 && error == 0) {
+	while (count > 0 && skip < page->link_events.count && error == 0) {
 		struct bind_window *target_window;
 
 		events = page->link_events.items;
-		event = events[0];
-		page->link_events.count--;
-		memmove(events, events + 1, page->link_events.count * sizeof(*events));
+		event = events[skip];
 		count--;
+		if (loading && sheets_is_style_preload(event.element)) {
+			skip++;
+			continue;
+		}
+		page->link_events.count--;
+		memmove(events + skip, events + skip + 1, (page->link_events.count - skip) * sizeof(*events));
 		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
 		    ? event.element->node.document->view : page->window;
 		if (target_window == NULL || target_window->detached)

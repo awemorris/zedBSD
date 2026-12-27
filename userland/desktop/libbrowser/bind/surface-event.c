@@ -975,6 +975,22 @@ surface_event_default(
 	return 0;
 }
 
+/* Returns the DOM node stored in a surface event's source attribute (ToggleEvent, CommandEvent), or NULL. */
+struct dom_node *
+bind_surface_event_source(
+	const struct bind_event *event)
+{
+	uint32_t slot;
+	int status;
+
+	if (event == NULL || event->surface_interface == 0U)
+		return NULL;
+	status = surface_event_named(event->surface_interface - 1U, "source", &slot);
+	if (status != 0 || slot >= BIND_EVENT_SURFACE_SLOTS)
+		return NULL;
+	return bind_node_of(event->surface_value[slot]);
+}
+
 /*
  * Retargets the element a value holds against the event's currentTarget
  * (HTML's source getter), so that a node in a shadow tree is not shown to a

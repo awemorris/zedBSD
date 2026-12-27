@@ -1632,6 +1632,9 @@ bind_event_construct_prototype(
 	struct vm_cell *event_root;
 	struct vm_object *event_object;
 	struct vm_object *subclass;
+	struct vm_object *target;
+	struct vm_function *fn;
+	struct vm_realm *target_realm;
 	vm_value init;
 	vm_value value;
 	int present;
@@ -1665,10 +1668,26 @@ bind_event_construct_prototype(
 	if (status != 0)
 		return status;
 
-	/* A class that extends the interface gets its own prototype (new.target's). */
+	/*
+	 * A class that extends the interface gets its own prototype (new.target's).  When that is not an object and new.target is
+	 * of another realm, the fallback is that realm's Object.prototype: this follows what browsers in wide use do, not the
+	 * text of Web IDL, which names the interface's prototype in that realm.
+	 */
 	event_object = (struct vm_object *)vm_value_as_cell(*result);
 	if (fallback == NULL)
 		fallback = event_object->prototype;
+	if (vm_value_is_object(realm->new_target)) {
+		target = vm_object_of(realm->new_target);
+		if (target->kind == VM_KIND_FUNCTION) {
+			fn = (struct vm_function *)target;
+			while (vm_value_is_object(fn->bound_target) &&
+			    vm_object_of(fn->bound_target)->kind == VM_KIND_FUNCTION)
+				fn = (struct vm_function *)vm_object_of(fn->bound_target);
+			target_realm = fn->realm;
+			if (target_realm != NULL && target_realm != realm && target_realm->object_prototype != NULL)
+				fallback = target_realm->object_prototype;
+		}
+	}
 	status = vm_construct_prototype(realm, realm->new_target, fallback, &subclass);
 	if (status != 0)
 		goto cleanup;
@@ -5321,6 +5340,7 @@ event_build_path(
 	struct dom_node *origin;
 	struct dom_node *current;
 	struct dom_node *related;
+	struct dom_node *source;
 	struct dom_node *parent;
 	uint32_t length;
 	int is_load;
@@ -5345,13 +5365,16 @@ event_build_path(
 	}
 
 	/* The ancestors, nearest first. */
+	source = bind_surface_event_source(event);
 	node = origin;
 	current = origin;
 	length = 1;
 	for (parent = dom_event_parent(node, origin, event->composed); parent != NULL && length < EVENT_PATH_MAX; parent = dom_event_parent(node, origin, event->composed)) {
-		/* Out of the tree of the target, a node that is the relatedTarget ends the path. */
+		/* Out of the tree of the target, a node that is the relatedTarget (or retargeted source) ends the path. */
 		if (!dom_shadow_including_ancestor(dom_tree_root(current), parent)) {
 			if (related != NULL && dom_retarget(related, parent) == parent)
+				break;
+			if (source != NULL && dom_retarget(source, parent) == parent)
 				break;
 			current = parent;
 		}

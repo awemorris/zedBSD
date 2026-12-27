@@ -1649,6 +1649,8 @@ int page_scripts_unfinished(const struct page *page);
 /* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came (script.c). */
 void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
+int page_sheets_style_changed(struct page *page, struct dom_element *element);
+int page_sheets_style_inserted(struct page *page, struct dom_node *root);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 /* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */
@@ -1879,6 +1881,7 @@ int page_text_release(struct page *page, const struct page_pointer *pointer);
 void page_text_forget(struct page *page);
 int page_caret_to_end(struct page *page);
 int page_text_enter(struct page *page);
+void page_textarea_reveal(struct page *page, struct dom_element *element);
 int page_paint_caret(struct page *page);
 int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);

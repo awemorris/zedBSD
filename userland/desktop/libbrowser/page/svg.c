@@ -5585,16 +5585,29 @@ svg_style_apply(
 		cursor = value;
 		while (svg_is_space(*cursor))
 			cursor++;
-		if (strncmp(cursor, "bolder", 6) == 0 && svg_at_end(cursor + 6))
-			style->font_weight = style->font_weight < 600 ? 700 : 900;
-		else if (strncmp(cursor, "bold", 4) == 0 && svg_at_end(cursor + 4))
+		if (strncmp(cursor, "bolder", 6) == 0 && svg_at_end(cursor + 6)) {
+			if (style->font_weight < 350)
+				style->font_weight = 400;
+			else if (style->font_weight < 550)
+				style->font_weight = 700;
+			else if (style->font_weight < 750)
+				style->font_weight = 900;
+		} else if (strncmp(cursor, "bold", 4) == 0 && svg_at_end(cursor + 4)) {
 			style->font_weight = 700;
-		else if (strncmp(cursor, "normal", 6) == 0 && svg_at_end(cursor + 6))
+		} else if (strncmp(cursor, "normal", 6) == 0 && svg_at_end(cursor + 6)) {
 			style->font_weight = 400;
-		else if (strncmp(cursor, "lighter", 7) == 0 && svg_at_end(cursor + 7))
-			style->font_weight = style->font_weight > 500 ? 400 : 100;
-		else if (svg_lone_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f && svg_at_end(cursor))
+		} else if (strncmp(cursor, "lighter", 7) == 0 && svg_at_end(cursor + 7)) {
+			if (style->font_weight < 100)
+				;
+			else if (style->font_weight < 550)
+				style->font_weight = 100;
+			else if (style->font_weight < 750)
+				style->font_weight = 400;
+			else
+				style->font_weight = 700;
+		} else if (svg_lone_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f && svg_at_end(cursor)) {
 			style->font_weight = (int)number;
+		}
 	} else if (strcmp(name, "font-family") == 0) {
 		svg_family_parse(value, &style->monospace);
 	} else if (strcmp(name, "text-anchor") == 0) {
