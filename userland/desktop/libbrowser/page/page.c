@@ -173,6 +173,7 @@ struct page_tree_args {
 
 /* A frame's document whose styles are to be made current with its engine (page_child_restyle_work). */
 struct page_child_restyle_args {
+	struct page *page;
 	struct css_engine *engine;
 	struct dom_document *document;
 	int restyled;
@@ -350,6 +351,7 @@ static int page_containers_order(const void *left, const void *right);
 static struct css_container_size *page_containers_find(struct page *page, const struct dom_element *element);
 static void page_containers_drop(struct page *page, const struct dom_node *node);
 static int page_container_size(void *context, const struct dom_element *container, float *width, float *height);
+static float page_zero_width(void *context, const struct dom_document *document, const struct css_zero_font *font);
 static int page_container_size_in(void *context, const struct dom_element *container, float *width, float *height);
 static int page_containers_moved(const struct css_engine *engine, const struct layout_tree *tree);
 static int page_text_of(const struct dom_node *node, struct wb_units *units);
@@ -4105,6 +4107,7 @@ page_layout_work(
 	int aimed;
 	int missed;
 	int settled;
+	int forgot;
 	int pass;
 	int error;
 
@@ -4114,6 +4117,11 @@ page_layout_work(
 	error = page_fonts_install(page);
 	if (error != 0)
 		return error;
+
+	/* A ch whose font changed makes every style stale: the boxes of the last layout are not taken then. */
+	forgot = page_zero_refresh(page, page->css, page->document);
+	if (forgot)
+		page->restyled = 0;
 
 	/* Builds and lays out the box tree, the images found by their elements (the ones there are now), with the styles gathered last. */
 	previous = page_layout_previous(page);
@@ -4296,6 +4304,10 @@ page_restyle_work(
 	page = argument;
 	css_engine_set_container_lookup(page->css, page_container_size, page);
 	page_update_color_scheme(page);
+
+	/* The web fonts that arrived are opened first, so that a ch is measured with them (a failure is tried again in the layout). */
+	(void)page_fonts_open(page);
+	(void)page_zero_refresh(page, page->css, page->document);
 	if (layout_restyle(page->css, page->document) == 0) {
 		page->restyled = 1;
 		page->cache.restyles++;
@@ -4315,6 +4327,7 @@ page_child_restyle_work(
 
 	args = argument;
 	layout_serial_enter();
+	(void)page_zero_refresh(args->page, args->engine, args->document);
 	args->restyled = layout_restyle(args->engine, args->document) == 0;
 	layout_serial_leave();
 	return 0;
@@ -4334,6 +4347,7 @@ page_lend_child_restyle(
 	int64_t started;
 	int error;
 
+	args.page = page;
 	args.engine = engine;
 	args.document = document;
 	args.restyled = 0;
@@ -4746,6 +4760,7 @@ page_engine_fresh(
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_base_zoom(page->css, (float)page->device_scale);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
+		css_engine_set_zero_lookup(page->css, page_zero_width, page);
 		css_engine_set_element_url_resolver(page->css, page_style_url, page);
 		css_engine_set_motions(page->css, page->motions);
 
@@ -5276,6 +5291,7 @@ page_tree_work(
 	struct page_tree_args *args;
 	struct wb_vector sizes;
 	uint64_t serial;
+	int forgot;
 	int error;
 
 	/* The tree, with the page's text, images and frames: on one thread, as the verify of the parallel layout leaves the trees of frames and of geometry out. */
@@ -5283,6 +5299,11 @@ page_tree_work(
 	wb_vector_init(&sizes, sizeof(struct css_container_size));
 	serial = css_engine_serial(args->engine);
 	layout_serial_enter();
+
+	/* A ch whose font changed makes every style stale: none of the previous tree's boxes is taken then. */
+	forgot = page_zero_refresh(args->page, args->engine, args->document);
+	if (forgot)
+		args->previous = NULL;
 	error = layout_build_reusing(args->tree, args->previous, args->cached, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url,
 	    args->page, args->width, args->height, args->scroll_x, args->scroll_y, args->transition, PAGE_FRAME_REUSE_SLACK);
 
@@ -8308,6 +8329,61 @@ page_container_size(
 	return 1;
 }
 
+/*
+ * Measures the digit 0 of a font of a document's for the ch unit (the
+ * context is the page); negative while the page's fonts are not open.
+ */
+static float
+page_zero_width(
+	void *context,
+	const struct dom_document *document,
+	const struct css_zero_font *font)
+{
+	struct page *page;
+	float width;
+
+	/* No text to ask. */
+	page = context;
+	if (!page->text_open)
+		return -1.0f;
+
+	/* The font the text would be drawn with. */
+	width = layout_zero_width(&page->text, document->font_scope, font);
+
+	/* Succeeded: the width of its 0. */
+	return width;
+}
+
+/*
+ * Gives a style engine of a document's how the digit 0 is measured, and
+ * forgets the styles it keeps when a font that arrived changed a width of it
+ * (context is the page; the style thread calls it).  Returns 1 when the styles
+ * were forgotten, else 0.
+ */
+int
+page_zero_refresh(
+	void *context,
+	struct css_engine *engine,
+	struct dom_document *document)
+{
+	struct page *page;
+	uint64_t serial;
+	int forgot;
+
+	/* The serial of the faces the text has (0 while it is closed: its serial is never 0). */
+	page = context;
+	serial = 0U;
+	if (page->text_open)
+		serial = text_select_serial(&page->text);
+
+	/* The engine measures the widths it keeps again when they moved. */
+	css_engine_set_zero_lookup(engine, page_zero_width, page);
+	forgot = css_engine_zero_refresh(engine, document, serial);
+
+	/* Succeeded: whether the styles were forgotten. */
+	return forgot;
+}
+
 /* Finds a query container's content box size in a tree (the context); 0 when the tree does not have the container. */
 static int
 page_container_size_in(
@@ -10533,6 +10609,7 @@ page_gather_styles(
 	page_update_color_scheme(page);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);
+	css_engine_set_zero_lookup(page->css, page_zero_width, page);
 	page_viewport_engine(page);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
 	css_engine_set_marks(page->css, 1);

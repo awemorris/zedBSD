@@ -772,6 +772,27 @@ page_fonts_install(
 }
 
 /*
+ * Opens the fonts that arrived in the page's text system, as
+ * page_fonts_install does, but without saying that a layout has them: the
+ * styles are computed from them before the layout that follows.  Returns 0,
+ * or ENOMEM (it is tried again at the next install).
+ */
+int
+page_fonts_open(
+	struct page *page)
+{
+	int error;
+
+	/* The faces declared and the fonts that arrived opened. */
+	error = fonts_open_arrived(page, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the fonts are open. */
+	return 0;
+}
+
+/*
  * Declares the faces the text system does not know yet (when told to) and
  * opens the fonts that arrived, without saying that the layout has them
  * (page_fonts_install does, for the layout it comes before).  0, or ENOMEM.

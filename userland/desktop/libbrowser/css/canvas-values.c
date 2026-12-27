@@ -882,6 +882,7 @@ canvas_filter_pixels(
 		unit = (double)rem;
 		break;
 	case CSS_DUNIT_EX:
+	case CSS_DUNIT_CH:
 		unit = (double)em * (double)CSS_FONT_EX_RATIO;
 		break;
 	case CSS_DUNIT_REX:

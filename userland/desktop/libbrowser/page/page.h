@@ -1539,6 +1539,8 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, struct layout_tree *previous, int cached, uint64_t *serial,
     int *took);
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
+/* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
+int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
 void page_svg_references_mark(struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
@@ -1731,6 +1733,8 @@ void page_fonts_init(struct page *page);
 int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
+/* Opens the fonts that arrived without saying that a layout has them. */
+int page_fonts_open(struct page *page);
 /* Marks live elements affected by queued web font changes using the previous layout tree, returning how many queued entries were processed. */
 size_t page_fonts_mark_changed(struct page *page, const struct layout_tree *tree);
 /* Consumes the first count queued web font changes once a layout succeeds. */
@@ -2129,7 +2133,7 @@ uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 int page_paint_candidates(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
-int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
 int page_position_at(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);

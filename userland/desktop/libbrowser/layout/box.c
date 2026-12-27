@@ -91,6 +91,7 @@ static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generat
 static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
+static int box_style_counts(const struct css_style *style);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
 static int box_build_child(struct layout_tree *tree, struct css_engine *css, struct dom_node *child, const struct css_style *style, struct layout_box *box, int depth);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
@@ -222,7 +223,7 @@ box_tree_open(
 	tree->unskip = (unsigned char)unskip;
 	tree->trace = layout_trace_enabled();
 	tree->construct_profile = layout_profile_on();
-	if (previous != NULL && !css_engine_orders_content(css))
+	if (previous != NULL)
 		(void)layout_reuse_open(tree, previous, slack);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
 }
@@ -2158,6 +2159,54 @@ layout_round_holds(
 }
 
 /*
+ * Measures the width in pixels of the digit 0 of the font a ch is measured
+ * with, picked as layout_font_of picks the font text is drawn with (the
+ * first family's face, the faces it falls back on, and the face a character
+ * is found in).  Negative when the text cannot tell.
+ */
+float
+layout_zero_width(
+	struct text_system *text,
+	uint32_t scope,
+	const struct css_zero_font *font)
+{
+	const void *families[CSS_FAMILIES_MAX];
+	struct text_font picked;
+	struct text_glyph glyph;
+	int monospace;
+	int index;
+	int error;
+
+	/* The monospace family uses the monospace face. */
+	monospace = 0;
+	if (font->generic_family == CSS_FAMILY_MONOSPACE)
+		monospace = 1;
+	text_select_font(text, monospace, font->size, font->weight, &picked);
+
+	/* A language that chooses the forms of the kanji chooses them here too. */
+	if (font->language != CSS_LANGUAGE_DEFAULT)
+		picked.japanese = font->language == CSS_LANGUAGE_JAPANESE;
+
+	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
+	if (text_family_count(text) != 0) {
+		for (index = 0; index < font->family_count; index++) {
+			families[index] = font->families[index];
+			if (((font->family_generics >> index) & 1U) != 0)
+				families[index] = NULL;
+		}
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, &picked, NULL);
+	}
+
+	/* The advance of the 0, in the units layout places it with. */
+	error = text_glyph(text, &picked, 0x30U, 0, &glyph);
+	if (error != 0)
+		return -1.0f;
+
+	/* Succeeded: the width in pixels. */
+	return (float)glyph.advance_units / 64.0f;
+}
+
+/*
  * Sets whether a font selected for a style takes the Japanese forms of the
  * kanji: by the language the style declares, else as the text system chose.
  */
@@ -2792,6 +2841,8 @@ box_build_element(
 	int list_value;
 	size_t saved_counter_floor;
 	int saved_quote_depth;
+	int saved_ordered;
+	int sets_counter;
 	int scoped_style;
 	int atomic;
 	int kind;
@@ -2820,12 +2871,17 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_REUSE, started);
 		if (box != NULL) {
 			/*
-			 * Its own counters are set, and a list's count is where its items left it; those below it end in it
-			 * (box_counters_apply stops taking from a tree where they do not).
+			 * Its own counters are set, and a list's count is where its items left it; those below it end in it (where
+			 * they do not, the box is marked as ordered and not taken).
 			 */
 			box_counters_apply(tree, element, box->style, depth);
 			box_list_end_give(tree, element, box, depth);
 			box_counters_leave(tree, depth);
+
+			/* The counter properties it just set again are of this box alone, but what holds it must be built to set them. */
+			sets_counter = box_style_counts(box->style);
+			if (sets_counter != 0)
+				tree->ordered_content = 1;
 
 			/* The marker it carried is that of the list item it was in, which may have none now, or give it to another block. */
 			box_marker_drop(box);
@@ -2857,6 +2913,10 @@ box_build_element(
 		return error;
 	}
 
+	/* Tells whether this element's part of the tree reads or sets a counter apart from what the rest does. */
+	saved_ordered = tree->ordered_content;
+	tree->ordered_content = 0;
+
 	/* The element's counters are set, in the order of the document, before anything of it or inside it. */
 	box_counters_apply(tree, element, style, depth);
 	list_value = tree->list_value;
@@ -2868,6 +2928,13 @@ box_build_element(
 		if (!is_iframe && !is_loaded_object)
 			error = box_build_contents(tree, css, element, style, parent, depth);
 		box_counters_leave(tree, depth);
+
+		/* What holds the element counts its part, with its own counter properties. */
+		sets_counter = box_style_counts(style);
+		if (saved_ordered != 0 || sets_counter != 0)
+			tree->ordered_content = 1;
+
+		/* Reports whether the element's boxes were built. */
 		free(style);
 		return error;
 	}
@@ -3170,6 +3237,17 @@ done:
 	}
 	if (error == 0 && box != NULL)
 		box_list_end_take(tree, element, box, depth);
+
+	/* The box keeps whether its own part read or set a counter or a quote (its own counter properties are set again when it is taken). */
+	if (box != NULL)
+		box->ordered = tree->ordered_content;
+
+	/* What holds the element counts its part, with its own counter properties. */
+	sets_counter = box_style_counts(style);
+	if (saved_ordered != 0 || sets_counter != 0)
+		tree->ordered_content = 1;
+
+	/* A list item's number is its own again. */
 	if (style->display == CSS_DISPLAY_LIST_ITEM)
 		tree->list_value = list_value;
 
@@ -4156,6 +4234,7 @@ box_counters_apply(
 	int reversed;
 	int counts;
 	int numbered;
+	int sets_counter;
 	int start;
 
 	/*
@@ -4176,8 +4255,12 @@ box_counters_apply(
 	}
 	tree->counter_count = kept;
 
-	/* The lists of a style with counters are what the later reuse must not take boxes of. */
-	if (style->counter_reset != NULL || style->counter_increment != NULL || style->counter_set != NULL)
+	/*
+	 * A pseudo-element's counters are set while its element's boxes are built, so that box is not taken (an element's own
+	 * are set again when its box is taken, and count only for what holds it).
+	 */
+	sets_counter = box_style_counts(style);
+	if (element == NULL && sets_counter != 0)
 		tree->ordered_content = 1;
 
 	/* An ordered or unordered list starts the count of its items: an ol from its start attribute, a reversed one down from it (or from the number of its items). */
@@ -4204,7 +4287,7 @@ box_counters_apply(
 	 * not.  An li with a value attribute takes it as its number (HTML's hint of counter-set: list-item, in whatever list holds
 	 * it), unless the author's counter-set takes the hint's place.
 	 *
-	 * The boxes taken from the tree do not pass through here, so a tree is not taken from when an item changes a count its
+	 * The boxes taken from the tree do not pass through here, so a box is not taken when an item in it changes a count its
 	 * parent list did not start: that changes what follows its parent.  Nor when a numbered item counts with one no list
 	 * started (one made in its place or by an earlier sibling item): a list or item put before it later would carry the count
 	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
@@ -4235,6 +4318,27 @@ box_counters_apply(
 		counter = box_counter_innermost(tree, NULL);
 		tree->list_value = counter != NULL ? counter->value : 0;
 	}
+}
+
+/* Tells whether a style resets, steps or sets a counter. */
+static int
+box_style_counts(
+	const struct css_style *style)
+{
+	/* A counter the style starts. */
+	if (style->counter_reset != NULL)
+		return 1;
+
+	/* A counter it steps. */
+	if (style->counter_increment != NULL)
+		return 1;
+
+	/* A counter it sets. */
+	if (style->counter_set != NULL)
+		return 1;
+
+	/* None. */
+	return 0;
 }
 
 /* Ends the scope of the counters the elements below the one at a depth made. */

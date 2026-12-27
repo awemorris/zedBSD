@@ -2,7 +2,8 @@
 # Checks CSS Values 4 font-relative length units (cap, rcap, rex, rch) along
 # with ex and ch across CSS.supports, declarations, mixed calc(), root
 # font-size updates, root font-size self-reference, zoom, @media / matchMedia,
-# uppercase unit names, unknown unit rejection, and canvas font parsing.
+# uppercase unit names, unknown unit rejection, and canvas font parsing.  ch is
+# the advance of the digit 0 of the element's font (as wide as zeros set in it).
 # Last line: browser-css-font-relative-units-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-css-font-relative-units-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -53,6 +54,7 @@ html { font-size: 16px; }
 	<div id="d-rch"></div>
 	<div id="d-ex"></div>
 	<div id="d-ch"></div>
+	<span id="zeros" style="white-space:nowrap">0000000000</span>
 	<div id="d-upper"></div>
 	<div id="d-calc"></div>
 	<div id="d-calc-upper"></div>
@@ -110,7 +112,7 @@ checkNear('decl:rcap', px('d-rcap'), 105.6);
 checkNear('decl:rex', px('d-rex'), 80.0);
 checkNear('decl:rch', px('d-rch'), 80.0);
 checkNear('decl:ex', px('d-ex'), 100.0);
-checkNear('decl:ch', px('d-ch'), 100.0);
+checkNear('decl:ch', px('d-ch'), document.getElementById('zeros').getBoundingClientRect().width);
 
 // 3. Uppercase declarations and unknown-unit fallback.
 checkNear('upper:CAP', px('d-upper', 'width'), 132.0);

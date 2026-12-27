@@ -1209,6 +1209,7 @@ page_caret_rect(
 	void *context,
 	struct dom_node *node,
 	uint32_t offset,
+	int painted,
 	struct bind_rect *rect)
 {
 	struct page *page;
@@ -1216,6 +1217,8 @@ page_caret_rect(
 	struct layout_rect caret;
 	struct layout_finder find;
 	const struct layout_tree *tree;
+	const struct layout_box *box;
+	const struct dom_node *walk;
 	double zoom;
 	int found;
 
@@ -1225,6 +1228,15 @@ page_caret_rect(
 	if (tree == NULL)
 		return 0;
 	found = layout_caret_rect(tree, &find, node, offset, &caret);
+
+	/* Painted: the transforms of the node's box, or the nearest one around it, and of the boxes around that. */
+	if (found && painted) {
+		box = NULL;
+		for (walk = node; walk != NULL && box == NULL; walk = dom_flat_parent(walk))
+			box = find.lookup(find.context, walk);
+		if (box != NULL)
+			geometry_scale_rect(box, &caret);
+	}
 	geometry_child_return(page, &lease);
 	if (!found)
 		return 0;

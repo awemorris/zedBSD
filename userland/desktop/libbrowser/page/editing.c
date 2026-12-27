@@ -89,7 +89,8 @@ static int editing_change(struct page *page, struct dom_element *host, int edit,
 static int editing_commit_text(struct page *page, struct dom_element *host, const struct wb_units *text, int composing);
 static int editing_target(struct page *page, struct dom_element *host, int edit, struct vm_cell **range);
 static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text);
-static int editing_move_of(const char *key);
+static int editing_move_of(const char *key, int control);
+static void editing_reveal(struct page *page);
 static const char *editing_input_type(int edit, int composing);
 static int editing_inside(const struct dom_node *host, const struct dom_node *node);
 static int editing_selected(struct page *page, struct dom_element *host, struct wb_units *text);
@@ -299,14 +300,16 @@ page_editing_commit(
 
 /*
  * Does what a key does in the focused editing host: types its text in place
- * of what is selected, deletes (Backspace, Delete), splits the paragraph
- * (Enter) or breaks the line (Shift+Enter, or Enter in plain text), or moves
- * the caret or, with Shift, the selection's focus (the arrows, Home, End).
- * The keys held with Control, Alt or Meta and the rest are not the host's.  A
- * composition of the input method ends before the key is carried out, so an
- * Enter that reaches the page during one keeps the composed text and then
- * splits after it (an input method that takes Enter to commit passes none
- * on).  *handled says whether the key was.
+ * of what is selected, deletes (Backspace, Delete, a word with Control),
+ * splits the paragraph (Enter) or breaks the line (Shift+Enter, or Enter in
+ * plain text), or moves the caret or, with Shift, the selection's focus (the
+ * arrows, Home, End; with Control the arrows to the sides go by words and
+ * Home and End to the host's ends).  The other keys held with Control, those
+ * held with Alt or Meta and the rest are not the host's.  A composition of the
+ * input method ends before the key is carried out, so an Enter that reaches
+ * the page during one keeps the composed text and then splits after it (an
+ * input method that takes Enter to commit passes none on).  *handled says
+ * whether the key was.
  */
 int
 page_editing_key(
@@ -318,7 +321,7 @@ page_editing_key(
 {
 	struct dom_element *host;
 	struct wb_units typed;
-	unsigned held;
+	int control;
 	int typing;
 	int enter;
 	int plain;
@@ -329,17 +332,27 @@ page_editing_key(
 	int composing;
 	int error;
 
-	/* Only an editing host takes keys, and none held with Control, Alt or Meta. */
+	/* Only an editing host takes keys, and none held with Alt or Meta. */
 	*handled = 0;
 	host = page_editing_host(page);
 	if (host == NULL || key == NULL)
 		return 0;
-	held = modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META);
-	if (held != 0U)
+	if ((modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		return 0;
 
+	/* The move of the selection a key makes; with Control a key does nothing else here but delete a word (not with Shift). */
+	control = (modifiers & BIND_MOD_CTRL) != 0U;
+	move = editing_move_of(key, control);
+	if (control && move < 0) {
+		differs = strcmp(key, "Backspace");
+		if (differs != 0)
+			differs = strcmp(key, "Delete");
+		if (differs != 0 || (modifiers & BIND_MOD_SHIFT) != 0U)
+			return 0;
+	}
+
 	/* A key that types: its text, which Enter, Tab and a control character are not. */
-	typing = text != NULL && text[0] != '\0';
+	typing = move < 0 && text != NULL && text[0] != '\0';
 	if (typing && ((unsigned char)text[0] < 0x20U || (unsigned char)text[0] == 0x7fU))
 		typing = 0;
 	enter = 0;
@@ -352,7 +365,7 @@ page_editing_key(
 	if (differs == 0)
 		typing = 0;
 
-	/* What the key does: an edit, or a move of the selection. */
+	/* The edit the key makes, when it is not a move. */
 	edit = -1;
 	if (typing)
 		edit = BIND_EDIT_INSERT;
@@ -362,11 +375,12 @@ page_editing_key(
 	differs = strcmp(key, "Delete");
 	if (!typing && differs == 0)
 		edit = BIND_EDIT_FORWARD;
+	if (control && edit == BIND_EDIT_BACKWARD)
+		edit = BIND_EDIT_WORD_BACKWARD;
+	if (control && edit == BIND_EDIT_FORWARD)
+		edit = BIND_EDIT_WORD_FORWARD;
 	if (enter)
 		edit = BIND_EDIT_PARAGRAPH;
-	move = -1;
-	if (edit < 0)
-		move = editing_move_of(key);
 	if (edit < 0 && move < 0)
 		return 0;
 
@@ -397,8 +411,10 @@ page_editing_key(
 	/* A move of the selection, or an edit. */
 	if (move >= 0) {
 		error = bind_editing_move(page_input_window(page, &host->node), &host->node, move, (modifiers & BIND_MOD_SHIFT) != 0U, &moved);
-		if (error == 0 && moved)
+		if (error == 0 && moved) {
 			*handled = 1;
+			editing_reveal(page);
+		}
 	} else {
 		*handled = 1;
 		if (typing)
@@ -1705,6 +1721,7 @@ editing_update(
 	error = editing_input(page, host, BIND_EDIT_INSERT, data, composed->length, 1);
 	if (error != 0)
 		return error;
+	editing_reveal(page);
 
 	/* Succeeded: the DOM holds the composed text. */
 	return 0;
@@ -2160,6 +2177,7 @@ editing_change(
 	error = editing_input(page, host, edit, data, length, composing);
 	if (error != 0)
 		return error;
+	editing_reveal(page);
 
 	/* Succeeded: the page heard of the change. */
 	return 0;
@@ -2197,6 +2215,7 @@ editing_commit_text(
 	error = editing_input(page, host, BIND_EDIT_INSERT, data, text->length, 1);
 	if (error != 0)
 		return error;
+	editing_reveal(page);
 
 	/* Succeeded: the page heard of the change. */
 	return 0;
@@ -2243,13 +2262,18 @@ editing_input(
 	return 0;
 }
 
-/* Gives the move of the selection a key makes (a BIND_CARET_*), or -1 for none. */
+/*
+ * Gives the move of the selection a key makes (a BIND_CARET_*), or -1 for none.  As in a text control, with Control the
+ * arrows to the sides go by words, and Home and End to the host's ends.
+ */
 static int
 editing_move_of(
-	const char *key)
+	const char *key,
+	int control)
 {
-	static const char *const keys[] = { "ArrowLeft", "ArrowRight", "Home", "End" };
-	static const int moves[] = { BIND_CARET_LEFT, BIND_CARET_RIGHT, BIND_CARET_HOME, BIND_CARET_END };
+	static const char *const keys[] = { "ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown" };
+	static const int moves[] = { BIND_CARET_LEFT, BIND_CARET_RIGHT, BIND_CARET_HOME, BIND_CARET_END, BIND_CARET_UP, BIND_CARET_DOWN };
+	static const int controlled[] = { BIND_CARET_WORD_LEFT, BIND_CARET_WORD_RIGHT, BIND_CARET_START, BIND_CARET_FINISH, -1, -1 };
 	size_t index;
 	int differs;
 
@@ -2257,11 +2281,30 @@ editing_move_of(
 	for (index = 0; index < sizeof(keys) / sizeof(keys[0]); index++) {
 		differs = strcmp(key, keys[index]);
 		if (differs == 0)
-			return moves[index];
+			return control ? controlled[index] : moves[index];
 	}
 
 	/* A key that moves nothing. */
 	return -1;
+}
+
+/*
+ * Scrolls the focused editing host's caret into view after an edit or a move, the host being looked up again as the
+ * page's listeners may have taken it away.
+ */
+static void
+editing_reveal(
+	struct page *page)
+{
+	struct dom_element *host;
+
+	/* The host that has the focus now. */
+	host = page_editing_host(page);
+	if (host == NULL)
+		return;
+
+	/* Its document's selection is what is shown. */
+	bind_scroll_caret_into_view(page_input_window(page, &host->node));
 }
 
 /* Gives the inputType of an edit of a host. */
@@ -2275,6 +2318,10 @@ editing_input_type(
 		return "deleteContentBackward";
 	if (edit == BIND_EDIT_FORWARD)
 		return "deleteContentForward";
+	if (edit == BIND_EDIT_WORD_BACKWARD)
+		return "deleteWordBackward";
+	if (edit == BIND_EDIT_WORD_FORWARD)
+		return "deleteWordForward";
 	if (edit == BIND_EDIT_CUT)
 		return "deleteByCut";
 

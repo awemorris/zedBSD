@@ -696,6 +696,8 @@ struct layout_box {
 	const struct css_style *marker_style;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
 	int list_end;
+	/* Whether the element's boxes, or what makes them, read or set a counter or a quote the build carries on past them: such a box is not taken from the tree. */
+	int ordered;
 
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
@@ -1230,7 +1232,11 @@ struct layout_tree {
 	int quote_depth;
 	/* The number the list item built last took (its list-item counter's value), for its marker. */
 	int list_value;
-	/* Whether the build met content that reads a counter or a quote, or a style with a counter property (a tree taken from must have none, or its boxes' numbers could be wrong). */
+	/*
+	 * Whether the build met content that reads a counter or a quote, or a style with a counter property: of the whole tree
+	 * once built (box_unskip builds nothing apart in such a tree), and, while an element's boxes are built, of that part
+	 * alone (each box keeps its own in ordered).
+	 */
 	int ordered_content;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
 	struct layout_ahead *ahead;
@@ -2098,6 +2104,8 @@ int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *bo
 int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);
+/* The width in pixels of the digit 0 in a font (the ch unit); negative when the text cannot tell. */
+float layout_zero_width(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);

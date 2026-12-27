@@ -1108,11 +1108,14 @@ runs
 (x86_64 saves of the preserved registers by push and pop),
 .B slot\-share
 (the local objects and temporaries of scopes that are not inside each other
-share their part of the stack frame)
-and
+share their part of the stack frame),
 .B const\-arith
 (divisions by constants made of shifts and multiplications, and
-multiplications by powers of two made shifts);
+multiplications by powers of two made shifts)
+and
+.B place
+(on riscv64, a conditional branch to the block that follows is inverted, so
+that the block is reached by falling through);
 .B \-Os
 also runs
 .B size\-inline

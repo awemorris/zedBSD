@@ -270,6 +270,12 @@ void rv_emit_body(const struct cg_func *func, const struct ir_module *module, st
 const char *rv_register_name(cg_reg reg, unsigned size);
 
 /*
+ * Returns the branch condition that holds exactly when cond does not.
+ * cond is one of the six of enum rv_cond.
+ */
+unsigned rv_inverse_condition(unsigned cond);
+
+/*
  * Returns the bytes the instruction expands to (4 for each machine instruction).
  */
 unsigned rv_inst_length(const struct cg_inst *inst);

@@ -1244,6 +1244,7 @@ gradient_from_end(
 		sum->percent = 100.0f - sum->percent;
 		sum->em = -sum->em;
 		sum->ex = -sum->ex;
+		sum->ch = -sum->ch;
 		sum->rem = -sum->rem;
 		sum->lh = -sum->lh;
 		sum->rlh = -sum->rlh;
