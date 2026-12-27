@@ -2222,14 +2222,15 @@ transaction_retry:
 	 * This is a tentative EOF until resize/content begin publishes the
 	 * final inode gate.  Any older generic writer makes begin return
 	 * BUSY, and the retry samples its committed EOF before choosing the
-	 * append range again.
+	 * append range again.  Every chunk of an append is placed this way: a
+	 * reader of the cache can make a later chunk wait with the inode locks
+	 * dropped, and the file may have another end after it.
 	 */
 	length = requested_length;
 	io->growth_limit_hit = 0;
 	kern_memset(&resize, 0, sizeof(resize));
 	kern_memset(&content, 0, sizeof(content));
-	if (io->append_requested && !io->append_positioned &&
-	    io->content_inode != NULL)
+	if (io->append_requested && io->content_inode != NULL)
 		io->offset = io->content_inode->i_size;
 
 	/* Clips a write to the growth limit. */
@@ -2285,7 +2286,7 @@ resize_retry:
 				return -EINTR;
 			if (resize_error != 0)
 				return -resize_error;
-			if (io->append_requested && !io->append_positioned)
+			if (io->append_requested)
 				goto transaction_retry;
 			goto resize_retry;
 		}
@@ -2300,7 +2301,7 @@ resize_retry:
 					return -EINTR;
 				if (resize_error != 0)
 					return -resize_error;
-				if (io->append_requested && !io->append_positioned)
+				if (io->append_requested)
 					goto transaction_retry;
 				goto resize_retry;
 			}
@@ -2367,8 +2368,7 @@ resize_retry:
 			current_existing = (uint64_t)io->content_inode->i_size;
 		else
 			current_existing = 0;
-		if ((io->growth_limit_enabled ||
-		    (io->append_requested && !io->append_positioned)) &&
+		if ((io->growth_limit_enabled || io->append_requested) &&
 		    current_existing != limit_existing) {
 			vm_object_content_abort(&content);
 			if (resize.active)
@@ -2506,13 +2506,7 @@ resize_retry:
 				file_io_allocation_undo(io, allocation_base);
 			return -content_error;
 		}
-
-		if (io->append_requested)
-			io->append_positioned = 1;
 	}
-
-	if (io->append_requested && !io->append_positioned)
-		io->append_positioned = 1;
 
 	/*
 	 * Clear set-user-ID/set-group-ID before the first externally

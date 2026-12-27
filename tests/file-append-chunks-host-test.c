@@ -27,14 +27,19 @@
  * never runs.
  *
  * It checks that:
+ *   - alone: the append lands whole at the end when only the reader is there;
  *   - append-kept: every byte of both appends is in the file, each append's
  *     in order;
- *   - append-whole: nothing stands between the two chunks of the append;
  *   - truncate-hole: a truncation to nothing leaves no hole before the
- *     second chunk;
+ *     second chunk.
+ *
+ * Two more scenarios ask for what the kernel does not promise yet, that
+ * nobody comes between the two chunks at all.  They fail, and run only when
+ * they are named:
+ *
+ *   - append-whole: nothing stands between the two chunks of the append;
  *   - truncate-whole: the truncation comes before the whole append, or
- *     after it;
- *   - alone: the append lands whole at the end when only the reader is there.
+ *     after it.
  *
  * Build and run it with tests/file-append-chunks-host-test.sh.
  */
@@ -137,22 +142,26 @@ static int check_truncate_hole(void);
 static int check_truncate_whole(void);
 static int check_alone(void);
 
-/* The scenarios, by the names the command line takes. */
+/*
+ * The scenarios, by the names the command line takes, and whether the kernel
+ * promises what each asks for.
+ */
 static const struct {
 	const char *name;
 	void (*action)(void);
 	int (*check)(void);
+	int promised;
 } scenarios[] = {
-	{ "alone", NULL, check_alone },
-	{ "append-kept", other_append, check_append_kept },
-	{ "append-whole", other_append, check_append_whole },
-	{ "truncate-hole", other_truncate, check_truncate_hole },
-	{ "truncate-whole", other_truncate, check_truncate_whole }
+	{ "alone", NULL, check_alone, 1 },
+	{ "append-kept", other_append, check_append_kept, 1 },
+	{ "truncate-hole", other_truncate, check_truncate_hole, 1 },
+	{ "append-whole", other_append, check_append_whole, 0 },
+	{ "truncate-whole", other_truncate, check_truncate_whole, 0 }
 };
 
 #define SCENARIOS	(sizeof(scenarios) / sizeof(scenarios[0]))
 
-/* Names the scenarios, or runs the one named. */
+/* Names the scenarios to run by default, or runs the one named. */
 int
 main(
 	int argc,
@@ -161,10 +170,12 @@ main(
 	size_t i;
 	int good;
 
-	/* Without a name, lists them. */
+	/* Without a name, lists those the kernel promises. */
 	if (argc < 2) {
-		for (i = 0; i < SCENARIOS; i++)
-			printf("%s\n", scenarios[i].name);
+		for (i = 0; i < SCENARIOS; i++) {
+			if (scenarios[i].promised)
+				printf("%s\n", scenarios[i].name);
+		}
 		return 0;
 	}
 

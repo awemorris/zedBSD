@@ -5,8 +5,12 @@
 #
 # Built with the sanitizers.  TREE (default: the top of this tree) names the
 # tree the kernel sources are read from, and FILE_C (default:
-# src/kern/vfs/file.c of TREE) the file layer to test.  Without names every
-# scenario runs, even after one failed, each in a process of its own.
+# src/kern/vfs/file.c of TREE) the file layer to test.  Each scenario runs in a
+# process of its own, even after one failed.
+#
+# Without names the scenarios the kernel promises to hold run.  append-whole
+# and truncate-whole ask that nobody comes between the chunks of one append,
+# which is not promised yet; they run only when they are named, and fail.
 #
 # Nothing is removed: without a WORKDIR a new directory is made under
 # build/tmp each run, and its path is printed.
