@@ -1927,6 +1927,7 @@ uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
 struct layout_box *layout_rendered_legend(const struct layout_box *box);
+layout_unit layout_legend_shift(const struct layout_box *box);
 
 /* Tells whether a box starts a block formatting context of its own (block.c). */
 int layout_owns_context(const struct layout_box *box);
@@ -1952,6 +1953,7 @@ int layout_place_float(struct layout_tree *tree, struct layout_box *box, layout_
 int layout_floats_shaped(const struct layout_tree *tree);
 layout_unit layout_floats_reach(const struct layout_tree *tree);
 size_t layout_floats_count(const struct layout_tree *tree);
+void layout_shift_floats(struct layout_tree *tree, size_t from, layout_unit dy);
 int layout_floats_keep(struct layout_tree *tree, struct layout_box *box, const struct layout_box *replaced, size_t before);
 int layout_floats_return(struct layout_tree *tree, const struct layout_box *box);
 /* shape-outside (shape.c): the shape of a float in the coordinates of the tree's writing mode, and the extent it takes in a band. */
