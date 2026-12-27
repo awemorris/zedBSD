@@ -282,7 +282,9 @@ drv_xe_context_destroy(
 	uint32_t message[2];
 	enum xe_context_state state;
 	unsigned count;
+	const char *name;
 	unsigned long enabled;
+	unsigned id;
 	int error;
 
 	gt = context->engine->gt;
@@ -326,6 +328,8 @@ drv_xe_context_destroy(
 	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	state = context->state;
+	id = context->id;
+	name = context->engine->info->name;
 	count = 0U;
 	if (state == XE_CONTEXT_UNREGISTERED) {
 		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, ECANCELED);
@@ -333,7 +337,7 @@ drv_xe_context_destroy(
 		(void)drv_xe_context_id_give(submission->id_bitmap, XE_CONTEXT_IDS, context->id);
 		submission->contexts[context->id] = NULL;
 	} else {
-		/* The GT's next reset forgets the context and gives what it keeps back. */
+		/* The GT's next reset forgets the context and gives what it keeps back: not to be read after the lock. */
 		context->abandoned = 1U;
 	}
 
@@ -342,8 +346,8 @@ drv_xe_context_destroy(
 	if (state != XE_CONTEXT_UNREGISTERED) {
 		kern_logf("xe: %s GT: context %u on %s was not taken down by the GuC (state %u); its memory is kept\n",
 		    gt->name,
-		    context->id,
-		    context->engine->info->name,
+		    id,
+		    name,
 		    (unsigned)state);
 		drv_xe_gt_reset_request(gt, "a context the GuC did not take down");
 		return EBUSY;
