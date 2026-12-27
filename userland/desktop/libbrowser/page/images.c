@@ -579,7 +579,8 @@ page_svg_image(
 	error = images_svg_location(page, element, &location, &found);
 	image = NULL;
 	if (error == 0 && found)
-		image = images_find(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element), images_element_governed(page, element));
+		image = images_find(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element),
+		    images_kept_governed(page, element, wb_buffer_string(&location)));
 	wb_buffer_release(&location);
 	if (image == NULL ||
 	    image->failed ||
@@ -2235,8 +2236,9 @@ static int
 images_mode(
 	const struct dom_element *element)
 {
-	/* An <object> has no crossorigin attribute. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+	/* An <object> or <embed> has no crossorigin attribute. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) &&
+	    !dom_element_is(&element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
 		return IMAGES_MODE_NONE;
 	return page_cors_mode(element);
 }
@@ -3465,7 +3467,8 @@ images_svg_picture(
 
 	/* The location's image, fetched when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), images_element_window(page, element), images_element_governed(page, element), images_initiator(element), &image);
+	    images_element_window(page, element), images_element_window(page, element), images_kept_governed(page, element, wb_buffer_string(&location)),
+	    images_initiator(element), &image);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
