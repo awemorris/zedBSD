@@ -9,8 +9,8 @@
 #   a web font held back for 0.6 s: the lengths are those of the fallback font's 0 first and of the late font's after
 #     it arrives (the element, its ::before and an inherited text-indent), with --run --async and --run --threads;
 #   a web font without a 0 leaves the ch to the 0 of the fallback font (not half an em);
-#   the same inside a srcdoc frame, whose lengths stay as wide as its zeros; that the late font arrives there is
-#     asked with --threads only (a frame's late font does not come to its text headless or with the layout verified);
+#   the same inside a srcdoc frame, also when nothing reads its boxes until the late font is due (its painting alone
+#     asks for the font), and when what is above its scroll goes with the change, so that it is laid out twice;
 #   the late font once more with the layout verified against a whole one (BROWSER_LAYOUT_CACHE=verify and
 #     BROWSER_LAYOUT_PARALLEL=verify), with no difference and no write to the engine a lane shares.
 # Last line: browser-css-ch-unit-host-test: PASS or FAIL.
@@ -208,23 +208,28 @@ onload = function () {
 	var d = document.getElementById('f').contentDocument, w = document.getElementById('f').contentWindow;
 	function w_(id) { return d.getElementById(id).getBoundingClientRect().width; }
 	function v_(id, name, pseudo) { return parseFloat(w.getComputedStyle(d.getElementById(id), pseudo || null)[name]); }
-	// The zeros of the frame name the font its text has; with arrive they must be the ones asked for.
-	function report(label, zeros, arrive) {
-		if (arrive)
-			check(label + ' zeros', w_('z'), zeros);
-		else
-			zeros = w_('z');
+	function report(label, zeros) {
+		check(label + ' zeros', w_('z'), zeros);
 		check(label + ' width', w_('e'), zeros);
 		check(label + ' width computed', v_('e', 'width'), zeros);
 		check(label + ' before', w_('b'), zeros);
 		check(label + ' inherited text-indent', v_('c', 'textIndent'), zeros / 5);
 	}
+	var tall = d.createElement('div');
+	if (location.search == '?shorter') {
+		tall.style.height = '3000px';
+		d.body.appendChild(tall);
+		d.scrollingElement.scrollTop = 2400;
+	}
 	setTimeout(function () {
-		report('fallback', 400, true);
+		report('fallback', 400);
 		var s = d.createElement('style');
 		s.textContent = '%s';
+		tall.remove();
 		d.head.appendChild(s);
-		setTimeout(function () { report('arrived', 950, location.search == '?arrive'); console.log('DONE'); }, 1500);
+		if (location.search == '')
+			report('while held', 400);
+		setTimeout(function () { report('arrived', 950); console.log('DONE'); }, 1500);
 	}, 1000);
 };
 </script></body>""" % LATE)
@@ -289,12 +294,15 @@ run("many elements on several threads", "many.html", "--threads", want=2,
            "BROWSER_LAYOUT_STYLE_GRAIN": "0", "BROWSER_LAYOUT_STYLE_AHEAD": "parallel"})
 for mode in ("--async", "--threads"):
     run("late font %s" % mode, "late.html", mode, want=12)
-run("late font in a srcdoc frame --async", "frame.html", "--async", want=9)
-run("late font in a srcdoc frame --threads", "frame.html?arrive", "--threads", want=10)
+for mode in ("--async", "--threads"):
+    run("late font in a srcdoc frame %s" % mode, "frame.html", mode, want=15)
+run("late font in a frame only painted", "frame.html?painted", "--threads", want=10)
+run("late font in a frame made shorter", "frame.html?shorter", "--threads", want=10)
 run("font without a zero", "nozero.html", "--async", want=5)
 for mode in ("--async", "--threads"):
     run("verified late font %s" % mode, "late.html", mode, verify=True, want=12)
-    run("verified late font in a frame %s" % mode, "frame.html", mode, verify=True, want=9)
+    run("verified late font in a frame %s" % mode, "frame.html", mode, verify=True, want=15)
+run("verified late font in a frame only painted", "frame.html?painted", "--threads", verify=True, want=10)
 
 server.shutdown()
 server.server_close()

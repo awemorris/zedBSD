@@ -24,7 +24,10 @@
  *
  * The faces of each document are its own: a frame's document's are declared
  * when the page lays it out, in the scope of that document, and a style
- * finds only the faces of its document.
+ * finds only the faces of its document.  A frame's document laid out before
+ * the text system knew its faces (while the page is painted) asked for none
+ * of them: fonts_generation moves when they become known, so that it is laid
+ * out again.
  *
  * While a face loads, its font-display says what its text shows, with the
  * limits Chromium keeps from the start of its fetch (the page's clock
@@ -805,6 +808,7 @@ fonts_open_arrived(
 	struct page_font *font;
 	size_t index;
 	int declared;
+	int framed;
 	int error;
 	int result;
 
@@ -814,6 +818,7 @@ fonts_open_arrived(
 
 	/* Each font. */
 	declared = 0;
+	framed = 0;
 	result = 0;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
@@ -830,6 +835,8 @@ fonts_open_arrived(
 				fonts_settle_followers(font);
 			} else {
 				declared = 1;
+				if (font->scope != page->document->font_scope)
+					framed = 1;
 				if (font->weight_auto)
 					text_auto_weight(&page->text, font->entry);
 				(void)text_adjust_face(&page->text, font->entry, &font->adjust);
@@ -887,6 +894,10 @@ fonts_open_arrived(
 	/* The glyphs drawn before the faces were declared may now come from them. */
 	if (declared)
 		text_faces_declared(&page->text);
+
+	/* A frame's document laid out since its sheets named the faces asked for none of them: that layout no longer stands. */
+	if (framed)
+		page->fonts_generation++;
 
 	/* Out of memory: the layout does not go on. */
 	if (result != 0)
