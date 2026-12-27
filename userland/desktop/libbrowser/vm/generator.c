@@ -63,10 +63,10 @@ static const struct vm_cell_type async_request_type = {
 	"async generator request", async_request_trace, NULL, 0
 };
 
-static int generator_resume(struct vm_cover cover, struct vm_realm *realm, vm_value generator_value, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
-static int generator_resume_run(struct vm_realm *realm, vm_value generator_value, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
-static int generator_continue(struct vm_cover cover, struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
-static int generator_continue_run(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
+static PORTABLE_ALWAYS_INLINE int generator_resume(struct vm_cover cover, struct vm_realm *realm, vm_value generator_value, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
+static PORTABLE_ALWAYS_INLINE int generator_resume_run(struct vm_realm *realm, vm_value generator_value, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
+static PORTABLE_ALWAYS_INLINE int generator_continue(struct vm_cover cover, struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
+static PORTABLE_ALWAYS_INLINE int generator_continue_run(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
 static int async_generator_drain(struct vm_realm *realm, struct vm_generator *generator);
 static int async_generator_settle(struct vm_realm *realm, struct vm_generator *generator, int status, vm_value value, int suspended);
 static int async_generator_complete(struct vm_realm *realm, struct vm_generator *generator, int reject, vm_value value, int done);
@@ -213,7 +213,7 @@ vm_generator_resume_covered(
 }
 
 /* Resumes a generator object for C code, counted by the cover for as long as it runs. */
-static int
+static PORTABLE_ALWAYS_INLINE int
 generator_resume(
 	struct vm_cover cover,
 	struct vm_realm *realm,
@@ -238,7 +238,7 @@ generator_resume(
 }
 
 /* Resumes a generator object, whatever counted it. */
-static int
+static PORTABLE_ALWAYS_INLINE int
 generator_resume_run(
 	struct vm_realm *realm,
 	vm_value generator_value,
@@ -363,7 +363,7 @@ vm_generator_continue_covered(
 }
 
 /* Goes on with an async function's run for C code, counted by the cover for as long as it runs. */
-static int
+static PORTABLE_ALWAYS_INLINE int
 generator_continue(
 	struct vm_cover cover,
 	struct vm_realm *realm,
@@ -384,7 +384,7 @@ generator_continue(
 }
 
 /* Goes on with an async function's run, whatever counted it. */
-static int
+static PORTABLE_ALWAYS_INLINE int
 generator_continue_run(
 	struct vm_realm *realm,
 	struct vm_generator *generator,
