@@ -79,8 +79,14 @@ static const struct test_redraw redraws[] = {
 	  { { '$', 'a', 'b', 'c', 'd', 'e', 0x304b } }, -1, 0U, 1U },
 	{ "control K from after the letter", 20U,
 	  { { KA MARK "ab", 3U, 0U }, { KA, 3U, 3U } },
-	  { { '$', 0x304b } }, -1, 3U, 0U }
+	  { { '$', 0x304b } }, -1, 3U, 0U },
+	{ "a letter takes the place of a mark", 20U,
+	  { { KA MARK, 6U, 0U }, { KA "xyz", 6U, 3U } },
+	  { { '$', 0x304b, 0, 'x', 'y', 'z' } }, -1, 6U, 0U }
 };
+
+/* A line typed a key at a time, and what the editor writes for all of it. */
+static const char typed_line[] = "ls " KA "b";
 
 /* What the editor has written, and the width of the terminal it is told. */
 static unsigned char written[1024];
@@ -167,6 +173,19 @@ test_readline_redraw(
 
 	/* The other checks measure on the usual width. */
 	terminal_width = 80U;
+
+	/* A line typed at its end is written once, with no cursor movement. */
+	written_length = 0;
+	completion_prompt = "$";
+	prompt_drawn();
+	for (at = 1; at < sizeof(typed_line); at++) {
+		if (!char_incomplete(typed_line, at))
+			update_display(typed_line, at, at, at - 1U);
+	}
+	if (written_length != strlen(typed_line) || memcmp(written, typed_line, written_length) != 0) {
+		printf("FAIL: line editor writes %.*s for a typed %s\n", (int)written_length, (const char *)written, typed_line);
+		failures++;
+	}
 
 	/* Succeeded: the lines that were wrong. */
 	return failures;
