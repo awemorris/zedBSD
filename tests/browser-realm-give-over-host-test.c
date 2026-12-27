@@ -37,6 +37,9 @@
 /* The heap's limit of the case that runs out of memory. */
 #define SMALL_LIMIT	((size_t)24 * 1024 * 1024)
 
+/* The most values a global's cell holds, its structure's own words among them. */
+#define CELL_VALUES	256
+
 /* The cells a case holds, each a root of its heap. */
 struct cells {
 	struct vm_cell *target;
@@ -266,8 +269,11 @@ case_fields(
 	struct vm_heap *heap;
 	struct vm_realm *realm;
 	struct cells cells;
-	struct vm_object held;
+	struct vm_object *held;
 	struct vm_object *taken;
+	vm_value copy[CELL_VALUES];
+	size_t bytes;
+	int same;
 	struct vm_proxy *turned;
 	struct vm_proxy *model;
 	vm_value value;
@@ -281,7 +287,14 @@ case_fields(
 	error = vm_proxy_new(realm, vm_value_cell(cells.target), vm_value_cell(cells.handler), &value);
 	need(error == 0, "model proxy");
 	cells.fresh = vm_value_as_cell(value);
-	held = *realm->global;
+
+	/* The global in use, which a property may have replaced, and all that its cell holds. */
+	realm->global = vm_object_now(realm->global);
+	cells.global = &realm->global->cell;
+	bytes = realm->global->elements_at + (size_t)realm->global->element_capacity * sizeof(vm_value);
+	need(bytes <= sizeof(copy), "the global's size");
+	memcpy(copy, realm->global, bytes);
+	held = (struct vm_object *)(void *)copy;
 
 	error = vm_realm_give_over(realm, vm_value_cell(cells.proxy));
 	check(error == 0, "fields: give over reports 0");
@@ -290,13 +303,19 @@ case_fields(
 	check(&realm->shown->cell == cells.global, "fields: the shown cell stays the old one");
 
 	/* The new cell holds what the global held. */
-	check(taken->cell.type == held.cell.type, "fields: the new global is an ordinary object");
-	check(taken->shape == held.shape && taken->prototype == held.prototype, "fields: shape and prototype");
-	check(taken->slots == held.slots && taken->slot_capacity == held.slot_capacity, "fields: slots");
-	check(taken->elements == held.elements && taken->length == held.length && taken->element_capacity == held.element_capacity, "fields: elements");
-	check(taken->kind == held.kind && taken->reserved == held.reserved && taken->internal == held.internal, "fields: kind and internal");
-	check(taken->native_operations == held.native_operations, "fields: native operations");
-	check((taken->flags & 0xffU) == (held.flags & 0xffU), "fields: flags");
+	check(taken->cell.type == held->cell.type, "fields: the new global is an ordinary object");
+	check(taken->shape == held->shape && taken->link.prototype == held->link.prototype, "fields: shape and prototype");
+	check(taken->elements_at == held->elements_at && taken->length == held->length && taken->element_capacity == held->element_capacity, "fields: where the slots and the elements are");
+	same = 0;
+	if (taken->elements_at == held->elements_at && taken->element_capacity == held->element_capacity) {
+		same = memcmp((const unsigned char *)taken + VM_SLOT_BASE(struct vm_object),
+		    (const unsigned char *)held + VM_SLOT_BASE(struct vm_object),
+		    bytes - VM_SLOT_BASE(struct vm_object)) == 0;
+	}
+	check(same, "fields: the values of the slots and the elements");
+	check(taken->kind == held->kind && taken->reserved == held->reserved && taken->internal == held->internal, "fields: kind and internal");
+	check(taken->native_operations == held->native_operations, "fields: native operations");
+	check(taken->flags == held->flags, "fields: flags");
 	check(marked(heap, taken, vm_key_from_ascii(heap, "given"), 100), "fields: the property is in the new global");
 	check(marked(heap, taken, vm_value_int32(3), 101), "fields: the element is in the new global");
 
@@ -304,12 +323,12 @@ case_fields(
 	turned = (struct vm_proxy *)cells.global;
 	model = (struct vm_proxy *)cells.fresh;
 	check(turned->object.cell.type == model->object.cell.type, "fields: the old cell is a Proxy");
-	check(turned->object.shape == model->object.shape && turned->object.prototype == model->object.prototype, "fields: the Proxy's shape and prototype");
-	check(turned->object.slots == model->object.slots && turned->object.slot_capacity == model->object.slot_capacity, "fields: the Proxy's slots");
-	check(turned->object.elements == model->object.elements && turned->object.length == model->object.length && turned->object.element_capacity == model->object.element_capacity, "fields: the Proxy's elements");
+	check(turned->object.shape == model->object.shape && turned->object.link.prototype == model->object.link.prototype, "fields: the Proxy's shape and prototype");
+	check(turned->object.elements_at == model->object.elements_at, "fields: the Proxy's slots");
+	check(turned->object.length == model->object.length && turned->object.element_capacity == model->object.element_capacity, "fields: the Proxy's elements");
 	check(turned->object.kind == model->object.kind && turned->object.reserved == model->object.reserved && turned->object.internal == model->object.internal, "fields: the Proxy's kind and internal");
 	check(turned->object.native_operations == model->object.native_operations, "fields: the Proxy's native operations");
-	check((turned->object.flags & 0xffU) == (model->object.flags & 0xffU), "fields: the Proxy's flags");
+	check(turned->object.flags == model->object.flags, "fields: the Proxy's flags");
 	check(turned->target == model->target && turned->handler == model->handler, "fields: the Proxy's target and handler");
 	check(turned->callable == model->callable && turned->constructor == model->constructor, "fields: the Proxy's call and construct");
 	close_realm(heap, realm);
@@ -336,11 +355,11 @@ case_identity(
 	old = before ? vm_object_identity(heap, realm->global) : 0U;
 	error = vm_realm_give_over(realm, vm_value_cell(cells.proxy));
 	check(error == 0, "identity: give over reports 0");
-	check((realm->global->flags >> VM_OBJECT_IDENTITY_SHIFT) == 0U, "identity: the new global starts with none");
+	check(realm->global->identity == 0U, "identity: the new global starts with none");
 	if (before) {
-		check((object_of(cells.global)->flags >> VM_OBJECT_IDENTITY_SHIFT) == old, "identity: the old cell keeps its own");
+		check(object_of(cells.global)->identity == old, "identity: the old cell keeps its own");
 	} else {
-		check((object_of(cells.global)->flags >> VM_OBJECT_IDENTITY_SHIFT) == 0U, "identity: the old cell still has none");
+		check(object_of(cells.global)->identity == 0U, "identity: the old cell still has none");
 	}
 	kept = vm_object_identity(heap, object_of(cells.global));
 	given = vm_object_identity(heap, realm->global);
