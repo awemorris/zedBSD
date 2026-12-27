@@ -605,13 +605,6 @@ extern const size_t text_orientation_range_count;
 
 int text_orientation(uint32_t code_point);
 
-/*
- * Line breaking (linebreak.c).
- *
- * text_break_previous returns an opaque state value that may carry internal
- * context flags or sentinel markers rather than a raw Unicode code point;
- * pass it only to text_break_* and text_justifies_beside.
- */
 /* Language and CSS line-break flags passed to text_break_* functions. */
 enum text_break_flags {
 	TEXT_BREAK_CHINESE = 1 << 0,
@@ -621,6 +614,14 @@ enum text_break_flags {
 	TEXT_BREAK_STRICT = 1 << 4,
 	TEXT_BREAK_ANYWHERE = 1 << 5
 };
+
+/*
+ * Line breaking (linebreak.c).
+ *
+ * text_break_previous returns an opaque state value that may carry internal
+ * context flags or sentinel markers rather than a raw Unicode code point;
+ * pass it only to text_break_* and text_justifies_beside.
+ */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after, int flags);
 uint32_t text_break_previous(uint32_t before, uint32_t code_point);

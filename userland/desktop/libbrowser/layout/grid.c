@@ -5126,6 +5126,7 @@ grid_relay_item(
 	int nested;
 	int justify;
 	int fit;
+	int has_intrinsic_ratio;
 	int error;
 
 	/* The target content height: the whole area for a subgrid in rows, else from the percentage or the area's stretch. */
@@ -5248,13 +5249,17 @@ grid_relay_item(
 		justify = grid_normal_starts(item, item->parent, 1, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 	if (own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
-	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO && ratio_width > 0 &&
-	    ratio_height > 0 &&
-	    ((align == CSS_ALIGN_STRETCH && justify != CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) ||
-	    saved.height.unit != CSS_UNIT_AUTO || limited)) {
+	has_intrinsic_ratio = ratio_width > 0 && ratio_height > 0 &&
+	    !(item->image == NULL && item->node != NULL && item->node->type == DOM_ELEMENT &&
+	    ((const struct dom_element *)item->node)->ns == DOM_NS_HTML &&
+	    ((const struct dom_element *)item->node)->tag == DOM_TAG_IFRAME);
+	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO &&
+	    (has_intrinsic_ratio || own->aspect_ratio > 0.0f) &&
+	    ((((align == CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) || limited) && justify != CSS_ALIGN_STRETCH) ||
+	    saved.height.unit != CSS_UNIT_AUTO)) {
 		/* A stretched or definite-height replaced item keeps its aspect ratio in the other axis. */
 		side = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-		if (own->aspect_ratio <= 0.0f || own->aspect_auto)
+		if (has_intrinsic_ratio && (own->aspect_ratio <= 0.0f || own->aspect_auto))
 			ratio_width = (layout_unit)((float)content * (float)ratio_width / (float)ratio_height);
 		else if (saved.box_sizing == CSS_BOX_SIZING_BORDER)
 			ratio_width = (layout_unit)((float)(content + frame) * own->aspect_ratio) - side;

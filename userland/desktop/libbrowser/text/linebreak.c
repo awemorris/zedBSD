@@ -73,8 +73,8 @@ text_is_space(
 }
 
 /*
- * Tells whether a line may break between two code points; chinese is nonzero
- * when the text of the one before is Chinese.
+ * Tells whether a line may break between two code points; flags carries
+ * TEXT_BREAK_* language and CSS line-break strictness bits.
  */
 int
 text_break_between(

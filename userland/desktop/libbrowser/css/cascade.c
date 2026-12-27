@@ -23124,6 +23124,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_LINE_BREAK ||
+		    property == CSS_PROP_WEBKIT_LINE_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
@@ -23915,6 +23916,7 @@ cascade_apply(
 		style->word_break = value->keyword;
 		break;
 	case CSS_PROP_LINE_BREAK:
+	case CSS_PROP_WEBKIT_LINE_BREAK:
 		style->line_break = value->keyword;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
@@ -25237,6 +25239,7 @@ cascade_inherit(
 		style->word_break = parent->word_break;
 		break;
 	case CSS_PROP_LINE_BREAK:
+	case CSS_PROP_WEBKIT_LINE_BREAK:
 		style->line_break = parent->line_break;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:

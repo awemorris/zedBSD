@@ -41,6 +41,10 @@ body{margin:0;font-size:20px;line-height:20px;font-family:sans-serif}
 <div id="any_word" class="n" style="line-break:anywhere"><span>ab</span></div>
 <div id="any_period" class="b" style="line-break:anywhere">あ。</div>
 <div id="any_nbsp" class="n" style="line-break:anywhere">a&#160;b</div>
+<div id="wk_strict" class="b" style="-webkit-line-break:strict">あぁ</div>
+<div id="wk_aws" class="b" style="-webkit-line-break:after-white-space">あぁ</div>
+<div id="wk_any_rej" class="n" style="-webkit-line-break:anywhere">ab</div>
+<div id="anon_strict" class="b" style="line-break:strict">あぁ<div>x</div></div>
 <script>
 addEventListener("load", function () {
 	var ids = [
@@ -49,11 +53,13 @@ addEventListener("load", function () {
 		"iter_normal","iter_loose",
 		"dot_ja_normal","dot_ja_loose","dot_none_loose",
 		"yen_ja_loose","deg_ja_loose",
-		"any_word","any_period","any_nbsp"
+		"any_word","any_period","any_nbsp",
+		"wk_strict","wk_aws","wk_any_rej","anon_strict"
 	];
 	var parts = [];
 	for (var i = 0; i < ids.length; i++) {
-		var h = document.getElementById(ids[i]).offsetHeight;
+		var el = document.getElementById(ids[i]);
+		var h = ids[i] === "anon_strict" ? el.offsetHeight - 20 : el.offsetHeight;
 		parts.push(ids[i] + "=" + (h > 25 ? 1 : 0));
 	}
 	console.log("LBT " + parts.join(" "));
@@ -94,7 +100,7 @@ port=$(cat "$work/port")
 
 timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=600 "http://127.0.0.1:${port}/page.html" > "$work/out" 2>&1
 grep -o 'LBT .*' "$work/out" > "$work/actual"
-printf 'LBT cj_auto=1 cj_strict=0 pro_strict=0 wave_ja_normal=1 wave_ja_strict=0 wave_zh_strict=0 wave_zh_auto=1 iter_normal=0 iter_loose=1 dot_ja_normal=0 dot_ja_loose=1 dot_none_loose=0 yen_ja_loose=1 deg_ja_loose=1 any_word=1 any_period=1 any_nbsp=1\n' > "$work/expected"
+printf 'LBT cj_auto=1 cj_strict=0 pro_strict=0 wave_ja_normal=1 wave_ja_strict=0 wave_zh_strict=0 wave_zh_auto=1 iter_normal=0 iter_loose=1 dot_ja_normal=0 dot_ja_loose=1 dot_none_loose=0 yen_ja_loose=1 deg_ja_loose=1 any_word=1 any_period=1 any_nbsp=1 wk_strict=0 wk_aws=1 wk_any_rej=0 anon_strict=0\n' > "$work/expected"
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-css-line-break-host-test: PASS"
 	exit 0

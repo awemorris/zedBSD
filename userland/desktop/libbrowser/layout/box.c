@@ -7509,6 +7509,7 @@ box_anonymous_style(
 	style->white_space = parent->white_space;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
+	style->line_break = parent->line_break;
 	style->overflow_wrap = parent->overflow_wrap;
 	style->cursor = parent->cursor;
 	style->pointer_events = parent->pointer_events;

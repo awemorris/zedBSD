@@ -423,7 +423,6 @@ static int inline_run_splits(struct layout_tree *tree, const struct inline_piece
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_has_trailing_wbr(const struct wb_vector *lone, size_t at);
-static int inline_break_flags(const struct css_style *style, int language);
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones, int reorders, int isolates);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
@@ -1738,7 +1737,7 @@ inline_cut_text(
 	wrap_lines = 1;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
 		wrap_lines = 0;
-	break_flags = inline_break_flags(box->style, box->style->language);
+	break_flags = layout_break_flags(box->style, box->style->language);
 
 	/* A new box or font ends the word before it (pieces have one font). */
 	font_changed = memcmp(&font, &cutter->font, sizeof(font));
@@ -2438,7 +2437,7 @@ inline_wrap_before(
 		return 0;
 
 	/* The language of the text before the place and the active line-break strictness decide which marks may begin a line. */
-	break_flags = inline_break_flags(box->style, cutter->previous_box->style->language);
+	break_flags = layout_break_flags(box->style, cutter->previous_box->style->language);
 
 	/* A space breaks where its own box lets lines wrap. */
 	if (cutter->space_box != NULL)
@@ -2871,15 +2870,9 @@ inline_wraps(
 	return 1;
 }
 
-/*
- * Tells whether a word may be broken at any character where it overflows a
- * line: it is text in a box whose white-space lets lines wrap, and its
- * word-break is break-word or its overflow-wrap is anywhere, or break-word
- * (which does not count in the narrowest width of a box).
- */
 /* Maps style language and line-break strictness to TEXT_BREAK_* flags. */
-static int
-inline_break_flags(
+int
+layout_break_flags(
 	const struct css_style *style,
 	int language)
 {
@@ -2901,6 +2894,12 @@ inline_break_flags(
 	return flags;
 }
 
+/*
+ * Tells whether a word may be broken at any character where it overflows a
+ * line: it is text in a box whose white-space lets lines wrap, and its
+ * word-break is break-word or its overflow-wrap is anywhere, or break-word
+ * (which does not count in the narrowest width of a box).
+ */
 static int
 inline_breaks_anywhere(
 	const struct layout_tree *tree,
@@ -3052,7 +3051,7 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
-		if (!letters || offset >= piece->length || text_break_letters(last, code_point, inline_break_flags(piece->box->style, piece->box->style->language))) {
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point, layout_break_flags(piece->box->style, piece->box->style->language))) {
 			fit = offset;
 			fit_width = whole;
 		}

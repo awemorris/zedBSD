@@ -70,17 +70,18 @@ struct multicol_segment {
 	layout_unit height;
 };
 
-static int multicol_leaf_block(const struct layout_box *box);
-static int multicol_forced(int value);
-static int multicol_splittable(const struct layout_box *box);
-static int multicol_avoids(int value);
-static int multicol_in_flow(const struct layout_box *box);
+/* Linear scan state tracking whether direct float siblings stand alone before a column-span: all sibling. */
 struct multicol_span_scan {
 	const struct layout_box *next_in_flow;
 	int scanned;
 	int seen_non_span;
 };
 
+static int multicol_leaf_block(const struct layout_box *box);
+static int multicol_forced(int value);
+static int multicol_splittable(const struct layout_box *box);
+static int multicol_avoids(int value);
+static int multicol_in_flow(const struct layout_box *box);
 static int multicol_span_float_step(struct multicol_span_scan *scan, const struct layout_box *child);
 static layout_unit multicol_outer(const struct layout_box *box);
 static int multicol_collect_child(struct layout_box *child, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
