@@ -122,7 +122,7 @@ static int module_preload_wait(struct page_modules *m, struct page_prefetched *p
 static int module_refused(struct page_modules *m, const char *url, const char *origin);
 static int module_json_policy(struct page_modules *m, const char *url, const char *reached);
 static int module_redirect_check(struct page_modules *m, const char *url, int json, const struct net_response *response);
-static int module_left_readable(struct page_modules *m, const char *origin, const char *final_url, int origin_changes, int json, const char *headers, size_t length, int credentials);
+static int module_left_readable(struct page_modules *m, const char *origin, const char *final_url, int origin_tainted, int json, const char *headers, size_t length, int credentials);
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static int module_url_same(const char *final_url, const char *url, int *same);
 static int module_integrity_ok(const struct page_modules *m, const char *url, const unsigned char *bytes, size_t length);
@@ -1693,8 +1693,10 @@ module_fetch_response(
 	wb_buffer_release(&header);
 	wb_buffer_release(&source);
 
-	/* Another origin's response must let the page's origin read it. */
-	if (status == 0 && !own && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {
+	/* Another origin's response must let the request's origin (or "null" once tainted) read it. */
+	if (status == 0 && !own &&
+	    !page_cors_allows_origin(response->origin_tainted ? "null" : wb_buffer_string(&origin),
+	        (const char *)response->headers.data, response->headers.length, credentials)) {
 		net_response_release(response);
 		net_response_init(response);
 		status = module_refused(m, url, wb_buffer_string(&origin));
@@ -1727,7 +1729,7 @@ module_fetch_ahead(
 		if (preload != NULL && preload->pending) {
 			if (module_preload_wait(m, preload, response) != 0)
 				return ENOENT;
-			if (own || page_cors_allows_origin(origin, (const char *)response->headers.data, response->headers.length, credentials))
+			if (own || page_cors_allows_origin(response->origin_tainted ? "null" : origin, (const char *)response->headers.data, response->headers.length, credentials))
 				return 0;
 			net_response_release(response);
 			net_response_init(response);
@@ -1764,6 +1766,7 @@ module_preload_wait(
 		came = net_request_response(request);
 		response->status = came->status;
 		response->origin_changes = came->origin_changes;
+		response->origin_tainted = came->origin_tainted;
 		status = wb_buffer_append(&response->url, came->url.data, came->url.length);
 		if (status == 0)
 			status = wb_buffer_append(&response->content_type, came->content_type.data, came->content_type.length);
@@ -1800,12 +1803,13 @@ module_read_prefetched(
 		return ahead->error;
 
 	/* Another origin's must let the asking origin read it. */
-	if (!own && !page_cors_allows_origin(origin, (const char *)ahead->headers.data, ahead->headers.length, credentials))
+	if (!own && !page_cors_allows_origin(ahead->origin_tainted ? "null" : origin, (const char *)ahead->headers.data, ahead->headers.length, credentials))
 		return module_refused(m, url, origin);
 
 	/* Its response, copied. */
 	response->status = ahead->status;
 	response->origin_changes = ahead->origin_changes;
+	response->origin_tainted = ahead->origin_tainted;
 	status = wb_buffer_append_string(&response->url, ahead->final_url != NULL ? ahead->final_url : url);
 	if (status == 0)
 		status = wb_buffer_append(&response->content_type, ahead->mime.data, ahead->mime.length);
@@ -1930,7 +1934,7 @@ module_redirect_check(
 
 	/* The page's own, judged by where it ended. */
 	credentials = module_root_credentials(m, url);
-	readable = module_left_readable(m, wb_buffer_string(&origin), wb_buffer_string(&response->url), response->origin_changes, json,
+	readable = module_left_readable(m, wb_buffer_string(&origin), wb_buffer_string(&response->url), response->origin_tainted, json,
 	    (const char *)response->headers.data, response->headers.length, credentials);
 	if (!readable)
 		status = module_refused(m, url, wb_buffer_string(&origin));
@@ -1950,7 +1954,7 @@ module_left_readable(
 	struct page_modules *m,
 	const char *origin,
 	const char *final_url,
-	int origin_changes,
+	int origin_tainted,
 	int json,
 	const char *headers,
 	size_t length,
@@ -1969,7 +1973,7 @@ module_left_readable(
 		return 0;
 
 	/* What the response lets the request's origin, now, read. */
-	named = origin_changes > 1 ? "null" : origin;
+	named = origin_tainted ? "null" : origin;
 	return page_cors_allows_origin(named, headers, length, credentials);
 }
 
@@ -2573,6 +2577,7 @@ module_ahead_usable(
 	size_t headers_length;
 	int credentials;
 	int origin_changes;
+	int origin_tainted;
 	int status;
 	int code;
 	int same;
@@ -2590,6 +2595,7 @@ module_ahead_usable(
 			goto done;
 		code = a->view->status;
 		origin_changes = a->view->origin_changes;
+		origin_tainted = a->view->origin_tainted;
 		final_url = a->view->final_url != NULL ? a->view->final_url : a->url;
 		type = &a->view->mime;
 		headers = (const char *)a->view->headers.data;
@@ -2601,6 +2607,7 @@ module_ahead_usable(
 			goto done;
 		code = a->response.status;
 		origin_changes = a->response.origin_changes;
+		origin_tainted = a->response.origin_tainted;
 		final_url = wb_buffer_string(&a->response.url);
 		type = &a->response.content_type;
 		headers = (const char *)a->response.headers.data;
@@ -2612,10 +2619,10 @@ module_ahead_usable(
 		goto done;
 	if (a->json ? !module_json_mime(type) : !module_javascript_mime(type))
 		goto done;
-	if (!own && !page_cors_allows_origin(wb_buffer_string(&origin), headers, headers_length, credentials))
+	if (!own && !page_cors_allows_origin(origin_tainted ? "null" : wb_buffer_string(&origin), headers, headers_length, credentials))
 		goto done;
 	if (own && origin_changes != 0 &&
-	    !module_left_readable(m, wb_buffer_string(&origin), final_url, origin_changes, a->json, headers, headers_length, credentials))
+	    !module_left_readable(m, wb_buffer_string(&origin), final_url, origin_tainted, a->json, headers, headers_length, credentials))
 		goto done;
 	usable = a->json || module_integrity_ok(m, a->url, *bytes, *length);
 
@@ -2948,7 +2955,7 @@ module_ahead_take(
 		return a->error;
 	*response = a->response;
 	net_response_init(&a->response);
-	if (!own && !page_cors_allows_origin(origin, (const char *)response->headers.data, response->headers.length, credentials)) {
+	if (!own && !page_cors_allows_origin(response->origin_tainted ? "null" : origin, (const char *)response->headers.data, response->headers.length, credentials)) {
 		net_response_release(response);
 		net_response_init(response);
 		return module_refused(m, url, origin);
