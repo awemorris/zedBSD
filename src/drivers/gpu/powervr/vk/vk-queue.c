@@ -22,7 +22,7 @@
  * The executor's own memory (the programs and the stream) is made at the
  * first submission and reused by each: the earlier one has finished.
  * When a submission does not finish in time, the core may still read and
- * write that memory, so it stays with the core (abandoned).
+ * write that memory, so it stays mapped until a reset (abandoned).
  */
 
 #include <stdbool.h>
@@ -310,9 +310,10 @@ powervr_vk_queue_route(
 }
 
 /*
- * Returns the executor's memory: unmapped and released, unless a
- * submission was abandoned or the core may still reach the session, when
- * it stays with the core until the device is reset.
+ * Returns the executor's memory: unmapped and released.  Called only where
+ * the core runs none of it: a close after the firmware cleaned the session
+ * up, a reset, or a setup that stopped before anything was sent.  After a
+ * failed flush, or in quarantine, the buffers are kept for the reset.
  */
 void
 powervr_vk_executor_free(
@@ -321,8 +322,6 @@ powervr_vk_executor_free(
 	struct powervr_vk_executor *executor;
 	struct powervr_render *render;
 	struct powervr_session *owner;
-	unsigned long enabled;
-	unsigned keep;
 
 	/* No executor memory was made. */
 	executor = session->executor;
@@ -331,24 +330,6 @@ powervr_vk_executor_free(
 	session->executor = NULL;
 	owner = session->owner;
 	render = owner->render;
-
-	/* Whether the core may still reach the memory. */
-	enabled = spin_lock_irqsave(&render->queue_lock);
-
-	keep = 0;
-	if (render->faulted || owner->isolated)
-		keep = 1;
-
-	spin_unlock_irqrestore(&render->queue_lock, enabled);
-
-	if (session->abandoned)
-		keep = 1;
-
-	/* Left with the core: nothing of it is touched again. */
-	if (keep) {
-		kern_logf("powervr: vk: the executor's memory stays with the core\n");
-		return;
-	}
 
 	/* Unmaps the program buffers and has the core drop the entries. */
 	mutex_lock(&render->core->lock);

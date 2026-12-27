@@ -325,8 +325,9 @@ ghci_vk_layout_release(
  * pipeline layout's order.  Returns 0, ENOENT
  * when a slot or an entry names a set or a binding that is not bound, a
  * binding of a type the slot or entry does not take, a descriptor not
- * written, or a view of fewer bytes a texel than the entry's programs
- * address it with, or EINVAL for dynamic offsets that are not the pipeline
+ * written, a view of fewer bytes a texel than the entry's programs
+ * address it with, or a uniform buffer smaller than its programs assume,
+ * or EINVAL for dynamic offsets that are not the pipeline
  * layout's, are not multiples of 4 or leave nothing of their buffer.
  */
 int
@@ -349,6 +350,7 @@ ghci_vk_layout_tables(
 	struct ghci_vk_set *bound[GHCI_VK_SETS];
 	uint32_t index;
 	uint32_t bytes;
+	uint32_t range;
 	uint32_t word;
 	int error;
 
@@ -438,6 +440,19 @@ ghci_vk_layout_tables(
 			error = descriptor_offset(pipeline, dynamic_offsets, bound[entry->set], entry, binding, descriptor, &tables->resources[entry->offset]);
 			if (error != 0)
 				return error;
+		}
+
+		/*
+		 * The programs assume a range of this uniform buffer: a smaller one
+		 * does not run them, and the table holds the range cut down to whole
+		 * words, as their bound of a variable offset expects.
+		 */
+		if (entry->range_bytes != 0U) {
+			kern_memcpy(&range, &tables->resources[entry->offset + GHCI_BUFFER_SIZE], sizeof(range));
+			range &= ~3U;
+			if (range < entry->range_bytes)
+				return ENOENT;
+			kern_memcpy(&tables->resources[entry->offset + GHCI_BUFFER_SIZE], &range, sizeof(range));
 		}
 	}
 	tables->resource_bytes = bindings->resource_bytes;

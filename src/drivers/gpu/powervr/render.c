@@ -179,6 +179,9 @@ powervr_render_start(
 	render->next_identity = 1;
 	spin_init(&render->queue_lock, LOCK_RANK_DEVICE, "powervr-queue");
 	spin_init(&render->buffer_guard, LOCK_RANK_DEVICE, "powervr-buffers");
+	error = mutex_init(&render->service_guard, LOCK_RANK_DEVICE, "powervr-service");
+	if (error != 0)
+		return error;
 	waitq_init(&render->service, "powervr-service");
 	waitq_init(&render->retired, "powervr-retired");
 	waitq_init(&render->reached, "powervr-reached");
@@ -708,6 +711,37 @@ powervr_buffers_free(
 }
 
 /*
+ * Gives back what a session's work held, once the core runs none of it:
+ * its jobs' and transfers' memory, the Vulkan executor and the destroyed
+ * handles.  A second call finds nothing.  The core's lock is not held.
+ */
+void
+powervr_session_work_free(
+	struct powervr_render *render,
+	struct powervr_session *session)
+{
+	/*
+	 * Nothing of the session runs, so handles go without waiting for the
+	 * session's completion points, whose timelines go with the contexts.
+	 */
+	session->closing = 1;
+
+	/* The render jobs' memory, whose work has all ended. */
+	powervr_render_jobs_reap(render, session, 2);
+
+	/* The job and transfer memory kept mapped for the next jobs, which will not come. */
+	powervr_render_jobs_forget(render, session);
+	powervr_transfer_forget(render, session);
+
+	/* The Vulkan executor's memory, and its objects when they were not let go before. */
+	powervr_vk_close(session->vk);
+	session->vk = NULL;
+
+	/* The handles whose unmapping waited for the session's work, which has all ended. */
+	powervr_resources_drain(session, 1);
+}
+
+/*
  * Frees what the render node kept for a reset once the core is stopped
  * for good.
  */
@@ -725,11 +759,25 @@ powervr_render_abandon(
 	if (render->core != core)
 		return;
 
-	/* The kept sessions: their records' heap is gone with the firmware. */
+	/* The firmware is gone: nothing is asked of it, and every buffer let go is kept. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	render->faulted = 1;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	/* The kept sessions: their work's memory first, then their records, whose heap is gone with the firmware. */
 	while (render->kept_sessions != NULL) {
 		session = render->kept_sessions;
 		render->kept_sessions = session->next;
+		powervr_session_work_free(render, session);
+
+		mutex_lock(&render->core->lock);
+
 		powervr_session_firmware_discard(session);
+
+		mutex_unlock(&render->core->lock);
+
 		kern_free(session);
 	}
 
@@ -1006,9 +1054,12 @@ render_close(
 
 	mutex_unlock(&render->core->lock);
 
-	/* The Vulkan executor's objects and memory go first; the core destroyed the session's blobs already. */
-	powervr_vk_close(session->vk);
-	session->vk = NULL;
+	/*
+	 * The Vulkan executor's objects go first; the core destroyed the
+	 * session's blobs already.  The executor's memory stays until the core
+	 * runs none of the session.
+	 */
+	powervr_vk_objects_close(session->vk);
 
 	/* Reads whether the session or the device may still be reached by the core. */
 	enabled = spin_lock_irqsave(&render->queue_lock);
@@ -1045,21 +1096,9 @@ render_close(
 
 	/*
 	 * The firmware has cleaned up every context and render target, so it
-	 * uses nothing of the session any more: from here handles go without
-	 * waiting for the session's completion points, whose timelines go
-	 * with the contexts.
+	 * uses nothing of the session any more.
 	 */
-	session->closing = 1;
-
-	/* The render jobs' memory, whose work has all ended. */
-	powervr_render_jobs_reap(render, session, 2);
-
-	/* The job and transfer memory kept mapped for the next jobs, which will not come. */
-	powervr_render_jobs_forget(render, session);
-	powervr_transfer_forget(render, session);
-
-	/* The handles whose unmapping waited for the session's work, which has all ended. */
-	powervr_resources_drain(session, 1);
+	powervr_session_work_free(render, session);
 
 	/* The border colour table, which no command reaches any more. */
 	if (session->border_table != NULL)
@@ -1835,8 +1874,7 @@ powervr_resources_discard(
  * reach it (work that ran out of time is in no point), so its handles stay
  * mapped until a reset.  The point of a lost session, or of any on a
  * faulted device, is not waited for, as its timeline may never advance;
- * nor is a closing session's, whose work the firmware has already cleaned
- * up.
+ * nor is a closing session's, whose work the core no longer runs.
  */
 static unsigned
 handle_busy(

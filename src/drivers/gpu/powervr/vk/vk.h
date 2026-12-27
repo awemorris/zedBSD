@@ -107,7 +107,7 @@ struct powervr_vk_object;
  * their kind and identity (powervr_vk_object_find); live_objects counts the payloads not yet
  * destroyed.  closing is set once the close has begun.  abandoned says a
  * submission's work did not finish in time: the core may still run it,
- * so the executor's own memory stays with the core.  timelines has bit n
+ * so the executor's own memory stays until a reset.  timelines has bit n
  * set once a queue completes jobs on timeline n (read by the job
  * operations, written by vkGetDeviceQueue2).  query_pool and query name the
  * result status query a submission's commands have begun and not yet
@@ -365,6 +365,7 @@ typedef int (*powervr_vk_route)(struct powervr_vk_session *session, uint32_t opc
 
 /* The session, its objects and the shared parts of creates and destroys (vk-object.c). */
 int powervr_vk_open(struct powervr_session *owner, struct powervr_vk_session **result);
+void powervr_vk_objects_close(struct powervr_vk_session *session);
 void powervr_vk_close(struct powervr_vk_session *session);
 int powervr_vk_object_publish(struct powervr_vk_session *session, enum i915_vk_object_kind kind, uint64_t identity, void *payload, int (*destroy)(struct powervr_vk_session *, void *));
 struct powervr_vk_object *powervr_vk_object_find(struct powervr_vk_session *session, enum i915_vk_object_kind kind, uint64_t identity);
