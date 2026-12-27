@@ -1008,7 +1008,11 @@ struct ghci_device {
 	 * gate_generation wakes the gate when a recovery ends.  fault_count
 	 * counts every fault and watchdog the handler saw, fence_interrupts
 	 * every fence interrupt, and fence_polled every completion the
-	 * service thread took from the fence page without its interrupt.  The records are the faults the service
+	 * service thread took from the fence page without its interrupt.
+	 * poll_word and poll_tick hold the first fence word the poll saw
+	 * ahead of completed and the tick it saw it, so a fence whose
+	 * interrupt is still in flight is left to the interrupt for one
+	 * service period.  The records are the faults the service
 	 * thread has not taken yet.
 	 */
 	enum ghci_device_state state;
@@ -1022,6 +1026,8 @@ struct ghci_device {
 	unsigned fault_count;
 	unsigned fence_interrupts;
 	unsigned fence_polled;
+	uint64_t poll_word;
+	uint64_t poll_tick;
 	struct ghci_fault_record faults[GHCI_FAULT_RECORDS];
 	unsigned fault_records;
 	unsigned faults_dropped;

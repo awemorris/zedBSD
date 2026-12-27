@@ -144,6 +144,8 @@ ghci_cp_start(
 		device->irq_mask |= GHCI_IRQ_DISPLAY;
 	device->completed = 0U;
 	device->issued = 0U;
+	device->poll_word = 0U;
+	device->poll_tick = 0U;
 	device->recovering = 0;
 	device->fault_records = 0U;
 	device->progress_tick = clock_ticks();
@@ -1765,8 +1767,11 @@ take_fence(
  * a completion whose interrupt was lost does not wait for the next one.
  * The service thread calls it every round.  The page is read first, then
  * FAULT and WATCHDOG (not cleared): with either latched the fence is left
- * to the recovery.  The completed fence moves only on while no recovery
- * runs and the device is not lost, and only on a newer value.
+ * to the recovery.  A fence newer than completed is remembered for one
+ * service period so that an interrupt still in flight takes it normally;
+ * once the period passes, the interrupt handler runs to re-arm IRQ_ENABLE,
+ * clear IRQ_STATUS and read the fence page, and completed is advanced
+ * directly if the status bit was not latched.
  */
 void
 ghci_cp_fence_poll(
@@ -1775,11 +1780,16 @@ ghci_cp_fence_poll(
 	unsigned long irq;
 	uint64_t word;
 	uint64_t completed;
+	uint64_t now;
+	uint64_t period;
 	uint32_t status;
 	uint32_t enable;
 	unsigned count;
 	unsigned interrupts;
+	int armed;
+	int served;
 	int taken;
+	int wake;
 
 	/* The fence the device wrote, then the faults that latched since. */
 	word = ghci_fence_read(device);
@@ -1787,22 +1797,75 @@ ghci_cp_fence_poll(
 	if ((status & IRQ_RECOVER) != 0U)
 		return;
 
-	/* Moves the completed fence on, unless a recovery runs or the device is lost. */
+	/*
+	 * Checks whether a newer fence has waited a full service period
+	 * without its interrupt arriving.
+	 */
+	now = clock_ticks();
+	period = kern_ms_to_ticks(GHCI_SERVICE_PERIOD_MS);
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	completed = device->completed;
+	interrupts = device->fence_interrupts;
+	if (device->recovering ||
+	    device->state == GHCI_STATE_LOST ||
+	    word == completed ||
+	    !ghci_fence64_passed(word, completed)) {
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+		return;
+	}
+
+	/* First sighting since the last completion: arm the grace window and return. */
+	armed = device->poll_word != completed &&
+	    ghci_fence64_passed(device->poll_word, completed);
+	if (!armed) {
+		device->poll_word = word;
+		device->poll_tick = now;
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+		return;
+	}
+
+	/* The grace window has not elapsed yet: leave the fence to the interrupt. */
+	if (now - device->poll_tick < period) {
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+		return;
+	}
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/*
+	 * The grace window passed: run the interrupt handler outside irq_lock
+	 * so IRQ_ENABLE is toggled, IRQ_STATUS is cleared, any fault is taken
+	 * first, and the fence page is read after the acknowledgement.
+	 */
+	served = ghci_cp_interrupt(device);
+
+	/*
+	 * Advances completed directly when the fence status bit was not
+	 * latched; either path counts and logs one missed interrupt unless a
+	 * fault or a concurrent real interrupt took over.
+	 */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
 	taken = 0;
+	wake = 0;
 	count = 0U;
-	completed = device->completed;
-	interrupts = device->fence_interrupts;
-	if (!device->recovering &&
-	    device->state != GHCI_STATE_LOST &&
-	    word != completed &&
-	    ghci_fence64_passed(word, completed)) {
-		device->completed = word;
-		device->service_work |= GHCI_WORK_RECLAIM;
-		device->fence_polled++;
-		count = device->fence_polled;
-		taken = 1;
+	if (!device->recovering && device->state != GHCI_STATE_LOST) {
+		if (word != device->completed &&
+		    ghci_fence64_passed(word, device->completed)) {
+			device->completed = word;
+			device->service_work |= GHCI_WORK_RECLAIM;
+			device->fence_polled++;
+			count = device->fence_polled;
+			taken = 1;
+			wake = 1;
+		} else if (served != 0 &&
+		    device->completed != completed &&
+		    ghci_fence64_passed(device->completed, completed)) {
+			device->fence_polled++;
+			count = device->fence_polled;
+			taken = 1;
+		}
 	}
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
@@ -1824,9 +1887,11 @@ ghci_cp_fence_poll(
 		    count);
 	}
 
-	/* Wakes whoever waits for a ticket or for the ring's room. */
-	waitq_wake_all(&device->fence_wake);
-	waitq_wake_all(&device->ring_wake);
+	/* Wakes whoever waits for a ticket or for the ring's room when the fallback path ran. */
+	if (wake) {
+		waitq_wake_all(&device->fence_wake);
+		waitq_wake_all(&device->ring_wake);
+	}
 }
 
 /*
