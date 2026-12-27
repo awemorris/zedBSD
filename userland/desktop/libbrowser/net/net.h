@@ -476,6 +476,10 @@ void net_http_drop_body_headers(char *headers);
 int net_http_header_origin_same(const struct net_url *url, const char *headers);
 /* Allocates a copy of headers with its Origin header replaced by "Origin: null\r\n". */
 int net_http_header_origin_null(const char *headers, char **out);
+/* Tells whether response headers permit a CORS read from origin (serialized; "null" for an opaque origin). */
+int net_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
+/* Tells whether a CORS redirect response from url may be followed. */
+int net_http_cors_redirect_allowed(const struct net_url *url, const char *req_headers, int origin_changes, int origin_tainted, int credentials, const char *resp_headers, size_t resp_headers_length);
 int net_http_referrer_policy_header(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 
