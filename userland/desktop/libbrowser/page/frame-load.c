@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* A longer URL of an embedding document is not handed to a frame of another agent. */
 #define FRAME_ANCESTOR_URL_MAX	65536U
@@ -2886,6 +2887,7 @@ frame_load_activate(
 	int nosniff;
 	int attachment;
 	int framed;
+	int picture;
 	enum dom_document_content content;
 	struct page_document_choice choice;
 	const char *decided;
@@ -3022,11 +3024,16 @@ frame_load_activate(
 			return 0;
 		}
 
-		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
-		if (permitted)
-			error = frame_load_embedding(load);
-		else
+		/*
+		 * The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent.  They
+		 * say nothing of an object's picture, which is no document (one the type says is an SVG document is framed).
+		 */
+		picture = !framed && strncasecmp(wb_buffer_string(&load->response.content_type), "image/", 6U) == 0;
+		error = 0;
+		if (!permitted)
 			error = frame_load_refuse(load);
+		else if (!picture)
+			error = frame_load_embedding(load);
 		if (error != 0)
 			return error;
 
