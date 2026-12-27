@@ -834,13 +834,15 @@ emit_index_grow(
 	if (table == NULL)
 		js_compile_out_of_memory(fc->compiler);
 
-	/* Each constant in its new slot. */
-	for (index = 0; index < fc->constants.count; index++) {
-		value = wb_vector_at(&fc->constants, index);
+	/* Each constant of the old table in its new slot: a constant that is not in it stays so. */
+	for (index = 0; index < fc->constant_capacity; index++) {
+		if (fc->constant_index[index] == 0)
+			continue;
+		value = wb_vector_at(&fc->constants, fc->constant_index[index] - 1U);
 		slot = emit_hash(*value, capacity);
 		while (table[slot] != 0)
 			slot = (slot + 1U) & (capacity - 1U);
-		table[slot] = (uint32_t)index + 1U;
+		table[slot] = fc->constant_index[index];
 	}
 
 	/* The new table replaces the old one. */
