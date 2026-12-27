@@ -7389,10 +7389,11 @@ view_navigation_type(
 }
 
 /*
- * Gives a page about to load the place a reload leaves the page shown at
- * (reload nonzero, and url the page shown's location but for its fragment),
- * and the mode its history entry restores the scroll in.  The place is put
- * back by the page itself (page_scroll_restore), before its load is heard.
+ * Gives a page about to load what a reload keeps of the page shown (reload
+ * nonzero, and url the page shown's location but for its fragment): the
+ * entries of its history, with their states, and the place it is scrolled to,
+ * which the page puts back itself (page_scroll_restore), before its load is
+ * heard.
  */
 static void
 view_restore_give(
@@ -7401,10 +7402,10 @@ view_restore_give(
 	int reload,
 	const char *url)
 {
+	struct bind_history_copy *copy;
 	size_t length;
 	size_t shown_length;
 	int differs;
-	int manual;
 	int error;
 
 	/* Only a reload of a document shown at a location (a PDF's viewer keeps its own place). */
@@ -7422,13 +7423,16 @@ view_restore_give(
 	if (differs != 0)
 		return;
 
-	/* A document that restores the scroll by hand says so for the new one too (page_scroll_restore then leaves it alone). */
-	manual = bind_window_history_manual(view->page->window);
-	if (manual) {
-		error = bind_window_history_set_manual(page->window);
-		if (error != 0 && view->callbacks.script_error != NULL)
-			view->callbacks.script_error(view->callbacks.context, view, error);
-	}
+	/*
+	 * The entries of the page shown, as its scripts left them, are the new document's before any of its scripts runs
+	 * (one that restores the scroll by hand says so through them, and page_scroll_restore leaves it alone).
+	 */
+	error = bind_window_history_copy(view->page->window, &copy);
+	if (error == 0)
+		error = bind_window_history_adopt(page->window, copy, 0);
+	bind_history_copy_release(copy);
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
 
 	/* The place, in the device pixels of the view's scale, which the new page has too. */
 	page->restore_x = view->page->scroll_x;
