@@ -31,11 +31,20 @@ static void typed_direct_check_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, 
 static void typed_direct_check_bool(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_add_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_sub_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_neg_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_and_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_or_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_xor_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_shl_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_sar_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_shr_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_not_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_lt_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_le_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_eq_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_compare(struct vm_jit_bl *bl, enum vm_masm_cond cond, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right);
 static void typed_direct_not_bool(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
+static void typed_direct_truth_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_box_int32(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 static void typed_direct_box_bool(struct vm_jit_bl *bl, enum vm_masm_reg to, enum vm_masm_reg left, enum vm_masm_reg right, vm_masm_label out);
 
@@ -57,6 +66,22 @@ vm_jit_typed_direct_of(
 		return typed_direct_add_int32;
 	case VM_JIT_IR_SUB_INT32:
 		return typed_direct_sub_int32;
+	case VM_JIT_IR_NEG_INT32:
+		return typed_direct_neg_int32;
+	case VM_JIT_IR_AND_INT32:
+		return typed_direct_and_int32;
+	case VM_JIT_IR_OR_INT32:
+		return typed_direct_or_int32;
+	case VM_JIT_IR_XOR_INT32:
+		return typed_direct_xor_int32;
+	case VM_JIT_IR_SHL_INT32:
+		return typed_direct_shl_int32;
+	case VM_JIT_IR_SAR_INT32:
+		return typed_direct_sar_int32;
+	case VM_JIT_IR_SHR_INT32:
+		return typed_direct_shr_int32;
+	case VM_JIT_IR_NOT_INT32:
+		return typed_direct_not_int32;
 	case VM_JIT_IR_LT_INT32:
 		return typed_direct_lt_int32;
 	case VM_JIT_IR_LE_INT32:
@@ -65,6 +90,8 @@ vm_jit_typed_direct_of(
 		return typed_direct_eq_int32;
 	case VM_JIT_IR_NOT_BOOL:
 		return typed_direct_not_bool;
+	case VM_JIT_IR_TRUTH_INT32:
+		return typed_direct_truth_int32;
 	case VM_JIT_IR_BOX_INT32:
 		return typed_direct_box_int32;
 	case VM_JIT_IR_BOX_BOOL:
@@ -169,6 +196,127 @@ typed_direct_sub_int32(
 	vm_masm_sub32_ovf(&bl->masm, to, left, right, out);
 }
 
+/* The negation of an int32, when it is one. */
+static void
+typed_direct_neg_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	struct vm_masm *m;
+
+	/* The negation of zero is -0, which no int32 holds; that of the smallest number overflows the difference from 0. */
+	UNUSED_PARAMETER(right);
+	m = &bl->masm;
+	vm_masm_branch32_imm(m, VM_MASM_EQ, left, 0, out);
+	vm_masm_mov_imm32(m, to, 0);
+	vm_masm_sub32_ovf(m, to, to, left, out);
+}
+
+/* The bitwise and of two int32s. */
+static void
+typed_direct_and_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	/* It never leaves. */
+	UNUSED_PARAMETER(out);
+	vm_masm_and32(&bl->masm, to, left, right);
+}
+
+/* The bitwise or of two int32s. */
+static void
+typed_direct_or_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	/* It never leaves. */
+	UNUSED_PARAMETER(out);
+	vm_masm_or32(&bl->masm, to, left, right);
+}
+
+/* The bitwise exclusive or of two int32s. */
+static void
+typed_direct_xor_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	/* It never leaves. */
+	UNUSED_PARAMETER(out);
+	vm_masm_xor32(&bl->masm, to, left, right);
+}
+
+/* An int32 shifted left by the right one's low five bits, which the machine's shift takes. */
+static void
+typed_direct_shl_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	/* It never leaves. */
+	UNUSED_PARAMETER(out);
+	vm_masm_shl32(&bl->masm, to, left, right);
+}
+
+/* An int32 shifted right, its sign kept. */
+static void
+typed_direct_sar_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	/* It never leaves. */
+	UNUSED_PARAMETER(out);
+	vm_masm_sar32(&bl->masm, to, left, right);
+}
+
+/* An int32 shifted right as a uint32, when the answer is an int32. */
+static void
+typed_direct_shr_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	struct vm_masm *m;
+
+	/* A uint32 above the greatest int32 has its top bit set: the answer is not taken. */
+	m = &bl->masm;
+	vm_masm_shr32(m, to, left, right);
+	vm_masm_branch32_imm(m, VM_MASM_LTS, to, 0, out);
+}
+
+/* The bitwise not of an int32. */
+static void
+typed_direct_not_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	/* It never leaves. */
+	UNUSED_PARAMETER(right);
+	UNUSED_PARAMETER(out);
+	vm_masm_not32(&bl->masm, to, left);
+}
+
 /* left < right of two int32s. */
 static void
 typed_direct_lt_int32(
@@ -245,6 +393,29 @@ typed_direct_not_bool(
 	UNUSED_PARAMETER(right);
 	UNUSED_PARAMETER(out);
 	vm_masm_xori(&bl->masm, to, left, 1);
+}
+
+/* The truth of an int32: false for zero. */
+static void
+typed_direct_truth_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg to,
+	enum vm_masm_reg left,
+	enum vm_masm_reg right,
+	vm_masm_label out)
+{
+	struct vm_masm *m;
+	vm_masm_label done;
+
+	/* 1, kept by the jump over the 0 for a number that is not zero. */
+	UNUSED_PARAMETER(right);
+	UNUSED_PARAMETER(out);
+	m = &bl->masm;
+	done = vm_masm_label_new(m);
+	vm_masm_mov_imm32(m, to, 1);
+	vm_masm_branch32_imm(m, VM_MASM_NE, left, 0, done);
+	vm_masm_mov_imm32(m, to, 0);
+	vm_masm_bind(m, done);
 }
 
 /* An int32 as a value. */

@@ -613,9 +613,10 @@ a check of a boxed value for being unused: leaving there lets the interpreter
 run the value's conversion (`valueOf` and the like). Each typed operation has
 a C function in `typed.c` that says what it means. A version's code has some of
 them as machine code in its place (`typed-direct.c`): the checks of an int32
-and of a boolean, the sum and the difference of two int32s, their `<`, `<=`
-and `===`, the other truth, and the boxing of an int32 and of a truth; it
-calls the function for every other one. Either way the operands come from the
+and of a boolean, the sum, difference and negation of int32s, their bit
+operations and shifts, their `<`, `<=` and `===`, the truth of an int32, the
+other truth, and the boxing of an int32 and of a truth; it calls the function
+for every other one. Either way the operands come from the
 frame or the plan's slots, or are constants, and the result goes to its slot,
 only past the exit of an operation that left. The machine code gives the
 function's answer for every input; `BROWSER_JIT_OPT_C` keeps an operation on
