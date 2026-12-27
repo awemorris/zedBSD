@@ -662,6 +662,7 @@ locale_changed(
 
 	/* The hook is shared by every locale variable, so all are read again. */
 	(void)name;
+	sh_expand_invalidate_character_cache();
 
 	/* Reads the two variables that apply to every category. */
 	all = sh_var_get("LC_ALL");
