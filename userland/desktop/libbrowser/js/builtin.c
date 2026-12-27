@@ -841,14 +841,19 @@ js_builtin_string(
 }
 
 /*
- * Makes an array of values while retaining every input and the unpublished Array.
+ * Makes an array of the values of a list.
  *
- * The input cells are kept alive through root slots, which the collector may
- * move a cell out of, but the elements are installed from values itself, so
- * every cell in values must stay where it is until this returns: values must
- * be on the C stack (pinned by the scan) or hold cells pinned by value (a
- * native's arguments, or a copy a tracer marks with vm_heap_mark_value).
- * An array in C heap memory that nothing marks by value is not allowed.
+ * values is a list of slots the caller keeps, as a native's args is: it is
+ * read while the array is filled, which may collect.  So every cell in it is
+ * in a slot the collector knows and corrects: a list the caller pinned, the
+ * arguments a native was given, or the list of a body whose own visit goes
+ * through it, where the caller holds the body's object.  The list is where
+ * no collection moves or frees it: neither the elements of an object nor
+ * other memory of a cell that moves.  Nothing of the script's runs here, so
+ * nobody changes the list meanwhile.
+ *
+ * *array is written once the array is whole.  Returns 0, EINVAL for a count
+ * without a list, or ENOMEM.
  */
 int
 js_builtin_array(
@@ -858,95 +863,27 @@ js_builtin_array(
 	vm_value *array)
 {
 	vm_value made;
-	struct vm_cell **roots;
-	size_t root_count;
-	size_t root_index;
-	size_t registered;
 	uint32_t index;
-	int error;
 	size_t mark;
-	int is_cell;
+	int error;
 
-	/* Reject missing elements or root-array size overflow before any allocation. */
+	/* A count without a list is the caller's mistake. */
 	if (count != 0 && values == NULL)
 		return EINVAL;
 
-	/* Reserves one representable root slot beyond all caller input cells. */
-	root_count = (size_t)count;
-	if (root_count == SIZE_MAX)
-		return EOVERFLOW;
-
-	/* Includes the unpublished Array without overflowing its C allocation size. */
-	root_count++;
-	if (root_count > SIZE_MAX / sizeof(*roots))
-		return EOVERFLOW;
-
-	/* Every input cell survives Array creation before its element can be installed. */
-	roots = calloc(root_count, sizeof(*roots));
-	if (roots == NULL)
-		return ENOMEM;
-
-	/* Records every cell input before the Array factory can trigger collection. */
-	for (index = 0; index < count; index++) {
-		/* Non-cell values need no collector root in their corresponding slot. */
-		is_cell = vm_value_is_cell(values[index]);
-		if (is_cell)
-			roots[index] = vm_value_as_cell(values[index]);
-	}
-
-	/* Keeps in slots what is read after a call that may collect. */
+	/* Keeps the array in a slot while it is filled. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &made);
 
-	/* Reserve one last slot for the Array before any VM allocation. */
-	registered = 0;
-	error = 0;
-	for (root_index = 0; root_index < root_count; root_index++) {
-		/* Registers each stable C slot before any VM allocation starts. */
-		error = vm_heap_add_root(realm->heap, &roots[root_index]);
-		if (error != 0)
-			goto cleanup;
-
-		/* Only successfully registered slots carry a later removal obligation. */
-		registered++;
-	}
-
-	/* The factory's own roots cover construction; this caller then retains its result. */
-	made = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
-	if (made == VM_VALUE_EMPTY) {
-		error = ENOMEM;
-		goto cleanup;
-	}
-
-	/* Retains the newly allocated Array through every property installation. */
-	roots[count] = vm_value_as_cell(made);
-
-	/* Assigns every element before the Array can escape to its caller. */
-	for (index = 0; index < count; index++) {
-		/* Each original input value enters its corresponding native indexed property. */
-		error = vm_object_define(realm->heap, vm_object_of(made), vm_value_int32((int32_t)index), values[index], VM_PROPERTY_DEFAULT);
-		if (error != 0)
-			goto cleanup;
-	}
-
-	/* Publishes only the fully populated Array. */
-	*array = made;
-
-cleanup:
-	/* Every registered temporary slot is released, including failed property creation. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* The C-side slot table no longer carries any collector roots. */
-	free(roots);
-
-	/* Propagate the original allocation or element-definition failure. */
+	/* The empty array, then each value as an element of its own. */
+	error = vm_array_new(realm->heap, realm->array_prototype, &made);
+	for (index = 0; error == 0 && index < count; index++)
+		error = vm_property_put_own(realm->heap, &made, vm_value_int32((int32_t)index), &values[index], VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
-	/* Succeeded: only the returned Array owns its input values. */
+	/* Succeeded: the caller gets the array. */
+	*array = made;
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
