@@ -37,6 +37,9 @@
 /* The one-unit strings below this unit are cached as atoms in the heap. */
 #define VM_CHAR_ATOMS		256U
 
+/* The places the slots of an object may begin at, in values: a structure that begins with an object is smaller than this many. */
+#define VM_SHAPE_ROOTS		32U
+
 /* The largest small cell; anything larger gets an allocation of its own. */
 #define VM_SMALL_MAX		4096U
 
@@ -619,11 +622,11 @@ struct vm_heap {
 	struct vm_string *char_atoms[VM_CHAR_ATOMS];
 
 	/*
-	 * The root of the shape tree (no properties), made by the first
-	 * object and a registered root from then on, which keeps every shape
-	 * made from it.
+	 * The roots of the shape trees (no properties), by where the slots of
+	 * their objects begin (VM_SLOT_BASE, in values), made with the heap and
+	 * registered as roots, which keeps every shape made from them.
 	 */
-	struct vm_shape *root_shape;
+	struct vm_shape *root_shapes[VM_SHAPE_ROOTS];
 
 	/*
 	 * The shapes of a new function's first properties (VM_FIRST_*), made
@@ -912,14 +915,56 @@ vm_cache_global_plain(
 	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
 }
 
+/* Reports where the value of the slot of a number is. */
+static __inline struct vm_slot_at
+vm_slot_at_number(
+	uint32_t slot)
+{
+	struct vm_slot_at at;
+
+	/* The slots follow one another. */
+	assert(slot <= UINT32_MAX / sizeof(vm_value));
+	at.bytes = slot * (uint32_t)sizeof(vm_value);
+	return at;
+}
+
+/* Reports the number of the slot at a place. */
+static __inline uint32_t
+vm_slot_number(
+	struct vm_slot_at at)
+{
+	/* The slots follow one another. */
+	return at.bytes / (uint32_t)sizeof(vm_value);
+}
+
+/* Finds the slot at a place in an object, which has room for it. */
+static __inline vm_value *
+vm_object_slot_at(
+	const struct vm_object *object,
+	struct vm_slot_at at)
+{
+	/* The place is a whole number of values from the first. */
+	return (vm_value *)(void *)((unsigned char *)object->slots + at.bytes);
+}
+
+/* Tells whether an object has room for the slot at a place. */
+static __inline int
+vm_object_has_slot_at(
+	const struct vm_object *object,
+	struct vm_slot_at at)
+{
+	/* The places end where the room does. */
+	return at.bytes < (uint64_t)object->slot_capacity * sizeof(vm_value);
+}
+
 /* Finds the slot an inline cache's entry names in the object that holds the property. */
 static __inline vm_value *
 vm_cache_slot(
 	const struct vm_object *holder,
 	const struct vm_inline_cache *cache)
 {
-	/* The entry remembers the slot by its number. */
-	return &holder->slots[cache->slot];
+	/* The entry remembers where the slot is. */
+	return vm_object_slot_at(holder, cache->at);
 }
 
 #ifndef VM_SLOT_API

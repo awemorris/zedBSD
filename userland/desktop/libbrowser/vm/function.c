@@ -1676,7 +1676,7 @@ function_init(
 	function->scope = VM_VALUE_UNDEFINED;
 
 	/* The empty shape and the prototype. */
-	error = vm_object_init(realm->heap, &function->object, realm->function_prototype);
+	error = vm_object_init(realm->heap, &function->object, VM_SLOT_BASE(struct vm_function), realm->function_prototype);
 	if (error != 0)
 		return error;
 	function->object.kind = VM_KIND_FUNCTION;
@@ -1751,7 +1751,9 @@ function_define_first(
 	int error;
 
 	/* The shape the object must have now: the root for a first property, else the one before it. */
-	shape = heap->root_shape;
+	shape = vm_shape_root(heap, VM_SLOT_BASE(struct vm_function));
+	if (which == VM_FIRST_CONSTRUCTOR)
+		shape = vm_shape_root(heap, VM_SLOT_BASE(struct vm_object));
 	if (which == VM_FIRST_NAME)
 		shape = heap->first_shapes[VM_FIRST_LENGTH];
 	if (which == VM_FIRST_PROTOTYPE)
@@ -1761,7 +1763,7 @@ function_define_first(
 	/* A shape remembered takes the property in one step. */
 	shape = heap->first_shapes[which];
 	if (shape != NULL) {
-		error = vm_object_add_shaped(heap, vm_object_of(*object), shape, slot, *value);
+		error = vm_object_add_shaped(heap, vm_object_of(*object), shape, vm_slot_at_number(slot), *value);
 		if (error != 0)
 			return error;
 		return 0;

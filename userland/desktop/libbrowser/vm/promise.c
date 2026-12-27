@@ -112,7 +112,7 @@ vm_promise_create(
 	made = vm_heap_alloc(realm->heap, &vm_promise_type, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
-	error = vm_object_init(realm->heap, &made->object, prototype);
+	error = vm_object_init(realm->heap, &made->object, VM_SLOT_BASE(struct vm_promise), prototype);
 	if (error != 0)
 		return error;
 	made->object.kind = VM_KIND_PROMISE;

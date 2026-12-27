@@ -371,10 +371,11 @@ vm_heap_create(
 		return error;
 	}
 
-	/* The root shape, made now so that giving a new object its shape never allocates (no collection between an object's allocation and its first stores). */
-	if (vm_shape_root(created) == NULL) {
+	/* The root shapes, made now so that giving a new object its shape never allocates (no collection between an object's allocation and its first stores). */
+	error = vm_shape_roots_create(created);
+	if (error != 0) {
 		vm_heap_destroy(created);
-		return ENOMEM;
+		return error;
 	}
 
 	/* The check of the write barrier, when the environment asks for it: it trusts the cards from the start. */

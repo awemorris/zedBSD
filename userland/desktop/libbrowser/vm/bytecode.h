@@ -236,7 +236,7 @@ struct vm_position {
  *
  * tag is the instruction's word offset plus one (zero for an unused
  * entry).  A shape names every property of the objects that have it, so
- * an object of the cached shape has the property at slot.  For a read,
+ * an object of the cached shape has the property's value at the place at.  For a read,
  * depth is how far up the prototype chain the property is found: shapes[0]
  * is the receiver's shape and objects[level - 1] and shapes[level] are the
  * prototype and its shape at each level, whose last one holds the value; the
@@ -268,13 +268,13 @@ struct vm_position {
  *
  * A define instruction (define_prop) caches the definition of a new own
  * data property with every attribute: shapes[0] is the object's shape
- * before, shapes[1] its shape after, and slot the new property's slot.
+ * before, shapes[1] its shape after, and at the new property's place.
  */
 #define VM_INLINE_CACHE_DEPTH_MAX	2U
 
 struct vm_inline_cache {
 	uint32_t tag;
-	uint32_t slot;
+	struct vm_slot_at at;
 	uint32_t depth;
 	uint32_t reserved;
 	struct vm_shape *shapes[VM_INLINE_CACHE_DEPTH_MAX + 1U];
