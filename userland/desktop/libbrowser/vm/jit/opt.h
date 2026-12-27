@@ -411,6 +411,8 @@ struct vm_jit_opt_code {
 	struct vm_masm_site *sites;
 	uint32_t site_count;
 	uint32_t far_calls;
+	uint32_t direct_ops;
+	uint32_t call_ops;
 	struct vm_jit_opt *version;
 };
 

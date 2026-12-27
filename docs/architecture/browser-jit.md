@@ -612,10 +612,14 @@ becomes a conversion. A typed node that nothing needs is taken out, but never
 a check of a boxed value for being unused: leaving there lets the interpreter
 run the value's conversion (`valueOf` and the like). Each typed operation has
 a C function in `typed.c` that says what it means. A version's code has some of
-them as machine code in its place (`typed-direct.c`): the checks of an int32
-and of a boolean, the sum and the difference of two int32s, their `<`, `<=`
-and `===`, the other truth, and the boxing of an int32 and of a truth; it
-calls the function for every other one. Either way the operands come from the
+them as machine code in its place (`typed-direct.c`): the checks of an int32,
+of a number and of a boolean, the conversion of an int32 to a double, the sum,
+difference, product and negation of int32s, their bit operations and shifts,
+their `<`, `<=` and `===`, the four operations, `<` and `<=` of doubles, the
+truth of an int32, the other truth, and the boxing of an int32, of a double
+and of a truth; it calls the function for every other one (the int32 of a
+double or of a wrapped number, the remainders, the negation, `===` and truth
+of doubles). Either way the operands come from the
 frame or the plan's slots, or are constants, and the result goes to its slot,
 only past the exit of an operation that left. The machine code gives the
 function's answer for every input; `BROWSER_JIT_OPT_C` keeps an operation on
@@ -713,7 +717,9 @@ through the link.
 The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
 the machine code of every version placed, `js.jit.opt.held.bytes` that of the
 versions held now, those given up and not yet freed among them;
-`js.jit.opt.link.count` the entries a loop head made by itself, which
+`js.jit.opt.op.direct.count` and `js.jit.opt.op.call.count` the typed
+operations of the versions placed that are machine code and that call their C
+functions; `js.jit.opt.link.count` the entries a loop head made by itself, which
 `js.jit.opt.enter.count` and `js.jit.enter.count` include, so that a return to a
 linked loop head adds 2 to `js.jit.enter.count`: the baseline code's entry and
 the version's); with them,

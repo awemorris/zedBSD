@@ -290,6 +290,7 @@ kwl_data_object_gone(
 	/* The selection it was: the clipboard is empty now. */
 	if (server->selection == object) {
 		server->selection = NULL;
+		kwl_clipboard_gone(server);
 		printf("KWL DATA selection none (source gone)\n");
 		selection_changed(server);
 	}
@@ -805,6 +806,13 @@ offer_request(
 	descriptor = kwl_take_fd(offer->client);
 	if (descriptor < 0)
 		return EAGAIN;
+
+	/* Nothing of the clipboard is read while the screen is locked (a drag's data is not the clipboard's). */
+	if (!offer->dnd_offer && offer->client->server->locked) {
+		close(descriptor);
+		printf("KWL DATA receive client=%llu mime=%s refused=locked\n", (unsigned long long)offer->client->number, text);
+		return 0;
+	}
 
 	/* An offer of the compositor's own selection: the compositor writes the text (clipboard.c). */
 	if (offer->data_offered) {

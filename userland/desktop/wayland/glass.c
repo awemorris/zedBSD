@@ -5002,7 +5002,8 @@ atlas_mark(
 	struct glass_atlas *atlas,
 	uint32_t *pen_y)
 {
-	static uint8_t bitmap[GLASS_MARK_PIXELS * GLASS_MARK_PIXELS];
+	static uint8_t bitmaps[KL_MARK_LAYERS][GLASS_MARK_PIXELS * GLASS_MARK_PIXELS];
+	uint8_t *layers[KL_MARK_LAYERS];
 	struct glass_glyph *glyph;
 	unsigned layer;
 	unsigned small;
@@ -5013,6 +5014,10 @@ atlas_mark(
 	/* The launcher's size at the atlas's scale, and the rows of GLASS_MARK_SMALL_ACROSS its layers take. */
 	small = atlas_pixels(atlas->scale, GLASS_MARK_SMALL_PIXELS);
 	rows = (KL_MARK_LAYERS + GLASS_MARK_SMALL_ACROSS - 1U) / GLASS_MARK_SMALL_ACROSS;
+
+	/* Every layer's bitmap: the layers are rendered together, which costs little more than one. */
+	for (layer = 0; layer < KL_MARK_LAYERS; layer++)
+		layers[layer] = bitmaps[layer];
 
 	/* The sharp atlas: the small layers alone, from the left. */
 	if (atlas->scale != KWL_SCALE_ONE) {
@@ -5027,10 +5032,10 @@ atlas_mark(
 			return ENOSPC;
 
 		/* Each large layer's coverage, into the atlas, and its place. */
+		kl_mark_raster_layers(GLASS_MARK_PIXELS, layers, GLASS_MARK_PIXELS);
 		pen_x = 0;
 		for (layer = 0; layer < KL_MARK_LAYERS; layer++) {
-			kl_mark_raster(layer, GLASS_MARK_PIXELS, bitmap, GLASS_MARK_PIXELS);
-			atlas_put(atlas, bitmap, pen_x, *pen_y, GLASS_MARK_PIXELS, GLASS_MARK_PIXELS);
+			atlas_put(atlas, layers[layer], pen_x, *pen_y, GLASS_MARK_PIXELS, GLASS_MARK_PIXELS);
 			glyph = &glass->mark[layer];
 			glyph->x = pen_x;
 			glyph->y = *pen_y;
@@ -5051,8 +5056,8 @@ atlas_mark(
 	}
 
 	/* Each small layer's coverage, into its cell, and its place. */
+	kl_mark_raster_layers(small, layers, small);
 	for (layer = 0; layer < KL_MARK_LAYERS; layer++) {
-		kl_mark_raster(layer, small, bitmap, small);
 		glyph = &atlas->mark_small[layer];
 		glyph->x = column_x + (layer % GLASS_MARK_SMALL_ACROSS) * (small + 1U);
 		glyph->y = *pen_y + (layer / GLASS_MARK_SMALL_ACROSS) * (small + 1U);
@@ -5061,7 +5066,7 @@ atlas_mark(
 		glyph->left = 0;
 		glyph->top = 0;
 		glyph->advance = (int32_t)small;
-		atlas_put(atlas, bitmap, glyph->x, glyph->y, small, small);
+		atlas_put(atlas, layers[layer], glyph->x, glyph->y, small, small);
 	}
 
 	/* The row after the mark. */

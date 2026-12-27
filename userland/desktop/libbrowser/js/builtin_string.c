@@ -300,9 +300,8 @@ string_construct(
 	status = vm_construct_prototype(realm, realm->new_target, realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE], &prototype);
 	if (status != 0)
 		return status;
-	wrapper = (struct vm_object *)vm_value_as_cell(wrapped);
-	wrapper->prototype = prototype;
-	vm_heap_barrier(realm->heap, &wrapper->cell, &prototype->cell);
+	wrapper = vm_object_of(wrapped);
+	vm_object_put_prototype(realm->heap, wrapper, prototype);
 
 	/* Succeeded: the object. */
 	*result = wrapped;
@@ -1332,7 +1331,7 @@ string_this_value(
 	/* A String object's value. */
 	is_object = vm_value_is_object(this_value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(this_value);
+		object = vm_object_of(this_value);
 		if (object->kind == VM_KIND_STRING) {
 			*value = object->internal;
 			return 0;
@@ -2271,8 +2270,8 @@ string_push(
 	int status;
 
 	/* The next index. */
-	object = (struct vm_object *)vm_value_as_cell(array);
-	status = vm_object_define(realm->heap, object, vm_value_int32((int32_t)object->length), value, VM_PROPERTY_DEFAULT);
+	object = vm_object_of(array);
+	status = vm_object_define(realm->heap, object, vm_value_int32((int32_t)vm_object_now(object)->length), value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 

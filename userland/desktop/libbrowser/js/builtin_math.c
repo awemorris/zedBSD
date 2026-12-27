@@ -147,7 +147,7 @@ js_builtin_install_math(
 			error = js_builtin_value(realm, vm_object_of(math), entry->name, function, JS_BUILTIN_METHOD);
 		if (error != 0)
 			return vm_pin_return(realm->heap, mark, error);
-		vm_function_of(function)->data = vm_value_int32((int32_t)(entry - math_unaries));
+		vm_function_now(vm_function_of(function))->data = vm_value_int32((int32_t)(entry - math_unaries));
 
 		/* Math.floor is one the interpreter finishes itself on a number. */
 		if (entry->function == floor)

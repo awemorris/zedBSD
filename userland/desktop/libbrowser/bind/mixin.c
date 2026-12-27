@@ -798,6 +798,9 @@ bind_split_classes(
 	size_t mark;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	names = vm_object_now(names);
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	names_value = vm_value_cell(names);
@@ -852,7 +855,7 @@ bind_split_classes(
 			roots[1] = &atom->cell;
 
 			/* The name at the array's end. */
-			status = vm_object_define(realm->heap, vm_object_of(names_value), vm_value_int32((int32_t)vm_object_of(names_value)->length), vm_value_cell(atom), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(names_value), vm_value_int32((int32_t)vm_object_now(vm_object_of(names_value))->length), vm_value_cell(atom), VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
 		}

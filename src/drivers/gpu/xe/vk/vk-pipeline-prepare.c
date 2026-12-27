@@ -387,6 +387,21 @@ xe_pipeline_compile_stage(
 		return EINVAL;
 	}
 
+	/*
+	 * The push constants the shader reads must be within what a command
+	 * buffer carries.  Refused before the compiler, which rounds the count up
+	 * to whole units: a count near the end of 32 bits would wrap to zero and
+	 * pass the checks of the compiled kernel.
+	 */
+	if (ir->push_bytes > XE_GFX_PUSH_BYTES) {
+		kern_logf("xe: vk: %s shader reads %u bytes of push constants, more than the %u a command buffer carries\n",
+			  xe_pipeline_stage_name(stage),
+			  (unsigned)ir->push_bytes,
+			  (unsigned)XE_GFX_PUSH_BYTES);
+		drv_gpu_shader_ir_free(ir);
+		return ENOTSUP;
+	}
+
 	/* gl_ViewIndex reads the view the kernel is compiled for (0 outside a multiview subpass). */
 	*reads_view = ir->uses_view_index;
 	drv_gpu_shader_ir_bind_view(ir, view);

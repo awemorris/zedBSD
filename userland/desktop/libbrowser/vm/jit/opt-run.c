@@ -1003,6 +1003,10 @@ opt_run_install(
 	jit->counts.call_near += calls.site_count;
 	jit->counts.call_far += lowered->far_calls;
 
+	/* How the version does its typed operations: the tests of the modes tell machine code from the functions by these. */
+	jit->counts.opt_op_direct += lowered->direct_ops;
+	jit->counts.opt_op_call += lowered->call_ops;
+
 	/* Succeeded: the version is placed. */
 	*made = version;
 	return VM_JIT_OPT_BUILT;

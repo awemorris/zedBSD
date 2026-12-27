@@ -82,6 +82,9 @@ js_install_builtins(
 	builtin_frame_hide(realm, realm->global, "Array");
 	builtin_frame_hide(realm, realm->global, "Proxy");
 
+	/* The intrinsic objects grew as they were filled. */
+	vm_realm_follow(realm);
+
 	/* Succeeded: the realm has its built-ins. */
 	return 0;
 }
@@ -100,6 +103,8 @@ builtin_install_lazy(
 	struct vm_realm *realm)
 {
 	vm_value values[JS_PRIMORDIALS];
+	struct vm_object *global;
+	struct vm_object *anchor;
 	vm_value array;
 	unsigned index;
 	size_t mark;
@@ -107,14 +112,16 @@ builtin_install_lazy(
 	int error;
 
 	/* The global object, whose names' values the realm's maker makes. */
-	if (!vm_value_is_cell(realm->global->internal))
-		realm->global->internal = vm_value_cell(realm);
-	vm_heap_barrier_value(realm->heap, &realm->global->cell, realm->global->internal);
+	global = vm_object_now(realm->global);
+	if (!vm_value_is_cell(global->internal))
+		global->internal = vm_value_cell(realm);
+	vm_heap_barrier_value(realm->heap, &global->cell, global->internal);
 
 	/* The anchor names the realm too, whether or not the global already did. */
-	realm->anchor->internal = vm_value_cell(realm);
-	vm_heap_barrier(realm->heap, &realm->anchor->cell, realm);
-	realm->global->flags |= VM_OBJECT_LAZY_SLOTS;
+	anchor = vm_object_now(realm->anchor);
+	anchor->internal = vm_value_cell(realm);
+	vm_heap_barrier(realm->heap, &anchor->cell, realm);
+	global->flags |= VM_OBJECT_LAZY_SLOTS;
 	realm->lazy_make = js_builtin_lazy_make;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -167,7 +174,7 @@ builtin_install_lazy(
 	error = js_builtin_array(realm, values, JS_PRIMORDIALS, &array);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	realm->intrinsics[VM_INTRINSIC_PRIMORDIALS] = (struct vm_object *)vm_value_as_cell(array);
+	realm->intrinsics[VM_INTRINSIC_PRIMORDIALS] = vm_object_of(array);
 
 	/* Succeeded: the realm makes the language's names at their first read. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -208,7 +215,7 @@ builtin_path_value(
 		key = vm_key_from_ascii(realm->heap, step);
 		if (key == VM_VALUE_EMPTY)
 			return ENOMEM;
-		found = vm_object_get_own(realm->heap, (struct vm_object *)vm_value_as_cell(*value), key, &property);
+		found = vm_object_get_own(realm->heap, vm_object_of(*value), key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 		if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -313,7 +320,7 @@ js_builtin_part(
 	/* The array of the values, which only the built-ins read. */
 	if (!vm_value_is_object(made))
 		return vm_pin_return(realm->heap, mark, EINVAL);
-	*part = (struct vm_object *)vm_value_as_cell(made);
+	*part = vm_object_of(made);
 	realm->intrinsics[which] = *part;
 
 	/* Succeeded: the part's values. */
@@ -374,7 +381,7 @@ builtin_frame_hide(
 		if (key == VM_VALUE_EMPTY)
 			return;
 		/* A global object's value made later is made, so that the function found is the one script sees. */
-		found = vm_object_get_own(realm->heap, (struct vm_object *)vm_value_as_cell(value), key, &property);
+		found = vm_object_get_own(realm->heap, vm_object_of(value), key, &property);
 		if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 			return;
 		value = *property.value;
@@ -385,7 +392,7 @@ builtin_frame_hide(
 
 	/* The function at the end of the path. */
 	if (vm_value_is_callable(value))
-		((struct vm_object *)vm_value_as_cell(value))->flags &= ~VM_OBJECT_BUILTIN_FRAME;
+		(vm_object_of(value))->flags &= ~VM_OBJECT_BUILTIN_FRAME;
 }
 
 /* Installs the built-in objects, one family after another. */
@@ -558,7 +565,7 @@ js_builtin_function(
 		made->object.flags |= VM_OBJECT_BUILTIN_FRAME;
 
 	/* Publishes only the fully initialized native function. */
-	*function = made;
+	*function = vm_function_now(made);
 
 	/* Succeeded: the caller receives its owned function cell. */
 	return 0;
@@ -795,7 +802,7 @@ js_builtin_constructor(
 		return vm_pin_return(realm->heap, mark, error);
 
 	/* Publishes the constructor after its prototype and global properties are installed. */
-	*function = vm_function_of(made);
+	*function = vm_function_now(vm_function_of(made));
 
 	/* Succeeded: the caller receives the installed constructor. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -811,7 +818,7 @@ js_builtin_callee(
 	struct vm_function *callee;
 
 	/* The caller set it before the call. */
-	callee = (struct vm_function *)vm_value_as_cell(realm->callee);
+	callee = vm_function_of(realm->callee);
 
 	/* Succeeded: the caller receives the native function for the current call. */
 	return callee;

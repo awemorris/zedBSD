@@ -275,8 +275,13 @@ program_save_due(
 		return;
 
 	/* Each engine writes what it learned. */
-	for (i = 0; i < program->engine_count; i++)
+	for (i = 0; i < program->engine_count; i++) {
+		/* An engine that learns nothing has nothing to write. */
+		if (program->engines[i].ops->save == NULL)
+			continue;
+
 		program->engines[i].ops->save(&program->engines[i]);
+	}
 
 	/* Saved: the next key starts the wait again. */
 	program->save_ms = 0;

@@ -454,8 +454,8 @@ int vm_template_publish(const void *key, struct vm_code *code);
 int vm_template_instantiate(struct vm_heap *heap, const struct vm_template *template, struct vm_code **code);
 
 /* Property reads and writes through an instruction's inline cache (access.c). */
-int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value *result);
-int vm_set_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value value, int strict);
+int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, const vm_value *base, vm_value key, vm_value *result);
+int vm_set_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, const vm_value *base, vm_value key, vm_value value, int strict);
 
 /* Global variable reads and writes through an instruction's inline cache (access.c). */
 int vm_get_global_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value key, int for_typeof, vm_value *result);

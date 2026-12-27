@@ -147,7 +147,12 @@ struct i915_gfx_cmdbuf {
 	void *mru_ref[I915_GFX_MRU_SIZE];
 	uint32_t mru_ref_next;
 
-	/* 8-entry MRU lookup cache for wire object identity resolution. */
+	/*
+	 * The objects looked up last, each under its kind and identity: the
+	 * identity alone does not name an object, because objects of two
+	 * kinds may carry the same one.
+	 */
+	enum i915_vk_object_kind mru_kind[I915_GFX_MRU_SIZE];
 	uint64_t mru_id[I915_GFX_MRU_SIZE];
 	void *mru_obj[I915_GFX_MRU_SIZE];
 	uint32_t mru_next;
@@ -2543,12 +2548,13 @@ i915_lookup_mru(
 		return NULL;
 	if (cmdbuf != NULL) {
 		for (idx = 0U; idx < I915_GFX_MRU_SIZE; idx++) {
-			if (cmdbuf->mru_id[idx] == identity)
+			if (cmdbuf->mru_id[idx] == identity && cmdbuf->mru_kind[idx] == kind)
 				return cmdbuf->mru_obj[idx];
 		}
 	}
 	object = drv_i915_object_lookup(session, kind, identity);
 	if (cmdbuf != NULL && object != NULL) {
+		cmdbuf->mru_kind[cmdbuf->mru_next] = kind;
 		cmdbuf->mru_id[cmdbuf->mru_next] = identity;
 		cmdbuf->mru_obj[cmdbuf->mru_next] = object;
 		cmdbuf->mru_next = (cmdbuf->mru_next + 1U) % I915_GFX_MRU_SIZE;
@@ -3556,6 +3562,7 @@ i915_execute_buffer_image_copy(
 	uint64_t row_pixels;
 	uint64_t image_rows;
 	uint64_t needed;
+	uint64_t row_bytes;
 	uint64_t slice_bytes;
 	uint32_t buffer_format;
 	uint32_t texel_bytes;
@@ -3640,8 +3647,17 @@ i915_execute_buffer_image_copy(
 	if (image_rows < region->imageExtent.height)
 		return EINVAL;
 
+	/* Refuses more rows, or more slices, than the buffer can hold. */
+	row_bytes = row_pixels * texel_bytes;
+	if (region->imageExtent.height - 1U > buffer->size / row_bytes)
+		return EINVAL;
+	if (slice_count > 1U && image_rows > buffer->size / row_bytes)
+		return EINVAL;
+	slice_bytes = image_rows * row_bytes;
+	if (slice_count > 1U && slice_count - 1U > buffer->size / slice_bytes)
+		return EINVAL;
+
 	/* Refuses a region that runs past the end of the buffer. */
-	slice_bytes = image_rows * row_pixels * texel_bytes;
 	needed = (uint64_t)(slice_count - 1U) * slice_bytes +
 	    ((uint64_t)(region->imageExtent.height - 1U) * row_pixels + region->imageExtent.width) * texel_bytes;
 	if (region->bufferOffset > buffer->size)

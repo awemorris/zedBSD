@@ -341,6 +341,51 @@ paste go without an answer.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
+#### The clipboard in the title bar's field
+
+A title bar's text field (a search field, a breadcrumb's path such as the
+browser's address) is the compositor's own, so the compositor copies, cuts and
+pastes in it itself
+([titlebar-shell.c](../../userland/desktop/wayland/titlebar-shell.c),
+[clipboard.c](../../userland/desktop/wayland/clipboard.c)); no window and no
+protocol is involved.
+
+- **Keys**: Ctrl+C or Ctrl+Insert copy, Ctrl+X or Shift+Delete cut, Ctrl+V or
+  Shift+Insert paste, once per hold. Ctrl+Z is taken and does nothing (the
+  window would undo its page). Copy and cut need a selection.
+- **Copy and cut** put the text first in the clipboard's history and make it the
+  compositor's own selection, offered to every window as `text/plain`; it
+  stays when the field or its window closes. A cut removes the text only once
+  it is on the clipboard.
+- **A paste uses the text where it already is**: the compositor's own
+  selection, or the history's newest item when that is the selection a client
+  holds. Otherwise (a secret selection, or one the history has
+  not read to the end) it reads the source through a pipe of its own, without
+  stopping the compositor, for at most two seconds and 64 KiB. A secret text is
+  never kept in the history and is wiped after use; the field wipes its text
+  when its editing ends.
+- **While a paste waits**, what is typed comes after the pasted text, Enter
+  submits once the text is in, and a second paste is ignored. A new selection,
+  the source going before it has written the text, the field's end, or the
+  keyboard leaving it (another window, the lock screen, App Home) gives the
+  paste up.
+- **One line**: the text is made to fit the field
+  ([field-text.c](../../userland/desktop/wayland/field-text.c)): broken UTF-8
+  and control characters are left out, leading and trailing white space and line
+  breaks go, a text wrapped only by line breaks joins up, and one with words on
+  lines gets a space for each break.
+- **Limit**: the field holds 1023 bytes. A paste that would make it longer is
+  not cut; it changes nothing.
+- **Lock**: the lock screen empties the history but keeps the compositor's own
+  selection while it is the selection, as an application's selection stays over
+  a lock; a text the compositor no longer offers is wiped. Log Out wipes it.
+  While the screen is locked the compositor gives no client the clipboard or
+  the primary selection, whoever holds them (a drag's data still goes where it
+  is dropped). No paste happens while the lock screen, the login screen or App
+  Home takes the keys.
+- **Log**: the lines name the operation, never the text; its length only with
+  the typed-text diagnostic (see *Typed text in logs*).
+
 #### Selecting with the pointer
 
 A press and a drag of the main button select the page's text, as a mousedown's

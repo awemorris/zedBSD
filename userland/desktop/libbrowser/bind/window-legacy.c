@@ -56,7 +56,7 @@ legacy_receiver_window(
 	int status;
 
 	/* The window itself, as undefined and null stand for it. */
-	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL || this_value == vm_value_cell(realm->global)) {
+	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL || vm_same_object(this_value, vm_value_cell(realm->global))) {
 		*receiver = bind_window_of(realm);
 		return 0;
 	}
@@ -518,13 +518,13 @@ bind_window_report_error(
 	 * code, as a custom element's reaction, goes back to the page's frame under it), which its error event then names.
 	 */
 	window = bind_window_of(realm);
-	if (realm->throw_value != args[0] && vm_error_site(args[0], &source, &line, &column)) {
+	if (!vm_same_object(realm->throw_value, args[0]) && vm_error_site(args[0], &source, &line, &column)) {
 		realm->throw_value = args[0];
 		realm->throw_source = source;
 		realm->throw_line = line;
 		realm->throw_column = column;
 		realm->throw_stack[0] = '\0';
-	} else if (realm->throw_value != args[0]) {
+	} else if (!vm_same_object(realm->throw_value, args[0])) {
 		function = vm_incumbent_frame_position(realm->heap, &line, &column);
 		if (function != NULL && line != 0U) {
 			realm->throw_value = args[0];
@@ -552,7 +552,7 @@ legacy_is_style_media(
 	window = bind_window_of(realm);
 	if (window->style_media == NULL)
 		return 0;
-	if (value != vm_value_cell(window->style_media))
+	if (!vm_same_object(value, vm_value_cell(window->style_media)))
 		return 0;
 	return 1;
 }
@@ -648,8 +648,7 @@ legacy_style_media_make(
 		window->style_media = NULL;
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	}
-	vm_object_of(object)->prototype = vm_object_of(prototype);
-	vm_heap_barrier(realm->heap, vm_value_as_cell(object), vm_object_of(prototype));
+	vm_object_put_prototype(realm->heap, vm_object_now(vm_object_of(object)), vm_object_of(prototype));
 
 	/* The members and the label. */
 	error = js_builtin_accessor_flags(realm, vm_object_of(prototype), "type", legacy_style_media_type, NULL, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
@@ -932,7 +931,7 @@ legacy_object_is(
 	/* A platform object that wraps a cell of the type. */
 	if (!vm_value_is_object(value))
 		return 0;
-	object = (const struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM || !vm_value_is_cell(object->internal))
 		return 0;
 	return vm_value_as_cell(object->internal)->type == type;

@@ -20,6 +20,7 @@
 
 #include "extras.h"
 #include "titlebar.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -324,6 +325,7 @@ kwl_titlebar_send_text(
 	size_t offset;
 	uint32_t opcode;
 	int live;
+	int shown;
 
 	/* A titlebar whose client has failed hears nothing. */
 	live = titlebar_live(titlebar);
@@ -347,12 +349,18 @@ kwl_titlebar_send_text(
 
 	/*
 	 * The log line the tests read, only when the field is done (a line for
-	 * each change would tell what is typed by its length), and only the
-	 * length: the text may be anything the user typed.
+	 * each change would tell what is typed); the text's length only when the
+	 * texts are asked for.
 	 */
-	if (done != 0) {
+	if (done == 0)
+		return;
+	shown = typed_log_shown();
+	if (shown) {
 		printf("KWL TITLEBAR text client=%llu id=%u done=%d how=%u length=%lu\n",
 		       (unsigned long long)titlebar->client->number, id, done, how, (unsigned long)strlen(text));
+	} else {
+		printf("KWL TITLEBAR text client=%llu id=%u done=%d how=%u\n",
+		       (unsigned long long)titlebar->client->number, id, done, how);
 	}
 }
 

@@ -538,7 +538,7 @@ static int tty_read_timer_start_locked(struct tty *tty, struct tty_read_timer *t
 static int tty_read_raw_ready_locked(struct tty *tty, struct tty_read_timer *timer, size_t size, int nonblocking, int *ready);
 static ssize_t tty_read(struct tty *tty, void *buffer, size_t size, int nonblocking);
 static int tty_speed_named(speed_t speed);
-static int tty_termios_valid(const struct termios *value);
+static int tty_termios_valid(const struct termios *value, const struct termios *current);
 static int tty_ioctl_instance(struct tty *tty, struct file *file, unsigned long request, uintptr_t argument);
 static ssize_t tty_instance_read(struct tty *tty, struct file *file, void *buffer, size_t size);
 static ssize_t tty_instance_write(struct tty *tty, struct file *file, const void *buffer, size_t size);
@@ -5920,7 +5920,8 @@ tty_speed_named(
 
 static int
 tty_termios_valid(
-	const struct termios *value)
+	const struct termios *value,
+	const struct termios *current)
 {
 	/* Refuses a missing request. */
 	if (value == NULL)
@@ -5933,10 +5934,19 @@ tty_termios_valid(
 	 * names none of them is not, so that a caller is told rather than
 	 * quietly given something else.  A terminal on a serial line is asked
 	 * for what the line can take, and told what it took.
+	 *
+	 * A line may run at a speed without a name.  A caller that changes
+	 * something else gives back the speeds it was told, so the speeds the
+	 * terminal reports now are always accepted.
 	 */
-	if (!tty_speed_named(value->c_ispeed) ||
-	    !tty_speed_named(value->c_ospeed))
+	if (!tty_speed_named(value->c_ispeed) &&
+	    value->c_ispeed != current->c_ispeed)
 		return 0;
+	if (!tty_speed_named(value->c_ospeed) &&
+	    value->c_ospeed != current->c_ospeed)
+		return 0;
+
+	/* Succeeded: both speeds are ones the terminal takes. */
 	return 1;
 }
 
@@ -5950,6 +5960,7 @@ tty_ioctl_instance(
 {
 	struct process *process;
 	struct termios termios_value;
+	struct termios current_termios;
 	struct winsize winsize_value;
 	pid_t pid_value;
 	pid_t session;
@@ -6037,7 +6048,13 @@ tty_ioctl_instance(
 		error = copyin(argument, &termios_value, sizeof(termios_value));
 		if (error != 0)
 			return error;
-		if (!tty_termios_valid(&termios_value))
+
+		/* Refuses a speed that has no name and is not the one the terminal reports now. */
+		irq = spin_lock_irqsave(&tty->lock);
+		current_termios = tty->termios;
+		spin_unlock_irqrestore(&tty->lock, irq);
+		tty_line_get_termios(tty, &current_termios);
+		if (!tty_termios_valid(&termios_value, &current_termios))
 			return EINVAL;
 		if (request != TCSETS) {
 			error = tty_backend_drain(tty, file);

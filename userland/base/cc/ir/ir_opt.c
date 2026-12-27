@@ -2168,6 +2168,7 @@ sweep_dead_code(
 	struct opt_bitset live;
 	struct ir_block *block;
 	struct ir_inst *inst;
+	struct ir_inst *items;
 	struct ir_param *param;
 	ir_vreg *uses;
 	unsigned *definitions;
@@ -2176,11 +2177,13 @@ sweep_dead_code(
 	uint32_t block_number;
 	uint32_t inst_count;
 	uint32_t inst_number;
+	uint32_t kept;
 	unsigned room;
 	unsigned use_count;
 	unsigned use_number;
 	unsigned removed;
 	size_t register_count;
+	size_t count;
 	size_t param_count;
 	size_t param_number;
 	int effect;
@@ -2243,6 +2246,10 @@ sweep_dead_code(
 		bitset_copy(&live, &live_out[block_number]);
 		room = block_max_operands(block);
 		uses = zc_xmalloc(room * sizeof(ir_vreg));
+
+		/* The instructions kept are packed at the end of the block, so that removing one moves no other. */
+		items = block->insts.items;
+		kept = ir_inst_count(block);
 		for (inst_number = ir_inst_count(block);
 		     inst_number > 0;
 		     inst_number--) {
@@ -2259,7 +2266,6 @@ sweep_dead_code(
 				if (!effect && (!is_live || self_copy)) {
 					if (reads[inst->result] == 0 || definitions[inst->result] > 1) {
 						definitions[inst->result]--;
-						delete_inst(block, inst_number - 1);
 						removed++;
 						continue;
 					}
@@ -2274,6 +2280,18 @@ sweep_dead_code(
 			     use_number < use_count;
 			     use_number++)
 				bitset_set(&live, uses[use_number]);
+
+			/* Keeps the instruction, in the last place still free. */
+			kept--;
+			if (kept != inst_number - 1)
+				items[kept] = *inst;
+		}
+
+		/* Closes the gap the removed instructions left at the front. */
+		if (kept != 0) {
+			count = block->insts.count;
+			memmove(items, &items[kept], (count - kept) * sizeof(struct ir_inst));
+			zc_vec_truncate(&block->insts, count - kept);
 		}
 
 		free(uses);

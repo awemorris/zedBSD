@@ -680,6 +680,8 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_OPT_LOOKS_COUNT, counts->opt_looks);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_COUNT, counts->opt_version);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_VERSION_STRESS_COUNT, counts->opt_version_stress);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_OP_DIRECT_COUNT, counts->opt_op_direct);
+	jit_stats_add(WB_STAT_JS_JIT_OPT_OP_CALL_COUNT, counts->opt_op_call);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_ENTER_COUNT, counts->opt_enter + counts->opt_link);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_LINK_COUNT, counts->opt_link);
 	jit_stats_add(WB_STAT_JS_JIT_OPT_DEOPT_COUNT, counts->opt_deopt);

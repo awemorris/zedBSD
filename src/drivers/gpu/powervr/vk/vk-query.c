@@ -806,12 +806,17 @@ pool_results(
 	if (pool != NULL && pool->type == VK_QUERY_TYPE_OCCLUSION)
 		powervr_render_jobs_reap(session->owner->render, session->owner, (flags & VK_QUERY_RESULT_WAIT_BIT) != 0 ? 1 : 0);
 
-	/* Refuses an unknown pool, a range past it, and records that do not fit the reply. */
+	/*
+	 * Refuses an unknown pool, a range past it, and records that do not fit
+	 * the reply.  A stride past the data with a second record is refused
+	 * before the product below, which such a stride would wrap.
+	 */
 	if (pool == NULL ||
 	    first > pool->count ||
 	    count > pool->count - first ||
 	    bytes > QUERY_REPLY_MAX ||
 	    stride < record_bytes ||
+	    (count > 1U && stride > bytes) ||
 	    (count != 0 && (uint64_t)(count - 1U) * stride + record_bytes > bytes)) {
 		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_DEVICE_LOST);
 		drv_i915_wire_reply_u64(reply, 0);

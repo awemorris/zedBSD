@@ -902,7 +902,7 @@ cssom_make_root(
 			if (snapshot == VM_VALUE_UNDEFINED) {
 				status = EINVAL;
 			} else {
-				prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+				prototype = vm_object_of(snapshot);
 			}
 		}
 	} else {
@@ -985,15 +985,15 @@ cssom_this(
 	}
 
 	/* The genuine native operation table must match before inspecting internal storage. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	operations = cssom_native();
-	if (object->kind != VM_KIND_PLATFORM || object->native_operations != operations) {
+	if (vm_object_now(object)->kind != VM_KIND_PLATFORM || vm_object_now(object)->native_operations != operations) {
 		status = bind_throw_illegal(realm);
 		return status;
 	}
 
 	/* Actual private cell identity and interface kind are independent brand checks. */
-	cell = vm_value_as_cell(object->internal);
+	cell = vm_value_as_cell(vm_object_now(object)->internal);
 	type = cssom_type();
 	if (cell->type != type) {
 		status = bind_throw_illegal(realm);
@@ -1241,7 +1241,7 @@ cssom_get_own(
 	int status;
 
 	/* Sheet and rule-count wrappers have no virtual own properties in this bounded core. */
-	state = (struct cssom_state *)vm_value_as_cell(object->internal);
+	state = (struct cssom_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (state->kind != CSSOM_SHEETS)
 		return 0;
 	indexed = cssom_key(key, &index);
@@ -1280,6 +1280,9 @@ cssom_own_keys(
 	vm_value object_value;
 	size_t mark;
 	int status;
+
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(heap);
@@ -1353,7 +1356,7 @@ cssom_define(
 	/* Other wrapper kinds permit ordinary extensible object properties. */
 	*handled = 0;
 	*done = 0;
-	state = (struct cssom_state *)vm_value_as_cell(object->internal);
+	state = (struct cssom_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (state->kind != CSSOM_SHEETS)
 		return 0;
 	indexed = cssom_key(key, &index);
@@ -1383,7 +1386,7 @@ cssom_delete(
 	/* Ordinary sheet and rule-count properties use the VM's normal deletion algorithm. */
 	*handled = 0;
 	*deleted = 1;
-	state = (struct cssom_state *)vm_value_as_cell(object->internal);
+	state = (struct cssom_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (state->kind != CSSOM_SHEETS)
 		return 0;
 	indexed = cssom_key(key, &index);
@@ -1409,7 +1412,7 @@ cssom_prevent_extensions(
 	struct cssom_state *state;
 
 	/* Actual live membership could otherwise add supported properties after extension was prevented. */
-	state = (struct cssom_state *)vm_value_as_cell(object->internal);
+	state = (struct cssom_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	*allowed = state->kind != CSSOM_SHEETS;
 
 	/* Succeeded: only the native legacy indexed query refuses preventing extensions. */

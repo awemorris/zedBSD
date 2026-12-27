@@ -234,7 +234,7 @@ bind_crypto_subtle(
 
 	/* Only the window's crypto object has the attribute. */
 	window = bind_window_of(realm);
-	if (window == NULL || window->crypto_object == NULL || this_value != vm_value_cell(window->crypto_object))
+	if (window == NULL || window->crypto_object == NULL || !vm_same_object(this_value, vm_value_cell(window->crypto_object)))
 		return bind_throw_illegal(realm);
 
 	/* The object is made when first read, and is the same one every time. */
@@ -324,7 +324,7 @@ subtle_make_host(
 	}
 
 	/* Succeeded: the host object is made. */
-	*host = vm_object_of(made);
+	*host = vm_object_now(vm_object_of(made));
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -373,7 +373,7 @@ subtle_group(
 		return vm_pin_return(window->realm->heap, mark, error);
 	if (!vm_value_is_object(made))
 		return vm_pin_return(window->realm->heap, mark, EINVAL);
-	window->subtle_group = (struct vm_object *)vm_value_as_cell(made);
+	window->subtle_group = vm_object_of(made);
 	*group = window->subtle_group;
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
@@ -421,7 +421,7 @@ subtle_forward(
 	error = subtle_own_object(realm, group, interface_name, &interface_value);
 	if (error != 0 || !vm_value_is_object(interface_value))
 		return vm_pin_return(realm->heap, mark, EINVAL);
-	error = subtle_own_object(realm, (struct vm_object *)vm_value_as_cell(interface_value), member, &function);
+	error = subtle_own_object(realm, vm_object_of(interface_value), member, &function);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -622,7 +622,7 @@ subtle_native_is_subtle(
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window != NULL && window->subtle_object != NULL && js_argument(args, count, 0) == vm_value_cell(window->subtle_object));
+	*result = vm_value_boolean(window != NULL && window->subtle_object != NULL && vm_same_object(js_argument(args, count, 0), vm_value_cell(window->subtle_object)));
 	return 0;
 }
 

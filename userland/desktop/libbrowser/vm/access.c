@@ -164,6 +164,9 @@ vm_own_property_keys(
 	size_t mark;
 	int status;
 
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* The caller's prefix and what is appended to it survive every trap and native callback. */
 	beginning = keys->count;
 	mark = vm_pin_enter(realm->heap);
@@ -208,6 +211,9 @@ vm_get_prototype(
 {
 	int status;
 
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* A native operation nested too deep is an error of the script's. */
 	*prototype = VM_VALUE_NULL;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
@@ -221,8 +227,8 @@ vm_get_prototype(
 		status = access_proxy_get_prototype(realm, (struct vm_proxy *)object, prototype);
 	} else {
 		status = 0;
-		if (object->prototype != NULL)
-			*prototype = vm_value_cell(object->prototype);
+		if (object->link.prototype != VM_VALUE_NULL)
+			*prototype = vm_value_newest(object->link.prototype);
 	}
 
 	/* Retire the native recursion depth on every completion path. */
@@ -246,6 +252,9 @@ vm_set_prototype(
 {
 	vm_value requested;
 	int status;
+
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* A native operation nested too deep is an error of the script's. */
 	*done = 0;
@@ -459,7 +468,7 @@ access_fixed_getter(
 
 	if (!vm_value_is_object(getter))
 		return 0;
-	function = (const struct vm_function *)vm_value_as_cell(getter);
+	function = vm_function_of(getter);
 	if (function->object.kind != VM_KIND_FUNCTION || (function->object.reserved & VM_FUNCTION_FIXED_VALUE) == 0U)
 		return 0;
 
@@ -513,7 +522,7 @@ access_get_fill(
 		found = vm_shape_find(holder->shape, key, &slot, &attributes);
 		if (found)
 			break;
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		level++;
 	}
 
@@ -526,13 +535,13 @@ access_get_fill(
 	/* An accessor calls its getter, which the general path guards. */
 	if ((attributes & VM_PROPERTY_ACCESSOR) != 0U)
 		return 0;
-	*result = holder->slots[slot];
+	*result = vm_object_slots(holder)[slot];
 
 	/* A property beyond the cache's reach is read without being remembered. */
 	if (cache == NULL || level > VM_INLINE_CACHE_DEPTH_MAX)
 		return 1;
 	cache->tag = offset + 1U;
-	cache->at = vm_slot_at_number(slot);
+	cache->at = vm_slot_at_number(holder->shape, slot);
 	cache->depth = level;
 	cache->shapes[0] = object->shape;
 	for (index = 1; index <= level; index++) {
@@ -540,6 +549,25 @@ access_get_fill(
 		cache->shapes[index] = chain[index]->shape;
 	}
 	return 1;
+}
+
+/* Reports an intrinsic object of a realm, NULL before it is made; the realm has the object in use from now on. */
+static PORTABLE_ALWAYS_INLINE struct vm_object *
+access_intrinsic(
+	struct vm_realm *realm,
+	unsigned index)
+{
+	struct vm_object *object;
+
+	/* One that a page extended may have been replaced. */
+	object = realm->intrinsics[index];
+	if (object != NULL && vm_value_is_stale(vm_value_cell(object))) {
+		object = vm_object_now(object);
+		realm->intrinsics[index] = object;
+	}
+
+	/* Succeeded: the object in use, or none. */
+	return object;
 }
 
 /*
@@ -563,7 +591,7 @@ access_string_holder(
 		return NULL;
 
 	/* Its prototype (NULL before the built-ins are made). */
-	return realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE];
+	return access_intrinsic(realm, VM_INTRINSIC_STRING_PROTOTYPE);
 }
 
 /*
@@ -625,10 +653,10 @@ access_get_global_fill(
 	/* Its own property: a value made later is made by the general read, after which the next read remembers it. */
 	if (!vm_shape_find(object->shape, key, &slot, &attributes))
 		return 0;
-	if ((attributes & VM_PROPERTY_ACCESSOR) == 0U && vm_value_is_lazy(object->slots[slot]))
+	if ((attributes & VM_PROPERTY_ACCESSOR) == 0U && vm_value_is_lazy(vm_object_slots(object)[slot]))
 		return 0;
 	cache->tag = offset + 1U;
-	cache->at = vm_slot_at_number(slot);
+	cache->at = vm_slot_at_number(object->shape, slot);
 	cache->depth = ACCESS_GET_DEPTH_GLOBAL_OWN;
 	cache->reserved = ACCESS_GET_GLOBAL_DATA;
 	if ((attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -718,20 +746,22 @@ access_define_general(
  * (for a string's key that is not its own, String.prototype stands for the
  * receiver), or the own data property or getter of a fixed value an earlier
  * read found on a global object of the receiver's shape; otherwise the
- * general read.
+ * general read.  The receiver is in a register, which gets the object in use
+ * when it has one that was replaced.
  */
 int
 vm_get_cached(
 	struct vm_realm *realm,
 	struct vm_code *code,
 	uint32_t offset,
-	vm_value base,
+	const vm_value *place,
 	vm_key key,
 	vm_value *result)
 {
 	struct vm_inline_cache *cache;
 	struct vm_object *object;
 	struct vm_object *holder;
+	vm_value base;
 	uint32_t level;
 	int status;
 
@@ -740,6 +770,7 @@ vm_get_cached(
 	 * String.prototype's chain.  A read the entry answers recurses
 	 * nowhere, so only a miss looks at the native depth limit.
 	 */
+	base = *place;
 	if (!vm_value_is_object(base)) {
 		object = access_string_holder(realm, base, key);
 		if (object == NULL) {
@@ -751,13 +782,14 @@ vm_get_cached(
 	}
 	cache = vm_code_cache(code, offset);
 
+again:
 	/* The receiver of the shape the entry was made for. */
 	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0]) {
 		if (cache->depth <= VM_INLINE_CACHE_DEPTH_MAX && vm_cache_plain(object)) {
 			/* Each prototype up to the one with the property is the cached one, of the cached shape. */
 			holder = object;
 			for (level = 0; level < cache->depth; level++) {
-				holder = holder->prototype;
+				holder = vm_object_prototype(holder);
 				if (holder != cache->objects[level] || holder->shape != cache->shapes[level + 1U] || !vm_cache_plain(holder))
 					goto miss;
 			}
@@ -777,6 +809,15 @@ vm_get_cached(
 	}
 
 miss:
+	/* An entry is never made for a stale object's shape: the entry is asked once more, for the object in use, which the base's slot has from now on. */
+	if (vm_value_is_stale(vm_value_cell(object))) {
+		vm_heap_followed(realm->heap);
+		object = vm_object_now(object);
+		if (vm_value_is_object(base))
+			base = vm_value_cell(vm_object_fix(place));
+		goto again;
+	}
+
 	/* A property read at the native depth limit takes the general path to report it. */
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
 		status = access_get_general(realm, base, key, result);
@@ -807,13 +848,14 @@ vm_set_cached(
 	struct vm_realm *realm,
 	struct vm_code *code,
 	uint32_t offset,
-	vm_value base,
+	const vm_value *place,
 	vm_key key,
 	vm_value value,
 	int strict)
 {
 	struct vm_inline_cache *cache;
 	struct vm_object *object;
+	vm_value base;
 	vm_value kept;
 	vm_value assigned;
 	uint32_t attributes;
@@ -823,6 +865,7 @@ vm_set_cached(
 	int status;
 
 	/* Only objects have shapes. */
+	base = *place;
 	if (!vm_value_is_object(base)) {
 		status = access_set_general(realm, base, key, value, strict);
 		return status;
@@ -830,6 +873,7 @@ vm_set_cached(
 	object = (struct vm_object *)vm_value_as_cell(base);
 	cache = vm_code_cache(code, offset);
 
+again:
 	/*
 	 * The receiver of the shape the entry was made for.  An array's
 	 * length and a typed array's elements have rules of their own.
@@ -839,6 +883,14 @@ vm_set_cached(
 		*vm_cache_slot(object, cache) = value;
 		vm_heap_barrier_value(realm->heap, &object->cell, value);
 		return 0;
+	}
+
+	/* An entry is never made for a stale object's shape: the entry is asked once more, for the object in use, which the base's slot has from now on. */
+	if (vm_value_is_stale(vm_value_cell(object))) {
+		vm_heap_followed(realm->heap);
+		object = vm_object_fix(place);
+		base = *place;
+		goto again;
 	}
 
 	/* A write at the native depth limit takes the general path to report it (a hit above recurses nowhere). */
@@ -868,7 +920,7 @@ vm_set_cached(
 	if ((attributes & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) != VM_PROPERTY_WRITABLE)
 		return 0;
 	cache->tag = offset + 1U;
-	cache->at = vm_slot_at_number(slot);
+	cache->at = vm_slot_at_number(object->shape, slot);
 	cache->depth = 0;
 	cache->shapes[0] = object->shape;
 
@@ -929,6 +981,9 @@ access_global_fill(
 	uint32_t attributes;
 	uint32_t slot;
 
+	/* The realm's two objects, either of which a larger one may have replaced: the realm has the one in use from now on. */
+	realm->lexicals = vm_object_now(realm->lexicals);
+	realm->global = vm_object_now(realm->global);
 	lexicals = realm->lexicals;
 	global = realm->global;
 	if (!access_global_key(key))
@@ -936,43 +991,43 @@ access_global_fill(
 
 	/* A lexical binding: a declaration not yet run (empty) is for the general path to report. */
 	if (vm_shape_find(lexicals->shape, key, &slot, &attributes)) {
-		if (lexicals->slots[slot] == VM_VALUE_EMPTY)
+		if (vm_object_slots(lexicals)[slot] == VM_VALUE_EMPTY)
 			return NULL;
 		if (for_write && (attributes & VM_PROPERTY_WRITABLE) == 0U)
 			goto none;
 		cache->tag = offset + 1U;
-		cache->at = vm_slot_at_number(slot);
+		cache->at = vm_slot_at_number(lexicals->shape, slot);
 		cache->depth = 1U;
 		cache->shapes[0] = lexicals->shape;
 		cache->reserved = 0;
-		return &lexicals->slots[slot];
+		return &vm_object_slots(lexicals)[slot];
 	}
 
 	/* An own data property of a global object that stores its properties. */
 	if (vm_cache_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
 	    (attributes & VM_PROPERTY_ACCESSOR) == 0U && (!for_write || (attributes & VM_PROPERTY_WRITABLE) != 0U)) {
 		/* A value made later is made by the general read (a write may replace it); the next read remembers the slot. */
-		if (!for_write && vm_value_is_lazy(global->slots[slot]))
+		if (!for_write && vm_value_is_lazy(vm_object_slots(global)[slot]))
 			return NULL;
 		cache->tag = offset + 1U;
-		cache->at = vm_slot_at_number(slot);
+		cache->at = vm_slot_at_number(global->shape, slot);
 		cache->depth = 0;
 		cache->shapes[0] = lexicals->shape;
 		cache->shapes[1] = global->shape;
 		cache->reserved = 0;
-		return &global->slots[slot];
+		return &vm_object_slots(global)[slot];
 	}
 
 	/* An own accessor of the global object, for a read: the instruction calls its getter. */
 	if (!for_write && vm_cache_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
 	    (attributes & VM_PROPERTY_ACCESSOR) != 0U) {
 		cache->tag = offset + 1U;
-		cache->at = vm_slot_at_number(slot);
+		cache->at = vm_slot_at_number(global->shape, slot);
 		cache->depth = ACCESS_GLOBAL_DEPTH_ACCESSOR;
 		cache->shapes[0] = lexicals->shape;
 		cache->shapes[1] = global->shape;
 		cache->reserved = 0;
-		return &global->slots[slot];
+		return &vm_object_slots(global)[slot];
 	}
 
 none:
@@ -1306,7 +1361,7 @@ vm_property_set(
 
 	/* Its own writable data property takes the value. */
 	if (way == ACCESS_SET_WRITE) {
-		vm_write(realm->heap, object, &object->slots[slot], *value);
+		vm_write(realm->heap, object, &vm_object_slots(object)[slot], *value);
 		return 0;
 	}
 
@@ -1314,7 +1369,7 @@ vm_property_set(
 	if (way == ACCESS_SET_ADD) {
 		added = 0;
 		if (after != NULL)
-			added = vm_object_add_in_room(realm->heap, object, after, vm_slot_at_number(slot), *value);
+			added = vm_object_add_in_room(realm->heap, object, after, vm_slot_at_number(after, slot), *value);
 		if (added)
 			return 0;
 
@@ -1402,6 +1457,9 @@ vm_delete_property(
 	int *deleted)
 {
 	int status;
+
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* A native operation nested too deep is an error of the script's. */
 	*deleted = 0;
@@ -1544,6 +1602,9 @@ vm_has_property(
 	int *found)
 {
 	int status;
+
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* Bound native fallback recursion independently from interpreter call frames. */
 	*found = 0;
@@ -1788,7 +1849,7 @@ vm_define_data_cached(
 	int status;
 
 	/* Only a plain object can take the property by an entry. */
-	target = (struct vm_object *)vm_value_as_cell(object);
+	target = vm_object_of(object);
 	cache = vm_code_cache(code, offset);
 	if (cache == NULL || !access_define_plain(target))
 		goto general;
@@ -1824,7 +1885,7 @@ vm_define_data_cached(
 	if (!vm_shape_find(after, key, &index, &attributes) || index != slot || attributes != VM_PROPERTY_DEFAULT)
 		return 0;
 	cache->tag = offset + 1U;
-	cache->at = vm_slot_at_number(slot);
+	cache->at = vm_slot_at_number(after, slot);
 	cache->depth = 0;
 	cache->reserved = 0;
 	cache->shapes[0] = before;
@@ -2390,6 +2451,9 @@ vm_get_own_property(
 	int present;
 	int status;
 
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* No descriptor is published before a successful complete internal operation. */
 	*found = 0;
 	memset(descriptor, 0, sizeof(*descriptor));
@@ -2446,6 +2510,9 @@ vm_get_own_attributes(
 	size_t mark;
 	int present;
 	int status;
+
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* A Proxy's trap is the full operation. */
 	*found = 0;
@@ -2568,6 +2635,9 @@ vm_define_ordinary_property(
 	int is_array;
 	int status;
 
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* The object, what it has and what it gets are read after calls that may collect. */
 	*done = 0;
 	memset(&current, 0, sizeof(current));
@@ -2589,7 +2659,8 @@ vm_define_ordinary_property(
 	/* Array descriptor handling resolves the separate length metadata key. */
 	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
 
-	/* An array's length has rules of its own. */
+	/* An array's length has rules of its own (the look at what is there may have made a value, and so another object). */
+	object = vm_object_of(owner);
 	is_array = 0;
 	if ((object->flags & VM_OBJECT_ARRAY) != 0U)
 		is_array = 1;
@@ -2669,6 +2740,7 @@ vm_define_ordinary_property(
 		attributes = (attributes & ~VM_PROPERTY_WRITABLE) | (descriptor->attributes & VM_PROPERTY_WRITABLE);
 
 	/* A function's default name given no value and its own attributes stays the default one (V8 keeps its accessor). */
+	object = vm_object_of(owner);
 	if ((object->flags & VM_OBJECT_DEFAULT_NAME) != 0U && found && (current.has & VM_HAS_VALUE) != 0U &&
 	    (descriptor->has & VM_HAS_VALUE) == 0U && attributes == current.attributes &&
 	    key == vm_common_key(realm->heap, VM_COMMON_KEY_NAME)) {
@@ -3391,26 +3463,26 @@ access_primitive_prototype(
 	/* A boolean. */
 	is_boolean = vm_value_is_boolean(value);
 	if (is_boolean)
-		return realm->intrinsics[VM_INTRINSIC_BOOLEAN_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_BOOLEAN_PROTOTYPE);
 
 	/* A number. */
 	is_number = vm_value_is_number(value);
 	if (is_number)
-		return realm->intrinsics[VM_INTRINSIC_NUMBER_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_NUMBER_PROTOTYPE);
 
 	/* A string. */
 	is_string = vm_value_is_string(value);
 	if (is_string)
-		return realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_STRING_PROTOTYPE);
 
 	/* A BigInt. */
 	if (vm_value_as_bigint(value) != NULL)
-		return realm->intrinsics[VM_INTRINSIC_BIGINT_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_BIGINT_PROTOTYPE);
 
 	/* A symbol. */
 	is_symbol = access_is_symbol(value);
 	if (is_symbol)
-		return realm->intrinsics[VM_INTRINSIC_SYMBOL_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_SYMBOL_PROTOTYPE);
 
 	/* undefined, null. */
 	return NULL;
@@ -3915,7 +3987,7 @@ access_key_name(
 	constructor_cell = vm_value_as_cell(value);
 	if (constructor_cell->type != &vm_function_type)
 		return 0;
-	constructor = (struct vm_function *)constructor_cell;
+	constructor = vm_function_of(value);
 	status = access_constructor_name(realm, constructor, name, named);
 	return status;
 }
@@ -3952,7 +4024,7 @@ access_constructor_name(
 		if (is_cell) {
 			cell = vm_value_as_cell(target->bound_target);
 			if (cell->type == &vm_function_type)
-				next = (struct vm_function *)cell;
+				next = vm_function_of(target->bound_target);
 		}
 		target = next;
 		bound++;
@@ -3998,6 +4070,9 @@ access_error_name(
 	vm_value value;
 	int is_string;
 	int status;
+
+	/* The object in use, for the caller may have one that was replaced. */
+	error_object = vm_object_now(error_object);
 
 	/* The name, when it is a string. */
 	error_name = NULL;
@@ -4122,6 +4197,9 @@ access_data_property(
 	unsigned depth;
 	int found;
 
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* The nearest object of the chain that has the key. */
 	if (key == VM_VALUE_EMPTY)
 		return VM_VALUE_EMPTY;
@@ -4136,7 +4214,7 @@ access_data_property(
 				return VM_VALUE_EMPTY;
 			return *property.value;
 		}
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		depth++;
 	}
 
@@ -4164,7 +4242,7 @@ access_get_plain(
 	int found;
 
 	/* Each object of the chain, from the base. */
-	holder = (struct vm_object *)vm_value_as_cell(base);
+	holder = vm_object_of(base);
 	while (holder != NULL) {
 		/* A Proxy or a native view answers for itself; a global object's value made later is made by the general path. */
 		if (holder->kind == VM_KIND_PROXY || holder->native_operations != NULL || (holder->flags & VM_OBJECT_LAZY_SLOTS) != 0U)
@@ -4173,7 +4251,7 @@ access_get_plain(
 		/* The own property, or the prototype's. */
 		found = vm_object_get_own_ordinary(holder, key, &property);
 		if (!found) {
-			holder = holder->prototype;
+			holder = vm_object_prototype(holder);
 			continue;
 		}
 
@@ -4267,7 +4345,7 @@ access_get_receiver(
 			goto cleanup;
 		if (ends)
 			break;
-		owner = vm_value_cell(holder->prototype);
+		owner = vm_value_cell(vm_object_prototype(holder));
 	}
 
 	/* A missing property reads undefined. */
@@ -4465,7 +4543,7 @@ access_has_property(
 			break;
 
 		/* A missing own descriptor continues on the ordinary prototype chain. */
-		owner = vm_value_cell(holder->prototype);
+		owner = vm_value_cell(vm_object_prototype(holder));
 	}
 
 	/* The chain is the caller's alone again. */
@@ -4633,13 +4711,13 @@ access_descriptor_field(
 				break;
 
 			/* Succeeded: the descriptor has the data property's value. */
-			*value = holder->slots[slot];
+			*value = vm_object_slots(holder)[slot];
 			descriptor->has |= flag;
 			return 0;
 		}
 
 		/* The next object of the chain. */
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 	}
 
 	/* Succeeded: no object of the whole chain has the field. */
@@ -5135,7 +5213,7 @@ access_set_look(
 	}
 
 	/* Walks the prototypes up to the first one that has the key. */
-	for (holder = object->prototype; holder != NULL; holder = holder->prototype) {
+	for (holder = vm_object_prototype(object); holder != NULL; holder = vm_object_prototype(holder)) {
 		/* An object whose properties are not all in its storage takes the rest of the assignment. */
 		*rest = holder;
 		plain = vm_cache_plain(holder);
@@ -5233,6 +5311,7 @@ access_set_receiver(
 	vm_value ignored;
 	size_t mark;
 	int present;
+	int own;
 	int is_object;
 	int status;
 
@@ -5244,22 +5323,37 @@ access_set_receiver(
 	vm_pin_descriptor(realm->heap, &current);
 	vm_pin_local(realm->heap, &ignored);
 
+	/* What the walk says of the receiver's own property: not known, unless the walk starts at the receiver and passes no native view. */
+	own = -1;
+	is_object = vm_value_is_object(*receiver);
+	if (is_object && vm_same_object(*receiver, owner))
+		own = 1;
+
 	/* Ordinary holders are walked without nesting; only an object with its own [[Set]] owns the rest of the assignment. */
 	for (;;) {
 		status = access_set_own_property(realm, &owner, key, &current, &present);
 		if (status != 0)
 			goto cleanup;
 		holder = vm_object_of(owner);
-		if (present || holder->prototype == NULL)
+		if (holder->native_operations != NULL)
+			own = -1;
+		if (present || holder->link.prototype == VM_VALUE_NULL)
 			break;
-		owner = vm_value_cell(holder->prototype);
+		holder = vm_object_prototype(holder);
+		owner = vm_value_cell(holder);
+
+		/* The receiver has none of its own, for the walk goes on. */
+		if (own > 0)
+			own = 0;
 
 		/* A Proxy or a TypedArray prototype answers with its own [[Set]] and the original receiver. */
-		if (access_set_exotic(holder->prototype)) {
+		if (access_set_exotic(holder)) {
 			status = vm_property_set_as(realm, &owner, key, value, receiver, done);
 			goto cleanup;
 		}
 	}
+	if (own > 0)
+		own = present;
 	if (!present) {
 		/* At the chain's end, an absent property acts as a writable data property. */
 		current.has = VM_HAS_VALUE | VM_HAS_WRITABLE;
@@ -5281,10 +5375,13 @@ access_set_receiver(
 			goto cleanup;
 		}
 
-		/* Receiver reflection is a real internal operation and can run its own Proxy trap; the holder's descriptor has done its part. */
-		status = vm_get_own_property(realm, vm_object_of(*receiver), key, &current, &present);
-		if (status != 0)
-			goto cleanup;
+		/* Receiver reflection is a real internal operation and can run its own Proxy trap; the holder's descriptor has done its part.  The walk of the receiver's own chain has read it. */
+		present = own;
+		if (own < 0) {
+			status = vm_get_own_property(realm, vm_object_of(*receiver), key, &current, &present);
+			if (status != 0)
+				goto cleanup;
+		}
 		if (present) {
 			if ((current.has & VM_HAS_GET) != 0U || (current.attributes & VM_PROPERTY_WRITABLE) == 0U) {
 				status = 0;
@@ -5702,6 +5799,9 @@ access_extensibility(
 {
 	int status;
 
+	/* The object in use, for the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* A native operation nested too deep is an error of the script's. */
 	*result = 0;
 	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
@@ -5956,7 +6056,7 @@ access_set_prototype(
 	int same;
 
 	/* The same prototype is no change. */
-	same = vm_same_object(vm_value_cell(object->prototype), vm_value_cell(prototype));
+	same = vm_same_object_at(vm_object_prototype(object), prototype);
 	if (same)
 		return 1;
 
@@ -5965,8 +6065,9 @@ access_set_prototype(
 		return 0;
 
 	/* The object must not be on the new prototype's chain. */
-	for (walk = prototype; walk != NULL; walk = walk->prototype) {
-		same = vm_same_object(vm_value_cell(walk), vm_value_cell(object));
+	for (walk = prototype; walk != NULL; walk = vm_object_prototype(walk)) {
+		walk = vm_object_now(walk);
+		same = vm_same_object_at(walk, object);
 		if (same)
 			return 0;
 
@@ -5976,8 +6077,7 @@ access_set_prototype(
 	}
 
 	/* Succeeded: the ordinary object now uses its accepted prototype. */
-	object->prototype = prototype;
-	vm_heap_barrier(heap, &object->cell, prototype);
+	vm_object_put_prototype(heap, object, prototype);
 	return 1;
 }
 

@@ -1807,7 +1807,11 @@ resource_query_results(
 	/* The bytes of one record, as its flags lay it out. */
 	record_bytes = amdrdna_vk_query_record(0U, 0U, flags, record);
 
-	/* An unknown pool, a range past it, or records that do not fit the reply or their stride. */
+	/*
+	 * An unknown pool, a range past it, or records that do not fit the reply
+	 * or their stride.  A stride past the data with a second record is
+	 * refused before the product below, which such a stride would wrap.
+	 */
 	pool = amdrdna_vk_payload(session, I915_VK_OBJ_QUERY_POOL, identity);
 	outside = false;
 	if (pool == NULL) {
@@ -1815,6 +1819,8 @@ resource_query_results(
 	} else if (first > pool->count || count > pool->count - first) {
 		outside = true;
 	} else if (bytes > RESOURCE_QUERY_REPLY_MAX || stride < record_bytes) {
+		outside = true;
+	} else if (count > 1U && stride > bytes) {
 		outside = true;
 	} else if (count != 0U && (uint64_t)(count - 1U) * stride + record_bytes > bytes) {
 		outside = true;

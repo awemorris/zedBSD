@@ -41,8 +41,9 @@
 #define I915_REPLY_SELECTOR_RESOURCE		16U
 #define I915_REPLY_SELECTOR_OFFSET		20U
 
-/* The largest external stream decoded in one command. */
-#define I915_EXTERNAL_STREAM_MAX_BYTES		(64U << 20)
+/* The most bytes of blob streams one frame copies, and how deeply streams may name further streams. */
+#define I915_STREAM_COPY_BYTES		(64ULL << 20)
+#define I915_STREAM_DEPTH_MAX		4U
 
 /* The API version the version probe reports: Vulkan 1.1.0. */
 #define I915_TRANSPORT_API_VERSION		((1U << 22) | (1U << 12))
@@ -123,6 +124,10 @@ drv_i915_render_transport_execute(
 	struct i915_wire_writer *reply)
 {
 	int error;
+
+	/* The outermost stream of a frame starts with the whole copy budget. */
+	if (session->stream_depth == 0U)
+		session->stream_copied = 0U;
 
 	/* Hands each command to the router until the stream ends or a command is refused. */
 	error = 0;
@@ -284,11 +289,13 @@ i915_transport_version(
  * [pDependents = 0][flags = 0].
  *
  * The stream is a session blob; its commands are decoded in place of this
- * one and reply to the same writer.
+ * one and reply to the same writer.  A stream may name further streams up to
+ * I915_STREAM_DEPTH_MAX deep, and one frame copies at most
+ * I915_STREAM_COPY_BYTES of them; past either the stream is refused with
+ * E2BIG.
  *
- * XXX: one stream is read, the reply offsets, dependencies and flags are
- * not checked, and a stream that names another external stream is decoded
- * recursively without a depth limit.
+ * XXX: one stream is read, and the reply offsets, dependencies and flags are
+ * not checked.
  */
 static int
 i915_transport_execute_streams(
@@ -329,11 +336,15 @@ i915_transport_execute_streams(
 	if (bytes > object->bytes - offset)
 		return EINVAL;
 
-	/* An empty stream and one larger than the decode bound are refused. */
+	/* An empty stream is refused. */
 	if (bytes == 0U)
 		return EINVAL;
-	if (bytes > I915_EXTERNAL_STREAM_MAX_BYTES)
-		return EINVAL;
+
+	/* Within what the frame may still copy, and not nested past the limit. */
+	if (bytes > I915_STREAM_COPY_BYTES - session->stream_copied)
+		return E2BIG;
+	if (session->stream_depth == I915_STREAM_DEPTH_MAX)
+		return E2BIG;
 
 	/* Allocates the private copy the stream is decoded from. */
 	copy = kern_malloc((size_t)bytes);
@@ -344,12 +355,16 @@ i915_transport_execute_streams(
 	source = kern_pmem_to_kernel(object->run.paddr);
 	kern_memcpy(copy, source + offset, (size_t)bytes);
 
-	/* Decodes the copy's commands in place of this one, into the same reply. */
+	session->stream_copied += bytes;
+
+	/* Decodes the copy's commands in place of this one, into the same reply, one level deeper. */
 	nested.base = copy;
 	nested.size = (size_t)bytes;
 	nested.offset = 0U;
 	nested.error = 0;
+	session->stream_depth++;
 	error = drv_i915_render_transport_execute(session, &nested, reply);
+	session->stream_depth--;
 
 	kern_free(copy);
 

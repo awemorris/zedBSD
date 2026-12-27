@@ -1281,6 +1281,8 @@ run_buffer_image(
 	const VkBufferImageCopy *regions;
 	uint64_t buffer_pitch;
 	uint64_t buffer_layer;
+	uint64_t buffer_room;
+	uint64_t buffer_last;
 	uint64_t image_place;
 	uint64_t buffer_place;
 	uint32_t aspects;
@@ -1340,7 +1342,9 @@ run_buffer_image(
 		/* The region inside the level. */
 		if (regions[index].imageOffset.x < 0 || regions[index].imageOffset.y < 0 || width == 0U || height == 0U)
 			continue;
-		if ((uint32_t)regions[index].imageOffset.x + width > image->level[level].width || (uint32_t)regions[index].imageOffset.y + height > image->level[level].height)
+		if (width > image->level[level].width || (uint32_t)regions[index].imageOffset.x > image->level[level].width - width)
+			continue;
+		if (height > image->level[level].height || (uint32_t)regions[index].imageOffset.y > image->level[level].height - height)
 			continue;
 
 		/* The buffer's rows are as long as said, or as the region. */
@@ -1359,7 +1363,13 @@ run_buffer_image(
 		if (image_rows < height)
 			image_rows = height;
 		buffer_layer = buffer_pitch * image_rows;
-		if (regions[index].bufferOffset + buffer_layer * (layers - 1U) + buffer_pitch * (height - 1U) + (uint64_t)width * buffer_texel > buffer->size)
+		if (buffer_pitch > INT32_MAX || regions[index].bufferOffset > buffer->size)
+			continue;
+		buffer_room = buffer->size - regions[index].bufferOffset;
+		buffer_last = buffer_pitch * (height - 1U) + (uint64_t)width * buffer_texel;
+		if (buffer_last > buffer_room)
+			continue;
+		if (layers > 1U && buffer_layer > (buffer_room - buffer_last) / (layers - 1U))
 			continue;
 
 		/*

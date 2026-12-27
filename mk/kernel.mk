@@ -405,6 +405,13 @@ KERN_SOURCES += \
 KERN_MANPAGES += mp1-mmc
 endif
 
+# [Moonphaser SoC v1 Ethernet driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_MP1_ETHERNET)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_MP1_ETHERNET=1
+KERN_SOURCES += src/drivers/platform/mp1/mp1-ethernet.c
+KERN_MANPAGES += mp1-ethernet
+endif
+
 # [PC/AT NE2000-compatible ISA Ethernet driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_NE2000)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_NE2000=1

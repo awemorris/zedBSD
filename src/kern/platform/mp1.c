@@ -17,8 +17,9 @@
  * loaded, when there is one, or else the SD card in the slot.  The ramdisk
  * holds a GPT disk image whose only partition is the UFS root, so the
  * kernel's root search finds the root as on any GPT disk.  The card is
- * published beside the ramdisk as well.  Halting, rebooting and powering off
- * go through the hardware layer.
+ * published beside the ramdisk as well.  The Ethernet MAC the device tree
+ * describes is published as en0.  Halting, rebooting and powering off go
+ * through the hardware layer.
  */
 
 #include <stddef.h>
@@ -36,6 +37,9 @@
 #include <drivers/serial/uart-line.h>
 #if CONFIG_DRIVER_MP1_SDIO
 #include <drivers/platform/mp1/mp1-mmc.h>
+#endif
+#if CONFIG_DRIVER_MP1_ETHERNET
+#include <drivers/platform/mp1/mp1-ethernet.h>
 #endif
 #include <kern/boot.h>
 #include <kern/disk.h>
@@ -57,6 +61,15 @@
 
 /* The BIOS-style id the boot device has, the one the handoff names. */
 #define MP1_BOOT_ID		0x80U
+
+#ifndef MP1_DMA_DEFAULT_COHERENT
+/*
+ * Whether a device's DMA is coherent with the CPU's caches when neither its
+ * node nor a parent of it says: it is not, since the SoC's DMA masters go
+ * straight to memory, past the caches.
+ */
+#define MP1_DMA_DEFAULT_COHERENT	0
+#endif
 
 /* Marks a parameter that the kernel's platform interface passes but this board does not need. */
 #define UNUSED_PARAMETER(parameter)	((void)(parameter))
@@ -103,6 +116,9 @@ static void probe_uart(void);
 static int publish_ramdisk(void);
 #if CONFIG_DRIVER_MP1_SDIO
 static void attach_sd_card(void);
+#endif
+#if CONFIG_DRIVER_MP1_ETHERNET
+static void attach_ethernet(void);
 #endif
 #if CONFIG_DRIVER_FDT_GHCI
 static void attach_gpu(void);
@@ -168,6 +184,11 @@ kern_platform_init(
 	/* Without the ramdisk the board has no boot device. */
 	if (error != 0)
 		return 0;
+#endif
+
+#if CONFIG_DRIVER_MP1_ETHERNET
+	/* Publishes the Ethernet interface the device tree describes, after the disks. */
+	attach_ethernet();
 #endif
 
 #if CONFIG_DRIVER_FDT_GHCI
@@ -549,6 +570,26 @@ attach_sd_card(
 
 	/* Succeeded: the card is a disk. */
 	kern_logf("mp1: SD card is %s\n", sd_card->d_name);
+}
+#endif
+
+#if CONFIG_DRIVER_MP1_ETHERNET
+/*
+ * Brings up the Ethernet MAC the device tree describes as en0.
+ *
+ * A tree without one says nothing, and the driver reports a MAC that does not
+ * start.  The boot goes on either way.
+ */
+static void
+attach_ethernet(
+	void)
+{
+	/* Without the tree there is no MAC to find. */
+	if (!tree_open)
+		return;
+
+	/* The driver logs every failure but a tree without the MAC. */
+	(void)drv_mp1_ethernet_attach(&tree, MP1_DMA_DEFAULT_COHERENT);
 }
 #endif
 

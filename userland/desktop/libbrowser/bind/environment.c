@@ -2229,7 +2229,7 @@ environment_is_crypto(
 	struct bind_window *window;
 
 	window = bind_window_of(realm);
-	return window != NULL && window->crypto_object != NULL && this_value == vm_value_cell(window->crypto_object);
+	return window != NULL && window->crypto_object != NULL && vm_same_object(this_value, vm_value_cell(window->crypto_object));
 }
 
 /* crypto.getRandomValues(typedArray): fills the array with random bytes and returns it. */
@@ -2490,7 +2490,7 @@ environment_instance(
 	}
 
 	/* A reentrant collection during global publication cannot orphan the newborn wrapper. */
-	root = &(*object)->cell;
+	root = &vm_object_now(*object)->cell;
 	error = bind_window_global_value(realm, global, vm_value_cell(*object), VM_PROPERTY_CONFIGURABLE, replaceable);
 	vm_heap_remove_root(realm->heap, &root);
 
@@ -2680,7 +2680,7 @@ environment_navigator_check(
 
 	/* The window's navigator, of any window, carries the identity. */
 	if (vm_value_is_object(this_value)) {
-		object = (struct vm_object *)vm_value_as_cell(this_value);
+		object = vm_object_of(this_value);
 		if (object->native_operations == &environment_navigator_native)
 			return 0;
 	}
@@ -3449,7 +3449,7 @@ environment_timeline_branded(
 	}
 
 	/* Native operations provide an unforgeable wrapper brand. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != brand) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -3501,7 +3501,7 @@ environment_mark_of(
 	}
 
 	/* Entry and timeline brands remain distinct even after prototype mutation. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &environment_mark_native) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -3636,7 +3636,7 @@ environment_mark_create(
 	window = bind_window_of(realm);
 	if (timeline != NULL) {
 		/* Borrowed methods use the actual receiver's retained relevant global and clock. */
-		window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+		window = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal));
 	}
 
 	/* The receiver's managed global keeps a child host alive across conversions. */
@@ -3806,12 +3806,12 @@ environment_timeline_insert(
 		return status;
 
 	/* Preserve insertion order among equal timestamps without calling a JS comparator. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	mark = (struct environment_mark *)vm_value_as_cell(object->internal);
 	entries = timeline->entries.items;
 	index = timeline->entries.count - 1U;
 	while (index > 0U) {
-		object = (struct vm_object *)vm_value_as_cell(entries[index - 1U]);
+		object = vm_object_of(entries[index - 1U]);
 		previous = (struct environment_mark *)vm_value_as_cell(object->internal);
 
 		/* An entry goes after the ones that start before it, and after the ones of its moment that do not rank after it. */
@@ -4138,7 +4138,7 @@ environment_entries_snapshot(
 	output = 0U;
 	for (index = 0; index < buffer->count; index++) {
 		value = entries[index];
-		entry = (struct vm_object *)vm_value_as_cell(value);
+		entry = vm_object_of(value);
 		mark = (struct environment_mark *)vm_value_as_cell(entry->internal);
 
 		/* A type filter selects the entries of that kind. */
@@ -4416,7 +4416,7 @@ environment_timeline_remove(
 	entries = timeline->entries.items;
 	output = 0U;
 	for (input = 0; input < timeline->entries.count; input++) {
-		object = (struct vm_object *)vm_value_as_cell(entries[input]);
+		object = vm_object_of(entries[input]);
 		mark = (struct environment_mark *)vm_value_as_cell(object->internal);
 		matches = mark->kind == kind;
 		if (matches && name != NULL)
@@ -5377,7 +5377,7 @@ environment_visibility_ensure(
 	int status;
 
 	/* A window that is gone makes none. */
-	realm = (struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal);
+	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal);
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached)
 		return 0;
@@ -5533,7 +5533,7 @@ environment_timeline_observed(
 	/* Only the active observers are listed. */
 	items = timeline->observers.items;
 	for (index = 0; index < timeline->observers.count; index++) {
-		object = (const struct vm_object *)vm_value_as_cell(items[index]);
+		object = vm_object_of(items[index]);
 		observer = (const struct environment_performance_observer *)vm_value_as_cell(object->internal);
 		if ((observer->types & (1 << kind)) != 0)
 			return 1;
@@ -5573,7 +5573,7 @@ environment_navigation_ensure(
 		return 0;
 
 	/* A window that is gone makes none. */
-	realm = (struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal);
+	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal);
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached)
 		return 0;
@@ -5900,7 +5900,7 @@ environment_performance_json(
 	if (status != 0)
 		return status;
 	origin = 0.0;
-	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal));
 	if (window != NULL)
 		origin = window->time_origin;
 
@@ -5942,7 +5942,7 @@ environment_record_make(
 	int status;
 
 	/* The object belongs to the window of the timeline, whichever realm's getter was called; one that is gone has no interfaces. */
-	realm = (struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal);
+	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal);
 	window = bind_window_of(realm);
 	if (window == NULL)
 		return EINVAL;
@@ -6446,7 +6446,7 @@ environment_event_counts_of(
 	status = environment_timeline_branded(realm, receiver, &environment_event_counts_native, &timeline);
 	if (status != 0)
 		return status;
-	*window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+	*window = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal));
 
 	/* Succeeded: the caller has the window of the counts. */
 	return 0;
@@ -6595,7 +6595,7 @@ environment_timing_value(
 	double moment;
 
 	/* A window that is gone has no clock. */
-	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal));
 	if (window == NULL)
 		return 0.0;
 
@@ -6658,7 +6658,7 @@ environment_performance_measure(
 		status = vm_throw_type_error(realm, "Failed to execute 'measure' on 'Performance': 1 argument required, but only 0 present.");
 		return status;
 	}
-	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal));
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &copy);
@@ -6978,7 +6978,7 @@ environment_measure_time(
 	/* The mark of the name that starts last (the buffer is in the order of the starts). */
 	entries = timeline->entries.items;
 	for (index = timeline->entries.count; index > 0U; index--) {
-		object = (const struct vm_object *)vm_value_as_cell(entries[index - 1U]);
+		object = vm_object_of(entries[index - 1U]);
 		mark = (const struct environment_mark *)vm_value_as_cell(object->internal);
 		if (mark->kind != ENVIRONMENT_ENTRY_MARK)
 			continue;
@@ -7032,7 +7032,7 @@ environment_measure_legacy(
 	}
 
 	/* The whole milliseconds from the origin's, as the legacy record counts. */
-	window = bind_window_of((struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal));
+	window = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal));
 	*time = floor(window->time_origin + moment) - floor(window->time_origin);
 
 	/* Succeeded: the moment's time. */
@@ -7542,14 +7542,13 @@ environment_image_construct(
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	object = (struct vm_object *)root;
-	status = vm_construct_prototype(realm, realm->new_target, object->prototype, &prototype);
-	object = (struct vm_object *)root;
+	object = vm_object_now((struct vm_object *)root);
+	status = vm_construct_prototype(realm, realm->new_target, vm_object_prototype(object), &prototype);
+	object = vm_object_now((struct vm_object *)root);
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	object->prototype = prototype;
-	vm_heap_barrier(realm->heap, &object->cell, prototype);
+	vm_object_put_prototype(realm->heap, object, prototype);
 	*result = vm_value_cell(&object->cell);
 
 	/* Succeeded: the image element is made. */
@@ -7676,12 +7675,11 @@ environment_option_construct(
 	status = bind_wrap(window, &element->node, result);
 	if (status == 0) {
 		roots[0] = vm_value_as_cell(*result);
-		object = (struct vm_object *)roots[0];
-		status = vm_construct_prototype(realm, realm->new_target, object->prototype, &prototype);
+		object = vm_object_now((struct vm_object *)roots[0]);
+		status = vm_construct_prototype(realm, realm->new_target, vm_object_prototype(object), &prototype);
 		if (status == 0) {
-			object = (struct vm_object *)roots[0];
-			object->prototype = prototype;
-			vm_heap_barrier(realm->heap, &object->cell, prototype);
+			object = vm_object_now((struct vm_object *)roots[0]);
+			vm_object_put_prototype(realm->heap, object, prototype);
 			*result = vm_value_cell(&object->cell);
 		}
 	}
@@ -7975,11 +7973,13 @@ environment_layout_weak_visit(
 	vm_value *targets;
 	size_t index;
 
-	/* Each target is a key whose value is the observer. */
+	/* Each target is a key whose value is the observer; the value of an object that was replaced becomes that of the one in use. */
 	observer = (struct environment_layout_observer *)cell;
 	targets = observer->targets.items;
-	for (index = 0; index < observer->targets.count; index++)
+	for (index = 0; index < observer->targets.count; index++) {
+		targets[index] = vm_value_newest(targets[index]);
 		vm_heap_mark_ephemeron(heap, vm_value_as_cell(targets[index]), vm_value_cell(observer));
+	}
 
 	/* Succeeded: every living target keeps the observer. */
 	return;
@@ -8006,6 +8006,7 @@ environment_layout_weak_clear(
 	/* The dead targets leave, from the last, so that a removal moves none that is still to be looked at. */
 	for (index = observer->targets.count; index > 0; index--) {
 		targets = observer->targets.items;
+		targets[index - 1U] = vm_value_newest(targets[index - 1U]);
 		marked = vm_heap_is_marked(heap, vm_value_as_cell(targets[index - 1U]));
 		if (!marked)
 			environment_layout_remove(observer->window, observer, index - 1U);
@@ -8069,7 +8070,7 @@ environment_layout_of(
 		status = bind_throw_illegal(realm);
 		return status;
 	}
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &environment_layout_observer_native || !vm_value_is_cell(object->internal)) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -8721,7 +8722,7 @@ environment_entry_of(
 	/* Only an object an observer's update made. */
 	if (!vm_value_is_object(receiver))
 		return bind_throw_illegal(realm);
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &environment_intersection_entry_native || !vm_value_is_cell(object->internal))
 		return bind_throw_illegal(realm);
 	cell = vm_value_as_cell(object->internal);
@@ -8997,7 +8998,7 @@ environment_intersection_construct(
 		return status;
 
 	/* The options, read into the observer (which stays alive meanwhile); a bad one makes no observer. */
-	observer = (struct environment_layout_observer *)vm_value_as_cell(((struct vm_object *)vm_value_as_cell(*result))->internal);
+	observer = (struct environment_layout_observer *)vm_value_as_cell((vm_object_of(*result))->internal);
 	root = vm_value_as_cell(*result);
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
@@ -9577,7 +9578,7 @@ environment_resize_entry_of(
 	/* Only an object an observer's update made. */
 	if (!vm_value_is_object(receiver))
 		return bind_throw_illegal(realm);
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &environment_resize_entry_native || !vm_value_is_cell(object->internal))
 		return bind_throw_illegal(realm);
 	cell = vm_value_as_cell(object->internal);
@@ -9727,7 +9728,7 @@ environment_resize_size_of(
 	/* Only an object an entry's making made. */
 	if (!vm_value_is_object(receiver))
 		return bind_throw_illegal(realm);
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &environment_resize_size_native || !vm_value_is_cell(object->internal))
 		return bind_throw_illegal(realm);
 	cell = vm_value_as_cell(object->internal);
@@ -10759,7 +10760,7 @@ environment_performance_observer_of(
 	}
 
 	/* The wrapper brand is distinct from entries, timelines and delivered lists. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &environment_performance_observer_native) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -10805,7 +10806,7 @@ environment_performance_list_of(
 	}
 
 	/* Native operations identify the real list wrapper. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &environment_performance_list_native) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -11232,7 +11233,7 @@ environment_performance_observe(
 
 		entries = timeline->entries.items;
 		for (position = 0; position < timeline->entries.count; position++) {
-			object = (struct vm_object *)vm_value_as_cell(entries[position]);
+			object = vm_object_of(entries[position]);
 			mark = (struct environment_mark *)vm_value_as_cell(object->internal);
 			if ((added & (1 << mark->kind)) == 0)
 				continue;
@@ -11298,10 +11299,10 @@ environment_performance_disconnect(
 	items = timeline->observers.items;
 	output = 0U;
 	for (input = 0; input < timeline->observers.count; input++) {
-		object = (struct vm_object *)vm_value_as_cell(items[input]);
+		object = vm_object_of(items[input]);
 
 		/* The exact native wrapper is unregistered rather than a prototype-related value. */
-		if (object == observer->wrapper)
+		if (vm_same_object_at(object, observer->wrapper))
 			continue;
 
 		/* Other observers retain their existing dispatch order. */
@@ -11330,7 +11331,7 @@ environment_performance_schedule(
 	int status;
 
 	/* The retained real global supplies the owner even when callers borrow another realm's methods. */
-	realm = (struct vm_realm *)vm_value_as_cell(timeline->owner_global->internal);
+	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal);
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached)
 		return 0;
@@ -11377,7 +11378,7 @@ environment_performance_queue_entry(
 	/* Registration retains only observers that actually selected the supported mark producer. */
 	items = timeline->observers.items;
 	for (index = 0; index < timeline->observers.count; index++) {
-		object = (struct vm_object *)vm_value_as_cell(items[index]);
+		object = vm_object_of(items[index]);
 		observer = (struct environment_performance_observer *)vm_value_as_cell(object->internal);
 		if ((observer->types & (1 << kind)) == 0)
 			continue;
@@ -11413,13 +11414,13 @@ environment_performance_list_sort(
 	entries = buffer->items;
 	for (index = 1U; index < buffer->count; index++) {
 		entry = entries[index];
-		object = (struct vm_object *)vm_value_as_cell(entry);
+		object = vm_object_of(entry);
 		mark = (struct environment_mark *)vm_value_as_cell(object->internal);
 		position = index;
 
 		/* Equal timestamps preserve their original queued order. */
 		while (position > 0U) {
-			object = (struct vm_object *)vm_value_as_cell(entries[position - 1U]);
+			object = vm_object_of(entries[position - 1U]);
 			previous = (struct environment_mark *)vm_value_as_cell(object->internal);
 			if (previous->start <= mark->start)
 				break;
@@ -11590,14 +11591,14 @@ environment_performance_dispatch(
 
 	/* A genuine private array retains every original observer throughout dispatch. */
 	roots[0] = vm_value_as_cell(snapshot);
-	notify = vm_value_cell((struct vm_object *)roots[0]);
+	notify = vm_value_cell(vm_object_of(vm_value_cell(roots[0])));
 	for (position = 0U; position < vm_object_of(notify)->length; position++) {
 		/* An earlier callback or microtask can retire the actual owning frame. */
 		if (window->detached)
 			break;
 
 		/* This snapshot contains only genuine wrappers published by native registration. */
-		wrapper = vm_object_of(notify)->elements[position];
+		wrapper = vm_object_elements(vm_object_now(vm_object_of(notify)))[position];
 		observer = NULL;
 		status = environment_performance_observer_of(realm, wrapper, &observer);
 		if (status != 0)
@@ -11914,7 +11915,7 @@ environment_install_performance_observer(
 		return vm_pin_return(window->realm->heap, mark, EINVAL);
 
 	/* Constructor-native data binds future instances to their relevant timeline even after global replacement. */
-	constructor = *property.value;
+	constructor = vm_value_cell(vm_function_of(*property.value));
 	vm_function_of(constructor)->data = vm_value_cell(timeline);
 	vm_heap_barrier(realm->heap, vm_value_as_cell(constructor), timeline);
 	registered = 0U;

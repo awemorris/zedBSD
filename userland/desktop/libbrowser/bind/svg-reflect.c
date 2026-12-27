@@ -265,7 +265,7 @@ bind_svg_reflect_this(
 	}
 
 	/* A platform object with a private cell; a page's imitation has neither. */
-	wrapper = (struct vm_object *)vm_value_as_cell(receiver);
+	wrapper = vm_object_of(receiver);
 	valid = vm_value_is_cell(wrapper->internal);
 	if (wrapper->kind != VM_KIND_PLATFORM || !valid) {
 		error = bind_throw_illegal(realm);
@@ -1207,7 +1207,7 @@ svg_reflect_length_wrapper(
 		valid = vm_value_is_object(snapshot);
 		if (!valid)
 			return vm_pin_return(document->heap, mark, EINVAL);
-		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+		prototype = vm_object_of(snapshot);
 	} else {
 		/* Any other document's objects are its window's, never the calling realm's. */
 		window = bind_document_window(document);
@@ -1447,7 +1447,7 @@ svg_reflect_animated_this(
 		return error;
 
 	/* The SVGAnimated* wrapper of that interface, not another kind's or a value's. */
-	if (object != found->animated || found->number != number) {
+	if (!vm_same_object_at(object, found->animated) || found->number != number) {
 		error = bind_throw_illegal(realm);
 		return error;
 	}
@@ -1478,14 +1478,14 @@ svg_reflect_value_this(
 		return error;
 
 	/* One of the two objects of a value of the kind. */
-	if (found->kind != kind || (object != found->base && object != found->animation)) {
+	if (found->kind != kind || (!vm_same_object_at(object, found->base) && !vm_same_object_at(object, found->animation))) {
 		error = bind_throw_illegal(realm);
 		return error;
 	}
 
 	/* The animVal object is read-only. */
 	*readonly = 0;
-	if (object == found->animation)
+	if (vm_same_object_at(object, found->animation))
 		*readonly = 1;
 
 	/* Succeeded: the record. */

@@ -191,7 +191,7 @@ bind_surface_group(
 		return vm_pin_return(window->realm->heap, mark, EINVAL);
 
 	/* Kept for the window; the window's trace marks it. */
-	window->surface_groups[group] = (struct vm_object *)vm_value_as_cell(made);
+	window->surface_groups[group] = vm_object_of(made);
 	*object = window->surface_groups[group];
 
 	/* Succeeded: the group is evaluated. */
@@ -583,7 +583,7 @@ surface_group_function(
 		return vm_pin_return(realm->heap, mark, EINVAL);
 
 	/* The function. */
-	error = surface_group_own(realm, (struct vm_object *)vm_value_as_cell(implementation), name, function);
+	error = surface_group_own(realm, vm_object_of(implementation), name, function);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -694,7 +694,7 @@ surface_group_host(
 	}
 
 	/* Succeeded: the host object is made. */
-	*host = vm_object_of(made);
+	*host = vm_object_now(vm_object_of(made));
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -983,7 +983,7 @@ surface_group_tokens_array(
 
 	/* Each token's entries. */
 	for (index = 0; index < count; index++) {
-		error = surface_group_token_fields(realm, source, &tokens[index], (struct vm_object *)vm_value_as_cell(array), (uint32_t)index * 4U);
+		error = surface_group_token_fields(realm, source, &tokens[index], vm_object_of(array), (uint32_t)index * 4U);
 		if (error != 0)
 			return vm_pin_return(realm->heap, mark, error);
 	}

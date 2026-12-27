@@ -605,7 +605,7 @@ array_is_own_constructor(
 	cell = vm_value_as_cell(value);
 	if (cell->type != &vm_function_type)
 		return 0;
-	function = (struct vm_function *)cell;
+	function = vm_function_of(vm_value_cell(cell));
 	if (function->native != array_call || function->realm != realm)
 		return 0;
 
@@ -1757,7 +1757,7 @@ array_sort(
 
 	/* The sorted elements back, then the holes at the end. */
 	for (index = 0; index < items; index++) {
-		value = vm_object_of(list)->elements[index];
+		value = vm_object_elements(vm_object_of(list))[index];
 		status = array_set(realm, &object, index, &value);
 		if (status != 0)
 			return status;
@@ -2964,8 +2964,8 @@ array_merge_sort(
 			out = start;
 			while (left < middle && right < end) {
 				items = vm_object_of(*list);
-				pair[0] = items->elements[left];
-				pair[1] = items->elements[right];
+				pair[0] = vm_object_elements(items)[left];
+				pair[1] = vm_object_elements(items)[right];
 				status = array_compare(realm, comparator, pair, &order);
 				if (status != 0)
 					goto cleanup;
@@ -2978,10 +2978,10 @@ array_merge_sort(
 				/* The smaller goes out first; equal ones keep their order. */
 				scratch = vm_object_of(*work);
 				if (order <= 0) {
-					vm_write(realm->heap, scratch, &scratch->elements[out], pair[0]);
+					vm_write(realm->heap, scratch, &vm_object_elements(scratch)[out], pair[0]);
 					left++;
 				} else {
-					vm_write(realm->heap, scratch, &scratch->elements[out], pair[1]);
+					vm_write(realm->heap, scratch, &vm_object_elements(scratch)[out], pair[1]);
 					right++;
 				}
 
@@ -2993,12 +2993,12 @@ array_merge_sort(
 			items = vm_object_of(*list);
 			scratch = vm_object_of(*work);
 			while (left < middle) {
-				vm_write(realm->heap, scratch, &scratch->elements[out], items->elements[left]);
+				vm_write(realm->heap, scratch, &vm_object_elements(scratch)[out], vm_object_elements(items)[left]);
 				left++;
 				out++;
 			}
 			while (right < end) {
-				vm_write(realm->heap, scratch, &scratch->elements[out], items->elements[right]);
+				vm_write(realm->heap, scratch, &vm_object_elements(scratch)[out], vm_object_elements(items)[right]);
 				right++;
 				out++;
 			}
@@ -3007,8 +3007,8 @@ array_merge_sort(
 		/* The merged runs back in the items. */
 		items = vm_object_of(*list);
 		scratch = vm_object_of(*work);
-		memcpy(items->elements, scratch->elements, (size_t)count * sizeof(vm_value));
-		vm_write_range(realm->heap, items, items->elements, count);
+		memcpy(vm_object_elements(items), vm_object_elements(scratch), (size_t)count * sizeof(vm_value));
+		vm_write_range(realm->heap, items, vm_object_elements(items), count);
 	}
 
 cleanup:

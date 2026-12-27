@@ -202,18 +202,9 @@ struct vm_agent {
  * A global object whose data properties may hold values made later
  * (VM_VALUE_LAZY_TAG); its internal value is its realm, whose lazy_make
  * makes them.  The code that reads its slots without a lookup (the global
- * caches) checks for them by this flag.  No flag bit of the low 8 is left
- * after it.
+ * caches) checks for them by this flag.
  */
 #define VM_OBJECT_LAZY_SLOTS 0x80U
-/*
- * The flags take the low 8 bits; the high 24 hold the object's identity, a
- * number given the first time something needs one that stays when the
- * object moves (0 until then): a Map or a Set hashes an object key by it,
- * not by its address.  Flags are only ever set and cleared with | and &.
- */
-#define VM_OBJECT_IDENTITY_SHIFT 8U
-
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
@@ -498,8 +489,9 @@ struct vm_cell_type {
  *
  * A cell's own structure begins with this header, so a pointer to the
  * structure is a pointer to its cell.  The collector here writes size and
- * reads neither it nor gc, which stays zero: they are for the collector that
- * moves cells (vm/cell.h), whose cells begin with the same 16 bytes.
+ * does not read it, and of gc it knows VM_GC_STALE alone: the rest is for the
+ * collector that moves cells (vm/cell.h), whose cells begin with the same 16
+ * bytes.
  */
 struct vm_cell {
 	const struct vm_cell_type *type;
@@ -510,6 +502,9 @@ struct vm_cell {
 
 /* The header is as long as the one of vm/cell.h. */
 _Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
+
+/* In gc: the cell is an object that a larger one replaced (struct vm_object).  vm/cell.h says the same. */
+#define VM_GC_STALE		0x80U
 
 /*
  * A string in the heap: Latin-1 (one byte per unit) or UTF-16.
@@ -721,41 +716,79 @@ struct vm_bigint {
 
 /*
  * An object: its shape (which names its properties and where each one's
- * value is), its prototype (NULL for none), the values of its named
- * properties, and its elements (the values of its index properties with
- * the default attributes, densely, VM_VALUE_EMPTY for a hole).
+ * value is), its prototype, the values of its named properties (slots), and
+ * its elements (the values of its index properties with the default
+ * attributes, densely, VM_VALUE_EMPTY for a hole).
  *
- * The slots and the elements are malloc'd and freed with the cell.  For an
- * array, length is the array's length; for other objects it is one past
+ * All of it is one cell: this structure, the fields of the object's own type,
+ * if any, the slots, and the elements, which begin elements_at bytes from the
+ * cell's start and go on to its end.  The slots begin where the shape says
+ * and end where the elements begin.  So an object that needs more room is
+ * replaced by a larger one (vm_object_replace, vm/object.c), and the old cell
+ * is stale from then on: its shape is no object's, it has room for no
+ * element, and link.newer is the object that took its place.  So the address
+ * of a slot or of the elements is good only until the next call that may
+ * collect or that may give the object an element or a property, and is taken
+ * again after it, however the object is kept.  A value that refers to a stale
+ * object stands for the object in use, and vm_object_of and vm_object_now
+ * report that one; the collector puts it into the slots it visits.  Of a
+ * stale object only the type, kind and a function's code, realm, native,
+ * construct and env may be read.
+ *
+ * link.prototype is an object's value, or VM_VALUE_NULL for none
+ * (vm_object_prototype and vm_object_put_prototype read and write it).  For
+ * an array, length is the array's length; for other objects it is one past
  * the highest element in use.  kind is an enum vm_object_kind, and
  * internal the value a wrapper holds (a Boolean's, Number's or String's
  * primitive, or a platform object's cell: the DOM node or the event it
- * stands for).  reserved means what the kind makes it mean, and is zero
- * for a kind that gives it no meaning: a function's flags (VM_FUNCTION_*),
- * or what a platform object of a list keeps (its kind of list, its count).
- * Every kind of object (functions, the DOM's wrappers, and later Wasm
- * instances) begins with this structure.
+ * stands for).  identity is a number given the first time something needs
+ * one that stays when the object moves (0 until then): a Map or a Set hashes
+ * an object key by it, not by its address.  reserved means what the kind
+ * makes it mean, and is zero for a kind that gives it no meaning: a
+ * function's flags (VM_FUNCTION_*), or what a platform object of a list
+ * keeps (its kind of list, its count).  Every kind of object (functions, the
+ * DOM's wrappers, and later Wasm instances) begins with this structure.
  */
 struct vm_object {
 	struct vm_cell cell;
 	struct vm_shape *shape;
-	struct vm_object *prototype;
-	vm_value *slots;
-	uint32_t slot_capacity;
-	uint32_t flags;
-	vm_value *elements;
-	uint32_t length;
-	uint32_t element_capacity;
-	uint32_t kind;
-	uint32_t reserved;
+	union {
+		vm_value prototype;
+		vm_value newer;
+	} link;
 	vm_value internal;
+	uint32_t elements_at;
+	uint32_t element_capacity;
+	uint32_t length;
+	uint16_t flags;
+	uint16_t kind;
+	uint32_t identity;
+	uint32_t reserved;
 	/* Optional C property operations expose native live views without stored fake slots. */
 	const struct vm_native_operations *native_operations;
 };
 
+/* Reports the value of the object in use for a cell's value that may be a stale object's; that of any other cell is reported as it is. */
+static __inline vm_value
+vm_value_newest(
+	vm_value value)
+{
+	const struct vm_object *object;
+
+	/* Follows the objects that were replaced to the one that was not. */
+	object = (const struct vm_object *)(const void *)vm_value_as_cell(value);
+	while ((object->cell.gc & VM_GC_STALE) != 0U) {
+		value = object->link.newer;
+		object = (const struct vm_object *)(const void *)vm_value_as_cell(value);
+	}
+
+	/* The cell of value has not been replaced. */
+	return value;
+}
+
 /*
- * Where in an object's memory a slot's value is: bytes from the start of the
- * list of its slots.  It is a type of its own, so that it is not taken for a
+ * Where in an object's memory a slot's value is: bytes from the start of its
+ * cell.  It is a type of its own, so that it is not taken for a
  * slot's number, which counts values: only the functions below go from one to
  * the other.  Two objects of one shape have a slot at the same place.
  */
@@ -782,7 +815,9 @@ struct vm_accessor {
 
 /*
  * A property found on an object: the object that has it, its attributes
- * and where its value is (a slot or an element).
+ * and where its value is (a slot or an element, in the object's cell, so the
+ * address is good only until the next call that may collect or that may give
+ * the object an element or a property).
  */
 struct vm_property {
 	struct vm_object *holder;
@@ -853,8 +888,6 @@ struct vm_native_operations {
 struct vm_function {
 	struct vm_object object;
 	struct vm_realm *realm;
-	/* Only managed owner cells are traced; raw manual realms may be retired. */
-	struct vm_cell *realm_owner;
 	vm_native native;
 	vm_native construct;
 	struct vm_code *code;
@@ -877,6 +910,9 @@ struct vm_function {
 
 /* A function of the browser's own code made a method (vm_function_make_method): it cannot be used with new. */
 #define VM_FUNCTION_METHOD	0x2U
+
+/* The function's realm is a cell of the heap, which the function keeps. */
+#define VM_FUNCTION_REALM_CELL	0x4U
 
 /* The errors of the script or module are muted: the page is told only "Script error." about them. */
 #define VM_SOURCE_MUTED		0x1U
@@ -1452,6 +1488,8 @@ vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
 /* Objects (object.c). */
 int vm_proxy_revoke(struct vm_realm *realm, vm_value proxy);
 int vm_object_init(struct vm_heap *heap, struct vm_object *object, uint32_t slot_base, struct vm_object *prototype);
+struct vm_object *vm_object_alloc(struct vm_heap *heap, const struct vm_cell_type *type, uint32_t slot_base, uint32_t kind, uint32_t slots, uint32_t elements);
+int vm_object_replace(struct vm_heap *heap, const vm_value *slot, uint32_t slots, uint32_t elements);
 struct vm_symbol *vm_symbol_create(struct vm_heap *heap, vm_value description);
 
 /*
@@ -1541,7 +1579,9 @@ int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb
 int vm_object_prevent_extensions(struct vm_object *object, int *done);
 void vm_object_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);
-void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
+
+/* Finds the slot of a number (as vm_shape_keys gives them) in an object, good until the next call that may collect. */
+vm_value *vm_object_slot(struct vm_object *object, uint32_t slot);
 
 /* Shapes (shape.c). */
 int vm_shape_roots_create(struct vm_heap *heap);
@@ -1605,6 +1645,8 @@ int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
 /* Makes a collectible child realm; only the heap destroys its resources. */
 int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
 void vm_realm_destroy(struct vm_realm *realm);
+/* Puts right the realm's own references to objects that were replaced since they were stored, which a collection does as well. */
+void vm_realm_follow(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
@@ -1877,6 +1919,10 @@ vm_heap_visit(
 	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
 		return;
 
+	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed. */
+	if (head->gc_phase != VM_GC_PHASE_FIX)
+		*slot = vm_value_as_cell(vm_value_newest(vm_value_cell(*slot)));
+
 	/* A collection that moves nothing marks the cell, which stays where it is. */
 	if (head->gc_phase == VM_GC_PHASE_NONE) {
 		vm_heap_mark_reached(heap, *slot);
@@ -1905,6 +1951,10 @@ vm_heap_visit_value(
 	head = (const struct vm_heap_head *)(const void *)heap;
 	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
 		return;
+
+	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed. */
+	if (head->gc_phase != VM_GC_PHASE_FIX)
+		*slot = vm_value_newest(*slot);
 
 	/* A collection that moves nothing marks the cell, which stays where it is. */
 	if (head->gc_phase == VM_GC_PHASE_NONE) {
@@ -1936,7 +1986,8 @@ vm_heap_visit_value(
 /*
  * The mark of a field that refers to one of the script's own cells and is
  * marked by value, which pins the cell: a pointer to a cell's structure
- * (FIELD), a value (VALUE), and a value marked as a word (WORD).  In the
+ * (FIELD, which has the object in use from then on if it was that of a
+ * replaced one), a value (VALUE), and a value marked as a word (WORD).  In the
  * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
  * that a pin does not hide who else kept the cell's old address.
  */
@@ -1945,7 +1996,13 @@ vm_heap_visit_value(
 #define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_visit_value((heap), &(field))
 #define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_visit_value((heap), &(field))
 #else
-#define VM_HEAP_TRACE_FIELD(heap, field)	vm_heap_mark((heap), (struct vm_cell *)(void *)(field))
+#define VM_HEAP_TRACE_FIELD(heap, field)					\
+	do {									\
+		struct vm_cell *vm_traced_ = vm_value_as_cell(vm_value_newest(vm_value_cell(field)));	\
+		vm_heap_mark((heap), vm_traced_);				\
+		if (vm_traced_ != (struct vm_cell *)(void *)(field))		\
+			(field) = (void *)vm_traced_;				\
+	} while (0)
 #define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_mark_value((heap), (field))
 #define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_mark_word((heap), (field))
 #endif

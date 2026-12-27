@@ -157,8 +157,7 @@ js_builtin_install_function(
 		other = vm_value_cell(made);
 		temporary = vm_value_as_cell(other);
 		vm_function_of(other)->data = vm_value_int32(kind);
-		vm_function_of(other)->object.prototype = vm_object_of(constructor);
-		vm_heap_barrier(realm->heap, vm_value_as_cell(other), vm_value_as_cell(constructor));
+		vm_object_put_prototype(realm->heap, &vm_function_now(vm_function_of(other))->object, vm_object_of(constructor));
 		error = js_builtin_value(realm, vm_object_of(other), "prototype", other_prototype, 0);
 		if (error == 0)
 			error = js_builtin_value(realm, vm_object_of(other_prototype), "constructor", other, VM_PROPERTY_CONFIGURABLE);
@@ -372,8 +371,7 @@ function_call_constructor(
 
 	/* Installs the resolved prototype on the constructed function. */
 	made = vm_function_of(made_val);
-	made->object.prototype = prototype;
-	vm_heap_barrier(heap, &made->object.cell, &prototype->cell);
+	vm_object_put_prototype(heap, &made->object, prototype);
 
 	/* Attaches the display source text, without its outer parentheses, to the function's code unit. */
 	made = vm_function_of(made_val);
@@ -688,12 +686,12 @@ function_bind(
 	data = NULL;
 
 	/* BoundFunctionCreate observes the actual target prototype before length or name properties. */
-	status = vm_get_prototype(realm, (struct vm_object *)vm_value_as_cell(this_value), &prototype_value);
+	status = vm_get_prototype(realm, vm_object_of(this_value), &prototype_value);
 	if (status != 0)
 		goto cleanup;
 	prototype = VM_VALUE_EMPTY;
 	if (prototype_value != VM_VALUE_NULL) {
-		prototype = prototype_value;
+		prototype = vm_value_cell(vm_object_of(prototype_value));
 		roots[3] = vm_value_as_cell(prototype);
 	}
 
@@ -709,10 +707,14 @@ function_bind(
 	roots[2] = vm_value_as_cell(bound);
 	vm_function_of(bound)->data = data_array;
 	vm_function_of(bound)->bound_target = this_value;
-	vm_function_of(bound)->object.prototype = vm_object_of(prototype);
+	if (prototype != VM_VALUE_EMPTY) {
+		vm_object_put_prototype(realm->heap, vm_object_of(bound), vm_object_of(prototype));
+	} else {
+		/* The target has none, and so has the bound function, which was made with Function.prototype. */
+		vm_object_put_prototype(realm->heap, vm_object_of(bound), NULL);
+	}
 	vm_heap_barrier_value(realm->heap, vm_value_as_cell(bound), data_array);
 	vm_heap_barrier_value(realm->heap, vm_value_as_cell(bound), this_value);
-	vm_heap_barrier(realm->heap, vm_value_as_cell(bound), vm_value_as_cell(prototype));
 
 	/* Its length and name from the target's. */
 	name = VM_VALUE_UNDEFINED;
@@ -783,7 +785,7 @@ function_to_string(
 	}
 
 	/* A callable Proxy exposes native function syntax without consulting any user-visible property. */
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind == VM_KIND_PROXY) {
 		status = js_builtin_string(realm, "function () { [native code] }", result);
 		if (status != 0)
@@ -869,13 +871,13 @@ function_bound_call(
 
 	/* The bound function and its data. */
 	bound = js_builtin_callee(realm);
-	data = (struct vm_object *)vm_value_as_cell(bound->data);
+	data = vm_object_of(bound->data);
 
 	/* All the arguments, then the target's call. */
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
-	status = vm_call(realm, data->elements[FUNCTION_BOUND_TARGET], data->elements[FUNCTION_BOUND_THIS], all, all_count, result);
+	status = vm_call(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_THIS], all, all_count, result);
 	free(all);
 	if (status != 0)
 		return status;
@@ -905,17 +907,17 @@ function_bound_construct(
 
 	/* The bound function, its data and new.target. */
 	bound = js_builtin_callee(realm);
-	data = (struct vm_object *)vm_value_as_cell(bound->data);
+	data = vm_object_of(bound->data);
 	new_target = realm->new_target;
 	self = vm_value_cell(bound);
-	if (new_target == self)
-		new_target = data->elements[FUNCTION_BOUND_TARGET];
+	if (vm_same_object(new_target, self))
+		new_target = vm_object_elements(data)[FUNCTION_BOUND_TARGET];
 
 	/* All the arguments, then the target's construction. */
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
-	status = vm_construct(realm, data->elements[FUNCTION_BOUND_TARGET], all, all_count, new_target, result);
+	status = vm_construct(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], all, all_count, new_target, result);
 	free(all);
 	if (status != 0)
 		return status;
@@ -939,7 +941,7 @@ function_bound_arguments(
 	unsigned index;
 
 	/* The list (the collector need not see it: the bound arguments are held by the data, the rest by the caller). */
-	data = (struct vm_object *)vm_value_as_cell(bound->data);
+	data = vm_object_of(vm_function_now(bound)->data);
 	bound_count = data->length - FUNCTION_BOUND_ARGS;
 	if (count > UINT_MAX - bound_count)
 		return EOVERFLOW;
@@ -954,7 +956,7 @@ function_bound_arguments(
 
 	/* The bound ones, then the given ones. */
 	for (index = 0; index < bound_count; index++)
-		(*all)[index] = data->elements[FUNCTION_BOUND_ARGS + index];
+		(*all)[index] = vm_object_elements(data)[FUNCTION_BOUND_ARGS + index];
 	for (index = 0; index < count; index++)
 		(*all)[bound_count + index] = args[index];
 
@@ -992,7 +994,7 @@ function_bound_length(
 	key = vm_key_from_ascii(realm->heap, "length");
 	if (key == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
-	status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, &descriptor, &found);
+	status = vm_get_own_property(realm, vm_object_of(target), key, &descriptor, &found);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
