@@ -218,7 +218,7 @@ js_lazy_stub(
 	model.constant_count = 1;
 
 	/* The name, then the stub. */
-	string = vm_string_from_units(compiler->realm->heap, name, name_length);
+	string = vm_string_fixed_units(compiler->realm->heap, name, name_length);
 	if (string == NULL)
 		js_compile_out_of_memory(compiler);
 	model.name = string;
