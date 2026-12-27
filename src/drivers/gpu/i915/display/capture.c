@@ -128,6 +128,9 @@ struct i915_capture {
 	/* Nonzero once the run exists and its headers are written. */
 	int allocated;
 
+	/* Nonzero once the engine may still write the area: it is never given back. */
+	int held;
+
 	/* The address space that maps the area, and where; NULL while none does. */
 	struct i915_ppgtt *map_vm;
 	uint64_t map_va;
@@ -316,7 +319,8 @@ drv_i915_capture_session_close(
 /*
  * Frees the capture area once nothing maps it.
  *
- * An area an address space still maps is kept: the GPU could still name it.
+ * An area an address space still maps, or one the engine may still write, is
+ * kept: the GPU could still name it.
  */
 void
 drv_i915_capture_fini(
@@ -331,6 +335,12 @@ drv_i915_capture_fini(
 	/* A mapped area stays. */
 	if (i915_capture_area.map_vm != NULL) {
 		kern_logf("i915: capture: XXX the capture area is still mapped at stop; it is kept\n");
+		return;
+	}
+
+	/* So does one the engine may still write. */
+	if (i915_capture_area.held) {
+		kern_logf("i915: capture: the engine's use of the capture area was not ended; it is kept\n");
 		return;
 	}
 
@@ -1037,7 +1047,8 @@ i915_capture_map(
 	/* Maps every page uncached, so the GPU's writes reach memory. */
 	error = drv_i915_ppgtt_insert_uncached(vm, va, (uint64_t)capture->run.paddr, pages);
 	if (error != 0) {
-		drv_i915_ppgtt_clear(vm, va, pages);
+		if (drv_i915_ppgtt_clear(vm, va, pages) != 0)
+			capture->held = 1;
 		mutex_unlock(&device->mutex);
 		return error;
 	}
@@ -1060,8 +1071,9 @@ i915_capture_map(
  * Unmaps the area from the address space that holds it.
  *
  * XXX: the session address space never reuses a range, so the range is only
- * cleared, not given back, and no TLB invalidation is needed for a range
- * nothing names.
+ * cleared, not given back.  Clearing waits until no running request can
+ * still use an old entry, and each request starts by invalidating the TLB,
+ * so no further invalidation is needed.
  */
 static void
 i915_capture_unmap(
@@ -1080,7 +1092,8 @@ i915_capture_unmap(
 	/* Points the range back at scratch under the device mutex. */
 	mutex_lock(&device->mutex);
 
-	drv_i915_ppgtt_clear(capture->map_vm, capture->map_va, pages);
+	if (drv_i915_ppgtt_clear(capture->map_vm, capture->map_va, pages) != 0)
+		capture->held = 1;
 
 	mutex_unlock(&device->mutex);
 

@@ -116,6 +116,7 @@ static void i915_head_buffers_release(struct i915_display *display, int confirme
 static int i915_head_commit_stop(struct i915_display *display);
 static int i915_head_map(struct i915_display *display, struct i915_ppgtt *vm);
 static void i915_head_unmap(struct i915_display *display);
+static void i915_head_clear(struct i915_display_head *head, struct i915_ppgtt *vm, unsigned i);
 static struct i915_scanout *i915_head_target(struct i915_display *display, int *flip);
 static int i915_head_flip(struct i915_display *display, struct i915_scanout *to);
 static void i915_head_copy(struct i915_scanout *back, const struct i915_worker_present *frame);
@@ -1126,6 +1127,7 @@ i915_head_map(
 	uint64_t dma;
 	unsigned i;
 	unsigned page;
+	unsigned mapped;
 	int error;
 
 	device = display->device;
@@ -1141,16 +1143,26 @@ i915_head_map(
 	/* Maps each buffer under the device mutex, which guards the address spaces. */
 	mutex_lock(&device->mutex);
 
-	for (i = 0U; i < 2U; i++) {
+	error = 0;
+	mapped = 0U;
+	for (i = 0U; i < 2U && error == 0; i++) {
 		/* The buffer must be backed. */
 		so = &head->buf[i];
 		if (so->obj == NULL) {
-			mutex_unlock(&device->mutex);
-			return EIO;
+			error = EIO;
+			break;
 		}
 
 		/* A range as large as the buffer's pages, every page uncached, in order. */
 		error = drv_i915_ppgtt_va_alloc(vm, (uint64_t)so->obj->pages * I915_GT_PAGE_BYTES, &va);
+		if (error != 0)
+			break;
+
+		/* The range is cleared again if anything from here on fails. */
+		head->map_va[i] = va;
+		head->map_pages[i] = so->obj->pages;
+		mapped = i + 1U;
+
 		for (page = 0U; error == 0 && page < so->obj->pages; page++) {
 			error = drv_i915_gt_object_page_dma(so->obj, page, &dma);
 			if (error != 0) {
@@ -1160,14 +1172,17 @@ i915_head_map(
 
 			error = drv_i915_ppgtt_insert_uncached(vm, va + (uint64_t)page * I915_GT_PAGE_BYTES, dma, 1U);
 		}
+	}
 
-		if (error != 0) {
-			mutex_unlock(&device->mutex);
-			return error;
+	/* A buffer that could not be mapped goes back to scratch with the ones before it. */
+	if (error != 0) {
+		while (mapped > 0U) {
+			mapped--;
+			i915_head_clear(head, vm, mapped);
 		}
 
-		head->map_va[i] = va;
-		head->map_pages[i] = so->obj->pages;
+		mutex_unlock(&device->mutex);
+		return error;
 	}
 
 	/* The address space holds the buffers from here on. */
@@ -1199,12 +1214,29 @@ i915_head_unmap(
 	mutex_lock(&device->mutex);
 
 	for (i = 0U; i < 2U; i++)
-		drv_i915_ppgtt_clear(head->map_vm, head->map_va[i], head->map_pages[i]);
+		i915_head_clear(head, head->map_vm, i);
 
 	mutex_unlock(&device->mutex);
 
 	/* No address space holds them from here on. */
 	head->map_vm = NULL;
+}
+
+/*
+ * Points one head buffer's range back at scratch.  A buffer the engine may
+ * still write is kept for good: its pages and binding are never given back.
+ */
+static void
+i915_head_clear(
+	struct i915_display_head *head,
+	struct i915_ppgtt *vm,
+	unsigned i)
+{
+	int error;
+
+	error = drv_i915_ppgtt_clear(vm, head->map_va[i], head->map_pages[i]);
+	if (error != 0 && head->buf[i].obj != NULL)
+		head->buf[i].obj->keep = 1;
 }
 
 /*
