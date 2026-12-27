@@ -55,6 +55,7 @@ static const struct control_type control_types[] = {
     {NULL, DOM_CONTROL_NONE}};
 
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
+static int control_range_constraint_name(const struct vm_string *name);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
 static void control_normalize_newlines(struct wb_units *units);
 static int control_selected_by(struct dom_element *element);
@@ -178,8 +179,8 @@ dom_control_value(
 	/* A dirty value is the control's own. */
 	wb_units_clear(out);
 
-	/* Dirty state remains independent of later default text and attribute changes. */
-	if (element->control != NULL && element->control->dirty) {
+	/* Dirty state or range-initialized state remains independent of later default text and attribute changes. */
+	if (element->control != NULL && (element->control->dirty || element->control->value_initialized)) {
 		error = wb_units_append(out, element->control->value.data, element->control->value.length);
 		if (error != 0)
 			return error;
@@ -188,7 +189,7 @@ dom_control_value(
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
 			control_normalize_newlines(out);
 
-		/* Succeeded: the caller receives the control's owned dirty value. */
+		/* Succeeded: the caller receives the control's owned value. */
 		return 0;
 	}
 
@@ -357,6 +358,7 @@ dom_control_set_value(
 	 * control's own now, whatever the value attribute says.
 	 */
 	control->dirty = 1;
+	control->value_initialized = 0;
 	control->user_edited = 1;
 	dom_control_collapse(control, control->value.length);
 
@@ -887,6 +889,7 @@ dom_input_set_value(
 	previous = control->value;
 	control->value = prepared;
 	control->dirty = 1;
+	control->value_initialized = 0;
 	control->user_edited = 0;
 	if (!same)
 		dom_control_collapse(control, control->value.length);
@@ -918,6 +921,7 @@ dom_input_clone_value(
 	struct dom_element *destination,
 	const struct dom_element *source)
 {
+	struct dom_control *control;
 	int matched;
 	int status;
 
@@ -934,9 +938,22 @@ dom_input_clone_value(
 	if (!matched)
 		return 0;
 
-	/* Clean controls follow copied attributes or child text without allocating dirty state. */
-	if (source->control == NULL || !source->control->dirty)
+	/* Clean controls follow copied attributes or child text unless a range constraint initialized their value. */
+	if (source->control == NULL || (!source->control->dirty && !source->control->value_initialized))
 		return 0;
+
+	/* Range-initialized clean state copies its value without setting the dirty flag. */
+	if (!source->control->dirty) {
+		control = dom_control_of(destination);
+		if (control == NULL)
+			return ENOMEM;
+		wb_units_clear(&control->value);
+		status = wb_units_append(&control->value, source->control->value.data, source->control->value.length);
+		if (status != 0)
+			return status;
+		control->value_initialized = 1;
+		return 0;
+	}
 
 	/* Prepares independent replacement storage; on allocation failure destination remains untouched. */
 	status = dom_input_set_value(destination, source->control->value.data, source->control->value.length);
@@ -947,6 +964,127 @@ dom_input_clone_value(
 	dom_control_collapse(destination->control, 0);
 
 	/* Succeeded: the clone owns an independent dirty value buffer with selection at (0, 0). */
+	return 0;
+}
+
+/*
+ * Captures a range input's current sanitized value before min, max, or step
+ * changes, without setting the dirty value flag.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_range_before_attribute(
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct dom_control *control;
+	struct wb_units current;
+	int status;
+
+	/* Only range inputs preserve their current value across min, max, and step mutations. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return 0;
+	if (dom_input_type(element) != DOM_INPUT_RANGE)
+		return 0;
+	if (!control_range_constraint_name(name))
+		return 0;
+
+	/* A control that already owns its value keeps it as is. */
+	if (element->control != NULL && (element->control->dirty || element->control->value_initialized))
+		return 0;
+
+	/* Read the current sanitized value before the attribute changes. */
+	wb_units_init(&current);
+	status = dom_control_value(element, &current);
+	if (status != 0) {
+		wb_units_release(&current);
+		return status;
+	}
+
+	/* Store the value on the control without setting dirty. */
+	control = dom_control_of(element);
+	if (control == NULL) {
+		wb_units_release(&current);
+		return ENOMEM;
+	}
+	wb_units_release(&control->value);
+	control->value = current;
+	control->value_initialized = 1;
+
+	/* Succeeded: the pre-change range value is retained. */
+	return 0;
+}
+
+/*
+ * Updates a range input's stored value after a no-namespace content attribute
+ * changes: value clears clean range-initialized state, type drops it when
+ * leaving range, and min, max, or step re-sanitizes the stored value.
+ */
+void
+dom_input_range_after_attribute(
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct dom_control *control;
+	struct wb_units sanitized;
+	int status;
+
+	/* Only HTML input elements with control state need updating. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return;
+	control = element->control;
+	if (control == NULL)
+		return;
+
+	/* Updating the value attribute while clean discards the cached range value. */
+	if (vm_string_equal_ascii(name, "value")) {
+		if (!control->dirty && control->value_initialized) {
+			control->value_initialized = 0;
+			wb_units_clear(&control->value);
+		}
+		return;
+	}
+
+	/* Leaving the range state while clean discards the cached range value. */
+	if (vm_string_equal_ascii(name, "type")) {
+		if (!control->dirty && control->value_initialized && dom_input_type(element) != DOM_INPUT_RANGE) {
+			control->value_initialized = 0;
+			wb_units_clear(&control->value);
+		}
+		return;
+	}
+
+	/* Re-sanitize the stored range value against the new min, max, or step. */
+	if (dom_input_type(element) != DOM_INPUT_RANGE)
+		return;
+	if (!control_range_constraint_name(name))
+		return;
+	if (!control->dirty && !control->value_initialized)
+		return;
+
+	wb_units_init(&sanitized);
+	status = wb_units_append(&sanitized, control->value.data, control->value.length);
+	if (status == 0)
+		status = dom_input_sanitize(element, &sanitized);
+	if (status == 0) {
+		wb_units_release(&control->value);
+		control->value = sanitized;
+	} else {
+		wb_units_release(&sanitized);
+	}
+}
+
+/* Tells whether an attribute name is one of a range input's constraint attributes. */
+static int
+control_range_constraint_name(
+	const struct vm_string *name)
+{
+	if (vm_string_equal_ascii(name, "min"))
+		return 1;
+	if (vm_string_equal_ascii(name, "max"))
+		return 1;
+	if (vm_string_equal_ascii(name, "step"))
+		return 1;
+
 	return 0;
 }
 

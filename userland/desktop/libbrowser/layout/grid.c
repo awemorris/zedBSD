@@ -6085,7 +6085,7 @@ grid_ratio_stretched(
 	/* A box that is not replaced, with a ratio of its own and auto sizes, in a horizontal grid. */
 	*fit = 0;
 	if (box->replaced || box->style->aspect_ratio <= 0.0f || box->style->width.unit != CSS_UNIT_AUTO ||
-	    box->style->height.unit != CSS_UNIT_AUTO || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    box->style->height.unit != CSS_UNIT_AUTO ||
 	    grid == NULL || grid->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
@@ -6096,7 +6096,7 @@ grid_ratio_stretched(
 	if (align == CSS_ALIGN_AUTO)
 		align = grid->style->align_items;
 	if (align == CSS_ALIGN_NORMAL) {
-		if (grid_normal_starts(box, grid, 0, 1))
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || grid_normal_starts(box, grid, 0, 1))
 			return 0;
 		*fit = 1;
 	} else if (align != CSS_ALIGN_STRETCH) {

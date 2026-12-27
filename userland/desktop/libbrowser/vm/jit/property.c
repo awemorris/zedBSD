@@ -6,8 +6,8 @@
  */
 
 /*
- * The named properties of the machine code: the short functions its
- * templates call (property.h).
+ * The named properties and globals of the machine code: the short functions
+ * its templates call (property.h).
  *
  * A read or a write the instruction's inline cache answers is finished here,
  * with the same checks as access.c's own hit paths.  A hit allocates nothing,
@@ -32,6 +32,8 @@ static PORTABLE_ALWAYS_INLINE int property_is_object(const struct vm_cell *cell)
 static PORTABLE_ALWAYS_INLINE int property_read(const struct interpreter *run, vm_value value, const struct vm_inline_cache *cache, vm_value *result);
 static PORTABLE_NOINLINE int property_read_miss(struct interpreter *run, vm_value *regs);
 static PORTABLE_NOINLINE int property_write_miss(struct interpreter *run, const vm_value *regs);
+static PORTABLE_NOINLINE int property_global_read_miss(struct interpreter *run, vm_value *regs);
+static PORTABLE_NOINLINE int property_global_write_miss(struct interpreter *run, const vm_value *regs);
 
 /*
  * Reads a property for a get_prop instruction of machine code: from the
@@ -157,6 +159,103 @@ vm_jit_put_prop(
 
 	/* What the entry does not answer the instruction's write does. */
 	status = property_write_miss(run, regs);
+	return status;
+}
+
+/*
+ * Reads a global for a get_global or get_global_typeof instruction of machine
+ * code: from the lexical binding or the global object's data property the
+ * entry names when it answers, else by the cached read.
+ */
+int VM_JIT_ABI
+vm_jit_get_global(
+	struct interpreter *run,
+	vm_value *regs,
+	const struct vm_inline_cache *cache,
+	uint32_t operands)
+{
+	const struct vm_object *lexicals;
+	const struct vm_object *global;
+	vm_value value;
+	int lazy;
+	int plain;
+	int status;
+
+	/* The entry made for this instruction, while the lexicals have not changed (vm_get_global_cached's hits). */
+	lexicals = run->realm->lexicals;
+	global = run->realm->global;
+	if (cache->tag == run->pc + 1U && lexicals->shape == cache->shapes[0]) {
+		if (cache->depth == 1U) {
+			/* A binding not yet declared is the general path's error. */
+			value = *vm_cache_slot(lexicals, cache);
+			if (value != VM_VALUE_EMPTY) {
+				regs[operands] = value;
+				return 0;
+			}
+		} else if (cache->depth == 0U && global->shape == cache->shapes[1]) {
+			/* A value made later is made by the general read; an accessor's entry calls its getter there. */
+			plain = vm_cache_global_plain(global);
+			if (plain) {
+				value = *vm_cache_slot(global, cache);
+				lazy = vm_value_is_lazy(value);
+				if (!lazy) {
+					regs[operands] = value;
+					return 0;
+				}
+			}
+		}
+	}
+
+	/* What the entry does not answer the instruction's read does. */
+	status = property_global_read_miss(run, regs);
+	return status;
+}
+
+/*
+ * Writes a global for a put_global instruction of machine code: into the
+ * lexical binding or the global object's data property the entry names when it
+ * answers, else by the cached write.
+ */
+int VM_JIT_ABI
+vm_jit_put_global(
+	struct interpreter *run,
+	vm_value *regs,
+	const struct vm_inline_cache *cache,
+	uint32_t operands)
+{
+	struct vm_object *lexicals;
+	struct vm_object *global;
+	vm_value *place;
+	vm_value value;
+	int plain;
+	int status;
+
+	/* The entry made for this instruction, while the lexicals have not changed (vm_put_global_cached's hits). */
+	lexicals = run->realm->lexicals;
+	global = run->realm->global;
+	if (cache->tag == run->pc + 1U && lexicals->shape == cache->shapes[0]) {
+		if (cache->depth == 1U) {
+			/* A binding not yet declared is the general path's error. */
+			place = vm_cache_slot(lexicals, cache);
+			if (*place != VM_VALUE_EMPTY) {
+				value = regs[operands];
+				*place = value;
+				vm_heap_barrier_value(run->realm->heap, &lexicals->cell, value);
+				return 0;
+			}
+		} else if (cache->depth == 0U && global->shape == cache->shapes[1]) {
+			plain = vm_cache_global_plain(global);
+			if (plain) {
+				value = regs[operands];
+				*vm_cache_slot(global, cache) = value;
+				vm_heap_barrier_value(run->realm->heap, &global->cell, value);
+				return 0;
+			}
+		}
+	}
+
+	/* What the entry does not answer the instruction's write does. */
+	status = property_global_write_miss(run, regs);
 	return status;
 }
 
@@ -302,5 +401,69 @@ property_write_miss(
 
 	/* The write through the instruction's cache, which may call a setter. */
 	status = vm_set_cached(run->realm, code, run->pc, regs[words[1]], code->constants[words[2]], regs[words[3]], strict);
+	return status;
+}
+
+/* Runs a get_global or get_global_typeof the entry did not answer, through the cached read, into its register. */
+static PORTABLE_NOINLINE int
+property_global_read_miss(
+	struct interpreter *run,
+	vm_value *regs)
+{
+	struct vm_code *code;
+	const uint32_t *words;
+	vm_value value;
+	int for_typeof;
+	int status;
+
+	/* The tests' count of the instructions whose own work runs inside the code. */
+	if (run->realm->heap->jit.config.step_hist != 0U)
+		vm_jit_observe_inside(run);
+
+	/* The instruction, and whether a missing name is undefined to it. */
+	code = run->code;
+	words = &code->words[run->pc];
+	for_typeof = 0;
+	if (words[0] == VM_OP_GET_GLOBAL_TYPEOF)
+		for_typeof = 1;
+
+	/* The read through the instruction's cache, which may call a getter. */
+	status = vm_get_global_cached(run->realm, code, run->pc, code->constants[words[2]], for_typeof, &run->slots[0]);
+
+	/* The value leaves the run's slot, which keeps nothing alive afterwards. */
+	value = run->slots[0];
+	run->slots[0] = VM_VALUE_UNDEFINED;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is in its register. */
+	regs[words[1]] = value;
+	return 0;
+}
+
+/* Runs a put_global the entry did not answer, through the cached write. */
+static PORTABLE_NOINLINE int
+property_global_write_miss(
+	struct interpreter *run,
+	const vm_value *regs)
+{
+	struct vm_code *code;
+	const uint32_t *words;
+	int strict;
+	int status;
+
+	/* The tests' count of the instructions whose own work runs inside the code. */
+	if (run->realm->heap->jit.config.step_hist != 0U)
+		vm_jit_observe_inside(run);
+
+	/* The instruction and whether its code is strict. */
+	code = run->code;
+	words = &code->words[run->pc];
+	strict = 0;
+	if ((code->flags & VM_CODE_STRICT) != 0U)
+		strict = 1;
+
+	/* The write through the instruction's cache, which may call a setter. */
+	status = vm_put_global_cached(run->realm, code, run->pc, code->constants[words[1]], regs[words[2]], strict);
 	return status;
 }

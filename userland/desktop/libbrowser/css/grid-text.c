@@ -906,14 +906,14 @@ grid_text_place(
 {
 	/* The start's line, span and name. */
 	if (!end) {
-		place->start = (int)value->number;
+		place->start = value->integer;
 		place->start_span = value->keyword;
 		place->start_name = value->ident;
 		return 0;
 	}
 
 	/* The end's. */
-	place->end = (int)value->number;
+	place->end = value->integer;
 	place->end_span = value->keyword;
 	place->end_name = value->ident;
 	return 0;

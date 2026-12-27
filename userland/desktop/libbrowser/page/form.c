@@ -178,6 +178,7 @@ static const char *const form_widget_types[] = {
 };
 
 static struct dom_element *form_editable(struct page *page);
+static int form_row_hidden(struct page *page, const struct dom_element *element);
 static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, long rows, unsigned modifiers, int *handled);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
@@ -5980,6 +5981,8 @@ page_range_press(
 {
 	struct dom_node *node;
 	struct dom_element *element;
+	struct wb_units before;
+	int connected;
 	int kind;
 	int disabled;
 	int error;
@@ -6015,6 +6018,20 @@ page_range_press(
 	error = form_range_point(page, element, pointer, 1);
 	if (error != 0)
 		return error;
+
+	/* If input detached the slider or changed its type, stop tracking it and drop its pending edit before any blur. */
+	element = page->range_pressed;
+	if (element != NULL) {
+		connected = dom_is_connected(&element->node);
+		kind = dom_control_kind(element);
+		if (!connected || kind != DOM_CONTROL_RANGE) {
+			page->range_pressed = NULL;
+			page_pointer_drag(page, NULL);
+			wb_units_init(&before);
+			dom_control_take_edit(element, &before);
+			wb_units_release(&before);
+		}
+	}
 
 	/* Succeeded: the press is on the slider. */
 	return 0;
@@ -6073,6 +6090,7 @@ page_range_release(
 	struct page *page)
 {
 	struct dom_element *element;
+	struct wb_units before;
 	int connected;
 	int kind;
 	int error;
@@ -6094,11 +6112,16 @@ page_range_release(
 	/* It is painted at rest again. */
 	page->focus_generation++;
 
-	/* A slider a script took out or made something else has nothing to commit. */
+	/* A slider a script took out or made something else has nothing to commit; drop its pending edit so a later blur does not fire change. */
 	connected = dom_is_connected(&element->node);
 	kind = dom_control_kind(element);
-	if (connected && kind == DOM_CONTROL_RANGE)
+	if (connected && kind == DOM_CONTROL_RANGE) {
 		error = page_edit_commit(page, element);
+	} else {
+		wb_units_init(&before);
+		dom_control_take_edit(element, &before);
+		wb_units_release(&before);
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
@@ -6225,6 +6248,7 @@ page_range_touch_up(
 	struct page_pointer_state *state)
 {
 	struct dom_element *element;
+	struct wb_units before;
 	int connected;
 	int disabled;
 	int kind;
@@ -6238,8 +6262,12 @@ page_range_touch_up(
 	connected = dom_is_connected(&element->node);
 	disabled = dom_element_disabled(element);
 	kind = dom_control_kind(element);
-	if (!connected || disabled || kind != DOM_CONTROL_RANGE)
+	if (!connected || disabled || kind != DOM_CONTROL_RANGE) {
+		wb_units_init(&before);
+		dom_control_take_edit(element, &before);
+		wb_units_release(&before);
 		return 0;
+	}
 
 	/* The listeners of change may take the element out, so it stays a root while they run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -6285,7 +6313,8 @@ page_range_key(
 	int *handled)
 {
 	struct dom_element *element;
-	int connected;
+	struct wb_units before;
+	int canceled;
 	int disabled;
 	int changed;
 	int kind;
@@ -6323,12 +6352,12 @@ page_range_key(
 	changed = 0;
 	error = form_range_step(page, element, move, &changed);
 
-	/* Then change, which a key does not wait for. */
+	/* Then change, which a key does not wait for, even when input reverted the value or changed the element. */
 	if (error == 0 && changed) {
-		connected = dom_is_connected(&element->node);
-		kind = dom_control_kind(element);
-		if (connected && kind == DOM_CONTROL_RANGE)
-			error = page_edit_commit(page, element);
+		wb_units_init(&before);
+		dom_control_take_edit(element, &before);
+		wb_units_release(&before);
+		error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
@@ -6338,27 +6367,46 @@ page_range_key(
 	return 0;
 }
 
-/* Tells whether a row of a select (its option or optgroup) is one a drop-down menu lists: a hidden option is not. */
+/* Tells whether a row of a select (its option or optgroup) is shown: neither it nor its parent optgroup has display: none. */
 int
 page_option_shown(
+	struct page *page,
 	const struct dom_node *row)
 {
-	if (!dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION))
+	const struct dom_node *parent;
+
+	/* Only element rows are checked; non-option/optgroup rows stay shown. */
+	if (row == NULL || row->type != DOM_ELEMENT)
+		return 0;
+	if (!dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION) &&
+	    !dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTGROUP))
 		return 1;
-	return dom_attribute_ascii((const struct dom_element *)row, "hidden") == NULL;
+
+	/* The row itself is hidden when its computed display is none. */
+	if (form_row_hidden(page, (const struct dom_element *)row))
+		return 0;
+
+	/* An option inside a hidden or display: none optgroup is not shown either. */
+	if (dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION)) {
+		parent = row->parent;
+		if (parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_OPTGROUP) &&
+		    form_row_hidden(page, (const struct dom_element *)parent))
+			return 0;
+	}
+
+	/* Succeeded: the row is shown. */
+	return 1;
 }
 
 /* Tells whether a row is an option a person can choose: listed, not disabled, and not in a disabled optgroup. */
 int
 page_option_choosable(
+	struct page *page,
 	const struct dom_node *row)
 {
-	if (row == NULL || !dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION) || !page_option_shown(row))
+	if (row == NULL || !dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION) || !page_option_shown(page, row))
 		return 0;
 	if (dom_element_disabled((const struct dom_element *)row))
-		return 0;
-	if (row->parent != NULL && dom_element_is(row->parent, DOM_NS_HTML, DOM_TAG_OPTGROUP) &&
-	    dom_element_disabled((const struct dom_element *)row->parent))
 		return 0;
 	return 1;
 }
@@ -6369,6 +6417,7 @@ page_option_choosable(
  */
 struct dom_element *
 page_select_step(
+	struct page *page,
 	struct dom_element *select,
 	struct dom_element *from,
 	int how)
@@ -6390,7 +6439,7 @@ page_select_step(
 		here = from != NULL && row == &from->node;
 		if (how == PAGE_SELECT_PREVIOUS && here)
 			return (struct dom_element *)last;
-		if (page_option_choosable(row)) {
+		if (page_option_choosable(page, row)) {
 			if (how == PAGE_SELECT_FIRST || (how == PAGE_SELECT_NEXT && passed))
 				return (struct dom_element *)row;
 			last = row;
@@ -6411,6 +6460,7 @@ page_select_step(
  */
 struct dom_element *
 page_select_skip(
+	struct page *page,
 	struct dom_element *select,
 	struct dom_element *from,
 	int direction,
@@ -6441,12 +6491,12 @@ page_select_skip(
 	found = NULL;
 	index = 0;
 	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
-		if (direction == PAGE_SELECT_NEXT && index > at && page_option_choosable(row)) {
+		if (direction == PAGE_SELECT_NEXT && index > at && page_option_choosable(page, row)) {
 			seen = row;
 			if (index - at >= rows)
 				return (struct dom_element *)row;
 		}
-		if (direction == PAGE_SELECT_PREVIOUS && index < at && page_option_choosable(row)) {
+		if (direction == PAGE_SELECT_PREVIOUS && index < at && page_option_choosable(page, row)) {
 			if (seen == NULL)
 				seen = row;
 			if (at - index >= rows)
@@ -6555,12 +6605,12 @@ page_select_typeahead(
 	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
 		if (from != NULL && row == &from->node)
 			start = count;
-		if (page_option_choosable(row))
+		if (page_option_choosable(page, row))
 			count++;
 	}
 	if (count == 0U)
 		return NULL;
-	if (repeated && from != NULL && page_option_choosable(&from->node))
+	if (repeated && from != NULL && page_option_choosable(page, &from->node))
 		start++;
 	if (start >= count)
 		start = 0;
@@ -6569,7 +6619,7 @@ page_select_typeahead(
 	for (pass = 0; pass < 2U; pass++) {
 		number = 0;
 		for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
-			if (!page_option_choosable(row))
+			if (!page_option_choosable(page, row))
 				continue;
 			if (((pass == 0U && number >= start) || (pass == 1U && number < start)) &&
 			    form_label_begins((const struct dom_element *)row, page->select_typed, length))
@@ -6670,9 +6720,9 @@ page_select_key(
 	if (typing)
 		target = page_select_typeahead(page, select, chosen, text);
 	else if (rows > 1)
-		target = page_select_skip(select, chosen, how, rows);
+		target = page_select_skip(page, select, chosen, how, rows);
 	else
-		target = page_select_step(select, chosen, how);
+		target = page_select_step(page, select, chosen, how);
 	if (target == NULL || target == chosen)
 		return 0;
 
@@ -6682,6 +6732,34 @@ page_select_key(
 	if (!dom_select_changed_since(select))
 		return 0;
 	return page_select_changed(page, select);
+}
+
+/* Tells whether a select row element has computed display: none (falling back to hidden when style is unavailable). */
+static int
+form_row_hidden(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct css_style *style;
+	int hidden;
+	int error;
+
+	/* Uses the element's cascaded style when the page is available. */
+	if (page != NULL) {
+		style = malloc(sizeof(*style));
+		if (style != NULL) {
+			error = page_cascaded_style(page, (struct dom_element *)element, style);
+			hidden = error == 0 && style->display == CSS_DISPLAY_NONE;
+			free(style);
+			if (error == 0)
+				return hidden;
+		}
+	}
+
+	/* Falls back to the HTML hidden attribute when no style is available. */
+	if (dom_attribute_ascii(element, "hidden") != NULL)
+		return 1;
+	return 0;
 }
 
 /*
@@ -6724,23 +6802,23 @@ form_list_box_key(
 	/* Where the key goes; from no option, the up keys start at an end of the list, and a page past an end stays there. */
 	target = NULL;
 	if (strcmp(key, "ArrowDown") == 0) {
-		target = page_select_step(select, current, PAGE_SELECT_NEXT);
+		target = page_select_step(page, select, current, PAGE_SELECT_NEXT);
 	} else if (strcmp(key, "ArrowUp") == 0) {
 		how = current == NULL ? PAGE_SELECT_LAST : PAGE_SELECT_PREVIOUS;
-		target = page_select_step(select, current, how);
+		target = page_select_step(page, select, current, how);
 	} else if (strcmp(key, "Home") == 0) {
-		target = page_select_step(select, current, PAGE_SELECT_FIRST);
+		target = page_select_step(page, select, current, PAGE_SELECT_FIRST);
 	} else if (strcmp(key, "End") == 0) {
-		target = page_select_step(select, current, PAGE_SELECT_LAST);
+		target = page_select_step(page, select, current, PAGE_SELECT_LAST);
 	} else if (strcmp(key, "PageDown") == 0) {
-		target = page_select_skip(select, current, PAGE_SELECT_NEXT, rows - 1);
+		target = page_select_skip(page, select, current, PAGE_SELECT_NEXT, rows - 1);
 		if (target == NULL)
 			target = current;
 	} else if (strcmp(key, "PageUp") == 0) {
 		if (current == NULL)
-			target = page_select_step(select, NULL, PAGE_SELECT_FIRST);
+			target = page_select_step(page, select, NULL, PAGE_SELECT_FIRST);
 		else
-			target = page_select_skip(select, current, PAGE_SELECT_PREVIOUS, rows - 1);
+			target = page_select_skip(page, select, current, PAGE_SELECT_PREVIOUS, rows - 1);
 		if (target == NULL)
 			target = current;
 	}

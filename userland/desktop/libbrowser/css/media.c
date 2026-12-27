@@ -2534,6 +2534,26 @@ media_calc_atom(
 		return 0;
 	}
 
+	/* A CSS math constant inside a math function. */
+	if (depth > 0 && token->type == CSS_TOKEN_IDENT) {
+		if (css_ident_equal(token, "e")) {
+			*value = 2.71828182845904523536f;
+		} else if (css_ident_equal(token, "pi")) {
+			*value = 3.14159265358979323846f;
+		} else if (css_ident_equal(token, "infinity")) {
+			*value = INFINITY;
+		} else if (css_ident_equal(token, "-infinity")) {
+			*value = -INFINITY;
+		} else if (css_ident_equal(token, "nan")) {
+			*value = NAN;
+		} else {
+			return EINVAL;
+		}
+		*kind = MEDIA_CALC_NUMBER;
+		(*index)++;
+		return 0;
+	}
+
 	/* A length or a resolution. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
 		*kind = MEDIA_CALC_LENGTH;

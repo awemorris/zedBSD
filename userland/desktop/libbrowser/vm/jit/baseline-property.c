@@ -6,8 +6,8 @@
  */
 
 /*
- * The baseline compiler's templates of named properties.  Each calls the
- * short C function of its instruction (property.c) with the instruction's
+ * The baseline compiler's templates of named properties and globals.  Each
+ * calls the short C function of its instruction (property.c) with the instruction's
  * inline cache entry, whose table is made once and never moves while the unit
  * lives, so its address is an immediate of the code.  Calling C costs a few
  * instructions more than inline code would, and saves the hundreds of bytes
@@ -32,8 +32,8 @@
 static int jit_bl_property_call(struct vm_jit_bl *bl, uint32_t pc, uint32_t function, uint32_t first, uint32_t second);
 
 /*
- * Writes a named-property instruction: VM_JIT_BL_DONE, or VM_JIT_BL_STEP for
- * an instruction whose unit has no cache table or whose registers do not fit
+ * Writes a named-property or global instruction: VM_JIT_BL_DONE, or
+ * VM_JIT_BL_STEP for an instruction whose unit has no cache table or whose registers do not fit
  * the operands' argument.
  */
 int
@@ -46,7 +46,7 @@ vm_jit_bl_property(
 	uint32_t function;
 	int result;
 
-	/* Each instruction, with its two register operands. */
+	/* Each instruction, with its register operands (a global instruction has one). */
 	switch (op[0]) {
 	case VM_OP_GET_PROP:
 		/* A string answers "length" itself, so that read has a function of its own. */
@@ -59,6 +59,13 @@ vm_jit_bl_property(
 	case VM_OP_PUT_PROP:
 		result = jit_bl_property_call(bl, pc, VM_JIT_C_PROP_PUT, op[1], op[3]);
 		break;
+	case VM_OP_GET_GLOBAL:
+	case VM_OP_GET_GLOBAL_TYPEOF:
+		result = jit_bl_property_call(bl, pc, VM_JIT_C_PROP_GET_GLOBAL, op[1], 0U);
+		break;
+	case VM_OP_PUT_GLOBAL:
+		result = jit_bl_property_call(bl, pc, VM_JIT_C_PROP_PUT_GLOBAL, op[2], 0U);
+		break;
 	default:
 		result = VM_JIT_BL_STEP;
 		break;
@@ -68,7 +75,7 @@ vm_jit_bl_property(
 	return result;
 }
 
-/* Calls the short function of the instruction at pc with its cache entry and two register operands. */
+/* Calls the short function of the instruction at pc with its cache entry and its register operands. */
 static int
 jit_bl_property_call(
 	struct vm_jit_bl *bl,

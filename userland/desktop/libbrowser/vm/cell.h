@@ -499,11 +499,36 @@ void vm_pin_wb_vector(struct vm_heap *heap, const struct wb_vector *vector);
 void vm_unpin_local(struct vm_heap *heap, size_t mark, const vm_value *slot);
 void vm_pin_grow(struct vm_heap *heap);
 
+/*
+ * Makes room in the stack of pins before it is needed: 0, or ENOMEM when more
+ * than half of it is in use and it does not grow.
+ *
+ * A pin that finds no room ends the program.  Who enters functions and may
+ * fail, where the frame of a script is made, calls this first, and fails
+ * instead.  It never collects.
+ */
+int vm_pin_ready(struct vm_heap *heap);
+
 /* The slots that outlive a call: 0, or ENOMEM. */
 int vm_pin_global(struct vm_heap *heap, vm_value *slot);
 void vm_unpin_global(struct vm_heap *heap, const vm_value *slot);
 int vm_root_add(struct vm_heap *heap, vm_root_visit visit, void *context, unsigned flags);
 void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
+
+/*
+ * Tells the heap that a callback has ended: it collects the young cells, of
+ * which few are in use then.  It does nothing where the heap must not collect,
+ * in a stretch of vm_no_gc_begin or while it is lent.
+ */
+void vm_heap_callback_end(struct vm_heap *heap);
+
+/*
+ * Tells the heap of bytes outside it that a cell keeps from now on, or, below 0,
+ * of as many that were told of before and that it no longer keeps.  They count
+ * for when the heap collects, and not for its limit.  It never collects, and a
+ * finalize may call it.
+ */
+void vm_heap_external(struct vm_heap *heap, ptrdiff_t bytes);
 
 /* A stretch of code that must not collect, for it holds the address of a cell that may move. */
 void vm_no_gc_begin(struct vm_heap *heap);
