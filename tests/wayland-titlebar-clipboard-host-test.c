@@ -10,8 +10,8 @@
  * and paste with the field's keys, the paste that waits for a source
  * without stopping the compositor, the limit of the field's text, and what
  * the lock screen, a new selection or the field's end do to them.  The real
- * titlebar-shell.c, clipboard.c, data.c, field-text.c and edit.c, with the
- * rest of the compositor faked.  Built and run by
+ * titlebar-shell.c, clipboard.c, data.c, field-text.c, edit.c and
+ * primary.c, with the rest of the compositor faked.  Built and run by
  * tests/wayland-titlebar-clipboard-host-test.sh.
  *
  * The argument names the file the compositor's log lines go to; they are
@@ -62,6 +62,7 @@ static struct kwl_object test_window_device;
 static struct kwl_object test_titlebar;
 static struct kwl_object test_app_surface;
 static struct kwl_object test_app_device;
+static struct kwl_object test_window_primary;
 static struct kwl_object test_other_surface;
 static struct kwl_titlebar_model test_model;
 static struct kwl_titlebar_control test_control;
@@ -126,6 +127,7 @@ static void test_stale(void);
 static void test_secret(void);
 static void test_limit(void);
 static void test_lock(void);
+static void test_locked_selections(void);
 static void test_slow(void);
 static void test_trickle(void);
 static void test_silent(void);
@@ -400,6 +402,7 @@ main(
 	test_secret();
 	test_limit();
 	test_lock();
+	test_locked_selections();
 	test_slow();
 	test_trickle();
 	test_silent();
@@ -450,7 +453,12 @@ test_setup(void)
 	test_window_device.id = 11U;
 	test_window_device.kind = KWL_DATA_DEVICE;
 	test_window_device.version = 3U;
-	test_window_device.next = &test_window;
+	test_window_device.next = &test_window_primary;
+	test_window_primary.client = &test_window_client;
+	test_window_primary.id = 12U;
+	test_window_primary.kind = KWL_PRIMARY_DEVICE;
+	test_window_primary.version = 1U;
+	test_window_primary.next = &test_window;
 	test_window_client.objects = &test_window_device;
 
 	test_app_surface.client = &test_app_client;
@@ -1079,6 +1087,83 @@ test_lock(void)
 	kwl_clipboard_history_clear(&test_server, "lock");
 	length = test_receive(offer, received, sizeof(received));
 	test_check(length == 0U, "lock: a text no longer offered is wiped");
+}
+
+/*
+ * While the screen is locked, a client that gets the keyboard reads neither
+ * an application's selection nor its primary selection; a drag's data still
+ * goes to where it was dropped.
+ */
+static void
+test_locked_selections(void)
+{
+	struct kwl_object *source;
+	struct kwl_object *offer;
+	unsigned char payload[64];
+	char received[64];
+	uint32_t length;
+	unsigned sends;
+	size_t got;
+	const char *type;
+	int pipes[2];
+	int error;
+
+	test_reset();
+	source = test_select("text/plain;charset=utf-8", "x-kde-passwordManagerHint");
+	test_server.locked = 1U;
+	test_server.selection_client = 0U;
+	kwl_data_focus(&test_server, &test_window);
+	offer = test_last_offer(&test_window_client);
+	sends = test_send_count;
+	got = test_receive(offer, received, sizeof(received));
+	test_check(offer != NULL && got == 0U && test_send_count == sends, "locked: the application's selection is not read");
+	test_server.locked = 0U;
+	(void)test_receive(offer, received, sizeof(received));
+	test_check(test_send_count == sends + 1U, "unlocked: the same offer asks the source");
+
+	/* The primary selection, the same way (its offer's receive is the request 0). */
+	test_reset();
+	source = test_select("text/plain;charset=utf-8", NULL);
+	test_server.primary = source;
+	test_server.primary_client = 0U;
+	test_server.locked = 1U;
+	kwl_primary_focus(&test_server, &test_window);
+	offer = test_last_offer(&test_window_client);
+	type = "text/plain;charset=utf-8";
+	length = (uint32_t)strlen(type) + 1U;
+	memset(payload, 0, sizeof(payload));
+	memcpy(payload, &length, sizeof(length));
+	memcpy(payload + 4, type, length);
+	sends = test_send_count;
+	error = pipe(pipes);
+	test_check(error == 0 && offer != NULL && offer->kind == KWL_PRIMARY_OFFER, "primary: offered");
+	(void)fcntl(pipes[0], F_SETFL, O_NONBLOCK);
+	test_take = pipes[1];
+	error = kwl_primary_request(offer, 0U, payload, 4U + ((length + 3U) & ~3U));
+	test_check(error == 0 && test_send_count == sends, "locked: the primary selection is not read");
+	got = (size_t)read(pipes[0], received, sizeof(received));
+	test_check(got == 0U, "locked: the primary reader sees the end");
+	(void)close(pipes[0]);
+	test_server.locked = 0U;
+	error = pipe(pipes);
+	test_take = pipes[1];
+	error = kwl_primary_request(offer, 0U, payload, 4U + ((length + 3U) & ~3U));
+	test_check(error == 0 && test_send_count == sends + 1U, "unlocked: the primary source is asked");
+	(void)close(pipes[0]);
+	test_server.primary = NULL;
+
+	/* A drag's offer, dropped on, is not the clipboard's. */
+	test_reset();
+	source = test_select("text/plain;charset=utf-8", NULL);
+	offer = kwl_create_server(&test_window_client, KWL_DATA_OFFER, 3U);
+	offer->data_source = source;
+	offer->dnd_offer = 1;
+	offer->dnd_dropped = 1;
+	test_server.locked = 1U;
+	sends = test_send_count;
+	(void)test_receive(offer, received, sizeof(received));
+	test_check(test_send_count == sends + 1U, "locked: a drop's data still goes");
+	test_server.locked = 0U;
 }
 
 /* A source that writes in parts: the field takes it once, at the end. */

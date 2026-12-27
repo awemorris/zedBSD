@@ -377,9 +377,10 @@ protocol is involved.
 - **Lock**: the lock screen empties the history but keeps the compositor's own
   selection while it is the selection, as an application's selection stays over
   a lock; a text the compositor no longer offers is wiped. Log Out wipes it.
-  While the screen is locked no client reads the compositor's text. No paste
-  happens while the lock screen, the login screen or App Home takes the
-  keys.
+  While the screen is locked the compositor gives no client the clipboard or
+  the primary selection, whoever holds them (a drag's data still goes where it
+  is dropped). No paste happens while the lock screen, the login screen or App
+  Home takes the keys.
 - **Log**: the lines name the operation, never the text; its length only with
   the typed-text diagnostic (see *Typed text in logs*).
 
