@@ -98,6 +98,9 @@ The limit is 2048 bytes for
 .BR AF_UNIX ,
 and 9216 bytes for the other families on x86_64, arm64 and riscv64 and
 2048 bytes on other machines.
+Over IPv4 a datagram larger than the MTU of the interface it leaves by is sent
+in fragments (see
+.BR ipv4 (4)).
 .SH RETURN VALUE
 On success, the number of bytes sent is returned.
 On failure, \-1 is returned and
