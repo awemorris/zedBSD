@@ -85,6 +85,7 @@ static unsigned rv_callee_saved_list(const struct cg_func *func, cg_reg *list);
 static uint64_t rv_outgoing_area(const struct cg_func *func);
 static void rv_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t vararg_size);
 static void rv_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t vararg_size);
+static void rv_prefer_fallthrough(struct cg_func *func);
 static void rv_fix_large_offsets(struct cg_func *func);
 static void rv_resolve_alloca(struct cg_func *func, uint64_t outgoing);
 static uint64_t rv_round_up(uint64_t value, uint64_t align);
@@ -275,6 +276,8 @@ rv_flatten_agg(
  * Lays out the frame of an allocated function: ra and s0, callee-saved saves, the variadic save area, slots, prologue and epilogues, and large offsets through t4.
  *
  * s0 equals the stack pointer at entry.  Below s0 come the variadic save area (when the function has one), the saved ra and s0, the callee-saved registers, the slots and the outgoing argument area; the frame is a multiple of 16 bytes.
+ *
+ * Under the block placement pass this also chooses, for each block that ends in a conditional branch, which of its two successors is reached by falling through.
  */
 void
 rv_finish_frame(
@@ -335,6 +338,10 @@ rv_finish_frame(
 	/* Adds the prologue and the epilogues last, so the rewriting above does not see them. */
 	rv_insert_prologue(func, saved, saved_count, frame_size, vararg_size);
 	rv_insert_epilogues(func, saved, saved_count, vararg_size);
+
+	/* Turns branches to the following block around, after every instruction has been added, so the writer and its count of branch distances see the final targets. */
+	if ((func->passes & IR_PASS_PLACE) != 0)
+		rv_prefer_fallthrough(func);
 
 	/* The stack goes down by the whole frame, the saved registers and the save area in it. */
 	func->frame_size = frame_size;
@@ -793,6 +800,63 @@ rv_insert_epilogues(
 
 			/* The return itself is now at position; the loop moves on past it. */
 		}
+	}
+}
+
+/*
+ * Inverts each conditional branch whose target is the following block: "b<cond> next; j other" becomes "b<!cond> other; j next".
+ *
+ * The writer leaves out a jump to the following block, so that block is then reached by falling through, not by a taken branch followed by a second jump.  The two blocks reached are the same as before, so the flow the allocator used still holds.
+ */
+static void
+rv_prefer_fallthrough(
+	struct cg_func *func)
+{
+	struct cg_block *block;
+	struct cg_inst *branch;
+	struct cg_inst *jump;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t next_block;
+	uint32_t other_block;
+	unsigned cond;
+	unsigned inverse;
+
+	/* Visits every block; only its last two instructions matter. */
+	block_count = cg_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+
+		/* A block with a single instruction has no branch before its jump. */
+		inst_count = cg_inst_count(block);
+		if (inst_count < 2)
+			continue;
+
+		/* Only a conditional branch followed by a jump offers two ways to lay out the successors. */
+		branch = cg_inst_at(block, inst_count - 2);
+		jump = cg_inst_at(block, inst_count - 1);
+		if (branch->opcode != RV_BCC || jump->opcode != RV_J)
+			continue;
+
+		/* A branch that does not go to the following block already leaves the fall through to the jump. */
+		next_block = block_number + 1;
+		if (branch->op[3].u.block != next_block)
+			continue;
+
+		/* A jump that also goes to the following block is left out already, so nothing is gained. */
+		other_block = jump->op[0].u.block;
+		if (other_block == next_block)
+			continue;
+
+		/* Branches to the other block on the opposite condition and lets the following block be reached by the jump that is left out. */
+		cond = (unsigned)branch->op[0].u.imm;
+		inverse = rv_inverse_condition(cond);
+		branch->op[0].u.imm = (int64_t)inverse;
+		branch->op[3].u.block = other_block;
+		jump->op[0].u.block = next_block;
 	}
 }
 

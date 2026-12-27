@@ -498,7 +498,7 @@ enum ir_pass {
 	IR_PASS_COPY_TARGET = 1 << 6,		/* "copy-target": a value made straight in its variable's register */
 	IR_PASS_WIDE_COPY = 1 << 7,		/* "wide-copy": copies of the whole register */
 	IR_PASS_DROP_EXTEND = 1 << 8,		/* "drop-extend": extensions that change nothing are removed */
-	IR_PASS_PLACE = 1 << 9,			/* "place": the order of the blocks */
+	IR_PASS_PLACE = 1 << 9,			/* "place": the order of the blocks and which successor is reached by falling through */
 	IR_PASS_ADDRESS = 1 << 10,		/* "address": base, index and scale in one address */
 	IR_PASS_FOLD_LOAD = 1 << 11		/* "fold-load": a load folded into the instruction that uses it */
 };
