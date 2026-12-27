@@ -31,6 +31,9 @@ static VkResult native_dispatch_check(const struct VkCommandBuffer_T *command, c
  * Asks what native kernels the device takes, when the session's native word
  * promises them, and names the extension when the answer is one this library
  * understands.
+ *
+ * The extension is optional, so a question that fails only withholds it: a
+ * lost device alone is reported.
  */
 VkResult
 vulkan_native_compute_load(
@@ -56,8 +59,8 @@ vulkan_native_compute_load(
 	if (status != VK_SUCCESS) {
 		status = vulkan_reply_finish(physical->object.context, &reader, status);
 
-		/* A device that takes no native kernels after all only withholds the extension. */
-		if (status == VK_ERROR_FEATURE_NOT_PRESENT)
+		/* A refusal of any kind withholds the extension and leaves the device usable. */
+		if (status != VK_ERROR_DEVICE_LOST)
 			return VK_SUCCESS;
 		return status;
 	}
