@@ -696,6 +696,7 @@ static void i915_compile_load_block(struct i915_compile_state *state, const stru
 static void i915_compile_load_pulled(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t block, uint32_t payload_inputs);
 static int i915_compile_block_indirect(const struct i915_compile_state *state, uint32_t uniform);
 static void i915_compile_storage(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t payload_inputs);
+static void i915_compile_a64_payload(struct i915_compile_state *state, uint32_t payload, uint32_t low_grf, uint32_t high_grf);
 static void i915_compile_store_output(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_arithmetic(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_negate(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
@@ -3145,7 +3146,6 @@ i915_compile_storage(
 {
 	struct i915_eu_reg low;
 	struct i915_eu_reg high;
-	struct i915_eu_reg interleaved;
 	struct i915_eu_reg null;
 	uint32_t block;
 	uint32_t push_grf;
@@ -3211,12 +3211,8 @@ i915_compile_storage(
 			drv_i915_eu_grf_ud(offset_grf));
 	drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(carry), high, drv_i915_eu_negate(drv_i915_eu_grf_ud(carry)));
 
-	/* Interleaves them: low words at the even dwords of the payload, high words at the odd ones. */
-	interleaved = drv_i915_eu_grf_ud(payload);
-	interleaved.hstride = EU_HSTRIDE_2;
-	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(sum));
-	interleaved.subnr = 4U;
-	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(carry));
+	/* Gathers each channel's address words into the message's address registers. */
+	i915_compile_a64_payload(state, payload, sum, carry);
 
 	/* A predicated load reads where the predicate is not zero; the other channels keep what the register held. */
 	if (inst->op == DRV_GPU_IR_LOAD_STORAGE && inst->component != 0U) {
@@ -3289,6 +3285,28 @@ i915_compile_storage(
 	state->grf_busy[payload + 1U] = 0U;
 	state->grf_busy[sum] = 0U;
 	state->grf_busy[carry] = 0U;
+}
+
+/*
+ * Fills the two address registers of an A64 message of SIMD8 from the low and
+ * the high word of each channel's 64-bit address: the low words at the even
+ * dwords of the two registers, the high words at the odd ones.
+ */
+static void
+i915_compile_a64_payload(
+	struct i915_compile_state *state,
+	uint32_t payload,
+	uint32_t low_grf,
+	uint32_t high_grf)
+{
+	struct i915_eu_reg interleaved;
+
+	/* The destination skips every other dword, so one move fills the low words and one the high words. */
+	interleaved = drv_i915_eu_grf_ud(payload);
+	interleaved.hstride = EU_HSTRIDE_2;
+	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(low_grf));
+	interleaved.subnr = 4U;
+	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(high_grf));
 }
 
 /* Lowers an output store: the component leaves through its staging register. */
