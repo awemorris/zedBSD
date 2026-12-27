@@ -104,6 +104,9 @@
 #define LIST_BORDER_GRADIENT_SIDE	4096.0f
 #define LIST_BORDER_GRADIENT_PIXELS	(2.0f * 1024.0f * 1024.0f)
 
+/* The pixels of the bitmap a gradient's tile is drawn in when it has more than a bitmap may (IMG_PIXELS_MAX), stretched over the tile. */
+#define LIST_LARGE_GRADIENT_PIXELS	(2.0f * 1024.0f * 1024.0f)
+
 /* How near a slice's edge comes to a whole texel to be taken as on it. */
 #define LIST_BORDER_IMAGE_SLACK	0.01f
 
@@ -10822,7 +10825,8 @@ list_background_layer(
  * Draws a gradient into a bitmap of the size of its tile (rounded to whole
  * pixels, at least one), kept with the list; NULL when it cannot be.  Given
  * the axis its color alone changes along (PAINT_GRADIENT_ALONG_*), the
- * bitmap is one pixel across the other, for its item to stretch.
+ * bitmap is one pixel across the other, for its item to stretch.  A tile of
+ * more pixels than a bitmap may have is drawn in a smaller one of its shape.
  */
 static const struct img_bitmap *
 list_gradient(
@@ -10832,7 +10836,9 @@ list_gradient(
 	layout_unit height,
 	int axis)
 {
+	struct css_gradient scaled;
 	struct img_bitmap *bitmap;
+	float fit;
 	int pixel_width;
 	int pixel_height;
 	int error;
@@ -10846,6 +10852,15 @@ list_gradient(
 		pixel_height = 1;
 	if (axis == PAINT_GRADIENT_ALONG_Y)
 		pixel_width = 1;
+
+	/* One of too many pixels takes a smaller bitmap, the gradient's lengths scaled with it. */
+	if ((size_t)pixel_width * (size_t)pixel_height > IMG_PIXELS_MAX) {
+		fit = list_fit((float)pixel_width, (float)pixel_height, (float)INT_MAX, LIST_LARGE_GRADIENT_PIXELS);
+		list_gradient_scale(gradient, fit, &scaled);
+		gradient = &scaled;
+		pixel_width = list_fit_side((float)pixel_width * fit);
+		pixel_height = list_fit_side((float)pixel_height * fit);
+	}
 
 	/* The bitmap record and its pixels last as long as the list. */
 	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));
