@@ -18,7 +18,9 @@
  * focused window: as an action to a window with the protocol, otherwise as
  * the keys it stands for (Ctrl+C, X, V, Z, Y, A; Ctrl+Shift+C and V for a
  * terminal, by its application ID).  kwl_edit_state reads which operations
- * the focused window can take now, for the buttons' grey.
+ * the focused window can take now, for the buttons' grey.  While a title
+ * bar's text field has the keyboard (titlebar-shell.c), both are the
+ * field's, and nothing is sent to the window.
  *
  * kwl_focus_previous brings the window focused before the one on top
  * forward (the second in the stacking order, which a raise and the focus
@@ -35,6 +37,7 @@
 #include "desktop.h"
 #include "menu.h"
 #include "data.h"
+#include "titlebar.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -193,8 +196,10 @@ kwl_edit_object_gone(
 /*
  * Sends an editing operation (KWL_EDIT_*) to the focused window: an action
  * to a window with the protocol that carries it out, otherwise the keys it
- * stands for.  Returns 0 when it was sent, ENOENT without a focused
- * window, ENOTSUP when the window cannot take it (no keys stand for it).
+ * stands for.  A title bar's field with the keyboard carries it out
+ * instead.  Returns 0 when it was sent or done, ENOENT without a focused
+ * window, ENOTSUP when the window or the field cannot take it (no keys
+ * stand for it).
  */
 int
 kwl_edit_action(
@@ -212,10 +217,16 @@ kwl_edit_action(
 	uint32_t with;
 	unsigned lent;
 	int terminal;
+	int error;
 
 	/* An operation there is. */
 	if (action >= KWL_EDIT_ACTIONS)
 		return EINVAL;
+
+	/* A title bar's field with the keyboard takes it, not the window under it. */
+	error = kwl_titlebar_field_edit(server, action);
+	if (error != ENOENT)
+		return error;
 
 	/* The focused window, and its edit object if it has one. */
 	edit = edit_focused(server, &window);
@@ -274,7 +285,8 @@ kwl_edit_action(
  * set), for the tool face's buttons.  Returns 1 for a window with the
  * protocol (the bits follow its state), 0 for one without (the operations
  * that have keys, whatever its state), -1 without a focused window
- * (none).
+ * (none).  A title bar's field with the keyboard answers as a window with
+ * the protocol does.
  */
 int
 kwl_edit_state(
@@ -283,11 +295,19 @@ kwl_edit_state(
 {
 	struct kwl_object *window;
 	struct kwl_object *edit;
+	struct kwl_object *field;
 	unsigned action;
 	int terminal;
 
-	/* The focused window and its edit object. */
+	/* A title bar's field with the keyboard: what it can do. */
 	*enabled = 0U;
+	field = kwl_titlebar_field_surface(server);
+	if (field != NULL) {
+		*enabled = kwl_titlebar_field_edits(server);
+		return 1;
+	}
+
+	/* The focused window and its edit object. */
 	edit = edit_focused(server, &window);
 	if (window == NULL)
 		return -1;

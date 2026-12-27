@@ -247,6 +247,7 @@ static void shell_open(struct kwl_server *server, const struct shell_hit *hit, u
 static void shell_close_from(struct kwl_server *server, unsigned level, unsigned notify);
 static void shell_activate(struct kwl_server *server, const struct kwl_menu_item *item, const char *via);
 static int shell_field_keeps(struct kwl_server *server, const struct kwl_object *surface, const struct kwl_menu_item *item);
+static void shell_field_choice(struct kwl_server *server, const struct kwl_menu_item *item);
 static unsigned shell_rows(const struct kwl_menu_model *model, const struct shell_popup *popup, const struct kwl_menu_item **rows);
 static void shell_layout(struct kwl_server *server, const struct kwl_menu_model *model, unsigned level);
 static const struct kwl_menu_item *shell_row_at(struct kwl_server *server, const struct kwl_menu_model *model, unsigned level, int32_t x, int32_t y, int32_t *row_y);
@@ -845,10 +846,12 @@ kwl_menu_key(
 	if (item == NULL)
 		return 0;
 
-	/* The item is chosen and the key's press and release go no further; the title bar's field keeps a clipboard one. */
+	/* The item is chosen and the key's press and release go no further; the title bar's field keeps a clipboard one and carries it out. */
 	shell_menu.eaten_key = key;
 	kept = shell_field_keeps(server, server->focus, item);
-	if (!kept)
+	if (kept)
+		shell_field_choice(server, item);
+	else
 		kwl_menu_send_activated(place, item, "shortcut");
 	server->dirty = 1;
 
@@ -1400,8 +1403,14 @@ shell_activate(
 	/* The menu closes first (its submenus say so). */
 	shell_close_from(server, 0U, 1U);
 
-	/* Then the choice is sent to the window's menu. */
-	if (place != NULL && !kept)
+	/* The field carries out what it keeps. */
+	if (kept) {
+		shell_field_choice(server, item);
+		return;
+	}
+
+	/* Anything else is sent to the window's menu. */
+	if (place != NULL)
 		kwl_menu_send_activated(place, item, via);
 }
 
@@ -1432,6 +1441,31 @@ shell_field_keeps(
 
 	/* Succeeded: the choice stays with the field. */
 	return 1;
+}
+
+/* Has the title bar's field carry out a cut, a copy or a paste it keeps (nothing, if its editing has ended meanwhile). */
+static void
+shell_field_choice(
+	struct kwl_server *server,
+	const struct kwl_menu_item *item)
+{
+	unsigned action;
+
+	/* The operation the item's role names (only these three are kept). */
+	switch (item->role) {
+	case KL_MENU_ROLE_CUT:
+		action = KWL_EDIT_CUT;
+		break;
+	case KL_MENU_ROLE_COPY:
+		action = KWL_EDIT_COPY;
+		break;
+	default:
+		action = KWL_EDIT_PASTE;
+		break;
+	}
+
+	/* Succeeded: the field did it, or has gone. */
+	(void)kwl_titlebar_field_edit(server, action);
 }
 
 /* Lists a popup's rows: a submenu's visible children, or the overflow's top-level items. */

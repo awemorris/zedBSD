@@ -323,9 +323,10 @@ paste go without an answer.
   window's title bar is edited (the location), a Cut, Copy or Paste of the
   window's menu (or of its shortcut) is not sent to the window: its program
   would give it to the page, whose script could read what was meant for the
-  field. The compositor does this
-  ([menu-shell.c](../../userland/desktop/wayland/menu-shell.c)), and
-  libkeiland on Windows. Nothing happens in the field itself.
+  field. zedBSD's compositor does this
+  ([menu-shell.c](../../userland/desktop/wayland/menu-shell.c)) and carries the
+  choice out in the field; libkeiland on Windows keeps it from the window too,
+  and nothing happens in the field there.
 - **Only the document with the focus** hears of a copy, a cut or a paste; its
   parents and its other frames learn nothing, not even that there was one. A
   paste whose document lost the focus before the answer is dropped.
@@ -353,6 +354,11 @@ protocol is involved.
 - **Keys**: Ctrl+C or Ctrl+Insert copy, Ctrl+X or Shift+Delete cut, Ctrl+V or
   Shift+Insert paste, once per hold. Ctrl+Z is taken and does nothing (the
   window would undo its page). Copy and cut need a selection.
+- **Keyboard, history and menu**: while the field has the keyboard, the
+  on-screen keyboard's Copy, Cut, Paste and Select All act on the field, an item
+  pasted from the clipboard's history goes into it, and so do the Cut, Copy and
+  Paste of the window's menu; nothing of these reaches the window. The other
+  tools (Undo, Redo and the selection's start and end) are faint and do nothing.
 - **Copy and cut** put the text first in the clipboard's history and make it the
   compositor's own selection, offered to every window as `text/plain`; it
   stays when the field or its window closes. A cut removes the text only once

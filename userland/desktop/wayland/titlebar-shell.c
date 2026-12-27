@@ -51,17 +51,19 @@
  * the list away before it would end the editing.
  *
  * The field copies, cuts and pastes itself: Ctrl+C or Ctrl+Insert,
- * Ctrl+X or Shift+Delete, and Ctrl+V or Shift+Insert, once per hold.  A
- * copy or cut makes the selected text the compositor's own selection
- * (clipboard.c).  A paste takes the selection's text where it is, or waits
- * for it from the source without stopping the compositor, and replaces the
- * range selected when it was asked: what is typed meanwhile comes after the
- * pasted text, and Enter waits for it.  The text is made one line
- * (field-text.c), and a paste that would make the field longer than it
- * holds changes nothing.  Ending the field, the selection's change, or its
- * source going before it has written the text, gives the paste up.  The
- * field's text is wiped when its editing ends (a pasted text may be
- * secret).  The log names no text and no length unless asked for.
+ * Ctrl+X or Shift+Delete, and Ctrl+V or Shift+Insert, once per hold, and
+ * the on-screen keyboard's tools, the clipboard's history and the window's
+ * menu do the same in it (kwl_titlebar_field_edit).  A copy or cut makes
+ * the selected text the compositor's own selection (clipboard.c).  A paste
+ * takes the selection's text where it is, or waits for it from the source
+ * without stopping the compositor, and replaces the range selected when it
+ * was asked: what is typed meanwhile comes after the pasted text, and Enter
+ * waits for it.  The text is made one line (field-text.c), and a paste that
+ * would make the field longer than it holds changes nothing.  Ending the
+ * field, the selection's change, or its source going before it has written
+ * the text, gives the paste up.  The field's text is wiped when its editing
+ * ends (a pasted text may be secret).  The log names no text and no length
+ * unless asked for.
  */
 
 #include "menu.h"
@@ -1397,6 +1399,66 @@ kwl_titlebar_field_input(
 	/* The client and the input method hear a changed text. */
 	if (changed)
 		shell_field_changed(server);
+}
+
+/*
+ * Carries out an editing operation (KWL_EDIT_*) in the field, for the
+ * on-screen keyboard, the clipboard's history and the window's menu (edit.c,
+ * menu-shell.c).  Returns 0, ENOENT when no field has the keyboard (the
+ * operation is the window's then), or ENOTSUP for one the field does not
+ * carry out (which the window does not get either).
+ */
+int
+kwl_titlebar_field_edit(
+	struct kwl_server *server,
+	unsigned action)
+{
+	struct kwl_object *surface;
+
+	/* A field with the keyboard. */
+	surface = kwl_titlebar_field_surface(server);
+	if (surface == NULL)
+		return ENOENT;
+
+	/* The clipboard's operations and select all. */
+	if (action != KWL_EDIT_COPY &&
+	    action != KWL_EDIT_CUT &&
+	    action != KWL_EDIT_PASTE &&
+	    action != KWL_EDIT_SELECT_ALL)
+		return ENOTSUP;
+
+	/* Succeeded: done in the field (what it could not do is logged there). */
+	server->dirty = 1;
+	shell_field_edit(server, action);
+	return 0;
+}
+
+/*
+ * Tells which editing operations the field with the keyboard can take now
+ * (bit 1 << action set): select all always, copy and cut with a selection,
+ * paste when the clipboard holds something.  Returns 0 without a field.
+ */
+uint32_t
+kwl_titlebar_field_edits(
+	struct kwl_server *server)
+{
+	struct kwl_object *surface;
+	uint32_t edits;
+
+	/* A field with the keyboard. */
+	surface = kwl_titlebar_field_surface(server);
+	if (surface == NULL)
+		return 0U;
+
+	/* What the field's text and the clipboard allow. */
+	edits = 1U << KWL_EDIT_SELECT_ALL;
+	if (shell_titlebar.field.anchor != shell_titlebar.field.cursor)
+		edits |= (1U << KWL_EDIT_COPY) | (1U << KWL_EDIT_CUT);
+	if (server->selection != NULL || server->selection_offered != 0U)
+		edits |= 1U << KWL_EDIT_PASTE;
+
+	/* Succeeded: the operations. */
+	return edits;
 }
 
 /*

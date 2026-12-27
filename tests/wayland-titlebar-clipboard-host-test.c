@@ -105,6 +105,9 @@ static unsigned test_blocks_seen;
 static unsigned test_lines_seen;
 static unsigned test_secrets_left;
 
+/* The keys sent to the window (an editing operation a window without the protocol gets). */
+static unsigned test_keys;
+
 /* The clock, the clipboard's timer, how often a descriptor was watched. */
 static uint64_t test_now;
 static struct kwl_timer *test_timer;
@@ -153,6 +156,7 @@ static void test_trickle(void);
 static void test_suggested(void);
 static void test_followed(void);
 static void test_wiped(void);
+static void test_tools(void);
 static int test_marked(const char *bytes, size_t length);
 static void test_silent(void);
 static void test_replaced(void);
@@ -175,6 +179,35 @@ void test_clipboard_free(void *memory);
 size_t __sanitizer_get_allocated_size(const volatile void *memory);
 
 /* The fake rest of the compositor. */
+
+void
+kwl_seat_key(
+	struct kwl_server *server,
+	uint32_t time,
+	uint32_t key,
+	uint32_t state)
+{
+	(void)server;
+	(void)time;
+	(void)key;
+	(void)state;
+	test_keys++;
+}
+
+void
+kwl_seat_modifiers(
+	struct kwl_server *server)
+{
+	(void)server;
+}
+
+int
+kwl_input_secret(
+	struct kwl_server *server)
+{
+	(void)server;
+	return 0;
+}
 
 ssize_t
 test_clipboard_read(
@@ -508,6 +541,7 @@ main(
 	test_suggested();
 	test_followed();
 	test_wiped();
+	test_tools();
 	test_teardown();
 	test_check(test_chunks_seen > 0U && test_blocks_seen > 0U && test_lines_seen > 0U, "wiped: the buffers were looked at");
 	test_check(test_secrets_left == 0U, "wiped: no buffer keeps a text once it is used");
@@ -1380,6 +1414,75 @@ test_wiped(void)
 		test_check(!test_marked(shell_titlebar.field.text, sizeof(shell_titlebar.field.text)), "wiped: the ended field keeps nothing");
 		test_check(shell_titlebar.field.length == 0U, "wiped: the ended field is empty");
 	}
+}
+
+/*
+ * The on-screen keyboard's tools (kwl_edit_action, kwl_edit_state) and the
+ * history's paste act on the field, and nothing reaches the window; without
+ * a field they are the window's.
+ */
+static void
+test_tools(void)
+{
+	const char *item;
+	uint32_t enabled;
+	uint32_t all;
+	size_t length;
+	int state;
+	int error;
+
+	test_reset();
+	(void)test_select_text("zz");
+	test_field("abc");
+	test_keys = 0U;
+	test_event_count = 0U;
+	state = kwl_edit_state(&test_server, &enabled);
+	test_check(state == 1 && enabled == ((1U << KWL_EDIT_SELECT_ALL) | (1U << KWL_EDIT_PASTE)), "tools: without a selection");
+	error = kwl_edit_action(&test_server, KWL_EDIT_PASTE);
+	test_check(error == 0, "tools: paste done");
+	test_expect("tools: paste", "abczz", 5, 5);
+	error = kwl_edit_action(&test_server, KWL_EDIT_SELECT_ALL);
+	test_expect("tools: select all", "abczz", 0, 5);
+	all = (1U << KWL_EDIT_SELECT_ALL) | (1U << KWL_EDIT_COPY) | (1U << KWL_EDIT_CUT) | (1U << KWL_EDIT_PASTE);
+	(void)kwl_edit_state(&test_server, &enabled);
+	test_check(error == 0 && enabled == all, "tools: with a selection");
+	error = kwl_edit_action(&test_server, KWL_EDIT_COPY);
+	item = kwl_clipboard_history_get(&test_server, 0U, &length);
+	test_check(error == 0 && item != NULL && length == 5U && memcmp(item, "abczz", 5) == 0, "tools: copy");
+	error = kwl_edit_action(&test_server, KWL_EDIT_CUT);
+	test_check(error == 0, "tools: cut done");
+	test_expect("tools: cut", "", 0, 0);
+	error = kwl_edit_action(&test_server, KWL_EDIT_UNDO);
+	test_check(error == ENOTSUP, "tools: undo is refused");
+	test_expect("tools: undo changes nothing", "", 0, 0);
+	test_check(test_keys == 0U, "tools: no key to the window");
+
+	/* An item of the history goes into the field. */
+	test_reset();
+	(void)test_select_text("first");
+	(void)test_select_text("second");
+	test_field("");
+	test_keys = 0U;
+	error = kwl_clipboard_history_paste(&test_server, 1U);
+	test_check(error == 0 && test_keys == 0U, "history item: not sent to the window");
+	test_expect("history item: in the field", "first", 5, 5);
+
+	/* The lock screen takes the keys: the field does nothing. */
+	test_field("abc");
+	test_cursor(0, 3);
+	test_server.locked = 1U;
+	(void)kwl_edit_action(&test_server, KWL_EDIT_CUT);
+	(void)kwl_edit_action(&test_server, KWL_EDIT_PASTE);
+	test_server.locked = 0U;
+	test_expect("locked: the field unchanged", "abc", 0, 3);
+
+	/* Without a field the operation is the window's. */
+	test_key(FIELD_KEY_ESC, 0U);
+	test_keys = 0U;
+	error = kwl_edit_action(&test_server, KWL_EDIT_PASTE);
+	test_check(error == 0 && test_keys == 2U, "no field: the window's keys");
+	state = kwl_edit_state(&test_server, &enabled);
+	test_check(state == 0 && (enabled & (1U << KWL_EDIT_UNDO)) != 0U, "no field: the window's state");
 }
 
 /* Tells whether bytes hold the marked text. */
