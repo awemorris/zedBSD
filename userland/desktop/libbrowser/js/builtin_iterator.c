@@ -241,9 +241,9 @@ js_iterator_result(
 	object = vm_object_create(realm->heap, realm->object_prototype);
 	if (object == NULL)
 		return ENOMEM;
-	error = js_builtin_value(realm, object, "value", value, VM_PROPERTY_DEFAULT);
+	error = vm_object_define(realm->heap, object, vm_common_key_get(realm->heap, VM_COMMON_KEY_VALUE), value, VM_PROPERTY_DEFAULT);
 	if (error == 0)
-		error = js_builtin_value(realm, object, "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+		error = vm_object_define(realm->heap, object, vm_common_key_get(realm->heap, VM_COMMON_KEY_DONE), vm_value_boolean(done), VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		return error;
 

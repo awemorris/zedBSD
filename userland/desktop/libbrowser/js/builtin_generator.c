@@ -212,9 +212,9 @@ generator_step(
 	object = vm_object_create(owner->heap, owner->object_prototype);
 	if (object == NULL)
 		return ENOMEM;
-	status = js_builtin_value(owner, object, "value", produced, VM_PROPERTY_DEFAULT);
+	status = vm_object_define(owner->heap, object, vm_common_key_get(owner->heap, VM_COMMON_KEY_VALUE), produced, VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(owner, object, "done", vm_value_boolean(done), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(owner->heap, object, vm_common_key_get(owner->heap, VM_COMMON_KEY_DONE), vm_value_boolean(done), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 

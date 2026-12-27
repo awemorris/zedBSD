@@ -391,16 +391,16 @@ vm_object_define(
 	vm_value value,
 	uint32_t attributes)
 {
-	vm_value owner;
+	vm_value inputs[2];
 	size_t mark;
 	int status;
 
-	/* The object and the value are pinned while the property is put. */
-	owner = vm_value_cell(object);
+	/* The object and the value are pinned, as one entry, while the property is put. */
+	inputs[0] = vm_value_cell(object);
+	inputs[1] = value;
 	mark = vm_pin_enter(heap);
-	vm_pin_argument(heap, &owner);
-	vm_pin_argument(heap, &value);
-	status = vm_property_put_own(heap, &owner, key, &value, attributes);
+	vm_pin_local_values(heap, inputs, 2U);
+	status = vm_property_put_own(heap, &inputs[0], key, &inputs[1], attributes);
 	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
