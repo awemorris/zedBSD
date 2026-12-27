@@ -570,6 +570,13 @@ struct page_modules {
 	int ahead_running;
 };
 
+/* A base URL of a child frame document and the url_epoch it was first seen at. */
+struct page_frame_base_mark {
+	uint32_t scope;
+	unsigned long epoch;
+	char *base;
+};
+
 /* A base URL of the document and the url_epoch it was first seen at (page_base_note). */
 struct page_base_mark {
 	unsigned long epoch;
@@ -878,6 +885,7 @@ struct page {
 	 * kept for, and the url_epoch the last one was noted at (valid: none is noted for another document).
 	 */
 	struct wb_vector base_marks;
+	struct wb_vector frame_base_marks;
 	const struct dom_document *base_marks_document;
 	unsigned long base_marks_epoch;
 	int base_marks_valid;

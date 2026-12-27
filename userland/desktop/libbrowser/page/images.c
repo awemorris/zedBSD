@@ -490,6 +490,7 @@ page_images_init(
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
 	wb_vector_init(&page->svg_resources, sizeof(struct page_svg_resource *));
+	wb_vector_init(&page->frame_base_marks, sizeof(struct page_frame_base_mark));
 	page->images_list_valid = 0;
 	page->images_responsive = 0;
 }
@@ -935,6 +936,15 @@ page_images_release(
 		free(resource);
 	}
 	wb_vector_release(&page->svg_resources);
+
+	/* The base URLs noted for child frame documents. */
+	for (index = 0; index < page->frame_base_marks.count; index++) {
+		struct page_frame_base_mark *mark;
+
+		mark = wb_vector_at(&page->frame_base_marks, index);
+		free(mark->base);
+	}
+	wb_vector_release(&page->frame_base_marks);
 
 	/* The list of the elements that show them. */
 	wb_vector_release(&page->images_list);
@@ -1405,6 +1415,102 @@ images_source_value(
 	return error;
 }
 
+/* Records a child frame document's current base URL at its current url_epoch. */
+static int
+images_frame_base_note(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct page_frame_base_mark mark;
+	struct page_frame_base_mark *existing;
+	struct net_url url;
+	struct wb_buffer base;
+	size_t index;
+	int error;
+
+	if (page == NULL || document == NULL || document == page->document)
+		return 0;
+	if (document->font_scope == 0U) {
+		page->font_scopes++;
+		document->font_scope = page->font_scopes;
+	}
+	existing = NULL;
+	for (index = page->frame_base_marks.count; index != 0; index--) {
+		existing = wb_vector_at(&page->frame_base_marks, index - 1U);
+		if (existing->scope == document->font_scope)
+			break;
+		existing = NULL;
+	}
+	if (existing != NULL && existing->epoch == document->url_epoch)
+		return 0;
+	wb_buffer_init(&base);
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 0, &base);
+		net_url_release(&url);
+	} else if (error != ENOMEM) {
+		wb_buffer_release(&base);
+		return 0;
+	}
+	if (error != 0) {
+		wb_buffer_release(&base);
+		return error;
+	}
+	if (existing != NULL && strcmp(existing->base, wb_buffer_string(&base)) == 0) {
+		wb_buffer_release(&base);
+		return 0;
+	}
+	mark.scope = document->font_scope;
+	mark.epoch = document->url_epoch;
+	mark.base = strdup(wb_buffer_string(&base));
+	wb_buffer_release(&base);
+	if (mark.base == NULL)
+		return ENOMEM;
+	error = wb_vector_push(&page->frame_base_marks, &mark);
+	if (error != 0) {
+		free(mark.base);
+		return error;
+	}
+	if (page->frame_base_marks.count > 64U) {
+		existing = wb_vector_at(&page->frame_base_marks, 0);
+		free(existing->base);
+		for (index = 1U; index < page->frame_base_marks.count; index++) {
+			existing = wb_vector_at(&page->frame_base_marks, index);
+			*(struct page_frame_base_mark *)wb_vector_at(&page->frame_base_marks, index - 1U) = *existing;
+		}
+		wb_vector_pop(&page->frame_base_marks);
+	}
+	return 0;
+}
+
+/* Finds the base URL of the epoch an iframe element's URL attribute was set in, or NULL. */
+static const char *
+images_frame_base_of(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct page_frame_base_mark *mark;
+	const struct page_frame_base_mark *first;
+	uint32_t scope;
+	size_t index;
+
+	if (page == NULL || element == NULL || element->node.document == NULL || element->node.document == page->document)
+		return NULL;
+	scope = element->node.document->font_scope;
+	if (scope == 0U)
+		return NULL;
+	first = NULL;
+	for (index = page->frame_base_marks.count; index != 0; index--) {
+		mark = wb_vector_at(&page->frame_base_marks, index - 1U);
+		if (mark->scope != scope)
+			continue;
+		first = mark;
+		if (mark->epoch <= element->url_epoch)
+			return mark->base;
+	}
+	return first != NULL ? first->base : NULL;
+}
+
 /*
  * Writes the location a text of an element's source names, against the base
  * of the element's document; *found is 0 for a text that names nothing.
@@ -1445,17 +1551,25 @@ images_source_text(
 		else
 			error = page_resolve_href(page, href, location);
 	} else {
-		wb_buffer_init(&base);
-		error = bind_reflection_base(document, &url);
-		if (error == 0) {
-			error = net_url_serialize(&url, 0, &base);
-			net_url_release(&url);
-		} else if (error != ENOMEM) {
-			error = EINVAL;
+		error = images_frame_base_note(page, document);
+		if (error != 0)
+			return error;
+		base_of = images_frame_base_of(page, element);
+		if (base_of != NULL) {
+			error = page_resolve_location(base_of, href, location);
+		} else {
+			wb_buffer_init(&base);
+			error = bind_reflection_base(document, &url);
+			if (error == 0) {
+				error = net_url_serialize(&url, 0, &base);
+				net_url_release(&url);
+			} else if (error != ENOMEM) {
+				error = EINVAL;
+			}
+			if (error == 0)
+				error = page_resolve_location(wb_buffer_string(&base), href, location);
+			wb_buffer_release(&base);
 		}
-		if (error == 0)
-			error = page_resolve_location(wb_buffer_string(&base), href, location);
-		wb_buffer_release(&base);
 	}
 	if (error == EINVAL)
 		return 0;
