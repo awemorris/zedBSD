@@ -593,6 +593,7 @@ powervr_session_kick_compute(
 {
 	uint32_t sync[2];
 	uint32_t bytes;
+	uint32_t write;
 	int error;
 
 	/* No kick on a device in quarantine or a session that is stopping, lost or abandoned. */
@@ -606,6 +607,9 @@ powervr_session_kick_compute(
 	if (error != 0)
 		return error;
 
+	/* Where the commands start, should the kick not be sent. */
+	write = session->compute.write;
+
 	/* The compute command, then the update of the timeline once it is done. */
 	client_put(&session->compute, POWERVR_CLIENT_COMPUTE, words * 4U, command, words);
 	sync[0] = powervr_object_address(&session->compute.timeline, 0);
@@ -614,8 +618,11 @@ powervr_session_kick_compute(
 
 	/* Tells the firmware the buffer grew. */
 	error = send_kick(render, session);
-	if (error != 0)
+	if (error != 0) {
+		/* Not sent: the next kick must not name these commands. */
+		session->compute.write = write;
 		return error;
+	}
 
 	/* Succeeded: the command is the firmware's. */
 	session->kicked = 1;
@@ -634,7 +641,9 @@ powervr_session_kick_compute(
  * between).  A fragment command that names no background after a
  * partial render takes the context's stand-in.  The waits hold the whole
  * render back (from its geometry on); the fragment waits only the 3D
- * (the partial render and the fragment).
+ * (the partial render and the fragment).  When only the first kick was
+ * sent the marks say so with the error, and the session is abandoned: the
+ * render's memory then stays with the core.
  *
  * Procedure referenced:
  * Linux v7.3 drivers/gpu/drm/imagination/pvr_queue.c (pvr_queue_run_job:
@@ -668,8 +677,13 @@ powervr_session_kick_render(
 	uint32_t command[POWERVR_COMMAND_WORDS];
 	uint32_t cleanup;
 	uint32_t bytes;
+	uint32_t geometry_write;
+	uint32_t fragment_write;
 	uint64_t trace_started;
 	int error;
+
+	/* The firmware has nothing of the render yet. */
+	marks->sent = 0;
 
 	/* When the kick began, for the job trace; one small job's firmware trace is marked to be dumped. */
 	trace_started = 0;
@@ -740,6 +754,10 @@ powervr_session_kick_render(
 	/* What the firmware reported of the free lists before, for the render's end to compare. */
 	list_marks(render, &marks->lists);
 
+	/* Where the commands start in both buffers, should the kick not be sent. */
+	geometry_write = context->geometry.write;
+	fragment_write = context->fragment.write;
+
 	/* The geometry and the partial render, then their combined kick. */
 	cleanup = powervr_target_cleanup_address(target, half);
 	commands_put(&context->geometry, sequence->geometry_commands, sequence->geometry_count);
@@ -754,14 +772,19 @@ powervr_session_kick_render(
 	partial_kick.wrap_mask = POWERVR_CLIENT_CCB_BYTES - 1U;
 	partial_kick.cleanup_count = 0;
 	error = powervr_kick_combined_command(&geometry_kick, &partial_kick, command);
-	if (error != 0)
+	if (error == 0)
+		error = send_command(render, command);
+	if (error != 0) {
+		/* Not sent: the next kick must not name these commands. */
+		context->geometry.write = geometry_write;
+		context->fragment.write = fragment_write;
 		return error;
+	}
 
-	error = send_command(render, command);
-	if (error != 0)
-		return error;
-
-	/* From here the firmware has the context's jobs. */
+	/* From here the firmware has the context's jobs, and the render's end is the fragment's value. */
+	marks->sent = 1;
+	marks->geometry_value = request.geometry_value;
+	marks->fragment_value = request.fragment_value;
 	context->kicked = 1;
 	context->geometry.submitted = request.geometry_value;
 	context->fragment.submitted = request.fragment_value - 1U;
@@ -773,17 +796,16 @@ powervr_session_kick_render(
 	fragment_kick.cleanups[0] = cleanup;
 	fragment_kick.cleanup_count = 1;
 	error = powervr_kick_command(&fragment_kick, command);
-	if (error != 0)
+	if (error == 0)
+		error = send_command(render, command);
+	if (error != 0) {
+		/* The geometry runs without a fragment, so nothing tells the render's end: the session takes no more work. */
+		session->abandoned = 1;
 		return error;
+	}
 
-	error = send_command(render, command);
-	if (error != 0)
-		return error;
-
-	/* The render is the firmware's; its end is the fragment's value. */
+	/* The render is the firmware's. */
 	context->fragment.submitted = request.fragment_value;
-	marks->geometry_value = request.geometry_value;
-	marks->fragment_value = request.fragment_value;
 
 	/* The job trace waits for it and times its parts; the marked job's firmware trace is dumped. */
 	if (POWERVR_JOB_TRACE) {

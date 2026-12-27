@@ -1003,11 +1003,13 @@ uint32_t powervr_session_next_cleanup(const struct powervr_session *session, uns
 void powervr_session_cleaned(struct powervr_session *session, unsigned which);
 
 /*
- * What a render's kicks leave to wait on: the timeline words and the
- * values its geometry and fragment write, and what the firmware had
- * reported of the free lists before it ran.
+ * What a render's kicks leave to wait on: whether the firmware has any of
+ * the render (also after an error, when the core may still run a part of
+ * it), the timeline words and the values its geometry and fragment write,
+ * and what the firmware had reported of the free lists before it ran.
  */
 struct powervr_render_marks {
+	unsigned sent;
 	uint32_t geometry_value;
 	uint32_t fragment_value;
 	struct powervr_list_marks lists;
