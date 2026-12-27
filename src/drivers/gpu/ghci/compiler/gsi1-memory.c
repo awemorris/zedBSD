@@ -911,12 +911,17 @@ lower_uniform_word(
 		 * hold a value that is not a multiple of 4, so they keep the clamp.
 		 */
 		if (checked != 0 && lowering->padded_active == GSI1_NO_OPERAND) {
+			/* The executor holds the block to at least the first element's word. */
 			require_range(lowering, binding, place + 4U);
+
+			/* The value, at most the range less the place and the word. */
 			error = gsi1_resource_field(lowering, binding, GSI1_FIELD_BYTES, &offset);
 			if (error != 0)
 				return error;
 			gsi1_emit_alu_immediate(lowering, GSI1_F3_ADD, offset, offset, -4 - (int32_t)place);
 			gsi1_emit_alu(lowering, GSI1_F3_MINU, GSI1_F7_MINMAX, offset, index, offset);
+
+			/* lw at the place past the bounded value's address. */
 			error = gsi1_buffer_address(lowering, binding, offset, 0, &address);
 			if (error != 0)
 				return error;
