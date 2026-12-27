@@ -1353,20 +1353,23 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
-/* The SVG elements whose geometry attributes (x, y, cx, cy, r, rx and ry) are presentation attributes, and the ones each has. */
+/*
+ * The SVG elements whose geometry attributes (x, y, cx, cy, r, rx, ry, width and height) are presentation attributes, and the
+ * ones each has.  An <svg>'s width and height are made before these.
+ */
 struct cascade_svg_geometry {
 	const char *element;
-	const char *attributes[4];
+	const char *attributes[6];
 };
 
 static const struct cascade_svg_geometry cascade_svg_geometries[] = {
-	{ "svg", { "x", "y", NULL, NULL } },
-	{ "rect", { "x", "y", "rx", "ry" } },
-	{ "image", { "x", "y", NULL, NULL } },
-	{ "use", { "x", "y", NULL, NULL } },
-	{ "foreignObject", { "x", "y", NULL, NULL } },
-	{ "circle", { "cx", "cy", "r", NULL } },
-	{ "ellipse", { "cx", "cy", "rx", "ry" } }
+	{ "svg", { "x", "y", NULL, NULL, NULL, NULL } },
+	{ "rect", { "x", "y", "rx", "ry", "width", "height" } },
+	{ "image", { "x", "y", "width", "height", NULL, NULL } },
+	{ "use", { "x", "y", NULL, NULL, NULL, NULL } },
+	{ "foreignObject", { "x", "y", "width", "height", NULL, NULL } },
+	{ "circle", { "cx", "cy", "r", NULL, NULL, NULL } },
+	{ "ellipse", { "cx", "cy", "rx", "ry", NULL, NULL } }
 };
 
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
@@ -10228,7 +10231,7 @@ cascade_presentational(
 		for (index = 0; error == 0 && index < sizeof(cascade_svg_geometries) / sizeof(cascade_svg_geometries[0]); index++) {
 			if (!vm_string_equal_ascii(element->local_name, cascade_svg_geometries[index].element))
 				continue;
-			for (hint = 0; error == 0 && hint < 4 && cascade_svg_geometries[index].attributes[hint] != NULL; hint++) {
+			for (hint = 0; error == 0 && hint < (int)(sizeof(cascade_svg_geometries[index].attributes) / sizeof(cascade_svg_geometries[index].attributes[0])) && cascade_svg_geometries[index].attributes[hint] != NULL; hint++) {
 				value = dom_attribute_ascii(element, cascade_svg_geometries[index].attributes[hint]);
 				if (value == NULL)
 					continue;
@@ -21896,7 +21899,7 @@ cascade_share_put_name(
 
 /*
  * Tells whether an attribute of an element may make one of its presentational hints (what cascade_presentational reads), by
- * its name: an HTML element's old attributes, an SVG element's presentation attributes (and an <svg>'s width and height), a
+ * its name: an HTML element's old attributes, an SVG element's presentation attributes (its geometry attributes among them), a
  * MathML element's dir.  Such an attribute is in the element's key, so the elements of one key make the same hints (one
  * whose value makes no declaration is in it too, which only parts keys).
  */
@@ -21911,7 +21914,7 @@ cascade_share_hint_named(
 		"text", "background", "link", "vlink", "alink",
 		"topmargin", "leftmargin", "marginwidth", "marginheight"
 	};
-	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
+	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry", "width", "height" };
 	size_t at;
 
 	/* Only an attribute in no namespace makes a hint. */
@@ -21925,8 +21928,7 @@ cascade_share_hint_named(
 		}
 		if (vm_string_equal_ascii(attribute->name, "transform"))
 			return 1;
-		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
-		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
+		return cascade_svg_hint_of(attribute->name) >= 0;
 	}
 	if (element->ns == DOM_NS_MATHML)
 		return vm_string_equal_ascii(attribute->name, "dir");
@@ -26807,6 +26809,13 @@ static const struct {
 	{ CSS_PROP_COLOR, "color" },
 	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
 	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
+	{ CSS_PROP_SVG_X, "x" },
+	{ CSS_PROP_SVG_Y, "y" },
+	{ CSS_PROP_SVG_CX, "cx" },
+	{ CSS_PROP_SVG_CY, "cy" },
+	{ CSS_PROP_SVG_R, "r" },
+	{ CSS_PROP_SVG_RX, "rx" },
+	{ CSS_PROP_SVG_RY, "ry" },
 	{ CSS_PROP_FILL, "fill" },
 	{ CSS_PROP_STROKE, "stroke" },
 	{ CSS_PROP_FILL_OPACITY, "fill-opacity" },
@@ -27391,6 +27400,16 @@ cascade_animation_length(
 		return &style->column_gap;
 	case CSS_PROP_STROKE_WIDTH:
 		return &style->stroke_width;
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+		*nonnegative = 0;
+		return &style->svg_geometry[group - CSS_PROP_SVG_X];
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
+		return &style->svg_geometry[group - CSS_PROP_SVG_X];
 	case CSS_PROP_LINE_HEIGHT:
 		return &style->line_height;
 	case CSS_PROP_LETTER_SPACING:
