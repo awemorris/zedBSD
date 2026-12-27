@@ -51,7 +51,7 @@ union call_function {
 
 static PORTABLE_NOINLINE const void *call_slow(struct interpreter *run, const uint32_t *op);
 static PORTABLE_NOINLINE const void *return_slow(struct interpreter *run, const uint32_t *op);
-static PORTABLE_ALWAYS_INLINE const void *call_status(int status);
+static PORTABLE_NOINLINE const void *call_status(int status);
 
 /*
  * Makes the call of a CALL instruction of machine code: the frame of a
@@ -277,6 +277,10 @@ call_slow(
 	/* Two operands in each argument, the first of them low. */
 	function.any = heap->jit.op_call;
 	status = function.call(run, op[1], ((uint64_t)op[3] << 32) | (uint64_t)op[2], ((uint64_t)op[5] << 32) | (uint64_t)op[4]);
+
+	/* Done, as most calls of natives are, with nothing to tell apart. */
+	if (status == 0)
+		return NULL;
 	answer = call_status(status);
 	return answer;
 }
@@ -306,9 +310,10 @@ return_slow(
 
 /*
  * A status as the answer: one a code address could be taken for (none of the
- * engine's, but a native's) becomes EIO.
+ * engine's, but a native's) becomes EIO.  Out of line, so that a done call
+ * runs no more than its test.
  */
-static PORTABLE_ALWAYS_INLINE const void *
+static PORTABLE_NOINLINE const void *
 call_status(
 	int status)
 {
