@@ -152,6 +152,9 @@ i915_open(
 		return error;
 	}
 
+	/* The engines of this device may run the space: clearing it asks them. */
+	session->vm->device = device;
+
 	/* Numbers the session and names it as the owner of its address space. */
 	session->device = device;
 	session->identifier = device->next_session;
@@ -208,6 +211,7 @@ i915_close(
 {
 	struct i915_device *device;
 	struct i915_session *session;
+	int held;
 
 	device = opaque;
 	session = private_session;
@@ -232,14 +236,23 @@ i915_close(
 	i915_session_batches_destroy(device, session);
 	i915_session_contexts_destroy(device, session);
 
-	/* A quarantined session's tables stay device-owned until the checked reset frees them. */
-	if (session->quarantined == 0U) {
+	/* Waits until the engine no longer runs this address space, whose tables go next. */
+	held = drv_i915_worker_vm_wait(device, session->vm);
+
+	/*
+	 * The tables of a quarantined session, or of one whose engine use could
+	 * not be ended, stay device-owned until the checked reset frees them.
+	 */
+	if (session->quarantined == 0U && held == 0) {
 		drv_i915_ppgtt_destroy(session->vm);
 		kern_free(session->vm);
 	} else {
 		session->vm->next = device->quarantined_vms;
 		device->quarantined_vms = session->vm;
-		kern_logf("i915: session %u closed while quarantined; tables retained\n", session->identifier);
+		if (session->quarantined != 0U)
+			kern_logf("i915: session %u closed while quarantined; tables retained\n", session->identifier);
+		else
+			kern_logf("i915: session %u closed with its address space held; tables retained\n", session->identifier);
 	}
 
 	mutex_unlock(&device->mutex);
