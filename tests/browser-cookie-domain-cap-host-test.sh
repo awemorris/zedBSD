@@ -36,6 +36,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/start":
             self.send_response(302)
             self.send_header("Set-Cookie", "other=keep; Path=/; Max-Age=3600")
+            self.send_header("Location", f"http://127.1.0.1:{port}/near")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+
+        if self.path == "/near":
+            self.send_response(302)
+            self.send_header("Set-Cookie", "near=keep; Path=/; Max-Age=3600")
             self.send_header("Location", f"http://127.0.0.1:{port}/flood")
             self.send_header("Content-Length", "0")
             self.send_header("Connection", "close")
@@ -54,6 +63,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if self.path == "/check-127":
             seen["127"] = self.headers.get("Cookie", "")
+            self.send_response(302)
+            self.send_header("Location", f"http://127.1.0.1:{port}/check-near")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+
+        if self.path == "/check-near":
+            seen["near"] = self.headers.get("Cookie", "")
             self.send_response(302)
             self.send_header("Location", f"http://localhost:{port}/check-localhost")
             self.send_header("Content-Length", "0")
@@ -83,7 +101,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
-server = Server(("127.0.0.1", 0), Handler)
+server = Server(("", 0), Handler)
 port = server.server_address[1]
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
@@ -101,11 +119,11 @@ try:
         parts = hdr127.split("; ") if hdr127 else []
         ok_cnt = (len(parts) == 164)
         ok_evict = ("c0=0" not in parts) and ("c30=30" not in parts) and ("c31=31" in parts) and ("c194=194" in parts)
-        ok_other = (seen.get("localhost", "") == "other=keep")
+        ok_other = (seen.get("localhost", "") == "other=keep") and (seen.get("near", "") == "near=keep")
         if r.returncode == 0 and ok_cnt and ok_evict and ok_other:
-            print(f"PASS {mode}: count={len(parts)} evicted=c0..c30 kept=c31..c194 other={seen.get('localhost')!r}")
+            print(f"PASS {mode}: count={len(parts)} evicted=c0..c30 kept=c31..c194 other={seen.get('localhost')!r} near={seen.get('near')!r}")
         else:
-            print(f"FAIL {mode}: rc={r.returncode} count={len(parts)} other={seen.get('localhost')!r}")
+            print(f"FAIL {mode}: rc={r.returncode} count={len(parts)} other={seen.get('localhost')!r} near={seen.get('near')!r}")
             failed += 1
 finally:
     server.shutdown()

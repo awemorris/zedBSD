@@ -596,13 +596,20 @@ cookie_least_used(
 	return least;
 }
 
-/* Returns the registrable domain (eTLD+1) used for per-domain limits, or the host itself. */
+/* Returns the name a cookie's domain is limited by: its registrable domain (eTLD+1), or the domain itself for an IP address and one without. */
 static const char *
 cookie_domain_key(
 	const char *domain)
 {
 	const char *registrable;
+	size_t length;
 
+	/* An IP address has no parts that another address shares. */
+	length = strlen(domain);
+	if (domain[0] == '[' || (length > 0 && domain[length - 1U] >= '0' && domain[length - 1U] <= '9'))
+		return domain;
+
+	/* A name by the public suffix list. */
 	registrable = net_psl_registrable_domain(domain);
 	return registrable != NULL ? registrable : domain;
 }
