@@ -146,13 +146,18 @@ struct file_io {
 	struct vm_object *read_object;
 
 	/*
-	 * O_APPEND selects the final content inode's EOF once, at the
-	 * first transfer, while its VM content transaction excludes
-	 * competing writers.
+	 * O_APPEND selects the final content inode's EOF at each transfer,
+	 * while its VM content transaction excludes competing writers.
 	 */
 	unsigned append_requested;
 
-	unsigned append_positioned;
+	/*
+	 * Where the last bytes an append wrote end.  It becomes the shared
+	 * position, not offset: a transfer that failed has moved offset to
+	 * the EOF of that time already.
+	 */
+	off_t append_end;
+
 	uint64_t growth_limit;
 	unsigned growth_limit_enabled;
 	unsigned growth_limit_hit;
