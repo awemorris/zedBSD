@@ -8,7 +8,9 @@
 # makes no more than a ramp's pixels of a gradient over a box of 400 by 200000
 # pixels, and that two scenes that differ only in a gradient's ramp geometry
 # (a conic one's from angle, its center) are told apart, so that the view draws
-# them again (tests/browser-gradient-ramp-host-test.c).
+# them again (tests/browser-gradient-ramp-host-test.c), and that a ramp is drawn
+# right when the textures of the frame's pictures leave no room for one of its
+# own (sixteen pictures of 1024 by 1024 pixels under the gradient's box).
 # Last line: browser-gradient-ramp-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-gradient-ramp-host-test.sh [WORK_DIR]
 # The browser's build directory (its obj/ and lib/) is the one above BROWSER's.
@@ -28,7 +30,7 @@ status=0
 
 # The pages: scrollers of 100 by 100 in a grid of four, each over a box of 400 by 20000 pixels.
 /usr/bin/python3 -I - "$work" <<'PY' || { echo "$name: FAIL (pages)"; exit 1; }
-import math, sys
+import math, struct, sys, zlib
 
 work = sys.argv[1]
 W, H = 400, 20000
@@ -149,10 +151,34 @@ for name, *_ in checks:
     counts[name] = counts.get(name, 0) + 1
 if len(counts) != len(cases) or min(counts.values()) < 5:
     sys.exit('too few places compared: %r' % counts)
+
+# Sixteen large pictures first, whose textures take the room, then a box over them with a conic gradient.
+def png(path, width, height, color):
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = (b'\0' + bytes(color) * width) * height
+    with open(path, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+full = ['<!DOCTYPE html><style>body{margin:0;overflow:hidden}img{position:absolute;top:0}'
+        '.s{position:absolute;left:0;top:100px;width:400px;height:200px;overflow:hidden}'
+        '.b{width:380px;height:20000px;margin-top:-9000px;'
+        'background:conic-gradient(at 50% 9200px, #f00, #0f0, #00f, #f00)}</style>']
+for index in range(16):
+    png('%s/full-%d.png' % (work, index), 1024, 1024 if index < 15 else 960, ((index * 40) % 256, (index * 90) % 256, 200))
+    full.append('<img src="full-%d.png" style="left:%dpx">' % (index, index * 20))
+full.append('<div class="s"><div class="b"></div></div>')
+open(work + '/full.html', 'w').write(''.join(full))
+definition = ('conic', ((190, 9200), 0), False, [(0, RED), (1 / 3, GREEN), (2 / 3, BLUE), (1, RED)])
+with open(work + '/checks-full', 'w') as f:
+    for x in (3, 60, 130, 250, 320, 376):
+        for y in (104, 130, 160, 190, 230, 260):
+            f.write('full %d %d %.3f %.3f %.3f\n' % (x, y, *expect(definition, x + 0.5, y - 100 + 9000 + 0.5)))
 PY
 
 check() {
-	/usr/bin/python3 -I - "$1" "$2" "$work/checks" <<'PY'
+	/usr/bin/python3 -I - "$1" "$2" "$3" <<'PY'
 import sys
 data = open(sys.argv[1], 'rb').read()
 _, size, _, pixels = data.split(b'\n', 3)
@@ -183,7 +209,17 @@ for mode in render render-gpu; do
 		status=1
 		continue
 	fi
-	check "$work/$mode.ppm" "$mode" || status=1
+	check "$work/$mode.ppm" "$mode" "$work/checks" || status=1
+done
+
+# The ramp drawn after pictures that leave no room for a texture of its own.
+for mode in render render-gpu; do
+	if ! timeout 120 "$browser" --$mode --settle-ms=500 --width=400 --height=300 --output="$work/full-$mode.ppm" "$work/full.html" 2> "$work/full-$mode.log"; then
+		echo "full textures $mode: did not draw"
+		status=1
+		continue
+	fi
+	check "$work/full-$mode.ppm" "full textures $mode" "$work/checks-full" || status=1
 done
 
 # A large gradient's paint makes its ramp, not the box's pixels.

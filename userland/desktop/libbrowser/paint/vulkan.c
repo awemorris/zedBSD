@@ -5864,7 +5864,7 @@ gpu_ramp_instance(
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
 	gpu_round(&instance, clip);
 
-	/* The ramp's texels, never shrunk: from a texture of its own, else from the atlas. */
+	/* The ramp's texels, never shrunk (its shader reads them by their places): a texture of their own, else the atlas. */
 	rect[0] = 0;
 	rect[1] = 0;
 	rect[2] = image->width;
@@ -5873,7 +5873,7 @@ gpu_ramp_instance(
 	held = 1U;
 	wanted = texture_wanted(gpu, image, rect, 1U);
 	if (wanted)
-		textured = texture_take(gpu, image, rect, 1U, 0, texture, &held);
+		textured = texture_take(gpu, image, rect, 1U, 1, texture, &held);
 	if (textured) {
 		texture_size(gpu, *texture, &texture_width, &texture_height);
 		instance.texels[2] = (float)texture_width;
