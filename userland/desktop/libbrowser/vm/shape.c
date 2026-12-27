@@ -201,6 +201,10 @@ vm_shape_roots_create(
 	unsigned place;
 	int error;
 
+	/* The heap has a place for the root of the largest of them. */
+	_Static_assert(VM_SLOT_BASE(struct vm_function) / sizeof(vm_value) < VM_SHAPE_ROOTS, "a structure's slots begin where the heap has no place for a root shape");
+	_Static_assert(sizeof(struct vm_promise) <= sizeof(struct vm_function) && sizeof(struct vm_proxy) <= sizeof(struct vm_function), "the function is the largest structure");
+
 	/* The heap keeps them (and through them every shape) as roots. */
 	error = vm_root_add(heap, shape_root_visit, heap, VM_ROOT_FIXED_ONLY);
 	if (error != 0)
@@ -209,7 +213,6 @@ vm_shape_roots_create(
 	/* Each root: no parent, no key, no properties.  Two structures of one size share it. */
 	for (index = 0; index < sizeof(bases) / sizeof(bases[0]); index++) {
 		place = bases[index] / (unsigned)sizeof(vm_value);
-		assert(place < VM_SHAPE_ROOTS);
 		if (heap->root_shapes[place] != NULL)
 			continue;
 		root = vm_heap_alloc(heap, &shape_type, sizeof(*root));

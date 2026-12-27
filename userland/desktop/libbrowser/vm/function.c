@@ -595,7 +595,9 @@ vm_construct_prototype(
 	}
 
 	/* The caller has the object, or NULL when that is the fallback. */
-	*prototype = vm_object_of(chosen);
+	*prototype = NULL;
+	if (chosen != VM_VALUE_EMPTY)
+		*prototype = vm_object_of(chosen);
 
 cleanup:
 	/* The prototype is the caller's to keep. */
