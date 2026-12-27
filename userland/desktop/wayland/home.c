@@ -1431,12 +1431,15 @@ kwl_home_field_state(
  * Takes what the input method made for the search (ws090-p022): bytes to
  * delete before the caret (its end), the text it committed (without
  * control characters, as much as fits), and the text being composed, shown
- * after the search.
+ * after the search, with its cursor (begin equal to end, else none is
+ * drawn).
  */
 void
 kwl_home_field_input(
 	struct kwl_server *server,
 	const char *preedit,
+	int32_t begin,
+	int32_t end,
 	const char *commit,
 	uint32_t before)
 {
@@ -1477,6 +1480,18 @@ kwl_home_field_input(
 	server->home_preedit[0] = '\0';
 	if (preedit != NULL)
 		(void)snprintf(server->home_preedit, sizeof(server->home_preedit), "%s", preedit);
+
+	/* Its cursor, within what fitted and on a character boundary; none for a range. */
+	server->home_preedit_caret = -1;
+	length = strlen(server->home_preedit);
+	if (begin >= 0 && begin == end) {
+		if ((size_t)begin < length)
+			length = (size_t)begin;
+		while (length > 0U && ((unsigned char)server->home_preedit[length] & 0xc0U) == 0x80U)
+			length--;
+		server->home_preedit_caret = (int32_t)length;
+	}
+
 	server->dirty = 1;
 
 	/* A changed search finds again. */
@@ -2687,10 +2702,12 @@ home_draw_search(
 {
 	static const float pill[4] = { 1.0f, 1.0f, 1.0f, 0.55f };
 	static const float ink[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
+	char head[sizeof(server->home_preedit)];
 	float color[4];
 	int32_t width;
 	int32_t typed;
 	int32_t composed;
+	int32_t caret;
 	int32_t x;
 	int32_t y;
 
@@ -2711,6 +2728,14 @@ home_draw_search(
 	if (composed > 0) {
 		glass_draw_text(server, command, SIZE_SEARCH, x + typed, y + 28, server->home_preedit, (int32_t)server->width, color);
 		glass_draw_solid(server, command, (float)(x + typed), (float)(y + 32), (float)composed, 1.5f, 0.0f, color);
+	}
+
+	/* The input method's cursor within the composed text. */
+	if (composed > 0 && server->home_preedit_caret >= 0) {
+		memcpy(head, server->home_preedit, (size_t)server->home_preedit_caret);
+		head[server->home_preedit_caret] = '\0';
+		caret = glass_text_width(server, SIZE_SEARCH, head);
+		glass_draw_solid(server, command, (float)(x + typed + caret), (float)(y + 11), 1.5f, 19.0f, 0.0f, color);
 	}
 }
 

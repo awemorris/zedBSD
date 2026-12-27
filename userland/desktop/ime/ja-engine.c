@@ -16,6 +16,8 @@
  * segment whose length was changed, and every one after it, shows the
  * characters typed until converted again.  Committing gives the text, whole
  * or up to the segment in focus, and teaches the user dictionary the choices.
+ * ja-edit.c holds the operations on one character or one segment and the
+ * forms.
  *
  * These operations know no keys: ja-keys.c decides which key does which,
  * so that another way of converting can bind the same operations
@@ -58,26 +60,12 @@
  */
 #define ENGINE_NUMBER_MARKS	":%/.,"
 
-/*
- * The room for what a segment shows: its characters as typed, which may be
- * the whole composition, or a candidate, which is shorter than that.
- */
-#define ENGINE_SEGMENT_TEXT_MAX	(JA_UNITS_MAX * 4U + 1U)
-
 static bool engine_append_units(struct ja_core *core, const struct ja_romaji_result *result);
-static void engine_commit_segments(struct ja_core *core, size_t count, struct ime_output *out);
-static void engine_drop_front(struct ja_core *core, size_t segments, size_t units);
 static void engine_unread(struct ja_core *core);
 static void engine_commit_composition(struct ja_core *core, struct ime_output *out);
 static void engine_output_conversion(const struct ja_core *core, struct ime_output *out);
-static size_t engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
-static void engine_flush_romaji(struct ja_core *core);
-static void engine_remove_unit(struct ja_core *core, size_t at);
-static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
-static uint32_t engine_half_mark(uint32_t code);
 static bool engine_after_digit(const struct ja_core *core);
-static size_t engine_form_text(const struct ja_core *core, const struct ja_segment *segment, enum ja_form form, char *out, size_t size);
 static void engine_key(struct ime_engine *engine, const struct ime_key *key, struct ime_output *out);
 static void engine_reset(struct ime_engine *engine, bool commit, struct ime_output *out);
 static void engine_surrounding(struct ime_engine *engine, const char *text, uint32_t cursor, uint32_t anchor);
@@ -349,7 +337,7 @@ ja_core_type_literal(
 		return false;
 
 	/* Ends the pending letters first. */
-	engine_flush_romaji(core);
+	ja_engine_flush_romaji(core);
 
 	/* The character as typed. */
 	memset(&result.units[0], 0, sizeof(result.units[0]));
@@ -375,7 +363,7 @@ ja_core_latch_literal(
 	struct ja_core *core)
 {
 	/* The pending letters end first, so that they are not mixed in. */
-	engine_flush_romaji(core);
+	ja_engine_flush_romaji(core);
 	core->literal_latch = true;
 }
 
@@ -416,27 +404,30 @@ ja_core_backspace(
 		return;
 
 	core->caret--;
-	engine_remove_unit(core, core->caret);
+	ja_engine_remove_unit(core, core->caret);
 }
 
 /*
  * Deletes the character after the cursor.  The pending letters end first,
- * before the cursor.  A conversion is left as it is.
+ * before the cursor.  In a conversion it deletes the first character shown
+ * of the segment in focus.
  */
 void
 ja_core_delete(
 	struct ja_core *core)
 {
-	/* A conversion has no cursor of its own to delete at. */
-	if (core->converting)
+	/* A conversion has no cursor: the segment in focus loses its first character. */
+	if (core->converting) {
+		ja_core_delete_char(core);
 		return;
+	}
 
 	/* The letters waiting become characters before the cursor. */
-	engine_flush_romaji(core);
+	ja_engine_flush_romaji(core);
 
 	/* The character after the cursor, when there is one. */
 	if (core->caret < core->unit_count)
-		engine_remove_unit(core, core->caret);
+		ja_engine_remove_unit(core, core->caret);
 }
 
 /*
@@ -453,7 +444,7 @@ ja_core_move_caret(
 	if (core->converting)
 		return;
 
-	engine_flush_romaji(core);
+	ja_engine_flush_romaji(core);
 
 	/* One character, within the composition. */
 	if (step < 0) {
@@ -478,7 +469,7 @@ ja_core_caret_edge(
 	if (core->converting)
 		return;
 
-	engine_flush_romaji(core);
+	ja_engine_flush_romaji(core);
 
 	/* The start or the end. */
 	if (step < 0) {
@@ -518,7 +509,7 @@ ja_core_convert(
 	struct ja_text *text;
 
 	/* A lone n and the other pending letters end first. */
-	engine_flush_romaji(core);
+	ja_engine_flush_romaji(core);
 
 	/* Nothing to convert. */
 	if (core->unit_count == 0U)
@@ -593,8 +584,10 @@ ja_core_next_candidate(
 		segment->selected = (segment->selected + count - moves) % count;
 	}
 
-	/* Each move counts towards opening the window. */
+	/* Each move counts towards opening the window; a form asked for before starts over. */
 	segment->presses++;
+	segment->form = JA_FORM_NONE;
+	segment->unchosen = false;
 }
 
 /*
@@ -626,8 +619,10 @@ ja_core_select_on_page(
 	if (index >= ENGINE_PAGE_SIZE || target >= segment->candidate_count)
 		return false;
 
-	/* Succeeded: the candidate is chosen. */
+	/* Succeeded: the candidate is chosen, and a form asked for before starts over. */
 	segment->selected = target;
+	segment->form = JA_FORM_NONE;
+	segment->unchosen = false;
 	return true;
 }
 
@@ -673,6 +668,8 @@ ja_core_next_page(
 
 	/* Chooses the first candidate of that page. */
 	segment->selected = page * ENGINE_PAGE_SIZE;
+	segment->form = JA_FORM_NONE;
+	segment->unchosen = false;
 
 	/* Each move counts towards opening the window. */
 	segment->presses++;
@@ -760,7 +757,7 @@ ja_core_resize_focus(
 	ja_text_build(text, core->units, core->unit_count);
 
 	/* The segment in focus takes its new length, and the rest is split again. */
-	engine_fill_segment(core, text, core->focus, segment->start, new_end);
+	ja_engine_fill_segment(core, text, core->focus, segment->start, new_end);
 	core->segment_count = engine_split_from(core, text, core->focus + 1U, new_end);
 	free(text);
 
@@ -808,7 +805,7 @@ ja_core_commit_focus(
 
 	/* Commits and learns them. */
 	count = core->focus + 1U;
-	engine_commit_segments(core, count, out);
+	ja_engine_commit_segments(core, count, out);
 
 	/* The last segment took the whole composition with it. */
 	if (count >= core->segment_count) {
@@ -818,69 +815,7 @@ ja_core_commit_focus(
 
 	/* The rest moves to the front. */
 	units = core->segments[count - 1U].end;
-	engine_drop_front(core, count, units);
-}
-
-/*
- * Gives the segment in focus in one form (hiragana, katakana, half-width
- * katakana, or the letters typed in full or half width).  Called while
- * composing, it first makes the whole composition one segment.
- */
-void
-ja_core_apply_form(
-	struct ja_core *core,
-	enum ja_form form)
-{
-	struct ja_segment *segment;
-	struct ja_text *text;
-	char written[IME_CANDIDATE_MAX];
-	size_t length;
-	size_t i;
-	bool added;
-	bool same;
-
-	/* A composition becomes one segment first. */
-	if (!core->converting) {
-		engine_flush_romaji(core);
-
-		/* Nothing is composed to give a form to. */
-		if (core->unit_count == 0U)
-			return;
-
-		text = malloc(sizeof(*text));
-		if (text == NULL)
-			return;
-
-		ja_text_build(text, core->units, core->unit_count);
-		engine_fill_segment(core, text, 0, 0, core->unit_count);
-		free(text);
-		core->segment_count = 1;
-		core->focus = 0;
-		core->converting = true;
-		core->literal_latch = false;
-	}
-
-	/* Writes the segment in the form. */
-	segment = &core->segments[core->focus];
-	length = engine_form_text(core, segment, form, written, sizeof(written));
-	if (length == 0U)
-		return;
-
-	/* Makes the form one of the candidates, and chooses it. */
-	added = ja_segment_add_candidate(segment, written, length);
-	if (!added)
-		return;
-
-	/* A segment showing the characters typed gives them up for the form. */
-	segment->reading = false;
-
-	for (i = 0; i < segment->candidate_count; i++) {
-		same = ja_bytes_equal(segment->candidates[i], strlen(segment->candidates[i]), written, length);
-		if (same) {
-			segment->selected = i;
-			break;
-		}
-	}
+	ja_engine_drop_front(core, count, units);
 }
 
 /*
@@ -895,7 +830,7 @@ ja_core_commit(
 {
 	/* A conversion commits its chosen candidates; a composition its characters. */
 	if (core->converting) {
-		engine_commit_segments(core, core->segment_count, out);
+		ja_engine_commit_segments(core, core->segment_count, out);
 	} else {
 		engine_commit_composition(core, out);
 	}
@@ -952,64 +887,6 @@ ja_core_output(
 }
 
 /*
- * Commits what the first count segments of a conversion show, and teaches
- * the user dictionary each one's choice.
- */
-static void
-engine_commit_segments(
-	struct ja_core *core,
-	size_t count,
-	struct ime_output *out)
-{
-	struct ja_text *text;
-	struct ja_segment *segment;
-	char chosen[ENGINE_SEGMENT_TEXT_MAX];
-	size_t length;
-	size_t i;
-	bool learned;
-	int error;
-
-	/* Reads the composition, for the readings the choices are learned under. */
-	text = malloc(sizeof(*text));
-	if (text != NULL)
-		ja_text_build(text, core->units, core->unit_count);
-
-	/* Commits what each segment shows in turn. */
-	learned = false;
-	for (i = 0; i < count && i < core->segment_count; i++) {
-		segment = &core->segments[i];
-		length = engine_segment_text(core, segment, chosen);
-		(void)ime_output_append_commit(out, chosen, length);
-
-		/*
-		 * A segment with one candidate or none had no choice to learn,
-		 * and one showing the characters typed was not chosen; nothing
-		 * is learned in a secret field, or without memory or a
-		 * dictionary.
-		 */
-		if (!core->learning || text == NULL || segment->reading || segment->candidate_count < 2U || core->lexicon.user == NULL)
-			continue;
-
-		/* Puts the choice first for the segment's reading. */
-		error = ja_user_learn(&core->user, text->bytes + text->offsets[segment->start],
-				      text->offsets[segment->end] - text->offsets[segment->start], chosen);
-		if (error == 0)
-			learned = true;
-	}
-
-	free(text);
-
-	/*
-	 * user_unsaved tells ja_core_save and ja_core_close that the file is
-	 * behind the table.  The file is not written here: a write at each
-	 * commit held the keys on a slow disk (BUG-143), and the Wayland side
-	 * asks for the save once no key has come for a while.
-	 */
-	if (learned)
-		core->user_unsaved = true;
-}
-
-/*
  * Commits the characters of a composition as they are.
  */
 static void
@@ -1022,7 +899,7 @@ engine_commit_composition(
 	size_t i;
 
 	/* A lone n and the other pending letters end first. */
-	engine_flush_romaji(core);
+	ja_engine_flush_romaji(core);
 
 	/* Writes each character. */
 	for (i = 0; i < core->unit_count; i++) {
@@ -1041,14 +918,14 @@ engine_output_conversion(
 	struct ime_output *out)
 {
 	const struct ja_segment *segment;
-	char shown[ENGINE_SEGMENT_TEXT_MAX];
+	char shown[JA_SEGMENT_TEXT_MAX];
 	size_t length;
 	size_t i;
 
 	/* Writes what each segment shows, as much as one message carries. */
 	for (i = 0; i < core->segment_count; i++) {
 		segment = &core->segments[i];
-		length = engine_segment_text(core, segment, shown);
+		length = ja_engine_segment_text(core, segment, shown);
 		if (out->preedit_length + length >= IME_TEXT_MAX)
 			break;
 
@@ -1080,42 +957,6 @@ engine_output_conversion(
 	/* The window opens once the next candidate has been asked for. */
 	if (segment->presses >= ENGINE_PRESSES_WINDOW)
 		out->candidates_shown = true;
-}
-
-/*
- * Writes what a segment shows and commits: its chosen candidate, or, when
- * it is too long to have any or shows the characters typed, those
- * characters, so that nothing typed is lost.
- *
- * The room given is ENGINE_SEGMENT_TEXT_MAX bytes.  Returns the length
- * written, before the terminating NUL.
- */
-static size_t
-engine_segment_text(
-	const struct ja_core *core,
-	const struct ja_segment *segment,
-	char *out)
-{
-	const char *candidate;
-	size_t length;
-	size_t i;
-
-	/* The chosen candidate, when the segment has candidates and shows one. */
-	if (!segment->reading && segment->candidate_count != 0U) {
-		candidate = segment->candidates[segment->selected];
-		length = strlen(candidate);
-		memcpy(out, candidate, length + 1U);
-		return length;
-	}
-
-	/* The characters as typed. */
-	length = 0;
-	for (i = segment->start; i < segment->end; i++)
-		length += ja_utf8_encode(core->units[i].code, out + length);
-
-	/* Succeeded: every character of the segment, terminated. */
-	out[length] = '\0';
-	return length;
 }
 
 /*
@@ -1158,103 +999,63 @@ ja_core_save(
 }
 
 /*
- * Puts the characters of a romaji step into the composition at the cursor.
+ * Commits what the first count segments of a conversion show, and teaches
+ * the user dictionary each one's choice.
  */
-static bool
-engine_append_units(
+void
+ja_engine_commit_segments(
 	struct ja_core *core,
-	const struct ja_romaji_result *result)
+	size_t count,
+	struct ime_output *out)
 {
-	size_t i;
-
-	/* The room was checked by the caller; guards against a step larger than it. */
-	if (core->unit_count + result->count > JA_UNITS_MAX)
-		return false;
-
-	/* Opens room at the cursor. */
-	memmove(core->units + core->caret + result->count, core->units + core->caret,
-		(core->unit_count - core->caret) * sizeof(core->units[0]));
-
-	/* Copies each character, and the cursor goes past it. */
-	for (i = 0; i < result->count; i++) {
-		core->units[core->caret] = result->units[i];
-		core->caret++;
-		core->unit_count++;
-	}
-
-	/* Succeeded: the characters are in the composition. */
-	return true;
-}
-
-/*
- * Ends the pending letters into the composition, at the cursor.
- */
-static void
-engine_flush_romaji(
-	struct ja_core *core)
-{
-	struct ja_romaji_result result;
-
-	/* A lone n becomes ん; other letters stay as typed. */
-	result.count = 0;
-	ja_romaji_flush(&core->romaji, &result);
-	(void)engine_append_units(core, &result);
-}
-
-/*
- * Removes one character of the composition.  An empty composition types
- * kana again.
- */
-static void
-engine_remove_unit(
-	struct ja_core *core,
-	size_t at)
-{
-	memmove(core->units + at, core->units + at + 1U, (core->unit_count - at - 1U) * sizeof(core->units[0]));
-	core->unit_count--;
-
-	/* An empty composition types kana again. */
-	if (core->unit_count == 0U)
-		core->literal_latch = false;
-}
-
-/*
- * Makes one segment over a span, with its candidates.
- */
-static void
-engine_fill_segment(
-	struct ja_core *core,
-	const struct ja_text *text,
-	size_t index,
-	size_t start,
-	size_t end)
-{
+	struct ja_text *text;
 	struct ja_segment *segment;
-	char written[IME_CANDIDATE_MAX];
+	char chosen[JA_SEGMENT_TEXT_MAX];
 	size_t length;
 	size_t i;
-	uint32_t code;
+	bool learned;
+	int error;
 
-	/* The span, then its candidates. */
-	segment = &core->segments[index];
-	segment->start = start;
-	segment->end = end;
-	segment->reading = false;
-	ja_segment_candidates(&core->lexicon, text, segment);
+	/* Reads the composition, for the readings the choices are learned under. */
+	text = malloc(sizeof(*text));
+	if (text != NULL)
+		ja_text_build(text, core->units, core->unit_count);
 
-	/* Writes the span with its full-width marks in half width. */
-	length = 0;
-	for (i = start; i < end; i++) {
-		/* A span too long for a candidate has no such form. */
-		if (length + 4U >= sizeof(written))
-			return;
+	/* Commits what each segment shows in turn. */
+	learned = false;
+	for (i = 0; i < count && i < core->segment_count; i++) {
+		segment = &core->segments[i];
+		length = ja_engine_segment_text(core, segment, chosen);
+		(void)ime_output_append_commit(out, chosen, length);
 
-		code = engine_half_mark(core->units[i].code);
-		length += ja_utf8_encode(code, written + length);
+		/*
+		 * A segment with one candidate or none had no choice to learn,
+		 * and one showing the characters typed, or what was left when a
+		 * character was taken, was not chosen; nothing is learned in a
+		 * secret field, or without memory or a dictionary.
+		 */
+		if (!core->learning || text == NULL || segment->reading || segment->unchosen)
+			continue;
+		if (segment->candidate_count < 2U || core->lexicon.user == NULL)
+			continue;
+
+		/* Puts the choice first for the segment's reading. */
+		error = ja_user_learn(&core->user, text->bytes + text->offsets[segment->start],
+				      text->offsets[segment->end] - text->offsets[segment->start], chosen);
+		if (error == 0)
+			learned = true;
 	}
 
-	/* It is the last candidate; a span without such marks is in the list already. */
-	(void)ja_segment_add_candidate(segment, written, length);
+	free(text);
+
+	/*
+	 * user_unsaved tells ja_core_save and ja_core_close that the file is
+	 * behind the table.  The file is not written here: a write at each
+	 * commit held the keys on a slow disk, and the Wayland side
+	 * asks for the save once no key has come for a while.
+	 */
+	if (learned)
+		core->user_unsaved = true;
 }
 
 /*
@@ -1262,8 +1063,8 @@ engine_fill_segment(
  * that the rest of the conversion starts at its first character.  The
  * segments kept are not converted again.
  */
-static void
-engine_drop_front(
+void
+ja_engine_drop_front(
 	struct ja_core *core,
 	size_t segments,
 	size_t units)
@@ -1289,6 +1090,170 @@ engine_drop_front(
 }
 
 /*
+ * Writes what a segment shows and commits: its chosen candidate, or, when
+ * it is too long to have any or shows the characters typed, those
+ * characters, so that nothing typed is lost.
+ *
+ * The room given is JA_SEGMENT_TEXT_MAX bytes.  Returns the length
+ * written, before the terminating NUL.
+ */
+size_t
+ja_engine_segment_text(
+	const struct ja_core *core,
+	const struct ja_segment *segment,
+	char *out)
+{
+	const char *candidate;
+	size_t length;
+	size_t i;
+
+	/* The chosen candidate, when the segment has candidates and shows one. */
+	if (!segment->reading && segment->candidate_count != 0U) {
+		candidate = segment->candidates[segment->selected];
+		length = strlen(candidate);
+		memcpy(out, candidate, length + 1U);
+		return length;
+	}
+
+	/* The characters as typed. */
+	length = 0;
+	for (i = segment->start; i < segment->end; i++)
+		length += ja_utf8_encode(core->units[i].code, out + length);
+
+	/* Succeeded: every character of the segment, terminated. */
+	out[length] = '\0';
+	return length;
+}
+
+/*
+ * Ends the pending letters into the composition, at the cursor.
+ */
+void
+ja_engine_flush_romaji(
+	struct ja_core *core)
+{
+	struct ja_romaji_result result;
+
+	/* A lone n becomes ん; other letters stay as typed. */
+	result.count = 0;
+	ja_romaji_flush(&core->romaji, &result);
+	(void)engine_append_units(core, &result);
+}
+
+/*
+ * Removes one character of the composition.  An empty composition types
+ * kana again.
+ */
+void
+ja_engine_remove_unit(
+	struct ja_core *core,
+	size_t at)
+{
+	memmove(core->units + at, core->units + at + 1U, (core->unit_count - at - 1U) * sizeof(core->units[0]));
+	core->unit_count--;
+
+	/* An empty composition types kana again. */
+	if (core->unit_count == 0U)
+		core->literal_latch = false;
+}
+
+/*
+ * Makes one segment over a span, with its candidates.
+ */
+void
+ja_engine_fill_segment(
+	struct ja_core *core,
+	const struct ja_text *text,
+	size_t index,
+	size_t start,
+	size_t end)
+{
+	struct ja_segment *segment;
+	char written[IME_CANDIDATE_MAX];
+	size_t length;
+	size_t i;
+	uint32_t code;
+
+	/* The span, then its candidates. */
+	segment = &core->segments[index];
+	segment->start = start;
+	segment->end = end;
+	segment->reading = false;
+	segment->form = JA_FORM_NONE;
+	segment->form_count = 0;
+	segment->unchosen = false;
+	ja_segment_candidates(&core->lexicon, text, segment);
+
+	/* Writes the span with its full-width marks in half width. */
+	length = 0;
+	for (i = start; i < end; i++) {
+		/* A span too long for a candidate has no such form. */
+		if (length + 4U >= sizeof(written))
+			return;
+
+		code = ja_engine_half_mark(core->units[i].code);
+		length += ja_utf8_encode(code, written + length);
+	}
+
+	/* It is the last candidate; a span without such marks is in the list already. */
+	(void)ja_segment_add_candidate(segment, written, length);
+}
+
+/*
+ * Gives the ASCII mark of a full-width one; any other code point is given
+ * back unchanged.
+ */
+uint32_t
+ja_engine_half_mark(
+	uint32_t code)
+{
+	/* Below the full-width marks. */
+	if (code < ENGINE_FULL_FIRST)
+		return code;
+
+	/* Above them. */
+	if (code > ENGINE_FULL_LAST)
+		return code;
+
+	/* The ASCII mark the same distance into its block. */
+	return code - ENGINE_FULL_OFFSET;
+}
+
+/*
+ * Puts the characters of a romaji step into the composition at the cursor.
+ */
+static bool
+engine_append_units(
+	struct ja_core *core,
+	const struct ja_romaji_result *result)
+{
+	size_t i;
+
+	/* The room was checked by the caller; guards against a step larger than it. */
+	if (core->unit_count + result->count > JA_UNITS_MAX)
+		return false;
+
+	/* Opens room at the cursor. */
+	memmove(core->units + core->caret + result->count, core->units + core->caret,
+		(core->unit_count - core->caret) * sizeof(core->units[0]));
+
+	/* Copies each character, and the cursor goes past it. */
+	for (i = 0; i < result->count; i++) {
+		/* The characters of one spelling share its number. */
+		if (!result->units[i].joined)
+			core->spellings++;
+
+		core->units[core->caret] = result->units[i];
+		core->units[core->caret].spelling = core->spellings;
+		core->caret++;
+		core->unit_count++;
+	}
+
+	/* Succeeded: the characters are in the composition. */
+	return true;
+}
+
+/*
  * Shows candidates again for the segments that show the characters typed,
  * from the focus on, each with its first candidate chosen.  A segment among
  * them that was given a form keeps it.
@@ -1307,6 +1272,7 @@ engine_unread(
 		core->segments[i].reading = false;
 		core->segments[i].selected = 0;
 		core->segments[i].presses = 0;
+		core->segments[i].form = JA_FORM_NONE;
 	}
 }
 
@@ -1334,30 +1300,10 @@ engine_split_from(
 	/* Splits the rest and makes each span a segment. */
 	count = ja_segment_split(&core->lexicon, text, start, spans, JA_UNITS_MAX - first);
 	for (i = 0; i < count; i++)
-		engine_fill_segment(core, text, first + i, spans[i].start, spans[i].end);
+		ja_engine_fill_segment(core, text, first + i, spans[i].start, spans[i].end);
 
 	/* The segments before the first, and the new ones. */
 	return first + count;
-}
-
-/*
- * Gives the ASCII mark of a full-width one; any other code point is given
- * back unchanged.
- */
-static uint32_t
-engine_half_mark(
-	uint32_t code)
-{
-	/* Below the full-width marks. */
-	if (code < ENGINE_FULL_FIRST)
-		return code;
-
-	/* Above them. */
-	if (code > ENGINE_FULL_LAST)
-		return code;
-
-	/* The ASCII mark the same distance into its block. */
-	return code - ENGINE_FULL_OFFSET;
 }
 
 /*
@@ -1389,80 +1335,6 @@ engine_after_digit(
 
 	/* A digit. */
 	return true;
-}
-
-/*
- * Writes a segment in a form.
- *
- * Returns the length written, 0 when it does not fit.
- */
-static size_t
-engine_form_text(
-	const struct ja_core *core,
-	const struct ja_segment *segment,
-	enum ja_form form,
-	char *out,
-	size_t size)
-{
-	const struct ja_unit *unit;
-	const char *half;
-	size_t length;
-	size_t i;
-	size_t j;
-	size_t half_length;
-	uint32_t code;
-
-	/* Writes each character of the span. */
-	length = 0;
-	for (i = segment->start; i < segment->end; i++) {
-		unit = &core->units[i];
-
-		/* Room for the longest thing one character becomes. */
-		if (length + JA_RAW_MAX * 4U >= size)
-			return 0;
-
-		/* Each form writes the character its own way. */
-		switch (form) {
-		case JA_FORM_HIRAGANA:
-			length += ja_utf8_encode(unit->code, out + length);
-			break;
-		case JA_FORM_KATAKANA:
-			length += ja_utf8_encode(ja_to_katakana(unit->code), out + length);
-			break;
-		case JA_FORM_HALF_KATAKANA:
-			half = ja_to_half_katakana(unit->code);
-			if (half == NULL) {
-				code = engine_half_mark(unit->code);
-				length += ja_utf8_encode(code, out + length);
-				break;
-			}
-
-			half_length = strlen(half);
-			memcpy(out + length, half, half_length);
-			length += half_length;
-			break;
-		case JA_FORM_FULL_ASCII:
-			for (j = 0; unit->raw[j] != '\0'; j++) {
-				code = ja_to_full_ascii((unsigned char)unit->raw[j]);
-				length += ja_utf8_encode(code, out + length);
-			}
-
-			break;
-		case JA_FORM_HALF_ASCII:
-			for (j = 0; unit->raw[j] != '\0'; j++) {
-				out[length] = unit->raw[j];
-				length++;
-			}
-
-			break;
-		default:
-			break;
-		}
-	}
-
-	/* Succeeded: the segment in the form, terminated. */
-	out[length] = '\0';
-	return length;
 }
 
 /*

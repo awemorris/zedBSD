@@ -21,20 +21,28 @@
  * While a conversion is shown, Space, Shift+Space and Ctrl+Down give the next
  * candidate and Up and Ctrl+Up the one before; the window opens the first time
  * another candidate is asked for.  Henkan and Shift+Henkan then turn its
- * pages, as Page Down and Page Up do, and 1 to 9 choose a candidate on the
- * page and commit up to the segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment
- * in focus shorter or longer, after which it and those after it show the
+ * pages, and 1 to 9 choose a candidate on the page and commit up to the
+ * segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment in
+ * focus shorter or longer, after which it and those after it show the
  * characters typed until Space converts them; with shift they move the focus,
  * and Ctrl+Left and Ctrl+Right move it to the first and the last segment.
  * Down and Ctrl+N commit up to the segment in focus and Enter or Ctrl+M all;
  * Backspace and Ctrl+H go back to the kana and Escape drops it all.  A
  * character typed commits and starts anew.
  *
+ * Shift+Down commits the first character, while kana are being typed too.
+ * In a conversion Delete and Ctrl+G delete the first character of the
+ * segment in focus and Shift+Delete the whole segment; Page Down commits its
+ * first character alone and Page Up its last.  A form asked for again goes
+ * on: katakana turns back to hiragana a character at a time from the end,
+ * and the letters go to capitals and to a capital first letter.
+ *
  * The keys of ATOK that have no operation here are swallowed while something
  * is composed, so that they do not reach the application; any other key with
  * Ctrl, Alt or Super commits and goes on.  Modifier keys themselves do
  * nothing.  This file binds keys to the operations of ja-engine.c and
- * nothing else, so that another way of converting replaces it alone.
+ * ja-edit.c and nothing else, so that another way of converting replaces it
+ * alone.
  */
 
 #include "ja.h"
@@ -468,11 +476,21 @@ keys_converting(
 		ja_core_next_candidate(core, 1);
 		return;
 	case IME_KEY_DOWN:
-		/* Commits up to the segment in focus; with shift, the next candidate. */
+		/* Commits up to the segment in focus; with shift, the first character. */
 		if (shift) {
-			ja_core_next_candidate(core, 1);
+			ja_core_commit_char(core, out);
 		} else {
 			ja_core_commit_focus(core, out);
+		}
+
+		return;
+	case IME_KEY_DELETE:
+		/* The first character of the segment in focus; with shift, the segment.  Held, it acts once. */
+		out->no_repeat = true;
+		if (shift) {
+			ja_core_delete_focus(core);
+		} else {
+			ja_core_delete(core);
 		}
 
 		return;
@@ -501,10 +519,18 @@ keys_converting(
 		ja_core_next_candidate(core, -1);
 		return;
 	case IME_KEY_PAGE_DOWN:
-		ja_core_next_page(core, 1);
+		/* The first character of the segment alone; with shift, no operation.  Held, it acts once. */
+		out->no_repeat = true;
+		if (!shift)
+			ja_core_commit_edge(core, false, out);
+
 		return;
 	case IME_KEY_PAGE_UP:
-		ja_core_next_page(core, -1);
+		/* The last character of the segment alone; with shift, no operation.  Held, it acts once. */
+		out->no_repeat = true;
+		if (!shift)
+			ja_core_commit_edge(core, true, out);
+
 		return;
 	case IME_KEY_LEFT:
 		/* A shorter segment; with shift, the segment before. */
@@ -606,9 +632,12 @@ keys_composing(
 
 		return;
 	case IME_KEY_DOWN:
-		/* Commits the part up to the focus, which while composing is all of it; with shift, no operation. */
-		if (!shift)
+		/* Commits the part up to the focus, which while composing is all of it; with shift, the first character. */
+		if (shift) {
+			ja_core_commit_char(core, out);
+		} else {
 			ja_core_commit(core, out);
+		}
 
 		return;
 	case IME_KEY_ENTER:

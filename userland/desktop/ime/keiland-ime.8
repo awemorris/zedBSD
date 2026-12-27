@@ -33,13 +33,16 @@ Deletes the character before the cursor.
 Delete, Ctrl+G
 Deletes the character after the cursor.
 .TP
+Shift+Down
+Commits the first character of the text.
+.TP
 Escape
 Drops the text.
 .PP
-Moving the cursor and deleting after it first end the letters that do not yet make a kana: a lone n becomes a kana, and other letters stay as typed. Shift+Down does nothing.
+Moving the cursor and deleting after it first end the letters that do not yet make a kana: a lone n becomes a kana, and other letters stay as typed.
 .SS While a conversion is shown
 .TP
-Space, Shift+Space, Ctrl+Down, Shift+Down
+Space, Shift+Space, Ctrl+Down
 Chooses the next candidate. The candidate window opens the first time another candidate is asked for. After the length of the segment in focus was changed, it converts that segment and those after it instead.
 .TP
 Up, Ctrl+Up
@@ -48,8 +51,17 @@ Chooses the candidate before.
 Henkan, Shift+Henkan
 Shows the next page of the open candidate window, or the page before. Before the window opens, they choose the next candidate or the one before.
 .TP
+Shift+Down
+Commits the first character of the segment in focus, after the segments before it. What is left of the segment is converted again when it still shows the characters typed one for one (kana in either script, and marks), and otherwise stays as shown. What is left is not learned until a candidate or a form is chosen for it again.
+.TP
+Delete, Ctrl+G
+Deletes the first character of the segment in focus, leaving the other segments converted. What is left of it is treated as by Shift+Down. Held, it acts once.
+.TP
+Shift+Delete
+Deletes the segment in focus. Held, it acts once.
+.TP
 Page Down, Page Up
-Shows the next page of candidates, or the page before.
+Commits the first character of the segment in focus, or its last, after the segments before it, and drops the rest of that segment. Held, they act once.
 .TP
 1 to 9
 Chooses a candidate on the window's page and commits the text up to the segment in focus, on the top row or the numeric keypad; holding it does not go on to the segments after. While the window is open, 0 does nothing.
@@ -80,7 +92,7 @@ Drops the text, as it does while kana are being typed.
 .PP
 A letter, or any other character typed, commits the conversion and starts a new text.
 .SS Forms
-These keys act on the whole text being typed, or on the segment in focus of a conversion.
+These keys act on the whole text being typed, or on the segment in focus of a conversion. F7 pressed again turns the last character back to hiragana, one more each time; after all of them, katakana comes back. F9 and F10 pressed again write the letters in capitals, then with a capital first letter, then as typed. A character no letters were typed for (one kept from a word) stays as it is.
 .TP
 F6, Ctrl+U
 Writes it in hiragana.

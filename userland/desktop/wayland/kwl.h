@@ -2223,6 +2223,8 @@ struct kwl_server {
 	char home_query[96];
 	unsigned home_query_length;
 	char home_preedit[96];
+	/* The byte offset in home_preedit of the input method's cursor, or -1 for none drawn. */
+	int32_t home_preedit_caret;
 	int home_selected;
 	/*
 	 * A press at the bottom edge of the desktop, which may become the swipe
@@ -3397,7 +3399,7 @@ int kwl_home_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_home_motion(struct kwl_server *server);
 int kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_home_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle);
-void kwl_home_field_input(struct kwl_server *server, const char *preedit, const char *commit, uint32_t before);
+void kwl_home_field_input(struct kwl_server *server, const char *preedit, int32_t begin, int32_t end, const char *commit, uint32_t before);
 void kwl_home_tick(struct kwl_server *server);
 int kwl_home_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_home_launched(struct kwl_server *server, int32_t *rect);
