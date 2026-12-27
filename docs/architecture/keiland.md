@@ -242,6 +242,15 @@ How a system call is carried out differs per operating system (for example
 how Wi-Fi is controlled on zedBSD, Linux and FreeBSD). That difference stays
 below libkeiland; the call's meaning does not change.
 
+### The text of a field
+
+A `KL_WINDOW_CONTROL_TEXT` or `KL_WINDOW_CONTROL_DONE` input holds at most
+`KL_WINDOW_TEXT_MAX` bytes of the field's text and is cut there.
+`kl_window_control_text` (`KL_VERSION` 129), called with the input as it is
+taken, reports the whole text, or `NULL` when it can no longer be had and the
+input is to be left alone (the Windows and Android backends keep no whole
+text and report the input's own).
+
 ### Clipboard
 
 `kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits

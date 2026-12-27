@@ -526,6 +526,16 @@ int kl_window_set_glass(struct kl_window *window, const struct kl_glass_panel *p
 #define KL_WINDOW_CONTROL_TEXT	19U
 #define KL_WINDOW_CONTROL_DONE	20U
 
+/*
+ * KL_VERSION 129: the whole text of a KL_WINDOW_CONTROL_TEXT or
+ * KL_WINDOW_CONTROL_DONE input, whose own text is cut at KL_WINDOW_TEXT_MAX.
+ * To be called with the input as it is taken; the text is the library's and
+ * stays until the next inputs are dispatched.  NULL for another kind of
+ * input, or when the text is gone (newer ones took its place) and the input
+ * is to be left alone.
+ */
+const char *kl_window_control_text(const struct kl_window *window, const struct kl_window_event *input);
+
 /* Sets a control's text and its placeholder (either may be NULL to leave it), after kl_window_set_controls. */
 int kl_window_set_control_text(struct kl_window *window, uint32_t id, const char *text, const char *placeholder);
 
