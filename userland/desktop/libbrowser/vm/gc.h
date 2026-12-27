@@ -441,6 +441,34 @@ vm_visit_values(
 
 #if VM_GC_TEST_STACK
 extern const struct vm_cell_type vm_forwarded_type;
+
+/*
+ * Tells whether a cell may be visited by its address: its type never moves,
+ * it is an atom or a string made to stay, or it is a BigInt made old
+ * (vm_heap_alloc_old), which has no mark of its own and which marking by
+ * value keeps where it is.
+ */
+static __inline int
+vm_visit_is_fixed(
+	const struct vm_heap *heap,
+	const struct vm_cell *cell)
+{
+	int young;
+
+	/* The type says it, or the collection has been here already. */
+	if (cell->type == NULL || cell->type == &vm_forwarded_type)
+		return 1;
+	if ((cell->type->flags & (VM_CELL_PRETENURE | VM_CELL_FIXED)) != 0U)
+		return 1;
+
+	/* A string says it itself. */
+	if (cell->type == &vm_string_type)
+		return (((const struct vm_string *)(const void *)cell)->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0U;
+
+	/* A young BigInt was not made to stay. */
+	young = vm_heap_is_young(heap, cell);
+	return cell->type == &vm_bigint_type && !young;
+}
 #endif
 
 /* Visits a cell that is never moved, by its address; NULL is nothing. */
@@ -450,12 +478,13 @@ vm_visit_fixed(
 	void *cell)
 {
 #if VM_GC_TEST_STACK
-	const struct vm_cell *target;
+	int fixed;
 
-	/* Only a cell whose type never moves may be visited by address. */
-	target = cell;
-	if (target != NULL && target->type != NULL && target->type != &vm_forwarded_type)
-		assert((target->type->flags & (VM_CELL_PRETENURE | VM_CELL_FIXED)) != 0U);
+	/* Only a cell that never moves may be visited by address. */
+	if (cell != NULL) {
+		fixed = vm_visit_is_fixed(visitor->heap, cell);
+		assert(fixed);
+	}
 #endif
 
 	/* Marking by value leaves the cell where it is. */

@@ -1011,7 +1011,7 @@ template_string_cell(
 
 	/*
 	 * An atom is interned in this heap, so that its pointer compares equal to every other use of it.  Any other
-	 * string is made old, as the code that holds it is: the memo keeps its address while later cells are made.
+	 * string is made to stay where it is: the memo keeps its address while later cells are made.
 	 */
 	description = &template->strings[index];
 	units = template_no_units;
@@ -1020,7 +1020,7 @@ template_string_cell(
 	if (description->atom != 0U)
 		memo->strings[index] = vm_atom_from_units(heap, units, description->length);
 	else
-		memo->strings[index] = vm_string_from_units_old(heap, units, description->length);
+		memo->strings[index] = vm_string_fixed_units(heap, units, description->length);
 
 	/* The string, or NULL when the heap is full. */
 	return memo->strings[index];
