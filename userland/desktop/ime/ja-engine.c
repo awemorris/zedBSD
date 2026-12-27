@@ -582,6 +582,7 @@ ja_core_next_page(
 		page = (page + pages - 1U) % pages;
 	}
 
+	/* Chooses the first candidate of that page. */
 	segment->selected = page * ENGINE_PAGE_SIZE;
 
 	/* Each move counts towards opening the window. */
