@@ -109,11 +109,13 @@ struct bind_session {
 
 /*
  * A top-level window's history entries as they were handed over, for the
- * document loaded in its place: a tape, which points into no heap.  Whoever
- * asked for the copy releases it.
+ * document loaded in its place: a tape, which points into no heap, and
+ * whether that window's document had an opaque origin.  Whoever asked for the
+ * copy releases it.
  */
 struct bind_history_copy {
 	struct bind_tape tape;
+	int opaque;
 };
 
 static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
@@ -1796,7 +1798,8 @@ bind_window_history_copy(
 		return status;
 	}
 
-	/* Succeeded: the caller owns the copy. */
+	/* Succeeded: the caller owns the copy, which knows whether its origin is an opaque one. */
+	made->opaque = window->opaque;
 	*copy = made;
 	return 0;
 }
@@ -1806,8 +1809,9 @@ bind_window_history_copy(
  * take the entries copied from the one it is loaded in place of (copy NULL:
  * none).  traverse is nonzero for a step of the history gone to and zero for a
  * reload.  whole is zero to take only the current entry's scroll restoration
- * mode, with no entry and no state.  An exception the prelude throws is its
- * own.  Returns 0, or ENOMEM.
+ * mode, with no entry and no state, and so is it taken when either document
+ * has an opaque origin, which is the same as no other document's.  An
+ * exception the prelude throws is its own.  Returns 0, or ENOMEM.
  */
 int
 bind_window_history_adopt(
@@ -1824,6 +1828,10 @@ bind_window_history_adopt(
 	/* A window that is gone, or has no hook yet, stays as it is. */
 	if (window->detached || window->joint_hook == NULL)
 		return 0;
+
+	/* A document of an opaque origin neither hands its entries over nor takes another's. */
+	if (copy != NULL && (copy->opaque || window->opaque))
+		whole = 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);

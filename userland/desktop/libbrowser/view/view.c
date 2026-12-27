@@ -237,10 +237,12 @@ struct view_kept {
  * What a step of the history left holds for a document loaded for it again,
  * when no page is kept for it: the entries its document held (NULL: none
  * worth handing over) and where it was scrolled, in CSS pixels, as the view's
- * scale may change meanwhile.  It lasts until the step's page is shown or the
- * step goes.
+ * scale may change meanwhile.  url is the location that document was at, which
+ * a redirect may have made another than the step's.  It lasts until the step's
+ * page is shown or the step goes.
  */
 struct view_left {
+	char *url;
 	struct bind_history_copy *copy;
 	double scroll_x;
 	double scroll_y;
@@ -7497,8 +7499,8 @@ view_left_give(
 	if (!left->valid)
 		return;
 
-	/* The same URL but for its fragment: a redirect elsewhere starts as a new document. */
-	same = view_same_location(view->history[history_index], url);
+	/* The document left was at the same URL but for its fragment (so of the same origin): one at another starts as a new document. */
+	same = view_same_location(left->url, url);
 	if (!same)
 		return;
 
@@ -7526,8 +7528,15 @@ view_left_hold(
 	/* What an earlier leaving held for the step goes. */
 	view_left_release(view, index);
 
-	/* The document's entries; without them the place alone is held. */
+	/* Where the document was; one that cannot be told apart later leaves nothing. */
+	if (page->base == NULL)
+		return;
 	left = &view->history_left[index];
+	left->url = strdup(page->base);
+	if (left->url == NULL)
+		return;
+
+	/* The document's entries; without them the place alone is held. */
 	error = bind_window_history_copy(page->window, &left->copy);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
@@ -7544,8 +7553,9 @@ view_left_release(
 	struct browser_view *view,
 	size_t index)
 {
-	/* The copy, then the record. */
+	/* The copy and the location, then the record. */
 	bind_history_copy_release(view->history_left[index].copy);
+	free(view->history_left[index].url);
 	memset(&view->history_left[index], 0, sizeof(view->history_left[index]));
 }
 
