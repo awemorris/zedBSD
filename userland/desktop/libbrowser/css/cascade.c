@@ -4393,6 +4393,7 @@ css_engine_commit(
 				}
 				*cached->style = *style;
 			} else if (transition_started && !ticked && engine->restyling != NULL) {
+				/* The style shows the same values as before, but a transition has started: the painting side has to run its clock. */
 				calls |= CASCADE_LOG_CALL_RESTYLING;
 				engine->restyling(engine->restyling_context, element, cached->style, style, 0);
 			}
