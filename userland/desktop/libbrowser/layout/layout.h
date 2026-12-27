@@ -1278,6 +1278,8 @@ struct layout_tree {
 	/* The scroll of the viewport the tree is built for (fixed boxes are placed in the viewport at that scroll); sticky.c moves them from it. */
 	layout_unit scroll_x;
 	layout_unit scroll_y;
+	/* Whether a box may stand elsewhere for another scroll that sticky.c does not move it to (one an anchor places, a fixed one that is not a block): the tree stands for its own scroll only. */
+	int scroll_apart;
 	/* A layout a script forced placed a box by its position-try-fallbacks without remembering the option; the next rendering does (position.c). */
 	int try_pending;
 	/* The placing of the boxes out of the flow: which pass it is (layout_box.placed_pass names the pass that placed a box). */

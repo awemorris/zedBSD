@@ -3224,6 +3224,7 @@ page_layout_run(
 	struct page_paint_patch patch;
 	int patched;
 	int gated;
+	int stuck;
 	int frames_moved;
 	uint32_t shape;
 
@@ -3362,6 +3363,17 @@ page_layout_run(
 		page->laid_out_transition = page->transition_generation;
 		page->laid_out_transition_frame = page->transition_frame;
 		page->laid_out_visits = page->visits_generation;
+
+		/*
+		 * The boxes that stay with the viewport go where a layout at this scroll would put them.  The display list
+		 * has them where they were, and what an observer watches moved, as it does with a new layout.
+		 */
+		stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
+		if (stuck) {
+			if (page->painted)
+				page_paint_drop(page);
+			page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
+		}
 
 		/*
 		 * The display list was made of the boxes as they were painted before some took new values, or of the documents
@@ -4391,9 +4403,11 @@ page_touch_actions_find(
 /*
  * Tells whether the layout being made would make the tree the last one is:
  * the last complete layout (moved aside as previous) was made with the same
- * engine, sheets, fonts, images, links, view transition, viewport and
- * scroll; the styles of every element are current (page_restyle_work) and
- * none came out different, and no change of the document since reaches what
+ * engine, sheets, fonts, images, links, view transition and viewport, and
+ * for the same scroll, or with no box but those the sticky pass places
+ * again for another (the caller has them placed); the styles of every
+ * element are current (page_restyle_work) and none came out different, and
+ * no change of the document since reaches what
  * a box is made of (its layout bits are all clear; a style that came out
  * different set one).  Then nothing a box is made of can be different: they
  * are the style, the element's attributes the layout reads, its state, its
@@ -4415,6 +4429,7 @@ page_layout_gate(
 {
 	const struct layout_tree *previous;
 	const struct dom_document *document;
+	int scrolled;
 
 	/* Only with the cache on and the styles made current for this layout. */
 	if (page_cache_mode() == PAGE_CACHE_OFF || !page->restyled)
@@ -4436,7 +4451,8 @@ page_layout_gate(
 	previous = &page->previous_layout;
 	if (previous->viewport_width != (layout_unit)width * LAYOUT_UNIT || previous->viewport_height != (layout_unit)height * LAYOUT_UNIT)
 		return 0;
-	if (previous->scroll_x != layout_from_px((float)page->scroll_x) || previous->scroll_y != layout_from_px((float)page->scroll_y))
+	scrolled = previous->scroll_x != layout_from_px((float)page->scroll_x) || previous->scroll_y != layout_from_px((float)page->scroll_y);
+	if (scrolled && (previous->scroll_apart || page->transition_on))
 		return 0;
 
 	/* No change of the document that reaches a box (a style that came out different set its bit), and no style that asked for a container's size that was not known. */

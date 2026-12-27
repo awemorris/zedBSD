@@ -74,6 +74,7 @@ layout_sticky_build(
 	tree->pin_count = 0;
 	tree->pin_up = NULL;
 	tree->pin_flags = 0;
+	tree->scroll_apart = 0;
 	if (tree->root == NULL)
 		return 0;
 	wb_vector_init(&found, sizeof(struct layout_box *));
@@ -382,8 +383,15 @@ sticky_collect(
 	int held;
 	int error;
 
-	if (depth > STICKY_DEPTH)
+	/* Boxes this deep are not searched, so none of them is known to stay right for another scroll. */
+	if (depth > STICKY_DEPTH) {
+		tree->scroll_apart = 1;
 		return 0;
+	}
+
+	/* Where an anchor places a box may be asked of the viewport's scroll, and the pass does not ask again. */
+	if (box->anchored)
+		tree->scroll_apart = 1;
 
 	/* A block or an inline block with the position (the lines of an inline box are not boxes to move); a fixed box in the viewport stays where the viewport is. */
 	held = 0;
@@ -404,9 +412,11 @@ sticky_collect(
 		/* Only a plain block is painted as a layer of its own. */
 		if (inside && box->kind != LAYOUT_BLOCK)
 			tree->pin_flags |= LAYOUT_PIN_ODD;
-	} else if (inside && layout_fixed_to_viewport(box)) {
+	} else if (layout_fixed_to_viewport(box)) {
 		/* A fixed box in the viewport that is not a block is not moved by the pass, and not by its parent's move either. */
-		tree->pin_flags |= LAYOUT_PIN_ODD;
+		tree->scroll_apart = 1;
+		if (inside)
+			tree->pin_flags |= LAYOUT_PIN_ODD;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (layout_reuse_frozen(tree, child))
