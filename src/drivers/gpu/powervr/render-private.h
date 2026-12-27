@@ -386,10 +386,11 @@ struct powervr_job_note {
  * ioctls, which the GPU core serializes; so does deferred, the handles
  * destroyed while work was in flight or the session isolated, still mapped
  * (render.c resource_unmake), each until its completion point is reached.
- * Closing, set by the session's own close once the firmware has cleaned it
- * up, ends that wait.  So do targets, the render
- * targets and free lists made by the first render, and abandoned, set
- * once a submission ran out of time while the core may still run it.
+ * Closing, set once the core runs none of the session's work (its close
+ * after the firmware cleaned it up, or a reset), ends that wait.  So do
+ * targets, the render targets and free lists made by the first render, and
+ * abandoned, set once a submission ran out of time while the core may
+ * still run it.
  * The program windows' spaces change under the core's lock.
  */
 struct powervr_session {
@@ -799,6 +800,14 @@ void powervr_session_firmware_discard(struct powervr_session *session);
  * reaches any more (render.c).
  */
 void powervr_resources_discard(struct powervr_session *session);
+
+/*
+ * Gives back what a session's work held, once the core runs none of it:
+ * its jobs' and transfers' memory, the Vulkan executor and the destroyed
+ * handles (render.c).  A second call finds nothing.  The core's lock is
+ * not held.
+ */
+void powervr_session_work_free(struct powervr_render *render, struct powervr_session *session);
 
 /*
  * Unmaps the destroyed handles whose work has since ended, or all of them

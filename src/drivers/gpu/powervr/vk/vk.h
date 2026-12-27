@@ -107,7 +107,7 @@ struct powervr_vk_object;
  * their kind and identity (powervr_vk_object_find); live_objects counts the payloads not yet
  * destroyed.  closing is set once the close has begun.  abandoned says a
  * submission's work did not finish in time: the core may still run it,
- * so the executor's own memory stays with the core.  timelines has bit n
+ * so the executor's own memory stays until a reset.  timelines has bit n
  * set once a queue completes jobs on timeline n (read by the job
  * operations, written by vkGetDeviceQueue2).  query_pool and query name the
  * result status query a submission's commands have begun and not yet

@@ -94,8 +94,8 @@ powervr_vk_objects_close(
 
 /*
  * Closes an executor session: every identity is removed, every payload
- * destroyed, and the executor's own memory returned (or left with the
- * core when a submission was abandoned).
+ * destroyed, and the executor's own memory returned.  The core runs none
+ * of that memory.
  */
 void
 powervr_vk_close(
