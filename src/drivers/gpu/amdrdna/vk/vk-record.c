@@ -410,7 +410,7 @@ record_hold(
 
 	if (mru != NULL) {
 		for (idx = 0U; idx < RECORD_MRU_SIZE; idx++) {
-			if (mru->id[idx] == identity && mru->obj[idx] != NULL) {
+			if (mru->id[idx] == identity && mru->obj[idx] != NULL && mru->obj[idx]->kind == kind) {
 				record->objects[record->object_count] = mru->obj[idx];
 				record->object_count++;
 				return 0;
@@ -2291,7 +2291,8 @@ record_hold_command(
 	if (identity == 0ULL)
 		return 0;
 	for (idx = 0U; idx < RECORD_MRU_SIZE; idx++) {
-		if (command->mru_id[idx] == identity && command->mru_obj[idx] != NULL)
+		object = command->mru_obj[idx];
+		if (command->mru_id[idx] == identity && object != NULL && object->kind == kind && object->published)
 			return 0;
 	}
 	object = amdrdna_vk_object_find(session, kind, identity);

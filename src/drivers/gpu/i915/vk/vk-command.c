@@ -147,7 +147,12 @@ struct i915_gfx_cmdbuf {
 	void *mru_ref[I915_GFX_MRU_SIZE];
 	uint32_t mru_ref_next;
 
-	/* 8-entry MRU lookup cache for wire object identity resolution. */
+	/*
+	 * The objects looked up last, each under its kind and identity: the
+	 * identity alone does not name an object, because objects of two
+	 * kinds may carry the same one.
+	 */
+	enum i915_vk_object_kind mru_kind[I915_GFX_MRU_SIZE];
 	uint64_t mru_id[I915_GFX_MRU_SIZE];
 	void *mru_obj[I915_GFX_MRU_SIZE];
 	uint32_t mru_next;
@@ -2543,12 +2548,13 @@ i915_lookup_mru(
 		return NULL;
 	if (cmdbuf != NULL) {
 		for (idx = 0U; idx < I915_GFX_MRU_SIZE; idx++) {
-			if (cmdbuf->mru_id[idx] == identity)
+			if (cmdbuf->mru_id[idx] == identity && cmdbuf->mru_kind[idx] == kind)
 				return cmdbuf->mru_obj[idx];
 		}
 	}
 	object = drv_i915_object_lookup(session, kind, identity);
 	if (cmdbuf != NULL && object != NULL) {
+		cmdbuf->mru_kind[cmdbuf->mru_next] = kind;
 		cmdbuf->mru_id[cmdbuf->mru_next] = identity;
 		cmdbuf->mru_obj[cmdbuf->mru_next] = object;
 		cmdbuf->mru_next = (cmdbuf->mru_next + 1U) % I915_GFX_MRU_SIZE;

@@ -158,8 +158,10 @@ drv_i915_object_table_destroy(
 /*
  * Records a live object under its identity.
  *
- * An identity the session already recorded for the same kind is
- * overwritten in place.
+ * An identity the session already recorded for the same kind names one
+ * object until it is removed: recording that object again changes nothing,
+ * and another object is refused (EEXIST), because the first one would be
+ * left without a name and nothing would free it.
  *
  * The caller holds the table's lock.
  */
@@ -174,11 +176,12 @@ i915_object_insert_unlocked(
 	unsigned index;
 	int error;
 
-	/* Overwrites the entry of a reused identity of the same session and kind. */
+	/* An identity in use keeps the object it names. */
 	table = session->vk->objects;
 	index = i915_object_find_unlocked(table, session, kind, handle);
 	if (index != I915_OBJECT_NONE) {
-		table->entries[index].object = object;
+		if (table->entries[index].object != object)
+			return EEXIST;
 		return 0;
 	}
 
@@ -327,8 +330,10 @@ i915_object_forget_unlocked(
 /*
  * Records a live object under its identity.
  *
- * An identity the session already recorded for the same kind is
- * overwritten in place.
+ * An identity the session already recorded for the same kind names one
+ * object until it is removed: recording that object again changes nothing,
+ * and another object is refused (EEXIST), because the first one would be
+ * left without a name and nothing would free it.
  */
 int
 drv_i915_object_insert(
