@@ -25,7 +25,10 @@
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
-    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, LEFT = 0, RIGHT = 1, HOME = 2;
+    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, WORD_FORWARD = 8;
+    // How Selection.modify() is asked for each move, in the order of BIND_CARET_*.
+    var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
+                 ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary']];
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
@@ -46,6 +49,8 @@
     var REGIONAL = /^[\u{1F1E6}-\u{1F1FF}]$/u;
     // The white space that runs together as it is drawn, a space as a key types it, and text of nothing but white space.
     var COLLAPSED = /^[ \t\n\r\f]$/, SPACE = /^[ \u00A0]$/, BLANK = /^[ \t\n\r\f]*$/, KEPT = /^pre|^break/, LINE = /\n/, NBSP = '\u00A0';
+    // Nothing but white space, a no-break space among it, and a character a word is made of.
+    var SPACES = /^\s*$/, WORDY = /^[\p{L}\p{N}\p{M}_]/u;
     // The most characters looked at for one character's joiners.
     var WINDOW = 64;
 
@@ -389,7 +394,61 @@
         at = [at[0], represent(host, at[0], at[1])];
       }
       if (kind === INSERT || kind === PARAGRAPH || kind === LINE_BREAK) return [at[0], at[1], at[0], at[1]];
+      if (kind === WORD_BACKWARD || kind === WORD_FORWARD) return wordDeletion(host, at[0], at[1], kind === WORD_FORWARD);
       return deletion(host, at[0], at[1], kind === FORWARD);
+    }
+    // Where a deletion by a word stops at the latest, going from a caret over the texts of its block, the first character it
+    // takes being one: before what is no text (a br, a picture, a field, what is not edited), at the block's edge, and going
+    // forward before a kept line break that only white space leads to.  White space that runs into such a thing takes the
+    // thing with it (a line break going forward excepted), and so does a word that touches a thing not edited; the stop is
+    // then taken whole.  Gives {at, taken}, or null when the word ends first, at the boundary named.
+    function wordStop(host, one, forward, to) {
+      var node = one[0], from = forward ? one[1] : one[3], passed = '', data, cut, next, i;
+      for (;;) {
+        data = DATA(node);
+        if (forward && REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {
+          cut = STRING_INDEX_OF(data, '\n', from);
+          if (cut >= 0 && passed.length + cut > from && REGEXP_TEST(SPACES, passed + STRING_SLICE(data, from, cut))) return { __proto__: null, at: [node, cut], taken: false };
+        }
+        passed += forward ? STRING_SLICE(data, from) : STRING_SLICE(data, 0, from);
+        if (to && node === to[0] && (forward ? to[1] < data.length : to[1] > 0)) return null;
+        next = adjacent(host, node, forward ? data.length : 0, forward, true);
+        if (!next || !isText(next)) break;
+        if (to && node === to[0]) return null;
+        node = next;
+        from = forward ? 0 : length(next);
+      }
+      // The character of the last text that touches what stopped the walk.
+      data = DATA(node);
+      i = forward ? clusterBefore(data, data.length) : 0;
+      if (next && (REGEXP_TEST(SPACES, passed) ? !(forward && isBreak(next)) : !isEditable(next) && REGEXP_TEST(WORDY, STRING_SLICE(data, i)))) {
+        i = index(next);
+        if (forward) return { __proto__: null, at: [PARENT(next), i + 1], taken: true };
+        // The range starts at the end of the text before the thing, so that a space left there is drawn again.
+        node = adjacent(host, PARENT(next), i, false);
+        return { __proto__: null, at: node && isText(node) ? [node, length(node)] : [PARENT(next), i], taken: true };
+      }
+      return { __proto__: null, at: [node, forward ? length(node) : 0], taken: false };
+    }
+    // Whether a boundary comes no later in the document than another.
+    function ordered(host, a, b) {
+      var range = CREATE_RANGE(OWNER(host));
+      SET_START(range, a[0], a[1]);
+      SET_END(range, b[0], b[1]);
+      return START_NODE(range) === a[0] && START_OFFSET(range) === a[1];
+    }
+    // The range a deletion by a word takes from a caret: to where Control and an arrow would move it, stopped where
+    // wordStop says.  What one character's deletion takes is taken alone where it is no part of one text (a join of lines,
+    // or a thing taken whole).
+    function wordDeletion(host, node, offset, forward) {
+      var one = deletion(host, node, offset, forward), to, t, stop;
+      if (one[0] !== one[2] || !isText(one[0]) || one[1] === one[3] || !SELECTION.modify) return one;
+      to = SELECTION.modify(g.document, node, offset, node, offset, forward ? 'forward' : 'backward', 'word', null);
+      t = to && to.focus;
+      stop = wordStop(host, one, forward, t);
+      if (stop && (stop.taken || !t || (forward ? !ordered(host, t, stop.at) : !ordered(host, stop.at, t)))) t = stop.at;
+      if (!t || !editableAt(host, t[0]) || (t[0] === node && t[1] === offset)) return one;
+      return whole(deep(forward ? [node, offset, t[0], t[1]] : [t[0], t[1], node, offset]));
     }
 
     // Whether a text's line breaks are drawn as lines (they have no width, but the lines have their height).
@@ -989,13 +1048,11 @@
       return true;
     }
 
-    // Moves the caret (or with extend the selection's focus) as an arrow, Home or End does; false when the selection is not the host's.
+    // Moves the caret (or with extend the selection's focus) as an arrow, Home or End does, alone or with Control; false when the selection is not the host's.
     function move(host, kind, extend) {
       var points = SELECTION.points(g.document);
       if (!points || !editableAt(host, points[0]) || !editableAt(host, points[2])) return false;
-      SELECTION.move(g.document, extend ? 'extend' : 'move',
-          kind === LEFT ? 'left' : kind === RIGHT ? 'right' : kind === HOME ? 'backward' : 'forward',
-          kind === LEFT || kind === RIGHT ? 'character' : 'lineboundary');
+      SELECTION.move(g.document, extend ? 'extend' : 'move', MOVES[kind][0], MOVES[kind][1]);
       return true;
     }
     // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around),

@@ -2133,7 +2133,7 @@ uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 int page_paint_candidates(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
-int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
 int page_position_at(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
 int page_view_transition(void *context, int step);

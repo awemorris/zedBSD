@@ -108,6 +108,12 @@ struct geometry_rect_member {
 	int writable;
 };
 
+/* A caret to bring into view in place of an element: the boundary point it is at. */
+struct geometry_caret {
+	struct dom_node *node;
+	uint32_t offset;
+};
+
 static int geometry_measure(struct vm_realm *realm, vm_value this_value, int part, vm_value *result);
 static int geometry_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int geometry_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
@@ -115,8 +121,9 @@ static int geometry_scroll_box(struct bind_window *window, struct dom_element *e
 static int geometry_box_with(struct bind_window *window, struct dom_element *element, struct bind_box *box, int scroll);
 static int geometry_line_rects(struct bind_window *window, struct dom_element *element, struct bind_rect *local, size_t room, struct bind_rect **parts, size_t *lines);
 static void geometry_rects_union(const struct bind_rect *parts, size_t lines, struct bind_rect *rect);
-static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
-static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align, int smooth);
+static int geometry_target(struct bind_window *window, struct dom_element *anchor, const struct geometry_caret *caret, const double *part, struct bind_box *box);
+static void geometry_painted(struct bind_box *box);
+static void geometry_reveal(struct bind_window *window, struct dom_element *element, const struct geometry_caret *caret, int block_align, int inline_align, int smooth);
 static int geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y, int relative, int smooth, double *ahead);
 static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
@@ -1449,28 +1456,49 @@ bind_scroll_into_view(
 	}
 
 	/* Succeeded: the element's scroll containers, document and frames move. */
-	geometry_reveal(window, element, block_align, inline_align, smooth);
+	geometry_reveal(window, element, NULL, block_align, inline_align, smooth);
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
  * Finds where a target is in its window's document, in CSS pixels: the anchor's border box, or the part of it that
- * starts part[0], part[1] from its top left and is part[2] by part[3] (part NULL for all of it).  Reports whether the
- * anchor has a box.
+ * starts part[0], part[1] from its top left and is part[2] by part[3] (part NULL for all of it).  With a caret, the
+ * target is the caret's line, one pixel wide, and the anchor, which holds it, only tells how it scrolls; drawn is then
+ * where the transforms paint it (geometry_painted takes it).  Reports whether the target is there to be found.
  */
 static int
 geometry_target(
 	struct bind_window *window,
 	struct dom_element *anchor,
+	const struct geometry_caret *caret,
 	const double *part,
 	struct bind_box *box)
 {
+	struct bind_rect rect;
+	struct bind_rect painted;
 	int found;
 
 	found = geometry_box(window, anchor, box);
 	if (!found)
 		return 0;
-	if (part != NULL) {
+	if (caret != NULL) {
+		if (window->host.caret_rect == NULL)
+			return 0;
+		memset(&rect, 0, sizeof(rect));
+		memset(&painted, 0, sizeof(painted));
+		found = window->host.caret_rect(window->host.context, caret->node, caret->offset, 0, &rect);
+		if (found)
+			found = window->host.caret_rect(window->host.context, caret->node, caret->offset, 1, &painted);
+		if (!found)
+			return 0;
+		box->x = rect.x;
+		box->y = rect.y;
+		box->width = 1;
+		box->height = rect.height;
+		box->drawn = painted;
+		if (box->drawn.width < 1.0)
+			box->drawn.width = 1.0;
+	} else if (part != NULL) {
 		box->x += part[0];
 		box->y += part[1];
 		box->width = part[2];
@@ -1479,16 +1507,30 @@ geometry_target(
 	return 1;
 }
 
+/* Takes a caret's painted place, which geometry_target left in drawn, for where it is. */
+static void
+geometry_painted(
+	struct bind_box *box)
+{
+	box->x = box->drawn.x;
+	box->y = box->drawn.y;
+	box->width = box->drawn.width;
+	box->height = box->drawn.height;
+}
+
 /*
  * Scrolls so that an element is in view, as scrollIntoView and focus() do: the scroll containers around it, nearest first,
  * then its document (down to the block edge; the document does not scroll sideways), then, for an element of an iframe's
  * document, the same in the document the iframe is in, for the part of the iframe's content box the element is in.  An element without a box moves nothing.
+ * With a caret, element is a box around it, and the caret is what is brought into view: the element itself may be the
+ * scroll container that moves.
  * smooth: the first scroll container that moves goes there by itself, and the ones around it are measured as if it had.
  */
 static void
 geometry_reveal(
 	struct bind_window *window,
 	struct dom_element *element,
+	const struct geometry_caret *caret,
 	int block_align,
 	int inline_align,
 	int smooth)
@@ -1534,15 +1576,23 @@ geometry_reveal(
 		ahead[1] = 0.0;
 
 		/* Nothing moves for a target without a box. */
-		if (!geometry_target(window, anchor, part, &box))
+		if (!geometry_target(window, anchor, caret, part, &box))
 			return;
 
 		/* The scroll containers around it that move it, nearest first (the root and the body scroll with the document), up to one in the top layer. */
 		escape = box.out_of_flow;
 		pinned = box.viewport_fixed;
 		reached = anchor;
-		for (walk = dom_flat_parent(&anchor->node);
-		     walk != NULL && reached->popover_open == 0;
+		walk = dom_flat_parent(&anchor->node);
+
+		/* A caret moves with its own box's scroll as well, so that box is walked first. */
+		if (caret != NULL) {
+			escape = 0;
+			reached = NULL;
+			walk = &anchor->node;
+		}
+		for (;
+		     walk != NULL && (reached == NULL || reached->popover_open == 0);
 		     walk = dom_flat_parent(walk)) {
 			if (walk->type != DOM_ELEMENT)
 				continue;
@@ -1561,8 +1611,12 @@ geometry_reveal(
 				continue;
 			if (!port.block || !port.scrolls || !geometry_scroll_box(window, scroller, &port))
 				continue;
-			if (!geometry_target(window, anchor, part, &box))
+			if (!geometry_target(window, anchor, caret, part, &box))
 				return;
+
+			/* A scroller no transform draws elsewhere sees the caret where the transforms inside it paint it. */
+			if (caret != NULL && port.drawn.x == port.x && port.drawn.y == port.y && port.drawn.width == port.width && port.drawn.height == port.height)
+				geometry_painted(&box);
 			box.x -= ahead[0];
 			box.y -= ahead[1];
 
@@ -1578,8 +1632,10 @@ geometry_reveal(
 		}
 
 		/* The document scrolls down to the block edge (not for a target fixed to the viewport, which its scroll does not move). */
-		if (!geometry_target(window, anchor, part, &box))
+		if (!geometry_target(window, anchor, caret, part, &box))
 			return;
+		if (caret != NULL)
+			geometry_painted(&box);
 		box.x -= ahead[0];
 		box.y -= ahead[1];
 		geometry_scroll(window, &scroll_x, &scroll_y);
@@ -1599,8 +1655,10 @@ geometry_reveal(
 			return;
 
 		/* Where the target is in the iframe's viewport, after its document has scrolled to show it. */
-		if (!geometry_target(window, anchor, part, &box))
+		if (!geometry_target(window, anchor, caret, part, &box))
 			return;
+		if (caret != NULL)
+			geometry_painted(&box);
 		geometry_scroll(window, &scroll_x, &scroll_y);
 		box.x -= scroll_x;
 		box.y -= scroll_y;
@@ -1625,6 +1683,7 @@ geometry_reveal(
 		part = piece;
 		anchor = frame;
 		window = parent;
+		caret = NULL;
 	}
 }
 
@@ -1634,7 +1693,48 @@ bind_scroll_focus_into_view(
 	struct bind_window *window,
 	struct dom_element *element)
 {
-	geometry_reveal(window, element, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED, 0);
+	geometry_reveal(window, element, NULL, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED, 0);
+}
+
+/* Brings the caret, the focus end of the selection, into view (bind.h). */
+void
+bind_scroll_caret_into_view(
+	struct bind_window *window)
+{
+	struct geometry_caret caret;
+	struct dom_node *start;
+	struct dom_node *end;
+	struct dom_node *walk;
+	struct bind_box box;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int backward;
+	int found;
+
+	/* A selection, and a host that says where a caret is. */
+	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+	if (!found || window->host.caret_rect == NULL)
+		return;
+	caret.node = start;
+	caret.offset = start_offset;
+	if (!backward) {
+		caret.node = end;
+		caret.offset = end_offset;
+	}
+
+	/* The first element around the focus that has a box. */
+	for (walk = caret.node; walk != NULL; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		found = geometry_box(window, (struct dom_element *)walk, &box);
+		if (found)
+			break;
+	}
+	if (walk == NULL)
+		return;
+
+	/* The scroll containers, the document and the frames move to the nearer edge. */
+	geometry_reveal(window, (struct dom_element *)walk, &caret, ALIGN_NEAREST, ALIGN_NEAREST, 0);
 }
 
 /* Reports how far the document is scrolled across (scrollX and pageXOffset). */

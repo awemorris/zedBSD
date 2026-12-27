@@ -874,8 +874,11 @@ struct bind_host {
 	 * negative number when the page cannot answer (the document is not its own), or an error number.
 	 */
 	int (*paint_candidates)(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
-	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */
-	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+	/*
+	 * The caret's rectangle at a boundary point, in the page's pixels, where the layout places it or (painted) where the
+	 * transforms of its boxes draw it; 0 when it has none.
+	 */
+	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
 	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */
 	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
@@ -1421,6 +1424,8 @@ int bind_intersection_frame_note(struct bind_window *window, unsigned which);
 #define BIND_FRAMES_CHANGED 1
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
+/* Brings the caret (the focus end of the window's selection) into view, moving to the nearest edge; nothing selected moves nothing. */
+void bind_scroll_caret_into_view(struct bind_window *window);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_lazy_pending(struct bind_window *window, size_t count);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
@@ -1652,10 +1657,18 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_EDIT_LINE_BREAK	4
 #define BIND_EDIT_CUT		5
 #define BIND_EDIT_INSERT_HTML	6
+#define BIND_EDIT_WORD_BACKWARD	7
+#define BIND_EDIT_WORD_FORWARD	8
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
 #define BIND_CARET_END		3
+#define BIND_CARET_UP		4
+#define BIND_CARET_DOWN		5
+#define BIND_CARET_WORD_LEFT	6
+#define BIND_CARET_WORD_RIGHT	7
+#define BIND_CARET_START	8
+#define BIND_CARET_FINISH	9
 
 /*
  * An editing host's edits, carried out in its window through the prelude.
