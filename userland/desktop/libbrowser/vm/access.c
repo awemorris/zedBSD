@@ -422,40 +422,6 @@ vm_property_get_as(
 }
 
 /*
- * Tells whether an object stores its properties itself: neither a Proxy nor
- * an object with a native view of its properties answers for them.
- */
-static int
-access_cache_plain(
-	const struct vm_object *object)
-{
-	/* The kind and the view are not part of the shape, so they are checked on every use. */
-	if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
-		return 0;
-
-	/* A slot of a global object may hold a value made later, which only the general read makes. */
-	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U)
-		return 0;
-	return 1;
-}
-
-/*
- * Tells whether a global object's own stored properties are what a read of
- * a string name finds: it is not a Proxy, and its native view, if any,
- * answers a name only when no stored property has it.
- */
-static int
-access_global_plain(
-	const struct vm_object *global)
-{
-	if (global->kind == VM_KIND_PROXY)
-		return 0;
-	if (global->native_operations == NULL)
-		return 1;
-	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
-}
-
-/*
  * Tells whether a global name, or the name of a property read from a global
  * object, can be cached: a string that is not empty and not an array index
  * (an index may be in the elements, which no shape names).
@@ -540,7 +506,7 @@ access_get_fill(
 	found = 0;
 	while (holder != NULL) {
 		/* A Proxy or a native view answers for itself. */
-		if (!access_cache_plain(holder))
+		if (!vm_cache_plain(holder))
 			return 0;
 		if (level <= VM_INLINE_CACHE_DEPTH_MAX)
 			chain[level] = holder;
@@ -603,7 +569,7 @@ access_string_holder(
 /*
  * Reads the own property of a global object that a property read's entry
  * (ACCESS_GET_DEPTH_GLOBAL_OWN) names, for an object of the entry's shape
- * whose stored properties are what a read finds (access_global_plain):
+ * whose stored properties are what a read finds (vm_cache_global_plain):
  * returns 1 with a data property's value, or with what a getter of a fixed
  * value gives receiver; 0 when the general read must read (a value made
  * later, or a getter that must be called).  Nothing here allocates a cell
@@ -620,7 +586,7 @@ access_get_global_own(
 	vm_value value;
 
 	/* A data property, unless its value is made later (only the general read makes it). */
-	value = object->slots[cache->slot];
+	value = *vm_cache_slot(object, cache);
 	if (cache->reserved == ACCESS_GET_GLOBAL_DATA) {
 		if (vm_value_is_lazy(value))
 			return 0;
@@ -653,7 +619,7 @@ access_get_global_fill(
 	uint32_t slot;
 
 	/* Only an object that the plain chains leave out, whose stored property is what a read of a string name finds. */
-	if (cache == NULL || access_cache_plain(object) || !access_global_plain(object) || !access_global_key(key))
+	if (cache == NULL || vm_cache_plain(object) || !vm_cache_global_plain(object) || !access_global_key(key))
 		return 0;
 
 	/* Its own property: a value made later is made by the general read, after which the next read remembers it. */
@@ -769,8 +735,12 @@ vm_get_cached(
 	uint32_t level;
 	int status;
 
-	/* Only objects have shapes, and a string's key read along String.prototype's chain; a property read at the native depth limit takes the general path to report it. */
-	if (!vm_value_is_object(base) || realm->property_depth >= ACCESS_RECURSION_MAX) {
+	/*
+	 * Only objects have shapes, and a string's key read along
+	 * String.prototype's chain.  A read the entry answers recurses
+	 * nowhere, so only a miss looks at the native depth limit.
+	 */
+	if (!vm_value_is_object(base)) {
 		object = access_string_holder(realm, base, key);
 		if (object == NULL) {
 			status = access_get_general(realm, base, key, result);
@@ -783,22 +753,22 @@ vm_get_cached(
 
 	/* The receiver of the shape the entry was made for. */
 	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0]) {
-		if (cache->depth <= VM_INLINE_CACHE_DEPTH_MAX && access_cache_plain(object)) {
+		if (cache->depth <= VM_INLINE_CACHE_DEPTH_MAX && vm_cache_plain(object)) {
 			/* Each prototype up to the one with the property is the cached one, of the cached shape. */
 			holder = object;
 			for (level = 0; level < cache->depth; level++) {
 				holder = holder->prototype;
-				if (holder != cache->objects[level] || holder->shape != cache->shapes[level + 1U] || !access_cache_plain(holder))
+				if (holder != cache->objects[level] || holder->shape != cache->shapes[level + 1U] || !vm_cache_plain(holder))
 					goto miss;
 			}
 
 			/* The value in its slot. */
-			*result = holder->slots[cache->slot];
+			*result = *vm_cache_slot(holder, cache);
 			return 0;
 		}
 
 		/* A global object's own property; what this cannot read (a value made later, a getter to call) the general read reads. */
-		if (cache->depth == ACCESS_GET_DEPTH_GLOBAL_OWN && access_global_plain(object)) {
+		if (cache->depth == ACCESS_GET_DEPTH_GLOBAL_OWN && vm_cache_global_plain(object)) {
 			if (access_get_global_own(cache, object, base, result))
 				return 0;
 			status = access_get_general(realm, base, key, result);
@@ -807,6 +777,12 @@ vm_get_cached(
 	}
 
 miss:
+	/* A property read at the native depth limit takes the general path to report it. */
+	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
+		status = access_get_general(realm, base, key, result);
+		return status;
+	}
+
 	/* A plain chain is read, and remembered, with no slot pinned. */
 	if (access_get_fill(cache, offset, object, key, result))
 		return 0;
@@ -846,8 +822,8 @@ vm_set_cached(
 	size_t mark;
 	int status;
 
-	/* Only objects have shapes; a write at the native depth limit takes the general path to report it. */
-	if (!vm_value_is_object(base) || realm->property_depth >= ACCESS_RECURSION_MAX) {
+	/* Only objects have shapes. */
+	if (!vm_value_is_object(base)) {
 		status = access_set_general(realm, base, key, value, strict);
 		return status;
 	}
@@ -859,10 +835,16 @@ vm_set_cached(
 	 * length and a typed array's elements have rules of their own.
 	 */
 	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0] &&
-	    access_cache_plain(object) && object->kind != VM_KIND_TYPED_ARRAY && (object->flags & VM_OBJECT_ARRAY) == 0U) {
-		object->slots[cache->slot] = value;
+	    vm_cache_plain(object) && object->kind != VM_KIND_TYPED_ARRAY && (object->flags & VM_OBJECT_ARRAY) == 0U) {
+		*vm_cache_slot(object, cache) = value;
 		vm_heap_barrier_value(realm->heap, &object->cell, value);
 		return 0;
+	}
+
+	/* A write at the native depth limit takes the general path to report it (a hit above recurses nowhere). */
+	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
+		status = access_set_general(realm, base, key, value, strict);
+		return status;
 	}
 
 	/* The general assignment, which may run a setter or add the property. */
@@ -878,7 +860,7 @@ vm_set_cached(
 		return status;
 
 	/* Remembers an own writable data property of an ordinary object (what is there after the write, whichever way it came). */
-	if (cache == NULL || !access_cache_plain(object) || object->kind == VM_KIND_TYPED_ARRAY ||
+	if (cache == NULL || !vm_cache_plain(object) || object->kind == VM_KIND_TYPED_ARRAY ||
 	    (object->flags & VM_OBJECT_ARRAY) != 0U || vm_value_is_array_index(key, &index))
 		return 0;
 	if (!vm_shape_find(object->shape, key, &slot, &attributes))
@@ -967,7 +949,7 @@ access_global_fill(
 	}
 
 	/* An own data property of a global object that stores its properties. */
-	if (access_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
+	if (vm_cache_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
 	    (attributes & VM_PROPERTY_ACCESSOR) == 0U && (!for_write || (attributes & VM_PROPERTY_WRITABLE) != 0U)) {
 		/* A value made later is made by the general read (a write may replace it); the next read remembers the slot. */
 		if (!for_write && vm_value_is_lazy(global->slots[slot]))
@@ -982,7 +964,7 @@ access_global_fill(
 	}
 
 	/* An own accessor of the global object, for a read: the instruction calls its getter. */
-	if (!for_write && access_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
+	if (!for_write && vm_cache_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
 	    (attributes & VM_PROPERTY_ACCESSOR) != 0U) {
 		cache->tag = offset + 1U;
 		cache->slot = slot;
@@ -1082,25 +1064,25 @@ vm_get_global_cached(
 	if (cache->tag == offset + 1U && lexicals->shape == cache->shapes[0]) {
 		if (cache->depth == 1U) {
 			/* A binding not yet declared is the general path's error. */
-			value = lexicals->slots[cache->slot];
+			value = *vm_cache_slot(lexicals, cache);
 			if (value != VM_VALUE_EMPTY) {
 				heap->ic_global_counts[0]++;
 				*result = value;
 				return 0;
 			}
-		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && access_global_plain(global) &&
-		    !vm_value_is_lazy(global->slots[cache->slot])) {
+		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && vm_cache_global_plain(global) &&
+		    !vm_value_is_lazy(*vm_cache_slot(global, cache))) {
 			/*
 			 * The entry is the code's, which every realm of the heap may run, and
 			 * another realm's global object of the same shape may still hold a
 			 * value made later in the slot: then the general read makes it.
 			 */
 			heap->ic_global_counts[0]++;
-			*result = global->slots[cache->slot];
+			*result = *vm_cache_slot(global, cache);
 			return 0;
-		} else if (cache->depth == ACCESS_GLOBAL_DEPTH_ACCESSOR && global->shape == cache->shapes[1] && access_global_plain(global)) {
+		} else if (cache->depth == ACCESS_GLOBAL_DEPTH_ACCESSOR && global->shape == cache->shapes[1] && vm_cache_global_plain(global)) {
 			heap->ic_global_counts[0]++;
-			status = access_global_getter(realm, global->slots[cache->slot], result);
+			status = access_global_getter(realm, *vm_cache_slot(global, cache), result);
 			return status;
 		}
 	}
@@ -1165,15 +1147,15 @@ vm_put_global_cached(
 	if (cache->tag == offset + 1U && lexicals->shape == cache->shapes[0]) {
 		if (cache->depth == 1U) {
 			/* A binding not yet declared is the general path's error. */
-			if (lexicals->slots[cache->slot] != VM_VALUE_EMPTY) {
+			if (*vm_cache_slot(lexicals, cache) != VM_VALUE_EMPTY) {
 				heap->ic_global_counts[0]++;
-				lexicals->slots[cache->slot] = value;
+				*vm_cache_slot(lexicals, cache) = value;
 				vm_heap_barrier_value(heap, &lexicals->cell, value);
 				return 0;
 			}
-		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && access_global_plain(global)) {
+		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && vm_cache_global_plain(global)) {
 			heap->ic_global_counts[0]++;
-			global->slots[cache->slot] = value;
+			*vm_cache_slot(global, cache) = value;
 			vm_heap_barrier_value(heap, &global->cell, value);
 			return 0;
 		}
@@ -4640,7 +4622,7 @@ access_descriptor_field(
 	holder = vm_object_of(*object);
 	while (holder != NULL) {
 		/* A Proxy, a native view or a value made later answers for itself, and so does a typed array. */
-		plain = access_cache_plain(holder);
+		plain = vm_cache_plain(holder);
 		if (!plain || holder->kind == VM_KIND_TYPED_ARRAY)
 			break;
 
@@ -5156,7 +5138,7 @@ access_set_look(
 	for (holder = object->prototype; holder != NULL; holder = holder->prototype) {
 		/* An object whose properties are not all in its storage takes the rest of the assignment. */
 		*rest = holder;
-		plain = access_cache_plain(holder);
+		plain = vm_cache_plain(holder);
 		if (!plain)
 			return ACCESS_SET_REST;
 		exotic = access_set_exotic(holder);

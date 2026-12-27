@@ -980,8 +980,33 @@ js_run_script_source(
 	vm_value *result,
 	struct js_syntax_error *error)
 {
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = js_run_script_source_covered(VM_COVER_NONE, realm, source, length, how, metadata, result, error);
+	return status;
+}
+
+/*
+ * Runs a script as js_run_script_source does, for C code that has a cover
+ * (vm/gc.h).
+ */
+int
+js_run_script_source_covered(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	vm_value metadata,
+	vm_value *result,
+	struct js_syntax_error *error)
+{
 	struct js_program program;
 	struct vm_function *function;
+	vm_value callee;
+	vm_value this_value;
+	size_t mark;
 	int status;
 
 	/* The tree. */
@@ -1000,12 +1025,18 @@ js_run_script_source(
 	function->source = metadata;
 	vm_heap_barrier_value(realm->heap, &function->object.cell, metadata);
 
-	/* The run. */
 	/* A module's top-level this is undefined; a classic script receives the global object. */
-	if ((how & JS_PARSE_MODULE) != 0U)
-		status = vm_call(realm, vm_value_cell(function), VM_VALUE_UNDEFINED, NULL, 0, result);
-	else
-		status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->shown), NULL, 0, result);
+	callee = vm_value_cell(function);
+	this_value = VM_VALUE_UNDEFINED;
+	if ((how & JS_PARSE_MODULE) == 0U)
+		this_value = vm_value_cell(realm->shown);
+
+	/* The run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &callee);
+	vm_pin_argument(realm->heap, &this_value);
+	status = vm_function_call_covered(cover, realm, &callee, &this_value, NULL, 0, result);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -1158,7 +1189,23 @@ int
 js_module_evaluate(
 	struct js_module *module)
 {
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = js_module_evaluate_covered(VM_COVER_NONE, module);
+	return status;
+}
+
+/* Evaluates a module as js_module_evaluate does, for C code that has a cover (vm/gc.h). */
+int
+js_module_evaluate_covered(
+	struct vm_cover cover,
+	struct js_module *module)
+{
+	struct vm_heap *heap;
+	vm_value callee;
 	vm_value completion;
+	size_t mark;
 	size_t index;
 	int status;
 
@@ -1173,7 +1220,15 @@ js_module_evaluate(
 	if (status != 0)
 		return status;
 	module->evaluated = 1;
-	status = vm_call(module->realm, vm_value_cell(module->function), VM_VALUE_UNDEFINED, NULL, 0, &completion);
+
+	/* The run of its body, whose completion nobody reads. */
+	heap = module->realm->heap;
+	mark = vm_pin_enter(heap);
+	callee = vm_value_cell(module->function);
+	vm_pin_argument(heap, &callee);
+	vm_pin_local(heap, &completion);
+	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, &completion);
+	vm_pin_leave(heap, mark);
 	module->eval_status = status;
 	return status;
 }

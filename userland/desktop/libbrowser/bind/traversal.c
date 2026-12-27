@@ -224,7 +224,7 @@ bind_create_tree_walker(
 	/* Detached XML Documents preserve their relevant prototype in the private snapshot. */
 	document = (struct dom_document *)receiver;
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(BIND_TREE_WALKER), &snapshot);
+		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_TREE_WALKER), &snapshot);
 		if (status != 0)
 			return status;
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);

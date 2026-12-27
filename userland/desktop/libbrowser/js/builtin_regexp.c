@@ -3102,7 +3102,7 @@ regexp_result(
 				return ENOMEM;
 			error = vm_key_from_string(realm->heap, name_string, &key);
 			if (error == 0)
-				error = vm_object_get(array, vm_value_int32((int32_t)capture), &value);
+				error = vm_object_get(realm->heap, array, vm_value_int32((int32_t)capture), &value);
 			if (error == 0)
 				error = regexp_define_group(realm, groups, key, value);
 			if (error != 0)

@@ -23187,6 +23187,45 @@ cascade_apply(
 				cascade_inherit(engine, style, parent, property);
 
 			/* An inherited length is in the parent's zoom: it is scaled to the element's own. */
+			if (parent != NULL && engine->work.zoom_rel != 1.0f) {
+				if (property == CSS_PROP_FONT_SIZE) {
+					style->font_size = cascade_font_size_limit(style->font_size * engine->work.zoom_rel,
+										   style->zoom_eff);
+				}
+				if (property == CSS_PROP_LINE_HEIGHT) {
+					if (style->line_height.unit == CSS_UNIT_PX)
+						style->line_height.value *= engine->work.zoom_rel;
+					if (style->text_target.line_height.unit == CSS_UNIT_PX)
+						style->text_target.line_height.value *= engine->work.zoom_rel;
+				}
+				if (property == CSS_PROP_TEXT_INDENT) {
+					if (style->text_indent.unit == CSS_UNIT_PX)
+						style->text_indent.value *= engine->work.zoom_rel;
+					if (style->text_target.text_indent.unit == CSS_UNIT_PX)
+						style->text_target.text_indent.value *= engine->work.zoom_rel;
+				}
+				if (property == CSS_PROP_LETTER_SPACING) {
+					if (style->letter_spacing.unit == CSS_UNIT_PX)
+						style->letter_spacing.value *= engine->work.zoom_rel;
+					if (style->text_target.letter_spacing.unit == CSS_UNIT_PX)
+						style->text_target.letter_spacing.value *= engine->work.zoom_rel;
+				}
+				if (property == CSS_PROP_WORD_SPACING) {
+					if (style->word_spacing.unit == CSS_UNIT_PX)
+						style->word_spacing.value *= engine->work.zoom_rel;
+					if (style->text_target.word_spacing.unit == CSS_UNIT_PX)
+						style->text_target.word_spacing.value *= engine->work.zoom_rel;
+				}
+				if (property == CSS_PROP_TEXT_UNDERLINE_OFFSET &&
+				    style->text_underline_offset.unit == CSS_UNIT_PX)
+					style->text_underline_offset.value *= engine->work.zoom_rel;
+				if (property == CSS_PROP_TAB_SIZE && style->tab_size.unit == CSS_UNIT_PX)
+					style->tab_size.value *= engine->work.zoom_rel;
+				if (property == CSS_PROP_BORDER_SPACING_X)
+					style->border_spacing[0] *= engine->work.zoom_rel;
+				if (property == CSS_PROP_BORDER_SPACING_Y)
+					style->border_spacing[1] *= engine->work.zoom_rel;
+			}
 			if (parent != NULL && engine->work.zoom_rel != 1.0f && value->kind == CSS_VALUE_INHERIT) {
 				if (property == CSS_PROP_WIDTH && style->width.unit == CSS_UNIT_PX)
 					style->width.value *= engine->work.zoom_rel;
@@ -23808,8 +23847,14 @@ cascade_apply(
 		span = 0;
 		name = NULL;
 		if (value->kind == CSS_VALUE_GRID_LINE) {
-			line = (int)value->number;
+			line = value->integer;
+			if (line > 10000000)
+				line = 10000000;
+			else if (line < -10000000)
+				line = -10000000;
 			span = value->keyword;
+			if (span > 10000000)
+				span = 10000000;
 			name = value->ident;
 		}
 

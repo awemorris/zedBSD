@@ -73,6 +73,7 @@ static int block_needs(struct layout_tree *tree, struct layout_box *box, layout_
 static int block_width_known(const struct layout_tree *tree, const struct layout_box *box);
 static void block_band(const struct layout_tree *tree, const struct layout_box *box, layout_unit top, layout_unit bottom, layout_unit containing_width, struct block_room *room);
 static int block_beside_floats(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *top);
+static layout_unit block_clamp_unit(int64_t value);
 static layout_unit block_frame(const struct layout_box *box);
 static int block_is_fieldset(const struct layout_box *box);
 static int block_is_legend(const struct layout_box *box);
@@ -1013,8 +1014,8 @@ block_intrinsic(
 		used = least;
 	if (width.unit == CSS_UNIT_FIT_CONTENT) {
 		layout_box_model(box, containing_width);
-		room = beside - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
-		    box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
+		room = block_clamp_unit((int64_t)beside - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] -
+		    box->border[CSS_LEFT] - box->padding[CSS_LEFT] - box->padding[CSS_RIGHT] - box->border[CSS_RIGHT]);
 		used = room;
 		if (used > most)
 			used = most;
@@ -1083,8 +1084,8 @@ block_limit_intrinsic(
 		used = least;
 	layout_box_model(box, containing_width);
 	if (minimum.unit == CSS_UNIT_FIT_CONTENT) {
-		room = beside - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
-		    box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
+		room = block_clamp_unit((int64_t)beside - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] -
+		    box->border[CSS_LEFT] - box->padding[CSS_LEFT] - box->padding[CSS_RIGHT] - box->border[CSS_RIGHT]);
 		used = room;
 		if (used > most)
 			used = most;
@@ -1404,7 +1405,8 @@ layout_auto_margins(
 	across = layout_logical_across(box);
 	if (across)
 		return;
-	room = containing_width - box->margin[CSS_LEFT] - box->width - block_frame(box) - box->margin[CSS_RIGHT];
+	room = block_clamp_unit((int64_t)containing_width - box->margin[CSS_LEFT] - box->width - block_frame(box) -
+	    box->margin[CSS_RIGHT]);
 	if (room < 0) {
 		room = 0;
 		left_auto = 0;
@@ -1437,7 +1439,8 @@ layout_auto_margins(
 	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID))
 		rtl = 0;
 	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow) {
-		box->margin[CSS_LEFT] = containing_width - box->width - block_frame(box) - box->margin[CSS_RIGHT];
+		box->margin[CSS_LEFT] = block_clamp_unit((int64_t)containing_width - box->width - block_frame(box) -
+		    box->margin[CSS_RIGHT]);
 		return;
 	}
 
@@ -1864,7 +1867,7 @@ block_width(
 		width = layout_stretch_width(box, room);
 	} else if (box->style->width.unit == CSS_UNIT_AUTO ||
 	    (cyclic && (css_length_relative(&box->style->width) || box->style->width.unit == CSS_UNIT_STRETCH))) {
-		width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
+		width = block_clamp_unit((int64_t)room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame);
 	} else {
 		width = block_resolve(&box->style->width, containing_width) - sizing;
 	}
@@ -1894,6 +1897,21 @@ block_width(
 
 	/* Auto margins share what is left. */
 	layout_auto_margins(box, room);
+}
+
+/* Holds a 64-bit block coordinate or size within the 32-bit layout_unit range. */
+static layout_unit
+block_clamp_unit(
+	int64_t value)
+{
+	/* Values past the 32-bit range stay at the nearest end. */
+	if (value > INT32_MAX)
+		return INT32_MAX;
+	if (value < INT32_MIN)
+		return INT32_MIN;
+
+	/* Reports the value within layout_unit range. */
+	return (layout_unit)value;
 }
 
 /* Reports the width of a box's borders and paddings. */

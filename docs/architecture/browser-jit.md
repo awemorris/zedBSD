@@ -134,6 +134,8 @@ names that begin with `js.jit.`.
 | `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
 | `vm/jit/baseline-control.c` | Templates of moves, constants, jumps and the loop head. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
+| `vm/jit/baseline-property.c` | Templates of named property and global instructions. |
+| `vm/jit/property.c`, `property.h` | The short C functions those templates call: what the instruction's inline cache answers, else its cached read or write. |
 | `vm/jit/masm.c`, `masm.h` | The macro assembler's part that is the same on every machine: buffer, labels, fixups, call sites. |
 | `vm/jit/masm-x86_64.c`, `masm-arm64.c`, `masm-riscv64.c` | Instruction encoding and register assignment of each machine. |
 | `vm/jit/abi.h` | `VM_JIT_ABI`, the calling convention between C and machine code, and what a C function that machine code calls may take and give. |
@@ -396,10 +398,34 @@ Nothing in `baseline*.c` is specific to a machine.
 
 Templates exist for moves, constant loads, jumps, the loop head, the
 arithmetic, bit, comparison and increment operators, negation, numeric
-conversion, equality, `!` and the nullish test. Property, element,
-environment, call and object instructions call their functions.
+conversion, equality, `!`, the nullish test, and named property and global
+instructions (`get_prop`, `put_prop`, `get_global`, `get_global_typeof`,
+`put_global`). Element, environment, call and object instructions call their
+functions.
 
-A template has a **fast path** in line and a **cold path** after the unit's
+The templates of named properties and globals do not check the inline cache
+in machine code: each calls a short C function (`property.c`) with the
+instruction's cache entry, whose table is made once and never moves while the
+unit lives, so its address is an immediate of the code. The function answers
+what the entry names: a data property of an object, array, function or
+promise, up to two prototypes above it; a string's `length`; a write into an
+own slot; a declared global lexical; and a data property of the global
+object. Such an answer allocates, collects, throws and runs no script (its
+only call is the write barrier), and every other case runs the instruction's
+cached read or write, which may do all of those. The checks are those of the
+interpreter's hit paths in `access.c`, through the same helpers
+(`vm_cache_plain`, `vm_cache_global_plain`, `vm_cache_slot` in
+`vm/internal.h`), so the layout of an object stays in one place and machine
+code has no write barrier. Inline checks would add a few hundred bytes at
+every such instruction; the call adds little code, and a hit on an own
+property takes about a third of the instructions that the instruction's own
+function takes.
+
+The counters `js.ic.global.*` count what the instructions' own functions saw
+(the interpreter, and the cached read or write a short function falls back
+to); a hit that a short function answers is not counted.
+
+Every other template has a **fast path** in line and a **cold path** after the unit's
 instructions. The rules (the comment at the top of `baseline.h`):
 
 - The fast path handles a subset of what the interpreter loop finishes

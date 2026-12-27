@@ -673,38 +673,44 @@ vm_pin_grow(
 /*
  * Commits as many entries of the table of pins again when more than half of
  * them are in use, where that may still fail: then the table stays as it is.
+ *
+ * Returns 0, or ENOMEM when more than half are in use and the table does not
+ * grow.  It never collects.
  */
-void
-heap_pins_ready(
-	struct heap_space *space)
+int
+vm_pin_ready(
+	struct vm_heap *heap)
 {
+	struct heap_space *space;
 	struct vm_heap_head *head;
 	size_t offset;
 	int fail;
 	int error;
 
 	/* Half of it does for the functions that are entered until this is asked again, as a rule. */
+	space = heap_space_of(heap);
 	head = &space->head;
 	if (head->pin_count <= head->pin_committed / 2U)
-		return;
+		return 0;
 
 	/* The whole table is there. */
 	if (head->pin_committed >= ROOT_PINS_MAX)
-		return;
+		return ENOMEM;
 
 	/* A request a test has fail does not reach the system. */
 	fail = heap_fail_now(space);
 	if (fail)
-		return;
+		return ENOMEM;
 
 	/* The entries after those committed. */
 	offset = head->pin_committed * sizeof(struct vm_pin_entry);
 	error = wb_os_commit(head->pins, offset, offset);
 	if (error != 0)
-		return;
+		return ENOMEM;
 
-	/* The stack may grow to twice its height. */
+	/* Succeeded: the stack may grow to twice its height. */
 	head->pin_committed *= 2U;
+	return 0;
 }
 
 /*

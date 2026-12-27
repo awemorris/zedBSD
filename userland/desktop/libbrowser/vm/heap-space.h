@@ -74,11 +74,17 @@
 /* Fixed cells that nothing reaches are kept, for the last collection was not to free them. */
 #define HEAP_DUE_BODY		0x4U
 
+/* A cell was refused where nothing may collect. */
+#define HEAP_DUE_SHORT		0x8U
+
 /* What there was no memory for after the old cells had been collected for it: a cell that is not large, and so none at all. */
 #define HEAP_SHORT_SMALL	0x1U
 
 /* A large one, beside which a small one may find a place. */
 #define HEAP_SHORT_LARGE	0x2U
+
+/* One of any size that the limit refused, whatever memory there is. */
+#define HEAP_SHORT_LIMIT	0x4U
 
 /* heap_tenure_take: for a cell a copy moves there, which may use the spare chunks and never fails. */
 #define HEAP_TAKE_SPARE		0x1U
@@ -119,7 +125,7 @@ struct heap_config {
 	size_t large_bytes;
 	/* The least use at which the old cells are collected. */
 	size_t old_floor_bytes;
-	/* The use past which the heap asks for less, and somewhat above which it refuses. */
+	/* The bytes of cells past which the heap asks for less, and an eighth above which it refuses: only a copy goes past that, once, by the young cells there are. */
 	size_t limit_bytes;
 	unsigned tenure_age;
 };
@@ -128,9 +134,22 @@ struct heap_config {
  * What the heap asks of its user, each with context.
  *
  * One that is NULL is not asked.  roots visits the roots that are in no table
- * of the heap.  due says whether a collection is wanted at the next place that
- * may free fixed cells.  pressure drops caches, and reports whether it dropped
- * any.  may_release reports whether fixed cells may be freed now.
+ * of the heap.
+ *
+ * due says whether a collection is wanted at the next place that may free fixed
+ * cells.  raise is 1 when due of the space has a reason, which may be said again
+ * and again, and 0 when the last one is gone.  It comes from an allocation of any
+ * kind, and from the end of a collection, which is not over yet: it does nothing
+ * but note it.
+ *
+ * pressure drops caches, and reports whether it dropped any.  It comes from an
+ * allocation, or right after a collection.  Nothing collects during it; it makes
+ * no cell unless it has to, and has to do without, for a heap that is past its
+ * limit makes none.
+ *
+ * may_release reports whether the next place where the engine looks
+ * (heap_due_look) may free fixed cells, as far as the functions that run now
+ * tell; without it the heap does not count on that.
  */
 struct heap_hooks {
 	void *context;
@@ -342,8 +361,10 @@ struct heap_space {
 	size_t large_used;
 	size_t fixed_used;
 	size_t external_used;
-	/* The use at which the old cells are collected next, and at which the limit is looked at next. */
+	/* The use at which the old cells are collected next, and what it was when that was set. */
 	size_t soft;
+	uint64_t soft_from;
+	/* The bytes of cells at which the limit is looked at next. */
 	size_t limit_next;
 
 	/* The roots: the slots of vm_pin_global, the functions of vm_root_add, and the most pins there were. */
@@ -383,8 +404,9 @@ struct heap_space {
 	/* How often the nursery was closed and not opened again (vm_nursery_close). */
 	unsigned closed;
 	int collecting;
-	/* The allocations since the last copy modes.move asked for. */
+	/* The allocations since the last copy modes.move asked for, and the places since modes.bodies last asked for a collection. */
 	unsigned move_count;
+	unsigned place_count;
 
 	/*
 	 * The bytes of the young cells that a collection of the old ones
@@ -398,8 +420,10 @@ struct heap_space {
 	size_t copy_wait;
 	/*
 	 * For which cells collecting the old ones for want of memory did not
-	 * help (HEAP_SHORT_), and the bytes made or asked for since: until
-	 * they are a fair part of the heap it is not done again for these.
+	 * help (HEAP_SHORT_), and the bytes made since, and asked for in vain,
+	 * which count for the small cells alone: until they are a fair part of
+	 * the heap it is not done again for these.  The others have one more,
+	 * whenever they ask for it (short_again), after each that was due.
 	 * Who learns that there is memory again (hooks.pressure) sets the
 	 * first to 0; a collection does so only when it made a fair part of
 	 * the heap free, and clears the bit of the small cells alone when it
@@ -407,6 +431,8 @@ struct heap_space {
 	 */
 	unsigned short_of;
 	uint64_t short_since;
+	uint64_t short_asked;
+	int short_again;
 	/* When the last collection of the old cells ended, later by what the checks have taken since, and how long it took, in nanoseconds: large cells may ask for another by them. */
 	uint64_t old_ended;
 	uint64_t old_took;
@@ -428,12 +454,16 @@ _Static_assert(sizeof(void *) != 8U || sizeof(struct heap_large) % 16U == 0U, "a
 int heap_space_create(struct heap_space *space, const struct heap_config *config, const struct heap_hooks *hooks);
 void heap_space_destroy(struct heap_space *space);
 void heap_modes_read(struct heap_modes *modes, struct heap_config *config);
-void heap_external(struct heap_space *space, ptrdiff_t bytes);
 void heap_due_raise(struct heap_space *space, unsigned reason);
 void heap_due_clear(struct heap_space *space, unsigned reasons);
+int heap_due_look(const struct heap_space *space, int release);
+void heap_place_count(struct heap_space *space);
 void heap_collect(struct heap_space *space, int old, int release);
 void heap_turn_end(struct heap_space *space, int release, int64_t wait_us);
 void heap_soft_set(struct heap_space *space);
+int heap_held_worth(const struct heap_space *space);
+void heap_size_look(struct heap_space *space);
+int heap_limit_allows(const struct heap_space *space, size_t bytes);
 void heap_short_raise(struct heap_space *space);
 int heap_is_forbidden(void);
 
@@ -481,7 +511,6 @@ int heap_root_create(struct heap_space *space);
 void heap_root_destroy(struct heap_space *space);
 void heap_roots_visit(struct vm_visitor *visitor);
 void heap_remember_cell(struct heap_space *space, struct vm_cell *cell);
-void heap_pins_ready(struct heap_space *space);
 int heap_list_push(struct heap_space *space, struct heap_list *list, void *item);
 int heap_list_room(struct heap_space *space, struct heap_list *list, size_t more);
 int heap_list_need(struct heap_space *space, struct heap_list *list, size_t more);

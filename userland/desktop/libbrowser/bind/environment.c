@@ -1415,6 +1415,7 @@ bind_environment_attribute_mutation(
 	/* A meta element whose pragma changed gives it again. */
 	if (window != NULL && ns == DOM_NS_NONE && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_META) &&
 	    (vm_string_equal_ascii(name, "http-equiv") || vm_string_equal_ascii(name, "content"))) {
+		element->node.flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 		status = bind_csp_meta(window, element);
 		if (status != 0)
 			return status;
@@ -1737,7 +1738,7 @@ environment_install_navigator(
 	key = vm_key_from_ascii(realm->heap, "constructor");
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	found = vm_object_get_own(prototype, key, &property);
+	found = vm_object_get_own(realm->heap, prototype, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (found == 0)
@@ -4553,7 +4554,7 @@ environment_install_mark_fields(
 			return ENOMEM;
 
 		/* Read the genuine accessor object without replacing its native getter identity. */
-		found = vm_object_get_own(prototype, key, &property);
+		found = vm_object_get_own(realm->heap, prototype, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -4574,7 +4575,7 @@ environment_install_mark_fields(
 		return ENOMEM;
 
 	/* Preserve the serializer installed from the actual native interface table. */
-	found = vm_object_get_own(prototype, key, &property);
+	found = vm_object_get_own(realm->heap, prototype, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 
@@ -11519,7 +11520,7 @@ environment_performance_enumerate(
 			return ENOMEM;
 
 		/* The just-installed method must exist as an own prototype property. */
-		found = vm_object_get_own(prototype, key, &property);
+		found = vm_object_get_own(realm->heap, prototype, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -11568,7 +11569,7 @@ environment_install_performance_observer(
 		return ENOMEM;
 
 	/* Window interface installation already published this exact real constructor. */
-	found = vm_object_get_own(prototype, key, &property);
+	found = vm_object_get_own(realm->heap, prototype, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 

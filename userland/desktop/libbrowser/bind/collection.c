@@ -1538,7 +1538,7 @@ collection_create(
 	/* XML nodes retain the original interface prototypes independently of any live view. */
 	document = root->document;
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(index), &snapshot);
+		status = vm_object_get(heap, document->binding_prototypes, vm_value_int32(index), &snapshot);
 		if (status != 0)
 			goto cleanup;
 		if (snapshot == VM_VALUE_UNDEFINED) {
@@ -2398,6 +2398,7 @@ collection_named(
 /* Real own expandos and prototype properties hide legacy names without invoking getters. */
 int
 bind_legacy_name_visible(
+	struct vm_heap *heap,
 	struct vm_object *object,
 	vm_value key)
 {
@@ -2414,7 +2415,7 @@ bind_legacy_name_visible(
 	for (prototype = object->prototype;
 	     prototype != NULL;
 	     prototype = prototype->prototype) {
-		found = vm_object_get_own(prototype, key, &property);
+		found = vm_object_get_own(heap, prototype, key, &property);
 		if (found < 0)
 			return found;
 		if (found != 0)
@@ -2456,7 +2457,7 @@ collection_get_own(
 	is_string = vm_value_is_string(key);
 	if (!is_string)
 		return 0;
-	visible = bind_legacy_name_visible(object, key);
+	visible = bind_legacy_name_visible(state->root->document->heap, object, key);
 	if (visible <= 0)
 		return visible;
 
@@ -2501,7 +2502,7 @@ collection_name_key(
 	status = vm_key_from_string(heap, name, &key);
 	if (status != 0)
 		return status;
-	visible = bind_legacy_name_visible(object, key);
+	visible = bind_legacy_name_visible(heap, object, key);
 	if (visible < 0)
 		return -visible;
 	if (!visible)
@@ -3307,7 +3308,7 @@ collection_radio_cached(
 
 	/* Returns the existing cached RadioNodeList when present. */
 	found = VM_VALUE_UNDEFINED;
-	status = vm_object_get(cache, vm_value_cell(roots[1]), &found);
+	status = vm_object_get(heap, cache, vm_value_cell(roots[1]), &found);
 	if (status != 0)
 		goto cleanup;
 	if (vm_value_is_object(found)) {
@@ -3383,7 +3384,7 @@ collection_named_cached(
 
 	/* The list kept for the name, when it is of this document. */
 	found = VM_VALUE_UNDEFINED;
-	status = vm_object_get(*lists, key, &found);
+	status = vm_object_get(heap, *lists, key, &found);
 	if (status != 0)
 		goto cleanup;
 	if (vm_value_is_object(found)) {

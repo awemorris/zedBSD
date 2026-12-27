@@ -101,6 +101,7 @@ static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
 static int box_details_style(struct css_engine *css, struct dom_element *element, const struct css_style *given, struct css_style **out);
 static int box_details_summary(struct layout_tree *tree, struct dom_element *element, struct layout_box *box, struct layout_box **out);
+static int box_optgroup_label(struct layout_tree *tree, struct dom_element *element, struct layout_box *box);
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
@@ -3123,6 +3124,9 @@ box_build_element(
 		error = box_details_summary(tree, element, box, &summary);
 		if (error != 0)
 			goto done;
+		error = box_optgroup_label(tree, element, box);
+		if (error != 0)
+			goto done;
 	}
 	started = 0;
 	if (tree->construct_profile)
@@ -3740,6 +3744,95 @@ box_details_summary(
 	if (summary->next == NULL)
 		box->last_child = summary;
 	*out = summary;
+	return 0;
+}
+
+/*
+ * Gives an HTML optgroup element outside a select its label row before its
+ * children (after ::before): an anonymous block carrying the label attribute's
+ * text, with the option-row padding and minimum block size even when empty.
+ */
+static int
+box_optgroup_label(
+	struct layout_tree *tree,
+	struct dom_element *element,
+	struct layout_box *box)
+{
+	struct css_style style;
+	struct wb_units text;
+	struct layout_box *label;
+	struct layout_box *text_box;
+	uint16_t *units;
+	int error;
+
+	/* Only an HTML optgroup that generates a box of its own. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OPTGROUP)
+		return 0;
+
+	/* Reads the label attribute into a temporary UTF-16 buffer. */
+	wb_units_init(&text);
+	error = dom_optgroup_label(element, &text);
+	if (error != 0) {
+		wb_units_release(&text);
+		return error;
+	}
+
+	/* Builds an anonymous block inheriting the optgroup's font and color. */
+	box_anonymous_style(box->style, &style);
+	style.zoom_eff = box->style->zoom_eff;
+	style.display = CSS_DISPLAY_BLOCK;
+	style.white_space = CSS_WHITE_SPACE_NOWRAP;
+	style.min_height.unit = CSS_UNIT_PX;
+	style.min_height.value = 1.2f * box->style->font_size;
+	style.padding[CSS_LEFT].unit = CSS_UNIT_PX;
+	style.padding[CSS_LEFT].value = 2.0f * box->style->zoom_eff;
+	style.padding[CSS_RIGHT].unit = CSS_UNIT_PX;
+	style.padding[CSS_RIGHT].value = 2.0f * box->style->zoom_eff;
+	style.padding[CSS_BOTTOM].unit = CSS_UNIT_PX;
+	style.padding[CSS_BOTTOM].value = 1.0f * box->style->zoom_eff;
+	label = box_new(tree, LAYOUT_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
+	if (label == NULL) {
+		wb_units_release(&text);
+		return ENOMEM;
+	}
+
+	/* Places the label's text inside the anonymous block when non-empty. */
+	if (text.length > 0U) {
+		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
+		if (units == NULL) {
+			wb_units_release(&text);
+			return ENOMEM;
+		}
+		memcpy(units, text.data, text.length * sizeof(uint16_t));
+		text_box = box_new(tree, LAYOUT_TEXT, NULL, &style, LAYOUT_WRITABLE_NO);
+		if (text_box == NULL) {
+			wb_units_release(&text);
+			return ENOMEM;
+		}
+		text_box->text = units;
+		text_box->text_length = text.length;
+		box_append(label, text_box);
+		error = box_fix_children(tree, label);
+		if (error != 0) {
+			wb_units_release(&text);
+			return error;
+		}
+	}
+	wb_units_release(&text);
+
+	/* Inserts the label row first, after any ::before pseudo-element box. */
+	label->parent = box;
+	if (box->first_child != NULL && box->first_child->pseudo == CSS_PSEUDO_ELEMENT_BEFORE) {
+		label->next = box->first_child->next;
+		box->first_child->next = label;
+	} else {
+		label->next = box->first_child;
+		box->first_child = label;
+	}
+	if (label->next == NULL)
+		box->last_child = label;
+
+	/* Succeeded: the optgroup's label row is in place. */
 	return 0;
 }
 
@@ -8101,6 +8194,7 @@ box_static_line(
 	layout_unit along;
 	layout_unit along_solid;
 	layout_unit edge;
+	layout_unit limit;
 	layout_unit pos;
 	layout_unit dx;
 	layout_unit dy;
@@ -8226,6 +8320,21 @@ box_static_line(
 		}
 		if (found != SIZE_MAX)
 			walk->line = found;
+	}
+
+	/*
+	 * An inline-level box after content that already overflowed a wrappable
+	 * line has no room left on that line and begins on the next line.
+	 */
+	if (found != SIZE_MAX && !broke && inline_level &&
+	    block->style->white_space != CSS_WHITE_SPACE_PRE &&
+	    block->style->white_space != CSS_WHITE_SPACE_NOWRAP) {
+		line = &block->lines[found];
+		limit = block->vertical_inline == 0 ? block->width : block->height;
+		if (!rtl && line->left + along > limit)
+			broke = 1;
+		else if (rtl && (line->left < 0 || (box_line_right(line, block, &edge) && edge > limit)))
+			broke = 1;
 	}
 
 	/*

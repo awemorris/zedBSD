@@ -24,10 +24,13 @@
 
 /*
  * Calls a function, or constructs with it, with the elements of an array as
- * its arguments.
+ * its arguments, for C code with a cover or none (vm/gc.h); name is the
+ * function that calls.
  */
 int
-vm_function_call_array(
+vm_function_call_array_from(
+	struct vm_cover cover,
+	const char *name,
 	struct vm_realm *realm,
 	const vm_value *function,
 	const vm_value *this_value,
@@ -38,7 +41,7 @@ vm_function_call_array(
 	int status;
 
 	/* The array is one the engine made: its elements are read directly. */
-	status = vm_call_array(realm, *function, *this_value, *array, construct, result);
+	status = vm_call_array_from(cover, name, realm, *function, *this_value, *array, construct, result);
 	if (status != 0)
 		return status;
 

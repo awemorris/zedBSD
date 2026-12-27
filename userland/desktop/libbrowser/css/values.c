@@ -78,6 +78,7 @@ enum values_shorthand {
 	SHORT_BACKGROUND,
 	SHORT_BACKGROUND_POSITION,
 	SHORT_BACKGROUND_SIZE,
+	SHORT_WEBKIT_BACKGROUND_SIZE,
 	SHORT_FONT,
 	SHORT_FONT_VARIANT,
 	SHORT_TEXT_DECORATION,
@@ -574,7 +575,7 @@ static const struct values_name values_names[] = {
 	{ "background", SHORT_BACKGROUND },
 	{ "background-position", SHORT_BACKGROUND_POSITION },
 	{ "background-size", SHORT_BACKGROUND_SIZE },
-	{ "-webkit-background-size", SHORT_BACKGROUND_SIZE },
+	{ "-webkit-background-size", SHORT_WEBKIT_BACKGROUND_SIZE },
 	{ "mask-image", CSS_PROP_MASK_IMAGE },
 	{ "-webkit-mask-image", CSS_PROP_MASK_IMAGE },
 	{ "mask-repeat", CSS_PROP_MASK_REPEAT },
@@ -2018,7 +2019,7 @@ static int values_object_position(struct css_parse *parse, int first_property, c
 static int values_size_side(struct css_parse *parse, const struct values_part *part, struct css_value *value);
 static int values_size_parts(struct css_parse *parse, const struct values_part *parts, size_t count, struct css_value *width, struct css_value *height);
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
-static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, int duplicate_single, struct css_declaration *out, size_t *made);
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_mask_property(int property);
@@ -2615,7 +2616,9 @@ css_parse_property(
 	case SHORT_BACKGROUND_POSITION:
 		return values_background_position(parse, tokens, count, out, out_count);
 	case SHORT_BACKGROUND_SIZE:
-		return values_background_size(parse, tokens, count, out, out_count);
+		return values_background_size(parse, tokens, count, 0, out, out_count);
+	case SHORT_WEBKIT_BACKGROUND_SIZE:
+		return values_background_size(parse, tokens, count, 1, out, out_count);
 	case SHORT_MASK:
 		return values_mask(parse, tokens, count, out, out_count);
 	case SHORT_MASK_POSITION:
@@ -10221,12 +10224,13 @@ values_single(
 				return error;
 
 			/*
-			 * outline-offset, column-width and border-spacing are lengths alone: a calculation with a percentage is
-			 * no value of theirs.
+			 * border-*-width, outline-width, outline-offset, column-width and border-spacing are lengths alone:
+			 * a calculation with a percentage is no value of theirs.
 			 */
 			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH ||
 			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y ||
 			     property == CSS_PROP_CONTAIN_INTRINSIC_WIDTH || property == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT ||
+			     (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH) ||
 			     (property >= CSS_PROP_SCROLL_MARGIN_TOP && property <= CSS_PROP_SCROLL_MARGIN_LEFT)) &&
 			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
 				return EINVAL;
@@ -11083,6 +11087,8 @@ values_families(
 	const char *generic;
 	size_t index;
 	int quoted;
+	int parts;
+	int first_generic;
 	int face;
 	int error;
 
@@ -11093,12 +11099,18 @@ values_families(
 	value->family_generics = 0;
 	value->family_face = CSS_FAMILY_SERIF;
 	quoted = 0;
+	parts = 0;
+	first_generic = 0;
 	face = -1;
 	wb_units_init(&name);
 	index = 0;
 	while (index <= count) {
 		/* A comma or the end finishes the name gathered. */
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
+			if (parts == 0) {
+				wb_units_release(&name);
+				return EINVAL;
+			}
 			while (name.length > 0 && name.data[name.length - 1U] == ' ')
 				name.length--;
 
@@ -11131,14 +11143,46 @@ values_families(
 			/* The next name starts empty. */
 			wb_units_clear(&name);
 			quoted = 0;
+			parts = 0;
+			first_generic = 0;
 			index++;
 			continue;
 		}
 
-		/* Identifiers and strings make the name; whitespace between words is one space. */
-		if (tokens[index].type == CSS_TOKEN_STRING)
+		/* A quoted family name stands alone; unquoted identifiers cannot follow a generic family keyword. */
+		if (tokens[index].type == CSS_TOKEN_STRING) {
+			if (parts != 0) {
+				wb_units_release(&name);
+				return EINVAL;
+			}
 			quoted = 1;
-		if (tokens[index].type == CSS_TOKEN_IDENT || tokens[index].type == CSS_TOKEN_STRING) {
+			parts = 1;
+			error = wb_units_append(&name, tokens[index].text, tokens[index].length);
+			if (error != 0) {
+				wb_units_release(&name);
+				return ENOMEM;
+			}
+		} else if (tokens[index].type == CSS_TOKEN_IDENT) {
+			if (quoted || first_generic) {
+				wb_units_release(&name);
+				return EINVAL;
+			}
+			if (parts == 0 &&
+			    (css_ident_equal(&tokens[index], "serif") ||
+			     css_ident_equal(&tokens[index], "sans-serif") ||
+			     css_ident_equal(&tokens[index], "monospace") ||
+			     css_ident_equal(&tokens[index], "cursive") ||
+			     css_ident_equal(&tokens[index], "fantasy") ||
+			     css_ident_equal(&tokens[index], "system-ui") ||
+			     css_ident_equal(&tokens[index], "ui-serif") ||
+			     css_ident_equal(&tokens[index], "ui-sans-serif") ||
+			     css_ident_equal(&tokens[index], "ui-monospace") ||
+			     css_ident_equal(&tokens[index], "ui-rounded") ||
+			     css_ident_equal(&tokens[index], "math") ||
+			     css_ident_equal(&tokens[index], "emoji") ||
+			     css_ident_equal(&tokens[index], "fangsong")))
+				first_generic = 1;
+			parts++;
 			error = wb_units_append(&name, tokens[index].text, tokens[index].length);
 			if (error != 0) {
 				wb_units_release(&name);
@@ -11841,14 +11885,30 @@ values_rgb_function(
 	double channels[4];
 	size_t index;
 	size_t used;
+	size_t commas;
+	size_t slashes;
 	int made;
 	int type;
+	int has_none;
 	double value;
 
 	/* Reads up to four numeric arguments, separated by commas, spaces or a slash. */
 	made = 0;
+	commas = 0;
+	slashes = 0;
+	has_none = 0;
 	channels[3] = 1.0;
 	for (index = 0; index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN; index++) {
+		/* Modern syntax allows the missing-component keyword none, which resolves to zero. */
+		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none")) {
+			if (made >= 4)
+				return EINVAL;
+			channels[made] = 0.0;
+			made++;
+			has_none = 1;
+			continue;
+		}
+
 		/* A math function stands for the number or the percentage it makes. */
 		type = tokens[index].type;
 		value = tokens[index].number;
@@ -11883,15 +11943,23 @@ values_rgb_function(
 		}
 
 		/* Separators are skipped. */
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_COMMA)
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
-		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/')
+		if (tokens[index].type == CSS_TOKEN_COMMA) {
+			commas++;
 			continue;
+		}
+		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			slashes++;
+			continue;
+		}
 		return EINVAL;
 	}
 
-	/* Three channels are needed. */
+	/* Three channels are needed; none is valid only in modern space-separated syntax. */
 	if (made < 3)
+		return EINVAL;
+	if (has_none && (commas != 0U || slashes != (made == 4 ? 1U : 0U)))
 		return EINVAL;
 
 	/* Clamps and packs the channels. */
@@ -11942,12 +12010,14 @@ values_hsl_function(
 	size_t commas;
 	size_t slashes;
 	int awaiting;
+	int has_none;
 
 	/* The legacy form has commas; the modern form uses spaces and a slash. */
 	made = 0;
 	commas = 0;
 	slashes = 0;
 	awaiting = 0;
+	has_none = 0;
 	for (index = 0; index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN; index++) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
@@ -11988,6 +12058,16 @@ values_hsl_function(
 			awaiting = 0;
 			continue;
 		}
+		/* Modern syntax allows the missing-component keyword none, which resolves to zero. */
+		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none")) {
+			memset(&parts[made], 0, sizeof(parts[made]));
+			parts[made].type = CSS_TOKEN_NUMBER;
+			parts[made].number = 0.0;
+			made++;
+			awaiting = 0;
+			has_none = 1;
+			continue;
+		}
 		if (tokens[index].type != CSS_TOKEN_NUMBER &&
 		    tokens[index].type != CSS_TOKEN_PERCENTAGE &&
 		    tokens[index].type != CSS_TOKEN_DIMENSION)
@@ -11995,7 +12075,8 @@ values_hsl_function(
 		parts[made++] = tokens[index];
 		awaiting = 0;
 	}
-	if (made < 3 || awaiting || (commas != 0 && (slashes != 0 || commas != made - 1)) ||
+	if (made < 3 || awaiting || (has_none && commas != 0U) ||
+	    (commas != 0 && (slashes != 0 || commas != made - 1)) ||
 	    (commas == 0 && slashes != (made == 4 ? 1U : 0U)))
 		return EINVAL;
 
@@ -12360,6 +12441,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, value);
 		return;
 	case SHORT_BACKGROUND_SIZE:
+	case SHORT_WEBKIT_BACKGROUND_SIZE:
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_HEIGHT, value);
 		return;
@@ -14771,8 +14853,10 @@ values_background_pair_entry(
 	if (found == 0 || found > 2)
 		return EINVAL;
 
-	/* The two sides. */
+	/* The two sides; legacy -webkit-background-size duplicates a single length or percentage to both axes. */
 	error = values_size_parts(parse, places, found, first, second);
+	if (error == 0 && size == 2 && found == 1 && first->kind != CSS_VALUE_KEYWORD)
+		*second = *first;
 	return error;
 }
 
@@ -14865,11 +14949,12 @@ values_background_size(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
+	int duplicate_single,
 	struct css_declaration *out,
 	size_t *made)
 {
 	/* The two sides, for each layer. */
-	return values_background_pairs(parse, tokens, count, 1, CSS_PROP_BACKGROUND_SIZE_WIDTH, CSS_PROP_BACKGROUND_SIZE_HEIGHT, out, made);
+	return values_background_pairs(parse, tokens, count, duplicate_single ? 2 : 1, CSS_PROP_BACKGROUND_SIZE_WIDTH, CSS_PROP_BACKGROUND_SIZE_HEIGHT, out, made);
 }
 
 /*
@@ -21660,7 +21745,12 @@ values_grid_line(
 			error = values_calc(parse, CSS_PROP_ORDER, tokens + index, used, &calculated);
 			if (error != 0 || calculated.kind != CSS_VALUE_NUMBER)
 				return EINVAL;
-			number = calculated.number > 10000.0f ? 10000 : calculated.number < -10000.0f ? -10000 : (int)floorf(calculated.number + 0.5f);
+			if (calculated.number >= 2147483520.0f)
+				number = 2147483647;
+			else if (calculated.number <= -2147483520.0f)
+				number = -2147483647;
+			else
+				number = (int)floorf(calculated.number + 0.5f);
 			from_calc = 1;
 			has_number = 1;
 			index += used - 1U;
@@ -21668,8 +21758,10 @@ values_grid_line(
 			/* One integer other than zero. */
 			if (has_number || !tokens[index].integer || tokens[index].number == 0)
 				return EINVAL;
-			if (tokens[index].number > 10000 || tokens[index].number < -10000)
-				number = tokens[index].number > 0 ? 10000 : -10000;
+			if (tokens[index].number > 2147483647.0)
+				number = 2147483647;
+			else if (tokens[index].number < -2147483647.0)
+				number = -2147483647;
 			else
 				number = (int)tokens[index].number;
 			has_number = 1;
@@ -21698,6 +21790,7 @@ values_grid_line(
 	} else {
 		if (from_calc && number == 0)
 			return EINVAL;
+		value->integer = number;
 		value->number = (float)number;
 	}
 
