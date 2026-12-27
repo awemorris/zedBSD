@@ -175,8 +175,21 @@ sh_signals_for_interactive(
 	shell_mode(SIGTERM, SIG_IGN);
 
 	/* With job control, the terminal cannot stop the shell. */
-	if (!job_control)
-		return;
+	if (job_control)
+		sh_signals_for_job_control();
+}
+
+/*
+ * Ignores the stops that come from the terminal, in a shell whose job
+ * control starts: it gives the terminal to its jobs and takes it back from
+ * the background.  A signal with a trap keeps it, and the commands the shell
+ * runs get the signals at their default.
+ */
+void
+sh_signals_for_job_control(
+	void)
+{
+	/* Each stop signal of the terminal. */
 	shell_mode(SIGTSTP, SIG_IGN);
 	shell_mode(SIGTTIN, SIG_IGN);
 	shell_mode(SIGTTOU, SIG_IGN);

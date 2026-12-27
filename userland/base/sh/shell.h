@@ -500,6 +500,7 @@ int sh_trap_signal_number(const char *);
 const char *sh_trap_signal_name(int);
 void sh_trap_run_exit(void);
 void sh_signals_for_interactive(int);
+void sh_signals_for_job_control(void);
 void sh_signals_for_child(int, int);
 int sh_trap_ignored(int);
 int sh_trap_any_set(void);

@@ -165,6 +165,26 @@ passed = session.wait_for(b"third-42", mark, 5.0) and passed
 report("a shell in the background does not take the terminal", passed, session)
 session.close()
 
+# A shell that starts job control late is not stopped by its own terminal: it
+# keeps the trap it had, and its commands get the stops at their default.
+with open("stops.py", "w") as stream:
+    stream.write("import signal\n"
+                 "stops = [signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU]\n"
+                 "print('default-%d' % sum(signal.getsignal(s) == signal.SIG_DFL for s in stops))\n")
+session = Session()
+mark = session.send(b"PS1='inner> ' " + shell.encode() + b" -i &\n")
+session.wait_for(b"ready> ", mark)
+mark = session.send(b"fg\n")
+session.wait_for(b"inner> ", mark)
+session.send(b"trap 'echo caught-$((40+2))' TSTP; set -m\n")
+mark = session.send(b"/usr/bin/python3 -I stops.py\n")
+passed = session.wait_for(b"default-3", mark, 5.0)
+mark = session.send(b"/bin/true; X=1 /bin/true; kill -TSTP $$; echo second-$((40+2))\n")
+passed = session.wait_for(b"second-42", mark, 5.0) and passed
+passed = b"caught-42" in session.seen[mark:] and b"Stopped" not in session.seen and passed
+report("job control started late", passed, session)
+session.close()
+
 # A read that fails ends the shell, which says why.
 if os.path.exists("fails"):
     os.rename("fails", "fails.old")
