@@ -394,7 +394,10 @@ struct browser_view {
 	int navigation_scripted;
 	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
 	int navigation_revalidate;
+	/* Whether the navigation being started loads the page shown again (the new page takes its scroll), and the load in flight's. */
+	int navigation_reload;
 	int pending_step;
+	int pending_reload;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
 	/*
@@ -657,6 +660,7 @@ static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(const struct browser_view *view, int step, size_t history_index);
+static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
 static void view_page_adopt(struct browser_view *view, struct page *page);
 static void view_page_visible(struct browser_view *view, struct page *page);
@@ -1401,8 +1405,10 @@ browser_view_go(
 
 	/* Loads the destination without publishing its history index before success; a reload asks the server again. */
 	view->navigation_revalidate = steps == 0;
+	view->navigation_reload = steps == 0;
 	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL, NULL);
 	view->navigation_revalidate = 0;
+	view->navigation_reload = 0;
 	if (error != 0)
 		return error;
 
@@ -7338,8 +7344,9 @@ view_open_page(
 		return error;
 	}
 
-	/* The entries around the document in the history, for its scripts. */
+	/* The entries around the document in the history, for its scripts, and on a reload the place of the page shown. */
 	view_history_give(view, loaded, step, history_index);
+	view_restore_give(view, loaded, view->navigation_reload, path);
 
 	/* The location. */
 	loaded->navigation_type = view_navigation_type(view, step, history_index);
@@ -7371,6 +7378,54 @@ view_navigation_type(
 
 	/* Any other load is a navigation. */
 	return "navigate";
+}
+
+/*
+ * Gives a page about to load the place a reload leaves the page shown at
+ * (reload nonzero, and url the page shown's location but for its fragment),
+ * and the mode its history entry restores the scroll in.  The place is put
+ * back by the page itself (page_scroll_restore), before its load is heard.
+ */
+static void
+view_restore_give(
+	struct browser_view *view,
+	struct page *page,
+	int reload,
+	const char *url)
+{
+	size_t length;
+	size_t shown_length;
+	int differs;
+	int manual;
+	int error;
+
+	/* Only a reload of a document shown at a location (a PDF's viewer keeps its own place). */
+	if (!reload || view->page == NULL || view->path == NULL)
+		return;
+	if (view->page->document->pdf_fragment != NULL)
+		return;
+
+	/* The same URL but for its fragment: a redirect elsewhere starts at its own top. */
+	shown_length = strcspn(view->path, "#");
+	length = strcspn(url, "#");
+	if (length != shown_length)
+		return;
+	differs = strncmp(view->path, url, length);
+	if (differs != 0)
+		return;
+
+	/* A document that restores the scroll by hand says so for the new one too (page_scroll_restore then leaves it alone). */
+	manual = bind_window_history_manual(view->page->window);
+	if (manual) {
+		error = bind_window_history_set_manual(page->window);
+		if (error != 0 && view->callbacks.script_error != NULL)
+			view->callbacks.script_error(view->callbacks.context, view, error);
+	}
+
+	/* The place, in the device pixels of the view's scale, which the new page has too. */
+	page->restore_x = view->page->scroll_x;
+	page->restore_y = view->page->scroll_y;
+	page->restore_pending = 1;
 }
 
 /*
@@ -7498,6 +7553,12 @@ view_show_page(
 		if (error != 0 && view->callbacks.script_error != NULL)
 			view->callbacks.script_error(view->callbacks.context, view, error);
 		(void)view_history_take(view);
+	}
+
+	/* A reload still waiting for its document to grow goes where the page left is now (the person may have moved it meanwhile). */
+	if (page->restore_pending && view->page != NULL) {
+		page->restore_x = view->page->scroll_x;
+		page->restore_y = view->page->scroll_y;
 	}
 
 	/*
@@ -7712,6 +7773,7 @@ view_start_request(
 	view->pending_path = copy;
 	view->pending_step = step;
 	view->pending_index = history_index;
+	view->pending_reload = view->navigation_reload;
 	if (view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STARTED, path, 0, "");
 	return 0;
@@ -8324,6 +8386,10 @@ view_commit_document(
 		if (pdf == NULL)
 			error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		view_history_give(view, page, step, history_index);
+
+		/* A PDF's viewer reads its own fragment, so only a document takes the place of a reload. */
+		if (pdf == NULL)
+			view_restore_give(view, page, view->pending_reload, url);
 		if (error == 0) {
 			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
 			    view_navigation_type(view, step, history_index));
@@ -8936,6 +9002,7 @@ view_prefetch_page(
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
 		view_history_give(view, page, view->pending_step, view->pending_index);
+		view_restore_give(view, page, view->pending_reload, url);
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		if (error == 0)
 			view_navigation_timing(view, page, url, mime, mime_length, length);
@@ -9848,6 +9915,10 @@ view_update_content(
 	/* No page has nothing to lay out. */
 	if (view->page == NULL)
 		return 0;
+
+	/* A reload whose load still waits goes back to its place once its document reaches that far. */
+	if (view->page->restore_pending)
+		(void)page_scroll_restore(view->page, 0);
 
 	/* A scroll a script asked for that nobody took yet (the page was loading) is the view's now. */
 	if (view->page->scroll_requested)
@@ -11516,8 +11587,10 @@ view_script_navigation_of(
 		view->navigation_scripted = scripted;
 		view->navigation_rules = rules;
 		view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
+		view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
 		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started, post);
 		view->navigation_revalidate = 0;
+		view->navigation_reload = 0;
 		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
 		wb_buffer_release(&referrer);
