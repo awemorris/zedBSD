@@ -1457,11 +1457,7 @@ spread_protocol_next(
 	roots[2] = vm_value_as_cell(result);
 
 	/* Its done. */
-	key = vm_key_from_ascii(realm->heap, "done");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(realm->heap, VM_COMMON_KEY_DONE);
 
 	/* The done getter can run script and trigger collection. */
 	status = vm_get(realm, result, key, &flag);
@@ -1472,11 +1468,7 @@ spread_protocol_next(
 		goto cleanup;
 
 	/* Its value. */
-	key = vm_key_from_ascii(realm->heap, "value");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	key = vm_common_key(realm->heap, VM_COMMON_KEY_VALUE);
 
 	/* The value getter runs only for a nonterminal result. */
 	status = vm_get(realm, result, key, value);
