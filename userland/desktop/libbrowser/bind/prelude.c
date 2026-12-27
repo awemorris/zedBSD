@@ -2371,10 +2371,7 @@ prelude_caret_rect(
 	memset(&rect, 0, sizeof(rect));
 	if (!window->host.caret_rect(window->host.context, node, (uint32_t)offset, &rect))
 		return 0;
-	scroll_x = 0.0;
-	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	part[0] = rect.x - scroll_x;
 	part[1] = rect.y - scroll_y;
 	part[2] = rect.height;
@@ -2521,10 +2518,7 @@ prelude_text_rects(
 	}
 
 	/* The page's places less the scroll. */
-	scroll_x = 0.0;
-	scroll_y = 0.0;
-	if (window->host.scroll != NULL)
-		window->host.scroll(window->host.context, &scroll_x, &scroll_y);
+	bind_window_scroll(window, &scroll_x, &scroll_y);
 	for (index = 0; index < found; index++) {
 		parts[index * 4U] = vm_value_number(rects[index].x - scroll_x);
 		parts[index * 4U + 1U] = vm_value_number(rects[index].y - scroll_y);
