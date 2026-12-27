@@ -2692,7 +2692,6 @@ void css_engine_set_control_check(struct css_engine *engine, int (*check)(void *
 int css_engine_control_validity(struct css_engine *engine, struct dom_element *element);
 void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
-int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 /*
  * An engine holds each sheet added to it (css_engine_add_parsed, css_engine_add_layered) until it goes, so its adder may let its
