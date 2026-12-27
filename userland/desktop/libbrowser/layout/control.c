@@ -244,10 +244,15 @@ layout_control_measure(
 		return 0;
 	}
 
-	/* A text field is size characters wide and one line tall. */
+	/* A text field is size characters wide and one line tall (swapped in vertical writing modes). */
 	count = control_number(element, "size", CONTROL_SIZE_DEFAULT);
-	box->natural_width = (layout_unit)count * average + extra;
-	box->natural_height = line;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		box->natural_width = line;
+		box->natural_height = (layout_unit)count * average + extra;
+	} else {
+		box->natural_width = (layout_unit)count * average + extra;
+		box->natural_height = line;
+	}
 	box->control_baseline = ascent;
 	box->has_baseline = 1;
 

@@ -367,6 +367,8 @@ static int inline_clone_edges(const struct inline_piece *pieces, size_t at, int 
 static int inline_clone_own(const struct inline_piece *pieces, size_t at, const struct layout_box *node, int edge);
 static int inline_fragment_in(const struct layout_fragment *fragment, const struct layout_box *box);
 static void inline_place_edges(struct layout_line *line, size_t count, int reordered);
+static int inline_bidi_terminator(uint32_t code_point);
+static int inline_fragment_et(const struct layout_fragment *fragment);
 static int inline_bidi_class(uint32_t code_point);
 static const struct layout_box *inline_isolate_of(const struct layout_box *box, int edge, int *depth);
 static int inline_isolates(const struct layout_box *box);
@@ -5228,6 +5230,58 @@ inline_arabic_letter(uint32_t code_point)
 	    (code_point >= 0x1ED00U && code_point <= 0x1ED4FU) || (code_point >= 0x1EE00U && code_point <= 0x1EEFFU);
 }
 
+/* Tells whether a code point has bidirectional class European Number Terminator (ET). */
+static int
+inline_bidi_terminator(
+	uint32_t code_point)
+{
+	/* ASCII and Latin-1 terminators including currency, degree, and plus-minus. */
+	if (code_point == '#' || code_point == '$' || code_point == '%' ||
+	    code_point == 0xA2U || code_point == 0xA3U || code_point == 0xA4U ||
+	    code_point == 0xA5U || code_point == 0xB0U || code_point == 0xB1U)
+		return 1;
+
+	/* Arabic and regional percent and currency terminators. */
+	if (code_point == 0x0609U || code_point == 0x060AU || code_point == 0x066AU ||
+	    code_point == 0x09F2U || code_point == 0x09F3U || code_point == 0x0AF1U ||
+	    code_point == 0x0BF9U || code_point == 0x0E3FU || code_point == 0x17DBU)
+		return 1;
+
+	/* Per-mille, primes, currency symbols, estimated sign, and compatibility forms. */
+	if ((code_point >= 0x2030U && code_point <= 0x2034U) ||
+	    (code_point >= 0x20A0U && code_point <= 0x20CFU) ||
+	    code_point == 0x212EU || code_point == 0x2212U ||
+	    code_point == 0xFE5FU || code_point == 0xFE69U || code_point == 0xFE6AU ||
+	    code_point == 0xFF03U || code_point == 0xFF04U || code_point == 0xFF05U ||
+	    code_point == 0xFFE0U || code_point == 0xFFE1U || code_point == 0xFFE5U ||
+	    code_point == 0xFFE6U)
+		return 1;
+
+	/* Not a European number terminator. */
+	return 0;
+}
+
+/* Tells whether a text fragment consists solely of European number terminators. */
+static int
+inline_fragment_et(
+	const struct layout_fragment *fragment)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+
+	if (fragment->edge != 0 || fragment->text == NULL || fragment->length == 0)
+		return 0;
+	for (offset = 0; offset < fragment->length; offset += used) {
+		used = wb_utf16_decode(fragment->text + offset, fragment->length - offset, &code_point);
+		if (!inline_bidi_terminator(code_point))
+			return 0;
+	}
+
+	/* Every code point in the fragment is a terminator. */
+	return 1;
+}
+
 /* The bidirectional class of a code point; what no range holds is left-to-right. */
 static int
 inline_bidi_class(uint32_t code_point)
@@ -5363,9 +5417,7 @@ inline_cut_class(
 		return class;
 	separator = code_point == ',' || code_point == '.' || code_point == ':' || code_point == '/' || code_point == '+' ||
 	    code_point == '-' || code_point == 0x060CU;
-	terminator = code_point == '#' || code_point == '$' || code_point == '%' || code_point == 0xB0U || code_point == 0xA2U ||
-	    code_point == 0xA3U || code_point == 0xA5U || (code_point >= 0x2030U && code_point <= 0x2034U) ||
-	    (code_point >= 0x20A0U && code_point <= 0x20CFU);
+	terminator = inline_bidi_terminator(code_point);
 	if (!separator && !terminator)
 		return class;
 	if (terminator && before == INLINE_BIDI_NUMBER)
@@ -5847,6 +5899,39 @@ inline_resolve(
 		for (index = from; index < to; index++) {
 			if (depth[index] == d && line->fragments[index].edge == 0)
 				kind[index] = owner->style->direction == CSS_DIRECTION_RTL ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
+		}
+	}
+
+	/* European number terminators adjacent to European numbers become European numbers (rule W5). */
+	for (index = from; index < to; index = next) {
+		next = index + 1U;
+		if (depth[index] != d || kind[index] != INLINE_BIDI_NEUTRAL || !inline_fragment_et(&line->fragments[index]))
+			continue;
+		while (next < to && depth[next] == d &&
+		    (line->fragments[next].edge != 0 || (kind[next] == INLINE_BIDI_NEUTRAL && inline_fragment_et(&line->fragments[next]))))
+			next++;
+		strong = 0;
+		for (dir = (int)index - 1; dir >= (int)from; dir--) {
+			if (depth[dir] != d || line->fragments[dir].edge != 0)
+				continue;
+			if (kind[dir] == INLINE_BIDI_NUMBER)
+				strong = 1;
+			break;
+		}
+		if (!strong) {
+			for (dir = (int)next; dir < (int)to; dir++) {
+				if (depth[dir] != d || line->fragments[dir].edge != 0)
+					continue;
+				if (kind[dir] == INLINE_BIDI_NUMBER)
+					strong = 1;
+				break;
+			}
+		}
+		if (strong) {
+			for (dir = (int)index; dir < (int)next; dir++) {
+				if (depth[dir] == d && line->fragments[dir].edge == 0)
+					kind[dir] = INLINE_BIDI_NUMBER;
+			}
 		}
 	}
 

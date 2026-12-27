@@ -378,6 +378,13 @@ bounds_lines(
 			if (box->vertical_inline) {
 				x = left + line->y;
 				y = top + line->left + fragment->x + shift;
+				if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
+					piece = fragment->box;
+					bounds_add(rect, found, x + piece->margin[CSS_LEFT], y + piece->margin[CSS_TOP],
+					    piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT],
+					    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
+					continue;
+				}
 				bounds_add(rect, found, x, y, line->height, length);
 				continue;
 			}
@@ -684,7 +691,6 @@ bounds_empty_place(
 	size_t *count)
 {
 	const struct layout_box *holder;
-	const struct layout_box *walk;
 	const struct layout_box *up;
 	const struct layout_line *line;
 	const struct layout_line *at_line;
@@ -699,7 +705,6 @@ bounds_empty_place(
 	layout_unit above;
 	layout_unit left;
 	layout_unit top;
-	layout_unit edge;
 	layout_unit start;
 	size_t first;
 	size_t last;
@@ -774,7 +779,7 @@ bounds_empty_place(
 		else if (last == holder->line_count)
 			last = index;
 	}
-	if (at != NULL && (size_t)(at_line - holder->lines) < first && (first < holder->line_count || !holder->vertical_inline))
+	if (at != NULL && (size_t)(at_line - holder->lines) < first)
 		at = NULL;
 	if (after != NULL && ((size_t)(after_line - holder->lines) < first || (last < holder->line_count && (size_t)(after_line - holder->lines) > last))) {
 		after = NULL;
@@ -818,18 +823,22 @@ bounds_empty_place(
 		return;
 	}
 
-	/* With no line in a vertical block: the content's top left, past the left floats beside that top. */
+	/* With no vertical line from the forced break before it on: the next empty line's block-start and inline-start corner. */
 	if (at == NULL) {
 		rect.x = left;
-		rect.y = top;
-		for (walk = holder->first_child; walk != NULL; walk = bounds_after(walk, holder, 1)) {
-			if (walk->floating != CSS_FLOAT_LEFT || walk->y - walk->margin[CSS_TOP] > top ||
-			    walk->y + walk->border[CSS_TOP] + walk->padding[CSS_TOP] + walk->height + walk->padding[CSS_BOTTOM] + walk->border[CSS_BOTTOM] + walk->margin[CSS_BOTTOM] <= top)
-				continue;
-			edge = walk->x + walk->border[CSS_LEFT] + walk->padding[CSS_LEFT] + walk->width + walk->padding[CSS_RIGHT] + walk->border[CSS_RIGHT] + walk->margin[CSS_RIGHT];
-			if (edge > rect.x)
-				rect.x = edge;
+		if (holder->line_count != 0) {
+			line = &holder->lines[holder->line_count - 1U];
+			if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL)
+				rect.x = left + line->y;
+			else
+				rect.x = left + line->y + line->height;
+		} else if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
+			rect.x = left + holder->width;
 		}
+		rect.y = top;
+		if ((holder->style->direction == CSS_DIRECTION_RTL) !=
+		    (holder->style->writing_mode == CSS_WRITING_VERTICAL_LR && holder->style->writing_sideways != 0))
+			rect.y = top + holder->height;
 		bounds_list(rects, max, count, &rect);
 		return;
 	}
@@ -879,7 +888,9 @@ bounds_empty_place(
 			at = &at_line->fragments[item];
 			right = !rtl;
 		} else {
-			if (end && after_line == at_line && solid && bounds_shared(box, after->box, holder) >= bounds_shared(box, at->box, holder)) {
+			if (end && after_line == at_line && solid &&
+			    !(after->edge == 1 && (after->box->style->direction == CSS_DIRECTION_RTL) != ((after->level & 1) != 0)) &&
+			    bounds_shared(box, after->box, holder) >= bounds_shared(box, at->box, holder)) {
 				at = after;
 				end = 0;
 			}
@@ -1847,6 +1858,12 @@ bounds_line_walk(
 				if (box->vertical_inline) {
 					x = left + line->y;
 					y = top + line->left + fragment->x + shift;
+					if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
+						bounds_add(&rect, &found, x + fragment->box->margin[CSS_LEFT], y + fragment->box->margin[CSS_TOP],
+						    fragment->box->border[CSS_LEFT] + fragment->box->padding[CSS_LEFT] + fragment->box->width + fragment->box->padding[CSS_RIGHT] + fragment->box->border[CSS_RIGHT],
+						    fragment->box->border[CSS_TOP] + fragment->box->padding[CSS_TOP] + fragment->box->height + fragment->box->padding[CSS_BOTTOM] + fragment->box->border[CSS_BOTTOM]);
+						continue;
+					}
 					bounds_add(&rect, &found, x, y, line->height, length);
 					continue;
 				}

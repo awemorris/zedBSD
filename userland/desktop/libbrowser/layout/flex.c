@@ -4439,6 +4439,10 @@ flex_auto_minimum(
 		return 0;
 	child = item->box;
 
+	/* Size containment gives a zero content-based minimum size, ignoring contain-intrinsic-size. */
+	if (!child->replaced && (layout_containment(child) & 1U) != 0)
+		return 0;
+
 	/* A row line without a definite size does not flex (a column's minimums always hold). */
 	measuring_only = row && available < 0;
 
