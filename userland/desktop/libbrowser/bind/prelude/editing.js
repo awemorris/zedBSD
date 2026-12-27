@@ -49,6 +49,8 @@
     var REGIONAL = /^[\u{1F1E6}-\u{1F1FF}]$/u;
     // The white space that runs together as it is drawn, a space as a key types it, and text of nothing but white space.
     var COLLAPSED = /^[ \t\n\r\f]$/, SPACE = /^[ \u00A0]$/, BLANK = /^[ \t\n\r\f]*$/, KEPT = /^pre|^break/, LINE = /\n/, NBSP = '\u00A0';
+    // Nothing but white space, a no-break space among it.
+    var SPACES = /^\s*$/;
     // The most characters looked at for one character's joiners.
     var WINDOW = 64;
 
@@ -395,14 +397,53 @@
       if (kind === WORD_BACKWARD || kind === WORD_FORWARD) return wordDeletion(host, at[0], at[1], kind === WORD_FORWARD);
       return deletion(host, at[0], at[1], kind === FORWARD);
     }
-    // The range a deletion by a word takes from a caret: to where Control and an arrow would move it.  What one character's
-    // deletion takes is taken alone where it is no part of one text (a join of lines, or a thing taken whole).
+    // Where a deletion by a word stops at the latest, going from a caret over the texts of its block, the first character it
+    // takes being one: before what is no text (a br, a picture, a field, what is not edited), at the block's edge, and going
+    // forward before a kept line break that only white space leads to.  White space that runs into such a thing takes the
+    // thing with it (a line break going forward excepted), and the stop is then taken whole.  Gives {at, taken}, or null
+    // when the word ends first, in the text of the boundary named.
+    function wordStop(host, one, forward, to) {
+      var node = one[0], from = forward ? one[1] : one[3], passed = '', data, cut, next, i;
+      for (;;) {
+        data = DATA(node);
+        if (forward && REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {
+          cut = STRING_INDEX_OF(data, '\n', from);
+          if (cut >= 0 && passed.length + cut > from && REGEXP_TEST(SPACES, passed + STRING_SLICE(data, from, cut))) return { __proto__: null, at: [node, cut], taken: false };
+        }
+        passed += forward ? STRING_SLICE(data, from) : STRING_SLICE(data, 0, from);
+        if (to && node === to[0]) return null;
+        next = adjacent(host, node, forward ? data.length : 0, forward, true);
+        if (!next || !isText(next)) break;
+        node = next;
+        from = forward ? 0 : length(next);
+      }
+      if (next && REGEXP_TEST(SPACES, passed) && !(forward && isBreak(next))) {
+        i = index(next);
+        if (forward) return { __proto__: null, at: [PARENT(next), i + 1], taken: true };
+        // The range starts at the end of the text before the thing, so that a space left there is drawn again.
+        node = adjacent(host, PARENT(next), i, false);
+        return { __proto__: null, at: node && isText(node) ? [node, length(node)] : [PARENT(next), i], taken: true };
+      }
+      return { __proto__: null, at: [node, forward ? length(node) : 0], taken: false };
+    }
+    // Whether a boundary comes no later in the document than another.
+    function ordered(host, a, b) {
+      var range = CREATE_RANGE(OWNER(host));
+      SET_START(range, a[0], a[1]);
+      SET_END(range, b[0], b[1]);
+      return START_NODE(range) === a[0] && START_OFFSET(range) === a[1];
+    }
+    // The range a deletion by a word takes from a caret: to where Control and an arrow would move it, stopped where
+    // wordStop says.  What one character's deletion takes is taken alone where it is no part of one text (a join of lines,
+    // or a thing taken whole).
     function wordDeletion(host, node, offset, forward) {
-      var one = deletion(host, node, offset, forward), to, t;
+      var one = deletion(host, node, offset, forward), to, t, stop;
       if (one[0] !== one[2] || !isText(one[0]) || one[1] === one[3] || !SELECTION.modify) return one;
       to = SELECTION.modify(g.document, node, offset, node, offset, forward ? 'forward' : 'backward', 'word', null);
       t = to && to.focus;
-      if (!t || !editableAt(host, t[0])) return one;
+      stop = wordStop(host, one, forward, t);
+      if (stop && (stop.taken || !t || (forward ? !ordered(host, t, stop.at) : !ordered(host, stop.at, t)))) t = stop.at;
+      if (!t || !editableAt(host, t[0]) || (t[0] === node && t[1] === offset)) return one;
       return whole(deep(forward ? [node, offset, t[0], t[1]] : [t[0], t[1], node, offset]));
     }
 

@@ -3,7 +3,10 @@
 # goes, at the same word bounds as in a text control (the white space first,
 # an apostrophe and a decimal point inside a word, each script of Japanese a
 # word of its own), a line's join alone at a line's edge, the selection when
-# there is one, and nothing with Shift or past the host's ends.  The page hears
+# there is one, and nothing with Shift or past the host's ends.  A word stops
+# at what is no text (a picture, a field, what is not edited, a br) and at a
+# block's edge; white space alone that runs into a picture, a field or what is
+# not edited takes it, and before a kept line break it stops.  The page hears
 # input with its inputType.
 # Last line: browser-editing-word-delete-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-editing-word-delete-host-test.sh [WORK_DIR]
@@ -17,7 +20,8 @@ name=browser-editing-word-delete-host-test
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
 
-# The host's lines, joined by "|" and with a no-break space read as a space, then the inputType the key made.
+# The host's lines, joined by "|" and with a no-break space read as a space (for a begin whose name starts with
+# "markup-", the host's markup as it is), then the inputType the key made.
 cat > "$work/test.html" <<'HTML'
 <!DOCTYPE html><meta charset="utf-8"><title>editing word delete</title>
 <div id="h" contenteditable></div>
@@ -33,13 +37,34 @@ var contents = {
 	'selection': ['<div>alpha beta</div>', function () { var t = h.firstChild.firstChild; sel.setBaseAndExtent(t, 1, t, 4); }],
 	'start': ['<div>alpha</div>', function () { sel.collapse(h.firstChild.firstChild, 0); }],
 	'finish': ['<div>alpha</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
-	'shift': ['<div>alpha beta</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }]
+	'shift': ['<div>alpha beta</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
+	'markup-img': ['<div>foo<img width="9" height="9">bar</div>', at(0, 2, 3)],
+	'markup-input': ['<div>foo<input size="3">bar</div>', at(0, 2, 3)],
+	'markup-img-forward': ['<div>foo<img width="9" height="9">bar</div>', at(0, 0, 0)],
+	'markup-img-space': ['<div>hello <img width="9" height="9">&nbsp;</div>', at(0, 2, 1)],
+	'markup-chip-space': ['<div>hello <span contenteditable="false">@john</span>&nbsp;</div>', at(0, 2, 1)],
+	'markup-chip-word': ['<div>hello <span contenteditable="false">@john</span> bar</div>', at(0, 2, 4)],
+	'markup-chip-forward': ['<div>foo <span contenteditable="false">@john</span> bar baz</div>', at(0, 0, 3)],
+	'markup-rule': ['<div>foo</div><hr><div>&nbsp;bar</div>', at(2, 0, 1)],
+	'markup-fixed-block': ['<div>foo</div><div contenteditable="false">RO</div><div>&nbsp;bar</div>', at(2, 0, 1)],
+	'markup-block-forward': ['<div>foo&nbsp;</div><div>bar</div>', at(0, 0, 3)],
+	'markup-br-forward': ['<div>foo&nbsp;<br>bar baz</div>', at(0, 0, 3)],
+	'markup-br-backward': ['<div>foo bar<br>&nbsp;baz</div>', at(0, 2, 1)],
+	'markup-pre-forward': ['<pre>foo   \nbar baz</pre>', at(0, 0, 3)],
+	'markup-pre-blank': ['<pre>foo  \n\n\nbar</pre>', at(0, 0, 3)],
+	'markup-prewrap': ['<div style="white-space:pre-wrap">foo   \nbar baz</div>', at(0, 0, 3)]
 };
+// The caret at an offset of a child of a child of the host.
+function at(block, child, offset) {
+	return function () { sel.collapse(h.childNodes[block].childNodes[child], offset); };
+}
 var begin = contents[location.search.slice(1)];
 h.innerHTML = begin[0];
 h.focus();
 begin[1]();
 function text() {
+	if (location.search.indexOf('markup-') === 1)
+		return h.innerHTML.replace(/\n/g, '\\n');
 	return Array.prototype.map.call(h.childNodes, function (n) { return n.textContent; }).join('|').replace(/\u00a0/g, ' ');
 }
 h.addEventListener('input', function (e) { type = e.inputType; });
@@ -96,9 +121,57 @@ ctrl+shift+Backspace [alpha beta] none
 ctrl+shift+Delete [alpha beta] none
 TEXT
 
+cat > "$work/markup-img.expected" <<'TEXT'
+ctrl+Backspace [<div>foo<img width="9" height="9"></div>] deleteWordBackward
+TEXT
+cat > "$work/markup-input.expected" <<'TEXT'
+ctrl+Backspace [<div>foo<input size="3"></div>] deleteWordBackward
+TEXT
+cat > "$work/markup-img-forward.expected" <<'TEXT'
+ctrl+Delete [<div><img width="9" height="9">bar</div>] deleteWordForward
+TEXT
+cat > "$work/markup-img-space.expected" <<'TEXT'
+ctrl+Backspace [<div>hello&nbsp;</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-chip-space.expected" <<'TEXT'
+ctrl+Backspace [<div>hello&nbsp;</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-chip-word.expected" <<'TEXT'
+ctrl+Backspace [<div>hello <span contenteditable="false">@john</span>&nbsp;</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-chip-forward.expected" <<'TEXT'
+ctrl+Delete [<div>foo bar baz</div>] deleteWordForward
+TEXT
+cat > "$work/markup-rule.expected" <<'TEXT'
+ctrl+Backspace [<div>foo</div><hr><div>bar</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-fixed-block.expected" <<'TEXT'
+ctrl+Backspace [<div>foo</div><div contenteditable="false">RO</div><div>bar</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-block-forward.expected" <<'TEXT'
+ctrl+Delete [<div>foo</div><div>bar</div>] deleteWordForward
+TEXT
+cat > "$work/markup-br-forward.expected" <<'TEXT'
+ctrl+Delete [<div>foo<br>bar baz</div>] deleteWordForward
+TEXT
+cat > "$work/markup-br-backward.expected" <<'TEXT'
+ctrl+Backspace [<div>foo barbaz</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-pre-forward.expected" <<'TEXT'
+ctrl+Delete [<pre>foo\nbar baz</pre>] deleteWordForward
+TEXT
+cat > "$work/markup-pre-blank.expected" <<'TEXT'
+ctrl+Delete [<pre>foo\n\n\nbar</pre>] deleteWordForward
+TEXT
+cat > "$work/markup-prewrap.expected" <<'TEXT'
+ctrl+Delete [<div style="white-space:pre-wrap">foo\nbar baz</div>] deleteWordForward
+TEXT
+
 # Runs the page from each of its begins with the keys its expected lines name, and compares.
 failed=0
-for label in end lines joined inline japanese number selection start finish shift; do
+for label in end lines joined inline japanese number selection start finish shift markup-img markup-input markup-img-forward \
+	markup-img-space markup-chip-space markup-chip-word markup-chip-forward markup-rule markup-fixed-block markup-block-forward \
+	markup-br-forward markup-br-backward markup-pre-forward markup-pre-blank markup-prewrap; do
 	keys=$(sed 's/ .*//' "$work/$label.expected" | paste -sd , -)
 	timeout 60 "$browser" --run --settle-ms=300 --width=480 --height=360 --key="$keys" "$work/test.html?$label" > "$work/$label.out" 2>&1 ||
 		{ echo "FAIL $label (exit)"; failed=1; }
