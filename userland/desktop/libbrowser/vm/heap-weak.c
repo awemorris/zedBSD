@@ -488,6 +488,8 @@ weak_round_table(
 		state = weak_state_of(space, entry, &key);
 		if (state == WEAK_WAITS)
 			*waits = 1;
+
+		/* It is as before, unless its key has been reached now. */
 		if (state != WEAK_READY)
 			continue;
 
