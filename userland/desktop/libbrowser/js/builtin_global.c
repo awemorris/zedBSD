@@ -63,7 +63,7 @@ js_builtin_install_global(
 	key = vm_key_from_ascii(realm->heap, "Number");
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	error = vm_object_get(realm->global, key, &value);
+	error = vm_object_get(realm->heap, realm->global, key, &value);
 	if (error != 0)
 		return error;
 	number = (struct vm_object *)vm_value_as_cell(value);
@@ -85,7 +85,7 @@ js_builtin_install_global(
 	key = vm_key_from_ascii(realm->heap, "eval");
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	error = vm_object_get(realm->global, key, &value);
+	error = vm_object_get(realm->heap, realm->global, key, &value);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_EVAL] = (struct vm_object *)vm_value_as_cell(value);

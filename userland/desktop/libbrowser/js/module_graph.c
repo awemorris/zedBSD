@@ -54,7 +54,7 @@ static int module_graph_load(struct js_module_graph *graph,
 	struct js_module_graph_entry *entry, struct js_syntax_error *error);
 static int module_graph_link(struct js_module_graph *graph,
 	struct js_module_graph_entry *entry, struct js_syntax_error *error);
-static int module_graph_evaluate(struct js_module_graph *graph, struct js_module_graph_entry *entry);
+static int module_graph_evaluate(struct vm_cover cover, struct js_module_graph *graph, struct js_module_graph_entry *entry);
 static int module_graph_fail(struct js_module_graph *graph, struct js_module_graph_entry *entry, int status);
 static int module_graph_failure(struct js_module_graph *graph, const struct js_module_graph_entry *entry);
 
@@ -90,6 +90,25 @@ js_module_graph_run(
 	const char *url,
 	struct js_syntax_error *error)
 {
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = js_module_graph_run_covered(VM_COVER_NONE, graph, url, error);
+	return status;
+}
+
+/*
+ * Loads, links and evaluates a root as js_module_graph_run does, for C code
+ * that has a cover (vm/gc.h).  The scripts run with the cover; what the host
+ * is asked for before them (the URLs, the sources) runs without.
+ */
+int
+js_module_graph_run_covered(
+	struct vm_cover cover,
+	struct js_module_graph *graph,
+	const char *url,
+	struct js_syntax_error *error)
+{
 	struct js_module_graph_entry *entry;
 	int status;
 
@@ -102,7 +121,7 @@ js_module_graph_run(
 	if (status == 0)
 		status = module_graph_link(graph, entry, error);
 	if (status == 0)
-		status = module_graph_evaluate(graph, entry);
+		status = module_graph_evaluate(cover, graph, entry);
 	return status;
 }
 
@@ -128,7 +147,7 @@ js_module_graph_import(
 	if (status == 0)
 		status = module_graph_link(graph, entry, error);
 	if (status == 0)
-		status = module_graph_evaluate(graph, entry);
+		status = module_graph_evaluate(VM_COVER_NONE, graph, entry);
 	if (status == 0)
 		status = js_module_namespace(entry->module, namespace_object);
 	return status;
@@ -401,6 +420,7 @@ module_graph_link(
 /* Evaluates children before their importer, with cycles visiting each once. */
 static int
 module_graph_evaluate(
+	struct vm_cover cover,
 	struct js_module_graph *graph,
 	struct js_module_graph_entry *entry)
 {
@@ -413,13 +433,13 @@ module_graph_evaluate(
 		return module_graph_failure(graph, entry);
 	entry->eval_state = 1;
 	for (index = 0; index < entry->dependency_count; index++) {
-		status = module_graph_evaluate(graph, entry->dependencies[index]);
+		status = module_graph_evaluate(cover, graph, entry->dependencies[index]);
 		if (status != 0) {
 			entry->eval_state = -1;
 			return module_graph_fail(graph, entry, status);
 		}
 	}
-	status = js_module_evaluate(entry->module);
+	status = js_module_evaluate_covered(cover, entry->module);
 	if (status != 0) {
 		entry->eval_state = -1;
 		return module_graph_fail(graph, entry, status);

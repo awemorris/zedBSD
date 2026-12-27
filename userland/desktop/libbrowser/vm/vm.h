@@ -84,6 +84,15 @@
  */
 #define VM_TERMINATED (-3)
 
+struct vm_realm;
+
+/*
+ * A native function: what it does when called, with the this value and
+ * the arguments; it stores its result, and returns 0, VM_THROWN with the
+ * realm's exception set, or an errno value.
+ */
+typedef int (*vm_native)(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /*
  * A piece of work lent with a heap to another thread (vm_heap_lend), which
  * runs no script: its outcome, 0 or an errno value.
@@ -95,6 +104,18 @@ typedef int (*vm_lend_work)(void *argument);
  * the work's outcome once it ran, while the calling thread waits.
  */
 typedef int (*vm_lender)(void *context, vm_lend_work work, void *argument);
+
+/*
+ * A stretch of C code: from where a native or a piece of the host's work
+ * begins to where it calls a script or a native.  native is the native it
+ * begins with (NULL for the host's work and for what runs at a native's
+ * end), and number the number it has once something in it asked for a cover
+ * (vm/gc.h), 0 until then.
+ */
+struct vm_segment {
+	vm_native native;
+	uint64_t number;
+};
 
 /*
  * The tasks of the heaps that run on one thread at a time (an agent): the
@@ -121,6 +142,16 @@ typedef int (*vm_lender)(void *context, vm_lend_work work, void *argument);
  * when the running unit began, unit_weak whether it is a phase that gives
  * way to a unit begun in it, unit_resume whether the phase goes on after
  * that unit).  An agent with no hook runs no units.
+ *
+ * What the C code on the stack keeps (vm/gc.h), all of it the running
+ * thread's alone: segment is the stretch of C code that runs now, NULL while
+ * a script does; task_segment is that of the host's piece of work, and
+ * segments the last number a stretch got (no number is given twice).  calls
+ * counts the calls from C code to a script or a native that have not
+ * returned, and uncovered those of them that came without a cover; blocker
+ * is the name of the function that made the first of these.  body_heaps
+ * counts the agent's heaps with fixed cells to let go of.  began_on tells
+ * the thread that began the piece of work, for the check that it ends there.
  */
 typedef void (*vm_unit_hook)(void *context, int64_t length_us, int counted);
 
@@ -137,6 +168,14 @@ struct vm_agent {
 	uint64_t unit_started_ns;
 	uint32_t unit_weak;
 	uint32_t unit_resume;
+	struct vm_segment *segment;
+	struct vm_segment task_segment;
+	uint64_t segments;
+	uint32_t uncovered;
+	uint32_t calls;
+	uint32_t body_heaps;
+	const char *blocker;
+	const void *began_on;
 };
 
 /* What terminate holds while the running task has a deadline and nobody asked it to end: no task has this number. */
@@ -568,6 +607,12 @@ struct vm_weak_type {
 /* One pin of a running C function (vm/gc.h). */
 struct vm_pin_entry;
 
+/* An incumbent realm set aside while a callback runs. */
+struct vm_incumbent_saved;
+
+/* The word of C code on the cells it holds (vm/gc.h). */
+struct vm_cover;
+
 /*
  * The ranges the write barrier compares with, at the start of every heap
  * (struct vm_heap begins with it): a value whose bits fall in the target
@@ -584,6 +629,9 @@ struct vm_pin_entry;
  *
  * pins is the stack of the slots the running C functions told the collector
  * of (vm/gc.h): pin_count entries, with room for pin_committed.
+ *
+ * incumbent_saved is what vm_incumbent_enter set aside last, the head of a
+ * chain of all that is set aside now.
  */
 struct vm_heap_head {
 	uintptr_t target_base;
@@ -597,6 +645,7 @@ struct vm_heap_head {
 	struct vm_pin_entry *pins;
 	size_t pin_count;
 	size_t pin_committed;
+	struct vm_incumbent_saved *incumbent_saved;
 };
 
 /*
@@ -793,13 +842,6 @@ struct vm_native_operations {
 };
 
 /*
- * A native function: what it does when called, with the this value and
- * the arguments; it stores its result, and returns 0, VM_THROWN with the
- * realm's exception set, or an errno value.
- */
-typedef int (*vm_native)(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-
-/*
  * A function: an object that can be called, with its realm and what runs
  * when it is called: a code unit of bytecode (with the environment of the
  * code it was made in, NULL for none), or a native function.  A native
@@ -926,6 +968,8 @@ struct vm_native_frame {
 	const vm_value *args;
 	unsigned count;
 	vm_value *result;
+	/* The stretch of C code the native begins. */
+	struct vm_segment segment;
 };
 
 /* vm_stack_capture: a skip function that is not on the stack keeps every frame (Error.captureStackTrace's own frame, when it was called from C). */
@@ -1541,8 +1585,13 @@ struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 vm_value vm_incumbent_source(const struct vm_heap *heap);
 struct vm_function *vm_incumbent_frame_position(const struct vm_heap *heap, uint32_t *line, uint32_t *column);
 
-/* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
+/*
+ * What vm_incumbent_enter replaced, for vm_incumbent_leave to put back: a
+ * variable of the function that calls both, which does not return between
+ * them, for the heap refers to it (outer is what was set aside before).
+ */
 struct vm_incumbent_saved {
+	struct vm_incumbent_saved *outer;
 	struct vm_realm *incumbent;
 	struct interpreter *floor;
 };
@@ -1994,6 +2043,8 @@ vm_heap_barrier(
 
 /* A call with an array of arguments (spread.c). */
 int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
+/* The same with the cover of the C code that calls (vm/gc.h) and its name. */
+int vm_call_array_from(struct vm_cover cover, const char *name, struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 
 /* Promises (promise.c). */
 int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);

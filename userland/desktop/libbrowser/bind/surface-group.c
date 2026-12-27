@@ -575,7 +575,7 @@ surface_group_own(
 		return ENOMEM;
 
 	/* The own property, which a script's literal makes a data property. */
-	found = vm_object_get_own(object, key, &property);
+	found = vm_object_get_own(realm->heap, object, key, &property);
 	if (found < 0) {
 		error = vm_lookup_status(found);
 		return error;

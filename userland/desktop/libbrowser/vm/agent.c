@@ -10,8 +10,8 @@
  * heap that is no work of the collector: the tasks and their end from
  * another thread or at a deadline, the lending of a heap to a thread that
  * runs no script (a borrower), the check of how deep the C stack is, the
- * compiled code kept for the heap's life, and the reactions that run after a
- * native function.
+ * compiled code kept for the heap's life, the reactions that run after a
+ * native function, and the covers of the C code that runs (vm/gc.h).
  */
 
 #define VM_SLOT_API 1
@@ -20,6 +20,8 @@
 #include "base/os-time.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 #if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
@@ -64,6 +66,7 @@ static uint32_t heap_task_last;
 /* Forward declarations. */
 static void heap_unit_noted(struct vm_agent *agent);
 static int heap_stack_look(struct vm_realm *realm, size_t used);
+static void heap_uncovered_check(struct vm_agent *agent);
 
 /*
  * The key of a common name, for the code outside the vm directory.
@@ -299,6 +302,122 @@ vm_borrower_slips(void)
 {
 	/* The count. */
 	return portable_atomic_load(&heap_borrower_slips, PORTABLE_RELAXED);
+}
+
+/*
+ * Gives a native its cover: the word that, wherever it calls a script, it
+ * keeps every cell it uses after the call in a pinned slot (vm/gc.h).  self
+ * is the native that asks.
+ *
+ * One that the engine did not call, but other C code by its name, gets none:
+ * the stretch of C code is another's then.
+ */
+struct vm_cover
+vm_cover_native(
+	struct vm_realm *realm,
+	vm_native self)
+{
+	struct vm_agent *agent;
+	struct vm_segment *segment;
+	struct vm_cover cover;
+
+	/* The native the engine called last, if none of a script's code runs above it. */
+	agent = realm->heap->agent;
+	segment = agent->segment;
+	if (segment == NULL || segment->native != self)
+		return VM_COVER_NONE;
+
+	/* The first to ask in this call of the native numbers it. */
+	if (segment->number == 0U) {
+		agent->segments++;
+		segment->number = agent->segments;
+	}
+
+	/* Succeeded: the cover is good until the native returns. */
+	cover.agent = agent;
+	cover.segment = segment->number;
+	return cover;
+}
+
+/*
+ * Begins a piece of the host's work and gives its cover, or none when it is
+ * begun inside another or under a script (vm/gc.h).  The caller gives what it
+ * got to vm_cover_task_end, on every way out.
+ */
+struct vm_cover
+vm_cover_task_begin(
+	struct vm_heap *heap)
+{
+	struct vm_agent *agent;
+	struct vm_cover cover;
+
+	/* Inside another piece of work, or C code or a script below this has calls that are not over. */
+	agent = heap->agent;
+	if (agent->task_segment.number != 0U || agent->calls != 0U)
+		return VM_COVER_NONE;
+
+	/* Nothing is called, so nothing is waited for. */
+	heap_uncovered_check(agent);
+
+	/* The stretch of C code that begins, and its thread. */
+	agent->segments++;
+	agent->task_segment.number = agent->segments;
+	agent->segment = &agent->task_segment;
+	agent->began_on = &vm_borrower;
+
+	/* Succeeded: the cover is good until the work ends. */
+	cover.agent = agent;
+	cover.segment = agent->task_segment.number;
+	return cover;
+}
+
+/*
+ * Ends the piece of the host's work that vm_cover_task_begin gave a cover
+ * for; no cover ends nothing.
+ */
+void
+vm_cover_task_end(
+	struct vm_heap *heap,
+	struct vm_cover cover)
+{
+	struct vm_agent *agent;
+	int is_here;
+
+	/* The work that got no cover is a part of what it was begun in. */
+	agent = heap->agent;
+	if (cover.segment == 0U || cover.agent != agent || cover.segment != agent->task_segment.number)
+		return;
+
+	/* On another thread it ends nothing. */
+	is_here = vm_cover_task_check(agent);
+	if (!is_here)
+		return;
+
+	/* Every call returned, and nothing is waited for. */
+	VM_COVER_CHECK(agent->calls == 0U);
+	heap_uncovered_check(agent);
+
+	/* No stretch of C code runs, and the cover is no longer good. */
+	agent->task_segment.number = 0U;
+	agent->segment = NULL;
+	agent->began_on = NULL;
+}
+
+/*
+ * Tells whether the calling thread is the one that began the agent's piece of
+ * the host's work: a thread's own variable has an address of its own.  On any
+ * other the cover of that work is none.
+ */
+int
+vm_cover_task_check(
+	const struct vm_agent *agent)
+{
+	int is_here;
+
+	/* A cover that went to another thread is a fault of the host's. */
+	is_here = agent->began_on == &vm_borrower;
+	VM_COVER_CHECK(is_here);
+	return is_here;
 }
 
 /*
@@ -750,4 +869,29 @@ heap_stack_look(
 
 	/* Past it: a stack overflow for the script. */
 	return vm_throw_range_error(realm, "Maximum call stack size exceeded");
+}
+
+/*
+ * Checks, where a piece of the host's work begins or ends, that no call is
+ * counted as one without a cover.  A program that is no test says so and
+ * counts anew, for a wrong count would otherwise keep cells for ever; but
+ * where a call is counted as running, the C code below it may hold cells, and
+ * the count stays.
+ */
+static void
+heap_uncovered_check(
+	struct vm_agent *agent)
+{
+	/* The count agrees. */
+	if (agent->uncovered == 0U)
+		return;
+
+	/* A call ended without its count. */
+	VM_COVER_CHECK(agent->uncovered == 0U);
+	if (agent->calls != 0U)
+		return;
+
+	/* None runs, so none is waited for. */
+	fprintf(stderr, "browser: gc: %lu calls without a cover are counted while none runs\n", (unsigned long)agent->uncovered);
+	agent->uncovered = 0U;
 }

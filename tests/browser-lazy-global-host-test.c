@@ -342,7 +342,7 @@ test_read_global(
 	key = vm_key_from_ascii(realm->heap, name);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	found = vm_object_get_own(realm->global, key, &property);
+	found = vm_object_get_own(realm->heap, realm->global, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	return found == 0 ? ENOENT : 0;

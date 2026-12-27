@@ -152,7 +152,7 @@ bind_document_window(
 	/* A factory's document has none either; its snapshot keeps, past the prototypes, the anchor of their window. */
 	if (document->binding_prototypes == NULL)
 		return NULL;
-	if (vm_object_get(document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
+	if (vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
 		return NULL;
 	global = (struct vm_object *)vm_value_as_cell(entry);
 	if (!vm_value_is_cell(global->internal))
@@ -203,7 +203,7 @@ bind_interface_prototype(
 
 	/* XML factory nodes use a traced snapshot even through another realm's method. */
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(index), &snapshot);
+		status = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(index), &snapshot);
 		if (status != 0)
 			return status;
 
@@ -336,7 +336,7 @@ node_document_location(
 
 	/* The prototype's accessor, as the object's own one that stays. */
 	status = 0;
-	found = vm_object_find(prototype, key, &property);
+	found = vm_object_find(heap, prototype, key, &property);
 	if (found < 0)
 		status = EINVAL;
 	else if (found > 0 && (property.attributes & VM_PROPERTY_ACCESSOR) != 0)

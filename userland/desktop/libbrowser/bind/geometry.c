@@ -3844,7 +3844,7 @@ geometry_rect_list_item(
 	}
 
 	/* Succeeded: the rectangle, an entry the list was made with. */
-	status = vm_object_get(list, vm_value_int32((int32_t)index), result);
+	status = vm_object_get(realm->heap, list, vm_value_int32((int32_t)index), result);
 	if (status != 0)
 		return status;
 	return 0;
