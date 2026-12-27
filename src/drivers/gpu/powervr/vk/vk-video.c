@@ -236,8 +236,8 @@ struct video_pool_picture {
  * engine's stream, its one memory binding, the active slots of the coding
  * scope its last begin opened, and its pool: count pictures of one pitch
  * for the coded size, made by the engine's call from a decode.  kept says
- * the pool stays with the core when the session goes.  Everything changes
- * only under the session's serialized ioctls.
+ * the engine's core may still write the pool, which is then never given
+ * back.  Everything changes only under the session's serialized ioctls.
  */
 struct video_session {
 	struct powervr_vk_session *owner;
@@ -1493,7 +1493,7 @@ video_pool_make(
 	if (count == 0 || count > VIDEO_POOL_MAX || state->kept)
 		return EINVAL;
 
-	/* The old pool goes once its readers have finished. */
+	/* The old pool goes, unless the engine's core may still write it. */
 	video_pool_free(state);
 	if (state->kept)
 		return EBUSY;
@@ -1555,9 +1555,10 @@ video_pool_make(
 }
 
 /*
- * Lets a session's pool go once the session's GPU work, which may still
- * copy from it, has finished; a pool the engine's core may still write,
- * or whose readers did not finish in time, is kept.
+ * Lets a session's pool go after waiting for the session's GPU work, which
+ * may still copy from it; when that work does not finish in time, each
+ * picture waits with the session's destroyed handles.  A pool the engine's
+ * core may still write is kept.
  */
 static void
 video_pool_free(
@@ -1572,16 +1573,21 @@ video_pool_free(
 	if (state->count == 0)
 		return;
 
-	/* The GPU's last work of the session, which may read the pool. */
+	/* A pool the engine's core may still write: a reset of the GPU does not stop the engine. */
 	render_session = state->owner->owner;
-	error = 0;
-	if (!state->kept)
-		error = powervr_session_point_wait(render_session, render_session->last_kind, render_session->last_value, POWERVR_PROGRESS_MS);
-	if (error != 0 || state->kept) {
-		kern_logf("powervr: vk: video: a pool of %u pictures is kept (%d)\n", (unsigned)state->count, error);
-		state->kept = true;
+	if (state->kept) {
+		kern_logf("powervr: vk: video: a pool of %u pictures is kept\n", (unsigned)state->count);
 		return;
 	}
+
+	/*
+	 * The GPU's last work of the session, which may read the pool, so that
+	 * a pool made anew does not pile memory up.  Unfinished, each picture's
+	 * handle waits, mapped, for the work's point.
+	 */
+	error = powervr_session_point_wait(render_session, render_session->last_kind, render_session->last_value, POWERVR_PROGRESS_MS);
+	if (error != 0)
+		kern_logf("powervr: vk: video: the pool's readers did not finish (%d)\n", error);
 
 	/* Diagnostics: the pool goes back to the kernel's memory, which others may take next. */
 	if (POWERVR_DEBUG)
