@@ -3382,6 +3382,14 @@ loader_finish(
 		return EPROTONOSUPPORT;
 	}
 
+	/* Fetch HTTP-redirect fetch: reject credentials in Location for cross-origin or CORS-tainted CORS fetches. */
+	if (request->mode == NET_MODE_CORS &&
+	    net_http_cors_redirect_credentials_refused(&request->url, &next, request->headers,
+	    request->response.origin_changes, request->response.origin_tainted)) {
+		net_url_release(&next);
+		return EACCES;
+	}
+
 	/*
 	 * The next URL is asked of the request's rules before anything goes to it.  A refused one ends the request as a
 	 * failure, and its URL is kept for the caller that asks (net_request_stopped).

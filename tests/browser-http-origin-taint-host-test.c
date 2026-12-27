@@ -13,12 +13,57 @@ static int
 check_pure(void)
 {
 	struct net_url u;
+	struct net_url u_cred_same;
+	struct net_url u_cred_other;
+	struct net_url u_empty_at;
+	struct net_url u_empty_colon;
 	char *out;
 	int err;
 
 	err = net_url_parse("http://127.0.0.1:8080/a", 23U, NULL, &u);
 	if (err != 0)
 		return 1;
+	if (net_url_parse("http://u:p@127.0.0.1:8080/b", 27U, NULL, &u_cred_same) != 0 ||
+	    net_url_parse("http://u:p@127.0.0.1:9090/b", 27U, NULL, &u_cred_other) != 0 ||
+	    net_url_parse("http://@127.0.0.1:9090/b", 24U, NULL, &u_empty_at) != 0 ||
+	    net_url_parse("http://:@127.0.0.1:9090/b", 25U, NULL, &u_empty_colon) != 0)
+		return 1;
+
+	/* URL includes credentials: non-empty username or password only. */
+	if (net_url_includes_credentials(&u) != 0 ||
+	    net_url_includes_credentials(&u_cred_same) != 1 ||
+	    net_url_includes_credentials(&u_cred_other) != 1 ||
+	    net_url_includes_credentials(&u_empty_at) != 0 ||
+	    net_url_includes_credentials(&u_empty_colon) != 0)
+		goto fail_creds;
+
+	/* Fetch HTTP-redirect fetch credentials refusal helper. */
+	/* Untainted same-origin with credentials -> allowed (0). */
+	if (net_http_cors_redirect_credentials_refused(&u, &u_cred_same,
+	    "Origin: http://127.0.0.1:8080\r\n", 0, 0) != 0)
+		goto fail_creds;
+	/* Cross-origin with credentials -> refused (1). */
+	if (net_http_cors_redirect_credentials_refused(&u, &u_cred_other,
+	    "Origin: http://127.0.0.1:8080\r\n", 0, 0) != 1)
+		goto fail_creds;
+	/* CORS-tainted returning to same origin with credentials -> refused (1). */
+	if (net_http_cors_redirect_credentials_refused(&u, &u_cred_same,
+	    "Origin: http://127.0.0.1:8080\r\n", 1, 0) != 1)
+		goto fail_creds;
+	/* Cross-origin initial URL (Origin != current) with credentials -> refused (1). */
+	if (net_http_cors_redirect_credentials_refused(&u_cred_other, &u_cred_other,
+	    "Origin: http://127.0.0.1:8080\r\n", 0, 0) != 1)
+		goto fail_creds;
+	/* Empty "@" / ":@" -> no credentials -> allowed (0). */
+	if (net_http_cors_redirect_credentials_refused(&u, &u_empty_at,
+	    "Origin: http://127.0.0.1:8080\r\n", 1, 1) != 0 ||
+	    net_http_cors_redirect_credentials_refused(&u, &u_empty_colon,
+	    "Origin: http://127.0.0.1:8080\r\n", 1, 1) != 0)
+		goto fail_creds;
+	net_url_release(&u_cred_same);
+	net_url_release(&u_cred_other);
+	net_url_release(&u_empty_at);
+	net_url_release(&u_empty_colon);
 
 	/* Fail-closed when headers are NULL, missing Origin, null, or unparseable. */
 	if (net_http_header_origin_same(&u, NULL) != 0)
@@ -83,6 +128,26 @@ check_pure(void)
 		goto fail;
 	if (net_cors_allows_origin("null", "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n", 52U, 0) != 0)
 		goto fail;
+	/* Duplicate Access-Control-Allow-Origin or Access-Control-Allow-Credentials lines must fail. */
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: *\r\n", 64U, 0) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin:\r\nAccess-Control-Allow-Origin: *\r\n", 62U, 0) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin:\r\n", 62U, 0) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n"
+	    "Access-Control-Allow-Credentials: true\r\n"
+	    "Access-Control-Allow-Credentials: true\r\n", 132U, 1) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n"
+	    "Access-Control-Allow-Credentials:\r\n"
+	    "Access-Control-Allow-Credentials: true\r\n", 127U, 1) != 0)
+		goto fail;
 
 	/* Intermediate-hop CORS redirect checks. */
 	/* Same-origin initial hop needs no ACAO. */
@@ -130,6 +195,11 @@ check_pure(void)
 	net_url_release(&u);
 	return 0;
 
+fail_creds:
+	net_url_release(&u_cred_same);
+	net_url_release(&u_cred_other);
+	net_url_release(&u_empty_at);
+	net_url_release(&u_empty_colon);
 fail:
 	net_url_release(&u);
 	return 1;
