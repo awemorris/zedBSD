@@ -1627,6 +1627,10 @@ frame_load_send(
 	revalidate = element->child_revalidate;
 	element->child_revalidate = 0;
 
+	/* Any earlier image watch on this object or embed belongs to the previous source. */
+	if (frame_load_is_object(element))
+		page_images_object_unwatch(page, element);
+
 	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
 	if (element->tag == DOM_TAG_IFRAME || (source != NULL && !frame_load_blank(source))) {
 		error = bind_frame_admit(element->node.document->view, element);
@@ -2896,6 +2900,7 @@ frame_load_activate(
 	int differs;
 	int shown;
 	int image_shown;
+	int image_waiting;
 	int error;
 
 	/* A javascript: URL runs first; the load goes on only for a blank document it leaves in place. */
@@ -3152,13 +3157,13 @@ frame_load_activate(
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				if (frame_load_is_object(load->element)) {
 					image_shown = 0;
-					if (load->element->tag == DOM_TAG_OBJECT)
-						error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown);
+					image_waiting = 0;
+					error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown, &image_waiting);
 					if (error == ENOMEM)
 						goto release_roots;
-					if (image_shown) {
+					if (image_shown || image_waiting) {
 						frame_load_drop_handover(load);
-						if (parent != NULL && !parent->detached)
+						if (image_shown && parent != NULL && !parent->detached)
 							(void)bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
 						error = 0;
 						goto release_roots;
