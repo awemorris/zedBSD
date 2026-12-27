@@ -193,6 +193,7 @@ struct img_hold *img_hold_retain(const struct img_bitmap *bitmap);
 void img_hold_release(struct img_hold *hold);
 struct img_hold *img_hold_owned(void *owner, void (*release)(void *owner));
 int img_png_encode(const uint32_t *pixels, int width, int height, struct wb_buffer *out);
+int img_jpeg_encode(const uint32_t *pixels, int width, int height, int quality, struct wb_buffer *out);
 int img_decode_jpeg(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
 int img_jpeg_orientation(const unsigned char *bytes, size_t length);
 int img_decode_png(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
