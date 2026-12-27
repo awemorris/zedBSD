@@ -82,7 +82,7 @@ static void fixed_each_block(struct heap_space *space, struct heap_block *block,
  *
  * It never collects, but a heap that uses more than it was to grow to, or has
  * no memory for the cell, asks for a collection at the next place for one.
- * Returns NULL without memory.
+ * Returns NULL without memory, and for a cell too far past the limit.
  */
 void *
 vm_cell_new_fixed(
@@ -92,8 +92,8 @@ vm_cell_new_fixed(
 {
 	struct heap_space *space;
 	struct vm_cell *cell;
-	size_t used;
 	int forbidden;
+	int allowed;
 	int fail;
 	int unlisted;
 
@@ -111,9 +111,10 @@ vm_cell_new_fixed(
 	/* A test may have the allocation itself fail, whatever memory is kept that could be given up for it. */
 	fail = heap_fail_now(space);
 
-	/* The place, whose header has all but the type. */
+	/* The place, whose header has all but the type; past the limit there is some room for a cell that cannot collect. */
+	allowed = heap_limit_allows(space, bytes);
 	cell = NULL;
-	if (!fail)
+	if (!fail && allowed)
 		cell = heap_fixed_take(space, bytes);
 
 	/* The caller does without it; the next collection of the old cells may free some. */
@@ -132,9 +133,7 @@ vm_cell_new_fixed(
 		heap_remember_cell(space, cell);
 
 	/* Fixed cells are freed only by a collection of the old ones, which no allocation here runs. */
-	used = space->tenure_used + space->large_used + space->fixed_used + space->external_used;
-	if (used > space->soft)
-		heap_due_raise(space, HEAP_DUE_SIZE);
+	heap_size_look(space);
 
 	/* Succeeded: the caller fills it. */
 	return cell;
