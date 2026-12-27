@@ -37,14 +37,20 @@ static int linebreak_has_nu_flag(uint32_t c);
 static enum linebreak_class linebreak_class_of(uint32_t c);
 static int linebreak_ascii_no_break_before(uint32_t c);
 static int linebreak_ascii_break_between(uint32_t before, uint32_t after);
-static int linebreak_pair_breaks(uint32_t before, uint32_t after, int nu_ctx, int chinese);
+static int linebreak_pair_breaks(uint32_t before, uint32_t after, int nu_ctx, int flags);
 static int linebreak_is_hangul(enum linebreak_class cls);
 static int linebreak_hangul_no_break(enum linebreak_class before, enum linebreak_class after);
-static int linebreak_cj_forbids_break(void);
+static int linebreak_cj_forbids_break(int flags);
+static int linebreak_is_iteration_mark(uint32_t c);
+static int linebreak_is_loose_hyphen(uint32_t c);
+static int linebreak_is_loose_centered(uint32_t c);
+static int linebreak_is_loose_prefix(uint32_t c);
+static int linebreak_is_loose_postfix(uint32_t c);
+static int linebreak_allows_wave_hyphen(int flags);
 static int linebreak_is_cjk(uint32_t c);
 static int linebreak_is_cjk_letter(uint32_t c);
 static int linebreak_is_ri(uint32_t c);
-static int linebreak_no_break_before(uint32_t c, int chinese);
+static int linebreak_no_break_before(uint32_t c, int flags);
 static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
 static int linebreak_beside_dash(uint32_t before, uint32_t after);
@@ -67,14 +73,14 @@ text_is_space(
 }
 
 /*
- * Tells whether a line may break between two code points; chinese is nonzero
- * when the text of the one before is Chinese.
+ * Tells whether a line may break between two code points; flags carries
+ * TEXT_BREAK_* language and CSS line-break strictness bits.
  */
 int
 text_break_between(
 	uint32_t before,
 	uint32_t after,
-	int chinese)
+	int flags)
 {
 	uint32_t raw_before;
 	int nu_ctx;
@@ -82,6 +88,10 @@ text_break_between(
 	int quote_before;
 	int quote_after;
 	int allowed;
+
+	/* line-break: anywhere permits a soft wrap opportunity around every typographic character unit. */
+	if ((flags & TEXT_BREAK_ANYWHERE) != 0)
+		return before != 0;
 
 	/* Fast path for plain both-ASCII pairs with no internal context flag. */
 	if ((before | after) < 0x80U) {
@@ -114,7 +124,7 @@ text_break_between(
 		return 0;
 
 	/* Evaluates the two-character UAX #14 rules for all remaining pairs. */
-	allowed = linebreak_pair_breaks(raw_before, after, nu_ctx, chinese);
+	allowed = linebreak_pair_breaks(raw_before, after, nu_ctx, flags);
 	return allowed;
 }
 
@@ -188,7 +198,7 @@ int
 text_break_keep_all(
 	uint32_t before,
 	uint32_t after,
-	int chinese)
+	int flags)
 {
 	uint32_t raw_before;
 	int may_break;
@@ -200,7 +210,7 @@ text_break_keep_all(
 	int letter_after;
 
 	/* Only where a line may break anyway. */
-	may_break = text_break_between(before, after, chinese);
+	may_break = text_break_between(before, after, flags);
 	if (!may_break)
 		return 0;
 
@@ -243,10 +253,13 @@ int
 text_break_letters(
 	uint32_t before,
 	uint32_t after,
-	int chinese)
+	int flags)
 {
 	uint32_t raw_before;
 	int forbidden;
+
+	if ((flags & TEXT_BREAK_ANYWHERE) != 0)
+		return before != 0;
 
 	/* Strips any internal context flag before inspecting the previous character. */
 	raw_before = linebreak_strip_flags(before);
@@ -262,7 +275,7 @@ text_break_letters(
 	}
 
 	/* Forbids breaking before closing punctuation or after opening punctuation. */
-	forbidden = linebreak_no_break_before(after, chinese);
+	forbidden = linebreak_no_break_before(after, flags);
 	if (forbidden)
 		return 0;
 	forbidden = linebreak_no_break_after(raw_before);
@@ -484,10 +497,12 @@ linebreak_pair_breaks(
 	uint32_t before,
 	uint32_t after,
 	int nu_ctx,
-	int chinese)
+	int flags)
 {
 	enum linebreak_class b;
 	enum linebreak_class a;
+	int cjk_lang;
+	int loose;
 	int b_al;
 	int a_al;
 	int forbid_cj;
@@ -495,6 +510,9 @@ linebreak_pair_breaks(
 	int hangul_forbid;
 	int b_hangul;
 	int a_hangul;
+
+	cjk_lang = (flags & (TEXT_BREAK_CHINESE | TEXT_BREAK_JAPANESE)) != 0;
+	loose = (flags & TEXT_BREAK_LOOSE) != 0;
 
 	/* Classifies both adjacent code points. */
 	b = linebreak_class_of(before);
@@ -508,7 +526,7 @@ linebreak_pair_breaks(
 	if (b == LB_CJ)
 		b = LB_ID;
 	if (a == LB_CJ) {
-		forbid_cj = linebreak_cj_forbids_break();
+		forbid_cj = linebreak_cj_forbids_break(flags);
 		if (forbid_cj)
 			a = LB_NS;
 		else
@@ -543,9 +561,11 @@ linebreak_pair_breaks(
 	    b != LB_HY)
 		return 0;
 
-	/* LB13: do not break before CL, CP, EX, IS or SY. */
-	if (a == LB_CL || a == LB_CP || a == LB_EX || a == LB_IS || a == LB_SY)
-		return 0;
+	/* LB13: do not break before CL, CP, EX, IS or SY (except centered punctuation in loose ja/zh). */
+	if (a == LB_CL || a == LB_CP || a == LB_EX || a == LB_IS || a == LB_SY) {
+		if (!(loose && cjk_lang && linebreak_is_loose_centered(after)))
+			return 0;
+	}
 
 	/* LB14: do not break after opening punctuation. */
 	if (b == LB_OP || b == LB_OP_EA)
@@ -563,12 +583,23 @@ linebreak_pair_breaks(
 	if (b == LB_CB || a == LB_CB)
 		return 1;
 
-	/* LB21: do not break before BA, HY or NS (except Chinese U+301C/U+30A0, CSS Text 3 section 5.3), or after BB. */
-	if (a == LB_BA || a == LB_HY || b == LB_BB)
+	/* LB21: do not break before BA, HY or NS (with CSS Text 3 section 5.3 strictness exceptions), or after BB. */
+	if (b == LB_BB)
 		return 0;
-	if (a == LB_NS) {
-		if (!chinese || (after != 0x301cU && after != 0x30a0U))
+	if (a == LB_BA || a == LB_HY) {
+		if (!(loose && cjk_lang && linebreak_is_loose_hyphen(after)))
 			return 0;
+	}
+	if (a == LB_NS) {
+		if (loose && linebreak_is_iteration_mark(after)) {
+			/* Allowed under loose line-break. */
+		} else if (loose && cjk_lang && linebreak_is_loose_centered(after)) {
+			/* Allowed under loose line-break for ja/zh. */
+		} else if ((after == 0x301cU || after == 0x30a0U) && linebreak_allows_wave_hyphen(flags)) {
+			/* Allowed by language and strictness policy. */
+		} else {
+			return 0;
+		}
 	}
 
 	/* LB21a: do not break after Hebrew maqaf unless followed by a Hebrew letter. */
@@ -595,11 +626,15 @@ linebreak_pair_breaks(
 	if ((b_al && a == LB_NU) || (b == LB_NU && a_al))
 		return 0;
 
-	/* LB23a: do not break between numeric prefixes and ideographs, or ideographs and postfixes. */
-	if (b == LB_PR && (a == LB_ID || a == LB_EM))
-		return 0;
-	if ((b == LB_ID || b == LB_EM) && a == LB_PO)
-		return 0;
+	/* LB23a: do not break between numeric prefixes and ideographs, or ideographs and postfixes (relaxed in loose ja/zh). */
+	if (b == LB_PR && (a == LB_ID || a == LB_EM)) {
+		if (!(loose && cjk_lang && linebreak_is_loose_prefix(before)))
+			return 0;
+	}
+	if ((b == LB_ID || b == LB_EM) && a == LB_PO) {
+		if (!(loose && cjk_lang && linebreak_is_loose_postfix(after)))
+			return 0;
+	}
 
 	/* LB24: do not break between numeric prefix/postfix and letters. */
 	if ((b == LB_PR || b == LB_PO) && a_al)
@@ -709,9 +744,70 @@ linebreak_hangul_no_break(
  * kana and the prolonged sound mark are allowed; only strict treats CJ as NS.
  */
 static int
-linebreak_cj_forbids_break(void)
+linebreak_cj_forbids_break(
+	int flags)
 {
-	/* Default auto/normal strictness allows breaks before CJ characters. */
+	/* Strict treats CJ as NS; auto, normal and loose treat CJ as ID. */
+	return (flags & TEXT_BREAK_STRICT) != 0;
+}
+
+/* Reports whether a code point is an iteration mark allowed to start a line under loose. */
+static int
+linebreak_is_iteration_mark(
+	uint32_t c)
+{
+	return c == 0x3005U || c == 0x303bU || c == 0x309dU || c == 0x309eU ||
+	    c == 0x30fdU || c == 0x30feU;
+}
+
+/* Reports whether a hyphen/dash may start a line under loose in Japanese or Chinese. */
+static int
+linebreak_is_loose_hyphen(
+	uint32_t c)
+{
+	return c == 0x2010U || c == 0x2013U;
+}
+
+/* Reports whether centered punctuation may start a line under loose in Japanese or Chinese. */
+static int
+linebreak_is_loose_centered(
+	uint32_t c)
+{
+	return c == 0x30fbU || c == 0xff1aU || c == 0xff1bU || c == 0xff01U ||
+	    c == 0xff1fU || c == 0x203cU || c == 0x2048U || c == 0x2049U;
+}
+
+/* Reports whether a prefix may end a line before an ideograph under loose in Japanese or Chinese. */
+static int
+linebreak_is_loose_prefix(
+	uint32_t c)
+{
+	return c == 0x20acU || c == 0x2116U || c == 0xff04U || c == 0xffe1U ||
+	    c == 0xffe5U;
+}
+
+/* Reports whether a postfix may start a line after an ideograph under loose in Japanese or Chinese. */
+static int
+linebreak_is_loose_postfix(
+	uint32_t c)
+{
+	return c == 0x00b0U || c == 0x2030U || c == 0x2031U || c == 0x2032U ||
+	    c == 0x2033U || c == 0x2103U || c == 0x2109U || c == 0xff05U ||
+	    c == 0xffe0U;
+}
+
+/* Reports whether U+301C/U+30A0 may start a line under the active language and line-break strictness. */
+static int
+linebreak_allows_wave_hyphen(
+	int flags)
+{
+	if ((flags & TEXT_BREAK_STRICT) != 0)
+		return 0;
+	if ((flags & TEXT_BREAK_CHINESE) != 0)
+		return 1;
+	if ((flags & TEXT_BREAK_JAPANESE) != 0 &&
+	    (flags & (TEXT_BREAK_NORMAL | TEXT_BREAK_LOOSE)) != 0)
+		return 1;
 	return 0;
 }
 
@@ -793,19 +889,22 @@ linebreak_is_ri(
 static int
 linebreak_no_break_before(
 	uint32_t c,
-	int chinese)
+	int flags)
 {
 	enum linebreak_class cls;
 	int forbid_cj;
 
-	/* The two nonstarters Chinese text lets a line begin with (CSS Text 3 section 5.3). */
-	if (chinese && (c == 0x301cU || c == 0x30a0U))
+	if ((flags & TEXT_BREAK_ANYWHERE) != 0)
+		return 0;
+
+	/* Wave dash and katakana double hyphen depend on language and line-break strictness. */
+	if ((c == 0x301cU || c == 0x30a0U) && linebreak_allows_wave_hyphen(flags))
 		return 0;
 
 	/* Classifies the code point using the unified UAX #14 table. */
 	cls = linebreak_class_of(c);
 	if (cls == LB_CJ) {
-		forbid_cj = linebreak_cj_forbids_break();
+		forbid_cj = linebreak_cj_forbids_break(flags);
 		return forbid_cj;
 	}
 	if (cls == LB_CL || cls == LB_CP || cls == LB_EX || cls == LB_IS ||

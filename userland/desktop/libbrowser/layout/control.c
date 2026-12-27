@@ -2263,9 +2263,9 @@ layout_text_lines_begin(
 	lines->room = room;
 	lines->wrap = style->white_space != CSS_WHITE_SPACE_PRE && style->white_space != CSS_WHITE_SPACE_NOWRAP;
 	lines->break_all = style->word_break == CSS_WORD_BREAK_BREAK_ALL;
-	lines->chinese = style->language == CSS_LANGUAGE_CHINESE;
+	lines->break_flags = layout_break_flags(style, style->language);
 	lines->anywhere = lines->break_all || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
-	    style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL;
+	    style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL || style->line_break == CSS_LINE_BREAK_ANYWHERE;
 	lines->next = 0;
 	lines->done = 0;
 }
@@ -2338,9 +2338,9 @@ layout_text_lines_next(
 			can_break = 0;
 			if (index > start && !space && !joined) {
 				if (lines->break_all) {
-					can_break = text_break_letters(previous, code_point, lines->chinese);
+					can_break = text_break_letters(previous, code_point, lines->break_flags);
 				} else {
-					can_break = text_break_between(previous, code_point, lines->chinese);
+					can_break = text_break_between(previous, code_point, lines->break_flags);
 				}
 			}
 			if (can_break) {

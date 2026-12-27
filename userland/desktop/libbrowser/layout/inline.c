@@ -1724,7 +1724,7 @@ inline_cut_text(
 	int tab;
 	int apart;
 	int class;
-	int chinese;
+	int break_flags;
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
@@ -1737,7 +1737,7 @@ inline_cut_text(
 	wrap_lines = 1;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
 		wrap_lines = 0;
-	chinese = box->style->language == CSS_LANGUAGE_CHINESE;
+	break_flags = layout_break_flags(box->style, box->style->language);
 
 	/* A new box or font ends the word before it (pieces have one font). */
 	font_changed = memcmp(&font, &cutter->font, sizeof(font));
@@ -1812,9 +1812,9 @@ inline_cut_text(
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
 		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-			opportunity = text_break_keep_all(cutter->previous, code_point, chinese);
+			opportunity = text_break_keep_all(cutter->previous, code_point, break_flags);
 		else
-			opportunity = text_break_between(cutter->previous, code_point, chinese);
+			opportunity = text_break_between(cutter->previous, code_point, break_flags);
 		inside = offset < ligature_end;
 		if (continues || inside)
 			opportunity = 0;
@@ -2430,14 +2430,14 @@ inline_wrap_before(
 	int continues)
 {
 	int opportunity;
-	int chinese;
+	int break_flags;
 
 	/* A line starts with the first piece, whatever comes before it. */
 	if (cutter->previous_box == NULL)
 		return 0;
 
-	/* The language of the text before the place decides which marks may begin a line. */
-	chinese = cutter->previous_box->style->language == CSS_LANGUAGE_CHINESE;
+	/* The language of the text before the place and the active line-break strictness decide which marks may begin a line. */
+	break_flags = layout_break_flags(box->style, cutter->previous_box->style->language);
 
 	/* A space breaks where its own box lets lines wrap. */
 	if (cutter->space_box != NULL)
@@ -2455,9 +2455,9 @@ inline_wrap_before(
 	if (atomic || cutter->previous_atomic)
 		opportunity = 1;
 	else if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-		opportunity = text_break_keep_all(cutter->previous, first, chinese);
+		opportunity = text_break_keep_all(cutter->previous, first, break_flags);
 	else
-		opportunity = text_break_between(cutter->previous, first, chinese);
+		opportunity = text_break_between(cutter->previous, first, break_flags);
 	if (!opportunity)
 		return 0;
 
@@ -2870,6 +2870,30 @@ inline_wraps(
 	return 1;
 }
 
+/* Maps style language and line-break strictness to TEXT_BREAK_* flags. */
+int
+layout_break_flags(
+	const struct css_style *style,
+	int language)
+{
+	int flags;
+
+	flags = 0;
+	if (language == CSS_LANGUAGE_CHINESE)
+		flags |= TEXT_BREAK_CHINESE;
+	else if (language == CSS_LANGUAGE_JAPANESE)
+		flags |= TEXT_BREAK_JAPANESE;
+	if (style->line_break == CSS_LINE_BREAK_LOOSE)
+		flags |= TEXT_BREAK_LOOSE;
+	else if (style->line_break == CSS_LINE_BREAK_NORMAL)
+		flags |= TEXT_BREAK_NORMAL;
+	else if (style->line_break == CSS_LINE_BREAK_STRICT)
+		flags |= TEXT_BREAK_STRICT;
+	else if (style->line_break == CSS_LINE_BREAK_ANYWHERE)
+		flags |= TEXT_BREAK_ANYWHERE;
+	return flags;
+}
+
 /*
  * Tells whether a word may be broken at any character where it overflows a
  * line: it is text in a box whose white-space lets lines wrap, and its
@@ -2894,7 +2918,7 @@ inline_breaks_anywhere(
 	/* The values that let a word break anywhere. */
 	style = piece->box->style;
 	if (style->word_break == CSS_WORD_BREAK_BREAK_ALL || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
-	    style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE)
+	    style->overflow_wrap == CSS_OVERFLOW_WRAP_ANYWHERE || style->line_break == CSS_LINE_BREAK_ANYWHERE)
 		return 1;
 	if (style->overflow_wrap == CSS_OVERFLOW_WRAP_BREAK_WORD && tree->narrowest == 0)
 		return 1;
@@ -3027,7 +3051,7 @@ inline_split_point(
 			break;
 		whole += cluster;
 		offset = end;
-		if (!letters || offset >= piece->length || text_break_letters(last, code_point, piece->box->style->language == CSS_LANGUAGE_CHINESE)) {
+		if (!letters || offset >= piece->length || text_break_letters(last, code_point, layout_break_flags(piece->box->style, piece->box->style->language))) {
 			fit = offset;
 			fit_width = whole;
 		}

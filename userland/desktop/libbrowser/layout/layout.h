@@ -2291,7 +2291,7 @@ struct layout_text_lines {
 	int wrap;
 	int anywhere;
 	int break_all;
-	int chinese;
+	int break_flags;
 	size_t next;
 	int done;
 };
@@ -2300,6 +2300,8 @@ struct layout_text_line {
 	size_t end;
 	int soft;
 };
+/* Maps style language and line-break strictness to TEXT_BREAK_* flags. */
+int layout_break_flags(const struct css_style *style, int language);
 void layout_text_lines_begin(struct layout_text_lines *lines, const struct layout_tree *tree, const struct css_style *style, layout_unit room, const uint16_t *units, size_t length);
 int layout_text_lines_next(struct layout_text_lines *lines, struct layout_text_line *line, int *found);
 
