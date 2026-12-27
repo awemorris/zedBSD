@@ -2837,8 +2837,8 @@ images_load(
 		return error;
 	}
 
-	/* In async mode, the object's document load path performs the single HTTP fetch and hands image bodies back. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && page->loader != NULL &&
+	/* In async mode, the object or embed document load path performs the single HTTP fetch and hands image bodies back. */
+	if (images_is_object(element) && page->loader != NULL &&
 	    net_loader_takes(wb_buffer_string(&location))) {
 		wb_buffer_release(&location);
 		return 0;
@@ -5657,9 +5657,11 @@ page_object_note_policies(
 }
 
 /*
- * Adopts an already-fetched HTTP response body for an HTML <object> as a
- * decoded page image so the object's resource is not fetched a second time.
- * Sets *shown to 1 when the response decoded as a picture.
+ * Adopts an already-fetched HTTP response body for an HTML <object> or <embed>
+ * as a page image so the resource is not fetched a second time.  Raster bodies
+ * are offloaded to the decode workers (or held with probed size when far from
+ * the viewport).  Sets *shown to 1 when ready now, or *waiting to 1 when the
+ * element is registered on page->image_watches for an in-flight load or decode.
  */
 int
 page_images_object_adopt(
@@ -5667,20 +5669,26 @@ page_images_object_adopt(
 	struct dom_element *element,
 	const char *location,
 	const struct net_response *response,
-	int *shown)
+	int *shown,
+	int *waiting)
 {
 	struct page_image *image;
+	struct page_image_watch *watch;
 	const struct bind_origin *requester;
 	uint64_t governed;
 	size_t start;
 	size_t end;
+	size_t index;
+	size_t near_bytes;
 	int mode;
 	int nosniff;
 	int raster;
 	int svg;
+	int near;
 	int error;
 
 	*shown = 0;
+	*waiting = 0;
 	if (page == NULL || element == NULL || location == NULL || response == NULL || response->body.length == 0)
 		return 0;
 	nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
@@ -5711,7 +5719,8 @@ page_images_object_adopt(
 		image->mode = mode;
 		image->governed = governed;
 		image->requester = *requester;
-		image->initiator = "object";
+		image->initiator = element->tag == DOM_TAG_EMBED ? "embed" : "object";
+		image->arriving = 1;
 		error = wb_vector_push(&page->images, &image);
 		if (error != 0) {
 			images_free(image);
@@ -5721,14 +5730,51 @@ page_images_object_adopt(
 		images_index_add(page, image);
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : location,
 		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
-		error = images_decode(page, image, response->body.data, response->body.length);
-		if (error != 0)
-			image->failed = 1;
-		images_note_settled(page, 0);
+		if (raster) {
+			near = 0;
+			near_bytes = 0U;
+			if (images_hold(image, response->body.data, response->body.length, &near, &near_bytes)) {
+				images_note_settled(page, 0);
+			} else if (images_job_queue(image, response->body.data, NULL, response->body.length, near, near_bytes) == 0) {
+				page->images_decoding++;
+				if (images_probe_size(image, response->body.data, response->body.length))
+					images_note_settled(page, 0);
+			} else {
+				error = images_decode(page, image, response->body.data, response->body.length);
+				if (error != 0)
+					image->failed = 1;
+				images_note_settled(page, 0);
+				if (error == ENOMEM)
+					return ENOMEM;
+			}
+		} else {
+			error = images_decode(page, image, response->body.data, response->body.length);
+			if (error != 0)
+				image->failed = 1;
+			images_note_settled(page, 0);
+			if (error == ENOMEM)
+				return ENOMEM;
+		}
 	}
 	image->unwatched_use = 1;
-	*shown = !image->failed && !images_on_way(image);
-	if (*shown) {
+	if (!image->failed && !images_on_way(image)) {
+		if (element->image_watched) {
+			for (index = 0; index < page->image_watches.count; index++) {
+				watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+				if (watch->element == element) {
+					images_unwatch(page, watch);
+					break;
+				}
+			}
+		}
+		*shown = 1;
+		page->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	} else if (!image->failed && images_on_way(image)) {
+		error = images_watch(page, element, location, mode, requester, governed);
+		if (error != 0)
+			return error;
+		*waiting = 1;
 		page->images_generation++;
 		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
@@ -5836,7 +5882,7 @@ page_images_checkpoint(
 		window = element->node.document->view;
 		if (element->node.document != page->document)
 			framed = 1;
-		if (window != NULL && !window->detached)
+		if (window != NULL && !window->detached && (!images_is_object(element) || dom_is_connected(&element->node)))
 			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)

@@ -2896,6 +2896,7 @@ frame_load_activate(
 	int differs;
 	int shown;
 	int image_shown;
+	int image_waiting;
 	int error;
 
 	/* A javascript: URL runs first; the load goes on only for a blank document it leaves in place. */
@@ -3152,13 +3153,13 @@ frame_load_activate(
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				if (frame_load_is_object(load->element)) {
 					image_shown = 0;
-					if (load->element->tag == DOM_TAG_OBJECT)
-						error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown);
+					image_waiting = 0;
+					error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown, &image_waiting);
 					if (error == ENOMEM)
 						goto release_roots;
-					if (image_shown) {
+					if (image_shown || image_waiting) {
 						frame_load_drop_handover(load);
-						if (parent != NULL && !parent->detached)
+						if (image_shown && parent != NULL && !parent->detached)
 							(void)bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
 						error = 0;
 						goto release_roots;
