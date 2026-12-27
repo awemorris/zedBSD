@@ -83,6 +83,26 @@ check_pure(void)
 		goto fail;
 	if (net_cors_allows_origin("null", "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n", 52U, 0) != 0)
 		goto fail;
+	/* Duplicate Access-Control-Allow-Origin or Access-Control-Allow-Credentials lines must fail. */
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: *\r\n", 64U, 0) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin:\r\nAccess-Control-Allow-Origin: *\r\n", 62U, 0) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin:\r\n", 62U, 0) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n"
+	    "Access-Control-Allow-Credentials: true\r\n"
+	    "Access-Control-Allow-Credentials: true\r\n", 132U, 1) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n"
+	    "Access-Control-Allow-Credentials:\r\n"
+	    "Access-Control-Allow-Credentials: true\r\n", 127U, 1) != 0)
+		goto fail;
 
 	/* Intermediate-hop CORS redirect checks. */
 	/* Same-origin initial hop needs no ACAO. */

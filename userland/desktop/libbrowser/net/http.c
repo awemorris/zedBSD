@@ -1713,6 +1713,49 @@ http_headers_find(
 	return NULL;
 }
 
+/* Finds the sole value of header name (lowercase) in newline-separated headers; returns NULL when absent or duplicated. */
+static const char *
+http_headers_find_single(
+	const char *headers,
+	size_t length,
+	const char *name,
+	size_t *value_length)
+{
+	const char *at;
+	const char *end;
+	const char *nl;
+	const char *found;
+	const char *value;
+	size_t found_length;
+	size_t line_length;
+	size_t vlen;
+
+	if (headers == NULL)
+		return NULL;
+	found = NULL;
+	found_length = 0;
+	at = headers;
+	end = headers + length;
+	while (at < end) {
+		nl = memchr(at, '\n', (size_t)(end - at));
+		line_length = nl != NULL ? (size_t)(nl - at) : (size_t)(end - at);
+		if (line_length > 0 && at[line_length - 1U] == '\r')
+			line_length--;
+		if (http_header_value(at, line_length, name, &value, &vlen)) {
+			if (found != NULL)
+				return NULL;
+			found = value;
+			found_length = vlen;
+		}
+		if (nl == NULL)
+			break;
+		at = nl + 1;
+	}
+	if (found != NULL)
+		*value_length = found_length;
+	return found;
+}
+
 /* Tells whether response headers permit a CORS read from origin (serialized; "null" for an opaque origin). */
 int
 net_cors_allows_origin(
@@ -1725,16 +1768,17 @@ net_cors_allows_origin(
 	size_t value_length;
 	int allowed;
 
+	/* Fetch CORS check: header list get combines duplicate lines with ", ", which cannot match an origin, "*", or "true". */
 	if (origin == NULL || headers == NULL)
 		return 0;
-	value = http_headers_find(headers, length, "access-control-allow-origin", &value_length);
+	value = http_headers_find_single(headers, length, "access-control-allow-origin", &value_length);
 	if (value == NULL)
 		return 0;
 	if (!credentials && value_length == 1U && value[0] == '*')
 		return 1;
 	allowed = value_length == strlen(origin) && memcmp(value, origin, value_length) == 0;
 	if (allowed && credentials) {
-		value = http_headers_find(headers, length, "access-control-allow-credentials", &value_length);
+		value = http_headers_find_single(headers, length, "access-control-allow-credentials", &value_length);
 		allowed = value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0;
 	}
 	return allowed;
