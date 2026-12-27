@@ -1235,6 +1235,14 @@ page_resource_timing_sync(
 	page_resource_timing(page, initiator, location, final_url, origin_changes, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
 }
 
+/* Tells whether an HTTP status is acceptable for a script or style sheet response (2xx or 304). */
+int
+page_status_ok(
+	int status)
+{
+	return (status >= 200 && status <= 299) || status == 304;
+}
+
 /*
  * Refuses (EACCES, said on the console) an ok response of a classic script that forbids sniffing its type and is not a
  * JavaScript one; any other response passes.  window is the document's that asks (NULL: the page's own).
@@ -1249,7 +1257,7 @@ network_script_nosniff(
 	int refused;
 
 	/* Only an ok response (or unrequested 304) of a classic script is judged. */
-	if (kind != NET_FETCH_SCRIPT || ((response->status < 200 || response->status > 299) && response->status != 304))
+	if (kind != NET_FETCH_SCRIPT || !page_status_ok(response->status))
 		return 0;
 
 	/* The console of the asking document says why; blocked MIME types are also refused without nosniff. */

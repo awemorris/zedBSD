@@ -15,9 +15,10 @@
  * margins allows (the table's, for a cell, row or row group of a table; an
  * auto margin counts as none; see
  * https://drafts.csswg.org/css-position-3/#stickypos-insets).  The scrollport
- * is the viewport at the page's scroll, or, for a box inside an element that
- * clips, that element's padding box (the scroll of such an element is already
- * in the position of the boxes inside it).  The pass can be run again for
+ * is the viewport at the page's scroll, or, for a box inside a scroll
+ * container (up the boxes that contain it: a fixed box is held by the
+ * viewport, not by what is above it), that element's padding box (the scroll
+ * of such an element is already in the position of the boxes inside it).  The pass can be run again for
  * another scroll without laying the page out again: each box remembers how
  * far it is moved.
  */
@@ -40,6 +41,7 @@ static int sticky_edge(const struct css_length *length, layout_unit size, layout
 static layout_unit sticky_clamp(layout_unit shift, layout_unit low, layout_unit high);
 static layout_unit sticky_margin(const struct layout_box *box, int side);
 static struct layout_box *sticky_limit_box(struct layout_box *box);
+static const struct layout_box *sticky_scrollport(const struct layout_box *block);
 static void sticky_axis(layout_unit start, layout_unit end, layout_unit port_start, layout_unit port_end, const struct css_length *lead, const struct css_length *trail, layout_unit limit_start, layout_unit limit_end, layout_unit *shift);
 
 /*
@@ -167,7 +169,7 @@ layout_sticky_apply(
 {
 	struct layout_box *box;
 	struct layout_box *block;
-	struct layout_box *clip;
+	const struct layout_box *clip;
 	struct layout_pin own;
 	struct layout_pin effective;
 	const struct layout_pin *above;
@@ -237,7 +239,7 @@ layout_sticky_apply(
 			continue;
 		}
 
-		/* Its containing block gives the limit (a table's cell, row or row group: the table), the nearest clipping box from there the scrollport. */
+		/* Its containing block gives the limit (a table's cell, row or row group: the table), the nearest scroll container from there the scrollport. */
 		block = sticky_limit_box(box);
 		if (block == NULL) {
 			/* Not moved by itself: what is inside it moves with the box above, if any. */
@@ -246,9 +248,7 @@ layout_sticky_apply(
 			tree->pins[index + 1U] = effective;
 			continue;
 		}
-		clip = block;
-		while (clip != NULL && !layout_clips(clip))
-			clip = layout_above(clip);
+		clip = sticky_scrollport(block);
 		if (clip != NULL) {
 			port_left = clip->x + clip->border[CSS_LEFT];
 			port_right = port_left + clip->padding[CSS_LEFT] + clip->width + clip->padding[CSS_RIGHT];
@@ -278,7 +278,7 @@ layout_sticky_apply(
 		    natural_x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT],
 		    port_left, port_right, &box->style->offset[CSS_LEFT], &box->style->offset[CSS_RIGHT], left, right, &dx);
 		if (clip != NULL) {
-			/* A clipping box is the scrollport at scroll zero: the box moves the same for every scroll of the page. */
+			/* A scroll container is the scrollport at scroll zero: the box moves the same for every scroll of the page. */
 			sticky_axis(natural_y,
 			    natural_y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM],
 			    port_top, port_bottom, &box->style->offset[CSS_TOP], &box->style->offset[CSS_BOTTOM], top, bottom, &dy);
@@ -698,4 +698,49 @@ sticky_limit_box(
 	while (up != NULL && up->kind != LAYOUT_BLOCK && up->kind != LAYOUT_ANONYMOUS_BLOCK)
 		up = up->parent;
 	return up;
+}
+
+/*
+ * Gives the scroll container a sticky box is held in, from the block that
+ * limits it up the boxes that contain it; NULL for the viewport.  A box that
+ * clips with overflow: clip is no scroll container, and nothing above a box
+ * that is fixed to the viewport scrolls what is inside that box.
+ */
+static const struct layout_box *
+sticky_scrollport(
+	const struct layout_box *block)
+{
+	const struct layout_box *up;
+	const struct css_style *style;
+	int depth;
+	int clips;
+	int fixed;
+
+	/* Up from the block, by what contains each box. */
+	depth = 0;
+	for (up = block; up != NULL && depth <= STICKY_DEPTH; ) {
+		depth++;
+
+		/* A box that scrolls or hides on an axis (visible beside clip does neither). */
+		style = up->style;
+		clips = layout_clips(up);
+		if (clips &&
+		    ((style->overflow_x != CSS_OVERFLOW_VISIBLE && style->overflow_x != CSS_OVERFLOW_CLIP) ||
+		    (style->overflow_y != CSS_OVERFLOW_VISIBLE && style->overflow_y != CSS_OVERFLOW_CLIP)))
+			return up;
+
+		/* The viewport holds a fixed box no ancestor contains. */
+		fixed = layout_fixed_to_viewport(up);
+		if (fixed)
+			return NULL;
+
+		/* A box out of the flow is held by its containing block, not by what is between. */
+		if (up->out_of_flow)
+			up = layout_containing_box(up);
+		else
+			up = layout_above(up);
+	}
+
+	/* No scroll container holds it. */
+	return NULL;
 }

@@ -830,10 +830,10 @@ sh_character_length(
 
 	/*
 	 * Every character set of this library writes a character whose first
-	 * byte is ASCII as that byte alone, so it needs no decoding.  ${#x} and
-	 * substrings ask for every character of long values.
+	 * byte is ASCII as that byte alone, and a single-byte locale has every
+	 * byte as one character, so neither needs decoding.
 	 */
-	if ((unsigned char)text[0] < 0x80U)
+	if ((unsigned char)text[0] < 0x80U || MB_CUR_MAX == 1)
 		return 1;
 
 	/* Decodes one character from the start of the text. */

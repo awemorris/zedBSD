@@ -122,9 +122,12 @@ void __random48_fork_lock(void);
 void __random48_fork_unlock(void);
 void __locale_fork_lock(void);
 void __locale_fork_unlock(void);
+void __locale_db_fork_lock(void);
+void __locale_db_fork_unlock(void);
 void __resolver_fork_lock(void);
 void __resolver_fork_unlock(void);
 void __resolver_fork_child(void);
+void __syslog_fork_child(void);
 
 /*
  * Defaults for the fork hooks of the objects that own a lock or a state of
@@ -175,6 +178,20 @@ __locale_fork_unlock(
 }
 
 __attribute__((weak)) void
+__locale_db_fork_lock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__locale_db_fork_unlock(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
 __resolver_fork_lock(
 	void)
 {
@@ -190,6 +207,13 @@ __resolver_fork_unlock(
 
 __attribute__((weak)) void
 __resolver_fork_child(
+	void)
+{
+	/* Does nothing: the object that owns the state is not linked. */
+}
+
+__attribute__((weak)) void
+__syslog_fork_child(
 	void)
 {
 	/* Does nothing: the object that owns the state is not linked. */
@@ -4021,11 +4045,12 @@ vfork(
  * Lock acquisition order across fork() (released in exact reverse order in
  * both the child and the parent, including on failed fork):
  *   1. __pthread_fork_prepare(): atfork_lock -> user prepare handlers ->
- *      rtld -> system_lock -> [environment_lock -> heap_lock if threads exist]
+ *      rtld -> system_lock -> [account_lock -> utmp_lock -> log_lock ->
+ *      environment_lock -> heap_lock if threads exist]
  *   2. __stdlib_fork_prepare(): [handler_lock -> random_lock if threads exist]
  *   3. Leaf libc locks (only when __libc_threads_created() != 0):
  *      timezone_lock -> random state_lock -> random48 global_lock ->
- *      locale_lock_word -> resolver_counter_lock
+ *      locale_lock_word -> locale_cache_lock -> resolver_counter_lock
  *   4. __libc_atomic_fork_prepare(): atomic_locks[]
  */
 pid_t
@@ -4054,6 +4079,7 @@ fork(
 		__random_fork_lock();
 		__random48_fork_lock();
 		__locale_fork_lock();
+		__locale_db_fork_lock();
 		__resolver_fork_lock();
 	}
 
@@ -4068,12 +4094,14 @@ fork(
 		__libc_atomic_fork_child();
 		if (leaf_locks_held != 0U) {
 			__resolver_fork_unlock();
+			__locale_db_fork_unlock();
 			__locale_fork_unlock();
 			__random48_fork_unlock();
 			__random_fork_unlock();
 			timezone_release();
 		}
 		__resolver_fork_child();
+		__syslog_fork_child();
 		if (__stdlib_fork_child != NULL)
 			__stdlib_fork_child();
 		alarm_fork_child();
@@ -4082,6 +4110,7 @@ fork(
 		__libc_atomic_fork_parent();
 		if (leaf_locks_held != 0U) {
 			__resolver_fork_unlock();
+			__locale_db_fork_unlock();
 			__locale_fork_unlock();
 			__random48_fork_unlock();
 			__random_fork_unlock();

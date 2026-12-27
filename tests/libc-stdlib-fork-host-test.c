@@ -48,9 +48,12 @@ static void __random48_fork_lock(void) { }
 static void __random48_fork_unlock(void) { }
 static void __locale_fork_lock(void) { }
 static void __locale_fork_unlock(void) { }
+static void __locale_db_fork_lock(void) { }
+static void __locale_db_fork_unlock(void) { }
 static void __resolver_fork_lock(void) { }
 static void __resolver_fork_unlock(void) { }
 static void __resolver_fork_child(void) { }
+static void __syslog_fork_child(void) { }
 static void timezone_acquire(void) {}
 static void timezone_release(void) {}
 
