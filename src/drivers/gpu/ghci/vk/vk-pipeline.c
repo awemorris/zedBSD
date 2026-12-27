@@ -1514,11 +1514,15 @@ pipeline_compile_with(
 	/*
 	 * A GPU whose sessions are not kept apart bounds no access itself, so
 	 * the programs clamp there whether or not the application enabled
-	 * robustBufferAccess.
+	 * robustBufferAccess.  Where the application did not, the executor
+	 * checks the uniform buffers' ranges when it makes the tables.
 	 */
 	options->robust_buffer_access = 0U;
 	if (device->robust != 0 || device->vm->flat != 0)
 		options->robust_buffer_access = 1U;
+	options->checked_uniforms = 0U;
+	if (device->robust == 0 && device->vm->flat != 0)
+		options->checked_uniforms = 1U;
 
 	/* The attribute of each location: its format's components and whether it is an integer one. */
 	kind = DRV_GPU_STAGE_COMPUTE;

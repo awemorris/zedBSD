@@ -288,7 +288,7 @@ struct gsi1_lowering {
 	 */
 	uint32_t *loop_take;
 
-	/* The registers a lane has (at most 63: r63 is the systolic queue), which are taken, and one past the highest ever taken. */
+	/* The registers a lane has (at most 63: operand 63 is reserved), which are taken, and one past the highest ever taken. */
 	uint32_t register_limit;
 	uint8_t taken[GSI1_REGISTERS_MAX];
 	uint32_t register_highest;
