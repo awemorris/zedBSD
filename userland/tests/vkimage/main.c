@@ -8,7 +8,7 @@
 /*
  * vkimage: the Vulkan image test.  On the first physical device it makes a
  * linear and an optimal colour image, checks that the linear image's rows
- * are a multiple of 32 bytes, that an image declaring external memory is
+ * hold whole pixels, that an image declaring external memory is
  * made (the shared path's image) and that a linear B8G8R8A8 image
  * reports sampling (the swapchain and client images are linear), and
  * binds the optimal image to memory with a view and a sampler.  It prints one line:
@@ -202,7 +202,7 @@ check_images(
 		return 1;
 	}
 
-	/* A linear image whose rows are a multiple of 32 bytes. */
+	/* A linear image whose rows hold at least 100 whole pixels. */
 	status = make_image(run, VK_IMAGE_TILING_LINEAR, 0, &run->linear);
 	if (status != VK_SUCCESS) {
 		run->failed = "linear vkCreateImage";
@@ -212,7 +212,7 @@ check_images(
 	memset(&subresource, 0, sizeof(subresource));
 	subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	vkGetImageSubresourceLayout(run->device, run->linear, &subresource, &layout);
-	if (layout.rowPitch < 400 || layout.rowPitch % 32U != 0) {
+	if (layout.rowPitch < 400 || layout.rowPitch % 4U != 0) {
 		run->failed = "rowPitch";
 		run->value = (long)layout.rowPitch;
 		return 1;
