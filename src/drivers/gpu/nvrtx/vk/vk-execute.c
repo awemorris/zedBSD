@@ -615,6 +615,8 @@ static int execute_copy_buffer(struct nvrtx_vk_session *session, struct nvrtx_vk
 static int execute_write_buffer(struct nvrtx_vk_session *session, struct nvrtx_vk_execute *execute, const struct nvrtx_vk_record *record);
 static uint64_t execute_gob_offset(uint32_t pitch, uint32_t x, uint32_t y);
 static bool execute_region_inside(int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t image_width, uint32_t image_height);
+static bool execute_buffer_inside(const struct nvrtx_vk_buffer *buffer, const VkBufferImageCopy *region, uint32_t row, uint32_t rows,
+				  uint32_t texel, uint32_t count);
 static void execute_full_viewport(uint32_t *viewport, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 
 /*
@@ -4181,11 +4183,10 @@ execute_depth_buffer(
 			rows = region->imageExtent.height;
 		if (row < region->imageExtent.width || rows < region->imageExtent.height)
 			return EINVAL;
-		surface_bytes = (uint64_t)row * texel * rows;
-		if (region->bufferOffset > buffer->size ||
-		    surface_bytes * (surfaces.count - 1U) + (uint64_t)row * texel * (region->imageExtent.height - 1U) +
-		    (uint64_t)region->imageExtent.width * texel > buffer->size - region->bufferOffset)
+		inside = execute_buffer_inside(buffer, region, row, rows, texel, surfaces.count);
+		if (!inside)
 			return EINVAL;
+		surface_bytes = (uint64_t)row * texel * rows;
 
 		/* Each layer from or to its run of the buffer. */
 		for (surface = 0U; surface < surfaces.count; surface++) {
@@ -4501,7 +4502,8 @@ execute_buffer_image(
 	uint32_t surface;
 	uint32_t row;
 	uint32_t rows;
-	uint32_t pitch;
+	uint32_t texel;
+	bool inside;
 	int error;
 
 	/* The buffer and the image, with storage. */
@@ -4568,12 +4570,11 @@ execute_buffer_image(
 			rows = region->imageExtent.height;
 		if (row < region->imageExtent.width || rows < region->imageExtent.height)
 			return EINVAL;
-		pitch = row * nvrtx_vk_format_bytes(image->format);
-		surface_bytes = (uint64_t)pitch * rows;
-		if (region->bufferOffset > buffer->size ||
-		    surface_bytes * (surfaces.count - 1U) + (uint64_t)pitch * (region->imageExtent.height - 1U) +
-		    (uint64_t)region->imageExtent.width * nvrtx_vk_format_bytes(image->format) > buffer->size - region->bufferOffset)
+		texel = nvrtx_vk_format_bytes(image->format);
+		inside = execute_buffer_inside(buffer, region, row, rows, texel, surfaces.count);
+		if (!inside)
 			return EINVAL;
+		surface_bytes = (uint64_t)row * texel * rows;
 
 		/* Each surface from its run of the buffer. */
 		for (surface = 0U; surface < surfaces.count; surface++) {
@@ -5801,6 +5802,43 @@ execute_region_inside(
 		return false;
 
 	/* Succeeded: the region is inside. */
+	return true;
+}
+
+/*
+ * Reports whether the texels of a region's surfaces lie inside its
+ * buffer: as many surfaces as count, one after another, each as many rows
+ * as rows, each row as many texels as row of texel bytes; the last surface
+ * only up to the region's last texel.
+ */
+static bool
+execute_buffer_inside(
+	const struct nvrtx_vk_buffer *buffer,
+	const VkBufferImageCopy *region,
+	uint32_t row,
+	uint32_t rows,
+	uint32_t texel,
+	uint32_t count)
+{
+	uint64_t pitch;
+	uint64_t bytes;
+
+	/* A row of a length the copies can be given; no more surfaces than an image has. */
+	pitch = (uint64_t)row * texel;
+	if (pitch > UINT32_MAX || count == 0U || count > NVRTX_VK_IMAGE_SIDE_MAX)
+		return false;
+
+	/* The surfaces before the last, each inside the buffer. */
+	bytes = pitch * rows;
+	if (region->bufferOffset > buffer->size || (count > 1U && bytes > buffer->size))
+		return false;
+
+	/* All of them up to the last row's end. */
+	bytes = bytes * (count - 1U) + pitch * (region->imageExtent.height - 1U) + (uint64_t)region->imageExtent.width * texel;
+	if (bytes > buffer->size - region->bufferOffset)
+		return false;
+
+	/* Succeeded: the surfaces are inside. */
 	return true;
 }
 
